@@ -4,6 +4,26 @@
 # Единая глубина хранения бекапов: раньше SSH-меню чистило до 5 и молча удаляло архивы, накопленные ботом/таймером (у них 30)
 BACKUP_KEEP_DEFAULT=30
 
+# Атомарная копия через временный файл в той же ФС с нужными правами ДО mv.
+_backup_atomic_copy() {
+    local src="$1" dst="$2" mode="${3:-600}" tmp
+    [ -f "$src" ] && [ ! -L "$src" ] || return 1
+    mkdir -p "$(dirname "$dst")" || return 1
+    tmp=$( (umask 077; mktemp "${dst}.XXXXXX") ) || return 1
+    chmod "$mode" "$tmp" 2>/dev/null || true
+    if ! cp -P "$src" "$tmp"; then
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    chmod "$mode" "$tmp" 2>/dev/null || true
+    sync "$tmp" 2>/dev/null || true
+    if ! mv -f "$tmp" "$dst"; then
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
 # ── Создание бекапа ──────────────────────────────────────────────────────────
 # Тело функции — подоболочка "( ... )": umask 077 действует только внутри и не
 # протекает наружу. Внутри архива лежат .env с BOT_TOKEN, config.toml со всеми
@@ -25,6 +45,7 @@ create_backup() (
     # локальному юзеру заранее подложить симлинк и подставить root'у чужой путь.
     stage=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_backup.XXXXXXXX") || return 1
     chmod 700 "$stage" 2>/dev/null || true
+    trap '[ -n "${stage:-}" ] && rm -rf "$stage"' EXIT
 
     while true; do
         if [ "$suffix" -eq 0 ]; then
@@ -66,21 +87,28 @@ create_backup() (
         cp "$GOTELEGRAM_DIR/.language" "$tmp_dir/.language"
     fi
 
-    # nginx конфиг (stealth mode)
+    # nginx конфиг (stealth mode + stream-диспетчеры 443)
     if [ -f "$NGINX_SITE_CONF" ]; then
         cp "$NGINX_SITE_CONF" "$tmp_dir/nginx.conf"
     fi
+    local _wf_stream="${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-web-front.conf}"
+    local _s443_stream="${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}"
+    if [ -f "$_wf_stream" ] || [ -f "$_s443_stream" ]; then
+        mkdir -p "$tmp_dir/nginx-stream"
+        [ -f "$_wf_stream" ] && cp "$_wf_stream" "$tmp_dir/nginx-stream/gotelegram-web-front.conf" 2>/dev/null
+        [ -f "$_s443_stream" ] && cp "$_s443_stream" "$tmp_dir/nginx-stream/gotelegram-shared443.conf" 2>/dev/null
+    fi
 
     # SSL сертификаты и renewal metadata для переносов между VPS
-    local domain
+    local domain le_dir="${LETSENCRYPT_DIR:-/etc/letsencrypt}"
     domain=$(config_get domain 2>/dev/null)
-    if [ -n "$domain" ] && [ -d "/etc/letsencrypt/live/$domain" ]; then
+    if [ -n "$domain" ] && [ -d "$le_dir/live/$domain" ]; then
         mkdir -p "$tmp_dir/letsencrypt/live" "$tmp_dir/letsencrypt/archive" "$tmp_dir/letsencrypt/renewal"
-        cp -a "/etc/letsencrypt/live/$domain" "$tmp_dir/letsencrypt/live/" 2>/dev/null
-        [ -d "/etc/letsencrypt/archive/$domain" ] && \
-            cp -a "/etc/letsencrypt/archive/$domain" "$tmp_dir/letsencrypt/archive/" 2>/dev/null
-        [ -f "/etc/letsencrypt/renewal/$domain.conf" ] && \
-            cp -a "/etc/letsencrypt/renewal/$domain.conf" "$tmp_dir/letsencrypt/renewal/" 2>/dev/null
+        cp -a "$le_dir/live/$domain" "$tmp_dir/letsencrypt/live/" 2>/dev/null
+        [ -d "$le_dir/archive/$domain" ] && \
+            cp -a "$le_dir/archive/$domain" "$tmp_dir/letsencrypt/archive/" 2>/dev/null
+        [ -f "$le_dir/renewal/$domain.conf" ] && \
+            cp -a "$le_dir/renewal/$domain.conf" "$tmp_dir/letsencrypt/renewal/" 2>/dev/null
         log_dim "SSL сертификаты включены"
     fi
 
@@ -91,13 +119,40 @@ create_backup() (
         log_dim "$(_t_or backup_site_included 'Шаблон сайта включён')"
     fi
 
-    # Custom templates and catalog
+    # Custom templates (статичный 14.3 МБ templates_catalog.json в архив не кладём — приходит из дистрибутива)
     if [ -d "$GOTELEGRAM_DIR/custom_templates" ]; then
         mkdir -p "$tmp_dir/custom_templates"
         cp -a "$GOTELEGRAM_DIR/custom_templates/." "$tmp_dir/custom_templates/" 2>/dev/null
     fi
-    if [ -f "$GOTELEGRAM_DIR/templates_catalog.json" ]; then
-        cp "$GOTELEGRAM_DIR/templates_catalog.json" "$tmp_dir/templates_catalog.json" 2>/dev/null
+
+    # MEKO V2/V3/V4 состояние (state.conf, mtproto.conf, lua/mtproto.lua)
+    local _mf_dir="${MEKOFIX_DIR:-/opt/gotelegram-mekofix}"
+    if [ -f "$_mf_dir/state.conf" ]; then
+        mkdir -p "$tmp_dir/mekofix"
+        cp "$_mf_dir/state.conf" "$tmp_dir/mekofix/state.conf" 2>/dev/null
+    fi
+    local _v4_etc="$_mf_dir/v4/etc" _v4_lua="$_mf_dir/v4/lua" _v4f
+    for _v4f in state.conf mtproto.conf; do
+        if [ -f "$_v4_etc/$_v4f" ] && [ ! -L "$_v4_etc/$_v4f" ]; then
+            mkdir -p "$tmp_dir/mekofix/v4/etc"
+            cp "$_v4_etc/$_v4f" "$tmp_dir/mekofix/v4/etc/$_v4f" 2>/dev/null
+        fi
+    done
+    if [ -f "$_v4_lua/mtproto.lua" ] && [ ! -L "$_v4_lua/mtproto.lua" ]; then
+        mkdir -p "$tmp_dir/mekofix/v4/lua"
+        cp "$_v4_lua/mtproto.lua" "$tmp_dir/mekofix/v4/lua/mtproto.lua" 2>/dev/null
+    fi
+
+    # WARP состояние (/opt/gotelegram-warp/*, кроме бинарника wgcf)
+    local _warp_dir="${WARP_DIR:-/opt/gotelegram-warp}" _wf _wbn
+    if [ -d "$_warp_dir" ]; then
+        for _wf in "$_warp_dir"/*; do
+            [ -f "$_wf" ] && [ ! -L "$_wf" ] || continue
+            _wbn=$(basename "$_wf")
+            [ "$_wbn" = "wgcf" ] && continue
+            mkdir -p "$tmp_dir/warp"
+            cp "$_wf" "$tmp_dir/warp/$_wbn" 2>/dev/null
+        done
     fi
 
     # Bot state (.env has BotFather token, so encrypted backups are strongly recommended)
@@ -128,8 +183,10 @@ create_backup() (
     engine=$(config_get engine 2>/dev/null || echo "telemt")
     lang=$(type get_language &>/dev/null && get_language 2>/dev/null || echo "en")
     port=$(config_get port 2>/dev/null || echo "443")
-    # Ensure port is numeric; fall back to 443 if garbage
-    [[ "$port" =~ ^[0-9]+$ ]] || port=443
+    # Ensure port is canonical positive integer; fall back to 443 if garbage
+    if ! [[ "$port" =~ ^[1-9][0-9]*$ ]] || [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; then
+        port=443
+    fi
     domain=$(config_get domain 2>/dev/null || echo "")
 
     cat > "$tmp_dir/metadata.json" << EOMETA
@@ -218,7 +275,262 @@ EOMETA
 )
 
 # ── Восстановление из бекапа ────────────────────────────────────────────────
-restore_backup() {
+_restore_backup_configs_locked() {
+    local backup_dir="$1"
+    [ -d "$backup_dir" ] && [ ! -L "$backup_dir" ] || return 1
+    local le_dir="${LETSENCRYPT_DIR:-/etc/letsencrypt}"
+    local _wf_stream="${WEB_FRONT_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-web-front.conf}"
+    local _s443_stream="${SHARED443_STREAM_CONF:-/etc/nginx/stream-conf.d/gotelegram-shared443.conf}"
+    local _mf_dir="${MEKOFIX_DIR:-/opt/gotelegram-mekofix}"
+    local _warp_dir="${WARP_DIR:-/opt/gotelegram-warp}"
+    local _stream_restored=0
+
+    # Восстанавливаем telemt конфиг (атомарно, 0600 до mv)
+    if [ -f "$backup_dir/config.toml" ]; then
+        _backup_atomic_copy "$backup_dir/config.toml" "$TELEMT_CONFIG" 600 && \
+            log_success "$(_t_or backup_restored_telemt 'telemt конфиг восстановлен')"
+    fi
+
+    # Восстанавливаем goTelegram Pro конфиг (атомарно, 0600 до mv)
+    if [ -f "$backup_dir/gotelegram.json" ]; then
+        _backup_atomic_copy "$backup_dir/gotelegram.json" "$GOTELEGRAM_CONFIG" 600 && \
+            log_success "$(_t_or backup_restored_gotelegram 'GoTelegram конфиг восстановлен')"
+    fi
+    if [ -f "$backup_dir/disabled_users.json" ]; then
+        _backup_atomic_copy "$backup_dir/disabled_users.json" "$GOTELEGRAM_DIR/disabled_users.json" 600 || true
+    fi
+    if [ -f "$backup_dir/backup_schedule.json" ]; then
+        _backup_atomic_copy "$backup_dir/backup_schedule.json" "$GOTELEGRAM_DIR/backup_schedule.json" 600 || true
+    fi
+
+    # Восстанавливаем language marker (i18n)
+    if [ -f "$backup_dir/.language" ]; then
+        _backup_atomic_copy "$backup_dir/.language" "$GOTELEGRAM_DIR/.language" 644 && \
+            log_success "$(_t_or backup_restored_lang 'Язык интерфейса восстановлен')"
+    fi
+
+    # Восстанавливаем nginx конфиг и stream-диспетчеры
+    if [ -f "$backup_dir/nginx.conf" ] && [ ! -L "$backup_dir/nginx.conf" ]; then
+        mkdir -p "$(dirname "$NGINX_SITE_CONF")" "$(dirname "$NGINX_SITE_LINK")"
+        if _backup_atomic_copy "$backup_dir/nginx.conf" "$NGINX_SITE_CONF" 644; then
+            ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
+            log_success "$(_t_or backup_restored_nginx 'nginx конфиг восстановлен')"
+        fi
+    fi
+    if [ -d "$backup_dir/nginx-stream" ] && [ ! -L "$backup_dir/nginx-stream" ]; then
+        if [ -f "$backup_dir/nginx-stream/gotelegram-web-front.conf" ]; then
+            _backup_atomic_copy "$backup_dir/nginx-stream/gotelegram-web-front.conf" "$_wf_stream" 644 && _stream_restored=1
+        fi
+        if [ -f "$backup_dir/nginx-stream/gotelegram-shared443.conf" ]; then
+            _backup_atomic_copy "$backup_dir/nginx-stream/gotelegram-shared443.conf" "$_s443_stream" 644 && _stream_restored=1
+        fi
+    fi
+    if [ "$_stream_restored" = "1" ] && type shared443_ensure_nginx_include >/dev/null 2>&1; then
+        shared443_ensure_nginx_include >/dev/null 2>&1 || true
+    fi
+
+    # Восстанавливаем SSL / Let's Encrypt structure (приватные ключи строго 0600)
+    if [ -d "$backup_dir/letsencrypt" ] && [ ! -L "$backup_dir/letsencrypt" ]; then
+        mkdir -p "$le_dir/live" "$le_dir/archive" "$le_dir/renewal"
+        local _le_dom _le_dname _le_f _le_fn _le_mode _le_tgt _le_prefix _le_rest
+        if [ -d "$backup_dir/letsencrypt/archive" ] && [ ! -L "$backup_dir/letsencrypt/archive" ]; then
+            for _le_dom in "$backup_dir/letsencrypt/archive"/*; do
+                [ -d "$_le_dom" ] && [ ! -L "$_le_dom" ] || continue
+                _le_dname=$(basename "$_le_dom")
+                case "$_le_dname" in ""|.|..|*/*) continue ;; esac
+                mkdir -p "$le_dir/archive/$_le_dname"
+                for _le_f in "$_le_dom"/*; do
+                    [ -f "$_le_f" ] && [ ! -L "$_le_f" ] || continue
+                    _le_fn=$(basename "$_le_f")
+                    _le_mode=644
+                    case "$_le_fn" in privkey*.pem) _le_mode=600 ;; esac
+                    _backup_atomic_copy "$_le_f" "$le_dir/archive/$_le_dname/$_le_fn" "$_le_mode" || true
+                done
+            done
+        fi
+        if [ -d "$backup_dir/letsencrypt/renewal" ] && [ ! -L "$backup_dir/letsencrypt/renewal" ]; then
+            for _le_f in "$backup_dir/letsencrypt/renewal"/*; do
+                [ -f "$_le_f" ] && [ ! -L "$_le_f" ] || continue
+                _le_fn=$(basename "$_le_f")
+                _backup_atomic_copy "$_le_f" "$le_dir/renewal/$_le_fn" 644 || true
+            done
+        fi
+        if [ -d "$backup_dir/letsencrypt/live" ] && [ ! -L "$backup_dir/letsencrypt/live" ]; then
+            for _le_dom in "$backup_dir/letsencrypt/live"/*; do
+                [ -d "$_le_dom" ] && [ ! -L "$_le_dom" ] || continue
+                _le_dname=$(basename "$_le_dom")
+                case "$_le_dname" in ""|.|..|*/*) continue ;; esac
+                mkdir -p "$le_dir/live/$_le_dname"
+                _le_prefix="../../archive/${_le_dname}/"
+                for _le_f in "$_le_dom"/*; do
+                    [ -e "$_le_f" ] || [ -L "$_le_f" ] || continue
+                    _le_fn=$(basename "$_le_f")
+                    if [ -L "$_le_f" ]; then
+                        _le_tgt=$(readlink "$_le_f" 2>/dev/null || echo "")
+                        if [[ "$_le_tgt" == "${_le_prefix}"* ]]; then
+                            _le_rest="${_le_tgt#"$_le_prefix"}"
+                            if [ -n "$_le_rest" ] && [[ "$_le_rest" != */* ]] && [ "$_le_rest" != "." ] && [ "$_le_rest" != ".." ]; then
+                                ln -sfn "$_le_tgt" "$le_dir/live/$_le_dname/$_le_fn" 2>/dev/null || true
+                            fi
+                        fi
+                    elif [ -f "$_le_f" ]; then
+                        _le_mode=644
+                        case "$_le_fn" in privkey*.pem) _le_mode=600 ;; esac
+                        _backup_atomic_copy "$_le_f" "$le_dir/live/$_le_dname/$_le_fn" "$_le_mode" || true
+                    fi
+                done
+            done
+        fi
+        find "$le_dir/archive" "$le_dir/live" -type f -name 'privkey*.pem' -exec chmod 600 {} + 2>/dev/null || true
+        log_success "$(_t_or backup_restored_ssl 'SSL сертификаты восстановлены')"
+    elif [ -d "$backup_dir/certs" ] && [ ! -L "$backup_dir/certs" ]; then
+        local domain
+        domain=$(config_get domain 2>/dev/null)
+        case "$domain" in
+            ""|null|.|..|*/*|*\\*|*..*) domain="" ;;
+        esac
+        if [ -n "$domain" ]; then
+            local cert_dir="$le_dir/live/$domain" _cf _cfn _cmode
+            mkdir -p "$cert_dir"
+            for _cf in "$backup_dir/certs/"*; do
+                [ -f "$_cf" ] && [ ! -L "$_cf" ] || continue
+                _cfn=$(basename "$_cf")
+                _cmode=644
+                case "$_cfn" in privkey*.pem) _cmode=600 ;; esac
+                _backup_atomic_copy "$_cf" "$cert_dir/$_cfn" "$_cmode" || true
+            done
+            log_success "$(_t_or backup_restored_ssl 'SSL сертификаты восстановлены')"
+        fi
+    fi
+
+    # Восстанавливаем шаблон сайта (без симлинков до выдачи прав www-data)
+    if [ -d "$backup_dir/site" ] && [ ! -L "$backup_dir/site" ]; then
+        mkdir -p "$WEBSITE_ROOT"
+        cp -RP "$backup_dir/site/." "$WEBSITE_ROOT/"
+        find "$WEBSITE_ROOT" -type l -delete 2>/dev/null || true
+        find "$WEBSITE_ROOT" -type d -exec chmod 755 {} + 2>/dev/null || true
+        find "$WEBSITE_ROOT" -type f -exec chmod 644 {} + 2>/dev/null || true
+        chown -R www-data:www-data "$WEBSITE_ROOT" 2>/dev/null || true
+        log_success "$(_t_or backup_restored_site 'Шаблон сайта восстановлен')"
+    fi
+
+    # Восстанавливаем custom templates / statistics / shared-443
+    if [ -d "$backup_dir/custom_templates" ] && [ ! -L "$backup_dir/custom_templates" ]; then
+        mkdir -p "$GOTELEGRAM_DIR/custom_templates"
+        cp -RP "$backup_dir/custom_templates/." "$GOTELEGRAM_DIR/custom_templates/" 2>/dev/null
+        find "$GOTELEGRAM_DIR/custom_templates" -type l -delete 2>/dev/null || true
+        log_success "Пользовательские шаблоны восстановлены"
+    fi
+    # Старый каталог из архива не перетирает более новый каталог дистрибутива
+    if [ -f "$backup_dir/templates_catalog.json" ] && [ ! -L "$backup_dir/templates_catalog.json" ]; then
+        if [ ! -f "$GOTELEGRAM_DIR/templates_catalog.json" ] \
+           || [ "$backup_dir/templates_catalog.json" -nt "$GOTELEGRAM_DIR/templates_catalog.json" ]; then
+            _backup_atomic_copy "$backup_dir/templates_catalog.json" "$GOTELEGRAM_DIR/templates_catalog.json" 644 || true
+        fi
+    fi
+    if [ -f "$backup_dir/stats_history.csv" ]; then
+        _backup_atomic_copy "$backup_dir/stats_history.csv" "$GOTELEGRAM_DIR/stats_history.csv" 644 && \
+            log_success "История статистики восстановлена"
+    fi
+    if [ -f "$backup_dir/user_stats_history.csv" ]; then
+        _backup_atomic_copy "$backup_dir/user_stats_history.csv" "$GOTELEGRAM_DIR/user_stats_history.csv" 644 && \
+            log_success "История статистики пользователей восстановлена"
+    fi
+    if [ -f "$backup_dir/shared-443.json" ]; then
+        _backup_atomic_copy "$backup_dir/shared-443.json" "$GOTELEGRAM_DIR/shared-443.json" 600 || true
+    fi
+
+    # MEKO V2/V3/V4 состояние
+    if [ -d "$backup_dir/mekofix" ] && [ ! -L "$backup_dir/mekofix" ]; then
+        if [ -f "$backup_dir/mekofix/state.conf" ] && [ ! -L "$backup_dir/mekofix/state.conf" ]; then
+            _backup_atomic_copy "$backup_dir/mekofix/state.conf" "$_mf_dir/state.conf" 600 || true
+        fi
+        if [ -d "$backup_dir/mekofix/v4" ] && [ ! -L "$backup_dir/mekofix/v4" ]; then
+            local _v4f _v4_lua_restored=0
+            if [ -d "$backup_dir/mekofix/v4/etc" ] && [ ! -L "$backup_dir/mekofix/v4/etc" ]; then
+                for _v4f in state.conf mtproto.conf; do
+                    if [ -f "$backup_dir/mekofix/v4/etc/$_v4f" ] && [ ! -L "$backup_dir/mekofix/v4/etc/$_v4f" ]; then
+                        _backup_atomic_copy "$backup_dir/mekofix/v4/etc/$_v4f" "$_mf_dir/v4/etc/$_v4f" 600 || true
+                    fi
+                done
+            fi
+            if [ -d "$backup_dir/mekofix/v4/lua" ] && [ ! -L "$backup_dir/mekofix/v4/lua" ] \
+               && [ -f "$backup_dir/mekofix/v4/lua/mtproto.lua" ] && [ ! -L "$backup_dir/mekofix/v4/lua/mtproto.lua" ]; then
+                if _backup_atomic_copy "$backup_dir/mekofix/v4/lua/mtproto.lua" "$_mf_dir/v4/lua/mtproto.lua" 644; then
+                    _v4_lua_restored=1
+                fi
+            fi
+            # Legacy archive migration: older backups placed mtproto.lua under mekofix/v4/etc/
+            if [ "$_v4_lua_restored" = "0" ] \
+               && [ -d "$backup_dir/mekofix/v4/etc" ] && [ ! -L "$backup_dir/mekofix/v4/etc" ] \
+               && [ -f "$backup_dir/mekofix/v4/etc/mtproto.lua" ] && [ ! -L "$backup_dir/mekofix/v4/etc/mtproto.lua" ]; then
+                _backup_atomic_copy "$backup_dir/mekofix/v4/etc/mtproto.lua" "$_mf_dir/v4/lua/mtproto.lua" 644 || true
+            fi
+        fi
+        # Ensure traversal permissions for nfqws2 (--uid=65534:65534) under restore_backup's umask 077
+        local _mfd
+        for _mfd in "$_mf_dir" "$_mf_dir/v4" "$_mf_dir/v4/etc" "$_mf_dir/v4/lua"; do
+            if [ -n "$_mfd" ] && [ "$_mfd" != "/" ] && [ "$_mfd" != "." ] && [ -d "$_mfd" ] && [ ! -L "$_mfd" ]; then
+                chmod 755 "$_mfd" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    # WARP состояние (/opt/gotelegram-warp/*, 0600, бинарник wgcf не принимаем из бекапа)
+    if [ -d "$backup_dir/warp" ] && [ ! -L "$backup_dir/warp" ]; then
+        mkdir -p "$_warp_dir"
+        chmod 700 "$_warp_dir" 2>/dev/null || true
+        local _wf _wbn
+        for _wf in "$backup_dir/warp"/*; do
+            [ -f "$_wf" ] && [ ! -L "$_wf" ] || continue
+            _wbn=$(basename "$_wf")
+            [ "$_wbn" = "wgcf" ] && continue
+            _backup_atomic_copy "$_wf" "$_warp_dir/$_wbn" 600 || true
+        done
+    fi
+
+    # Восстанавливаем состояние бота (только данные: .env, строго 0600)
+    if [ -d "$backup_dir/bot" ] && [ ! -L "$backup_dir/bot" ]; then
+        mkdir -p "$BOT_DIR"
+        if [ -f "$backup_dir/bot/.env" ]; then
+            _backup_atomic_copy "$backup_dir/bot/.env" "$BOT_DIR/.env" 600 || true
+        fi
+        # i18n.py и lang/ из архива не берём: архив может быть «чужим» (та же модель угроз, что у tar выше), а бот перезапускается от root — их кладёт установщик из дистрибутива
+        log_success "Конфигурация Telegram-бота восстановлена"
+    fi
+
+    # Явная гарантия прав 0600 на все секреты
+    [ -f "$GOTELEGRAM_CONFIG" ] && chmod 600 "$GOTELEGRAM_CONFIG" 2>/dev/null || true
+    [ -f "$GOTELEGRAM_DIR/shared-443.json" ] && chmod 600 "$GOTELEGRAM_DIR/shared-443.json" 2>/dev/null || true
+    [ -f "$BOT_DIR/.env" ] && chmod 600 "$BOT_DIR/.env" 2>/dev/null || true
+    [ -f "$TELEMT_CONFIG" ] && chmod 600 "$TELEMT_CONFIG" 2>/dev/null || true
+    return 0
+}
+
+# Stop services only AFTER acquiring the config lock; if restore fails, bring
+# nginx and telemt back up so a failed restore does not leave the server down.
+_restore_stop_and_apply_locked() {
+    local backup_dir="$1"
+    stop_telemt 2>/dev/null || true
+    systemctl stop nginx 2>/dev/null || true
+    if ! _restore_backup_configs_locked "$backup_dir"; then
+        if command -v nginx &>/dev/null; then
+            systemctl start nginx 2>/dev/null || true
+        fi
+        if type is_telemt_installed &>/dev/null && is_telemt_installed; then
+            start_telemt 2>/dev/null || true
+        fi
+        return 1
+    fi
+    return 0
+}
+
+# Тело функции — подоболочка "( ... )": umask 077 действует на распаковку и все
+# временные файлы/секреты и не протекает наружу; trap убирает tmp_dir (включая
+# расшифрованный tar) на любом выходе/ошибке/отмене.
+restore_backup() (
+    umask 077
+
     local backup_file="$1"
     # ${2:-}/${3:-} обязательны: interactive_restore зовёт с одним аргументом, под set -u голый $2 ронял весь install.sh
     local password="${2:-}"
@@ -249,63 +561,68 @@ restore_backup() {
 
     # mktemp: фиксированный /tmp/gotelegram_restore_$$ предсказуем — локальный
     # юзер мог подложить симлинк и подставить root'у произвольный путь.
-    local tmp_dir
+    local tmp_dir extract_dir
     tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_restore.XXXXXXXX") || return 1
     chmod 700 "$tmp_dir" 2>/dev/null || true
+    trap '[ -n "${tmp_dir:-}" ] && rm -rf "$tmp_dir"' EXIT INT TERM HUP
+    extract_dir="${tmp_dir}/extract"
+    mkdir -p "$extract_dir"
 
-    # Расшифровываем если нужно
+    # Расшифровываем ВНУТРИ tmp_dir: любой выход/отмена/ошибка tar гарантированно удалит plaintext tar
     local tar_file=""
-    if echo "$backup_file" | grep -q '\.enc$'; then
+    if [[ "$backup_file" == *.enc ]]; then
         if [ -z "$password" ]; then
             echo -ne "  $(_t_or backup_enter_pass 'Введите пароль от бекапа'): "
             read -rs password
             echo ""
         fi
-        tar_file=$(mktemp "${TMPDIR:-/tmp}/gotelegram_restore.XXXXXXXX.tar.gz") || { rm -rf "$tmp_dir"; return 1; }
-        # Пароль — через файл (mktemp даёт 0600), не через argv: иначе он виден в ps всё время расшифровки
-        local pass_file
-        pass_file=$(mktemp "${tmp_dir}/.pass.XXXXXXXX") || { rm -rf "$tmp_dir"; rm -f "$tar_file"; return 1; }
+        tar_file="${tmp_dir}/decrypted.tar.gz"
+        local pass_file="${tmp_dir}/.pass"
         printf '%s' "$password" > "$pass_file"
-        openssl enc -aes-256-cbc -d -pbkdf2 -in "$backup_file" -out "$tar_file" -pass "file:${pass_file}" 2>/dev/null
-        if [ $? -ne 0 ]; then
+        chmod 600 "$pass_file" 2>/dev/null || true
+        if ! openssl enc -aes-256-cbc -d -pbkdf2 -in "$backup_file" -out "$tar_file" -pass "file:${pass_file}" 2>/dev/null; then
             log_error "$(_t_or backup_bad_pass 'Неверный пароль или повреждённый файл')"
-            rm -rf "$tmp_dir"; rm -f "$tar_file"
+            rm -f "$pass_file" "$tar_file"
             return 1
         fi
         rm -f "$pass_file"
+        chmod 600 "$tar_file" 2>/dev/null || true
     else
         tar_file="$backup_file"
     fi
 
-    # Распаковываем. Архив может быть присланным «чужим» бекапом, а разворачиваем
-    # мы его от root: --no-same-owner/--no-same-permissions не дают внести в
-    # систему setuid-root файлы и чужие владельцы.
-    tar xzf "$tar_file" -C "$tmp_dir" --no-same-owner --no-same-permissions 2>/dev/null
-    if [ $? -ne 0 ]; then
+    # Распаковываем под umask 077: --no-same-owner/--no-same-permissions не дают
+    # внести setuid-root файлы, а umask 077 не даёт секретам стать 0644.
+    if ! tar xzf "$tar_file" -C "$extract_dir" --no-same-owner --no-same-permissions 2>/dev/null; then
         log_error "$(_t_or backup_extract_err 'Ошибка распаковки архива')"
-        rm -rf "$tmp_dir"
         return 1
     fi
+    # Расшифрованный tar больше не нужен — удаляем сразу
+    [ "$tar_file" != "$backup_file" ] && rm -f "$tar_file"
 
     # Находим папку бекапа
     local backup_dir
-    backup_dir=$(find "$tmp_dir" -maxdepth 1 -type d -name "gotelegram_backup_*" | head -1)
-    [ -z "$backup_dir" ] && backup_dir="$tmp_dir"
+    backup_dir=$(find "$extract_dir" -maxdepth 1 -type d -name "gotelegram_backup_*" | head -1)
+    [ -z "$backup_dir" ] && backup_dir="$extract_dir"
 
     # Legacy bot backups before v2.5.0 stored absolute paths directly in tar:
     # opt/gotelegram/config.json and etc/telemt/config.toml.
-    if [ ! -f "$backup_dir/config.toml" ] && [ -f "$tmp_dir/etc/telemt/config.toml" ]; then
-        cp "$tmp_dir/etc/telemt/config.toml" "$backup_dir/config.toml" 2>/dev/null || true
+    if [ ! -f "$backup_dir/config.toml" ] \
+       && [ ! -L "$extract_dir/etc" ] && [ ! -L "$extract_dir/etc/telemt" ] \
+       && [ -f "$extract_dir/etc/telemt/config.toml" ] && [ ! -L "$extract_dir/etc/telemt/config.toml" ]; then
+        cp -P "$extract_dir/etc/telemt/config.toml" "$backup_dir/config.toml" 2>/dev/null || true
     fi
-    if [ ! -f "$backup_dir/gotelegram.json" ] && [ -f "$tmp_dir/opt/gotelegram/config.json" ]; then
-        cp "$tmp_dir/opt/gotelegram/config.json" "$backup_dir/gotelegram.json" 2>/dev/null || true
-    fi
-    if [ ! -f "$backup_dir/disabled_users.json" ] && [ -f "$tmp_dir/opt/gotelegram/disabled_users.json" ]; then
-        cp "$tmp_dir/opt/gotelegram/disabled_users.json" "$backup_dir/disabled_users.json" 2>/dev/null || true
+    if [ ! -L "$extract_dir/opt" ] && [ ! -L "$extract_dir/opt/gotelegram" ]; then
+        if [ ! -f "$backup_dir/gotelegram.json" ] && [ -f "$extract_dir/opt/gotelegram/config.json" ] && [ ! -L "$extract_dir/opt/gotelegram/config.json" ]; then
+            cp -P "$extract_dir/opt/gotelegram/config.json" "$backup_dir/gotelegram.json" 2>/dev/null || true
+        fi
+        if [ ! -f "$backup_dir/disabled_users.json" ] && [ -f "$extract_dir/opt/gotelegram/disabled_users.json" ] && [ ! -L "$extract_dir/opt/gotelegram/disabled_users.json" ]; then
+            cp -P "$extract_dir/opt/gotelegram/disabled_users.json" "$backup_dir/disabled_users.json" 2>/dev/null || true
+        fi
     fi
 
     # Проверяем метаданные
-    if [ -f "$backup_dir/metadata.json" ]; then
+    if [ -f "$backup_dir/metadata.json" ] && [ ! -L "$backup_dir/metadata.json" ]; then
         local bk_version bk_mode bk_ip bk_lang bk_date
         bk_version=$(jq -r '.gotelegram_version // "unknown"' "$backup_dir/metadata.json")
         bk_mode=$(jq -r '.mode // "unknown"' "$backup_dir/metadata.json")
@@ -320,118 +637,27 @@ restore_backup() {
     fi
 
     if [ "$assume_yes" != "yes" ] && ! confirm "$(_t_or backup_confirm_restore 'Восстановить конфигурацию? Текущие настройки будут перезаписаны.')"; then
-        rm -rf "$tmp_dir"
         return 0
     fi
 
-    # Останавливаем сервисы
-    stop_telemt 2>/dev/null
-    systemctl stop nginx 2>/dev/null
-
-    # Восстанавливаем telemt конфиг
-    if [ -f "$backup_dir/config.toml" ]; then
-        mkdir -p /etc/telemt
-        cp "$backup_dir/config.toml" "$TELEMT_CONFIG"
-        chmod 600 "$TELEMT_CONFIG"
-        log_success "$(_t_or backup_restored_telemt 'telemt конфиг восстановлен')"
+    # Acquire config lock BEFORE stopping services: lock timeout (rc 75) leaves
+    # live telemt/nginx untouched, and any restore error restarts them cleanly.
+    if type gt_with_config_lock >/dev/null 2>&1; then
+        gt_with_config_lock _restore_stop_and_apply_locked "$backup_dir" || return 1
+    else
+        _restore_stop_and_apply_locked "$backup_dir" || return 1
     fi
 
-    # Восстанавливаем goTelegram Pro конфиг
-    if [ -f "$backup_dir/gotelegram.json" ]; then
-        mkdir -p "$GOTELEGRAM_DIR"
-        cp "$backup_dir/gotelegram.json" "$GOTELEGRAM_CONFIG"
-        log_success "$(_t_or backup_restored_gotelegram 'GoTelegram конфиг восстановлен')"
-    fi
-    if [ -f "$backup_dir/disabled_users.json" ]; then
-        mkdir -p "$GOTELEGRAM_DIR"
-        cp "$backup_dir/disabled_users.json" "$GOTELEGRAM_DIR/disabled_users.json"
-        chmod 600 "$GOTELEGRAM_DIR/disabled_users.json" 2>/dev/null || true
-    fi
-    if [ -f "$backup_dir/backup_schedule.json" ]; then
-        mkdir -p "$GOTELEGRAM_DIR"
-        cp "$backup_dir/backup_schedule.json" "$GOTELEGRAM_DIR/backup_schedule.json" 2>/dev/null
-        chmod 600 "$GOTELEGRAM_DIR/backup_schedule.json" 2>/dev/null || true
-        if command -v jq >/dev/null 2>&1; then
-            local restored_schedule
-            restored_schedule=$(jq -r '.frequency // "off"' "$GOTELEGRAM_DIR/backup_schedule.json" 2>/dev/null || echo "off")
-            case "$restored_schedule" in
-                off|daily|weekly|monthly) set_backup_schedule "$restored_schedule" >/dev/null 2>&1 || true ;;
-            esac
-        fi
-    fi
-
-    # Восстанавливаем language marker (i18n)
-    if [ -f "$backup_dir/.language" ]; then
-        mkdir -p "$GOTELEGRAM_DIR"
-        cp "$backup_dir/.language" "$GOTELEGRAM_DIR/.language"
-        log_success "$(_t_or backup_restored_lang 'Язык интерфейса восстановлен')"
-    fi
-
-    # Восстанавливаем nginx конфиг
-    if [ -f "$backup_dir/nginx.conf" ]; then
-        mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
-        cp "$backup_dir/nginx.conf" "$NGINX_SITE_CONF"
-        ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
-        log_success "$(_t_or backup_restored_nginx 'nginx конфиг восстановлен')"
-    fi
-
-    # Восстанавливаем SSL / Let's Encrypt structure
-    if [ -d "$backup_dir/letsencrypt" ]; then
-        mkdir -p /etc/letsencrypt/live /etc/letsencrypt/archive /etc/letsencrypt/renewal
-        [ -d "$backup_dir/letsencrypt/live" ] && cp -a "$backup_dir/letsencrypt/live/." /etc/letsencrypt/live/ 2>/dev/null
-        [ -d "$backup_dir/letsencrypt/archive" ] && cp -a "$backup_dir/letsencrypt/archive/." /etc/letsencrypt/archive/ 2>/dev/null
-        [ -d "$backup_dir/letsencrypt/renewal" ] && cp -a "$backup_dir/letsencrypt/renewal/." /etc/letsencrypt/renewal/ 2>/dev/null
-        log_success "$(_t_or backup_restored_ssl 'SSL сертификаты восстановлены')"
-    elif [ -d "$backup_dir/certs" ]; then
-        local domain
-        domain=$(config_get domain 2>/dev/null)
-        if [ -n "$domain" ]; then
-            local cert_dir="/etc/letsencrypt/live/$domain"
-            mkdir -p "$cert_dir"
-            cp "$backup_dir/certs/"* "$cert_dir/" 2>/dev/null
-            log_success "$(_t_or backup_restored_ssl 'SSL сертификаты восстановлены')"
-        fi
-    fi
-
-    # Восстанавливаем шаблон сайта
-    if [ -d "$backup_dir/site" ]; then
-        mkdir -p "$WEBSITE_ROOT"
-        cp -a "$backup_dir/site/." "$WEBSITE_ROOT/"
-        chown -R www-data:www-data "$WEBSITE_ROOT" 2>/dev/null
-        log_success "$(_t_or backup_restored_site 'Шаблон сайта восстановлен')"
-    fi
-
-    # Восстанавливаем custom templates/catalog/statistics
-    if [ -d "$backup_dir/custom_templates" ]; then
-        mkdir -p "$GOTELEGRAM_DIR/custom_templates"
-        cp -a "$backup_dir/custom_templates/." "$GOTELEGRAM_DIR/custom_templates/" 2>/dev/null
-        log_success "Пользовательские шаблоны восстановлены"
-    fi
-    if [ -f "$backup_dir/templates_catalog.json" ]; then
-        cp "$backup_dir/templates_catalog.json" "$GOTELEGRAM_DIR/templates_catalog.json" 2>/dev/null
-    fi
-    if [ -f "$backup_dir/stats_history.csv" ]; then
-        cp "$backup_dir/stats_history.csv" "$GOTELEGRAM_DIR/stats_history.csv" 2>/dev/null
-        log_success "История статистики восстановлена"
-    fi
-    if [ -f "$backup_dir/user_stats_history.csv" ]; then
-        cp "$backup_dir/user_stats_history.csv" "$GOTELEGRAM_DIR/user_stats_history.csv" 2>/dev/null
-        log_success "История статистики пользователей восстановлена"
-    fi
-    if [ -f "$backup_dir/shared-443.json" ]; then
-        cp "$backup_dir/shared-443.json" "$GOTELEGRAM_DIR/shared-443.json" 2>/dev/null
-    fi
-
-    # Восстанавливаем состояние бота (только данные: .env)
-    if [ -d "$backup_dir/bot" ]; then
-        mkdir -p "$BOT_DIR"
-        [ -f "$backup_dir/bot/.env" ] && cp "$backup_dir/bot/.env" "$BOT_DIR/.env" 2>/dev/null && chmod 600 "$BOT_DIR/.env"
-        # i18n.py и lang/ из архива не берём: архив может быть «чужим» (та же модель угроз, что у tar выше), а бот перезапускается от root — их кладёт установщик из дистрибутива
-        log_success "Конфигурация Telegram-бота восстановлена"
+    if [ -f "$GOTELEGRAM_DIR/backup_schedule.json" ] && command -v jq >/dev/null 2>&1; then
+        local restored_schedule
+        restored_schedule=$(jq -r '.frequency // "off"' "$GOTELEGRAM_DIR/backup_schedule.json" 2>/dev/null || echo "off")
+        case "$restored_schedule" in
+            off|daily|weekly|monthly) set_backup_schedule "$restored_schedule" >/dev/null 2>&1 || true ;;
+        esac
     fi
 
     # Код web-админки (server.py, static) из архива не восстанавливаем: подменённый server.py из «чужого» бекапа исполнился бы от root после рестарта — код только из дистрибутива
-    if [ -d "$backup_dir/admin_web" ]; then
+    if [ -d "$backup_dir/admin_web" ] && [ ! -L "$backup_dir/admin_web" ]; then
         rm -f "$ADMIN_WEB_DIR/token" 2>/dev/null || true
         if type install_admin_web &>/dev/null; then
             install_admin_web || log_warning "Не удалось переустановить web-админку из дистрибутива"
@@ -440,25 +666,59 @@ restore_backup() {
         fi
     fi
 
-    # Запускаем сервисы
+    # Запускаем сервисы: сначала nginx (чтобы stream-диспетчер :443 / mask :8443 были готовы ДО telemt)
+    if command -v nginx &>/dev/null; then
+        if nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx 2>/dev/null || systemctl start nginx 2>/dev/null || true
+        else
+            systemctl start nginx 2>/dev/null || true
+        fi
+    fi
     if is_telemt_installed && [ ! -f "/etc/systemd/system/${TELEMT_SERVICE}.service" ]; then
         install_telemt_service
     fi
     if is_telemt_installed; then
         start_telemt
     fi
-    command -v nginx &>/dev/null && systemctl start nginx 2>/dev/null
+
+    # Reconcile MEKO V4 after restore (outside _restore_backup_configs_locked to preserve lock order)
+    if type config_get >/dev/null 2>&1 && [ "$(config_get mekofix 2>/dev/null || echo "")" = "v4" ] \
+       && type v4_is_installed >/dev/null 2>&1; then
+        V4_ROOT="${V4_ROOT:-${MEKOFIX_DIR:-/opt/gotelegram-mekofix}/v4}"
+        if v4_is_installed; then
+            local _r_v4_was_active=0 _r_v4_port="" _r_v4_apply_ok=0
+            type v4_is_active >/dev/null 2>&1 && v4_is_active 2>/dev/null && _r_v4_was_active=1
+            type _v4_state_reset >/dev/null 2>&1 && _v4_state_reset
+            type _v4_state_load >/dev/null 2>&1 && _v4_state_load
+            _r_v4_port="${V4_PORT:-$(config_get port 2>/dev/null || echo 443)}"
+            [[ "$_r_v4_port" =~ ^[0-9]+$ ]] || _r_v4_port=443
+            if type _v4_with_lock >/dev/null 2>&1 && type _v4_apply_config_change >/dev/null 2>&1; then
+                if _v4_with_lock _v4_apply_config_change "$_r_v4_port" >/dev/null 2>&1; then
+                    _r_v4_apply_ok=1
+                else
+                    log_warning "Не удалось применить восстановленные настройки MEKO V4"
+                fi
+            fi
+            if [ "$_r_v4_apply_ok" = "1" ] && [ "$_r_v4_was_active" = "0" ] && type v4_start >/dev/null 2>&1; then
+                v4_start >/dev/null 2>&1 \
+                    || log_warning "Не удалось запустить MEKO V4 после восстановления бекапа"
+            fi
+        else
+            log_warning "В бекапе включён MEKO V4, но бинарь nfqws2 ещё не установлен на этом сервере — включите V4 в меню или Telegram-боте."
+        fi
+    fi
+
+    # Очищаем tmp_dir ДО рестарта gotelegram-admin, чтобы при завершении cgroup не утечь в /tmp
+    rm -rf "$tmp_dir"
+    tmp_dir=""
+
     systemctl restart gotelegram-bot 2>/dev/null || true
     systemctl restart gotelegram-admin 2>/dev/null || true
-
-    # Очистка
-    rm -rf "$tmp_dir"
-    [ "$tar_file" != "$backup_file" ] && rm -f "$tar_file"
 
     log_success "$(_t_or backup_restore_done 'Восстановление завершено!')"
     show_proxy_info
     return 0
-}
+)
 
 # ── Список бекапов ───────────────────────────────────────────────────────────
 list_backups() {

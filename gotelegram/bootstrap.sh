@@ -39,7 +39,7 @@ fi
 for cmd in curl jq; do
     if ! command -v "$cmd" &>/dev/null; then
         echo -e "  ${CYAN}↻${NC} Установка $cmd..."
-        apt-get update -qq && apt-get install -y -qq "$cmd" >/dev/null 2>&1
+        apt-get -o DPkg::Lock::Timeout=120 update -qq && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y -qq "$cmd" >/dev/null 2>&1
     fi
 done
 

@@ -744,7 +744,8 @@ class MeInitShared443AndMekoV4FixesTests(unittest.TestCase):
             ipt_part = out.split("===IPT===")[1]
             self.assertEqual(nft_part.count('oifname "lo" return'), 3, nft_part)
             self.assertEqual(nft_part.count('iifname "lo" return'), 1, nft_part)
-            self.assertIn("iptables -t raw -A OUTPUT ! -o lo -p tcp --dport 443", ipt_part)
+            self.assertIn("iptables -t raw -A OUTPUT -p tcp --dport 443 -j GT_MEKOFIX_V4_RAW", ipt_part)
+            self.assertIn("iptables -t mangle -A OUTPUT ! -o lo -p tcp --dport 443", ipt_part)
             self.assertIn("iptables -t mangle -A PREROUTING ! -i lo -p tcp --dport 443", ipt_part)
             self.assertIn("iptables -t mangle -A POSTROUTING ! -o lo -p tcp --sport 443", ipt_part)
 
@@ -1634,6 +1635,1172 @@ class TestZapret2V4Experimental(unittest.TestCase):
                 if forbidden.search(line):
                     hits.append(f"{path.name}:{lineno}: {line.strip()[:120]}")
         self.assertEqual(hits, [], "\n".join(hits))
+
+
+class TestWave1NetFixes(unittest.TestCase):
+    def test_v4_iptables_transit_guards_connbytes_and_ios_exclude(self):
+        with tempfile.TemporaryDirectory() as td:
+            v4_root = Path(td) / "v4"
+            res = run_bash(textwrap.dedent(f"""\
+                export V4_ROOT="{v4_root}" V4_BACKEND="iptables" V4_QNUM="215"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                v4_profile_set v3 exclude on >/dev/null
+                _v4_paths; _v4_state_load
+                _v4_write_rules_script 443
+                echo "===IPT==="
+                "$V4_RULES" show
+                echo "===NFT==="
+                V4_BACKEND="nft" _v4_write_rules_script 443
+                "$V4_RULES" show
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            ipt_out, nft_out = res.stdout.split("===NFT===", 1)
+            # W1-NET-03: transit guards + v3 PKT_LIMIT connbytes + iOS exclude parity in iptables
+            self.assertIn("iptables -t mangle -A GT_MEKOFIX_V4_PRE -m addrtype ! --dst-type LOCAL -j RETURN", ipt_out)
+            self.assertIn("iptables -t mangle -A GT_MEKOFIX_V4_POST -m addrtype ! --src-type LOCAL -j RETURN", ipt_out)
+            self.assertIn("-m connbytes --connbytes 41: --connbytes-dir original --connbytes-mode packets -j RETURN", ipt_out)
+            self.assertIn("-m connbytes --connbytes 41: --connbytes-dir reply --connbytes-mode packets -j RETURN", ipt_out)
+            self.assertIn("-m u32 --u32 32&0x000FFFFF=0x0002FFFF", ipt_out)
+            self.assertIn("-m connmark --mark 0x00080000/0x00080000 -j RETURN", ipt_out)
+            # W1-NET-19: masked nftables fwmark/ct mark operations (no raw clobber/exact compare)
+            self.assertIn("meta mark and 0x40040000 == 0x40040000 tcp sport", nft_out)
+            self.assertIn("ct mark set ct mark or 0x00040000", nft_out)
+            self.assertIn("ct mark and 0x00040000 == 0x00040000", nft_out)
+            self.assertIn("ct mark set ct mark or 0x00080000", nft_out)
+            self.assertIn("ct mark and 0x00080000 == 0x00080000", nft_out)
+
+    def test_template_symlink_blocking_and_nginx_disable_symlinks(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            git_log = tmp / "git.log"
+            (bin_dir / "git").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                printf 'PROMPT=%s ARGS=%s\\n' "${{GIT_TERMINAL_PROMPT:-}}" "$*" >> "{git_log}"
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "git").chmod(0o755)
+
+            # Prepare a directory with a symlinked home.html -> secret and a regular template with a symlinked leak
+            secret_f = tmp / "secret.txt"
+            secret_f.write_text("TOP_SECRET", encoding="utf-8")
+            sym_repo = tmp / "sym_repo"; sym_repo.mkdir()
+            (sym_repo / "home.html").symlink_to(secret_f)
+
+            cache_parent = tmp / "gotelegram_templates.abcd1234"
+            tpl_dir = cache_parent / "tpl1"
+            tpl_dir.mkdir(parents=True)
+            (tpl_dir / "index.html").write_text("<html><body>hello site</body></html>", encoding="utf-8")
+            (tpl_dir / "leak.txt").symlink_to(secret_f)
+            (tpl_dir / ".custom_git_source").write_text("https://example.com/repo.git\n", encoding="utf-8")
+
+            web_root = tmp / "www_root"
+            ng_site = tmp / "site.conf"
+            ng_link = tmp / "site.link"
+            gt_cfg = tmp / "config.json"
+            gt_cfg.write_text(json.dumps({"mode": "pro", "domain": "example.com", "miniapp_path": "valid_app-01"}), encoding="utf-8")
+            tcfg = tmp / "telemt.toml"
+            tcfg.write_text('[[server.listeners]]\ntransport = "web"\n', encoding="utf-8")
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export WEBSITE_ROOT="{web_root}"
+                export NGINX_SITE_CONF="{ng_site}"
+                export NGINX_SITE_LINK="{ng_link}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{tcfg}"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'templates_catalog.sh'}"
+                source "{ROOT / 'lib' / 'website.sh'}"
+                _tpl_git_clone "https://example.com/repo.git" "{tmp}/dest" || true
+                if _tpl_pick_index_dir "{sym_repo}" >/dev/null 2>&1; then
+                    echo "SYMLINK_PICKED_BAD"
+                    exit 1
+                fi
+                echo "SYMLINK_HOME_BLOCKED=OK"
+                if _tpl_sparse_path_ok "../etc" || _tpl_sparse_path_ok "-flag"; then
+                    echo "SPARSE_BAD"
+                    exit 1
+                fi
+                echo "SPARSE_GUARD=OK"
+                if get_template_info "definitely_missing_tpl_id_xyz" >/dev/null 2>&1; then
+                    echo "MISSING_TPL_BAD"
+                    exit 1
+                fi
+                echo "MISSING_TPL_RC=OK"
+                deploy_template_to_nginx "{tpl_dir}" "tpl1"
+                generate_nginx_config "example.com" 8443
+                echo "SITE_GEN=OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SYMLINK_HOME_BLOCKED=OK", res.stdout)
+            self.assertIn("SPARSE_GUARD=OK", res.stdout)
+            self.assertIn("MISSING_TPL_RC=OK", res.stdout)
+            self.assertFalse((sym_repo / "index.html").exists())
+            # Git hardening flags + GIT_TERMINAL_PROMPT=0
+            glog = git_log.read_text(encoding="utf-8")
+            self.assertIn("PROMPT=0", glog)
+            self.assertIn("-c core.symlinks=false", glog)
+            self.assertIn("-c core.hooksPath=/dev/null", glog)
+            self.assertIn("-c core.fsmonitor=false", glog)
+            # Symlink stripped on deploy and cache dir cleaned up on process exit
+            self.assertTrue((web_root / "index.html").is_file())
+            self.assertFalse((web_root / "leak.txt").exists() or (web_root / "leak.txt").is_symlink())
+            self.assertFalse(cache_parent.exists())
+            # disable_symlinks on; and 600s outer timeout when web_on=1/front=0 (W1-NET-02, W1-NET-08)
+            conf_txt = ng_site.read_text(encoding="utf-8")
+            self.assertIn("disable_symlinks on;", conf_txt)
+            self.assertIn("proxy_read_timeout 600s;", conf_txt)
+            self.assertIn("proxy_send_timeout 600s;", conf_txt)
+
+    def test_nginx_map_bucket_dedup_miniapp_validation_and_web_sync(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            stream_dir = tmp / "stream-conf.d"; stream_dir.mkdir()
+            ng_main = tmp / "nginx.conf"
+            ng_main.write_text(textwrap.dedent(f"""\
+                worker_processes auto;
+                events {{ worker_connections 16384; }}
+                stream {{
+                    map_hash_bucket_size 64;
+                    include {stream_dir}/*.conf;
+                }}
+            """), encoding="utf-8")
+            stream_conf = stream_dir / "gotelegram-web-front.conf"
+            s443_conf = stream_dir / "gotelegram-shared443.conf"
+            ng_site = tmp / "site.conf"
+            ng_link = tmp / "site.link"
+            gt_cfg = tmp / "config.json"
+            gt_cfg.write_text(json.dumps({
+                "mode": "pro",
+                "domain": "example.com",
+                "miniapp_path": "evil; return 200 pwned; #",
+            }), encoding="utf-8")
+
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            calls_log = tmp / "calls.log"
+            (bin_dir / "nginx").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "nginx $*" >> "{calls_log}"
+                if [ "${{1:-}}" = "-t" ]; then exit 1; fi
+                echo "nginx version: nginx/1.24.0 --with-stream" >&2
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "nginx").chmod(0o755)
+            (bin_dir / "systemctl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "systemctl $*" >> "{calls_log}"
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            (bin_dir / "ss").write_text('#!/usr/bin/env bash\necho "LISTEN 0 128 0.0.0.0:443 0.0.0.0:* users:((\\"telemt\\",pid=1,fd=3))"\n', encoding="utf-8")
+            (bin_dir / "ss").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export NGINX_MAIN_CONF="{ng_main}"
+                export WEB_FRONT_STREAM_CONF="{stream_conf}"
+                export SHARED443_STREAM_CONF="{s443_conf}"
+                export NGINX_SITE_CONF="{ng_site}"
+                export NGINX_SITE_LINK="{ng_link}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export TELEMT_CONFIG="{tmp}/empty.toml"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                source "{ROOT / 'lib' / 'website.sh'}"
+                shared443_install_stream_module() {{ return 0; }}
+                # W1-NET-04: existing smaller map_hash_bucket_size 64 in nginx.conf must NOT emit duplicate in stream_conf
+                web_front_write_stream_config "web.example.com"
+                # W1-NET-06: invalid miniapp_path must be rejected/omitted; invalid domain rejected
+                generate_nginx_config "example.com" 8443
+                if generate_nginx_config "bad domain; #" 8443 >/dev/null 2>&1; then
+                    echo "BAD_DOM_ACCEPTED"; exit 1
+                fi
+                echo "BAD_DOM_REJECTED=OK"
+                # W1-NET-06 shared443 validation
+                if shared443_write_stream_config "example.com" "bad;domain" "127.0.0.1:8443" >/dev/null 2>&1; then
+                    echo "BAD_S443_ACCEPTED"; exit 1
+                fi
+                echo "BAD_S443_REJECTED=OK"
+                # W1-NET-05: web_front_sync_before_restart must run nginx -t BEFORE stopping telemt & remove newly written stream conf on fail
+                rm -f "{stream_conf}"
+                web_front_in_core() {{ return 0; }}
+                web_vhost_host() {{ echo "web.example.com"; }}
+                _web_front_nginx_on_443() {{ return 1; }}
+                if web_front_sync_before_restart; then
+                    echo "SYNC_SHOULD_FAIL"; exit 1
+                fi
+                echo "SYNC_FAIL_OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("BAD_DOM_REJECTED=OK", res.stdout)
+            self.assertIn("BAD_S443_REJECTED=OK", res.stdout)
+            self.assertIn("SYNC_FAIL_OK", res.stdout)
+            # map_hash_bucket_size bumped in nginx.conf (count=1) and NOT duplicated in stream_conf
+            ng_txt = ng_main.read_text(encoding="utf-8")
+            self.assertEqual(ng_txt.count("map_hash_bucket_size"), 1, ng_txt)
+            self.assertIn("map_hash_bucket_size 128;", ng_txt)
+            # Newly created stream_conf was cleaned up on nginx -t failure, and telemt was NEVER stopped!
+            self.assertFalse(stream_conf.exists())
+            self.assertNotIn("systemctl stop", calls_log.read_text(encoding="utf-8"))
+            # Injected miniapp_path must NOT appear in nginx site conf
+            site_txt = ng_site.read_text(encoding="utf-8")
+            self.assertNotIn("pwned", site_txt)
+            self.assertNotIn("MINIAPP_LOCATION_PLACEHOLDER", site_txt)
+
+    def test_v4_ssh_extra_ports_range_and_v3_autotune_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            v4_root = tmp / "v4"
+            (v4_root / "etc").mkdir(parents=True)
+            (v4_root / "bin").mkdir(parents=True)
+            (v4_root / "lua").mkdir(parents=True)
+            (v4_root / "bin" / "nfqws2").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (v4_root / "bin" / "nfqws2").chmod(0o755)
+            (v4_root / "etc" / "mtproto.conf").write_text("--qnum=201\n", encoding="utf-8")
+            (v4_root / "lua" / "mtproto.lua").write_text("-- lua\n", encoding="utf-8")
+            (v4_root / "etc" / "state.conf").write_text(textwrap.dedent("""\
+                V4_PORT='443'
+                V4_EXTRA_PORTS=''
+                V4_MODULE_VERSION='1.0'
+            """), encoding="utf-8")
+
+            mf_dir = tmp / "mf"; mf_dir.mkdir()
+            mf_state = mf_dir / "state.conf"
+            mf_state.write_text("version=v3\nbackend=nft\nports=443\nprofile=auto\nburst=25\nrate=54/minute\nnolimit=0\n", encoding="utf-8")
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            (bin_dir / "nft").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                if [ "${1:-}" = "list" ]; then
+                    cat <<'NFT'
+                table inet gotelegram_mekofix {
+                  chain input {
+                    counter packets 100 comment "trusted_nolimit"
+                    counter packets 50 comment "other_limited"
+                    counter packets 9000 comment "other_reject"
+                  }
+                }
+                NFT
+                fi
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "nft").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export V4_ROOT="{v4_root}"
+                export MEKOFIX_DIR="{mf_dir}"
+                export MEKOFIX_STATE="{mf_state}"
+                export MEKOFIX_RULES="{mf_dir}/rules.sh"
+                export MEKOFIX_LOG="{mf_dir}/mf.log"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                source "{ROOT / 'lib' / 'mekofix.sh'}"
+                _v4_ssh_ports() {{ echo "22 2222"; }}
+                _v4_require_root() {{ return 0; }}
+                # W1-NET-23: legacy 1.0 state without V4_PROFILE must load V4_PROFILE=v1 and allow clearing V4_EXTRA_PORTS
+                V4_EXTRA_PORTS="8443"
+                _v4_state_load
+                echo "LEGACY_PROF=$V4_PROFILE"
+                echo "CLEARED_EXTRA=[$V4_EXTRA_PORTS]"
+                # W1-NET-09: V4_EXTRA_PORTS range covering SSH port must be rejected by v4_install
+                if V4_EXTRA_PORTS="1-1024" v4_install 443 >/dev/null 2>&1; then echo "RANGE_BAD"; exit 1; fi
+                if V4_EXTRA_PORTS="8443,2222" v4_install 443 >/dev/null 2>&1; then echo "PORT_BAD"; exit 1; fi
+                if v4_upgrade_if_needed 22 >/dev/null 2>&1; then echo "UPG_SSH_BAD"; exit 1; fi
+                echo "SSH_RANGE_GUARD=OK"
+                # W1-NET-12: mekofix_autotune cap must be anchored to MEKOFIX_BASE_BURST (not unbounded 2*burst)
+                mekofix_autotune
+                mekofix_autotune
+                mekofix_autotune
+                echo "FINAL_BURST=$(mekofix_state_get burst)"
+                # W1-NET-13: mekofix_is_active detects live nft table even when rules.sh is absent
+                rm -f "$MEKOFIX_RULES"
+                mekofix_is_active && echo "LIVE_NFT_ACTIVE=OK"
+                # W1-NET-23: mekofix_apply rejects shell injection in ports
+                if mekofix_apply v3 "443;id" nft >/dev/null 2>&1; then echo "BAD_PORTS_ACCEPTED"; exit 1; fi
+                echo "PORTS_GUARD=OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("LEGACY_PROF=v1", res.stdout)
+            self.assertIn("CLEARED_EXTRA=[]", res.stdout)
+            self.assertIn("SSH_RANGE_GUARD=OK", res.stdout)
+            self.assertIn("FINAL_BURST=30", res.stdout)
+            self.assertIn("LIVE_NFT_ACTIVE=OK", res.stdout)
+            self.assertIn("PORTS_GUARD=OK", res.stdout)
+
+    def test_logbudget_glob_safety_atop_trim_and_journald_rc(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cwd_dir = tmp / "cwd"; cwd_dir.mkdir()
+            (cwd_dir / "gotelegram-bot").write_text("x", encoding="utf-8")
+            (cwd_dir / "access.log.1").write_text("x", encoding="utf-8")
+
+            atop_dir = tmp / "atop"; atop_dir.mkdir()
+            old_atop = atop_dir / "atop_20250101"
+            old_atop.write_bytes(b"A" * 5000)
+            today_str = subprocess.check_output(["date", "+%Y%m%d"], text=True).strip()
+            today_atop = atop_dir / f"atop_{today_str}"
+            today_atop.write_bytes(b"B" * 5000)
+
+            res = run_bash(textwrap.dedent(f"""\
+                cd "{cwd_dir}"
+                source "{ROOT / 'lib' / 'logbudget.sh'}"
+                _logb_set_name_args "gotelegram* access.log*"
+                printf 'ARGS=%s\\n' "${{_LOGB_NAME_ARGS[*]}}"
+                # Budget 6000 bytes: must delete old atop_20250101 while keeping today's active atop file
+                _logb_trim_dir "{atop_dir}" "" 6000
+                [ ! -f "{old_atop}" ] && echo "OLD_ATOP_TRIMMED=OK"
+                [ -f "{today_atop}" ] && echo "TODAY_ATOP_KEPT=OK"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("ARGS=( -name gotelegram* -o -name access.log* )", res.stdout)
+            self.assertIn("OLD_ATOP_TRIMMED=OK", res.stdout)
+            self.assertIn("TODAY_ATOP_KEPT=OK", res.stdout)
+
+    def test_stats_history_preservation_anchored_dpt_and_edgeips_cgnat(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            stats_dir = tmp / "run_gt"; stats_dir.mkdir()
+            opt_dir = tmp / "opt"; opt_dir.mkdir()
+            hist = opt_dir / "stats_history.csv"
+            orig_csv = "epoch,proxy_bytes,site_bytes\n1700000000,1000,200\n1700000060,2500,500\n"
+            hist.write_text(orig_csv, encoding="utf-8")
+            cfg = opt_dir / "config.json"
+            cfg.write_text(json.dumps({"port": 443, "stats_enabled": True}), encoding="utf-8")
+
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            ip_bin_dir = tmp / "ip_bin"; ip_bin_dir.mkdir()
+            # Failing sort simulates OOM / disk full during cleanup
+            (bin_dir / "sort").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            (bin_dir / "sort").chmod(0o755)
+            # Mock iptables with dpt:4430 listed BEFORE dpt:443 to test prefix-collision anchoring
+            (bin_dir / "iptables").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                if [ "${1:-}" = "-L" ]; then
+                    cat <<'IPT'
+                Chain GOTELEGRAM_STATS (1 references)
+                    pkts      bytes target     prot opt in     out     source               destination
+                     999     999999            tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:4430
+                      42      12345            tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:443
+                       7        777            tcp  --  lo     *       0.0.0.0/0            0.0.0.0/0            tcp dpt:8443
+                IPT
+                fi
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "iptables").chmod(0o755)
+            (ip_bin_dir / "ip").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                cat <<'IPOUT'
+                2: eth0    inet 203.0.113.10/24 scope global eth0
+                3: tailscale0    inet 100.64.0.1/32 scope global tailscale0
+                4: wg1    inet 100.127.255.254/32 scope global wg1
+                5: eth1    inet 100.63.0.1/24 scope global eth1
+                6: eth2    inet 100.128.0.1/24 scope global eth2
+                IPOUT
+            """), encoding="utf-8")
+            (ip_bin_dir / "ip").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export STATS_DIR="{stats_dir}"
+                export HISTORY_FILE="{hist}"
+                export USER_HISTORY_FILE="{opt_dir}/user_stats_history.csv"
+                export CURRENT_SNAPSHOT="{stats_dir}/stats_current.json"
+                export CONFIG_FILE="{cfg}"
+                export TELEMT_CONFIG_FILE="{opt_dir}/telemt.toml"
+                export STATS_CLEANUP_STAMP="{stats_dir}/cleanup.stamp"
+                source "{ROOT / 'lib' / 'stats.sh'}"
+                # W1-NET-17: cleanup failure must NOT wipe HISTORY_FILE
+                if stats_cleanup_history; then echo "CLEANUP_UNEXPECTED_OK"; exit 1; fi
+                echo "CLEANUP_FAILED_SAFELY=OK"
+                # W1-NET-18: dpt:443 must NOT match dpt:4430
+                stats_collect
+                # W1-NET-24: show_traffic_stats must restore previous INT trap
+                trap 'echo CALLER_INT_TRAP' INT
+                show_traffic_stats 2>/dev/null
+                trap -p INT
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("CLEANUP_FAILED_SAFELY=OK", res.stdout)
+            self.assertIn("CALLER_INT_TRAP", res.stdout)
+            # History CSV must remain completely intact (not overwritten with 0 bytes)
+            self.assertTrue(hist.read_text(encoding="utf-8").startswith(orig_csv))
+            cur = json.loads((stats_dir / "stats_current.json").read_text(encoding="utf-8"))
+            self.assertEqual(cur["proxy_bytes"], 12345)
+            self.assertEqual(cur["proxy_pkts"], 42)
+            self.assertEqual(cur["site_bytes"], 777)
+
+            # W1-NET-18: edgeips_list excludes CGNAT 100.64.0.0/10 but keeps 100.63/100.128/public
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{ip_bin_dir}:$PATH"
+                source "{ROOT / 'lib' / 'edgeips.sh'}"
+                edgeips_list
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            ips = res2.stdout.splitlines()
+            self.assertIn("203.0.113.10", ips)
+            self.assertIn("100.63.0.1", ips)
+            self.assertIn("100.128.0.1", ips)
+            self.assertNotIn("100.64.0.1", ips)
+            self.assertNotIn("100.127.255.254", ips)
+
+    def test_warp_probe_failopen_recovery_foreign_table_and_clean_stdout(self):
+        import socket
+        import threading
+
+        # 1) Live server: accepts, reads 1 byte, replies/closes immediately -> probe MUST succeed (rc=0)
+        live_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        live_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        live_sock.bind(("127.0.0.1", 0))
+        live_sock.listen(5)
+        live_port = live_sock.getsockname()[1]
+
+        # 2) Blackhole server (simulates Cloudflare edge fake-handshake): accepts TCP connect, never replies -> MUST fail (rc=1)
+        bh_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        bh_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bh_sock.bind(("127.0.0.1", 0))
+        bh_sock.listen(5)
+        bh_port = bh_sock.getsockname()[1]
+
+        stop_ev = threading.Event()
+        held_conns = []
+
+        def serve_live():
+            live_sock.settimeout(0.2)
+            while not stop_ev.is_set():
+                try:
+                    c, _ = live_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    c.settimeout(1.0)
+                    c.recv(16)
+                    c.sendall(b"X")
+                except OSError:
+                    pass
+                finally:
+                    c.close()
+
+        def serve_bh():
+            bh_sock.settimeout(0.2)
+            while not stop_ev.is_set():
+                try:
+                    c, _ = bh_sock.accept()
+                    held_conns.append(c)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+
+        t1 = threading.Thread(target=serve_live, daemon=True)
+        t2 = threading.Thread(target=serve_bh, daemon=True)
+        t1.start(); t2.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                cfg = tmp / "config.json"
+                cfg.write_text(json.dumps({"warp_egress": "on", "warp_tier": "free"}), encoding="utf-8")
+                tcfg = tmp / "telemt.toml"
+                tcfg.write_text("use_middle_proxy = true\n", encoding="utf-8")
+                ip_log = tmp / "ip.log"
+                bin_dir = tmp / "bin"; bin_dir.mkdir()
+                # Mock `ip`: table 7788 holds a FOREIGN route on dev eth0
+                (bin_dir / "ip").write_text(textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    echo "$*" >> "{ip_log}"
+                    if [ "${{1:-}}" = "route" ] && [ "${{2:-}}" = "show" ]; then
+                        echo "default via 10.0.0.1 dev eth0"
+                        exit 0
+                    fi
+                    if [ "${{1:-}}" = "rule" ] && [ "${{2:-}}" = "list" ]; then
+                        exit 0
+                    fi
+                    exit 0
+                """), encoding="utf-8")
+                (bin_dir / "ip").chmod(0o755)
+                (bin_dir / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                (bin_dir / "systemctl").chmod(0o755)
+
+                res = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export GOTELEGRAM_DIR="{tmp}"
+                    export GOTELEGRAM_CONFIG="{cfg}"
+                    export TELEMT_CONFIG="{tcfg}"
+                    export WARP_LOG="{tmp}/warp.log"
+                    export WARP_FAIL_FILE="{tmp}/warp.fail"
+                    export WARP_RESCUE_FILE="{tmp}/warp.rescue"
+                    export WARP_NOTE_FILE="{tmp}/warp.note"
+                    export WARP_TIER_TS_FILE="{tmp}/warp.tier_ts"
+                    source "{ROOT / 'lib' / 'common.sh'}"
+                    GOTELEGRAM_DIR="{tmp}"
+                    GOTELEGRAM_CONFIG="{cfg}"
+                    TELEMT_CONFIG="{tcfg}"
+                    source "{ROOT / 'lib' / 'warp_connector.sh'}"
+                    source "{ROOT / 'lib' / 'warp_egress.sh'}"
+                    # W1-NET-01 / W1-NET-14: real-response probe succeeds on live, fails on blackhole
+                    _warp_endpoint_responds 127.0.0.1 {live_port} 2 && echo "LIVE_PROBE=OK"
+                    if _warp_endpoint_responds 127.0.0.1 {bh_port} 1; then echo "BH_BAD"; exit 1; fi
+                    echo "BH_PROBE=BLOCKED"
+                    # W1-NET-15: _warp_teardown_routing must NOT flush foreign table 7788
+                    _warp_teardown_routing
+                    # W1-NET-01: unified watchdog with use_middle_proxy=true enters recoverable fo=1 on strike 3 (keeps warp_egress=on!), calls reissue at strike 2, and recovers when healthy!
+                    _REISSUE_CALLS=0
+                    _HEALTH_OK=0
+                    _ROUTE_ON=1
+                    _warp_health() {{ [ "$_HEALTH_OK" = "1" ]; }}
+                    _warp_routing_present() {{ [ "$_ROUTE_ON" = "1" ]; }}
+                    _warp_setup_routing() {{ _ROUTE_ON=1; return 0; }}
+                    _warp_teardown_routing() {{ _ROUTE_ON=0; return 0; }}
+                    _warp_refresh_tier() {{ return 0; }}
+                    warp_egress_reissue() {{ _REISSUE_CALLS=$((_REISSUE_CALLS + 1)); return 1; }}
+                    _warp_watch_core  # strike 1
+                    _warp_watch_core  # strike 2 -> triggers reissue
+                    _warp_watch_core  # strike 3 -> enters recoverable fail-open (fo=1), warp_egress stays on!
+                    echo "AFTER3_ROUTE=$_ROUTE_ON REISSUE=$_REISSUE_CALLS FAIL=$(cat "$WARP_FAIL_FILE") CFG_WARP=$(jq -r .warp_egress "{cfg}")"
+                    _HEALTH_OK=1
+                    _warp_watch_core  # recovery!
+                    echo "AFTER_REC_ROUTE=$_ROUTE_ON FAIL_EXISTS=$([ -f "$WARP_FAIL_FILE" ] && echo 1 || echo 0)"
+                    # W1-CORE-09: _warp_apply_key_locked stdout must be strictly clean even when wgcf/wc_* print noise
+                    wc_down() {{ echo "NOISY_DOWN"; return 0; }}
+                    wc_apply_plus_wgcf() {{ echo "NOISY_APPLY"; wc_reason ok; return 0; }}
+                    wc_generate_profile() {{ echo "NOISY_WGCF_GENERATE_BANNER"; return 0; }}
+                    wc_build_warp_conf() {{ echo "NOISY_BUILD"; return 0; }}
+                    wc_up() {{ echo "NOISY_UP"; return 0; }}
+                    wc_persist_iface() {{ echo "NOISY_PERSIST"; return 0; }}
+                    wc_verify_iface() {{ echo "plus"; }}
+                    KEY_OUT=$(_warp_apply_key_locked "AAAA-BBBB-CCCC-DDDD")
+                    echo "KEY_STDOUT=[$KEY_OUT]"
+                """))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("LIVE_PROBE=OK", res.stdout)
+                self.assertIn("BH_PROBE=BLOCKED", res.stdout)
+                self.assertNotIn("route flush table 7788", ip_log.read_text(encoding="utf-8"))
+                self.assertIn("AFTER3_ROUTE=0 REISSUE=1", res.stdout)
+                self.assertIn(":1 CFG_WARP=on", res.stdout)
+                self.assertIn("AFTER_REC_ROUTE=1 FAIL_EXISTS=0", res.stdout)
+                self.assertIn("KEY_STDOUT=[ok]", res.stdout)
+        finally:
+            stop_ev.set()
+            for c in held_conns:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            live_sock.close()
+            bh_sock.close()
+
+    def test_pipefail_large_output_no_sigpipe(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            # Generate >200 KB output with the target match on line 1 (maximizes SIGPIPE risk under pipefail!)
+            (bin_dir / "nft").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                echo "queue num 201 bypass"
+                python3 -c 'print(("x" * 100 + "\\n") * 2500)'
+            """), encoding="utf-8")
+            (bin_dir / "nft").chmod(0o755)
+            (bin_dir / "iptables-save").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                echo "-A FOREIGN_DPI_PRE -j NFQUEUE --queue-num 202 --queue-bypass"
+                python3 -c 'print(("# " + "y" * 100 + "\\n") * 2500)'
+            """), encoding="utf-8")
+            (bin_dir / "iptables-save").chmod(0o755)
+            (bin_dir / "systemctl").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                if [ "${1:-}" = "list-unit-files" ]; then
+                    echo "zapret2.service enabled"
+                    echo "mtpr-synfix.service enabled"
+                    echo "gotelegram-warp-watch.timer enabled"
+                    python3 -c 'print(("dummy-unit-padding-0000000000.service static\\n") * 5000)'
+                    exit 0
+                fi
+                if [ "${1:-}" = "is-active" ]; then exit 0; fi
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "systemctl").chmod(0o755)
+            (bin_dir / "nginx").write_text(textwrap.dedent("""\
+                #!/usr/bin/env bash
+                if [ "${1:-}" = "-V" ]; then
+                    echo "configure arguments: --with-stream=dynamic" >&2
+                    exit 0
+                fi
+                if [ "${1:-}" = "-T" ]; then
+                    echo "load_module modules/ngx_stream_module.so;"
+                    python3 -c 'print(("# " + "z" * 100 + "\\n") * 2500)'
+                    exit 0
+                fi
+                exit 0
+            """), encoding="utf-8")
+            (bin_dir / "nginx").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                set -uo pipefail
+                export PATH="{bin_dir}:$PATH"
+                export V4_ROOT="{tmp}/v4"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                source "{ROOT / 'lib' / 'mekofix.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                _v4_queue_in_use 201 && echo "Q201=OK"
+                _v4_queue_in_use 202 && echo "Q202=OK"
+                _v4_foreign_found >/dev/null && echo "V4_FOREIGN=OK"
+                mekofix_foreign_found >/dev/null && echo "MF_FOREIGN=OK"
+                shared443_detect_nginx_stream && echo "S443_STREAM=OK"
+                echo "WATCH=$(warp_watch_status)"
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Q201=OK", res.stdout)
+            self.assertIn("Q202=OK", res.stdout)
+            self.assertIn("V4_FOREIGN=OK", res.stdout)
+            self.assertIn("MF_FOREIGN=OK", res.stdout)
+            self.assertIn("S443_STREAM=OK", res.stdout)
+            self.assertIn("WATCH=on:", res.stdout)
+
+
+class TestWave2ShellFixes(unittest.TestCase):
+    def test_w2_live_02_shared443_valid_target_ipv4_ipv6_host_and_rejections(self):
+        script = textwrap.dedent(f"""\
+            source "{ROOT / 'lib' / 'common.sh'}"
+            source "{ROOT / 'lib' / 'shared443.sh'}"
+            ok_cases=(
+                "127.0.0.1:7443"
+                "0.0.0.0:443"
+                "255.255.255.255:65535"
+                "10.0.0.1:1"
+                "[::1]:7443"
+                "[2001:db8::1]:443"
+                "[::]:8443"
+                "[1:2:3:4:5:6:7:8]:443"
+                "[1:2:3:4:5:6::7]:443"
+                "[::1:2:3:4:5:6:7]:443"
+                "[1:2:3:4:5:6:7::]:443"
+                "localhost:8443"
+                "proxy.example.com:443"
+            )
+            bad_cases=(
+                ""
+                "127.0.0.1:0"
+                "127.0.0.1:07443"
+                "127.0.0.1:65536"
+                "127.0.0.1:99999999999999999999"
+                "256.0.0.1:7443"
+                "01.0.0.1:7443"
+                "127.0.0.1"
+                "127.0.0.1:7443; evil"
+                "127.0.0.1:7443 {{ }}"
+                "127.0.0.1:7443 extra"
+                "[]:7443"
+                "[deadbeef]:7443"
+                "[1::2::3]:7443"
+                "[:::]:7443"
+                "[:1]:7443"
+                "[12345::1]:7443"
+                "[1:2:3:4:5:6:7:8:9]:443"
+                "[1:2:3]:443"
+                "[1:2:3:4:5:6:7::8]:443"
+                "[1:2:3:4:5:6:7:8::]:443"
+                "[::1:2:3:4:5:6:7:8]:443"
+                "[::1]:0443"
+                "bad..example.com:443"
+                "localhost:0"
+                "localhost:70000"
+            )
+            for t in "${{ok_cases[@]}}"; do
+                if ! _shared443_valid_target "$t"; then
+                    echo "UNEXPECTED_REJECT:$t"
+                    exit 1
+                fi
+            done
+            for t in "${{bad_cases[@]}}"; do
+                if _shared443_valid_target "$t"; then
+                    echo "UNEXPECTED_ACCEPT:$t"
+                    exit 2
+                fi
+            done
+            if _shared443_valid_target $'127.0.0.1:7443\\nevil'; then
+                echo "UNEXPECTED_ACCEPT:newline"
+                exit 3
+            fi
+            if _shared443_valid_target $'127.0.0.1:7443\\revil'; then
+                echo "UNEXPECTED_ACCEPT:cr"
+                exit 4
+            fi
+            echo "TARGETS_OK"
+        """)
+        res = run_bash(script)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TARGETS_OK", res.stdout)
+
+    def test_w2_live_01_shared443_disable_preserves_telemt_when_inactive_or_web_front(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            sc_log = tmp / "systemctl.log"
+            (bin_dir / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "nginx").chmod(0o755)
+            (bin_dir / "systemctl").write_text(
+                f"#!/usr/bin/env bash\necho \"$*\" >> \"{sc_log}\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "systemctl").chmod(0o755)
+            (bin_dir / "ss").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_dir / "ss").chmod(0o755)
+
+            orig_toml = textwrap.dedent("""\
+                [general.links]
+                public_port = 443
+
+                [server]
+                port = 7443
+                listen_addr_ipv4 = "127.0.0.1"
+
+                [[server.listeners]]
+                ip = "127.0.0.1"
+                port = 7443
+
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            """)
+
+            # Case 1: had=0 (stream conf absent) -> shared443_disable 1 MUST NOT touch config.toml or restart telemt
+            t1 = tmp / "case1.toml"
+            t1.write_text(orig_toml, encoding="utf-8")
+            res1 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_CONFIG="{t1}"
+                export SHARED443_STREAM_CONF="{tmp}/absent1.conf"
+                export SHARED443_CONFIG="{tmp}/absent1.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                shared443_disable 1
+            """))
+            self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+            self.assertEqual(t1.read_text(encoding="utf-8"), orig_toml)
+            self.assertFalse(sc_log.exists() and "restart telemt" in sc_log.read_text(encoding="utf-8"))
+
+            # Case 2: had=1 BUT web_front_in_core is true -> shared443_disable 1 MUST NOT clobber config.toml
+            t2 = tmp / "case2.toml"
+            t2.write_text(orig_toml, encoding="utf-8")
+            s2 = tmp / "active2.conf"
+            s2.write_text("# stream\n", encoding="utf-8")
+            sc_log.unlink(missing_ok=True)
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_CONFIG="{t2}"
+                export SHARED443_STREAM_CONF="{s2}"
+                export SHARED443_CONFIG="{tmp}/active2.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                web_front_in_core() {{ return 0; }}
+                shared443_disable 1
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertFalse(s2.exists())
+            self.assertEqual(t2.read_text(encoding="utf-8"), orig_toml)
+            self.assertNotIn("restart telemt", sc_log.read_text(encoding="utf-8") if sc_log.exists() else "")
+
+            # Case 3: had=1 AND web_front_in_core is false -> shared443_disable 1 restores 0.0.0.0:443
+            t3 = tmp / "case3.toml"
+            t3.write_text(orig_toml, encoding="utf-8")
+            s3 = tmp / "active3.conf"
+            s3.write_text("# stream\n", encoding="utf-8")
+            sc_log.unlink(missing_ok=True)
+            res3 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export TELEMT_CONFIG="{t3}"
+                export SHARED443_STREAM_CONF="{s3}"
+                export SHARED443_CONFIG="{tmp}/active3.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                web_front_in_core() {{ return 1; }}
+                shared443_disable 1
+            """))
+            self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+            self.assertFalse(s3.exists())
+            parsed3 = tomllib.loads(t3.read_text(encoding="utf-8"))
+            self.assertEqual(parsed3["server"]["port"], 443)
+            self.assertEqual(parsed3["server"]["listeners"][0]["ip"], "0.0.0.0")
+            self.assertEqual(parsed3["server"]["listeners"][0]["port"], 443)
+
+    def test_w2_live_03_mekofix_v4_no_awk_v_escaped_dot_and_clean_gawk(self):
+        import shutil
+        v4_src = (ROOT / "lib" / "mekofix_v4.sh").read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"awk\b[^\n]*-v\b[^\n]*\\\\\.", v4_src),
+            "lib/mekofix_v4.sh must not use \\\\. inside awk -v regex variables",
+        )
+        # Also verify across all lib/*.sh
+        for sh_file in sorted((ROOT / "lib").glob("*.sh")):
+            txt = sh_file.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r"awk\b[^\n]*-v\b[^\n]*\\\\\.", txt),
+                f"{sh_file.name} contains awk -v with \\\\.",
+            )
+        gawk = shutil.which("gawk")
+        if gawk:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                bin_dir = tmp / "bin"; bin_dir.mkdir()
+                (bin_dir / "awk").symlink_to(gawk)
+                (bin_dir / "systemctl").write_text(
+                    "#!/usr/bin/env bash\necho 'zapret2.service enabled'\necho 'nfqws@0.service enabled'\n",
+                    encoding="utf-8",
+                )
+                (bin_dir / "systemctl").chmod(0o755)
+                res = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export V4_ROOT="{tmp}/v4"
+                    source "{ROOT / 'lib' / 'common.sh'}"
+                    source "{ROOT / 'lib' / 'mekofix_v4.sh'}"
+                    _v4_foreign_found
+                """))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("zapret2.service", res.stdout)
+                self.assertIn("nfqws.service", res.stdout)
+                self.assertNotIn("escape sequence", res.stderr)
+
+    def test_w2_live_04_selftest_passes_under_en_us_utf8(self):
+        st_src = (ROOT / "lib" / "selftest.sh").read_text(encoding="utf-8")
+        self.assertIn("LC_ALL=C sort -u \"$calls\"", st_src)
+        res = subprocess.run(
+            ["bash", "install.sh", "--selftest"],
+            cwd=ROOT,
+            env={**os.environ, "LC_ALL": "en_US.UTF-8"},
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout[-1500:] + res.stderr)
+        self.assertNotIn("провалено", res.stdout)
+
+    def test_w2_perf_02_03_stats_collect_change_gated_low_forks_and_fast_warp_watch(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            run_dir = tmp / "run"; run_dir.mkdir()
+            snap_dir = run_dir / "snapshots"; snap_dir.mkdir()
+            (snap_dir / "snap_legacy.json").write_text("{}", encoding="utf-8")
+            opt_dir = tmp / "opt"; opt_dir.mkdir()
+            cfg = opt_dir / "config.json"
+            cfg.write_text(json.dumps({"port": 443, "stats_enabled": True}), encoding="utf-8")
+            toml = opt_dir / "config.toml"
+            toml.write_text("[server]\nport = 443\n", encoding="utf-8")
+            cnt_file = tmp / "counters.txt"
+            cnt_file.write_text("10 1000 2 200\n", encoding="utf-8")
+
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            exec_log = tmp / "execs.log"
+            for cmd in ("date", "stat", "cat", "mktemp", "chmod", "mv", "mkdir", "awk", "jq", "curl"):
+                real = shutil.which(cmd)
+                if real:
+                    p = bin_dir / cmd
+                    p.write_text(f"#!/usr/bin/env bash\necho {cmd} >> \"{exec_log}\"\nexec \"{real}\" \"$@\"\n", encoding="utf-8")
+                    p.chmod(0o755)
+            ipt = bin_dir / "iptables"
+            ipt.write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo iptables >> "{exec_log}"
+                if [ "${{1:-}}" = "-L" ] && [ "${{3:-}}" = "-v" ]; then
+                    read -r pp pb sp sb < "{cnt_file}"
+                    echo "$pp $pb tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:443"
+                    echo "$sp $sb tcp -- lo * 0.0.0.0/0 0.0.0.0/0 tcp dpt:8443"
+                fi
+                exit 0
+            """), encoding="utf-8")
+            ipt.chmod(0o755)
+
+            guard_log = tmp / "guard.log"
+            script = textwrap.dedent(f"""\
+                export PATH="{bin_dir}:/opt/homebrew/bin:/usr/bin:/bin"
+                export STATS_DIR="{run_dir}" SNAPSHOTS_DIR="{snap_dir}"
+                export CURRENT_SNAPSHOT="{run_dir}/stats_current.json"
+                export HISTORY_FILE="{opt_dir}/h.csv" USER_HISTORY_FILE="{opt_dir}/u.csv"
+                export CONFIG_FILE="{cfg}" TELEMT_CONFIG="{toml}" TELEMT_CONFIG_FILE="{toml}"
+                export STATS_CLEANUP_STAMP="{run_dir}/cleanup" USER_STATS_COLLECT_STAMP="{run_dir}/u.stamp"
+                export EDGEIPS_STAMP="{run_dir}/edgeips.last" EDGEIPS_SSH_STAMP="{run_dir}/edgeips.ssh"
+                source "{ROOT / 'lib' / 'stats.sh'}"
+                source "{ROOT / 'lib' / 'edgeips.sh'}"
+                edgeips_ssh_guard() {{ echo "guard" >> "{guard_log}"; }}
+                # Pre-populate edgeips stamp with current ts so sample is in cooldown
+                printf -v _now '%(%s)T' -1
+                printf '%s\\n' "$_now" > "$EDGEIPS_STAMP"
+                printf '%s\\n' "$_now" > "$STATS_CLEANUP_STAMP"
+
+                # 1) First call writes snapshot, cleans snapshots/, runs guard once
+                stats_collect
+                [ ! -d "$SNAPSHOTS_DIR" ] || {{ echo "SNAP_DIR_LEFT"; exit 1; }}
+                [ -f "$CURRENT_SNAPSHOT" ] || {{ echo "NO_CUR_SNAP"; exit 2; }}
+
+                # 2) Three consecutive idle ticks (identical counters): must NOT fork date/mktemp/chmod/cat/mv/stat
+                : > "{exec_log}"
+                stats_collect
+                stats_collect
+                stats_collect
+                cp "{exec_log}" "{tmp}/idle_execs.log"
+
+                # 3) Counter change MUST immediately rewrite snapshot
+                echo "15 2500 3 300" > "{cnt_file}"
+                stats_collect
+                cat "$CURRENT_SNAPSHOT"
+
+                # 4) Direct stats_is_enabled honors immediate config.json change
+                printf '{{"port":443,"stats_enabled":false}}\\n' > "$CONFIG_FILE"
+                if stats_is_enabled; then
+                    echo "DIRECT_ENABLED_STALE"
+                    exit 3
+                fi
+                echo "DIRECT_DISABLED_OK"
+            """)
+            res = run_bash(script)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('"proxy_bytes":2500', res.stdout)
+            self.assertIn('"site_bytes":300', res.stdout)
+            self.assertIn("DIRECT_DISABLED_OK", res.stdout)
+            # Guard ran once on first tick, throttled on ticks 2..5
+            self.assertEqual(len(guard_log.read_text(encoding="utf-8").splitlines()), 1)
+            # Idle ticks executed only iptables + awk (<= 2 cmds/tick, zero date/mktemp/chmod/cat/mv)
+            idle_cmds = (tmp / "idle_execs.log").read_text(encoding="utf-8").splitlines()
+            self.assertLessEqual(len(idle_cmds), 6, idle_cmds)
+            for forbidden in ("date", "mktemp", "chmod", "cat", "mv", "jq", "curl"):
+                self.assertNotIn(forbidden, idle_cmds, idle_cmds)
+
+            # W2-PERF-03: warp_watch_status queries only gotelegram-warp-watch.timer --no-legend (not all units)
+            sc_args_log = tmp / "sc_args.log"
+            sc_bin = tmp / "sc_bin"; sc_bin.mkdir()
+            (sc_bin / "systemctl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "$*" >> "{sc_args_log}"
+                if [ "${{1:-}}" = "list-unit-files" ]; then
+                    if [ "${{2:-}}" = "gotelegram-warp-watch.timer" ]; then
+                        echo "gotelegram-warp-watch.timer enabled"
+                    fi
+                    exit 0
+                fi
+                if [ "${{1:-}}" = "is-active" ]; then exit 0; fi
+                exit 0
+            """), encoding="utf-8")
+            (sc_bin / "systemctl").chmod(0o755)
+            res_m = run_bash(textwrap.dedent(f"""\
+                export PATH="{sc_bin}:$PATH"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                echo "WS=$(warp_watch_status)"
+            """))
+            self.assertEqual(res_m.returncode, 0, res_m.stdout + res_m.stderr)
+            self.assertIn("WS=on:", res_m.stdout)
+            self.assertTrue(sc_args_log.exists(), "systemctl stub was never invoked")
+            sc_lines = sc_args_log.read_text(encoding="utf-8").splitlines()
+            # Never invoke bare `list-unit-files` without an explicit unit name
+            for line in sc_lines:
+                if line.startswith("list-unit-files"):
+                    self.assertIn("gotelegram-warp-watch.timer", line)
+                    self.assertIn("--no-legend", line)
+            timer_file_present = (
+                Path("/etc/systemd/system/gotelegram-warp-watch.timer").is_file()
+                or Path("/lib/systemd/system/gotelegram-warp-watch.timer").is_file()
+            )
+            if not timer_file_present:
+                self.assertIn("list-unit-files gotelegram-warp-watch.timer --no-legend", sc_lines)
+            metrics_src = (ROOT / "lib" / "metrics.sh").read_text(encoding="utf-8")
+            self.assertIn("systemctl list-unit-files gotelegram-warp-watch.timer --no-legend", metrics_src)
+
+    def test_w2_rev_02_shared443_disable_gates_on_nginx_release(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            orig_toml = textwrap.dedent("""\
+                [general.links]
+                public_port = 443
+
+                [server]
+                port = 7443
+                listen_addr_ipv4 = "127.0.0.1"
+
+                [[server.listeners]]
+                ip = "127.0.0.1"
+                port = 7443
+
+                [access.users]
+                main = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            """)
+
+            # Case A: nginx -t fails -> nginx_released=0 -> MUST NOT rewrite telemt or restart telemt
+            bin_a = tmp / "bin_a"; bin_a.mkdir()
+            sc_a = tmp / "sc_a.log"
+            (bin_a / "nginx").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            (bin_a / "nginx").chmod(0o755)
+            (bin_a / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"$*\" >> \"{sc_a}\"\nexit 0\n", encoding="utf-8")
+            (bin_a / "systemctl").chmod(0o755)
+            (bin_a / "ss").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_a / "ss").chmod(0o755)
+            t_a = tmp / "a.toml"; t_a.write_text(orig_toml, encoding="utf-8")
+            s_a = tmp / "a.conf"; s_a.write_text("# stream\n", encoding="utf-8")
+            res_a = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_a}:$PATH"
+                export TELEMT_CONFIG="{t_a}"
+                export SHARED443_STREAM_CONF="{s_a}"
+                export SHARED443_CONFIG="{tmp}/a.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                web_front_in_core() {{ return 1; }}
+                shared443_disable 1
+            """))
+            self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
+            self.assertEqual(t_a.read_text(encoding="utf-8"), orig_toml)
+            self.assertFalse(sc_a.exists() and "restart telemt" in sc_a.read_text(encoding="utf-8"))
+            self.assertNotIn("shared-443 снят", res_a.stdout)
+
+            # Case B: nginx -t passes, reload runs, BUT ss still shows nginx bound on :443 -> MUST NOT rewrite telemt
+            bin_b = tmp / "bin_b"; bin_b.mkdir()
+            sc_b = tmp / "sc_b.log"
+            (bin_b / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_b / "nginx").chmod(0o755)
+            (bin_b / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"$*\" >> \"{sc_b}\"\nexit 0\n", encoding="utf-8")
+            (bin_b / "systemctl").chmod(0o755)
+            (bin_b / "ss").write_text(
+                "#!/usr/bin/env bash\necho 'LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:((\"nginx\",pid=123,fd=6))'\n",
+                encoding="utf-8",
+            )
+            (bin_b / "ss").chmod(0o755)
+            (bin_b / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_b / "sleep").chmod(0o755)
+            t_b = tmp / "b.toml"; t_b.write_text(orig_toml, encoding="utf-8")
+            s_b = tmp / "b.conf"; s_b.write_text("# stream\n", encoding="utf-8")
+            res_b = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_b}:$PATH"
+                export TELEMT_CONFIG="{t_b}"
+                export SHARED443_STREAM_CONF="{s_b}"
+                export SHARED443_CONFIG="{tmp}/b.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                web_front_in_core() {{ return 1; }}
+                shared443_disable 1
+            """))
+            self.assertEqual(res_b.returncode, 0, res_b.stdout + res_b.stderr)
+            self.assertEqual(t_b.read_text(encoding="utf-8"), orig_toml)
+            sc_b_txt = sc_b.read_text(encoding="utf-8") if sc_b.exists() else ""
+            self.assertIn("reload nginx", sc_b_txt)
+            self.assertNotIn("restart telemt", sc_b_txt)
+            self.assertNotIn("shared-443 снят", res_b.stdout)
+
+            # Case C: nginx -t passes and ss is absent -> nginx_released=1 -> restores telemt
+            bin_c = tmp / "bin_c"; bin_c.mkdir()
+            sc_c = tmp / "sc_c.log"
+            (bin_c / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (bin_c / "nginx").chmod(0o755)
+            (bin_c / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"$*\" >> \"{sc_c}\"\nexit 0\n", encoding="utf-8")
+            (bin_c / "systemctl").chmod(0o755)
+            t_c = tmp / "c.toml"; t_c.write_text(orig_toml, encoding="utf-8")
+            s_c = tmp / "c.conf"; s_c.write_text("# stream\n", encoding="utf-8")
+            res_c = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_c}:/usr/bin:/bin"
+                export TELEMT_CONFIG="{t_c}"
+                export SHARED443_STREAM_CONF="{s_c}"
+                export SHARED443_CONFIG="{tmp}/c.json"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'shared443.sh'}"
+                command() {{ [ "$1" = "-v" ] && [ "$2" = "ss" ] && return 1; builtin command "$@"; }}
+                web_front_in_core() {{ return 1; }}
+                shared443_disable 1
+            """))
+            self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
+            parsed_c = tomllib.loads(t_c.read_text(encoding="utf-8"))
+            self.assertEqual(parsed_c["server"]["port"], 443)
+            self.assertEqual(parsed_c["server"]["listeners"][0]["ip"], "0.0.0.0")
+            self.assertIn("restart telemt", sc_c.read_text(encoding="utf-8"))
+
+    def test_w2_rev_04_08_09_stats_user_minute_drift_tmp_symlink_and_edgeips_interval(self):
+        import shutil
+        stats_src = (ROOT / "lib" / "stats.sh").read_text(encoding="utf-8")
+        # W2-REV-09: unused GOTELEGRAM_STATS_DAEMON=1 removed from systemd ExecStart
+        self.assertNotIn("GOTELEGRAM_STATS_DAEMON", stats_src)
+        # W2-REV-08: tmp path uses BASHPID:-$$
+        self.assertIn("${CURRENT_SNAPSHOT}.tmp.${BASHPID:-$$}", stats_src)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            run_dir = tmp / "run"; run_dir.mkdir()
+            opt_dir = tmp / "opt"; opt_dir.mkdir()
+            cfg = opt_dir / "config.json"
+            cfg.write_text(json.dumps({"port": 443, "stats_enabled": False}), encoding="utf-8")
+            toml = opt_dir / "config.toml"
+            toml.write_text('[access.users]\n"alice" = "' + ("a" * 32) + '"\n', encoding="utf-8")
+            uhist = opt_dir / "user_stats_history.csv"
+            ustamp = run_dir / "last_user_stats_minute"
+            curl_log = tmp / "curl.log"
+
+            bin_dir = tmp / "bin"; bin_dir.mkdir()
+            (bin_dir / "curl").write_text(textwrap.dedent(f"""\
+                #!/usr/bin/env bash
+                echo "$*" >> "{curl_log}"
+                printf '{{"data":{{"total_octets":100,"current_connections":1,"active_unique_ips":1,"recent_unique_ips":1}}}}\\n'
+            """), encoding="utf-8")
+            (bin_dir / "curl").chmod(0o755)
+            # Ensure jq is available (real or minimal stub)
+            if not shutil.which("jq"):
+                (bin_dir / "jq").write_text("#!/usr/bin/env bash\nprintf '100\\t1\\t1\\t1\\n'\n", encoding="utf-8")
+                (bin_dir / "jq").chmod(0o755)
+
+            # 1) W2-REV-04: stats_collect_users(m-1) then stats_collect_users(m) MUST NOT skip minute m
+            import time as _time
+            base_min = (int(_time.time()) // 60) * 60
+            prev_min = base_min - 60
+            res_u = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export STATS_DIR="{run_dir}"
+                export USER_HISTORY_FILE="{uhist}"
+                export USER_STATS_COLLECT_STAMP="{ustamp}"
+                export TELEMT_CONFIG_FILE="{toml}"
+                export STATS_CLEANUP_STAMP="{run_dir}/cleanup"
+                printf '%s\\n' "{base_min}" > "$STATS_CLEANUP_STAMP"
+                source "{ROOT / 'lib' / 'stats.sh'}"
+                stats_collect_users {base_min - 1}
+                stats_collect_users {base_min}
+                stats_collect_users {base_min + 1}
+            """))
+            self.assertEqual(res_u.returncode, 0, res_u.stdout + res_u.stderr)
+            rows = uhist.read_text(encoding="utf-8").splitlines()
+            epochs = [r.split(",")[0] for r in rows[1:]]
+            self.assertEqual(epochs, [str(prev_min), str(base_min)], rows)
+            # base_min + 1 was fast-path skipped (only 2 curl calls total: for prev_min and base_min)
+            self.assertEqual(len(curl_log.read_text(encoding="utf-8").splitlines()), 2)
+
+            # 2) W2-REV-08: pre-existing symlink at ${CURRENT_SNAPSHOT}.tmp.${BASHPID:-$$} is unlinked, target untouched
+            victim = tmp / "victim.txt"
+            victim.write_text("DO_NOT_TOUCH", encoding="utf-8")
+            snap = run_dir / "stats_current.json"
+            res_sym = run_bash(textwrap.dedent(f"""\
+                export STATS_DIR="{run_dir}"
+                export CURRENT_SNAPSHOT="{snap}"
+                source "{ROOT / 'lib' / 'stats.sh'}"
+                ln -s "{victim}" "${{CURRENT_SNAPSHOT}}.tmp.${{BASHPID:-$$}}"
+                _stats_write_current_json '{{"ts":100,"proxy_bytes":42}}' "42:1:0:0" 100
+            """))
+            self.assertEqual(res_sym.returncode, 0, res_sym.stdout + res_sym.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "DO_NOT_TOUCH")
+            self.assertIn('"proxy_bytes":42', snap.read_text(encoding="utf-8"))
+
+            # 3) W2-REV-09: stats_collect honors EDGEIPS_SSH_INTERVAL < 30
+            guard_log = tmp / "guard_fast.log"
+            res_g = run_bash(textwrap.dedent(f"""\
+                export STATS_DIR="{run_dir}"
+                export SNAPSHOTS_DIR="{run_dir}/snapshots"
+                export CURRENT_SNAPSHOT="{snap}"
+                export CONFIG_FILE="{cfg}"
+                export EDGEIPS_SSH_INTERVAL=1
+                source "{ROOT / 'lib' / 'stats.sh'}"
+                edgeips_ssh_guard() {{ echo "$2" >> "{guard_log}"; }}
+                stats_collect
+                sleep 1.1
+                stats_collect
+            """))
+            self.assertEqual(res_g.returncode, 0, res_g.stdout + res_g.stderr)
+            self.assertEqual(len(guard_log.read_text(encoding="utf-8").splitlines()), 2)
 
 
 if __name__ == "__main__":

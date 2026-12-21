@@ -65,6 +65,11 @@ class Stand:
 
             def do_GET(self):
                 rel = self.path.split("/", 5)[5] if self.path.startswith("/raw/") else ""
+                # Monorepo layout: raw URLs point into the product subdirectory
+                # (bootstrap's RAW ends with "gotelegram/" and appends "/<file>").
+                if rel.startswith("gotelegram/"):
+                    rel = rel[len("gotelegram/"):]
+                rel = rel.lstrip("/")
                 with stand.lock:
                     stand.count[rel] = n = stand.count.get(rel, 0) + 1
                     stand.log.append(dict(path=self.path, rel=rel,

@@ -12,6 +12,7 @@ import csv
 import fcntl
 import hashlib
 import hmac
+import html
 import io
 import json
 import traceback
@@ -20,6 +21,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -49,9 +51,8 @@ INSTALL_DIR = Path(os.getenv("GOTELEGRAM_DIR", "/opt/gotelegram"))
 BOT_DIR = Path(os.getenv("GOTELEGRAM_BOT_DIR", "/opt/gotelegram-bot"))
 DISABLED_USERS_FILE = Path(os.getenv("GOTELEGRAM_DISABLED_USERS", "/opt/gotelegram/disabled_users.json"))
 USER_LOCK_FILE = Path(os.getenv("GOTELEGRAM_USER_LOCK", "/run/gotelegram/admin-users.lock"))
-# Тот же файл, что берёт бот: config.json пишут оба, и без общего лока
-# одновременная смена языка и шаблона теряла одно из изменений.
-CONFIG_JSON_LOCK = Path(os.getenv("GOTELEGRAM_CONFIG_LOCK", "/run/gotelegram/admin-config.lock"))
+# Single canonical config/user/env lock shared with install.sh and bot.py.
+CONFIG_JSON_LOCK = Path(os.getenv("GOTELEGRAM_CONFIG_LOCK", str(USER_LOCK_FILE)))
 SHARED_443_CONFIG = Path(os.getenv("GOTELEGRAM_SHARED_443", "/opt/gotelegram/shared-443.json"))
 BACKUP_SCHEDULE_FILE = Path(os.getenv("GOTELEGRAM_BACKUP_SCHEDULE", "/opt/gotelegram/backup_schedule.json"))
 BACKUP_RESTORE_LOG = Path(os.getenv("GOTELEGRAM_BACKUP_RESTORE_LOG", "/var/log/gotelegram-restore.log"))
@@ -60,7 +61,7 @@ ADMIN_TOKEN_FILE = Path(os.getenv("GOTELEGRAM_ADMIN_TOKEN_FILE", str(ADMIN_DIR /
 
 HOST = os.getenv("GOTELEGRAM_ADMIN_HOST", "127.0.0.1")
 PORT = int(os.getenv("GOTELEGRAM_ADMIN_PORT", "1984"))
-VERSION = "2.10.62"  # запасное значение: живое берётся из config.json / lib/common.sh
+VERSION = "2.10.65"  # запасное значение: живое берётся из config.json / lib/common.sh
 ADMIN_TOKEN_HEADER = "X-GoTelegram-Token"
 ADMIN_TOKEN_PARAM = "token"
 ADMIN_TOKEN_ENV = "GOTELEGRAM_ADMIN_TOKEN"
@@ -194,9 +195,13 @@ _MISS = object()
 PUBLIC_IP_TTL = 300.0
 PUBLIC_IP_RETRY_TTL = 30.0
 SITE_STATUS_TTL = 60.0
+EDGE_IPS_TTL = 45.0
+EDGE_IPS_RETRY_TTL = 15.0
+BACKUP_SCHEDULE_TTL = 45.0
 SITE_PROBE_TIMEOUT = 5  # curl --max-time для проверки сайта (локально, без DNS)
 CSV_TAIL_MIN_BYTES = 96 * 1024
 CSV_TAIL_MAX_BYTES = 4 * 1024 * 1024
+_PROTECTED_CACHE_KEYS = {"public_ip", "site_status", "edge_ips", "backup_schedule"}
 
 
 def _cache_lookup(key: str, stamp: Any) -> Any:
@@ -209,18 +214,170 @@ def _cache_lookup(key: str, stamp: Any) -> Any:
 
 def _cache_store(key: str, stamp: Any, value: Any) -> Any:
     with _CACHE_LOCK:
-        if len(_CACHES) > 64:
-            _CACHES.clear()
+        if key not in _CACHES:
+            evictable = [k for k in _CACHES if k not in _PROTECTED_CACHE_KEYS]
+            while len(evictable) >= 64:
+                _CACHES.pop(evictable.pop(0), None)
         _CACHES[key] = (stamp, value)
     return value
 
 
-def _stat_key(path: Path) -> tuple[int, int] | None:
+def _stat_key(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+# --------------------------------------------------------------------------
+# Thread-safe singleflight + short TTL response cache (W2-PERF-01).
+# Coalesces concurrent identical GET requests (e.g. 20 clients hitting
+# /api/web, /api/warp, /api/overview, /api/users, /api/stats simultaneously)
+# into a single backend execution while advancing _SF_GEN on any mutation so
+# an older in-flight read can never poison the cache with stale data.
+# --------------------------------------------------------------------------
+WEB_STATUS_CACHE_TTL = 10.0
+WARP_STATUS_CACHE_TTL = 10.0
+OVERVIEW_CACHE_TTL = 2.0
+USERS_CACHE_TTL = 1.5
+STATS_CACHE_TTL = 2.0
+
+_SF_LOCK = threading.Lock()
+_SF_GEN = 0
+_SF_CACHE: dict[Any, tuple[float, Any, Any]] = {}
+_SF_INFLIGHT: dict[Any, "_SingleFlightCall"] = {}
+
+
+class _SingleFlightCall:
+    __slots__ = ("event", "gen", "stamp", "value", "exc")
+
+    def __init__(self, gen: int, stamp: Any):
+        self.event = threading.Event()
+        self.gen = gen
+        self.stamp = stamp
+        self.value: Any = None
+        self.exc: BaseException | None = None
+
+
+def _api_cache_disabled() -> bool:
+    return os.getenv("GOTELEGRAM_NO_API_CACHE", "0") == "1"
+
+
+def invalidate_response_caches() -> None:
+    """Bump generation and drop cached GET payloads and stale in-flight bindings."""
+    global _SF_GEN
+    with _SF_LOCK:
+        _SF_GEN += 1
+        _SF_CACHE.clear()
+        _SF_INFLIGHT.clear()
+
+
+def _sf_cached(
+    key: Any,
+    ttl: float,
+    loader: Any,
+    *,
+    stamp: Any = None,
+    cache_if: Any = None,
+) -> Any:
+    """Singleflight + TTL cache: runs loader() once per concurrent burst."""
+    if _api_cache_disabled() or ttl <= 0:
+        return loader()
+
+    with _SF_LOCK:
+        now = time.monotonic()
+        cached = _SF_CACHE.get(key)
+        if cached is not None:
+            expires_at, cached_stamp, cached_val = cached
+            if now < expires_at and cached_stamp == stamp:
+                return cached_val
+            _SF_CACHE.pop(key, None)
+
+        inflight = _SF_INFLIGHT.get(key)
+        if inflight is not None and inflight.stamp == stamp:
+            leader = False
+        else:
+            inflight = _SingleFlightCall(_SF_GEN, stamp)
+            _SF_INFLIGHT[key] = inflight
+            leader = True
+
+    if not leader:
+        inflight.event.wait()
+        if inflight.exc is not None:
+            raise inflight.exc
+        return inflight.value
+
+    result: Any = None
+    should_cache = False
+    completed = False
+    caught: BaseException | None = None
+    try:
+        result = loader()
+        should_cache = True if cache_if is None else bool(cache_if(result))
+        completed = True
+    except BaseException as exc:
+        caught = exc
+        raise
+    finally:
+        with _SF_LOCK:
+            if completed:
+                inflight.value = result
+                if should_cache and _SF_GEN == inflight.gen:
+                    if key not in _SF_CACHE and len(_SF_CACHE) >= 64:
+                        _SF_CACHE.pop(next(iter(_SF_CACHE)), None)
+                    _SF_CACHE[key] = (time.monotonic() + ttl, stamp, result)
+            elif caught is not None:
+                inflight.exc = caught
+            if _SF_INFLIGHT.get(key) is inflight:
+                _SF_INFLIGHT.pop(key, None)
+            inflight.event.set()
+    return result
+
+
+def _config_files_stamp() -> tuple[Any, ...]:
+    return (
+        str(GOTELEGRAM_CONFIG), _stat_key(GOTELEGRAM_CONFIG),
+        str(TELEMT_CONFIG), _stat_key(TELEMT_CONFIG),
+        str(SHARED_443_CONFIG), _stat_key(SHARED_443_CONFIG),
+    )
+
+
+def _warp_files_stamp() -> tuple[Any, ...]:
+    warp_json = INSTALL_DIR / "warp.json"
+    return (
+        str(GOTELEGRAM_CONFIG), _stat_key(GOTELEGRAM_CONFIG),
+        str(warp_json), _stat_key(warp_json),
+    )
+
+
+def _users_files_stamp() -> tuple[Any, ...]:
+    return (
+        str(GOTELEGRAM_CONFIG), _stat_key(GOTELEGRAM_CONFIG),
+        str(TELEMT_CONFIG), _stat_key(TELEMT_CONFIG),
+        str(DISABLED_USERS_FILE), _stat_key(DISABLED_USERS_FILE),
+        str(USER_HISTORY_FILE), _stat_key(USER_HISTORY_FILE),
+    )
+
+
+def _overview_files_stamp() -> tuple[Any, ...]:
+    return (
+        str(GOTELEGRAM_CONFIG), _stat_key(GOTELEGRAM_CONFIG),
+        str(TELEMT_CONFIG), _stat_key(TELEMT_CONFIG),
+        str(DISABLED_USERS_FILE), _stat_key(DISABLED_USERS_FILE),
+        str(SHARED_443_CONFIG), _stat_key(SHARED_443_CONFIG),
+        str(BACKUP_SCHEDULE_FILE), _stat_key(BACKUP_SCHEDULE_FILE),
+        str(CURRENT_STATS), _stat_key(CURRENT_STATS),
+        str(HISTORY_FILE), _stat_key(HISTORY_FILE),
+        str(BACKUP_DIR), _stat_key(BACKUP_DIR),
+    )
+
+
+def _stats_files_stamp() -> tuple[Any, ...]:
+    return (
+        str(CURRENT_STATS), _stat_key(CURRENT_STATS),
+        str(HISTORY_FILE), _stat_key(HISTORY_FILE),
+    )
 
 
 def _tail_budget(limit: int | None) -> int:
@@ -337,9 +494,8 @@ def tfa_available() -> bool:
     return bool(_bot_token_from_env()) and bool(_bot_admin_ids())
 
 
-# str | None вместо Optional: Optional тут не был импортирован и жил только за счёт future-импорта.
-def verify_telegram_init_data(init_data: str) -> str | None:
-    """Вернуть telegram user_id, если подпись верна и пользователь — админ."""
+def verify_telegram_init_data_signature(init_data: str) -> str | None:
+    """Verify Telegram WebApp initData HMAC signature and auth_date; return user_id or None."""
     token = _bot_token_from_env()
     if not token or not init_data:
         return None
@@ -358,7 +514,9 @@ def verify_telegram_init_data(init_data: str) -> str | None:
         return None
     # Протухшая подпись = перехваченная ссылка. Telegram кладёт auth_date всегда.
     try:
-        if time.time() - int(data.get("auth_date", "0")) > MINIAPP_MAX_AGE_SECONDS:
+        auth_date = int(data.get("auth_date", "0"))
+        now = time.time()
+        if auth_date <= 0 or now - auth_date > MINIAPP_MAX_AGE_SECONDS or auth_date - now > 300:
             return None
     except Exception:
         return None
@@ -366,6 +524,13 @@ def verify_telegram_init_data(init_data: str) -> str | None:
         uid = str(json.loads(data.get("user", "{}")).get("id", ""))
     except Exception:
         return None
+    return uid or None
+
+
+# str | None вместо Optional: Optional тут не был импортирован и жил только за счёт future-импорта.
+def verify_telegram_init_data(init_data: str) -> str | None:
+    """Вернуть telegram user_id, если подпись верна и пользователь — админ."""
+    uid = verify_telegram_init_data_signature(init_data)
     if not uid:
         return None
     admins = _bot_admin_ids()
@@ -465,6 +630,8 @@ TRUST_LOCAL_CONSOLE = os.getenv("GOTELEGRAM_TRUST_TUNNEL", "1") == "1"
 # Билет ?s= оседает в access-log nginx и истории браузера, поэтому он одноразовый,
 # короткоживущий и никогда не совпадает с самой сессией.
 TICKET_TTL = 60
+SESSION_MAX_ENTRIES = 1024
+TICKET_MAX_ENTRIES = 1024
 
 _TFA_LOCK = threading.Lock()
 # Код хранится ПО КОРЗИНЕ, а не одним слотом на всю панель. Единственный слот
@@ -482,6 +649,11 @@ _SESSIONS: dict[str, float] = {}
 _TICKETS: dict[str, float] = {}
 
 
+def _sanitize_log_value(value: Any, max_len: int = 64) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+    return cleaned[:max_len]
+
+
 def _tfa_hash(code: str) -> str:
     return hashlib.sha256(("gt2fa:" + code).encode()).hexdigest()
 
@@ -490,7 +662,7 @@ def _sessions_gc() -> None:
     # Чистим только те, у кого прошло и окно продления: удалить сессию сразу по
     # истечении значило бы, что продлевать уже нечего — состояние «renew»
     # существовать не смогло бы вовсе.
-    now = time.time()
+    now = time.monotonic()
     with _SESSION_LOCK:
         for tok in [t for t, exp in _SESSIONS.items() if exp + SESSION_GRACE <= now]:
             _SESSIONS.pop(tok, None)
@@ -508,9 +680,9 @@ def session_state(token: str) -> tuple[str, int]:
     _sessions_gc()
     with _SESSION_LOCK:
         exp = _SESSIONS.get(token)
-    if not exp:
+    if exp is None:
         return "dead", 0
-    now = time.time()
+    now = time.monotonic()
     if now < exp:
         return "ok", max(0, int(exp - now))
     if now < exp + SESSION_GRACE:
@@ -528,18 +700,28 @@ def session_renewable(token: str) -> bool:
 
 def session_create() -> str:
     tok = secrets.token_urlsafe(32)
+    _sessions_gc()
+    now = time.monotonic()
     with _SESSION_LOCK:
-        _SESSIONS[tok] = time.time() + SESSION_TTL
+        if len(_SESSIONS) >= SESSION_MAX_ENTRIES:
+            oldest = sorted(_SESSIONS.items(), key=lambda item: item[1])
+            for old_tok, _ in oldest[:len(_SESSIONS) - SESSION_MAX_ENTRIES + 1]:
+                _SESSIONS.pop(old_tok, None)
+        _SESSIONS[tok] = now + SESSION_TTL
     return tok
 
 
 def ticket_create() -> str:
     """Одноразовый короткий пропуск для перехода со страницы входа на панель."""
     tok = secrets.token_urlsafe(32)
-    now = time.time()
+    now = time.monotonic()
     with _SESSION_LOCK:
         for old in [t for t, exp in _TICKETS.items() if exp <= now]:
             _TICKETS.pop(old, None)
+        if len(_TICKETS) >= TICKET_MAX_ENTRIES:
+            oldest = sorted(_TICKETS.items(), key=lambda item: item[1])
+            for old_tok, _ in oldest[:len(_TICKETS) - TICKET_MAX_ENTRIES + 1]:
+                _TICKETS.pop(old_tok, None)
         _TICKETS[tok] = now + TICKET_TTL
     return tok
 
@@ -548,10 +730,10 @@ def ticket_redeem(token: str) -> bool:
     # pop, а не get: билет виден в логах, поэтому годен строго один раз.
     if not token:
         return False
-    now = time.time()
+    now = time.monotonic()
     with _SESSION_LOCK:
         exp = _TICKETS.pop(token, None)
-    return bool(exp and exp > now)
+    return bool(exp is not None and exp > now)
 
 
 # username бота нужен, чтобы в отказе назвать, КУДА идти нажимать Start.
@@ -570,10 +752,11 @@ def _bot_username() -> str:
         with urllib.request.urlopen(
             f"https://api.telegram.org/bot{token}/getMe", timeout=10
         ) as resp:
-            name = str((json.load(resp).get("result") or {}).get("username") or "")
+            name = str((json.load(resp).get("result") or {}).get("username") or "").strip()
     except Exception:
         name = ""
-    _BOT_USERNAME_CACHE[token] = name
+    if name:
+        _BOT_USERNAME_CACHE[token] = name
     return name
 
 
@@ -611,24 +794,31 @@ def _telegram_send(chat_id: str, text: str, html_mode: bool = False) -> tuple[bo
         return False, str(exc)
 
 
-def tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tuple[bool, str]:
-    """Сгенерировать код и отправить его админам в Telegram."""
+def _tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tuple[bool, str, int]:
+    """Сгенерировать код и отправить его админам в Telegram. Возвращает (ok, message, http_status)."""
     admins = _bot_admin_ids()
     if not admins:
         return False, ("вход по коду недоступен: Telegram-бот не установлен или в его "
                        "настройках нет ни одного администратора (ALLOWED_IDS). "
-                       "Войдите по токену через SSH-туннель — команда на странице входа.")
+                       "Войдите по токену через SSH-туннель — команда на странице входа."), 503
     if not _bot_token_from_env():
         return False, ("вход по коду недоступен: у бота не задан BOT_TOKEN. "
-                       "Войдите по токену через SSH-туннель — команда на странице входа.")
-    now = time.time()
-    bucket = TFA_BUCKET_RENEW if renew else _tfa_bucket(client_ip, public)
+                       "Войдите по токену через SSH-туннель — команда на странице входа."), 503
+    now = time.monotonic()
+    safe_ip = _sanitize_log_value(client_ip) or "?"
+    bucket = TFA_BUCKET_RENEW if renew else _tfa_bucket(safe_ip, public)
     with _TFA_LOCK:
-        hist = [t for t in _TFA_REQUESTS.get(bucket, []) if now - t < 3600]
+        for _b in list(_TFA_REQUESTS):
+            pruned = [t for t in _TFA_REQUESTS[_b] if now - t < 3600]
+            if pruned:
+                _TFA_REQUESTS[_b] = pruned
+            else:
+                _TFA_REQUESTS.pop(_b, None)
+        hist = list(_TFA_REQUESTS.get(bucket, []))
         if hist and now - hist[-1] < TFA_REQUEST_COOLDOWN:
-            return False, f"код уже отправлен, повторите через {int(TFA_REQUEST_COOLDOWN - (now - hist[-1]))} с"
+            return False, f"код уже отправлен, повторите через {int(TFA_REQUEST_COOLDOWN - (now - hist[-1]))} с", 429
         if len(hist) >= _tfa_hour_limit(bucket):
-            return False, "слишком много запросов кода, попробуйте через час"
+            return False, "слишком много запросов кода, попробуйте через час", 429
         code = f"{secrets.randbelow(1000000):06d}"
         # Заодно выметаем протухшие корзины, чтобы словарь не рос вечно.
         for _b in [b for b, s in _TFA_CODES.items() if s.get("expires", 0.0) <= now]:
@@ -637,29 +827,15 @@ def tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tu
                               "attempts": 0, "sent_at": now}
         hist.append(now)
         _TFA_REQUESTS[bucket] = hist
-    # В Pro-режиме соединение доходит до nginx не напрямую, а от telemt по
-    # петле: :443 занят прокси, и он передаёт «чужой SNI» на локальный nginx
-    # обычным TCP, без всяких заголовков. Поэтому реальный адрес клиента там
-    # физически недоступен, и раньше в сообщении всегда стояло 127.0.0.1 —
-    # то есть строчка, которая должна помогать заметить чужой вход, врала.
-    # Молчать о происхождении нельзя: строка нужна как раз чтобы заметить чужой
-    # вход. Адреса за маскировкой нет, но САМ ФАКТ «пришли из интернета, а не с
-    # вашего туннеля» — уже то, по чему видно неладное.
     if public:
         _ip_line = "Действует 5 минут. Запрошен из интернета — по адресу панели на домене.\n"
-    elif client_ip in {"127.0.0.1", "::1", "?", ""}:
+    elif safe_ip in {"127.0.0.1", "::1", "?", ""}:
         _ip_line = "Действует 5 минут. Запрошен через SSH-туннель.\n"
     else:
-        _ip_line = f"Действует 5 минут. Запрошен с адреса {client_ip}.\n"
-    # <code> в Telegram — не украшение: по касанию он копируется целиком.
-    # Раньше шесть цифр внутри обычной строки приходилось выделять вручную,
-    # причём на телефоне, где выделение цепляет соседние слова.
+        _ip_line = f"Действует 5 минут. Запрошен с адреса {html.escape(safe_ip)}.\n"
     text = (f"Код входа в панель: <code>{code}</code>\n"
             + _ip_line
             + "Если это не вы — просто не вводите его.")
-    # any() останавливается на первом успехе — код получал только первый админ,
-    # а второй ждал бы впустую, хотя войти имеет право. Шлём всем и считаем
-    # успехом, если дошло хоть кому-то.
     sent = False
     reasons: list[str] = []
     for admin in sorted(admins):
@@ -670,20 +846,14 @@ def tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tu
             reasons.append(why)
     if not sent:
         with _TFA_LOCK:
-            _TFA_CODES.pop(bucket, None)
-            # Код никому не ушёл — возвращаем квоту: в Pro корзина одна на всех
-            # (петлевой адрес), и лежащий бот запирал вход на час без единого кода.
-            # Ключ обязан совпадать с тем, на который расход и списан: у публичного
-            # входа это "net", у продления — "renew", и только у туннельного —
-            # client_ip. Возврат по client_ip промахивался мимо первых двух, то
-            # есть именно там, где вход и запирался.
+            cur = _TFA_CODES.get(bucket)
+            if cur and cur.get("sent_at") == now:
+                _TFA_CODES.pop(bucket, None)
             hist = _TFA_REQUESTS.get(bucket)
             if hist and now in hist:
                 hist.remove(now)
-        # «chat not found» = админ ни разу не открывал бота. Telegram запрещает
-        # боту писать первым, и никакая настройка на сервере это не обойдёт —
-        # человек должен сам нажать Start. Раньше отказ выглядел как поломка
-        # сервера, и люди искали причину не там.
+                if not hist:
+                    _TFA_REQUESTS.pop(bucket, None)
         joined = "; ".join(dict.fromkeys(reasons))
         if any("chat not found" in r.lower() or "bot was blocked" in r.lower()
                or "user is deactivated" in r.lower() for r in reasons):
@@ -691,49 +861,97 @@ def tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tu
             where = f"@{uname}" if uname else "вашего бота"
             return False, (f"Telegram не доставил код: администратор не начинал переписку с ботом. "
                            f"Откройте {where} в Telegram и нажмите Start, затем запросите код заново. "
-                           f"Бот не может написать первым — это правило Telegram, а не настройка сервера.")
-        return False, f"не удалось отправить код через бота: {joined}" if joined else \
-                      "не удалось отправить код через бота"
-    return True, "код отправлен в Telegram"
+                           f"Бот не может написать первым — это правило Telegram, а не настройка сервера."), 503
+        return False, (f"не удалось отправить код через бота: {joined}" if joined else
+                       "не удалось отправить код через бота"), 503
+    return True, "код отправлен в Telegram", 200
 
 
-def tfa_verify(code: str) -> tuple[bool, str]:
+def tfa_request(client_ip: str, public: bool = False, renew: bool = False) -> tuple[bool, str]:
+    """Сгенерировать код и отправить его админам в Telegram."""
+    ok, msg, _ = _tfa_request(client_ip, public=public, renew=renew)
+    return ok, msg
+
+
+def tfa_verify(code: str, bucket: str | None = None) -> tuple[bool, str]:
     code = (code or "").strip()
-    now = time.time()
+    now = time.monotonic()
     given = _tfa_hash(code)
+    target_bucket = bucket if bucket is not None else TFA_BUCKET_PUBLIC
     with _TFA_LOCK:
-        # Живые коды всех корзин. Проверяющий не знает, из какой корзины пришёл
-        # его код (продление и обычный вход попадают в разные), поэтому годится
-        # любой невыдохшийся — но попытка списывается с каждого, и перебор так
-        # же ограничен пятью попытками, как раньше.
         for b in [b for b, s in _TFA_CODES.items() if s.get("expires", 0.0) <= now]:
             _TFA_CODES.pop(b, None)
-        live = {b: s for b, s in _TFA_CODES.items() if s.get("hash")}
-        if not live:
+        st = _TFA_CODES.get(target_bucket)
+        if not st or not st.get("hash"):
             return False, "код истёк — запросите новый"
-        if all(s["attempts"] >= TFA_MAX_ATTEMPTS for s in live.values()):
-            for b in list(live):
-                _TFA_CODES.pop(b, None)
+        if st["attempts"] >= TFA_MAX_ATTEMPTS:
+            _TFA_CODES.pop(target_bucket, None)
             return False, "слишком много попыток — запросите новый код"
-        left = 0
-        for b, st in live.items():
-            if st["attempts"] >= TFA_MAX_ATTEMPTS:
-                continue
-            st["attempts"] += 1
-            if hmac.compare_digest(given, st["hash"]):
-                # одноразовый: гасим сразу после успеха
-                _TFA_CODES.pop(b, None)
-                return True, "ok"
-            left = max(left, TFA_MAX_ATTEMPTS - st["attempts"])
-    return False, f"неверный код, осталось попыток: {max(0, left)}"
+        st["attempts"] += 1
+        if hmac.compare_digest(given, st["hash"]):
+            # одноразовый: гасим сразу после успеха
+            _TFA_CODES.pop(target_bucket, None)
+            return True, "ok"
+        left = max(0, TFA_MAX_ATTEMPTS - st["attempts"])
+        if left == 0:
+            _TFA_CODES.pop(target_bucket, None)
+            return False, "слишком много попыток — запросите новый код"
+    return False, f"неверный код, осталось попыток: {left}"
 
+
+LOGIN_I18N: dict[str, dict[str, str]] = {
+    "ru": {
+        "lang": "ru",
+        "title": "Вход",
+        "heading": "Панель goTelegram",
+        "subtitle": "Код придёт в Telegram администратору. Действует 5 минут.",
+        "reqBtn": "Прислать код",
+        "goBtn": "Войти",
+        "nofaText": "Вход по коду недоступен: Telegram-бот не установлен или в его настройках нет администраторов. Войдите по токену через SSH-туннель:",
+        "nofaTokenPrefix": "Токен:",
+        "nofaTokenMid": "— затем откройте",
+        "badResp": "сервер ответил не по-человечески",
+        "netErr": "ошибка сети — попробуйте ещё раз",
+        "tgSignIn": "Вхожу через Telegram…",
+        "ready": "Готово, входим…",
+        "tgFail": "подпись не подошла — введите код",
+        "sending": "Отправляю…",
+        "sent": "Код отправлен в Telegram",
+        "reqFail": "не вышло",
+        "needSix": "Нужны шесть цифр",
+        "checking": "Проверяю…",
+        "badCode": "неверный код",
+    },
+    "en": {
+        "lang": "en",
+        "title": "Sign in",
+        "heading": "goTelegram Panel",
+        "subtitle": "A code will be sent to the admin in Telegram. Valid for 5 minutes.",
+        "reqBtn": "Send code",
+        "goBtn": "Sign in",
+        "nofaText": "Code sign-in is unavailable: Telegram bot is not installed or has no admins configured. Sign in with the token over an SSH tunnel:",
+        "nofaTokenPrefix": "Token:",
+        "nofaTokenMid": "— then open",
+        "badResp": "unexpected server response",
+        "netErr": "network error — please try again",
+        "tgSignIn": "Signing in via Telegram…",
+        "ready": "Done, signing in…",
+        "tgFail": "signature rejected — enter a code",
+        "sending": "Sending…",
+        "sent": "Code sent to Telegram",
+        "reqFail": "request failed",
+        "needSix": "Enter six digits",
+        "checking": "Checking…",
+        "badCode": "invalid code",
+    },
+}
 
 
 # raw-строка: в JS-регэкспах есть \/ — в обычной строке это DeprecationWarning, с Python 3.12 SyntaxError.
 LOGIN_PAGE_HTML = r"""<!doctype html>
-<html lang="ru"><head><meta charset="utf-8">
+<html lang="__LANG__"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Вход</title>
+<title>__TITLE__</title>
 <!-- defer обязателен: без него браузер держит отрисовку страницы, пока не
      скачает скрипт. У нашей аудитории telegram.org заблокирован и пакеты
      обычно дропаются молча, поэтому человек десятки секунд смотрел в пустое
@@ -750,6 +968,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
        border-radius:9px;padding:12px;font-size:20px;letter-spacing:5px;text-align:center}
  button{width:100%;margin-top:10px;background:#4b6bfb;color:#fff;border:0;border-radius:9px;
         padding:12px;font-size:15px;cursor:pointer}
+ button:disabled{opacity:.6;cursor:default}
  button.ghost{background:#252a36}
  pre{background:#12141a;border:1px solid #2f3442;border-radius:9px;padding:10px;
       font-size:12px;overflow-x:auto;color:#cfd4e0;white-space:pre-wrap;word-break:break-all}
@@ -758,89 +977,176 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
  .err{color:#ff8a8a} .ok{color:#7ee0a8}
 </style></head><body>
 <div class="card">
-  <h1>Панель goTelegram</h1>
+  <h1>__HEADING__</h1>
   <div id="tfa">
-    <p>Код придёт в Telegram администратору. Действует 5 минут.</p>
-    <button id="req" class="ghost">Прислать код</button>
+    <p>__SUBTITLE__</p>
+    <button id="req" class="ghost">__REQ_BTN__</button>
     <div style="height:10px"></div>
     <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
-    <button id="go">Войти</button>
+    <button id="go">__GO_BTN__</button>
   </div>
   <div id="nofa" style="display:none">
-    <p>Вход по коду недоступен: Telegram-бот не установлен или в его настройках
-       нет администраторов. Войдите по токену через SSH-туннель:</p>
+    <p>__NOFA_TEXT__</p>
     <pre id="tun">ssh -L __ADMIN_PORT__:127.0.0.1:__ADMIN_PORT__ root@SERVER_IP</pre>
-    <p>Токен: <code>cat /opt/gotelegram-admin/token</code> — затем откройте
+    <p>__NOFA_TOKEN_PREFIX__ <code>cat /opt/gotelegram-admin/token</code> __NOFA_TOKEN_MID__
        <code>http://127.0.0.1:__ADMIN_PORT__/?token=…</code></p>
   </div>
   <div class="msg" id="msg"></div>
 </div>
 <script>
 const TFA_OK=__TFA_AVAILABLE__;
+const L=__LOGIN_JS_STRINGS__;
 if(!TFA_OK){document.getElementById('tfa').style.display='none';
             document.getElementById('nofa').style.display='';}
 const msg=document.getElementById('msg');
 function show(t,cls){msg.textContent=t;msg.className='msg '+(cls||'');}
-// Страница живёт под секретным путём мини-аппа, поэтому абсолютный '/api/...'
-// уходил на корень домена (сайт-маскировку) и возвращал 404 — кнопка «Прислать
-// код» отвечала «сервер ответил не по-человечески». Клеим путь текущей страницы.
 const BASE=location.pathname.replace(/\/[^/]*$/,'').replace(/\/$/,'');
 async function post(url,body){
-  const r=await fetch(BASE+url,{method:'POST',headers:{'Content-Type':'application/json',
-    'X-GoTelegram-Admin':'1'},body:JSON.stringify(body||{})});
-  return r.json().catch(()=>({ok:false,error:'сервер ответил не по-человечески'}));
+  try{
+    const wa=window.Telegram&&window.Telegram.WebApp;
+    const headers={'Content-Type':'application/json','X-GoTelegram-Admin':'1'};
+    if(wa&&wa.initData)headers['X-Telegram-Init-Data']=wa.initData;
+    const r=await fetch(BASE+url,{method:'POST',credentials:'same-origin',headers,body:JSON.stringify(body||{})});
+    return await r.json().catch(()=>({ok:false,error:L.badResp}));
+  }catch(_e){
+    return {ok:false,error:L.netErr};
+  }
 }
-// Открыли из Telegram — подпись уже есть, спрашивать код незачем.
-// Ждём DOMContentLoaded: defer-скрипты выполняются до него, поэтому
-// window.Telegram уже на месте. Раньше объект читался сразу и при defer
-// был бы пустым.
 window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   try{
     const wa=window.Telegram&&window.Telegram.WebApp;
     if(!wa||!wa.initData) return;
     wa.ready();
-    show('Вхожу через Telegram…');
+    show(L.tgSignIn);
     const r=await post('/api/auth/miniapp',{init_data:wa.initData});
     if(r.ok){
-      show('Готово, входим…','ok');
+      show(L.ready,'ok');
       location.replace(BASE+'/'+(r.ticket?('?s='+encodeURIComponent(r.ticket)):''));
       return;
     }
-    show(r.error||'подпись не подошла — введите код','err');
-  }catch(e){/* обычный браузер: остаётся вход по коду */}
+    show(r.error||L.tgFail,'err');
+  }catch(e){/* ordinary browser: keep code login */}
 })();});
-document.getElementById('req').onclick=async()=>{
-  show('Отправляю…');
-  const r=await post('/api/auth/request');
-  show(r.ok?'Код отправлен в Telegram':(r.error||'не вышло'), r.ok?'ok':'err');
+const reqBtn=document.getElementById('req');
+const goBtn=document.getElementById('go');
+reqBtn.onclick=async()=>{
+  reqBtn.disabled=true;
+  show(L.sending);
+  try{
+    const r=await post('/api/auth/request');
+    show(r.ok?L.sent:(r.error||L.reqFail), r.ok?'ok':'err');
+  }finally{
+    reqBtn.disabled=false;
+  }
 };
-document.getElementById('go').onclick=async()=>{
+goBtn.onclick=async()=>{
   const code=document.getElementById('code').value.trim();
-  if(!/^[0-9]{6}$/.test(code)){show('Нужны шесть цифр','err');return;}
-  show('Проверяю…');
-  const r=await post('/api/auth/verify',{code});
-  if(r.ok){show('Готово, входим…','ok');location.reload();}
-  else show(r.error||'неверный код','err');
+  if(!/^[0-9]{6}$/.test(code)){show(L.needSix,'err');return;}
+  goBtn.disabled=true;
+  show(L.checking);
+  try{
+    const r=await post('/api/auth/verify',{code});
+    if(r.ok){show(L.ready,'ok');location.replace(BASE+'/');}
+    else show(r.error||L.badCode,'err');
+  }finally{
+    goBtn.disabled=false;
+  }
 };
-document.getElementById('code').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('go').click();});
+document.getElementById('code').addEventListener('keydown',e=>{if(e.key==='Enter')goBtn.click();});
 </script></body></html>"""
+
+
+def render_login_page(lang: str, tfa_ok: bool, port: int) -> str:
+    tr = LOGIN_I18N["ru"] if lang == "ru" else LOGIN_I18N["en"]
+    js_strings = json.dumps({
+        k: tr[k] for k in ("badResp", "netErr", "tgSignIn", "ready", "tgFail",
+                           "sending", "sent", "reqFail", "needSix", "checking", "badCode")
+    }, ensure_ascii=False).replace("</", "<\\/")
+    return (LOGIN_PAGE_HTML
+            .replace("__LANG__", html.escape(tr["lang"]))
+            .replace("__TITLE__", html.escape(tr["title"]))
+            .replace("__HEADING__", html.escape(tr["heading"]))
+            .replace("__SUBTITLE__", html.escape(tr["subtitle"]))
+            .replace("__REQ_BTN__", html.escape(tr["reqBtn"]))
+            .replace("__GO_BTN__", html.escape(tr["goBtn"]))
+            .replace("__NOFA_TEXT__", html.escape(tr["nofaText"]))
+            .replace("__NOFA_TOKEN_PREFIX__", html.escape(tr["nofaTokenPrefix"]))
+            .replace("__NOFA_TOKEN_MID__", html.escape(tr["nofaTokenMid"]))
+            .replace("__LOGIN_JS_STRINGS__", js_strings)
+            .replace("__TFA_AVAILABLE__", "true" if tfa_ok else "false")
+            .replace("__ADMIN_PORT__", str(port)))
+
+
+_FILE_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[str, tuple[threading.RLock, threading.local]] = {}
+
+
+def _get_lock_state(path: Path) -> tuple[threading.RLock, threading.local]:
+    try:
+        key = str(path.resolve())
+    except OSError:
+        key = str(path)
+    with _FILE_LOCKS_GUARD:
+        state = _FILE_LOCKS.get(key)
+        if state is None:
+            state = (threading.RLock(), threading.local())
+            _FILE_LOCKS[key] = state
+        return state
 
 
 class FileLock:
     def __init__(self, path: Path):
         self.path = path
-        self.handle: Any = None
+        self._rlock: threading.RLock | None = None
+        self._tls: threading.local | None = None
 
     def __enter__(self) -> "FileLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = self.path.open("w", encoding="utf-8")
-        fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
+        rlock, tls = _get_lock_state(self.path)
+        rlock.acquire()
+        self._rlock = rlock
+        self._tls = tls
+        depth = getattr(tls, "depth", 0)
+        if depth == 0:
+            fd: int | None = None
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+                fd = os.open(str(self.path), flags, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                tls.fd = fd
+            except Exception:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                self._rlock = None
+                self._tls = None
+                rlock.release()
+                raise
+        tls.depth = depth + 1
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self.handle:
-            fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
-            self.handle.close()
+        rlock = self._rlock
+        tls = self._tls
+        self._rlock = None
+        self._tls = None
+        if rlock is None or tls is None:
+            return
+        try:
+            depth = max(0, getattr(tls, "depth", 1) - 1)
+            tls.depth = depth
+            if depth == 0:
+                fd = getattr(tls, "fd", None)
+                tls.fd = None
+                if fd is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(fd)
+        finally:
+            rlock.release()
 
 
 def load_json(path: Path, fallback: Any = None) -> Any:
@@ -863,17 +1169,29 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def save_json(path: Path, data: Any, mode: int = 0o600) -> None:
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+    """Write text atomically via same-directory temp file created with 0o600, fsync, and os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    # flush+fsync до rename: иначе rename мог доехать раньше данных и оставить пустой файл.
-    with tmp.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps(data, ensure_ascii=False, indent=4) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, mode)
-    tmp.replace(path)
-    _fsync_dir(path.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+        _fsync_dir(path.parent)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def save_json(path: Path, data: Any, mode: int = 0o600) -> None:
+    _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=4) + "\n", mode=mode)
 
 
 def read_language(config: dict[str, Any] | None = None) -> str:
@@ -903,23 +1221,22 @@ def write_language(lang: str) -> dict[str, Any]:
         config["language"] = lang
         config["updated_at"] = utc_now()
         save_json(GOTELEGRAM_CONFIG, config)
-    INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-    (INSTALL_DIR / ".language").write_text(lang + "\n", encoding="utf-8")
-    bot_env = BOT_DIR / ".env"
-    if bot_env.exists():
-        lines = bot_env.read_text(encoding="utf-8", errors="ignore").splitlines()
-        found = False
-        out = []
-        for line in lines:
-            if line.startswith("BOT_LANG="):
+        _atomic_write_text(INSTALL_DIR / ".language", lang + "\n", mode=0o644)
+        bot_env = BOT_DIR / ".env"
+        if bot_env.exists():
+            lines = bot_env.read_text(encoding="utf-8", errors="ignore").splitlines()
+            found = False
+            out = []
+            for line in lines:
+                if re.match(r"^\s*(?:export\s+)?BOT_LANG\s*=", line):
+                    out.append(f"BOT_LANG={lang}")
+                    found = True
+                else:
+                    out.append(line)
+            if not found:
                 out.append(f"BOT_LANG={lang}")
-                found = True
-            else:
-                out.append(line)
-        if not found:
-            out.append(f"BOT_LANG={lang}")
-        bot_env.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
-        os.chmod(bot_env, 0o600)
+            _atomic_write_text(bot_env, "\n".join(out).rstrip() + "\n", mode=0o600)
+    invalidate_response_caches()
     return {"language": lang}
 
 
@@ -1020,6 +1337,7 @@ def write_disabled_users(users: dict[str, str]) -> None:
         "users": {name: merged[name] for name in sorted(merged)},
     }
     save_json(DISABLED_USERS_FILE, payload)
+    invalidate_response_caches()
 
 
 def read_user_records() -> dict[str, dict[str, Any]]:
@@ -1113,9 +1431,19 @@ def _web_profile_lines(user_lines: list[str]) -> list[str]:
     """
     out: list[str] = []
     for raw in user_lines:
-        m = re.match(r'^\s*"?([A-Za-z0-9_.-]+)"?\s*=', raw)
+        m = re.match(r'^\s*"((?:[^"\\]|\\.)+)"\s*=', raw)
         if m:
-            out += ["", "[[web.vhosts.profiles]]", f'user = "{m.group(1)}"', f'secret_mode = "{WEB_SECRET_MODE}"']
+            user_val = m.group(1)
+        else:
+            m = re.match(r"^\s*'([^']+)'\s*=", raw)
+            if m:
+                user_val = m.group(1).replace("\\", "\\\\").replace('"', '\\"')
+            else:
+                m = re.match(r'^\s*([A-Za-z0-9_.-]+)\s*=', raw)
+                if not m:
+                    continue
+                user_val = m.group(1)
+        out += ["", "[[web.vhosts.profiles]]", f'user = "{user_val}"', f'secret_mode = "{WEB_SECRET_MODE}"']
     return out
 
 
@@ -1155,26 +1483,34 @@ def _strip_web_profiles(lines: list[str]) -> list[str]:
     return out
 
 
-# (mtime_ns, size, inode) → (WEB-listener есть, host vhost). web_link зовётся на
-# каждый ключ в /api/users и /api/overview, а файл с сотнями профилей WEB
+# (path, mtime_ns, size, inode) → (WEB-listener есть, host vhost, separate-host WEB front).
+# web_link зовётся на каждый ключ в /api/users и /api/overview, а файл с сотнями профилей WEB
 # тяжёлый: перечитываем, только когда он сменился.
-_WEB_CORE_CACHE: dict[str, Any] = {"sig": None, "info": (False, "")}
+_WEB_CORE_CACHE: dict[str, Any] = {"sig": None, "info": (False, "", False)}
 
 
-def _web_core_info() -> tuple[bool, str]:
-    """(WEB собран в конфиге ядра, host первого [[web.vhosts]]); не прочитать — (False, "")."""
+def _web_core_info() -> tuple[bool, str, bool]:
+    """(WEB собран в конфиге ядра, host первого [[web.vhosts]], separate-host WEB stream)."""
     try:
         st = TELEMT_CONFIG.stat()
-        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        sig = (str(TELEMT_CONFIG), st.st_mtime_ns, st.st_size, st.st_ino)
         cached = dict(_WEB_CORE_CACHE)
         if cached["sig"] == sig:
             return cached["info"]
         core = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        return False, ""
-    info = ('\ntransport = "web"' in ("\n" + core), _web_vhost_host_in(core))
+        return False, "", False
+    padded = "\n" + core
+    has_web = '\ntransport = "web"' in padded
+    has_front = has_web and ('\nproxy_protocol = true' in padded)
+    info = (has_web, _web_vhost_host_in(core), has_front)
     _WEB_CORE_CACHE.update({"sig": sig, "info": info})
     return info
+
+
+def _web_front_in_core() -> bool:
+    """True when separate-host WEB stream (nginx on :443 -> telemt proxy_protocol on loopback) is configured."""
+    return _web_core_info()[2]
 
 
 def web_configured_in_core() -> bool:
@@ -1224,10 +1560,7 @@ def _web_vhost_host_in(core: str) -> str:
     return ""
 
 
-def write_telemt_users(users: dict[str, str]) -> None:
-    global _TELEMT_RESTART_REQUIRED
-    TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
+def _apply_users_to_lines(lines: list[str], users: dict[str, str]) -> tuple[list[str], bool]:
     # Неизвестные панели имена сохраняем как есть, а не выкидываем при перезаписи.
     rendered = _ordered_user_lines(users) + _foreign_section_lines(lines, "[access.users]")
     out: list[str] = []
@@ -1259,24 +1592,11 @@ def write_telemt_users(users: dict[str, str]) -> None:
         out.extend(_web_profile_lines(rendered))
     had_web_limits = any(line.strip() == "[web.limits]" for line in out)
     out = _ensure_web_limits(out)
-    if not had_web_limits and any(line.strip() == "[web.limits]" for line in out):
-        # [web.limits] ядро читает только при старте — применит его лишь рестарт
-        _TELEMT_RESTART_REQUIRED = True
-
-    tmp = TELEMT_CONFIG.with_name(TELEMT_CONFIG.name + ".tmp")
-    # flush+fsync до rename: обрыв питания иначе мог оставить пустой config.toml — без единого ключа.
-    with tmp.open("w", encoding="utf-8") as fh:
-        fh.write("\n".join(out).rstrip() + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, 0o600)
-    tmp.replace(TELEMT_CONFIG)
-    _fsync_dir(TELEMT_CONFIG.parent)
+    added_web_limits = (not had_web_limits) and any(line.strip() == "[web.limits]" for line in out)
+    return out, added_web_limits
 
 
-def write_toml_int_table(table: str, values: dict[str, int]) -> None:
-    TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
+def _apply_int_table_to_lines(lines: list[str], table: str, values: dict[str, int]) -> list[str]:
     header = f"[{table}]"
     # Неизвестные панели имена сохраняем как есть, а не выкидываем при перезаписи.
     rendered = _ordered_user_int_lines(values) + _foreign_section_lines(lines, header)
@@ -1303,16 +1623,46 @@ def write_toml_int_table(table: str, values: dict[str, int]) -> None:
             out.append("")
         out.append(header)
         out.extend(rendered)
+    return out
 
-    tmp = TELEMT_CONFIG.with_name(TELEMT_CONFIG.name + ".tmp")
-    # flush+fsync до rename: обрыв питания иначе мог оставить пустой config.toml — без единого ключа.
-    with tmp.open("w", encoding="utf-8") as fh:
-        fh.write("\n".join(out).rstrip() + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, 0o600)
-    tmp.replace(TELEMT_CONFIG)
-    _fsync_dir(TELEMT_CONFIG.parent)
+
+def _mark_telemt_restart_required() -> None:
+    global _TELEMT_RESTART_REQUIRED
+    with _TELEMT_APPLY_LOCK:
+        _TELEMT_RESTART_REQUIRED = True
+        if _TELEMT_APPLY_PENDING is not None:
+            _TELEMT_APPLY_PENDING["restart_required"] = True
+
+
+def write_telemt_users(users: dict[str, str]) -> None:
+    TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
+    out, added_web_limits = _apply_users_to_lines(lines, users)
+    _atomic_write_text(TELEMT_CONFIG, "\n".join(out).rstrip() + "\n", mode=0o600)
+    invalidate_response_caches()
+    if added_web_limits:
+        # [web.limits] ядро читает только при старте — ставим флаг только после успешного replace и под локом.
+        _mark_telemt_restart_required()
+
+
+def write_toml_int_table(table: str, values: dict[str, int]) -> None:
+    TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
+    out = _apply_int_table_to_lines(lines, table, values)
+    _atomic_write_text(TELEMT_CONFIG, "\n".join(out).rstrip() + "\n", mode=0o600)
+    invalidate_response_caches()
+
+
+def write_telemt_users_and_limits(users: dict[str, str], limits: dict[str, int]) -> None:
+    """Update [access.users] and [access.user_max_unique_ips] in one atomic write."""
+    TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lines = TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines() if TELEMT_CONFIG.exists() else []
+    out, added_web_limits = _apply_users_to_lines(lines, users)
+    out = _apply_int_table_to_lines(out, "access.user_max_unique_ips", limits)
+    _atomic_write_text(TELEMT_CONFIG, "\n".join(out).rstrip() + "\n", mode=0o600)
+    invalidate_response_caches()
+    if added_web_limits:
+        _mark_telemt_restart_required()
 
 
 def write_user_max_unique_ips(values: dict[str, int]) -> None:
@@ -1320,10 +1670,17 @@ def write_user_max_unique_ips(values: dict[str, int]) -> None:
 
 
 def normalize_max_unique_ips(value: Any) -> int:
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValueError("max_unique_ips must be an integer") from None
+    if isinstance(value, bool) or isinstance(value, float):
+        raise ValueError("max_unique_ips must be an integer")
+    if isinstance(value, str):
+        raw = value.strip()
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)", raw):
+            raise ValueError("max_unique_ips must be an integer")
+        number = int(raw)
+    elif isinstance(value, int):
+        number = value
+    else:
+        raise ValueError("max_unique_ips must be an integer")
     if number < 0 or number > MAX_UNIQUE_IP_LIMIT:
         raise ValueError(f"max_unique_ips must be between 0 and {MAX_UNIQUE_IP_LIMIT}")
     # Единица запрещена во всех трёх интерфейсах: телефон при смене Wi-Fi ↔ LTE меняет
@@ -1336,6 +1693,7 @@ def normalize_max_unique_ips(value: Any) -> int:
 
 def restart_service(name: str) -> bool:
     code, _, _ = run(["systemctl", "restart", name], timeout=25)
+    invalidate_response_caches()
     if code != 0:
         return False
     if name == "telemt":
@@ -1490,14 +1848,17 @@ def telemt_reload_mark() -> dict[str, Any] | None:
 
 
 def telemt_hot_reload(revoke: bool = False, names: list[str] | None = None,
-                      before: dict[str, Any] | None = None) -> bool:
+                      before: dict[str, Any] | None = None,
+                      force_restart: bool = False) -> bool:
     """Применить записанный config.toml без рестарта. False — нужен прежний рестарт.
 
     before — снимок telemt_reload_mark() до записи файла (или None).
     """
     names = list(names or [])
     strict = bool(before)
-    if _TELEMT_RESTART_REQUIRED:
+    with _TELEMT_APPLY_LOCK:
+        need_restart = bool(force_restart or _TELEMT_RESTART_REQUIRED)
+    if need_restart:
         return False
     code, out, _ = run(["systemctl", "is-active", "telemt"], timeout=5)
     if code != 0 or out.strip() != "active":
@@ -1564,13 +1925,20 @@ def _telemt_apply_worker() -> None:
             if job is None:
                 _TELEMT_APPLY_RUNNING = False
                 return
+            restart_required = bool(job.get("restart_required") or _TELEMT_RESTART_REQUIRED)
+            if restart_required:
+                _TELEMT_RESTART_REQUIRED = False
         try:
-            applied = telemt_hot_reload(job["revoke"], sorted(job["names"]), job.get("before"))
+            applied = telemt_hot_reload(
+                job["revoke"],
+                sorted(job["names"]),
+                job.get("before"),
+                force_restart=restart_required,
+            )
         except Exception as exc:
             print(f"telemt hot reload failed: {exc}", file=sys.stderr)
             applied = False
         if not applied:
-            _TELEMT_RESTART_REQUIRED = False
             request_service_restart("telemt")
 
 
@@ -1586,10 +1954,11 @@ def request_telemt_apply(change: str = "add", names: list[str] | None = None,
     """
     global _TELEMT_APPLY_PENDING, _TELEMT_APPLY_RUNNING
     with _TELEMT_APPLY_LOCK:
-        job = _TELEMT_APPLY_PENDING or {"revoke": False, "names": set()}
+        job = _TELEMT_APPLY_PENDING or {"revoke": False, "names": set(), "restart_required": False}
         job["revoke"] = job["revoke"] or change == "revoke"
         job["names"].update(n for n in (names or []) if n)
         job["before"] = before
+        job["restart_required"] = bool(job.get("restart_required") or _TELEMT_RESTART_REQUIRED)
         _TELEMT_APPLY_PENDING = job
         if _TELEMT_APPLY_RUNNING:
             return True
@@ -1602,36 +1971,74 @@ def request_telemt_apply(change: str = "add", names: list[str] | None = None,
     return True
 
 
-def service_status(name: str) -> str:
+def service_status(name: str, snapshot: dict[str, Any] | None = None) -> str:
+    if snapshot is not None:
+        cached = snapshot.setdefault("services", {}).get(name)
+        if cached is not None:
+            return cached
     code, stdout, _ = run(["systemctl", "is-active", name], timeout=3)
     value = stdout.strip()
     if code == 0 and value == "active":
-        return "running"
-    code, stdout, _ = run(["systemctl", "list-unit-files", f"{name}.service", "--no-legend"], timeout=3)
-    if code != 0 or not stdout.strip():
-        return "not_installed"
-    if value in {"failed", "inactive", "activating", "deactivating"}:
-        return value
-    return "stopped"
+        status = "running"
+    else:
+        code, stdout, _ = run(["systemctl", "list-unit-files", f"{name}.service", "--no-legend"], timeout=3)
+        if code != 0 or not stdout.strip():
+            status = "not_installed"
+        elif value in {"failed", "inactive", "activating", "deactivating"}:
+            status = value
+        else:
+            status = "stopped"
+    if snapshot is not None:
+        snapshot.setdefault("services", {})[name] = status
+    return status
 
 
 def read_telemt_port() -> int:
     if not TELEMT_CONFIG.exists():
         return 443
-    in_server = False
+    section = ""
+    server_port: int | None = None
+    listeners: list[dict[str, Any]] = []
+    current_listener: dict[str, Any] | None = None
     for raw in TELEMT_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = raw.strip()
-        if line == "[server]":
-            in_server = True
+        if not line or line.startswith("#"):
             continue
-        if in_server and line.startswith("["):
-            break
-        if in_server and line.startswith("port") and "=" in line:
+        if line == "[[server.listeners]]":
+            section = "server.listeners"
+            current_listener = {"port": None, "transport": ""}
+            listeners.append(current_listener)
+            continue
+        if line.startswith("["):
+            section = line.strip("[]")
+            current_listener = None
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().split("#", 1)[0].strip()
+        if section == "server.listeners" and current_listener is not None:
+            if key == "port":
+                try:
+                    p = int(value)
+                    if 1 <= p <= 65535:
+                        current_listener["port"] = p
+                except ValueError:
+                    pass
+            elif key == "transport":
+                current_listener["transport"] = value.strip('"').strip("'").lower()
+        elif section == "server" and key == "port" and server_port is None:
             try:
-                return int(line.split("=", 1)[1].strip().split("#", 1)[0])
+                p = int(value)
+                if 1 <= p <= 65535:
+                    server_port = p
             except ValueError:
-                return 443
-    return 443
+                pass
+    for item in listeners:
+        if item.get("transport") != "web" and item.get("port"):
+            return int(item["port"])
+    return server_port if server_port is not None else 443
 
 
 def _is_port_addr(value: str, port: int) -> bool:
@@ -1690,14 +2097,20 @@ def parse_ss_listeners(output: str, proto: str, port: int = 443) -> list[dict[st
     return listeners
 
 
-def collect_port_listeners(port: int) -> tuple[list[dict[str, Any]], list[str]]:
+def collect_port_listeners(port: int, snapshot: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     listeners: list[dict[str, Any]] = []
     errors: list[str] = []
+    ss_cache = snapshot.setdefault("ss", {}) if snapshot is not None else None
     for proto, args in {
         "tcp": ["ss", "-H", "-ltnp"],
         "udp": ["ss", "-H", "-lunp"],
     }.items():
-        code, stdout, stderr = run(args, timeout=2)
+        if ss_cache is not None and proto in ss_cache:
+            code, stdout, stderr = ss_cache[proto]
+        else:
+            code, stdout, stderr = run(args, timeout=2)
+            if ss_cache is not None:
+                ss_cache[proto] = (code, stdout, stderr)
         if code == 0:
             listeners.extend(parse_ss_listeners(stdout, proto, port))
         elif stderr.strip():
@@ -1759,27 +2172,30 @@ def load_shared443_config() -> dict[str, Any]:
     }
 
 
-def listener_for_target(target: str) -> dict[str, Any] | None:
+def listener_for_target(target: str, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | None:
     try:
         port = int(target.rsplit(":", 1)[-1])
     except ValueError:
         return None
-    listeners, _ = collect_port_listeners(port)
+    listeners, _ = collect_port_listeners(port, snapshot=snapshot)
     return listeners[0] if listeners else None
 
 
-def routed_behind_443() -> list[dict[str, Any]]:
-    config = load_json(GOTELEGRAM_CONFIG, {}) or {}
+def routed_behind_443(snapshot: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    config = (snapshot.get("config") if snapshot and "config" in snapshot else None)
+    if config is None:
+        config = load_json(GOTELEGRAM_CONFIG, {}) or {}
     mode = str(config.get("mode") or "")
     domain = str(config.get("domain") or "")
     settings = read_telemt_edge_settings()
     shared = load_shared443_config()
+    web_front = _web_front_in_core()
     mask_port = int(settings.get("mask_port") or 0)
     tls_domain = str(settings.get("tls_domain") or domain)
     routes: list[dict[str, Any]] = []
     if shared.get("enabled"):
         telemt_target = str(shared.get("telemt_target") or "127.0.0.1:7443")
-        telemt_listener = listener_for_target(telemt_target)
+        telemt_listener = listener_for_target(telemt_target, snapshot=snapshot)
         routes.append({
             "role": "mtproxy",
             "proto": "MTProxy",
@@ -1787,14 +2203,14 @@ def routed_behind_443() -> list[dict[str, Any]]:
             "target": telemt_target,
             "process": (telemt_listener or {}).get("process") or "telemt",
             "pid": (telemt_listener or {}).get("pid") or "",
-            "status": service_status("telemt"),
+            "status": service_status("telemt", snapshot=snapshot),
             "via": "nginx stream ssl_preread",
             "tls_domain": tls_domain,
             "details": ["default -> telemt"] if not shared.get("xray_routes") else [],
         })
         for item in shared.get("xray_routes", []):
             target = item.get("target", "")
-            listener = listener_for_target(target)
+            listener = listener_for_target(target, snapshot=snapshot)
             public = item.get("public", "")
             if public and ":" not in public:
                 public = f"{public}:443"
@@ -1810,8 +2226,41 @@ def routed_behind_443() -> list[dict[str, Any]]:
                 "tls_domain": public.split(":", 1)[0] if public else "",
                 "details": [],
             })
+    elif web_front:
+        telemt_port = read_telemt_port()
+        telemt_target = f"127.0.0.1:{telemt_port}"
+        telemt_listener = listener_for_target(telemt_target, snapshot=snapshot)
+        routes.append({
+            "role": "mtproxy",
+            "proto": "MTProxy",
+            "public": f"{domain or tls_domain or 'default'}:443",
+            "target": telemt_target,
+            "process": (telemt_listener or {}).get("process") or "telemt",
+            "pid": (telemt_listener or {}).get("pid") or "",
+            "status": service_status("telemt", snapshot=snapshot),
+            "via": "nginx stream ssl_preread",
+            "tls_domain": tls_domain,
+            "details": ["default -> telemt"],
+        })
+        web_host = web_vhost_host() or str(config.get("web_host") or "").strip()
+        if web_host:
+            web_tls_port = _int_value(os.getenv("WEB_FRONT_TLS_PORT", "8445")) or 8445
+            web_target = f"127.0.0.1:{web_tls_port}"
+            web_listener = listener_for_target(web_target, snapshot=snapshot)
+            routes.append({
+                "role": "site",
+                "proto": "WEB HTTPS",
+                "public": f"{web_host}:443",
+                "target": web_target,
+                "process": (web_listener or {}).get("process") or "nginx",
+                "pid": (web_listener or {}).get("pid") or "",
+                "status": service_status("nginx", snapshot=snapshot),
+                "via": "nginx stream ssl_preread",
+                "tls_domain": web_host,
+                "details": [],
+            })
     if mode == "pro" and domain and mask_port and mask_port != 443:
-        internal, _ = collect_port_listeners(mask_port)
+        internal, _ = collect_port_listeners(mask_port, snapshot=snapshot)
         site_listener = next((item for item in internal if item.get("role") == "site"), None)
         routes.append({
             "role": "site",
@@ -1820,7 +2269,7 @@ def routed_behind_443() -> list[dict[str, Any]]:
             "target": f"127.0.0.1:{mask_port}",
             "process": (site_listener or {}).get("process") or "nginx",
             "pid": (site_listener or {}).get("pid") or "",
-            "status": service_status("nginx"),
+            "status": service_status("nginx", snapshot=snapshot),
             "via": "telemt dns_overrides",
             "tls_domain": tls_domain,
             "details": settings.get("dns_overrides") or [],
@@ -1828,32 +2277,88 @@ def routed_behind_443() -> list[dict[str, Any]]:
     return routes
 
 
-def edge_ips_status() -> dict[str, Any]:
-    """Распределение клиентов по внешним адресам сервера.
+_EDGE_PRIVATE_V4_RE = re.compile(
+    r"^(?:127\.|10\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.)"
+)
+
+
+def _local_global_ipv4_count() -> int | None:
+    """Fast local check matching edgeips_list(); returns None if `ip` command fails."""
+    code, stdout, _ = run(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=3)
+    if code != 0:
+        return None
+    ips: set[str] = set()
+    for line in stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        addr = parts[3].split("/", 1)[0].strip()
+        if addr and not _EDGE_PRIVATE_V4_RE.match(addr):
+            ips.add(addr)
+    return len(ips)
+
+
+def invalidate_edge_ips_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHES.pop("edge_ips", None)
+
+
+def edge_ips_status(force: bool = False) -> dict[str, Any]:
+    """Распределение клиентов по внешним адресам сервера (cached 45s).
 
     Пустой ответ — норма: на машине с одним адресом модуль молчит, и панель
     просто не показывает карточку.
     """
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _CACHES.get("edge_ips")
+        if entry and not force and now < entry[0]:
+            return dict(entry[1])
+
+    empty: dict[str, Any] = {"ips": [], "count": 0}
+    local_count = _local_global_ipv4_count()
+    if local_count is not None and local_count < 2:
+        with _CACHE_LOCK:
+            _CACHES["edge_ips"] = (time.monotonic() + EDGE_IPS_TTL, empty)
+        return dict(empty)
+
+    result: dict[str, Any] | None = None
     try:
-        out = subprocess.run(
+        code, stdout, stderr = run(
             ["bash", str(INSTALL_DIR / "install.sh"), "--action=edgeips-status", "--json"],
-            capture_output=True, text=True, timeout=60,
-        ).stdout.strip()
-        for line in reversed(out.splitlines()):
+            timeout=60,
+        )
+        for line in reversed((stdout or "").splitlines()):
             line = line.strip()
             if line.startswith("{") and line.endswith("}"):
-                data = json.loads(line)
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 if isinstance(data, dict):
-                    return data
+                    result = data
+                    break
+        if result is None and code != 0 and stderr.strip():
+            sys.stderr.write(f"edge_ips_status: exit {code}: {stderr.strip()[:200]}\n")
     except Exception as exc:
         sys.stderr.write(f"edge_ips_status: {exc}\n")
-    return {"ips": [], "count": 0}
+
+    if result is not None:
+        with _CACHE_LOCK:
+            _CACHES["edge_ips"] = (time.monotonic() + EDGE_IPS_TTL, result)
+        return dict(result)
+
+    with _CACHE_LOCK:
+        _CACHES["edge_ips"] = (time.monotonic() + EDGE_IPS_RETRY_TTL, empty)
+    return dict(empty)
 
 
-def port_443_status() -> dict[str, Any]:
-    listeners, errors = collect_port_listeners(443)
+def port_443_status(snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    snap = snapshot if snapshot is not None else {"services": {}, "ss": {}}
+    listeners, errors = collect_port_listeners(443, snapshot=snap)
     shared = load_shared443_config()
-    if shared.get("enabled"):
+    web_front = _web_front_in_core()
+    if shared.get("enabled") or web_front:
         for item in listeners:
             if item.get("role") == "site" and "nginx" in str(item.get("process", "")).lower():
                 item["role"] = "edge"
@@ -1862,7 +2367,7 @@ def port_443_status() -> dict[str, Any]:
         "checked_at": int(time.time()),
         "configured_port": read_telemt_port(),
         "listeners": listeners,
-        "routes": routed_behind_443(),
+        "routes": routed_behind_443(snapshot=snap),
         "shared_443": shared,
         "ok": not errors,
         "error": "; ".join(errors[:2]),
@@ -2188,10 +2693,80 @@ def latest_user_stats() -> dict[str, dict[str, Any]]:
     return _cache_store("latest_user_stats", stamp, latest)
 
 
+_TELEMT_USERS_BATCH_SUPPORTED: bool | None = None
+
+
+def _fetch_telemt_users_batch() -> tuple[dict[str, dict[str, Any]] | None, bool]:
+    """Try GET /v1/users once to fetch all runtime user stats in a single call.
+
+    Returns (stats_by_name | None, transport_error).
+    """
+    global _TELEMT_USERS_BATCH_SUPPORTED
+    if _TELEMT_USERS_BATCH_SUPPORTED is False:
+        return None, False
+    payload = telemt_api("/v1/users", http_errors=True)
+    if payload is None:
+        return None, True
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        _TELEMT_USERS_BATCH_SUPPORTED = False
+        return None, False
+    raw_items = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(raw_items, dict):
+        # Some builds may return {name: stats_dict}
+        mapped: dict[str, dict[str, Any]] = {}
+        for k, v in raw_items.items():
+            if isinstance(v, dict):
+                mapped[str(k)] = {
+                    "ok": True,
+                    "enabled": True,
+                    "total_octets": _int_value(v.get("total_octets")),
+                    "current_connections": _int_value(v.get("current_connections")),
+                    "active_unique_ips": _int_value(v.get("active_unique_ips")),
+                    "recent_unique_ips": _int_value(v.get("recent_unique_ips")),
+                    "in_runtime": bool(v.get("in_runtime", True)),
+                    "transport_error": False,
+                }
+        if mapped:
+            _TELEMT_USERS_BATCH_SUPPORTED = True
+            return mapped, False
+        _TELEMT_USERS_BATCH_SUPPORTED = False
+        return None, False
+    if isinstance(raw_items, list):
+        mapped = {}
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            uname = str(entry.get("username") or entry.get("name") or entry.get("user") or "").strip()
+            if not uname:
+                continue
+            mapped[uname] = {
+                "ok": True,
+                "enabled": True,
+                "total_octets": _int_value(entry.get("total_octets")),
+                "current_connections": _int_value(entry.get("current_connections")),
+                "active_unique_ips": _int_value(entry.get("active_unique_ips")),
+                "recent_unique_ips": _int_value(entry.get("recent_unique_ips")),
+                "in_runtime": bool(entry.get("in_runtime", True)),
+                "transport_error": False,
+            }
+        if mapped or not raw_items:
+            _TELEMT_USERS_BATCH_SUPPORTED = True
+            return mapped, False
+    _TELEMT_USERS_BATCH_SUPPORTED = False
+    return None, False
+
+
 def runtime_user_traffic(name: str, enabled: bool = True) -> dict[str, Any]:
     if not enabled:
-        return {"ok": False, "enabled": False, "total_octets": 0, "current_connections": 0, "active_unique_ips": 0, "recent_unique_ips": 0}
-    payload = telemt_api(f"/v1/users/{urllib.parse.quote(name, safe='')}")
+        return {"ok": False, "enabled": False, "total_octets": 0, "current_connections": 0,
+                "active_unique_ips": 0, "recent_unique_ips": 0, "transport_error": False}
+    payload = telemt_api(f"/v1/users/{urllib.parse.quote(name, safe='')}", http_errors=True)
+    if payload is None:
+        return {"ok": False, "enabled": True, "total_octets": 0, "current_connections": 0,
+                "active_unique_ips": 0, "recent_unique_ips": 0, "in_runtime": False, "transport_error": True}
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        return {"ok": False, "enabled": True, "total_octets": 0, "current_connections": 0,
+                "active_unique_ips": 0, "recent_unique_ips": 0, "in_runtime": False, "transport_error": False}
     data = payload.get("data", payload) if isinstance(payload, dict) else {}
     if not isinstance(data, dict):
         data = {}
@@ -2203,6 +2778,7 @@ def runtime_user_traffic(name: str, enabled: bool = True) -> dict[str, Any]:
         "active_unique_ips": _int_value(data.get("active_unique_ips")),
         "recent_unique_ips": _int_value(data.get("recent_unique_ips")),
         "in_runtime": bool(data.get("in_runtime")) if data else False,
+        "transport_error": False,
     }
 
 
@@ -2211,6 +2787,8 @@ def current_user_traffic_snapshot(
     enabled: bool,
     history_snapshot: dict[str, Any] | None = None,
     now: int | None = None,
+    runtime_override: dict[str, Any] | None = None,
+    skip_runtime: bool = False,
 ) -> dict[str, Any]:
     """Return live counters for key cards, preserving only total bytes from history.
 
@@ -2225,9 +2803,9 @@ def current_user_traffic_snapshot(
         "active_unique_ips": 0,
         "recent_unique_ips": 0,
     }
-    if not enabled:
+    if not enabled or skip_runtime:
         return fallback
-    runtime = runtime_user_traffic(name, enabled)
+    runtime = runtime_override if runtime_override is not None else runtime_user_traffic(name, enabled)
     if not runtime.get("ok"):
         return fallback
     return {
@@ -2237,6 +2815,39 @@ def current_user_traffic_snapshot(
         "active_unique_ips": _int_value(runtime.get("active_unique_ips")),
         "recent_unique_ips": _int_value(runtime.get("recent_unique_ips")),
     }
+
+
+def downsample_history(rows: list[dict[str, Any]], max_points: int = 1000) -> list[dict[str, Any]]:
+    """Bucket large history arrays down to <= max_points while preserving totals and delta sums."""
+    if not rows or len(rows) <= max_points:
+        return rows
+    chunk = (len(rows) + max_points - 1) // max_points
+    out: list[dict[str, Any]] = []
+    is_user = "total_delta" in rows[0] or "total_octets" in rows[0]
+    for idx in range(0, len(rows), chunk):
+        bucket = rows[idx:idx + chunk]
+        last = bucket[-1]
+        if is_user:
+            item: dict[str, Any] = {
+                "epoch": _int_value(last.get("epoch")),
+                "total_octets": _int_value(last.get("total_octets")),
+                "total_delta": sum(max(0, _int_value(r.get("total_delta"))) for r in bucket),
+                "current_connections": max(_int_value(r.get("current_connections")) for r in bucket),
+                "active_unique_ips": max(_int_value(r.get("active_unique_ips")) for r in bucket),
+                "recent_unique_ips": max(_int_value(r.get("recent_unique_ips")) for r in bucket),
+            }
+            if "user" in last:
+                item["user"] = last["user"]
+            out.append(item)
+        else:
+            out.append({
+                "epoch": _int_value(last.get("epoch")),
+                "proxy_bytes": _int_value(last.get("proxy_bytes")),
+                "site_bytes": _int_value(last.get("site_bytes")),
+                "proxy_delta": sum(max(0, _int_value(r.get("proxy_delta"))) for r in bucket),
+                "site_delta": sum(max(0, _int_value(r.get("site_delta"))) for r in bucket),
+            })
+    return out
 
 
 def history_limit_for_range(range_key: str) -> int:
@@ -2350,10 +2961,11 @@ def count_user_history_rows(name: str | None = None) -> int:
     return _cache_store(cache_key, stamp, total)
 
 
-def stats_status(current: dict[str, Any] | None = None, history: list[dict[str, int]] | None = None) -> dict[str, Any]:
+def stats_status(current: dict[str, Any] | None = None, history: list[dict[str, int]] | None = None,
+                 snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
     current = current if current is not None else (load_json(CURRENT_STATS, {}) or {})
     history = history if history is not None else load_stats_history(limit=2)
-    service = service_status("gotelegram-stats")
+    service = service_status("gotelegram-stats", snapshot=snapshot)
     now = int(time.time())
     ts = int(current.get("ts") or 0) if isinstance(current, dict) else 0
     age = max(0, now - ts) if ts else None
@@ -2402,6 +3014,7 @@ def run_stats_action(action: str) -> tuple[bool, str, dict[str, Any]]:
         )
         timeout = 30
     code, stdout, stderr = run(["bash", "-lc", body], timeout=timeout)
+    invalidate_response_caches()
     message = (stdout.strip().splitlines()[-1:] or stderr.strip().splitlines()[-1:] or [""])[0]
     current = load_json(CURRENT_STATS, {}) or {}
     history = load_stats_history()
@@ -2447,7 +3060,19 @@ def backup_schedule_calendar(frequency: str) -> str | None:
     return calendars[frequency]
 
 
-def backup_schedule_status() -> dict[str, Any]:
+def invalidate_backup_schedule_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHES.pop("backup_schedule", None)
+
+
+def backup_schedule_status(force: bool = False) -> dict[str, Any]:
+    now = time.monotonic()
+    file_sig = _stat_key(BACKUP_SCHEDULE_FILE)
+    with _CACHE_LOCK:
+        entry = _CACHES.get("backup_schedule")
+        if entry and not force and entry[0][0] == file_sig and now < entry[0][1]:
+            return dict(entry[1])
+
     raw = load_json(BACKUP_SCHEDULE_FILE, {}) or {}
     if not isinstance(raw, dict):
         raw = {}
@@ -2460,7 +3085,7 @@ def backup_schedule_status() -> dict[str, Any]:
     active_code, active, _ = run(["systemctl", "is-active", "gotelegram-backup.timer"], timeout=5)
     enabled_code, enabled, _ = run(["systemctl", "is-enabled", "gotelegram-backup.timer"], timeout=5)
     _, next_run, _ = run(["systemctl", "show", "gotelegram-backup.timer", "--property=NextElapseUSecRealtime", "--value"], timeout=5)
-    return {
+    payload = {
         "frequency": frequency,
         "calendar": calendar,
         "enabled": enabled_code == 0 and enabled.strip() == "enabled",
@@ -2468,6 +3093,9 @@ def backup_schedule_status() -> dict[str, Any]:
         "next": next_run.strip(),
         "updated_at": raw.get("updated_at") or "",
     }
+    with _CACHE_LOCK:
+        _CACHES["backup_schedule"] = ((file_sig, time.monotonic() + BACKUP_SCHEDULE_TTL), payload)
+    return dict(payload)
 
 
 def set_backup_schedule(frequency: str) -> tuple[bool, str, dict[str, Any]]:
@@ -2481,7 +3109,9 @@ def set_backup_schedule(frequency: str) -> tuple[bool, str, dict[str, Any]]:
     )
     code, stdout, stderr = run(["bash", "-lc", script], timeout=120)
     message = (stdout.strip().splitlines()[-1:] or stderr.strip().splitlines()[-1:] or [""])[0]
-    return code == 0, message, backup_schedule_status()
+    invalidate_backup_schedule_cache()
+    invalidate_response_caches()
+    return code == 0, message, backup_schedule_status(force=True)
 
 
 def create_backup() -> tuple[bool, str]:
@@ -2496,6 +3126,7 @@ def create_backup() -> tuple[bool, str]:
         "cleanup_old_backups 30"
     )
     code, stdout, stderr = run(["bash", "-lc", script], timeout=180)
+    invalidate_response_caches()
     text = (stdout.strip().splitlines()[-1:] or stderr.strip().splitlines()[-1:] or [""])[0]
     return code == 0, text
 
@@ -2523,6 +3154,7 @@ def launch_restore_backup(name: str, password: str = "") -> dict[str, Any]:
     quoted_path = shlex.quote(str(backup_path))
     quoted_log = shlex.quote(str(BACKUP_RESTORE_LOG))
     quoted_lock = shlex.quote(str(USER_LOCK_FILE))
+    quoted_lock_dir = shlex.quote(str(USER_LOCK_FILE.parent))
     # Пароль НЕ подставляем в текст команды: он стал бы элементом argv процесса
     # bash, а /proc/<pid>/cmdline читается любым локальным пользователем (под
     # www-data работает nginx) — то есть пароль от всех бэкапов был бы виден в
@@ -2546,34 +3178,56 @@ def launch_restore_backup(name: str, password: str = "") -> dict[str, Any]:
             os.unlink(pass_file)
             raise
     quoted_pass_file = shlex.quote(pass_file)
-    pass_expr = f'"$(cat -- {quoted_pass_file})"' if pass_file else '""'
-    pass_cleanup = f"rm -f -- {quoted_pass_file}; " if pass_file else ""
+    if pass_file:
+        pass_setup = (
+            f"trap 'rm -f -- {quoted_pass_file}' EXIT; "
+            f"_gt_pass=\"$(cat -- {quoted_pass_file})\"; "
+            f"rm -f -- {quoted_pass_file}; "
+        )
+    else:
+        pass_setup = '_gt_pass=""; '
     script = (
+        pass_setup +
         "sleep 1; "
         "source /opt/gotelegram/lib/common.sh; "
         "source /opt/gotelegram/lib/i18n.sh; "
         "source /opt/gotelegram/lib/telemt.sh; "
+        "[ -f /opt/gotelegram/lib/telemt_config.sh ] && source /opt/gotelegram/lib/telemt_config.sh; "
         "source /opt/gotelegram/lib/website.sh; "
+        "[ -f /opt/gotelegram/lib/shared443.sh ] && source /opt/gotelegram/lib/shared443.sh; "
         "source /opt/gotelegram/lib/backup.sh; "
         "load_language \"$(detect_language 2>/dev/null || echo en)\"; "
         "create_backup \"\" >/dev/null 2>&1 || true; "
-        # Тот же замок, что у панели и бота: без него cp из архива затирал ключ,
-        # созданный во время восстановления, либо сам затирался его записью.
-        f"exec 9>{quoted_lock}; flock 9; "
-        f"restore_backup {quoted_path} {pass_expr} yes; "
-        # Пароль на диске не переживает восстановление ни на секунду дольше нужного.
-        + pass_cleanup +
+        # Тот же замок, что у панели и бота, плюс GT_CONFIG_LOCK_HELD=1 для вложенных вызовов.
+        f"( mkdir -p {quoted_lock_dir}; exec 9>{quoted_lock}; flock 9; export GT_CONFIG_LOCK_HELD=1; "
+        f"restore_backup {quoted_path} \"$_gt_pass\" yes; unset _gt_pass ); "
+        "unset _gt_pass; "
         "cleanup_old_backups 30"
     )
+    shell_cmd = f"{script} >> {quoted_log} 2>&1"
     try:
         with BACKUP_RESTORE_LOG.open("ab") as log:
             log.write(f"\n[{utc_now()}] restore requested for {backup_path.name}\n".encode("utf-8"))
+        # Run restore detached in its own transient systemd unit so `systemctl restart gotelegram-admin`
+        # inside restore_backup does not kill the restore script mid-flight via KillMode=control-group.
+        systemd_run = shutil.which("systemd-run")
+        launched = False
+        if systemd_run:
+            unit_name = f"gotelegram-restore-{secrets.token_hex(4)}"
+            rc, _, _ = run(
+                [systemd_run, "--quiet", "--no-block", "--collect",
+                 f"--unit={unit_name}", "--", "bash", "-lc", shell_cmd],
+                timeout=10,
+            )
+            launched = (rc == 0)
+        if not launched:
             subprocess.Popen(
-                ["bash", "-lc", f"{script} >> {quoted_log} 2>&1"],
+                ["bash", "-lc", shell_cmd],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                close_fds=True,
             )
     except Exception:
         # Скрипт не стартовал — удалить файл с паролем больше некому.
@@ -2583,6 +3237,7 @@ def launch_restore_backup(name: str, password: str = "") -> dict[str, Any]:
             except OSError:
                 pass
         raise
+    invalidate_response_caches()
     return {"name": backup_path.name, "started": True, "log": str(BACKUP_RESTORE_LOG)}
 
 
@@ -2668,7 +3323,8 @@ def detect_version(config: dict[str, Any] | None = None) -> str:
     return VERSION
 
 
-def mekofix_status_summary(config: dict[str, Any] | None = None) -> dict[str, Any]:
+def mekofix_status_summary(config: dict[str, Any] | None = None,
+                           snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
     config = config if isinstance(config, dict) else {}
     configured = str(config.get("mekofix") or "").strip().lower()
     preset = str(config.get("preset_id") or "4").strip()
@@ -2677,21 +3333,85 @@ def mekofix_status_summary(config: dict[str, Any] | None = None) -> dict[str, An
     v4_meta: dict[str, str] = {}
     try:
         for line in state_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = re.match(r"^(V4_[A-Z0-9_]+)='([^']*)'$", line.strip())
+            m = re.match(r"^(V4_[A-Z0-9_]+)=(?:'([^']*)'|([A-Za-z0-9_.:/-]+))$", line.strip())
             if m:
-                v4_meta[m.group(1)] = m.group(2)
+                v4_meta[m.group(1)] = m.group(2) if m.group(2) is not None else m.group(3)
     except OSError:
         pass
-    v4_service = service_status("gotelegram-mekofix-v4")
-    v4_active = v4_service == "active"
+    v4_service = service_status("gotelegram-mekofix-v4", snapshot=snapshot)
+    v4_active = v4_service == "running"
+    v4_bin = v4_root / "bin" / "nfqws2"
+    v4_installed = (
+        v4_bin.is_file()
+        and os.access(v4_bin, os.X_OK)
+        and (v4_root / "etc" / "mtproto.conf").is_file()
+        and (v4_root / "lua" / "mtproto.lua").is_file()
+    )
+    default_profile = "v1" if v4_meta.get("V4_MODULE_VERSION") == "1.0" else "v3"
     return {
         "configured": configured,
         "preset_id": preset,
         "v4_active": v4_active,
+        "v4_installed": v4_installed,
         "v4_service": v4_service,
-        "v4_profile": v4_meta.get("V4_PROFILE", "v3"),
+        "v4_profile": v4_meta.get("V4_PROFILE") or default_profile,
         "v4_ios": v4_meta.get("V4_IOS", "split"),
         "v4_other_fragment": v4_meta.get("V4_V3_OTHER_FRAGMENT", "on"),
+    }
+
+
+def users_list_payload() -> list[dict[str, Any]]:
+    users = read_user_records()
+    latest = latest_user_stats()
+    config = load_json(GOTELEGRAM_CONFIG, {}) or {}
+    ordered_names = sorted(users, key=lambda item: (item != "main", item))
+    enabled_count = sum(1 for n in ordered_names if users[n].get("enabled"))
+    batch_runtime: dict[str, dict[str, Any]] | None = None
+    api_dead = False
+    if enabled_count > 1:
+        batch_runtime, api_dead = _fetch_telemt_users_batch()
+    deadline = time.monotonic() + 3.0
+    items = []
+    for name in ordered_names:
+        record = users[name]
+        enabled = bool(record["enabled"])
+        if not enabled:
+            snap = current_user_traffic_snapshot(name, False, latest.get(name))
+        elif batch_runtime is not None:
+            snap = current_user_traffic_snapshot(
+                name, True, latest.get(name),
+                runtime_override=batch_runtime.get(name) or {"ok": False},
+            )
+        elif api_dead or time.monotonic() >= deadline:
+            snap = current_user_traffic_snapshot(name, True, latest.get(name), skip_runtime=True)
+        else:
+            rt = runtime_user_traffic(name, True)
+            if rt.get("transport_error"):
+                api_dead = True
+            snap = current_user_traffic_snapshot(name, True, latest.get(name), runtime_override=rt)
+        items.append(user_payload(
+            name,
+            record["secret"],
+            enabled,
+            record.get("max_unique_ips", 0),
+            traffic_snapshot=snap,
+            config=config,
+        ))
+    return items
+
+
+def stats_payload(range_key: str) -> dict[str, Any]:
+    range_key = normalize_range(range_key)
+    current = load_json(CURRENT_STATS, {}) or {}
+    all_history = load_stats_history(limit=history_limit_for_range("month"))
+    raw_history = filter_history_by_range(all_history[-history_limit_for_range(range_key):], range_key)
+    history = downsample_history(raw_history, max_points=1000)
+    return {
+        "range": range_key,
+        "current": current,
+        "history": history,
+        "summary_rows": traffic_interval_summaries(all_history),
+        "status": stats_status(current, history),
     }
 
 
@@ -2702,16 +3422,17 @@ def overview_payload() -> dict[str, Any]:
     current = load_json(CURRENT_STATS, {}) or {}
     history = load_stats_history()
     summary = telemt_api("/v1/stats/summary")
+    snapshot: dict[str, Any] = {"services": {}, "ss": {}, "config": config}
     services = {
-        "telemt": service_status("telemt"),
-        "nginx": service_status("nginx"),
-        "bot": service_status("gotelegram-bot"),
-        "stats": service_status("gotelegram-stats"),
-        "admin": service_status("gotelegram-admin"),
+        "telemt": service_status("telemt", snapshot=snapshot),
+        "nginx": service_status("nginx", snapshot=snapshot),
+        "bot": service_status("gotelegram-bot", snapshot=snapshot),
+        "stats": service_status("gotelegram-stats", snapshot=snapshot),
+        "admin": service_status("gotelegram-admin", snapshot=snapshot),
     }
     return {
         "version": detect_version(config),
-        "mekofix": mekofix_status_summary(config),
+        "mekofix": mekofix_status_summary(config, snapshot=snapshot),
         "time": utc_now(),
         "language": language,
         # Сокет — не единственный путь внутрь, и показывать только его значит
@@ -2725,14 +3446,14 @@ def overview_payload() -> dict[str, Any]:
         "site_status": site_status(config),
         "users_count": len(users),
         "services": services,
-        "port_443": port_443_status(),
+        "port_443": port_443_status(snapshot=snapshot),
         # Учёт по адресам считает ядро, панель только показывает. Ходим за ним
         # через тот же --action=, что и бот: два независимых чтения одних и тех
         # же счётчиков разошлись бы при первой же правке.
         "edge_ips": edge_ips_status(),
         "stats_current": current,
         "stats_history": history,
-        "stats_status": stats_status(current, history),
+        "stats_status": stats_status(current, history, snapshot=snapshot),
         "runtime_summary": summary,
         "backups": list_backups(),
         "backup_schedule": backup_schedule_status(),
@@ -2900,7 +3621,7 @@ CONTENT_SECURITY_POLICY = (
     "object-src 'none'; "
     f"frame-ancestors {TELEGRAM_FRAME_ANCESTORS}; "
     "form-action 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
     "font-src 'self'; "
     "connect-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
@@ -2931,6 +3652,8 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self._security_headers_sent = False
+        self._issue_session = None
+        self._miniapp_uid = None
         super().handle_one_request()
 
     def end_headers(self) -> None:
@@ -2973,7 +3696,8 @@ class AdminHandler(BaseHTTPRequestHandler):
         if not tok:
             return
         self._issue_session = None
-        self.send_header("Set-Cookie", self._session_cookie(tok))
+        same_site = "None" if (self.is_public_request() and self._is_miniapp_context()) else "Strict"
+        self.send_header("Set-Cookie", self._session_cookie(tok, same_site=same_site))
 
     def send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -3087,10 +3811,23 @@ class AdminHandler(BaseHTTPRequestHandler):
         """
         return bool((self.headers.get("X-Forwarded-Host") or "").strip())
 
+    def _is_miniapp_context(self) -> bool:
+        """True when the request comes from a Telegram Mini App / cross-site iframe."""
+        if (self.headers.get(MINIAPP_INITDATA_HEADER) or "").strip():
+            return True
+        if (self.headers.get("Sec-Fetch-Dest") or "").strip().lower() == "iframe":
+            return True
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            return True
+        return False
+
     def client_ip(self) -> str:
-        # За nginx реальный адрес приходит заголовком; напрямую — из сокета.
-        fwd = (self.headers.get("X-Real-IP") or "").strip()
-        return fwd or (self.client_address[0] if self.client_address else "?")
+        # Trust X-Real-IP only when the request arrived through our public reverse proxy (nginx).
+        if self.is_public_request():
+            fwd = (self.headers.get("X-Real-IP") or "").strip()
+            if fwd:
+                return fwd
+        return self.client_address[0] if self.client_address else "?"
 
     def is_local_console(self) -> bool:
         """Пришли ли ПРЯМО на петлевой слушатель, а не через nginx с домена.
@@ -3197,9 +3934,7 @@ class AdminHandler(BaseHTTPRequestHandler):
         # Страница обязана знать, работает ли вход по коду: без бота кнопка
         # «Прислать код» не сработает никогда, и человеку надо показать
         # запасной путь, а не мёртвую кнопку.
-        body = LOGIN_PAGE_HTML.replace(
-            "__TFA_AVAILABLE__", "true" if tfa_available() else "false"
-        ).replace("__ADMIN_PORT__", str(PORT)).encode("utf-8")
+        body = render_login_page(read_language(), tfa_available(), PORT).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -3214,14 +3949,12 @@ class AdminHandler(BaseHTTPRequestHandler):
             # иначе окно продления в 60 секунд человек замечает по сломанной
             # кнопке, а не по предупреждению, и половину окна уже потерял.
             #
-            # Для входа через localhost сессия НЕ является пропуском: guard
-            # пускает такого клиента независимо от неё. Отвечать ему настоящим
-            # состоянием значило бы врать в лицо — фронтенд (app.js: state
-            # renew/dead → showRenewGate/showAuthGate) через 15 минут закрыл бы
-            # рабочую панель окном «продлите кодом», а при ненастроенном боте
-            # это тупик: кода взять неоткуда. Поэтому здесь отвечаем состоянием
-            # ДОСТУПА, а оно у локального клиента всегда «ok».
+            # Для входа через localhost или валидного Telegram Mini App сессия НЕ
+            # является единственным пропуском: guard пускает такого клиента
+            # независимо от cookie, поэтому отвечаем состоянием ДОСТУПА («ok»).
             if TRUST_LOCAL_CONSOLE and self.is_local_console():
+                st, left = "ok", SESSION_TTL
+            elif self.miniapp_ok():
                 st, left = "ok", SESSION_TTL
             else:
                 st, left = session_state(self.request_session())
@@ -3231,22 +3964,20 @@ class AdminHandler(BaseHTTPRequestHandler):
                 "tfa": tfa_available(),
             }})
         elif path == "/api/overview":
-            self.send_json({"ok": True, "data": overview_payload()})
+            data = _sf_cached(
+                "overview",
+                OVERVIEW_CACHE_TTL,
+                overview_payload,
+                stamp=_overview_files_stamp(),
+            )
+            self.send_json({"ok": True, "data": data})
         elif path == "/api/users":
-            users = read_user_records()
-            latest = latest_user_stats()
-            config = load_json(GOTELEGRAM_CONFIG, {}) or {}
-            items = []
-            for name in sorted(users, key=lambda item: (item != "main", item)):
-                record = users[name]
-                items.append(user_payload(
-                    name,
-                    record["secret"],
-                    record["enabled"],
-                    record.get("max_unique_ips", 0),
-                    traffic_snapshot=current_user_traffic_snapshot(name, record["enabled"], latest.get(name)),
-                    config=config,
-                ))
+            items = _sf_cached(
+                "users",
+                USERS_CACHE_TTL,
+                users_list_payload,
+                stamp=_users_files_stamp(),
+            )
             self.send_json({"ok": True, "data": items})
         elif path.startswith("/api/users/") and path.endswith("/qr"):
             name = urllib.parse.unquote(path[len("/api/users/"):-len("/qr")])
@@ -3261,6 +3992,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
+            self._maybe_set_session_cookie()
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Proxy-Link", urllib.parse.quote(link, safe=""))
             self.send_header("Content-Length", str(len(png)))
@@ -3275,7 +4007,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             range_key = normalize_range(qs.get("range", ["1h"])[0])
             all_history = load_user_stats_history(name, limit=history_limit_for_range("month"))
-            history = filter_history_by_range(all_history[-history_limit_for_range(range_key):], range_key)
+            raw_history = filter_history_by_range(all_history[-history_limit_for_range(range_key):], range_key)
+            history = downsample_history(raw_history, max_points=1000)
             current = runtime_user_traffic(name, bool(users[name].get("enabled")))
             self.send_json({
                 "ok": True,
@@ -3316,21 +4049,18 @@ class AdminHandler(BaseHTTPRequestHandler):
         elif path == "/api/stats":
             qs = urllib.parse.parse_qs(parsed.query)
             range_key = normalize_range(qs.get("range", ["1h"])[0])
-            current = load_json(CURRENT_STATS, {}) or {}
-            all_history = load_stats_history(limit=history_limit_for_range("month"))
-            history = filter_history_by_range(all_history[-history_limit_for_range(range_key):], range_key)
-            self.send_json({
-                "ok": True,
-                "data": {
-                    "range": range_key,
-                    "current": current,
-                    "history": history,
-                    "summary_rows": traffic_interval_summaries(all_history),
-                    "status": stats_status(current, history),
-                },
-            })
+            limit = history_limit_for_range(range_key)
+            payload = _sf_cached(
+                ("stats", range_key, limit),
+                STATS_CACHE_TTL,
+                lambda: stats_payload(range_key),
+                stamp=_stats_files_stamp(),
+            )
+            self.send_json({"ok": True, "data": payload})
         elif path == "/api/site/check":
             force = urllib.parse.parse_qs(parsed.query).get("force", ["0"])[0] not in {"", "0", "false"}
+            if force:
+                invalidate_response_caches()
             self.send_json({"ok": True, "data": site_status(force=force)})
         elif path == "/api/logs":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -3342,7 +4072,13 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             self.send_json({"ok": True, "data": payload})
         elif path == "/api/warp":
-            data, error = warp_cli("warp-status", timeout=30)
+            data, error = _sf_cached(
+                "warp_status",
+                WARP_STATUS_CACHE_TTL,
+                lambda: warp_cli("warp-status", timeout=30),
+                stamp=_warp_files_stamp(),
+                cache_if=lambda res: bool(res[0]),
+            )
             self.send_json({"ok": bool(data), "data": data, "error": error}, 200 if data else 503)
         elif path == "/api/warp/probe":
             data, error = warp_cli("warp-probe", timeout=30)
@@ -3351,10 +4087,22 @@ class AdminHandler(BaseHTTPRequestHandler):
             # Читающее действие; самопроверка bridge внутри кэшируется на пять минут.
             # Ответ со status=error (занят общий замок) — не «выключен», а ошибка:
             # иначе фронт рисовал кнопку «Включить» на включённом WEB.
-            data, error = web_cli("web-status", timeout=40)
-            failed = not data or str(data.get("status") or "") == "error"
+            data, error = _sf_cached(
+                "web_status",
+                WEB_STATUS_CACHE_TTL,
+                lambda: web_cli("web-status", timeout=40),
+                stamp=_config_files_stamp(),
+                cache_if=lambda res: (
+                    isinstance(res, tuple)
+                    and len(res) >= 1
+                    and isinstance(res[0], dict)
+                    and bool(res[0])
+                    and str(res[0].get("status") or "") != "error"
+                ),
+            )
+            failed = not isinstance(data, dict) or not data or str(data.get("status") or "") == "error"
             if failed and not error:
-                error = str(data.get("message") or "web-status returned an error")
+                error = str((data.get("message") if isinstance(data, dict) else None) or "web-status returned an error")
             self.send_json({"ok": not failed, "data": data, "error": error}, 200 if not failed else 503)
         else:
             self.send_error_json(404, "not found")
@@ -3372,12 +4120,12 @@ class AdminHandler(BaseHTTPRequestHandler):
         # ── вход по коду из Telegram ──
         if parsed.path == "/api/auth/request":
             _tok = self.request_session()
-            ok, message = tfa_request(
+            ok, message, status = _tfa_request(
                 self.client_ip(), public=self.is_public_request(),
                 renew=session_state(_tok)[0] in {"ok", "renew"})
             self.send_json({"ok": ok, "error": None if ok else message,
                             "message": message if ok else None},
-                           status=200 if ok else 429)
+                           status=status)
             return
         if parsed.path == "/api/auth/miniapp":
             # Обычный переход по ссылке не несёт заголовков, поэтому при
@@ -3387,18 +4135,20 @@ class AdminHandler(BaseHTTPRequestHandler):
             # получает сессионную cookie, дальше всё как после ввода кода.
             body = self.read_json_body() or {}
             raw = str(body.get("init_data") or "").strip()
-            uid = verify_telegram_init_data(raw) if raw else None
+            uid = verify_telegram_init_data_signature(raw) if raw else None
             if not uid:
                 self.send_error_json(401, "подпись Telegram не подтверждена")
                 return
-            if str(uid) not in _bot_admin_ids():
-                sys.stderr.write(f"2FA: мини-апп отклонён, telegram_id={uid} не в ALLOWED_IDS\n")
+            admins = _bot_admin_ids()
+            if not admins or str(uid) not in admins:
+                sys.stderr.write(f"2FA: мини-апп отклонён, telegram_id={_sanitize_log_value(uid)} не в ALLOWED_IDS\n")
                 self.send_error_json(403, "этот Telegram-аккаунт не админ бота")
                 return
-            sys.stderr.write(f"2FA: успешный вход из мини-аппа, telegram_id={uid}\n")
+            sys.stderr.write(f"2FA: успешный вход из мини-аппа, telegram_id={_sanitize_log_value(uid)}\n")
             token = session_create()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             # SameSite=Strict внутри фрейма Telegram не отдаётся — для браузера
             # это сторонний контекст, и панель после успешного входа снова
             # показывала форму кода. Для мини-аппа кладём None+Secure, а если
@@ -3416,27 +4166,30 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/auth/verify":
             body = self.read_json_body() or {}
-            ok, message = tfa_verify(str(body.get("code", "")))
-            # Журнал входов: раньше писались только сбои доставки, а сам факт
-            # входа — ни успешный, ни неудачный — нигде не отражался. Для
-            # админки это дыра в аудите: вход с чужого адреса и перебор кода
-            # не оставляли следа вовсе. Сам код не пишем никогда.
+            _tok = self.request_session()
+            _peer = _sanitize_log_value(self.client_ip()) or "?"
+            _bucket = (TFA_BUCKET_RENEW
+                       if session_state(_tok)[0] in {"ok", "renew"}
+                       else _tfa_bucket(_peer, self.is_public_request()))
+            ok, message = tfa_verify(str(body.get("code", "")), _bucket)
             if not ok:
                 sys.stderr.write(
                     f"2FA: неудачная попытка входа "
                     f"{'из интернета' if self.is_public_request() else 'по туннелю'} "
-                    f"({self.client_ip()}): {message}\n")
+                    f"({_peer}): {_sanitize_log_value(message, 120)}\n")
                 self.send_json({"ok": False, "error": message}, status=401)
                 return
             sys.stderr.write(
                 f"2FA: успешный вход по коду "
                 f"{'из интернета' if self.is_public_request() else 'по туннелю'} "
-                f"({self.client_ip()})\n")
+                f"({_peer})\n")
             token = session_create()
+            same_site = "None" if (self.is_public_request() and self._is_miniapp_context()) else "Strict"
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header(
-                "Set-Cookie", self._session_cookie(token),
+                "Set-Cookie", self._session_cookie(token, same_site=same_site),
             )
             payload = json.dumps({"ok": True}).encode()
             self.send_header("Content-Length", str(len(payload)))
@@ -3481,6 +4234,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 data, error = web_cli(amap[act], carrier if act == "carrier" else "",
                                       timeout=WEB_HOST_TIMEOUT if act == "host" else 300, host=host)
             finally:
+                invalidate_response_caches()
                 _WEB_ACTION_LOCK.release()
             if not data:
                 # таймаут или ответ без JSON: install.sh мог не закончить — код
@@ -3489,6 +4243,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                                 "error": error or "WEB action returned no result"}, 502)
                 return
             ok = str(data.get("status") or "") != "error"
+            if ok and act == "host":
+                invalidate_edge_ips_cache()
             self.send_json({"ok": ok, "data": data, "error": "" if ok else str(data.get("message") or "")}, 200 if ok else 502)
             return
 
@@ -3504,7 +4260,10 @@ class AdminHandler(BaseHTTPRequestHandler):
             if key and not WARP_KEY_RE.match(key):
                 self.send_error_json(400, "invalid WARP+ key format (XXXX-XXXX-XXXX-XXXX or XXXXXXXX-XXXXXXXX-XXXXXXXX)")
                 return
-            data, error = warp_cli(amap[act], key, timeout=240)
+            try:
+                data, error = warp_cli(amap[act], key, timeout=240)
+            finally:
+                invalidate_response_caches()
             if not data:
                 # An empty dict used to pass as success: None != "error".
                 self.send_json({"ok": False, "data": {}, "error": error or "WARP action returned no result"}, 502)
@@ -3539,6 +4298,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
+            invalidate_response_caches()
             restart_requested = request_telemt_apply("add", [name], before=mark)
             self.send_json({"ok": True, "data": user_payload(name, secret, True, 0), "restart": {"mode": "async", "requested": restart_requested}})
         elif path.startswith("/api/users/") and path.endswith("/max-ips"):
@@ -3569,6 +4329,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
+            invalidate_response_caches()
             restart_requested = request_telemt_apply("limit", before=mark) if limit_changed else True
             self.send_json({"ok": True, "data": user_payload(
                 name,
@@ -3582,7 +4343,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             if name == "main":
                 self.send_error_json(400, "main user cannot be disabled")
                 return
-            enabled = bool(body.get("enabled"))
+            raw_enabled = body.get("enabled")
+            if not isinstance(raw_enabled, bool):
+                self.send_error_json(400, "enabled must be a boolean")
+                return
+            enabled = raw_enabled
             try:
                 with FileLock(USER_LOCK_FILE):
                     # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
@@ -3595,6 +4360,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                         return
                     # ключ уже в нужном состоянии — в [access.users] ничего не меняется
                     state_changed = (name in active) != enabled
+                    disabled_changed = (name in disabled) if enabled else (name not in disabled)
                     if enabled:
                         secret = disabled.pop(name, records[name]["secret"])
                         active[name] = secret
@@ -3602,14 +4368,19 @@ class AdminHandler(BaseHTTPRequestHandler):
                         secret = active.pop(name, records[name]["secret"])
                         disabled[name] = secret
                     if enabled:
-                        write_telemt_users(active)
-                        write_disabled_users(disabled)
+                        if state_changed:
+                            write_telemt_users(active)
+                        if disabled_changed:
+                            write_disabled_users(disabled)
                     else:
-                        write_disabled_users(disabled)
-                        write_telemt_users(active)
+                        if disabled_changed:
+                            write_disabled_users(disabled)
+                        if state_changed:
+                            write_telemt_users(active)
             except Exception as exc:
                 self.send_error_json(500, f"failed to save config: {exc}")
                 return
+            invalidate_response_caches()
             restart_requested = True
             if state_changed:
                 # выключение — отзыв ключа; включение — новый ключ, его ядро обязано увидеть
@@ -3624,6 +4395,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             ), "restart": {"mode": "async", "requested": restart_requested}})
         elif path == "/api/backups":
             ok, result = create_backup()
+            invalidate_response_caches()
             self.send_json({"ok": ok, "data": {"path": result, "backups": list_backups()}}, 200 if ok else 500)
         elif path == "/api/backups/schedule":
             try:
@@ -3632,6 +4404,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error_json(400, str(exc))
                 return
+            invalidate_response_caches()
             self.send_json({"ok": ok, "data": {"message": message, "schedule": status}}, 200 if ok else 500)
         elif path == "/api/backups/restore":
             try:
@@ -3645,13 +4418,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(500, str(exc))
                 return
+            invalidate_response_caches()
             self.send_json({"ok": True, "data": payload}, 202)
         elif path == "/api/stats/collect":
             ok, message, payload = run_stats_action("collect")
+            invalidate_response_caches()
             payload["message"] = message
             self.send_json({"ok": ok, "data": payload}, 200 if ok else 500)
         elif path == "/api/stats/repair":
             ok, message, payload = run_stats_action("repair")
+            invalidate_response_caches()
             payload["message"] = message
             self.send_json({"ok": ok, "data": payload}, 200 if ok else 500)
         elif path == "/api/settings/language":
@@ -3660,6 +4436,7 @@ class AdminHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_error_json(400, str(exc))
                 return
+            invalidate_response_caches()
             self.send_json({"ok": True, "data": lang_payload})
         elif path.startswith("/api/services/") and path.endswith("/restart"):
             service = path[len("/api/services/"):-len("/restart")]
@@ -3668,6 +4445,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, "unsupported service")
                 return
             ok = restart_service(service)
+            invalidate_response_caches()
             self.send_json({"ok": ok, "status": service_status(service)}, 200 if ok else 500)
         else:
             self.send_error_json(404, "not found")
@@ -3694,17 +4472,23 @@ class AdminHandler(BaseHTTPRequestHandler):
                     self.send_error_json(404, "user not found")
                     return
                 was_active = active.pop(name, None) is not None
-                disabled.pop(name, None)
+                was_disabled = disabled.pop(name, None) is not None
                 limits = read_user_max_unique_ips()
                 had_limit = limits.pop(name, None) is not None
-                write_telemt_users(active)
-                write_disabled_users(disabled)
-                write_user_max_unique_ips(limits)
+                if was_active and had_limit:
+                    write_telemt_users_and_limits(active, limits)
+                elif was_active:
+                    write_telemt_users(active)
+                elif had_limit:
+                    write_user_max_unique_ips(limits)
+                if was_disabled:
+                    write_disabled_users(disabled)
         except Exception as exc:
             self.send_error_json(500, f"failed to save config: {exc}")
             return
         # ключ из disabled_users.json ядру не известен — отзывать в нём нечего,
         # а без него и без лимита конфиг ядра не изменился вовсе
+        invalidate_response_caches()
         restart_requested = True
         if was_active:
             restart_requested = request_telemt_apply("revoke", before=mark)
@@ -3791,7 +4575,9 @@ class AdminHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if not self._guarded(parsed):
             return
-        if parsed.path.startswith("/api/"):
+        if parsed.path in {"/login", "/login.html"}:
+            self._safe(lambda _p: self.send_login_page(), parsed)
+        elif parsed.path.startswith("/api/"):
             self._safe(self.route_get_api, parsed)
         else:
             self._safe(self.send_static, parsed)
@@ -3815,6 +4601,11 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
+class AdminHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    allow_reuse_address = True
+
+
 def main() -> None:
     if not STATIC_DIR.exists():
         raise SystemExit(f"static dir not found: {STATIC_DIR}")
@@ -3823,7 +4614,7 @@ def main() -> None:
     except Exception:
         pass
     token = admin_token()
-    httpd = ThreadingHTTPServer((HOST, PORT), AdminHandler)
+    httpd = AdminHTTPServer((HOST, PORT), AdminHandler)
     print(f"goTelegram Pro admin v{detect_version()} listening on http://{HOST}:{PORT}", flush=True)
     print(f"[admin] token file: {ADMIN_TOKEN_FILE} (mode 0600, root only)", flush=True)
     print(f"[admin] SSH tunnel: ssh -L {PORT}:127.0.0.1:{PORT} root@SERVER_IP", flush=True)

@@ -360,7 +360,12 @@ wait_telemt_ready() {
         if ! systemctl is-active --quiet "$TELEMT_SERVICE" 2>/dev/null; then
             return 1
         fi
-        if ss -ltnp 2>/dev/null | grep -E ":${port}\b" | grep -q "telemt"; then
+        local ss_out
+        ss_out=$(ss -ltnp 2>/dev/null || true)
+        if awk -v port="$port" '
+            $0 ~ (":" port "([^0-9]|$)") && /telemt/ { found=1 }
+            END { exit !found }
+        ' <<< "$ss_out"; then
             return 0
         fi
         sleep 1
@@ -425,7 +430,7 @@ start_telemt() {
         return 0
     else
         log_error "telemt не запустился или не открыл порт"
-        journalctl -u "$TELEMT_SERVICE" --no-pager -n 10 2>/dev/null
+        journalctl -u "$TELEMT_SERVICE" --no-pager -n 10 2>/dev/null >&2
         return 1
     fi
 }
@@ -451,7 +456,7 @@ restart_telemt() {
         return 0
     else
         log_error "telemt не перезапустился или не открыл порт"
-        journalctl -u "$TELEMT_SERVICE" --no-pager -n 10 2>/dev/null
+        journalctl -u "$TELEMT_SERVICE" --no-pager -n 10 2>/dev/null >&2
         return 1
     fi
 }
@@ -520,9 +525,13 @@ update_telemt() {
     fi
 
     stop_telemt
-    if download_telemt; then
-        start_telemt
-        log_success "telemt обновлён до $latest"
+    if download_telemt "$latest"; then
+        if start_telemt; then
+            log_success "telemt обновлён до $latest"
+            return 0
+        fi
+        log_error "telemt обновлён до $latest, но не запустился"
+        return 1
     else
         start_telemt  # запускаем старую версию обратно
         log_error "Обновление не удалось"

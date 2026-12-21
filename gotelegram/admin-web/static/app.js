@@ -6,6 +6,32 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 // (the token is printed by the service and stored in /opt/gotelegram-admin/token);
 // after that it lives in sessionStorage for the tab and is sent as a header.
 // --------------------------------------------------------------------------
+function safeStorageGet(key, fallback = null) {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val;
+  } catch (_err) {
+    return fallback;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_err) {
+    /* localStorage blocked in iframe/WebView */
+  }
+}
+
+function maxBy(items, selector, floor = 0) {
+  let result = floor;
+  for (let i = 0; i < items.length; i += 1) {
+    const v = Number(selector(items[i])) || 0;
+    if (v > result) result = v;
+  }
+  return result;
+}
+
 const TOKEN_STORAGE_KEY = "gotelegram-admin-token";
 
 function readStoredToken() {
@@ -44,12 +70,6 @@ let adminToken = (() => {
   }
   return readStoredToken();
 })();
-
-// <img src> cannot carry headers, so the QR endpoint gets the token in the query.
-function withToken(path) {
-  if (!adminToken) return path;
-  return `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(adminToken)}`;
-}
 
 const i18n = {
   en: {
@@ -169,6 +189,33 @@ const i18n = {
     showWebQr: "WEB QR",
     qrWebTitle: "Scan WEB proxy (Desktop 7.1+)",
     webLinkHint: "WEB proxy for Telegram Desktop 7.1+: MTProxy inside plain HTTPS. The client warns that it runs the provider's page in the background — that is Telegram's standard notice.",
+    warpTitle: "WARP egress — Telegram via Cloudflare",
+    warpState: "State",
+    warpOn: "ON",
+    warpOff: "OFF",
+    warpTier: "tier",
+    warpRoute: "route",
+    warpRouteCf: "Telegram→Cloudflare",
+    warpRouteDirect: "direct",
+    warpEgress: "WARP egress",
+    warpTunnel: "tunnel",
+    warpAgoSec: "{s}s ago",
+    warpFailOpen: "Fail-open active: Cloudflare route is temporarily bypassed, traffic goes direct.",
+    warpProbe: "Check connection",
+    warpDisable: "Disable",
+    warpKeyBtn: "WARP+ key",
+    warpEnableFree: "Enable (free)",
+    warpEnableKey: "Enable with WARP+ key",
+    warpRefresh: "Refresh",
+    warpError: "WARP error",
+    warpProbeChecking: "Checking Telegram reachability… (up to 15s)",
+    warpProbeOk: "Telegram ping: {ping} ms · loss {loss}%",
+    warpProbeDown: "Telegram unreachable via WARP (100% loss)",
+    warpProbeErr: "Probe error",
+    warpKeyPrompt: "WARP+ key (XXXX-XXXX-XXXX-XXXX). Leave empty for free:",
+    warpKeyBad: "Invalid WARP+ key format (XXXX-XXXX-XXXX-XXXX)",
+    warpApplying: "Applying… (up to 4 min)",
+    warpDone: "done",
     copySecret: "Copy secret",
     showQr: "QR",
     delete: "Delete",
@@ -286,6 +333,7 @@ const i18n = {
     siteError: "Site check failed",
     siteNotChecked: "Site check pending",
     logsLines: "lines",
+    logsExit: "exit",
     logsNoData: "No log lines",
     languageSaved: "Language saved",
     keyEnabled: "Key enabled",
@@ -464,6 +512,33 @@ const i18n = {
     showWebQr: "QR WEB",
     qrWebTitle: "Сканирование WEB-прокси (Desktop 7.1+)",
     webLinkHint: "WEB-прокси для Telegram Desktop 7.1+: MTProxy внутри обычного HTTPS. Клиент предупредит, что запускает страницу провайдера в фоне — это штатное сообщение Telegram.",
+    warpTitle: "WARP-egress — Telegram через Cloudflare",
+    warpState: "Состояние",
+    warpOn: "ВКЛ",
+    warpOff: "ВЫКЛ",
+    warpTier: "тариф",
+    warpRoute: "маршрут",
+    warpRouteCf: "Telegram→Cloudflare",
+    warpRouteDirect: "напрямую",
+    warpEgress: "Egress через WARP",
+    warpTunnel: "туннель",
+    warpAgoSec: "{s}с назад",
+    warpFailOpen: "Fail-open: маршрут через Cloudflare временно снят, трафик идёт напрямую.",
+    warpProbe: "Проверить связь",
+    warpDisable: "Выключить",
+    warpKeyBtn: "Ключ WARP+",
+    warpEnableFree: "Включить (free)",
+    warpEnableKey: "Включить с ключом WARP+",
+    warpRefresh: "Обновить",
+    warpError: "Ошибка WARP",
+    warpProbeChecking: "Проверяю связь с Telegram… (до 15 с)",
+    warpProbeOk: "Пинг Telegram: {ping} мс · потери {loss}%",
+    warpProbeDown: "Telegram недоступен через WARP (потери 100%)",
+    warpProbeErr: "Ошибка проверки",
+    warpKeyPrompt: "Ключ WARP+ (XXXX-XXXX-XXXX-XXXX). Пусто = free:",
+    warpKeyBad: "Неверный формат ключа WARP+ (XXXX-XXXX-XXXX-XXXX)",
+    warpApplying: "Применяю… (до 4 мин)",
+    warpDone: "готово",
     copySecret: "Копировать секрет",
     showQr: "QR",
     delete: "Удалить",
@@ -581,6 +656,7 @@ const i18n = {
     siteError: "Проверка сайта не прошла",
     siteNotChecked: "Проверка сайта ожидает",
     logsLines: "строк",
+    logsExit: "код",
     logsNoData: "Строк логов нет",
     languageSaved: "Язык сохранён",
     keyEnabled: "Ключ включён",
@@ -663,8 +739,13 @@ const state = {
   backupSchedule: null,
   qrLink: "",
   pendingUsers: new Set(),
+  pendingIpLimits: new Map(),
+  pendingRestarts: new Set(),
+  pendingRestores: new Set(),
+  usersLoaded: false,
+  lastRefreshEpoch: 0,
   refreshingAll: false,
-  autoRefreshEnabled: localStorage.getItem("gotelegram-auto-refresh") !== "0",
+  autoRefreshEnabled: safeStorageGet("gotelegram-auto-refresh") !== "0",
 };
 
 const t = (key) => (i18n[state.lang] && i18n[state.lang][key]) || i18n.en[key] || key;
@@ -744,13 +825,14 @@ function syncAutoRefreshTimer() {
   }
   if (!state.autoRefreshEnabled) return;
   autoRefreshTimer = setInterval(() => {
+    if (document.hidden) return;
     refreshAll().catch((err) => toast(err.message));
   }, AUTO_REFRESH_MS);
 }
 
 function setAutoRefresh(enabled) {
   state.autoRefreshEnabled = Boolean(enabled);
-  localStorage.setItem("gotelegram-auto-refresh", state.autoRefreshEnabled ? "1" : "0");
+  safeStorageSet("gotelegram-auto-refresh", state.autoRefreshEnabled ? "1" : "0");
   updateAutoRefreshToggle();
   syncAutoRefreshTimer();
 }
@@ -790,6 +872,7 @@ let authGateVisible = false;
 let sessionPollTimer = null;
 let renewGateVisible = false;
 let renewCountdownTimer = null;
+let renewResizeHandler = null;
 
 function stopSessionPoll() {
   if (sessionPollTimer) { clearInterval(sessionPollTimer); sessionPollTimer = null; }
@@ -802,10 +885,16 @@ function startSessionPoll() {
 }
 
 async function pollSession() {
-  if (authGateVisible || renewGateVisible) return;
+  if (authGateVisible || renewGateVisible || document.hidden) return;
   try {
+    const headers = {
+      "X-GoTelegram-Admin": "1",
+      ...(adminToken ? { "X-GoTelegram-Token": adminToken } : {}),
+      ...(TG_INIT_DATA ? { "X-Telegram-Init-Data": TG_INIT_DATA } : {}),
+    };
     const r = await fetch(apiUrl("/api/session"), {
-      credentials: "same-origin", headers: { "X-GoTelegram-Admin": "1" },
+      credentials: "same-origin",
+      headers,
     });
     const d = await r.json().catch(() => ({}));
     const st = d?.data?.state || "none";
@@ -830,9 +919,6 @@ function showRenewGate(seconds) {
   stopSessionPoll();
   if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
 
-  // Баннер, а не окно во весь экран: продление — короткое действие на минуту,
-  // и накрывать ради него всю панель значит прятать от человека то, на чём он
-  // стоял. Полоса сверху видна, но не отбирает страницу.
   const bar = document.createElement("div");
   bar.id = "renewBanner";
   bar.setAttribute("style",
@@ -856,9 +942,6 @@ function showRenewGate(seconds) {
   input.autocomplete = "one-time-code";
   input.maxLength = 6;
   input.placeholder = "000000";
-  // ФОН обязателен вместе с цветом: общие стили панели дают полям тёмный
-  // background (`input, select { background: var(--panel) }`), и один только
-  // color:#111 давал тёмные цифры по тёмному — набранный код был не виден.
   input.setAttribute("style",
     "display:none;flex:0 0 140px;padding:8px 10px;border:0;border-radius:8px;" +
     "font:inherit;font-size:17px;letter-spacing:4px;text-align:center;" +
@@ -874,30 +957,45 @@ function showRenewGate(seconds) {
   const msg = document.createElement("span");
   msg.setAttribute("style", "flex:1 1 100%;font-size:13px;opacity:.95");
 
+  const syncOffset = () => {
+    if (bar.isConnected) document.body.style.paddingTop = bar.offsetHeight + "px";
+  };
+
   const post = async (path, body) => {
-    const r = await fetch(apiUrl(path), {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-GoTelegram-Admin": "1" },
-      body: JSON.stringify(body || {}),
-    });
-    return r.json().catch(() => ({ ok: false, error: t("authCodeFailed") }));
+    try {
+      const r = await fetch(apiUrl(path), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GoTelegram-Admin": "1",
+          ...(TG_INIT_DATA ? { "X-Telegram-Init-Data": TG_INIT_DATA } : {}),
+        },
+        body: JSON.stringify(body || {}),
+      });
+      return await r.json().catch(() => ({ ok: false, error: t("authCodeFailed") }));
+    } catch (_err) {
+      return { ok: false, error: t("requestTimeout") };
+    }
   };
 
   ask.addEventListener("click", async () => {
     ask.disabled = true;
     msg.textContent = t("authSending");
-    const r = await post("/api/auth/request", {});
-    ask.disabled = false;
-    if (r.ok) {
-      msg.textContent = t("authCodeSent");
-      ask.style.display = "none";
-      input.style.display = ""; go.style.display = "";
-      input.focus();
-    } else {
-      // Причина приходит от сервера дословно: она объясняет и «слишком часто»,
-      // и «бота нет», а своя формулировка тут только соврала бы.
-      msg.textContent = r.error || t("authCodeFailed");
+    syncOffset();
+    try {
+      const r = await post("/api/auth/request", {});
+      if (r.ok) {
+        msg.textContent = t("authCodeSent");
+        ask.style.display = "none";
+        input.style.display = ""; go.style.display = "";
+        input.focus();
+      } else {
+        msg.textContent = r.error || t("authCodeFailed");
+      }
+    } finally {
+      ask.disabled = false;
+      syncOffset();
     }
   });
 
@@ -905,20 +1003,19 @@ function showRenewGate(seconds) {
     const code = input.value.trim();
     if (!code) return;
     go.disabled = true;
-    const r = await post("/api/auth/verify", { code });
-    go.disabled = false;
-    if (r.ok) {
-      // Продлили — убираем полосу и продолжаем с той же страницы: перезагрузка
-      // потеряла бы вкладку, на которой человек стоял.
-      closeRenewGate();
-      startSessionPoll();
-      // Функция называется syncAutoRefreshTimer; startAutoRefresh не существует,
-      // и вызов «если есть» молча не делал бы ничего — автообновление осталось
-      // бы выключенным до перезагрузки страницы.
-      syncAutoRefreshTimer();
-      refreshAll();
-    } else {
-      msg.textContent = r.error || t("authCodeFailed");
+    try {
+      const r = await post("/api/auth/verify", { code });
+      if (r.ok) {
+        closeRenewGate();
+        startSessionPoll();
+        syncAutoRefreshTimer();
+        refreshAll();
+      } else {
+        msg.textContent = r.error || t("authCodeFailed");
+        syncOffset();
+      }
+    } finally {
+      go.disabled = false;
     }
   };
   go.addEventListener("click", submit);
@@ -926,14 +1023,14 @@ function showRenewGate(seconds) {
 
   bar.append(label, ask, input, go, msg);
   document.body.append(bar);
-  // Полоса перекрыла бы шапку панели, поэтому сдвигаем содержимое на её высоту.
-  document.body.style.paddingTop = bar.offsetHeight + "px";
+  renewResizeHandler = syncOffset;
+  window.addEventListener("resize", renewResizeHandler);
 
   let remaining = Math.max(0, Number(seconds) || 0);
   const tick = () => {
     label.textContent = t("renewLeft").replace("{n}", String(remaining));
+    syncOffset();
     if (remaining <= 0) {
-      // Окно упущено: это уже не «продлите», а «войдите заново».
       closeRenewGate();
       showAuthGate(true);
       return;
@@ -947,6 +1044,7 @@ function showRenewGate(seconds) {
 
 function closeRenewGate() {
   if (renewCountdownTimer) { clearInterval(renewCountdownTimer); renewCountdownTimer = null; }
+  if (renewResizeHandler) { window.removeEventListener("resize", renewResizeHandler); renewResizeHandler = null; }
   document.getElementById("renewBanner")?.remove();
   document.body.style.paddingTop = "";
   renewGateVisible = false;
@@ -1016,26 +1114,37 @@ function showAuthGate(expired) {
   codeMsg.setAttribute("style", "margin-top:10px;font-size:13px;min-height:18px");
 
   const gatePost = async (path, body) => {
-    const r = await fetch(apiUrl(path), {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-GoTelegram-Admin": "1" },
-      body: JSON.stringify(body || {}),
-    });
-    return r.json().catch(() => ({ ok: false, error: t("authCodeFailed") }));
+    try {
+      const r = await fetch(apiUrl(path), {
+        method: "POST", credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GoTelegram-Admin": "1",
+          ...(TG_INIT_DATA ? { "X-Telegram-Init-Data": TG_INIT_DATA } : {}),
+        },
+        body: JSON.stringify(body || {}),
+      });
+      return await r.json().catch(() => ({ ok: false, error: t("authCodeFailed") }));
+    } catch (_err) {
+      return { ok: false, error: t("requestTimeout") };
+    }
   };
 
   askBtn.addEventListener("click", async () => {
     askBtn.disabled = true;
     codeMsg.textContent = t("authSending"); codeMsg.style.color = "";
-    const r = await gatePost("/api/auth/request", {});
-    askBtn.disabled = false;
-    if (r.ok) {
-      codeMsg.textContent = t("authCodeSent"); codeMsg.style.color = "#0a7a43";
-      askBtn.style.display = "none";
-      codeInput.style.display = ""; goBtn.style.display = "";
-      codeInput.focus();
-    } else {
-      codeMsg.textContent = r.error || t("authCodeFailed"); codeMsg.style.color = "#b23b3b";
+    try {
+      const r = await gatePost("/api/auth/request", {});
+      if (r.ok) {
+        codeMsg.textContent = t("authCodeSent"); codeMsg.style.color = "#0a7a43";
+        askBtn.style.display = "none";
+        codeInput.style.display = ""; goBtn.style.display = "";
+        codeInput.focus();
+      } else {
+        codeMsg.textContent = r.error || t("authCodeFailed"); codeMsg.style.color = "#b23b3b";
+      }
+    } finally {
+      askBtn.disabled = false;
     }
   });
 
@@ -1043,10 +1152,13 @@ function showAuthGate(expired) {
     const value = codeInput.value.trim();
     if (!value) return;
     goBtn.disabled = true;
-    const r = await gatePost("/api/auth/verify", { code: value });
-    goBtn.disabled = false;
-    if (r.ok) location.reload();
-    else { codeMsg.textContent = r.error || t("authCodeFailed"); codeMsg.style.color = "#b23b3b"; }
+    try {
+      const r = await gatePost("/api/auth/verify", { code: value });
+      if (r.ok) location.reload();
+      else { codeMsg.textContent = r.error || t("authCodeFailed"); codeMsg.style.color = "#b23b3b"; }
+    } finally {
+      goBtn.disabled = false;
+    }
   };
   goBtn.addEventListener("click", submitCode);
   codeInput.addEventListener("keydown", (e) => { if (e.key === "Enter") submitCode(); });
@@ -1149,42 +1261,74 @@ async function api(path, options = {}) {
 
 let _warpInFlight = false;
 let _warpLastFetch = 0;
-async function renderWarp() {
-  if (_warpInFlight) return;
-  _warpInFlight = true;
-  try { await _renderWarpInner(); } finally { _warpInFlight = false; _warpLastFetch = Date.now(); }
+let _warpBusy = false;
+let _warpData = null;
+let _warpProbeState = null;
+
+function renderWarpProbeInfo() {
+  const info = document.getElementById("warpProbeInfo");
+  if (!info) return;
+  if (!_warpProbeState) {
+    info.textContent = "";
+    return;
+  }
+  if (_warpProbeState.kind === "loading") {
+    info.textContent = "📡 " + t("warpProbeChecking");
+  } else if (_warpProbeState.kind === "ok") {
+    const text = t("warpProbeOk")
+      .split("{ping}").join(String(_warpProbeState.ping ?? "?"))
+      .split("{loss}").join(String(_warpProbeState.loss ?? "0"));
+    info.textContent = "📡 " + text;
+  } else if (_warpProbeState.kind === "down") {
+    info.innerHTML = "📡 <b>" + escapeHtml(t("warpProbeDown")) + "</b>";
+  } else if (_warpProbeState.kind === "err") {
+    info.textContent = t("warpProbeErr") + ": " + String(_warpProbeState.message || "");
+  }
 }
-async function _renderWarpInner() {
+
+async function renderWarp() {
+  if (_warpInFlight || _warpBusy) return;
+  _warpInFlight = true;
+  try { await _renderWarpInner(false); } finally { _warpInFlight = false; _warpLastFetch = Date.now(); }
+}
+
+async function _renderWarpInner(fromCache = false) {
   const el = document.getElementById("warpBody");
   if (!el) return;
   try {
-    const d = await api("/api/warp", { timeout: API_TIMEOUT_WARP_MS });
+    const d = (fromCache && _warpData) ? _warpData : await api("/api/warp", { timeout: API_TIMEOUT_WARP_MS });
+    _warpData = d;
     const on = d.warp_egress === "on";
     const routing = d.routing === "on";
     const colo = d.colo ? (" · " + escapeHtml(d.colo)) : "";
-    const hs = (typeof d.handshake === "number" && d.handshake >= 0) ? (d.handshake + "с назад") : "—";
+    const hs = (typeof d.handshake === "number" && d.handshake >= 0)
+      ? escapeHtml(t("warpAgoSec").split("{s}").join(String(d.handshake)))
+      : "—";
+    const failOpenHtml = (on && !routing)
+      ? '<div style="margin-bottom:6px;font-size:13px;color:var(--amber)">⚠️ ' + escapeHtml(t("warpFailOpen")) + '</div>'
+      : "";
     el.innerHTML =
-      '<div style="margin-bottom:6px">Состояние: <b>' + (on ? "🟢 ВКЛ" : "⚪ ВЫКЛ") + '</b> · тариф: ' + escapeHtml(d.tier || "?") + ' · маршрут: ' + (routing ? "Telegram→Cloudflare" : "напрямую") + '</div>' +
-      '<div style="margin-bottom:6px;font-size:12px;opacity:.7">Egress через WARP: <code>' + escapeHtml(d.egress || "?") + '</code>' + colo + ' · туннель: ' + hs + '</div>' +
+      '<div style="margin-bottom:6px">' + escapeHtml(t("warpState")) + ': <b>' +
+        (on ? ("🟢 " + escapeHtml(t("warpOn"))) : ("⚪ " + escapeHtml(t("warpOff")))) +
+        '</b> · ' + escapeHtml(t("warpTier")) + ': ' + escapeHtml(d.tier || "?") +
+        ' · ' + escapeHtml(t("warpRoute")) + ': ' + escapeHtml(routing ? t("warpRouteCf") : t("warpRouteDirect")) + '</div>' +
+      failOpenHtml +
+      '<div style="margin-bottom:6px;font-size:12px;opacity:.7">' + escapeHtml(t("warpEgress")) + ': <code>' +
+        escapeHtml(d.egress || "?") + '</code>' + colo + ' · ' + escapeHtml(t("warpTunnel")) + ': ' + hs + '</div>' +
       '<div id="warpProbeInfo" style="margin-bottom:8px;font-size:13px;min-height:18px"></div>' +
-      // Кнопки лежали россыпью, разделённые обычным пробелом между тегами, и
-      // класс .btn в styles.css не описан вовсе — то есть не делал ничего.
-      // На узком экране (мини-апп ~400px) это давало слипшиеся кнопки и
-      // рваный перенос. Кладём их в тот же panel-actions, что и весь остальной
-      // интерфейс: flex, gap 8px, перенос. Классы — из существующего набора
-      // (ghost/danger), чтобы у действий была понятная иерархия.
       '<div class="panel-actions">' +
       (on
-        ? '<button data-warp="probe">📡 Проверить связь</button>' +
-          '<button class="danger" data-warp="off">Выключить</button>' +
-          '<button class="ghost" data-warp="key">Ключ WARP+</button>'
-        : '<button data-warp="on">Включить (free)</button>' +
-          '<button class="ghost" data-warp="key">Включить с ключом WARP+</button>') +
-      '<button class="ghost" data-warp="refresh">Обновить</button>' +
+        ? '<button data-warp="probe">📡 ' + escapeHtml(t("warpProbe")) + '</button>' +
+          '<button class="danger" data-warp="off">' + escapeHtml(t("warpDisable")) + '</button>' +
+          '<button class="ghost" data-warp="key">' + escapeHtml(t("warpKeyBtn")) + '</button>'
+        : '<button data-warp="on">' + escapeHtml(t("warpEnableFree")) + '</button>' +
+          '<button class="ghost" data-warp="key">' + escapeHtml(t("warpEnableKey")) + '</button>') +
+      '<button class="ghost" data-warp="refresh">' + escapeHtml(t("warpRefresh")) + '</button>' +
       '</div>';
+    renderWarpProbeInfo();
     el.querySelectorAll("[data-warp]").forEach((b) => { b.onclick = () => warpAction(b.getAttribute("data-warp")); });
   } catch (e) {
-    el.textContent = "Ошибка WARP: " + e.message;
+    el.textContent = t("warpError") + ": " + (e && e.message ? e.message : "");
   }
 }
 
@@ -1279,10 +1423,13 @@ async function _renderWebInner(fromCache = false) {
         `<button class="ghost" data-web="host">${escapeHtml(t("webHostSet"))}</button></div>`;
     }
     // Фоновая перерисовка (раз в 25 с, смена языка) не должна стирать
-    // набираемое имя и выбивать курсор из поля.
+    // набираемое имя/выбранный carrier и выбивать курсор из поля.
     const prevHost = el.querySelector("[data-web-host]");
     const typedHost = (prevHost && prevHost.dataset.dirty === "1") ? prevHost.value : null;
     const hostFocused = !!prevHost && document.activeElement === prevHost;
+    const prevCarrier = el.querySelector("[data-web-carrier]");
+    const pickedCarrier = (prevCarrier && prevCarrier.dataset.dirty === "1") ? prevCarrier.value : null;
+    const carrierFocused = !!prevCarrier && document.activeElement === prevCarrier;
     el.innerHTML = html;
     const hostInp = el.querySelector("[data-web-host]");
     if (hostInp) {
@@ -1290,6 +1437,15 @@ async function _renderWebInner(fromCache = false) {
       hostInp.oninput = () => { hostInp.dataset.dirty = "1"; };
       hostInp.onkeydown = (ev) => { if (ev.key === "Enter") webAction("host"); };
       if (hostFocused) hostInp.focus();
+    }
+    const carrierSel = el.querySelector("[data-web-carrier]");
+    if (carrierSel) {
+      if (pickedCarrier !== null && WEB_CARRIERS.includes(pickedCarrier)) {
+        carrierSel.value = pickedCarrier;
+        carrierSel.dataset.dirty = "1";
+      }
+      carrierSel.onchange = () => { carrierSel.dataset.dirty = "1"; };
+      if (carrierFocused && !hostFocused) carrierSel.focus();
     }
     el.querySelectorAll("[data-web]").forEach((b) => { b.onclick = () => webAction(b.getAttribute("data-web")); });
   } catch (e) {
@@ -1331,10 +1487,14 @@ async function webAction(act) {
       toast(`WEB: ⚠️ ${warn}`);
       addEvent("WEB", warn);
     }
-    // имя принято — поле дальше показывает то, что пришло с сервера
+    // имя или carrier приняты — поле дальше показывает то, что пришло с сервера
     if (act === "host" && el) {
       const inp = el.querySelector("[data-web-host]");
       if (inp) delete inp.dataset.dirty;
+    }
+    if (act === "carrier" && el) {
+      const sel = el.querySelector("[data-web-carrier]");
+      if (sel) delete sel.dataset.dirty;
     }
   } catch (e) {
     // коды отказа — своими словами на языке панели, а не текстом сервера
@@ -1383,39 +1543,40 @@ function webHostNormalize(value) {
 }
 
 async function warpProbe() {
-  const info = document.getElementById("warpProbeInfo");
-  if (info) info.textContent = "📡 Проверяю связь с Telegram… (до 15 c)";
+  _warpProbeState = { kind: "loading" };
+  renderWarpProbeInfo();
   try {
     const d = await api("/api/warp/probe", { timeout: API_TIMEOUT_WARP_MS });
-    if (info) {
-      if (d && d.reachable) {
-        info.innerHTML = "📡 Пинг Telegram: <b>" + escapeHtml(String(d.ping_avg)) + " мс</b> · потери " + escapeHtml(String(d.loss)) + "%";
-      } else {
-        info.innerHTML = "📡 <b>Telegram недоступен через WARP</b> (потери 100%)";
-      }
+    if (d && d.reachable) {
+      _warpProbeState = { kind: "ok", ping: d.ping_avg, loss: d.loss };
+    } else {
+      _warpProbeState = { kind: "down" };
     }
   } catch (e) {
-    if (info) info.textContent = "Ошибка проверки: " + (e && e.message ? e.message : "");
+    _warpProbeState = { kind: "err", message: (e && e.message) ? e.message : "" };
   }
+  renderWarpProbeInfo();
 }
 
 async function warpAction(act) {
   const el = document.getElementById("warpBody");
-  if (act === "refresh") { renderWarp(); return; }
+  if (act === "refresh") { _warpLastFetch = 0; renderWarp(); return; }
   if (act === "probe") { warpProbe(); return; }
+  if (_warpBusy) return;
   let key = "";
   if (act === "key") {
-    const raw = prompt("Ключ WARP+ (XXXX-XXXX-XXXX-XXXX). Пусто = free:");
-    if (raw === null) { renderWarp(); return; }
+    const raw = prompt(t("warpKeyPrompt"));
+    if (raw === null) return;
     key = raw.trim();
     if (key && !/^(?:[A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4}){3}|[A-Za-z0-9]{8}(?:-[A-Za-z0-9]{8}){2})$/.test(key)) {
-      toast("Неверный формат ключа WARP+ (XXXX-XXXX-XXXX-XXXX)");
-      renderWarp();
+      toast(t("warpKeyBad"));
       return;
     }
     act = key ? "key" : "on";
   }
-  if (el) el.textContent = "Применяю… (до 4 мин)";
+  _warpBusy = true;
+  _warpProbeState = null;
+  if (el) el.textContent = t("warpApplying");
   try {
     // The answer used to be thrown away, so a failure looked like a success.
     const data = await api("/api/warp", {
@@ -1423,16 +1584,19 @@ async function warpAction(act) {
       body: JSON.stringify({ action: act, key: key }),
       timeout: API_TIMEOUT_WARP_ACTION_MS,
     });
-    const message = (data && data.message) ? String(data.message) : "готово";
+    const message = (data && data.message) ? String(data.message) : t("warpDone");
     const warn = data && data.status === "warn";
     toast(warn ? `WARP ⚠️ ${message}` : `WARP: ${message}`);
     addEvent("WARP", message);
   } catch (e) {
-    const message = (e && e.message) ? e.message : "ошибка";
+    const message = (e && e.message) ? e.message : t("warpError");
     toast("WARP: " + message);
     addEvent("WARP", message);
+  } finally {
+    _warpBusy = false;
+    _warpLastFetch = 0;
   }
-  renderWarp();
+  await renderWarp();
 }
 
 function applyI18n() {
@@ -1458,9 +1622,20 @@ function applyI18n() {
   // Не поверх начатого действия: перерисовка возвращала отключённые кнопки и
   // сбрасывала выбранный carrier до нажатия «Применить».
   if (_webData && !_webBusy) _renderWebInner(true);
+  if (_warpData && !_warpBusy) _renderWarpInner(true);
   updateTrafficControls();
   updateUserTrafficControls();
-  renderBackupSchedule();
+  if (state.overview) {
+    renderOverview();
+  } else {
+    renderBackupSchedule();
+    if (state.stats) renderStats();
+  }
+  if (state.usersLoaded) renderUsers();
+  if (state.userTraffic || state.usersLoaded) renderUserTraffic();
+  renderEvents();
+  renderLogsView();
+  renderQrModalI18n();
   updatePageTitle();
   updateAutoRefreshToggle();
 }
@@ -1468,16 +1643,17 @@ function applyI18n() {
 function setTheme(theme) {
   state.theme = theme === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = state.theme;
-  localStorage.setItem("gotelegram-theme", state.theme);
+  safeStorageSet("gotelegram-theme", state.theme);
   applyI18n();
-  if (state.overview) renderStats();
-  if (state.userTraffic) renderUserTraffic();
 }
+
+let _langSaving = false;
 
 async function setLanguage(lang) {
   const previous = state.lang;
   state.lang = lang === "ru" ? "ru" : "en";
   applyI18n();
+  _langSaving = true;
   try {
     const data = await api("/api/settings/language", {
       method: "POST",
@@ -1486,13 +1662,28 @@ async function setLanguage(lang) {
     state.lang = data.language === "ru" ? "ru" : "en";
     applyI18n();
     toast(t("languageSaved"));
-    await refreshAll();
   } catch (err) {
     state.lang = previous;
     applyI18n();
     toast(err.message);
+    return;
+  } finally {
+    _langSaving = false;
   }
+  await refreshAll();
 }
+
+function setSidebarOpen(open) {
+  const sidebar = $("#sidebar");
+  const backdrop = $("#sidebarBackdrop");
+  const menuBtn = $("#menuBtn");
+  const isOpen = Boolean(open);
+  if (sidebar) sidebar.classList.toggle("open", isOpen);
+  if (backdrop) backdrop.hidden = !isOpen;
+  if (menuBtn) menuBtn.setAttribute("aria-expanded", String(isOpen));
+}
+
+let _logsLoaded = false;
 
 function setPage(page, push = true) {
   // location.hash ends up inside a CSS selector below: a hash like `#a"]`
@@ -1503,20 +1694,30 @@ function setPage(page, push = true) {
   state.page = next;
   $$(".page-panel").forEach((panel) => panel.classList.toggle("active", panel.dataset.page === next));
   $$("[data-nav]").forEach((item) => item.classList.toggle("active", item.dataset.nav === next));
-  $("#sidebar").classList.remove("open");
+  setSidebarOpen(false);
   updatePageTitle();
   if (push && location.hash !== `#${next}`) {
-    history.replaceState(null, "", `#${next}`);
+    try { history.replaceState(null, "", `#${next}`); } catch (_e) {}
   }
   requestAnimationFrame(() => {
     window.scrollTo({ top: 0, behavior: push ? "smooth" : "auto" });
   });
-  if (next === "traffic") {
+  if (next === "dashboard") {
+    if (Date.now() - _warpLastFetch > 25000) renderWarp();
+    if (Date.now() - _webLastFetch > 25000) renderWeb();
+  } else if (next === "traffic") {
     refreshStats().catch((err) => toast(err.message));
   } else if (next === "keys") {
-    ensureUserTrafficSelection();
-    renderUserTraffic();
-    if (state.userTrafficUser) refreshUserTraffic().catch((err) => toast(err.message));
+    refreshUsers()
+      .then(() => {
+        ensureUserTrafficSelection();
+        renderUserTraffic();
+        if (state.userTrafficUser) return refreshUserTraffic();
+        return null;
+      })
+      .catch((err) => toast(err.message));
+  } else if (next === "logs" && !_logsLoaded) {
+    loadLogs();
   }
 }
 
@@ -1527,9 +1728,13 @@ function updatePageTitle() {
 }
 
 function updateLanguageFromOverview(data) {
+  if (_langSaving) return;
   const lang = String(data.language || data.config?.language || "en").toLowerCase();
-  state.lang = lang === "ru" ? "ru" : "en";
-  applyI18n();
+  const nextLang = lang === "ru" ? "ru" : "en";
+  if (nextLang !== state.lang) {
+    state.lang = nextLang;
+    applyI18n();
+  }
 }
 
 function statusLabel(status) {
@@ -1559,7 +1764,7 @@ function renderServices(services = {}) {
   ];
   $("#services").innerHTML = items.map((item) => {
     const status = services[item.key] || "unknown";
-    const disabled = item.key === "admin" || status === "not_installed";
+    const disabled = item.key === "admin" || status === "not_installed" || state.pendingRestarts.has(item.api);
     return `<article class="service status-${escapeAttr(status)}">
       <div>
         <strong>${escapeHtml(item.label)}</strong>
@@ -1806,7 +2011,7 @@ function renderOverview() {
   $("#metricProxyPackets").textContent = `${stats.proxy_pkts || 0} ${t("packets")}`;
   $("#metricSiteTraffic").textContent = fmtBytes(stats.site_bytes);
   $("#metricSitePackets").textContent = `${stats.site_pkts || 0} ${t("packets")}`;
-  $("#lastRefresh").textContent = fmtDate(Math.floor(Date.now() / 1000));
+  $("#lastRefresh").textContent = fmtDate(state.lastRefreshEpoch || Math.floor(Date.now() / 1000));
   renderServices(data.services || {});
   renderRuntime();
   renderStats();
@@ -1863,7 +2068,7 @@ function rangeSeconds(range) {
 
 function filterTrafficRows(rows, range = state.trafficRange) {
   if (!Array.isArray(rows) || !rows.length) return [];
-  const latest = Math.max(...rows.map((row) => Number(row.epoch) || 0));
+  const latest = maxBy(rows, (row) => row.epoch, 0);
   const cutoff = latest - rangeSeconds(range);
   return rows.filter((row) => (Number(row.epoch) || 0) >= cutoff);
 }
@@ -1954,7 +2159,7 @@ function drawTrafficChart(rows) {
   const width = 900;
   const height = 300;
   const pad = { l: 54, r: 22, t: 24, b: 42 };
-  const max = Math.max(1, ...points.map((p) => Math.max(p.proxy_delta || 0, p.site_delta || 0)));
+  const max = maxBy(points, (p) => Math.max(p.proxy_delta || 0, p.site_delta || 0), 1);
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
   const toX = (i) => pad.l + (plotW * i) / Math.max(1, points.length - 1);
@@ -2077,7 +2282,7 @@ function drawUserTrafficChart(rows) {
   const width = 900;
   const height = 260;
   const pad = { l: 54, r: 22, t: 24, b: 42 };
-  const max = Math.max(1, ...points.map((p) => Number(p.total_delta) || 0));
+  const max = maxBy(points, (p) => Number(p.total_delta) || 0, 1);
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
   const toX = (i) => pad.l + (plotW * i) / Math.max(1, points.length - 1);
@@ -2173,11 +2378,13 @@ function renderUsers() {
   }
   container.innerHTML = state.users.map((user) => {
     const pending = state.pendingUsers.has(user.name);
+    const pendingLimit = state.pendingIpLimits.has(user.name);
     const selected = user.name === state.userTrafficUser;
     const traffic = user.traffic || {};
     const trafficTotal = Number(traffic.total_octets) ? fmtBytes(traffic.total_octets) : "--";
     const activeIps = Number(traffic.active_unique_ips) || 0;
-    const maxUniqueIps = Number.isFinite(Number(user.max_unique_ips)) ? Math.max(0, Number(user.max_unique_ips)) : 0;
+    const rawLimit = pendingLimit ? state.pendingIpLimits.get(user.name) : user.max_unique_ips;
+    const maxUniqueIps = Number.isFinite(Number(rawLimit)) ? Math.max(0, Number(rawLimit)) : 0;
     return `
     <article class="key-card ${user.enabled ? "" : "disabled-row"} ${pending ? "pending-row" : ""} ${selected ? "selected-row" : ""}" data-select-user-traffic="${escapeAttr(user.name)}" aria-selected="${selected ? "true" : "false"}">
       <div class="key-card-user">
@@ -2201,10 +2408,10 @@ function renderUsers() {
         <span class="field-label">${escapeHtml(t("tableLink"))}</span>
         <div class="mini-actions">
           <button class="soft" data-copy="${escapeAttr(user.link)}" ${user.enabled ? "" : "disabled"}>${escapeHtml(t("copyLink"))}</button>
-          <button class="soft" data-user-qr="${escapeAttr(user.name)}">${escapeHtml(t("showQr"))}</button>
+          <button class="soft" data-user-qr="${escapeAttr(user.name)}" ${user.enabled ? "" : "disabled"}>${escapeHtml(t("showQr"))}</button>
           ${user.web_link ? `
           <button class="soft" data-copy="${escapeAttr(user.web_link)}" ${user.enabled ? "" : "disabled"} title="${escapeAttr(t("webLinkHint"))}">${escapeHtml(t("copyWebLink"))}</button>
-          <button class="soft" data-user-webqr="${escapeAttr(user.name)}" title="${escapeAttr(t("webLinkHint"))}">${escapeHtml(t("showWebQr"))}</button>` : ""}
+          <button class="soft" data-user-webqr="${escapeAttr(user.name)}" ${user.enabled ? "" : "disabled"} title="${escapeAttr(t("webLinkHint"))}">${escapeHtml(t("showWebQr"))}</button>` : ""}
         </div>
       </div>
       <div class="key-card-traffic">
@@ -2219,8 +2426,8 @@ function renderUsers() {
           </div>
           <form class="ip-limit-control" data-ip-limit-form="${escapeAttr(user.name)}" title="${escapeAttr(t("ipLimitHint"))}">
             <span>${escapeHtml(t("ipLimit"))}</span>
-            <input type="number" min="0" max="1000000" step="1" value="${escapeAttr(maxUniqueIps)}" data-ip-limit-input="${escapeAttr(user.name)}" aria-label="${escapeAttr(t("ipLimit"))}: ${escapeAttr(user.name)}">
-            <button class="soft" type="submit" data-ip-limit-save="${escapeAttr(user.name)}">${escapeHtml(t("saveIpLimit"))}</button>
+            <input type="number" min="0" max="1000000" step="1" value="${escapeAttr(maxUniqueIps)}" data-ip-limit-input="${escapeAttr(user.name)}" aria-label="${escapeAttr(t("ipLimit"))}: ${escapeAttr(user.name)}" ${pendingLimit ? "disabled" : ""}>
+            <button class="soft" type="submit" data-ip-limit-save="${escapeAttr(user.name)}" ${pendingLimit ? "disabled" : ""}>${escapeHtml(t("saveIpLimit"))}</button>
           </form>
         </div>
       </div>
@@ -2228,7 +2435,7 @@ function renderUsers() {
         <span class="field-label">${escapeHtml(t("tableActions"))}</span>
         <div class="action-buttons">
           <button class="soft" data-copy="${escapeAttr(user.secret)}">${escapeHtml(t("copySecret"))}</button>
-          <button class="danger" data-delete="${escapeAttr(user.name)}" ${user.main ? "disabled" : ""}>${escapeHtml(t("delete"))}</button>
+          <button class="danger" data-delete="${escapeAttr(user.name)}" ${user.main || pending ? "disabled" : ""}>${escapeHtml(t("delete"))}</button>
         </div>
       </div>
     </article>
@@ -2250,7 +2457,7 @@ function renderBackups(backups) {
       </div>
       <div class="backup-actions">
         <span>${escapeHtml(fmtBytes(item.size))}${item.encrypted ? ` · ${escapeHtml(t("encrypted"))}` : ""}</span>
-        <button class="soft" data-restore-backup="${escapeAttr(item.name)}" ${item.encrypted ? "disabled" : ""} title="${escapeAttr(item.encrypted ? t("encryptedRestoreCli") : t("restoreBackup"))}">${escapeHtml(t("restoreBackup"))}</button>
+        <button class="soft" data-restore-backup="${escapeAttr(item.name)}" ${item.encrypted || state.pendingRestores.has(item.name) ? "disabled" : ""} title="${escapeAttr(item.encrypted ? t("encryptedRestoreCli") : t("restoreBackup"))}">${escapeHtml(t("restoreBackup"))}</button>
       </div>
     </div>
   `).join("");
@@ -2289,7 +2496,18 @@ function protectionSummaryText(overview) {
   if (mk.v4_active || conf === "v4") {
     const prof = mk.v4_profile || "v3";
     const ios = mk.v4_ios || "split";
-    const st = mk.v4_active ? "" : (state.lang === "ru" ? " (остановлен)" : " (stopped)");
+    let st = "";
+    if (!mk.v4_active) {
+      if (mk.v4_service === "failed") {
+        st = state.lang === "ru" ? " (ошибка)" : " (failed)";
+      } else if (mk.v4_service === "activating" || mk.v4_service === "reloading") {
+        st = state.lang === "ru" ? " (запуск...)" : " (starting...)";
+      } else if (mk.v4_installed === false) {
+        st = state.lang === "ru" ? " (не установлен)" : " (not installed)";
+      } else {
+        st = state.lang === "ru" ? " (остановлен)" : " (stopped)";
+      }
+    }
     return `MEKO V4 (zapret2 · ${prof} · iOS:${ios})${st}`;
   }
   if (conf === "v3" || conf === "v2") return `MEKO ${conf.toUpperCase()}`;
@@ -2319,19 +2537,25 @@ function renderConfig() {
   `).join("");
 }
 
-async function refreshAll() {
+async function refreshAll(options = {}) {
   if (state.refreshingAll) return;
   state.refreshingAll = true;
-  if (Date.now() - _warpLastFetch > 25000) renderWarp();
-  if (Date.now() - _webLastFetch > 25000) renderWeb();
+  if (state.page === "dashboard") {
+    if (Date.now() - _warpLastFetch > 25000) renderWarp();
+    if (Date.now() - _webLastFetch > 25000) renderWeb();
+  }
   const btn = $("#refreshBtn");
   btn.disabled = true;
   try {
     state.overview = await api("/api/overview");
     state.backupSchedule = state.overview.backup_schedule || state.backupSchedule;
     updateLanguageFromOverview(state.overview);
-    state.users = await api("/api/users");
-    ensureUserTrafficSelection();
+    const shouldFetchUsers = state.page === "keys" || !state.usersLoaded || options.includeUsers === true;
+    if (shouldFetchUsers) {
+      state.users = await api("/api/users");
+      state.usersLoaded = true;
+      ensureUserTrafficSelection();
+    }
     if (!state.stats) {
       state.stats = {
         current: state.overview.stats_current || {},
@@ -2346,8 +2570,9 @@ async function refreshAll() {
         status: state.overview.stats_status || state.stats.status || {},
       };
     }
+    state.lastRefreshEpoch = Math.floor(Date.now() / 1000);
     renderOverview();
-    renderUsers();
+    if (shouldFetchUsers) renderUsers();
     if (state.page === "traffic") {
       await refreshStats();
     } else if (state.page === "keys") {
@@ -2365,23 +2590,33 @@ async function refreshAll() {
 
 async function refreshUsers() {
   state.users = await api("/api/users");
+  state.usersLoaded = true;
   renderUsers();
 }
 
+let _statsReqId = 0;
+
 async function refreshStats(options = {}) {
+  const reqId = ++_statsReqId;
+  const targetRange = state.trafficRange;
   if (options.showLoading) {
     state.trafficLoading = true;
     renderStats();
   }
   try {
-    const data = await api(`/api/stats?range=${encodeURIComponent(state.trafficRange)}`);
+    const data = await api(`/api/stats?range=${encodeURIComponent(targetRange)}`);
+    if (reqId !== _statsReqId) return null;
     state.stats = data;
     return data;
   } finally {
-    state.trafficLoading = false;
-    renderStats();
+    if (reqId === _statsReqId) {
+      state.trafficLoading = false;
+      renderStats();
+    }
   }
 }
+
+let _userTrafficReqId = 0;
 
 async function refreshUserTraffic(options = {}) {
   ensureUserTrafficSelection();
@@ -2389,17 +2624,23 @@ async function refreshUserTraffic(options = {}) {
     renderUserTraffic();
     return null;
   }
+  const reqId = ++_userTrafficReqId;
+  const targetUser = state.userTrafficUser;
+  const targetRange = state.userTrafficRange;
   if (options.showLoading) {
     state.userTrafficLoading = true;
     renderUserTraffic();
   }
   try {
-    const data = await api(`/api/users/${encodeURIComponent(state.userTrafficUser)}/traffic?range=${encodeURIComponent(state.userTrafficRange)}`);
+    const data = await api(`/api/users/${encodeURIComponent(targetUser)}/traffic?range=${encodeURIComponent(targetRange)}`);
+    if (reqId !== _userTrafficReqId) return null;
     state.userTraffic = data;
     return data;
   } finally {
-    state.userTrafficLoading = false;
-    renderUserTraffic();
+    if (reqId === _userTrafficReqId) {
+      state.userTrafficLoading = false;
+      renderUserTraffic();
+    }
   }
 }
 
@@ -2408,12 +2649,15 @@ async function changeTrafficRange(range) {
   if (next === state.trafficRange && state.stats?.range === next) return;
   const previous = state.trafficRange;
   state.trafficRange = next;
+  const expected = _statsReqId + 1;
   try {
     await refreshStats({ showLoading: true });
   } catch (err) {
-    state.trafficRange = previous;
-    state.trafficLoading = false;
-    renderStats();
+    if (_statsReqId === expected) {
+      state.trafficRange = previous;
+      state.trafficLoading = false;
+      renderStats();
+    }
     toast(err.message);
   }
 }
@@ -2423,12 +2667,15 @@ async function changeUserTrafficRange(range) {
   if (next === state.userTrafficRange && state.userTraffic?.range === next) return;
   const previous = state.userTrafficRange;
   state.userTrafficRange = next;
+  const expected = _userTrafficReqId + 1;
   try {
     await refreshUserTraffic({ showLoading: true });
   } catch (err) {
-    state.userTrafficRange = previous;
-    state.userTrafficLoading = false;
-    renderUserTraffic();
+    if (_userTrafficReqId === expected) {
+      state.userTrafficRange = previous;
+      state.userTrafficLoading = false;
+      renderUserTraffic();
+    }
     toast(err.message);
   }
 }
@@ -2440,18 +2687,29 @@ async function addUser(name) {
   });
   addEvent(t("keyCreated"), data.name);
   toast(t("keyCreated"));
-  await refreshAll();
+  await refreshAll({ includeUsers: true });
 }
 
-async function deleteUser(name) {
-  await api(`/api/users/${encodeURIComponent(name)}`, { method: "DELETE" });
-  addEvent(t("keyDeleted"), name);
-  toast(t("keyDeleted"));
-  await refreshAll();
+async function deleteUser(name, btn = null) {
+  if (state.pendingUsers.has(name)) return;
+  state.pendingUsers.add(name);
+  if (btn) btn.disabled = true;
+  renderUsers();
+  try {
+    await api(`/api/users/${encodeURIComponent(name)}`, { method: "DELETE" });
+    addEvent(t("keyDeleted"), name);
+    toast(t("keyDeleted"));
+    await refreshAll({ includeUsers: true });
+  } finally {
+    state.pendingUsers.delete(name);
+    if (btn && btn.isConnected) btn.disabled = false;
+    renderUsers();
+  }
 }
 
 async function setUserEnabled(name, enabled) {
-  const previousUsers = state.users.map((user) => ({ ...user }));
+  const existing = state.users.find((user) => user.name === name);
+  const prevEnabled = existing ? existing.enabled : !enabled;
   state.pendingUsers.add(name);
   state.users = state.users.map((user) => user.name === name ? { ...user, enabled } : user);
   renderUsers();
@@ -2469,9 +2727,9 @@ async function setUserEnabled(name, enabled) {
     } catch (refreshErr) {
       toast(refreshErr.message);
     }
-    setTimeout(() => refreshAll().catch((err) => toast(err.message)), 1400);
+    setTimeout(() => refreshAll({ includeUsers: true }).catch((err) => toast(err.message)), 1400);
   } catch (err) {
-    state.users = previousUsers;
+    state.users = state.users.map((user) => user.name === name ? { ...user, enabled: prevEnabled } : user);
     toast(err.message);
   } finally {
     state.pendingUsers.delete(name);
@@ -2480,14 +2738,21 @@ async function setUserEnabled(name, enabled) {
 }
 
 async function setUserMaxUniqueIps(name, value) {
-  // Единица запрещена и на сервере; ловим здесь, чтобы объяснить сразу и не гонять
-  // запрос впустую. HTML-полем это не выразить: допустимо 0 либо >= 2.
-  if (Number(value) === 1) { toast(t("ipLimitMinErr")); return; }
-  const limit = Number.parseInt(value, 10);
+  if (state.pendingIpLimits.has(name)) return;
+  const raw = String(value ?? "").trim();
+  if (!/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    toast(t("ipLimitHint"));
+    return;
+  }
+  const limit = Number.parseInt(raw, 10);
   if (!Number.isFinite(limit) || limit < 0 || limit > 1000000) {
     toast(t("ipLimitHint"));
     return;
   }
+  // Единица запрещена и на сервере; ловим здесь, чтобы объяснить сразу и не гонять
+  // запрос впустую. HTML-полем это не выразить: допустимо 0 либо >= 2.
+  if (limit === 1) { toast(t("ipLimitMinErr")); return; }
+  state.pendingIpLimits.set(name, limit);
   const form = $$("[data-ip-limit-form]").find((item) => item.dataset.ipLimitForm === name);
   const controls = form ? Array.from(form.querySelectorAll("input, button")) : [];
   controls.forEach((control) => { control.disabled = true; });
@@ -2497,16 +2762,14 @@ async function setUserMaxUniqueIps(name, value) {
       body: JSON.stringify({ max_unique_ips: limit }),
     });
     state.users = state.users.map((user) => user.name === name ? { ...user, max_unique_ips: data.max_unique_ips } : user);
-    renderUsers();
     addEvent(t("ipLimitSaved"), `${name}: ${data.max_unique_ips}`);
-    // Лимит 1 ломает телефон при смене Wi-Fi ↔ LTE — показываем предупреждение сервера, а не глотаем его
-    if (data.warning) { addEvent(t("ipLimitSaved"), data.warning); toast(data.warning); }
-    else toast(t("changesApplyInBackground"));
-    setTimeout(() => refreshAll().catch((err) => toast(err.message)), 1400);
+    toast(t("changesApplyInBackground"));
+    setTimeout(() => refreshAll({ includeUsers: true }).catch((err) => toast(err.message)), 1400);
   } catch (err) {
     toast(err.message);
   } finally {
-    controls.forEach((control) => { control.disabled = false; });
+    state.pendingIpLimits.delete(name);
+    renderUsers();
   }
 }
 
@@ -2543,65 +2806,215 @@ async function setBackupSchedule(frequency) {
   }
 }
 
-async function restoreBackup(name) {
-  const data = await api("/api/backups/restore", {
-    method: "POST",
-    body: JSON.stringify({ name }),
-  });
-  addEvent(t("backupRestoreStarted"), data.name || name);
-  toast(t("backupRestoreStarted"));
-  setTimeout(() => refreshAll().catch((err) => toast(err.message)), 4000);
+async function restoreBackup(name, btn = null) {
+  if (state.pendingRestores.has(name)) return;
+  state.pendingRestores.add(name);
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api("/api/backups/restore", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    addEvent(t("backupRestoreStarted"), data.name || name);
+    toast(t("backupRestoreStarted"));
+    setTimeout(() => refreshAll().catch((err) => toast(err.message)), 4000);
+  } finally {
+    state.pendingRestores.delete(name);
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
 }
 
-function showUserQr(name, web = false) {
+let _qrBlobUrl = "";
+let _qrReqId = 0;
+let _qrState = { open: false, web: false, userName: "", status: "idle" };
+
+function renderQrModalI18n() {
+  const titleEl = $("#qrTitle");
+  const loading = $("#qrLoading");
+  if (!_qrState.open) {
+    if (titleEl) titleEl.textContent = t("qrTitle");
+    return;
+  }
+  if (titleEl) {
+    const base = _qrState.web ? t("qrWebTitle") : t("qrTitle");
+    titleEl.textContent = _qrState.userName ? `${base} · ${_qrState.userName}` : base;
+  }
+  if (loading) {
+    if (_qrState.status === "loading") {
+      loading.textContent = t("loading");
+      loading.hidden = false;
+    } else if (_qrState.status === "error") {
+      loading.textContent = t("qrUnavailable");
+      loading.hidden = false;
+    } else {
+      loading.hidden = true;
+    }
+  }
+}
+
+function revokeQrBlobUrl() {
+  if (_qrBlobUrl) {
+    try { URL.revokeObjectURL(_qrBlobUrl); } catch (_e) {}
+    _qrBlobUrl = "";
+  }
+}
+
+function closeQrModal() {
+  _qrReqId += 1;
+  _qrState = { open: false, web: false, userName: "", status: "idle" };
+  revokeQrBlobUrl();
+  const img = $("#qrImage");
+  if (img) {
+    img.onload = null;
+    img.onerror = null;
+    img.hidden = true;
+    img.removeAttribute("src");
+  }
+  const loading = $("#qrLoading");
+  if (loading) loading.hidden = true;
+  const modal = $("#qrModal");
+  if (modal) modal.hidden = true;
+}
+
+async function showUserQr(name, web = false) {
   const user = state.users.find((item) => item.name === name);
   const link = web ? (user && user.web_link) : (user && user.link);
-  if (!user || !link) {
+  if (!user || !user.enabled || !link) {
     toast(t("qrUnavailable"));
     return;
   }
+  const reqId = ++_qrReqId;
+  revokeQrBlobUrl();
   state.qrLink = link || "";
-  $("#qrTitle").textContent = `${web ? t("qrWebTitle") : t("qrTitle")} · ${user.name}`;
+  _qrState = { open: true, web: Boolean(web), userName: user.name, status: "loading" };
+  renderQrModalI18n();
   $("#qrMeta").textContent = link || "";
   const img = $("#qrImage");
   img.alt = `${user.name} Telegram proxy QR`;
-  img.onerror = () => {
-    img.removeAttribute("src");
-    toast(t("qrUnavailable"));
-  };
-  img.src = withToken(apiUrl(`/api/users/${encodeURIComponent(user.name)}/qr?ts=${Date.now()}${web ? "&web=1" : ""}`));
+  img.onload = null;
+  img.onerror = null;
+  img.hidden = true;
+  img.removeAttribute("src");
   $("#qrModal").hidden = false;
+
+  const headers = {
+    "X-GoTelegram-Admin": "1",
+    ...(adminToken ? { "X-GoTelegram-Token": adminToken } : {}),
+    ...(TG_INIT_DATA ? { "X-Telegram-Init-Data": TG_INIT_DATA } : {}),
+  };
+  const guard = timeoutSignal(API_TIMEOUT_MS);
+  try {
+    const res = await fetch(
+      apiUrl(`/api/users/${encodeURIComponent(user.name)}/qr?ts=${Date.now()}${web ? "&web=1" : ""}`),
+      { credentials: "same-origin", headers, signal: guard.signal },
+    );
+    if (reqId !== _qrReqId) return;
+    if (res.status === 401) {
+      const info = await res.clone().json().catch(() => ({}));
+      closeQrModal();
+      handleAuthState(info.state || "none", Number(info.seconds) || 0);
+      return;
+    }
+    if (!res.ok) {
+      _qrState.status = "error";
+      renderQrModalI18n();
+      toast(t("qrUnavailable"));
+      return;
+    }
+    const blob = await res.blob();
+    if (reqId !== _qrReqId) return;
+    revokeQrBlobUrl();
+    _qrBlobUrl = URL.createObjectURL(blob);
+    img.onload = () => {
+      if (reqId !== _qrReqId) return;
+      _qrState.status = "ready";
+      renderQrModalI18n();
+      img.hidden = false;
+    };
+    img.onerror = () => {
+      if (reqId !== _qrReqId) return;
+      img.hidden = true;
+      _qrState.status = "error";
+      renderQrModalI18n();
+    };
+    img.src = _qrBlobUrl;
+  } catch (_err) {
+    if (reqId === _qrReqId) {
+      _qrState.status = "error";
+      renderQrModalI18n();
+      toast(t("qrUnavailable"));
+    }
+  } finally {
+    guard.cancel();
+  }
+}
+
+let _logsReqId = 0;
+let _logsLoading = false;
+let _lastLogs = null;
+
+function renderLogsView() {
+  if (_logsLoading) {
+    $("#logsBox").textContent = t("loading");
+    return;
+  }
+  if (!_lastLogs) return;
+  if (_lastLogs.error) {
+    $("#logsMeta").textContent = "";
+    $("#logsBox").textContent = _lastLogs.error;
+    return;
+  }
+  const stateText = _lastLogs.ok ? t("healthOk") : `${t("logsExit")} ${_lastLogs.exitCode ?? "?"}`;
+  $("#logsMeta").textContent = `${_lastLogs.service} · ${_lastLogs.lines} ${t("logsLines")} · ${stateText}`;
+  $("#logsBox").textContent = _lastLogs.text || t("logsNoData");
 }
 
 async function loadLogs() {
   const service = $("#logService").value;
+  const reqId = ++_logsReqId;
   const btn = $("#loadLogsBtn");
   btn.disabled = true;
+  _logsLoading = true;
   $("#logsMeta").textContent = "";
   $("#logsBox").textContent = t("loading");
   try {
     const payload = await api(`/api/logs?service=${encodeURIComponent(service)}`);
+    if (reqId !== _logsReqId) return;
+    _logsLoaded = true;
+    _logsLoading = false;
     if ($("#logService").value === service) {
       const structured = payload && typeof payload === "object";
       const text = typeof payload === "string" ? payload : (payload?.text || "");
       const lines = structured ? (payload.line_count ?? text.split("\n").filter(Boolean).length) : text.split("\n").filter(Boolean).length;
-      const stateText = structured ? (payload.ok ? "OK" : `exit ${payload.exit_code ?? "?"}`) : "OK";
-      $("#logsMeta").textContent = `${service} · ${lines} ${t("logsLines")} · ${stateText}`;
-      $("#logsBox").textContent = text || t("logsNoData");
+      const ok = structured ? Boolean(payload.ok) : true;
+      const exitCode = structured ? payload.exit_code : 0;
+      _lastLogs = { service, lines, ok, exitCode, text, error: "" };
+      renderLogsView();
     }
   } catch (err) {
-    $("#logsMeta").textContent = "";
-    $("#logsBox").textContent = err.message;
+    if (reqId !== _logsReqId) return;
+    _logsLoading = false;
+    _lastLogs = { service, lines: 0, ok: false, exitCode: "?", text: "", error: err.message };
+    renderLogsView();
   } finally {
-    btn.disabled = false;
+    if (reqId === _logsReqId) btn.disabled = false;
   }
 }
 
-async function restartService(name) {
-  await api(`/api/services/${encodeURIComponent(name)}/restart`, { method: "POST", body: "{}", timeout: 130000 });
-  addEvent(t("serviceRestarted"), name);
-  toast(`${name} ${t("serviceRestarted").toLowerCase()}`);
-  await refreshAll();
+async function restartService(name, btn = null) {
+  if (state.pendingRestarts.has(name)) return;
+  state.pendingRestarts.add(name);
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/services/${encodeURIComponent(name)}/restart`, { method: "POST", body: "{}", timeout: 130000 });
+    addEvent(t("serviceRestarted"), name);
+    toast(`${name} ${t("serviceRestarted").toLowerCase()}`);
+    await refreshAll();
+  } finally {
+    state.pendingRestarts.delete(name);
+    if (btn && btn.isConnected) btn.disabled = false;
+    if (state.overview) renderServices(state.overview.services || {});
+  }
 }
 
 async function repairStats() {
@@ -2664,15 +3077,27 @@ function maybeShowPromo() {
   if (promoShownThisSession) return;
   const key = "gotelegram-promo-last";
   const now = Math.floor(Date.now() / 1000);
-  let last = 0;
-  try { last = Number(localStorage.getItem(key) || 0); } catch (e) { last = 0; }
+  const last = Number(safeStorageGet(key, "0") || 0);
   if (now - last < 86400) { promoShownThisSession = true; return; }
-  try { localStorage.setItem(key, String(now)); } catch (e) { /* хранилище закрыто */ }
+  safeStorageSet(key, String(now));
   promoShownThisSession = true;
   $("#promoModal").hidden = false;
 }
 
 document.addEventListener("click", async (eventObj) => {
+  if (eventObj.target.id === "sidebarBackdrop") {
+    setSidebarOpen(false);
+    return;
+  }
+  if (eventObj.target.id === "qrModal") {
+    closeQrModal();
+    return;
+  }
+  if (eventObj.target.id === "promoModal") {
+    $("#promoModal").hidden = true;
+    return;
+  }
+
   const nav = eventObj.target.closest("[data-nav]");
   if (nav) {
     setPage(nav.dataset.nav);
@@ -2684,7 +3109,9 @@ document.addEventListener("click", async (eventObj) => {
     if (button.id === "themeToggle") {
       setTheme(state.theme === "dark" ? "light" : "dark");
     } else if (button.id === "menuBtn") {
-      $("#sidebar").classList.toggle("open");
+      setSidebarOpen(!$("#sidebar").classList.contains("open"));
+    } else if (button.id === "sidebarCloseBtn") {
+      setSidebarOpen(false);
     } else if (button.dataset.trafficRange) {
       changeTrafficRange(button.dataset.trafficRange);
     } else if (button.dataset.trafficView) {
@@ -2705,15 +3132,15 @@ document.addEventListener("click", async (eventObj) => {
       setBackupSchedule(button.dataset.backupSchedule);
     } else if (button.dataset.restoreBackup) {
       const name = button.dataset.restoreBackup;
-      if (confirm(`${t("confirmRestoreBackup")} ${name}?`)) restoreBackup(name).catch((err) => toast(err.message));
+      if (confirm(`${t("confirmRestoreBackup")} ${name}?`)) restoreBackup(name, button).catch((err) => toast(err.message));
     } else if (button.dataset.copy) {
       await copyText(button.dataset.copy);
     } else if (button.dataset.delete) {
       const name = button.dataset.delete;
-      if (confirm(`${t("confirmDelete")} ${name}?`)) deleteUser(name).catch((err) => toast(err.message));
+      if (confirm(`${t("confirmDelete")} ${name}?`)) deleteUser(name, button).catch((err) => toast(err.message));
     } else if (button.dataset.restart) {
       const name = button.dataset.restart;
-      if (confirm(`${t("confirmRestart")} ${name}?`)) restartService(name).catch((err) => toast(err.message));
+      if (confirm(`${t("confirmRestart")} ${name}?`)) restartService(name, button).catch((err) => toast(err.message));
     }
     return;
   }
@@ -2722,6 +3149,23 @@ document.addEventListener("click", async (eventObj) => {
   const row = eventObj.target.closest("[data-select-user-traffic]");
   if (!row) return;
   selectUserTraffic(row.dataset.selectUserTraffic, { scroll: true });
+});
+
+document.addEventListener("keydown", (eventObj) => {
+  if (eventObj.key !== "Escape") return;
+  const qrModal = $("#qrModal");
+  if (qrModal && !qrModal.hidden) {
+    closeQrModal();
+    return;
+  }
+  const promoModal = $("#promoModal");
+  if (promoModal && !promoModal.hidden) {
+    promoModal.hidden = true;
+    return;
+  }
+  if ($("#sidebar")?.classList.contains("open")) {
+    setSidebarOpen(false);
+  }
 });
 
 document.addEventListener("change", (eventObj) => {
@@ -2735,16 +3179,31 @@ document.addEventListener("change", (eventObj) => {
   });
 });
 
-$("#addUserForm").addEventListener("submit", (eventObj) => {
+let _addingUser = false;
+
+$("#addUserForm").addEventListener("submit", async (eventObj) => {
   eventObj.preventDefault();
+  if (_addingUser) return;
   const input = $("#userName");
+  const submitBtn = eventObj.currentTarget.querySelector('button[type="submit"]');
   const name = input.value.trim();
-  if (!/^[A-Za-z0-9_.-]{1,48}$/.test(name)) {
+  if (!/^(?=.*[A-Za-z0-9])[A-Za-z0-9_.-]{1,48}$/.test(name)) {
     toast(t("invalidUser"));
     return;
   }
-  input.value = "";
-  addUser(name).catch((err) => toast(err.message));
+  _addingUser = true;
+  input.disabled = true;
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    await addUser(name);
+    input.value = "";
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    _addingUser = false;
+    input.disabled = false;
+    if (submitBtn) submitBtn.disabled = false;
+  }
 });
 
 document.addEventListener("submit", (eventObj) => {
@@ -2755,14 +3214,14 @@ document.addEventListener("submit", (eventObj) => {
   setUserMaxUniqueIps(form.dataset.ipLimitForm, input?.value || "0");
 });
 
-$("#refreshBtn").addEventListener("click", refreshAll);
+$("#refreshBtn").addEventListener("click", () => refreshAll());
 $("#autoRefreshToggle").addEventListener("click", () => setAutoRefresh(!state.autoRefreshEnabled));
 $("#languageSelect").addEventListener("change", (eventObj) => setLanguage(eventObj.target.value));
 $("#promoClose").addEventListener("click", () => {
   $("#promoModal").hidden = true;
 });
 $("#qrClose").addEventListener("click", () => {
-  $("#qrModal").hidden = true;
+  closeQrModal();
 });
 $("#qrCopyBtn").addEventListener("click", () => {
   if (state.qrLink) copyText(state.qrLink);
@@ -2779,6 +3238,14 @@ document.addEventListener("focusout", (eventObj) => {
   }, 0);
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || authGateVisible || renewGateVisible) return;
+  pollSession();
+  if (state.autoRefreshEnabled) {
+    refreshAll().catch((err) => toast(err.message));
+  }
+});
+
 window.addEventListener("hashchange", () => setPage((location.hash || "#dashboard").slice(1), false));
 
 setPage((location.hash || "#dashboard").slice(1), false);
@@ -2789,5 +3256,4 @@ syncAutoRefreshTimer();
 // о нём по отвалившейся кнопке значит потерять половину окна.
 startSessionPoll();
 refreshAll();
-loadLogs();
 maybeShowPromo();

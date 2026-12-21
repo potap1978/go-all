@@ -182,13 +182,41 @@ telemt_web_public_addr() {
 # WEB-рукопожатие привязано к пользователю и режиму секрета профиля, поэтому
 # один секрет служит и обычной ссылке (ee…), и WEB-ссылке (dd…).
 telemt_web_render_profiles() {
-    local users_block="$1" line name
-    while IFS= read -r line; do
-        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
-        name=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?([A-Za-z0-9_.-]+)"?[[:space:]]*=.*/\1/')
-        [ -n "$name" ] && [ "$name" != "$line" ] || continue
-        printf '\n[[web.vhosts.profiles]]\nuser = "%s"\nsecret_mode = "dd"\n' "$name"
-    done <<< "$users_block"
+    local users_block="${1:-}"
+    [ -n "$users_block" ] || return 0
+    awk '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            name = ""
+            if (substr(line, 1, 1) == "\"") {
+                if (match(line, /^"([^"\\]|\\.)+"[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    sub(/[[:space:]]*=$/, "", m)
+                    name = substr(m, 2, length(m) - 2)
+                }
+            } else if (substr(line, 1, 1) == "\047") {
+                if (match(line, /^\047[^\047]+\047[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    sub(/[[:space:]]*=$/, "", m)
+                    raw = substr(m, 2, length(m) - 2)
+                    for (i = 1; i <= length(raw); i++) {
+                        c = substr(raw, i, 1)
+                        if (c == "\\" || c == "\"") name = name "\\" c
+                        else name = name c
+                    }
+                }
+            } else if (match(line, /^[A-Za-z0-9_.-]+[[:space:]]*=/)) {
+                m = substr(line, 1, RLENGTH)
+                sub(/[[:space:]]*=$/, "", m)
+                name = m
+            }
+            if (name != "") {
+                printf "\n[[web.vhosts.profiles]]\nuser = \"%s\"\nsecret_mode = \"dd\"\n", name
+            }
+        }
+    ' <<< "$users_block"
 }
 
 # Пересобрать профили из [access.users]. Вызывается из КАЖДОГО писателя секции
@@ -389,7 +417,7 @@ generate_telemt_toml() {
             #    MTproxy-reanimation (c) @LiafanX — github.com/Liafanx/MTproxy-reanimation
             #    У нас сделано НАТИВНО в ядре telemt: synlimit (= тот же per-IP nft SYN-лимит)
             #    + [timeouts]. Без внешних nft-скриптов и watchdog.
-            [ -n "${_extfix:-}" ] && { _synlimit="off"; client_mss=""; log_dim "Внешний SYN-фикс (${_extfix}) активен → встроенные synlimit/MSS отключены"; }
+            [ -n "${_extfix:-}" ] && { _synlimit="off"; client_mss=""; }
             if [ "$_synlimit" = "on" ]; then
                 local _slh=1 _slb=1   # жёсткий = рекомендация автора (rate 1/s, burst 1)
                 case "$(config_get reanim_synlimit 2>/dev/null || echo hard)" in
@@ -404,6 +432,11 @@ generate_telemt_toml() {
             fi
             log_dim "Preset #${_pid}: mss='${client_mss}' cc=${_cc} timing=${_tf}..${_tc} buckets=${_bf}/${_bc} shd=${_shd} tls=${_profile:-firefox} synlimit=${_synlimit:-off} timeouts=${_timeouts:-off}"
         fi
+    fi
+    if [ -n "${_extfix:-}" ]; then
+        client_mss=""
+        reanim_synlimit_block=""
+        log_dim "Внешний SYN-фикс (${_extfix}) активен → встроенные synlimit/MSS отключены"
     fi
     local client_mss_toml="\"${client_mss}\""
 
@@ -601,7 +634,8 @@ EOTOML
 }
 
 # ── Добавление дополнительного секрета ───────────────────────────────────────
-add_secret_to_config() {
+add_secret_to_config() { gt_with_config_lock _add_secret_to_config_locked "$@"; }
+_add_secret_to_config_locked() {
     local name="$1"
     local secret="$2"
     local config="${3:-$TELEMT_CONFIG}"
@@ -623,12 +657,27 @@ add_secret_to_config() {
         return 1
     fi
 
-    # telemt v3: ключ живёт в секции [access.users], формат: name = "secret"
+    # telemt v3: ключ живёт в секции [access.users], формат: "name" = "secret"
     local users_block
     users_block=$(get_telemt_users_block "$config" 2>/dev/null || true)
-    # без дублей: старую строку с тем же именем выкидываем
-    users_block=$(printf '%s\n' "$users_block" | grep -vE "^[[:space:]]*\"?${name}\"?[[:space:]]*=" || true)
-    users_block=$(printf '%s\n%s = "%s"\n' "$users_block" "$name" "$secret" | grep -v '^[[:space:]]*$')
+    # без дублей: старую строку с тем же именем выкидываем точным сравнением (точка в имени — литерал, не regex)
+    users_block=$(_GT_KEY="$name" awk -F= '
+        BEGIN { n = ENVIRON["_GT_KEY"] }
+        /^[[:space:]]*$/ { next }
+        {
+            key = $1
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+            if (length(key) >= 2 && ((substr(key, 1, 1) == "\"" && substr(key, length(key), 1) == "\"") || (substr(key, 1, 1) == "\047" && substr(key, length(key), 1) == "\047"))) {
+                key = substr(key, 2, length(key) - 2)
+            }
+            if (key != n) print
+        }
+    ' <<< "$users_block")
+    if [ -n "$users_block" ]; then
+        users_block=$(printf '%s\n"%s" = "%s"\n' "$users_block" "$name" "$secret")
+    else
+        users_block=$(printf '"%s" = "%s"\n' "$name" "$secret")
+    fi
 
     replace_telemt_users_block "$users_block" "$config" || {
         log_error "Не удалось записать ключ $name в $config"
@@ -714,6 +763,97 @@ get_config_value() {
     esac
 }
 
+# Разбор пар ключ/значение TOML с поддержкой экранированных ключей ("a=b", "a\"b", 'a=b').
+# Печатает строки вида "<key>\t<value>" (для строковых значений снимает внешние кавычки).
+telemt_toml_extract_kv() {
+    awk '
+        function parse_kv(line, out,   m, k, rest) {
+            sub(/^[[:space:]]+/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") return 0
+            k = ""; rest = ""
+            if (substr(line, 1, 1) == "\"") {
+                if (match(line, /^"([^"\\]|\\.)+"[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    rest = substr(line, RLENGTH + 1)
+                    sub(/[[:space:]]*=$/, "", m)
+                    k = substr(m, 2, length(m) - 2)
+                }
+            } else if (substr(line, 1, 1) == "\047") {
+                if (match(line, /^\047[^\047]+\047[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    rest = substr(line, RLENGTH + 1)
+                    sub(/[[:space:]]*=$/, "", m)
+                    k = substr(m, 2, length(m) - 2)
+                }
+            } else if (match(line, /^[A-Za-z0-9_.-]+[[:space:]]*=/)) {
+                m = substr(line, 1, RLENGTH)
+                rest = substr(line, RLENGTH + 1)
+                sub(/[[:space:]]*=$/, "", m)
+                k = m
+            }
+            if (k == "") return 0
+            sub(/^[[:space:]]+/, "", rest)
+            if (substr(rest, 1, 1) == "\"") {
+                if (match(rest, /^"([^"\\]|\\.)*"/)) {
+                    rest = substr(rest, 2, RLENGTH - 2)
+                }
+            } else if (substr(rest, 1, 1) == "\047") {
+                if (match(rest, /^\047[^\047]*\047/)) {
+                    rest = substr(rest, 2, RLENGTH - 2)
+                }
+            } else {
+                sub(/[[:space:]]*(#.*)?$/, "", rest)
+            }
+            out["key"] = k
+            out["val"] = rest
+            return 1
+        }
+        {
+            if (parse_kv($0, kv)) {
+                printf "%s\t%s\n", kv["key"], kv["val"]
+            }
+        }
+    '
+}
+
+# Отфильтровать из блока TOML ровно строки с ключом == $1 (чужие ключи с "=" или "\"" не трогаем).
+telemt_toml_filter_out_key() {
+    local target_key="$1"
+    _GT_FILTER_KEY="$target_key" awk '
+        BEGIN { target = ENVIRON["_GT_FILTER_KEY"] }
+        function parse_key(line,   m) {
+            sub(/^[[:space:]]+/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") return ""
+            if (substr(line, 1, 1) == "\"") {
+                if (match(line, /^"([^"\\]|\\.)+"[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    sub(/[[:space:]]*=$/, "", m)
+                    return substr(m, 2, length(m) - 2)
+                }
+                return ""
+            }
+            if (substr(line, 1, 1) == "\047") {
+                if (match(line, /^\047[^\047]+\047[[:space:]]*=/)) {
+                    m = substr(line, 1, RLENGTH)
+                    sub(/[[:space:]]*=$/, "", m)
+                    return substr(m, 2, length(m) - 2)
+                }
+                return ""
+            }
+            if (match(line, /^[A-Za-z0-9_.-]+[[:space:]]*=/)) {
+                m = substr(line, 1, RLENGTH)
+                sub(/[[:space:]]*=$/, "", m)
+                return m
+            }
+            return ""
+        }
+        {
+            k = parse_key($0)
+            if (k == "" || k != target) print
+        }
+    '
+}
+
 get_telemt_users_block() {
     local config="${1:-$TELEMT_CONFIG}"
     [ -f "$config" ] || return 1
@@ -724,7 +864,7 @@ get_telemt_users_block() {
     awk '
         /^\[access\.users\]/ { in_users=1; next }
         /^\[/ && in_users { exit }
-        in_users && /^[[:space:]]*"?[A-Za-z0-9_.-]+"?[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*$/ { print; next }
+        in_users && /^[[:space:]]*("([^"\\]|\\.)+"|\047[^\047]+\047|[A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*(#.*)?$/ { print; next }
         in_users && /^[[:space:]]*[^#[:space:]]/ {
             printf("goTelegram: пропущена повреждённая строка ключа: %s\n", $0) > "/dev/stderr"
         }
@@ -820,7 +960,7 @@ get_telemt_ip_limits_block() {
     awk '
         /^\[access\.user_max_unique_ips\]/ { in_lim=1; next }
         /^\[/ && in_lim { exit }
-        in_lim && /^[[:space:]]*[^#[:space:]][^=]*=/ { print }
+        in_lim && /^[[:space:]]*("([^"\\]|\\.)+"|\047[^\047]+\047|[^#[:space:]=]+)[[:space:]]*=/ { print }
     ' "$config"
 }
 
@@ -1062,7 +1202,7 @@ validate_telemt_config() {
     if [ -z "$port" ]; then
         log_error "Не задан порт (bind_to)"
         ((errors++))
-    elif [ "$port" -lt 1 ] || [ "$port" -gt 65535 ] 2>/dev/null; then
+    elif ! [[ "$port" =~ ^[1-9][0-9]*$ ]] || [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
         log_error "Порт вне диапазона: $port"
         ((errors++))
     fi

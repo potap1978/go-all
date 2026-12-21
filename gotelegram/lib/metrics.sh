@@ -58,6 +58,50 @@ _met_live_groups() {
         ($2 in live) { print $1 }' | sort -u
 }
 
+# Реальная проба узла (отправка байтов + ожидание ответа/EOF): голый TCP-connect
+# через Cloudflare WARP всегда возвращает ~7 мс даже для мёртвых адресов.
+_met_endpoint_responds() {
+    local ip="$1" port="$2" t="${3:-3}"
+    if type _warp_endpoint_responds >/dev/null 2>&1; then
+        _warp_endpoint_responds "$ip" "$port" "$t"
+        return $?
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$ip" "$port" "$t" 2>/dev/null <<'PY'
+import socket, sys, time
+ip, port, timeout_s = sys.argv[1], int(sys.argv[2]), max(0.2, float(sys.argv[3]))
+af = socket.AF_INET6 if ":" in ip else socket.AF_INET
+deadline = time.monotonic() + timeout_s
+s = socket.socket(af, socket.SOCK_STREAM)
+try:
+    s.settimeout(timeout_s)
+    s.connect((ip, port))
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        sys.exit(1)
+    s.settimeout(rem)
+    s.sendall(b"\xef" * 8)
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        sys.exit(1)
+    s.settimeout(rem)
+    s.recv(1)
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    try:
+        s.close()
+    except OSError:
+        pass
+PY
+        return $?
+    fi
+    timeout "$t" bash -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
+        printf "\357\357\357\357\357\357\357\357" >&3 2>/dev/null || exit 1
+        head -c 1 <&3 >/dev/null 2>&1' _ "$ip" "$port" 2>/dev/null
+}
+
 # Активная проба. echo "ok total", где total = 100 очков на КАЖДУЮ группу, а ok —
 # сколько из них группа набрала. Так одна больная группа даёт свою честную долю
 # (при 12 группах — максимум 8%), а не утаскивает всю метрику в красное, как было
@@ -78,7 +122,7 @@ _met_probe() {
         while read -r gg ip port; do
             [ "$gg" = "$g" ] || continue
             cnt=$((cnt+1)); [ "$cnt" -gt "$MET_PROBE_PER_GROUP" ] && break
-            ( timeout "$MET_PROBE_TIMEOUT" bash -c "exec 3<>/dev/tcp/$ip/$port" 2>/dev/null \
+            ( _met_endpoint_responds "$ip" "$port" "$MET_PROBE_TIMEOUT" \
                 && echo 1 > "$tmp/$g.$cnt" || echo 0 > "$tmp/$g.$cnt" ) &
         done <<EOF_MAP
 $eps
@@ -103,11 +147,12 @@ EOF_MAP
 
 # Старый способ — только как запасной, пока карты ДЦ ещё нет на диске.
 _met_probe_legacy() {
-    local n="${1:-2}" ip i ok=0 total=0
+    local n="${1:-2}" ip i ok=0 total=0 port=443
+    type _warp_probe_port >/dev/null 2>&1 && port=$(_warp_probe_port)
     for ip in $MET_TG_PROBES; do
         for i in $(seq 1 "$n"); do
             total=$((total+1))
-            timeout 2 bash -c "exec 3<>/dev/tcp/$ip/443" 2>/dev/null && { ok=$((ok+1)); exec 3>&- 2>/dev/null; }
+            _met_endpoint_responds "$ip" "$port" 2 && ok=$((ok+1))
         done
     done
     echo "$ok $total"
@@ -133,7 +178,35 @@ _met_cf_sample() {
     printf '%s %s
 ' "$now" "$delta" >> "$MET_CF_LOG" 2>/dev/null
     local sz; sz=$(stat -c %s "$MET_CF_LOG" 2>/dev/null || echo 0)
-    [ "$sz" -gt "$MET_CF_MAX" ] 2>/dev/null && { ( umask 077; tail -c $((MET_CF_MAX/2)) "$MET_CF_LOG" > "$MET_CF_LOG.tmp" ) 2>/dev/null && mv "$MET_CF_LOG.tmp" "$MET_CF_LOG" && chmod 600 "$MET_CF_LOG" 2>/dev/null; }
+    [ "$sz" -gt "$MET_CF_MAX" ] 2>/dev/null && { ( umask 077; tail -c $((MET_CF_MAX/2)) "$MET_CF_LOG" | tail -n +2 > "$MET_CF_LOG.tmp" ) 2>/dev/null && mv -f "$MET_CF_LOG.tmp" "$MET_CF_LOG" && chmod 600 "$MET_CF_LOG" 2>/dev/null; }
+}
+# Все 4 окна CF-трафика (1м 5м 1ч 1д) за один проход awk
+_met_cf_all_windows() {
+    if [ ! -f "$MET_CF_LOG" ]; then
+        echo "0Б 0Б 0Б 0Б"
+        return 0
+    fi
+    local now=""
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+    awk -v now="$now" '
+        function hum(b) {
+            if (b >= 1073741824) return sprintf("%.1fГБ", b / 1073741824)
+            if (b >= 1048576)    return sprintf("%.1fМБ", b / 1048576)
+            if (b >= 1024)       return sprintf("%.0fКБ", b / 1024)
+            return sprintf("%dБ", b + 0)
+        }
+        $1 ~ /^[0-9]+$/ {
+            ts = $1 + 0; v = $2 + 0
+            if (ts >= now - 86400) s4 += v
+            if (ts >= now - 3600)  s3 += v
+            if (ts >= now - 300)   s2 += v
+            if (ts >= now - 60)    s1 += v
+        }
+        END {
+            printf "%s %s %s %s\n", hum(s1), hum(s2), hum(s3), hum(s4)
+        }
+    ' "$MET_CF_LOG" 2>/dev/null || echo "0Б 0Б 0Б 0Б"
 }
 # байты через CF за окно (сек) → человекочитаемо
 metrics_cf_window() {
@@ -165,9 +238,38 @@ _met_log_cap() {
     [ -f "$MET_LOSS_LOG" ] || return 0
     local sz; sz=$(stat -c %s "$MET_LOSS_LOG" 2>/dev/null || echo 0)
     if [ "$sz" -gt "$MET_LOSS_MAX" ] 2>/dev/null; then
-        ( umask 077; tail -c $((MET_LOSS_MAX/2)) "$MET_LOSS_LOG" > "$MET_LOSS_LOG.tmp" ) 2>/dev/null \
-            && mv "$MET_LOSS_LOG.tmp" "$MET_LOSS_LOG" && chmod 600 "$MET_LOSS_LOG" 2>/dev/null
+        ( umask 077; tail -c $((MET_LOSS_MAX/2)) "$MET_LOSS_LOG" | tail -n +2 > "$MET_LOSS_LOG.tmp" ) 2>/dev/null \
+            && mv -f "$MET_LOSS_LOG.tmp" "$MET_LOSS_LOG" && chmod 600 "$MET_LOSS_LOG" 2>/dev/null
     fi
+}
+
+# Все 4 окна потерь (1м 5м 1ч 1д) + максимум за один проход awk
+_met_loss_all_windows() {
+    [ -f "$MET_LOSS_LOG" ] || { echo "- - - - 0"; return 0; }
+    local now=""
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+    awk -v now="$now" '
+        $1 ~ /^[0-9]+$/ && $2+0 > 0 {
+            ts = $1 + 0; t = $2 + 0; o = $3 + 0
+            if (ts >= now - 86400) { t4 += t; o4 += o }
+            if (ts >= now - 3600)  { t3 += t; o3 += o }
+            if (ts >= now - 300)   { t2 += t; o2 += o }
+            if (ts >= now - 60)    { t1 += t; o1 += o }
+        }
+        END {
+            mx = 0
+            w1 = (t1 > 0) ? int((t1 - o1) * 100 / t1) : "-"
+            w2 = (t2 > 0) ? int((t2 - o2) * 100 / t2) : "-"
+            w3 = (t3 > 0) ? int((t3 - o3) * 100 / t3) : "-"
+            w4 = (t4 > 0) ? int((t4 - o4) * 100 / t4) : "-"
+            if (w1 != "-" && w1 > mx) mx = w1
+            if (w2 != "-" && w2 > mx) mx = w2
+            if (w3 != "-" && w3 > mx) mx = w3
+            if (w4 != "-" && w4 > mx) mx = w4
+            printf "%s %s %s %s %d\n", w1, w2, w3, w4, mx
+        }
+    ' "$MET_LOSS_LOG" 2>/dev/null || echo "- - - - 0"
 }
 
 # Потери % за окно (сек). echo целое % или "-" если нет данных.
@@ -197,25 +299,29 @@ metrics_traffic_active() {
 
 # Максимальные потери по всем окнам (для порога 10%). echo целое (0 если нет данных).
 metrics_loss_max() {
-    local w v max=0
-    for w in 60 300 3600 86400; do
-        v=$(metrics_loss_window "$w"); [ "$v" = "-" ] && continue
-        [ "$v" -gt "$max" ] 2>/dev/null && max="$v"
-    done
-    echo "$max"
+    local _w1 _w5 _wh _wd max
+    read -r _w1 _w5 _wh _wd max <<< "$(_met_loss_all_windows)"
+    echo "${max:-0}"
 }
 
 # Статус WARP-вотчдога: "on|off|none" + возраст последней проверки (сек) через ':'.
 # echo "state:age_sec"  (age = -1 если неизвестно)
 warp_watch_status() {
-    local st="none" age="-1" ts
-    if systemctl list-unit-files 2>/dev/null | grep -q '^gotelegram-warp-watch.timer'; then
+    local st="none" age="-1" ts now=""
+    if [ -f /etc/systemd/system/gotelegram-warp-watch.timer ] \
+       || [ -f /lib/systemd/system/gotelegram-warp-watch.timer ] \
+       || systemctl list-unit-files gotelegram-warp-watch.timer --no-legend 2>/dev/null | awk '/^gotelegram-warp-watch[.]timer([[:space:]]|$)/{f=1} END{exit !f}'; then
         if systemctl is-active --quiet gotelegram-warp-watch.timer 2>/dev/null; then st="on"; else st="off"; fi
         # последняя проверка: mtime fail-файла нет → берём последний запуск сервиса
         ts=$(systemctl show gotelegram-warp-watch.service -p ExecMainExitTimestamp --value 2>/dev/null)
         [ -z "$ts" ] && ts=$(systemctl show gotelegram-warp-watch.service -p ActiveEnterTimestamp --value 2>/dev/null)
         if [ -n "$ts" ] && [ "$ts" != "n/a" ]; then
-            local ep; ep=$(date -d "$ts" +%s 2>/dev/null); [ -n "$ep" ] && age=$(( $(date +%s) - ep ))
+            local ep; ep=$(date -d "$ts" +%s 2>/dev/null)
+            if [ -n "$ep" ]; then
+                printf -v now '%(%s)T' -1 2>/dev/null || now=""
+                [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+                age=$(( now - ep ))
+            fi
         fi
     fi
     echo "${st}:${age}"
@@ -253,11 +359,10 @@ metrics_remove_timer() {
 
 # JSON качества (для бота/вебки при желании)
 metrics_quality_json() {
-    local w1 w5 wh wd tr wm ws
-    w1=$(metrics_loss_window 60); w5=$(metrics_loss_window 300); wh=$(metrics_loss_window 3600); wd=$(metrics_loss_window 86400)
-    tr=$(metrics_traffic_active); wm=$(metrics_loss_max); ws=$(warp_watch_status)
-    local c1 c5 ch cd
-    c1=$(metrics_cf_window 60); c5=$(metrics_cf_window 300); ch=$(metrics_cf_window 3600); cd=$(metrics_cf_window 86400)
+    local w1 w5 wh wd tr wm ws c1 c5 ch cd
+    read -r w1 w5 wh wd wm <<< "$(_met_loss_all_windows)"
+    read -r c1 c5 ch cd <<< "$(_met_cf_all_windows)"
+    tr=$(metrics_traffic_active); ws=$(warp_watch_status)
     printf '{"status":"ok","traffic":%s,"loss_1m":"%s","loss_5m":"%s","loss_1h":"%s","loss_1d":"%s","loss_max":%s,"watchdog":"%s","cf_1m":"%s","cf_5m":"%s","cf_1h":"%s","cf_1d":"%s"}\n' \
         "$tr" "$w1" "$w5" "$wh" "$wd" "${wm:-0}" "$ws" "$c1" "$c5" "$ch" "$cd"
 }
@@ -270,9 +375,9 @@ _met_color() {
     printf '%s%s%%%s' "$c" "$v" "${NC}"
 }
 metrics_menu_block() {
-    local w1 w5 wh wd tr wm ws wstate wage warp_on
-    w1=$(metrics_loss_window 60); w5=$(metrics_loss_window 300); wh=$(metrics_loss_window 3600); wd=$(metrics_loss_window 86400)
-    tr=$(metrics_traffic_active); wm=$(metrics_loss_max)
+    local w1 w5 wh wd tr wm ws wstate wage warp_on c1 c5 ch cd
+    read -r w1 w5 wh wd wm <<< "$(_met_loss_all_windows)"
+    tr=$(metrics_traffic_active)
     ws=$(warp_watch_status); wstate="${ws%:*}"; wage="${ws#*:}"
     warp_on="off"; [ "$(config_get warp_egress 2>/dev/null)" = "on" ] && warp_on="on"
     echo -e "  ${WHITE}$(t q_loss)${NC}  1м $(_met_color "$w1") · 5м $(_met_color "$w5") · 1ч $(_met_color "$wh") · 1д $(_met_color "$wd")"
@@ -286,7 +391,8 @@ metrics_menu_block() {
     esac
     echo -e "  $(t q_traffic): ${trs} · WARP: ${wps} · $(t q_watchdog): ${wds}"
     if [ "$warp_on" = "on" ]; then
-        echo -e "  ${WHITE}$(t q_cf_traffic)${NC} 1м $(metrics_cf_window 60) · 5м $(metrics_cf_window 300) · 1ч $(metrics_cf_window 3600) · 1д $(metrics_cf_window 86400)"
+        read -r c1 c5 ch cd <<< "$(_met_cf_all_windows)"
+        echo -e "  ${WHITE}$(t q_cf_traffic)${NC} 1м ${c1} · 5м ${c5} · 1ч ${ch} · 1д ${cd}"
     fi
     if [ "$wm" != "-" ] && [ "$wm" -ge 10 ] 2>/dev/null; then
         if [ "$warp_on" = "on" ]; then

@@ -89,6 +89,31 @@ net.ipv4.tcp_congestion_control=${cc}"
     return 0
 }
 
+_diag_restore_preset() {
+    local old_preset="$1" had_key="$2"
+    if [ -n "$old_preset" ]; then
+        bot_update_config_field preset_id "$old_preset" >/dev/null 2>&1 || true
+    elif [ "$had_key" = "1" ]; then
+        bot_update_config_field preset_id "" >/dev/null 2>&1 || true
+    elif [ -f "$GOTELEGRAM_CONFIG" ] && command -v jq >/dev/null 2>&1; then
+        local _ptmp _pnow
+        _ptmp=$( (umask 077; mktemp "${GOTELEGRAM_CONFIG}.XXXXXX") ) || {
+            bot_update_config_field preset_id "" >/dev/null 2>&1 || true
+            return 0
+        }
+        _pnow=$(date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z)
+        if jq --arg t "$_pnow" 'del(.preset_id) | .updated_at = $t' "$GOTELEGRAM_CONFIG" > "$_ptmp" 2>/dev/null; then
+            chmod 600 "$_ptmp" 2>/dev/null || true
+            mv -f "$_ptmp" "$GOTELEGRAM_CONFIG" 2>/dev/null || rm -f "$_ptmp" 2>/dev/null
+        else
+            rm -f "$_ptmp" 2>/dev/null
+            bot_update_config_field preset_id "" >/dev/null 2>&1 || true
+        fi
+    else
+        bot_update_config_field preset_id "" >/dev/null 2>&1 || true
+    fi
+}
+
 # ── Применение пресета ───────────────────────────────────────────────────────
 # apply_preset <id> — сохранить preset_id, перегенерить конфиг (подхватит пресет),
 # выставить CC, перезапустить telemt. Side-effect функция (не через $()); UI в stderr.
@@ -126,21 +151,94 @@ _apply_preset_locked() {
     if [ -z "$secret" ]; then log_error "$(t diag_no_secret)" >&2; return 1; fi
 
     log_step "$(tf diag_applying "$id" "$name" "$cc")" >&2
+    local old_preset old_preset_had=0 old_cc=""
+    old_preset=$(config_get preset_id 2>/dev/null || echo "")
+    if [ -f "$GOTELEGRAM_CONFIG" ] && command -v jq >/dev/null 2>&1 \
+       && jq -e 'has("preset_id")' "$GOTELEGRAM_CONFIG" >/dev/null 2>&1; then
+        old_preset_had=1
+    fi
+    old_cc=$(diagnose_preset_cc 2>/dev/null || echo "")
     bot_update_config_field preset_id "$id" || log_warning "$(t diag_preset_not_saved)" >&2
     # users_block сохраняем (миграционный инвариант — не теряем доп. ключи)
-    local users_block; users_block=$(get_telemt_users_block "$TELEMT_CONFIG" 2>/dev/null || true)
-    generate_telemt_toml "$secret" "$port" "$mode" "$domain" "$mask_port" "$TELEMT_CONFIG" >&2
+    local users_block cfg_dir stage cfg_bak=""
+    users_block=$(get_telemt_users_block "$TELEMT_CONFIG" 2>/dev/null || true)
+    cfg_dir=$(dirname "$TELEMT_CONFIG")
+    mkdir -p "$cfg_dir" 2>/dev/null || true
+    stage=$( (umask 077; mktemp -p "$cfg_dir" ".preset.XXXXXX" 2>/dev/null || mktemp "$cfg_dir/.preset.XXXXXX") ) || {
+        _diag_restore_preset "$old_preset" "$old_preset_had"
+        log_error "Не удалось создать временный конфиг telemt" >&2
+        return 1
+    }
+    # Засеваем $stage текущим конфигом ДО generate_telemt_toml, чтобы сохранились
+    # [access.user_max_unique_ips] и прочие секции, читаемые генератором из $output.
+    if [ -f "$TELEMT_CONFIG" ]; then
+        if ! cp "$TELEMT_CONFIG" "$stage" 2>/dev/null; then
+            rm -f "$stage" 2>/dev/null
+            _diag_restore_preset "$old_preset" "$old_preset_had"
+            log_error "Не удалось скопировать текущий конфиг telemt" >&2
+            return 1
+        fi
+        chmod 600 "$stage" 2>/dev/null || true
+    fi
+    if ! generate_telemt_toml "$secret" "$port" "$mode" "$domain" "$mask_port" "$stage" >&2; then
+        rm -f "$stage" 2>/dev/null
+        _diag_restore_preset "$old_preset" "$old_preset_had"
+        log_error "Ошибка генерации конфига telemt для пресета ${id}" >&2
+        return 1
+    fi
     if [ -n "$users_block" ] && type replace_telemt_users_block >/dev/null 2>&1; then
-        replace_telemt_users_block "$users_block" "$TELEMT_CONFIG" >&2 2>/dev/null || true
+        if ! replace_telemt_users_block "$users_block" "$stage" >&2 2>/dev/null; then
+            rm -f "$stage" 2>/dev/null
+            _diag_restore_preset "$old_preset" "$old_preset_had"
+            log_error "Не удалось перенести ключи пользователей в новый конфиг telemt" >&2
+            return 1
+        fi
     fi
     if type shared443_sync_telemt_if_active >/dev/null 2>&1; then
-        if ! shared443_sync_telemt_if_active >&2; then
+        if ! TELEMT_CONFIG="$stage" shared443_sync_telemt_if_active >&2; then
+            rm -f "$stage" 2>/dev/null
+            _diag_restore_preset "$old_preset" "$old_preset_had"
             log_error "Не удалось синхронизировать shared-443 конфиг telemt" >&2
             return 1
         fi
     fi
+    if type validate_telemt_config >/dev/null 2>&1 && ! validate_telemt_config "$stage" >&2; then
+        rm -f "$stage" 2>/dev/null
+        _diag_restore_preset "$old_preset" "$old_preset_had"
+        log_error "Сгенерированный конфиг telemt не прошёл проверку" >&2
+        return 1
+    fi
+    if [ -f "$TELEMT_CONFIG" ]; then
+        cfg_bak=$( (umask 077; mktemp -p "$cfg_dir" ".preset-bak.XXXXXX" 2>/dev/null || mktemp "$cfg_dir/.preset-bak.XXXXXX") ) || cfg_bak=""
+        if [ -n "$cfg_bak" ]; then
+            if cp "$TELEMT_CONFIG" "$cfg_bak" 2>/dev/null; then
+                chmod 600 "$cfg_bak" 2>/dev/null || true
+            else
+                rm -f "$cfg_bak" 2>/dev/null
+                cfg_bak=""
+            fi
+        fi
+    fi
+    chmod 600 "$stage" 2>/dev/null || true
+    if ! mv -f "$stage" "$TELEMT_CONFIG"; then
+        rm -f "$stage" "$cfg_bak" 2>/dev/null
+        _diag_restore_preset "$old_preset" "$old_preset_had"
+        log_error "Не удалось обновить $TELEMT_CONFIG" >&2
+        return 1
+    fi
     diagnose_set_cc "$cc"
-    restart_telemt >&2 || { log_error "$(tf diag_restart_failed "$id")" >&2; return 1; }
+    if ! restart_telemt >&2; then
+        if [ -n "$cfg_bak" ] && [ -f "$cfg_bak" ]; then
+            mv -f "$cfg_bak" "$TELEMT_CONFIG" 2>/dev/null || true
+            chmod 600 "$TELEMT_CONFIG" 2>/dev/null || true
+        fi
+        _diag_restore_preset "$old_preset" "$old_preset_had"
+        [ -n "$old_cc" ] && [ "$old_cc" != "$cc" ] && diagnose_set_cc "$old_cc" >/dev/null 2>&1 || true
+        restart_telemt >&2 || true
+        log_error "$(tf diag_restart_failed "$id")" >&2
+        return 1
+    fi
+    [ -n "$cfg_bak" ] && rm -f "$cfg_bak" 2>/dev/null || true
     return 0
 }
 

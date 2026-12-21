@@ -79,6 +79,7 @@ DEPS_TABLE=(
   "core|systemctl|cmd:systemctl|systemd|crit|запуск и автостарт сервисов"
   "core|ca-certificates|func:_deps_have_ca|ca-certificates|crit|корневые сертификаты для TLS"
   "core|ss|cmd:ss|iproute2|crit|кто занял порт (пакет iproute2)"
+  "core|logrotate|cmd:logrotate|logrotate|warn|почасовая ротация логов (иначе работает только сторож бюджета)"
 
   # ── proxy: ядро telemt ──────────────────────────────────────────────────────
   "proxy|glibc|func:_deps_have_glibc|-|crit|telemt собран под glibc (не musl)"

@@ -26,17 +26,19 @@ export WC_WARP_CONF="$WARP_CONF"
 
 WARP_TABLE="7788"                # вне auto-диапазона wg-quick (51820+) — без коллизий
 WARP_RULE_PREF="100"             # ВЫШЕ приоритетом, чем main (32766) — иначе не матчит
-WARP_LOG="/var/log/gotelegram-warp.log"
+WARP_LOG="${WARP_LOG:-/var/log/gotelegram-warp.log}"
 WARP_LOG_MAX=$((100*1024*1024))  # 100 МБ
 WARP_WATCH_SVC="gotelegram-warp-watch"
 WARP_BOOT_SVC="gotelegram-warp-egress"
-WARP_FAIL_FILE="/run/gotelegram-warp.fail"   # "count:last_reissue_epoch:failopen"
-WARP_DEEP_FILE="/run/gotelegram-warp.deep"   # epoch последнего глубокого перевыпуска
-WARP_NOTE_FILE="/run/gotelegram-warp.note"   # заметка последнего enable (напр. ключ отвергнут)
+WARP_FAIL_FILE="${WARP_FAIL_FILE:-/run/gotelegram-warp.fail}"   # "count:last_reissue_epoch:failopen"
+WARP_DEEP_FILE="${WARP_DEEP_FILE:-/run/gotelegram-warp.deep}"   # epoch последнего глубокого перевыпуска
+WARP_NOTE_FILE="${WARP_NOTE_FILE:-/run/gotelegram-warp.note}"   # заметка последнего enable (напр. ключ отвергнут)
 # Счётчик подряд неудачных проб ME для аварийной ветки сторожа. Отдельный от
 # WARP_FAIL_FILE: у обычного health свой порог (10 тиков), у аварии — свой.
-WARP_RESCUE_FILE="/run/gotelegram-warp.rescue"
+WARP_RESCUE_FILE="${WARP_RESCUE_FILE:-/run/gotelegram-warp.rescue}"
 WARP_RESCUE_STRIKES="${WARP_RESCUE_STRIKES:-3}"
+WARP_TIER_TS_FILE="${WARP_TIER_TS_FILE:-/run/gotelegram-warp.tier_ts}"
+WARP_TIER_TTL="${WARP_TIER_TTL:-600}"
 
 # Подсети дата-центров Telegram (IPv4, core.telegram.org/cidr). telemt форсит IPv4.
 WARP_TG_SUBNETS="91.108.4.0/22 91.108.8.0/22 91.108.12.0/22 91.108.16.0/22 91.108.20.0/22 91.108.56.0/22 91.105.192.0/23 149.154.160.0/20 185.76.151.0/24"
@@ -134,17 +136,33 @@ _warp_wlog() {
 }
 
 # self-contained писатель config.json (в systemd-контексте bot_update_config_field недоступен)
-_warp_cfg_set() {
-    if type bot_update_config_field >/dev/null 2>&1; then bot_update_config_field "$@"; return $?; fi
-    local key="$1" value="$2" tmp now cfg
+_warp_cfg_set_unlocked() {
+    local key="$1" value="$2" tmp now cfg dir
     cfg="${GOTELEGRAM_CONFIG:-${GOTELEGRAM_DIR:-/opt/gotelegram}/config.json}"
     [ -f "$cfg" ] || return 1
-    tmp=$(mktemp) || return 1
+    dir=$(dirname "$cfg")
+    tmp=$( (umask 077; mktemp -p "$dir" ".warp_cfg.XXXXXX" 2>/dev/null || mktemp "$dir/.warp_cfg.XXXXXX") ) || return 1
     now=$(date -Iseconds 2>/dev/null || date +%s)
-    if jq --arg k "$key" --arg v "$value" --arg t "$now" '.[$k]=$v | .updated_at=$t' "$cfg" >"$tmp" 2>/dev/null; then
-        mv "$tmp" "$cfg"; chmod 600 "$cfg" 2>/dev/null; return 0
+    if ( umask 077; jq --arg k "$key" --arg v "$value" --arg t "$now" '.[$k]=$v | .updated_at=$t' "$cfg" >"$tmp" 2>/dev/null ); then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$cfg" && return 0
     fi
     rm -f "$tmp"; return 1
+}
+_warp_cfg_set() {
+    if type bot_update_config_field >/dev/null 2>&1; then
+        if type gt_with_config_lock >/dev/null 2>&1; then
+            gt_with_config_lock bot_update_config_field "$@"
+        else
+            bot_update_config_field "$@"
+        fi
+        return $?
+    fi
+    if type gt_with_config_lock >/dev/null 2>&1; then
+        gt_with_config_lock _warp_cfg_set_unlocked "$@"
+    else
+        _warp_cfg_set_unlocked "$@"
+    fi
 }
 
 _warp_load_connector() {
@@ -181,11 +199,72 @@ warp_egress_is_on() { [ "$(config_get warp_egress 2>/dev/null)" = "on" ]; }
 # отвечают, адреса из TEST-NET молчат.
 #
 # rc=0 — узел ответил; rc≠0 — соединение не встало либо молчит.
+# Аргументы: <ip> <port> [timeout=4] [iface=""]
+# При указании iface сокет привязывается через SO_BINDTODEVICE (python3), поэтому
+# проба идёт строго через gtwarp даже когда policy-route снят (fail-open).
 _warp_endpoint_responds() {
-    local ip="$1" port="$2" t="${3:-4}"
-    timeout "$t" bash -c "exec 3<>/dev/tcp/${ip}/${port} 2>/dev/null || exit 1
-        printf '\357\357\357\357\357\357\357\357' >&3 2>/dev/null || exit 1
-        head -c 1 <&3 >/dev/null 2>&1" 2>/dev/null
+    local ip="$1" port="$2" t="${3:-4}" iface="${4:-}"
+    [ -n "$ip" ] && [ -n "$port" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$ip" "$port" "$t" "$iface" 2>/dev/null <<'PY'
+import errno, os, socket, sys, time
+
+ip = sys.argv[1]
+try:
+    port = int(sys.argv[2])
+    timeout_s = max(0.2, float(sys.argv[3]))
+except ValueError:
+    sys.exit(1)
+iface = sys.argv[4] if len(sys.argv) > 4 else ""
+if iface and sys.platform.startswith("linux") and not os.path.exists(f"/sys/class/net/{iface}"):
+    sys.exit(1)
+af = socket.AF_INET6 if ":" in ip else socket.AF_INET
+deadline = time.monotonic() + timeout_s
+s = socket.socket(af, socket.SOCK_STREAM)
+try:
+    if iface:
+        opt = getattr(socket, "SO_BINDTODEVICE", 25)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, opt, iface.encode("utf-8") + b"\0")
+        except OSError:
+            sys.exit(1)
+    s.settimeout(timeout_s)
+    s.connect((ip, port))
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        sys.exit(1)
+    s.settimeout(rem)
+    s.sendall(b"\xef" * 8)
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        sys.exit(1)
+    s.settimeout(rem)
+    # Any reply byte OR clean FIN/EOF (b"") confirms the remote endpoint processed our frame.
+    # Blackholed endpoints time out; dead/closed ports fail connect or reset.
+    s.recv(1)
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    try:
+        s.close()
+    except OSError:
+        pass
+PY
+        return $?
+    fi
+    if [ -n "$iface" ]; then
+        if command -v curl >/dev/null 2>&1; then
+            local _crc=0
+            curl -s -o /dev/null --interface "$iface" --max-time "$t" "http://${ip}:${port}/" 2>/dev/null || _crc=$?
+            # 0=HTTP reply, 52=empty EOF reply, 56=peer closed after send; 7=connect fail, 28=timeout, 45=bad iface
+            case "$_crc" in 0|52|56) return 0 ;; *) return 1 ;; esac
+        fi
+        return 1
+    fi
+    timeout "$t" bash -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
+        printf "\357\357\357\357\357\357\357\357" >&3 2>/dev/null || exit 1
+        head -c 1 <&3 >/dev/null 2>&1' _ "$ip" "$port" 2>/dev/null
 }
 
 # Эндпоинты для проб: сперва из фактической карты этого сервера (это ровно те
@@ -206,7 +285,7 @@ _warp_reach_via_warp() {
     port=$(_warp_probe_port)
     while read -r ip; do
         [ -n "$ip" ] || continue
-        _warp_endpoint_responds "$ip" "$port" 4 && return 0
+        _warp_endpoint_responds "$ip" "$port" 4 "$WARP_IFACE" && return 0
     done <<< "$(_warp_probe_targets "$port")"
     return 1
 }
@@ -251,21 +330,33 @@ _warp_del_our_rules() {
 _warp_setup_routing() {
     ip addr show "$WARP_IFACE" >/dev/null 2>&1 || return 1
     local existing; existing=$(ip route show table "$WARP_TABLE" 2>/dev/null)
-    if [ -n "$existing" ] && ! echo "$existing" | grep -q "dev $WARP_IFACE"; then
+    if [ -n "$existing" ] && ! printf '%s\n' "$existing" | grep -qE "(^|[[:space:]])dev[[:space:]]+${WARP_IFACE}([[:space:]]|$)"; then
         _warp_wlog "WARN: table $WARP_TABLE занята чужим маршрутом — не трогаю"; return 1
     fi
-    ip route replace default dev "$WARP_IFACE" table "$WARP_TABLE" 2>/dev/null
+    if ! ip route replace default dev "$WARP_IFACE" table "$WARP_TABLE" 2>/dev/null; then
+        _warp_wlog "ERROR: ip route replace default dev $WARP_IFACE table $WARP_TABLE failed"
+        return 1
+    fi
     _warp_del_our_rules
     local net
     for net in $WARP_TG_SUBNETS; do
-        ip rule add to "$net" table "$WARP_TABLE" pref "$WARP_RULE_PREF" 2>/dev/null
+        if ! ip rule add to "$net" table "$WARP_TABLE" pref "$WARP_RULE_PREF" 2>/dev/null; then
+            _warp_wlog "ERROR: ip rule add to $net table $WARP_TABLE failed"
+            _warp_teardown_routing
+            return 1
+        fi
     done
     ip route flush cache 2>/dev/null || true
-    _warp_wlog "routing applied: $(echo $WARP_TG_SUBNETS|wc -w) подсетей → table $WARP_TABLE pref $WARP_RULE_PREF"
+    _warp_wlog "routing applied: $(printf '%s\n' $WARP_TG_SUBNETS | wc -l | tr -d ' ') подсетей → table $WARP_TABLE pref $WARP_RULE_PREF"
 }
 _warp_teardown_routing() {
     _warp_del_our_rules
-    ip route flush table "$WARP_TABLE" 2>/dev/null || true
+    local existing; existing=$(ip route show table "$WARP_TABLE" 2>/dev/null)
+    if [ -n "$existing" ] && printf '%s\n' "$existing" | grep -qE "(^|[[:space:]])dev[[:space:]]+${WARP_IFACE}([[:space:]]|$)"; then
+        # Удаляем ТОЛЬКО маршруты через наш интерфейс — чужую таблицу никогда не трогаем.
+        ip route flush table "$WARP_TABLE" dev "$WARP_IFACE" 2>/dev/null \
+            || ip route del default dev "$WARP_IFACE" table "$WARP_TABLE" 2>/dev/null || true
+    fi
     ip route flush cache 2>/dev/null || true
     _warp_wlog "routing removed"
 }
@@ -274,9 +365,32 @@ _warp_teardown_routing() {
 _warp_health() { _warp_reach_via_warp; }
 
 # обновить закэшированный tier в config (чтобы бот/вебка не врали «plus» после деградации)
+# Ограничиваем частоту trace-проб (WARP_TIER_TTL) и не перезаписываем config.json, если tier не изменился.
 _warp_refresh_tier() {
-    local t; t=$(wc_verify_iface "$WARP_IFACE" 2>/dev/null)
-    case "$t" in free|plus) _warp_cfg_set warp_tier "$t" >/dev/null 2>&1 || true ;; esac
+    local force="${1:-0}" now last_ts cur_tier t cfg
+    now=$(date +%s)
+    if [ "$force" != "1" ] && [ -r "$WARP_TIER_TS_FILE" ]; then
+        last_ts=$(cat "$WARP_TIER_TS_FILE" 2>/dev/null || echo 0)
+        [[ "$last_ts" =~ ^[0-9]+$ ]] || last_ts=0
+        if [ $((now - last_ts)) -lt "${WARP_TIER_TTL:-600}" ]; then
+            return 0
+        fi
+    fi
+    t=$(wc_verify_iface "$WARP_IFACE" 2>/dev/null)
+    printf '%s\n' "$now" > "$WARP_TIER_TS_FILE" 2>/dev/null || true
+    case "$t" in
+        free|plus)
+            cur_tier=""
+            if type config_get >/dev/null 2>&1; then
+                cur_tier=$(config_get warp_tier 2>/dev/null || true)
+            else
+                cfg="${GOTELEGRAM_CONFIG:-${GOTELEGRAM_DIR:-/opt/gotelegram}/config.json}"
+                [ -f "$cfg" ] && cur_tier=$(jq -r '.warp_tier // ""' "$cfg" 2>/dev/null || true)
+            fi
+            [ "$cur_tier" = "$t" ] && return 0
+            _warp_cfg_set warp_tier "$t" >/dev/null 2>&1 || true
+            ;;
+    esac
 }
 
 # ── кап логов 100 МБ (без host-wide journald-вайпа!) ──────────────────────────
@@ -291,6 +405,12 @@ _warp_log_cap() {
     fi
 }
 
+_warp_clear_failopen_note() {
+    case "$(cat "$WARP_NOTE_FILE" 2>/dev/null)" in
+        me-failopen|me-unreachable) rm -f "$WARP_NOTE_FILE" 2>/dev/null ;;
+    esac
+}
+
 # ── перевыпуск (мягко → глубоко с капом 1/час), под локом ─────────────────────
 _warp_reissue_core() {
     _warp_load_connector || return 1
@@ -299,14 +419,21 @@ _warp_reissue_core() {
     _warp_log_ensure
     _warp_wlog "REISSUE (key=$kind)"
     type log_warning >/dev/null 2>&1 && log_warning "WARP: нет доступа к CDN — перевыпускаю сессию" >&2
-    # 1) мягко: re-up на СУЩЕСТВУЮЩЕМ аккаунте (без churn устройств)
-    wc_down "$WARP_CONF" 2>/dev/null || true
-    [ "$kind" = "plus" ] && wc_apply_plus_wgcf "$key" 2>>"$WARP_LOG" || true
-    wc_generate_profile 2>>"$WARP_LOG"; wc_build_warp_conf "$WARP_CONF" 2>>"$WARP_LOG"; wc_up "$WARP_CONF" 2>>"$WARP_LOG"
-    _warp_setup_routing
-    if _warp_reach_via_warp; then
-        wc_persist_iface "$WARP_CONF" >/dev/null 2>&1 || true; rm -f "$WARP_FAIL_FILE" 2>/dev/null
-        _warp_wlog "REISSUE ok (re-up)"; systemctl restart telemt >/dev/null 2>&1 || true; return 0
+    # 1) мягко: re-up на СУЩЕСТВУЮЩЕМ аккаунте (без churn устройств).
+    # Сначала проверяем _warp_reach_via_warp через SO_BINDTODEVICE, и ТОЛЬКО при успехе
+    # ставим policy-route — так неудачный reissue не ломает активный fail-open.
+    wc_down "$WARP_CONF" >>"$WARP_LOG" 2>&1 || true
+    [ "$kind" = "plus" ] && { wc_apply_plus_wgcf "$key" >>"$WARP_LOG" 2>&1 || true; }
+    if wc_generate_profile >>"$WARP_LOG" 2>&1 \
+       && wc_build_warp_conf "$WARP_CONF" >>"$WARP_LOG" 2>&1 \
+       && wc_up "$WARP_CONF" >>"$WARP_LOG" 2>&1 \
+       && _warp_reach_via_warp; then
+        if _warp_setup_routing; then
+            wc_persist_iface "$WARP_CONF" >/dev/null 2>&1 || true
+            _warp_clear_failopen_note
+            rm -f "$WARP_FAIL_FILE" "$WARP_RESCUE_FILE" 2>/dev/null
+            _warp_wlog "REISSUE ok (re-up)"; systemctl restart telemt >/dev/null 2>&1 || true; return 0
+        fi
     fi
     # 2) глубоко: НОВОЕ устройство — не чаще раза в час (защита device-limit 1056)
     local dep; dep=$(cat "$WARP_DEEP_FILE" 2>/dev/null); dep=${dep:-0}
@@ -314,10 +441,13 @@ _warp_reissue_core() {
         date +%s > "$WARP_DEEP_FILE"
         _warp_wlog "REISSUE deep: новая регистрация устройства"
         rm -f "$WC_WGCF_ACCOUNT" "$WC_WGCF_PROFILE" 2>/dev/null
-        wc_setup_warp_iface "${key:-}" 2>>"$WARP_LOG" >/dev/null
-        _warp_setup_routing
-        if _warp_reach_via_warp; then
-            wc_persist_iface "$WARP_CONF" >/dev/null 2>&1 || true; rm -f "$WARP_FAIL_FILE" 2>/dev/null
+        if wc_setup_warp_iface "${key:-}" >>"$WARP_LOG" 2>&1 \
+           && wc_is_up_iface "$WARP_IFACE" \
+           && _warp_reach_via_warp \
+           && _warp_setup_routing; then
+            wc_persist_iface "$WARP_CONF" >/dev/null 2>&1 || true
+            _warp_clear_failopen_note
+            rm -f "$WARP_FAIL_FILE" "$WARP_RESCUE_FILE" 2>/dev/null
             _warp_wlog "REISSUE ok (new device)"; systemctl restart telemt >/dev/null 2>&1 || true; return 0
         fi
     else
@@ -330,89 +460,72 @@ warp_egress_reissue() { wc_with_lock iface _warp_reissue_core; }
 # ── тик watchdog (systemd timer 30с), под локом. Reissue внутри — реентрантно. ─
 _warp_watch_core() {
     _warp_log_cap
-    # СПАСЕНИЕ УЖЕ СЛОМАННЫХ. Осторожно: сама по себе связка middle-proxy + WARP НЕ является
-    # поломкой — у части серверов порт ME через Cloudflare проходит, и у них всё работает.
-    # Поэтому судим по ЗАМЕРУ, а не по строчке в конфиге: рескью только если порт ME реально
-    # не проходит через WARP. Ждать десяти тиков health в этом случае нельзя — прокси лежит
-    # полностью, ни одного живого ME-writer'а, все клиенты получают handshake timeout.
-    #
-    # Порог. Раньше ветка срабатывала с ПЕРВОЙ неудачной пробы, а проба — это
-    # три адреса по 4 с с выходом по первому успеху, то есть около 12 секунд без
-    # связи. Цена ошибочного срабатывания несимметрична цене ожидания: сетевая
-    # икота стоила выключенного WARP (записанного в конфиг, то есть сам он
-    # обратно не включится), снятых маршрутов и перезапуска telemt, рвущего все
-    # клиентские соединения. Требуем WARP_RESCUE_STRIKES неудач подряд (по
-    # умолчанию 3 ≈ 90 с при тике в 30 с): спасение остаётся быстрым, а икота
-    # больше не выключает egress. Любой успех счётчик обнуляет.
-    if _warp_middle_proxy_on && { _warp_routing_present || warp_egress_is_on; } \
-       && ip addr show "$WARP_IFACE" >/dev/null 2>&1; then
-      if _warp_reach_via_warp; then
-        # ME отвечает — копившиеся страйки сбрасываем здесь же, иначе «подряд»
-        # считалось бы не подряд: редкие одиночные неудачи за сутки сложились бы
-        # в ложную аварию.
-        rm -f "$WARP_RESCUE_FILE" 2>/dev/null
-      else
-        local _rs _rs_saved=1
-        _rs=$(cat "$WARP_RESCUE_FILE" 2>/dev/null || echo 0)
-        [[ "$_rs" =~ ^[0-9]+$ ]] || _rs=0
-        _rs=$((_rs+1))
-        printf '%s\n' "$_rs" > "$WARP_RESCUE_FILE" 2>/dev/null || _rs_saved=0
-        # Если счётчик записать НЕ удалось (например /run только для чтения), он
-        # на следующем тике снова прочтётся как 0, порог не наберётся никогда и
-        # спасение не сработает вовсе — а раньше оно срабатывало с первой пробы.
-        # Порог существует ради защиты от икоты, а не ради отказа действовать:
-        # не можем считать — действуем, как действовали до порога.
-        if [ "$_rs_saved" = "1" ] && [ "$_rs" -lt "$WARP_RESCUE_STRIKES" ]; then
-            _warp_wlog "ME недоступен через WARP (${_rs}/${WARP_RESCUE_STRIKES}) — жду подтверждения, пока ничего не трогаю"
-            return 0
+    # Поднимаем интерфейс AppArmor-безопасным wc_up (на Ubuntu 24.04+ голый
+    # wg-quick up /opt/... получает Permission denied).
+    if ! ip addr show "$WARP_IFACE" >/dev/null 2>&1; then
+        if type wc_up >/dev/null 2>&1; then
+            wc_up "$WARP_CONF" >>"$WARP_LOG" 2>&1 || true
+        else
+            wg-quick up "$WARP_CONF" >/dev/null 2>&1 || wg-quick up "$WARP_IFACE" >/dev/null 2>&1 || true
         fi
-        [ "$_rs_saved" = "0" ] && _warp_wlog "счётчик проб не сохраняется (${WARP_RESCUE_FILE}) — работаю без порога"
-        rm -f "$WARP_RESCUE_FILE" 2>/dev/null
-        _warp_wlog "АВАРИЯ: порт ${WARP_ME_PORT} не проходит через WARP при use_middle_proxy=true (${_rs} проб подряд) — снимаю routing и выключаю WARP-egress"
-        _warp_teardown_routing
-        _warp_cfg_set warp_egress off
-        rm -f "$WARP_FAIL_FILE" 2>/dev/null
-        echo "me-unreachable" > "$WARP_NOTE_FILE" 2>/dev/null
-        type log_warning >/dev/null 2>&1 && log_warning "WARP-egress выключен автоматически: порт ${WARP_ME_PORT} (middle-proxy) через Cloudflare не проходит" >&2
-        systemctl restart telemt >/dev/null 2>&1 || true
-        return 0
-      fi
+        sleep 1
     fi
-    ip addr show "$WARP_IFACE" >/dev/null 2>&1 || { wg-quick up "$WARP_CONF" >/dev/null 2>&1 || true; sleep 1; }
-    # `2>/dev/null` здесь не помогало: перенаправление входа выполняется ДО
-    # запуска read, и о его провале сообщает сама оболочка, чей stderr в этот
-    # момент ещё не перенаправлен. Файла обычно нет — он появляется только при
-    # неудачах, — поэтому сторож печатал «No such file or directory» каждый тик,
-    # то есть раз в 30 секунд, круглые сутки.
     local n last fo now
     if [ -r "$WARP_FAIL_FILE" ]; then
         IFS=: read -r n last fo < "$WARP_FAIL_FILE" || true
     fi
     n=${n:-0}; last=${last:-0}; fo=${fo:-0}; now=$(date +%s)
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    [[ "$fo" =~ ^[01]$ ]] || fo=0
+
     if _warp_health; then
-        _warp_routing_present || _warp_setup_routing
-        _warp_refresh_tier
-        [ "$fo" = "1" ] && _warp_wlog "RECOVERED: CDN доступен — routing восстановлен, fail-open снят"
-        rm -f "$WARP_FAIL_FILE" 2>/dev/null
-        # Связь есть — копившиеся «страйки» аварийной ветки обнуляем, иначе
-        # редкие одиночные неудачи за сутки сложились бы в ложную аварию.
-        rm -f "$WARP_RESCUE_FILE" 2>/dev/null
+        _warp_routing_present || _warp_setup_routing || true
+        if [ "$fo" = "1" ]; then
+            _warp_wlog "RECOVERED: CDN доступен — routing восстановлен, fail-open снят"
+        fi
+        _warp_clear_failopen_note
+        rm -f "$WARP_FAIL_FILE" "$WARP_RESCUE_FILE" 2>/dev/null
         return 0
     fi
+
     n=$((n+1)); _warp_wlog "health FAIL #$n"
+    # Единый обратимый fail-open для обоих режимов (use_middle_proxy=true и false):
+    # - при middle-proxy порог быстрее (WARP_RESCUE_STRIKES, по умолчанию 3 ≈ 90с),
+    #   потому что при обрыве ME-порта все клиенты сразу теряют связь;
+    # - warp_egress остаётся "on", чтобы сторож продолжал пробовать перевыпуск
+    #   (warp_egress_reissue) и автоматически вернул WARP, когда Cloudflare оживёт.
+    local is_mp=0 fo_thresh=10
+    if _warp_middle_proxy_on; then
+        is_mp=1
+        fo_thresh="${WARP_RESCUE_STRIKES:-3}"
+        [[ "$fo_thresh" =~ ^[0-9]+$ ]] && [ "$fo_thresh" -ge 1 ] || fo_thresh=3
+    fi
+
+    local _ff_saved=1
+    printf '%s:%s:%s\n' "$n" "$last" "$fo" > "$WARP_FAIL_FILE" 2>/dev/null || _ff_saved=0
+
     if [ "$fo" != "1" ]; then
-        if [ "$n" -ge 10 ]; then
-            _warp_teardown_routing; fo=1
-            _warp_wlog "FAIL-OPEN: CDN недоступен ~5мин — routing снят, telemt на прямом egress"
-            type log_warning >/dev/null 2>&1 && log_warning "WARP: CDN недоступен — fail-open, telemt на прямом egress" >&2
+        if [ "$n" -ge "$fo_thresh" ] || [ "$_ff_saved" = "0" ]; then
+            _warp_teardown_routing
+            fo=1
+            if [ "$is_mp" = "1" ]; then
+                echo "me-failopen" > "$WARP_NOTE_FILE" 2>/dev/null || true
+                _warp_wlog "FAIL-OPEN: порт ${WARP_ME_PORT} недоступен через WARP (${n}/${fo_thresh}) — routing снят, telemt на прямом egress (автовосстановление активно)"
+                type log_warning >/dev/null 2>&1 && log_warning "WARP: порт ${WARP_ME_PORT} недоступен — fail-open на прямой egress, сторож восстановит WARP автоматически" >&2
+                systemctl restart telemt >/dev/null 2>&1 || true
+            else
+                _warp_wlog "FAIL-OPEN: CDN недоступен (${n}/${fo_thresh}) — routing снят, telemt на прямом egress"
+                type log_warning >/dev/null 2>&1 && log_warning "WARP: CDN недоступен — fail-open, telemt на прямом egress" >&2
+            fi
         else
-            _warp_routing_present || _warp_setup_routing
+            _warp_routing_present || _warp_setup_routing || true
         fi
     fi
-    printf '%s:%s:%s\n' "$n" "$last" "$fo" > "$WARP_FAIL_FILE"
+    printf '%s:%s:%s\n' "$n" "$last" "$fo" > "$WARP_FAIL_FILE" 2>/dev/null || true
     # reissue с бэкоффом: n=2,6,10,14… (каждые 4 тика ≈ 2 мин) И не чаще раза в 120с
     if [ $((now-last)) -ge 120 ] && [ $((n%4)) -eq 2 ]; then
-        printf '%s:%s:%s\n' "$n" "$now" "$fo" > "$WARP_FAIL_FILE"
+        printf '%s:%s:%s\n' "$n" "$now" "$fo" > "$WARP_FAIL_FILE" 2>/dev/null || true
         warp_egress_reissue || true
     fi
     return 0
@@ -420,7 +533,14 @@ _warp_watch_core() {
 warp_egress_watch_tick() {
     warp_egress_is_on || return 0
     _warp_load_connector || return 0
-    wc_with_lock iface _warp_watch_core
+    local _rc=0
+    wc_with_lock iface _warp_watch_core || _rc=$?
+    # Tier refresh runs AFTER releasing warp-iface.lock so watchdog never nests
+    # warp-iface.lock -> admin-users.lock.
+    if [ "$_rc" -eq 0 ] && [ ! -f "$WARP_FAIL_FILE" ] && warp_egress_is_on; then
+        _warp_refresh_tier
+    fi
+    return "$_rc"
 }
 
 # ── systemd юниты ─────────────────────────────────────────────────────────────
@@ -511,7 +631,13 @@ _warp_enable_core() {
         local kr; kr=$(wc_last_reason 2>/dev/null)
         case "$kr" in ok|"") : ;; *) echo "$kr" > "$WARP_NOTE_FILE" 2>/dev/null ;; esac
     fi
-    _warp_setup_routing
+    if ! _warp_setup_routing; then
+        _warp_wlog "ENABLE FAIL: не удалось применить routing (таблица $WARP_TABLE занята или ошибка ip rule/route)"
+        _warp_teardown_routing
+        wc_down "$WARP_CONF" >>"$WARP_LOG" 2>&1 || true
+        type log_error >/dev/null 2>&1 && log_error "WARP не включён: ошибка настройки маршрутизации (детали: $WARP_LOG)" >&2
+        return 1
+    fi
     # PRE-FLIGHT: реально ли Telegram достижим через WARP? иначе откат (не ломаем прокси).
     if ! _warp_tg_reachable; then
         _warp_wlog "PRE-FLIGHT FAIL: Telegram DC недостижим через WARP — откат"
@@ -549,10 +675,14 @@ _warp_disable_core() {
     type log_step >/dev/null 2>&1 && log_step "Выключаю WARP-egress…" >&2
     _warp_remove_units
     _warp_teardown_routing
-    wg-quick down "$WARP_CONF" >/dev/null 2>&1 || wg-quick down "$WARP_IFACE" >/dev/null 2>&1 || true
+    if type wc_down >/dev/null 2>&1; then
+        wc_down "$WARP_CONF" >/dev/null 2>&1 || true
+    else
+        wg-quick down "$WARP_CONF" >/dev/null 2>&1 || wg-quick down "$WARP_IFACE" >/dev/null 2>&1 || ip link delete dev "$WARP_IFACE" >/dev/null 2>&1 || true
+    fi
     _warp_teardown_routing   # повторно — на случай тика, вернувшего правила
     rm -f "/etc/wireguard/${WARP_IFACE}.conf" 2>/dev/null
-    rm -f "$WARP_FAIL_FILE" "$WARP_DEEP_FILE" "$WARP_NOTE_FILE" 2>/dev/null
+    rm -f "$WARP_FAIL_FILE" "$WARP_DEEP_FILE" "$WARP_NOTE_FILE" "$WARP_RESCUE_FILE" "$WARP_TIER_TS_FILE" 2>/dev/null
     _warp_cfg_set warp_egress off
     # рестарт только если маршрут реально снимали: на уже выключенном WARP он бы зря уронил всех подключённых клиентов
     [ "$was_on" = "1" ] && { systemctl restart telemt >/dev/null 2>&1 || true; }
@@ -575,15 +705,25 @@ _warp_apply_key_locked() {
     fi
     _warp_load_connector || { echo "no-connector"; return 1; }
     _warp_log_ensure
-    wc_down "$WARP_CONF" 2>/dev/null || true
-    local rc reason
+    wc_down "$WARP_CONF" >>"$WARP_LOG" 2>&1 || true
+    local rc=0 reason="ok"
     if [ -z "$key" ] || [ "$key" = "free" ]; then
-        wc_reset_license_wgcf 2>>"$WARP_LOG"; reason="free"; rc=0
+        wc_reset_license_wgcf >>"$WARP_LOG" 2>&1 || rc=$?
+        reason="free"
     else
-        wc_apply_plus_wgcf "$key" 2>>"$WARP_LOG"; rc=$?; reason=$(wc_last_reason)
+        wc_apply_plus_wgcf "$key" >>"$WARP_LOG" 2>&1 || rc=$?
+        reason=$(wc_last_reason)
     fi
-    wc_generate_profile 2>>"$WARP_LOG"; wc_build_warp_conf "$WARP_CONF" 2>>"$WARP_LOG"; wc_up "$WARP_CONF" 2>>"$WARP_LOG"
-    _warp_setup_routing
+    if ! wc_generate_profile >>"$WARP_LOG" 2>&1 \
+       || ! wc_build_warp_conf "$WARP_CONF" >>"$WARP_LOG" 2>&1 \
+       || ! wc_up "$WARP_CONF" >>"$WARP_LOG" 2>&1 \
+       || ! _warp_setup_routing; then
+        _warp_wlog "APPLY_KEY failed to bring up interface/routing (reason=$reason rc=$rc)"
+        [ "$rc" -eq 0 ] && rc=1
+        [ "$reason" = "ok" ] && reason="up-failed"
+        echo "$reason"
+        return "$rc"
+    fi
     wc_persist_iface "$WARP_CONF" >/dev/null 2>&1 || true
     # при возврате на free ключ надо СТЕРЕТЬ: иначе вотчдог на первом же перевыпуске прочитает старый warp_key и молча вернёт WARP+
     case "$reason" in ok) _warp_cfg_set warp_key "$key" ;; free) _warp_cfg_set warp_key "" ;; esac
@@ -591,7 +731,7 @@ _warp_apply_key_locked() {
     _warp_cfg_set warp_tier "${tier:-free}"
     systemctl restart telemt >/dev/null 2>&1 || true
     _warp_wlog "APPLY_KEY reason=$reason tier=$tier"
-    echo "$reason"; return $rc
+    echo "$reason"; return "$rc"
 }
 warp_egress_apply_key() { wc_with_lock iface _warp_apply_key_locked "$@"; }
 
@@ -609,15 +749,27 @@ _warp_handshake_age() {
 # валиден ли формат ключа WARP+ (4-4-4-4 или 8-8-8)
 _warp_valid_key() { printf '%s' "$1" | grep -qE '^[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){3}$|^[A-Za-z0-9]{8}(-[A-Za-z0-9]{8}){2}$'; }
 
-# Проба Telegram DC: N TCP-коннектов по policy-route (= путь telemt; при снятом routing это ПРЯМОЙ путь, не WARP).
+# Проба Telegram DC: N реальных проб (отправка кадра + ответ/EOF) по policy-route (= путь telemt).
 # echo: "ok total min avg max loss"  (мс; loss — %)
 _warp_probe_tg() {
-    local n="${1:-10}" ip="${2:-149.154.167.51}" i ok=0 sum=0 min="" max="" ms start end
+    local n="${1:-10}" ip="${2:-}" port="${3:-}" i ok=0 sum=0 min="" max="" ms start end
+    [ -n "$port" ] || port=$(_warp_probe_port)
+    if [ -z "$ip" ]; then
+        ip=$(_warp_probe_targets "$port" | head -1)
+        [ -n "$ip" ] || ip="149.154.167.51"
+    fi
     for i in $(seq 1 "$n"); do
-        start=$(date +%s%N 2>/dev/null); [ -n "$start" ] || start=0
-        if timeout 2 bash -c "exec 3<>/dev/tcp/$ip/443" 2>/dev/null; then
-            end=$(date +%s%N 2>/dev/null); [ -n "$end" ] || end=0
-            ms=$(( (end - start) / 1000000 )); [ "$ms" -lt 1 ] 2>/dev/null && ms=1
+        start=$(date +%s%N 2>/dev/null)
+        [[ "$start" =~ ^[0-9]+$ ]] || start=0
+        if _warp_endpoint_responds "$ip" "$port" 2; then
+            end=$(date +%s%N 2>/dev/null)
+            [[ "$end" =~ ^[0-9]+$ ]] || end=0
+            if [ "$start" -gt 0 ] && [ "$end" -ge "$start" ]; then
+                ms=$(( (end - start) / 1000000 ))
+            else
+                ms=1
+            fi
+            [ "$ms" -lt 1 ] 2>/dev/null && ms=1
             ok=$((ok+1)); sum=$((sum+ms))
             { [ -z "$min" ] || [ "$ms" -lt "$min" ]; } && min=$ms
             { [ -z "$max" ] || [ "$ms" -gt "$max" ]; } && max=$ms

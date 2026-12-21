@@ -127,9 +127,19 @@ if [ ! -f "$BOT_DIR/.env" ]; then
     echo -e "${YELLOW}Введите BOT_TOKEN от @BotFather:${NC}"
     TOKEN=""
     while [ -z "$TOKEN" ]; do
-        read -r TOKEN
+        if ! read -r TOKEN; then
+            echo ""
+            echo -e "${RED}Нет ввода: запустите установщик в терминале либо создайте${NC}"
+            echo -e "${RED}$BOT_DIR/.env вручную (BOT_TOKEN=... и ALLOWED_IDS=...).${NC}"
+            exit 1
+        fi
         TOKEN=$(echo "$TOKEN" | tr -d '[:space:]')
-        [ -z "$TOKEN" ] && echo -e "${RED}Токен не может быть пустым.${NC}"
+        if [ -z "$TOKEN" ]; then
+            echo -e "${RED}Токен не может быть пустым.${NC}"
+        elif ! echo "$TOKEN" | grep -Eq '^[0-9]{5,20}:[A-Za-z0-9_-]{20,}$'; then
+            echo -e "${RED}Неверный формат BOT_TOKEN (ожидается 123456789:ABC... от @BotFather).${NC}"
+            TOKEN=""
+        fi
     done
 
     # Раньше здесь был Enter = «доступ для всех». На деле пустой ALLOWED_IDS
@@ -157,12 +167,28 @@ if [ ! -f "$BOT_DIR/.env" ]; then
         fi
     done
 
-    {
-        echo "BOT_TOKEN=$TOKEN"
-        echo "ALLOWED_IDS=$ADMIN_ID"
-    } > "$BOT_DIR/.env"
+    BOT_LANG_VAL=""
+    if [ -f "$GOTELEGRAM_DIR/.language" ]; then
+        BOT_LANG_VAL=$(head -c 2 "$GOTELEGRAM_DIR/.language" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+    fi
+    case "$BOT_LANG_VAL" in
+        en|ru) ;;
+        *) BOT_LANG_VAL="ru" ;;
+    esac
 
-    chmod 600 "$BOT_DIR/.env"
+    (
+        umask 077
+        ENV_TMP=$(mktemp "$BOT_DIR/.env.tmp.XXXXXX")
+        trap 'rm -f "$ENV_TMP" 2>/dev/null || true' EXIT
+        {
+            echo "BOT_TOKEN=$TOKEN"
+            echo "ALLOWED_IDS=$ADMIN_ID"
+            echo "BOT_LANG=$BOT_LANG_VAL"
+        } > "$ENV_TMP"
+        chmod 600 "$ENV_TMP"
+        mv -f "$ENV_TMP" "$BOT_DIR/.env"
+        trap - EXIT
+    )
     echo -e "${GREEN}[*] .env создан${NC}"
 else
     echo -e "${GREEN}[*] .env уже существует${NC}"
@@ -203,7 +229,7 @@ if [ -f "$SCRIPT_DIR/admin-web/server.py" ]; then
     PYTHON_BIN=$(command -v python3)
     cat > "/etc/systemd/system/${ADMIN_WEB_SERVICE}.service" << EOF
 [Unit]
-Description=GoTelegram v2.5.0 Local Web Admin
+Description=GoTelegram v${GT_VER} Local Web Admin
 After=network.target
 
 [Service]

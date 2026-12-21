@@ -7,8 +7,11 @@ Supports EN/RU UI with per-user language preferences.
 """
 
 import asyncio
+from collections.abc import Mapping
 import csv
+import ctypes
 import fcntl
+import gc
 import base64
 import hashlib
 import io
@@ -17,14 +20,30 @@ import json
 import logging
 import os
 import re
+import secrets
 import signal
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
-import toml
-from datetime import datetime
+try:
+    import grp
+    import pwd
+except ImportError:  # pragma: no cover — non-POSIX fallback
+    grp = None
+    pwd = None
+try:
+    import tomllib as _tomllib
+except ImportError:  # pragma: no cover — Python < 3.11 fallback
+    _tomllib = None
+try:
+    import toml as _toml_fallback
+except ImportError:  # pragma: no cover
+    _toml_fallback = None
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from typing import Tuple, Optional, List, Dict, Any
@@ -142,11 +161,18 @@ def _read_gotelegram_version() -> str:
 GOTELEGRAM_VERSION = _read_gotelegram_version()
 DISABLED_USERS_FILE = "/opt/gotelegram/disabled_users.json"
 USER_STATS_HISTORY = "/opt/gotelegram/user_stats_history.csv"
-USER_LOCK_FILE = "/run/gotelegram/admin-users.lock"
-# config.json пишут и бот, и панель, и install.sh. Запись атомарна (tmp+replace),
-# но без общего лока два одновременных изменения (язык из панели, шаблон из бота)
-# теряют одно из них — классический lost update.
-CONFIG_JSON_LOCK = "/run/gotelegram/admin-config.lock"
+USER_LOCK_FILE = (
+    os.getenv("GOTELEGRAM_USER_LOCK_FILE")
+    or os.getenv("GOTELEGRAM_USER_LOCK")
+    or "/run/gotelegram/admin-users.lock"
+)
+# Единый канонический лок для config.json, config.toml и .env — совпадает с
+# GT_CONFIG_LOCK в install.sh/lib/common.sh и USER_LOCK_FILE в admin-web/server.py.
+CONFIG_JSON_LOCK = (
+    os.getenv("GOTELEGRAM_CONFIG_LOCK_FILE")
+    or os.getenv("GOTELEGRAM_CONFIG_LOCK")
+    or USER_LOCK_FILE
+)
 TELEMT_CONFIG = "/etc/telemt/config.toml"
 TELEMT_SERVICE = "telemt"
 WEBSITE_ROOT = "/var/www/gotelegram-site"
@@ -186,12 +212,34 @@ _WAITING_FOR_ADMIN = False  # True если список пуст → ждём �
 # первым напишет /start, получал root-контроль над сервером. Теперь заявку
 # принимаем только в короткое окно после старта процесса.
 _BOT_START_MONOTONIC = time.monotonic()
+_BOT_START_WALL = time.time()
 try:
     ADMIN_CLAIM_WINDOW_SECONDS = max(
         60, int(os.getenv("GOTELEGRAM_ADMIN_CLAIM_WINDOW", "600"))
     )
 except ValueError:
     ADMIN_CLAIM_WINDOW_SECONDS = 600
+
+
+def _atomic_write_text(path: str, content: str, mode: int = 0o600) -> None:
+    """Атомарно записать файл с правами 0600 с момента создания (без окна 0644)."""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        _fsync_dir(directory)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _load_allowed_ids() -> None:
@@ -211,7 +259,7 @@ def _load_allowed_ids() -> None:
 
 
 def _save_allowed_ids() -> bool:
-    """Сохранить ALLOWED_IDS в .env файл и обновить os.environ."""
+    """Сохранить ALLOWED_IDS в .env файл под межпроцессным локом и обновить os.environ."""
     global _WAITING_FOR_ADMIN
     ids_str = ",".join(str(i) for i in sorted(ALLOWED_IDS))
     os.environ["ALLOWED_IDS"] = ids_str
@@ -221,41 +269,33 @@ def _save_allowed_ids() -> bool:
         # без .env изменение не переживёт рестарт — вызывающий должен об этом сказать
         return False
 
-    tmp = f"{ENV_FILE}.tmp.{os.getpid()}"
     try:
-        with open(ENV_FILE, "r") as f:
-            lines = f.readlines()
+        with FileLock(USER_LOCK_FILE):
+            with open(ENV_FILE, "r", encoding="utf-8") as f:
+                lines = f.readlines()
 
-        found = False
-        new_lines = []
-        for line in lines:
-            if line.strip().startswith("ALLOWED_IDS="):
-                if ids_str:
-                    new_lines.append(f"ALLOWED_IDS={ids_str}\n")
-                # Если пусто — удаляем строку
-                found = True
-            else:
-                new_lines.append(line)
+            found = False
+            new_lines = []
+            for line in lines:
+                if line.strip().startswith("ALLOWED_IDS="):
+                    if ids_str:
+                        new_lines.append(f"ALLOWED_IDS={ids_str}\n")
+                    # Если пусто — удаляем строку
+                    found = True
+                else:
+                    new_lines.append(line)
 
-        if not found and ids_str:
-            new_lines.append(f"ALLOWED_IDS={ids_str}\n")
+            if not found and ids_str:
+                new_lines.append(f"ALLOWED_IDS={ids_str}\n")
 
-        # атомарно, как save_json: запись «на месте» при сбое усекала .env вместе с BOT_TOKEN
-        with open(tmp, "w") as f:
-            f.writelines(new_lines)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, ENV_FILE)
+            # атомарно и сразу 0600 (os.open + fsync + os.replace): исключаем и
+            # усечение BOT_TOKEN при сбое, и окно 0644 на диске
+            _atomic_write_text(ENV_FILE, "".join(new_lines), mode=0o600)
 
         logger.info(f"ALLOWED_IDS updated in .env: {ids_str or '(empty)'}")
         return True
-    except OSError as e:
+    except (OSError, FileLockTimeout) as e:
         logger.error(f"Failed to update .env: {e}")
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         return False
 
 
@@ -357,11 +397,23 @@ _BOT_ACTION_LOCK = asyncio.Lock()
 _BACKGROUND_TASKS: set = set()
 
 
+def _on_background_task_done(task: "asyncio.Task") -> None:
+    _BACKGROUND_TASKS.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except Exception:
+        return
+    if exc is not None:
+        logger.error("Unhandled exception in background task %s", task.get_name(), exc_info=exc)
+
+
 def spawn_task(coro) -> "asyncio.Task":
-    """Запустить фоновую корутину, не теряя ссылку на задачу."""
+    """Запустить фоновую корутину, не теряя ссылку на задачу и логируя ошибки."""
     task = asyncio.create_task(coro)
     _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    task.add_done_callback(_on_background_task_done)
     return task
 
 # Allowed template-id shape: catalog ids are [a-zA-Z0-9_-], never longer than 64.
@@ -483,21 +535,18 @@ async def run_bot_action(action: str, timeout: int = 300, **params) -> Dict:
     stdout = (stdout or "").strip()
 
     # install.sh may print multiple log lines to stderr; the JSON is on stdout.
-    # Pick the last non-empty line that looks like JSON (robust to any stray output).
-    json_line = None
+    # Scan from the bottom and require both valid JSON and a dict with "status".
     for line in reversed(stdout.splitlines()):
         line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            json_line = line
-            break
-
-    if json_line:
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
         try:
-            data = json.loads(json_line)
-            if isinstance(data, dict) and "status" in data:
-                return data
+            data = json.loads(line)
         except json.JSONDecodeError as e:
-            logger.warning(f"run_bot_action: JSON parse failed: {e} | line={json_line!r}")
+            logger.warning(f"run_bot_action: JSON parse failed: {e} | line={line!r}")
+            continue
+        if isinstance(data, dict) and "status" in data:
+            return data
 
     # No JSON from install.sh — synthesize an error result
     tail = (stderr or "")[-300:] if stderr else ""
@@ -528,40 +577,218 @@ def load_json(path: str) -> Optional[Dict]:
         return None
 
 
-def load_toml(path: str) -> Optional[Dict]:
-    """Load TOML file."""
+class TomlLoadError(Exception):
+    """Raised when a TOML file cannot be read or parsed."""
+
+
+def load_toml_strict(path: str) -> Dict[str, Any]:
+    """Load and parse a TOML file using stdlib tomllib (fallback to toml on Py<3.11)."""
     try:
-        with open(path, "r") as f:
-            return toml.load(f)
+        if _tomllib is not None:
+            with open(path, "rb") as f:
+                data = _tomllib.load(f)
+        elif _toml_fallback is not None:
+            with open(path, "r", encoding="utf-8") as f:
+                data = _toml_fallback.load(f)
+        else:
+            raise TomlLoadError("No TOML parser available")
+    except TomlLoadError:
+        raise
+    except Exception as e:
+        raise TomlLoadError(f"Failed to load {path}: {e}") from e
+    if not isinstance(data, dict):
+        raise TomlLoadError(f"Invalid TOML root object in {path}")
+    return data
+
+
+def load_toml(path: str) -> Optional[Dict]:
+    """Load TOML file (read-only helper; returns None on read/parse error)."""
+    try:
+        return load_toml_strict(path)
     except Exception as e:
         logger.warning(f"Failed to load {path}: {e}")
         return None
 
 
 def save_json(path: str, data: Dict) -> bool:
-    """Атомарно сохранить JSON: tmp + fsync + os.replace + chmod 600.
+    """Атомарно сохранить JSON: os.open(0600) + fsync + os.replace.
 
-    Прямой open(path, "w") усекал реальный файл: конкурирующий читатель
-    (веб-админка, install.sh) мог прочитать пустой/битый конфиг.
+    Прямой open(path, "w") усекал реальный файл и создавал временный файл под
+    default umask (0644) до chmod.
     """
-    directory = os.path.dirname(path) or "."
-    tmp = f"{path}.tmp.{os.getpid()}"
     try:
-        os.makedirs(directory, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        _atomic_write_text(path, payload, mode=0o600)
         return True
     except Exception as e:
         logger.error(f"Failed to save {path}: {e}")
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         return False
+
+
+_TEMPLATES_CATALOG_CACHE: Dict[str, Any] = {
+    "sig": None,
+    "catalog": None,
+    "by_id": {},
+    "by_hash": {},
+    "by_cat": {},
+}
+_TEMPLATES_CATALOG_LOCK = threading.Lock()
+_PRO_TEMPLATE_MAP_MAX = 512
+
+
+class _SlimTemplate(Mapping):
+    """Memory-slim read-only template entry holding only fields read by bot.py."""
+
+    __slots__ = ("id", "name", "description", "preview_url")
+
+    def __init__(
+        self,
+        tid: str,
+        name: str,
+        description: Optional[str] = None,
+        preview_url: Optional[str] = None,
+    ):
+        self.id = tid
+        self.name = name
+        self.description = description
+        self.preview_url = preview_url
+
+    def __getitem__(self, key: str) -> str:
+        if key == "id":
+            return self.id
+        if key == "name":
+            return self.name
+        if key == "description" and self.description is not None:
+            return self.description
+        if key == "preview_url" and self.preview_url is not None:
+            return self.preview_url
+        raise KeyError(key)
+
+    def __contains__(self, key: object) -> bool:
+        if key == "id" or key == "name":
+            return True
+        if key == "description":
+            return self.description is not None
+        if key == "preview_url":
+            return self.preview_url is not None
+        return False
+
+    def __iter__(self):
+        yield "id"
+        yield "name"
+        if self.description is not None:
+            yield "description"
+        if self.preview_url is not None:
+            yield "preview_url"
+
+    def __len__(self) -> int:
+        return 2 + (self.description is not None) + (self.preview_url is not None)
+
+
+def _trim_process_heap() -> None:
+    """Return freed parse arenas back to the OS on glibc Linux after 14MB JSON load."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _templates_catalog_sig() -> Optional[Tuple[str, int, int, int]]:
+    try:
+        st = os.stat(TEMPLATES_CATALOG)
+        return (str(TEMPLATES_CATALOG), st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _empty_templates_catalog_cache() -> Dict[str, Any]:
+    return {"sig": None, "catalog": None, "by_id": {}, "by_hash": {}, "by_cat": {}}
+
+
+def load_templates_catalog_cache() -> Dict[str, Any]:
+    """Mtime-cached templates_catalog.json loader with slim O(1) id/hash/category indices."""
+    global _TEMPLATES_CATALOG_CACHE
+    sig = _templates_catalog_sig()
+    if sig is None:
+        with _TEMPLATES_CATALOG_LOCK:
+            new_cache = _empty_templates_catalog_cache()
+            _TEMPLATES_CATALOG_CACHE = new_cache
+            return new_cache
+    snap = _TEMPLATES_CATALOG_CACHE
+    if snap["sig"] == sig and snap["catalog"] is not None:
+        return snap
+    with _TEMPLATES_CATALOG_LOCK:
+        sig = _templates_catalog_sig()
+        if sig is None:
+            new_cache = _empty_templates_catalog_cache()
+            _TEMPLATES_CATALOG_CACHE = new_cache
+            return new_cache
+        snap = _TEMPLATES_CATALOG_CACHE
+        if snap["sig"] == sig and snap["catalog"] is not None:
+            return snap
+        raw_catalog = load_json(TEMPLATES_CATALOG)
+        if not isinstance(raw_catalog, dict):
+            new_cache = _empty_templates_catalog_cache()
+            _TEMPLATES_CATALOG_CACHE = new_cache
+            return new_cache
+        intern = sys.intern
+        slim_categories: List[Dict[str, Any]] = []
+        by_id: Dict[str, Mapping] = {}
+        by_hash: Dict[str, str] = {}
+        by_cat: Dict[str, Dict[str, Any]] = {}
+        raw_cats = raw_catalog.get("categories")
+        if isinstance(raw_cats, list):
+            for cat in raw_cats:
+                if not isinstance(cat, dict):
+                    continue
+                cid = intern(str(cat.get("id", "")))
+                cname = intern(str(cat.get("name", "")))
+                slim_tpls: List[_SlimTemplate] = []
+                raw_tpls = cat.get("templates")
+                if isinstance(raw_tpls, list):
+                    for tpl in raw_tpls:
+                        if not isinstance(tpl, dict):
+                            continue
+                        tid = str(tpl.get("id", ""))
+                        if not tid:
+                            continue
+                        tname = intern(str(tpl.get("name", "")))
+                        raw_desc = tpl.get("description")
+                        tdesc = intern(str(raw_desc)) if raw_desc is not None else None
+                        raw_preview = tpl.get("preview_url")
+                        tpreview = str(raw_preview) if raw_preview else None
+                        slim_entry = _SlimTemplate(tid, tname, tdesc, tpreview)
+                        slim_tpls.append(slim_entry)
+                        by_id[tid] = slim_entry
+                        by_hash[hashlib.sha1(tid.encode("utf-8")).hexdigest()[:12]] = tid
+                slim_cat = {"id": cid, "name": cname, "templates": slim_tpls}
+                slim_categories.append(slim_cat)
+                if cid:
+                    by_cat[cid] = slim_cat
+        slim_catalog = {"categories": slim_categories}
+        raw_catalog.clear()
+        del raw_catalog, raw_cats
+        new_cache = {
+            "sig": sig,
+            "catalog": slim_catalog,
+            "by_id": by_id,
+            "by_hash": by_hash,
+            "by_cat": by_cat,
+        }
+        _TEMPLATES_CATALOG_CACHE = new_cache
+    _trim_process_heap()
+    return new_cache
+
+
+async def get_templates_catalog_cache() -> Dict[str, Any]:
+    """Async wrapper: serves cached index in O(1), parses 14MB JSON off the event loop."""
+    sig = _templates_catalog_sig()
+    snap = _TEMPLATES_CATALOG_CACHE
+    if sig is not None and snap["sig"] == sig and snap["catalog"] is not None:
+        return snap
+    return await asyncio.to_thread(load_templates_catalog_cache)
 
 
 def template_display_name(template_id: str) -> str:
@@ -574,11 +801,9 @@ def template_display_name(template_id: str) -> str:
         config = load_json(GOTELEGRAM_CONFIG) or {}
         source = config.get("template_source", "")
         return f"{template_id} ({source})" if source else template_id
-    catalog = load_json(TEMPLATES_CATALOG) or {}
-    for cat in catalog.get("categories", []):
-        for tpl in cat.get("templates", []):
-            if tpl.get("id") == template_id:
-                return f"{tpl.get('name', template_id)} ({template_id})"
+    tpl = load_templates_catalog_cache()["by_id"].get(template_id)
+    if tpl:
+        return f"{tpl.get('name', template_id)} ({template_id})"
     return template_id
 
 
@@ -597,12 +822,10 @@ def resolve_pro_template_id(context: ContextTypes.DEFAULT_TYPE, key_or_id: str) 
     if mapped:
         return str(mapped)
 
-    catalog = load_json(TEMPLATES_CATALOG) or {}
-    for cat in catalog.get("categories", []):
-        for tpl in cat.get("templates", []):
-            template_id = str(tpl.get("id", ""))
-            if hashlib.sha1(template_id.encode("utf-8")).hexdigest()[:12] == key_or_id:
-                return template_id
+    by_hash = load_templates_catalog_cache()["by_hash"]
+    found = by_hash.get(key_or_id)
+    if found:
+        return found
 
     return str(key_or_id)
 
@@ -611,10 +834,11 @@ def pro_template_key_for_id(context: ContextTypes.DEFAULT_TYPE, template_id: str
     """Store a template id behind a short key that fits Telegram callback limits."""
     mapping = pro_template_map(context)
     template_id = str(template_id)
-    for key, stored_id in mapping.items():
-        if stored_id == template_id:
-            return str(key)
     key = hashlib.sha1(template_id.encode("utf-8")).hexdigest()[:12]
+    if key in mapping:
+        return key
+    while len(mapping) >= _PRO_TEMPLATE_MAP_MAX:
+        mapping.pop(next(iter(mapping)))
     mapping[key] = template_id
     return key
 
@@ -745,30 +969,67 @@ def miniapp_url() -> Optional[str]:
 # ============================================================================
 
 
-def admin_claim_seconds_left() -> int:
-    """Сколько секунд осталось у окна авто-регистрации первого админа."""
-    if not _WAITING_FOR_ADMIN:
-        return 0
-    left = ADMIN_CLAIM_WINDOW_SECONDS - (time.monotonic() - _BOT_START_MONOTONIC)
-    return int(left) if left > 0 else 0
-
-
 ADMIN_CLAIMED_MARKER = "/opt/gotelegram-bot/.admin_claimed"
 
 
-def admin_claim_open() -> bool:
-    """True, если сейчас можно назначить себя первым админом.
+def _write_claim_marker(value: str) -> None:
+    try:
+        _atomic_write_text(ADMIN_CLAIMED_MARKER, value.rstrip() + "\n", mode=0o600)
+    except Exception as e:
+        logger.debug("admin claim marker write failed: %s", e)
 
-    Окно завязано на time.monotonic() от старта процесса, поэтому КАЖДЫЙ рестарт
-    юнита (ребут VPS, crash-loop) открывал новые 10 минут «первый написавший —
-    root-админ». Если владелец поставил бота, но не нажал /start сразу, любой,
-    кто знает @username, мог перехватить сервер. Одноразовый маркер это закрывает.
+
+def _read_or_init_claim_deadline() -> Optional[float]:
+    """Return persistent epoch deadline if the one-time claim window is still open, else None.
+
+    Stored inside ADMIN_CLAIMED_MARKER as `deadline:<epoch>` on first boot with empty
+    ALLOWED_IDS. Once expired (or claimed), the marker becomes `expired` / `1`, so
+    reboots and crash-loops can never reopen an unauthenticated claim window. Deleting
+    ADMIN_CLAIMED_MARKER via SSH resets it for one fresh window.
     """
+    if not _WAITING_FOR_ADMIN:
+        return None
+    now = time.time()
     try:
         if os.path.exists(ADMIN_CLAIMED_MARKER):
-            return False
-    except Exception:
+            raw = Path(ADMIN_CLAIMED_MARKER).read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.startswith("deadline:"):
+                try:
+                    deadline = float(raw.split(":", 1)[1].strip())
+                except ValueError:
+                    _write_claim_marker("expired")
+                    return None
+                if now < deadline:
+                    return deadline
+                _write_claim_marker("expired")
+                return None
+            # Any other value ("1", "expired", etc.) permanently closes the window
+            return None
+    except OSError:
         pass
+
+    deadline = _BOT_START_WALL + ADMIN_CLAIM_WINDOW_SECONDS
+    if now >= deadline:
+        _write_claim_marker("expired")
+        return None
+    _write_claim_marker(f"deadline:{int(deadline)}")
+    return deadline
+
+
+def admin_claim_seconds_left() -> int:
+    """Сколько секунд осталось у одноразового окна авто-регистрации первого админа."""
+    deadline = _read_or_init_claim_deadline()
+    if deadline is None:
+        return 0
+    left = deadline - time.time()
+    if left <= 0:
+        _write_claim_marker("expired")
+        return 0
+    return int(left)
+
+
+def admin_claim_open() -> bool:
+    """True, если сейчас можно назначить себя первым админом."""
     return _WAITING_FOR_ADMIN and admin_claim_seconds_left() > 0
 
 
@@ -785,11 +1046,7 @@ def add_admin(user_id: int) -> bool:
     # bool наружу: «✅ Добавлены» при незаписанном .env был ложью — после рестарта админ пропадал
     saved = _save_allowed_ids()
     logger.info(f"Admin added: {user_id}")
-    try:
-        Path(ADMIN_CLAIMED_MARKER).parent.mkdir(parents=True, exist_ok=True)
-        Path(ADMIN_CLAIMED_MARKER).write_text("1")
-    except Exception:
-        pass
+    _write_claim_marker("1")
     return saved
 
 
@@ -803,7 +1060,10 @@ def remove_admin(user_id: int) -> bool:
 
 async def require_auth(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Check authorization and send error if not allowed."""
-    user_id = update.effective_user.id
+    user = getattr(update, "effective_user", None)
+    if user is None:
+        return False
+    user_id = user.id
 
     # Режим ожидания первого админа — обрабатывается в cmd_start
     if _WAITING_FOR_ADMIN:
@@ -812,7 +1072,7 @@ async def require_auth(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bo
     if not is_user_allowed(user_id):
         if update.message:
             await update.message.reply_text(
-                f"⛔ Доступ запрещён.\nВаш ID: <code>{user_id}</code>",
+                _tf(user_id, "access_denied", user_id),
                 parse_mode="HTML",
             )
         logger.warning(f"Unauthorized access attempt from user {user_id}")
@@ -972,13 +1232,20 @@ async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     user_id = _uid(update)
     r = await run_bot_action("edgeips-status", timeout=60)
+    lines = [f"<b>{_t(user_id, 'edge_title')}</b>", ""]
+    if r.get("status") != "ok":
+        lines.append("⚠️ " + html.escape(str(r.get("message") or _t(user_id, "status_failed"))))
+        rows_err = [[InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="edgeips")],
+                    _back_row(user_id, "sec_state")]
+        await safe_edit_message(query, "\n".join(lines),
+                                reply_markup=InlineKeyboardMarkup(rows_err), parse_mode="HTML")
+        return
     ips = r.get("ips") or []
     # DNS сверяли (dig ответил) — только тогда утверждаем «есть/нет в DNS».
     # Старый install.sh поля dns не отдаёт: тогда отметок нет вовсе.
     dns = r.get("dns") if isinstance(r.get("dns"), dict) else {}
     dns_checked = dns.get("checked") is True
 
-    lines = [f"<b>{_t(user_id, 'edge_title')}</b>", ""]
     if not ips:
         lines.append(_t(user_id, "edge_nodata"))
     else:
@@ -1033,6 +1300,10 @@ async def cb_edgeips(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML")
 
 
+_EDGEIPS_COUNT_CACHE: Dict[str, Any] = {"ts": 0.0, "count": None}
+_EDGEIPS_COUNT_TTL = 60.0
+
+
 async def cb_sec_state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Раздел «Состояние» — только смотреть, ничего не менять."""
     query = update.callback_query
@@ -1047,9 +1318,20 @@ async def cb_sec_state(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     ]
     # Пункт появляется только на машине с несколькими адресами — иначе он
     # рассказывал бы об одной строке, которая и так видна в статусе.
+    # Кэшируем с коротким таймаутом, чтобы открытие подменю не подвисало на 40 с.
     try:
-        _ei = await run_bot_action("edgeips-status", timeout=40)
-        if int(_ei.get("count") or 0) > 1:
+        now = time.monotonic()
+        cached_cnt = _EDGEIPS_COUNT_CACHE.get("count")
+        if cached_cnt is not None and (now - float(_EDGEIPS_COUNT_CACHE.get("ts") or 0.0)) < _EDGEIPS_COUNT_TTL:
+            ei_count = int(cached_cnt)
+        else:
+            _ei = await run_bot_action("edgeips-status", timeout=8)
+            if _ei.get("status") == "ok":
+                ei_count = int(_ei.get("count") or len(_ei.get("ips") or []))
+                _EDGEIPS_COUNT_CACHE.update(ts=now, count=ei_count)
+            else:
+                ei_count = int(cached_cnt or 0)
+        if ei_count > 1:
             rows.append([InlineKeyboardButton(_t(user_id, "edge_title"), callback_data="edgeips")])
     except Exception as exc:
         logger.debug("edgeips count: %s", exc)
@@ -1129,7 +1411,7 @@ async def cb_sub_site(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     ]
     await safe_edit_message(
         query,
-        f"<b>{_t(user_id, 'sub_site')}</b>\n\n{_t(user_id, 'sub_site_hint')}",
+        f"<b>{html.escape(_t(user_id, 'sub_site'))}</b>\n\n{html.escape(_t(user_id, 'sub_site_hint'))}",
         reply_markup=InlineKeyboardMarkup(rows), parse_mode="HTML",
     )
 
@@ -1369,6 +1651,8 @@ async def _reply_kb_dispatch(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """Выполнить действие reply-кнопки. Нажатие кнопки — однозначное намерение,
     поэтому сначала снимаем ожидание ввода: иначе подпись кнопки улетела бы
     в waiter как ответ (напр. вместо ключа WARP+)."""
+    if update.effective_user is None:
+        return
     user_id = update.effective_user.id
     _clear_text_waiters(context, user_id)
     if action == "status":
@@ -1399,6 +1683,8 @@ async def _drop_foreign_keyboard(update: Update) -> None:
     прежнюю клавиатуру обратно (проверено — первый заход именно так и провалился).
     Поэтому оставляем короткую строку-пояснение.
     """
+    if update.effective_chat is None:
+        return
     chat_id = update.effective_chat.id
     try:
         done = set((load_json(KEYBOARD_CLEANED_FILE) or {}).get("chats", []))
@@ -1406,6 +1692,7 @@ async def _drop_foreign_keyboard(update: Update) -> None:
         done = set()
     if str(chat_id) in {str(x) for x in done}:
         return
+    use_rkb = _reply_kb_enabled(chat_id)
     try:
         # Bot API не умеет проверить, была ли клавиатура, поэтому текст условный —
         # утверждение «убрал клавиатуру прежнего бота» на свежем токене было враньём
@@ -1420,11 +1707,13 @@ async def _drop_foreign_keyboard(update: Update) -> None:
             # ЗАМЕНЯЕМ своей: два отдельных сообщения подряд («убрал» и «вот
             # ваша») выглядели бы мусором, а Remove после показа снял бы её же.
             reply_markup=(get_reply_keyboard(_uid(update))
-                          if _reply_kb_enabled(chat_id) else ReplyKeyboardRemove()),
+                          if use_rkb else ReplyKeyboardRemove()),
         )
     except Exception as exc:
         logger.warning("drop foreign keyboard: %s", exc)
         return
+    if use_rkb:
+        _reply_kb_mark_shown(chat_id)
     try:
         done.add(str(chat_id))
         save_json(KEYBOARD_CLEANED_FILE, {"chats": sorted(done)})
@@ -1438,6 +1727,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     Если ALLOWED_IDS пуст — режим авто-регистрации первого админа.
     """
     user = update.effective_user
+    if user is None or update.message is None:
+        return
     user_id = user.id
     _clear_text_waiters(context, user_id)
 
@@ -1591,7 +1882,7 @@ async def get_status_text(user_id: Optional[int] = None) -> str:
 
     # Telemt version
     version = await get_telemt_version()
-    lines.append(f"<b>{_t(user_id, 'status_telemt')}:</b> v{version}")
+    lines.append(f"<b>{_t(user_id, 'status_telemt')}:</b> v{html.escape(str(version))}")
 
     # Config status
     config = load_json(GOTELEGRAM_CONFIG)
@@ -1600,7 +1891,10 @@ async def get_status_text(user_id: Optional[int] = None) -> str:
         # install.sh/save_gotelegram_config uses "template_id" (not "template")
         tpl = config.get("template_id") or config.get("template")
         if tpl:
-            lines.append(f"<b>{_t(user_id, 'status_template')}:</b> {html.escape(template_display_name(str(tpl)))}")
+            tpl_s = str(tpl)
+            if tpl_s not in ("deployed_site", "existing_site") and not tpl_s.startswith("custom_"):
+                await get_templates_catalog_cache()
+            lines.append(f"<b>{_t(user_id, 'status_template')}:</b> {html.escape(template_display_name(tpl_s))}")
         if config.get("domain"):
             lines.append(f"<b>{_t(user_id, 'status_domain')}:</b> {html.escape(str(config['domain']))}")
         if config.get("port"):
@@ -1611,7 +1905,7 @@ async def get_status_text(user_id: Optional[int] = None) -> str:
     if telemt_cfg:
         server_cfg = telemt_cfg.get("server", {})
         if "port" in server_cfg:
-            lines.append(f"<b>{_t(user_id, 'status_listen_port')}:</b> {server_cfg['port']}")
+            lines.append(f"<b>{_t(user_id, 'status_listen_port')}:</b> {html.escape(str(server_cfg['port']))}")
         censor_cfg = telemt_cfg.get("censorship", {})
         if "tls_domain" in censor_cfg:
             lines.append(f"<b>{_t(user_id, 'status_tls_domain')}:</b> {html.escape(str(censor_cfg['tls_domain']))}")
@@ -1622,7 +1916,8 @@ async def get_status_text(user_id: Optional[int] = None) -> str:
         backup_count = count_backups()
     except Exception:
         pass
-    lines.append(f"<b>{_t(user_id, 'status_backups')}:</b> {backup_count}")
+    backups_lbl = _t(user_id, "status_backups")
+    lines.append(f"<b>{backups_lbl}:</b> {backup_count}")
 
     # Old container check
     old_container = await check_old_container()
@@ -1633,41 +1928,37 @@ async def get_status_text(user_id: Optional[int] = None) -> str:
     return "\n".join(lines)
 
 
-async def get_traffic_stats() -> str:
-    """Get formatted traffic statistics."""
-    await sh(
-        "bash",
-        "-lc",
-        "source /opt/gotelegram/lib/common.sh; "
-        "source /opt/gotelegram/lib/stats.sh; "
-        "stats_init >/dev/null 2>&1 || true; stats_collect >/dev/null 2>&1 || true",
-        timeout=15,
-    )
-
+def _build_traffic_stats_sync(user_id: Optional[int] = None) -> str:
     # Read current snapshot
     current_file = "/run/gotelegram/stats_current.json"
     history_file = "/opt/gotelegram/stats_history.csv"
 
     try:
-        with open(current_file, "r") as f:
+        with open(current_file, "r", encoding="utf-8") as f:
             current = json.load(f)
     except Exception:
-        return "📊 <b>Статистика</b>\n\n<i>Данные недоступны. Убедитесь что модуль статистики включён.</i>"
+        return (
+            f"<b>{html.escape(_t(user_id, 'stats_title'))}</b>\n\n"
+            f"<i>{html.escape(_t(user_id, 'stats_unavailable'))}</i>"
+        )
 
     # Read history
     history = []
     try:
-        with open(history_file, "r") as f:
+        with open(history_file, "r", encoding="utf-8", errors="ignore") as f:
             reader = csv.reader(f)
             for row in reader:
                 if len(row) >= 3:
                     if not row[0].isdigit():
                         continue
-                    history.append({
-                        "ts": int(row[0]),
-                        "proxy": int(row[1]),
-                        "site": int(row[2]),
-                    })
+                    try:
+                        history.append({
+                            "ts": int(row[0]),
+                            "proxy": int(row[1]),
+                            "site": int(row[2]),
+                        })
+                    except ValueError:
+                        continue
     except Exception:
         pass
 
@@ -1691,7 +1982,6 @@ async def get_traffic_stats() -> str:
 
     def calc_for_period(secs, key):
         target_ts = now - secs
-        # Find closest snapshot to target_ts
         closest = None
         for h in history:
             if h["ts"] <= target_ts:
@@ -1721,40 +2011,60 @@ async def get_traffic_stats() -> str:
         return format_bytes(diff), format_rate(rate)
 
     periods = [
-        ("1 мин", 60),
-        ("5 мин", 300),
-        ("60 мин", 3600),
-        ("1 день", 86400),
-        ("7 дней", 604800),
-        ("30 дней", 2592000),
-        ("365 дней", 31536000),
+        (_t(user_id, "stats_p_1m"), 60),
+        (_t(user_id, "stats_p_5m"), 300),
+        (_t(user_id, "stats_p_60m"), 3600),
+        (_t(user_id, "stats_p_1d"), 86400),
+        (_t(user_id, "stats_p_7d"), 604800),
+        (_t(user_id, "stats_p_30d"), 2592000),
+        (_t(user_id, "stats_p_365d"), 31536000),
     ]
 
-    lines = ["📊 <b>Статистика трафика</b>\n"]
+    col_p = _t(user_id, "stats_col_period")
+    col_t = _t(user_id, "stats_col_traffic")
+    col_s = _t(user_id, "stats_col_speed")
+    lines = [f"<b>{html.escape(_t(user_id, 'stats_title'))}</b>\n"]
 
-    for label, key in [("Proxy (telemt)", "proxy"), ("Сайт (nginx)", "site")]:
-        lines.append(f"\n<b>{label}:</b>")
+    for label, key in [
+        (_t(user_id, "stats_proxy_label"), "proxy"),
+        (_t(user_id, "stats_site_label"), "site"),
+    ]:
+        lines.append(f"\n<b>{html.escape(label)}:</b>")
         lines.append("<pre>")
-        lines.append(f"{'Период':<10} │ {'Трафик':>10} │ {'Скорость':>10}")
+        lines.append(html.escape(f"{col_p:<10} │ {col_t:>10} │ {col_s:>10}"))
         lines.append("─" * 36)
         for name, secs in periods:
             total, rate = calc_for_period(secs, key)
-            lines.append(f"{name:<10} │ {total:>10} │ {rate:>10}")
+            lines.append(html.escape(f"{name:<10} │ {total:>10} │ {rate:>10}"))
         lines.append("</pre>")
 
     return "\n".join(lines)
+
+
+async def get_traffic_stats(user_id: Optional[int] = None) -> str:
+    """Get formatted traffic statistics (CSV scan offloaded to worker thread)."""
+    await sh(
+        "bash",
+        "-lc",
+        "source /opt/gotelegram/lib/common.sh; "
+        "source /opt/gotelegram/lib/stats.sh; "
+        "stats_init >/dev/null 2>&1 || true; stats_collect >/dev/null 2>&1 || true",
+        timeout=15,
+    )
+    return await asyncio.to_thread(_build_traffic_stats_sync, user_id)
 
 
 async def cb_menu_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show traffic statistics."""
     query = update.callback_query
     await query.answer()
+    user_id = _uid(update)
 
-    stats_text = await get_traffic_stats()
+    stats_text = await get_traffic_stats(user_id)
 
     keyboard = [
-        [InlineKeyboardButton("🔄 Обновить", callback_data="menu_stats")],
-        [InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="sec_state")],
+        [InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_stats")],
+        [InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sec_state")],
     ]
 
     await safe_edit_message(
@@ -1773,10 +2083,11 @@ async def cb_menu_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not await require_auth(update, context):
         return
 
-    text = await get_status_text(_uid(update))
+    user_id = _uid(update)
+    text = await get_status_text(user_id)
     keyboard = [
-        [InlineKeyboardButton("🔄 Обновить", callback_data="menu_status")],
-        [InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="sec_state")],
+        [InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_status")],
+        [InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sec_state")],
     ]
     await safe_edit_message(
         query,
@@ -1851,11 +2162,12 @@ async def cb_install_mode_lite(update: Update, context: ContextTypes.DEFAULT_TYP
                 )
         buttons.append(row)
 
-    buttons.append([InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_install")])
+    user_id = _uid(update)
+    buttons.append([InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_install")])
 
-    text = "Select a domain for Lite mode:"
+    text = _t(user_id, "lite_pick_domain")
     keyboard = InlineKeyboardMarkup(buttons)
-    await safe_edit_message(query,text, reply_markup=keyboard)
+    await safe_edit_message(query, text, reply_markup=keyboard)
 
 
 async def cb_lite_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1868,6 +2180,7 @@ async def cb_lite_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
       * any other mode: route to CLI. Fresh Lite install is interactive.
     """
     query = update.callback_query
+    user_id = _uid(update)
     data = query.data
     try:
         domain_idx = int(data.split("_")[-1])
@@ -1890,39 +2203,25 @@ async def cb_lite_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     if current_mode != "lite":
         text = (
-            "<b>⚠️ Установка Lite из бота пока не поддерживается</b>\n\n"
-            f"Выбранный домен: <code>{html.escape(domain)}</code>\n\n"
-            "Чтобы установить Lite, запустите на сервере:\n"
-            "<code>gotelegram</code> → <b>1) Прокси → 1) Установить/Обновить → Lite</b>\n\n"
-            "Существующая конфигурация <b>не была изменена</b>."
+            f"<b>{_t(user_id, 'lite_install_cli_title')}</b>\n\n"
+            f"{_tf(user_id, 'lite_install_cli_body', html.escape(domain))}"
         )
         keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+            [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")]]
         )
         await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
         return
 
     # Lite active — switch fake-TLS mask domain in place
-    if _BOT_ACTION_LOCK.locked():
-        await safe_edit_message(
-            query,
-            "<b>⏳ Другая операция уже выполняется</b>\n\n"
-            "Дождитесь завершения предыдущей смены шаблона/домена и повторите.",
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
-            ),
-            parse_mode="HTML",
-        )
+    if await _action_busy(query, user_id):
         return
 
-    progress_text = (
-        "<b>⏳ Меняю маскировочный домен...</b>\n\n"
-        f"Новый домен: <code>{html.escape(domain)}</code>\n\n"
-        "Перегенерирую конфиг telemt и перезапускаю сервис."
-    )
-    await safe_edit_message(query, progress_text, parse_mode="HTML")
-
     async with _BOT_ACTION_LOCK:
+        progress_text = (
+            f"<b>{_t(user_id, 'lite_changing_title')}</b>\n\n"
+            f"{_tf(user_id, 'lite_changing_body', html.escape(domain))}"
+        )
+        await safe_edit_message(query, progress_text, parse_mode="HTML")
         # install.sh внутри берёт flock -w 30 и может доставить зависимости /
         # прогнать миграцию. Таймаут 30 с обрывал запись /etc/telemt/config.toml
         # на полуслове и telemt после этого не стартовал.
@@ -1930,25 +2229,20 @@ async def cb_lite_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     if result.get("status") == "success":
         text = (
-            "<b>✅ Маскировочный домен обновлён</b>\n\n"
-            f"Новый домен: <code>{html.escape(domain)}</code>\n\n"
-            "telemt перезапущен. <b>Важно:</b> старые ссылки подключения больше "
-            "не будут работать — нужно заново раздать новые."
+            f"<b>{_t(user_id, 'lite_changed_title')}</b>\n\n"
+            f"{_tf(user_id, 'lite_changed_body', html.escape(domain))}"
         )
     else:
-        err_msg = result.get("message", "unknown error")
-        err_code = result.get("code", "")
+        err_msg = str(result.get("message", "unknown error"))
+        err_code = str(result.get("code", ""))
+        reason = f"<code>{html.escape(err_msg)}</code>" + (f" (<code>{html.escape(err_code)}</code>)" if err_code else "")
         text = (
-            "<b>❌ Не удалось сменить домен</b>\n\n"
-            f"Домен: <code>{html.escape(domain)}</code>\n"
-            f"Причина: <code>{html.escape(err_msg)}</code>"
-            + (f" (<code>{html.escape(err_code)}</code>)" if err_code else "")
-            + "\n\n"
-            "Существующая конфигурация <b>не была изменена</b>."
+            f"<b>{_t(user_id, 'lite_change_fail_title')}</b>\n\n"
+            f"{_tf(user_id, 'lite_change_fail_body', html.escape(domain), reason)}"
         )
 
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+        [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")]]
     )
     await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
 
@@ -1957,18 +2251,20 @@ async def cb_install_mode_pro(update: Update, context: ContextTypes.DEFAULT_TYPE
     """Pro mode - show template categories."""
     query = update.callback_query
     await query.answer()
+    user_id = _uid(update)
 
-    catalog = load_json(TEMPLATES_CATALOG)
+    cache = await get_templates_catalog_cache()
+    catalog = cache["catalog"]
     if not catalog or "categories" not in catalog:
-        await safe_edit_message(query,
-            "❌ Template catalog not found",
+        await safe_edit_message(
+            query,
+            _t(user_id, "pro_catalog_missing"),
             reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_install")]]
+                [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_install")]]
             ),
         )
         return
 
-    user_id = _uid(update)
     buttons = []
     # First item: custom git template (matches CLI behaviour)
     buttons.append([InlineKeyboardButton(
@@ -1984,7 +2280,7 @@ async def cb_install_mode_pro(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     buttons.append([InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_install")])
 
-    text = "Pro Mode — Select Template Category:"
+    text = _t(user_id, "pro_pick_category")
     keyboard = InlineKeyboardMarkup(buttons)
     await safe_edit_message(query, text, reply_markup=keyboard)
 
@@ -2050,111 +2346,393 @@ def _validate_custom_git_url(url: str) -> bool:
     return True
 
 
+_TEMPLATE_SERVICE_STEMS = frozenset({
+    "readme", "license", "licence", "changelog", "contributing", "security",
+    "code_of_conduct", "package.json", "package-lock.json", "yarn.lock",
+    "pnpm-lock.yaml", "composer.json", "composer.lock", "gulpfile.js",
+    "gulpfile.babel.js", "gruntfile.js", "webpack.config.js", "webpack.mix.js",
+    "vite.config.js", "tailwind.config.js", "postcss.config.js", ".gitignore",
+    ".gitattributes", ".editorconfig", ".eslintrc", ".eslintrc.json",
+    ".prettierrc", ".stylelintrc", ".travis.yml", ".nojekyll", ".htaccess",
+    ".ds_store", "thumbs.db", ".custom_git_source",
+})
+_TEMPLATE_SERVICE_DIRS = frozenset({
+    ".git", ".github", ".sass-cache", "node_modules", ".vscode", ".idea",
+})
+
+
+def _strip_symlinks_in_tree(root: str) -> int:
+    """Remove every symlink (files and directory symlinks) inside root without following them."""
+    removed = 0
+    for cur_root, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        keep_dirs: List[str] = []
+        for d in dirs:
+            dp = os.path.join(cur_root, d)
+            if os.path.islink(dp):
+                try:
+                    os.unlink(dp)
+                    removed += 1
+                except OSError:
+                    pass
+            else:
+                keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        for f in files:
+            fp = os.path.join(cur_root, f)
+            if os.path.islink(fp):
+                try:
+                    os.unlink(fp)
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
+def _strip_template_service_files(root: str) -> None:
+    """Strip repo metadata/service files (matching lib/website.sh:strip_template_service_files)."""
+    _strip_symlinks_in_tree(root)
+    root_abs = os.path.abspath(root)
+    for cur_root, dirs, files in os.walk(root_abs, topdown=True, followlinks=False):
+        rel = os.path.relpath(cur_root, root_abs)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        keep_dirs: List[str] = []
+        for d in dirs:
+            dp = os.path.join(cur_root, d)
+            if os.path.islink(dp):
+                try:
+                    os.unlink(dp)
+                except OSError:
+                    pass
+            elif d in _TEMPLATE_SERVICE_DIRS or d.startswith(".git"):
+                shutil.rmtree(dp, ignore_errors=True)
+            else:
+                keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        if depth <= 1:
+            for f in files:
+                fp = os.path.join(cur_root, f)
+                low = f.lower()
+                is_service = (
+                    low in _TEMPLATE_SERVICE_STEMS
+                    or low.endswith(".md")
+                    or any(low.startswith(stem + ".") for stem in _TEMPLATE_SERVICE_STEMS)
+                )
+                if is_service:
+                    try:
+                        os.unlink(fp)
+                    except OSError:
+                        pass
+
+
+def _copy_tree_no_symlinks(src_root: str, dst_root: str) -> None:
+    """Copy a directory tree skipping any symlinks and never dereferencing them."""
+    os.makedirs(dst_root, exist_ok=True)
+    for cur_root, dirs, files in os.walk(src_root, topdown=True, followlinks=False):
+        rel = os.path.relpath(cur_root, src_root)
+        dst_cur = dst_root if rel == "." else os.path.join(dst_root, rel)
+        os.makedirs(dst_cur, exist_ok=True)
+        keep_dirs: List[str] = []
+        for d in dirs:
+            dp = os.path.join(cur_root, d)
+            if os.path.islink(dp):
+                continue
+            keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        for f in files:
+            sp = os.path.join(cur_root, f)
+            if os.path.islink(sp):
+                continue
+            dp = os.path.join(dst_cur, f)
+            shutil.copy2(sp, dp, follow_symlinks=False)
+
+
+def _apply_webroot_ownership_and_perms(root: str) -> None:
+    """Set 0755 on dirs, 0644 on files, and www-data:www-data (fallback nginx:nginx) ownership."""
+    uid = gid = -1
+    if pwd is not None and grp is not None:
+        for user_name in ("www-data", "nginx"):
+            try:
+                uid = pwd.getpwnam(user_name).pw_uid
+                gid = grp.getgrnam(user_name).gr_gid
+                break
+            except KeyError:
+                continue
+    for cur_root, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        try:
+            os.chmod(cur_root, 0o755)
+        except OSError:
+            pass
+        if uid >= 0:
+            try:
+                os.chown(cur_root, uid, gid)
+            except OSError:
+                pass
+        for f in files:
+            fp = os.path.join(cur_root, f)
+            if os.path.islink(fp):
+                try:
+                    os.unlink(fp)
+                except OSError:
+                    pass
+                continue
+            try:
+                os.chmod(fp, 0o644)
+            except OSError:
+                pass
+            if uid >= 0:
+                try:
+                    os.chown(fp, uid, gid)
+                except OSError:
+                    pass
+
+
+def _stage_custom_git_sync(clone_dir: str, target_dir: str, url_with_branch: str) -> Tuple[bool, str]:
+    """Validate cloned repo (strip symlinks, enforce size limit, find index.html) and stage it."""
+    git_dir = os.path.join(clone_dir, ".git")
+    if os.path.isdir(git_dir) or os.path.islink(git_dir):
+        if os.path.islink(git_dir):
+            try:
+                os.unlink(git_dir)
+            except OSError:
+                pass
+        else:
+            shutil.rmtree(git_dir, ignore_errors=True)
+
+    # Strip ALL symlinks before size checks, index discovery, or copying
+    _strip_symlinks_in_tree(clone_dir)
+
+    # Size guard (regular files only, never follow links)
+    total = 0
+    for root, _dirs, files in os.walk(clone_dir, followlinks=False):
+        for f in files:
+            fp = os.path.join(root, f)
+            try:
+                if os.path.islink(fp):
+                    continue
+                total += os.lstat(fp).st_size
+            except OSError:
+                pass
+    if total > _CUSTOM_GIT_MAX_MB * 1024 * 1024:
+        return False, "cg_too_big"
+
+    # Locate regular index.html in priority order
+    found_root = None
+    for sub in ("", "dist", "public", "build", "_site", "site", "docs", "out", "www"):
+        cand = os.path.join(clone_dir, sub) if sub else clone_dir
+        idx = os.path.join(cand, "index.html")
+        if os.path.isfile(idx) and not os.path.islink(idx):
+            found_root = cand
+            break
+    if not found_root:
+        for root, _dirs, files in os.walk(clone_dir, followlinks=False):
+            depth = root[len(clone_dir):].count(os.sep)
+            if depth > 4:
+                continue
+            idx = os.path.join(root, "index.html")
+            if "index.html" in files and os.path.isfile(idx) and not os.path.islink(idx):
+                found_root = root
+                break
+    if not found_root:
+        return False, "cg_no_index"
+
+    parent_dir = os.path.dirname(os.path.abspath(target_dir)) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    stage_dir = tempfile.mkdtemp(prefix=".custom_tpl_stage_", dir=parent_dir)
+    old_dir = None
+    try:
+        _copy_tree_no_symlinks(found_root, stage_dir)
+        _strip_template_service_files(stage_dir)
+        idx_stage = os.path.join(stage_dir, "index.html")
+        if not (os.path.isfile(idx_stage) and not os.path.islink(idx_stage)):
+            return False, "cg_no_index"
+        try:
+            with open(os.path.join(stage_dir, ".custom_git_source"), "w", encoding="utf-8") as f:
+                f.write(url_with_branch + "\n")
+        except OSError:
+            pass
+        if os.path.exists(target_dir):
+            old_dir = f"{target_dir}.old.{os.getpid()}.{time.monotonic_ns()}"
+            os.rename(target_dir, old_dir)
+        os.rename(stage_dir, target_dir)
+        stage_dir = ""
+        if old_dir:
+            shutil.rmtree(old_dir, ignore_errors=True)
+        return True, target_dir
+    except Exception:
+        if old_dir and os.path.exists(old_dir) and not os.path.exists(target_dir):
+            try:
+                os.rename(old_dir, target_dir)
+            except OSError:
+                pass
+        raise
+    finally:
+        if stage_dir and os.path.exists(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _deploy_custom_template_sync(src_dir: str, tpl_id: str, url: str) -> None:
+    """Stage template into a sibling temp dir, strip service files/symlinks, set perms, swap into WEBSITE_ROOT."""
+    web_root = os.path.abspath(WEBSITE_ROOT)
+    parent_dir = os.path.dirname(web_root) or "/var/www"
+    os.makedirs(parent_dir, exist_ok=True)
+    stage_dir = tempfile.mkdtemp(prefix=".gotelegram_site_stage_", dir=parent_dir)
+    old_dir = None
+    try:
+        _copy_tree_no_symlinks(src_dir, stage_dir)
+        _strip_template_service_files(stage_dir)
+        try:
+            os.unlink(os.path.join(stage_dir, ".custom_git_source"))
+        except OSError:
+            pass
+        idx = os.path.join(stage_dir, "index.html")
+        if not (os.path.isfile(idx) and not os.path.islink(idx)):
+            raise OSError("index.html missing after staging")
+        try:
+            with open(os.path.join(stage_dir, ".gotelegram_template_id"), "w", encoding="utf-8") as f:
+                f.write(f"{tpl_id}\n")
+            if url:
+                with open(os.path.join(stage_dir, ".gotelegram_template_source"), "w", encoding="utf-8") as f:
+                    f.write(f"{url}\n")
+        except OSError:
+            pass
+        _apply_webroot_ownership_and_perms(stage_dir)
+        try:
+            if os.path.exists(web_root):
+                old_dir = f"{web_root}.old.{os.getpid()}.{time.monotonic_ns()}"
+                os.rename(web_root, old_dir)
+            os.rename(stage_dir, web_root)
+            stage_dir = ""
+        except OSError:
+            # Fallback if WEBSITE_ROOT is a mount point where rename is not permitted
+            if old_dir and os.path.exists(old_dir) and not os.path.exists(web_root):
+                os.rename(old_dir, web_root)
+                old_dir = None
+            os.makedirs(web_root, exist_ok=True)
+            for entry in os.listdir(web_root):
+                path = os.path.join(web_root, entry)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            _copy_tree_no_symlinks(stage_dir, web_root)
+            _strip_template_service_files(web_root)
+            _apply_webroot_ownership_and_perms(web_root)
+        if old_dir and os.path.exists(old_dir):
+            shutil.rmtree(old_dir, ignore_errors=True)
+    except Exception:
+        if old_dir and os.path.exists(old_dir) and not os.path.exists(web_root):
+            try:
+                os.rename(old_dir, web_root)
+            except OSError:
+                pass
+        raise
+    finally:
+        if stage_dir and os.path.exists(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+_CUSTOM_GIT_BRANCH_RE = re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._/-]*$')
+
+
+def _parse_custom_git_url(url_with_branch: str) -> Tuple[str, Optional[str]]:
+    """Parse optional trailing @branch matching lib/templates_catalog.sh:606."""
+    url = url_with_branch
+    branch: Optional[str] = None
+    base, sep, maybe_branch = url_with_branch.rpartition("@")
+    if sep and base.lower().startswith("https://") and "@" not in base:
+        rest = base[len("https://"):]
+        _host, slash, path = rest.partition("/")
+        if slash and path and not path.endswith("/"):
+            if not maybe_branch:
+                # Trailing '@' with no branch — drop it so git doesn't treat it as userinfo
+                url = base
+            elif (
+                _CUSTOM_GIT_BRANCH_RE.match(maybe_branch)
+                and ".." not in maybe_branch
+                and "//" not in maybe_branch
+                and not maybe_branch.endswith("/")
+                and not maybe_branch.endswith(".lock")
+            ):
+                url = base
+                branch = maybe_branch
+    return url, branch
+
+
 async def _download_custom_git_template(url_with_branch: str) -> Tuple[bool, str, str]:
-    """Clone a custom git repo and stage its static site under WEBSITE_ROOT.
+    """Clone a custom git repo safely (no symlinks/hooks/fsmonitor) and stage it.
 
     Returns (ok, tpl_id, message_key_or_path).
     """
-    # Parse @branch suffix (only when the branch appears on the last path segment)
-    branch = None
-    url = url_with_branch
-    if "@" in url_with_branch.rsplit("/", 1)[-1]:
-        base, _, maybe_branch = url_with_branch.rpartition("@")
-        if (
-            base.lower().startswith("https://")
-            and maybe_branch  # reject empty branch after `@`
-            and "/" not in maybe_branch
-            and re.match(r'^[A-Za-z0-9._/\-]+$', maybe_branch)
-        ):
-            url = base
-            branch = maybe_branch
-        elif not maybe_branch and base.lower().startswith("https://"):
-            # Trailing `@` with no branch — drop it so git doesn't treat it as userinfo
-            url = base
+    url, branch = _parse_custom_git_url(url_with_branch)
 
     tpl_id = "custom_" + hashlib.md5(url_with_branch.encode("utf-8")).hexdigest()[:10]
     target_dir = f"/opt/gotelegram/custom_templates/{tpl_id}"
 
-    # Clean previous copy
-    if os.path.isdir(target_dir):
-        shutil.rmtree(target_dir, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=f"{tpl_id}_clone_") as tmp_base:
+        clone_dir = os.path.join(tmp_base, "repo")
+        cmd = [
+            "git",
+            "-c", "protocol.allow=never",
+            "-c", "protocol.https.allow=always",
+            "-c", "protocol.ext.allow=never",
+            "-c", "protocol.file.allow=never",
+            "-c", "core.symlinks=false",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false",
+            "clone", "--depth", "1",
+        ]
+        if branch:
+            cmd += ["--branch", branch]
+        cmd += ["--", url, clone_dir]
 
-    tmp_dir = f"/tmp/{tpl_id}_clone"
-    if os.path.isdir(tmp_dir):
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        git_env = dict(os.environ)
+        git_env["GIT_TERMINAL_PROMPT"] = "0"
 
-    cmd = ["git", "clone", "--depth", "1"]
-    if branch:
-        cmd += ["--branch", branch]
-    cmd += [url, tmp_dir]
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            _, err = await asyncio.wait_for(proc.communicate(), timeout=_CUSTOM_GIT_CLONE_TIMEOUT)
-        except asyncio.TimeoutError:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=git_env,
+                start_new_session=True,
+            )
             try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            return False, tpl_id, "cg_timeout"
-        if proc.returncode != 0:
+                _, _err = await asyncio.wait_for(proc.communicate(), timeout=_CUSTOM_GIT_CLONE_TIMEOUT)
+            except asyncio.TimeoutError:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except Exception:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    try:
+                        await proc.wait()
+                    except Exception:
+                        pass
+                return False, tpl_id, "cg_timeout"
+            if proc.returncode != 0:
+                return False, tpl_id, "cg_invalid"
+        except Exception as e:
+            logger.warning("custom git clone failed: %s", e)
             return False, tpl_id, "cg_invalid"
-    except Exception as e:
-        logger.warning("custom git clone failed: %s", e)
-        return False, tpl_id, "cg_invalid"
 
-    # Remove .git to enforce size guard and avoid leaking repo history
-    git_dir = os.path.join(tmp_dir, ".git")
-    if os.path.isdir(git_dir):
-        shutil.rmtree(git_dir, ignore_errors=True)
-
-    # Size guard
-    total = 0
-    for root, _dirs, files in os.walk(tmp_dir):
-        for f in files:
-            try:
-                total += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
-    if total > _CUSTOM_GIT_MAX_MB * 1024 * 1024:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        return False, tpl_id, "cg_too_big"
-
-    # Locate index.html in priority order
-    found_root = None
-    for sub in ("", "dist", "public", "build", "_site", "site", "docs", "out", "www"):
-        cand = os.path.join(tmp_dir, sub) if sub else tmp_dir
-        if os.path.isfile(os.path.join(cand, "index.html")):
-            found_root = cand
-            break
-    if not found_root:
-        # Fallback: search maxdepth 4
-        for root, _dirs, files in os.walk(tmp_dir):
-            depth = root[len(tmp_dir):].count(os.sep)
-            if depth > 4:
-                continue
-            if "index.html" in files:
-                found_root = root
-                break
-    if not found_root:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        return False, tpl_id, "cg_no_index"
-
-    # Stage final template dir
-    os.makedirs(os.path.dirname(target_dir), exist_ok=True)
-    shutil.copytree(found_root, target_dir)
-    try:
-        with open(os.path.join(target_dir, ".custom_git_source"), "w", encoding="utf-8") as f:
-            f.write(url_with_branch + "\n")
-    except OSError:
-        pass
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    return True, tpl_id, target_dir
+        try:
+            ok, res = await asyncio.to_thread(_stage_custom_git_sync, clone_dir, target_dir, url_with_branch)
+        except Exception as e:
+            logger.warning("custom git stage failed: %s", e)
+            return False, tpl_id, "cg_deploy_fail"
+        return ok, tpl_id, res
 
 
 async def cb_pro_category(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2180,23 +2758,24 @@ async def cb_pro_category(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     await query.answer()
 
-    catalog = load_json(TEMPLATES_CATALOG)
-    if not catalog:
-        await safe_edit_message(query, "❌ Template catalog not found")
+    cache = await get_templates_catalog_cache()
+    if not cache["catalog"]:
+        await safe_edit_message(
+            query,
+            _t(user_id, "pro_catalog_missing"),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="install_mode_pro")]]),
+        )
         return
 
-    # Find category and templates
-    category = None
-    templates = []
-    for cat in catalog.get("categories", []):
-        if cat["id"] == cat_id:
-            category = cat
-            templates = cat.get("templates", [])
-            break
-
+    category = cache["by_cat"].get(cat_id)
     if not category:
-        await safe_edit_message(query, "❌ Category not found")
+        await safe_edit_message(
+            query,
+            _t(user_id, "pro_category_missing"),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="install_mode_pro")]]),
+        )
         return
+    templates = category.get("templates", [])
 
     total = len(templates)
     pages = max(1, (total + PRO_TEMPLATES_PER_PAGE - 1) // PRO_TEMPLATES_PER_PAGE)
@@ -2234,28 +2813,40 @@ async def cb_pro_category(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def _warp_read_status() -> dict:
     """Читает JSON-статус WARP из install.sh --action=warp-status."""
-    code, stdout, _ = await sh("bash", INSTALL_SH, "--action=warp-status", "--json", timeout=30)
+    code, stdout, stderr = await sh("bash", INSTALL_SH, "--action=warp-status", "--json", timeout=30)
     for line in reversed((stdout or "").splitlines()):
         line = line.strip()
         if line.startswith("{") and line.endswith("}"):
             try:
-                return json.loads(line)
+                data = json.loads(line)
             except Exception:
-                pass
-    return {}
+                continue
+            if isinstance(data, dict):
+                if data.get("status") == "error":
+                    return data
+                if code == 0 and (data.get("status") == "ok" or "warp_egress" in data):
+                    data.setdefault("status", "ok")
+                    return data
+    return {"status": "error", "message": (stderr or "").strip()[-200:] or "warp-status failed"}
 
 
 async def _warp_read_probe() -> dict:
     """Пинг/потери к Telegram через WARP (install.sh --action=warp-probe)."""
-    code, stdout, _ = await sh("bash", INSTALL_SH, "--action=warp-probe", "--json", timeout=30)
+    code, stdout, stderr = await sh("bash", INSTALL_SH, "--action=warp-probe", "--json", timeout=30)
     for line in reversed((stdout or "").splitlines()):
         line = line.strip()
         if line.startswith("{") and line.endswith("}"):
             try:
-                return json.loads(line)
+                data = json.loads(line)
             except Exception:
-                pass
-    return {}
+                continue
+            if isinstance(data, dict):
+                if data.get("status") == "error":
+                    return data
+                if code == 0 and (data.get("status") == "ok" or "reachable" in data):
+                    data.setdefault("status", "ok")
+                    return data
+    return {"status": "error", "message": (stderr or "").strip()[-200:] or "warp-probe failed"}
 
 
 async def _render_warp_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, probe: dict = None) -> None:
@@ -2263,6 +2854,17 @@ async def _render_warp_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     query = update.callback_query
     uid = _uid(update)
     st = await _warp_read_status()
+    if st.get("status") != "ok":
+        err_text = (
+            f"<b>{_t(uid, 'warp_title')}</b>\n\n"
+            f"⚠️ {html.escape(str(st.get('message') or _t(uid, 'status_failed')))}"
+        )
+        rows_err = [
+            [InlineKeyboardButton(_t(uid, "warp_btn_refresh"), callback_data="menu_warp")],
+            [InlineKeyboardButton(_t(uid, "btn_back"), callback_data="sec_settings")],
+        ]
+        await safe_edit_message(query, err_text, reply_markup=InlineKeyboardMarkup(rows_err), parse_mode="HTML")
+        return
     on = st.get("warp_egress") == "on"
     tier = st.get("tier") or "?"
     egress = st.get("egress") or "?"
@@ -2285,7 +2887,9 @@ async def _render_warp_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         f"{_t(uid, 'warp_route_line')}: {_t(uid, 'warp_yes') if routing else _t(uid, 'warp_no')}"
     )
     if probe is not None:
-        if probe.get("reachable"):
+        if probe.get("status") != "ok":
+            text += "\n\n" + html.escape(_t(uid, "warp_probe_failed"))
+        elif probe.get("reachable"):
             text += "\n\n" + _tf(uid, "warp_ping_line", probe.get("ping_avg", "?"), probe.get("loss", "?"))
         else:
             text += "\n\n" + _t(uid, "warp_unreachable")
@@ -2462,11 +3066,12 @@ async def cb_web_host(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await _ask_web_host(update, context)
 
 
-async def _web_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str, **params) -> None:
+async def _web_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, action: str, _answered: bool = False, **params) -> None:
     """Общий путь on/off/carrier: один замок на действие, потом перерисовка."""
     query = update.callback_query
     user_id = _uid(update)
-    await query.answer(_t(user_id, "web_applying"))
+    if not _answered:
+        await query.answer(_t(user_id, "web_applying"))
     if await _warp_busy(query):
         return
     async with _BOT_ACTION_LOCK:
@@ -2487,6 +3092,8 @@ async def _web_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE, action
 
 async def set_web_host_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
     """Ответ на «Отдельное имя WEB»: install.sh --action=web-host и итог."""
+    if update.effective_user is None:
+        return
     user_id = update.effective_user.id
     host = _web_host_normalize(text)
     if not host:
@@ -2534,10 +3141,16 @@ async def cb_web_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def cb_web_carrier(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Carrier по кругу: https → websocket → https-lanes → websocket-lanes."""
+    query = update.callback_query
+    user_id = _uid(update)
+    await query.answer(_t(user_id, "web_applying"))
     st = await run_bot_action("web-status", timeout=60)
+    if st.get("status") != "ok":
+        await _render_web_menu(update, context, note="❌ " + _web_error_text(user_id, st))
+        return
     cur = str(st.get("carrier") or "https")
     nxt = WEB_CARRIERS[(WEB_CARRIERS.index(cur) + 1) % len(WEB_CARRIERS)] if cur in WEB_CARRIERS else "https"
-    await _web_toggle(update, context, "web-carrier", carrier=nxt)
+    await _web_toggle(update, context, "web-carrier", _answered=True, carrier=nxt)
 
 
 async def cb_menu_warp(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2587,8 +3200,14 @@ async def cb_warp_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if await _warp_busy(query):
         return
     async with _BOT_ACTION_LOCK:
-        await run_bot_action("warp-off", timeout=90)
+        r = await run_bot_action("warp-off", timeout=90)
     await _render_warp_menu(update, context)
+    stt = r.get("status")
+    if stt != "ok":
+        try:
+            await query.message.reply_text(("\u26a0\ufe0f " if stt == "warn" else "\u274c ") + str(r.get("message", "")))
+        except Exception:
+            pass
 
 
 async def cb_warp_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2607,29 +3226,28 @@ async def cb_warp_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def cb_pro_template(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show template preview and confirm."""
     query = update.callback_query
+    user_id = _uid(update)
     data = query.data
     tpl_key = data.removeprefix("pro_tpl_")
-    tpl_id = resolve_pro_template_id(context, tpl_key)
-
     await query.answer()
 
-    catalog = load_json(TEMPLATES_CATALOG)
-    if not catalog:
-        await safe_edit_message(query,"❌ Template catalog not found")
+    cache = await get_templates_catalog_cache()
+    if not cache["catalog"]:
+        await safe_edit_message(
+            query,
+            _t(user_id, "pro_catalog_missing"),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="install_mode_pro")]]),
+        )
         return
 
-    # Find template
-    template = None
-    for cat in catalog.get("categories", []):
-        for tpl in cat.get("templates", []):
-            if tpl["id"] == tpl_id:
-                template = tpl
-                break
-        if template:
-            break
-
+    tpl_id = resolve_pro_template_id(context, tpl_key)
+    template = cache["by_id"].get(tpl_id)
     if not template:
-        await safe_edit_message(query,"❌ Template not found")
+        await safe_edit_message(
+            query,
+            _t(user_id, "pro_template_missing"),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="install_mode_pro")]]),
+        )
         return
 
     tpl_name = html.escape(template.get('name', 'Unknown'))
@@ -2651,10 +3269,10 @@ async def cb_pro_template(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 "✅ Install", callback_data=f"pro_confirm_{pro_template_key_for_id(context, tpl_id)}"
             )
         ],
-        [InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="install_mode_pro")],
+        [InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="install_mode_pro")],
     ]
     keyboard = InlineKeyboardMarkup(buttons)
-    await safe_edit_message(query,text, reply_markup=keyboard, parse_mode="HTML")
+    await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
 
 
 async def cb_pro_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2673,11 +3291,14 @@ async def cb_pro_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     v2.4.2 we wire the real change-template path through install.sh.
     """
     query = update.callback_query
+    user_id = _uid(update)
     data = query.data
     tpl_key = data.removeprefix("pro_confirm_")
-    tpl_id = resolve_pro_template_id(context, tpl_key)
-
     await query.answer()
+
+    if tpl_key not in pro_template_map(context):
+        await get_templates_catalog_cache()
+    tpl_id = resolve_pro_template_id(context, tpl_key)
 
     # Defense-in-depth: even though subprocess.exec uses list args (no shell),
     # we still enforce the catalog id shape before handing it to install.sh.
@@ -2685,10 +3306,9 @@ async def cb_pro_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.warning(f"cb_pro_confirm: rejecting malformed tpl_id {tpl_id!r}")
         await safe_edit_message(
             query,
-            "<b>❌ Некорректный идентификатор шаблона</b>\n\n"
-            "Выбран неподдерживаемый шаблон. Вернитесь в меню и попробуйте снова.",
+            f"<b>{_t(user_id, 'pro_bad_tpl_title')}</b>\n\n{_t(user_id, 'pro_bad_tpl_body')}",
             reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+                [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")]]
             ),
             parse_mode="HTML",
         )
@@ -2701,79 +3321,60 @@ async def cb_pro_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if current_mode != "pro":
         # Fresh install / mode switch — still routes to CLI (needs domain, SSL)
         text = (
-            "<b>⚠️ Установка Pro из бота пока не поддерживается</b>\n\n"
-            f"Выбранный шаблон: <code>{html.escape(tpl_id)}</code>\n\n"
-            "Pro-режим требует ввода домена, email и проверки DNS. "
-            "Чтобы установить Pro, запустите на сервере:\n"
-            "<code>gotelegram</code> → <b>1) Прокси → 1) Установить/Обновить → Pro</b>\n\n"
-            "Существующая конфигурация <b>не была изменена</b>."
+            f"<b>{_t(user_id, 'pro_install_cli_title')}</b>\n\n"
+            f"{_tf(user_id, 'pro_install_cli_body', html.escape(tpl_id))}"
         )
         keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+            [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")]]
         )
         await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
         return
 
     # Pro mode is active — perform change-template in place
-    if _BOT_ACTION_LOCK.locked():
-        await safe_edit_message(
-            query,
-            "<b>⏳ Другая операция уже выполняется</b>\n\n"
-            "Дождитесь завершения предыдущей смены шаблона/домена и повторите.",
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
-            ),
-            parse_mode="HTML",
-        )
+    if await _action_busy(query, user_id):
         return
-
-    progress_text = (
-        "<b>⏳ Меняю шаблон сайта...</b>\n\n"
-        f"Шаблон: <code>{html.escape(tpl_id)}</code>\n\n"
-        "Скачиваю репозиторий и разворачиваю в nginx. "
-        "Это может занять 30–90 секунд."
-    )
-    await safe_edit_message(query, progress_text, parse_mode="HTML")
 
     # Template download + git clone can be slow — generous timeout.
     # Mutex serializes with any concurrent change-lite-domain/change-template.
     async with _BOT_ACTION_LOCK:
+        progress_text = (
+            f"<b>{_t(user_id, 'pro_changing_title')}</b>\n\n"
+            f"{_tf(user_id, 'pro_changing_body', html.escape(tpl_id))}"
+        )
+        await safe_edit_message(query, progress_text, parse_mode="HTML")
         result = await run_bot_action("change-template", timeout=180, template=tpl_id)
 
     if result.get("status") == "success":
-        domain = result.get("domain", config.get("domain", ""))
+        domain = str(result.get("domain", config.get("domain", "")))
+        site_html = f'<a href="https://{html.escape(domain, quote=True)}">https://{html.escape(domain)}</a>'
         text = (
-            "<b>✅ Шаблон обновлён</b>\n\n"
-            f"Новый шаблон: <code>{html.escape(tpl_id)}</code>\n"
-            f"Сайт: <a href=\"https://{html.escape(domain, quote=True)}\">https://{html.escape(domain)}</a>\n\n"
-            "Прокси продолжает работать без перерыва."
+            f"<b>{_t(user_id, 'pro_changed_title')}</b>\n\n"
+            f"{_tf(user_id, 'pro_changed_body', html.escape(tpl_id), site_html)}"
         )
     else:
-        err_msg = result.get("message", "unknown error")
-        err_code = result.get("code", "")
+        err_msg = str(result.get("message", "unknown error"))
+        err_code = str(result.get("code", ""))
         # Понятная причина по коду: «в репозитории нет готовой страницы» и «не
         # скачалось» лечатся по-разному.
-        _uid_ = _uid(update)
         if err_code == "no_index":
-            reason = _t(_uid_, "tpl_err_no_index")
+            reason = _t(user_id, "tpl_err_no_index")
         elif err_code == "download_failed":
-            reason = _t(_uid_, "tpl_err_download_failed")
+            reason = _t(user_id, "tpl_err_download_failed")
         elif err_code == "app_shell":
-            reason = _t(_uid_, "tpl_err_app_shell")
+            reason = _t(user_id, "tpl_err_app_shell")
         elif err_code == "broken_assets":
-            reason = _t(_uid_, "tpl_err_broken_assets")
+            reason = _t(user_id, "tpl_err_broken_assets")
+        elif err_code == "too_big":
+            reason = _t(user_id, "tpl_err_too_big")
         else:
             reason = f"<code>{html.escape(err_msg)}</code>" + (f" (<code>{html.escape(err_code)}</code>)" if err_code else "")
         text = (
-            "<b>❌ Не удалось сменить шаблон</b>\n\n"
-            f"Шаблон: <code>{html.escape(tpl_id)}</code>\n"
-            f"Причина: {reason}\n\n"
-            "Существующая конфигурация <b>не была изменена</b>. "
-            "Попробуйте другой шаблон или запустите <code>gotelegram</code> из консоли."
+            f"<b>{_t(user_id, 'pro_change_fail_title')}</b>\n\n"
+            f"{_tf(user_id, 'pro_change_fail_body', html.escape(tpl_id), reason)}"
         )
 
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+        [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main")]]
     )
     await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML", disable_web_page_preview=True)
 
@@ -2814,11 +3415,13 @@ def ordered_user_int_lines(values: Dict[str, int]) -> List[str]:
     return [f'{quote_toml_key(name)} = {positive[name]}' for name in names]
 
 
-def load_telemt_users() -> Dict[str, str]:
+def load_telemt_users(strict: bool = False) -> Dict[str, str]:
     """Return users from [access.users] in telemt config."""
-    telemt_cfg = load_toml(TELEMT_CONFIG) or {}
+    telemt_cfg = load_toml_strict(TELEMT_CONFIG) if strict else (load_toml(TELEMT_CONFIG) or {})
     users = telemt_cfg.get("access", {}).get("users", {})
     if not isinstance(users, dict):
+        if strict:
+            raise TomlLoadError("Invalid [access.users] table in telemt config")
         return {}
     return {
         str(name): str(secret)
@@ -2827,10 +3430,12 @@ def load_telemt_users() -> Dict[str, str]:
     }
 
 
-def load_user_max_unique_ips() -> Dict[str, int]:
-    telemt_cfg = load_toml(TELEMT_CONFIG) or {}
+def load_user_max_unique_ips(strict: bool = False) -> Dict[str, int]:
+    telemt_cfg = load_toml_strict(TELEMT_CONFIG) if strict else (load_toml(TELEMT_CONFIG) or {})
     limits = telemt_cfg.get("access", {}).get("user_max_unique_ips", {})
     if not isinstance(limits, dict):
+        if strict:
+            raise TomlLoadError("Invalid [access.user_max_unique_ips] table in telemt config")
         return {}
     clean: Dict[str, int] = {}
     for name, value in limits.items():
@@ -2863,40 +3468,51 @@ def load_disabled_users() -> Dict[str, str]:
 
 
 def save_disabled_users(users: Dict[str, str]) -> bool:
+    merged: Dict[str, str] = {}
+    existing_raw = load_json(DISABLED_USERS_FILE)
+    if isinstance(existing_raw, dict):
+        existing_users = existing_raw.get("users") if isinstance(existing_raw.get("users"), dict) else existing_raw
+        if isinstance(existing_users, dict):
+            for k, v in existing_users.items():
+                if k in {"version", "updated_at"}:
+                    continue
+                ks = str(k).strip()
+                vs = str(v or "").strip()
+                if ks and vs and not _USER_NAME_RE.match(ks):
+                    merged[ks] = vs
+    for name, secret in users.items():
+        merged[name] = secret
     payload = {
         "version": 1,
-        "updated_at": datetime.utcnow().isoformat() + "Z",
-        "users": {name: users[name] for name in sorted(users)},
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "users": {name: merged[name] for name in sorted(merged)},
     }
-    ok = save_json(DISABLED_USERS_FILE, payload)
-    if ok:
-        try:
-            os.chmod(DISABLED_USERS_FILE, 0o600)
-        except OSError:
-            pass
-    return ok
+    return save_json(DISABLED_USERS_FILE, payload)
 
 
-def load_user_records() -> Dict[str, Dict[str, Any]]:
+def load_user_records(strict: bool = False) -> Dict[str, Dict[str, Any]]:
     records: Dict[str, Dict[str, Any]] = {}
-    limits = load_user_max_unique_ips()
+    limits = load_user_max_unique_ips(strict=strict)
     for name, secret in load_disabled_users().items():
         records[name] = {"secret": secret, "enabled": False, "max_unique_ips": limits.get(name, 0)}
-    for name, secret in load_telemt_users().items():
+    for name, secret in load_telemt_users(strict=strict).items():
         records[name] = {"secret": secret, "enabled": True, "max_unique_ips": limits.get(name, 0)}
     return records
 
 
 def save_toml_int_table(table: str, values: Dict[str, int]) -> bool:
+    import tempfile as _tempfile
+    tmp: Optional[str] = None
     try:
-        os.makedirs(os.path.dirname(TELEMT_CONFIG), exist_ok=True)
+        cfg_dir = os.path.dirname(os.path.abspath(TELEMT_CONFIG)) or "."
+        os.makedirs(cfg_dir, exist_ok=True)
         if os.path.exists(TELEMT_CONFIG):
             with open(TELEMT_CONFIG, "r", encoding="utf-8", errors="ignore") as f:
                 lines = f.read().splitlines()
         else:
             lines = []
-        rendered = ordered_user_int_lines(values)
         header = f"[{table}]"
+        rendered = ordered_user_int_lines(values) + _foreign_section_lines(lines, header, values)
         out: List[str] = []
         in_table = False
         found = False
@@ -2918,17 +3534,22 @@ def save_toml_int_table(table: str, values: Dict[str, int]) -> bool:
                 out.append("")
             out.append(header)
             out.extend(rendered)
-        tmp = f"{TELEMT_CONFIG}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd, tmp = _tempfile.mkstemp(prefix=f".{os.path.basename(TELEMT_CONFIG)}.", suffix=".tmp", dir=cfg_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(out).rstrip() + "\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, TELEMT_CONFIG)
-        _fsync_dir(os.path.dirname(TELEMT_CONFIG))
+        _fsync_dir(cfg_dir)
         return True
     except Exception as e:
         logger.error(f"Failed to save telemt int table {table}: {e}")
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -2936,18 +3557,20 @@ def save_user_max_unique_ips(values: Dict[str, int]) -> bool:
     return save_toml_int_table("access.user_max_unique_ips", values)
 
 
-def normalize_max_unique_ips(value: Any) -> int:
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValueError("Лимит должен быть целым числом")
+def normalize_max_unique_ips(value: Any, user_id: Optional[int] = None) -> int:
+    if isinstance(value, bool):
+        raise ValueError(_t(user_id, "user_iplimit_int_err"))
+    raw_s = str(value).strip()
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)", raw_s):
+        raise ValueError(_t(user_id, "user_iplimit_int_err"))
+    number = int(raw_s)
     if number < 0 or number > MAX_UNIQUE_IP_LIMIT:
-        raise ValueError(f"Лимит должен быть от 0 до {MAX_UNIQUE_IP_LIMIT}")
+        raise ValueError(_tf(user_id, "user_iplimit_range_err", MAX_UNIQUE_IP_LIMIT))
     # Единица запрещена во всех трёх интерфейсах: телефон при смене Wi-Fi ↔ LTE меняет
     # адрес, старые соединения ещё живы, и клиент отбивается собственным лимитом.
     # 0 — снять персональный лимит, минимальное осмысленное значение — 2.
     if number == 1:
-        raise ValueError(MAX_UNIQUE_IPS_MIN_MESSAGE)
+        raise ValueError(_t(user_id, "user_iplimit_min_err"))
     return number
 
 
@@ -3006,9 +3629,19 @@ def _web_profile_lines(user_lines: List[str]) -> List[str]:
     """
     out: List[str] = []
     for raw in user_lines:
-        m = re.match(r'^\s*"((?:[^"\\]|\\.)+)"\s*=', raw) or re.match(r'^\s*([A-Za-z0-9_.-]+)\s*=', raw)
+        m = re.match(r'^\s*"((?:[^"\\]|\\.)+)"\s*=', raw)
         if m:
-            out += ["", "[[web.vhosts.profiles]]", f'user = "{m.group(1)}"', f'secret_mode = "{WEB_SECRET_MODE}"']
+            user_val = m.group(1)
+        else:
+            m = re.match(r"^\s*'([^']+)'\s*=", raw)
+            if m:
+                user_val = m.group(1).replace("\\", "\\\\").replace('"', '\\"')
+            else:
+                m = re.match(r'^\s*([A-Za-z0-9_.-]+)\s*=', raw)
+                if not m:
+                    continue
+                user_val = m.group(1)
+        out += ["", "[[web.vhosts.profiles]]", f'user = "{user_val}"', f'secret_mode = "{WEB_SECRET_MODE}"']
     return out
 
 
@@ -3051,13 +3684,20 @@ def _strip_web_profiles(lines: List[str]) -> List[str]:
 def save_telemt_users(users: Dict[str, str]) -> bool:
     """Persist [access.users] while keeping the rest of the TOML structure."""
     global _TELEMT_RESTART_REQUIRED
+    import tempfile as _tempfile
+    tmp = None
     try:
-        os.makedirs(os.path.dirname(TELEMT_CONFIG), exist_ok=True)
+        cfg_dir = os.path.dirname(os.path.abspath(TELEMT_CONFIG)) or "."
+        os.makedirs(cfg_dir, exist_ok=True)
         if os.path.exists(TELEMT_CONFIG):
             with open(TELEMT_CONFIG, "r", encoding="utf-8", errors="ignore") as f:
                 lines = f.read().splitlines()
         else:
             lines = []
+        # Safety invariant: never wipe 'main' from an existing non-empty config
+        if any(line.strip() for line in lines) and "main" not in users:
+            logger.error("Refusing to save [access.users]: 'main' would be lost from existing config")
+            return False
         rendered = ordered_user_lines(users) + _foreign_section_lines(lines, "[access.users]", users)
         out: List[str] = []
         in_users = False
@@ -3085,20 +3725,115 @@ def save_telemt_users(users: Dict[str, str]) -> bool:
             out.extend(_web_profile_lines(rendered))
         had_web_limits = any(line.strip() == "[web.limits]" for line in out)
         out = _ensure_web_limits(out)
-        if not had_web_limits and any(line.strip() == "[web.limits]" for line in out):
-            # [web.limits] ядро читает только при старте — применит его лишь рестарт
-            _TELEMT_RESTART_REQUIRED = True
-        tmp = f"{TELEMT_CONFIG}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        added_web_limits = (not had_web_limits) and any(line.strip() == "[web.limits]" for line in out)
+        fd, tmp = _tempfile.mkstemp(prefix=f".{os.path.basename(TELEMT_CONFIG)}.", suffix=".tmp", dir=cfg_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(out).rstrip() + "\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, TELEMT_CONFIG)
-        _fsync_dir(os.path.dirname(TELEMT_CONFIG))
+        _fsync_dir(cfg_dir)
+        if added_web_limits:
+            # [web.limits] ядро читает только при старте — ставим флаг только после успешного replace
+            _TELEMT_RESTART_REQUIRED = True
         return True
     except Exception as e:
         logger.error(f"Failed to save telemt users: {e}")
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return False
+
+
+def save_telemt_users_and_limits(users: Dict[str, str], limits: Dict[str, int]) -> bool:
+    """Atomically persist [access.users] and [access.user_max_unique_ips] in one write."""
+    global _TELEMT_RESTART_REQUIRED
+    import tempfile as _tempfile
+    tmp = None
+    try:
+        cfg_dir = os.path.dirname(os.path.abspath(TELEMT_CONFIG)) or "."
+        os.makedirs(cfg_dir, exist_ok=True)
+        if os.path.exists(TELEMT_CONFIG):
+            with open(TELEMT_CONFIG, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.read().splitlines()
+        else:
+            lines = []
+        if any(line.strip() for line in lines) and "main" not in users:
+            logger.error("Refusing to save [access.users]: 'main' would be lost from existing config")
+            return False
+        rendered_users = ordered_user_lines(users) + _foreign_section_lines(lines, "[access.users]", users)
+        out: List[str] = []
+        in_users = False
+        found_users = False
+        for raw in lines:
+            if raw.strip() == "[access.users]":
+                found_users = True
+                in_users = True
+                out.append(raw)
+                out.extend(rendered_users)
+                continue
+            if in_users and raw.strip().startswith("["):
+                in_users = False
+            if in_users:
+                continue
+            out.append(raw)
+        if not found_users:
+            if out and out[-1].strip():
+                out.append("")
+            out.append("[access.users]")
+            out.extend(rendered_users)
+        out = _strip_web_profiles(out)
+        if any(line.strip() == "[[web.vhosts]]" for line in out):
+            out.extend(_web_profile_lines(rendered_users))
+        had_web_limits = any(line.strip() == "[web.limits]" for line in out)
+        out = _ensure_web_limits(out)
+        added_web_limits = (not had_web_limits) and any(line.strip() == "[web.limits]" for line in out)
+
+        limit_header = "[access.user_max_unique_ips]"
+        rendered_limits = ordered_user_int_lines(limits) + _foreign_section_lines(out, limit_header, limits)
+        final_out: List[str] = []
+        in_table = False
+        found_table = False
+        for raw in out:
+            if raw.strip() == limit_header:
+                found_table = True
+                in_table = True
+                if rendered_limits:
+                    final_out.append(raw)
+                    final_out.extend(rendered_limits)
+                continue
+            if in_table and raw.strip().startswith("["):
+                in_table = False
+            if in_table:
+                continue
+            final_out.append(raw)
+        if not found_table and rendered_limits:
+            if final_out and final_out[-1].strip():
+                final_out.append("")
+            final_out.append(limit_header)
+            final_out.extend(rendered_limits)
+
+        fd, tmp = _tempfile.mkstemp(prefix=f".{os.path.basename(TELEMT_CONFIG)}.", suffix=".tmp", dir=cfg_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(final_out).rstrip() + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, TELEMT_CONFIG)
+        _fsync_dir(cfg_dir)
+        if added_web_limits:
+            _TELEMT_RESTART_REQUIRED = True
+        return True
+    except Exception as e:
+        logger.error(f"Failed to save telemt users and limits: {e}")
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -3395,7 +4130,12 @@ def user_traffic_history_summary(name: str, user_id: Optional[int] = None) -> st
                     }
                 except ValueError:
                     continue
-                item["total_delta"] = max(0, item["total_octets"] - previous["total_octets"]) if previous else 0
+                if previous is None:
+                    item["total_delta"] = 0
+                elif item["total_octets"] < previous["total_octets"]:
+                    item["total_delta"] = max(0, item["total_octets"])
+                else:
+                    item["total_delta"] = item["total_octets"] - previous["total_octets"]
                 rows.append(item)
                 previous = item
     except Exception:
@@ -3427,7 +4167,14 @@ def user_traffic_history_summary(name: str, user_id: Optional[int] = None) -> st
     return "\n".join(lines)
 
 
-async def get_proxy_link_for_secret(secret: str) -> Optional[str]:
+async def resolve_public_ipv4() -> str:
+    """Resolve the server's public IPv4 once via api.ipify.org."""
+    code, stdout, _ = await sh("curl", "-s", "-4", "--max-time", "5", "https://api.ipify.org")
+    ip = (stdout or "").strip()
+    return ip if code == 0 and ip else "0.0.0.0"
+
+
+async def get_proxy_link_for_secret(secret: str, server_ip: Optional[str] = None) -> Optional[str]:
     """Generate a fake-TLS proxy link for an arbitrary telemt user secret."""
     config = load_json(GOTELEGRAM_CONFIG) or {}
     if not secret:
@@ -3441,8 +4188,7 @@ async def get_proxy_link_for_secret(secret: str) -> Optional[str]:
         domain_hex = str(domain).encode().hex()
         return f"tg://proxy?server={domain}&port={port}&secret=ee{secret}{domain_hex}"
 
-    code, stdout, _ = await sh("curl", "-s", "-4", "--max-time", "5", "https://api.ipify.org")
-    server = stdout.strip() if code == 0 and stdout.strip() else "0.0.0.0"
+    server = server_ip if server_ip else await resolve_public_ipv4()
     # Домен маскировки берём из config.json, а если там пусто — из конфига
     # ядра ([censorship] tls_domain): ядро всегда работает в fake-TLS, и «голая»
     # ссылка без ee-префикса к нему не подключается. Пустой mask_host в
@@ -3613,19 +4359,26 @@ async def cb_menu_share(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     qr_file = None
     code, _, _ = await sh("which", "qrencode")
     if code == 0:
-        qr_path = "/tmp/proxy_qr.png"
+        tmp_qr = tempfile.NamedTemporaryFile(prefix="gt_proxy_qr_", suffix=".png", delete=False)
+        qr_path = tmp_qr.name
+        tmp_qr.close()
         # Здесь имени ключа нет — это общая ссылка прокси, поэтому подписываем
         # тем, что отличает её от чужой: адресом сервера из самой ссылки.
         code, _, _ = await sh("qrencode", "-s", "8", "-o", qr_path, link)
-        try:
-            from urllib.parse import urlparse, parse_qs
-            _srv = (parse_qs(urlparse(link.replace("tg://", "https://tg/")).query)
-                    .get("server") or [""])[0]
-        except Exception:
-            _srv = ""
-        qr_add_label(qr_path, _srv)
         if code == 0 and os.path.exists(qr_path):
+            try:
+                from urllib.parse import urlparse, parse_qs
+                _srv = (parse_qs(urlparse(link.replace("tg://", "https://tg/")).query)
+                        .get("server") or [""])[0]
+            except Exception:
+                _srv = ""
+            await asyncio.to_thread(qr_add_label, qr_path, _srv)
             qr_file = qr_path
+        else:
+            try:
+                os.remove(qr_path)
+            except OSError:
+                pass
 
     if qr_file:
         try:
@@ -3639,8 +4392,12 @@ async def cb_menu_share(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 )
         except Exception as e:
             logger.error(f"Failed to send QR code: {e}")
-            await safe_edit_message(query,
+            await safe_edit_message(
+                query,
                 f"<b>🔗 Proxy Link</b>\n\n<code>{html.escape(link)}</code>",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="menu_main")]]
+                ),
                 parse_mode="HTML",
             )
         finally:
@@ -3670,13 +4427,21 @@ async def cb_menu_share(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 # callback уходит короткий hex-токен, разделитель "~" вне алфавита имён,
 # а имя всегда сверяется с реальным списком ключей.
 _USER_CB_KEYS: Dict[str, str] = {}
+_USER_CB_KEYS_MAX = 2048
+
+
+def _store_user_cb_key(token: str, name: str) -> None:
+    if token not in _USER_CB_KEYS:
+        while len(_USER_CB_KEYS) >= _USER_CB_KEYS_MAX:
+            _USER_CB_KEYS.pop(next(iter(_USER_CB_KEYS)))
+    _USER_CB_KEYS[token] = name
 
 
 def user_cb_key(name: str) -> str:
     """Короткий стабильный токен имени для callback_data (лимит 64 байта)."""
     name = str(name)
     token = hashlib.sha1(name.encode("utf-8")).hexdigest()[:12]
-    _USER_CB_KEYS[token] = name
+    _store_user_cb_key(token, name)
     return token
 
 
@@ -3690,7 +4455,7 @@ def resolve_user_cb_key(token: str, records: Optional[Dict[str, Any]] = None) ->
         return cached
     for candidate in records:
         if hashlib.sha1(str(candidate).encode("utf-8")).hexdigest()[:12] == token:
-            _USER_CB_KEYS[token] = str(candidate)
+            _store_user_cb_key(token, str(candidate))
             return str(candidate)
     return ""
 
@@ -3823,9 +4588,9 @@ EXPORT_ALBUM_SIZE = 10        # жёсткий предел Telegram на мед
 
 async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    await query.answer()
     user_id = _uid(update)
     if not await require_auth(update, context):
+        await query.answer(_t(user_id, "access_denied_short"), show_alert=True)
         return
 
     users = load_user_records()
@@ -3833,6 +4598,7 @@ async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not names:
         await query.answer(_t(user_id, "users_empty"), show_alert=True)
         return
+    await query.answer()
 
     await safe_edit_message(
         query,
@@ -3844,11 +4610,17 @@ async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
     # ── 1. текстовый список ──────────────────────────────────────────────────
+    # В Lite-режиме узнаём публичный IPv4 ОДИН раз до цикла, а не N раз подряд.
+    cfg = load_json(GOTELEGRAM_CONFIG) or {}
+    lite_server_ip: Optional[str] = None
+    if not (cfg.get("mode", "lite") == "pro" and cfg.get("domain")):
+        lite_server_ip = await resolve_public_ipv4()
+
     lines, pairs = [], []
     for name in names:
         rec = users.get(name) or {}
         secret = str(rec.get("secret", ""))
-        link = await get_proxy_link_for_secret(secret) or ""
+        link = await get_proxy_link_for_secret(secret, server_ip=lite_server_ip) or ""
         state = "on" if rec.get("enabled") else "off"
         lines.append(f"{name}\t{state}\t{secret}\t{link}")
         if link:
@@ -3873,17 +4645,16 @@ async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     capped = pairs[:EXPORT_QR_LIMIT]
-    media, tmp_files = [], []
-    try:
-        for name, link in capped:
-            qr_file = f"/tmp/gt_export_{hashlib.sha256(name.encode()).hexdigest()[:10]}.png"
+    media = []
+    with tempfile.TemporaryDirectory(prefix="gt_export_qr_") as qr_tmp_dir:
+        for idx, (name, link) in enumerate(capped):
+            qr_file = os.path.join(qr_tmp_dir, f"qr_{idx}_{hashlib.sha256(name.encode()).hexdigest()[:10]}.png")
             # -s 8: крупнее умолчания (3), иначе подпись рядом с мелким QR
             # выглядит несоразмерно, да и сканируется он хуже с экрана.
             rc, _, _ = await sh("qrencode", "-s", "8", "-o", qr_file, link)
             if rc != 0 or not os.path.exists(qr_file):
                 continue
-            qr_add_label(qr_file, name)
-            tmp_files.append(qr_file)
+            await asyncio.to_thread(qr_add_label, qr_file, name)
             media.append((name, qr_file))
 
         for i in range(0, len(media), EXPORT_ALBUM_SIZE):
@@ -3896,12 +4667,6 @@ async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await query.message.reply_media_group(media=group)
             except Exception as exc:
                 logger.warning("export album: %s", exc)
-    finally:
-        for f in tmp_files:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
 
     if len(pairs) > EXPORT_QR_LIMIT:
         # Явно говорим, сколько НЕ нарисовано: молчание тут читается как потеря ключей.
@@ -3929,7 +4694,7 @@ async def cb_menu_users(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             for name in shown
         )
         if len(names) > len(shown):
-            user_lines += f"\n<i>… {len(names)} всего</i>"
+            user_lines += f"\n<i>{html.escape(_tf(user_id, 'users_total_more', len(names)))}</i>"
     else:
         user_lines = "<i>" + _t(user_id, "users_empty") + "</i>"
 
@@ -3994,7 +4759,7 @@ async def _user_detail_text(
         details = "\n<i>" + _t(user_id, "user_api_unavailable") + "</i>"
     else:
         details = "\n<i>" + _t(user_id, "user_disabled_note") + "</i>"
-    details += user_traffic_history_summary(name, user_id)
+    details += await asyncio.to_thread(user_traffic_history_summary, name, user_id)
 
     link_line = html.escape(link) if link else _t(user_id, "user_link_unavailable")
     web = get_web_link_for_secret(secret)
@@ -4104,14 +4869,24 @@ async def cb_user_qr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
-    qr_file = f"/tmp/gotelegram_user_qr_{hashlib.sha256(name.encode()).hexdigest()[:10]}.png"
+    qr_file = None
     code, _, _ = await sh("which", "qrencode")
     if code == 0:
+        tmp_qr = tempfile.NamedTemporaryFile(prefix="gt_user_qr_", suffix=".png", delete=False)
+        qr_path = tmp_qr.name
+        tmp_qr.close()
         # -s 8 и подпись именем — как в экспорте: одиночный QR тоже сохраняют
         # и пересылают, а подпись сообщения при этом теряется.
-        code, _, _ = await sh("qrencode", "-s", "8", "-o", qr_file, link)
-        qr_add_label(qr_file, name)
-    if code == 0 and os.path.exists(qr_file):
+        code, _, _ = await sh("qrencode", "-s", "8", "-o", qr_path, link)
+        if code == 0 and os.path.exists(qr_path):
+            await asyncio.to_thread(qr_add_label, qr_path, name)
+            qr_file = qr_path
+        else:
+            try:
+                os.remove(qr_path)
+            except OSError:
+                pass
+    if qr_file:
         try:
             with open(qr_file, "rb") as f:
                 await query.message.reply_photo(
@@ -4161,22 +4936,25 @@ async def cb_user_ip_limit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def set_user_ip_limit_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, raw_value: str, name: str) -> bool:
     """True — обработали (ожидание снять), False — ждём корректный ввод ещё раз."""
+    if update.effective_user is None:
+        return True
     user_id = update.effective_user.id
     try:
-        limit = normalize_max_unique_ips(raw_value.strip())
+        limit = normalize_max_unique_ips(raw_value.strip(), user_id=user_id)
     except ValueError as exc:
         await update.message.reply_text(f"❌ {html.escape(str(exc))}", parse_mode="HTML")
         return False
     # Никаких await к Telegram под межпроцессным локом — только работа с файлами.
+    limit_changed = False
     try:
         async with FileLock(USER_LOCK_FILE):
             # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
             mark = await telemt_reload_mark()
-            records = load_user_records()
+            records = load_user_records(strict=True)
             if name not in records:
                 saved = None
             else:
-                limits = load_user_max_unique_ips()
+                limits = load_user_max_unique_ips(strict=True)
                 # тот же лимит — конфиг не трогаем: ядру нечего применять
                 limit_changed = limits.get(name, 0) != limit
                 if limit > 0:
@@ -4187,6 +4965,10 @@ async def set_user_ip_limit_from_text(update: Update, context: ContextTypes.DEFA
     except FileLockTimeout:
         await update.message.reply_text(_t(user_id, "user_config_busy"))
         return False          # конфиг занят — пусть повторит ввод
+    except TomlLoadError as exc:
+        logger.error("set_user_ip_limit_from_text: %s", exc)
+        await update.message.reply_text(_t(user_id, "user_toml_parse_failed"))
+        return True
     if saved is None:
         await update.message.reply_text("❌ " + _t(user_id, "user_not_found"))
         return True           # ключа нет — повторный ввод не поможет
@@ -4242,13 +5024,14 @@ async def cb_user_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await query.answer(_t(user_id, "user_toggle_main"), show_alert=True)
         return
     await query.answer()
+    back = InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_users")]])
     try:
         async with FileLock(USER_LOCK_FILE):
             # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
             mark = await telemt_reload_mark()
-            active = load_telemt_users()
+            active = load_telemt_users(strict=True)
             disabled = load_disabled_users()
-            records = load_user_records()
+            records = load_user_records(strict=True)
             record = records.get(name)
             changed = False
             if not record:
@@ -4267,16 +5050,32 @@ async def cb_user_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     if enabled:
                         disabled.pop(name, None)
                         active[name] = secret
-                        saved = save_telemt_users(active) and save_disabled_users(disabled)
+                        if not save_telemt_users(active):
+                            saved = False
+                        elif not save_disabled_users(disabled):
+                            active.pop(name, None)
+                            save_telemt_users(active)
+                            saved = False
+                        else:
+                            saved = True
                     else:
                         active.pop(name, None)
                         disabled[name] = secret
-                        saved = save_disabled_users(disabled) and save_telemt_users(active)
+                        if not save_disabled_users(disabled):
+                            saved = False
+                        elif not save_telemt_users(active):
+                            disabled.pop(name, None)
+                            save_disabled_users(disabled)
+                            saved = False
+                        else:
+                            saved = True
     except FileLockTimeout:
-        await safe_edit_message(query, _t(user_id, "user_config_busy"))
+        await safe_edit_message(query, _t(user_id, "user_config_busy"), reply_markup=back)
         return
-    # Без клавиатуры экран становился тупиком — выйти можно было только /start.
-    back = InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_users")]])
+    except TomlLoadError as exc:
+        logger.error("cb_user_toggle: %s", exc)
+        await safe_edit_message(query, _t(user_id, "user_toml_parse_failed"), reply_markup=back)
+        return
     if saved is None:
         await safe_edit_message(query, "❌ " + _t(user_id, "user_not_found"), reply_markup=back)
         return
@@ -4330,32 +5129,54 @@ async def cb_user_delete_confirm(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer(_t(user_id, "user_del_main"), show_alert=True)
         return
     await query.answer()
+    back = InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_users")]])
     try:
         async with FileLock(USER_LOCK_FILE):
             # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
             mark = await telemt_reload_mark()
-            active = load_telemt_users()
+            active = load_telemt_users(strict=True)
             disabled = load_disabled_users()
-            records = load_user_records()
+            records = load_user_records(strict=True)
             was_active = name in active
+            was_disabled = name in disabled
             had_limit = False
+            telemt_written = False
             if name == "main" or name not in records:
                 saved = None
             else:
                 active.pop(name, None)
                 disabled.pop(name, None)
-                limits = load_user_max_unique_ips()
+                limits = load_user_max_unique_ips(strict=True)
                 had_limit = limits.pop(name, None) is not None
-                saved = save_telemt_users(active) and save_disabled_users(disabled) and save_user_max_unique_ips(limits)
+                saved = True
+                if was_active and had_limit:
+                    saved = save_telemt_users_and_limits(active, limits)
+                    telemt_written = saved
+                elif was_active:
+                    saved = save_telemt_users(active)
+                    telemt_written = saved
+                elif had_limit:
+                    saved = save_user_max_unique_ips(limits)
+                    telemt_written = saved
+                if saved and was_disabled:
+                    saved = save_disabled_users(disabled)
     except FileLockTimeout:
-        await safe_edit_message(query, _t(user_id, "user_config_busy"),
-                                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_users")]]))
+        await safe_edit_message(query, _t(user_id, "user_config_busy"), reply_markup=back)
+        return
+    except TomlLoadError as exc:
+        logger.error("cb_user_delete_confirm: %s", exc)
+        await safe_edit_message(query, _t(user_id, "user_toml_parse_failed"), reply_markup=back)
         return
     if saved is None:
-        await safe_edit_message(query, "❌ " + _t(user_id, "user_not_found"))
+        await safe_edit_message(query, "❌ " + _t(user_id, "user_not_found"), reply_markup=back)
         return
     if not saved:
-        await safe_edit_message(query, _t(user_id, "user_save_failed"))
+        if telemt_written:
+            if was_active:
+                await refresh_telemt_after_user_change("revoke", before=mark)
+            elif had_limit:
+                await refresh_telemt_after_user_change("limit", before=mark)
+        await safe_edit_message(query, _t(user_id, "user_save_failed"), reply_markup=back)
         return
     # ключ из disabled_users.json ядру не известен — отзывать в нём нечего,
     # а без него и без лимита конфиг ядра не изменился вовсе
@@ -4366,13 +5187,15 @@ async def cb_user_delete_confirm(update: Update, context: ContextTypes.DEFAULT_T
     await safe_edit_message(
         query,
         _tf(user_id, "user_deleted", html.escape(name)),
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_users")]]),
+        reply_markup=back,
         parse_mode="HTML",
     )
 
 
 async def create_user_from_text(update: Update, context: ContextTypes.DEFAULT_TYPE, name: str) -> bool:
     """True — обработали (ожидание снять), False — ждём корректный ввод ещё раз."""
+    if update.effective_user is None:
+        return True
     user_id = update.effective_user.id
     if not _USER_NAME_RE.match(name):
         await update.message.reply_text(_t(user_id, "user_add_bad_name"))
@@ -4381,18 +5204,22 @@ async def create_user_from_text(update: Update, context: ContextTypes.DEFAULT_TY
         async with FileLock(USER_LOCK_FILE):
             # снимок счётчика перезагрузок ядра ДО записи — им подтверждается применение
             mark = await telemt_reload_mark()
-            records = load_user_records()
+            records = load_user_records(strict=True)
             if name in records:
                 saved = None
                 secret = ""
             else:
-                users = load_telemt_users()
+                users = load_telemt_users(strict=True)
                 secret = hashlib.sha256(f"{name}:{time.time()}:{os.urandom(16).hex()}".encode()).hexdigest()[:32]
                 users[name] = secret
                 saved = save_telemt_users(users)
     except FileLockTimeout:
         await update.message.reply_text(_t(user_id, "user_config_busy"))
         return False
+    except TomlLoadError as exc:
+        logger.error("create_user_from_text: %s", exc)
+        await update.message.reply_text(_t(user_id, "user_toml_parse_failed"))
+        return True
     if saved is None:
         await update.message.reply_text(_t(user_id, "user_exists"))
         return False
@@ -4441,6 +5268,24 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     pre = await run_bot_action("preset-status")
     qua = await run_bot_action("quality")
 
+    if fix.get("status") != "ok" or pre.get("status") != "ok":
+        err_msg = (
+            (fix.get("message") if fix.get("status") != "ok" else "")
+            or (pre.get("message") if pre.get("status") != "ok" else "")
+            or _t(user_id, "status_failed")
+        )
+        rows_err = [[
+            InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_antidpi"),
+            InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_main"),
+        ]]
+        await safe_edit_message(
+            query,
+            f"<b>{_t(user_id, 'adpi_title')}</b>\n\n⚠️ {html.escape(str(err_msg))}",
+            reply_markup=InlineKeyboardMarkup(rows_err),
+            parse_mode="HTML",
+        )
+        return
+
     ver = str(fix.get("version") or "")
     limited = bool(fix.get("limited"))
     on = str(fix.get("state")) == "on"
@@ -4452,14 +5297,23 @@ async def _render_antidpi_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     elif on and ver in ("v3", "v2"):
         cur = _t(user_id, "adpi_v3_lim" if limited else "adpi_v3_free")
         sel = "v3lim" if limited else "v3free"
+    elif str(fix.get("configured") or "") == "v4":
+        cur = f"{_t(user_id, 'adpi_v4')} — ⚠️ {_t(user_id, 'adpi_v4_state_err')}"
+        sel = ""
     else:
         pid = str(pre.get("current", "4"))
         cur = _t(user_id, {"1": "adpi_p1", "2": "adpi_p2"}.get(pid, "adpi_p4"))
         sel = "p" + pid
 
+    qua_ok = qua.get("status") == "ok"
     losses = " · ".join(
-        f"{lbl} {qua.get(k, '-')}%" if str(qua.get(k, "-")) not in ("-", "None") else f"{lbl} —"
-        for lbl, k in (("1м", "loss_1m"), ("5м", "loss_5m"), ("1ч", "loss_1h"), ("1д", "loss_1d"))
+        f"{lbl} {qua.get(k, '-')}%" if (qua_ok and str(qua.get(k, "-")) not in ("-", "None", "")) else f"{lbl} —"
+        for lbl, k in (
+            (_t(user_id, "adpi_w1m"), "loss_1m"),
+            (_t(user_id, "adpi_w5m"), "loss_5m"),
+            (_t(user_id, "edge_w1h"), "loss_1h"),
+            (_t(user_id, "edge_w1d"), "loss_1d"),
+        )
     )
 
     def mark(key: str, label: str) -> str:
@@ -4490,11 +5344,28 @@ async def _render_adpi_v4_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     user_id = _uid(update)
     fix = await run_bot_action("mekofix-status")
+    if fix.get("status") != "ok":
+        rows_err = [[
+            InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_adpi_v4"),
+            InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="menu_antidpi"),
+        ]]
+        await safe_edit_message(
+            query,
+            f"<b>{_t(user_id, 'adpi_v4_title')}</b>\n\n⚠️ {html.escape(str(fix.get('message') or _t(user_id, 'status_failed')))}",
+            reply_markup=InlineKeyboardMarkup(rows_err),
+            parse_mode="HTML",
+        )
+        return
     v4_on = bool(fix.get("v4"))
     prof = str(fix.get("v4_profile") or "v3")
     ios = str(fix.get("v4_ios") or "split")
     ofrag = str(fix.get("v4_other_fragment") or "on")
-    st_lbl = _t(user_id, "adpi_v4_state_on" if v4_on else "adpi_v4_state_off")
+    if v4_on:
+        st_lbl = _t(user_id, "adpi_v4_state_on")
+    elif str(fix.get("configured") or "") == "v4" or bool(fix.get("v4_installed")):
+        st_lbl = f"⚠️ {_t(user_id, 'adpi_v4_state_err')}"
+    else:
+        st_lbl = _t(user_id, "adpi_v4_state_off")
 
     def pm(active: bool, label: str) -> str:
         return ("✅ " if active else "") + label
@@ -4507,7 +5378,7 @@ async def _render_adpi_v4_menu(update: Update, context: ContextTypes.DEFAULT_TYP
         f"{_t(user_id, 'adpi_now')}: <b>{html.escape(st_lbl)}</b>\n"
         f"{_t(user_id, 'adpi_v4_prof')}: <code>{html.escape(prof)}</code> · "
         f"{_t(user_id, 'adpi_v4_ios')}: <code>{html.escape(ios)}</code>{ofrag_note}\n\n"
-        f"<i>{_t(user_id, 'adpi_v4_hint')}</i>"
+        f"<i>{html.escape(_t(user_id, 'adpi_v4_hint'))}</i>"
     )
     rows = [
         [InlineKeyboardButton(pm(prof == "v3", _t(user_id, "adpi_v4_p3")), callback_data="adpi_v4_set~prof:v3")],
@@ -4544,8 +5415,8 @@ async def cb_adpi_v4_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await query.answer(_t(user_id, "adpi_applying"))
     if await _action_busy(query, user_id):
         return
-    await safe_edit_message(query, "⏳ " + _t(user_id, "adpi_applying"))
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, "⏳ " + _t(user_id, "adpi_applying"))
         if kind == "prof":
             r = await run_bot_action("v4-config", timeout=180, profile=val)
         elif kind == "ios":
@@ -4588,9 +5459,9 @@ async def cb_antidpi_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await query.answer(_t(user_id, "adpi_applying"))
     if await _action_busy(query, user_id):
         return
-    # прогресс правкой сообщения: тост живёт секунды, а применение V4 — минуты
-    await safe_edit_message(query, "⏳ " + _t(user_id, "adpi_applying"))
     async with _BOT_ACTION_LOCK:
+        # прогресс правкой сообщения: тост живёт секунды, а применение V4 — минуты
+        await safe_edit_message(query, "⏳ " + _t(user_id, "adpi_applying"))
         if choice == "v3free":
             r = await run_bot_action("mekofix-apply", timeout=180, version="v3", limited="0")
         elif choice == "v3lim":
@@ -4598,9 +5469,12 @@ async def cb_antidpi_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         elif choice == "v4":
             r = await run_bot_action("mekofix-apply", timeout=300, version="v4")
         elif choice.startswith("p"):
-            # снять внешний фикс, иначе останется от прошлого выбора
-            await run_bot_action("mekofix-off", timeout=120)
-            r = await run_bot_action("preset-apply", timeout=180, preset=choice[1:])
+            # снять внешний фикс; если снятие упало — прерываем и сообщаем админу
+            r_off = await run_bot_action("mekofix-off", timeout=120)
+            if r_off.get("status") != "ok":
+                r = r_off
+            else:
+                r = await run_bot_action("preset-apply", timeout=180, preset=choice[1:])
         else:
             r = {"status": "error", "message": "unknown choice"}
     ok = r.get("status") == "ok"
@@ -4647,6 +5521,7 @@ async def cb_menu_logs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     """Show recent logs."""
     query = update.callback_query
     await query.answer()
+    user_id = _uid(update)
 
     code, stdout, _ = await sh(
         "journalctl", "-u", TELEMT_SERVICE, "-n", "30", "--no-pager"
@@ -4654,14 +5529,14 @@ async def cb_menu_logs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     if code == 0:
         log_text = stdout[-1000:] if len(stdout) > 1000 else stdout
-        text = f"<b>📋 Recent Logs</b>\n\n<pre>{html.escape(log_text)}</pre>"
+        text = f"<b>{_t(user_id, 'logs_title')}</b>\n\n<pre>{html.escape(log_text)}</pre>"
     else:
-        text = "❌ Failed to retrieve logs"
+        text = "❌ " + _t(user_id, "logs_failed")
 
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="sec_state")]]
+        [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sec_state")]]
     )
-    await safe_edit_message(query,text, reply_markup=keyboard, parse_mode="HTML")
+    await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
 
 
 # ============================================================================
@@ -4810,33 +5685,82 @@ async def set_full_backup_schedule(frequency: str) -> Tuple[bool, str]:
 # время запуска мало, поэтому дополнительно защищаемся отметкой времени.
 _LAST_RESTORE_LAUNCH = 0.0
 RESTORE_COOLDOWN_SECONDS = 300.0
+BACKUP_RESTORE_LOG = os.getenv("GOTELEGRAM_BACKUP_RESTORE_LOG", "/var/log/gotelegram-restore.log")
 
 
 async def launch_full_restore(backup_path: str) -> None:
     global _LAST_RESTORE_LAUNCH
     quoted_path = shlex.quote(backup_path)
+    quoted_lock = shlex.quote(USER_LOCK_FILE)
+    quoted_lock_dir = shlex.quote(os.path.dirname(USER_LOCK_FILE) or "/run/gotelegram")
+    quoted_log = shlex.quote(BACKUP_RESTORE_LOG)
+    quoted_log_dir = shlex.quote(os.path.dirname(BACKUP_RESTORE_LOG) or "/var/log")
     script = (
         "sleep 1; "
+        f"mkdir -p {quoted_lock_dir}; "
+        f"exec 9>{quoted_lock}; "
+        "flock 9; "
+        "export GT_CONFIG_LOCK_HELD=1; "
         "source /opt/gotelegram/lib/common.sh; "
         "source /opt/gotelegram/lib/i18n.sh; "
         "source /opt/gotelegram/lib/telemt.sh; "
+        "[ -f /opt/gotelegram/lib/telemt_config.sh ] && source /opt/gotelegram/lib/telemt_config.sh; "
         "source /opt/gotelegram/lib/website.sh; "
+        "[ -f /opt/gotelegram/lib/shared443.sh ] && source /opt/gotelegram/lib/shared443.sh; "
         "source /opt/gotelegram/lib/backup.sh; "
         "load_language \"$(detect_language 2>/dev/null || echo en)\"; "
         "create_backup \"\" >/dev/null 2>&1 || true; "
         f"restore_backup {quoted_path} \"\" yes; "
         "cleanup_old_backups 30"
     )
+    shell_cmd = f"mkdir -p {quoted_log_dir}; {{ {script}; }} >> {quoted_log} 2>&1"
+    try:
+        log_parent = os.path.dirname(BACKUP_RESTORE_LOG)
+        if log_parent:
+            os.makedirs(log_parent, exist_ok=True)
+        ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with open(BACKUP_RESTORE_LOG, "ab") as log_fh:
+            log_fh.write(f"\n[{ts}] restore requested for {os.path.basename(backup_path)}\n".encode("utf-8"))
+    except OSError:
+        pass
     _LAST_RESTORE_LAUNCH = time.monotonic()
-    await asyncio.create_subprocess_exec(
-        "bash",
-        "-lc",
-        script,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    # Detach into its own transient systemd unit so `systemctl restart gotelegram-bot`
+    # inside restore_backup does not kill the restore script mid-flight via KillMode=control-group.
+    systemd_run = shutil.which("systemd-run")
+    launched = False
+    if systemd_run:
+        unit_name = f"gotelegram-restore-{secrets.token_hex(4)}"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                systemd_run,
+                "--quiet",
+                "--no-block",
+                "--collect",
+                f"--unit={unit_name}",
+                "--",
+                "bash",
+                "-lc",
+                shell_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            rc = await asyncio.wait_for(proc.wait(), timeout=10)
+            launched = (rc == 0)
+        except Exception as exc:
+            logger.warning("systemd-run launch failed, falling back to detached bash: %s", exc)
+    if not launched:
+        await asyncio.create_subprocess_exec(
+            "bash",
+            "-lc",
+            shell_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
 
 
 def restore_recently_launched() -> bool:
@@ -4846,11 +5770,34 @@ def restore_recently_launched() -> bool:
     )
 
 
+def _backup_cb_key(backup_name: str) -> str:
+    """Deterministic short hash token for backup archive callback_data."""
+    return hashlib.sha1(str(backup_name).encode("utf-8")).hexdigest()[:12]
+
+
+def _resolve_backup_cb_key(token: str) -> Optional[str]:
+    """Resolve a 12-hex backup callback token against actual files in BACKUP_DIR."""
+    token = str(token or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{12}", token):
+        return None
+    try:
+        entries = os.listdir(BACKUP_DIR)
+    except OSError:
+        return None
+    for name in entries:
+        if not name.endswith((".tar.gz", ".tar.gz.enc")) or name.endswith(".sha256"):
+            continue
+        if _backup_cb_key(name) == token:
+            return name
+    return None
+
+
 async def cb_menu_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Backup menu."""
     query = update.callback_query
     await query.answer()
     user_id = _uid(update)
+    total_backups = count_backups()
     backups = list_backup_names()
     schedule = backup_schedule_state()
     frequency = schedule["frequency"]
@@ -4868,7 +5815,7 @@ async def cb_menu_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         ],
     ]
 
-    if backups:
+    if total_backups > 0 or backups:
         buttons.append([InlineKeyboardButton(_t(user_id, "backup_btn_list"), callback_data="backup_list")])
         buttons.append([InlineKeyboardButton(_t(user_id, "backup_btn_restore"), callback_data="menu_restore")])
 
@@ -4876,7 +5823,7 @@ async def cb_menu_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     text = (
         f"<b>{_t(user_id, 'backup_title')}</b>\n\n"
-        f"{_tf(user_id, 'backup_files_count', len(backups))}\n"
+        f"{_tf(user_id, 'backup_files_count', total_backups)}\n"
         f"{_tf(user_id, 'backup_schedule_line', freq_label)}\n\n"
         f"{_t(user_id, 'backup_contents')}"
     )
@@ -4892,9 +5839,8 @@ async def cb_backup_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if await _action_busy(query, user_id):
         return
 
-    await safe_edit_message(query, _t(user_id, "backup_creating"))
-
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, _t(user_id, "backup_creating"))
         ok, message = await run_full_backup()
 
     if ok:
@@ -4915,9 +5861,9 @@ async def cb_backup_schedule_set(update: Update, context: ContextTypes.DEFAULT_T
     if await _action_busy(query, user_id):
         return
     frequency = query.data.removeprefix("backup_schedule_")
-    await safe_edit_message(query, _t(user_id, "backup_schedule_saving"))
 
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, _t(user_id, "backup_schedule_saving"))
         ok, message = await set_full_backup_schedule(frequency)
 
     if ok:
@@ -4974,18 +5920,17 @@ async def cb_menu_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     else:
         text = f"{_t(user_id, 'backup_restore_title')}\n\n{_t(user_id, 'restore_pick')}"
         buttons = []
-        for i, backup in enumerate(backups[:10]):
+        for backup in backups[:10]:
+            token = _backup_cb_key(backup)
             buttons.append(
                 [
                     InlineKeyboardButton(
-                        backup, callback_data=f"restore_idx_{i}"
+                        backup, callback_data=f"restore_idx_{token}"
                     )
                 ]
             )
         buttons.append([InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sec_service")])
         keyboard = InlineKeyboardMarkup(buttons)
-        # Store backup list in user_data for retrieval
-        context.user_data["backup_list"] = backups[:10]
 
     await safe_edit_message(query, text, reply_markup=keyboard)
 
@@ -4996,23 +5941,18 @@ async def cb_restore_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     data = query.data
     user_id = _uid(update)
 
-    try:
-        if data.startswith("restore_yes_"):
-            idx = int(data.removeprefix("restore_yes_"))
-            confirmed = True
-        else:
-            idx = int(data.removeprefix("restore_idx_"))
-            confirmed = False
-    except ValueError:
-        await query.answer("Invalid backup selection", show_alert=True)
-        return
+    if data.startswith("restore_yes_"):
+        token = data.removeprefix("restore_yes_")
+        confirmed = True
+    else:
+        token = data.removeprefix("restore_idx_")
+        confirmed = False
 
-    backup_list = context.user_data.get("backup_list", [])
-    if idx < 0 or idx >= len(backup_list):
+    backup_name = _resolve_backup_cb_key(token)
+    if not backup_name:
         await query.answer(_t(user_id, "restore_file_missing"), show_alert=True)
         return
 
-    backup_name = backup_list[idx]
     await query.answer()
 
     back_keyboard = InlineKeyboardMarkup(
@@ -5042,7 +5982,7 @@ async def cb_restore_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return
         text = _tf(user_id, "restore_confirm_fmt", html.escape(backup_name))
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(_t(user_id, "restore_btn_yes"), callback_data=f"restore_yes_{idx}")],
+            [InlineKeyboardButton(_t(user_id, "restore_btn_yes"), callback_data=f"restore_yes_{token}")],
             [InlineKeyboardButton(_t(user_id, "btn_cancel"), callback_data="menu_restore")],
         ])
         await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
@@ -5077,8 +6017,13 @@ async def cb_menu_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """Update telemt by re-running the install script's update logic."""
     query = update.callback_query
     await query.answer()
+    user_id = _uid(update)
 
-    await safe_edit_message(query, f"<b>{_t(_uid(update), 'update_title')}</b>\n\n⏳ Checking for telemt updates...")
+    await safe_edit_message(
+        query,
+        f"<b>{_t(user_id, 'update_title')}</b>\n\n{_t(user_id, 'update_checking')}",
+        parse_mode="HTML",
+    )
 
     current = await get_telemt_version()
 
@@ -5089,7 +6034,7 @@ async def cb_menu_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
     if code != 0 or not stdout.strip():
-        text = "❌ Failed to check for updates"
+        text = _t(user_id, "update_check_fail")
     else:
         try:
             release = json.loads(stdout)
@@ -5097,21 +6042,21 @@ async def cb_menu_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             # рейт-лимит GitHub отвечает JSON-ом без tag_name: это «не удалось
             # проверить», а не «доступно обновление до unknown»
             if not latest:
-                text = "❌ Failed to check for updates"
+                text = _t(user_id, "update_check_fail")
             elif latest.lstrip("v") == current.lstrip("v"):
-                text = f"✅ telemt is already up to date ({html.escape(current)})"
+                text = _tf(user_id, "update_up_to_date", html.escape(current))
             else:
                 text = (
-                    f"ℹ️ Update available: {html.escape(current)} → {html.escape(latest)}\n\n"
-                    f"{_t(_uid(update), 'update_via_cli')}"
+                    f"{_tf(user_id, 'update_available', html.escape(current), html.escape(latest))}\n\n"
+                    f"{_t(user_id, 'update_via_cli')}"
                 )
         except json.JSONDecodeError:
-            text = "❌ Failed to parse release info"
+            text = _t(user_id, "update_parse_fail")
 
     keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton(_t(_uid(update), "btn_back"), callback_data="sec_service")]]
+        [[InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sec_service")]]
     )
-    await safe_edit_message(query,text, reply_markup=keyboard, parse_mode="HTML")
+    await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
 
 
 async def cb_menu_change(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5133,17 +6078,13 @@ async def cb_menu_change(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def cb_change_lite(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Switch to lite mode — show domain selection."""
-    query = update.callback_query
-    await query.answer()
-    # Reuse the lite mode domain selection flow
+    # Reuse the lite mode domain selection flow (it calls query.answer() once)
     await cb_install_mode_lite(update, context)
 
 
 async def cb_change_pro(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Switch to pro mode — show template categories."""
-    query = update.callback_query
-    await query.answer()
-    # Reuse the pro mode template selection flow
+    # Reuse the pro mode template selection flow (it calls query.answer() once)
     await cb_install_mode_pro(update, context)
 
 
@@ -5155,9 +6096,8 @@ async def cb_install_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if await _action_busy(query, user_id):
         return
 
-    await safe_edit_message(query,"⏳ Migrating from v1...")
-
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, "⏳ Migrating from v1...")
         # Stop old mtg container
         code, _, stderr = await sh("docker", "stop", "mtproto-proxy", timeout=30)
         if code != 0:
@@ -5172,7 +6112,7 @@ async def cb_install_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "Now select installation mode for v2:"
     )
     keyboard = get_install_mode_menu(_uid(update))
-    await safe_edit_message(query,text, reply_markup=keyboard, parse_mode="HTML")
+    await safe_edit_message(query, text, reply_markup=keyboard, parse_mode="HTML")
 
 
 # ============================================================================
@@ -5225,9 +6165,8 @@ async def cb_ssl_renew(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if await _action_busy(query, user_id):
         return
 
-    await safe_edit_message(query, _t(user_id, "ssl_renew_progress"))
-
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, _t(user_id, "ssl_renew_progress"))
         code, stdout, stderr = await sh("certbot", "renew", timeout=300)
 
     if code == 0:
@@ -5285,10 +6224,23 @@ async def _render_miniapp_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     user_id = _uid(update)
     st = await run_bot_action("miniapp-status", timeout=40)
+    lines = [f"<b>{_t(user_id, 'ma_title')}</b>", ""]
+    if st.get("status") != "ok":
+        lines.append("⚠️ " + html.escape(str(st.get("message") or _t(user_id, "status_failed"))))
+        if note:
+            lines += ["", html.escape(note)]
+        rows_err = [
+            [InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="menu_miniapp")],
+            [InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="sub_panel")],
+        ]
+        await safe_edit_message(query, "\n".join(lines),
+                                reply_markup=InlineKeyboardMarkup(rows_err),
+                                parse_mode="HTML", disable_web_page_preview=True)
+        return
+
     url = str(st.get("url") or "").strip()
     blocker = str(st.get("blocker") or "").strip()
 
-    lines = [f"<b>{_t(user_id, 'ma_title')}</b>", ""]
     if url:
         # Адрес — главное на экране, поэтому он идёт сразу под состоянием и
         # <code>: так его можно взять одним касанием, не выделяя руками.
@@ -5302,9 +6254,9 @@ async def _render_miniapp_menu(update: Update, context: ContextTypes.DEFAULT_TYP
     if blocker:
         # Причину показываем сразу, а не после нажатия: иначе кнопка выглядит
         # сломанной, хотя не хватает Pro-режима или установленного бота.
-        lines += ["", "⚠️ " + _t(user_id, f"ma_{blocker}")]
+        lines += ["", "⚠️ " + html.escape(_t(user_id, f"ma_{blocker}", default=blocker))]
     if note:
-        lines += ["", note]
+        lines += ["", html.escape(note)]
 
     rows = []
     if url:
@@ -5354,8 +6306,8 @@ async def cb_miniapp_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await query.answer(_t(user_id, "ma_applying"))
     if await _action_busy(query, user_id):
         return
-    await safe_edit_message(query, "⏳ " + _t(user_id, "ma_applying"))
     async with _BOT_ACTION_LOCK:
+        await safe_edit_message(query, "⏳ " + _t(user_id, "ma_applying"))
         r = await run_bot_action(f"miniapp-{what}", timeout=180)
     # Кнопка меню Telegram зависит от состояния мини-аппа. Раньше её обновлял
     # перезапуск бота; изнутри бота так нельзя — переставляем сами.
@@ -5508,10 +6460,13 @@ async def cb_menu_admins(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def cmd_addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/addadmin ID [ID2 ID3 ...] — добавить админа вручную."""
-    _clear_text_waiters(context, update.effective_user.id)
-    if not is_user_allowed(update.effective_user.id):
+    if update.effective_user is None or update.message is None:
+        return
+    user_id = update.effective_user.id
+    _clear_text_waiters(context, user_id)
+    if not is_user_allowed(user_id):
         await update.message.reply_text(
-            f"⛔ Доступ запрещён.\nВаш ID: <code>{update.effective_user.id}</code>",
+            _tf(user_id, "access_denied", user_id),
             parse_mode="HTML",
         )
         return
@@ -5519,8 +6474,7 @@ async def cmd_addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     args = context.args or []
     if not args:
         await update.message.reply_text(
-            "Использование: <code>/addadmin ID [ID2 ID3 ...]</code>\n"
-            "Пример: <code>/addadmin 123456789 987654321</code>",
+            _t(user_id, "addadmin_usage"),
             parse_mode="HTML",
         )
         return
@@ -5534,6 +6488,9 @@ async def cmd_addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             continue
         try:
             uid = int(a)
+            if uid <= 0:
+                errors.append(a)
+                continue
             if not add_admin(uid):
                 save_failed = True
             added.append(str(uid))
@@ -5543,24 +6500,31 @@ async def cmd_addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     parts = []
     if added and save_failed:
         # .env не записался (диск/права): доступ выдан только до перезапуска — «✅» здесь ложь
-        parts.append(
-            f"⚠️ Добавлены ({', '.join(added)}), но записать .env не удалось — "
-            f"после перезапуска бота доступ пропадёт. Проверьте место на диске и логи."
-        )
+        parts.append(_tf(user_id, "addadmin_save_failed", ", ".join(added)))
     elif added:
-        parts.append(f"✅ Добавлены: {', '.join(added)}")
+        parts.append(_tf(user_id, "addadmin_added", ", ".join(added)))
     if errors:
-        parts.append(f"❌ Ошибки: {', '.join(errors)}")
+        parts.append(_tf(user_id, "addadmin_errors", ", ".join(html.escape(e) for e in errors)))
+
+    if not parts:
+        await update.message.reply_text(
+            _t(user_id, "addadmin_usage"),
+            parse_mode="HTML",
+        )
+        return
 
     await update.message.reply_text("\n".join(parts), parse_mode="HTML")
 
 
 async def cmd_deladmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/deladmin ID — удалить админа."""
-    _clear_text_waiters(context, update.effective_user.id)
-    if not is_user_allowed(update.effective_user.id):
+    if update.effective_user is None or update.message is None:
+        return
+    user_id = update.effective_user.id
+    _clear_text_waiters(context, user_id)
+    if not is_user_allowed(user_id):
         await update.message.reply_text(
-            f"⛔ Доступ запрещён.\nВаш ID: <code>{update.effective_user.id}</code>",
+            _tf(user_id, "access_denied", user_id),
             parse_mode="HTML",
         )
         return
@@ -5568,37 +6532,54 @@ async def cmd_deladmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     args = context.args or []
     if not args:
         await update.message.reply_text(
-            "Использование: <code>/deladmin ID</code>",
+            _t(user_id, "deladmin_usage"),
             parse_mode="HTML",
         )
         return
 
     removed = []
     save_failed = False
+    any_token = False
     for a in args:
         a = a.strip().replace(",", "")
+        if not a:
+            continue
+        any_token = True
         try:
             uid = int(a)
-            if uid == update.effective_user.id:
-                await update.message.reply_text("⚠️ Нельзя удалить себя!")
+            if uid <= 0:
+                await update.message.reply_text(
+                    _tf(user_id, "deladmin_bad_id", html.escape(a)),
+                    parse_mode="HTML",
+                )
+                continue
+            if uid == user_id:
+                await update.message.reply_text(_t(user_id, "deladmin_self"))
                 continue
             if uid in ALLOWED_IDS:
                 if not remove_admin(uid):
                     save_failed = True
                 removed.append(str(uid))
             else:
-                await update.message.reply_text(f"ID {uid} не найден в списке")
+                await update.message.reply_text(
+                    _tf(user_id, "deladmin_not_found", uid),
+                    parse_mode="HTML",
+                )
         except ValueError:
-            await update.message.reply_text(f"❌ Некорректный ID: {html.escape(a)}")
+            await update.message.reply_text(
+                _tf(user_id, "deladmin_bad_id", html.escape(a)),
+                parse_mode="HTML",
+            )
+
+    if not any_token:
+        await update.message.reply_text(_t(user_id, "deladmin_usage"), parse_mode="HTML")
+        return
 
     if removed and save_failed:
         # незаписанный .env для удаления опаснее: после рестарта отозванный админ вернётся
-        await update.message.reply_text(
-            f"⚠️ Удалены ({', '.join(removed)}), но записать .env не удалось — "
-            f"после перезапуска бота они вернутся. Проверьте место на диске и логи."
-        )
+        await update.message.reply_text(_tf(user_id, "deladmin_save_failed", ", ".join(removed)))
     elif removed:
-        await update.message.reply_text(f"✅ Удалены: {', '.join(removed)}")
+        await update.message.reply_text(_tf(user_id, "deladmin_removed", ", ".join(removed)))
 
 
 # ============================================================================
@@ -5728,20 +6709,22 @@ async def cb_menu_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route all callbacks."""
     query = update.callback_query
-    data = query.data
+    if query is None or update.effective_user is None:
+        return
+    data = query.data or ""
+    uid_pressed = update.effective_user.id
 
     # ── Авто-регистрация админа (до проверки доступа!) ──
     if data.startswith("admin_confirm_"):
-        uid_pressed = update.effective_user.id
         try:
             new_admin_id = int(data.split("_")[-1])
         except (ValueError, IndexError):
             await query.answer()
-            await safe_edit_message(query, "❌ Ошибка: некорректный ID")
+            await safe_edit_message(query, _t(uid_pressed, "admin_invalid_id"))
             return
         # Безопасность: только тот кто нажал кнопку может стать админом.
         # Ответ ровно один — иначе show_alert не доезжает до пользователя.
-        if uid_pressed != new_admin_id:
+        if uid_pressed != new_admin_id or new_admin_id <= 0:
             await query.answer(_t(uid_pressed, "admin_claim_not_yours"), show_alert=True)
             return
         # Race condition: если кто-то уже стал админом
@@ -5759,13 +6742,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
             return
         await query.answer()
-        add_admin(new_admin_id)
+        if not add_admin(new_admin_id):
+            logger.error("First admin claim failed to persist .env for user %s", new_admin_id)
+            await safe_edit_message(
+                query,
+                _tf(uid_pressed, "admin_claim_save_failed", new_admin_id),
+                parse_mode="HTML",
+            )
+            return
         logger.warning("First admin registered from Telegram: %s", new_admin_id)
         await safe_edit_message(
             query,
-            f"✅ <b>Вы назначены администратором!</b>\n\n"
-            f"ID: <code>{new_admin_id}</code>\n\n"
-            f"Нажмите /start чтобы открыть меню.",
+            _tf(uid_pressed, "admin_claim_ok", new_admin_id),
             parse_mode="HTML",
         )
         return
@@ -5774,16 +6762,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await safe_edit_message(
             query,
-            "👋 Ок. Напишите /start когда будете готовы.",
+            _t(uid_pressed, "admin_cancel_msg"),
         )
         return
 
     # Access control
-    if not is_user_allowed(update.effective_user.id):
-        await query.answer("Доступ запрещён")
+    if not is_user_allowed(uid_pressed):
+        await query.answer(_t(uid_pressed, "access_denied_short"))
         return
 
-    user_id = update.effective_user.id
+    user_id = uid_pressed
     # Кнопка = навигация → отменяем любое ожидание ввода текста (сеттеры ниже
     # выставят нужный флаг заново). Чинит утечку awaiting_warp_key в чужие flow.
     _clear_text_waiters(context, user_id)
@@ -5977,9 +6965,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def cmd_keyboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Показать или убрать постоянную клавиатуру под полем ввода."""
-    if not is_user_allowed(update.effective_user.id):
+    if update.effective_user is None or update.effective_chat is None or update.message is None:
         return
     user_id = update.effective_user.id
+    if not is_user_allowed(user_id):
+        return
+    _clear_text_waiters(context, user_id)
     chat_id = update.effective_chat.id
     now_on = _reply_kb_enabled(chat_id)
     _reply_kb_set(chat_id, not now_on)
@@ -5995,11 +6986,11 @@ async def cmd_keyboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle free-text input. Currently used for custom git template URLs."""
-    if update.message is None or update.message.text is None:
-        return
-    if not is_user_allowed(update.effective_user.id):
+    if update.message is None or update.message.text is None or update.effective_user is None:
         return
     user_id = update.effective_user.id
+    if not is_user_allowed(user_id):
+        return
     # Reply-кнопка присылает обычный текст, поэтому разбираем ДО waiter-ов:
     # иначе подпись «📊 Статус» ушла бы в ожидание ввода как ответ.
     _rkb = _reply_kb_action(update.message.text)
@@ -6019,17 +7010,17 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             # ожидание НЕ снимаем: раньше pop стоял до проверок, и после «неверный
             # формат» правильный ключ, присланный следом, молча терялся (баг 12.7)
             await update.message.reply_text(
-                _t(update.effective_user.id, "warp_key_badfmt")
+                _t(user_id, "warp_key_badfmt")
             )
             return
         if _BOT_ACTION_LOCK.locked():
             # «подождите пару секунд» зовёт прислать ключ повторно — ожидание должно жить
-            await update.message.reply_text(_t(update.effective_user.id, "warp_busy"))
+            await update.message.reply_text(_t(user_id, "warp_busy"))
             return
-        # флаг снимаем только когда ключ реально уходит в работу — как у соседних waiter-ов
+        # флаг снимаем до await и сразу берём _BOT_ACTION_LOCK без промежуточных await
         context.user_data.pop("awaiting_warp_key", None)
-        await update.message.reply_text(_t(update.effective_user.id, "warp_applying_key"))
         async with _BOT_ACTION_LOCK:
+            await update.message.reply_text(_t(user_id, "warp_applying_key"))
             r = await run_bot_action("warp-key", timeout=360, key=key)
         ok = r.get("status") == "ok"
         await update.message.reply_text(("\u2705 " if ok else "\u26a0\ufe0f ") + str(r.get("message", r)))
@@ -6037,19 +7028,19 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     if context.user_data.get("awaiting_web_host", False):
         await set_web_host_from_text(update, context, update.message.text)
         return
-    # ВАЖНО: ожидание снимаем ТОЛЬКО после успешной обработки. Раньше здесь стоял
-    # .pop(), и он срабатывал ДО валидации: пользователь вводил имя с недопустимым
-    # символом, получал «Некорректное имя» — и бот переставал слушать совсем.
-    # Следующее, уже правильное имя уходило в пустоту, а на экране висел прежний
-    # экран «Новый ключ». Выглядело как namертво зависший бот.
-    ip_limit_user = context.user_data.get("awaiting_user_ip_limit")
+    # ВАЖНО: снимаем флаг ожидания ДО await (защита от гонки concurrent_updates),
+    # и возвращаем обратно только если валидация/замок попросили повторить ввод
+    # (и пользователь за время ожидания не отменил ввод кнопкой/командой).
+    ip_limit_user = context.user_data.pop("awaiting_user_ip_limit", None)
     if ip_limit_user:
-        if await set_user_ip_limit_from_text(update, context, update.message.text.strip(), str(ip_limit_user)):
-            context.user_data.pop("awaiting_user_ip_limit", None)
+        done = await set_user_ip_limit_from_text(update, context, update.message.text.strip(), str(ip_limit_user))
+        if not done and "_waiter_since" in context.user_data:
+            context.user_data["awaiting_user_ip_limit"] = ip_limit_user
         return
-    if context.user_data.get("awaiting_user_name", False):
-        if await create_user_from_text(update, context, update.message.text.strip()):
-            context.user_data.pop("awaiting_user_name", None)
+    if context.user_data.pop("awaiting_user_name", False):
+        done = await create_user_from_text(update, context, update.message.text.strip())
+        if not done and "_waiter_since" in context.user_data:
+            context.user_data["awaiting_user_name"] = True
         return
 
     # Only act when we're explicitly waiting for a custom-git URL
@@ -6058,7 +7049,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     url = update.message.text.strip()
     if not _validate_custom_git_url(url):
         # ожидание НЕ снимаем — человек поправит ссылку и пришлёт снова
-        await update.message.reply_text(_t(user_id, "cg_invalid"), parse_mode="HTML")
+        await update.message.reply_text(_t(user_id, "cg_invalid"))
         return
     # как в SSH и cb_pro_confirm: смена шаблона только в pro — в Lite клон писал
     # template_id и рапортовал «✅», хотя сайта в Lite нет вовсе
@@ -6073,50 +7064,42 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text(_t(user_id, "user_config_busy"))
         return
     _CUSTOM_GIT_WAITERS.pop(user_id, None)
-    await update.message.reply_text(_tf(user_id, "cg_cloning", html.escape(url)), parse_mode="HTML")
-    # клон+деплой под общим локом: без него шла гонка с change-template под flock,
-    # ради защиты /var/www от которой этот лок и заводили
+    # клон+деплой под общим локом без промежуточных await между .locked() и async with
     async with _BOT_ACTION_LOCK:
+        await update.message.reply_text(_tf(user_id, "cg_cloning", html.escape(url)), parse_mode="HTML")
         ok, tpl_id, info = await _download_custom_git_template(url)
         if not ok:
-            await update.message.reply_text(_t(user_id, info), parse_mode="HTML")
+            await update.message.reply_text(html.escape(_t(user_id, info)), parse_mode="HTML")
             return
-        # Success — record in goTelegram Pro config. Use "template_id" (canonical
-        # field name written by install.sh/save_gotelegram_config).
-        # под общим локом: панель может в этот же момент менять язык — без лока
-        # одно из двух изменений молча терялось (запись атомарна, но не изолирована)
+        # Деплоим в WEBSITE_ROOT под единым межпроцессным локом USER_LOCK_FILE
+        # и обновляем config.json ТОЛЬКО ПОСЛЕ успешного развёртывания сайта.
+        # Никаких await к Telegram (reply_text) под межпроцессным локом.
+        deploy_err: Optional[Tuple[str, str]] = None
         try:
-            async with FileLock(CONFIG_JSON_LOCK):
+            async with FileLock(USER_LOCK_FILE):
                 config = load_json(GOTELEGRAM_CONFIG) or {}
-                config["template_id"] = tpl_id
-                config["template_source"] = url
-                save_json(GOTELEGRAM_CONFIG, config)
+                if config.get("mode") != "pro":
+                    deploy_err = ("change_only_pro", "Template change is available in pro mode only")
+                elif not os.path.isdir(info):
+                    deploy_err = ("cg_deploy_fail", "❌ Failed to deploy template files to the web root")
+                else:
+                    try:
+                        await asyncio.to_thread(_deploy_custom_template_sync, info, tpl_id, url)
+                    except OSError as e:
+                        logger.error("custom template deploy failed: %s", e)
+                        deploy_err = ("cg_deploy_fail", "❌ Failed to deploy template files to the web root")
+                    else:
+                        config["template_id"] = tpl_id
+                        config["template_source"] = url
+                        if not save_json(GOTELEGRAM_CONFIG, config):
+                            deploy_err = ("cg_deploy_fail", "❌ Failed to deploy template files to the web root")
         except FileLockTimeout:
             await update.message.reply_text(_t(user_id, "user_config_busy"))
             return
-        if config.get("mode") == "pro" and os.path.isdir(info):
-            try:
-                os.makedirs(WEBSITE_ROOT, exist_ok=True)
-                for entry in os.listdir(WEBSITE_ROOT):
-                    path = os.path.join(WEBSITE_ROOT, entry)
-                    if os.path.isdir(path) and not os.path.islink(path):
-                        shutil.rmtree(path)
-                    else:
-                        os.remove(path)
-                for entry in os.listdir(info):
-                    src = os.path.join(info, entry)
-                    dst = os.path.join(WEBSITE_ROOT, entry)
-                    if os.path.isdir(src):
-                        shutil.copytree(src, dst)
-                    else:
-                        shutil.copy2(src, dst)
-            except OSError as e:
-                logger.error("custom template deploy failed: %s", e)
-                # сайт не развёрнут — «✅ загружен» здесь был бы ложным успехом
-                await update.message.reply_text(
-                    _t(user_id, "cg_deploy_fail", default="❌ Failed to deploy template files to the web root")
-                )
-                return
+        if deploy_err is not None:
+            err_key, err_default = deploy_err
+            await update.message.reply_text(_t(user_id, err_key, default=err_default))
+            return
     await update.message.reply_text(
         _tf(user_id, "cg_ok_fmt", html.escape(tpl_id)),
         reply_markup=get_main_menu(user_id),
@@ -6220,6 +7203,11 @@ def main() -> None:
     if not BOT_TOKEN:
         logger.error("BOT_TOKEN not set in .env file")
         return
+
+    # Stamp the one-time initial admin claim deadline immediately at boot so a
+    # subsequent reboot or delayed /start can never extend or reopen the window.
+    if _WAITING_FOR_ADMIN:
+        _read_or_init_claim_deadline()
 
     # Create the Application
     # concurrent_updates: по умолчанию PTB обрабатывает апдейты строго по одному,

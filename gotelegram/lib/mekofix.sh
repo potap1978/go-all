@@ -60,6 +60,8 @@ mekofix_profile_apply_vars() {
     local p; p=$(_mf_profile_params "$prof")
     MEKOFIX_RATE="${p%% *}"; p="${p#* }"
     MEKOFIX_BURST="${p%% *}"; MEKOFIX_TRUST_TTL="${p##* }"
+    # Базовый burst профиля (до подъёма из state) — нужен автотюнеру для жёсткого потолка.
+    MEKOFIX_BASE_BURST="$MEKOFIX_BURST"
     # ручной burst из состояния (автотюнер мог поднять) имеет приоритет
     local sb; sb=$(mekofix_state_get burst); [ -n "$sb" ] && MEKOFIX_BURST="$sb"
     MEKOFIX_PROFILE="$prof"
@@ -71,18 +73,34 @@ MEKOFIX_U32='32 & 0x000FFFFF = 0x0002FFFF && 40 & 0xFF000000 = 0x02000000 && 44 
 MEKOFIX_NFT_FP='@th,108,20 0x2ffff @th,160,16 0x204 @th,192,16 0x103 @th,224,24 0x10108 @th,320,32 0x4020000'
 
 # self-contained запись в config.json (bot_update_config_field есть только внутри install.sh)
-_mf_cfg_set() {
-    if type bot_update_config_field >/dev/null 2>&1; then bot_update_config_field "$@"; return $?; fi
-    local key="$1" value="$2" tmp now cfg
+_mf_cfg_set_unlocked() {
+    local key="$1" value="$2" tmp now cfg dir
     cfg="${GOTELEGRAM_CONFIG:-${GOTELEGRAM_DIR:-/opt/gotelegram}/config.json}"
     [ -f "$cfg" ] || return 1
     command -v jq >/dev/null 2>&1 || return 1
-    tmp=$(mktemp) || return 1
+    dir=$(dirname "$cfg")
+    tmp=$( (umask 077; mktemp -p "$dir" ".mf_cfg.XXXXXX" 2>/dev/null || mktemp "$dir/.mf_cfg.XXXXXX") ) || return 1
     now=$(date -Iseconds 2>/dev/null || date +%s)
-    if jq --arg k "$key" --arg v "$value" --arg t "$now" '.[$k]=$v | .updated_at=$t' "$cfg" >"$tmp" 2>/dev/null; then
-        mv "$tmp" "$cfg"; chmod 600 "$cfg" 2>/dev/null; return 0
+    if ( umask 077; jq --arg k "$key" --arg v "$value" --arg t "$now" '.[$k]=$v | .updated_at=$t' "$cfg" >"$tmp" 2>/dev/null ); then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$cfg" && return 0
     fi
     rm -f "$tmp"; return 1
+}
+_mf_cfg_set() {
+    if type bot_update_config_field >/dev/null 2>&1; then
+        if type gt_with_config_lock >/dev/null 2>&1; then
+            gt_with_config_lock bot_update_config_field "$@"
+        else
+            bot_update_config_field "$@"
+        fi
+        return $?
+    fi
+    if type gt_with_config_lock >/dev/null 2>&1; then
+        gt_with_config_lock _mf_cfg_set_unlocked "$@"
+    else
+        _mf_cfg_set_unlocked "$@"
+    fi
 }
 
 # Лог создаём под umask 077 (иначе 644 в /var/log): туда попадает вывод правил,
@@ -106,6 +124,7 @@ _mf_cap() {
 mekofix_state_get() { [ -f "$MEKOFIX_STATE" ] && grep -E "^$1=" "$MEKOFIX_STATE" 2>/dev/null | tail -1 | cut -d= -f2- || echo ""; }
 _mf_state_save() {
     mkdir -p "$MEKOFIX_DIR" 2>/dev/null
+    [ -n "$MEKOFIX_DIR" ] && [ "$MEKOFIX_DIR" != "/" ] && [ "$MEKOFIX_DIR" != "." ] && [ -d "$MEKOFIX_DIR" ] && [ ! -L "$MEKOFIX_DIR" ] && chmod 755 "$MEKOFIX_DIR" 2>/dev/null || true
     printf 'version=%s\nbackend=%s\nports=%s\nprofile=%s\nburst=%s\nrate=%s\napplied_at=%s\n' \
         "$1" "$2" "$3" "${MEKOFIX_PROFILE:-auto}" "${MEKOFIX_BURST}" "${MEKOFIX_RATE}" "$(date -Iseconds 2>/dev/null || date +%s)" > "$MEKOFIX_STATE" 2>/dev/null
     # Файл перезаписывается целиком, поэтому режим лимита пишем здесь же —
@@ -163,7 +182,7 @@ mekofix_foreign_found() {
     [ -d /opt/mtpr-simple ] && found="$found /opt/mtpr-simple"
     iptables -L MTPR_SYNFIX -n >/dev/null 2>&1 && found="$found iptables:MTPR_SYNFIX"
     command -v nft >/dev/null 2>&1 && nft list table inet mtpr_synfix >/dev/null 2>&1 && found="$found nft:mtpr_synfix"
-    systemctl list-unit-files 2>/dev/null | grep -qE '^mtpr-(synfix|nft-synfix)\.service' && found="$found mtpr-synfix.service"
+    systemctl list-unit-files 2>/dev/null | awk '/^mtpr-(synfix|nft-synfix)\.service/{f=1} END{exit !f}' && found="$found mtpr-synfix.service"
     [ -n "$found" ] && { echo "${found# }"; return 0; }
     return 1
 }
@@ -182,6 +201,7 @@ mekofix_builtin_conflicts() {
 _mf_write_rules() {
     local ver="$1" backend="$2" ports="$3"
     mkdir -p "$MEKOFIX_DIR" 2>/dev/null
+    [ -n "$MEKOFIX_DIR" ] && [ "$MEKOFIX_DIR" != "/" ] && [ "$MEKOFIX_DIR" != "." ] && [ -d "$MEKOFIX_DIR" ] && [ ! -L "$MEKOFIX_DIR" ] && chmod 755 "$MEKOFIX_DIR" 2>/dev/null || true
     cat > "$MEKOFIX_RULES" <<RULESEOF
 #!/bin/bash
 # goTelegram SYN-фикс ($ver, $backend). Автогенерация — не редактировать вручную.
@@ -268,26 +288,32 @@ ipt_up() {
         else
             iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn -m length --length 64 -m ttl --ttl-lt 65 -j RETURN
         fi
-        iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn \\
-            -m hashlimit --hashlimit-name gtmf_"\$p" --hashlimit-mode srcip \\
-            --hashlimit-upto "\$RATE" --hashlimit-burst "\$BURST" \\
-            --hashlimit-htable-expire 60000 --hashlimit-htable-size 32768 -j RETURN
-        iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn -j REJECT --reject-with tcp-reset
+        if [ "\$NOLIMIT" = "1" ]; then
+            iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn -j RETURN
+        else
+            iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn \\
+                -m hashlimit --hashlimit-name gtmf_"\$p" --hashlimit-mode srcip \\
+                --hashlimit-upto "\$RATE" --hashlimit-burst "\$BURST" \\
+                --hashlimit-htable-expire 60000 --hashlimit-htable-size 32768 -j RETURN
+            iptables -t filter -A "\$IPT_CHAIN" -p tcp --dport "\$p" --syn -j REJECT --reject-with tcp-reset
+        fi
     done
     # Проверка ПОСЛЕ применения: если лимитер не встал (нет xt_hashlimit), в цепочке
     # остаются только RETURN для ssh/iOS и финальный REJECT — то есть каждый обычный
     # SYN получает RST и прокси недоступен, а статус при этом зелёный. nft-путь уже
     # атомарен транзакцией, iptables добавляет правила по одному — страхуемся здесь.
-    for p in \${PORTS//,/ }; do
-        iptables -t filter -C "\$IPT_CHAIN" -p tcp --dport "\$p" --syn \\
-            -m hashlimit --hashlimit-name gtmf_"\$p" --hashlimit-mode srcip \\
-            --hashlimit-upto "\$RATE" --hashlimit-burst "\$BURST" \\
-            --hashlimit-htable-expire 60000 --hashlimit-htable-size 32768 -j RETURN 2>/dev/null || {
-            echo "mekofix: лимитер не применился (нет xt_hashlimit?) — откатываюсь, чтобы не резать всех" >&2
-            ipt_down
-            return 1
-        }
-    done
+    if [ "\$NOLIMIT" != "1" ]; then
+        for p in \${PORTS//,/ }; do
+            iptables -t filter -C "\$IPT_CHAIN" -p tcp --dport "\$p" --syn \\
+                -m hashlimit --hashlimit-name gtmf_"\$p" --hashlimit-mode srcip \\
+                --hashlimit-upto "\$RATE" --hashlimit-burst "\$BURST" \\
+                --hashlimit-htable-expire 60000 --hashlimit-htable-size 32768 -j RETURN 2>/dev/null || {
+                echo "mekofix: лимитер не применился (нет xt_hashlimit?) — откатываюсь, чтобы не резать всех" >&2
+                ipt_down
+                return 1
+            }
+        done
+    fi
 }
 ipt_down() {
     iptables -t filter -C INPUT -j "\$IPT_CHAIN" 2>/dev/null && iptables -t filter -D INPUT -j "\$IPT_CHAIN" || true
@@ -298,6 +324,20 @@ ipt_down() {
         while iptables -t mangle -C PREROUTING -p tcp --dport "\$p" --syn -m u32 --u32 "\$U32" -j MARK --set-mark "\$MARK" 2>/dev/null; do
             iptables -t mangle -D PREROUTING -p tcp --dport "\$p" --syn -m u32 --u32 "\$U32" -j MARK --set-mark "\$MARK" || break
         done
+    done
+    # Подчищаем возможные осиротевшие mangle PREROUTING правила с нашей меткой (смена порта)
+    local _n=0 _rule _args
+    while [ "\$_n" -lt 100 ]; do
+        _n=\$((_n + 1))
+        _rule=\$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -E -- "-j MARK --set-(x)?mark (\${MARK}|0x400)(/|\$|[[:space:]])" | head -1)
+        [ -n "\$_rule" ] || break
+        _args="\${_rule#-A }"
+        if command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import shlex, subprocess, sys; subprocess.run(["iptables", "-t", "mangle", "-D"] + shlex.split(sys.argv[1]), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "\$_args" 2>/dev/null || break
+        else
+            # shellcheck disable=SC2086
+            iptables -t mangle -D \$_args >/dev/null 2>&1 || break
+        fi
     done
 }
 
@@ -373,16 +413,35 @@ mekofix_plan() {
 }
 
 # ── отключение встроенных synlimit/MSS telemt ────────────────────────────────
-mekofix_disable_builtin() {
+_mekofix_disable_builtin_locked() {
     _mf_cfg_set mekofix_builtin_off on >/dev/null 2>&1 || true
-    local cfg="${TELEMT_CONFIG:-/etc/telemt/config.toml}"
+    local cfg="${TELEMT_CONFIG:-/etc/telemt/config.toml}" tmp dir
     [ -f "$cfg" ] || return 0
     cp -a "$cfg" "${cfg}.mekofix.bak" 2>/dev/null || true
+    dir=$(dirname "$cfg")
+    tmp=$( (umask 077; mktemp -p "$dir" ".mf_toml.XXXXXX" 2>/dev/null || mktemp "$dir/.mf_toml.XXXXXX") ) || return 1
     # убираем synlimit-строки и узкий client_mss (telemt тогда не клэмпит MSS)
-    sed -i -E 's/^([[:space:]]*synlimit.*)$/# \1/; s/^([[:space:]]*client_mss[[:space:]]*=[[:space:]]*"[0-9]+".*)$/# \1/' "$cfg" 2>/dev/null || true
+    if sed -E 's/^([[:space:]]*synlimit.*)$/# \1/; s/^([[:space:]]*client_mss[[:space:]]*=[[:space:]]*"[0-9]+".*)$/# \1/' "$cfg" > "$tmp" 2>/dev/null; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$cfg" || { rm -f "$tmp"; return 1; }
+    else
+        rm -f "$tmp"
+        return 1
+    fi
     _mf_log "builtin synlimit/MSS disabled in $cfg (backup .mekofix.bak)"
-    systemctl restart telemt >/dev/null 2>&1 || true
+    if type restart_telemt >/dev/null 2>&1; then
+        restart_telemt >/dev/null 2>&1 || true
+    else
+        systemctl restart telemt >/dev/null 2>&1 || true
+    fi
     return 0
+}
+mekofix_disable_builtin() {
+    if type gt_with_config_lock >/dev/null 2>&1; then
+        gt_with_config_lock _mekofix_disable_builtin_locked "$@"
+    else
+        _mekofix_disable_builtin_locked "$@"
+    fi
 }
 
 # ── ВКЛЮЧИТЬ ────────────────────────────────────────────────────────────────
@@ -392,9 +451,17 @@ mekofix_apply() {
     # и статус врал о том, что реально работает.
     case "${1:-v3}" in v2|v3) ;; *) log_error "mekofix_apply: версия '${1}' не поддерживается (только v2/v3)"; return 1 ;; esac
     local ver="${1:-v3}" ports="${2:-443}" backend="${3:-auto}" b
+    if ! [[ "$ports" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+        type log_error >/dev/null 2>&1 && log_error "mekofix_apply: некорректный список портов '${ports}'" >&2
+        return 1
+    fi
     # SSH не должен пострадать — на SSH-порт фикс не ставим никогда (как в V4).
     local _p
     for _p in ${ports//,/ }; do
+        if [ "$_p" -lt 1 ] || [ "$_p" -gt 65535 ]; then
+            type log_error >/dev/null 2>&1 && log_error "mekofix_apply: некорректный порт '${_p}'" >&2
+            return 1
+        fi
         if _mf_port_is_ssh "$_p"; then
             type log_error >/dev/null 2>&1 && log_error "Порт ${_p} используется SSH — SYN-фикс на него не ставим (риск потери доступа)" >&2
             type log_dim >/dev/null 2>&1 && log_dim "SSH-порты: $(_mf_ssh_ports)" >&2
@@ -407,6 +474,7 @@ mekofix_apply() {
         return 1
     fi
     mkdir -p "$MEKOFIX_DIR" 2>/dev/null
+    [ -n "$MEKOFIX_DIR" ] && [ "$MEKOFIX_DIR" != "/" ] && [ "$MEKOFIX_DIR" != "." ] && [ -d "$MEKOFIX_DIR" ] && [ ! -L "$MEKOFIX_DIR" ] && chmod 755 "$MEKOFIX_DIR" 2>/dev/null || true
     mekofix_profile_apply_vars "${MEKOFIX_PROFILE:-$(mekofix_state_get profile)}"
     # Pro/Ленивый: на этом же порту отдаётся сайт-маскировка. Браузер открывает 6+
     # соединений сразу — при малом burst часть получит RST и сайт будет выглядеть
@@ -415,6 +483,8 @@ mekofix_apply() {
         MEKOFIX_BURST=15
         _mf_log "Pro-режим: burst поднят до 15 (на :443 живёт сайт-маскировка)"
     fi
+    # Снимаем прежние правила ДО перезаписи MEKOFIX_RULES (иначе mangle u32 со старым портом осиротеют)
+    [ -x "$MEKOFIX_RULES" ] && "$MEKOFIX_RULES" down >/dev/null 2>&1 || true
     _mf_write_rules "$ver" "$b" "$ports"
     _mf_log_ensure
     if ! "$MEKOFIX_RULES" up >>"$MEKOFIX_LOG" 2>&1; then
@@ -450,6 +520,20 @@ mekofix_remove() {
         iptables -t filter -C INPUT -j "$MEKOFIX_IPT_CHAIN" 2>/dev/null && iptables -t filter -D INPUT -j "$MEKOFIX_IPT_CHAIN" 2>/dev/null || true
         iptables -t filter -F "$MEKOFIX_IPT_CHAIN" 2>/dev/null || true
         iptables -t filter -X "$MEKOFIX_IPT_CHAIN" 2>/dev/null || true
+        # Подчищаем mangle PREROUTING правила по метке MEKOFIX_MARK, даже если rules.sh утерян
+        local _n=0 _rule _args
+        while [ "$_n" -lt 100 ]; do
+            _n=$((_n + 1))
+            _rule=$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -E -- "-j MARK --set-(x)?mark (${MEKOFIX_MARK}|0x400)(/|\$|[[:space:]])" | head -1)
+            [ -n "$_rule" ] || break
+            _args="${_rule#-A }"
+            if command -v python3 >/dev/null 2>&1; then
+                python3 -c 'import shlex, subprocess, sys; subprocess.run(["iptables", "-t", "mangle", "-D"] + shlex.split(sys.argv[1]), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' "$_args" 2>/dev/null || break
+            else
+                # shellcheck disable=SC2086
+                iptables -t mangle -D $_args >/dev/null 2>&1 || break
+            fi
+        done
     fi
     rm -f "/etc/systemd/system/${MEKOFIX_SVC}.service" "$MEKOFIX_STATE" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
@@ -476,10 +560,11 @@ mekofix_autotune() {
     rej=$(printf '%s' "$dump"   | grep 'other_reject'  | grep -oE 'packets [0-9]+' | head -1 | awk '{print $2}')
     trust=$(printf '%s' "$dump" | grep 'trusted_nolimit' | grep -oE 'packets [0-9]+' | head -1 | awk '{print $2}')
     lim=${lim:-0}; rej=${rej:-0}; trust=${trust:-0}
-    burst=$(mekofix_state_get burst); [[ "$burst" =~ ^[0-9]+$ ]] || burst="${MEKOFIX_BURST:-35}"
-    # burst из state не должен опускать нас ниже профильного значения
-    [ "$burst" -lt "${MEKOFIX_BURST:-0}" ] && burst="${MEKOFIX_BURST}"
-    local _cap=$(( ${MEKOFIX_BURST:-35} * 2 )); [ "$_cap" -lt 30 ] && _cap=30
+    burst=$(mekofix_state_get burst); [[ "$burst" =~ ^[0-9]+$ ]] || burst="${MEKOFIX_BASE_BURST:-5}"
+    # burst из state не должен опускать нас ниже базового профильного значения
+    local _base="${MEKOFIX_BASE_BURST:-5}"
+    [ "$burst" -lt "$_base" ] && burst="$_base"
+    local _cap=$(( _base * 2 )); [ "$_cap" -lt 30 ] && _cap=30
     # признак беды: есть живые клиенты (доверенные/принятые), но отбитых в разы больше
     if [ "$((trust+lim))" -gt 20 ] && [ "$rej" -gt "$(( (trust+lim) * 3 ))" ] && [ "$burst" -lt "$_cap" ]; then
         burst=$((burst+5)); [ "$burst" -gt "$_cap" ] && burst="$_cap"
@@ -515,7 +600,22 @@ EOF
     systemctl enable --now "${MEKOFIX_TUNE_SVC}.timer" >/dev/null 2>&1 || true
 }
 
-mekofix_is_active() { [ -x "$MEKOFIX_RULES" ] && "$MEKOFIX_RULES" check >/dev/null 2>&1; }
+mekofix_is_active() {
+    if [ -x "$MEKOFIX_RULES" ] && "$MEKOFIX_RULES" check >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v nft >/dev/null 2>&1 \
+       && nft list table inet "$MEKOFIX_NFT_TABLE" 2>/dev/null \
+          | awk -v t="$MEKOFIX_NFT_TABLE" '$1 == "table" && $3 == t { f=1 } END { exit !f }'; then
+        return 0
+    fi
+    if command -v iptables >/dev/null 2>&1 \
+       && iptables -t filter -L "$MEKOFIX_IPT_CHAIN" -n 2>/dev/null \
+          | awk -v c="$MEKOFIX_IPT_CHAIN" '$1 == "Chain" && $2 == c { f=1 } END { exit !f }'; then
+        return 0
+    fi
+    return 1
+}
 
 mekofix_status() {
     local ver bk ports

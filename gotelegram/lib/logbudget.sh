@@ -53,9 +53,11 @@ _logb_mb() { echo $(( ${1:-0} / 1024 / 1024 )); }
 #   \( -name a -o -name b \)
 _LOGB_NAME_ARGS=()
 _logb_set_name_args() {
-    local mask="${1:-}" pat first=1
+    local mask="${1:-}" pat first=1 was_ng=0
     _LOGB_NAME_ARGS=()
     [ -n "$mask" ] || return 0
+    case $- in *f*) was_ng=1 ;; esac
+    set -f
     _LOGB_NAME_ARGS=( '(' )
     for pat in $mask; do
         [ "$first" = "1" ] || _LOGB_NAME_ARGS+=( -o )
@@ -63,19 +65,33 @@ _logb_set_name_args() {
         first=0
     done
     _LOGB_NAME_ARGS+=( ')' )
+    [ "$was_ng" = "0" ] && set +f
+    return 0
 }
 
 _logb_bytes() {
-    local p="${1:-}" mask="${2:-}"
+    local p="${1:-}" mask="${2:-}" out=""
     [ -e "$p" ] || { echo 0; return 0; }
     if [ -n "$mask" ]; then
         _logb_set_name_args "$mask"
-        find "$p" -maxdepth 1 -type f "${_LOGB_NAME_ARGS[@]}" -printf '%s\n' 2>/dev/null \
-            | awk '{s+=$1} END{print s+0}'
+        if find "$p" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+            find "$p" -maxdepth 1 -type f "${_LOGB_NAME_ARGS[@]}" -printf '%s\n' 2>/dev/null \
+                | awk '{s+=$1} END{print s+0}'
+        else
+            find "$p" -maxdepth 1 -type f "${_LOGB_NAME_ARGS[@]}" -exec stat -f '%z' {} + 2>/dev/null \
+                | awk '{s+=$1} END{print s+0}'
+        fi
         return 0
     fi
-    du -sb "$p" 2>/dev/null | awk '{print $1+0; exit}' && return 0
-    find "$p" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}'
+    if out=$(du -sb "$p" 2>/dev/null) && [ -n "$out" ]; then
+        printf '%s\n' "$out" | awk '{print $1+0; exit}'
+        return 0
+    fi
+    if find "$p" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+        find "$p" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}'
+    else
+        find "$p" -type f -exec stat -f '%z' {} + 2>/dev/null | awk '{s+=$1} END{print s+0}'
+    fi
 }
 
 _logb_free_mb() {
@@ -143,7 +159,7 @@ RateLimitBurst=5000"
         printf '%s\n' "$want" > "$jd" 2>/dev/null || return 1
         systemctl restart systemd-journald 2>/dev/null || true
         journalctl --vacuum-size="${LOGB_COMPONENT_MB}M" >/dev/null 2>&1 || true
-        return 1
+        return 10
     fi
     return 0
 }
@@ -174,8 +190,14 @@ logb_apply_logrotate() {
 }"
         if [ ! -f "$f" ] || [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
             printf '%s\n' "$want" > "$f" 2>/dev/null && changed=1
-            # дебиановский дефолт (14 суток, без потолка по размеру) уводим с дороги
-            [ -f /etc/logrotate.d/nginx ] && mv -f /etc/logrotate.d/nginx /etc/logrotate.d/nginx.gotelegram-disabled 2>/dev/null
+        fi
+        # дебиановский дефолт (14 суток, без потолка по размеру) уводим с дороги:
+        # суффикс .disabled входит в tabooext logrotate (в отличие от .gotelegram-disabled).
+        if [ -f /etc/logrotate.d/nginx.gotelegram-disabled ]; then
+            mv -f /etc/logrotate.d/nginx.gotelegram-disabled /etc/logrotate.d/nginx.disabled 2>/dev/null && changed=1
+        fi
+        if [ -f /etc/logrotate.d/nginx ]; then
+            mv -f /etc/logrotate.d/nginx /etc/logrotate.d/nginx.disabled 2>/dev/null && changed=1
         fi
     fi
 
@@ -225,6 +247,24 @@ logb_apply_logrotate() {
 
     # logrotate по умолчанию ходит раз в сутки — для «maxsize» этого мало.
     # Свой таймер раз в час: тогда hourly+maxsize действительно работают.
+    # На минимальных образах Ubuntu 24.04 каталог /etc/logrotate.d может существовать
+    # без установленного пакета logrotate: проверяем бинарь и защищаем юнит от 203/EXEC.
+    local lr_bin="" lr_cand="" lr_present=0
+    lr_cand="$(command -v logrotate 2>/dev/null || true)"
+    if ! ( LC_ALL=C; case "$lr_cand" in *[!A-Za-z0-9._/-]*|"") exit 1 ;; /*) exit 0 ;; *) exit 1 ;; esac ); then
+        lr_cand=""
+    fi
+    if [ -n "$lr_cand" ] && [ -f "$lr_cand" ] && [ -x "$lr_cand" ]; then
+        lr_bin="$lr_cand"
+        lr_present=1
+    elif [ -f /usr/sbin/logrotate ] && [ -x /usr/sbin/logrotate ]; then
+        lr_bin="/usr/sbin/logrotate"
+        lr_present=1
+    else
+        lr_bin="/usr/sbin/logrotate"
+        lr_present=0
+    fi
+
     local lt="/etc/systemd/system/gotelegram-logrotate.timer"
     want="[Unit]
 Description=goTelegram: ротация логов по размеру каждый час
@@ -238,18 +278,31 @@ WantedBy=timers.target"
         printf '%s\n' "$want" > "$lt" 2>/dev/null && changed=1
     fi
     local ls_="/etc/systemd/system/gotelegram-logrotate.service"
+    local lr_args="/etc/logrotate.d/gotelegram /etc/logrotate.d/gotelegram-nginx"
     want="[Unit]
 Description=goTelegram: ротация логов по размеру
+ConditionFileIsExecutable=${lr_bin}
 [Service]
 Type=oneshot
-ExecStart=/usr/sbin/logrotate /etc/logrotate.d/gotelegram /etc/logrotate.d/gotelegram-nginx"
+ExecStart=/bin/bash -c 'lr=/usr/sbin/logrotate; [ -f \"\$\$lr\" ] && [ -x \"\$\$lr\" ] || lr=${lr_bin}; [ -f \"\$\$lr\" ] && [ -x \"\$\$lr\" ] || lr=\$\$(command -v logrotate 2>/dev/null || true); [ -n \"\$\$lr\" ] && [ -f \"\$\$lr\" ] && [ -x \"\$\$lr\" ] || exit 0; cfgs=(); for f in ${lr_args}; do [ -f \"\$\$f\" ] && cfgs+=(\"\$\$f\"); done; if [ \$\${#cfgs[@]} -gt 0 ]; then exec \"\$\$lr\" \"\$\${cfgs[@]}\"; fi; exit 0'"
     if [ ! -f "$ls_" ] || [ "$(cat "$ls_" 2>/dev/null)" != "$want" ]; then
         printf '%s\n' "$want" > "$ls_" 2>/dev/null && changed=1
     fi
 
-    if [ "$changed" = "1" ]; then
-        systemctl daemon-reload 2>/dev/null || true
-        systemctl enable --now gotelegram-logrotate.timer >/dev/null 2>&1 || true
+    if command -v systemctl >/dev/null 2>&1; then
+        [ "$changed" = "1" ] && { systemctl daemon-reload 2>/dev/null || true; }
+        if [ "$lr_present" = "1" ]; then
+            if [ "$changed" = "1" ] || ! systemctl is-enabled --quiet gotelegram-logrotate.timer >/dev/null 2>&1; then
+                systemctl enable --now gotelegram-logrotate.timer >/dev/null 2>&1 || true
+            fi
+        else
+            systemctl disable --now gotelegram-logrotate.timer >/dev/null 2>&1 || true
+            systemctl reset-failed gotelegram-logrotate.service >/dev/null 2>&1 || true
+        fi
+    fi
+    if [ "$lr_present" != "1" ]; then
+        type log_warning >/dev/null 2>&1 && \
+            log_warning "logrotate не найден — почасовая ротация отключена, работает сторож бюджета логов" >&2
     fi
     return 0
 }
@@ -259,8 +312,17 @@ ExecStart=/usr/sbin/logrotate /etc/logrotate.d/gotelegram /etc/logrotate.d/gotel
 # не сжато, потом удаляем самые старые архивы. Активный файл не трогаем никогда —
 # его отдаёт ротация, а не мы: обрезать файл под открытым дескриптором значит
 # получить дыру в логе и разъехавшийся offset у пишущего процесса.
+_logb_oldest_match() {
+    local dir="$1"; shift
+    if find "$dir" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+        find "$dir" "$@" -printf '%T@ %p\n' 2>/dev/null | sort -n | head -1 | cut -d' ' -f2-
+    else
+        find "$dir" "$@" -exec stat -f '%m %N' {} + 2>/dev/null | sort -n | head -1 | cut -d' ' -f2-
+    fi
+}
+
 _logb_trim_dir() {
-    local dir="${1:-}" mask="${2:-}" budget_b="$3" used f
+    local dir="${1:-}" mask="${2:-}" budget_b="$3" used prev_used f iter=0 today_atop
     [ -d "$dir" ] || return 0
     # Маска обязательна для общих каталогов. Пустая означает «каталог наш целиком»,
     # и тогда границей служит сам путь — в /var/log с пустой маской не заходим.
@@ -286,13 +348,29 @@ _logb_trim_dir() {
     used=$(_logb_bytes "$dir" "$mask")
     [ "$used" -le "$budget_b" ] && return 0
 
-    # 2) сносить самые старые архивы, пока не уложимся
-    while [ "$used" -gt "$budget_b" ]; do
-        f=$(find "$dir" "${scope[@]}" \( -name '*.gz' -o -name '*.xz' -o -name '*.zst' \) \
-              -printf '%T@ %p\n' 2>/dev/null | sort -n | head -1 | cut -d' ' -f2-)
-        [ -n "$f" ] || break
-        rm -f "$f" 2>/dev/null || break
+    # 2) сносить самые старые архивы, пока не уложимся (с контролем прогресса)
+    while [ "$used" -gt "$budget_b" ] && [ "$iter" -lt 2000 ]; do
+        iter=$((iter + 1))
+        prev_used="$used"
+        f=$(_logb_oldest_match "$dir" "${scope[@]}" '(' -name '*.gz' -o -name '*.xz' -o -name '*.zst' ')')
+        [ -n "$f" ] && [ -f "$f" ] || break
+        rm -f -- "$f" 2>/dev/null || break
         used=$(_logb_bytes "$dir" "$mask")
+        [ "$used" -lt "$prev_used" ] || break
+    done
+
+    # 3) atop хранит несжатые суточные файлы atop_YYYYMMDD — удаляем самые старые,
+    #    не трогая сегодняшний активный файл.
+    today_atop="atop_$(date +%Y%m%d)"
+    iter=0
+    while [ "$used" -gt "$budget_b" ] && [ "$iter" -lt 2000 ]; do
+        iter=$((iter + 1))
+        prev_used="$used"
+        f=$(_logb_oldest_match "$dir" "${scope[@]}" -name 'atop_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' ! -name "$today_atop")
+        [ -n "$f" ] && [ -f "$f" ] || break
+        rm -f -- "$f" 2>/dev/null || break
+        used=$(_logb_bytes "$dir" "$mask")
+        [ "$used" -lt "$prev_used" ] || break
     done
     return 0
 }

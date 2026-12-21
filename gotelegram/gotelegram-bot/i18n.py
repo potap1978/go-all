@@ -15,8 +15,9 @@ Per-user choices are persisted to USER_LANG_FILE (one JSON dict: user_id -> code
 import json
 import logging
 import os
+import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +32,31 @@ GOTELEGRAM_LANG_MARKER = Path("/opt/gotelegram/.language")
 SUPPORTED_LANGS = ("en", "ru")
 
 
+_DEFAULT_LANG_CACHE: Dict[str, Any] = {"key": None, "val": "en"}
+
+
+def _path_sig(path: Path) -> Optional[Tuple[int, int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
 def _detect_default_lang() -> str:
+    cache_key = (
+        str(GOTELEGRAM_CONFIG),
+        _path_sig(GOTELEGRAM_CONFIG),
+        str(GOTELEGRAM_LANG_MARKER),
+        _path_sig(GOTELEGRAM_LANG_MARKER),
+        os.getenv("BOT_LANG", ""),
+    )
+    if _DEFAULT_LANG_CACHE["key"] == cache_key:
+        return _DEFAULT_LANG_CACHE["val"]
+
     candidates = []
     try:
-        if GOTELEGRAM_CONFIG.exists():
+        if cache_key[1] is not None:
             with open(GOTELEGRAM_CONFIG, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
@@ -42,19 +64,21 @@ def _detect_default_lang() -> str:
     except Exception as e:
         logger.warning("failed to read goTelegram Pro language config: %s", e)
     try:
-        if GOTELEGRAM_LANG_MARKER.exists():
+        if cache_key[3] is not None:
             candidates.append(GOTELEGRAM_LANG_MARKER.read_text(encoding="utf-8").strip()[:2])
     except Exception as e:
         logger.warning("failed to read goTelegram Pro language marker: %s", e)
-    candidates.append(os.getenv("BOT_LANG", ""))
+    candidates.append(cache_key[4])
+    result = "en"
     for raw in candidates:
         code = str(raw or "").strip().lower()
         if code in SUPPORTED_LANGS:
-            return code
-    return "en"
+            result = code
+            break
+    _DEFAULT_LANG_CACHE["key"] = cache_key
+    _DEFAULT_LANG_CACHE["val"] = result
+    return result
 
-
-DEFAULT_LANG = _detect_default_lang()
 
 LANG_NAMES = {
     "en": "English",
@@ -96,37 +120,55 @@ def _load_user_langs() -> None:
             with open(USER_LANG_FILE, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
-                _USER_LANGS = {
-                    int(k): v for k, v in raw.items()
-                    if isinstance(v, str) and v in SUPPORTED_LANGS
-                }
+                parsed: Dict[int, str] = {}
+                for k, v in raw.items():
+                    if not (isinstance(v, str) and v in SUPPORTED_LANGS):
+                        continue
+                    try:
+                        parsed[int(k)] = v
+                    except (TypeError, ValueError):
+                        logger.warning("ignoring invalid user_langs key: %r", k)
+                _USER_LANGS = parsed
     except Exception as e:
         logger.warning("failed to load user_langs: %s", e)
         _USER_LANGS = {}
 
 
 def _save_user_langs() -> None:
-    """Persist per-user language preferences."""
+    """Persist per-user language preferences atomically."""
+    tmp = f"{USER_LANG_FILE}.tmp.{os.getpid()}.{time.monotonic_ns()}"
     try:
         USER_LANG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(USER_LANG_FILE, "w", encoding="utf-8") as f:
-            json.dump(
-                {str(k): v for k, v in _USER_LANGS.items()},
-                f, ensure_ascii=False, indent=2,
-            )
+        payload = json.dumps(
+            {str(k): v for k, v in _USER_LANGS.items()},
+            ensure_ascii=False, indent=2,
+        )
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, USER_LANG_FILE)
     except Exception as e:
         logger.warning("failed to save user_langs: %s", e)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 # ── Public API ────────────────────────────────────────────────────────────
 
 def get_user_lang(user_id: Optional[int]) -> str:
-    """Return the language code for the given user (or DEFAULT_LANG)."""
+    """Return the language code for the given user (or detected default)."""
     if not _USER_LANGS_LOADED:
         _load_user_langs()
-    if user_id is None:
-        return _detect_default_lang()
-    return _USER_LANGS.get(int(user_id), _detect_default_lang())
+    if user_id is not None:
+        uid = int(user_id)
+        if uid in _USER_LANGS:
+            return _USER_LANGS[uid]
+    return _detect_default_lang()
 
 
 def set_user_lang(user_id: int, code: str) -> bool:

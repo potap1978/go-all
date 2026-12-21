@@ -34,14 +34,21 @@ EDGEIPS_RETENTION_DAYS="${EDGEIPS_RETENTION_DAYS:-31}"
 # edgeips_sample можно хоть каждый тик, лишние вызовы дёшево отсекаются.
 EDGEIPS_INTERVAL="${EDGEIPS_INTERVAL:-60}"
 EDGEIPS_STAMP="${EDGEIPS_STAMP:-/run/gotelegram/edgeips.last}"
+EDGEIPS_PRUNE_INTERVAL="${EDGEIPS_PRUNE_INTERVAL:-3600}"
+EDGEIPS_PRUNE_STAMP="${EDGEIPS_PRUNE_STAMP:-/run/gotelegram/edgeips.prune}"
+EDGEIPS_DNS_TTL="${EDGEIPS_DNS_TTL:-20}"
+_EDGEIPS_NEXT_SAMPLE_TS=0
+_EDGEIPS_SAMPLE_STAMP_FILE=""
+_EDGEIPS_NEXT_GUARD_TS=0
+_EDGEIPS_GUARD_STAMP_FILE=""
 
 
-# Внешние IPv4 машины. Петля и приватные диапазоны не считаются: клиенты
-# приходят только на глобальные адреса.
+# Внешние IPv4 машины. Петля, приватные и CGNAT (100.64.0.0/10) диапазоны не считаются:
+# клиенты приходят только на глобальные адреса.
 edgeips_list() {
     ip -4 -o addr show scope global 2>/dev/null \
         | awk '{print $4}' | cut -d/ -f1 \
-        | grep -vE '^(127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.)' \
+        | grep -vE '^(127\.|10\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.)' \
         | sort -u
 }
 
@@ -99,28 +106,46 @@ edgeips_counters() {
     # при пустой колонке target поля съезжают, и без проверки в вывод попадала
     # строка «tcp» от общего правила.
     iptables -L "$EDGEIPS_CHAIN" -v -n -x 2>/dev/null \
-        | awk -v p="dpt:$port" '
-            $0 ~ p && $8 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $8 "\t" $1 "\t" $2 }'
+        | awk -v re="dpt:${port}([[:space:]]|$)" '
+            $0 ~ re && $8 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $8 "\t" $1 "\t" $2 }'
 }
 
 # Снимок в историю. Формат: timestamp,ip,пакеты,байты — накопительные, как в
 # stats_history.csv; приросты считает читатель.
 # force=1 — снять немедленно, минуя интервал (для ручной проверки из меню).
 edgeips_sample() {
-    local force="${1:-0}" now last
-    now="$(date +%s)"
-    if [ "$force" != "1" ]; then
-        last=0
-        [ -r "$EDGEIPS_STAMP" ] && last="$(cat "$EDGEIPS_STAMP" 2>/dev/null || echo 0)"
-        [ "$(( now - ${last:-0} ))" -ge "$EDGEIPS_INTERVAL" ] || return 0
+    local force="${1:-0}" now="${2:-}" last=0
+    if [ -z "$now" ]; then
+        printf -v now '%(%s)T' -1 2>/dev/null || now=""
+        [[ "$now" =~ ^[0-9]+$ ]] || now="$(date +%s)"
     fi
-    mkdir -p "$(dirname "$EDGEIPS_STAMP")" 2>/dev/null
+    if [ "$force" != "1" ]; then
+        local _next_s="${_EDGEIPS_NEXT_SAMPLE_TS:-0}"
+        if [ "${_EDGEIPS_SAMPLE_STAMP_FILE:-}" = "$EDGEIPS_STAMP" ] \
+           && (( now < _next_s && _next_s - now <= EDGEIPS_INTERVAL )); then
+            return 0
+        fi
+        if [ -r "$EDGEIPS_STAMP" ]; then
+            IFS= read -r last < "$EDGEIPS_STAMP" 2>/dev/null || last=0
+        fi
+        [[ "$last" =~ ^[0-9]+$ ]] || last=0
+        _EDGEIPS_SAMPLE_STAMP_FILE="$EDGEIPS_STAMP"
+        if (( now >= last && now - last < EDGEIPS_INTERVAL )); then
+            _EDGEIPS_NEXT_SAMPLE_TS=$(( last + EDGEIPS_INTERVAL ))
+            return 0
+        fi
+    fi
+    _EDGEIPS_SAMPLE_STAMP_FILE="$EDGEIPS_STAMP"
+    _EDGEIPS_NEXT_SAMPLE_TS=$(( now + EDGEIPS_INTERVAL ))
+    local _sdir="${EDGEIPS_STAMP%/*}"
+    [ "$_sdir" != "$EDGEIPS_STAMP" ] && [ ! -d "$_sdir" ] && mkdir -p "$_sdir" 2>/dev/null
     printf '%s\n' "$now" > "$EDGEIPS_STAMP" 2>/dev/null || true
 
     edgeips_ensure_rules || return 1
     local ts line
     ts="$now"
-    mkdir -p "$(dirname "$EDGEIPS_HISTORY")" 2>/dev/null
+    local _hdir="${EDGEIPS_HISTORY%/*}"
+    [ "$_hdir" != "$EDGEIPS_HISTORY" ] && [ ! -d "$_hdir" ] && mkdir -p "$_hdir" 2>/dev/null
     # Заголовок дописываем только для НОВОГО файла. Старые (четыре колонки)
     # читаются как есть: недостающее поле awk видит пустым и считает нулём —
     # переписывать накопленную историю ради колонки незачем.
@@ -139,11 +164,27 @@ edgeips_sample() {
 }
 
 _edgeips_prune() {
+    local force="${1:-0}" now="" last=0
     [ -f "$EDGEIPS_HISTORY" ] || return 0
-    local cutoff; cutoff=$(( $(date +%s) - EDGEIPS_RETENTION_DAYS * 86400 ))
-    local tmp; tmp="$(mktemp "${EDGEIPS_HISTORY}.XXXXXX")" || return 0
-    awk -F, -v c="$cutoff" 'NR==1 || $1+0 >= c' "$EDGEIPS_HISTORY" > "$tmp" 2>/dev/null \
-        && mv -f "$tmp" "$EDGEIPS_HISTORY" || rm -f "$tmp"
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now="$(date +%s)"
+    if [ "$force" != "1" ] && [ -r "$EDGEIPS_PRUNE_STAMP" ]; then
+        IFS= read -r last < "$EDGEIPS_PRUNE_STAMP" 2>/dev/null || last=0
+        [[ "$last" =~ ^[0-9]+$ ]] || last=0
+        (( now >= last && now - last < EDGEIPS_PRUNE_INTERVAL )) && return 0
+    fi
+    local _pdir="${EDGEIPS_PRUNE_STAMP%/*}"
+    [ "$_pdir" != "$EDGEIPS_PRUNE_STAMP" ] && [ ! -d "$_pdir" ] && mkdir -p "$_pdir" 2>/dev/null || true
+    printf '%s\n' "$now" > "$EDGEIPS_PRUNE_STAMP" 2>/dev/null || true
+    local cutoff; cutoff=$(( now - EDGEIPS_RETENTION_DAYS * 86400 ))
+    local dir tmp
+    dir="$(dirname "$EDGEIPS_HISTORY")"
+    tmp="$(mktemp -p "$dir" ".edgeips_prune.XXXXXX" 2>/dev/null || mktemp "$dir/.edgeips_prune.XXXXXX" 2>/dev/null)" || return 0
+    if awk -F, -v c="$cutoff" 'NR==1 || $1+0 >= c' "$EDGEIPS_HISTORY" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        mv -f "$tmp" "$EDGEIPS_HISTORY" 2>/dev/null || rm -f "$tmp"
+    else
+        rm -f "$tmp"
+    fi
 }
 
 # Приросты за последние N снимков и вердикт по каждому адресу.
@@ -279,7 +320,7 @@ edgeips_probe() {
             printf '%s\tno-domain\n' "$ip" > "$tmp/$ip" &
         else
             (
-                code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time "$EDGEIPS_PROBE_TIMEOUT" \
+                code="$(curl -q -sk --noproxy '*' -o /dev/null -w '%{http_code}' --max-time "$EDGEIPS_PROBE_TIMEOUT" \
                         --resolve "${dom}:443:${ip}" "https://${dom}/" 2>/dev/null)"
                 case "$code" in
                     200|30[1278]) printf '%s\tok\n'   "$ip" ;;
@@ -424,7 +465,7 @@ edgeips_ssh_configured() {
     } 2>/dev/null \
         | sed 's|/.*||' \
         | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' \
-        | grep -vE '^(0\.|127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.|255\.)' \
+        | grep -vE '^(0\.|127\.|10\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.|255\.)' \
         | sort -u
 }
 
@@ -497,14 +538,30 @@ edgeips_ssh_warn() {
 # /etc/network/interfaces, где известны префикс и имя алиаса; всё остальное
 # оставляет человеку.
 edgeips_ssh_guard() {
-    local force="${1:-0}" now last audit ip st spec pfx label dev tries brdv
-    now="$(date +%s)"
-    if [ "$force" != "1" ] && [ -r "$EDGEIPS_SSH_STAMP" ]; then
-        last="$(cat "$EDGEIPS_SSH_STAMP" 2>/dev/null || echo 0)"
-        [[ "$last" =~ ^[0-9]+$ ]] || last=0
-        [ $(( now - last )) -lt "$EDGEIPS_SSH_INTERVAL" ] && return 0
+    local force="${1:-0}" now="${2:-}" last=0 audit ip st spec pfx label dev tries brdv
+    if [ -z "$now" ]; then
+        printf -v now '%(%s)T' -1 2>/dev/null || now=""
+        [[ "$now" =~ ^[0-9]+$ ]] || now="$(date +%s)"
     fi
-    mkdir -p "$EDGEIPS_STATE_DIR" 2>/dev/null
+    if [ "$force" != "1" ]; then
+        local _next_g="${_EDGEIPS_NEXT_GUARD_TS:-0}"
+        if [ "${_EDGEIPS_GUARD_STAMP_FILE:-}" = "$EDGEIPS_SSH_STAMP" ] \
+           && (( now < _next_g && _next_g - now <= EDGEIPS_SSH_INTERVAL )); then
+            return 0
+        fi
+        if [ -r "$EDGEIPS_SSH_STAMP" ]; then
+            IFS= read -r last < "$EDGEIPS_SSH_STAMP" 2>/dev/null || last=0
+        fi
+        [[ "$last" =~ ^[0-9]+$ ]] || last=0
+        _EDGEIPS_GUARD_STAMP_FILE="$EDGEIPS_SSH_STAMP"
+        if (( now >= last && now - last < EDGEIPS_SSH_INTERVAL )); then
+            _EDGEIPS_NEXT_GUARD_TS=$(( last + EDGEIPS_SSH_INTERVAL ))
+            return 0
+        fi
+    fi
+    _EDGEIPS_GUARD_STAMP_FILE="$EDGEIPS_SSH_STAMP"
+    _EDGEIPS_NEXT_GUARD_TS=$(( now + EDGEIPS_SSH_INTERVAL ))
+    [ -d "$EDGEIPS_STATE_DIR" ] || mkdir -p "$EDGEIPS_STATE_DIR" 2>/dev/null
     printf '%s' "$now" > "$EDGEIPS_SSH_STAMP" 2>/dev/null
 
     audit="$(edgeips_ssh_audit 2>/dev/null)"
@@ -647,25 +704,82 @@ _edgeips_json_list() {
     printf '[%s]' "$out"
 }
 
+_edgeips_status_on_sig() {
+    local _sig="$1" _old="$2" _me="${BASHPID:-$$}"
+    [ -n "${_EDGEIPS_DPID1:-}" ] && kill "$_EDGEIPS_DPID1" 2>/dev/null || true
+    [ -n "${_EDGEIPS_DPID2:-}" ] && kill "$_EDGEIPS_DPID2" 2>/dev/null || true
+    [ -n "${_EDGEIPS_DTMP:-}" ] && rm -rf "$_EDGEIPS_DTMP" 2>/dev/null || true
+    if [ "$_me" != "$$" ]; then
+        trap - "$_sig"
+        kill -"$_sig" "$_me"
+    elif [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
+        trap - "$_sig"
+        case "$_sig" in
+            HUP)  exit 129 ;;
+            INT)  exit 130 ;;
+            TERM) exit 143 ;;
+            *)    exit 1 ;;
+        esac
+    else
+        eval "${_old:-trap - $_sig}"
+        kill -"$_sig" "$$"
+    fi
+}
+
 edgeips_status_json() {
     local w probe ip m15 h1 d1 conn peak avg st first=1 n=0
-    w="$(edgeips_windows 2>/dev/null)"
-    probe="$(edgeips_probe 2>/dev/null)"
+    w="$(edgeips_windows 2>/dev/null || true)"
+    probe="$(edgeips_probe 2>/dev/null || true)"
     # DNS: какие адреса сервера не указаны в A-записях домена и имени WEB.
     # Не сумели проверить (нет dig, DNS молчит, нет домена) — checked=false, и
     # по адресам ставим true: тревожить без данных нельзя.
     local dom web dmiss="" wmiss="" drc=9 wrc=9 dok=0 wok=0 checked=false dd dw
-    dom="$(config_get domain 2>/dev/null || echo "")"; [ "$dom" = "null" ] && dom=""
-    web="$(config_get web_host 2>/dev/null || echo "")"; [ "$web" = "null" ] && web=""
-    if [ -n "$dom" ]; then
-        dmiss="$(edgeips_dns_missing "$dom")"; drc=$?
-        case "$drc" in 0|2) dok=1 ;; *) dmiss="" ;; esac
+    dom="$(config_get domain 2>/dev/null || echo "")"; if [ "$dom" = "null" ]; then dom=""; fi
+    web="$(config_get web_host 2>/dev/null || echo "")"; if [ "$web" = "null" ]; then web=""; fi
+    if [ -n "$dom" ] && [ -n "$web" ]; then
+        local _EDGEIPS_DTMP="" _EDGEIPS_DPID1="" _EDGEIPS_DPID2=""
+        _EDGEIPS_DTMP=$(mktemp -d 2>/dev/null) || _EDGEIPS_DTMP=""
+        if [ -n "$_EDGEIPS_DTMP" ]; then
+            local _old_int _old_term _old_hup
+            _old_int=$(trap -p INT)
+            _old_term=$(trap -p TERM)
+            _old_hup=$(trap -p HUP)
+            trap '_edgeips_status_on_sig INT "${_old_int:-}"' INT
+            trap '_edgeips_status_on_sig TERM "${_old_term:-}"' TERM
+            trap '_edgeips_status_on_sig HUP "${_old_hup:-}"' HUP
+            ( _rc=0; edgeips_dns_missing "$dom" >"$_EDGEIPS_DTMP/dom.out" || _rc=$?; printf '%s\n' "$_rc" >"$_EDGEIPS_DTMP/dom.rc" ) &
+            _EDGEIPS_DPID1=$!
+            ( _rc=0; edgeips_dns_missing "$web" >"$_EDGEIPS_DTMP/web.out" || _rc=$?; printf '%s\n' "$_rc" >"$_EDGEIPS_DTMP/web.rc" ) &
+            _EDGEIPS_DPID2=$!
+            wait "$_EDGEIPS_DPID1" "$_EDGEIPS_DPID2" 2>/dev/null || true
+            dmiss="$(cat "$_EDGEIPS_DTMP/dom.out" 2>/dev/null || true)"; drc="$(cat "$_EDGEIPS_DTMP/dom.rc" 2>/dev/null || echo 4)"
+            wmiss="$(cat "$_EDGEIPS_DTMP/web.out" 2>/dev/null || true)"; wrc="$(cat "$_EDGEIPS_DTMP/web.rc" 2>/dev/null || echo 4)"
+            rm -rf "$_EDGEIPS_DTMP" 2>/dev/null || true
+            _EDGEIPS_DTMP="" _EDGEIPS_DPID1="" _EDGEIPS_DPID2=""
+            eval "${_old_int:-trap - INT}"
+            eval "${_old_term:-trap - TERM}"
+            eval "${_old_hup:-trap - HUP}"
+            case "$drc" in 0|2) dok=1 ;; *) dmiss="" ;; esac
+            case "$wrc" in 0|2) wok=1 ;; *) wmiss="" ;; esac
+        else
+            drc=0; dmiss="$(edgeips_dns_missing "$dom")" || drc=$?
+            case "$drc" in 0|2) dok=1 ;; *) dmiss="" ;; esac
+            wrc=0; wmiss="$(edgeips_dns_missing "$web")" || wrc=$?
+            case "$wrc" in 0|2) wok=1 ;; *) wmiss="" ;; esac
+        fi
+    else
+        if [ -n "$dom" ]; then
+            drc=0; dmiss="$(edgeips_dns_missing "$dom")" || drc=$?
+            case "$drc" in 0|2) dok=1 ;; *) dmiss="" ;; esac
+        fi
+        if [ -n "$web" ]; then
+            wrc=0; wmiss="$(edgeips_dns_missing "$web")" || wrc=$?
+            case "$wrc" in 0|2) wok=1 ;; *) wmiss="" ;; esac
+        fi
     fi
-    if [ -n "$web" ]; then
-        wmiss="$(edgeips_dns_missing "$web")"; wrc=$?
-        case "$wrc" in 0|2) wok=1 ;; *) wmiss="" ;; esac
+    if [ "$dok" = 1 ] && { [ -z "$web" ] || [ "$wok" = 1 ]; }; then
+        checked=true
     fi
-    [ "$dok" = 1 ] && { [ -z "$web" ] || [ "$wok" = 1 ]; } && checked=true
     printf '{"status":"ok","ips":['
     if [ -n "$w" ] && [ "$w" != "no-data" ]; then
         while IFS=$'\t' read -r ip m15 h1 d1 conn peak avg; do
@@ -696,8 +810,8 @@ edgeips_status_json() {
     # текст: раньше warning приезжал из кэша, а список адресов рядом — из
     # свежего опроса, и ответ противоречил сам себе до пяти минут.
     local audit warn aip ast afirst=1
-    audit="$(edgeips_ssh_audit 2>/dev/null)"
-    warn="$(_edgeips_ssh_warn_text "$audit" | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
+    audit="$(edgeips_ssh_audit 2>/dev/null || true)"
+    warn="$(_edgeips_ssh_warn_text "$audit" | tr '\n' ' ' | sed 's/  */ /g; s/ $//' || true)"
     printf ',"ssh":{"ok":%s,"warning":"%s","addrs":[' \
            "$([ -z "$warn" ] && echo true || echo false)" \
            "$(_edgeips_json_escape "$warn")"
@@ -738,10 +852,39 @@ edgeips_server_ips() {
 # адреса сервера: ни один не указан); 3 — нет dig; 4 — DNS не ответил.
 # Второй аргумент — уже известный публичный IP (см. edgeips_server_ips).
 edgeips_dns_missing() {
-    local name="$1" recs drc ip
+    local name="$1" recs drc ip cache_key cache_file now age mtime
     command -v dig >/dev/null 2>&1 || return 3
     [ -n "$name" ] || return 2
-    recs="$(dig +short +time=2 +tries=1 A "$name" 2>/dev/null)"; drc=$?
+
+    cache_key=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-120)
+    cache_file="${EDGEIPS_STATE_DIR}/edgeips.dns.${cache_key}"
+    now="$(date +%s)"
+    drc=""
+    if [ "${EDGEIPS_DNS_TTL:-20}" -gt 0 ] 2>/dev/null && [ -r "$cache_file" ]; then
+        mtime=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null || echo 0)
+        age=$(( now - ${mtime:-0} ))
+        if [ "$age" -ge 0 ] && [ "$age" -lt "${EDGEIPS_DNS_TTL:-20}" ]; then
+            drc=$(head -n 1 "$cache_file" 2>/dev/null)
+            recs=$(tail -n +2 "$cache_file" 2>/dev/null)
+        fi
+    fi
+
+    if [ -z "$drc" ]; then
+        if command -v timeout >/dev/null 2>&1; then
+            recs="$(timeout 3 dig +short +time=2 +tries=1 A "$name" 2>/dev/null)"; drc=$?
+        else
+            recs="$(dig +short +time=2 +tries=1 A "$name" 2>/dev/null)"; drc=$?
+        fi
+        if [ "${EDGEIPS_DNS_TTL:-20}" -gt 0 ] 2>/dev/null; then
+            mkdir -p "$EDGEIPS_STATE_DIR" 2>/dev/null || true
+            local ctmp
+            ctmp=$(mktemp -p "$EDGEIPS_STATE_DIR" ".dns.XXXXXX" 2>/dev/null || mktemp "$EDGEIPS_STATE_DIR/.dns.XXXXXX" 2>/dev/null) || ctmp=""
+            if [ -n "$ctmp" ]; then
+                printf '%s\n%s\n' "$drc" "$recs" > "$ctmp" 2>/dev/null && mv -f "$ctmp" "$cache_file" 2>/dev/null || rm -f "$ctmp"
+            fi
+        fi
+    fi
+
     [ "$drc" = 0 ] || return 4
     # +short печатает и звенья CNAME — оставляем только адреса. Без конвейера
     # с grep -q: под pipefail он даёт ложный отказ (SIGPIPE у printf).

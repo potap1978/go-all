@@ -40,13 +40,13 @@ shared443_detect_nginx_stream() {
            || [ -f /usr/lib64/nginx/modules/ngx_stream_module.so ]; then
             _has_so=1
         fi
-        nginx -T 2>/dev/null | grep -q 'ngx_stream_module' && return 0
+        nginx -T 2>/dev/null | awk '/ngx_stream_module/{f=1} END{exit !f}' && return 0
         [ "$_has_so" = "1" ] || return 1
         if ls /etc/nginx/modules-enabled/*stream* >/dev/null 2>&1 \
-           && sed 's/#.*//' "$_main_conf" 2>/dev/null | grep -Eq 'modules-enabled/\*\.conf|load_module[[:space:]]+.*ngx_stream_module'; then
+           && awk '{ sub(/#.*/, ""); if ($0 ~ /modules-enabled\/\*\.conf|load_module[[:space:]]+.*ngx_stream_module/) f=1 } END { exit !f }' "$_main_conf" 2>/dev/null; then
             return 0
         fi
-        sed 's/#.*//' "$_main_conf" 2>/dev/null | grep -Eq '^[[:space:]]*load_module[[:space:]]+.*ngx_stream_module' && return 0
+        awk '{ sub(/#.*/, ""); if ($0 ~ /^[[:space:]]*load_module[[:space:]]+.*ngx_stream_module/) f=1 } END { exit !f }' "$_main_conf" 2>/dev/null && return 0
         return 1
     fi
     return 1
@@ -70,21 +70,27 @@ shared443_install_stream_module() {
     shared443_detect_nginx_stream
 }
 
+SHARED443_LAST_NGINX_BAK=""
+
 shared443_ensure_nginx_include() {
     local main_conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
     local stream_dir; stream_dir="$(dirname "$SHARED443_STREAM_CONF")"
+    SHARED443_LAST_NGINX_BAK=""
     mkdir -p "$stream_dir"
-    if sed 's/#.*//' "$main_conf" 2>/dev/null | grep -qF "${stream_dir}/*.conf" \
-       || nginx -T 2>/dev/null | grep -qF "${stream_dir}/*.conf"; then
+    if awk -v pat="${stream_dir}/*.conf" '{ sub(/#.*/, ""); if (index($0, pat) > 0) f=1 } END { exit !f }' "$main_conf" 2>/dev/null \
+       || nginx -T 2>/dev/null | awk -v pat="${stream_dir}/*.conf" '{ sub(/#.*/, ""); if (index($0, pat) > 0) f=1 } END { exit !f }'; then
         return 0
     fi
-    if sed 's/#.*//' "$main_conf" 2>/dev/null | grep -Eq '^[[:space:]]*stream[[:space:]]*\{'; then
+    if awk '{ sub(/#.*/, ""); if ($0 ~ /^[[:space:]]*stream[[:space:]]*\{/) f=1 } END { exit !f }' "$main_conf" 2>/dev/null; then
         log_warning "В nginx уже есть stream-блок, но нет include ${stream_dir}/*.conf"
         log_dim "Добавьте include вручную или перенесите $SHARED443_STREAM_CONF в существующий stream-блок."
         return 1
     fi
 
-    cp "$main_conf" "${main_conf}.gotelegram.$(date +%Y%m%d_%H%M%S).bak" 2>/dev/null || true
+    local bak="${main_conf}.gotelegram.$(date +%Y%m%d_%H%M%S).$$.bak"
+    if cp -p "$main_conf" "$bak" 2>/dev/null; then
+        SHARED443_LAST_NGINX_BAK="$bak"
+    fi
     cat >> "$main_conf" <<EOF
 
 # goTelegram Pro shared TCP/443 routes
@@ -311,16 +317,136 @@ shared443_sync_telemt_if_active() {
     shared443_rewrite_telemt_bind "$listen_port" "$public_port" "127.0.0.1"
 }
 
+_shared443_valid_domain() {
+    local d="${1:-}"
+    [ -n "$d" ] || return 1
+    if type validate_domain >/dev/null 2>&1; then
+        validate_domain "$d"
+        return $?
+    fi
+    [[ "$d" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]
+}
+
+_shared443_valid_port() {
+    local p="${1:-}"
+    [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]
+}
+
+_shared443_valid_target() {
+    local t="${1:-}" host port
+    [ -n "$t" ] || return 1
+    # Reject whitespace (including CR/LF/tabs) and nginx config metacharacters
+    [[ "$t" == *$'\n'* || "$t" == *$'\r'* || "$t" =~ [[:space:]] || "$t" == *';'* || "$t" == *'{'* || "$t" == *'}'* ]] && return 1
+
+    # 1) Bracketed IPv6: [addr]:port
+    if [[ "$t" =~ ^\[([0-9A-Fa-f:]+)\]:([1-9][0-9]{0,4})$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+        [[ "$host" == *:* ]] || return 1
+        [[ "$host" == *:::* ]] && return 1
+        [[ "$host" == :* && "$host" != ::* ]] && return 1
+        [[ "$host" == *: && "$host" != *:: ]] && return 1
+        [[ "$host" =~ [0-9A-Fa-f]{5} ]] && return 1
+        local _rest="${host#*::}"
+        [[ "$host" == *::* && "$_rest" == *::* ]] && return 1
+        local _groups=() _g _count=0
+        IFS=':' read -r -a _groups <<< "$host"
+        for _g in "${_groups[@]}"; do
+            [ -n "$_g" ] && _count=$((_count + 1))
+        done
+        if [[ "$host" == *::* ]]; then
+            (( _count <= 7 )) || return 1
+        else
+            (( _count == 8 )) || return 1
+        fi
+        _shared443_valid_port "$port"
+        return $?
+    fi
+
+    # 2) IPv4: a.b.c.d:port (canonical octets 0..255)
+    local _o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    local _re4="^${_o}\\.${_o}\\.${_o}\\.${_o}:([1-9][0-9]{0,4})\$"
+    if [[ "$t" =~ $_re4 ]]; then
+        port="${BASH_REMATCH[5]}"
+        _shared443_valid_port "$port"
+        return $?
+    fi
+
+    # 3) Hostname: host:port (localhost or valid domain)
+    if [[ "$t" =~ ^([^:]+):([1-9][0-9]{0,4})$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+        _shared443_valid_port "$port" || return 1
+        if [ "$host" = "localhost" ]; then
+            return 0
+        fi
+        _shared443_valid_domain "$host"
+        return $?
+    fi
+    return 1
+}
+
 shared443_write_stream_config() {
     local domain="$1"
     local xray_domain="${2:-}"
     local xray_target="${3:-}"
     local telemt_target="${4:-127.0.0.1:${SHARED443_TELEMT_PORT}}"
 
+    if ! _shared443_valid_domain "$domain"; then
+        log_error "shared-443: некорректный домен: ${domain:-<пусто>}"
+        return 1
+    fi
+    if ! _shared443_valid_port "$SHARED443_PUBLIC_PORT"; then
+        log_error "shared-443: некорректный публичный порт: ${SHARED443_PUBLIC_PORT:-<пусто>}"
+        return 1
+    fi
+    if ! _shared443_valid_target "$telemt_target"; then
+        log_error "shared-443: некорректный telemt_target: ${telemt_target:-<пусто>}"
+        return 1
+    fi
+    if [ -n "$xray_domain" ] || [ -n "$xray_target" ]; then
+        if ! _shared443_valid_domain "$xray_domain"; then
+            log_error "shared-443: некорректный xray_domain: ${xray_domain:-<пусто>}"
+            return 1
+        fi
+        if ! _shared443_valid_target "$xray_target"; then
+            log_error "shared-443: некорректный xray_target: ${xray_target:-<пусто>}"
+            return 1
+        fi
+    fi
+
+    if type web_front_tune_nginx_limits >/dev/null 2>&1; then
+        web_front_tune_nginx_limits || return 1
+    fi
+
+    local _bsize=128 _max_len="${#domain}"
+    [ "${#xray_domain}" -gt "$_max_len" ] && _max_len="${#xray_domain}"
+    [ "$_max_len" -gt 96 ] && _bsize=256
+    [ "$_max_len" -gt 200 ] && _bsize=512
+    local _bucket_line="" _mb_file="" _mb_rc=0 _ng_main="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
+    if type _web_front_stream_map_bucket_state >/dev/null 2>&1; then
+        _mb_file=$(_web_front_stream_map_bucket_state "$_bsize" "$SHARED443_STREAM_CONF") || _mb_rc=$?
+        if [ "$_mb_rc" = "1" ]; then
+            _bucket_line="map_hash_bucket_size ${_bsize};"$'\n'
+        elif [ "$_mb_rc" = "2" ]; then
+            if [ "$_mb_file" = "$_ng_main" ] && type _web_front_raise_stream_map_bucket >/dev/null 2>&1; then
+                _web_front_raise_stream_map_bucket "$_ng_main" "$_bsize" \
+                    || log_warning "shared-443: map_hash_bucket_size в ${_ng_main} меньше ${_bsize}"
+            else
+                log_warning "shared-443: в ${_mb_file} уже задан map_hash_bucket_size меньше ${_bsize}; дубликат не добавлен"
+            fi
+        fi
+    else
+        _bucket_line="map_hash_bucket_size ${_bsize};"$'\n'
+    fi
+
     mkdir -p "$(dirname "$SHARED443_STREAM_CONF")"
+    local _tmp_stream
+    _tmp_stream=$(mktemp "${SHARED443_STREAM_CONF}.XXXXXX") || return 1
     {
         echo "# goTelegram Pro shared TCP/443 dispatcher"
         echo "# Browser/Telegram for goTelegram domain goes to telemt; telemt masks the site to nginx."
+        printf '%s' "$_bucket_line"
         echo "map \$ssl_preread_server_name \$gotelegram_shared443_backend {"
         echo "    hostnames;"
         if [[ -n "$xray_domain" && -n "$xray_target" ]]; then
@@ -330,13 +456,16 @@ shared443_write_stream_config() {
         echo "}"
         echo ""
         echo "server {"
-        echo "    listen 0.0.0.0:${SHARED443_PUBLIC_PORT};"
+        echo "    listen 0.0.0.0:${SHARED443_PUBLIC_PORT} backlog=4096 so_keepalive=15s:15s:4;"
         echo "    proxy_pass \$gotelegram_shared443_backend;"
         echo "    ssl_preread on;"
         echo "    proxy_connect_timeout 5s;"
         echo "    proxy_timeout 10m;"
+        echo "    proxy_socket_keepalive on;"
         echo "}"
-    } > "$SHARED443_STREAM_CONF"
+    } > "$_tmp_stream"
+    chmod 644 "$_tmp_stream" 2>/dev/null || true
+    mv -f "$_tmp_stream" "$SHARED443_STREAM_CONF" || { rm -f "$_tmp_stream"; return 1; }
 
     local cfg; cfg="$(_shared443_cfg_path)"
     mkdir -p "$(dirname "$cfg")"
@@ -359,8 +488,12 @@ shared443_write_stream_config() {
                 updated_at: $updated
             }' > "$cfg"
     else
+        local _xroutes="[]"
+        if [[ -n "$xray_domain" && -n "$xray_target" ]]; then
+            _xroutes="[{\"public\":\"${xray_domain}:443\",\"target\":\"${xray_target}\"}]"
+        fi
         cat > "$cfg" <<EOF
-{"enabled":true,"dispatcher":"nginx-stream","public_port":${SHARED443_PUBLIC_PORT},"domain":"${domain}","telemt_target":"${telemt_target}","site_target":"127.0.0.1:8443","xray_routes":[],"updated_at":"$(date -Iseconds)"}
+{"enabled":true,"dispatcher":"nginx-stream","public_port":${SHARED443_PUBLIC_PORT},"domain":"${domain}","telemt_target":"${telemt_target}","site_target":"127.0.0.1:8443","xray_routes":${_xroutes},"updated_at":"$(date -Iseconds)"}
 EOF
     fi
     chmod 600 "$cfg" 2>/dev/null || true
@@ -392,7 +525,9 @@ shared443_enable() {
         log_error "nginx stream/ssl_preread недоступен"
         return 1
     }
+    SHARED443_LAST_NGINX_BAK=""
     shared443_ensure_nginx_include || return 1
+    local _this_ng_bak="$SHARED443_LAST_NGINX_BAK"
 
     # Снимки конфигов ДО правок: без них после неудачи вернуть 443 наружу нечем.
     local stream_bak="" telemt_bak="" telemt_moved=0 failed=""
@@ -407,8 +542,9 @@ shared443_enable() {
 
     # Порядок важен: nginx -t портов не занимает, поэтому проверяем диспетчер
     # ПЕРЕД уводом telemt на loopback — иначе при негодном nginx внешний 443 пуст.
-    shared443_write_stream_config "$domain" "$xray_domain" "$xray_target" "$telemt_target"
-    if ! nginx -t 2>/dev/null; then
+    if ! shared443_write_stream_config "$domain" "$xray_domain" "$xray_target" "$telemt_target"; then
+        failed="некорректные параметры shared-443"
+    elif ! nginx -t 2>/dev/null; then
         nginx -t
         failed="nginx -t не прошёл"
     elif ! shared443_rewrite_telemt_bind "$SHARED443_TELEMT_PORT" "$SHARED443_PUBLIC_PORT" "127.0.0.1"; then
@@ -421,22 +557,18 @@ shared443_enable() {
 
     if [ -n "$failed" ]; then
         log_error "shared-443: ${failed} — откатываю, telemt остаётся на ${SHARED443_PUBLIC_PORT}"
-        # Откат обязан вернуть и nginx.conf. shared443_ensure_nginx_include
-        # дописывает туда блок `stream { … }`; при неудаче он оставался, и
-        # nginx.conf становился НЕГОДНЫМ. Работающий процесс этого не замечает —
-        # он держит прежний конфиг в памяти, — но любой следующий reload или
-        # перезагрузка машины роняли веб целиком. Найдено на живом сервере.
-        local _ncbak _main_conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
-        _ncbak="$(ls -t "${_main_conf}".gotelegram.*.bak 2>/dev/null | head -1)"
-        if [ -n "$_ncbak" ] && ! nginx -t >/dev/null 2>&1; then
-            cp -p "$_ncbak" "$_main_conf" 2>/dev/null \
-                && log_warning "shared-443: nginx.conf возвращён из ${_ncbak}"
-        fi
-        # Свой stream-конфиг убираем: иначе он сломает любой следующий reload nginx.
+        # СНАЧАЛА убираем/возвращаем свой stream-конфиг, и только ПОТОМ проверяем nginx -t:
+        # иначе битый stream-конфиг ложно валит nginx -t и заставляет откатить живой nginx.conf.
         if [ -n "$stream_bak" ]; then
             mv -f "$stream_bak" "$SHARED443_STREAM_CONF" 2>/dev/null || true
         else
             rm -f "$SHARED443_STREAM_CONF" "$(_shared443_cfg_path)" 2>/dev/null || true
+        fi
+        # Откатываем nginx.conf ТОЛЬКО из бекапа, созданного ЭТИМ вызовом (никогда из чужих/старых .bak).
+        local _main_conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
+        if [ -n "$_this_ng_bak" ] && [ -f "$_this_ng_bak" ] && ! nginx -t >/dev/null 2>&1; then
+            cp -p "$_this_ng_bak" "$_main_conf" 2>/dev/null \
+                && log_warning "shared-443: nginx.conf возвращён из ${_this_ng_bak}"
         fi
         if [ "$telemt_moved" = "1" ]; then
             if [ -n "$telemt_bak" ]; then
@@ -477,23 +609,48 @@ shared443_disable() {
 
     # Порядок важен: сначала освободить 443 у nginx, и только потом возвращать
     # туда telemt — иначе он не сможет занять уже занятый порт.
+    local nginx_released=0
     if [ "$had" = "1" ]; then
         if nginx -t 2>/dev/null; then
             systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+            if command -v ss >/dev/null 2>&1; then
+                local _wi
+                for _wi in 1 2 3 4 5 6 7 8 9 10; do
+                    if ! ss -ltnpH "( sport = :${SHARED443_PUBLIC_PORT} )" 2>/dev/null | grep -q nginx; then
+                        nginx_released=1
+                        break
+                    fi
+                    [ "$_wi" -lt 10 ] && sleep 0.5
+                done
+                if [ "$nginx_released" != "1" ]; then
+                    log_warning "shared-443: nginx всё ещё держит порт ${SHARED443_PUBLIC_PORT} — telemt не возвращаю, проверьте конфиг nginx вручную"
+                fi
+            else
+                nginx_released=1
+            fi
         else
             log_warning "shared-443: nginx -t не прошёл после снятия диспетчера — перезагрузку не делаю, проверьте конфиг вручную"
         fi
     fi
 
-    if [ "$restore_telemt" = "1" ] && [ -f "${TELEMT_CONFIG:-}" ]; then
+    local _web_front=0
+    if type web_front_in_core >/dev/null 2>&1; then
+        web_front_in_core && _web_front=1
+    elif [ -f "${TELEMT_CONFIG:-}" ] \
+         && grep -q '^transport = "web"' "$TELEMT_CONFIG" 2>/dev/null \
+         && grep -q '^proxy_protocol = true' "$TELEMT_CONFIG" 2>/dev/null; then
+        _web_front=1
+    fi
+
+    if [ "$had" = "1" ] && [ "$nginx_released" = "1" ] && [ "$restore_telemt" = "1" ] && [ "$_web_front" = "0" ] && [ -f "${TELEMT_CONFIG:-}" ]; then
         if shared443_rewrite_telemt_bind "$SHARED443_PUBLIC_PORT" "$SHARED443_PUBLIC_PORT" "0.0.0.0"; then
-            systemctl restart "$TELEMT_SERVICE" 2>/dev/null || true
+            systemctl restart "${TELEMT_SERVICE:-telemt}" 2>/dev/null || true
         else
             log_warning "shared-443: не удалось вернуть telemt на ${SHARED443_PUBLIC_PORT} — проверьте $TELEMT_CONFIG"
         fi
     fi
 
-    [ "$had" = "1" ] && log_success "shared-443 снят: порт ${SHARED443_PUBLIC_PORT} освобождён от диспетчера"
+    [ "$had" = "1" ] && [ "$nginx_released" = "1" ] && log_success "shared-443 снят: порт ${SHARED443_PUBLIC_PORT} освобождён от диспетчера"
     return 0
 }
 
@@ -514,7 +671,7 @@ shared443_status() {
     fi
 }
 
-export -f _shared443_cfg_path shared443_is_active shared443_sync_telemt_if_active
+export -f _shared443_cfg_path _shared443_valid_domain _shared443_valid_port _shared443_valid_target shared443_is_active shared443_sync_telemt_if_active
 export -f shared443_detect_nginx_stream shared443_install_stream_module shared443_ensure_nginx_include
 export -f shared443_rewrite_telemt_bind shared443_write_stream_config shared443_enable shared443_disable
 export -f shared443_detect_direct_conflict shared443_status

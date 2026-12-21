@@ -102,54 +102,104 @@ web_front_tune_nginx_limits() {
     fi
 }
 
-_web_front_stream_has_map_bucket() {
-    local req="${1:-128}"
+# Состояние map_hash_bucket_size в stream-контексте nginx (nginx.conf + stream-conf.d/*.conf,
+# кроме исключённого файла $2). Возвращает:
+#   0 — уже задано значение >= $req (писать нечего)
+#   2 — уже задано значение < $req (на stdout печатает путь к файлу; ДУБЛИКАТ писать нельзя!)
+#   1 — директива отсутствует (можно писать в наш stream-конфиг)
+_web_front_stream_map_bucket_state() {
+    local req="${1:-128}" exclude="${2:-$WEB_FRONT_STREAM_CONF}"
     local main_conf="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
-    local stream_dir; stream_dir=$(dirname "$WEB_FRONT_STREAM_CONF")
-    local f
-    if [ -f "$main_conf" ] && awk -v req="$req" '
-        {
-            line = $0; sub(/#.*/, "", line)
-            if (!in_stream && line ~ /(^|[[:space:];}])stream[[:space:]]*\{/) {
-                in_stream = 1
-                depth = 0
-            }
-            if (in_stream) {
-                if (match(line, /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+/)) {
-                    val = substr(line, RSTART, RLENGTH)
-                    sub(/^.*map_hash_bucket_size[[:space:]]+/, "", val)
-                    if ((val + 0) >= (req + 0)) { found = 1; exit }
+    local stream_dir; stream_dir=$(dirname "${exclude:-$WEB_FRONT_STREAM_CONF}")
+    local f cur=""
+    if [ -f "$main_conf" ]; then
+        cur=$(awk '
+            {
+                line = $0; sub(/#.*/, "", line)
+                if (!in_stream && line ~ /(^|[[:space:];}])stream[[:space:]]*\{/) {
+                    in_stream = 1
+                    depth = 0
                 }
-                depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
-                if (depth <= 0) in_stream = 0
+                if (in_stream) {
+                    if (match(line, /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+/)) {
+                        val = substr(line, RSTART, RLENGTH)
+                        sub(/^.*map_hash_bucket_size[[:space:]]+/, "", val)
+                        if (val != "") { print val; exit }
+                    }
+                    depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+                    if (depth <= 0) in_stream = 0
+                }
             }
-        }
-        END { exit !found }
-    ' "$main_conf"; then
-        return 0
+        ' "$main_conf")
+        if [ -n "$cur" ]; then
+            if [ "$cur" -ge "$req" ] 2>/dev/null; then
+                return 0
+            fi
+            printf '%s\n' "$main_conf"
+            return 2
+        fi
     fi
     for f in "$stream_dir"/*.conf; do
         [ -f "$f" ] || continue
-        [ "$f" = "$WEB_FRONT_STREAM_CONF" ] && continue
-        awk -v req="$req" '
+        [ "$f" = "$exclude" ] && continue
+        cur=$(awk '
             {
                 line = $0; sub(/#.*/, "", line)
                 if (match(line, /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+/)) {
                     val = substr(line, RSTART, RLENGTH)
                     sub(/^.*map_hash_bucket_size[[:space:]]+/, "", val)
-                    if ((val + 0) >= (req + 0)) { f=1; exit }
+                    if (val != "") { print val; exit }
                 }
             }
-            END { exit !f }
-        ' "$f" && return 0
+        ' "$f")
+        if [ -n "$cur" ]; then
+            if [ "$cur" -ge "$req" ] 2>/dev/null; then
+                return 0
+            fi
+            printf '%s\n' "$f"
+            return 2
+        fi
     done
     return 1
+}
+
+_web_front_raise_stream_map_bucket() {
+    local main_conf="$1" req="$2" tmp
+    [ -f "$main_conf" ] && [[ "$req" =~ ^[0-9]+$ ]] || return 1
+    tmp=$(mktemp "${main_conf}.XXXXXX" 2>/dev/null) || return 1
+    awk -v req="$req" '
+        {
+            code = $0; cmt = ""
+            idx = index($0, "#")
+            if (idx > 0) { code = substr($0, 1, idx - 1); cmt = substr($0, idx) }
+            if (!in_stream && code ~ /(^|[[:space:];}])stream[[:space:]]*\{/) {
+                in_stream = 1
+                depth = 0
+            }
+            if (in_stream) {
+                if (!done && code ~ /(^|[[:space:];}])map_hash_bucket_size[[:space:]]+[0-9]+[[:space:]]*;/) {
+                    sub(/map_hash_bucket_size[[:space:]]+[0-9]+[[:space:]]*;/, "map_hash_bucket_size " req ";", code)
+                    done = 1
+                }
+                c2 = code
+                depth += gsub(/\{/, "{", c2) - gsub(/\}/, "}", c2)
+                if (depth <= 0) in_stream = 0
+            }
+            print code cmt
+        }
+    ' "$main_conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod --reference="$main_conf" "$tmp" 2>/dev/null || chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$main_conf" || { rm -f "$tmp"; return 1; }
+}
+
+_web_front_stream_has_map_bucket() {
+    _web_front_stream_map_bucket_state "${1:-128}" "${2:-$WEB_FRONT_STREAM_CONF}" >/dev/null
 }
 
 web_front_write_stream_config() {
     local web_host="$1"
     [ -n "$web_host" ] || return 1
-    if type validate_domain >/dev/null 2>&1 && ! validate_domain "$web_host"; then
+    if ! _website_valid_domain "$web_host"; then
         log_error "Некорректное имя WEB для nginx stream: $web_host"
         return 1
     fi
@@ -162,20 +212,44 @@ web_front_write_stream_config() {
     fi
     shared443_install_stream_module || { log_error "nginx stream (ssl_preread) недоступен"; return 1; }
     # include уже есть в файлах — nginx -T не нужен: он падает на любом битом
-    # конфиге, и вывод «include нет» отказывал в разводке на ровном месте
+    # конфиге, и вывод «include нет» отказывал в разводке на ровном месте.
+    # awk вместо sed|grep -q исключает SIGPIPE (rc=141) под set -o pipefail.
     local _ng_main="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
     local _stream_dir; _stream_dir=$(dirname "$WEB_FRONT_STREAM_CONF")
-    sed 's/#.*//' "$_ng_main" 2>/dev/null | grep -qsF "${_stream_dir}/*.conf" \
-        || { [ -d /etc/nginx/conf.d ] && grep -rh '' /etc/nginx/conf.d/ 2>/dev/null | sed 's/#.*//' | grep -qsF "${_stream_dir}/*.conf"; } \
-        || SHARED443_STREAM_CONF="${WEB_FRONT_STREAM_CONF}" shared443_ensure_nginx_include || return 1
+    local _has_inc=0
+    if [ -f "$_ng_main" ] && awk -v pat="${_stream_dir}/*.conf" '{ sub(/#.*/, ""); if (index($0, pat) > 0) f=1 } END { exit !f }' "$_ng_main" 2>/dev/null; then
+        _has_inc=1
+    elif [ -d /etc/nginx/conf.d ]; then
+        local _cf
+        for _cf in /etc/nginx/conf.d/*.conf; do
+            [ -f "$_cf" ] || continue
+            if awk -v pat="${_stream_dir}/*.conf" '{ sub(/#.*/, ""); if (index($0, pat) > 0) f=1 } END { exit !f }' "$_cf" 2>/dev/null; then
+                _has_inc=1; break
+            fi
+        done
+    fi
+    if [ "$_has_inc" != "1" ]; then
+        SHARED443_STREAM_CONF="${WEB_FRONT_STREAM_CONF}" shared443_ensure_nginx_include || return 1
+    fi
     web_front_tune_nginx_limits || return 1
     mkdir -p "$(dirname "$WEB_FRONT_STREAM_CONF")"
     local _bsize=128
     [ "${#web_host}" -gt 96 ] && _bsize=256
     [ "${#web_host}" -gt 200 ] && _bsize=512
-    local _bucket_line=""
-    if ! _web_front_stream_has_map_bucket "$_bsize"; then
+    local _bucket_line="" _mb_file="" _mb_rc=0
+    _mb_file=$(_web_front_stream_map_bucket_state "$_bsize" "$WEB_FRONT_STREAM_CONF") || _mb_rc=$?
+    if [ "$_mb_rc" = "1" ]; then
         _bucket_line="map_hash_bucket_size ${_bsize};"$'\n'
+    elif [ "$_mb_rc" = "2" ]; then
+        # Уже есть map_hash_bucket_size < _bsize: дубликат в stream-conf.d вызовет
+        # [emerg] "map_hash_bucket_size" directive is duplicate. Повышаем на месте в nginx.conf
+        # или предупреждаем (но дубликат не пишем никогда).
+        if [ "$_mb_file" = "$_ng_main" ]; then
+            _web_front_raise_stream_map_bucket "$_ng_main" "$_bsize" \
+                || log_warning "stream {} в ${_ng_main} задаёт map_hash_bucket_size меньше ${_bsize}; увеличьте вручную"
+        else
+            log_warning "В ${_mb_file} уже задан map_hash_bucket_size меньше ${_bsize}; дубликат не добавлен"
+        fi
     fi
     local _tmp_stream
     _tmp_stream=$(mktemp "${WEB_FRONT_STREAM_CONF}.XXXXXX") || return 1
@@ -220,30 +294,60 @@ _web_front_nginx_on_443() { ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -q n
 # ядро отпускает 443, потом nginx его занимает; без разводки — наоборот.
 # Зовут start_telemt/restart_telemt: через них идут все смены режима (WEB
 # вкл/выкл, имя WEB, переход в Lite, смена ядра, восстановление бекапа).
+_website_valid_domain() {
+    local d="${1:-}"
+    [ -n "$d" ] || return 1
+    if type validate_domain >/dev/null 2>&1; then
+        validate_domain "$d"
+        return $?
+    fi
+    [[ "$d" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]
+}
+
+_website_escape_sed_pipe() {
+    printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
+}
+
 web_front_sync_before_restart() {
     type web_front_in_core >/dev/null 2>&1 || return 0
-    local svc="${TELEMT_SERVICE:-telemt}" _nt_err=""
+    local svc="${TELEMT_SERVICE:-telemt}" _nt_err="" i
     if web_front_in_core; then
-        [ -f "$WEB_FRONT_STREAM_CONF" ] || web_front_write_stream_config "$(web_vhost_host)" || return 1
+        local _wrote_stream=0
+        if [ ! -f "$WEB_FRONT_STREAM_CONF" ]; then
+            web_front_write_stream_config "$(web_vhost_host)" || return 1
+            _wrote_stream=1
+        fi
         _web_front_nginx_on_443 && return 0
-        # Старое ядро ещё на 0.0.0.0:443 — отпускаем порт до перезагрузки nginx
-        ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -q telemt && systemctl stop "$svc" 2>/dev/null
+        # Проверяем nginx -t ДО остановки telemt: иначе при битом конфиге telemt остался бы выключен.
         if ! _nt_err=$(nginx -t 2>&1); then
+            [ "$_wrote_stream" = "1" ] && web_front_remove_stream_config
             log_error "nginx -t не прошёл — разводка 443 не применена: $(printf '%s' "$_nt_err" | tail -n 3 | tr '\n' ' ')"
             return 1
         fi
+        # Старое ядро ещё на 0.0.0.0:443 — отпускаем порт до перезагрузки nginx
+        ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -q telemt && systemctl stop "$svc" 2>/dev/null
         systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null
-        local i; for i in 1 2 3 4 5 6 7 8 9 10; do _web_front_nginx_on_443 && return 0; sleep 0.5; done
+        for i in 1 2 3 4 5 6 7 8 9 10; do _web_front_nginx_on_443 && return 0; sleep 0.5; done
         log_error "nginx не занял порт 443 для разводки по имени"
         return 1
     fi
-    [ -f "$WEB_FRONT_STREAM_CONF" ] || return 0
-    web_front_remove_stream_config
-    if nginx -t >/dev/null 2>&1; then
-        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null
+    # Если активен shared-443, порт 443 намеренно держит nginx stream (не снимаем).
+    if type shared443_is_active >/dev/null 2>&1 && shared443_is_active; then
+        return 0
     fi
-    local i; for i in 1 2 3 4 5 6 7 8 9 10; do _web_front_nginx_on_443 || return 0; sleep 0.5; done
-    return 0
+    if [ -f "$WEB_FRONT_STREAM_CONF" ]; then
+        web_front_remove_stream_config
+        if ! _nt_err=$(nginx -t 2>&1); then
+            log_error "nginx -t не прошёл после снятия разводки 443: $(printf '%s' "$_nt_err" | tail -n 3 | tr '\n' ' ')"
+            return 1
+        fi
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+    fi
+    # Даже если файл уже удалён generate_nginx_config перед асинхронным reload,
+    # ждём освобождения :443 воркерами nginx до старта telemt.
+    for i in 1 2 3 4 5 6 7 8 9 10; do _web_front_nginx_on_443 || return 0; sleep 0.5; done
+    log_error "nginx не освободил порт 443 за 5 с"
+    return 1
 }
 
 # ── Версии TLS сайта (ssl_protocols) ─────────────────────────────────────────
@@ -631,6 +735,15 @@ generate_nginx_config() {
     local proxy_port="${2:-443}"
     local use_ssl="${3:-true}"
 
+    if ! _website_valid_domain "$domain"; then
+        log_error "Некорректный домен для nginx: ${domain:-<пусто>}"
+        return 1
+    fi
+    if ! [[ "$proxy_port" =~ ^[1-9][0-9]*$ ]] || [ "$proxy_port" -lt 1 ] || [ "$proxy_port" -gt 65535 ]; then
+        log_error "Некорректный порт для nginx: $proxy_port"
+        return 1
+    fi
+
     mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
 
     # Версии TLS — до перезаписи файла: ручная фиксация TLSv1.2 сначала
@@ -665,6 +778,14 @@ generate_nginx_config() {
     type telemt_web_host >/dev/null 2>&1 && cfg_wh=$(telemt_web_host 2>/dev/null)
     # Новое имя до записи в config.json (web_set_host: сначала сертификат)
     [ -n "${WEB_HOST_PENDING:-}" ] && cfg_wh="$WEB_HOST_PENDING"
+    if [ -n "$web_host" ] && ! _website_valid_domain "$web_host"; then
+        log_warning "Некорректный web_host проигнорирован: $web_host"
+        web_host=""; front=0
+    fi
+    if [ -n "$cfg_wh" ] && ! _website_valid_domain "$cfg_wh"; then
+        log_warning "Некорректный cfg_wh проигнорирован: $cfg_wh"
+        cfg_wh=""
+    fi
     [ -n "$cfg_wh" ] && [ "$cfg_wh" != "$domain" ] && acme_names="$domain $cfg_wh"
     [ "$front" = "1" ] && [ "$web_host" != "$cfg_wh" ] && acme_names="$acme_names $web_host"
 
@@ -733,6 +854,7 @@ EOSSL
     # Корень сайта
     root /var/www/gotelegram-site;
     index index.html;
+    disable_symlinks on;
 
     # html не кешируем: шаблон подменяется на месте под тем же именем, и при
     # 30-дневном кеше владелец после смены шаблона видел бы прежний сайт.
@@ -809,10 +931,11 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $telemt_connection_upgrade;
-        # long poll 25 с и удвоенный интервал WebSocket-пингов — 65 с покрывают
+        # long poll 25 с и удвоенный интервал WebSocket-пингов — 65 с при front=1;
+        # при front=0 через этот location идёт и Mini App (долгие действия до 600 с)
         proxy_connect_timeout 5s;
-        proxy_send_timeout 65s;
-        proxy_read_timeout 65s;
+        proxy_send_timeout WEB_PROXY_TIMEOUT_PLACEHOLDER;
+        proxy_read_timeout WEB_PROXY_TIMEOUT_PLACEHOLDER;
         proxy_request_buffering off;
         proxy_buffering off;
         # bridge сам повторяет запросы байт в байт; WebSocket повторить нельзя
@@ -896,6 +1019,7 @@ server {
     # Корень сайта
     root /var/www/gotelegram-site;
     index index.html;
+    disable_symlinks on;
 
     # html не кешируем: шаблон подменяется на месте под тем же именем, и при
     # 30-дневном кеше владелец после смены шаблона видел бы прежний сайт.
@@ -921,19 +1045,22 @@ server {
 EONGINX
     fi
 
-    # Подставляем значения (используем | как разделитель, чтобы / в домене не ломал sed)
+    # Подставляем значения (используем | как разделитель, экранируем [&|\])
     local _sed_i_flag=("-i")
     sed --version >/dev/null 2>&1 || _sed_i_flag=("-i" "")
-    local escaped_domain
-    escaped_domain=$(printf '%s\n' "$domain" | sed 's/[&/\]/\\&/g')
+    local escaped_domain escaped_acme escaped_web_host web_proxy_timeout="600s"
+    [ "$front" = "1" ] && web_proxy_timeout="65s"
+    escaped_domain=$(_website_escape_sed_pipe "$domain")
+    escaped_acme=$(_website_escape_sed_pipe "$acme_names")
+    escaped_web_host=$(_website_escape_sed_pipe "$web_host")
     sed "${_sed_i_flag[@]}" "s|DOMAIN_PLACEHOLDER|${escaped_domain}|g" "$NGINX_SITE_CONF"
     sed "${_sed_i_flag[@]}" "s|SSL_PORT_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
-    sed "${_sed_i_flag[@]}" "s|WEB_LISTEN_PLACEHOLDER|${WEB_LISTEN_PORT:-18080}|g; s|WEB_DECOY_PLACEHOLDER|${WEB_DECOY_PORT:-8444}|g" "$NGINX_SITE_CONF"
-    sed "${_sed_i_flag[@]}" "s|ACME_NAMES_PLACEHOLDER|${acme_names}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|WEB_LISTEN_PLACEHOLDER|${WEB_LISTEN_PORT:-18080}|g; s|WEB_DECOY_PLACEHOLDER|${WEB_DECOY_PORT:-8444}|g; s|WEB_PROXY_TIMEOUT_PLACEHOLDER|${web_proxy_timeout}|g" "$NGINX_SITE_CONF"
+    sed "${_sed_i_flag[@]}" "s|ACME_NAMES_PLACEHOLDER|${escaped_acme}|g" "$NGINX_SITE_CONF"
     # tls_protocols — один из двух литералов nginx_tls_protocols, не сырой ввод
     sed "${_sed_i_flag[@]}" "s|TLS_PROTOCOLS_PLACEHOLDER|${tls_protocols}|g" "$NGINX_SITE_CONF"
     if [ "$front" = "1" ]; then
-        sed "${_sed_i_flag[@]}" "s|WEBVH_PLACEHOLDER|${web_host}|g; s|WEBLISTEN_PLACEHOLDER|${WEB_FRONT_TLS_PORT:-8445}|g" "$NGINX_SITE_CONF"
+        sed "${_sed_i_flag[@]}" "s|WEBVH_PLACEHOLDER|${escaped_web_host}|g; s|WEBLISTEN_PLACEHOLDER|${WEB_FRONT_TLS_PORT:-8445}|g" "$NGINX_SITE_CONF"
     else
         sed "${_sed_i_flag[@]}" "s|WEBVH_PLACEHOLDER|${escaped_domain}|g; s|WEBLISTEN_PLACEHOLDER|${proxy_port}|g" "$NGINX_SITE_CONF"
     fi
@@ -942,6 +1069,10 @@ EONGINX
     # то есть по умолчанию панель наружу НЕ смотрит.
     local _mp _mloc=""
     _mp=$(config_get miniapp_path 2>/dev/null || echo "")
+    if [ -n "$_mp" ] && ! [[ "$_mp" =~ ^[A-Za-z0-9_-]{4,64}$ ]]; then
+        log_warning "miniapp_path содержит недопустимые символы — блок Mini App пропущен"
+        _mp=""
+    fi
     if [ -n "$_mp" ]; then
         _mloc=$(cat <<EOMINI
 location ^~ /${_mp}/ {
@@ -964,7 +1095,7 @@ location ^~ /${_mp}/ {
 EOMINI
 )
     fi
-    python3 - "$NGINX_SITE_CONF" "$_mloc" <<'EOPY' 2>/dev/null || sed -i "s|MINIAPP_LOCATION_PLACEHOLDER||" "$NGINX_SITE_CONF"
+    python3 - "$NGINX_SITE_CONF" "$_mloc" <<'EOPY' 2>/dev/null || sed "${_sed_i_flag[@]}" "s|MINIAPP_LOCATION_PLACEHOLDER||g" "$NGINX_SITE_CONF"
 import sys
 p, loc = sys.argv[1], sys.argv[2]
 c = open(p, encoding='utf-8').read().replace('MINIAPP_LOCATION_PLACEHOLDER', loc)
@@ -1187,6 +1318,11 @@ certbot_fail_text() {
 generate_nginx_temp_config() {
     local domain="$1"
 
+    if ! _website_valid_domain "$domain"; then
+        log_error "Некорректный домен для временного nginx конфига: ${domain:-<пусто>}"
+        return 1
+    fi
+
     # Временный конфиг без SSL затирает действующий (выпуск сертификата под новое
     # имя на живом сервере) — ручную фиксацию TLSv1.2 сохранить до этого.
     nginx_tls_adopt_manual || true
@@ -1205,6 +1341,7 @@ server {
 
     root /var/www/gotelegram-site;
     index index.html;
+    disable_symlinks on;
 
     location / {
         try_files \$uri \$uri/ =404;
@@ -1325,19 +1462,79 @@ site_local_ok() {
 strip_template_service_files() {
     local root="$1"
     [ -d "$root" ] || return 0
-    local patterns=(README readme Readme LICENSE license License LICENCE CHANGELOG changelog CONTRIBUTING SECURITY CODE_OF_CONDUCT
+    local patterns=(README LICENSE LICENCE CHANGELOG CONTRIBUTING SECURITY CODE_OF_CONDUCT
                     package.json package-lock.json yarn.lock pnpm-lock.yaml composer.json composer.lock
                     gulpfile.js gulpfile.babel.js Gruntfile.js webpack.config.js webpack.mix.js vite.config.js tailwind.config.js postcss.config.js
                     .gitignore .gitattributes .editorconfig .eslintrc .eslintrc.json .prettierrc .stylelintrc .travis.yml .nojekyll .htaccess .DS_Store Thumbs.db)
+    local find_expr=(-iname '*.md')
     local pat
     for pat in "${patterns[@]}"; do
-        find "$root" -maxdepth 2 \( -iname "$pat" -o -iname "$pat.*" \) -type f -delete 2>/dev/null || true
+        find_expr+=(-o -iname "$pat" -o -iname "$pat.*")
     done
-    find "$root" -maxdepth 2 -type f -iname '*.md' -delete 2>/dev/null || true
+    find "$root" -maxdepth 2 -type f \( "${find_expr[@]}" \) -delete 2>/dev/null || true
     local dir
     for dir in .git .github .sass-cache node_modules .vscode .idea; do
         rm -rf "$root/$dir" 2>/dev/null || true
     done
+}
+
+# Уборка временных кэшей шаблонов из deploy_template_to_nginx при выходе процесса
+declare -p _GT_DEPLOY_CLEANUP_DIRS >/dev/null 2>&1 || _GT_DEPLOY_CLEANUP_DIRS=()
+_GT_DEPLOY_CLEANUP_REGISTERED="${_GT_DEPLOY_CLEANUP_REGISTERED:-0}"
+_GT_DEPLOY_PREV_EXIT_TRAP="${_GT_DEPLOY_PREV_EXIT_TRAP:-}"
+_GT_DEPLOY_EXIT_RUNNING=0
+_website_cleanup_deploy_caches() {
+    local d
+    for d in "${_GT_DEPLOY_CLEANUP_DIRS[@]+"${_GT_DEPLOY_CLEANUP_DIRS[@]}"}"; do
+        case "$d" in
+            */gotelegram_templates.*) rm -rf "$d" 2>/dev/null || true ;;
+        esac
+    done
+}
+_website_exit_handler() {
+    local _rc=$?
+    [ "${_GT_DEPLOY_EXIT_RUNNING:-0}" = "1" ] && return "$_rc"
+    _GT_DEPLOY_EXIT_RUNNING=1
+    _website_cleanup_deploy_caches || true
+    if [ -n "${_GT_DEPLOY_PREV_EXIT_TRAP:-}" ]; then
+        if [ "$_rc" -eq 0 ]; then
+            eval "${_GT_DEPLOY_PREV_EXIT_TRAP}"
+        else
+            (exit "$_rc") || eval "${_GT_DEPLOY_PREV_EXIT_TRAP}"
+        fi
+    fi
+    return "$_rc"
+}
+_website_register_deploy_cache() {
+    local cache_dir="$1"
+    case "$cache_dir" in
+        */gotelegram_templates.*) ;;
+        *) return 0 ;;
+    esac
+    _GT_DEPLOY_CLEANUP_DIRS+=("$cache_dir")
+    [ "${BASH_SUBSHELL:-0}" -eq 0 ] || return 0
+    [ "$_GT_DEPLOY_CLEANUP_REGISTERED" = "1" ] && return 0
+    _GT_DEPLOY_CLEANUP_REGISTERED=1
+    local prev
+    prev=$(trap -p EXIT)
+    if [[ "$prev" == "trap -- '"*"' EXIT" ]]; then
+        prev="${prev#trap -- \'}"
+        prev="${prev%\' EXIT}"
+        prev="${prev//\'\\\'\'/\'}"
+    else
+        prev=""
+    fi
+    # Guard against direct or mutual recursive self-chaining if called more than once
+    case "$prev" in
+        *_website_exit_handler*) return 0 ;;
+    esac
+    case "${_TPL_PREV_EXIT_TRAP:-}" in
+        *_website_exit_handler*)
+            case "$prev" in *_templates_exit_handler*) return 0 ;; esac
+            ;;
+    esac
+    _GT_DEPLOY_PREV_EXIT_TRAP="$prev"
+    trap '_website_exit_handler' EXIT
 }
 
 # ── Деплой шаблона сайта ─────────────────────────────────────────────────────
@@ -1346,12 +1543,13 @@ deploy_template_to_nginx() {
     local template_id="${2:-}"
     local source_url=""
 
-    if [ ! -d "$template_dir" ] || [ ! -f "$template_dir/index.html" ]; then
+    if [ ! -d "$template_dir" ] || [ ! -f "$template_dir/index.html" ] || [ -L "$template_dir/index.html" ]; then
         log_error "Шаблон не содержит index.html: $template_dir"
         return 1
     fi
     [ -z "$template_id" ] && template_id=$(basename "$template_dir")
-    [ -f "$template_dir/.custom_git_source" ] && source_url=$(head -1 "$template_dir/.custom_git_source" 2>/dev/null || echo "")
+    [ -f "$template_dir/.custom_git_source" ] && [ ! -L "$template_dir/.custom_git_source" ] \
+        && source_url=$(head -1 "$template_dir/.custom_git_source" 2>/dev/null || echo "")
 
     # Бекапим старый сайт. Путь — через mktemp -d: предсказуемый /tmp/site_backup_<дата>
     # позволял локальному юзеру заранее подложить симлинк и увести туда каталог сайта
@@ -1367,13 +1565,30 @@ deploy_template_to_nginx() {
     fi
 
     mkdir -p "$WEBSITE_ROOT"
-    cp -a "$template_dir/." "$WEBSITE_ROOT/"
+    cp -RP "$template_dir/." "$WEBSITE_ROOT/"
+    # Убираем все симлинки из шаблона до выдачи прав www-data (защита от утечки /etc/*)
+    find "$WEBSITE_ROOT" -type l -delete 2>/dev/null || true
+    if [ ! -f "$WEBSITE_ROOT/index.html" ] || [ -L "$WEBSITE_ROOT/index.html" ]; then
+        log_error "Шаблон не содержит допустимого index.html после проверки симлинков: $template_dir"
+        return 1
+    fi
     rm -f "$WEBSITE_ROOT/.custom_git_source" 2>/dev/null || true
     strip_template_service_files "$WEBSITE_ROOT"
     echo "$template_id" > "$WEBSITE_ROOT/.gotelegram_template_id" 2>/dev/null || true
     [ -n "$source_url" ] && echo "$source_url" > "$WEBSITE_ROOT/.gotelegram_template_source" 2>/dev/null || true
     chown -R www-data:www-data "$WEBSITE_ROOT" 2>/dev/null || chown -R nginx:nginx "$WEBSITE_ROOT" 2>/dev/null
     chmod -R 755 "$WEBSITE_ROOT"
+
+    # Освобождаем временный кэш шаблона (сохраняя .custom_git_source до конца процесса
+    # для update_current_template_id, полный каталог удаляется по EXIT).
+    local _tpl_parent
+    _tpl_parent=$(dirname "$template_dir")
+    case "$_tpl_parent" in
+        */gotelegram_templates.*)
+            find "$template_dir" -mindepth 1 -maxdepth 1 ! -name '.custom_git_source' -exec rm -rf {} + 2>/dev/null || true
+            _website_register_deploy_cache "$_tpl_parent"
+            ;;
+    esac
 
     log_success "Шаблон развёрнут в $WEBSITE_ROOT"
 }

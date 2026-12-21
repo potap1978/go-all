@@ -43,7 +43,7 @@ _st_dns_tests() {
       _said()  { grep -qF -- "$(tf "${@:2}")" "$base/err" && _st_ok "$1" || _st_bad "$1" "есть: $(tf "${@:2}")" "$(tr '\n' '|' < "$base/err")"; }
       _nsaid() { grep -qF -- "$(tf "${@:2}")" "$base/err" && _st_bad "$1" "нет: $(tf "${@:2}")" "есть" || _st_ok "$1"; }
       local FB="$DNS_TUNE_FB_MARK"
-      _calls() { sort -u "$calls" | tr '\n' ' ' | sed 's/ $//'; }
+      _calls() { LC_ALL=C sort -u "$calls" | tr '\n' ' ' | sed 's/ $//'; }
       _no_orig() { [ ! -e "$1.gotelegram.orig" ] && _st_ok "$2: копии нет" || _st_bad "$2: копии нет" "нет" "есть"; }
 
       # Проверки адресов: это то, что уходит в dig.
@@ -617,7 +617,7 @@ _st_tls_tests() {
       o2=$(bot_action_dispatch --action=tls-protocols --value=1.2 --json 2>/dev/null)
       o3=$(bot_action_dispatch --action=tls-protocols --value=1.2 --json 2>/dev/null)
       _st_eq "--value=1.2+1.3, 1.2, снова 1.2 (--json): changed true, true, false" \
-          "$(printf '%s\n%s\n%s\n' "$o1" "$o2" "$o3" | jq -r '[.status, .value, .changed] | join(" ")' 2>/dev/null | tr '\n' '|')$(grep -c 'ssl_protocols TLSv1.2;' "$NGINX_SITE_CONF")" \
+          "$(printf '%s\n%s\n%s\n' "$o1" "$o2" "$o3" | jq -r '[.status, .value, (.changed|tostring)] | join(" ")' 2>/dev/null | tr '\n' '|')$(grep -c 'ssl_protocols TLSv1.2;' "$NGINX_SITE_CONF")" \
           "ok 1.2+1.3 true|ok 1.2 true|ok 1.2 false|2"
       # reload не прошёл: nginx жив — откат без restart; стоял — start
       c1=$(cat "$GOTELEGRAM_CONFIG" "$NGINX_SITE_CONF"); : > "$base/sys"; _SRL=1
@@ -628,7 +628,7 @@ _st_tls_tests() {
       : > "$base/sys"; _SIA=3
       o=$(bot_action_dispatch --action=tls-protocols --value=1.2+1.3 --json 2>/dev/null); _SRL=0; _SIA=0
       _st_eq "reload упал, nginx стоял: start, применено" \
-          "$(printf '%s' "$o" | jq -r '.status + "/" + .changed' 2>/dev/null)|$(tr '\n' ',' < "$base/sys")" "ok/true|reload,is-active,start,"
+          "$(printf '%s' "$o" | jq -r '.status + "/" + (.changed|tostring)' 2>/dev/null)|$(tr '\n' ',' < "$base/sys")" "ok/true|reload,is-active,start,"
       # откат не удался — отдельный код, строка в журнал, снимок оставлен
       : > "$LOG_FILE"
       # shellcheck disable=SC2329  # подмену зовёт nginx_tls_set
@@ -1040,6 +1040,7 @@ _st_acme_tests() {
 
 selftest_run() {
     local tmp; tmp=$(mktemp -d /tmp/gt-selftest.XXXXXX) || return 1
+    local GT_CONFIG_LOCK="$tmp/lock"
     ST_TALLY="$tmp/tally"; : > "$ST_TALLY"
     trap 'rm -rf "$tmp" 2>/dev/null' RETURN
     printf '\n\033[1;37m  goTelegram Pro — автопроверка (--selftest)\033[0m\n'
@@ -1058,9 +1059,9 @@ selftest_run() {
     _st_head "2. i18n"
     if [ -f "${LIB_DIR:-./lib}/lang/ru.sh" ] && [ -f "${LIB_DIR:-./lib}/lang/en.sh" ]; then
         local ru en diff
-        ru=$(grep -oE '^I18N\[[a-z0-9_]+\]' "${LIB_DIR:-./lib}/lang/ru.sh" | sort -u)
-        en=$(grep -oE '^I18N\[[a-z0-9_]+\]' "${LIB_DIR:-./lib}/lang/en.sh" | sort -u)
-        diff=$(comm -3 <(printf '%s\n' "$ru") <(printf '%s\n' "$en") | tr -d '\t' | head -5)
+        ru=$(grep -oE '^I18N\[[a-z0-9_]+\]' "${LIB_DIR:-./lib}/lang/ru.sh" | LC_ALL=C sort -u)
+        en=$(grep -oE '^I18N\[[a-z0-9_]+\]' "${LIB_DIR:-./lib}/lang/en.sh" | LC_ALL=C sort -u)
+        diff=$(LC_ALL=C comm -3 <(printf '%s\n' "$ru") <(printf '%s\n' "$en") | tr -d '\t' | head -5)
         [ -z "$diff" ] && _st_ok "ключи ru/en симметричны ($(printf '%s\n' "$ru"|wc -l) шт.)" \
             || _st_bad "ключи ru/en симметричны" "нет расхождений" "$(printf '%s' "$diff"|tr '\n' ' ')"
     else _st_skip "i18n" "нет lang-файлов"; fi

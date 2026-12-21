@@ -25,28 +25,102 @@ STATS_CLEANUP_INTERVAL="${STATS_CLEANUP_INTERVAL:-3600}"
 STATS_CLEANUP_STAMP="${STATS_CLEANUP_STAMP:-$STATS_DIR/last_history_cleanup}"
 USER_STATS_COLLECT_STAMP="${USER_STATS_COLLECT_STAMP:-$STATS_DIR/last_user_stats_minute}"
 
+# Кэш конфигурации/портов по mtime+size в памяти процесса демона (исключает jq/grep на каждом 1с тике)
+_STATS_STAT_MODE=""
+_STATS_CFG_SIG=""
+_STATS_CFG_CHECK_TS=0
+_STATS_CFG_CHECK_FILE=""
+_STATS_CFG_ENABLED="true"
+_STATS_CFG_PORT="443"
+_STATS_TOML_SIG=""
+_STATS_TOML_CHECK_TS=0
+_STATS_TOML_CHECK_FILE=""
+_STATS_TOML_SITE_PORT="8443"
+_STATS_SITE_RULE_PORT=""
+_STATS_LAST_HIST_FILE=""
+_STATS_LAST_HIST_SIG=""
+_STATS_LAST_HIST_TS=""
+_STATS_HIST_CHECK_TS=0
+_STATS_LAST_USER_MIN=""
+_STATS_LAST_USERS_TS=0
+_STATS_LAST_USERS_FILE=""
+_STATS_NEXT_GUARD_TS=0
+_STATS_LAST_SNAP_FILE=""
+_STATS_LAST_SNAP_KEY=""
+_STATS_LAST_SNAP_TS=0
+
+_stats_file_sig_into() {
+    local __var="$1" __f="$2" __v=""
+    if [ ! -f "$__f" ]; then
+        printf -v "$__var" '%s' "missing"
+        return 0
+    fi
+    if [ "${_STATS_STAT_MODE:-}" = "gnu" ]; then
+        __v=$(stat -c '%i:%Y:%s' "$__f" 2>/dev/null) || __v="present"
+    elif [ "${_STATS_STAT_MODE:-}" = "bsd" ]; then
+        __v=$(stat -f '%i:%m:%z' "$__f" 2>/dev/null) || __v="present"
+    else
+        if __v=$(stat -c '%i:%Y:%s' "$__f" 2>/dev/null); then
+            _STATS_STAT_MODE="gnu"
+        elif __v=$(stat -f '%i:%m:%z' "$__f" 2>/dev/null); then
+            _STATS_STAT_MODE="bsd"
+        else
+            __v="present"
+        fi
+    fi
+    printf -v "$__var" '%s' "${__v:-present}"
+}
+
+_stats_file_sig() {
+    local _sig=""
+    _stats_file_sig_into _sig "$1"
+    printf '%s\n' "$_sig"
+}
+
+_stats_refresh_cfg_cache() {
+    local now="${1:-0}" ttl="${2:-0}"
+    local _chk_ts="${_STATS_CFG_CHECK_TS:-0}"
+    if (( ttl > 0 )) && [ "${_STATS_CFG_CHECK_FILE:-}" = "$CONFIG_FILE" ] && [ -n "${_STATS_CFG_SIG:-}" ] \
+       && (( now >= _chk_ts && now - _chk_ts < ttl )); then
+        return 0
+    fi
+    _STATS_CFG_CHECK_FILE="$CONFIG_FILE"
+    (( now > 0 )) && _STATS_CFG_CHECK_TS="$now"
+    local _fsig="" sig=""
+    _stats_file_sig_into _fsig "$CONFIG_FILE"
+    sig="${CONFIG_FILE}:${_fsig}"
+    [ "$sig" = "${_STATS_CFG_SIG:-}" ] && return 0
+    _STATS_CFG_SIG="$sig"
+    _STATS_CFG_ENABLED="true"
+    _STATS_CFG_PORT="443"
+    if [[ -f "$CONFIG_FILE" ]] && command -v jq &>/dev/null; then
+        local _en _pt
+        IFS=$'\t' read -r _en _pt < <(
+            jq -r '[
+                (if has("stats_enabled") then (.stats_enabled|tostring) else "true" end),
+                ((.port // 443)|tostring)
+            ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'true\t443\n'
+        )
+        case "$_en" in ""|null) _en="true" ;; esac
+        _STATS_CFG_ENABLED="$_en"
+        if [[ "$_pt" =~ ^[0-9]+$ ]] && (( _pt >= 1 && _pt <= 65535 )); then
+            _STATS_CFG_PORT="$_pt"
+        fi
+    fi
+}
+
 # Порт прокси берём из config.json: установщик позволяет выбрать нестандартный
 # порт, а правило, прибитое к 443, на нём не поймает ни байта — статистика нулевая.
 _stats_proxy_port() {
-    local port=""
-    if [[ -f "$CONFIG_FILE" ]] && command -v jq &>/dev/null; then
-        port=$(jq -r '.port // empty' "$CONFIG_FILE" 2>/dev/null)
-    fi
-    if ! [[ "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
-        port=443
-    fi
-    echo "$port"
+    _stats_refresh_cfg_cache
+    echo "${_STATS_CFG_PORT:-443}"
 }
 
 # Уважаем осознанно выключенный подсчёт: без этой проверки вход в меню
 # «Статистика» и каждый старт коллектора возвращают правила вопреки настройке.
 stats_is_enabled() {
-    local state="true"
-    if [[ -f "$CONFIG_FILE" ]] && command -v jq &>/dev/null; then
-        state=$(jq -r 'if has("stats_enabled") then (.stats_enabled|tostring) else "true" end' "$CONFIG_FILE" 2>/dev/null) || state="true"
-    fi
-    case "$state" in ""|null) state="true" ;; esac
-    [[ "$state" != "false" ]]
+    _stats_refresh_cfg_cache "${1:-0}" "${2:-0}"
+    [[ "${_STATS_CFG_ENABLED:-true}" != "false" ]]
 }
 
 # Удаляем только свои файлы: в $STATS_DIR лежат ОБЩИЕ локи admin-users.lock и
@@ -54,20 +128,46 @@ stats_is_enabled() {
 _stats_purge_own_runtime() {
     rm -rf "$SNAPSHOTS_DIR" 2>/dev/null
     rm -f "$CURRENT_SNAPSHOT" "$STATS_CLEANUP_STAMP" "${STATS_CLEANUP_STAMP}.users" "$USER_STATS_COLLECT_STAMP" 2>/dev/null
+    _STATS_LAST_SNAP_FILE=""
+    _STATS_LAST_SNAP_KEY=""
+    _STATS_LAST_SNAP_TS=0
 }
 
 # Initialize stats infrastructure
 # Порт, на котором сейчас живёт сайт: 8444 при собранном WEB, иначе 8443.
-_stats_site_port() {
+_stats_refresh_toml_cache() {
+    local now="${1:-0}" ttl="${2:-0}"
     local c="${TELEMT_CONFIG:-${TELEMT_CONFIG_FILE:-/etc/telemt/config.toml}}"
-    # WEB на основном домене: сайт — это decoy на 8444. WEB на отдельном имени
-    # (главный listener ждёт PROXY-заголовок от nginx stream): сайт основного
-    # домена снова на 8443, а WEB-туннель — на своём порту и сайтом не считается.
-    if grep -q '^transport = "web"' "$c" 2>/dev/null && ! grep -q '^proxy_protocol = true' "$c" 2>/dev/null; then
-        echo 8444
-    else
-        echo 8443
+    local _chk_ts="${_STATS_TOML_CHECK_TS:-0}"
+    if (( ttl > 0 )) && [ "${_STATS_TOML_CHECK_FILE:-}" = "$c" ] && [ -n "${_STATS_TOML_SIG:-}" ] \
+       && (( now >= _chk_ts && now - _chk_ts < ttl )); then
+        return 0
     fi
+    _STATS_TOML_CHECK_FILE="$c"
+    (( now > 0 )) && _STATS_TOML_CHECK_TS="$now"
+    local _fsig="" sig=""
+    _stats_file_sig_into _fsig "$c"
+    sig="${c}:${_fsig}"
+    if [ "$sig" != "${_STATS_TOML_SIG:-}" ]; then
+        _STATS_TOML_SIG="$sig"
+        # WEB на основном домене: сайт — это decoy на 8444. WEB на отдельном имени
+        # (главный listener ждёт PROXY-заголовок от nginx stream): сайт основного
+        # домена снова на 8443, а WEB-туннель — на своём порту и сайтом не считается.
+        if [ -f "$c" ] && awk '
+            /^transport = "web"/ { web=1 }
+            /^proxy_protocol = true/ { pp=1 }
+            END { exit !(web && !pp) }
+        ' "$c" 2>/dev/null; then
+            _STATS_TOML_SITE_PORT="8444"
+        else
+            _STATS_TOML_SITE_PORT="8443"
+        fi
+    fi
+}
+
+_stats_site_port() {
+    _stats_refresh_toml_cache
+    echo "${_STATS_TOML_SITE_PORT:-8443}"
 }
 
 # Правило учёта сайта на loopback — ровно одно и на текущем порту. Вызывается и
@@ -110,7 +210,8 @@ stats_init() {
 
     # Add rule for proxy traffic (порт из config.json, TCP)
     local proxy_port stale_port
-    proxy_port=$(_stats_proxy_port)
+    _stats_refresh_cfg_cache
+    proxy_port="${_STATS_CFG_PORT:-443}"
 
     # После смены порта правило на старом порту продолжает висеть и путает разбор
     # счётчиков — снимаем чужие порты до того, как добавим текущий.
@@ -125,7 +226,9 @@ stats_init() {
     fi
 
     # Правило учёта сайта (loopback, порт зависит от WEB)
-    _stats_ensure_site_rule "$(_stats_site_port)"
+    _stats_refresh_toml_cache
+    _stats_ensure_site_rule "${_STATS_TOML_SITE_PORT:-8443}"
+    _STATS_SITE_RULE_PORT="${_STATS_TOML_SITE_PORT:-8443}"
 
     # Initialize CSV header if file doesn't exist
     mkdir -p "$(dirname "$HISTORY_FILE")" "$(dirname "$USER_HISTORY_FILE")" 2>/dev/null || true
@@ -141,61 +244,91 @@ stats_init() {
 }
 
 _stats_write_current_json() {
-    local json="$1" tmp
-    mkdir -p "$STATS_DIR" 2>/dev/null || true
-    tmp=$(mktemp "${CURRENT_SNAPSHOT}.XXXXXX" 2>/dev/null) || {
-        printf '%s\n' "$json" > "$CURRENT_SNAPSHOT" 2>/dev/null || true
-        chmod 644 "$CURRENT_SNAPSHOT" 2>/dev/null || true
+    local json="$1" key="${2:-}" ts="${3:-0}"
+    local _last_ts="${_STATS_LAST_SNAP_TS:-0}"
+    if [ -n "$key" ] && [ "$CURRENT_SNAPSHOT" = "${_STATS_LAST_SNAP_FILE:-}" ] \
+       && [ "$key" = "${_STATS_LAST_SNAP_KEY:-}" ] && [ -f "$CURRENT_SNAPSHOT" ] \
+       && (( ts >= _last_ts && ts - _last_ts < 5 )); then
         return 0
-    }
-    chmod 644 "$tmp" 2>/dev/null || true
-    printf '%s\n' "$json" > "$tmp" 2>/dev/null \
-        && mv -f "$tmp" "$CURRENT_SNAPSHOT" 2>/dev/null \
-        || { rm -f "$tmp" 2>/dev/null; printf '%s\n' "$json" > "$CURRENT_SNAPSHOT" 2>/dev/null || true; chmod 644 "$CURRENT_SNAPSHOT" 2>/dev/null || true; }
+    fi
+    [ -d "$STATS_DIR" ] || mkdir -p "$STATS_DIR" 2>/dev/null || true
+    local tmp="${CURRENT_SNAPSHOT}.tmp.${BASHPID:-$$}"
+    if [ -L "$tmp" ] || [ -e "$tmp" ]; then
+        rm -f "$tmp" 2>/dev/null || true
+    fi
+    if ( umask 022; set -C; printf '%s\n' "$json" > "$tmp" ) 2>/dev/null \
+       && mv -f "$tmp" "$CURRENT_SNAPSHOT" 2>/dev/null; then
+        _STATS_LAST_SNAP_FILE="$CURRENT_SNAPSHOT"
+        _STATS_LAST_SNAP_KEY="$key"
+        _STATS_LAST_SNAP_TS="$ts"
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+    [ -L "$CURRENT_SNAPSHOT" ] && rm -f "$CURRENT_SNAPSHOT" 2>/dev/null || true
+    ( umask 022; printf '%s\n' "$json" > "$CURRENT_SNAPSHOT" ) 2>/dev/null || true
+    _STATS_LAST_SNAP_FILE="$CURRENT_SNAPSHOT"
+    _STATS_LAST_SNAP_KEY="$key"
+    _STATS_LAST_SNAP_TS="$ts"
 }
 
 # Collect current traffic statistics from iptables
 stats_collect() {
+    local ts=""
+    printf -v ts '%(%s)T' -1 2>/dev/null || ts=""
+    [[ "$ts" =~ ^[0-9]+$ ]] || ts=$(date +%s)
+
     # Сторож запасного входа по SSH — раньше проверки stats_is_enabled: он про
     # доступ к серверу, а не про статистику, и выключенный сбор не должен
     # оставлять администратора без присмотра за запасными адресами.
-    type edgeips_ssh_guard >/dev/null 2>&1 && edgeips_ssh_guard >/dev/null 2>&1 || true
+    local _guard_step=30
+    if [[ "${EDGEIPS_SSH_INTERVAL:-}" =~ ^[0-9]+$ ]] && (( EDGEIPS_SSH_INTERVAL < _guard_step )); then
+        _guard_step="$EDGEIPS_SSH_INTERVAL"
+    fi
+    local _next_guard="${_STATS_NEXT_GUARD_TS:-0}"
+    if (( ts >= _next_guard || _next_guard - ts > _guard_step )); then
+        _STATS_NEXT_GUARD_TS=$(( ts + _guard_step ))
+        type edgeips_ssh_guard >/dev/null 2>&1 && edgeips_ssh_guard 0 "$ts" >/dev/null 2>&1 || true
+    fi
 
     # Удаляем устаревший каталог $SNAPSHOTS_DIR, если остался после старой версии
     [ -d "$SNAPSHOTS_DIR" ] && rm -rf "$SNAPSHOTS_DIR" 2>/dev/null || true
 
     # Подсчёт выключен пользователем — тик коллектора не должен его «оживлять».
-    stats_is_enabled || return 0
+    stats_is_enabled "$ts" 5 || return 0
 
     local proxy_bytes=0 proxy_pkts=0 site_bytes=0 site_pkts=0
-    local ts
-    ts=$(date +%s)
-    local proxy_port site_port
-    proxy_port=$(_stats_proxy_port)
-    site_port=$(_stats_site_port)
+    local proxy_port="${_STATS_CFG_PORT:-443}" site_port
+    _stats_refresh_toml_cache "$ts" 5
+    site_port="${_STATS_TOML_SITE_PORT:-8443}"
 
     if ! command -v iptables &>/dev/null; then
-        _stats_write_current_json "{\"ts\":$ts,\"proxy_bytes\":0,\"proxy_pkts\":0,\"site_bytes\":0,\"site_pkts\":0,\"error\":\"iptables_missing\"}"
+        _stats_write_current_json "{\"ts\":$ts,\"proxy_bytes\":0,\"proxy_pkts\":0,\"site_bytes\":0,\"site_pkts\":0,\"error\":\"iptables_missing\"}" "iptables_missing" "$ts"
         return 1
     fi
 
-    # Parse iptables output: format is "pkts bytes target"
-    # We need to extract bytes (2nd column) for each rule
-    local iptables_output
-    iptables_output=$(iptables -L GOTELEGRAM_STATS -v -n -x 2>/dev/null)
+    # Parse iptables output in a single awk pass (anchored dpt:port prevents 443 vs 4430 collision)
+    local has_site_rule=0
+    read -r proxy_pkts proxy_bytes site_pkts site_bytes has_site_rule < <(
+        iptables -L GOTELEGRAM_STATS -v -n -x 2>/dev/null | awk -v pp="$proxy_port" -v sp="$site_port" '
+            BEGIN {
+                pp_re = "dpt:" pp "([[:space:]]|$)"
+                sp_re = "dpt:" sp "([[:space:]]|$)"
+            }
+            !got_p && $0 ~ pp_re && $0 !~ /[[:space:]]lo[[:space:]]/ && $6 != "lo" {
+                p_pkts = $1 + 0; p_bytes = $2 + 0; got_p = 1
+            }
+            !got_s && $0 ~ sp_re && ($0 ~ /[[:space:]]lo[[:space:]]/ || $6 == "lo") {
+                s_pkts = $1 + 0; s_bytes = $2 + 0; got_s = 1
+            }
+            END { printf "%d %d %d %d %d\n", p_pkts+0, p_bytes+0, s_pkts+0, s_bytes+0, got_s+0 }
+        '
+    )
 
-    # Extract counters for proxy port (тот же порт, что и в правиле — иначе нули)
-    proxy_bytes=$(echo "$iptables_output" | grep "dpt:$proxy_port" | grep -v "lo" | awk '{print $2}' | head -1)
-    proxy_pkts=$(echo "$iptables_output" | grep "dpt:$proxy_port" | grep -v "lo" | awk '{print $1}' | head -1)
-
-    # Extract counters for the site port on loopback. Фильтр по lo обязателен:
-    # установщик предлагает 8443 и как порт прокси, когда 443 занят, — без него в
-    # site попали бы две строки и JSON-снимок для панели и бота стал бы битым.
-    # Переключение WEB меняет порт сайта — правило подтягиваем на каждом тике
-    # (дёшево: одна проверка -C); дельты защищены от сброса счётчика.
-    _stats_ensure_site_rule "$site_port"
-    site_bytes=$(echo "$iptables_output" | grep "dpt:$site_port" | grep " lo " | awk '{print $2}' | head -1)
-    site_pkts=$(echo "$iptables_output" | grep "dpt:$site_port" | grep " lo " | awk '{print $1}' | head -1)
+    # Переключение WEB меняет порт сайта (или правило могло пропасть) — синхронизируем только при изменении/отсутствии
+    if [ "$site_port" != "${_STATS_SITE_RULE_PORT:-}" ] || [ "${has_site_rule:-0}" != "1" ]; then
+        _stats_ensure_site_rule "$site_port"
+        _STATS_SITE_RULE_PORT="$site_port"
+    fi
 
     # Default to 0 if not found
     proxy_bytes=${proxy_bytes:-0}
@@ -204,27 +337,49 @@ stats_collect() {
     site_pkts=${site_pkts:-0}
 
     # Write current snapshot atomically (no snap_*.json backlog in tmpfs)
-    _stats_write_current_json "{\"ts\":$ts,\"proxy_bytes\":$proxy_bytes,\"proxy_pkts\":$proxy_pkts,\"site_bytes\":$site_bytes,\"site_pkts\":$site_pkts}"
+    _stats_write_current_json \
+        "{\"ts\":$ts,\"proxy_bytes\":$proxy_bytes,\"proxy_pkts\":$proxy_pkts,\"site_bytes\":$site_bytes,\"site_pkts\":$site_pkts}" \
+        "${proxy_bytes}:${proxy_pkts}:${site_bytes}:${site_pkts}" "$ts"
 
-    # Append to history CSV (once per minute, check if last entry is fresh)
-    # Auto-recreate the file with header if it was deleted — otherwise the
-    # collector would silently stop writing history after any wipe (v2.4.1 fix).
+    # Append to history CSV (once per minute; cache last_ts in memory instead of scanning 1-year CSV every second)
     if [[ ! -f "$HISTORY_FILE" ]]; then
-        mkdir -p "$(dirname "$HISTORY_FILE")" 2>/dev/null
+        local _hdir="${HISTORY_FILE%/*}"
+        [ "$_hdir" != "$HISTORY_FILE" ] && [ ! -d "$_hdir" ] && mkdir -p "$_hdir" 2>/dev/null
         echo "epoch,proxy_bytes,site_bytes" > "$HISTORY_FILE" 2>/dev/null
+        _STATS_LAST_HIST_FILE="$HISTORY_FILE"
+        _stats_file_sig_into _STATS_LAST_HIST_SIG "$HISTORY_FILE"
+        _STATS_LAST_HIST_TS=0
+        _STATS_HIST_CHECK_TS="$ts"
     fi
 
     if [[ -f "$HISTORY_FILE" ]]; then
-        local last_ts
-        last_ts=$(grep -E '^[0-9]' "$HISTORY_FILE" 2>/dev/null | tail -1 | cut -d, -f1)
-        last_ts="${last_ts:-0}"
-        local current_minute=$((ts - (ts % 60)))
+        local last_ts="${_STATS_LAST_HIST_TS:-0}" current_minute=$((ts - (ts % 60))) hist_sig=""
+        local _hchk="${_STATS_HIST_CHECK_TS:-0}" _need_hist_check=0
+        if [ "${_STATS_LAST_HIST_FILE:-}" != "$HISTORY_FILE" ] || [ -z "${_STATS_LAST_HIST_TS:-}" ] \
+           || (( last_ts == 0 || current_minute - last_ts >= 60 )) \
+           || (( ts < _hchk || ts - _hchk >= 10 )); then
+            _need_hist_check=1
+        fi
+        if [ "$_need_hist_check" = "1" ]; then
+            _stats_file_sig_into hist_sig "$HISTORY_FILE"
+            _STATS_HIST_CHECK_TS="$ts"
+            if [ "${_STATS_LAST_HIST_FILE:-}" != "$HISTORY_FILE" ] || [ "${_STATS_LAST_HIST_SIG:-}" != "$hist_sig" ] || [ -z "${_STATS_LAST_HIST_TS:-}" ]; then
+                last_ts=$(tail -n 5 "$HISTORY_FILE" 2>/dev/null | awk -F, '$1 ~ /^[0-9]+$/ { last = $1 } END { print last + 0 }')
+                _STATS_LAST_HIST_FILE="$HISTORY_FILE"
+                _STATS_LAST_HIST_SIG="$hist_sig"
+                _STATS_LAST_HIST_TS="${last_ts:-0}"
+            fi
+        fi
+        last_ts="${_STATS_LAST_HIST_TS:-0}"
 
         if [[ "$last_ts" -eq 0 ]] || [[ $((current_minute - last_ts)) -ge 60 ]]; then
             echo "$current_minute,$proxy_bytes,$site_bytes" >> "$HISTORY_FILE" 2>/dev/null
+            _STATS_LAST_HIST_TS="$current_minute"
 
             # Cleanup/compact history at most once per hour.
             stats_cleanup_history
+            _stats_file_sig_into _STATS_LAST_HIST_SIG "$HISTORY_FILE"
+            _STATS_HIST_CHECK_TS="$ts"
         fi
     fi
 
@@ -233,7 +388,7 @@ stats_collect() {
     # Учёт по адресам сервера. Вызывается каждый тик, но снимает не чаще
     # EDGEIPS_INTERVAL — модуль отсекает лишние вызовы сам. Отдельный юнит ради
     # этого заводить незачем, а писать раз в секунду нельзя.
-    type edgeips_sample >/dev/null 2>&1 && edgeips_sample >/dev/null 2>&1 || true
+    type edgeips_sample >/dev/null 2>&1 && edgeips_sample 0 "$ts" >/dev/null 2>&1 || true
 }
 
 # Print active telemt usernames from [access.users]. Usernames are restricted by
@@ -254,18 +409,41 @@ stats_active_users() {
 }
 
 stats_collect_users() {
-    local ts="${1:-$(date +%s)}"
+    local ts="${1:-}"
+    if [ -z "$ts" ]; then
+        printf -v ts '%(%s)T' -1 2>/dev/null || ts=""
+        [[ "$ts" =~ ^[0-9]+$ ]] || ts=$(date +%s)
+    fi
     local current_minute=$((ts - (ts % 60)))
+    local _lu_ts="${_STATS_LAST_USERS_TS:-0}"
 
-    mkdir -p "$(dirname "$USER_HISTORY_FILE")" 2>/dev/null
+    if [ "${_STATS_LAST_USERS_FILE:-}" = "$USER_HISTORY_FILE" ] \
+       && [ "${_STATS_LAST_USER_MIN:-}" = "$current_minute" ] \
+       && (( ts >= _lu_ts )); then
+        return 0
+    fi
+
+    local _udir="${USER_HISTORY_FILE%/*}"
+    [ "$_udir" != "$USER_HISTORY_FILE" ] && [ ! -d "$_udir" ] && mkdir -p "$_udir" 2>/dev/null
     if [[ ! -f "$USER_HISTORY_FILE" ]]; then
         echo "epoch,user,total_octets,current_connections,active_unique_ips,recent_unique_ips" > "$USER_HISTORY_FILE" 2>/dev/null
     fi
 
-    command -v curl &>/dev/null || return 0
-    command -v jq &>/dev/null || return 0
+    if ! command -v curl &>/dev/null || ! command -v jq &>/dev/null; then
+        _STATS_LAST_USER_MIN="$current_minute"
+        _STATS_LAST_USERS_FILE="$USER_HISTORY_FILE"
+        _STATS_LAST_USERS_TS="$ts"
+        return 0
+    fi
 
-    if [[ -f "$USER_STATS_COLLECT_STAMP" ]] && [[ "$(cat "$USER_STATS_COLLECT_STAMP" 2>/dev/null)" == "$current_minute" ]]; then
+    local _stamp_min=""
+    if [[ -r "$USER_STATS_COLLECT_STAMP" ]]; then
+        IFS= read -r _stamp_min < "$USER_STATS_COLLECT_STAMP" 2>/dev/null || _stamp_min=""
+    fi
+    if [[ "$_stamp_min" == "$current_minute" ]]; then
+        _STATS_LAST_USER_MIN="$current_minute"
+        _STATS_LAST_USERS_FILE="$USER_HISTORY_FILE"
+        _STATS_LAST_USERS_TS="$ts"
         return 0
     fi
 
@@ -281,10 +459,15 @@ stats_collect_users() {
 
         payload=$(curl -sS --max-time 2 "http://127.0.0.1:9091/v1/users/${user}" 2>/dev/null || true)
         [[ -n "$payload" ]] || continue
-        total=$(echo "$payload" | jq -r '.data.total_octets // .total_octets // 0' 2>/dev/null)
-        conns=$(echo "$payload" | jq -r '.data.current_connections // .current_connections // 0' 2>/dev/null)
-        active_ips=$(echo "$payload" | jq -r '.data.active_unique_ips // .active_unique_ips // 0' 2>/dev/null)
-        recent_ips=$(echo "$payload" | jq -r '.data.recent_unique_ips // .recent_unique_ips // 0' 2>/dev/null)
+        total=0; conns=0; active_ips=0; recent_ips=0
+        IFS=$'\t' read -r total conns active_ips recent_ips < <(
+            printf '%s' "$payload" | jq -r '[
+                (.data.total_octets // .total_octets // 0),
+                (.data.current_connections // .current_connections // 0),
+                (.data.active_unique_ips // .active_unique_ips // 0),
+                (.data.recent_unique_ips // .recent_unique_ips // 0)
+            ] | @tsv' 2>/dev/null || printf '0\t0\t0\t0\n'
+        )
         [[ "$total" =~ ^[0-9]+$ ]] || total=0
         [[ "$conns" =~ ^[0-9]+$ ]] || conns=0
         [[ "$active_ips" =~ ^[0-9]+$ ]] || active_ips=0
@@ -293,6 +476,9 @@ stats_collect_users() {
     done < <(stats_active_users)
 
     echo "$current_minute" > "$USER_STATS_COLLECT_STAMP" 2>/dev/null || true
+    _STATS_LAST_USER_MIN="$current_minute"
+    _STATS_LAST_USERS_FILE="$USER_HISTORY_FILE"
+    _STATS_LAST_USERS_TS="$ts"
     stats_cleanup_user_history
 }
 
@@ -366,49 +552,62 @@ _safe_diff() {
     echo "$d"
 }
 
-# Calculate traffic rates and totals from history
+# Calculate traffic rates and totals from history (all 7 periods in 1 awk pass, 0 bc forks)
 stats_calculate_rates() {
     local traffic_type="$1"  # "proxy" or "site"
     local col_idx=2  # proxy_bytes is column 2
     [[ "$traffic_type" == "site" ]] && col_idx=3
 
-    local now
-    now=$(date +%s)
+    local now=""
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
 
-    local periods="60 300 3600 86400 604800 2592000 31536000"
-    local results=""
+    if [[ ! -f "$HISTORY_FILE" ]]; then
+        echo "0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s"
+        return 0
+    fi
 
-    for secs in $periods; do
-        local target_ts=$((now - secs))
-        # Считаем окно суммой приростов между соседними точками, а не «сейчас
-        # минус тогда»: счётчики iptables обнуляются при ребуте и пересоздании
-        # цепочки, и старая формула после каждой перезагрузки давала 0 B при
-        # живом трафике. Падение значения = сброс, прирост равен новому значению.
-        local diff
-        diff=$(_to_int "$(awk -F, -v ts="$target_ts" -v col="$col_idx" '
-            $1 !~ /^[0-9]+$/ { next }
-            {
-                cur = $col + 0
-                if (started) { d = cur - prev; if (d < 0) d = cur } else { d = cur }
-                if ($1 > ts) total += d
-                prev = cur; started = 1
+    awk -F, -v now="$now" -v col="$col_idx" '
+        function fmt_bytes(b) {
+            if (b < 1024)                    return sprintf("%.0f B", b)
+            if (b < 1048576)                 return sprintf("%.1f KB", b / 1024)
+            if (b < 1073741824)              return sprintf("%.1f MB", b / 1048576)
+            if (b < 1099511627776)           return sprintf("%.1f GB", b / 1073741824)
+            return sprintf("%.1f TB", b / 1099511627776)
+        }
+        function fmt_rate(r) {
+            if (r < 1024)                    return sprintf("%.0f B/s", r)
+            if (r < 1048576)                 return sprintf("%.1f KB/s", r / 1024)
+            if (r < 1073741824)              return sprintf("%.1f MB/s", r / 1048576)
+            return sprintf("%.1f GB/s", r / 1073741824)
+        }
+        BEGIN {
+            n = split("60 300 3600 86400 604800 2592000 31536000", secs, " ")
+            for (i = 1; i <= n; i++) {
+                cutoff[i] = now - secs[i]
+                tot[i] = 0
             }
-            END { printf "%d", total + 0 }
-        ' "$HISTORY_FILE" 2>/dev/null)")
-        local rate=$(( secs > 0 ? diff / secs : 0 ))
-
-        local bytes_fmt rate_fmt
-        bytes_fmt=$(format_bytes "$diff")
-        rate_fmt=$(format_rate "$rate")
-
-        if [ -z "$results" ]; then
-            results="${bytes_fmt}|${rate_fmt}"
-        else
-            results="${results}|${bytes_fmt}|${rate_fmt}"
-        fi
-    done
-
-    echo "$results"
+        }
+        $1 !~ /^[0-9]+$/ { next }
+        {
+            ts = $1 + 0
+            cur = $col + 0
+            if (started) { d = cur - prev; if (d < 0) d = cur } else { d = cur }
+            for (i = 1; i <= n; i++) {
+                if (ts > cutoff[i]) tot[i] += d
+            }
+            prev = cur; started = 1
+        }
+        END {
+            out = ""
+            for (i = 1; i <= n; i++) {
+                r = (secs[i] > 0) ? int(tot[i] / secs[i]) : 0
+                seg = fmt_bytes(tot[i]) "|" fmt_rate(r)
+                out = (out == "") ? seg : (out "|" seg)
+            }
+            print out
+        }
+    ' "$HISTORY_FILE" 2>/dev/null || echo "0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s|0 B|0 B/s"
 }
 
 # Перевод с запасным текстом: t() при отсутствующем ключе печатает само имя
@@ -434,7 +633,10 @@ _stats_pad_var() {
 # Main display function for traffic statistics
 show_traffic_stats() {
     # Ctrl-C убивает скрипт мимо trap RETURN вызывающего и оставляет терминал со
-    # скрытым курсором (tput civis) — возвращаем курсор перед смертью процесса.
+    # скрытым курсором (tput civis) — возвращаем курсор перед смертью процесса,
+    # а по обычному выходу восстанавливаем прежний обработчик INT вызывающего.
+    local _prev_int_trap
+    _prev_int_trap=$(trap -p INT)
     trap 'tput cnorm 2>/dev/null; trap - INT; kill -INT $$' INT
 
     # Ensure stats are collected
@@ -514,6 +716,12 @@ show_traffic_stats() {
         printf "  %s: %d\n" "$c_pkts" "$site_pkts"
         echo ""
     } >&2
+
+    if [ -n "${_prev_int_trap:-}" ]; then
+        eval "$_prev_int_trap"
+    else
+        trap - INT
+    fi
 }
 
 _stats_positive_int() {
@@ -523,13 +731,16 @@ _stats_positive_int() {
 
 stats_should_cleanup() {
     local stamp="$1"
-    local now last interval
-    mkdir -p "$STATS_DIR" 2>/dev/null || true
-    now=$(date +%s)
-    interval=$(_stats_positive_int "$STATS_CLEANUP_INTERVAL" 3600)
-    last=$(cat "$stamp" 2>/dev/null || echo 0)
+    local now="" last=0 interval="${STATS_CLEANUP_INTERVAL:-3600}"
+    [ -d "$STATS_DIR" ] || mkdir -p "$STATS_DIR" 2>/dev/null || true
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+    [[ "$interval" =~ ^[0-9]+$ && "$interval" -gt 0 ]] || interval=3600
+    if [ -r "$stamp" ]; then
+        IFS= read -r last < "$stamp" 2>/dev/null || last=0
+    fi
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    if (( now - last < interval )); then
+    if (( now >= last && now - last < interval )); then
         return 1
     fi
     echo "$now" > "$stamp" 2>/dev/null || true
@@ -537,8 +748,9 @@ stats_should_cleanup() {
 }
 
 stats_retention_cutoffs() {
-    local now retention_days minute_days
-    now=$(date +%s)
+    local now="" retention_days minute_days
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
     retention_days=$(_stats_positive_int "$STATS_RETENTION_DAYS" 365)
     minute_days=$(_stats_positive_int "$STATS_MINUTE_RETENTION_DAYS" 31)
     if (( minute_days > retention_days )); then
@@ -551,17 +763,24 @@ stats_retention_cutoffs() {
 # points are compacted to one last cumulative snapshot per hour.
 stats_cleanup_history() {
     if [[ ! -f "$HISTORY_FILE" ]]; then
-        return
+        return 0
     fi
 
     stats_should_cleanup "$STATS_CLEANUP_STAMP" || return 0
 
-    local retention_cutoff minute_cutoff temp_file
+    local retention_cutoff minute_cutoff temp_file dir hdr
     read -r retention_cutoff minute_cutoff <<< "$(stats_retention_cutoffs)"
-    temp_file=$(mktemp)
+    dir=$(dirname "$HISTORY_FILE")
+    temp_file=$(mktemp -p "$dir" ".stats_hist.XXXXXX" 2>/dev/null || mktemp "$dir/.stats_hist.XXXXXX" 2>/dev/null) || return 1
 
-    {
-        head -1 "$HISTORY_FILE"
+    hdr=$(head -n 1 "$HISTORY_FILE" 2>/dev/null)
+    if [ -z "$hdr" ]; then
+        rm -f "$temp_file" 2>/dev/null
+        return 1
+    fi
+    if (
+        set -o pipefail
+        printf '%s\n' "$hdr"
         awk -F, -v keep="$retention_cutoff" -v minute="$minute_cutoff" '
             BEGIN { OFS="," }
             NR == 1 { next }
@@ -576,24 +795,34 @@ stats_cleanup_history() {
                 for (bucket in compact) print compact[bucket]
             }
         ' "$HISTORY_FILE" | sort -t, -k1,1n
-    } > "$temp_file" 2>/dev/null
-
-    mv "$temp_file" "$HISTORY_FILE" 2>/dev/null
+    ) > "$temp_file" 2>/dev/null && [ -s "$temp_file" ]; then
+        mv -f "$temp_file" "$HISTORY_FILE" 2>/dev/null || { rm -f "$temp_file" 2>/dev/null; return 1; }
+        return 0
+    fi
+    rm -f "$temp_file" 2>/dev/null
+    return 1
 }
 
 stats_cleanup_user_history() {
     if [[ ! -f "$USER_HISTORY_FILE" ]]; then
-        return
+        return 0
     fi
 
     stats_should_cleanup "${STATS_CLEANUP_STAMP}.users" || return 0
 
-    local retention_cutoff minute_cutoff temp_file
+    local retention_cutoff minute_cutoff temp_file dir hdr
     read -r retention_cutoff minute_cutoff <<< "$(stats_retention_cutoffs)"
-    temp_file=$(mktemp)
+    dir=$(dirname "$USER_HISTORY_FILE")
+    temp_file=$(mktemp -p "$dir" ".user_hist.XXXXXX" 2>/dev/null || mktemp "$dir/.user_hist.XXXXXX" 2>/dev/null) || return 1
 
-    {
-        head -1 "$USER_HISTORY_FILE"
+    hdr=$(head -n 1 "$USER_HISTORY_FILE" 2>/dev/null)
+    if [ -z "$hdr" ]; then
+        rm -f "$temp_file" 2>/dev/null
+        return 1
+    fi
+    if (
+        set -o pipefail
+        printf '%s\n' "$hdr"
         awk -F, -v keep="$retention_cutoff" -v minute="$minute_cutoff" '
             BEGIN { OFS="," }
             NR == 1 { next }
@@ -608,9 +837,12 @@ stats_cleanup_user_history() {
                 for (bucket in compact) print compact[bucket]
             }
         ' "$USER_HISTORY_FILE" | sort -t, -k1,1n -k2,2
-    } > "$temp_file" 2>/dev/null
-
-    mv "$temp_file" "$USER_HISTORY_FILE" 2>/dev/null
+    ) > "$temp_file" 2>/dev/null && [ -s "$temp_file" ]; then
+        mv -f "$temp_file" "$USER_HISTORY_FILE" 2>/dev/null || { rm -f "$temp_file" 2>/dev/null; return 1; }
+        return 0
+    fi
+    rm -f "$temp_file" 2>/dev/null
+    return 1
 }
 
 # Toggle stats collection on/off
@@ -763,10 +995,21 @@ EOF
     chmod 644 "$service_file"
     systemctl daemon-reload
     if [ "$was_disabled" = "1" ]; then
-        # Юнит на месте и обновлён, но выключенный сбор оставляем выключенным.
-        systemctl disable gotelegram-stats.service 2>/dev/null || true
-        systemctl stop gotelegram-stats.service 2>/dev/null || true
-        echo "Сервис gotelegram-stats обновлён; сбор оставлен выключенным (настройка владельца)" >&2
+        # На сервере с несколькими внешними IP юнит крутит сторож запасного SSH-входа
+        # (edgeips_ssh_guard) даже при stats_enabled=false — сохраняем его, как в toggle_stats.
+        local _keep_for_guard=0
+        if type edgeips_list >/dev/null 2>&1 && [ "$(edgeips_list 2>/dev/null | grep -c .)" -gt 1 ]; then
+            _keep_for_guard=1
+        fi
+        if [ "$_keep_for_guard" = "1" ]; then
+            systemctl enable gotelegram-stats.service 2>/dev/null || true
+            systemctl restart gotelegram-stats.service 2>/dev/null || true
+            echo "Сервис gotelegram-stats обновлён и оставлен (сторож запасного SSH-входа); сбор статистики выключен" >&2
+        else
+            systemctl disable gotelegram-stats.service 2>/dev/null || true
+            systemctl stop gotelegram-stats.service 2>/dev/null || true
+            echo "Сервис gotelegram-stats обновлён; сбор оставлен выключенным (настройка владельца)" >&2
+        fi
         return 0
     fi
     systemctl enable gotelegram-stats.service
@@ -806,4 +1049,4 @@ export -f stats_cleanup_history stats_cleanup_user_history stats_should_cleanup 
 export -f json_get
 # Панель и бот дёргают stats_init/stats_collect в отдельном bash — им нужны и
 # новые помощники, иначе функции окажутся неопределёнными в дочернем шелле.
-export -f stats_is_enabled _stats_proxy_port _stats_purge_own_runtime _stats_t _stats_pad_var _stats_write_current_json _stats_site_port _stats_ensure_site_rule
+export -f stats_is_enabled _stats_proxy_port _stats_file_sig _stats_file_sig_into _stats_refresh_cfg_cache _stats_refresh_toml_cache _stats_purge_own_runtime _stats_t _stats_pad_var _stats_write_current_json _stats_site_port _stats_ensure_site_rule

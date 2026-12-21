@@ -3,7 +3,7 @@
 # Colors, logging, spinner, system helpers, v1 compat, i18n-aware
 
 # ── Version ───────────────────────────────────────────────────────────────────
-GOTELEGRAM_VERSION="2.10.62"
+GOTELEGRAM_VERSION="2.10.65"
 GOTELEGRAM_NAME="goTelegram Pro"
 
 # ── Пути ──────────────────────────────────────────────────────────────────────
@@ -110,11 +110,11 @@ run_with_spinner() {
         local err_label
         err_label=$(type t &>/dev/null && t error || echo "error")
         log_error "$label ${RED}(${err_label}, code: $rc)${NC}"
-        if [ -s "$err_file" ]; then
+        if [ "$err_file" != "/dev/null" ] && [ -s "$err_file" ]; then
             log_dim "  $(head -3 "$err_file")"
         fi
     fi
-    rm -f "$err_file"
+    [ "$err_file" != "/dev/null" ] && rm -f "$err_file"
     return $rc
 }
 
@@ -523,8 +523,9 @@ apt_update() {
 #   dig      — DNS-проверка домена в Pro-режиме
 #
 # ЖЕЛАТЕЛЬНЫЕ (есть fallback, но с ними лучше):
-#   qrencode — QR-коды для прокси-ссылок
-#   bc       — красивое форматирование чисел в статистике
+#   qrencode  — QR-коды для прокси-ссылок
+#   bc        — красивое форматирование чисел в статистике
+#   logrotate — почасовая ротация логов (иначе работает только сторож бюджета)
 #
 # Pro-режим доустанавливает nginx/certbot через install_nginx/install_certbot
 # (они большие и нужны только если пользователь выбрал Pro).
@@ -563,7 +564,7 @@ ensure_deps() {
     # change-lite-domain из бота).
     local critical=(curl jq openssl git xxd tar dig flock)
     # Желательные — есть fallback, устанавливать всё равно, но не падать если не смогли
-    local optional=(qrencode bc iptables)
+    local optional=(qrencode bc iptables logrotate)
 
     local missing_critical=() missing_optional=() cmd
     for cmd in "${critical[@]}"; do
@@ -672,14 +673,18 @@ check_port() {
 }
 
 detect_3xui() {
-    if systemctl list-unit-files 2>/dev/null | grep -Eq '^(x-ui|3x-ui)\.service'; then
+    local units
+    units=$(systemctl list-unit-files 2>/dev/null || true)
+    if grep -Eq '^(x-ui|3x-ui)\.service' <<< "$units"; then
         return 0
     fi
     [ -d /etc/x-ui ] || [ -d /usr/local/x-ui ] || [ -f /etc/x-ui/x-ui.db ]
 }
 
 detect_3xui_443_listener() {
-    ss -ltnp 2>/dev/null | grep -E '(:|])443[[:space:]]' | grep -Eiq '(xray|x-ui|3x-ui)'
+    local out
+    out=$(ss -ltnp 2>/dev/null || true)
+    awk '/(:|\])443[[:space:]]/ && tolower($0) ~ /(xray|x-ui|3x-ui)/ { found=1 } END { exit !found }' <<< "$out"
 }
 
 warn_3xui_443_conflict() {
@@ -734,13 +739,16 @@ check_disk_space() {
 }
 
 # ── Конфигурация GoTelegram (JSON) ──────────────────────────────────────────
-save_gotelegram_config() {
+save_gotelegram_config() { gt_with_config_lock _save_gotelegram_config_locked "$@"; }
+_save_gotelegram_config_locked() {
     mkdir -p "$(dirname "$GOTELEGRAM_CONFIG")"
     local cur_lang
     cur_lang=$(type get_language &>/dev/null && get_language || echo en)
     local port="${3:-443}"
-    # не-числовой порт развалил бы --argjson и оставил конфиг незаписанным
-    [[ "$port" =~ ^[0-9]+$ ]] || port=443
+    # не-числовой порт или ведущий ноль развалили бы --argjson и оставили конфиг незаписанным
+    if ! [[ "$port" =~ ^[1-9][0-9]*$ ]] || [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; then
+        port=443
+    fi
     # Мерж поверх старого конфига: cat > с фиксированными 11 полями терял
     # warp_key/warp_egress/telemt_version/stats_enabled/miniapp_path при переустановке
     local old_json
@@ -750,6 +758,7 @@ save_gotelegram_config() {
     # читатели (бот/панель) не увидят обрезанный config.json
     local tmp
     tmp=$(mktemp "${GOTELEGRAM_CONFIG}.XXXXXX") || return 1
+    chmod 600 "$tmp" 2>/dev/null || true
     # Новая установка (в старом конфиге нет installed_at): TLS сайта и WEB — 1.2
     # явным ключом, и пометка разового перевода (lib/website.sh:
     # nginx_tls_force12_once) уже стоит — первое обновление ничего не объявляет.
@@ -785,7 +794,7 @@ save_gotelegram_config() {
            then {tls_protocols: ($old.tls_protocols // "TLSv1.2"), tls12_forced: ($old.tls12_forced // $tlsmark)}
            else {} end)' > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp" 2>/dev/null || true
-    mv "$tmp" "$GOTELEGRAM_CONFIG"
+    mv -f "$tmp" "$GOTELEGRAM_CONFIG" || { rm -f "$tmp"; return 1; }
 }
 
 load_gotelegram_config() {
@@ -818,7 +827,9 @@ config_get() {
 detect_v1_installation() {
     # Проверяем наличие mtg Docker контейнера (v1)
     if command -v docker &>/dev/null; then
-        if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${V1_CONTAINER_NAME}$"; then
+        local containers
+        containers=$(docker ps -a --format '{{.Names}}' 2>/dev/null || true)
+        if grep -Fxq "$V1_CONTAINER_NAME" <<< "$containers"; then
             return 0  # v1 обнаружена
         fi
     fi
@@ -1049,13 +1060,13 @@ show_disclaimer() {
         read -r ans < "$_src" || ans=""
         ans="$(printf '%s' "$ans" | tr -d '[:space:]')"
         case "$ans" in
-            1|[Yy]|[Дд])
+            1|y|Y|д|Д)
                 mkdir -p "$GOTELEGRAM_DIR" 2>/dev/null
                 date -u +%Y-%m-%dT%H:%M:%SZ > "${GOTELEGRAM_DIR}/.disclaimer-accepted" 2>/dev/null
                 echo -e "  ${DIM}$(tf disclaimer_accepted_marker_hint "${GOTELEGRAM_DIR}/.disclaimer-accepted")${NC}"
                 echo ""
                 return 0 ;;
-            2|[Nn]|[Нн]|"")
+            2|n|N|н|Н|"")
                 log_warning "$(t disclaimer_declined)"
                 return 1 ;;
             *)
@@ -1076,6 +1087,8 @@ gt_with_config_lock() {
     # реентрантность: flock не рекурсивен, вложенный вызов просто выполняет тело
     if [ -n "${GT_CONFIG_LOCK_HELD:-}" ]; then "$@"; return $?; fi
     command -v flock >/dev/null 2>&1 || { "$@"; return $?; }
+    local _timeout="${GT_CONFIG_LOCK_TIMEOUT:-30}"
+    [[ "$_timeout" =~ ^[1-9][0-9]*$ ]] || _timeout=30
     mkdir -p "$(dirname "$GT_CONFIG_LOCK")" 2>/dev/null || true
     # Динамический fd (bash 4.1+): жёсткий exec 9> закрывал fd 9, на котором bot_action_dispatch уже держит flock, и молча снимал его замок
     local _gtfd
@@ -1083,13 +1096,17 @@ gt_with_config_lock() {
     # перенаправление stderr на ВСЮ оболочку до конца её жизни — после первого же
     # вызова замка все log_error/log_warning уходили в никуда, и пользователь
     # видел молчание вместо ошибок.
-    { exec {_gtfd}>"$GT_CONFIG_LOCK"; } 2>/dev/null || { "$@"; return $?; }
-    if ! flock -w 30 "$_gtfd"; then
-        log_warning "Конфиг занят другим интерфейсом (бот/панель) — жду дольше 30с"
-        flock "$_gtfd" || { { exec {_gtfd}>&-; } 2>/dev/null; "$@"; return $?; }
+    if ! { exec {_gtfd}>"$GT_CONFIG_LOCK"; } 2>/dev/null; then
+        log_error "Не удалось открыть замок конфигурации: $GT_CONFIG_LOCK"
+        return 75
+    fi
+    if ! flock -w "$_timeout" "$_gtfd"; then
+        { exec {_gtfd}>&-; } 2>/dev/null
+        log_error "Конфиг занят другим интерфейсом (таймаут замка ${_timeout}с)"
+        return 75
     fi
     local _rc=0
-    GT_CONFIG_LOCK_HELD=1 "$@" || _rc=$?
+    GT_CONFIG_LOCK_HELD=1 GT_CONFIG_LOCK_FD="$_gtfd" "$@" || _rc=$?
     { exec {_gtfd}>&-; } 2>/dev/null
     return $_rc
 }

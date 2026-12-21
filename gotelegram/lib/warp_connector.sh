@@ -107,11 +107,19 @@ wc_scrub_cf_logs() {
         chmod 700 /var/log/cloudflare-warp 2>/dev/null
     fi
     # 2. rsyslog text sinks that already captured the key (best-effort, key-lines only)
-    local lf
+    local lf scrubbed_sys=0
     for lf in /var/log/syslog /var/log/messages /var/log/daemon.log; do
         [ -f "$lf" ] || continue
-        sed -i '/warp-svc/{/license/d}' "$lf" 2>/dev/null || true
+        if sed -i '/warp-svc/{/license/d}' "$lf" 2>/dev/null; then
+            scrubbed_sys=1
+        fi
     done
+    # sed -i replaces the file inode; signal rsyslogd to reopen log descriptors.
+    if [ "$scrubbed_sys" = "1" ]; then
+        systemctl kill -s HUP rsyslog >/dev/null 2>&1 \
+            || pkill -HUP rsyslogd >/dev/null 2>&1 \
+            || service rsyslog reload >/dev/null 2>&1 || true
+    fi
     # 3. journald: rotate only. `--vacuum-time=1s` is HOST-WIDE — it destroys the
     #    journal of every service on the box (and this function is reachable from
     #    the web-admin API, i.e. remotely triggerable). The rsyslog filter above
@@ -376,7 +384,7 @@ wc_install_wgcf() {
 # under pipefail (goWARP P0.5). umask 077 closes the create→chmod race.
 wc_register_wgcf() {
     [ -f "$WC_WGCF_ACCOUNT" ] && return 0
-    ( umask 077; cd "$(dirname "$WC_WGCF_ACCOUNT")" && printf 'y\n' | "$WC_WGCF_BIN" register 2>/dev/null )
+    ( umask 077; cd "$(dirname "$WC_WGCF_ACCOUNT")" && printf 'y\n' | "$WC_WGCF_BIN" register >/dev/null 2>&1 )
     if [ -f "$WC_WGCF_ACCOUNT" ]; then
         chmod 600 "$WC_WGCF_ACCOUNT"
         wc_log "wgcf registered (Free)"
@@ -387,7 +395,7 @@ wc_register_wgcf() {
     # напрямую и пишем оба файла сами: дальше по цепочке нужен только профиль.
     # 429 у wgcf бывает и временным — даём один повтор, потом идём в обход.
     sleep 3
-    ( umask 077; cd "$(dirname "$WC_WGCF_ACCOUNT")" && printf 'y\n' | "$WC_WGCF_BIN" register 2>/dev/null )
+    ( umask 077; cd "$(dirname "$WC_WGCF_ACCOUNT")" && printf 'y\n' | "$WC_WGCF_BIN" register >/dev/null 2>&1 )
     if [ -f "$WC_WGCF_ACCOUNT" ]; then
         chmod 600 "$WC_WGCF_ACCOUNT"
         wc_log "wgcf registered (Free, со второй попытки)"
@@ -451,10 +459,16 @@ except Exception as e:
 
     # Устройство регистрируется выключенным — включаем WARP, иначе туннель
     # поднимется, но трафик через Cloudflare не пойдёт.
-    curl -s -o /dev/null --max-time 20 -X PATCH "https://api.cloudflareclient.com/${WC_REG_API:-v0a2158}/reg/${dev_id}" \
+    local patch_code
+    patch_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X PATCH \
+        "https://api.cloudflareclient.com/${WC_REG_API:-v0a2158}/reg/${dev_id}" \
         -H "Content-Type: application/json" -H "User-Agent: okhttp/3.12.1" \
         -H "CF-Client-Version: ${WC_REG_VER:-a-6.10-2158}" -H "Authorization: Bearer ${token}" \
-        -d '{"warp_enabled":true}' 2>/dev/null
+        -d '{"warp_enabled":true}' 2>/dev/null)
+    if [ "$patch_code" != "200" ]; then
+        wc_log "curl-регистрация: PATCH warp_enabled=true не принят (HTTP ${patch_code:-нет ответа})"
+        return 1
+    fi
 
     ( umask 077
       mkdir -p "$dir"
@@ -502,11 +516,16 @@ wc_apply_plus_wgcf() {
     chmod 600 "$WC_WGCF_ACCOUNT" 2>/dev/null   # wgcf may rewrite the toml at default umask
 
     if [ $rc -ne 0 ]; then
-        local had1056=0; grep -q '1056' "$errf" 2>/dev/null && had1056=1
+        local had1056=0 had429=0
+        grep -q '1056' "$errf" 2>/dev/null && had1056=1
+        grep -qiE '(^|[^0-9])429([^0-9]|$)|too many requests|rate[[:space:]_-]*limit' "$errf" 2>/dev/null && had429=1
         rm -f "$errf"
         if [ "$had1056" = 1 ]; then
             wc_reason device-limit-1056
             wc_log "device limit hit (error 1056) — free a slot in the 1.1.1.1 app"
+        elif [ "$had429" = 1 ]; then
+            wc_reason rate-limited-429
+            wc_log "Cloudflare rate-limited wgcf update (HTTP 429) for key $(wc_mask_key "$plus_key")"
         else
             wc_reason rejected
             wc_log "wgcf update rejected key $(wc_mask_key "$plus_key") rc=$rc"
@@ -552,7 +571,7 @@ wc_generate_profile() {
         fi
     fi
     rm -f "$WC_WGCF_PROFILE"
-    ( umask 077; cd "$(dirname "$WC_WGCF_PROFILE")" && "$WC_WGCF_BIN" generate 2>/dev/null )
+    ( umask 077; cd "$(dirname "$WC_WGCF_PROFILE")" && "$WC_WGCF_BIN" generate >/dev/null 2>&1 )
     local rc=$?
     [ -f "$WC_WGCF_PROFILE" ] && [ $rc -eq 0 ] || { wc_log "wgcf generate failed rc=$rc"; return 1; }
     chmod 600 "$WC_WGCF_PROFILE"

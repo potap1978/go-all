@@ -9,17 +9,78 @@ CATALOG_FILE="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/templ
 # и живёт до конца процесса; переопределяется извне переменной TEMPLATES_CACHE.
 TEMPLATES_CACHE="${TEMPLATES_CACHE:-}"
 
+_TPL_CLEANUP_REGISTERED="${_TPL_CLEANUP_REGISTERED:-0}"
+_TPL_PREV_EXIT_TRAP="${_TPL_PREV_EXIT_TRAP:-}"
+_TPL_EXIT_RUNNING=0
+
+templates_cleanup_cache() {
+    if [ -n "${TEMPLATES_CACHE:-}" ] && [ -d "$TEMPLATES_CACHE" ]; then
+        case "$TEMPLATES_CACHE" in
+            */gotelegram_templates.*) rm -rf "$TEMPLATES_CACHE" 2>/dev/null || true ;;
+        esac
+    fi
+    if [ -n "${_TPL_GIT_ERR:-}" ] && [ -f "$_TPL_GIT_ERR" ]; then
+        case "$_TPL_GIT_ERR" in
+            */gotelegram_git_err.*) rm -f "$_TPL_GIT_ERR" 2>/dev/null || true ;;
+        esac
+    fi
+}
+
+_templates_exit_handler() {
+    local _rc=$?
+    [ "${_TPL_EXIT_RUNNING:-0}" = "1" ] && return "$_rc"
+    _TPL_EXIT_RUNNING=1
+    templates_cleanup_cache || true
+    if [ -n "${_TPL_PREV_EXIT_TRAP:-}" ]; then
+        if [ "$_rc" -eq 0 ]; then
+            eval "${_TPL_PREV_EXIT_TRAP}"
+        else
+            (exit "$_rc") || eval "${_TPL_PREV_EXIT_TRAP}"
+        fi
+    fi
+    return "$_rc"
+}
+
+_templates_register_cleanup() {
+    [ "${BASH_SUBSHELL:-0}" -eq 0 ] || return 0
+    [ "$_TPL_CLEANUP_REGISTERED" = "1" ] && return 0
+    _TPL_CLEANUP_REGISTERED=1
+    local prev
+    prev=$(trap -p EXIT)
+    if [[ "$prev" == "trap -- '"*"' EXIT" ]]; then
+        prev="${prev#trap -- \'}"
+        prev="${prev%\' EXIT}"
+        prev="${prev//\'\\\'\'/\'}"
+    else
+        prev=""
+    fi
+    # Guard against direct or mutual recursive self-chaining if called more than once
+    case "$prev" in
+        *_templates_exit_handler*) return 0 ;;
+    esac
+    case "${_GT_DEPLOY_PREV_EXIT_TRAP:-}" in
+        *_templates_exit_handler*)
+            case "$prev" in *_website_exit_handler*) return 0 ;; esac
+            ;;
+    esac
+    _TPL_PREV_EXIT_TRAP="$prev"
+    trap '_templates_exit_handler' EXIT
+}
+
 _templates_cache_dir() {
     if [ -z "${TEMPLATES_CACHE:-}" ] || [ ! -d "$TEMPLATES_CACHE" ]; then
         TEMPLATES_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_templates.XXXXXXXX") || return 1
         chmod 700 "$TEMPLATES_CACHE" 2>/dev/null || true
+        _templates_register_cleanup
     fi
     printf '%s' "$TEMPLATES_CACHE"
 }
 
-# Custom git template limits
+# Template clone limits (catalog & custom git)
 CUSTOM_GIT_MAX_SIZE_MB=100
 CUSTOM_GIT_CLONE_TIMEOUT=90
+TPL_MAX_SIZE_MB="${TPL_MAX_SIZE_MB:-150}"
+TPL_CLONE_TIMEOUT="${TPL_CLONE_TIMEOUT:-90}"
 
 # ── Catalog loading ────────────────────────────────────────────────────
 load_catalog() {
@@ -53,7 +114,8 @@ get_templates_by_category() {
 # ── Template info ──────────────────────────────────────────────────────
 get_template_info() {
     local tpl_id="$1"
-    jq --arg id "$tpl_id" '.categories[].templates[] | select(.id == $id)' "$CATALOG_FILE" 2>/dev/null
+    [ -n "$tpl_id" ] || return 1
+    jq -e --arg id "$tpl_id" '.categories[].templates[] | select(.id == $id)' "$CATALOG_FILE" 2>/dev/null
 }
 
 get_template_field() {
@@ -145,15 +207,19 @@ select_template() {
         log_info "$(t templates_cat_empty)"
         return 1
     fi
-    local per=25 page=0 filter="" view=() k choice total pages start end n
+    local per=25 page=0 filter="" prev_filter=$'\x01' view=() k choice total pages start end n
     while :; do
-        view=()
-        for k in "${!ids[@]}"; do
-            if [ -n "$filter" ]; then
-                [[ "${names[$k],,}" == *"${filter,,}"* || "${ids[$k],,}" == *"${filter,,}"* ]] || continue
-            fi
-            view+=("$k")
-        done
+        if [ "$filter" != "$prev_filter" ]; then
+            view=()
+            local _fl="${filter,,}"
+            for k in "${!ids[@]}"; do
+                if [ -n "$_fl" ]; then
+                    [[ "${names[$k],,}" == *"$_fl"* || "${ids[$k],,}" == *"$_fl"* ]] || continue
+                fi
+                view+=("$k")
+            done
+            prev_filter="$filter"
+        fi
         total=${#view[@]}
         pages=$(( (total + per - 1) / per )); [ "$pages" -lt 1 ] && pages=1
         [ "$page" -ge "$pages" ] && page=$((pages-1))
@@ -208,12 +274,15 @@ show_template_preview() {
     local info
     info=$(get_template_info "$tpl_id")
 
-    local name source preview_url repo_url description
-    name=$(echo "$info" | jq -r '.name')
-    source=$(echo "$info" | jq -r '.source')
-    preview_url=$(echo "$info" | jq -r '.preview_url // empty')
-    repo_url=$(echo "$info" | jq -r '.repo_url // empty')
-    description=$(echo "$info" | jq -r '.description // "—"')
+    local name="" source="" preview_url="" repo_url="" description="—" license=""
+    IFS=$'\x1f' read -r name source preview_url repo_url description license < <(
+        printf '%s' "$info" | jq -r '
+            [(.name // ""), (.source // ""), (.preview_url // ""), (.repo_url // ""),
+             (.description // "—"), (.license // "")]
+            | map(tostring | gsub("[\r\n\u001f]+"; " ")) | join("\u001f")
+        ' 2>/dev/null
+    )
+    [ -n "$description" ] || description="—"
 
     echo "" >&2
     echo -e "  ${BOLD}${WHITE}$(t templates_preview_title)${NC}" >&2
@@ -231,8 +300,6 @@ show_template_preview() {
     if [ -n "$repo_url" ]; then
         echo -e "  ${DIM}$(t templates_repo)    ${repo_url}${NC}" >&2
     fi
-    local license
-    license=$(echo "$info" | jq -r '.license // empty')
     [ -n "$license" ] && echo -e "  ${DIM}$(t templates_license)  ${license}${NC}" >&2
 
     # Thanks
@@ -266,6 +333,22 @@ _tpl_repo_url_ok() {
     return 0
 }
 
+_tpl_sparse_path_ok() {
+    local p="${1:-}"
+    [ -n "$p" ] || return 1
+    [ "${#p}" -le 256 ] || return 1
+    [[ "$p" == -* || "$p" == /* ]] && return 1
+    [[ "$p" == *".."* ]] && return 1
+    [[ "$p" =~ [[:space:]\;\`\$\(\)\<\>\|\\\&\'\"] ]] && return 1
+    return 0
+}
+
+_tpl_strip_symlinks() {
+    local dir="${1:-}"
+    [ -d "$dir" ] || return 0
+    find "$dir" -type l -delete 2>/dev/null || true
+}
+
 # _tpl_git_clone <url> <dest> [доп. флаги git clone...]
 _tpl_git_clone() {
     local url="${1:-}" dest="${2:-}"
@@ -281,12 +364,20 @@ _tpl_git_clone() {
     # Ошибку git сохраняем: вызывающие глушат stderr, и человек видел
     # «нет index.html» там, где на самом деле не было связи с GitHub.
     _TPL_GIT_ERR="${_TPL_GIT_ERR:-$(mktemp "${TMPDIR:-/tmp}/gotelegram_git_err.XXXXXXXX" 2>/dev/null)}"
-    GIT_TERMINAL_PROMPT=0 git \
-        -c protocol.allow=never \
-        -c protocol.https.allow=always \
-        -c protocol.ext.allow=never \
-        -c protocol.file.allow=never \
-        clone --depth 1 "$@" -- "$url" "$dest" 2>"${_TPL_GIT_ERR:-/dev/null}"
+    local git_cmd=(git
+        -c protocol.allow=never
+        -c protocol.https.allow=always
+        -c protocol.ext.allow=never
+        -c protocol.file.allow=never
+        -c core.symlinks=false
+        -c core.hooksPath=/dev/null
+        -c core.fsmonitor=false
+        clone --depth 1 "$@" -- "$url" "$dest")
+    if command -v timeout &>/dev/null; then
+        GIT_TERMINAL_PROMPT=0 timeout "${TPL_CLONE_TIMEOUT:-90}" "${git_cmd[@]}" 2>"${_TPL_GIT_ERR:-/dev/null}"
+    else
+        GIT_TERMINAL_PROMPT=0 "${git_cmd[@]}" 2>"${_TPL_GIT_ERR:-/dev/null}"
+    fi
 }
 
 # Где в репозитории лежит сама страница. Порядок важен: dist/ и build/ — сборка,
@@ -297,7 +388,7 @@ _tpl_git_clone() {
 _tpl_pick_index_dir() {
     local base="$1" d
     for d in dist build . html theme live public_html site _site; do
-        [ -f "$base/$d/index.html" ] && { printf '%s' "$base/$d"; return 0; }
+        [ ! -L "$base/$d" ] && [ -f "$base/$d/index.html" ] && [ ! -L "$base/$d/index.html" ] && { printf '%s' "$base/$d"; return 0; }
     done
     # Два прохода: сначала минуя документацию, исходники и примеры; если пусто —
     # ещё раз, разрешив examples/ и docs/ (у части шаблонов страницы лежат там).
@@ -310,10 +401,12 @@ _tpl_pick_index_dir() {
         -not -path '*/documentation/*' -not -path '*/src/*' -not -path '*/node_modules/*' \
         -not -path '*/.github/*' -not -path '*/.git/*' 2>/dev/null \
         | awk '{ print gsub("/","/") "\t" $0 }' | sort -n | head -1 | cut -f2-)
-    [ -n "$d" ] && { printf '%s' "$(dirname "$d")"; return 0; }
+    [ -n "$d" ] && [ ! -L "$d" ] && { printf '%s' "$(dirname "$d")"; return 0; }
     # index.html нет, но есть home.html / main.html — это та же главная
     for d in home.html main.html Home.html; do
-        [ -f "$base/$d" ] && { cp "$base/$d" "$base/index.html" 2>/dev/null && printf '%s' "$base" && return 0; }
+        if [ -f "$base/$d" ] && [ ! -L "$base/$d" ]; then
+            cp -P "$base/$d" "$base/index.html" 2>/dev/null && printf '%s' "$base" && return 0
+        fi
     done
     return 1
 }
@@ -348,61 +441,69 @@ _tpl_page_ok() {
 download_template() {
     local tpl_id="$1"
     local output_dir="${2:-}"
+    local _auto_cache=0
     if [ -z "$output_dir" ]; then
+        [ -z "${TEMPLATES_CACHE:-}" ] && _auto_cache=1
         _templates_cache_dir >/dev/null || return 1
         output_dir="$TEMPLATES_CACHE"
     fi
+    local _dl_cleanup
+    _dl_cleanup() {
+        local _is_fail="${1:-0}"
+        if [ -n "${_TPL_GIT_ERR:-}" ] && [ -f "$_TPL_GIT_ERR" ]; then
+            rm -f "$_TPL_GIT_ERR" 2>/dev/null || true
+            _TPL_GIT_ERR=""
+        fi
+        if [ "$_is_fail" = "1" ] && [ "$_auto_cache" = "1" ] && [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
+            case "$output_dir" in
+                */gotelegram_templates.*) rm -rf "$output_dir" 2>/dev/null || true ;;
+            esac
+        fi
+    }
     local info
-    info=$(get_template_info "$tpl_id")
+    if ! info=$(get_template_info "$tpl_id"); then
+        _dl_cleanup 1
+        return 1
+    fi
 
-    local repo_url sparse_path source name
-    repo_url=$(echo "$info" | jq -r '.repo_url // empty')
-    sparse_path=$(echo "$info" | jq -r '.sparse_path // empty')
-    source=$(echo "$info" | jq -r '.source // empty')
-    name=$(echo "$info" | jq -r '.name // empty')
+    local repo_url="" sparse_path="" source="" name=""
+    IFS=$'\x1f' read -r repo_url sparse_path source name < <(
+        printf '%s' "$info" | jq -r '
+            [(.repo_url // ""), (.sparse_path // ""), (.source // ""), (.name // "")]
+            | map(tostring | gsub("[\r\n\u001f]+"; " ")) | join("\u001f")
+        ' 2>/dev/null
+    )
 
     # Шаблон обязан иметь https-репозиторий: всё остальное — потенциальный RCE
     if ! _tpl_repo_url_ok "$repo_url"; then
         log_error "Шаблон ${tpl_id}: недопустимый repo_url (ожидается https://...)"
+        _dl_cleanup 1
         return 1
     fi
 
     local clone_dir="$output_dir/${tpl_id}"
     rm -rf "$clone_dir"
     mkdir -p "$clone_dir"
+    _TPL_GIT_ERR=$(mktemp "${TMPDIR:-/tmp}/gotelegram_git_err.XXXXXXXX" 2>/dev/null || echo "")
     # Скачался ли репозиторий вообще — отдельно от «нашлась ли страница»:
     # файлы в clone_dir появляются только когда index.html найден, и по нему
     # клон от отсутствия страницы не отличить.
     _TPL_CLONED=0
     _tpl_mark_cloned() { [ -n "$(ls -A "$1" 2>/dev/null | grep -v '^\.git$')" ] && _TPL_CLONED=1; return 0; }
+    local _size_exceeded=0
 
     log_info "$(tf templates_downloading "$name")"
 
-    # HTML5 UP — one repo with folders
-    if [ "$source" = "html5up" ]; then
-        local tmp_clone
-        tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_html5up.XXXXXXXX") || return 1
-
-        # Sparse checkout
-        if ! _tpl_git_clone "$repo_url" "$tmp_clone" --filter=blob:none --sparse 2>/dev/null; then
-            # Fallback: full clone (в уже созданный пустой каталог)
-            rm -rf "$tmp_clone"; mkdir -p "$tmp_clone"
-            _tpl_git_clone "$repo_url" "$tmp_clone" 2>/dev/null
+    # HTML5 UP / learning-zone / dawidolko — sparse-checkout repos
+    if [ "$source" = "html5up" ] || [ "$source" = "learning-zone" ] || [ "$source" = "dawidolko" ]; then
+        if ! _tpl_sparse_path_ok "$sparse_path"; then
+            log_error "Шаблон ${tpl_id}: недопустимый sparse_path"
+            rm -rf "$clone_dir" 2>/dev/null || true
+            _dl_cleanup 1
+            return 1
         fi
-
-        if [ -d "$tmp_clone" ]; then
-            git -C "$tmp_clone" sparse-checkout set "$sparse_path" 2>/dev/null
-            _tpl_mark_cloned "$tmp_clone"
-            if [ -d "$tmp_clone/$sparse_path" ]; then
-                cp -r "$tmp_clone/$sparse_path/." "$clone_dir/"
-            fi
-        fi
-        rm -rf "$tmp_clone"
-
-    # learning-zone — one big repo
-    elif [ "$source" = "learning-zone" ]; then
         local tmp_clone
-        tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_lz.XXXXXXXX") || return 1
+        tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_tpl.XXXXXXXX") || { _dl_cleanup 1; return 1; }
 
         if ! _tpl_git_clone "$repo_url" "$tmp_clone" --filter=blob:none --sparse 2>/dev/null; then
             rm -rf "$tmp_clone"; mkdir -p "$tmp_clone"
@@ -410,72 +511,59 @@ download_template() {
         fi
 
         if [ -d "$tmp_clone" ]; then
-            git -C "$tmp_clone" sparse-checkout set "$sparse_path" 2>/dev/null
+            git -C "$tmp_clone" -c protocol.allow=never -c protocol.https.allow=always -c protocol.ext.allow=never -c protocol.file.allow=never -c core.symlinks=false -c core.hooksPath=/dev/null -c core.fsmonitor=false sparse-checkout set -- "$sparse_path" 2>/dev/null
             _tpl_mark_cloned "$tmp_clone"
-            if [ -d "$tmp_clone/$sparse_path" ]; then
-                cp -r "$tmp_clone/$sparse_path/." "$clone_dir/"
+            rm -rf "$tmp_clone/.git"
+            _tpl_strip_symlinks "$tmp_clone"
+            local _sz_mb; _sz_mb=$(_clone_dir_size_mb "$tmp_clone/$sparse_path")
+            if [ -n "$_sz_mb" ] && [ "$_sz_mb" -gt "${TPL_MAX_SIZE_MB:-150}" ] 2>/dev/null; then
+                _size_exceeded=1
+            elif [ -d "$tmp_clone/$sparse_path" ] && [ ! -L "$tmp_clone/$sparse_path" ]; then
+                cp -RP "$tmp_clone/$sparse_path/." "$clone_dir/"
             fi
         fi
         rm -rf "$tmp_clone"
 
-    # StartBootstrap — each template in its own repo
-    elif [ "$source" = "startbootstrap" ]; then
-        local sb_tmp
-        sb_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_sb.XXXXXXXX") || return 1
-        _tpl_git_clone "$repo_url" "$sb_tmp" 2>/dev/null
-        if [ -d "$sb_tmp" ]; then
-            _tpl_mark_cloned "$sb_tmp"
-            rm -rf "$sb_tmp/.git"
-            local sb_dir
-            if sb_dir=$(_tpl_pick_index_dir "$sb_tmp"); then
-                cp -r "$sb_dir/." "$clone_dir/"
+    # StartBootstrap / ThemeWagon / ColorlibHQ / github — each template in its own repo
+    elif [ "$source" = "startbootstrap" ] || [ "$source" = "themewagon" ] || [ "$source" = "colorlib" ] || [ "$source" = "github" ]; then
+        local repo_tmp
+        repo_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_tpl.XXXXXXXX") || { _dl_cleanup 1; return 1; }
+        _tpl_git_clone "$repo_url" "$repo_tmp" 2>/dev/null
+        if [ -d "$repo_tmp" ]; then
+            _tpl_mark_cloned "$repo_tmp"
+            rm -rf "$repo_tmp/.git"
+            _tpl_strip_symlinks "$repo_tmp"
+            local _sz_mb; _sz_mb=$(_clone_dir_size_mb "$repo_tmp")
+            if [ -n "$_sz_mb" ] && [ "$_sz_mb" -gt "${TPL_MAX_SIZE_MB:-150}" ] 2>/dev/null; then
+                _size_exceeded=1
+            else
+                local picked_dir
+                if picked_dir=$(_tpl_pick_index_dir "$repo_tmp"); then
+                    cp -RP "$picked_dir/." "$clone_dir/"
+                fi
             fi
         fi
-        rm -rf "$sb_tmp"
-
-    # ThemeWagon / ColorlibHQ / github — each template in its own repo.
-    # «github» — общий источник для шаблонов, найденных по всему GitHub: клон
-    # целиком, страница в корне либо в dist/public/docs/build.
-    elif [ "$source" = "themewagon" ] || [ "$source" = "colorlib" ] || [ "$source" = "github" ]; then
-        local tw_tmp
-        tw_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_tw.XXXXXXXX") || return 1
-        _tpl_git_clone "$repo_url" "$tw_tmp" 2>/dev/null
-        if [ -d "$tw_tmp" ]; then
-            _tpl_mark_cloned "$tw_tmp"
-            rm -rf "$tw_tmp/.git"
-            local tw_dir
-            if tw_dir=$(_tpl_pick_index_dir "$tw_tmp"); then
-                cp -r "$tw_dir/." "$clone_dir/"
-            fi
-        fi
-        rm -rf "$tw_tmp"
-
-    # dawidolko — one big repo with folders (similar to learning-zone)
-    elif [ "$source" = "dawidolko" ]; then
-        local tmp_clone
-        tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_dw.XXXXXXXX") || return 1
-        if ! _tpl_git_clone "$repo_url" "$tmp_clone" --filter=blob:none --sparse 2>/dev/null; then
-            rm -rf "$tmp_clone"; mkdir -p "$tmp_clone"
-            _tpl_git_clone "$repo_url" "$tmp_clone" 2>/dev/null
-        fi
-        if [ -d "$tmp_clone" ]; then
-            git -C "$tmp_clone" sparse-checkout set "$sparse_path" 2>/dev/null
-            _tpl_mark_cloned "$tmp_clone"
-            if [ -d "$tmp_clone/$sparse_path" ]; then
-                cp -r "$tmp_clone/$sparse_path/." "$clone_dir/"
-            fi
-        fi
-        rm -rf "$tmp_clone"
+        rm -rf "$repo_tmp"
     fi
 
     # Check result: страница не только есть, но и готова (не оболочка, не битая)
     rm -rf "$clone_dir/.git" 2>/dev/null || true
+    _tpl_strip_symlinks "$clone_dir"
+    if [ "$_size_exceeded" = "1" ]; then
+        TEMPLATE_DL_ERROR="too_big"
+        printf '%s' "$TEMPLATE_DL_ERROR" > "$output_dir/.last_error" 2>/dev/null || true
+        log_error "Шаблон ${name}: превышает лимит размера (${TPL_MAX_SIZE_MB:-150} МБ)"
+        rm -rf "$clone_dir" 2>/dev/null || true
+        _dl_cleanup 1
+        return 1
+    fi
     TEMPLATE_DL_ERROR=""
-    if [ -f "$clone_dir/index.html" ] && _tpl_page_ok "$clone_dir"; then
+    if [ -f "$clone_dir/index.html" ] && [ ! -L "$clone_dir/index.html" ] && _tpl_page_ok "$clone_dir"; then
         log_success "$(tf templates_downloaded "$name")"
+        _dl_cleanup 0
         echo "$clone_dir"
         return 0
-    elif [ -f "$clone_dir/index.html" ]; then
+    elif [ -f "$clone_dir/index.html" ] && [ ! -L "$clone_dir/index.html" ]; then
         printf '%s' "$TEMPLATE_DL_ERROR" > "$output_dir/.last_error" 2>/dev/null || true
         case "$TEMPLATE_DL_ERROR" in
             broken_assets) log_error "$(tf templates_broken_assets "$name")" ;;
@@ -483,14 +571,17 @@ download_template() {
         esac
         log_dim "$(t templates_pick_another)"
         rm -rf "$clone_dir" 2>/dev/null || true
+        _dl_cleanup 1
         return 1
     else
         # fallback: страница в подпапке (нестандартная структура)
         local fallback_dir
         if fallback_dir=$(_tpl_pick_index_dir "$clone_dir") && [ "$fallback_dir" != "$clone_dir" ] && [ "$fallback_dir" != "$clone_dir/." ]; then
-            cp -r "$fallback_dir/." "$clone_dir/"
-            if _tpl_page_ok "$clone_dir"; then
+            cp -RP "$fallback_dir/." "$clone_dir/"
+            _tpl_strip_symlinks "$clone_dir"
+            if [ -f "$clone_dir/index.html" ] && [ ! -L "$clone_dir/index.html" ] && _tpl_page_ok "$clone_dir"; then
                 log_success "$(tf templates_downloaded_subfolder "$name")"
+                _dl_cleanup 0
                 echo "$clone_dir"
                 return 0
             fi
@@ -515,6 +606,7 @@ download_template() {
         fi
         log_dim "$(t templates_pick_another)"
         rm -rf "$clone_dir" 2>/dev/null || true
+        _dl_cleanup 1
         return 1
     fi
 }
@@ -528,8 +620,8 @@ _validate_custom_git_url() {
     local url="$1"
     # Must begin with https://
     [[ "$url" =~ ^https:// ]] || return 1
-    # Reject shell metacharacters that could be exploited
-    [[ "$url" =~ [[:space:]\;\`\$\(\)\<\>\|\\\&] ]] && return 1
+    # Reject shell metacharacters and quotes that could be exploited
+    [[ "$url" =~ [[:space:]\;\`\$\(\)\<\>\|\\\&\'\"] ]] && return 1
     # Reasonable length limit
     [ "${#url}" -gt 512 ] && return 1
     return 0
@@ -538,14 +630,27 @@ _validate_custom_git_url() {
 # Parse URL → sets CUSTOM_GIT_CLEAN and CUSTOM_GIT_BRANCH globals
 _parse_custom_git_url() {
     local url="$1"
-    CUSTOM_GIT_CLEAN=""
+    CUSTOM_GIT_CLEAN="$url"
     CUSTOM_GIT_BRANCH=""
-    # Handle trailing @branch
-    if [[ "$url" =~ ^(https://[^@]+)@([A-Za-z0-9._/-]+)$ ]]; then
-        CUSTOM_GIT_CLEAN="${BASH_REMATCH[1]}"
-        CUSTOM_GIT_BRANCH="${BASH_REMATCH[2]}"
-    else
-        CUSTOM_GIT_CLEAN="$url"
+    # Only split @branch inside the path after https://authority/ (never inside userinfo@host)
+    if [[ "$url" =~ ^https://([^/]+)/(.+)$ ]]; then
+        local _auth="${BASH_REMATCH[1]}" _path="${BASH_REMATCH[2]}"
+        if [[ "$_path" == *@* ]]; then
+            local _repo_path="${_path%@*}"
+            local _maybe_branch="${_path##*@}"
+            if [ -n "$_repo_path" ] && [[ "$_repo_path" != */ ]] && [[ "$_repo_path" != *@* ]]; then
+                if [ -z "$_maybe_branch" ]; then
+                    CUSTOM_GIT_CLEAN="https://${_auth}/${_repo_path}"
+                elif [[ "$_maybe_branch" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ ]] \
+                     && [[ "$_maybe_branch" != *..* ]] \
+                     && [[ "$_maybe_branch" != *//* ]] \
+                     && [[ "$_maybe_branch" != */ ]] \
+                     && [[ "$_maybe_branch" != *.lock ]]; then
+                    CUSTOM_GIT_CLEAN="https://${_auth}/${_repo_path}"
+                    CUSTOM_GIT_BRANCH="$_maybe_branch"
+                fi
+            fi
+        fi
     fi
     # Strip trailing slash
     CUSTOM_GIT_CLEAN="${CUSTOM_GIT_CLEAN%/}"
@@ -603,10 +708,20 @@ show_custom_git_help() {
 download_custom_git_template() {
     local url="${1:-}"
     local output_dir="${2:-}"
+    local _auto_cache=0
     if [ -z "$output_dir" ]; then
+        [ -z "${TEMPLATES_CACHE:-}" ] && _auto_cache=1
         _templates_cache_dir >/dev/null || return 1
         output_dir="$TEMPLATES_CACHE"
     fi
+    local _cg_fail_cleanup
+    _cg_fail_cleanup() {
+        if [ "$_auto_cache" = "1" ]; then
+            case "$output_dir" in
+                */gotelegram_templates.*) rm -rf "$output_dir" 2>/dev/null || true ;;
+            esac
+        fi
+    }
 
     show_custom_git_help
 
@@ -618,11 +733,13 @@ download_custom_git_template() {
 
     if [ -z "$url" ]; then
         log_error "$(t custom_git_empty)"
+        _cg_fail_cleanup
         return 1
     fi
 
     if ! _validate_custom_git_url "$url"; then
         log_error "$(t custom_git_bad_url)"
+        _cg_fail_cleanup
         return 1
     fi
 
@@ -639,8 +756,8 @@ download_custom_git_template() {
     # mktemp вместо предсказуемого /tmp/custom_git_clone_$$ — иначе локальный
     # непривилегированный юзер заранее кладёт симлинк и root пишет куда угодно.
     local tmp_clone err_file
-    tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_custom_git.XXXXXXXX") || return 1
-    err_file=$(mktemp "${TMPDIR:-/tmp}/gotelegram_custom_git_err.XXXXXXXX") || { rm -rf "$tmp_clone"; return 1; }
+    tmp_clone=$(mktemp -d "${TMPDIR:-/tmp}/gotelegram_custom_git.XXXXXXXX") || { _cg_fail_cleanup; return 1; }
+    err_file=$(mktemp "${TMPDIR:-/tmp}/gotelegram_custom_git_err.XXXXXXXX") || { rm -rf "$tmp_clone"; _cg_fail_cleanup; return 1; }
 
     rm -rf "$clone_dir"
     mkdir -p "$clone_dir"
@@ -649,9 +766,10 @@ download_custom_git_template() {
 
     # Clone with timeout so a hung server can't freeze the installer
     local clone_status=0
-    # только https, ext::/file:: запрещены явно (иначе URL = выполнение команд от root)
+    # только https, ext::/file::/symlinks/hooks/fsmonitor запрещены явно
     local git_args=(-c protocol.allow=never -c protocol.https.allow=always
                     -c protocol.ext.allow=never -c protocol.file.allow=never
+                    -c core.symlinks=false -c core.hooksPath=/dev/null -c core.fsmonitor=false
                     clone --depth 1)
     [ -n "$branch" ] && git_args+=(--branch "$branch")
     git_args+=(-- "$clean_url" "$tmp_clone")
@@ -669,19 +787,22 @@ download_custom_git_template() {
         err_msg=$(head -3 "$err_file" 2>/dev/null | tr '\n' ' ')
         rm -f "$err_file"
         rm -rf "$tmp_clone" "$clone_dir"
+        _cg_fail_cleanup
         log_error "$(tf custom_git_clone_failed "${err_msg:-$clone_status}")"
         return 1
     fi
     rm -f "$err_file"
 
-    # Drop .git before measuring size (we only care about payload)
+    # Drop .git and all symlinks before scanning/measuring/copying
     rm -rf "$tmp_clone/.git"
+    _tpl_strip_symlinks "$tmp_clone"
 
     # Size guard
     local size_mb
     size_mb=$(_clone_dir_size_mb "$tmp_clone")
     if [ -n "$size_mb" ] && [ "$size_mb" -gt "$CUSTOM_GIT_MAX_SIZE_MB" ]; then
         rm -rf "$tmp_clone" "$clone_dir"
+        _cg_fail_cleanup
         log_error "$(tf custom_git_too_big "${size_mb}MB")"
         return 1
     fi
@@ -694,7 +815,7 @@ download_custom_git_template() {
     for sub in "${candidates[@]}"; do
         local try_dir="$tmp_clone"
         [ -n "$sub" ] && try_dir="$tmp_clone/$sub"
-        if [ -f "$try_dir/index.html" ]; then
+        if [ ! -L "$try_dir" ] && [ -f "$try_dir/index.html" ] && [ ! -L "$try_dir/index.html" ]; then
             found_dir="$try_dir"
             break
         fi
@@ -704,13 +825,14 @@ download_custom_git_template() {
     if [ -z "$found_dir" ]; then
         local fallback_index
         fallback_index=$(find "$tmp_clone" -maxdepth 4 -name "index.html" -type f 2>/dev/null | head -1)
-        if [ -n "$fallback_index" ]; then
+        if [ -n "$fallback_index" ] && [ ! -L "$fallback_index" ]; then
             found_dir=$(dirname "$fallback_index")
         fi
     fi
 
-    if [ -z "$found_dir" ] || [ ! -f "$found_dir/index.html" ]; then
+    if [ -z "$found_dir" ] || [ ! -f "$found_dir/index.html" ] || [ -L "$found_dir/index.html" ]; then
         rm -rf "$tmp_clone" "$clone_dir"
+        _cg_fail_cleanup
         log_error "$(t custom_git_no_index)"
         return 1
     fi
@@ -721,14 +843,15 @@ download_custom_git_template() {
     [ -z "$rel_path" ] && rel_path="(root)"
     log_dim "$(tf custom_git_found_at "$rel_path")"
 
-    # Copy the detected directory as the new template
-    cp -r "$found_dir"/* "$clone_dir/" 2>/dev/null
-    cp -r "$found_dir"/.[!.]* "$clone_dir/" 2>/dev/null
+    # Copy the detected directory as the new template (no symlink dereference)
+    cp -RP "$found_dir/." "$clone_dir/" 2>/dev/null
+    _tpl_strip_symlinks "$clone_dir"
 
     rm -rf "$tmp_clone"
 
-    if [ ! -f "$clone_dir/index.html" ]; then
+    if [ ! -f "$clone_dir/index.html" ] || [ -L "$clone_dir/index.html" ]; then
         rm -rf "$clone_dir"
+        _cg_fail_cleanup
         log_error "$(t custom_git_no_index)"
         return 1
     fi

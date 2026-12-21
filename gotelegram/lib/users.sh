@@ -12,24 +12,16 @@
 # ══════════════════════════════════════════════════════════════════════════════
 
 users_list() {
-    get_telemt_users_block "${1:-$TELEMT_CONFIG}" 2>/dev/null | awk -F= '
-        /^[[:space:]]*#/ || ! /=/ { next }
-        { key=$1; val=$2
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
-          gsub(/^"|"$/, "", key); gsub(/^"|"$/, "", val)
-          if (key != "") printf "%s\t%s\n", key, val }'
+    get_telemt_users_block "${1:-$TELEMT_CONFIG}" 2>/dev/null | telemt_toml_extract_kv
 }
-users_count() { users_list "$@" | grep -c . ; }
+users_count() { users_list "$@" | awk 'length($0){c++} END{print c+0}'; }
 
 users_ip_limit() {
-    get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | awk -F= -v n="$1" '
-        { key=$1; val=$2
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
-          gsub(/[^0-9]/, "", val)
-          if (key == n) { print val; exit } }'
+    get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | telemt_toml_extract_kv | _GT_KEY="$1" awk -F'\t' '
+        BEGIN { n = ENVIRON["_GT_KEY"] }
+        $1 == n { v = $2; gsub(/[^0-9]/, "", v); print v; exit }'
 }
-users_exists() { users_list | awk -F'\t' -v n="$1" '$1==n{f=1} END{exit !f}'; }
+users_exists() { users_list | _GT_KEY="$1" awk -F'\t' 'BEGIN { n = ENVIRON["_GT_KEY"] } $1==n{f=1} END{exit !f}'; }
 
 # Отключённые ключи живут не в TOML, а в disabled_users.json (его пишут бот и
 # панель). SSH их не видел вовсе: `users_add` с тем же именем молча создавал
@@ -47,7 +39,7 @@ users_disabled_list() {
            | select(.value | type == "string")
            | "\(.key)\t\(.value)"' "$f" 2>/dev/null
 }
-users_disabled_exists() { users_disabled_list | awk -F'\t' -v n="$1" '$1==n{f=1} END{exit !f}'; }
+users_disabled_exists() { users_disabled_list | _GT_KEY="$1" awk -F'\t' 'BEGIN { n = ENVIRON["_GT_KEY"] } $1==n{f=1} END{exit !f}'; }
 # Имя уезжает в TOML и в имя файла QR — charset строго ограничен.
 # Имя должно содержать хотя бы один буквенно-цифровой символ: панель такие
 # имена и так отвергала, а SSH с ботом принимали — из-за чего ключ "..." жил
@@ -214,7 +206,7 @@ telemt_apply_user_change() {
 
 # _users_commit блок add|revoke [имена новых ключей]
 _users_commit() {
-    local block="$1" change="${2:-add}" web_limits_added=0
+    local block="$1" change="${2:-add}" web_limits_added=0 stage
     shift 2 2>/dev/null || shift $#
     [ -n "$block" ] || { log_error "$(t usr_empty_block)"; return 1; }
     # Конфиг до 2.10.46: синхронизация профилей WEB допишет [web.limits], а его
@@ -223,8 +215,14 @@ _users_commit() {
         && ! grep -q '^\[web\.limits\]' "$TELEMT_CONFIG" 2>/dev/null; then
         web_limits_added=1
     fi
-    replace_telemt_users_block "$block" "$TELEMT_CONFIG" || { log_error "$(t usr_write_failed)"; return 1; }
-    validate_telemt_config >/dev/null 2>&1 || { log_error "$(t usr_config_invalid)"; return 1; }
+    stage=$( (umask 077; mktemp "${TELEMT_CONFIG}.stage.XXXXXX") ) || { log_error "$(t usr_write_failed)"; return 1; }
+    cp "$TELEMT_CONFIG" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$stage" 2>/dev/null || true
+    replace_telemt_users_block "$block" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    validate_telemt_config "$stage" >/dev/null 2>&1 || { rm -f "$stage"; log_error "$(t usr_config_invalid)"; return 1; }
+    sync "$stage" 2>/dev/null || true
+    mv -f "$stage" "$TELEMT_CONFIG" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$TELEMT_CONFIG"
     if [ "$web_limits_added" = 1 ]; then
         restart_telemt >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
     else
@@ -255,36 +253,51 @@ _users_add_locked() {
 
 users_delete() { gt_with_config_lock _users_delete_locked "$@"; }
 _users_delete_locked() {
-    local name="$1" block lim
+    local name="$1" block lim stage web_limits_added=0
     [ "$name" = "main" ] && { log_error "$(t usr_cant_del_main)"; return 1; }
     users_exists "$name" || { log_error "$(tf usr_not_found "$name")"; return 1; }
-    block=$(get_telemt_users_block "$TELEMT_CONFIG" | awk -v n="$name" -F= '
-        { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
-          if (key != n) print }')
+    block=$(get_telemt_users_block "$TELEMT_CONFIG" | telemt_toml_filter_out_key "$name")
     [ -z "$block" ] && { log_error "$(t usr_last_key)"; return 1; }
-    _users_commit "$block" revoke || return 1
-    # осиротевший лимит убираем — иначе он висит на несуществующем имени
-    lim=$(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | awk -v n="$name" -F= '
-        { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
-          if (key != n) print }')
-    # единственный лимит даёт пустой блок, а replace_* пустой игнорирует — заглушка, как в _users_set_ip_limit_locked
-    [ -z "$lim" ] && lim="# нет персональных лимитов"
-    replace_telemt_ip_limits_block "$lim" "$TELEMT_CONFIG" >/dev/null 2>&1
+    if grep -q '^\[\[web\.vhosts\]\]' "$TELEMT_CONFIG" 2>/dev/null \
+        && ! grep -q '^\[web\.limits\]' "$TELEMT_CONFIG" 2>/dev/null; then
+        web_limits_added=1
+    fi
+    stage=$( (umask 077; mktemp "${TELEMT_CONFIG}.stage.XXXXXX") ) || { log_error "$(t usr_write_failed)"; return 1; }
+    cp "$TELEMT_CONFIG" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$stage" 2>/dev/null || true
+    # осиротевший лимит убираем ДО единой валидации, коммита и перезагрузки
+    if grep -q '^\[access\.user_max_unique_ips\]' "$stage" 2>/dev/null; then
+        lim=$(get_telemt_ip_limits_block "$stage" 2>/dev/null | telemt_toml_filter_out_key "$name")
+        [ -z "$lim" ] && lim="# нет персональных лимитов"
+        replace_telemt_ip_limits_block "$lim" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    fi
+    replace_telemt_users_block "$block" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    validate_telemt_config "$stage" >/dev/null 2>&1 || { rm -f "$stage"; log_error "$(t usr_config_invalid)"; return 1; }
+    sync "$stage" 2>/dev/null || true
+    mv -f "$stage" "$TELEMT_CONFIG" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$TELEMT_CONFIG"
+    if [ "$web_limits_added" = 1 ]; then
+        restart_telemt >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
+    else
+        telemt_apply_user_change revoke >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
+    fi
     log_success "$(tf usr_deleted "$name")"
     return 0
 }
 
 users_set_ip_limit() { gt_with_config_lock _users_set_ip_limit_locked "$@"; }
 _users_set_ip_limit_locked() {
-    local name="$1" limit="$2" block
+    local name="$1" limit="$2" block stage
     users_exists "$name" || { log_error "$(tf usr_not_found "$name")"; return 1; }
-    # потолок: число шире 64 бит роняет [ -gt ] сырой ошибкой bash и ложно рапортует «лимит снят»
-    [[ "$limit" =~ ^[0-9]{1,4}$ ]] && [ "$limit" -le 1000 ] || { log_error "$(t usr_bad_limit)"; return 1; }
     # Единица запрещена: телефон при смене сети меняет адрес, старые сокеты ещё живы,
-    # и клиент отбивается собственным лимитом. Раньше здесь было лишь предупреждение
-    # ПОСЛЕ записи — человек узнавал о проблеме из жалоб. Ноль по-прежнему означает
-    # «нет персонального лимита», минимальное осмысленное значение — 2.
+    # и клиент отбивается собственным лимитом. Ноль означает «нет персонального лимита»,
+    # минимальное осмысленное значение — 2, потолок — 1000000 (паритет с ботом и веб-панелью).
+    # Каноническое целое без ведущих нулей (TOML 1.0 запрещает 01/05).
     if [ "$limit" = "1" ]; then log_error "$(t usr_limit_min_err)"; return 1; fi
+    if ! [[ "$limit" =~ ^(0|[1-9][0-9]*)$ ]] || [ "${#limit}" -gt 7 ] || [ "$limit" -gt 1000000 ]; then
+        log_error "$(t usr_bad_limit)"
+        return 1
+    fi
     # тот же лимит — конфиг не трогаем: ядру нечего применять, а без перемен в
     # конфиге подтвердить перезагрузку нечем и пришлось бы рестартовать
     local cur; cur=$(users_ip_limit "$name")
@@ -293,13 +306,18 @@ _users_set_ip_limit_locked() {
         else log_success "$(tf usr_limit_cleared "$name")"; fi
         return 0
     fi
-    block=$(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | awk -v n="$name" -F= '
-        { key=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", key); gsub(/^"|"$/, "", key)
-          if (key != n) print }')
+    block=$(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | telemt_toml_filter_out_key "$name")
     [ "$limit" -gt 0 ] && block="${block}
 \"${name}\" = ${limit}"
     [ -z "$block" ] && block="# нет персональных лимитов"
-    replace_telemt_ip_limits_block "$block" "$TELEMT_CONFIG" || { log_error "$(t usr_write_failed)"; return 1; }
+    stage=$( (umask 077; mktemp "${TELEMT_CONFIG}.stage.XXXXXX") ) || { log_error "$(t usr_write_failed)"; return 1; }
+    cp "$TELEMT_CONFIG" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$stage" 2>/dev/null || true
+    replace_telemt_ip_limits_block "$block" "$stage" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    validate_telemt_config "$stage" >/dev/null 2>&1 || { rm -f "$stage"; log_error "$(t usr_config_invalid)"; return 1; }
+    sync "$stage" 2>/dev/null || true
+    mv -f "$stage" "$TELEMT_CONFIG" || { rm -f "$stage"; log_error "$(t usr_write_failed)"; return 1; }
+    chmod 600 "$TELEMT_CONFIG"
     telemt_apply_user_change limit >/dev/null 2>&1 || log_warning "$(t usr_restart_failed)"
     if [ "$limit" -gt 0 ]; then log_success "$(tf usr_limit_set "$name" "$limit")"
     else log_success "$(tf usr_limit_cleared "$name")"; fi
@@ -307,22 +325,30 @@ _users_set_ip_limit_locked() {
 }
 
 users_show_table() {
-    local i=0 name secret lim glob
-    glob=$(grep -oE 'user_max_unique_ips_global_each[[:space:]]*=[[:space:]]*[0-9]+' "$TELEMT_CONFIG" 2>/dev/null | grep -oE '[0-9]+$')
+    local i=0 name secret lim glob ulist
+    glob=$(grep -oE 'user_max_unique_ips_global_each[[:space:]]*=[[:space:]]*[0-9]+' "$TELEMT_CONFIG" 2>/dev/null | grep -oE '[0-9]+$' || true)
+    ulist=$(users_list)
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t usr_title)${NC}"
     echo -e "  ${DIM}$(printf '─%.0s' {1..54})${NC}"
-    if [ "$(users_count)" = "0" ]; then
+    if [ -z "$ulist" ]; then
         echo -e "  ${DIM}$(t usr_none)${NC}"
     else
+        local -A ip_limits=()
+        local _lk _lv
+        while IFS=$'\t' read -r _lk _lv; do
+            [ -n "$_lk" ] && ip_limits["$_lk"]="$_lv"
+        done < <(get_telemt_ip_limits_block "$TELEMT_CONFIG" 2>/dev/null | telemt_toml_extract_kv | awk -F'\t' '
+            { key=$1; val=$2; gsub(/[^0-9]/, "", val)
+              if (key != "" && val != "") printf "%s\t%s\n", key, val }')
         printf "  %-4s %-22s %-16s %s\n" "#" "$(t usr_col_name)" "$(t usr_col_limit)" "$(t usr_col_secret)"
         while IFS=$'\t' read -r name secret; do
             [ -z "$name" ] && continue
             i=$((i+1))
-            lim=$(users_ip_limit "$name")
+            lim="${ip_limits["$name"]:-}"
             [ -z "$lim" ] && lim="${glob:-—}*"
             printf "  %-4s %-22s %-16s %s…\n" "$i" "$name" "$lim" "${secret:0:8}"
-        done < <(users_list)
+        done <<< "$ulist"
         echo -e "  ${DIM}* $(t usr_global)${NC}"
     fi
     # Отключённые ключи показываем отдельным списком (нумерации у них нет —
@@ -358,7 +384,7 @@ menu_users() {
         # длинной таблице ключ уезжал за верхний край — человек его не видел.
         # Порядок на экране: список ключей -> секрет, ссылка и QR -> пункты меню.
         if [ -n "$show_for" ]; then
-            secret=$(users_list | awk -F'\t' -v n="$show_for" '$1==n{print $2; exit}')
+            secret=$(users_list | _GT_KEY="$show_for" awk -F'\t' 'BEGIN { n = ENVIRON["_GT_KEY"] } $1==n{print $2; exit}')
             if [ -n "$secret" ]; then
                 echo ""
                 echo -e "  ${BOLD}${show_for}${NC}"

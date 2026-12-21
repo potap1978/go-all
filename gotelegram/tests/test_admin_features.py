@@ -802,12 +802,1525 @@ class UsersShHotReloadTests(unittest.TestCase):
 
     def test_callers_use_hot_apply(self):
         source = (ROOT / "lib" / "users.sh").read_text(encoding="utf-8")
-        # рестарт остался только там, где он нужен: дописанный [web.limits] читается при старте
-        self.assertEqual(source.count("restart_telemt >/dev/null"), 1)
+        # Every silent restart_telemt call must be gated behind web_limits_added = 1
+        # (both _users_commit and atomic _users_delete_locked).
+        gated_restarts = re.findall(
+            r'if \[ "\$web_limits_added" = 1 \]; then\s+restart_telemt >/dev/null',
+            source,
+        )
+        self.assertGreaterEqual(len(gated_restarts), 1)
+        self.assertEqual(source.count("restart_telemt >/dev/null"), len(gated_restarts))
         self.assertIn("web_limits_added=1", source)
         self.assertIn('_users_commit "$block" add "$name"', source)
-        self.assertIn('_users_commit "$block" revoke', source)
+        self.assertTrue(
+            '_users_commit "$block" revoke' in source or "telemt_apply_user_change revoke" in source
+        )
         self.assertIn("telemt_apply_user_change limit", source)
+
+
+def _signed_init_data(bot_token: str, user_id: int, auth_date: int | None = None) -> str:
+    import hashlib
+    import hmac
+    import urllib.parse
+
+    data = {
+        "auth_date": str(int(auth_date if auth_date is not None else time.time())),
+        "user": json.dumps({"id": user_id, "username": "admin"}, separators=(",", ":")),
+    }
+    check_string = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    data["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(data)
+
+
+class Wave1AdminWebTests(unittest.TestCase):
+    """Comprehensive Wave 1 regression tests for W1-WEB-01..W1-WEB-19."""
+
+    def _start_http(self, server):
+        import threading
+
+        srv_cls = getattr(server, "AdminHTTPServer", server.ThreadingHTTPServer)
+        httpd = srv_cls(("127.0.0.1", 0), server.AdminHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{port}"
+
+    def _http_req(self, base: str, path: str, method: str = "GET",
+                  headers: dict | None = None, body: dict | None = None):
+        import urllib.error
+        import urllib.request
+
+        hdrs = dict(headers or {})
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(base + path, data=raw, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, dict(resp.headers.items()), resp.read()
+        except urllib.error.HTTPError as exc:
+            data = exc.read()
+            hdr = dict(exc.headers.items())
+            exc.close()
+            return exc.code, hdr, data
+
+    def test_miniapp_session_and_qr_without_cookies(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "0"
+            try:
+                server = load_server(tmpdir)
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                bot_token = "123456:TEST_TOKEN_SECRET"
+                (server.BOT_DIR / ".env").write_text(
+                    f"BOT_TOKEN={bot_token}\nALLOWED_IDS=42\n", encoding="utf-8"
+                )
+                server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.TELEMT_CONFIG.write_text(
+                    '[access.users]\n"main" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n',
+                    encoding="utf-8",
+                )
+                server.GOTELEGRAM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.GOTELEGRAM_CONFIG.write_text(
+                    json.dumps({"mode": "pro", "domain": "example.test", "port": 443}),
+                    encoding="utf-8",
+                )
+                server.run_bytes = lambda cmd, timeout=8: (0, b"\x89PNG\r\n\x1a\nFAKE", "")
+                base = self._start_http(server)
+                init_data = _signed_init_data(bot_token, 42)
+
+                # W1-WEB-01: /api/session returns ok with X-Telegram-Init-Data even with zero cookies
+                code, hdrs, body = self._http_req(
+                    base, "/api/session",
+                    headers={"X-GoTelegram-Admin": "1", "X-Telegram-Init-Data": init_data},
+                )
+                self.assertEqual(code, 200)
+                parsed = json.loads(body.decode("utf-8"))
+                self.assertEqual(parsed["data"]["state"], "ok")
+                self.assertEqual(parsed["data"]["seconds"], server.SESSION_TTL)
+                self.assertIn("img-src 'self' data: blob:", hdrs.get("Content-Security-Policy", ""))
+
+                # QR works via auth header without cookies
+                code, hdrs, png = self._http_req(
+                    base, "/api/users/main/qr",
+                    headers={"X-GoTelegram-Admin": "1", "X-Telegram-Init-Data": init_data},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(hdrs.get("Content-Type"), "image/png")
+                self.assertTrue(png.startswith(b"\x89PNG"))
+
+                # POST /api/auth/verify uses SameSite=None; Secure for public iframe/Mini App, Strict for normal browser
+                captured = {"code": ""}
+                server._telegram_send = lambda cid, txt, html_mode=False: (
+                    captured.__setitem__("code", re.search(r"(\d{6})", txt).group(1)) or (True, "")
+                )
+                c1, _, _ = self._http_req(
+                    base, "/api/auth/request", method="POST",
+                    headers={"X-GoTelegram-Admin": "1", "X-Forwarded-Host": "example.test"},
+                    body={},
+                )
+                self.assertEqual(c1, 200)
+                c2, h2, _ = self._http_req(
+                    base, "/api/auth/verify", method="POST",
+                    headers={
+                        "X-GoTelegram-Admin": "1",
+                        "X-Forwarded-Host": "example.test",
+                        "Sec-Fetch-Dest": "iframe",
+                    },
+                    body={"code": captured["code"]},
+                )
+                self.assertEqual(c2, 200)
+                self.assertIn("SameSite=None", h2.get("Set-Cookie", ""))
+                self.assertIn("Secure", h2.get("Set-Cookie", ""))
+                self.assertEqual(h2.get("Cache-Control"), "no-store")
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_safe_localstorage_in_index_and_app_js(self):
+        index = (ROOT / "admin-web" / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "admin-web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('try { stored = localStorage.getItem("gotelegram-theme")', index)
+        self.assertIn("function safeStorageGet(", app_js)
+        self.assertIn("function safeStorageSet(", app_js)
+        # No raw localStorage.getItem / setItem outside safeStorageGet/safeStorageSet
+        outside = app_js[app_js.index("const TOKEN_STORAGE_KEY"):]
+        self.assertNotIn("localStorage.getItem(", outside)
+        self.assertNotIn("localStorage.setItem(", outside)
+        # Mini App auth header in pollSession & fetch-based blob QR with revoke cleanup
+        poll_fn = app_js[app_js.index("async function pollSession("):app_js.index("function handleAuthState(")]
+        self.assertIn("X-Telegram-Init-Data", poll_fn)
+        qr_fn = app_js[app_js.index("async function showUserQr("):app_js.index("let _logsReqId")]
+        self.assertIn("URL.createObjectURL(", qr_fn)
+        self.assertIn("X-Telegram-Init-Data", qr_fn)
+        self.assertIn("URL.revokeObjectURL(", app_js)
+
+    def test_mekofix_v4_active_matches_running_and_v1_profile_default(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            v4_root = tmpdir / "v4"
+            (v4_root / "etc").mkdir(parents=True)
+            (v4_root / "etc" / "state.conf").write_text("V4_MODULE_VERSION='1.0'\nV4_IOS='split'\n", encoding="utf-8")
+            os.environ["V4_ROOT"] = str(v4_root)
+            try:
+                server = load_server(tmpdir)
+                server.service_status = lambda name, snapshot=None: "running"
+                summary = server.mekofix_status_summary({"mekofix": "v4"})
+                self.assertTrue(summary["v4_active"])
+                self.assertFalse(summary["v4_installed"])
+                self.assertEqual(summary["v4_service"], "running")
+                self.assertEqual(summary["v4_profile"], "v1")
+
+                (v4_root / "bin").mkdir(parents=True, exist_ok=True)
+                v4_bin = v4_root / "bin" / "nfqws2"
+                v4_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                (v4_root / "etc" / "mtproto.conf").write_text("--qnum=201\n", encoding="utf-8")
+                (v4_root / "etc" / "state.conf").write_text("V4_MODULE_VERSION='2.0'\n", encoding="utf-8")
+                # Non-executable binary or missing mtproto.lua must report v4_installed=False
+                self.assertFalse(server.mekofix_status_summary({"mekofix": "v4"})["v4_installed"])
+                v4_bin.chmod(0o755)
+                self.assertFalse(server.mekofix_status_summary({"mekofix": "v4"})["v4_installed"])
+                (v4_root / "lua").mkdir(parents=True, exist_ok=True)
+                (v4_root / "lua" / "mtproto.lua").write_text("function paws() end\n", encoding="utf-8")
+                summary2 = server.mekofix_status_summary({"mekofix": "v4"})
+                self.assertEqual(summary2["v4_profile"], "v3")
+                self.assertTrue(summary2["v4_installed"])
+
+                server.service_status = lambda name, snapshot=None: "failed"
+                summary3 = server.mekofix_status_summary({"mekofix": "v4"})
+                self.assertFalse(summary3["v4_active"])
+                self.assertEqual(summary3["v4_service"], "failed")
+                self.assertTrue(summary3["v4_installed"])
+
+                # Verify protectionSummaryText in app.js renders failed / starting / not installed / stopped / running honestly
+                app_js = (ROOT / "admin-web" / "static" / "app.js").read_text(encoding="utf-8")
+                fn_src = app_js[app_js.index("function protectionSummaryText("):app_js.index("function renderConfig(")]
+                node_script = (
+                    "const state = { lang: 'ru' };\n"
+                    + fn_src + "\n"
+                    + "const assert = require('assert');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: true, v4_installed: true, v4_service: 'running', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'failed', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (ошибка)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'activating', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (запуск...)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'reloading', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (запуск...)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: false, v4_service: 'inactive', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (не установлен)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'inactive', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (остановлен)');\n"
+                    + "state.lang = 'en';\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'failed', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (failed)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'activating', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (starting...)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: false, v4_service: 'inactive', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (not installed)');\n"
+                    + "assert.strictEqual(protectionSummaryText({ mekofix: { configured: 'v4', v4_active: false, v4_installed: true, v4_service: 'inactive', v4_profile: 'v3', v4_ios: 'split' } }), 'MEKO V4 (zapret2 · v3 · iOS:split) (stopped)');\n"
+                    + "console.log('V4_SUMMARY_JS_OK');\n"
+                )
+                nres = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=10, check=True)
+                self.assertIn("V4_SUMMARY_JS_OK", nres.stdout)
+            finally:
+                os.environ.pop("V4_ROOT", None)
+
+    def test_tfa_verify_is_strictly_per_bucket(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            try:
+                server = load_server(tmpdir)
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                (server.BOT_DIR / ".env").write_text("BOT_TOKEN=tok\nALLOWED_IDS=1\n", encoding="utf-8")
+                codes = []
+                server._telegram_send = lambda cid, txt, html_mode=False: (
+                    codes.append(re.search(r"(\d{6})", txt).group(1)) or (True, "")
+                )
+
+                ok1, _ = server.tfa_request("127.0.0.1", public=False, renew=True)
+                ok2, _ = server.tfa_request("127.0.0.1", public=True, renew=False)
+                self.assertTrue(ok1 and ok2)
+                renew_code, public_code = codes[0], codes[1]
+
+                # Cross-bucket verification must fail and must NOT burn attempts on the other bucket
+                ok_cross, _ = server.tfa_verify(public_code, server.TFA_BUCKET_RENEW)
+                self.assertFalse(ok_cross)
+                self.assertEqual(server._TFA_CODES[server.TFA_BUCKET_PUBLIC]["attempts"], 0)
+
+                # Exhausting public bucket must NOT lock out renew bucket
+                for _ in range(server.TFA_MAX_ATTEMPTS):
+                    server.tfa_verify("999999", server.TFA_BUCKET_PUBLIC)
+                self.assertNotIn(server.TFA_BUCKET_PUBLIC, server._TFA_CODES)
+                self.assertIn(server.TFA_BUCKET_RENEW, server._TFA_CODES)
+
+                ok_renew, _ = server.tfa_verify(renew_code, server.TFA_BUCKET_RENEW)
+                self.assertTrue(ok_renew)
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+
+    def test_launch_restore_backup_uses_systemd_run_trap_and_lock_env(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_USER_LOCK"] = str(tmpdir / "run" / "admin-users.lock")
+            os.environ["GOTELEGRAM_BACKUP_RESTORE_LOG"] = str(tmpdir / "restore.log")
+            try:
+                server = load_server(tmpdir)
+                server.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+                archive = server.BACKUP_DIR / "gotelegram_backup_20260425_120000.tar.gz.enc"
+                archive.write_text("enc", encoding="utf-8")
+
+                calls = []
+                server.run = lambda cmd, timeout=8: (calls.append(cmd) or (0, "", ""))
+                with mock.patch.object(server.shutil, "which", return_value="/usr/bin/systemd-run"):
+                    res = server.launch_restore_backup(archive.name, password="top-secret-password")
+                self.assertTrue(res["started"])
+                self.assertEqual(len(calls), 1)
+                cmd = calls[0]
+                self.assertEqual(cmd[0], "/usr/bin/systemd-run")
+                self.assertIn("--collect", cmd)
+                self.assertTrue(any(c.startswith("--unit=gotelegram-restore-") for c in cmd))
+                shell_cmd = cmd[-1]
+                self.assertNotIn("top-secret-password", shell_cmd)
+                self.assertIn("trap 'rm -f -- ", shell_cmd)
+                self.assertIn("export GT_CONFIG_LOCK_HELD=1", shell_cmd)
+                self.assertIn("/opt/gotelegram/lib/telemt_config.sh", shell_cmd)
+                self.assertIn("/opt/gotelegram/lib/shared443.sh", shell_cmd)
+                self.assertIn("mkdir -p ", shell_cmd)
+                self.assertLess(shell_cmd.index("rm -f -- "), shell_cmd.index("restore_backup "))
+
+                # Fallback to Popen when systemd-run is absent
+                popen_calls = []
+                with mock.patch.object(server.shutil, "which", return_value=None), \
+                     mock.patch.object(server.subprocess, "Popen", side_effect=lambda *a, **kw: popen_calls.append((a, kw))):
+                    res2 = server.launch_restore_backup(archive.name, password="pw2")
+                self.assertTrue(res2["started"])
+                self.assertEqual(len(popen_calls), 1)
+                self.assertTrue(popen_calls[0][1].get("start_new_session"))
+            finally:
+                os.environ.pop("GOTELEGRAM_USER_LOCK", None)
+                os.environ.pop("GOTELEGRAM_BACKUP_RESTORE_LOG", None)
+
+    def test_canonical_config_lock_and_atomic_write_language(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ.pop("GOTELEGRAM_CONFIG_LOCK", None)
+            os.environ.pop("GOTELEGRAM_USER_LOCK", None)
+            server_default = load_server(tmpdir)
+            self.assertEqual(server_default.CONFIG_JSON_LOCK, server_default.USER_LOCK_FILE)
+            self.assertEqual(str(server_default.CONFIG_JSON_LOCK), "/run/gotelegram/admin-users.lock")
+
+            lock_path = tmpdir / "run" / "admin-users.lock"
+            os.environ["GOTELEGRAM_USER_LOCK"] = str(lock_path)
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            try:
+                server = load_server(tmpdir)
+                self.assertEqual(server.CONFIG_JSON_LOCK, lock_path)
+                # Re-entrant FileLock on same thread must not deadlock
+                with server.FileLock(lock_path):
+                    with server.FileLock(lock_path):
+                        pass
+
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                bot_env = server.BOT_DIR / ".env"
+                bot_env.write_text("BOT_TOKEN=abc\nBOT_LANG=en\nALLOWED_IDS=1\n", encoding="utf-8")
+                replaces = []
+                orig_replace = server.os.replace
+
+                def spy_replace(src, dst):
+                    replaces.append((str(src), str(dst)))
+                    return orig_replace(src, dst)
+
+                with mock.patch.object(server.os, "replace", side_effect=spy_replace):
+                    res = server.write_language("ru")
+                self.assertEqual(res, {"language": "ru"})
+                self.assertTrue(any(dst == str(bot_env) for _, dst in replaces))
+                env_text = bot_env.read_text(encoding="utf-8")
+                self.assertIn("BOT_TOKEN=abc", env_text)
+                self.assertIn("BOT_LANG=ru", env_text)
+                self.assertEqual(bot_env.stat().st_mode & 0o777, 0o600)
+                self.assertEqual((server.INSTALL_DIR / ".language").read_text(encoding="utf-8").strip(), "ru")
+                self.assertEqual(json.loads(server.GOTELEGRAM_CONFIG.read_text(encoding="utf-8"))["language"], "ru")
+            finally:
+                os.environ.pop("GOTELEGRAM_USER_LOCK", None)
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+
+    def test_edge_ips_backup_schedule_caching_and_overview_dedup_and_users_circuit_breaker(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            os.environ["GOTELEGRAM_BACKUP_SCHEDULE"] = str(tmpdir / "gotelegram" / "backup_schedule.json")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "1"
+            try:
+                server = load_server(tmpdir)
+                server.GOTELEGRAM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.GOTELEGRAM_CONFIG.write_text(
+                    json.dumps({"mode": "pro", "domain": "example.test", "language": "en"}),
+                    encoding="utf-8",
+                )
+                server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.TELEMT_CONFIG.write_text(
+                    "[censorship]\nmask_port = 8443\n[access.users]\n"
+                    + "\n".join(f'"u{i}" = "{i:032x}"' for i in range(10)) + "\n",
+                    encoding="utf-8",
+                )
+
+                # 1) edge_ips_status single-IP fast-path + caching
+                calls = []
+
+                def fake_run_single(cmd, timeout=8):
+                    calls.append(cmd)
+                    if cmd[:2] == ["ip", "-4"]:
+                        return 0, "2: eth0 inet 203.0.113.10/24 scope global eth0\n", ""
+                    if cmd[:2] == ["systemctl", "is-active"]:
+                        return 0, "active\n", ""
+                    if cmd[:2] == ["systemctl", "is-enabled"]:
+                        return 0, "enabled\n", ""
+                    if cmd[:2] == ["systemctl", "show"]:
+                        return 0, "Mon 2026-05-01 03:20:00 UTC\n", ""
+                    if cmd[0] == "ss":
+                        return 0, "", ""
+                    if cmd[0] == "curl":
+                        return 0, "200", ""
+                    return 0, "", ""
+
+                server.run = fake_run_single
+                server.telemt_api = lambda path, http_errors=False: None
+
+                r1 = server.edge_ips_status()
+                r2 = server.edge_ips_status()
+                self.assertEqual(r1, {"ips": [], "count": 0})
+                self.assertEqual(r2, {"ips": [], "count": 0})
+                self.assertEqual(sum(1 for c in calls if c[:2] == ["ip", "-4"]), 1)
+                self.assertEqual(sum(1 for c in calls if c[0] == "bash"), 0)
+
+                # 2) backup_schedule_status caching
+                calls.clear()
+                b1 = server.backup_schedule_status()
+                b2 = server.backup_schedule_status()
+                self.assertEqual(b1, b2)
+                self.assertEqual(sum(1 for c in calls if "gotelegram-backup.timer" in c), 3)
+
+                # 3) overview_payload deduplicates systemctl and ss calls
+                calls.clear()
+                server.overview_payload()
+                telemt_checks = [c for c in calls if c == ["systemctl", "is-active", "telemt"]]
+                nginx_checks = [c for c in calls if c == ["systemctl", "is-active", "nginx"]]
+                stats_checks = [c for c in calls if c == ["systemctl", "is-active", "gotelegram-stats"]]
+                ss_tcp = [c for c in calls if c == ["ss", "-H", "-ltnp"]]
+                ss_udp = [c for c in calls if c == ["ss", "-H", "-lunp"]]
+                self.assertEqual(len(telemt_checks), 1)
+                self.assertEqual(len(nginx_checks), 1)
+                self.assertEqual(len(stats_checks), 1)
+                self.assertEqual(len(ss_tcp), 1)
+                self.assertEqual(len(ss_udp), 1)
+
+                # 4) /api/users circuit breaker short-circuits on first transport error
+                api_calls = []
+                server._TELEMT_USERS_BATCH_SUPPORTED = None
+
+                def dead_api(path, http_errors=False):
+                    api_calls.append(path)
+                    return None
+
+                server.telemt_api = dead_api
+                base = self._start_http(server)
+                code, _, body = self._http_req(base, "/api/users", headers={"X-GoTelegram-Admin": "1"})
+                self.assertEqual(code, 200)
+                users_list = json.loads(body.decode("utf-8"))["data"]
+                self.assertEqual(len(users_list), 10)
+                self.assertEqual(len(api_calls), 1)
+
+                # 5) downsample_history caps >1000 rows while preserving delta sums
+                big = [{"epoch": 1000 + i * 60, "proxy_bytes": i * 10, "site_bytes": i * 5,
+                        "proxy_delta": 10, "site_delta": 5} for i in range(5000)]
+                ds = server.downsample_history(big, max_points=1000)
+                self.assertLessEqual(len(ds), 1000)
+                self.assertEqual(sum(r["proxy_delta"] for r in ds), 50000)
+                self.assertEqual(sum(r["site_delta"] for r in ds), 25000)
+            finally:
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_BACKUP_SCHEDULE", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_login_routes_serve_login_page_and_localize(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "0"
+            try:
+                server = load_server(tmpdir)
+                server.GOTELEGRAM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.GOTELEGRAM_CONFIG.write_text(json.dumps({"language": "en"}), encoding="utf-8")
+                base = self._start_http(server)
+
+                for route in ("/login", "/login.html"):
+                    code, _, body = self._http_req(base, route)
+                    html_text = body.decode("utf-8")
+                    self.assertEqual(code, 200)
+                    self.assertIn('id="tfa"', html_text)
+                    self.assertIn("<title>Sign in</title>", html_text)
+                    self.assertNotIn("app-shell", html_text)
+
+                server.GOTELEGRAM_CONFIG.write_text(json.dumps({"language": "ru"}), encoding="utf-8")
+                code, _, body = self._http_req(base, "/login")
+                self.assertEqual(code, 200)
+                self.assertIn("<title>Вход</title>", body.decode("utf-8"))
+            finally:
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_sessions_tickets_and_tfa_use_monotonic_clock(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            try:
+                server = load_server(tmpdir)
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                (server.BOT_DIR / ".env").write_text("BOT_TOKEN=tok\nALLOWED_IDS=1\n", encoding="utf-8")
+                captured = {"code": ""}
+                server._telegram_send = lambda cid, txt, html_mode=False: (
+                    captured.__setitem__("code", re.search(r"(\d{6})", txt).group(1)) or (True, "")
+                )
+
+                tok = server.session_create()
+                tkt = server.ticket_create()
+                ok_req, _ = server.tfa_request("127.0.0.1", public=True)
+                self.assertTrue(ok_req)
+
+                # Simulate NTP wall-clock jump +100000s forward: monotonic deadlines must survive
+                jumped = time.time() + 100000
+                with mock.patch.object(server.time, "time", return_value=jumped):
+                    self.assertEqual(server.session_state(tok)[0], "ok")
+                    self.assertTrue(server.ticket_redeem(tkt))
+                    ok_ver, _ = server.tfa_verify(captured["code"], server.TFA_BUCKET_PUBLIC)
+                    self.assertTrue(ok_ver)
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+
+    def test_client_ip_spoofing_guard_and_html_escape_and_tfa_rollback(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            try:
+                server = load_server(tmpdir)
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                (server.BOT_DIR / ".env").write_text("BOT_TOKEN=tok\nALLOWED_IDS=1\n", encoding="utf-8")
+
+                # client_ip ignores X-Real-IP unless X-Forwarded-Host is present
+                handler = server.AdminHandler.__new__(server.AdminHandler)
+                handler.client_address = ("127.0.0.1", 55555)
+                handler.headers = {"X-Real-IP": "198.51.100.99"}
+                self.assertEqual(handler.client_ip(), "127.0.0.1")
+                handler.headers = {"X-Forwarded-Host": "example.test", "X-Real-IP": "198.51.100.99"}
+                self.assertEqual(handler.client_ip(), "198.51.100.99")
+
+                # HTML escaping & control-char stripping in Telegram message
+                sent_texts = []
+                server._telegram_send = lambda cid, txt, html_mode=False: (sent_texts.append(txt) or (True, ""))
+                ok, _ = server.tfa_request("<script>\r\nevil</script>", public=False)
+                self.assertTrue(ok)
+                self.assertIn("&lt;script&gt;", sent_texts[0])
+                self.assertNotIn("<script>", sent_texts[0])
+
+                # Failed send rollback must NOT evict a newer valid code & must prune empty _TFA_REQUESTS
+                server._TFA_CODES.clear()
+                server._TFA_REQUESTS.clear()
+                newer_entry = {"hash": "newer", "expires": time.monotonic() + 300, "attempts": 0, "sent_at": -1.0}
+
+                def fail_and_race(cid, txt, html_mode=False):
+                    server._TFA_CODES["10.0.0.9"] = newer_entry
+                    return False, "timeout"
+
+                server._telegram_send = fail_and_race
+                ok_fail, _, status_fail = server._tfa_request("10.0.0.9", public=False)
+                self.assertFalse(ok_fail)
+                self.assertEqual(status_fail, 503)
+                self.assertIs(server._TFA_CODES.get("10.0.0.9"), newer_entry)
+                self.assertNotIn("10.0.0.9", server._TFA_REQUESTS)
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+
+    def test_read_telemt_port_and_port_443_separate_host_web_stream(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            try:
+                server = load_server(tmpdir)
+                server.GOTELEGRAM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.GOTELEGRAM_CONFIG.write_text(
+                    json.dumps({"mode": "pro", "domain": "example.test", "web_host": "www.example.test"}),
+                    encoding="utf-8",
+                )
+                server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.TELEMT_CONFIG.write_text(
+                    "\n".join([
+                        "[server]",
+                        "port = 443",
+                        "",
+                        "[[server.listeners]]",
+                        'ip = "127.0.0.1"',
+                        "port = 18080",
+                        'transport = "web"',
+                        "",
+                        "[[server.listeners]]",
+                        'ip = "127.0.0.1"',
+                        "port = 7443",
+                        "proxy_protocol = true",
+                        "",
+                        "[[web.vhosts]]",
+                        'host = "www.example.test"',
+                        "",
+                    ]),
+                    encoding="utf-8",
+                )
+                self.assertEqual(server.read_telemt_port(), 7443)
+                self.assertTrue(server._web_front_in_core())
+
+                def fake_run(cmd, timeout=8):
+                    if cmd == ["ss", "-H", "-ltnp"]:
+                        return 0, (
+                            'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=100,fd=6))\n'
+                            'LISTEN 0 128 127.0.0.1:7443 0.0.0.0:* users:(("telemt",pid=200,fd=7))\n'
+                            'LISTEN 0 128 127.0.0.1:8445 0.0.0.0:* users:(("nginx",pid=100,fd=8))\n'
+                        ), ""
+                    if cmd[:2] == ["systemctl", "is-active"]:
+                        return 0, "active\n", ""
+                    return 0, "", ""
+
+                server.run = fake_run
+                p443 = server.port_443_status()
+                self.assertEqual(p443["configured_port"], 7443)
+                self.assertEqual(p443["listeners"][0]["role"], "edge")
+                targets = {r["target"] for r in p443["routes"]}
+                self.assertIn("127.0.0.1:7443", targets)
+                self.assertIn("127.0.0.1:8445", targets)
+            finally:
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+
+    def test_web_profile_lines_foreign_quoted_keys_and_no_double_write_on_delete(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_USER_LOCK"] = str(tmpdir / "run" / "admin-users.lock")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "1"
+            try:
+                server = load_server(tmpdir)
+                profiles = server._web_profile_lines([
+                    '"user with space" = "aa"',
+                    '"иван" = "bb"',
+                    'plain_user = "cc"',
+                ])
+                joined = "\n".join(profiles)
+                self.assertIn('user = "user with space"', joined)
+                self.assertIn('user = "иван"', joined)
+                self.assertIn('user = "plain_user"', joined)
+
+                # Strict canonical integer validation in normalize_max_unique_ips
+                for bad in (1, "1", "1.5", "01", True, 1.5, -1, "abc"):
+                    with self.assertRaises(ValueError, msg=repr(bad)):
+                        server.normalize_max_unique_ips(bad)
+                self.assertEqual(server.normalize_max_unique_ips(0), 0)
+                self.assertEqual(server.normalize_max_unique_ips("2"), 2)
+
+                # Single write to TELEMT_CONFIG on DELETE of active user with IP limit
+                server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.TELEMT_CONFIG.write_text(
+                    '[access.users]\n"main" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+                    '"bob" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n\n'
+                    '[access.user_max_unique_ips]\n"bob" = 3\n',
+                    encoding="utf-8",
+                )
+                server.DISABLED_USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                server.DISABLED_USERS_FILE.write_text(
+                    json.dumps({"users": {"offuser": "cccccccccccccccccccccccccccccccc"}}),
+                    encoding="utf-8",
+                )
+                server.telemt_api = lambda path, http_errors=False: None
+                server.request_telemt_apply = lambda *a, **kw: True
+                base = self._start_http(server)
+
+                writes = []
+                orig_atomic = server._atomic_write_text
+
+                def count_atomic(path, text, mode=0o600):
+                    writes.append(Path(path))
+                    return orig_atomic(path, text, mode=mode)
+
+                with mock.patch.object(server, "_atomic_write_text", side_effect=count_atomic):
+                    code, _, _ = self._http_req(base, "/api/users/bob", method="DELETE",
+                                                headers={"X-GoTelegram-Admin": "1"})
+                    self.assertEqual(code, 200)
+                    self.assertEqual(writes.count(server.TELEMT_CONFIG), 1)
+                    self.assertNotIn(server.DISABLED_USERS_FILE, writes)
+
+                    writes.clear()
+                    code2, _, _ = self._http_req(base, "/api/users/offuser", method="DELETE",
+                                                 headers={"X-GoTelegram-Admin": "1"})
+                    self.assertEqual(code2, 200)
+                    self.assertEqual(writes.count(server.TELEMT_CONFIG), 0)
+                    self.assertEqual(writes.count(server.DISABLED_USERS_FILE), 1)
+            finally:
+                os.environ.pop("GOTELEGRAM_USER_LOCK", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_miniapp_non_admin_returns_403_and_cache_eviction_preserves_protected_keys(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(tmpdir / "bot")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "0"
+            try:
+                server = load_server(tmpdir)
+                server.BOT_DIR.mkdir(parents=True, exist_ok=True)
+                bot_token = "999999:TEST_SECRET"
+                (server.BOT_DIR / ".env").write_text(
+                    f"BOT_TOKEN={bot_token}\nALLOWED_IDS=100\n", encoding="utf-8"
+                )
+                base = self._start_http(server)
+
+                # Non-admin with valid Telegram signature must get 403 (not 401)
+                non_admin_init = _signed_init_data(bot_token, 777)
+                code, _, body = self._http_req(
+                    base, "/api/auth/miniapp", method="POST",
+                    headers={"X-GoTelegram-Admin": "1"},
+                    body={"init_data": non_admin_init},
+                )
+                self.assertEqual(code, 403)
+
+                # Admin gets 200 + Cache-Control: no-store
+                admin_init = _signed_init_data(bot_token, 100)
+                code, hdrs, body = self._http_req(
+                    base, "/api/auth/miniapp", method="POST",
+                    headers={"X-GoTelegram-Admin": "1"},
+                    body={"init_data": admin_init},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+                self.assertTrue(json.loads(body.decode("utf-8")).get("ok"))
+
+                # _bot_username does not cache empty string on transient failure
+                server._BOT_USERNAME_CACHE.clear()
+                with mock.patch.object(server.urllib.request, "urlopen", side_effect=OSError("timeout")):
+                    self.assertEqual(server._bot_username(), "")
+                self.assertNotIn(bot_token, server._BOT_USERNAME_CACHE)
+
+                # /api/auth/request returns 503 when bot unconfigured (not 429)
+                (server.BOT_DIR / ".env").write_text("", encoding="utf-8")
+                code_unconf, _, _ = self._http_req(
+                    base, "/api/auth/request", method="POST",
+                    headers={"X-GoTelegram-Admin": "1"},
+                    body={},
+                )
+                self.assertEqual(code_unconf, 503)
+
+                # _cache_store preserves protected keys when >64 dynamic CSV keys are stored
+                with server._CACHE_LOCK:
+                    server._CACHES.clear()
+                    server._CACHES["public_ip"] = (999999.0, "203.0.113.1")
+                    server._CACHES["site_status"] = (("example.test", 999999.0), {"ok": True})
+                    server._CACHES["edge_ips"] = (999999.0, {"ips": [], "count": 0})
+                    server._CACHES["backup_schedule"] = ((None, 999999.0), {"frequency": "off"})
+                for i in range(80):
+                    server._cache_store(f"user_stats_history:u{i}:240", (1, 1), [i])
+                with server._CACHE_LOCK:
+                    for key in ("public_ip", "site_status", "edge_ips", "backup_schedule"):
+                        self.assertIn(key, server._CACHES)
+                    dynamic_keys = [k for k in server._CACHES if k not in server._PROTECTED_CACHE_KEYS]
+                    self.assertLessEqual(len(dynamic_keys), 64)
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_frontend_mobile_warp_i18n_and_guards(self):
+        styles = (ROOT / "admin-web" / "static" / "styles.css").read_text(encoding="utf-8")
+        index = (ROOT / "admin-web" / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "admin-web" / "static" / "app.js").read_text(encoding="utf-8")
+
+        # W1-WEB-11 mobile layout & W1-WEB-19 cache-buster
+        self.assertIn(".traffic-summary,\n  .traffic-summary.compact {", styles)
+        self.assertIn(".muted {", styles)
+        self.assertIn(".sidebar-backdrop", styles)
+        self.assertIn('<section class="panel" id="edgeIpsCard" hidden>', index)
+        self.assertIn("?v=2.10.65", index)
+        self.assertIn('id="sidebarBackdrop"', index)
+        self.assertIn('id="sidebarCloseBtn"', index)
+
+        # W1-WEB-14 WARP i18n keys in both languages + _warpBusy + carrier preservation
+        for key in ("warpTitle", "warpFailOpen", "warpProbe", "warpApplying", "warpKeyBad"):
+            self.assertEqual(len(re.findall(r"\n    %s: " % key, app_js)), 2, key)
+        self.assertIn("let _warpBusy = false;", app_js)
+        self.assertIn("prevCarrier", app_js)
+
+        # W1-WEB-07 / W1-WEB-15 / W1-WEB-19 frontend guards
+        self.assertIn("visibilitychange", app_js)
+        self.assertIn("document.hidden", app_js)
+        self.assertNotIn("Math.max(...", app_js)
+        self.assertIn("^(?=.*[A-Za-z0-9])[A-Za-z0-9_.-]{1,48}$", app_js)
+        self.assertIn('eventObj.key !== "Escape"', app_js)
+        # Lazy logs: startup tail must not eagerly call loadLogs()
+        tail = app_js[app_js.rindex("startSessionPoll();"):]
+        self.assertNotIn("loadLogs();", tail)
+
+    def test_w1_rev_14_server_security_hardening(self):
+        import hashlib
+        import hmac
+        import time
+        import urllib.parse
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            bot_dir = tmpdir / "bot"
+            bot_dir.mkdir(parents=True, exist_ok=True)
+            bot_token = "987654321:TEST_TOKEN_FOR_REV14"
+            (bot_dir / ".env").write_text(f"BOT_TOKEN={bot_token}\nALLOWED_IDS=42\n", encoding="utf-8")
+            os.environ["GOTELEGRAM_BOT_DIR"] = str(bot_dir)
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "0"
+            try:
+                server = load_server(tmpdir)
+
+                # 1) CGNAT 100.64.0.0/10 matched as private in _EDGE_PRIVATE_V4_RE
+                for priv in ("100.64.0.1", "100.100.1.2", "100.127.255.254"):
+                    self.assertIsNotNone(server._EDGE_PRIVATE_V4_RE.match(priv), priv)
+                for pub in ("100.63.255.254", "100.128.0.1", "203.0.113.5"):
+                    self.assertIsNone(server._EDGE_PRIVATE_V4_RE.match(pub), pub)
+
+                # 2) render_login_page escapes "</" as "<\/" inside embedded JSON
+                with mock.patch.dict(server.LOGIN_I18N["en"], {"badResp": "oops </script><img src=x>"}):
+                    html_out = server.render_login_page("en", True, 1984)
+                self.assertNotIn("</script><img", html_out)
+                self.assertIn("<\\/script>", html_out)
+                self.assertIn("X-Telegram-Init-Data", html_out)
+
+                # 3) verify_telegram_init_data_signature rejects far-future auth_date (>300s skew)
+                def _sign(auth_date: int) -> str:
+                    fields = {"auth_date": str(auth_date), "user": json.dumps({"id": 42})}
+                    check_str = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+                    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+                    fields["hash"] = hmac.new(secret, check_str.encode(), hashlib.sha256).hexdigest()
+                    return urllib.parse.urlencode(fields)
+
+                now = int(time.time())
+                self.assertEqual(server.verify_telegram_init_data_signature(_sign(now + 60)), "42")
+                self.assertIsNone(server.verify_telegram_init_data_signature(_sign(now + 600)))
+
+                # 4) POST /api/auth/verify emits SameSite=None for Sec-Fetch-Dest: iframe or X-Telegram-Init-Data
+                base = self._start_http(server)
+                for ctx_name, extra_hdrs, expect_ss in [
+                    ("iframe", {"Sec-Fetch-Dest": "iframe"}, "SameSite=None"),
+                    ("initdata", {"X-Telegram-Init-Data": "dummy"}, "SameSite=None"),
+                    ("browser", {"Sec-Fetch-Dest": "empty"}, "SameSite=Strict"),
+                ]:
+                    bucket = server._tfa_bucket("198.51.100.10", True)
+                    server._TFA_CODES[bucket] = {
+                        "hash": server._tfa_hash("654321"),
+                        "expires": time.monotonic() + 300,
+                        "attempts": 0,
+                    }
+                    hdrs = {
+                        "X-GoTelegram-Admin": "1",
+                        "X-Forwarded-Host": "panel.example.test",
+                        "X-Real-IP": "198.51.100.10",
+                        **extra_hdrs,
+                    }
+                    code, resp_hdrs, _ = self._http_req(base, "/api/auth/verify", method="POST", headers=hdrs, body={"code": "654321"})
+                    self.assertEqual(code, 200, ctx_name)
+                    cookie = next((v for k, v in resp_hdrs.items() if k.lower() == "set-cookie"), "")
+                    self.assertIn(expect_ss, cookie, f"{ctx_name}: got {cookie}")
+            finally:
+                os.environ.pop("GOTELEGRAM_BOT_DIR", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+
+    def test_w2_perf_01_singleflight_coalescing_invalidation_and_http_cache(self):
+        import concurrent.futures
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            os.environ["GOTELEGRAM_CONFIG"] = str(tmpdir / "gotelegram" / "config.json")
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "1"
+            os.environ.pop("GOTELEGRAM_NO_API_CACHE", None)
+            try:
+                server = load_server(tmpdir)
+                server.GOTELEGRAM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.GOTELEGRAM_CONFIG.write_text(
+                    json.dumps({"mode": "pro", "domain": "example.test", "language": "en"}),
+                    encoding="utf-8",
+                )
+                server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                server.TELEMT_CONFIG.write_text(
+                    '[access.users]\n"main" = "' + ("a" * 32) + '"\n',
+                    encoding="utf-8",
+                )
+
+                # 1) Singleflight: 10 concurrent callers execute loader() ONCE
+                calls = []
+                gate = threading.Event()
+                started = threading.Event()
+                barrier = threading.Barrier(10)
+
+                def slow_loader():
+                    calls.append(1)
+                    started.set()
+                    gate.wait(timeout=5)
+                    return {"val": 42}
+
+                def worker():
+                    barrier.wait(timeout=5)
+                    return server._sf_cached("sf_test", 10.0, slow_loader)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                    futs = [pool.submit(worker) for _ in range(10)]
+                    self.assertTrue(started.wait(timeout=5))
+                    time.sleep(0.05)
+                    gate.set()
+                    results = [f.result(timeout=5) for f in futs]
+
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(all(r == {"val": 42} for r in results))
+                # Cached hit within TTL does not re-run loader
+                self.assertEqual(server._sf_cached("sf_test", 10.0, slow_loader), {"val": 42})
+                self.assertEqual(len(calls), 1)
+
+                # 2) Mid-flight invalidation NEVER poisons cache with stale data
+                server.invalidate_response_caches()
+                old_entered = threading.Event()
+                old_release = threading.Event()
+
+                def stale_loader():
+                    old_entered.set()
+                    old_release.wait(timeout=5)
+                    return "stale_v1"
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    f_old = pool.submit(server._sf_cached, "race_key", 10.0, stale_loader)
+                    self.assertTrue(old_entered.wait(timeout=5))
+                    # Mutation occurs mid-flight
+                    server.invalidate_response_caches()
+                    # New caller after invalidation gets fresh data immediately (doesn't wait on stale)
+                    f_new = pool.submit(server._sf_cached, "race_key", 10.0, lambda: "fresh_v2")
+                    self.assertEqual(f_new.result(timeout=5), "fresh_v2")
+                    # Stale loader finishes after fresh value was cached — must NOT overwrite cache
+                    old_release.set()
+                    self.assertEqual(f_old.result(timeout=5), "stale_v1")
+
+                self.assertEqual(
+                    server._sf_cached("race_key", 10.0, lambda: "should_not_run"),
+                    "fresh_v2",
+                )
+
+                # 3) GOTELEGRAM_NO_API_CACHE=1 bypasses cache
+                os.environ["GOTELEGRAM_NO_API_CACHE"] = "1"
+                try:
+                    self.assertEqual(
+                        server._sf_cached("race_key", 10.0, lambda: "bypassed"),
+                        "bypassed",
+                    )
+                finally:
+                    os.environ.pop("GOTELEGRAM_NO_API_CACHE", None)
+
+                # 4) HTTP /api/web coalescing, non-caching of errors, and POST invalidation
+                server.invalidate_response_caches()
+                web_calls = []
+                web_gate = threading.Event()
+                web_started = threading.Event()
+
+                def fake_web_cli(action, carrier="", timeout=30, host=""):
+                    web_calls.append(action)
+                    if action == "web-status":
+                        web_started.set()
+                        web_gate.wait(timeout=5)
+                        return {"enabled": True, "carrier": "https", "bridge": "ok"}, ""
+                    return {"status": "ok", "enabled": False}, ""
+
+                server.web_cli = fake_web_cli
+                base = self._start_http(server)
+                hdrs = {"X-GoTelegram-Admin": "1"}
+                http_barrier = threading.Barrier(10)
+
+                def get_web():
+                    http_barrier.wait(timeout=5)
+                    return self._http_req(base, "/api/web", headers=hdrs)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                    futs = [pool.submit(get_web) for _ in range(10)]
+                    self.assertTrue(web_started.wait(timeout=5))
+                    time.sleep(0.05)
+                    web_gate.set()
+                    resps = [f.result(timeout=10) for f in futs]
+
+                self.assertTrue(all(code == 200 for code, _, _ in resps))
+                self.assertEqual(web_calls.count("web-status"), 1)
+
+                # POST /api/web invalidates cached web-status immediately
+                code, _, _ = self._http_req(base, "/api/web", method="POST", headers=hdrs, body={"action": "off"})
+                self.assertEqual(code, 200)
+                code, _, _ = self._http_req(base, "/api/web", headers=hdrs)
+                self.assertEqual(code, 200)
+                self.assertEqual(web_calls.count("web-status"), 2)
+
+                # status=error is NOT cached
+                server.invalidate_response_caches()
+                err_calls = []
+
+                def failing_web_cli(action, carrier="", timeout=30, host=""):
+                    err_calls.append(action)
+                    return {"status": "error", "message": "busy"}, ""
+
+                server.web_cli = failing_web_cli
+                c1, _, _ = self._http_req(base, "/api/web", headers=hdrs)
+                c2, _, _ = self._http_req(base, "/api/web", headers=hdrs)
+                self.assertEqual((c1, c2), (503, 503))
+                self.assertEqual(len(err_calls), 2)
+
+                # 5) HTTP /api/warp coalescing + POST invalidation
+                server.invalidate_response_caches()
+                warp_calls = []
+
+                def fake_warp_cli(action, key="", timeout=30):
+                    warp_calls.append(action)
+                    return {"status": "ok", "warp_egress": "on", "routing": "on"}, ""
+
+                server.warp_cli = fake_warp_cli
+                self.assertEqual(self._http_req(base, "/api/warp", headers=hdrs)[0], 200)
+                self.assertEqual(self._http_req(base, "/api/warp", headers=hdrs)[0], 200)
+                self.assertEqual(warp_calls.count("warp-status"), 1)
+                self.assertEqual(
+                    self._http_req(base, "/api/warp", method="POST", headers=hdrs, body={"action": "off"})[0],
+                    200,
+                )
+                self.assertEqual(self._http_req(base, "/api/warp", headers=hdrs)[0], 200)
+                self.assertEqual(warp_calls.count("warp-status"), 2)
+
+                # 6) /api/users invalidates automatically when TELEMT_CONFIG changes on disk
+                server.invalidate_response_caches()
+                server.telemt_api = lambda path, http_errors=False: None
+                c_u1, _, b_u1 = self._http_req(base, "/api/users", headers=hdrs)
+                self.assertEqual(c_u1, 200)
+                self.assertEqual(len(json.loads(b_u1.decode("utf-8"))["data"]), 1)
+                server.TELEMT_CONFIG.write_text(
+                    '[access.users]\n"main" = "' + ("a" * 32) + '"\n"bob" = "' + ("b" * 32) + '"\n',
+                    encoding="utf-8",
+                )
+                c_u2, _, b_u2 = self._http_req(base, "/api/users", headers=hdrs)
+                self.assertEqual(c_u2, 200)
+                self.assertEqual(len(json.loads(b_u2.decode("utf-8"))["data"]), 2)
+            finally:
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+                os.environ.pop("GOTELEGRAM_NO_API_CACHE", None)
+
+    def test_w2_ui_01_to_05_i18n_rerender_qr_and_styles(self):
+        app_js = (ROOT / "admin-web" / "static" / "app.js").read_text(encoding="utf-8")
+        index = (ROOT / "admin-web" / "static" / "index.html").read_text(encoding="utf-8")
+        styles = (ROOT / "admin-web" / "static" / "styles.css").read_text(encoding="utf-8")
+
+        # W2-UI-01: applyI18n immediately re-renders all cached dynamic views
+        apply_body = app_js[app_js.index("function applyI18n()"):app_js.index("function setTheme(")]
+        for fn in ("renderOverview()", "renderUsers()", "renderUserTraffic()", "renderEvents()", "renderLogsView()", "_renderWebInner(true)", "_renderWarpInner(true)"):
+            self.assertIn(fn, apply_body, f"applyI18n missing {fn}")
+
+        # W2-UI-02: localized noEvents, logsLines, logsExit in both EN and RU + full key parity
+        for key in ("noEvents", "logsLines", "logsExit", "logsNoData"):
+            self.assertEqual(len(re.findall(r"\n    %s: " % key, app_js)), 2, key)
+        en_block = app_js[app_js.index("  en: {"):app_js.index("  ru: {")]
+        ru_block = app_js[app_js.index("  ru: {"):app_js.index("\n};\n\nconst state")]
+        en_keys = set(re.findall(r"\n    ([A-Za-z0-9_]+): ", en_block))
+        ru_keys = set(re.findall(r"\n    ([A-Za-z0-9_]+): ", ru_block))
+        self.assertEqual(en_keys, ru_keys)
+
+        # W2-UI-03 & W2-REV-10: QR modal hides #qrImage, removes data-i18n="loading" from #qrLoading, tracks _qrState
+        self.assertIn('<span id="qrLoading" class="qr-loading" hidden>Loading...</span>', index)
+        self.assertIn('<img id="qrImage" alt="Telegram proxy QR" hidden>', index)
+        self.assertIn(".qr-frame img[hidden]", styles)
+        self.assertIn("renderQrModalI18n();", apply_body)
+        qr_body = app_js[app_js.index("async function showUserQr("):app_js.index("let _logsReqId")]
+        self.assertIn("img.hidden = true;", qr_body)
+        self.assertIn("img.onload =", qr_body)
+        self.assertIn("img.hidden = false;", qr_body)
+
+        # W2-UI-04 & W2-UI-05: topbar select height, flex-centered icon buttons, mobile settings alignment
+        self.assertIn(".top-actions > .language-select", styles)
+        self.assertIn("height: 36px;", styles)
+        icon_block = styles[styles.index(".icon-btn {"):styles.index(".mobile-only {")]
+        self.assertIn("display: inline-flex;", icon_block)
+        self.assertIn("align-items: center;", icon_block)
+        self.assertIn("justify-content: center;", icon_block)
+        mobile_720 = styles[styles.index("@media (max-width: 720px)"):]
+        self.assertIn("#settingsPublic", mobile_720)
+        self.assertIn("text-align: left;", mobile_720)
+
+    def test_w2_rev_01_03_singleflight_cache_if_exception_and_file_stamps(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = tmp / "config.json"
+            cfg.write_text(json.dumps({"port": 443, "language": "en"}), encoding="utf-8")
+            toml = tmp / "config.toml"
+            toml.write_text('[access.users]\n"main" = "' + ("a" * 32) + '"\n', encoding="utf-8")
+            cur_stats = tmp / "stats_current.json"
+            cur_stats.write_text('{"ts":1,"proxy_bytes":10}', encoding="utf-8")
+            hist = tmp / "stats_history.csv"
+            hist.write_text("epoch,proxy_bytes,site_bytes\n60,10,0\n", encoding="utf-8")
+            uhist = tmp / "user_stats_history.csv"
+            uhist.write_text("epoch,user,total_octets,current_connections,active_unique_ips,recent_unique_ips\n", encoding="utf-8")
+            bdir = tmp / "backups"
+            bdir.mkdir()
+
+            os.environ["GOTELEGRAM_CONFIG"] = str(cfg)
+            os.environ["GOTELEGRAM_TRUST_TUNNEL"] = "1"
+            os.environ.pop("GOTELEGRAM_NO_API_CACHE", None)
+            try:
+                server = load_server(tmp)
+                server.GOTELEGRAM_CONFIG = cfg
+                server.TELEMT_CONFIG = toml
+                server.DISABLED_USERS_FILE = tmp / "disabled_users.json"
+                server.SHARED_443_CONFIG = tmp / "shared443.json"
+                server.BACKUP_SCHEDULE_FILE = tmp / "schedule.json"
+                server.CURRENT_STATS = cur_stats
+                server.HISTORY_FILE = hist
+                server.USER_HISTORY_FILE = uhist
+                server.BACKUP_DIR = bdir
+                server.INSTALL_DIR = tmp
+                server.invalidate_response_caches()
+
+                # W2-REV-01a: cache_if raising must NEVER hang concurrent waiters or wedge _SF_INFLIGHT
+                entered = threading.Event()
+                release = threading.Event()
+
+                def slow_loader():
+                    entered.set()
+                    release.wait(timeout=3)
+                    return ("payload", "")
+
+                def bad_cache_if(_res):
+                    raise RuntimeError("cache_if exploded")
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    f_leader = pool.submit(server._sf_cached, "bad_pred", 10.0, slow_loader, cache_if=bad_cache_if)
+                    self.assertTrue(entered.wait(timeout=3))
+                    f_waiters = [
+                        pool.submit(server._sf_cached, "bad_pred", 10.0, slow_loader, cache_if=bad_cache_if)
+                        for _ in range(3)
+                    ]
+                    time.sleep(0.05)
+                    release.set()
+                    for fut in [f_leader, *f_waiters]:
+                        with self.assertRaisesRegex(RuntimeError, "cache_if exploded"):
+                            fut.result(timeout=3)
+
+                self.assertNotIn("bad_pred", server._SF_INFLIGHT)
+                self.assertEqual(server._sf_cached("bad_pred", 10.0, lambda: "recovered"), "recovered")
+
+                # W2-REV-01b: /api/web cache_if guards non-dict res[0] without AttributeError
+                server.web_cli = lambda action, carrier="", timeout=30, host="": (["not-a-dict"], "")
+                server.invalidate_response_caches()
+                base = self._start_http(server)
+                hdrs = {"X-GoTelegram-Admin": "1"}
+                code, _, body = self._http_req(base, "/api/web", headers=hdrs)
+                self.assertEqual(code, 503, body)
+                self.assertNotIn("web_status", server._SF_INFLIGHT)
+                self.assertNotIn("web_status", server._SF_CACHE)
+
+                # W2-REV-03a: _stat_key includes st_ino and detects inode swap even with identical mtime_ns + size
+                f_swap = tmp / "swap.dat"
+                f_swap.write_bytes(b"aaaa")
+                st0 = f_swap.stat()
+                k0 = server._stat_key(f_swap)
+                self.assertEqual(len(k0), 3)
+                self.assertEqual(k0[0], st0.st_ino)
+                f_new = tmp / "swap.new"
+                f_new.write_bytes(b"bbbb")
+                os.utime(f_new, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+                os.replace(f_new, f_swap)
+                k1 = server._stat_key(f_swap)
+                self.assertNotEqual(k0, k1)
+
+                # W2-REV-03b: _overview_files_stamp tracks CURRENT_STATS, HISTORY_FILE, BACKUP_DIR
+                ov0 = server._overview_files_stamp()
+                cur_stats.write_text('{"ts":2,"proxy_bytes":999}', encoding="utf-8")
+                ov1 = server._overview_files_stamp()
+                self.assertNotEqual(ov0, ov1)
+                hist.write_text("epoch,proxy_bytes,site_bytes\n60,10,0\n120,20,5\n", encoding="utf-8")
+                ov2 = server._overview_files_stamp()
+                self.assertNotEqual(ov1, ov2)
+                (bdir / "backup_1.tar.gz").write_bytes(b"archive")
+                ov3 = server._overview_files_stamp()
+                self.assertNotEqual(ov2, ov3)
+
+                # W2-REV-03c: _users_files_stamp tracks USER_HISTORY_FILE
+                us0 = server._users_files_stamp()
+                uhist.write_text(
+                    "epoch,user,total_octets,current_connections,active_unique_ips,recent_unique_ips\n"
+                    "60,main,500,1,1,1\n",
+                    encoding="utf-8",
+                )
+                us1 = server._users_files_stamp()
+                self.assertNotEqual(us0, us1)
+            finally:
+                os.environ.pop("GOTELEGRAM_CONFIG", None)
+                os.environ.pop("GOTELEGRAM_TRUST_TUNNEL", None)
+                os.environ.pop("GOTELEGRAM_NO_API_CACHE", None)
+
+    def test_w2_rev_06_10_node_apply_i18n_and_qr_modal_transitions(self):
+        import shutil
+        import textwrap
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is required for JS execution harness")
+
+        harness = textwrap.dedent("""\
+            const fs = require("fs");
+            const vm = require("vm");
+            const assert = require("assert");
+
+            const appPath = process.argv[1];
+            const htmlPath = process.argv[2];
+            const appSrc = fs.readFileSync(appPath, "utf8");
+            const htmlSrc = fs.readFileSync(htmlPath, "utf8");
+
+            function makeEl(id = "") {
+              const attrs = new Map();
+              const classes = new Set();
+              return {
+                id,
+                textContent: "",
+                innerHTML: "",
+                value: "",
+                placeholder: "",
+                title: "",
+                alt: "",
+                src: "",
+                hidden: false,
+                disabled: false,
+                dataset: {},
+                style: {},
+                onload: null,
+                onerror: null,
+                classList: {
+                  add: (...xs) => xs.forEach((x) => classes.add(x)),
+                  remove: (...xs) => xs.forEach((x) => classes.delete(x)),
+                  toggle: (x, force) => {
+                    if (force === undefined) {
+                      if (classes.has(x)) classes.delete(x);
+                      else classes.add(x);
+                    } else if (force) classes.add(x);
+                    else classes.delete(x);
+                  },
+                  contains: (x) => classes.has(x),
+                },
+                setAttribute(k, v) { attrs.set(k, String(v)); },
+                getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+                removeAttribute(k) {
+                  attrs.delete(k);
+                  if (k === "src") this.src = "";
+                },
+                addEventListener() {},
+                querySelector() { return null; },
+                querySelectorAll() { return []; },
+                contains() { return false; },
+                closest() { return null; },
+              };
+            }
+
+            const byId = new Map();
+            const i18nEls = [];
+            function getById(id) {
+              if (!byId.has(id)) byId.set(id, makeEl(id));
+              return byId.get(id);
+            }
+
+            // Parse real id + data-i18n attributes from index.html so regressions in HTML fail immediately
+            const tagRe = /<[a-zA-Z0-9]+\\b([^>]*)>/g;
+            let m;
+            while ((m = tagRe.exec(htmlSrc)) !== null) {
+              const attrsStr = m[1];
+              const idM = /\\bid="([^"]+)"/.exec(attrsStr);
+              const i18nM = /\\bdata-i18n="([^"]+)"/.exec(attrsStr);
+              if (idM || i18nM) {
+                const el = idM ? getById(idM[1]) : makeEl("");
+                if (/\\bhidden\\b/.test(attrsStr)) el.hidden = true;
+                if (i18nM) {
+                  el.dataset.i18n = i18nM[1];
+                  i18nEls.push(el);
+                }
+              }
+            }
+
+            const docEl = { lang: "en", dataset: { theme: "light" } };
+            const document = {
+              documentElement: docEl,
+              hidden: false,
+              title: "",
+              getElementById: (id) => getById(id),
+              querySelector: (sel) => {
+                if (sel && sel.startsWith("#")) return getById(sel.slice(1));
+                return null;
+              },
+              querySelectorAll: (sel) => {
+                if (sel === "[data-i18n]") return i18nEls;
+                return [];
+              },
+              addEventListener() {},
+            };
+
+            const storage = () => {
+              const map = new Map();
+              return {
+                getItem: (k) => (map.has(k) ? map.get(k) : null),
+                setItem: (k, v) => map.set(k, String(v)),
+                removeItem: (k) => map.delete(k),
+              };
+            };
+
+            let fetchMode = "boot";
+            const fetchStub = (url) => {
+              if (fetchMode === "boot") {
+                return new Promise(() => {});
+              }
+              if (fetchMode === "qr_503") {
+                return Promise.resolve({
+                  ok: false,
+                  status: 503,
+                  clone() { return this; },
+                  json: async () => ({}),
+                });
+              }
+              if (fetchMode === "qr_200") {
+                return Promise.resolve({
+                  ok: true,
+                  status: 200,
+                  blob: async () => ({ type: "image/png" }),
+                });
+              }
+              if (fetchMode === "qr_reject") {
+                return Promise.reject(new Error("network down"));
+              }
+              return Promise.reject(new Error("unexpected fetch: " + url));
+            };
+
+            const ctx = {
+              document,
+              location: { search: "", hash: "#dashboard", pathname: "/", href: "http://127.0.0.1:1984/", origin: "http://127.0.0.1:1984" },
+              history: { replaceState() {} },
+              navigator: { clipboard: { writeText: async () => {} } },
+              localStorage: storage(),
+              sessionStorage: storage(),
+              URL: Object.assign(URL, {
+                createObjectURL: () => "blob:qr-test",
+                revokeObjectURL: () => {},
+              }),
+              URLSearchParams,
+              AbortController,
+              fetch: fetchStub,
+              setTimeout: () => 1,
+              clearTimeout: () => {},
+              setInterval: () => 1,
+              clearInterval: () => {},
+              requestAnimationFrame: () => 1,
+              cancelAnimationFrame: () => {},
+              console,
+              Date,
+              Math,
+              Number,
+              String,
+              Boolean,
+              Array,
+              Object,
+              Set,
+              Map,
+              Promise,
+              Error,
+              encodeURIComponent,
+              decodeURIComponent,
+            };
+            ctx.window = ctx;
+            ctx.window.addEventListener = () => {};
+
+            vm.createContext(ctx);
+            vm.runInContext(
+              appSrc + "\\n;globalThis.__test = { state, applyI18n, showUserQr, closeQrModal, getQrState: () => _qrState };",
+              ctx,
+              { filename: appPath }
+            );
+
+            (async () => {
+              const { state, applyI18n, showUserQr, closeQrModal, getQrState } = ctx.__test;
+
+              // 1) applyI18n() works cleanly on null initial state (both EN and RU)
+              assert.strictEqual(state.overview, null);
+              assert.strictEqual(state.stats, null);
+              assert.strictEqual(state.usersLoaded, false);
+              assert.strictEqual(state.userTraffic, null);
+              state.lang = "ru";
+              applyI18n();
+              assert.strictEqual(docEl.lang, "ru");
+              assert.strictEqual(getById("qrTitle").textContent, "Сканирование прокси Telegram");
+              state.lang = "en";
+              applyI18n();
+              assert.strictEqual(docEl.lang, "en");
+              assert.strictEqual(getById("qrTitle").textContent, "Scan Telegram proxy");
+
+              state.users = [
+                { name: "alice", enabled: true, link: "tg://proxy?server=1.2.3.4", web_link: "tg://proxy?server=web.test" },
+              ];
+
+              // 2) Loading -> Error (HTTP 503, web=true) -> EN<->RU preserves localized error & updates #qrTitle
+              fetchMode = "qr_503";
+              await showUserQr("alice", true);
+              assert.strictEqual(getQrState().open, true);
+              assert.strictEqual(getQrState().web, true);
+              assert.strictEqual(getQrState().status, "error");
+              assert.strictEqual(getById("qrModal").hidden, false);
+              assert.strictEqual(getById("qrImage").hidden, true);
+              assert.strictEqual(getById("qrLoading").hidden, false);
+              assert.strictEqual(getById("qrLoading").textContent, "QR code is unavailable");
+              assert.strictEqual(getById("qrTitle").textContent, "Scan WEB proxy (Desktop 7.1+) · alice");
+
+              state.lang = "ru";
+              applyI18n();
+              assert.strictEqual(getById("qrLoading").hidden, false);
+              assert.strictEqual(getById("qrLoading").textContent, "QR-код недоступен");
+              assert.strictEqual(getById("qrTitle").textContent, "Сканирование WEB-прокси (Desktop 7.1+) · alice");
+
+              state.lang = "en";
+              applyI18n();
+              assert.strictEqual(getById("qrLoading").textContent, "QR code is unavailable");
+              assert.strictEqual(getById("qrTitle").textContent, "Scan WEB proxy (Desktop 7.1+) · alice");
+
+              // 3) Loading -> Ready (HTTP 200 + img.onload) -> EN->RU keeps #qrLoading hidden & updates #qrTitle
+              fetchMode = "qr_200";
+              await showUserQr("alice", false);
+              assert.strictEqual(getQrState().status, "loading");
+              assert.strictEqual(getById("qrImage").hidden, true);
+              assert.strictEqual(getById("qrLoading").hidden, false);
+              assert.strictEqual(getById("qrLoading").textContent, "Loading...");
+
+              state.lang = "ru";
+              applyI18n();
+              assert.strictEqual(getById("qrLoading").textContent, "Загрузка...");
+              assert.strictEqual(getById("qrTitle").textContent, "Сканирование прокси Telegram · alice");
+
+              getById("qrImage").onload();
+              assert.strictEqual(getQrState().status, "ready");
+              assert.strictEqual(getById("qrImage").hidden, false);
+              assert.strictEqual(getById("qrLoading").hidden, true);
+
+              state.lang = "en";
+              applyI18n();
+              assert.strictEqual(getById("qrLoading").hidden, true);
+              assert.strictEqual(getById("qrTitle").textContent, "Scan Telegram proxy · alice");
+
+              // 4) img.onerror transitions back to error and survives EN<->RU
+              getById("qrImage").onerror();
+              assert.strictEqual(getQrState().status, "error");
+              assert.strictEqual(getById("qrImage").hidden, true);
+              assert.strictEqual(getById("qrLoading").hidden, false);
+              assert.strictEqual(getById("qrLoading").textContent, "QR code is unavailable");
+              state.lang = "ru";
+              applyI18n();
+              assert.strictEqual(getById("qrLoading").textContent, "QR-код недоступен");
+
+              // 5) closeQrModal resets state cleanly
+              closeQrModal();
+              assert.strictEqual(getQrState().open, false);
+              assert.strictEqual(getQrState().status, "idle");
+              assert.strictEqual(getById("qrModal").hidden, true);
+              assert.strictEqual(getById("qrLoading").hidden, true);
+              assert.strictEqual(getById("qrImage").hidden, true);
+
+              console.log("NODE_JS_HARNESS_OK");
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+        """)
+
+        res = subprocess.run(
+            [
+                node_bin,
+                "-e",
+                harness,
+                str(ROOT / "admin-web" / "static" / "app.js"),
+                str(ROOT / "admin-web" / "static" / "index.html"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("NODE_JS_HARNESS_OK", res.stdout)
+
+    # ── Wave 3 fixes: W3-10, W3-13, W3-15 ──────────────────────────────────
+    def test_w3_10_13_15_server_fixes(self):
+        import tomllib
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmpdir = Path(raw)
+            server = load_server(tmpdir)
+
+            # Release 2.10.65: VERSION bumped to 2.10.65
+            self.assertEqual(server.VERSION, "2.10.65")
+
+            # W3-10: _web_profile_lines supports single-quoted TOML keys with escaping
+            profs = server._web_profile_lines([
+                'main = "aaaa"',
+                r"""'single"q' = "bbbb" """,
+                r"""'path\to\u' = "cccc" """,
+            ])
+            parsed = tomllib.loads('[web]\n[[web.vhosts]]\nhost = "w.test"\n' + "\n".join(profs) + "\n")
+            self.assertEqual(
+                [p["user"] for p in parsed["web"]["vhosts"][0]["profiles"]],
+                ["main", 'single"q', r"path\to\u"],
+            )
+
+            # W3-13: POST /api/users/<name>/enabled requires a strict JSON boolean
+            server.USER_LOCK_FILE = tmpdir / "users.lock"
+            server.TELEMT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            server.TELEMT_CONFIG.write_text('[access.users]\nmain = "' + ("a" * 32) + '"\n', encoding="utf-8")
+            server.DISABLED_USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            server.DISABLED_USERS_FILE.write_text(
+                json.dumps({"version": 1, "users": {"alice": "b" * 32}}),
+                encoding="utf-8",
+            )
+            base = self._start_http(server)
+            hdrs = {"X-GoTelegram-Token": "test-admin-token-1234567890", "X-GoTelegram-Admin": "1"}
+            with mock.patch.object(server, "request_telemt_apply", return_value=True):
+                for bad_body in ({"enabled": "false"}, {"enabled": "true"}, {"enabled": 1}, {"enabled": 0}, {}):
+                    code, _, payload = self._http_req(
+                        base, "/api/users/alice/enabled", method="POST", headers=hdrs, body=bad_body
+                    )
+                    self.assertEqual(code, 400, f"Expected 400 for {bad_body!r}, got {code}: {payload}")
+                    self.assertNotIn("alice", server.read_telemt_users(), f"Must stay disabled after {bad_body!r}")
+
+                code_on, _, payload_on = self._http_req(
+                    base, "/api/users/alice/enabled", method="POST", headers=hdrs, body={"enabled": True}
+                )
+                self.assertEqual(code_on, 200, payload_on)
+                self.assertIn("alice", server.read_telemt_users())
+
+                code_off, _, payload_off = self._http_req(
+                    base, "/api/users/alice/enabled", method="POST", headers=hdrs, body={"enabled": False}
+                )
+                self.assertEqual(code_off, 200, payload_off)
+                self.assertNotIn("alice", server.read_telemt_users())
+
 
 if __name__ == "__main__":
     unittest.main()
