@@ -713,6 +713,9 @@ if [ -f "$ROOT/lib/logbudget.sh" ]; then
     # Проверяем по факту файлов в каталоге, а не по тексту кода.
     LR="$TMP/logrotate.d"; NGX="$TMP/varlog/nginx"; STASH="$STATE_DIR/logrotate-foreign"
     LOGB_LOGROTATE_DIR="$LR"; LOGB_NGINX_LOG_DIR="$NGX"; LOGB_UNIT_DIR="$TMP/logb-units"
+    FAKE_LR="$TMP/fake-logrotate"
+    printf '#!/bin/sh\nexit 0\n' >"$FAKE_LR"; chmod 755 "$FAKE_LR"
+    export LOGB_LOGROTATE_BIN="$FAKE_LR"
     mkdir -p "$LR" "$NGX" "$LOGB_UNIT_DIR"
     SCTL_LOG="$TMP/systemctl.calls"; : >"$SCTL_LOG"
     printf '#!/bin/bash\necho "$*" >>"%s"\nexit 0\n' "$SCTL_LOG" >"$FAKE_BIN/systemctl"; chmod +x "$FAKE_BIN/systemctl"
@@ -721,8 +724,9 @@ if [ -f "$ROOT/lib/logbudget.sh" ]; then
     # с именем отсутствующего файла выходит с ошибкой, и юнит висит в failed.
     unit_confs_exist() {
         local c
-        for c in $(sed -n 's|^ExecStart=/usr/sbin/logrotate ||p' "$LR_UNIT"); do [ -f "$c" ] || return 1; done
-        grep -q '^ExecStart=/usr/sbin/logrotate ' "$LR_UNIT"
+        grep -qxF "ConditionFileIsExecutable=$LOGB_LOGROTATE_BIN" "$LR_UNIT" || return 1
+        for c in $(sed -n "s|^ExecStart=$LOGB_LOGROTATE_BIN ||p" "$LR_UNIT"); do [ -f "$c" ] || return 1; done
+        grep -q "^ExecStart=$LOGB_LOGROTATE_BIN " "$LR_UNIT"
     }
 
     # ── Сервер без nginx («Только VPN»): поймано на живом стенде 24.09.2026 ──
@@ -739,6 +743,39 @@ if [ -f "$ROOT/lib/logbudget.sh" ]; then
     run logb_apply_logrotate
     check "повторный прогон без изменений юнит не трогает и провал не сбрасывает" \
         '! grep -q "reset-failed" "$SCTL_LOG"' "$(cat "$SCTL_LOG")"
+    # Legacy unit without ConditionFileIsExecutable must be rewritten and reset-failed.
+    printf '[Unit]\nDescription=old\n[Service]\nType=oneshot\nExecStart=/usr/sbin/logrotate %s/goamnezia\n' "$LR" >"$LR_UNIT"
+    : >"$SCTL_LOG"
+    run logb_apply_logrotate
+    check "logrotate unit upgrade: adds ConditionFileIsExecutable and clears failed state" \
+        '[ "$rc" = 0 ] && unit_confs_exist && grep -q "reset-failed goamnezia-logrotate.service" "$SCTL_LOG"' \
+        "rc=$rc $(cat "$LR_UNIT" 2>&1) $(cat "$SCTL_LOG")"
+    # Regression: /etc/logrotate.d exists (minimal Ubuntu 24.04 VPS), but logrotate binary is absent/non-executable.
+    NONEXEC_LR="$TMP/nonexec-logrotate"; printf '#!/bin/sh\nexit 0\n' >"$NONEXEC_LR"; chmod 644 "$NONEXEC_LR"
+    for _bad_lr in "$TMP/no-such-logrotate" "" "$NONEXEC_LR" "$TMP/%n"; do
+        # Recreate units first so removal and disable are verified on every case.
+        LOGB_LOGROTATE_BIN="$FAKE_LR" run logb_apply_logrotate
+        : >"$SCTL_LOG"
+        LOGB_LOGROTATE_BIN="$_bad_lr" run logb_apply_logrotate
+        check "missing/non-exec/unsafe logrotate (${_bad_lr:-empty}) with existing logrotate.d: disables/removes timer+service and resets failed" \
+            '[ "$rc" = 0 ] && [ -d "$LR" ] && [ ! -e "$LR_UNIT" ] && [ ! -e "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" ] && grep -q "disable --now goamnezia-logrotate.timer" "$SCTL_LOG" && grep -q "reset-failed goamnezia-logrotate.service" "$SCTL_LOG"' \
+            "rc=$rc $(ls "$LOGB_UNIT_DIR") $(cat "$SCTL_LOG")"
+    done
+    # Second call with units already absent does not spam systemctl.
+    : >"$SCTL_LOG"
+    LOGB_LOGROTATE_BIN="" run logb_apply_logrotate
+    check "missing logrotate when units are already removed: no redundant systemctl calls" \
+        '[ "$rc" = 0 ] && [ ! -s "$SCTL_LOG" ]' "rc=$rc $(cat "$SCTL_LOG")"
+    # Unset LOGB_LOGROTATE_BIN with restricted PATH (when system /usr/sbin and /usr/bin lack logrotate).
+    if [ ! -x /usr/sbin/logrotate ] && [ ! -x /usr/bin/logrotate ]; then
+        run bash -c 'PATH=/usr/bin:/bin; source "$1/lib/common.sh"; source "$1/lib/i18n.sh"; source "$1/lib/logbudget.sh"; unset LOGB_LOGROTATE_BIN; _logb_logrotate_bin' _ "$ROOT"
+        check "_logb_logrotate_bin with override unset and logrotate absent returns non-zero" '[ "$rc" != 0 ]' "rc=$rc out=$out"
+    fi
+    # Restore executable stub and verify recovery.
+    LOGB_LOGROTATE_BIN="$FAKE_LR"
+    run logb_apply_logrotate
+    check "logrotate binary restored: unit and timer recreated with ConditionFileIsExecutable" \
+        '[ "$rc" = 0 ] && unit_confs_exist' "rc=$rc $(cat "$LR_UNIT" 2>&1)"
     # SR-37: logrotate не стоит (нет /etc/logrotate.d) — наш конфиг не ложится, и юнит с ним падал бы каждый час.
     LOGB_LOGROTATE_DIR="$TMP/no-logrotate.d"
     : >"$SCTL_LOG"
@@ -749,6 +786,8 @@ if [ -f "$ROOT/lib/logbudget.sh" ]; then
     LOGB_LOGROTATE_DIR="$LR"
     run logb_apply_logrotate
     check "SR-37 каталог logrotate есть — юнит снова на месте" '[ "$rc" = 0 ] && unit_confs_exist' "rc=$rc"
+    check "logrotate declared in core deps table (warn)" \
+        'source "$ROOT/lib/deps.sh" && printf "%s\n" "${DEPS_TABLE[@]}" | grep -q "^core|logrotate|func:_deps_have_logrotate|logrotate|warn|deps_why_logrotate$"'
     LOGB_NGINX_LOG_DIR="$NGX"
 
     # Чужие файлы каталога: дефолт дистрибутива для nginx и посторонний конфиг.

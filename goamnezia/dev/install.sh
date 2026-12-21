@@ -829,6 +829,7 @@ show_main_menu() {
     _dash_update_notice 2>&1 || true
     _dash_disk_warn 2>&1 || true
     _dash_docker_stale_warn 2>&1 || true
+    _dash_whitevpn_warn 2>&1 || true
     # Модуль ядра AmneziaWG без исправлений при профиле 3.1 (KMOD_PLAN А3).
     _dash_kmod_warn 2>&1 || true
     # Выданный профиль 2.0 с большим S4: на мобильных сетях скачивание не идёт (S4-FIX, MTU-01).
@@ -6632,24 +6633,25 @@ _ga_quality_json() {
             printf '%s' "$tm" | jq -e . >/dev/null 2>&1 || tm='[]'
         fi
         # Контейнеры в сети пропавшего контейнера, чьи — не записано (WRP-06): связи у них нет, а сами мы их не трогаем.
-        local dangling='[]'
+        local dangling='[]' wv='{"active":false,"reasons":[]}'
         if type docker_netdeps_dangling >/dev/null 2>&1; then
             dangling=$(docker_netdeps_dangling 2>/dev/null | sort -u | jq -R . | jq -sc .) || dangling='[]'
             printf '%s' "$dangling" | jq -e 'type == "array"' >/dev/null 2>&1 || dangling='[]'
         fi
+        wv=$(_ga_whitevpn_status_json)
         jq -nc --argjson d "$docker_ok" --arg f "${fwd:-0}" --argjson n "$net_ok" \
                --argjson disk "$disk" --argjson ports "$ports" --argjson pf "$pf" --argjson tm "$tm" \
-               --argjson dock "$dock" --argjson keys "$keys" --argjson dangling "$dangling" \
+               --argjson dock "$dock" --argjson keys "$keys" --argjson dangling "$dangling" --argjson wv "$wv" \
                '{docker:$d, ip_forward:$f, network:$n, disk_free_mb:$disk, ports:$ports,
                  docker_info: $dock,
                  server_keys: $keys,
                  server_keys_ok: ([$keys[]? | select(.ok == false)] | length == 0),
                  public_ports: ($pf.ports // null),
                  modes: (if $pf == null then null else {lite_site: $pf.lite_site.available, pro: $pf.pro.available} end),
-                 port_warnings: ($pf.warnings // []), timers: $tm, netdeps_dangling: $dangling}'
+                 port_warnings: ($pf.warnings // []), timers: $tm, netdeps_dangling: $dangling, whitevpn: $wv}'
     else
-        printf '{"docker":%s,"ip_forward":"%s","network":%s,"disk_free_mb":%s,"ports":[]}' \
-            "$docker_ok" "${fwd:-0}" "$net_ok" "$disk"
+        printf '{"docker":%s,"ip_forward":"%s","network":%s,"disk_free_mb":%s,"ports":[],"whitevpn":%s}' \
+            "$docker_ok" "${fwd:-0}" "$net_ok" "$disk" "$(_ga_whitevpn_status_json)"
     fi
 }
 
@@ -6746,6 +6748,9 @@ _diagnose_screen() {
     v=$(_dq '(.netdeps_dangling // []) | join(",")')
     if [ -n "$v" ]; then
         log_warning "$(_ui_w "$(tf diag_netdeps_dangling "$v")")"; warn=$((warn + 1))
+    fi
+    if [ "$(_dq '.whitevpn.active // false')" = true ]; then
+        log_warning "$(_ui_w "$(t warn_whitevpn_active)")"; warn=$((warn + 1))
     fi
     v=$(_dq '.disk_free_mb // 0'); [[ "$v" =~ ^[0-9]+$ ]] || v=0
     # Порог — самый большой в продукте (образ Amnezia, GA_AMN_MIN_DISK_MB): ниже
@@ -13505,6 +13510,8 @@ _action_dispatch_locked() {
             sf+=("docker_stale=@json:$(_ga_docker_stale_status_json)")
             # Модуль ядра AmneziaWG на хосте (KMOD_PLAN А3) — и в brief: чтение одного файла в /sys, без Docker.
             sf+=("kmod=@json:$(_ga_kmod_status_json)")
+            # Active WhiteVPN allowlist warning — also in brief so Overview/health shows it.
+            sf+=("whitevpn=@json:$(_ga_whitevpn_status_json)")
             ga_emit_json success "$(t act_ok)" "${sf[@]}"
             ;;
 
@@ -15185,6 +15192,23 @@ _dash_s4_warn() {
         [ -n "${GA_DASH_S4[$p]:-}" ] || continue
         log_warning "$(_ui_w "$(tf amnezia_s4_risk "$(_pr_name "$p")" "${GA_DASH_S4[$p]}") $(t dash_s4_hint)")"
     done
+    return 0
+}
+
+# _ga_whitevpn_status_json → поле whitevpn действия status и quality: {"active":bool,"reasons":[...]}.
+_ga_whitevpn_status_json() {
+    local js fallback='{"active":false,"reasons":[]}'
+    type ga_whitevpn_status_json >/dev/null 2>&1 || { printf '%s' "$fallback"; return 0; }
+    js=$(ga_whitevpn_status_json 2>/dev/null) || js="$fallback"
+    _as_json "${js:-$fallback}" "$fallback"
+}
+
+# _dash_whitevpn_warn — non-fatal compatibility warning in the main menu header when WhiteVPN is active.
+_dash_whitevpn_warn() {
+    local js
+    js=$(_ga_whitevpn_status_json)
+    [ "$(jq -r '.active // false' <<<"$js" 2>/dev/null)" = true ] || return 0
+    log_warning "$(_ui_w "$(t warn_whitevpn_active)")"
     return 0
 }
 

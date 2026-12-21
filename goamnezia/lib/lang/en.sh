@@ -160,6 +160,7 @@ I18N[deps_why_gzip]="archives and compressed logs"
 I18N[deps_why_text]="parsing configuration and system reports"
 I18N[deps_why_coreutils]="files, checksums, dates and permissions"
 I18N[deps_why_ca]="HTTPS certificate verification when downloading files"
+I18N[deps_why_logrotate]="size-based rotation of goAmnezia and nginx logs"
 I18N[deps_why_git]="a site from a custom Git repository"
 
 # ── Log budget ───────────────────────────────────────────────────────────────

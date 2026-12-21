@@ -817,59 +817,71 @@ def m_logrotate():
     emit("rotation configs present", len(have) == len(need) and not foreign,
          "; ".join(desc) + "; Debian nginx config moved aside: %s" % ("no (duplicate!)" if foreign else "yes"))
     paths = [os.path.join(d, f) for f in have]
-    rc, out, err = sh(["logrotate", "-d"] + paths, timeout=120)
-    errs = [ln for ln in (out + err).splitlines() if re.search(r"(^|\s)error:", ln, re.I)]
-    rc2, out2, err2 = sh(["logrotate", "-d", "/etc/logrotate.conf"], timeout=120)
-    errs2 = [ln for ln in (out2 + err2).splitlines() if re.search(r"(^|\s)error:", ln, re.I)]
-    emit("logrotate -d: configs valid", rc == 0 and not errs and rc2 == 0 and not errs2,
-         "ours rc %d, errors %d%s; whole /etc/logrotate.conf rc %d, errors %d%s" % (
-             rc, len(errs), (" «%s»" % errs[0][:120]) if errs else "", rc2, len(errs2),
-             (" «%s»" % errs2[0][:120]) if errs2 else ""))
-    u = prop("goamnezia-logrotate.service", "ExecStart", "Result", "ExecMainStatus")
-    t = prop("goamnezia-logrotate.timer", "ActiveState")
-    emit("hourly rotation unit", t.get("ActiveState") == "active" and u.get("Result") == "success" and
-         all(p in u.get("ExecStart", "") for p in paths),
-         "goamnezia-logrotate.timer %s; last run %s (status %s); unit rotates %s" % (
-             t.get("ActiveState"), u.get("Result"), u.get("ExecMainStatus"),
-             ", ".join(os.path.basename(p) for p in paths if p in u.get("ExecStart", ""))))
+    lr_bin = shutil.which("logrotate") or next(
+        (p for p in ("/usr/sbin/logrotate", "/usr/bin/logrotate") if os.path.isfile(p) and os.access(p, os.X_OK)),
+        None,
+    )
+    if not lr_bin:
+        emit("logrotate -d: configs valid", False, "logrotate binary not found")
+        t_st = prop("goamnezia-logrotate.timer", "LoadState", "ActiveState")
+        u_st = prop("goamnezia-logrotate.service", "LoadState", "ActiveState")
+        emit("hourly rotation unit", t_st.get("LoadState") != "loaded" and u_st.get("LoadState") != "loaded",
+             "logrotate absent; timer %s/%s, service %s/%s" % (
+                 t_st.get("LoadState"), t_st.get("ActiveState"), u_st.get("LoadState"), u_st.get("ActiveState")))
+    else:
+        rc, out, err = sh([lr_bin, "-d"] + paths, timeout=120)
+        errs = [ln for ln in (out + err).splitlines() if re.search(r"(^|\s)error:", ln, re.I)]
+        rc2, out2, err2 = sh([lr_bin, "-d", "/etc/logrotate.conf"], timeout=120)
+        errs2 = [ln for ln in (out2 + err2).splitlines() if re.search(r"(^|\s)error:", ln, re.I)]
+        emit("logrotate -d: configs valid", rc == 0 and not errs and rc2 == 0 and not errs2,
+             "ours rc %d, errors %d%s; whole /etc/logrotate.conf rc %d, errors %d%s" % (
+                 rc, len(errs), (" «%s»" % errs[0][:120]) if errs else "", rc2, len(errs2),
+                 (" «%s»" % errs2[0][:120]) if errs2 else ""))
+        u = prop("goamnezia-logrotate.service", "ExecStart", "Result", "ExecMainStatus")
+        t = prop("goamnezia-logrotate.timer", "ActiveState")
+        emit("hourly rotation unit", t.get("ActiveState") == "active" and u.get("Result") == "success" and
+             all(p in u.get("ExecStart", "") for p in paths),
+             "goamnezia-logrotate.timer %s; last run %s (status %s); unit rotates %s" % (
+                 t.get("ActiveState"), u.get("Result"), u.get("ExecMainStatus"),
+                 ", ".join(os.path.basename(p) for p in paths if p in u.get("ExecStart", ""))))
 
-    # Принудительная ротация посреди записи: строки до неё — в .1, после — в новом файле.
-    domain = cfg().get("domain")
-    m1, m2 = "ga-live-rot-" + secrets.token_hex(4), "ga-live-rot-" + secrets.token_hex(4)
-    acc, aud = "/var/log/nginx/access.log", "/var/log/goamnezia-audit.log"
-    user = next((x.get("name") for x in (users_doc() or {}).get("users") or []
-                 if x.get("peers") and not re.match(r"^(live|ga-live)", x.get("name", ""))), None)
-    prof = sorted(((user_entry(users_doc(), user) or {}).get("peers") or {}).keys())[:1] if user else []
+        # Принудительная ротация посреди записи: строки до неё — в .1, после — в новом файле.
+        domain = cfg().get("domain")
+        m1, m2 = "ga-live-rot-" + secrets.token_hex(4), "ga-live-rot-" + secrets.token_hex(4)
+        acc, aud = "/var/log/nginx/access.log", "/var/log/goamnezia-audit.log"
+        user = next((x.get("name") for x in (users_doc() or {}).get("users") or []
+                     if x.get("peers") and not re.match(r"^(live|ga-live)", x.get("name", ""))), None)
+        prof = sorted(((user_entry(users_doc(), user) or {}).get("peers") or {}).keys())[:1] if user else []
 
-    def hit(marker):
-        if domain and nginx:
-            curl_code("https://%s/" % domain, "--resolve", "%s:443:127.0.0.1" % domain, "-A", marker)
-        if user and prof:
-            bridge_blind("user-key", "--name=" + user, "--profile=" + prof[0], "--format=conf", who=marker)
-        time.sleep(1.5)
+        def hit(marker):
+            if domain and nginx:
+                curl_code("https://%s/" % domain, "--resolve", "%s:443:127.0.0.1" % domain, "-A", marker)
+            if user and prof:
+                bridge_blind("user-key", "--name=" + user, "--profile=" + prof[0], "--format=conf", who=marker)
+            time.sleep(1.5)
 
-    ino0 = {p: (os.stat(p).st_ino if os.path.exists(p) else None) for p in (acc, aud)}
-    hit(m1)
-    pre_ok = {p: grep_file(p, m1) for p in (acc, aud)}
-    rc3, out3, err3 = sh(["logrotate", "-f"] + paths, timeout=300)
-    time.sleep(2)
-    hit(m2)
-    res, ok = [], rc3 == 0
-    for p, label, mode in ((acc, "nginx access.log", "create+USR1"), (aud, "goamnezia-audit.log", "copytruncate")):
-        if not os.path.exists(p) and not pre_ok[p]:
-            res.append("%s: not written here" % label)
-            continue
-        ino1 = os.stat(p).st_ino if os.path.exists(p) else None
-        old = p + ".1"
-        in_old = grep_file(old, m1)
-        new_in_new, new_in_old = grep_file(p, m2), grep_file(old, m2)
-        good = pre_ok[p] and in_old and new_in_new and not new_in_old
-        ok = ok and good
-        res.append("%s (%s): before→.1 %s, after→new file %s, after in .1 %s, inode %s" % (
-            label, mode, "yes" if in_old else "NO", "yes" if new_in_new else "NO", "YES" if new_in_old else "no",
-            "new" if ino1 != ino0[p] else "same"))
-    emit("logrotate -f keeps writers: new lines go to the new file", ok,
-         "rc %d; %s; nginx %s" % (rc3, "; ".join(res), prop("nginx.service", "ActiveState").get("ActiveState")))
+        ino0 = {p: (os.stat(p).st_ino if os.path.exists(p) else None) for p in (acc, aud)}
+        hit(m1)
+        pre_ok = {p: grep_file(p, m1) for p in (acc, aud)}
+        rc3, out3, err3 = sh([lr_bin, "-f"] + paths, timeout=300)
+        time.sleep(2)
+        hit(m2)
+        res, ok = [], rc3 == 0
+        for p, label, mode in ((acc, "nginx access.log", "create+USR1"), (aud, "goamnezia-audit.log", "copytruncate")):
+            if not os.path.exists(p) and not pre_ok[p]:
+                res.append("%s: not written here" % label)
+                continue
+            ino1 = os.stat(p).st_ino if os.path.exists(p) else None
+            old = p + ".1"
+            in_old = grep_file(old, m1)
+            new_in_new, new_in_old = grep_file(p, m2), grep_file(old, m2)
+            good = pre_ok[p] and in_old and new_in_new and not new_in_old
+            ok = ok and good
+            res.append("%s (%s): before→.1 %s, after→new file %s, after in .1 %s, inode %s" % (
+                label, mode, "yes" if in_old else "NO", "yes" if new_in_new else "NO", "YES" if new_in_old else "no",
+                "new" if ino1 != ino0[p] else "same"))
+        emit("logrotate -f keeps writers: new lines go to the new file", ok,
+             "rc %d; %s; nginx %s" % (rc3, "; ".join(res), prop("nginx.service", "ActiveState").get("ActiveState")))
 
     # Бюджет: journald и компоненты продукта.
     jd = {}

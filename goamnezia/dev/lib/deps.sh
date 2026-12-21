@@ -107,6 +107,7 @@ DEPS_TABLE=(
   "core|nsenter|cmd:nsenter|util-linux|crit|deps_why_ip"
   "core|coreutils|func:_deps_have_coreutils|coreutils|crit|deps_why_coreutils"
   "core|ca-certificates|func:_deps_have_ca|ca-certificates|crit|deps_why_ca"
+  "core|logrotate|func:_deps_have_logrotate|logrotate|warn|deps_why_logrotate"
 
   # ── docker: контейнеры Amnezia ─────────────────────────────────────────────
   # Пакет именно docker.io из репозитория дистрибутива, а не скрипт
@@ -187,6 +188,20 @@ _deps_have_coreutils() {
 }
 _deps_have_ca() {
     [ -s /etc/ssl/certs/ca-certificates.crt ] || [ -s /etc/ssl/cert.pem ]
+}
+_deps_logrotate_bin() {
+    local cand=""
+    cand=$(command -v logrotate 2>/dev/null || true)
+    for cand in "$cand" /usr/sbin/logrotate /usr/bin/logrotate; do
+        if [[ "$cand" =~ ^/[A-Za-z0-9._/+:@=-]+$ ]] && [ -f "$cand" ] && [ -x "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+_deps_have_logrotate() {
+    _deps_logrotate_bin >/dev/null 2>&1
 }
 
 # Наличие файла команды недостаточно: она может оказаться старой, сломанной или без нужного модуля.
@@ -386,6 +401,9 @@ _deps_fingerprint() {
                         for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
                             [ -e "$f" ] && files+=("$f")
                         done ;;
+                    _deps_have_logrotate)
+                        local _lr=""
+                        if _lr=$(_deps_logrotate_bin); then files+=("$_lr"); else return 1; fi ;;
                     *) return 1 ;;
                 esac ;;
             *) return 1 ;;

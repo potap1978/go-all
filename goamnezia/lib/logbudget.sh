@@ -332,8 +332,55 @@ logb_remove_logrotate() {
     return 0
 }
 
+# _logb_logrotate_bin — resolve an executable logrotate binary path.
+# Honors LOGB_LOGROTATE_BIN (including empty string to simulate missing) for
+# deterministic dry-run tests. Uses a strict character allowlist because the
+# resolved path is written into systemd ConditionFileIsExecutable/ExecStart.
+_logb_logrotate_bin() {
+    local cand=""
+    if [ "${LOGB_LOGROTATE_BIN+x}" = x ]; then
+        cand="$LOGB_LOGROTATE_BIN"
+        if [[ "$cand" =~ ^/[A-Za-z0-9._/+:@=-]+$ ]] && [ -f "$cand" ] && [ -x "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+        return 1
+    fi
+    cand=$(command -v logrotate 2>/dev/null || true)
+    for cand in "$cand" /usr/sbin/logrotate /usr/bin/logrotate; do
+        if [[ "$cand" =~ ^/[A-Za-z0-9._/+:@=-]+$ ]] && [ -f "$cand" ] && [ -x "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _logb_disable_logrotate_units — disable and remove the hourly rotation timer
+# and service, reload systemd, and clear any lingering failed state.
+_logb_disable_logrotate_units() {
+    local had_unit=0
+    if [ -f "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" ] || [ -L "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" ] \
+       || [ -f "$LOGB_UNIT_DIR/goamnezia-logrotate.service" ] || [ -L "$LOGB_UNIT_DIR/goamnezia-logrotate.service" ]; then
+        had_unit=1
+    fi
+    [ "$had_unit" = 1 ] || return 0
+    systemctl disable --now goamnezia-logrotate.timer >/dev/null 2>&1 || true
+    rm -f "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" "$LOGB_UNIT_DIR/goamnezia-logrotate.service" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed goamnezia-logrotate.service >/dev/null 2>&1 || true
+    return 0
+}
+
 logb_apply_logrotate() {
-    local changed=0 f want rot
+    local changed=0 f want rot lr_bin=""
+    # If no executable logrotate binary exists on disk, remove/disable the timer
+    # and service even when /etc/logrotate.d already exists from other packages
+    # (minimal Ubuntu 24.04 images hit 203/EXEC every hour otherwise).
+    if ! lr_bin=$(_logb_logrotate_bin); then
+        _logb_disable_logrotate_units
+        return 0
+    fi
     # Живой слой ≤ LOGB_LIVE_MB, архив — остальное. При файле в LOGB_FILE_MB это
     # (300-150)/50*10 поколений: сжатые весят примерно вдесятеро меньше исходных.
     rot=$(( (LOGB_COMPONENT_MB - LOGB_LIVE_MB) / LOGB_FILE_MB * 10 ))
@@ -390,12 +437,7 @@ logb_apply_logrotate() {
     # ним в ExecStart падал бы каждый час и висел в failed: тот же случай, что 0.4.3 чинил для nginx (находка
     # SR-37). Юнит и таймер тогда не ставим, а прежние снимаем.
     if [ ! -f "$LOGB_LOGROTATE_DIR/goamnezia" ]; then
-        if [ -f "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" ] || [ -f "$LOGB_UNIT_DIR/goamnezia-logrotate.service" ]; then
-            systemctl disable --now goamnezia-logrotate.timer >/dev/null 2>&1 || true
-            rm -f "$LOGB_UNIT_DIR/goamnezia-logrotate.timer" "$LOGB_UNIT_DIR/goamnezia-logrotate.service" 2>/dev/null
-            systemctl daemon-reload 2>/dev/null || true
-            systemctl reset-failed goamnezia-logrotate.service >/dev/null 2>&1 || true
-        fi
+        _logb_disable_logrotate_units
         return 0
     fi
     # logrotate по умолчанию ходит раз в сутки — для «maxsize» этого мало.
@@ -422,9 +464,10 @@ WantedBy=timers.target"
     [ -f "$LOGB_LOGROTATE_DIR/goamnezia-nginx" ] && confs="$confs $LOGB_LOGROTATE_DIR/goamnezia-nginx"
     want="[Unit]
 Description=$(t logb_unit_desc_rotate)
+ConditionFileIsExecutable=${lr_bin}
 [Service]
 Type=oneshot
-ExecStart=/usr/sbin/logrotate $confs"
+ExecStart=${lr_bin} $confs"
     if [ ! -f "$ls_" ] || [ "$(cat "$ls_" 2>/dev/null)" != "$want" ]; then
         { printf '%s\n' "$want" > "$ls_"; } 2>/dev/null && changed=1 && unit_changed=1
     fi
@@ -479,8 +522,8 @@ _logb_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || ec
 # _logb_rotate_oversize <каталог> <маска> — живой файл вырос больше двух порций ротации (поток записей
 # между часовыми проходами logrotate) — ротируем его НАШИМ конфигом сейчас, а не сносим архивы ради него.
 _logb_rotate_oversize() {
-    local dir="${1:-}" mask="${2:-}" f n need=0 conf
-    command -v logrotate >/dev/null 2>&1 || return 0
+    local dir="${1:-}" mask="${2:-}" f n need=0 conf lr_bin=""
+    lr_bin=$(_logb_logrotate_bin) || return 0
     if [ "$dir" = "$LOGB_NGINX_LOG_DIR" ]; then conf="$LOGB_LOGROTATE_DIR/goamnezia-nginx"; else conf="$LOGB_LOGROTATE_DIR/goamnezia"; fi
     [ -f "$conf" ] || return 0
     while IFS= read -r f; do
@@ -491,7 +534,7 @@ _logb_rotate_oversize() {
         [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt $(( LOGB_FILE_MB * 2 * 1024 * 1024 )) ] && need=1
     done <<<"$(_logb_files "$dir" "$mask")"
     [ "$need" = 1 ] || return 0
-    logrotate -f "$conf" >/dev/null 2>&1 || true
+    "$lr_bin" -f "$conf" >/dev/null 2>&1 || true
     return 0
 }
 

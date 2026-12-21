@@ -1020,8 +1020,12 @@ check_deps_present() {
             return 0
         fi
         DEPS_QUIET=1 deps_check core >/dev/null 2>&1 || return 1
-        [ "${#DEPS_MISSING[@]}" = 0 ] || return 1
-        type deps_stamp_write >/dev/null 2>&1 && deps_stamp_write core
+        # Only critical deps block runtime (warn/opt rows like logrotate or dig
+        # degrade gracefully when unavailable). Keep the CPU-03 stamp strictly
+        # gated on zero missing entries so newly installed warn deps are picked up.
+        if [ "${#DEPS_MISSING[@]}" = 0 ]; then
+            type deps_stamp_write >/dev/null 2>&1 && deps_stamp_write core
+        fi
         return 0
     fi
     for cmd in $GA_CORE_COMMANDS; do
@@ -2499,4 +2503,119 @@ show_disclaimer() {
                 log_warning "$(t invalid_choice)" ;;
         esac
     done
+}
+
+# _ga_wv_run <timeout_s> <cmd...> — read-only bounded command execution for
+# ga_whitevpn_status_json; never fails the caller.
+_ga_wv_run() {
+    local to="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$to" "$@" 2>/dev/null || true
+    else
+        "$@" 2>/dev/null || true
+    fi
+}
+
+# ga_whitevpn_status_json — fast, read-only detector for active WhiteVPN
+# allowlist filtering on the same host. Prints {"active":bool,"reasons":[...]}
+# without requiring jq. In GOAMNEZIA_DRY_RUN=1 it only inspects explicitly
+# supplied fixtures/overrides and never probes the host firewall or /opt.
+ga_whitevpn_status_json() {
+    local dry="${GOAMNEZIA_DRY_RUN:-0}" wv_to="${GOAMNEZIA_WHITEVPN_TIMEOUT:-1}"
+    [[ "$wv_to" =~ ^[0-9]+$ ]] && [ "$wv_to" -gt 0 ] || wv_to=1
+    local wv_chain_re='(^|[^A-Za-z0-9_])(WHITEVPN_DOCKER|WHITEVPN_DNS|WHITEVPN_HOSTGUARD|WHITEVPN_BLOCK)([^A-Za-z0-9_]|$)'
+    local wv_ipt_set_re='--match-set[[:space:]]+blocked_ips([[:space:]]|$)'
+    local wv_nft_set_re='(^|[[:space:]])set[[:space:]]+blocked_ips([^A-Za-z0-9_]|$)'
+    local raw="" t1="" t2="" found="" sep="" active="false" r=""
+    local -a reasons=()
+
+    # 1. nftables chains and sets (or fixture)
+    if [ "${GOAMNEZIA_WHITEVPN_NFT_FIXTURE+x}" = x ]; then
+        [ -n "$GOAMNEZIA_WHITEVPN_NFT_FIXTURE" ] && [ -f "$GOAMNEZIA_WHITEVPN_NFT_FIXTURE" ] && [ -r "$GOAMNEZIA_WHITEVPN_NFT_FIXTURE" ] \
+            && raw=$(cat "$GOAMNEZIA_WHITEVPN_NFT_FIXTURE" 2>/dev/null || true)
+    elif [ "$dry" != "1" ] && command -v nft >/dev/null 2>&1; then
+        t1=$(_ga_wv_run "$wv_to" nft list chains)
+        t2=$(_ga_wv_run "$wv_to" nft list sets)
+        if [ -n "$t1" ] && [ -n "$t2" ]; then raw="${t1}"$'\n'"${t2}"; else raw="${t1}${t2}"; fi
+    fi
+    if [ -n "$raw" ] && { grep -Eq -e "$wv_chain_re" <<<"$raw" || grep -Eq -e "$wv_nft_set_re" <<<"$raw"; }; then
+        reasons+=("nft")
+    fi
+
+    # 2. iptables filter + nat tables (or fixture)
+    raw="" t1="" t2=""
+    if [ "${GOAMNEZIA_WHITEVPN_IPTABLES_FIXTURE+x}" = x ]; then
+        [ -n "$GOAMNEZIA_WHITEVPN_IPTABLES_FIXTURE" ] && [ -f "$GOAMNEZIA_WHITEVPN_IPTABLES_FIXTURE" ] && [ -r "$GOAMNEZIA_WHITEVPN_IPTABLES_FIXTURE" ] \
+            && raw=$(cat "$GOAMNEZIA_WHITEVPN_IPTABLES_FIXTURE" 2>/dev/null || true)
+    elif [ "$dry" != "1" ] && command -v iptables >/dev/null 2>&1; then
+        t1=$(_ga_wv_run "$wv_to" iptables -S)
+        t2=$(_ga_wv_run "$wv_to" iptables -t nat -S)
+        if [ -n "$t1" ] && [ -n "$t2" ]; then raw="${t1}"$'\n'"${t2}"; else raw="${t1}${t2}"; fi
+    fi
+    if [ -n "$raw" ] && { grep -Eq -e "$wv_chain_re" <<<"$raw" || grep -Eq -e "$wv_ipt_set_re" <<<"$raw"; }; then
+        reasons+=("iptables")
+    fi
+
+    # 3. ipset blocked_ips with entries (or fixture)
+    raw=""
+    found=0
+    if [ "${GOAMNEZIA_WHITEVPN_IPSET_FIXTURE+x}" = x ]; then
+        if [ -n "$GOAMNEZIA_WHITEVPN_IPSET_FIXTURE" ] && [ -f "$GOAMNEZIA_WHITEVPN_IPSET_FIXTURE" ] && [ -r "$GOAMNEZIA_WHITEVPN_IPSET_FIXTURE" ]; then
+            raw=$(cat "$GOAMNEZIA_WHITEVPN_IPSET_FIXTURE" 2>/dev/null || true)
+            if grep -Eq -e '^Name:[[:space:]]*' <<<"$raw"; then
+                awk '/^Name:[[:space:]]*/ { in_set = ($2 == "blocked_ips"); next }
+                     in_set && /^Number of entries:[[:space:]]*[1-9][0-9]*$/ { f = 1 }
+                     END { exit !f }' <<<"$raw" && found=1
+            else
+                awk '$0 == "blocked_ips" { f = 1 } END { exit !f }' <<<"$raw" && found=1
+            fi
+        fi
+    elif [ "$dry" != "1" ] && command -v ipset >/dev/null 2>&1; then
+        raw=$(_ga_wv_run "$wv_to" ipset list -n)
+        if [ -n "$raw" ] && awk '$0 == "blocked_ips" { f = 1 } END { exit !f }' <<<"$raw"; then
+            t1=$(_ga_wv_run "$wv_to" ipset list -t blocked_ips)
+            awk '/^Number of entries:[[:space:]]*[1-9][0-9]*$/ { f = 1 } END { exit !f }' <<<"$t1" && found=1
+        fi
+    fi
+    [ "$found" = 1 ] && reasons+=("ipset")
+
+    # 4. /opt/block-traffic + non-empty/non-comment /etc/unbound/blocked-domains.conf + active unbound
+    local check_files=0 wv_dir="" wv_conf=""
+    if [ "$dry" != "1" ]; then
+        check_files=1
+        wv_dir="${GOAMNEZIA_WHITEVPN_DIR:-/opt/block-traffic}"
+        wv_conf="${GOAMNEZIA_WHITEVPN_UNBOUND_CONF:-/etc/unbound/blocked-domains.conf}"
+    elif [ "${GOAMNEZIA_WHITEVPN_DIR+x}" = x ] && [ "${GOAMNEZIA_WHITEVPN_UNBOUND_CONF+x}" = x ]; then
+        check_files=1
+        wv_dir="$GOAMNEZIA_WHITEVPN_DIR"
+        wv_conf="$GOAMNEZIA_WHITEVPN_UNBOUND_CONF"
+    fi
+    if [ "$check_files" = 1 ] && [ -n "$wv_dir" ] && [ -d "$wv_dir" ] \
+       && [ -n "$wv_conf" ] && [ -f "$wv_conf" ] && [ -r "$wv_conf" ] \
+       && grep -Eq -e '^[[:space:]]*[^#[:space:]]' "$wv_conf" 2>/dev/null; then
+        if [ "${GOAMNEZIA_WHITEVPN_UNBOUND_ACTIVE+x}" = x ]; then
+            [ "$GOAMNEZIA_WHITEVPN_UNBOUND_ACTIVE" = "1" ] && reasons+=("unbound")
+        elif [ "$dry" != "1" ]; then
+            if command -v systemctl >/dev/null 2>&1; then
+                if command -v timeout >/dev/null 2>&1; then
+                    timeout "$wv_to" systemctl is-active --quiet unbound 2>/dev/null && reasons+=("unbound")
+                else
+                    systemctl is-active --quiet unbound 2>/dev/null && reasons+=("unbound")
+                fi
+            elif command -v pgrep >/dev/null 2>&1; then
+                pgrep -x unbound >/dev/null 2>&1 && reasons+=("unbound")
+            fi
+        fi
+    fi
+
+    local rjson=""
+    if [ "${#reasons[@]}" -gt 0 ]; then
+        active="true"
+        for r in "${reasons[@]}"; do
+            rjson+="${sep}\"${r}\""
+            sep=","
+        done
+    fi
+    printf '{"active":%s,"reasons":[%s]}\n' "$active" "$rjson"
+    return 0
 }

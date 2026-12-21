@@ -694,6 +694,8 @@
       ovAlDkStaleSince: " Пакет обновлён {t}.",
       ovAlKmodT: "Модуль ядра AmneziaWG без исправлений",
       ovAlKmodD: "Профиль 3.1 может повесить сервер при изменении пользователей: модуль ядра {v} на сервере — без набора исправлений. goAmnezia его не ставила и сама ничего не меняет.",
+      ovAlWhitevpnT: "На сервере активен WhiteVPN (режим белого списка)",
+      ovAlWhitevpnD: "Запрещённые в РФ сайты через этот VPN блокируются.",
       ovAlS4T: "Профиль {p}: на части сетей скачивание не идёт",
       ovAlS4D: "Слишком большие пакеты (S4 = {s}): мобильный интернет, PPPoE и некоторые хостеры их не пропускают. Исправление — одной кнопкой.",
       ovAlDkStaleFail: " Прошлая попытка ({t}) не удалась — сама снова не раньше {r}.",
@@ -1997,6 +1999,8 @@
       dgDiskOk: "Свободно на диске: {v}",
       dgDiskLowT: "Свободно на диске: {v} — мало",
       dgDiskLowS: "Копии и обновления начнут срываться. Подрежьте журналы («Место под логи») или удалите старые архивы.",
+      dgWhitevpnT: "На сервере активен WhiteVPN (режим белого списка)",
+      dgWhitevpnS: "Запрещённые в РФ сайты через этот VPN блокируются.",
       dgPubOk: "Порты работающих профилей опубликованы",
       dgPubBadT: "Порт {p} не опубликован",
       dgPubBadS: "Профиль работает, но Docker не пускает к нему UDP/{port} — связи у пользователей нет. Почините: «Протоколы → {p} → Поднять заново из копии», ключи прежние.",
@@ -3655,6 +3659,8 @@
       ovAlDkStaleSince: " Package updated {t}.",
       ovAlKmodT: "AmneziaWG kernel module without fixes",
       ovAlKmodD: "The 3.1 profile can hang the server when users change: kernel module {v} on the server has no fix set. goAmnezia did not install it and changes nothing by itself.",
+      ovAlWhitevpnT: "WhiteVPN (allowlist mode) is active on this server",
+      ovAlWhitevpnD: "Websites blocked in Russia are blocked through this VPN.",
       ovAlS4T: "Profile {p}: downloads do not go through on some networks",
       ovAlS4D: "The packets are too large (S4 = {s}): mobile internet, PPPoE and some hosting providers drop them. The fix is one button.",
       ovAlDkStaleFail: " The last attempt ({t}) failed — it will not try again by itself before {r}.",
@@ -4951,6 +4957,8 @@
       dgDiskOk: "Free disk: {v}",
       dgDiskLowT: "Free disk: {v} — low",
       dgDiskLowS: "Backups and updates will start failing. Trim logs (Space for logs) or delete old archives.",
+      dgWhitevpnT: "WhiteVPN (allowlist mode) is active on this server",
+      dgWhitevpnS: "Websites blocked in Russia are blocked through this VPN.",
       dgPubOk: "Ports of running profiles are published",
       dgPubBadT: "The {p} port is not published",
       dgPubBadS: "The profile runs but Docker does not expose UDP/{port} — users have no connection. Fix it: Protocols → {p} → Recreate from the copy, keys stay.",
@@ -8482,6 +8490,9 @@
     if (km && km.warn) card("warning", "triangle-exclamation", t("ovAlKmodT"), tf("ovAlKmodD", { v: km.version || "?" }), { btns: [kmGo] });
     else if (km && (km.state === "fallback" || km.state === "failed") && km.reason) {
       card("warning", "triangle-exclamation", t(km.state === "failed" ? "ovAlKmodFailT" : "ovAlKmodFbT"), kmCap(kmReason(km.reason)), { btns: [kmGo] });
+    }
+    if (o.whitevpn && o.whitevpn.active) {
+      card("warning", "triangle-exclamation", t("ovAlWhitevpnT"), t("ovAlWhitevpnD"), { code: "blockme" });
     }
     // S4-FIX (MTU-01): выданный профиль 2.0 с большим S4 — пакет данных не влезает в мобильные сети (status.profiles[].packet_risk).
     // Кнопка — то же окно «Исправить S4», что в карточке профиля (и в мини-аппе: у него тот же Обзор).
@@ -14524,6 +14535,9 @@
       const mb = Number(q.disk_free_mb) || 0;
       const v = fmtBytes(mb * 1048576);
       sys.push(mb >= 1024 ? { m: "ok", t: tf("dgDiskOk", { v }) } : { m: "warn", t: tf("dgDiskLowT", { v }), s: t("dgDiskLowS") });
+    }
+    if (q.whitevpn && q.whitevpn.active) {
+      sys.push({ m: "warn", t: t("dgWhitevpnT"), s: t("dgWhitevpnS"), code: "blockme" });
     }
     const unpub = ports.filter((p) => p.published === false);
     unpub.forEach((p) => sys.push({ m: "bad", t: tf("dgPubBadT", { p: lgSrcName(p.profile) }), s: tf("dgPubBadS", { p: lgSrcName(p.profile), port: p.port }), btns: [U.btn(t("lgToProfiles"), "tertiary", () => setPage("profiles"))] }));

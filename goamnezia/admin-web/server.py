@@ -2799,6 +2799,8 @@ def overview_payload(who: str) -> Dict[str, Any]:
         "docker_stale": docker_stale_payload(st.get("docker_stale")),
         # Модуль ядра AmneziaWG без исправлений при профиле 3.1 (status.kmod, KMOD_PLAN А3) — строка на Обзоре
         "kmod": kmod_payload(st.get("kmod")),
+        # Active WhiteVPN allowlist compatibility warning (status.whitevpn)
+        "whitevpn": whitevpn_payload(st.get("whitevpn")),
         # Линии на сервере (DUP-LINE-01): нет 2.0 — строка и «Переставить на 2.0»; свободные места — какой линией встанут
         "lines_check": lines_check_payload(st.get("lines_check")),
         "free_lines": free_lines_payload(st.get("free_lines")),
@@ -3198,6 +3200,18 @@ def _kmod_version(value: Any) -> str:
 
 def _kmod_packages(value: Any) -> List[str]:
     return [p for p in (value if isinstance(value, list) else [])[:32] if isinstance(p, str) and KMOD_PKG_RE.fullmatch(p)]
+
+
+WHITEVPN_REASONS = {"nft", "iptables", "ipset", "unbound"}
+
+
+def whitevpn_payload(value: Any) -> Optional[Dict[str, Any]]:
+    """Active WhiteVPN coexistence warning (status.whitevpn / quality.whitevpn) — allow-listed bool and reason tags."""
+    if not isinstance(value, dict) or not isinstance(value.get("active"), bool):
+        return None
+    raw_reasons = value.get("reasons")
+    reasons = [r for r in raw_reasons if isinstance(r, str) and r in WHITEVPN_REASONS] if isinstance(raw_reasons, list) else []
+    return {"active": value["active"], "reasons": reasons}
 
 
 def kmod_payload(value: Any) -> Optional[Dict[str, Any]]:
@@ -4081,7 +4095,10 @@ def quality_payload(who: str) -> Dict[str, Any]:
     r = run_action("quality", {}, who)
     if not bridge_ok(r):
         return {"quality": None, "error": {"code": r.get("code"), "message": r.get("message")}}
-    return {"quality": r.get("quality") if isinstance(r.get("quality"), dict) else {}}
+    q = r.get("quality") if isinstance(r.get("quality"), dict) else {}
+    if "whitevpn" in q:
+        q = dict(q, whitevpn=whitevpn_payload(q.get("whitevpn")))
+    return {"quality": q}
 
 
 def agents_payload(who: str) -> Dict[str, Any]:
