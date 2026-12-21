@@ -4,6 +4,7 @@
 // modified or not — is prohibited without prior written permission.
 
 // 6 DARK variants of the goVLESS Home / Главная screen.
+(function() {
 const C = window.CONTENT;
 
 /* ─────────────────────────────────────────────────────────────
@@ -518,3 +519,4 @@ Object.assign(window, {
   D1_CarbonPro, D2_MidnightSlate, D3_Terminal,
   D4_DarkPaper, D5_NeonCyber, D6_BrutalistDark,
 });
+})();

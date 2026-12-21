@@ -16,14 +16,53 @@ WAL mode + busy_timeout=5000 for concurrency with the bot reader.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sqlite3
+import stat
+import subprocess
+import sys
 import time
 from typing import Any, Iterable
 
 DB_PATH = "/var/lib/govless/state.db"
 LEGACY_PATH = "/opt/govless/state.db"  # pre Rule 3a migration source
+_DB_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
+
+# R5-UI-01: Run post-connect fd-based fchown/fchmod in a short-lived child PID
+# so closing the fd NEVER releases POSIX fcntl advisory locks (WAL DMS lock)
+# held by the parent process's open sqlite3.Connection.
+_CHILD_FIX_DB_PERMS_CODE = """
+import os, stat, sys
+gid = int(sys.argv[1])
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+for path in sys.argv[2:]:
+    fd = None
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if gid >= 0 and st.st_gid != gid:
+            try:
+                os.fchown(fd, -1, gid)
+            except OSError:
+                pass
+        if (st.st_mode & 0o777) != 0o660:
+            try:
+                os.fchmod(fd, 0o660)
+            except OSError:
+                pass
+    except OSError:
+        continue
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+""".strip()
 
 
 SCHEMA = [
@@ -67,11 +106,104 @@ SCHEMA = [
 ]
 
 
+def _govless_gid() -> int | None:
+    try:
+        import grp
+        return grp.getgrnam("govless").gr_gid
+    except (KeyError, ImportError):
+        return None
+
+
+def _ensure_parent_setgid(path: str) -> None:
+    """Ensure /var/lib/govless (or govless-owned parent) has setgid bit so new
+    SQLite -wal/-shm/-journal sidecars inherit gid=govless (R5-UI-01)."""
+    parent = os.path.dirname(path)
+    if not parent:
+        return
+    gid = _govless_gid()
+    if gid is None:
+        return
+    try:
+        st = os.lstat(parent)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        return
+    is_prod_dir = os.path.realpath(parent) == os.path.realpath(os.path.dirname(DB_PATH))
+    if st.st_gid != gid and not (is_prod_dir and os.geteuid() == 0):
+        return
+    if st.st_gid != gid:
+        try:
+            os.chown(parent, -1, gid)
+        except OSError:
+            return
+    if (st.st_mode & 0o2000) == 0:
+        try:
+            os.chmod(parent, (st.st_mode & 0o7777) | 0o2000)
+        except OSError:
+            pass
+
+
+def _reject_symlink_db_files(path: str) -> None:
+    """Refuse symlinks or non-regular files for state.db and sidecars (U26-SEC-02 / R5-D-03)."""
+    for suffix in _DB_SIDECAR_SUFFIXES:
+        f = path + suffix
+        try:
+            st = os.lstat(f)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.ELOOP, "refusing to open symlinked or non-regular state DB file", f)
+
+
+def _fix_existing_db_perms(path: str) -> None:
+    """Fix mode/group on pre-existing DB files strictly BEFORE _connect() opens
+    sqlite3 locks. Checks lstat() first so already-correct files are never opened."""
+    gid = _govless_gid()
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    for suffix in _DB_SIDECAR_SUFFIXES:
+        f = path + suffix
+        try:
+            st0 = os.lstat(f)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st0.st_mode) or not stat.S_ISREG(st0.st_mode):
+            continue
+        need_gid = gid is not None and st0.st_gid != gid
+        need_mode = (st0.st_mode & 0o777) != 0o660
+        if not need_gid and not need_mode:
+            continue
+        fd: int | None = None
+        try:
+            fd = os.open(f, open_flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if gid is not None and st.st_gid != gid:
+                try:
+                    os.fchown(fd, -1, gid)
+                except OSError:
+                    pass
+            if (st.st_mode & 0o777) != 0o660:
+                try:
+                    os.fchmod(fd, 0o660)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
 def _maybe_migrate_legacy() -> None:
     """Move /opt/govless/state.db -> /var/lib/govless/state.db if needed (Rule 3a)."""
-    if os.path.exists(DB_PATH):
+    if os.path.exists(DB_PATH) or os.path.islink(DB_PATH):
         return
-    if not os.path.exists(LEGACY_PATH):
+    if not os.path.exists(LEGACY_PATH) or os.path.islink(LEGACY_PATH):
         return
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     try:
@@ -84,11 +216,19 @@ def _maybe_migrate_legacy() -> None:
 
 
 def _connect(path: str = DB_PATH) -> sqlite3.Connection:
+    _reject_symlink_db_files(path)
     conn = sqlite3.connect(path, timeout=5.0, isolation_level=None)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.row_factory = sqlite3.Row
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
     return conn
 
 
@@ -97,21 +237,52 @@ class StateDB:
         _maybe_migrate_legacy()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.path = path
-        # Agent-04 P0 fix: ensure govless group can read state.db so
-        # govless-audit-prune.service (running as user=govless) can VACUUM.
-        try:
-            import grp
-            gid = grp.getgrnam("govless").gr_gid
-            for f in (path, path + "-wal", path + "-shm"):
-                if os.path.exists(f):
-                    try: os.chown(f, -1, gid)
-                    except (PermissionError, OSError): pass
-                    try: os.chmod(f, 0o660)
-                    except (PermissionError, OSError): pass
-        except (KeyError, ImportError):
-            pass  # no govless group — single-user dev environment
+        _ensure_parent_setgid(path)
+        _reject_symlink_db_files(path)
+        _fix_existing_db_perms(path)
         self.conn = _connect(path)
         self._init_schema()
+        self.conn.commit()
+        self._fix_db_perms()
+
+    def _fix_db_perms(self) -> None:
+        # Agent-04 P0 / CTL-02 / U26-SEC-02 / R5-UI-01:
+        # Inspect state.db and sidecars using os.lstat() ONLY — NEVER call
+        # os.open() + os.close() in-process while self.conn is open, because
+        # POSIX fcntl releases ALL advisory locks (including SQLite's WAL DMS
+        # lock) on that inode when any fd in the same PID is closed. Delegate
+        # any needed fchown/fchmod to a short-lived child PID with O_NOFOLLOW.
+        gid = _govless_gid()
+        need_fix: list[str] = []
+        for suffix in _DB_SIDECAR_SUFFIXES:
+            f = self.path + suffix
+            try:
+                st = os.lstat(f)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                continue
+            if (st.st_mode & 0o777) != 0o660 or (gid is not None and st.st_gid != gid):
+                need_fix.append(f)
+        if not need_fix:
+            return
+        try:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    _CHILD_FIX_DB_PERMS_CODE,
+                    str(gid if gid is not None else -1),
+                    *need_fix,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def _init_schema(self) -> None:
         cur = self.conn.cursor()
@@ -193,7 +364,15 @@ class StateDB:
         Token comparison is constant-time.
         """
         import hmac
-        if not hmac.compare_digest(str(submitted_token), str(expected_token)):
+        # R7-D-02: reject lone UTF-16 surrogates before comparing or binding to SQLite.
+        try:
+            submitted_b = str(submitted_token).encode("utf-8")
+            expected_b = str(expected_token).encode("utf-8")
+            tg_str = str(tg_id)
+            tg_str.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        if not hmac.compare_digest(submitted_b, expected_b):
             return False
 
         cur = self.conn.cursor()
@@ -209,11 +388,11 @@ class StateDB:
                 "INSERT INTO admin_claimed(id, claimed_by, claimed_at) VALUES (1, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET claimed_by=excluded.claimed_by, "
                 "claimed_at=excluded.claimed_at",
-                (str(tg_id), int(time.time())),
+                (tg_str, int(time.time())),
             )
             cur.execute(
                 "INSERT OR IGNORE INTO govless_admins(tg_id, invited_by, invited_at) VALUES (?, ?, ?)",
-                (str(tg_id), "self-claim", int(time.time())),
+                (tg_str, "self-claim", int(time.time())),
             )
             cur.execute("COMMIT")
             return True
@@ -225,6 +404,11 @@ class StateDB:
     def admin_claim_first_atomic(self, tg_id):
         """Claim first-admin slot WITHOUT a token (UX simplification).
         Atomic via BEGIN IMMEDIATE — concurrent /start race-safe."""
+        tg_str = str(tg_id)
+        try:
+            tg_str.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
         cur = self.conn.cursor()
         cur.execute("BEGIN IMMEDIATE")
         try:
@@ -237,11 +421,11 @@ class StateDB:
                 return False
             cur.execute(
                 "INSERT OR REPLACE INTO admin_claimed(id, claimed_by, claimed_at) VALUES (1, ?, ?)",
-                (str(tg_id), int(time.time()))
+                (tg_str, int(time.time()))
             )
             cur.execute(
                 "INSERT OR IGNORE INTO govless_admins(tg_id, invited_by, invited_at) VALUES (?, NULL, ?)",
-                (str(tg_id), int(time.time()))
+                (tg_str, int(time.time()))
             )
             cur.execute("COMMIT")
             return True
@@ -249,6 +433,10 @@ class StateDB:
             try: cur.execute("ROLLBACK")
             except Exception: pass
             raise
+
+    def is_admin_claimed(self) -> bool:
+        row = self.conn.execute("SELECT claimed_by FROM admin_claimed WHERE id = 1").fetchone()
+        return bool(row is not None and row["claimed_by"])
 
     def get_admin_ids(self) -> list[str]:
         rows = self.conn.execute(
@@ -274,26 +462,70 @@ class StateDB:
             (token, action, target, expected_string, int(time.time()) + int(ttl)),
         )
 
-    def consume_pending_confirm(self, token: str, submitted: str) -> dict | None:
-        """Single-use consumption with TTL check. Returns row dict on match, else None."""
+    def consume_pending_confirm(
+        self,
+        token: str,
+        submitted: str,
+        *,
+        expected_action: str | None = None,
+        expected_target: str | None = None,
+    ) -> dict | None:
+        """Atomic single-use consumption with TTL and optional action/target checks.
+        Returns row dict on match, else None.
+        """
         import hmac
+
+        # R7-D-02: reject non-strings / lone UTF-16 surrogates BEFORE binding to
+        # SQLite so malformed confirm_token="\ud800" cleanly returns None (412)
+        # instead of raising UnicodeEncodeError (HTTP 500 -32603).
+        if not isinstance(token, str) or not token or not isinstance(submitted, str):
+            return None
+        try:
+            token.encode("utf-8")
+            submitted_b = submitted.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+
         now = int(time.time())
-        # GC expired first
-        self.conn.execute("DELETE FROM pending_confirms WHERE expires_at < ?", (now,))
-        row = self.conn.execute(
-            "SELECT action, target, expected_string, expires_at FROM pending_confirms WHERE token = ?",
-            (token,),
-        ).fetchone()
-        if row is None:
-            return None
-        if row["expires_at"] < now:
-            self.conn.execute("DELETE FROM pending_confirms WHERE token = ?", (token,))
-            return None
-        if not hmac.compare_digest(str(submitted), str(row["expected_string"])):
-            return None
-        # consume
-        self.conn.execute("DELETE FROM pending_confirms WHERE token = ?", (token,))
-        return dict(row)
+        cur = self.conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        try:
+            cur.execute("DELETE FROM pending_confirms WHERE expires_at < ?", (now,))
+            row = cur.execute(
+                "SELECT action, target, expected_string, expires_at FROM pending_confirms WHERE token = ?",
+                (token,),
+            ).fetchone()
+            if row is None:
+                cur.execute("COMMIT")
+                return None
+            if row["expires_at"] < now:
+                cur.execute("DELETE FROM pending_confirms WHERE token = ?", (token,))
+                cur.execute("COMMIT")
+                return None
+            if expected_action is not None and row["action"] != expected_action:
+                cur.execute("COMMIT")
+                return None
+            if expected_target is not None and (row["target"] or "") != (expected_target or ""):
+                cur.execute("COMMIT")
+                return None
+            if not hmac.compare_digest(
+                submitted_b,
+                str(row["expected_string"]).encode("utf-8", "surrogatepass"),
+            ):
+                cur.execute("COMMIT")
+                return None
+            del_cur = cur.execute("DELETE FROM pending_confirms WHERE token = ?", (token,))
+            if del_cur.rowcount != 1:
+                cur.execute("ROLLBACK")
+                return None
+            cur.execute("COMMIT")
+            return dict(row)
+        except Exception:
+            try:
+                cur.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
 
     def close(self) -> None:
         try:
@@ -301,23 +533,58 @@ class StateDB:
         except Exception:
             pass
 
+    @staticmethod
+    def _is_corruption_error(exc: sqlite3.DatabaseError) -> bool:
+        """Return True only for genuine SQLite file corruption, never transient locks (R6-D-02)."""
+        errcode = getattr(exc, "sqlite_errorcode", None)
+        corrupt_codes = (
+            getattr(sqlite3, "SQLITE_CORRUPT", 11),
+            getattr(sqlite3, "SQLITE_NOTADB", 26),
+        )
+        if errcode is not None and (errcode in corrupt_codes or (errcode & 0xFF) in corrupt_codes):
+            return True
+        msg = str(exc).lower()
+        if "malformed" in msg or "not a database" in msg:
+            return True
+        if isinstance(exc, sqlite3.OperationalError):
+            return False
+        return type(exc) is sqlite3.DatabaseError
+
     def reopen(self) -> None:
         self.close()
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        _ensure_parent_setgid(self.path)
         try:
-            import grp
-            gid = grp.getgrnam("govless").gr_gid
-            for f in (self.path, self.path + "-wal", self.path + "-shm"):
-                if os.path.exists(f):
+            _reject_symlink_db_files(self.path)
+            _fix_existing_db_perms(self.path)
+            self.conn = _connect(self.path)
+            self._init_schema()
+            qc = self.conn.execute("PRAGMA quick_check(1)").fetchone()
+            if qc is not None and str(qc[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(f"database disk image is malformed: {qc[0]}")
+            self.conn.commit()
+            self._fix_db_perms()
+        except sqlite3.DatabaseError as exc:
+            if not self._is_corruption_error(exc):
+                raise
+            self.close()
+            ts = int(time.time())
+            quarantine_base = f"{self.path}.corrupt.{ts}"
+            if os.path.exists(quarantine_base):
+                quarantine_base = f"{quarantine_base}.{os.getpid()}"
+            for suffix in _DB_SIDECAR_SUFFIXES:
+                src = self.path + suffix
+                if os.path.exists(src) or os.path.islink(src):
                     try:
-                        os.chown(f, -1, gid)
-                    except (PermissionError, OSError):
-                        pass
-                    try:
-                        os.chmod(f, 0o660)
-                    except (PermissionError, OSError):
-                        pass
-        except (KeyError, ImportError):
-            pass
-        self.conn = _connect(self.path)
-        self._init_schema()
+                        os.replace(src, quarantine_base + suffix)
+                    except OSError:
+                        try:
+                            os.unlink(src)
+                        except OSError:
+                            pass
+            _reject_symlink_db_files(self.path)
+            _fix_existing_db_perms(self.path)
+            self.conn = _connect(self.path)
+            self._init_schema()
+            self.conn.commit()
+            self._fix_db_perms()

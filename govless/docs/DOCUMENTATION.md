@@ -269,7 +269,7 @@ bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/bootstra
 - **Disclaimer**: новый правовой gate (RU — полный РФ-контекст, EN — neutral). Прочитай → `y` → принято навсегда (marker в `/opt/govless/.disclaimer-accepted`)
 - режим: Lite / Pro
 - сколько ключей: 3 (по умолчанию) до 100
-- версия 3X-UI: **NewGen 3.x** (рекомендуется) или **Legacy 2.9.4** (тестировано на release-gate)
+- версия 3X-UI: **3.x** ставится автоматически (выбор Legacy 2.x при новой установке удалён)
 - транспорт: TCP / XHTTP / gRPC
 - (Pro) домен + email (DNS-wait с countdown 30 мин если домен ещё не указывает на VPS) + шаблон сайта (с retry на invalid input)
 
@@ -1857,9 +1857,8 @@ bash phase-a/systemd/install/install_phase_a.sh
 
 | Test | Method |
 |------|--------|
-| Lite × NewGen × {TCP,XHTTP,gRPC} | install on fresh VPS, connect via V2RayNG |
-| Lite × Legacy × {TCP,XHTTP,gRPC} | NewGen → Legacy at install prompt |
-| Pro × {NewGen,Legacy} × {TCP,XHTTP,gRPC} | needs domain + DNS A record |
+| Lite × 3X-UI 3.x × {TCP,XHTTP,gRPC} | install on fresh VPS, connect via INCY / V2RayNG |
+| Pro × 3X-UI 3.x × {TCP,XHTTP,gRPC} | needs domain + DNS A record |
 | Bot first-/start admin claim | clear `admin_claimed`, /start |
 | Concurrent /start race | 2 telegram accounts, simultaneous /start |
 | Typed-confirm delete | bot + WebApp paths |

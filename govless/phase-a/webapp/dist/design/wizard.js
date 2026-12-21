@@ -1,10 +1,10 @@
+/* generated from design/wizard.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
+function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/wizard.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
-function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 // wizard.jsx — Setup wizard W1..W5.
 // One component, parameterized by `step: 1..5`.
 

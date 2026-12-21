@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 import pwd
+import re
 import socket
 import struct
 import time
@@ -51,13 +52,28 @@ def verify_webapp_init_data(
     received_hash = data.pop("hash", None)
     if not received_hash:
         raise AuthError(401, "initData hash missing")
+    if not isinstance(received_hash, str) or not received_hash.isascii():
+        raise AuthError(401, "initData hash mismatch")
 
-    # auth_date freshness check
+    # auth_date freshness check (R5-D-02: strict ASCII bounded digits so Unicode
+    # superscript digits like '\u00b2' or >4300-digit ints never raise ValueError).
     auth_date_raw = data.get("auth_date")
-    if not auth_date_raw or not auth_date_raw.isdigit():
+    if (
+        not auth_date_raw
+        or not auth_date_raw.isascii()
+        or not auth_date_raw.isdigit()
+        or len(auth_date_raw) > 15
+    ):
         raise AuthError(401, "auth_date missing or malformed")
-    auth_date = int(auth_date_raw)
-    if max_age > 0 and (int(time.time()) - auth_date) > int(max_age):
+    try:
+        auth_date = int(auth_date_raw)
+    except ValueError:
+        raise AuthError(401, "auth_date missing or malformed")
+    now = int(time.time())
+    if (auth_date - now) > 300:
+        raise AuthError(401, "initData auth_date is in the future")
+    effective_max_age = int(max_age) if int(max_age) > 0 else 86400
+    if (now - auth_date) > effective_max_age:
         raise AuthError(401, "initData expired (auth_date too old)")
 
     # Build data-check-string per Telegram spec
@@ -66,20 +82,30 @@ def verify_webapp_init_data(
     )
 
     secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    try:
+        dcs_bytes = data_check_string.encode("utf-8")
+    except UnicodeEncodeError:
+        raise AuthError(401, "initData malformed")
     expected_hash = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+        secret_key, dcs_bytes, hashlib.sha256
     ).hexdigest()
 
-    if not hmac.compare_digest(expected_hash, received_hash):
+    if not hmac.compare_digest(
+        str(expected_hash).encode("utf-8"),
+        str(received_hash).encode("utf-8"),
+    ):
         raise AuthError(401, "initData hash mismatch")
 
     # Decode `user` JSON if present
     user = data.get("user")
-    if user:
+    if user is not None:
         try:
-            data["user"] = json.loads(user)
+            parsed_user = json.loads(user)
         except (ValueError, TypeError):
             raise AuthError(401, "initData user payload malformed")
+        if not isinstance(parsed_user, dict):
+            raise AuthError(401, "initData user payload malformed")
+        data["user"] = parsed_user
 
     return data
 
@@ -172,9 +198,9 @@ class BotEnvCache:
 def parse_admin_ids(env: dict[str, str]) -> set[str]:
     raw = env.get("ADMIN_IDS", "")
     out: set[str] = set()
-    for chunk in raw.replace(";", ",").split(","):
+    for chunk in re.split(r"[,\s;]+", str(raw)):
         chunk = chunk.strip().strip('"').strip("'")
-        if chunk.isdigit():
+        if chunk.isascii() and chunk.isdigit():
             out.add(chunk)
     return out
 
@@ -201,7 +227,7 @@ def authenticate_request(
         allowed_users = (
             ("govless", "root", "www-data", "nginx")
             if caller == "webapp"
-            else ("root", "govless")  # caller=local: root (CLI/admin) + govless (bot service acct). Root-only (W-REG-4) locked out the bot which runs as User=govless -> 403 on every RPC. Username allow-list (not gid/group), so arbitrary govless-GROUP peers still rejected.
+            else ("root", "govless")  # caller=local: root (CLI/admin) + govless (bot service acct). www-data/nginx hold only govless-sock (socket-only group, never govless) and must supply HMAC initData via caller=webapp (U26-SEC-01).
         )
         try:
             peer_info = verify_local_peer(peer_sock, allowed_users=allowed_users)
@@ -212,7 +238,7 @@ def authenticate_request(
         tg_id = body.get("tg_id")
         if tg_id is not None:
             tg_id = str(tg_id).strip()
-            if not tg_id.isdigit() or len(tg_id) > 32:
+            if not tg_id.isascii() or not tg_id.isdigit() or len(tg_id) > 32:
                 raise AuthError(401, "local tg_id malformed")
         return {"caller": "local", "tg_id": tg_id, "user": None, "peer": peer_info}
 
@@ -225,9 +251,15 @@ def authenticate_request(
         ttl = int(bot_env.get("WEBAPP_AUTH_TTL", "86400") or 86400)
     except ValueError:
         ttl = 86400
+    if ttl <= 0:
+        ttl = 86400
     payload = verify_webapp_init_data(init_data, bot_token, max_age=ttl)
 
-    user = payload.get("user") or {}
+    user = payload.get("user")
+    if user is None:
+        user = {}
+    if not isinstance(user, dict):
+        raise AuthError(401, "initData user payload malformed")
     tg_id = str(user.get("id")) if user.get("id") is not None else None
     if not tg_id:
         raise AuthError(401, "initData user.id missing")

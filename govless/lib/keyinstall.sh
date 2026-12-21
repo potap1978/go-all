@@ -38,16 +38,20 @@ KI_NGINX_DEFAULT="${GOVLESS_KI_NGINX_DEFAULT:-/etc/nginx/sites-enabled/default}"
 # that file existed fall back to this watch list.
 KI_PKG_WATCH=(nginx certbot jq qrencode sqlite3 socat expect dnsutils git file curl openssl
               python3-venv python3-pip python3-aiohttp)
-# Scratch files of an install in /tmp: client uuids, the 3X-UI install log (it has
-# the panel login and password), certbot output, panel responses, the session
-# cookie, remove_everything's own logs (stand Н-5, Н-13).
+# Scratch files of an install (private runtime dir + legacy /tmp cleanup):
+# client uuids, 3X-UI install log (panel login/password), certbot output,
+# panel responses, session cookie, remove_everything's own logs (stand Н-5, Н-13).
+KI_TMP_NAMES=(govless_clients.json govless_users_map.json govless_payload.json
+              govless_xui_install.log govless_certbot.log govless_cookie.txt
+              govless_login_resp.json govless_api_resp.json
+              govless_remove_failures.log govless_remove_stderr.tmp)
 KI_TMP_FILES=(/tmp/govless_clients.json /tmp/govless_users_map.json /tmp/govless_payload.json
               /tmp/govless_xui_install.log /tmp/govless_certbot.log /tmp/govless_cookie.txt
               /tmp/govless_login_resp.json /tmp/govless_api_resp.json
               /tmp/govless_remove_failures.log /tmp/govless_remove_stderr.tmp)
 # What remove_everything leaves of a key install (stand Н-13): the tmpfiles rule
 # and /run dir of the govless group, the audit-prune helper, the panel log.
-KI_ROLLBACK_EXTRA=(/etc/tmpfiles.d/govless.conf /run/govless /usr/local/bin/govless-audit-prune /var/log/x-ui)
+KI_ROLLBACK_EXTRA=(/etc/tmpfiles.d/govless.conf /run/govless /usr/local/bin/govless-audit-prune /usr/local/bin/govless-xui-sync /var/log/x-ui)
 
 ki_rc_for() {
     case "$1" in
@@ -336,6 +340,11 @@ ki_rollback_do() {
     getent passwd govless >/dev/null 2>&1 && userdel govless >/dev/null 2>&1
     getent group govless >/dev/null 2>&1 && groupdel govless >/dev/null 2>&1
     rm -rf "${KI_ROLLBACK_EXTRA[@]}" 2>/dev/null
+    local _krt="" _kn
+    _krt=$(_gv_runtime_dir 2>/dev/null || true)
+    if [ -n "$_krt" ]; then
+        for _kn in "${KI_TMP_NAMES[@]}"; do rm -f "${_krt}/${_kn}" 2>/dev/null || true; done
+    fi
     rm -f "${KI_TMP_FILES[@]}" 2>/dev/null
     ki_stale_work_rm
     # nginx back to how it was: absent → off (the package stays, W_LEFT);
@@ -444,16 +453,32 @@ ki_w_left() {
 }
 
 # Clients named after task users (K9.1: one exit per users[], same order).
-# api_create_*_inbound read them from /tmp; ki_tmp_cleanup removes them (Н-5).
+# api_create_*_inbound read them from $(_gv_runtime_dir); ki_tmp_cleanup removes them (Н-5).
 ki_make_clients() {
     KI_TMP_MADE=1
-    ki_py clients "$KI_TASK_FILE" "$XUI_TRANSPORT" /tmp/govless_clients.json /tmp/govless_users_map.json
+    local _rt
+    _rt=$(_gv_runtime_dir) || return 1
+    ki_py clients "$KI_TASK_FILE" "$XUI_TRANSPORT" "$KI_WORK/clients.json" "$KI_WORK/users_map.json" || return 1
+    local _ctmp _utmp
+    _ctmp=$(mktemp "${_rt}/.govless_clients.XXXXXX") || return 1
+    _utmp=$(mktemp "${_rt}/.govless_users_map.XXXXXX") || { rm -f "$_ctmp"; return 1; }
+    chmod 600 "$_ctmp" "$_utmp" 2>/dev/null || true
+    if cp "$KI_WORK/clients.json" "$_ctmp" && cp "$KI_WORK/users_map.json" "$_utmp" \
+       && _gv_atomic_replace "$_ctmp" "${_rt}/govless_clients.json" \
+       && _gv_atomic_replace "$_utmp" "${_rt}/govless_users_map.json"; then
+        return 0
+    fi
+    rm -f "$_ctmp" "$_utmp" 2>/dev/null || true
+    return 1
 }
 
 # 3X-UI's default xray template, from its own API (used when none is stored).
 ki_fetch_xray_default() {
+    local _rt
+    _rt=$(_gv_runtime_dir) || return 1
+    local cookie_file="${2:-${_rt}/govless_cookie.txt}"
     _api_cfg "${API_BASE}/panel/api/xray/getDefaultJsonConfig" \
-        | curl -sk -K - -m 20 -b /tmp/govless_cookie.txt -o "$1" 2>/dev/null \
+        | curl -q -sk -K - -m 20 -b "$cookie_file" -o "$1" 2>/dev/null \
         || : > "$1"
 }
 
@@ -461,6 +486,11 @@ ki_fetch_xray_default() {
 # Only ours: on a refusal they may belong to a menu session running alongside.
 ki_tmp_cleanup() {
     [ "${KI_TMP_MADE:-0}" = 1 ] || return 0
+    local _krt="" _kn
+    _krt=$(_gv_runtime_dir 2>/dev/null || true)
+    if [ -n "$_krt" ]; then
+        for _kn in "${KI_TMP_NAMES[@]}"; do rm -f "${_krt}/${_kn}" 2>/dev/null || true; done
+    fi
     rm -f "${KI_TMP_FILES[@]}" 2>/dev/null
 }
 
@@ -516,6 +546,7 @@ ki_install() {
     [ -s "$KI_WORK/port.json" ] && ki_refuse E_PORT_BUSY "$(cat "$KI_WORK/port.json")"
 
     # ── changes start here ──────────────────────────────────────────────
+    _gv_pause_apt_background
     S_IID="$KI_IID"; S_SHA="$KI_TASK_SHA"; S_MODE="$KI_MODE"; S_VERSION="$GOVLESS_VERSION"
     S_REF="$KI_REF"; S_DOMAIN="$KI_DOMAIN"; S_LANG="$KI_LANG"; S_ADDR4="$KI_ADDR4"
     S_NGINX_BEFORE=0; S_NGINX_DEFAULT=0
@@ -630,10 +661,17 @@ ki_install() {
     [ "$(config_get sub_port "")" = "$KI_SUB_PORT" ] || ki_fail panel
     save_credentials
     # The plaintext login now lives in the credentials file (0600) only.
-    rm -f /tmp/govless_xui_install.log 2>/dev/null
+    local _krt=""
+    _krt=$(_gv_runtime_dir 2>/dev/null || true)
+    [ -n "$_krt" ] && rm -f "${_krt}/govless_xui_install.log" 2>/dev/null || true
+    rm -f /tmp/govless_xui_install.log 2>/dev/null || true
     setup_api_base
     if ! { wait_for_api 90 && api_login_with_retry; }; then
-        { recover_panel_login && api_login_with_retry; } || ki_fail panel
+        if [ "${LAST_API_LOGIN_HTTP_CODE:-000}" = "200" ] && ! _xui_2fa_enabled; then
+            { recover_panel_login && { load_credentials 2>/dev/null || true; } && setup_api_base && api_login_with_retry; } || ki_fail panel
+        else
+            ki_fail panel
+        fi
     fi
     # K0 п. 3, stand Н-3: xray API on 127.0.0.1:62789 and no metrics listener
     # (127.0.0.1:11111) — only the ports of K11.1 listen. Applied by the x-ui
@@ -793,7 +831,7 @@ ku_out() {
 # body (client uuid) from a file of the work dir — never in argv.
 ku_post() {
     local p="$1" code; shift
-    code=$(_api_cfg "${API_BASE}${p}" csrf | curl -sk -K - -m 30 -w '%{http_code}' -o "$KI_WORK/u/resp" \
+    code=$(_api_cfg "${API_BASE}${p}" csrf | curl -q -sk -K - -m 30 -w '%{http_code}' -o "$KI_WORK/u/resp" \
         -b "$KI_WORK/u/cookie" -X POST "$@" 2>/dev/null)
     [ "$code" = 404 ] && return 2
     [ "$code" = 200 ] && grep -Eq '"success": ?true' "$KI_WORK/u/resp"
@@ -821,9 +859,17 @@ ki_user() {
     load_language "${KI_LANG:-en}"
     extract_credentials /dev/null
     setup_api_base
-    api_login_with_retry "$KI_WORK/u/cookie" 2 || ku_out CHECK '{}' panel
-    rm -f /tmp/govless_login_resp.json
+    if declare -F _xui_2fa_enabled >/dev/null 2>&1 && _xui_2fa_enabled; then
+        log_error "key-user: 2FA is enabled on 3X-UI panel — automated login refused"
+        ku_out E_INSTALL_FAILED '{"product":"govless","step":"panel","reason":"2fa_enabled"}' panel
+    fi
+    GOVLESS_LOGIN_RESP_FILE="$KI_WORK/u/login_resp.json" api_login_with_retry "$KI_WORK/u/cookie" 2 || ku_out CHECK '{}' panel
     if [ "$KU_KIND" = add ]; then
+        if [ -f "$KI_WORK/u/pre-del.list" ]; then
+            while read -r em; do
+                [ -n "$em" ] && ku_post "/panel/api/clients/del/$em"
+            done < "$KI_WORK/u/pre-del.list"
+        fi
         while [ "$i" -lt "$KU_N" ]; do
             ku_post /panel/api/clients/add -H 'Content-Type: application/json' \
                 --data-binary "@$KI_WORK/u/add-$i.json"
@@ -836,10 +882,10 @@ ki_user() {
         while read -r em ib id; do
             ku_post "/panel/api/clients/del/$em"
             r=$?
-            [ "$r" = 2 ] && [ "$id" != - ] && ku_post "/panel/api/inbounds/$ib/delClient/$id"
+            [ "$r" = 2 ] && [ "${ib:-0}" -gt 0 ] 2>/dev/null && [ "$id" != - ] && ku_post "/panel/api/inbounds/$ib/delClient/$id"
         done < "$KI_WORK/u/del.list"
     fi
-    rm -f "$KI_WORK/u"/add-* "$KI_WORK/u/del.list" "$KI_WORK/u/resp"
+    rm -f "$KI_WORK/u"/add-* "$KI_WORK/u/pre-del.list" "$KI_WORK/u/del.list" "$KI_WORK/u/resp" "$KI_WORK/u/login_resp.json"
     ku_out CHECK '{}' "$step"
 }
 

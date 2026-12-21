@@ -64,12 +64,20 @@ check "xuilogin: system libcrypt — bcrypt \$2b\$10\$ (Linux) or a clean refusa
 
 t_xl_bad() {
     mkxdb "$T/x-bad.db" admin
-    ! printf 'u4\npass with space\n\n' | $PY xuilogin "$T/x-bad.db" >/dev/null 2>&1 \
+    ! printf 'u4\nbad\tpass\n\n' | $PY xuilogin "$T/x-bad.db" >/dev/null 2>&1 \
+        && ! printf 'u4\nbad\rpass\n\n' | $PY xuilogin "$T/x-bad.db" >/dev/null 2>&1 \
         && ! printf '\n\n\n' | $PY xuilogin "$T/x-bad.db" >/dev/null 2>&1 \
         && ! printf 'u4\np4\n../etc\n' | $PY xuilogin "$T/x-bad.db" >/dev/null 2>&1 \
         && [ "$(xq "$T/x-bad.db" "select username||password from users where id=1")" = adminadmin ]
 }
 check "xuilogin: bad login/password/path refused, database untouched" t_xl_bad
+
+t_xl_utf8_space() {
+    mkxdb "$T/x-utf8.db" admin
+    printf 'u 4\nпривет мир 🔑\n\n' | $PY xuilogin "$T/x-utf8.db" >/dev/null 2>&1 || return 1
+    [ "$(xq "$T/x-utf8.db" "select username||'|'||password from users where id=1")" = 'u 4|привет мир 🔑' ]
+}
+check "xuilogin: spaces and UTF-8 accepted in username and password (R4-XE-14)" t_xl_utf8_space
 
 t_b64() {        # bcrypt base64 of the salt: canonical salts survive decode → encode
     python3 -I - <<'PYEOF'
@@ -121,7 +129,7 @@ t_cfgset() {
     printf '{"mode":"lite","port":443}\n' > "$T/cfg.json"
     printf 'aB3_-xyz\n' | $PY cfgset "$T/cfg.json" reality_private_key >/dev/null 2>&1 || return 1
     [ "$(jq -c . "$T/cfg.json")" = '{"mode":"lite","port":443,"reality_private_key":"aB3_-xyz"}' ] \
-        && [ "$(stat -f %Lp "$T/cfg.json" 2>/dev/null || stat -c %a "$T/cfg.json")" = 600 ] \
+        && [ "$(stat -c %a "$T/cfg.json" 2>/dev/null || stat -f %Lp "$T/cfg.json")" = 600 ] \
         && ! printf 'bad value"\n' | $PY cfgset "$T/cfg.json" reality_private_key >/dev/null 2>&1 \
         && ! printf 'x\n' | $PY cfgset "$T/cfg.json" 'Bad-Key' >/dev/null 2>&1 \
         && [ "$(jq -r .reality_private_key "$T/cfg.json")" = aB3_-xyz ]
@@ -193,13 +201,15 @@ check "install by key: install_3xui / recover_panel_login / config write keep se
 # ── Н-11: nothing from PyPI on a key install ─────────────────────────────
 t_pypi() {
     local f=phase-a/systemd/install/install_phase_a.sh g0 g1 ctl
-    g0=$(grep -n '^if \[ "\$CTL_ONLY" != "1" \]; then$' "$f" | cut -d: -f1)
-    g1=$(grep -n '^fi   # CTL_ONLY: no venv' "$f" | cut -d: -f1)
-    [ -n "$g0" ] && [ -n "$g1" ] || return 1
+    g1=$(grep -n '^fi   # CTL_ONLY: no venv' "$f" | head -n 1 | cut -d: -f1)
+    [ -n "$g1" ] || return 1
+    g0=$(awk -v b="$g1" 'NR<b && /^if \[ "\$CTL_ONLY" != "1" \]; then$/{a=NR} END{print a}' "$f")
+    [ -n "$g0" ] || return 1
     # every pip / venv creation is inside the non-key branch
     ! awk -v a="$g0" -v b="$g1" 'NR<a || NR>b' "$f" | grep -Eq 'pip install|-m venv|requirements\.txt' || return 1
     ctl=$(awk '/^if \[ "\$CTL_ONLY" = "1" \]; then$/{f=1} f&&/^else$/{exit} f' "$f")
-    printf '%s\n' "$ctl" | grep -q 'install -y -qq python3-aiohttp' \
+    printf '%s\n' "$ctl" | grep -Eq '(install -y -qq|_phasea_apt_install) python3-aiohttp' \
+        && grep -q 'apt-get -o DPkg::Lock::Timeout=300 install -y -qq "\$@"' "$f" \
         && ! printf '%s\n' "$ctl" | grep -Eq 'pip install|python3-pip|-m venv'
 }
 check "Н-11: key install takes aiohttp from apt; pip/venv/bot requirements only on menu installs" t_pypi

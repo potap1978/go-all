@@ -1,5 +1,4 @@
 /* generated from app.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
-function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
@@ -26,6 +25,70 @@ const {
   useRef
 } = React;
 
+/* ─────────── Bundled theme tokens (L5 Pastel Mint / D2 Midnight Slate) ─────────── */
+const DEFAULT_TOKENS = {
+  L5: {
+    id: "L5",
+    isDark: false,
+    bg: "#dfeee3",
+    bgSoft: "#eaf2ed",
+    card: "#ffffff",
+    card2: "#f7f6f2",
+    border: "#e6efea",
+    hair: "#eaf2ed",
+    ink: "#1c2820",
+    ink2: "#3b524a",
+    ink3: "#5b7568",
+    accent: "#3e8c5e",
+    accent2: "#2c6045",
+    accentSoft: "#e1efe4",
+    warn: "#b86a08",
+    warnSoft: "rgba(255,180,0,0.16)",
+    danger: "#b3322f",
+    dangerSoft: "rgba(232,90,90,0.12)",
+    switchOff: "#cfd9d3",
+    shadow: "0 6px 24px rgba(33,72,52,0.05)",
+    chromeBg: "#fbf9f2",
+    font: '"IBM Plex Sans", "Inter", system-ui, sans-serif',
+    mono: '"IBM Plex Mono", monospace',
+    focusRing: "rgba(62,140,94,0.35)",
+    avatarRadius: "50%",
+    primaryInk: "#ffffff"
+  },
+  D2: {
+    id: "D2",
+    isDark: true,
+    bg: "#13161f",
+    bgSoft: "#191c27",
+    card: "#1b2030",
+    card2: "#1f243a",
+    border: "#232838",
+    hair: "#22273a",
+    ink: "#e8e7e2",
+    ink2: "#b9bccb",
+    ink3: "#7d8294",
+    accent: "#6ee0a6",
+    accent2: "#86e3b0",
+    accentSoft: "rgba(110,224,166,0.10)",
+    warn: "#e6b066",
+    warnSoft: "rgba(230,176,102,0.10)",
+    danger: "#e87a7a",
+    dangerSoft: "rgba(232,122,122,0.10)",
+    switchOff: "#2a3046",
+    shadow: "none",
+    chromeBg: "#191c27",
+    font: '"Manrope", "IBM Plex Sans", sans-serif',
+    mono: '"IBM Plex Mono", monospace',
+    focusRing: "rgba(110,224,166,0.35)",
+    avatarRadius: "12px",
+    primaryInk: "#0c1322"
+  }
+};
+if (typeof window !== "undefined") {
+  window.TOKENS = window.TOKENS || DEFAULT_TOKENS;
+  window.getTokens = window.getTokens || (t => window.TOKENS[t] || window.TOKENS.D2);
+}
+
 /* ─────────── Real-data feed: mutate window.CONTENT before mount ─────────── */
 window.CONTENT = window.CONTENT || {
   appName: "goVLESS",
@@ -46,7 +109,7 @@ const TG = window.Telegram && window.Telegram.WebApp;
 if (TG) {
   TG.ready();
   TG.expand();
-  TG.enableClosingConfirmation();
+  if (typeof TG.enableClosingConfirmation === "function") TG.enableClosingConfirmation();
 }
 // Best-effort light haptic on primary actions; no-op when TG/Haptics absent.
 function haptic() {
@@ -64,8 +127,23 @@ const TG_LANG = (() => {
   return TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.language_code === "en" ? "en" : "ru";
 })();
 const LONG_RPC_METHODS = new Set(["backup.create", "backup.restore", "repair.run", "panel.creds_rotate", "cert.force_renew"]);
+const RESTARTING_RPC_METHODS = new Set(["tls.set", "panel.access_set", "panel.creds_rotate", "cert.force_renew", "repair.run", "backup.restore", "inbound.toggle", "system.restart"]);
+const READ_ONLY_RPC_METHODS = new Set(["system.status", "client.list", "client.qr", "client.sub_url", "inbound.list", "panel.access_get", "audit.tail", "admin.list", "tunnel.url_get", "backup.list", "notifications.get", "site.template_status", "site.template_categories", "site.template_list", "site.template_get", "site.template_random", "site.template_job", "tls.get"]);
+let lastRestartRpcAt = 0;
 let rpcSeq = 0;
-async function rpc(method, params) {
+function sleepMs(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+function isAuthError(e) {
+  return !!(e && (e.code === 401 || e.code === 403));
+}
+function isTransientError(e) {
+  if (!e) return false;
+  if (e.code === 429 || e.code === 502 || e.code === 503 || e.code === 504) return true;
+  if (e.isNetworkError || e.code == null) return true;
+  return false;
+}
+async function rpcOnce(method, params) {
   rpcSeq += 1;
   const body = {
     jsonrpc: "2.0",
@@ -113,12 +191,35 @@ async function rpc(method, params) {
       te.code = 504;
       throw te;
     }
+    if (e && e.code == null) e.isNetworkError = true;
     throw e;
   } finally {
     clearTimeout(timer);
   }
 }
-const T_GET = theme => window.TOKENS && window.TOKENS[theme] || window.getTokens && window.getTokens(theme);
+async function rpc(method, params, opts) {
+  const canRetry = READ_ONLY_RPC_METHODS.has(method) && (opts && opts.retryOnTransient || Date.now() - lastRestartRpcAt < 10000);
+  const maxAttempts = canRetry ? 4 : 1;
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await rpcOnce(method, params);
+      if (RESTARTING_RPC_METHODS.has(method) || res && typeof res === "object" && res.restarting) {
+        lastRestartRpcAt = Date.now();
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      if (attempt + 1 < maxAttempts && !isAuthError(e) && isTransientError(e)) {
+        await sleepMs(1200);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+const T_GET = theme => window.TOKENS && window.TOKENS[theme] || DEFAULT_TOKENS[theme] || DEFAULT_TOKENS.D2;
 const STR = {
   ru: {
     site_changed_sub: "Шаблон сайта-маскировки заменён",
@@ -276,7 +377,7 @@ const STR = {
     already_acc: "Уже принято",
     btn_decline: "Не согласен",
     btn_accept: "Согласен · продолжить",
-    name_rules32: "Имя: латиница/цифры/-_., до 32",
+    name_rules32: "Имя: латиница/цифры/-_.@+, до 32",
     client_created: "Клиент создан",
     new_client: "Новый клиент",
     name: "Имя",
@@ -288,7 +389,7 @@ const STR = {
     client_name: "имя клиента",
     limit_gb2: "Лимит трафика (ГБ, 0 или пусто = ∞)",
     expiry_empty: "Срок действия (пусто = ∞)",
-    name_rules: "Имя: латиница/цифры/-_.",
+    name_rules: "Имя: латиница/цифры/-_.@+",
     confirm_big: "Подтвердите крупное изменение",
     expiry: "Срок действия",
     saving: "Сохраняю…",
@@ -305,7 +406,12 @@ const STR = {
     limit_hit: "Достигнут лимит трафика",
     quota_used: "клиент израсходовал свою квоту",
     mode_switched: "Переключён режим",
+    mode_switch: "Переключён режим",
     daemon_restart: "Перезапуск демона",
+    daemons: "Перезапуск демона",
+    restart_all: "⟲ Перезапустить всё",
+    panel_ssh_only_btn: "🔒 Только по SSH",
+    panel_public_btn: "🌐 Открыть публично",
     creds_updated: "Креды обновлены",
     rotate_creds_q: "Ротировать креды панели?",
     rotate_wip: "Ротация кредов: в разработке",
@@ -329,7 +435,7 @@ const STR = {
     rotate_creds_btn: "Ротировать креды",
     inbound_not_found: "Inbound не найден",
     time_locale: "ru-RU",
-    repair_warn: "Запускаю восстановление…",
+    repair_warn: "Восстановление завершено с предупреждениями",
     screen_in_dev: "Экран «{name}» в разработке",
     design_note2: "Дизайн готов в /design/, RPC-wiring запланирован в Batch 3.",
     retry_in: "Повторная попытка через",
@@ -367,7 +473,39 @@ const STR = {
     created_fmt: "Создан: {n} ({s})",
     expiry_until: "до",
     count_active: "активных",
-    disable_inbound_fmt: "Отключить inbound {id}? Активные сессии разорвутся."
+    disable_inbound_fmt: "Отключить inbound {id}? Активные сессии разорвутся.",
+    tls_title: "Режим TLS (Pro)",
+    tls_current: "Активный режим",
+    tls_pro_only: "Переключение версии TLS доступно только в режиме Pro (свой домен + сертификат). В режиме Lite протокол Reality всегда работает поверх TLS 1.3.",
+    tls_12_13_title: "TLS 1.2–1.3 + Vision (по умолчанию)",
+    tls_12_13_desc: "Максимум маскировки и скорости из коробки (min 1.2 · max 1.3 · XTLS Vision на TCP).",
+    tls_12_title: "Только TLS 1.2 (при обрывах у провайдера)",
+    tls_12_desc: "Ставит min 1.2 · max 1.2 и аккуратно убирает Vision на TCP (и возвращает при переключении назад).",
+    tls_13_title: "Только TLS 1.3 + Vision",
+    tls_13_desc: "Строго TLS 1.3 (min 1.3 · max 1.3 · XTLS Vision на TCP).",
+    tls_sub_hint: "У пользователей по подписке конфиг обновляется одной кнопкой «Обновить подписку» в приложении. Прямые ключи vless:// при смене Vision можно скопировать заново в разделе «Клиенты».",
+    tls_switched_fmt: "Режим TLS переключён: {v}",
+    tls_vision_on: "Vision включён",
+    tls_vision_off: "Без Vision",
+    tls_active_badge: "Выбрано",
+    bad_limit_gb: "Лимит трафика должен быть от 0 до 1048576 ГБ",
+    bad_expiry_date: "Укажите корректную дату (до 9999-12-31)",
+    past_expiry_date: "Дата истечения не может быть в прошлом",
+    expiry_after_use_fmt: "{d} дн. после 1-го подключения",
+    expiry_hours_after_use_fmt: "{h} ч. после 1-го подключения",
+    rel_expiry_warn_fmt: "Сейчас задан относительный срок: {v}. Если оставить поле пустым и сохранить, срок сбросится в безлимит (∞).",
+    access_denied: "Нет доступа администратора",
+    access_denied_hint: "Этот Telegram-аккаунт не добавлен в список администраторов. Попросите администратора выполнить /invite с вашим ID.",
+    rate_limited: "Слишком много запросов",
+    terms_declined_title: "Условия не приняты",
+    review_terms: "Вернуться к условиям",
+    network: "Сеть",
+    security: "Шифрование",
+    public_key: "Публичный ключ",
+    sni_dest: "SNI · Назначение",
+    short_ids: "Short IDs",
+    empty_val: "(пусто)",
+    copy_failed: "Не удалось скопировать"
   },
   en: {
     site_changed_sub: "The cover-site template was replaced",
@@ -418,7 +556,7 @@ const STR = {
     rotate_creds_btn: "Rotate credentials",
     inbound_not_found: "Inbound not found",
     time_locale: "en-US",
-    repair_warn: "Running repair…",
+    repair_warn: "Repair finished with warnings",
     tunnel_changed: "Tunnel changed",
     cf_new_addr: "New Cloudflare address",
     lite_pro_done: "Lite/Pro switch complete",
@@ -578,7 +716,7 @@ const STR = {
     already_acc: "Already accepted",
     btn_decline: "Decline",
     btn_accept: "Accept · continue",
-    name_rules32: "Name: latin/digits/-_., up to 32",
+    name_rules32: "Name: latin/digits/-_.@+, up to 32",
     client_created: "Client created",
     new_client: "New client",
     name: "Name",
@@ -590,7 +728,7 @@ const STR = {
     client_name: "client name",
     limit_gb2: "Traffic limit (GB, 0 or empty = inf)",
     expiry_empty: "Expiry (empty = inf)",
-    name_rules: "Name: latin/digits/-_.",
+    name_rules: "Name: latin/digits/-_.@+",
     confirm_big: "Confirm large change",
     expiry: "Expiry",
     saving: "Saving…",
@@ -607,7 +745,12 @@ const STR = {
     limit_hit: "Traffic limit reached",
     quota_used: "client used up its quota",
     mode_switched: "Mode switched",
+    mode_switch: "Mode switched",
     daemon_restart: "Daemon restart",
+    daemons: "Daemon restart",
+    restart_all: "⟲ Restart all",
+    panel_ssh_only_btn: "🔒 Switch to SSH-only",
+    panel_public_btn: "🌐 Switch to Public",
     creds_updated: "Credentials updated",
     rotate_creds_q: "Rotate panel credentials?",
     rotate_wip: "Credential rotation: in development",
@@ -616,14 +759,46 @@ const STR = {
     public: "Public",
     rotating: "Rotating…",
     keys_tile: "Keys",
-    lang_section: "Interface language"
+    lang_section: "Interface language",
+    tls_title: "TLS mode (Pro)",
+    tls_current: "Active mode",
+    tls_pro_only: "TLS version switching is available in Pro mode only (own domain + TLS certificate). In Lite mode, Reality requires TLS 1.3 by protocol design.",
+    tls_12_13_title: "TLS 1.2–1.3 + Vision (default)",
+    tls_12_13_desc: "Maximum stealth and speed out of the box (min 1.2 · max 1.3 · XTLS Vision on TCP).",
+    tls_12_title: "TLS 1.2 only (for ISP TLS 1.3 drops)",
+    tls_12_desc: "Sets min 1.2 · max 1.2 and cleanly removes TCP Vision (restored automatically when switched back).",
+    tls_13_title: "TLS 1.3 only + Vision",
+    tls_13_desc: "Strict TLS 1.3 only (min 1.3 · max 1.3 · XTLS Vision on TCP).",
+    tls_sub_hint: "Subscription users get the updated config in one tap (“Update subscription” in their app). Re-copy direct vless:// links in Clients if Vision changed.",
+    tls_switched_fmt: "TLS mode switched: {v}",
+    tls_vision_on: "Vision active",
+    tls_vision_off: "Vision off",
+    tls_active_badge: "Active",
+    bad_limit_gb: "Traffic limit must be between 0 and 1048576 GB",
+    bad_expiry_date: "Enter a valid expiry date (up to 9999-12-31)",
+    past_expiry_date: "Expiry date cannot be in the past",
+    expiry_after_use_fmt: "{d}d after first use",
+    expiry_hours_after_use_fmt: "{h}h after first use",
+    rel_expiry_warn_fmt: "Current relative timer: {v}. Saving with an empty date will clear it to unlimited (∞).",
+    access_denied: "Admin access required",
+    access_denied_hint: "This Telegram account is not in the admin list. Ask an existing admin to run /invite with your ID.",
+    rate_limited: "Too many requests",
+    terms_declined_title: "Terms declined",
+    review_terms: "Review terms",
+    network: "Network",
+    security: "Security",
+    public_key: "Public key",
+    sni_dest: "SNI · dest",
+    short_ids: "Short IDs",
+    empty_val: "(empty)",
+    copy_failed: "Copy failed"
   }
 };
 
 /* ─────────── theme hook ─────────── */
 function useTheme() {
   const lsKey = "gov_" + USER_ID + "_theme";
-  const tgScheme = TG && TG.colorScheme || "dark";
+  const [tgScheme, setTgScheme] = useState(() => TG && TG.colorScheme || "dark");
   const [pref, setPref] = useState(() => {
     try {
       return localStorage.getItem(lsKey) || "system";
@@ -638,6 +813,16 @@ function useTheme() {
       localStorage.setItem(lsKey, pref);
     } catch (e) {}
   }, [pref]);
+  useEffect(() => {
+    if (!TG || !TG.onEvent) return;
+    const onThemeChanged = () => setTgScheme(TG && TG.colorScheme || "dark");
+    TG.onEvent("themeChanged", onThemeChanged);
+    return () => {
+      try {
+        TG.offEvent("themeChanged", onThemeChanged);
+      } catch (e) {}
+    };
+  }, []);
   const cycle = () => setPref(p => p === "system" ? "light" : p === "light" ? "dark" : "system");
   return {
     pref,
@@ -710,46 +895,340 @@ function ToastHost() {
   }, t.msg)));
 }
 
-/* ─────────── modal bus ─────────── */
+/* ─────────── modal bus (stack + hashchange auto-dismiss) ─────────── */
+let _modalIdSeq = 0;
+const MODAL_INTERACTIVE_SEL = 'button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])';
+function _isUsableOpener(el) {
+  if (!el || typeof el.focus !== "function") return false;
+  if (typeof document !== "undefined" && (el === document.body || el === document.documentElement)) return false;
+  const tag = String(el.tagName || el.tag || "").toUpperCase();
+  if (tag === "BODY" || tag === "HTML") return false;
+  if (el.isConnected === false) return false;
+  return true;
+}
+function _isDisabledEl(el) {
+  return Boolean(el && (el.disabled || typeof el.hasAttribute === "function" && el.hasAttribute("disabled")));
+}
 const ModalBus = {
-  set: null
+  stack: [],
+  set: null,
+  onDismiss: null,
+  opener: null,
+  lastFocus: null,
+  listeners: new Set(),
+  _sync() {
+    const top = ModalBus.stack.length ? ModalBus.stack[ModalBus.stack.length - 1] : null;
+    ModalBus.onDismiss = top ? top.onDismiss : null;
+    if (ModalBus.set) ModalBus.set([...ModalBus.stack]);
+    ModalBus.listeners.forEach(cb => {
+      try {
+        cb(ModalBus.stack.length);
+      } catch (e) {}
+    });
+  }
 };
+const openModal = (n, onDismiss = null) => {
+  // R6-UI-02 / R6-LIVE-01: capture opener synchronously BEFORE React commits modal autoFocus inputs.
+  // If an async 412-gated trigger disabled itself and Chromium blurred it to BODY, fall back to ModalBus.lastFocus.
+  if (ModalBus.stack.length === 0) {
+    const active = typeof document !== "undefined" && document.activeElement ? document.activeElement : null;
+    if (_isUsableOpener(active)) {
+      ModalBus.opener = active;
+    } else if (_isUsableOpener(ModalBus.lastFocus)) {
+      ModalBus.opener = ModalBus.lastFocus;
+    } else {
+      ModalBus.opener = active;
+    }
+  }
+  ModalBus.stack.push({
+    id: ++_modalIdSeq,
+    node: n,
+    onDismiss: onDismiss || null
+  });
+  ModalBus._sync();
+};
+const closeModal = () => {
+  if (ModalBus.stack.length) ModalBus.stack.pop();
+  ModalBus._sync();
+};
+const dismissTopModal = () => {
+  if (!ModalBus.stack.length) return;
+  const entry = ModalBus.stack.pop();
+  ModalBus._sync();
+  if (entry && entry.onDismiss) {
+    try {
+      entry.onDismiss();
+    } catch (e) {}
+  }
+};
+const dismissAllModals = () => {
+  if (!ModalBus.stack.length) return;
+  const popped = ModalBus.stack.splice(0, ModalBus.stack.length).reverse();
+  ModalBus._sync();
+  for (const entry of popped) {
+    if (entry && entry.onDismiss) {
+      try {
+        entry.onDismiss();
+      } catch (e) {}
+    }
+  }
+};
+const MODAL_FOCUSABLE_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function _modalFocusableNodes(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(container.querySelectorAll(MODAL_FOCUSABLE_SEL)).filter(el => el && !el.disabled && el.getAttribute && el.getAttribute("aria-hidden") !== "true");
+}
 function ModalHost() {
-  const [node, setNode] = useState(null);
+  const [stack, setStack] = useState(() => [...ModalBus.stack]);
+  const topDialogRef = useRef(null);
+  const prevFocusRef = useRef(null);
+  const topId = stack && stack.length > 0 ? stack[stack.length - 1].id : 0;
   useEffect(() => {
-    ModalBus.set = setNode;
+    ModalBus.set = setStack;
+    const onHash = () => {
+      ModalBus.lastFocus = null;
+      dismissAllModals();
+    };
+    // R6-LIVE-01: track last focused/clicked non-modal interactive element in capture phase
+    // before React click handlers can set disabled={true} during async 412 handshakes.
+    const onDocInteract = e => {
+      if (ModalBus.stack.length > 0) return;
+      const raw = e && e.target;
+      if (!raw) return;
+      if (typeof raw.closest === "function") {
+        if (raw.closest('[role="dialog"]')) return;
+        const interactive = raw.closest(MODAL_INTERACTIVE_SEL);
+        if (_isUsableOpener(interactive)) ModalBus.lastFocus = interactive;
+      } else if (_isUsableOpener(raw)) {
+        ModalBus.lastFocus = raw;
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    const docTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
+    if (docTarget) {
+      docTarget.addEventListener("focusin", onDocInteract, true);
+      docTarget.addEventListener("click", onDocInteract, true);
+    }
     return () => {
+      window.removeEventListener("hashchange", onHash);
+      if (docTarget && typeof docTarget.removeEventListener === "function") {
+        docTarget.removeEventListener("focusin", onDocInteract, true);
+        docTarget.removeEventListener("click", onDocInteract, true);
+      }
       ModalBus.set = null;
     };
   }, []);
-  if (!node) return null;
-  return /*#__PURE__*/React.createElement("div", {
-    onClick: e => {
-      if (e.target === e.currentTarget) setNode(null);
-    },
-    style: {
-      position: "fixed",
-      inset: 0,
-      zIndex: 200,
-      background: "rgba(0,0,0,0.78)",
-      backdropFilter: "blur(6px)",
-      WebkitBackdropFilter: "blur(6px)",
-      display: "flex",
-      alignItems: "flex-end",
-      justifyContent: "center",
-      padding: 12,
-      animation: "fadein 180ms ease-out"
+  useEffect(() => {
+    if (!topId) {
+      const prev = prevFocusRef.current || ModalBus.opener;
+      prevFocusRef.current = null;
+      ModalBus.opener = null;
+      if (!prev || typeof prev.focus !== "function" || prev.isConnected === false) return;
+      if (!_isDisabledEl(prev)) {
+        try {
+          prev.focus();
+        } catch (e) {}
+        return;
+      }
+      // R6-LIVE-01: opener button is still disabled while caller's `finally { setBusy(false) }`
+      // re-renders; retry across microtask/frame boundaries until re-enabled.
+      let cancelled = false;
+      let timerId = null;
+      let rafId = null;
+      let attempts = 0;
+      const maxAttempts = 12;
+      const retry = () => {
+        timerId = null;
+        rafId = null;
+        if (cancelled || ModalBus.stack.length > 0 || prev.isConnected === false) return;
+        const cur = typeof document !== "undefined" ? document.activeElement : null;
+        if (cur && cur !== prev && _isUsableOpener(cur)) return;
+        if (!_isDisabledEl(prev)) {
+          try {
+            prev.focus();
+          } catch (e) {}
+          return;
+        }
+        if (++attempts >= maxAttempts) return;
+        if (attempts <= 3 && typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(retry);
+        } else {
+          timerId = setTimeout(retry, 25);
+        }
+      };
+      timerId = setTimeout(retry, 0);
+      return () => {
+        cancelled = true;
+        if (timerId != null) clearTimeout(timerId);
+        if (rafId != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      };
     }
-  }, node);
+    if (!prevFocusRef.current) {
+      if (ModalBus.opener) {
+        prevFocusRef.current = ModalBus.opener;
+      } else {
+        const active = typeof document !== "undefined" && document.activeElement ? document.activeElement : null;
+        prevFocusRef.current = _isUsableOpener(active) ? active : _isUsableOpener(ModalBus.lastFocus) ? ModalBus.lastFocus : active;
+      }
+    }
+    const container = topDialogRef.current;
+    if (container) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const inside = active && typeof container.contains === "function" && container.contains(active);
+      if (!inside) {
+        const nodes = _modalFocusableNodes(container);
+        const target = nodes[0] || container;
+        if (target && typeof target.focus === "function") {
+          try {
+            target.focus();
+          } catch (e) {}
+        }
+      }
+    }
+    const onKeyDown = e => {
+      if (!e) return;
+      if (e.key === "Escape") {
+        if (e.preventDefault) e.preventDefault();
+        dismissTopModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        const dlg = topDialogRef.current;
+        if (!dlg) return;
+        const nodes = _modalFocusableNodes(dlg);
+        if (nodes.length === 0) {
+          if (e.preventDefault) e.preventDefault();
+          if (typeof dlg.focus === "function") {
+            try {
+              dlg.focus();
+            } catch (_e) {}
+          }
+          return;
+        }
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        const inside = active && typeof dlg.contains === "function" && dlg.contains(active);
+        if (!inside) {
+          if (e.preventDefault) e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey) {
+          if (active === first || active === dlg) {
+            if (e.preventDefault) e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          if (e.preventDefault) e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [topId]);
+  if (!stack || stack.length === 0) return null;
+  return /*#__PURE__*/React.createElement(React.Fragment, null, stack.map((entry, idx) => {
+    const isTop = idx === stack.length - 1;
+    return /*#__PURE__*/React.createElement("div", {
+      key: entry.id,
+      ref: isTop ? topDialogRef : undefined,
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-hidden": !isTop || undefined,
+      tabIndex: -1,
+      onClick: e => {
+        if (isTop && e.target === e.currentTarget) dismissTopModal();
+      },
+      style: {
+        position: "fixed",
+        inset: 0,
+        zIndex: 200 + idx,
+        background: isTop ? "rgba(0,0,0,0.78)" : "rgba(0,0,0,0.35)",
+        backdropFilter: isTop ? "blur(6px)" : "none",
+        WebkitBackdropFilter: isTop ? "blur(6px)" : "none",
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: "center",
+        padding: 12,
+        animation: "fadein 180ms ease-out"
+      }
+    }, entry.node);
+  }));
 }
-const openModal = n => ModalBus.set && ModalBus.set(n);
-const closeModal = () => ModalBus.set && ModalBus.set(null);
 
 /* ─────────── helpers ─────────── */
+function stripAnsi(s) {
+  return s == null ? "" : String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+function ruPlural(n, one, few, many) {
+  const a = Math.abs(Math.floor(Number(n) || 0)) % 100;
+  const b = a % 10;
+  if (a >= 11 && a <= 19) return many;
+  if (b === 1) return one;
+  if (b >= 2 && b <= 4) return few;
+  return many;
+}
+function fmtRuCount(n, one, few, many, enOne, enMany) {
+  if (TG_LANG === "ru") return `${n} ${ruPlural(n, one, few, many)}`;
+  return `${n} ${Math.abs(Number(n)) === 1 ? enOne : enMany}`;
+}
+function goBackOrHome(navigate) {
+  try {
+    if (window.history && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+  } catch (e) {}
+  navigate("#/");
+}
+function askConfirm(msg) {
+  return new Promise(res => {
+    try {
+      if (TG && TG.showConfirm) {
+        TG.showConfirm(msg, ok => res(Boolean(ok)));
+        return;
+      }
+    } catch (e) {}
+    try {
+      res(Boolean(window.confirm(msg)));
+    } catch (e) {
+      res(false);
+    }
+  });
+}
+async function copyText(txt, L) {
+  haptic();
+  const s = txt == null ? "" : String(txt);
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(s);
+      toast(L.copied, "ok");
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = s;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand && document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) {
+      toast(L.copied, "ok");
+      return true;
+    }
+  } catch (e) {}
+  toast(L.err + (L.copy_failed || "copy failed"), "err");
+  return false;
+}
 function formatBytes(n) {
   if (!n) return "0 B";
-  // 1024-based units are KiB/MiB/GiB — подписывать их как KB/GB значит
-  // расходиться с числом на 2,4 % на гигабайте и на 10 % на терабайте (QA BUG-35).
+  // 1024-based units are KiB/MiB/GiB — labeling them KB/GB diverges from IEC values.
   const u = ["B", "KiB", "MiB", "GiB", "TiB"];
   let v = n,
     i = 0;
@@ -759,8 +1238,87 @@ function formatBytes(n) {
   }
   return v.toFixed(v < 10 ? 2 : 1) + " " + u[i];
 }
+function formatLimitGbPrefill(bytes) {
+  if (!bytes || bytes <= 0) return "";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 0.01) return gb.toFixed(2).replace(/\.?0+$/, "");
+  // Avoid rounding small non-zero caps (<10 MiB) to "0" (= unlimited) and avoid scientific notation.
+  const s = gb.toFixed(6).replace(/\.?0+$/, "");
+  return !s || s === "0" ? "0.000001" : s;
+}
 function formatTs(ts) {
-  return ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null;
+  if (!ts || ts <= 0 || ts > 253402300799) return null;
+  const d = new Date(ts * 1000);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+function formatTsDateTime(ts) {
+  if (!ts || ts <= 0 || ts > 253402300799) return null;
+  const d = new Date(ts * 1000);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 19).replace("T", " ");
+}
+function formatClientExpiry(ts, L, withUntil) {
+  if (typeof ts === "number" && ts < 0) {
+    const days = Math.floor(Math.abs(ts) / 86400);
+    if (days >= 1) return (L.expiry_after_use_fmt || "{d}d after first use").replace("{d}", days);
+    const hours = Math.max(1, Math.floor(Math.abs(ts) / 3600));
+    return (L.expiry_hours_after_use_fmt || "{h}h after first use").replace("{h}", hours);
+  }
+  const f = formatTs(ts);
+  if (!f) return withUntil ? "∞" : L.never;
+  return withUntil ? L.expiry_until + " " + f : f;
+}
+function parseLimitGbInput(raw) {
+  const s = (raw == null ? "" : String(raw)).trim().replace(",", ".");
+  if (s === "") return {
+    ok: true,
+    empty: true,
+    bytes: 0
+  };
+  if (!/^\d+(\.\d+)?$/.test(s)) return {
+    ok: false
+  };
+  const gb = Number(s);
+  if (!Number.isFinite(gb) || gb < 0 || gb > 1048576) return {
+    ok: false
+  };
+  return {
+    ok: true,
+    empty: false,
+    bytes: gb === 0 ? 0 : Math.max(1, Math.floor(gb * 1024 * 1024 * 1024))
+  };
+}
+function parseExpiryDateInput(raw) {
+  const s = (raw == null ? "" : String(raw)).trim();
+  if (s === "") return {
+    ok: true,
+    empty: true,
+    ts: 0
+  };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return {
+    ok: false
+  };
+  const ms = Date.parse(s + "T23:59:59Z");
+  if (!Number.isFinite(ms)) return {
+    ok: false
+  };
+  const d = new Date(ms);
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return {
+    ok: false
+  };
+  const ts = Math.floor(ms / 1000);
+  if (ts < 1 || ts > 253402300799) return {
+    ok: false
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (ts <= nowSec) return {
+    ok: false,
+    past: true
+  };
+  return {
+    ok: true,
+    empty: false,
+    ts
+  };
 }
 function hueFor(s) {
   let h = 0;
@@ -791,10 +1349,19 @@ function Header({
       zIndex: 10
     }
   }, /*#__PURE__*/React.createElement("button", {
-    onClick: onBack || (() => window.history.back()),
+    onClick: onBack || (() => {
+      try {
+        if (TG && TG.close) {
+          TG.close();
+          return;
+        }
+      } catch (e) {}
+      window.history.back();
+    }),
     style: {
       width: 36,
       height: 36,
+      flexShrink: 0,
       background: "transparent",
       border: 0,
       color: T.ink3,
@@ -823,6 +1390,10 @@ function Header({
   }, "\u2715")), /*#__PURE__*/React.createElement("div", {
     style: {
       flex: 1,
+      minWidth: 0,
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
       textAlign: "center",
       fontSize: 14.5,
       fontWeight: 600,
@@ -832,6 +1403,9 @@ function Header({
   }, title, sub && /*#__PURE__*/React.createElement("small", {
     style: {
       display: "block",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
       fontSize: 11,
       fontWeight: 400,
       color: T.ink3,
@@ -843,6 +1417,7 @@ function Header({
     style: {
       width: 32,
       height: 36,
+      flexShrink: 0,
       background: "transparent",
       border: 0,
       color: T.ink3,
@@ -858,6 +1433,7 @@ function Header({
     style: {
       width: 32,
       height: 36,
+      flexShrink: 0,
       background: "transparent",
       border: 0,
       color: T.ink3,
@@ -994,16 +1570,28 @@ function TypedConfirm({
   L,
   expected,
   description,
+  initialTtl = 60,
   onResolve
 }) {
   const [val, setVal] = useState("");
-  const [ttl, setTtl] = useState(60);
+  const [ttl, setTtl] = useState(() => {
+    const n = Number(initialTtl);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 60;
+  });
   useEffect(() => {
     const id = setInterval(() => setTtl(x => Math.max(0, x - 1)), 1000);
     return () => clearInterval(id);
   }, []);
   const ok = val === expected && ttl > 0;
-  return /*#__PURE__*/React.createElement("div", {
+  const onSubmit = e => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (!ok) return;
+    closeModal();
+    onResolve(true);
+  };
+  return /*#__PURE__*/React.createElement("form", {
+    noValidate: true,
+    onSubmit: onSubmit,
     style: {
       width: "100%",
       maxWidth: 480,
@@ -1071,6 +1659,7 @@ function TypedConfirm({
       marginTop: 14
     }
   }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: () => {
       closeModal();
       onResolve(false);
@@ -1081,11 +1670,9 @@ function TypedConfirm({
       padding: "0 18px"
     }
   }, L.cancel), /*#__PURE__*/React.createElement("button", {
+    type: "submit",
     disabled: !ok,
-    onClick: () => {
-      closeModal();
-      onResolve(true);
-    },
+    onClick: onSubmit,
     style: {
       ...btn(T, "danger"),
       flex: 1,
@@ -1094,14 +1681,24 @@ function TypedConfirm({
     }
   }, L.ok)));
 }
-function typedConfirm(T, L, expected, description) {
-  return new Promise(res => openModal(/*#__PURE__*/React.createElement(TypedConfirm, {
-    T: T,
-    L: L,
-    expected: expected,
-    description: description,
-    onResolve: res
-  })));
+function typedConfirm(T, L, expected, description, initialTtl = 60) {
+  return new Promise(res => {
+    let settled = false;
+    const finish = v => {
+      if (!settled) {
+        settled = true;
+        res(Boolean(v));
+      }
+    };
+    openModal(/*#__PURE__*/React.createElement(TypedConfirm, {
+      T: T,
+      L: L,
+      expected: expected,
+      description: description,
+      initialTtl: initialTtl,
+      onResolve: finish
+    }), () => finish(false));
+  });
 }
 
 /* ─────────── HOME ─────────── */
@@ -1119,7 +1716,19 @@ function HomeScreen({
     err: null,
     loaded: false
   });
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setData({
+      status: null,
+      clients: null,
+      audit: [],
+      err: null,
+      loaded: false
+    });
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       let s = null,
         c = [],
@@ -1130,42 +1739,58 @@ function HomeScreen({
       } catch (e) {
         if (!firstErr) firstErr = e;
       }
+      if (firstErr && isAuthError(firstErr)) {
+        if (!cancelled) setData({
+          status: null,
+          clients: null,
+          audit: [],
+          err: firstErr,
+          loaded: true
+        });
+        return;
+      }
       try {
         c = await rpc("client.list", {});
       } catch (e) {
         if (!firstErr) firstErr = e;
+      }
+      if (!s && firstErr) {
+        if (!cancelled) setData({
+          status: null,
+          clients: null,
+          audit: [],
+          err: firstErr,
+          loaded: true
+        });
+        return;
       }
       try {
         a = await rpc("audit.tail", {
           limit: 5
         });
       } catch (e) {/* not critical */}
+      if (cancelled) return;
       window.CONTENT.clients = c;
       window.CONTENT.clientsActive = c.filter(x => x.enabled && x.online).length;
       window.CONTENT.clientsTotal = c.length;
       window.CONTENT.mode = s ? s.mode : "lite";
-      // If both system.status AND client.list failed with the same 401, treat as auth error
-      if (!s && (c == null || c.length === 0) && firstErr && firstErr.code === 401) {
-        setData(d => ({
-          ...d,
-          err: firstErr,
-          loaded: true
-        }));
-      } else {
-        setData({
-          status: s,
-          clients: c,
-          audit: a,
-          err: null,
-          loaded: true
-        });
-      }
+      setData({
+        status: s,
+        clients: c,
+        audit: a,
+        err: null,
+        loaded: true
+      });
     })();
-  }, []);
-  if (data.err) return /*#__PURE__*/React.createElement(ErrorPane, {
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+  if (data.err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: data.err,
+    onRetry: reload,
     themePref: themePref,
     onThemeClick: onThemeClick
   });
@@ -1175,9 +1800,8 @@ function HomeScreen({
     themePref: themePref,
     onThemeClick: onThemeClick
   });
-  // Fallback: status may be null (RPC error) — show degraded home with what we have
   const s = data.status || {
-    mode: window.CONTENT.mode || "—",
+    mode: "—",
     transport: "—",
     xui_active: false,
     xray_active: false,
@@ -1185,8 +1809,7 @@ function HomeScreen({
   };
   const cs = data.clients || [];
   const isOn = s.xui_active && s.xray_active;
-  // «Онлайн» — это c.online (из 3X-UI), а не c.enabled: экран показывал
-  // «3 / 3 клиентов онлайн» при нуле подключённых (QA BUG-24).
+  // Online count is c.online from 3X-UI, not c.enabled.
   const enabled = cs.filter(c => c.enabled).length;
   const online = cs.filter(c => c.enabled && c.online).length;
   return /*#__PURE__*/React.createElement("div", {
@@ -1202,7 +1825,7 @@ function HomeScreen({
     T: T,
     L: L,
     title: L.appName || "goVLESS",
-    sub: `${s.mode || "lite"} · ${s.transport || "reality"}`,
+    sub: `${s.mode || "—"} · ${s.transport || "—"}`,
     themePref: themePref,
     onThemeClick: onThemeClick
   }), /*#__PURE__*/React.createElement("div", {
@@ -1243,7 +1866,7 @@ function HomeScreen({
       fontSize: 12.5,
       color: T.ink3
     }
-  }, s.mode === "lite" ? L.cf_tunnel : L.nginx_le, " \xB7 ", enabled, " ", L.clients_count), /*#__PURE__*/React.createElement("div", {
+  }, s.mode === "lite" ? L.cf_tunnel : L.nginx_le, " \xB7 ", fmtRuCount(enabled, "клиент", "клиента", "клиентов", "client", "clients")), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 18,
@@ -1393,8 +2016,8 @@ function HomeScreen({
       border: T.isDark ? `1px solid ${T.border}` : "none"
     }
   }, cs.slice(0, 5).map((c, i) => /*#__PURE__*/React.createElement("div", {
-    key: c.uuid,
-    onClick: () => navigate("#/clients/" + c.uuid),
+    key: `${c.inbound_id || 0}:${c.uuid}`,
+    onClick: () => navigate("#/clients/" + c.uuid + (c.inbound_id ? "?inbound_id=" + encodeURIComponent(c.inbound_id) : "")),
     style: {
       display: "flex",
       alignItems: "center",
@@ -1428,7 +2051,7 @@ function HomeScreen({
       marginTop: 2,
       fontFamily: T.mono
     }
-  }, formatBytes(c.traffic_used), " \xB7 ", c.expiry_ts ? L.expiry_until + " " + formatTs(c.expiry_ts) : "∞")), /*#__PURE__*/React.createElement("div", {
+  }, formatBytes(c.traffic_used), " \xB7 ", formatClientExpiry(c.expiry_ts, L, true))), /*#__PURE__*/React.createElement("div", {
     style: {
       width: 8,
       height: 8,
@@ -1455,7 +2078,7 @@ function HomeScreen({
       gridTemplateColumns: "1fr 1fr",
       gap: 10
     }
-  }, [["Inbounds", "#/inbounds"], [L.site_template, "#/site"], [L.system, "#/system"], [L.panel_access, "#/panel"], [L.repair, "#/repair"], [L.backups, "#/backup"], [L.notifications, "#/notifications"], [L.admins, "#/admins"], [L.settings, "#/settings"], [L.about, "#/about"], [L.disclaimer, "#/disclaimer"]].map(([label, h]) => /*#__PURE__*/React.createElement("button", {
+  }, [["Inbounds", "#/inbounds"], [L.tls_title, "#/tls"], [L.site_template, "#/site"], [L.system, "#/system"], [L.panel_access, "#/panel"], [L.repair, "#/repair"], [L.backups, "#/backup"], [L.notifications, "#/notifications"], [L.admins, "#/admins"], [L.settings, "#/settings"], [L.about, "#/about"], [L.disclaimer, "#/disclaimer"]].map(([label, h]) => /*#__PURE__*/React.createElement("button", {
     key: h,
     onClick: () => navigate(h),
     style: {
@@ -1486,17 +2109,38 @@ function ClientsListScreen({
   navigate
 }) {
   const [cs, setCs] = useState(null);
+  const [err, setErr] = useState(null);
   const [filter, setFilter] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setErr(null);
+    setCs(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("client.list", {}).then(setCs).catch(e => {
-      toast(L.err + e.message, "err");
-      setCs([]);
+      setErr(e);
     });
-  }, []);
+  }, [reloadKey]);
   useEffect(() => {
-    if (window.location.hash.indexOf("add=1") !== -1) openAddClient(T, L, navigate);
+    if (window.location.hash.indexOf("add=1") !== -1) {
+      try {
+        window.history.replaceState(null, "", "#/clients");
+      } catch (e) {}
+      openAddClient(T, L, navigate);
+    }
   }, []);
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
+    T: T,
+    L: L,
+    error: err,
+    onRetry: reload,
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
   const f = (cs || []).filter(c => !filter || c.name.toLowerCase().includes(filter.toLowerCase()));
+  const activeCount = cs ? cs.filter(c => c.enabled).length : 0;
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -1510,7 +2154,7 @@ function ClientsListScreen({
     T: T,
     L: L,
     title: L.clients,
-    sub: cs ? `${cs.length} ${L.count_active}` : "",
+    sub: cs ? fmtRuCount(activeCount, "активный", "активных", "активных", "active", "active") : "",
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -1561,8 +2205,8 @@ function ClientsListScreen({
       border: T.isDark ? `1px solid ${T.border}` : "none"
     }
   }, f.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    key: c.uuid,
-    onClick: () => navigate("#/clients/" + c.uuid),
+    key: `${c.inbound_id || 0}:${c.uuid}`,
+    onClick: () => navigate("#/clients/" + c.uuid + (c.inbound_id ? "?inbound_id=" + encodeURIComponent(c.inbound_id) : "")),
     style: {
       display: "flex",
       alignItems: "center",
@@ -1593,7 +2237,7 @@ function ClientsListScreen({
       marginTop: 2,
       fontFamily: T.mono
     }
-  }, formatBytes(c.traffic_used), " \xB7 ", c.expiry_ts ? L.expiry_until + " " + formatTs(c.expiry_ts) : "∞")), /*#__PURE__*/React.createElement("div", {
+  }, formatBytes(c.traffic_used), " \xB7 ", formatClientExpiry(c.expiry_ts, L, true))), /*#__PURE__*/React.createElement("div", {
     style: {
       width: 8,
       height: 8,
@@ -1628,6 +2272,7 @@ function ClientCardScreen({
   T,
   L,
   uuid,
+  inboundId,
   themePref,
   onThemeClick,
   navigate
@@ -1635,29 +2280,29 @@ function ClientCardScreen({
   const [cl, setCl] = useState(null);
   const [err, setErr] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionBusyRef = useRef(false);
+  const qrBusyRef = useRef(false);
   useEffect(() => {
+    setErr(null);
     rpc("client.list", {}).then(list => {
-      const c = list.find(x => x.uuid === uuid);
+      const c = inboundId && list.find(x => x.uuid === uuid && String(x.inbound_id) === String(inboundId)) || list.find(x => x.uuid === uuid);
       if (!c) setErr(new Error(L.not_found));else setCl(c);
     }).catch(setErr);
-  }, [uuid, reloadKey]);
+  }, [uuid, inboundId, reloadKey]);
   const reload = () => setReloadKey(k => k + 1);
-  const onCopy = async txt => {
-    haptic();
-    try {
-      await navigator.clipboard.writeText(txt);
-      toast(L.copied, "ok");
-    } catch (e) {
-      toast(L.err + e.message, "err");
-    }
-  };
+  const onCopy = txt => copyText(txt, L);
   const onShowQR = async preferSub => {
+    if (qrBusyRef.current) return;
+    qrBusyRef.current = true;
     haptic();
     try {
-      const r = await rpc("client.qr", {
+      const qrParams = {
         uuid,
         prefer_subscription: preferSub
-      });
+      };
+      if (cl && cl.inbound_id) qrParams.inbound_id = cl.inbound_id;
+      const r = await rpc("client.qr", qrParams);
       const showSubCopy = r.kind !== "subscription" && r.sub_url;
       openModal(/*#__PURE__*/React.createElement(QRModal, {
         T: T,
@@ -1668,46 +2313,25 @@ function ClientCardScreen({
       }));
     } catch (e) {
       toast(L.err + e.message, "err");
+    } finally {
+      qrBusyRef.current = false;
     }
   };
   const runIssuedConfirm = async (method, description, onOk) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
     try {
-      await rpc(method, {
-        uuid
-      });
-    } catch (e) {
-      if (!(e.code === 412 && e.detail && e.detail.confirm)) {
-        toast(L.err + e.message, "err");
-        return;
-      }
-      const ok = await typedConfirm(T, L, e.detail.confirm, description);
-      if (!ok) {
-        toast(L.cancelled, "warn");
-        return;
-      }
       try {
         await rpc(method, {
-          uuid,
-          confirm: e.detail.confirm,
-          confirm_token: e.detail.confirm_token
+          uuid
         });
-        onOk();
-      } catch (ee) {
-        toast(L.err + ee.message, "err");
-      }
-    }
-  };
-  const onToggle = async () => {
-    const method = cl.enabled ? "client.disable" : "client.enable";
-    try {
-      await rpc(method, {
-        uuid
-      });
-      toast(cl.enabled ? L.disabled : L.enabled, "ok");
-      reload();
-    } catch (e) {
-      if (e.code === 412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_q);
+      } catch (e) {
+        if (!(e.code === 412 && e.detail && e.detail.confirm)) {
+          toast(L.err + e.message, "err");
+          return;
+        }
+        const ok = await typedConfirm(T, L, e.detail.confirm, description, e.detail.ttl);
         if (!ok) {
           toast(L.cancelled, "warn");
           return;
@@ -1718,12 +2342,51 @@ function ClientCardScreen({
             confirm: e.detail.confirm,
             confirm_token: e.detail.confirm_token
           });
-          toast(L.done, "ok");
-          reload();
+          onOk();
         } catch (ee) {
           toast(L.err + ee.message, "err");
         }
-      } else toast(L.err + e.message, "err");
+      }
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
+    }
+  };
+  const onToggle = async () => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    try {
+      const method = cl.enabled ? "client.disable" : "client.enable";
+      try {
+        await rpc(method, {
+          uuid
+        });
+        toast(cl.enabled ? L.disabled : L.enabled, "ok");
+        reload();
+      } catch (e) {
+        if (e.code === 412 && e.detail && e.detail.confirm) {
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_q, e.detail.ttl);
+          if (!ok) {
+            toast(L.cancelled, "warn");
+            return;
+          }
+          try {
+            await rpc(method, {
+              uuid,
+              confirm: e.detail.confirm,
+              confirm_token: e.detail.confirm_token
+            });
+            toast(L.done, "ok");
+            reload();
+          } catch (ee) {
+            toast(L.err + ee.message, "err");
+          }
+        } else toast(L.err + e.message, "err");
+      }
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
     }
   };
   const onDelete = async () => {
@@ -1744,10 +2407,11 @@ function ClientCardScreen({
       reload();
     });
   };
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/clients"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -1814,7 +2478,10 @@ function ClientCardScreen({
       fontSize: 16,
       fontWeight: 700,
       color: T.ink,
-      letterSpacing: "-0.2px"
+      letterSpacing: "-0.2px",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap"
     }
   }, cl.name), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -1850,7 +2517,7 @@ function ClientCardScreen({
       fontFamily: T.mono,
       fontSize: 12
     }
-  }, cl.expiry_ts ? formatTs(cl.expiry_ts) : L.never), /*#__PURE__*/React.createElement("div", {
+  }, formatClientExpiry(cl.expiry_ts, L, false)), /*#__PURE__*/React.createElement("div", {
     style: {
       color: T.ink3
     }
@@ -1884,7 +2551,11 @@ function ClientCardScreen({
     style: btn(T, "secondary")
   }, L.qr), /*#__PURE__*/React.createElement("button", {
     onClick: onRotateSub,
-    style: btn(T, "warn")
+    disabled: actionBusy,
+    style: {
+      ...btn(T, "warn"),
+      opacity: actionBusy ? 0.6 : 1
+    }
   }, L.rotate)))), cl.link && card(/*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("h3", {
     style: {
       fontSize: 14,
@@ -1920,7 +2591,11 @@ function ClientCardScreen({
     }
   }, /*#__PURE__*/React.createElement("button", {
     onClick: onToggle,
-    style: btn(T, cl.enabled ? "warn" : "ok")
+    disabled: actionBusy,
+    style: {
+      ...btn(T, cl.enabled ? "warn" : "ok"),
+      opacity: actionBusy ? 0.6 : 1
+    }
   }, cl.enabled ? L.btn_disable : L.btn_enable), /*#__PURE__*/React.createElement("button", {
     onClick: () => openModal(/*#__PURE__*/React.createElement(EditFieldModal, {
       T: T,
@@ -1941,7 +2616,11 @@ function ClientCardScreen({
     style: btn(T, "secondary")
   }, L.btn_expiry), /*#__PURE__*/React.createElement("button", {
     onClick: onReset,
-    style: btn(T, "warn")
+    disabled: actionBusy,
+    style: {
+      ...btn(T, "warn"),
+      opacity: actionBusy ? 0.6 : 1
+    }
   }, L.btn_reset), /*#__PURE__*/React.createElement("button", {
     onClick: () => openModal(/*#__PURE__*/React.createElement(EditFieldModal, {
       T: T,
@@ -1953,7 +2632,11 @@ function ClientCardScreen({
     style: btn(T, "secondary")
   }, L.btn_rename), /*#__PURE__*/React.createElement("button", {
     onClick: onDelete,
-    style: btn(T, "danger")
+    disabled: actionBusy,
+    style: {
+      ...btn(T, "danger"),
+      opacity: actionBusy ? 0.6 : 1
+    }
   }, L.btn_delete))))));
 }
 function QRModal({
@@ -1982,6 +2665,7 @@ function QRModal({
       color: T.ink
     }
   }, qr.kind === "subscription" ? L.qr_sub : L.qr_vless), qr.qr_svg ? /*#__PURE__*/React.createElement("div", {
+    className: "qr-svg",
     style: {
       width: "min(78vw, 320px)",
       maxWidth: "100%",
@@ -2012,16 +2696,26 @@ function QRModal({
   }, qr.qr_text || L.qr_unavail), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
+      flexWrap: "wrap",
       gap: 8,
       marginTop: 14
     }
   }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: onCopyLink,
-    style: btn(T, "secondary")
+    style: {
+      ...btn(T, "secondary"),
+      flex: "1 1 120px"
+    }
   }, qr.kind === "subscription" ? L.copy_sub : L.copy_key), qr.kind !== "subscription" && onCopySub && /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: onCopySub,
-    style: btn(T, "secondary")
+    style: {
+      ...btn(T, "secondary"),
+      flex: "1 1 120px"
+    }
   }, L.copy_sub), /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: closeModal,
     style: {
       ...btn(T, "secondary"),
@@ -2029,65 +2723,6 @@ function QRModal({
       padding: "0 18px"
     }
   }, L.cancel)));
-}
-
-/* ─────────── Generic wrapped design canvas screen ─────────── */
-/* Mounts an existing design component (visual-only preview) */
-function DesignFrame({
-  T,
-  L,
-  name,
-  title,
-  component,
-  themePref,
-  onThemeClick,
-  onBack,
-  lang = "ru",
-  extraProps
-}) {
-  const Comp = window[component];
-  return /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      flexDirection: "column",
-      height: "100%",
-      background: T.bg,
-      color: T.ink,
-      fontFamily: T.font
-    }
-  }, /*#__PURE__*/React.createElement(Header, {
-    T: T,
-    L: L,
-    title: title || name,
-    onBack: onBack,
-    themePref: themePref,
-    onThemeClick: onThemeClick
-  }), /*#__PURE__*/React.createElement("div", {
-    style: {
-      flex: 1,
-      overflow: "hidden",
-      position: "relative"
-    }
-  }, Comp ? /*#__PURE__*/React.createElement(Comp, _extends({
-    theme: T.id,
-    lang: lang
-  }, extraProps || {})) : /*#__PURE__*/React.createElement("div", {
-    style: {
-      padding: 24,
-      textAlign: "center",
-      color: T.ink3
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 32,
-      marginBottom: 8
-    }
-  }, "\uD83D\uDEA7"), /*#__PURE__*/React.createElement("div", null, "\u042D\u043A\u0440\u0430\u043D \xAB", name, "\xBB \u0432 \u0440\u0430\u0437\u0440\u0430\u0431\u043E\u0442\u043A\u0435"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 12,
-      marginTop: 6
-    }
-  }, "\u0414\u0438\u0437\u0430\u0439\u043D \u0433\u043E\u0442\u043E\u0432 \u0432 /design/, RPC-wiring \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D \u0432 Batch 3."))));
 }
 function LoadingPane({
   T,
@@ -2143,11 +2778,13 @@ function ErrorPane({
   T,
   L,
   error,
+  onRetry,
   onBack,
   themePref,
   onThemeClick
 }) {
   const is401 = error && error.code === 401;
+  const is403 = error && error.code === 403;
   // Fatal auth dead-end (401/HMAC): don't strand the user in a Mini App with
   // no way out — close it after a short delay so they return to Telegram.
   useEffect(() => {
@@ -2159,6 +2796,9 @@ function ErrorPane({
     }, 2500);
     return () => clearTimeout(t);
   }, [is401]);
+  const icon = is401 ? "🔒" : is403 ? "🚫" : "⚠";
+  const heading = is401 ? L.rpc_unavailable : is403 ? L.access_denied : L.err.trim();
+  const detail = is401 ? L.rpc_unavail_hint : is403 ? L.access_denied_hint : error?.message || String(error);
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -2189,21 +2829,59 @@ function ErrorPane({
       fontSize: 32,
       marginBottom: 8
     }
-  }, is401 ? "🔒" : "⚠"), /*#__PURE__*/React.createElement("div", {
+  }, icon), /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 15,
       fontWeight: 600,
       color: T.ink,
       marginBottom: 6
     }
-  }, is401 ? L.rpc_unavailable : L.err.trim()), /*#__PURE__*/React.createElement("div", {
+  }, heading), /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 13,
       color: T.ink3,
       lineHeight: 1.45,
-      maxWidth: 280
+      maxWidth: 280,
+      margin: "0 auto"
     }
-  }, is401 ? L.rpc_unavail_hint : error?.message || String(error)))));
+  }, detail), !is401 && !is403 && onRetry && /*#__PURE__*/React.createElement("button", {
+    onClick: onRetry,
+    style: {
+      ...btn(T, "ok"),
+      marginTop: 16,
+      padding: "0 22px"
+    }
+  }, L.retry_now))));
+}
+function LoadErrorView({
+  T,
+  L,
+  error,
+  onRetry,
+  onBack,
+  themePref,
+  onThemeClick
+}) {
+  if (!isAuthError(error) && isTransientError(error)) {
+    return /*#__PURE__*/React.createElement(ErrorTimeoutPane, {
+      T: T,
+      L: L,
+      error: error,
+      onRetry: onRetry,
+      onBack: onBack,
+      themePref: themePref,
+      onThemeClick: onThemeClick
+    });
+  }
+  return /*#__PURE__*/React.createElement(ErrorPane, {
+    T: T,
+    L: L,
+    error: error,
+    onRetry: onRetry,
+    onBack: onBack,
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
 }
 
 /* ─────────── SETTINGS (theme + language) ─────────── */
@@ -2399,12 +3077,25 @@ function SystemScreenReal({
   const [audit, setAudit] = useState([]);
   const [err, setErr] = useState(null);
   const [loaded, setLoaded] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [restartBusy, setRestartBusy] = useState(false);
+  const restartBusyRef = useRef(false);
+  const reload = () => {
+    setErr(null);
+    setLoaded(false);
+    setReloadKey(k => k + 1);
+  };
   const load = async () => {
     let firstErr = null;
     try {
       setStatus(await rpc("system.status", {}));
     } catch (e) {
       firstErr = e;
+    }
+    if (firstErr) {
+      setErr(firstErr);
+      setLoaded(true);
+      return;
     }
     try {
       setTunnel(await rpc("tunnel.url_get", {}));
@@ -2414,16 +3105,16 @@ function SystemScreenReal({
         limit: 10
       }));
     } catch (e) {}
-    if (firstErr && firstErr.code === 401) setErr(firstErr);
     setLoaded(true);
   };
   useEffect(() => {
     load();
-  }, []);
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  }, [reloadKey]);
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -2506,7 +3197,7 @@ function SystemScreenReal({
       margin: "0 0 10px",
       color: T.ink
     }
-  }, L.services), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.xui_active), "x-ui"), s.xui_active ? "active" : "inactive"), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.xray_active), "xray"), s.xray_active ? "active" : "inactive"), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.nginx_active), "nginx"), s.nginx_active ? "active" : s.mode === "lite" ? "inactive (Lite)" : "inactive"), row(L.mode, s.mode || "—"), row(L.transport, s.transport || "—")), /*#__PURE__*/React.createElement("div", {
+  }, L.services), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.xui_active), "x-ui"), s.xui_active ? "active" : "inactive"), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.xray_active), "xray"), s.xray_active ? "active" : "inactive"), row(/*#__PURE__*/React.createElement(React.Fragment, null, dot(s.nginx_active), "nginx"), s.nginx_active ? "active" : s.mode === "lite" ? "inactive (Lite)" : "inactive"), row(L.mode, s.mode || "—"), row(L.transport, s.transport || "—"), s.mode === "pro" && s.tls_version && row(L.tls_title, s.tls_version)), /*#__PURE__*/React.createElement("div", {
     style: {
       background: T.card,
       border: `1px solid ${T.border}`,
@@ -2543,7 +3234,7 @@ function SystemScreenReal({
   }, /*#__PURE__*/React.createElement(Pill, {
     T: T,
     kind: tunnel.url ? "ok" : "warn"
-  }, tunnel.source === "pro" ? "Pro · nginx" : tunnel.source === "quick" ? "Lite · Cloudflare Quick" : tunnel.source === "named" ? "Lite · Named" : L.not_active)), tunnel.url && /*#__PURE__*/React.createElement("div", {
+  }, tunnel.source === "pro" ? "Pro · nginx" : tunnel.source === "quick" ? `${s.mode === "pro" ? "Pro" : "Lite"} · Cloudflare Quick` : tunnel.source === "named" ? `${s.mode === "pro" ? "Pro" : "Lite"} · Named` : L.not_active)), tunnel.url && /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 11,
       color: T.ink3,
@@ -2582,37 +3273,49 @@ function SystemScreenReal({
     onClick: () => navigate("#/repair"),
     style: btn(T, "secondary")
   }, "\u21BB ", L.repair), /*#__PURE__*/React.createElement("button", {
+    disabled: restartBusy,
     onClick: async () => {
+      if (restartBusyRef.current) return;
+      restartBusyRef.current = true;
+      setRestartBusy(true);
       try {
-        await rpc("system.restart", {});
-        toast(L.restart_2s, "ok");
-        setTimeout(() => {
-          window.location.reload();
-        }, 8000);
-      } catch (e) {
-        if (e.code === 412 && e.detail && e.detail.confirm) {
-          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.restart_q);
-          if (!ok) {
-            toast(L.cancelled, "warn");
-            return;
-          }
-          try {
-            await rpc("system.restart", {
-              confirm: e.detail.confirm,
-              confirm_token: e.detail.confirm_token
-            });
-            toast(L.restart_2s, "ok");
-            setTimeout(() => {
-              window.location.reload();
-            }, 8000);
-          } catch (ee) {
-            toast(L.err + ee.message, "err");
-          }
-        } else toast(L.err + e.message, "err");
+        try {
+          await rpc("system.restart", {});
+          toast(L.restart_2s, "ok");
+          setTimeout(() => {
+            window.location.reload();
+          }, 8000);
+        } catch (e) {
+          if (e.code === 412 && e.detail && e.detail.confirm) {
+            const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.restart_q, e.detail.ttl);
+            if (!ok) {
+              toast(L.cancelled, "warn");
+              return;
+            }
+            try {
+              await rpc("system.restart", {
+                confirm: e.detail.confirm,
+                confirm_token: e.detail.confirm_token
+              });
+              toast(L.restart_2s, "ok");
+              setTimeout(() => {
+                window.location.reload();
+              }, 8000);
+            } catch (ee) {
+              toast(L.err + ee.message, "err");
+            }
+          } else toast(L.err + e.message, "err");
+        }
+      } finally {
+        restartBusyRef.current = false;
+        setRestartBusy(false);
       }
     },
-    style: btn(T, "warn")
-  }, "\u27F2 Restart all"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...btn(T, "warn"),
+      opacity: restartBusy ? 0.6 : 1
+    }
+  }, L.restart_all))), /*#__PURE__*/React.createElement("div", {
     style: {
       background: T.card,
       border: `1px solid ${T.border}`,
@@ -2637,31 +3340,42 @@ function SystemScreenReal({
     key: i,
     style: {
       display: "flex",
-      gap: 10,
-      padding: "6px 0",
+      flexDirection: "column",
+      gap: 2,
+      padding: "7px 0",
       fontSize: 12,
       borderTop: i > 0 ? `1px solid ${T.hair}` : "none"
     }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 8,
+      fontFamily: T.mono,
+      fontSize: 11,
+      color: T.ink3
+    }
+  }, /*#__PURE__*/React.createElement("span", null, formatTsDateTime(e.ts) || "—"), e.admin_tg != null && /*#__PURE__*/React.createElement("span", null, "tg=", String(e.admin_tg))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      alignItems: "baseline"
+    }
   }, /*#__PURE__*/React.createElement("span", {
     style: {
-      color: T.ink3,
-      fontFamily: T.mono,
-      width: 80
-    }
-  }, formatTs(e.ts) || "—"), /*#__PURE__*/React.createElement("span", {
-    style: {
       color: T.accent2,
-      flex: 1
+      fontWeight: 500
     }
   }, e.action || "—"), /*#__PURE__*/React.createElement("span", {
     style: {
       color: T.ink3,
-      maxWidth: "50%",
+      flex: 1,
+      textAlign: "right",
       overflow: "hidden",
       textOverflow: "ellipsis",
       whiteSpace: "nowrap"
     }
-  }, e.target || ""))))));
+  }, e.target || "")))))));
 }
 
 /* ─────────── ADMINS (real RPC) ─────────── */
@@ -2676,21 +3390,26 @@ function AdminsScreenReal({
   const [err, setErr] = useState(null);
   const [val, setVal] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setErr(null);
+    setIds(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("admin.list", {}).then(setIds).catch(e => {
-      if (e.code === 401) setErr(e);else {
-        setIds([]);
-        toast(L.err + e.message, "err");
-      }
+      setErr(e);
     });
   }, [reloadKey]);
   const onInvite = async () => {
+    if (busyRef.current) return;
     const tgid = val.trim();
-    if (!/^\d{4,12}$/.test(tgid)) {
+    if (!/^[1-9]\d{0,18}$/.test(tgid)) {
       toast(L.bad_tg_id, "err");
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       await rpc("admin.invite", {
@@ -2701,13 +3420,16 @@ function AdminsScreenReal({
       setReloadKey(k => k + 1);
     } catch (e) {
       toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -2732,7 +3454,7 @@ function AdminsScreenReal({
     T: T,
     L: L,
     title: L.admins,
-    sub: `${ids.length} ${L.count_active}`,
+    sub: fmtRuCount(ids.length, "активный", "активных", "активных", "active", "active"),
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -2838,66 +3560,79 @@ function InboundsScreenReal({
   const [list, setList] = useState(null);
   const [err, setErr] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const toggleBusyRef = useRef(false);
+  const reload = () => {
+    setErr(null);
+    setList(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("inbound.list", {}).then(setList).catch(e => {
-      if (e.code === 401) setErr(e);else {
-        setList([]);
-        toast(L.err + e.message, "err");
-      }
+      setErr(e);
     });
   }, [reloadKey]);
   const onToggle = async ib => {
-    if (ib.enable) {
-      // Disable needs a server-issued DISABLE-INBOUND confirm token:
-      // first call returns 412 with the token + expected string, then retry with both.
-      try {
-        await rpc("inbound.toggle", {
-          inbound_id: ib.id,
-          enable: false
-        });
-        toast(L.disabled, "ok");
-        setReloadKey(k => k + 1);
-        return;
-      } catch (e) {
-        if (!(e.code === 412 && e.detail && e.detail.confirm)) {
-          toast(L.err + e.message, "err");
-          return;
-        }
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.disable_inbound_fmt.replace("{id}", ib.id));
-        if (!ok) {
-          toast(L.cancelled, "warn");
-          return;
-        }
+    if (toggleBusyRef.current) return;
+    toggleBusyRef.current = true;
+    setToggleBusy(true);
+    try {
+      if (ib.enable) {
+        // Disable needs a server-issued DISABLE-INBOUND confirm token:
+        // first call returns 412 with the token + expected string, then retry with both.
         try {
           await rpc("inbound.toggle", {
             inbound_id: ib.id,
-            enable: false,
-            confirm: e.detail.confirm,
-            confirm_token: e.detail.confirm_token
+            enable: false
           });
           toast(L.disabled, "ok");
           setReloadKey(k => k + 1);
-        } catch (ee) {
-          toast(L.err + ee.message, "err");
+          return;
+        } catch (e) {
+          if (!(e.code === 412 && e.detail && e.detail.confirm)) {
+            toast(L.err + e.message, "err");
+            return;
+          }
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.disable_inbound_fmt.replace("{id}", ib.id), e.detail.ttl);
+          if (!ok) {
+            toast(L.cancelled, "warn");
+            return;
+          }
+          try {
+            await rpc("inbound.toggle", {
+              inbound_id: ib.id,
+              enable: false,
+              confirm: e.detail.confirm,
+              confirm_token: e.detail.confirm_token
+            });
+            toast(L.disabled, "ok");
+            setReloadKey(k => k + 1);
+          } catch (ee) {
+            toast(L.err + ee.message, "err");
+          }
+        }
+      } else {
+        try {
+          await rpc("inbound.toggle", {
+            inbound_id: ib.id,
+            enable: true
+          });
+          toast(L.enabled, "ok");
+          setReloadKey(k => k + 1);
+        } catch (e) {
+          toast(L.err + e.message, "err");
         }
       }
-    } else {
-      try {
-        await rpc("inbound.toggle", {
-          inbound_id: ib.id,
-          enable: true
-        });
-        toast(L.enabled, "ok");
-        setReloadKey(k => k + 1);
-      } catch (e) {
-        toast(L.err + e.message, "err");
-      }
+    } finally {
+      toggleBusyRef.current = false;
+      setToggleBusy(false);
     }
   };
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -2909,6 +3644,7 @@ function InboundsScreenReal({
     themePref: themePref,
     onThemeClick: onThemeClick
   });
+  const activeIb = list.filter(ib => ib.enable).length;
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -2922,7 +3658,7 @@ function InboundsScreenReal({
     T: T,
     L: L,
     title: "Inbounds",
-    sub: `${list.length} ${L.count_active}`,
+    sub: fmtRuCount(activeIb, "активный", "активных", "активных", "active", "active"),
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -2997,7 +3733,7 @@ function InboundsScreenReal({
     style: {
       color: T.ink3
     }
-  }, "Network"), /*#__PURE__*/React.createElement("div", {
+  }, L.network), /*#__PURE__*/React.createElement("div", {
     style: {
       color: T.ink,
       textAlign: "right"
@@ -3006,7 +3742,7 @@ function InboundsScreenReal({
     style: {
       color: T.ink3
     }
-  }, "Security"), /*#__PURE__*/React.createElement("div", {
+  }, L.security), /*#__PURE__*/React.createElement("div", {
     style: {
       color: T.ink,
       textAlign: "right"
@@ -3032,15 +3768,17 @@ function InboundsScreenReal({
       flex: 1
     }
   }, L.more), /*#__PURE__*/React.createElement("button", {
+    disabled: toggleBusy,
     onClick: () => onToggle(ib),
     style: {
       ...btn(T, ib.enable ? "warn" : "ok"),
-      flex: 1
+      flex: 1,
+      opacity: toggleBusy ? 0.6 : 1
     }
   }, ib.enable ? L.btn_disable : L.btn_enable))))));
 }
 
-/* ─────────── BACKUP (info-only — no backup RPC yet) ─────────── */
+/* ─────────── BACKUP ─────────── */
 function BackupScreenReal({
   T,
   L,
@@ -3050,61 +3788,78 @@ function BackupScreenReal({
 }) {
   const [list, setList] = useState(null);
   const [err, setErr] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [busyOp, setBusyOp] = useState(null); // "create" | "restore" | null
+  const busy = busyOp !== null;
+  const busyRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setErr(null);
+    setList(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("backup.list", {}).then(r => setList(r.backups || [])).catch(e => {
-      if (e.code === 401) setErr(e);else {
-        setList([]);
-        toast(L.err + e.message, "err");
-      }
+      setErr(e);
     });
   }, [reloadKey]);
   const onCreate = async () => {
-    setBusy(true);
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyOp("create");
     try {
       const r = await rpc("backup.create", {});
       toast(`${L.created_fmt.replace("{n}", r.name).replace("{s}", formatBytes(r.size))}`, "ok");
       setReloadKey(k => k + 1);
     } catch (e) {
       toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusyOp(null);
     }
-    setBusy(false);
   };
   const onRestore = async bk => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyOp("restore");
     try {
-      await rpc("backup.restore", {
-        path: bk.path
-      });
-      toast(L.restored, "ok");
-    } catch (e) {
-      if (e.code === 412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || `${L.confirm_restore_fmt.replace("{n}", bk.name)}`);
-        if (!ok) {
-          toast(L.cancelled, "warn");
-          return;
-        }
-        try {
-          const r = await rpc("backup.restore", {
-            path: bk.path,
-            confirm: e.detail.confirm,
-            confirm_token: e.detail.confirm_token
-          });
-          toast(L.restored, "ok");
-          // After restore — recommend reload
-          setTimeout(() => {
-            if (confirm(L.backup_done_q)) window.location.reload();
-          }, 800);
-        } catch (ee) {
-          toast(L.err + ee.message, "err");
-        }
-      } else toast(L.err + e.message, "err");
+      try {
+        await rpc("backup.restore", {
+          path: bk.path
+        });
+        toast(L.restored, "ok");
+      } catch (e) {
+        if (e.code === 412 && e.detail && e.detail.confirm) {
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || `${L.confirm_restore_fmt.replace("{n}", bk.name)}`, e.detail.ttl);
+          if (!ok) {
+            toast(L.cancelled, "warn");
+            return;
+          }
+          try {
+            await rpc("backup.restore", {
+              path: bk.path,
+              confirm: e.detail.confirm,
+              confirm_token: e.detail.confirm_token
+            });
+            toast(L.restored, "ok");
+            // After restore — recommend reload via Telegram WebApp confirm API
+            setTimeout(async () => {
+              if (await askConfirm(L.backup_done_q)) window.location.reload();
+            }, 1500);
+          } catch (ee) {
+            toast(L.err + ee.message, "err");
+          }
+        } else toast(L.err + e.message, "err");
+      }
+    } finally {
+      busyRef.current = false;
+      setBusyOp(null);
     }
   };
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -3129,7 +3884,7 @@ function BackupScreenReal({
     T: T,
     L: L,
     title: L.backups,
-    sub: `${list.length} ${L.files_count}`,
+    sub: fmtRuCount(list.length, "файл", "файла", "файлов", "file", "files"),
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -3148,7 +3903,7 @@ function BackupScreenReal({
       marginBottom: 12,
       opacity: busy ? 0.6 : 1
     }
-  }, busy ? L.creating_backup : L.btn_create_backup), list.length === 0 ? /*#__PURE__*/React.createElement(EmptyState, {
+  }, busyOp === "create" ? L.creating_backup : L.btn_create_backup), list.length === 0 ? /*#__PURE__*/React.createElement(EmptyState, {
     T: T,
     icon: "\uD83D\uDCE6",
     title: L.no_backups,
@@ -3195,16 +3950,18 @@ function BackupScreenReal({
       marginBottom: 8
     }
   }, new Date(bk.ts * 1000).toLocaleString(L.time_locale)), /*#__PURE__*/React.createElement("button", {
+    disabled: busy,
     onClick: () => onRestore(bk),
     style: {
       ...btn(T, "warn"),
       width: "100%",
-      fontSize: 13
+      fontSize: 13,
+      opacity: busy ? 0.6 : 1
     }
   }, "\u21BB ", L.restore_btn))))));
 }
 
-/* ─────────── REPAIR (Etap 2) ─────────── */
+/* ─────────── REPAIR ─────────── */
 function RepairScreen({
   T,
   L,
@@ -3213,18 +3970,33 @@ function RepairScreen({
   navigate
 }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [err, setErr] = useState(null);
   const [lastResult, setLastResult] = useState(null);
+  const onBack = () => goBackOrHome(navigate);
   const onRun = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await rpc("repair.run", {});
       setLastResult(r);
       if (r.ok) toast(L.restore_done, "ok");else toast(L.repair_warn, "warn");
     } catch (e) {
-      toast(L.err + e.message, "err");
+      if (isAuthError(e)) setErr(e);else toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
+    T: T,
+    L: L,
+    error: err,
+    onBack: onBack,
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -3238,7 +4010,7 @@ function RepairScreen({
     T: T,
     L: L,
     title: L.repair,
-    onBack: () => navigate("#/system"),
+    onBack: onBack,
     themePref: themePref,
     onThemeClick: onThemeClick
   }), /*#__PURE__*/React.createElement("div", {
@@ -3313,7 +4085,7 @@ function RepairScreen({
       margin: 0,
       whiteSpace: "pre-wrap"
     }
-  }, lastResult.stdout), lastResult.stderr && /*#__PURE__*/React.createElement("pre", {
+  }, stripAnsi(lastResult.stdout)), lastResult.stderr && /*#__PURE__*/React.createElement("pre", {
     style: {
       fontFamily: T.mono,
       fontSize: 10,
@@ -3326,7 +4098,7 @@ function RepairScreen({
       margin: "8px 0 0",
       whiteSpace: "pre-wrap"
     }
-  }, lastResult.stderr))));
+  }, stripAnsi(lastResult.stderr)))));
 }
 
 /* ─────────── ABOUT ─────────── */
@@ -3338,11 +4110,34 @@ function AboutScreenReal({
   navigate
 }) {
   const [s, setS] = useState(null);
+  const [err, setErr] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setErr(null);
+    setS(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
-    rpc("system.status", {}).then(setS).catch(() => setS({
-      version: "—"
-    }));
-  }, []);
+    rpc("system.status", {}).then(setS).catch(e => {
+      setErr(e);
+    });
+  }, [reloadKey]);
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
+    T: T,
+    L: L,
+    error: err,
+    onRetry: reload,
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
+  if (!s) return /*#__PURE__*/React.createElement(LoadingPane, {
+    T: T,
+    L: L,
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
   const row = (k, v) => /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -3530,14 +4325,80 @@ function DisclaimerScreenReal({
       return false;
     }
   });
+  const [declined, setDeclined] = useState(false);
   const onAccept = () => {
     try {
       localStorage.setItem(lsKey, "1");
     } catch (e) {}
     setAccepted(true);
+    setDeclined(false);
     toast(L.accepted, "ok");
     setTimeout(() => navigate("#/"), 400);
   };
+  const onDecline = () => {
+    try {
+      if (TG && TG.close) {
+        TG.close();
+      }
+    } catch (e) {}
+    setDeclined(true);
+  };
+  if (declined) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        background: T.bg,
+        color: T.ink,
+        fontFamily: T.font
+      }
+    }, /*#__PURE__*/React.createElement(Header, {
+      T: T,
+      L: L,
+      title: L.tos,
+      themePref: themePref,
+      onThemeClick: onThemeClick
+    }), /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+        textAlign: "center"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        maxWidth: 300
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 32,
+        marginBottom: 10
+      }
+    }, "\uD83D\uDEAB"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 16,
+        fontWeight: 700,
+        color: T.ink,
+        marginBottom: 8
+      }
+    }, L.terms_declined_title), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 13,
+        color: T.ink3,
+        lineHeight: 1.5,
+        marginBottom: 18
+      }
+    }, L.decline_close), /*#__PURE__*/React.createElement("button", {
+      onClick: () => setDeclined(false),
+      style: {
+        ...btn(T, "secondary"),
+        padding: "0 20px"
+      }
+    }, L.review_terms))));
+  }
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -3654,7 +4515,7 @@ function DisclaimerScreenReal({
       flex: 1
     }
   }, L.already_acc) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
-    onClick: () => navigate("#/"),
+    onClick: onDecline,
     style: {
       ...btn(T, "secondary"),
       flex: "0 0 auto",
@@ -3677,32 +4538,69 @@ function AddClientSheet({
 }) {
   const [name, setName] = useState("");
   const [limitGB, setLimitGB] = useState("");
+  const [limitBadInput, setLimitBadInput] = useState(false);
   const [expiry, setExpiry] = useState("");
+  const [expiryBadInput, setExpiryBadInput] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const limitRef = useRef(null);
+  const expiryRef = useRef(null);
   const submit = async () => {
+    if (busyRef.current) return;
     const nm = name.trim();
-    if (!nm || !/^[A-Za-z0-9_.\-]{1,32}$/.test(nm)) {
+    if (!nm || !/^[A-Za-z0-9_.\-@+]{1,32}$/.test(nm)) {
       toast(L.name_rules32, "err");
       return;
     }
+    const hasLimitBad = limitRef.current && limitRef.current.validity ? Boolean(limitRef.current.validity.badInput) : limitBadInput;
+    if (hasLimitBad) {
+      toast(L.err + L.bad_limit_gb, "err");
+      return;
+    }
+    const lim = parseLimitGbInput(limitGB);
+    if (!lim.ok) {
+      toast(L.err + L.bad_limit_gb, "err");
+      return;
+    }
+    const hasExpiryBad = expiryRef.current && expiryRef.current.validity ? Boolean(expiryRef.current.validity.badInput) : expiryBadInput;
+    if (hasExpiryBad) {
+      toast(L.err + L.bad_expiry_date, "err");
+      return;
+    }
+    const exp = parseExpiryDateInput(expiry);
+    if (!exp.ok) {
+      toast(L.err + (exp.past ? L.past_expiry_date : L.bad_expiry_date), "err");
+      return;
+    }
+    busyRef.current = true;
     setBusy(true);
     try {
       const params = {
         name: nm
       };
-      const gb = parseFloat(limitGB.replace(",", "."));
-      if (!isNaN(gb) && gb > 0) params.traffic_limit = Math.floor(gb * 1024 * 1024 * 1024);
-      if (expiry) params.expiry_ts = Math.floor(new Date(expiry).getTime() / 1000);
+      if (!lim.empty && lim.bytes > 0) {
+        params.traffic_limit = lim.bytes;
+        params.traffic_unit = "bytes";
+      }
+      if (!exp.empty) params.expiry_ts = exp.ts;
       const r = await rpc("client.add", params);
       closeModal();
       toast(L.client_created, "ok");
       if (r && r.uuid) onDone(r.uuid);
     } catch (e) {
       toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
-  return /*#__PURE__*/React.createElement("div", {
+  const onSubmit = e => {
+    if (e && e.preventDefault) e.preventDefault();
+    return submit();
+  };
+  return /*#__PURE__*/React.createElement("form", {
+    noValidate: true,
+    onSubmit: onSubmit,
     style: {
       width: "100%",
       maxWidth: 480,
@@ -3752,11 +4650,15 @@ function AddClientSheet({
       margin: "12px 0 4px"
     }
   }, L.limit_gb), /*#__PURE__*/React.createElement("input", {
+    ref: limitRef,
     value: limitGB,
-    onChange: e => setLimitGB(e.target.value),
+    onChange: e => {
+      setLimitGB(e.target.value);
+      setLimitBadInput(Boolean(e.target.validity && e.target.validity.badInput));
+    },
     type: "number",
     min: "0",
-    step: "0.1",
+    step: "any",
     placeholder: "0",
     style: {
       width: "100%",
@@ -3777,8 +4679,12 @@ function AddClientSheet({
       margin: "12px 0 4px"
     }
   }, L.expiry_opt), /*#__PURE__*/React.createElement("input", {
+    ref: expiryRef,
     value: expiry,
-    onChange: e => setExpiry(e.target.value),
+    onChange: e => {
+      setExpiry(e.target.value);
+      setExpiryBadInput(Boolean(e.target.validity && e.target.validity.badInput));
+    },
     type: "date",
     style: {
       width: "100%",
@@ -3798,6 +4704,7 @@ function AddClientSheet({
       marginTop: 14
     }
   }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: closeModal,
     disabled: busy,
     style: {
@@ -3806,7 +4713,8 @@ function AddClientSheet({
       padding: "0 18px"
     }
   }, L.cancel), /*#__PURE__*/React.createElement("button", {
-    onClick: submit,
+    type: "submit",
+    onClick: onSubmit,
     disabled: busy,
     style: {
       ...btn(T, "ok"),
@@ -3826,7 +4734,7 @@ function openAddClient(T, L, navigate) {
   }));
 }
 
-/* ─────────── EditField modal (rename/limit/expiry) (Etap 1) ─────────── */
+/* ─────────── EditField modal (rename/limit/expiry) ─────────── */
 function EditFieldModal({
   T,
   L,
@@ -3843,33 +4751,57 @@ function EditFieldModal({
     label = L.name;
     placeholder = L.client_name;
   } else if (kind === "limit") {
-    initial = client.traffic_limit ? (client.traffic_limit / 1024 / 1024 / 1024).toFixed(2).replace(".00", "") : "";
+    initial = formatLimitGbPrefill(client.traffic_limit);
     label = L.limit_gb2;
     inputType = "number";
     placeholder = "0";
   } else if (kind === "expiry") {
-    initial = client.expiry_ts ? new Date(client.expiry_ts * 1000).toISOString().slice(0, 10) : "";
+    initial = client.expiry_ts && client.expiry_ts > 0 ? formatTs(client.expiry_ts) || "" : "";
     label = L.expiry_empty;
     inputType = "date";
   }
+  const hasRelativeExpiry = kind === "expiry" && typeof client.expiry_ts === "number" && client.expiry_ts < 0;
   const [val, setVal] = useState(initial);
+  const [badInput, setBadInput] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const inputRef = useRef(null);
   const submit = async () => {
+    if (busyRef.current) return;
+    const hasBadInput = inputRef.current && inputRef.current.validity ? Boolean(inputRef.current.validity.badInput) : badInput;
+    busyRef.current = true;
     setBusy(true);
     const fields = {};
     try {
       if (kind === "name") {
-        if (!val.trim() || !/^[A-Za-z0-9_.\-]{1,32}$/.test(val.trim())) {
+        if (!val.trim() || !/^[A-Za-z0-9_.\-@+]{1,32}$/.test(val.trim())) {
           toast(L.name_rules, "err");
-          setBusy(false);
           return;
         }
         fields.name = val.trim();
       } else if (kind === "limit") {
-        const gb = parseFloat((val || "").toString().replace(",", "."));
-        fields.traffic_limit = !isNaN(gb) && gb > 0 ? Math.floor(gb * 1024 * 1024 * 1024) : 0;
+        if (hasBadInput) {
+          toast(L.err + L.bad_limit_gb, "err");
+          return;
+        }
+        const lim = parseLimitGbInput(val);
+        if (!lim.ok) {
+          toast(L.err + L.bad_limit_gb, "err");
+          return;
+        }
+        fields.traffic_limit = lim.bytes;
+        fields.traffic_unit = "bytes";
       } else if (kind === "expiry") {
-        fields.expiry_ts = val ? Math.floor(new Date(val).getTime() / 1000) : 0;
+        if (hasBadInput) {
+          toast(L.err + L.bad_expiry_date, "err");
+          return;
+        }
+        const exp = parseExpiryDateInput(val);
+        if (!exp.ok) {
+          toast(L.err + (exp.past ? L.past_expiry_date : L.bad_expiry_date), "err");
+          return;
+        }
+        fields.expiry_ts = exp.ts;
       }
       await rpc("client.update", {
         uuid: client.uuid,
@@ -3880,10 +4812,9 @@ function EditFieldModal({
       onSave();
     } catch (e) {
       if (e.code === 412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_big);
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_big, e.detail.ttl);
         if (!ok) {
           toast(L.cancelled, "warn");
-          setBusy(false);
           return;
         }
         try {
@@ -3900,10 +4831,18 @@ function EditFieldModal({
           toast(L.err + ee.message, "err");
         }
       } else toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
-  return /*#__PURE__*/React.createElement("div", {
+  const onSubmit = e => {
+    if (e && e.preventDefault) e.preventDefault();
+    return submit();
+  };
+  return /*#__PURE__*/React.createElement("form", {
+    noValidate: true,
+    onSubmit: onSubmit,
     style: {
       width: "100%",
       maxWidth: 480,
@@ -3921,7 +4860,18 @@ function EditFieldModal({
       margin: "0 0 8px",
       color: T.ink
     }
-  }, kind === "name" ? L.btn_rename : kind === "limit" ? L.btn_limit : L.expiry, " \xB7 ", client.name), /*#__PURE__*/React.createElement("label", {
+  }, kind === "name" ? L.btn_rename : kind === "limit" ? L.btn_limit : L.expiry, " \xB7 ", client.name), hasRelativeExpiry && /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: T.warnSoft,
+      border: `1px solid ${T.warn}`,
+      borderRadius: 10,
+      padding: "9px 11px",
+      margin: "8px 0 10px",
+      fontSize: 12,
+      color: T.ink,
+      lineHeight: 1.45
+    }
+  }, L.rel_expiry_warn_fmt.replace("{v}", formatClientExpiry(client.expiry_ts, L, false))), /*#__PURE__*/React.createElement("label", {
     style: {
       display: "block",
       fontSize: 12,
@@ -3929,10 +4879,16 @@ function EditFieldModal({
       margin: "8px 0 4px"
     }
   }, label), /*#__PURE__*/React.createElement("input", {
+    ref: inputRef,
     value: val,
-    onChange: e => setVal(e.target.value),
+    onChange: e => {
+      setVal(e.target.value);
+      setBadInput(Boolean(e.target.validity && e.target.validity.badInput));
+    },
     autoFocus: true,
     type: inputType,
+    min: inputType === "number" ? "0" : undefined,
+    step: inputType === "number" ? "any" : undefined,
     placeholder: placeholder,
     style: {
       width: "100%",
@@ -3952,6 +4908,7 @@ function EditFieldModal({
       marginTop: 14
     }
   }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
     onClick: closeModal,
     disabled: busy,
     style: {
@@ -3960,7 +4917,8 @@ function EditFieldModal({
       padding: "0 18px"
     }
   }, L.cancel), /*#__PURE__*/React.createElement("button", {
-    onClick: submit,
+    type: "submit",
+    onClick: onSubmit,
     disabled: busy,
     style: {
       ...btn(T, "ok"),
@@ -3970,7 +4928,7 @@ function EditFieldModal({
   }, busy ? L.saving : L.btn_save)));
 }
 
-/* ─────────── InboundDetail (Etap 1) ─────────── */
+/* ─────────── InboundDetail ─────────── */
 function InboundDetailScreen({
   T,
   L,
@@ -3981,16 +4939,23 @@ function InboundDetailScreen({
 }) {
   const [ib, setIb] = useState(null);
   const [err, setErr] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setErr(null);
+    setIb(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("inbound.list", {}).then(list => {
       const found = list.find(x => String(x.id) === String(id));
       if (!found) setErr(new Error(L.inbound_not_found));else setIb(found);
     }).catch(setErr);
-  }, [id]);
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  }, [id, reloadKey]);
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/inbounds"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -4003,6 +4968,7 @@ function InboundDetailScreen({
     onThemeClick: onThemeClick
   });
   const reality = ib.stream && ib.stream.realitySettings;
+  const maskHost = reality && reality.dest ? String(reality.dest).replace(/:\d+$/, "") : "";
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -4082,7 +5048,7 @@ function InboundDetailScreen({
     style: {
       color: T.ink3
     }
-  }, "Network"), /*#__PURE__*/React.createElement("div", {
+  }, L.network), /*#__PURE__*/React.createElement("div", {
     style: {
       color: T.ink,
       textAlign: "right"
@@ -4091,7 +5057,7 @@ function InboundDetailScreen({
     style: {
       color: T.ink3
     }
-  }, "Security"), /*#__PURE__*/React.createElement("div", {
+  }, L.security), /*#__PURE__*/React.createElement("div", {
     style: {
       color: T.ink,
       textAlign: "right"
@@ -4126,10 +5092,8 @@ function InboundDetailScreen({
       color: T.ink3,
       marginBottom: 4
     }
-  }, "Public key"), /*#__PURE__*/React.createElement("div", {
-    onClick: () => {
-      navigator.clipboard.writeText(reality.publicKey || "").then(() => toast(L.copied, "ok"));
-    },
+  }, L.public_key), /*#__PURE__*/React.createElement("div", {
+    onClick: () => copyText(reality.publicKey || "", L),
     style: linkBlock(T)
   }, reality.publicKey || "—"), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -4137,7 +5101,7 @@ function InboundDetailScreen({
       color: T.ink3,
       margin: "12px 0 4px"
     }
-  }, "SNI \xB7 dest"), /*#__PURE__*/React.createElement("div", {
+  }, L.sni_dest), /*#__PURE__*/React.createElement("div", {
     style: linkBlock(T)
   }, (reality.serverNames || []).join(", ") || "—", " \xB7 ", reality.dest || "—"), reality.shortIds && reality.shortIds.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -4145,13 +5109,13 @@ function InboundDetailScreen({
       color: T.ink3,
       margin: "12px 0 4px"
     }
-  }, "Short IDs"), reality.shortIds.map((s, i) => /*#__PURE__*/React.createElement("div", {
+  }, L.short_ids), reality.shortIds.map((s, i) => /*#__PURE__*/React.createElement("div", {
     key: i,
     style: {
       ...linkBlock(T),
       margin: "4px 0"
     }
-  }, s || "(empty)"))), reality.dest && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, s || L.empty_val))), maskHost && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 12,
       color: T.ink3,
@@ -4159,31 +5123,35 @@ function InboundDetailScreen({
     }
   }, L.mask_domain), /*#__PURE__*/React.createElement("div", {
     style: linkBlock(T)
-  }, reality.dest)))));
+  }, maskHost)))));
 }
 
-/* ─────────── ErrorTimeout pane (Etap 1) ─────────── */
+/* ─────────── ErrorTimeout pane ─────────── */
 function ErrorTimeoutPane({
   T,
   L,
+  error,
   onRetry,
   onBack,
   themePref,
   onThemeClick
 }) {
   const [secs, setSecs] = useState(5);
+  const retryRef = useRef(onRetry);
+  retryRef.current = onRetry;
   useEffect(() => {
     const id = setInterval(() => {
-      setSecs(s => {
-        if (s <= 1) {
-          onRetry && onRetry();
-          return 5;
-        }
-        return s - 1;
-      });
+      setSecs(s => s <= 1 ? 0 : s - 1);
     }, 1000);
     return () => clearInterval(id);
   }, []);
+  useEffect(() => {
+    if (secs === 0) {
+      setSecs(5);
+      if (retryRef.current) retryRef.current();
+    }
+  }, [secs]);
+  const is429 = error && error.code === 429;
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -4221,7 +5189,7 @@ function ErrorTimeoutPane({
       color: T.ink,
       marginBottom: 6
     }
-  }, L.server_down), /*#__PURE__*/React.createElement("div", {
+  }, is429 ? L.rate_limited : L.server_down), /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 13,
       color: T.ink3,
@@ -4229,7 +5197,7 @@ function ErrorTimeoutPane({
       marginBottom: 18,
       maxWidth: 280
     }
-  }, "\u041F\u043E\u0432\u0442\u043E\u0440\u043D\u0430\u044F \u043F\u043E\u043F\u044B\u0442\u043A\u0430 \u0447\u0435\u0440\u0435\u0437 ", secs, "s"), /*#__PURE__*/React.createElement("button", {
+  }, L.retry_in, " ", secs, "s"), onRetry && /*#__PURE__*/React.createElement("button", {
     onClick: onRetry,
     style: {
       ...btn(T, "ok"),
@@ -4348,7 +5316,7 @@ function EmptyState({
   }, actionLabel));
 }
 
-/* ─────────── NOTIFICATIONS (Etap 3) ─────────── */
+/* ─────────── NOTIFICATIONS ─────────── */
 function NotificationsScreen({
   T,
   L,
@@ -4357,41 +5325,53 @@ function NotificationsScreen({
   navigate
 }) {
   const [prefs, setPrefs] = useState(null);
-  // Список событий приходит от демона: раньше экран показывал тумблеры, которых
-  // сервер не знает (traffic_limit_reached), и они молча ничего не делали.
   const [events, setEvents] = useState([]);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const busyRef = useRef(false);
+  const reload = () => {
+    setErr(null);
+    setPrefs(null);
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
     rpc("notifications.get", {}).then(r => {
       setPrefs(r.prefs || {});
       setEvents(r.events || Object.keys(r.prefs || {}));
     }).catch(e => {
-      if (e.code === 401) setErr(e);else {
-        setPrefs({});
-        setEvents([]);
-        toast(L.err + e.message, "err");
-      }
+      setErr(e);
     });
-  }, []);
+  }, [reloadKey]);
   const toggle = async k => {
-    if (!prefs) return;
-    const next = {
-      ...prefs,
-      [k]: !prefs[k]
-    };
-    setPrefs(next);
+    if (!prefs || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
+    let snapshot = null;
+    let next = null;
+    setPrefs(prev => {
+      snapshot = prev || {};
+      next = {
+        ...snapshot,
+        [k]: !snapshot[k]
+      };
+      return next;
+    });
     try {
       await rpc("notifications.set", {
-        prefs: next
+        prefs: next || {
+          ...prefs,
+          [k]: !prefs[k]
+        }
       });
       toast(L.applied, "ok");
     } catch (e) {
       toast(L.err + e.message, "err");
-      setPrefs(prefs); /* rollback */
+      if (snapshot) setPrefs(snapshot);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
   const row = (k, label, sub) => /*#__PURE__*/React.createElement("div", {
     onClick: () => toggle(k),
@@ -4400,7 +5380,8 @@ function NotificationsScreen({
       alignItems: "center",
       gap: 12,
       padding: "12px 14px",
-      cursor: "pointer",
+      cursor: busy ? "wait" : "pointer",
+      opacity: busy ? 0.7 : 1,
       borderBottom: `1px solid ${T.hair}`
     }
   }, /*#__PURE__*/React.createElement("div", {
@@ -4441,10 +5422,11 @@ function NotificationsScreen({
       transition: "left 240ms cubic-bezier(0.32,0.72,0,1)"
     }
   })));
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: reload,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -4502,7 +5484,7 @@ function NotificationsScreen({
   }))));
 }
 
-/* ─────────── PANEL ACCESS (Etap 3) ─────────── */
+/* ─────────── PANEL ACCESS ─────────── */
 function PanelAccessScreen({
   T,
   L,
@@ -4514,37 +5496,59 @@ function PanelAccessScreen({
   const [err, setErr] = useState(null);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
-  const load = () => rpc("panel.access_get", {}).then(setInfo).catch(e => {
-    if (e.code === 401) setErr(e);else {
-      setInfo({});
-      toast(L.err + e.message, "err");
-    }
-  });
+  const busyRef = useRef(false);
+  const onBack = () => goBackOrHome(navigate);
+  const load = opts => {
+    setErr(null);
+    return rpc("panel.access_get", {}, opts).then(setInfo).catch(e => {
+      setErr(e);
+    });
+  };
+  const refreshAfterRestart = () => {
+    setTimeout(() => {
+      rpc("panel.access_get", {}, {
+        retryOnTransient: true
+      }).then(setInfo).catch(() => {});
+    }, 1500);
+  };
   useEffect(() => {
     load();
   }, []);
+  const applyRotateResult = res => {
+    if (res && typeof res === "object" && (res.username || res.password)) {
+      setInfo(prev => ({
+        ...(prev || {}),
+        username: res.username || prev && prev.username,
+        password: res.password != null ? res.password : prev && prev.password,
+        password_available: res.password ? true : prev && prev.password_available
+      }));
+    }
+    refreshAfterRestart();
+  };
   const onRotate = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    // Use dedicated RPC; gracefully degrade if daemon doesn't yet ship it.
     try {
-      await rpc("panel.creds_rotate", {});
+      const r = await rpc("panel.creds_rotate", {});
       toast(L.creds_updated, "ok");
-      load();
+      applyRotateResult(r);
     } catch (e) {
       if (e.code === 412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.rotate_creds_q);
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.rotate_creds_q, e.detail.ttl);
         if (!ok) {
           toast(L.cancelled, "warn");
+          busyRef.current = false;
           setBusy(false);
           return;
         }
         try {
-          await rpc("panel.creds_rotate", {
+          const r = await rpc("panel.creds_rotate", {
             confirm: e.detail.confirm,
             confirm_token: e.detail.confirm_token
           });
           toast(L.creds_updated, "ok");
-          load();
+          applyRotateResult(r);
         } catch (ee) {
           toast(L.err + ee.message, "err");
         }
@@ -4552,29 +5556,70 @@ function PanelAccessScreen({
         toast(L.rotate_wip, "warn");
       } else toast(L.err + e.message, "err");
     }
+    busyRef.current = false;
     setBusy(false);
   };
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  const onToggleAccess = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const nextMode = info.mode === "ssh-only" ? "public" : "ssh-only";
+    setBusy(true);
+    const applyMode = () => {
+      setInfo(prev => ({
+        ...(prev || {}),
+        mode: nextMode,
+        listen: nextMode === "ssh-only" ? "127.0.0.1" : "0.0.0.0"
+      }));
+      refreshAfterRestart();
+    };
+    try {
+      await rpc("panel.access_set", {
+        mode: nextMode
+      });
+      toast(L.applied, "ok");
+      applyMode();
+    } catch (e) {
+      if (e.code === 412 && e.detail && e.detail.confirm) {
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_q, e.detail.ttl);
+        if (!ok) {
+          toast(L.cancelled, "warn");
+          busyRef.current = false;
+          setBusy(false);
+          return;
+        }
+        try {
+          await rpc("panel.access_set", {
+            mode: nextMode,
+            confirm: e.detail.confirm,
+            confirm_token: e.detail.confirm_token
+          });
+          toast(L.applied, "ok");
+          applyMode();
+        } catch (ee) {
+          toast(L.err + ee.message, "err");
+        }
+      } else toast(L.err + e.message, "err");
+    }
+    busyRef.current = false;
+    setBusy(false);
+  };
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
-    onBack: () => navigate("#/system"),
+    onRetry: () => load(),
+    onBack: onBack,
     themePref: themePref,
     onThemeClick: onThemeClick
   });
   if (!info) return /*#__PURE__*/React.createElement(LoadingPane, {
     T: T,
     L: L,
-    onBack: () => navigate("#/system"),
+    onBack: onBack,
     themePref: themePref,
     onThemeClick: onThemeClick
   });
-  const onCopy = async txt => {
-    try {
-      await navigator.clipboard.writeText(txt);
-      toast(L.copied, "ok");
-    } catch (e) {}
-  };
+  const onCopy = txt => copyText(txt, L);
   return /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -4588,7 +5633,7 @@ function PanelAccessScreen({
     T: T,
     L: L,
     title: L.panel_access,
-    onBack: () => navigate("#/system"),
+    onBack: onBack,
     themePref: themePref,
     onThemeClick: onThemeClick
   }), /*#__PURE__*/React.createElement("div", {
@@ -4670,29 +5715,36 @@ function PanelAccessScreen({
     },
     style: {
       ...linkBlock(T),
-      filter: showPw ? "none" : "blur(5px)",
-      cursor: showPw ? "copy" : "default"
+      cursor: showPw ? "copy" : "default",
+      userSelect: showPw ? "all" : "none"
     }
-  }, info.password)), info.mode && /*#__PURE__*/React.createElement("div", {
+  }, showPw ? info.password : "••••••••••••••••")), info.mode && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 10
     }
   }, /*#__PURE__*/React.createElement(Pill, {
     T: T,
     kind: info.mode === "ssh-only" ? "ok" : "warn"
-  }, info.mode === "ssh-only" ? "SSH-only" : L.public)), /*#__PURE__*/React.createElement("button", {
+  }, info.mode === "ssh-only" ? "SSH-only" : L.public)), info.mode && /*#__PURE__*/React.createElement("button", {
+    onClick: onToggleAccess,
+    disabled: busy,
+    style: {
+      ...btn(T, "secondary"),
+      width: "100%",
+      marginTop: 14,
+      opacity: busy ? 0.6 : 1
+    }
+  }, info.mode === "ssh-only" ? L.panel_public_btn : L.panel_ssh_only_btn), /*#__PURE__*/React.createElement("button", {
     onClick: onRotate,
     disabled: busy,
     style: {
       ...btn(T, "warn"),
       width: "100%",
-      marginTop: 14,
+      marginTop: 8,
       opacity: busy ? 0.6 : 1
     }
   }, busy ? L.rotating : L.rotate_creds_btn))));
 }
-
-/* ─────────── App ─────────── */
 
 /* ─────────── COVER SITE / TEMPLATE (Pro, real RPC) ─────────── */
 // Same backend as the SSH menu (govless → 1 → 5) and the bot (/site):
@@ -4719,64 +5771,101 @@ function SiteTemplateScreen({
   const [now, setNow] = useState(Date.now());
   const [url, setUrl] = useState("");
   const [showBackups, setShowBackups] = useState(false);
+  const [pollErr, setPollErr] = useState("");
+  const mountedRef = useRef(true);
   const pollRef = useRef(null);
-  const ask = msg => new Promise(res => {
-    try {
-      if (TG && TG.showConfirm) {
-        TG.showConfirm(msg, res);
-        return;
-      }
-    } catch (e) {}
-    res(window.confirm(msg));
-  });
+  const pollErrCountRef = useRef(0);
+  const busyRef = useRef(false);
+  const ask = askConfirm;
   const openLink = u => {
+    if (typeof u !== "string" || !/^https?:\/\//i.test(u)) return;
     try {
       if (TG && TG.openLink) {
         TG.openLink(u);
         return;
       }
     } catch (e) {}
-    window.open(u, "_blank");
+    window.open(u, "_blank", "noopener,noreferrer");
   };
   const stopPoll = () => {
     if (pollRef.current) {
-      clearInterval(pollRef.current);
+      clearTimeout(pollRef.current);
       pollRef.current = null;
     }
   };
   const loadStatus = async () => {
+    setErr(null);
     try {
       const s = await rpc("site.template_status", {});
+      if (!mountedRef.current) return;
       setSt(s);
       setJob(s.job || null);
       if (s.job && s.job.state === "running") startPoll();
     } catch (e) {
-      if (e.code === 401) setErr(e);else setSt({
-        available: false,
-        error: e.message
-      });
+      if (!mountedRef.current) return;
+      setErr(e);
     }
   };
   const startPoll = () => {
+    if (!mountedRef.current) return;
     stopPoll();
-    pollRef.current = setInterval(async () => {
+    pollErrCountRef.current = 0;
+    setPollErr("");
+    const tick = async () => {
+      if (!mountedRef.current) {
+        stopPoll();
+        return;
+      }
       setNow(Date.now());
       try {
         const r = await rpc("site.template_job", {});
+        if (!mountedRef.current) {
+          stopPoll();
+          return;
+        }
+        pollErrCountRef.current = 0;
+        setPollErr("");
         const j = r.job || null;
         setJob(j);
         if (!j || j.state !== "running") {
           stopPoll();
           if (j && j.ok) toast(L.site_done, "ok");else if (j) toast(L.site_failed + (j.error || j.error_code || ""), "err");
           loadStatus();
+          return;
         }
-      } catch (e) {}
-    }, 2500);
+      } catch (e) {
+        if (!mountedRef.current) {
+          stopPoll();
+          return;
+        }
+        if (isAuthError(e)) {
+          stopPoll();
+          setErr(e);
+          return;
+        }
+        pollErrCountRef.current += 1;
+        if (pollErrCountRef.current >= 3) {
+          const msg = L.err + (e && e.message ? e.message : L.server_down);
+          setPollErr(msg);
+          if (pollErrCountRef.current === 3) toast(msg, "err");
+        }
+      }
+      if (mountedRef.current) {
+        pollRef.current = setTimeout(tick, 2500);
+      }
+    };
+    pollRef.current = setTimeout(tick, 2500);
   };
   useEffect(() => {
+    mountedRef.current = true;
     loadStatus();
-    rpc("site.template_categories", {}).then(c => setCats(c || [])).catch(() => {});
-    return () => stopPoll();
+    rpc("site.template_categories", {}).then(c => {
+      if (mountedRef.current) setCats(c || []);
+    }).catch(() => {});
+    return () => {
+      mountedRef.current = false;
+      stopPoll();
+    };
   }, []);
   const loadList = async (c, page, query) => {
     setListBusy(true);
@@ -4809,10 +5898,12 @@ function SiteTemplateScreen({
     setCat("");
     loadList("", 0, w);
   };
-  const apply = async (params, label) => {
-    if (!(await ask(L.site_apply_q.replace("{n}", label)))) return;
-    haptic();
+  const apply = async (params, label, confirmTpl = L.site_apply_q) => {
+    if (busyRef.current || job && job.state === "running") return;
+    busyRef.current = true;
     try {
+      if (!(await ask((confirmTpl || L.site_apply_q).replace("{n}", label)))) return;
+      haptic();
       const r = await rpc("site.template_apply", {
         ...params,
         lang: TG_LANG
@@ -4823,94 +5914,104 @@ function SiteTemplateScreen({
       toast(L.site_started, "ok");
     } catch (e) {
       toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
     }
   };
-  const openCard = t => openModal(/*#__PURE__*/React.createElement("div", {
-    style: {
-      width: "100%",
-      maxWidth: 480,
-      background: T.card,
-      color: T.ink,
-      border: `1px solid ${T.border}`,
-      borderRadius: 16,
-      padding: 18,
-      boxShadow: "0 -12px 40px rgba(0,0,0,0.45)",
-      animation: "slidein 220ms cubic-bezier(0.32,0.72,0,1)",
-      maxHeight: "80vh",
-      overflowY: "auto"
-    }
-  }, /*#__PURE__*/React.createElement("h3", {
-    style: {
-      fontSize: 16,
-      margin: "0 0 6px",
-      color: T.ink
-    }
-  }, t.name), /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 12,
-      color: T.ink3,
-      marginBottom: 8,
-      fontFamily: T.mono
-    }
-  }, t.source, " \xB7 ", TG_LANG === "en" ? t.category_en || t.category : t.category, t.license ? ` · ${L.site_license}: ${t.license}` : "", t.stars ? ` · ★ ${t.stars}` : ""), t.description && /*#__PURE__*/React.createElement("p", {
-    style: {
-      fontSize: 13,
-      color: T.ink2,
-      margin: "6px 0 10px",
-      lineHeight: 1.5
-    }
-  }, t.description), /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 11,
-      color: T.ink3,
-      fontFamily: T.mono,
-      wordBreak: "break-all",
-      marginBottom: 12
-    }
-  }, "id: ", t.id), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8,
-      flexWrap: "wrap",
-      marginBottom: 12
-    }
-  }, t.preview_url && /*#__PURE__*/React.createElement("button", {
-    onClick: () => openLink(t.preview_url),
-    style: {
-      ...btn(T, "secondary"),
-      flex: 1
-    }
-  }, "\uD83D\uDC41 ", L.site_preview), t.repo_url && /*#__PURE__*/React.createElement("button", {
-    onClick: () => openLink(t.repo_url),
-    style: {
-      ...btn(T, "secondary"),
-      flex: 1
-    }
-  }, "\uD83D\uDCE6 ", L.site_repo)), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8
-    }
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: closeModal,
-    style: {
-      ...btn(T, "secondary"),
-      flex: "0 0 auto",
-      padding: "0 18px"
-    }
-  }, L.cancel), /*#__PURE__*/React.createElement("button", {
-    onClick: () => apply({
-      template_id: t.id
-    }, t.name),
-    style: {
-      ...btn(T, "ok"),
-      flex: 1
-    }
-  }, "\u2705 ", L.site_apply))));
-  if (err) return /*#__PURE__*/React.createElement(ErrorPane, {
+  const jobRunning = !!(job && job.state === "running");
+  const openCard = t => {
+    const catObj = cats.find(c => c.id === t.category);
+    const catLabel = TG_LANG === "en" ? t.category_en || catObj && (catObj.name_en || catObj.name) || t.category : t.category_ru || catObj && catObj.name || t.category;
+    openModal(/*#__PURE__*/React.createElement("div", {
+      style: {
+        width: "100%",
+        maxWidth: 480,
+        background: T.card,
+        color: T.ink,
+        border: `1px solid ${T.border}`,
+        borderRadius: 16,
+        padding: 18,
+        boxShadow: "0 -12px 40px rgba(0,0,0,0.45)",
+        animation: "slidein 220ms cubic-bezier(0.32,0.72,0,1)",
+        maxHeight: "80vh",
+        overflowY: "auto"
+      }
+    }, /*#__PURE__*/React.createElement("h3", {
+      style: {
+        fontSize: 16,
+        margin: "0 0 6px",
+        color: T.ink
+      }
+    }, t.name), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12,
+        color: T.ink3,
+        marginBottom: 8,
+        fontFamily: T.mono
+      }
+    }, t.source, " \xB7 ", catLabel, t.license ? ` · ${L.site_license}: ${t.license}` : "", t.stars ? ` · ★ ${t.stars}` : ""), t.description && /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontSize: 13,
+        color: T.ink2,
+        margin: "6px 0 10px",
+        lineHeight: 1.5
+      }
+    }, t.description), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: T.ink3,
+        fontFamily: T.mono,
+        wordBreak: "break-all",
+        marginBottom: 12
+      }
+    }, "id: ", t.id), /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        gap: 8,
+        flexWrap: "wrap",
+        marginBottom: 12
+      }
+    }, t.preview_url && /*#__PURE__*/React.createElement("button", {
+      onClick: () => openLink(t.preview_url),
+      style: {
+        ...btn(T, "secondary"),
+        flex: 1
+      }
+    }, "\uD83D\uDC41 ", L.site_preview), t.repo_url && /*#__PURE__*/React.createElement("button", {
+      onClick: () => openLink(t.repo_url),
+      style: {
+        ...btn(T, "secondary"),
+        flex: 1
+      }
+    }, "\uD83D\uDCE6 ", L.site_repo)), /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        gap: 8
+      }
+    }, /*#__PURE__*/React.createElement("button", {
+      onClick: closeModal,
+      style: {
+        ...btn(T, "secondary"),
+        flex: "0 0 auto",
+        padding: "0 18px"
+      }
+    }, L.cancel), /*#__PURE__*/React.createElement("button", {
+      disabled: jobRunning,
+      onClick: () => apply({
+        template_id: t.id
+      }, t.name),
+      style: {
+        ...btn(T, "ok"),
+        flex: 1,
+        opacity: jobRunning ? 0.6 : 1
+      }
+    }, "\u2705 ", L.site_apply))));
+  };
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
     T: T,
     L: L,
     error: err,
+    onRetry: loadStatus,
     onBack: () => navigate("#/"),
     themePref: themePref,
     onThemeClick: onThemeClick
@@ -4932,7 +6033,6 @@ function SiteTemplateScreen({
   };
   const cur = st.current || null;
   const curLabel = !cur ? L.site_none : cur.kind === "stub" ? L.site_stub : cur.kind === "custom" ? `${L.site_custom}: ${cur.source_url || cur.id}` : cur.kind === "catalog" ? cur.template ? `${cur.template.name}  [${cur.template.source}]` : cur.id : `${L.site_unknown}`;
-  const jobRunning = !!(job && job.state === "running");
   const elapsed = jobRunning ? Math.max(0, Math.floor(now / 1000 - (job.started_ts || now / 1000))) : 0;
   const backups = st.backups || [];
   const urlOk = /^https:\/\/\S+$/.test(url.trim());
@@ -5052,7 +6152,7 @@ function SiteTemplateScreen({
       ...card,
       borderColor: job.state === "failed" ? T.danger : job.state === "done" ? T.accent : T.border
     }
-  }, jobRunning ? /*#__PURE__*/React.createElement("div", {
+  }, jobRunning ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -5069,7 +6169,14 @@ function SiteTemplateScreen({
       animation: "spin 800ms linear infinite",
       flexShrink: 0
     }
-  }), /*#__PURE__*/React.createElement("div", null, L.site_applying_fmt.replace("{n}", job.name || job.target || "").replace("{s}", elapsed))) : job.ok ? /*#__PURE__*/React.createElement("div", {
+  }), /*#__PURE__*/React.createElement("div", null, L.site_applying_fmt.replace("{n}", job.name || job.target || "").replace("{s}", elapsed))), pollErr && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: T.danger,
+      marginTop: 6,
+      lineHeight: 1.4
+    }
+  }, pollErr)) : job.ok ? /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 13
     }
@@ -5144,7 +6251,7 @@ function SiteTemplateScreen({
   }, L.site_categories), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
-      gridTemplateColumns: "1fr 1fr",
+      gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
       gap: 6
     }
   }, cats.map(c => /*#__PURE__*/React.createElement("button", {
@@ -5155,7 +6262,10 @@ function SiteTemplateScreen({
       alignItems: "center",
       justifyContent: "space-between",
       gap: 6,
-      padding: "9px 11px",
+      minWidth: 0,
+      width: "100%",
+      overflow: "hidden",
+      padding: "9px 10px",
       borderRadius: 10,
       fontSize: 12,
       fontWeight: 600,
@@ -5169,9 +6279,12 @@ function SiteTemplateScreen({
     }
   }, /*#__PURE__*/React.createElement("span", {
     style: {
+      flex: 1,
+      minWidth: 0,
       overflow: "hidden",
       textOverflow: "ellipsis",
-      whiteSpace: "nowrap"
+      whiteSpace: "nowrap",
+      overflowWrap: "anywhere"
     }
   }, TG_LANG === "en" ? c.name_en || c.name : c.name), /*#__PURE__*/React.createElement("span", {
     style: {
@@ -5404,21 +6517,9 @@ function SiteTemplateScreen({
     }
   }, formatBytes(b.size), " \xB7 ", new Date(b.ts * 1000).toLocaleString(L.time_locale))), /*#__PURE__*/React.createElement("button", {
     disabled: jobRunning,
-    onClick: async () => {
-      if (await ask(L.site_restore_q.replace("{n}", b.name))) {
-        try {
-          const r = await rpc("site.template_apply", {
-            restore: b.path,
-            lang: TG_LANG
-          });
-          setJob(r.job || null);
-          startPoll();
-          toast(L.site_started, "ok");
-        } catch (e) {
-          toast(L.err + e.message, "err");
-        }
-      }
-    },
+    onClick: () => apply({
+      restore: b.path
+    }, b.name, L.site_restore_q),
     style: {
       ...btn(T, "warn"),
       fontSize: 12,
@@ -5428,6 +6529,185 @@ function SiteTemplateScreen({
     }
   }, "\u21BB ", L.site_restore)))))))));
 }
+function TlsModeScreen({
+  T,
+  L,
+  themePref,
+  onThemeClick,
+  navigate
+}) {
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
+  const load = async () => {
+    setErr(null);
+    try {
+      setInfo(await rpc("tls.get", {}));
+    } catch (e) {
+      setErr(e);
+    }
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const pick = async v => {
+    if (busyRef.current || busy || info && info.tls_version === v) return;
+    busyRef.current = true;
+    haptic();
+    setBusy(v);
+    try {
+      const next = await rpc("tls.set", {
+        tls_version: v
+      });
+      setInfo(next);
+      toast(L.tls_switched_fmt.replace("{v}", v), "ok");
+    } catch (e) {
+      toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy("");
+    }
+  };
+  if (err) return /*#__PURE__*/React.createElement(LoadErrorView, {
+    T: T,
+    L: L,
+    error: err,
+    onRetry: load,
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
+  if (!info) return /*#__PURE__*/React.createElement(LoadingPane, {
+    T: T,
+    L: L,
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  });
+  const card = {
+    background: T.card,
+    border: `1px solid ${T.border}`,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+    boxShadow: T.shadow
+  };
+  const opts = [["1.2-1.3", L.tls_12_13_title, L.tls_12_13_desc], ["1.2", L.tls_12_title, L.tls_12_desc], ["1.3", L.tls_13_title, L.tls_13_desc]];
+  const cur = info.tls_version || "1.2-1.3";
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      height: "100%",
+      background: T.bg,
+      color: T.ink,
+      fontFamily: T.font
+    }
+  }, /*#__PURE__*/React.createElement(Header, {
+    T: T,
+    L: L,
+    title: L.tls_title,
+    sub: info.domain || info.mode || "lite",
+    onBack: () => navigate("#/"),
+    themePref: themePref,
+    onThemeClick: onThemeClick
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      overflowY: "auto",
+      padding: "14px 14px 32px"
+    }
+  }, !info.available ? /*#__PURE__*/React.createElement("div", {
+    style: card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      color: T.ink2,
+      lineHeight: 1.5
+    }
+  }, info.mode === "pro" && !info.error ? L.inbound_not_found : L.tls_pro_only), info.error && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: T.danger,
+      marginTop: 8
+    }
+  }, info.error)) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: card
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: {
+      fontSize: 14,
+      margin: "0 0 8px",
+      color: T.ink
+    }
+  }, L.tls_current), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 10,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 16,
+      fontWeight: 700,
+      fontFamily: T.mono,
+      color: T.ink
+    }
+  }, "TLS ", cur), /*#__PURE__*/React.createElement(Pill, {
+    T: T,
+    kind: info.vision ? "ok" : "warn"
+  }, info.vision ? L.tls_vision_on : L.tls_vision_off)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: T.ink3,
+      marginTop: 8,
+      lineHeight: 1.45
+    }
+  }, L.tls_sub_hint)), opts.map(([val, title, desc]) => {
+    const active = cur === val;
+    return /*#__PURE__*/React.createElement("div", {
+      key: val,
+      style: {
+        ...card,
+        borderColor: active ? T.accent : T.border
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        marginBottom: 6
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 14,
+        fontWeight: 700,
+        color: T.ink
+      }
+    }, title), active && /*#__PURE__*/React.createElement(Pill, {
+      T: T,
+      kind: "ok"
+    }, L.tls_active_badge)), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12.5,
+        color: T.ink2,
+        lineHeight: 1.45,
+        marginBottom: 10
+      }
+    }, desc), /*#__PURE__*/React.createElement("button", {
+      disabled: active || !!busy,
+      onClick: () => pick(val),
+      style: {
+        ...btn(T, active ? "secondary" : "ok"),
+        width: "100%",
+        opacity: active || !!busy ? 0.65 : 1
+      }
+    }, busy === val ? L.saving : active ? L.tls_active_badge : L.btn_apply));
+  }))));
+}
 function App() {
   const {
     pref,
@@ -5435,7 +6715,7 @@ function App() {
     cycle,
     setPref
   } = useTheme();
-  const T = TOKENS[resolved];
+  const T = window.TOKENS && window.TOKENS[resolved] || DEFAULT_TOKENS[resolved];
   const L = STR[TG_LANG];
   const {
     hash,
@@ -5461,11 +6741,16 @@ function App() {
       navigate: navigate
     });
   } else if (hash.startsWith("#/clients/")) {
-    const uuid = hash.slice(10).split("?")[0];
+    const [uuidPart, qs = ""] = hash.slice(10).split("?");
+    let inboundId = "";
+    try {
+      inboundId = new URLSearchParams(qs).get("inbound_id") || "";
+    } catch (e) {}
     screen = /*#__PURE__*/React.createElement(ClientCardScreen, {
       T: T,
       L: L,
-      uuid: uuid,
+      uuid: uuidPart,
+      inboundId: inboundId,
       themePref: pref,
       onThemeClick: onThemeClick,
       navigate: navigate
@@ -5544,6 +6829,14 @@ function App() {
       onThemeClick: onThemeClick,
       navigate: navigate
     });
+  } else if (hash.startsWith("#/tls")) {
+    screen = /*#__PURE__*/React.createElement(TlsModeScreen, {
+      T: T,
+      L: L,
+      themePref: pref,
+      onThemeClick: onThemeClick,
+      navigate: navigate
+    });
   } else if (hash.startsWith("#/site")) {
     screen = /*#__PURE__*/React.createElement(SiteTemplateScreen, {
       T: T,
@@ -5594,21 +6887,32 @@ function App() {
     });
   }
   useEffect(() => {
+    if (document.documentElement && document.documentElement.style) {
+      document.documentElement.style.background = T.bg;
+    }
     document.body.style.background = T.bg;
     document.body.style.color = T.ink;
     document.body.style.fontFamily = T.font;
   }, [T]);
 
-  // T3714/T3744: sync TG.BackButton with hash routing
+  // T3714/T3744/R4-BW-08: sync TG.BackButton with hash routing & modal stack
   useEffect(() => {
     if (!TG || !TG.BackButton) return;
-    const isHome = hash === "#/" || hash === "" || hash === "#";
-    if (isHome) {
-      TG.BackButton.hide();
-    } else {
-      TG.BackButton.show();
-    }
+    const syncBackBtn = () => {
+      const isHome = hash === "#/" || hash === "" || hash === "#";
+      if (isHome && ModalBus.stack.length === 0) {
+        TG.BackButton.hide();
+      } else {
+        TG.BackButton.show();
+      }
+    };
+    syncBackBtn();
+    ModalBus.listeners.add(syncBackBtn);
     const onBack = () => {
+      if (ModalBus.stack.length > 0) {
+        dismissTopModal();
+        return;
+      }
       try {
         if (window.history.length > 1) window.history.back();else navigate("#/");
       } catch (e) {
@@ -5617,31 +6921,12 @@ function App() {
     };
     TG.BackButton.onClick(onBack);
     return () => {
+      ModalBus.listeners.delete(syncBackBtn);
       try {
         TG.BackButton.offClick(onBack);
       } catch (e) {}
     };
   }, [hash]);
-
-  // T2634/T2664: listen for OS-level themeChanged so system-theme reacts live
-  useEffect(() => {
-    if (!TG || !TG.onEvent) return;
-    const onThemeChanged = () => {
-      if (pref === "system") {
-        // Force re-render — useTheme's resolved value depends on TG.colorScheme which just changed.
-        // Triggers via state nudge: call setPref(pref) which re-evaluates derived.
-        try {
-          setPref(p => p);
-        } catch (e) {}
-      }
-    };
-    TG.onEvent("themeChanged", onThemeChanged);
-    return () => {
-      try {
-        TG.offEvent("themeChanged", onThemeChanged);
-      } catch (e) {}
-    };
-  }, [pref, setPref]);
   return /*#__PURE__*/React.createElement(React.Fragment, null, screen, /*#__PURE__*/React.createElement(ToastHost, null), /*#__PURE__*/React.createElement(ModalHost, null), /*#__PURE__*/React.createElement("style", null, `
         @keyframes spin { to { transform: rotate(360deg); } }
         @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
@@ -5652,6 +6937,9 @@ function App() {
         button { font-family: inherit; }
         button:active:not(:disabled) { transform: scale(0.97); opacity: 0.88; }
         @keyframes shimmer { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; }
+        }
       `));
 }
 ReactDOM.createRoot(document.getElementById("root")).render(/*#__PURE__*/React.createElement(App, null));

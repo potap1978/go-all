@@ -27,16 +27,19 @@ the `source` field so logging shows where the URL came from.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
+import html
 import json
 import logging
 import os
-from typing import Optional
+import time
+from typing import Any, Optional
 
 from aiogram import Bot
 from aiogram.types import MenuButtonCommands, MenuButtonWebApp, WebAppInfo
 
-from common import CONFIG, get_rpc
+from common import CONFIG, clamp_html_escaped, get_rpc, refresh_admins
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -64,6 +67,27 @@ def _mtimes() -> tuple[Optional[float], ...]:
 # perfectly healthy Pro box (QA BUG-32).
 UNKNOWN_URL = object()
 
+# Last URL actually applied to Telegram's chat menu button (None = MenuButtonCommands,
+# str = MenuButtonWebApp URL, UNKNOWN_URL = never applied yet / startup failed).
+_applied_url: Any = UNKNOWN_URL
+_applied_admins: set[int] = set()
+_last_attempted_url: Any = UNKNOWN_URL
+# N-2: Per-admin exponential backoff on set_chat_menu_button failures (1m -> 5m -> 30m -> 6h),
+# reset on URL change or explicit /start.
+_BACKOFF_STEPS: tuple[float, ...] = (60.0, 300.0, 1800.0, 21600.0)
+_admin_fail_counts: dict[int, int] = {}
+_admin_next_retry: dict[int, float] = {}
+
+
+def reset_menu_button_backoff(tg_id: Optional[int] = None) -> None:
+    """Clear per-admin retry backoff (all admins when tg_id is None)."""
+    if tg_id is None:
+        _admin_fail_counts.clear()
+        _admin_next_retry.clear()
+    else:
+        _admin_fail_counts.pop(tg_id, None)
+        _admin_next_retry.pop(tg_id, None)
+
 
 async def _fetch_current_url() -> Optional[tuple[str, str]] | object:
     """Return (url, source), None when there is genuinely no tunnel, or
@@ -88,18 +112,28 @@ async def _fetch_current_url() -> Optional[tuple[str, str]] | object:
     return (url, source)
 
 
-async def _apply_for_url(bot: Bot, url_info: Optional[tuple[str, str]]) -> None:
+async def _apply_for_url(
+    bot: Bot,
+    url_info: Optional[tuple[str, str]],
+    target_admins: Optional[set[int]] = None,
+) -> bool:
     """Set the Telegram menu button.
 
     Any non-empty tunnel URL gets MenuButtonWebApp — Lite and Pro both serve
     /api/rpc now (Lite via the webapp-frontend.service proxy in server.py,
     Pro via nginx). No tunnel URL → MenuButtonCommands as a fallback so the
     user still has a way into the bot via slash commands.
+
+    When ``target_admins`` is provided and ``target_url`` matches the already-
+    applied URL, only those admins are updated so one unreachable/blocked admin
+    never causes repeated API calls to already-synced admins (N-2).
     """
+    global _applied_url, _applied_admins, _last_attempted_url
+    await refresh_admins()
     if not CONFIG.admin_ids:
-        return
+        return False
     if url_info is UNKNOWN_URL:
-        return  # state unknown → leave the button exactly as it is
+        return False  # state unknown → leave the button exactly as it is
     if url_info is not None:
         url, source = url_info
         # Security (post-052): do NOT log the full tunnel URL — journal is
@@ -109,24 +143,73 @@ async def _apply_for_url(bot: Bot, url_info: Optional[tuple[str, str]]) -> None:
         url_fp = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
         LOG.info("setting WebApp menu button: source=%s url_fp=%s", source, url_fp)
         button = MenuButtonWebApp(text="Open app", web_app=WebAppInfo(url=url))
+        target_url: Any = url
     else:
         # No active tunnel → bot inline buttons only.
         button = MenuButtonCommands()
-    for tg_id in list(CONFIG.admin_ids):
+        target_url = None
+
+    same_target = (
+        target_url == _last_attempted_url
+        and (_applied_url == target_url or bool(_admin_fail_counts))
+    )
+    if not same_target:
+        _applied_admins.clear()
+        reset_menu_button_backoff()
+        _last_attempted_url = target_url
+
+    if target_admins is not None and same_target:
+        recipients = [aid for aid in CONFIG.admin_ids if aid in target_admins]
+    else:
+        recipients = list(CONFIG.admin_ids)
+    if not recipients:
+        return False
+
+    now = time.monotonic()
+    succeeded: set[int] = set()
+    for tg_id in recipients:
         try:
             await bot.set_chat_menu_button(chat_id=tg_id, menu_button=button)
+            succeeded.add(tg_id)
+            _admin_fail_counts.pop(tg_id, None)
+            _admin_next_retry.pop(tg_id, None)
         except Exception as exc:  # noqa: BLE001
-            LOG.warning("set_chat_menu_button for %s failed: %s", tg_id, exc)
+            fails = _admin_fail_counts.get(tg_id, 0) + 1
+            _admin_fail_counts[tg_id] = fails
+            delay = _BACKOFF_STEPS[min(fails - 1, len(_BACKOFF_STEPS) - 1)]
+            _admin_next_retry[tg_id] = now + delay
+            LOG.warning("set_chat_menu_button for %s failed (retry in %.0fs): %s", tg_id, delay, exc)
+
+    _applied_admins &= CONFIG.admin_ids
+    for stale in list(_admin_fail_counts):
+        if stale not in CONFIG.admin_ids:
+            _admin_fail_counts.pop(stale, None)
+            _admin_next_retry.pop(stale, None)
+
+    if succeeded:
+        _applied_url = target_url
+        _applied_admins |= succeeded
+        return True
+    return False
 
 
-async def apply_menu_buttons_once(bot: Bot) -> None:
-    """Called on startup. Best-effort, never raises."""
+async def apply_menu_buttons_once(
+    bot: Bot,
+    *,
+    target_admins: Optional[set[int]] = None,
+) -> None:
+    """Called on startup or admin /start. Best-effort, never raises."""
     try:
+        if target_admins is None:
+            reset_menu_button_backoff()
+        else:
+            for aid in target_admins:
+                reset_menu_button_backoff(aid)
         url_info = await _fetch_current_url()
         if url_info is UNKNOWN_URL:
             LOG.warning("startup: govlessctl unreachable — menu button left unchanged")
             return
-        await _apply_for_url(bot, url_info)
+        await _apply_for_url(bot, url_info, target_admins=target_admins)
     except Exception as exc:  # noqa: BLE001
         LOG.warning("initial menu button apply failed: %s", exc)
 
@@ -144,8 +227,11 @@ async def tunnel_watcher(bot: Bot) -> None:
     on a real change; mtimes stay as a fast path for tunnel rotation logs.
     """
     last_mtimes = _mtimes()
-    last_url: Optional[str] = None
-    first_pass = True
+    # Track only what this watcher has already announced to admins; the
+    # authoritative menu-button state lives in the module globals `_applied_url`,
+    # `_applied_admins`, and `_last_attempted_url` so `/start` / `/invite` calls
+    # to `apply_menu_buttons_once()` never desynchronize the watcher (R5-UI-03).
+    notified_url: Any = _applied_url
     LOG.info("tunnel_watcher started; initial mtimes=%s", last_mtimes)
     while True:
         try:
@@ -161,25 +247,39 @@ async def tunnel_watcher(bot: Bot) -> None:
         url_info = await _fetch_current_url()
         if url_info is UNKNOWN_URL:
             continue  # daemon unreachable this tick — try again next time
+        await refresh_admins()
         url_now = url_info[0] if url_info is not None else None
-        if first_pass:
-            # Startup already applied the button (apply_menu_buttons_once);
-            # remember the value so the first tick doesn't re-notify admins.
-            first_pass = False
-            last_url = url_now
-            if not mtimes_changed:
-                continue
-        if url_now == last_url and not mtimes_changed:
-            continue
-        url_changed = url_now != last_url
-        last_url = url_now
-        if not url_changed and not mtimes_changed:
-            continue
 
-        await _apply_for_url(bot, url_info)
-        if not url_changed:
-            # Only the tunnel files were touched (same URL) — no need to ping admins.
+        missing = CONFIG.admin_ids - _applied_admins
+        if url_now != _applied_url:
+            if url_now == _last_attempted_url and missing:
+                # R4-BW-01: prior attempt for this target URL failed for `missing`
+                # admins — enforce per-admin exponential backoff.
+                now = time.monotonic()
+                due_admins = {aid for aid in missing if now >= _admin_next_retry.get(aid, 0.0)}
+                if due_admins:
+                    await _apply_for_url(bot, url_info, target_admins=due_admins)
+            else:
+                await _apply_for_url(bot, url_info)
+        elif mtimes_changed:
+            await _apply_for_url(bot, url_info)
+        elif missing:
+            now = time.monotonic()
+            due_admins = {aid for aid in missing if now >= _admin_next_retry.get(aid, 0.0)}
+            if due_admins:
+                await _apply_for_url(bot, url_info, target_admins=due_admins)
+
+        # Announce changes whenever `url_now` is actively applied (either just
+        # now or earlier via `/start` -> `apply_menu_buttons_once()`).
+        if _applied_url != url_now:
             continue
+        if notified_url is UNKNOWN_URL:
+            # Initial recovery from startup UNKNOWN_URL: sync without spamming.
+            notified_url = url_now
+            continue
+        if url_now == notified_url:
+            continue
+        notified_url = url_now
 
         # url_info is (url, source) or None. Show source so admins can tell
         # quick-tunnel vs named-tunnel vs pro nginx apart at a glance.
@@ -187,12 +287,15 @@ async def tunnel_watcher(bot: Bot) -> None:
             url, source = url_info
             url_fp = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
             msg = (
-                f"🔄 Tunnel URL updated ({source}).\n"
+                f"🔄 Tunnel URL updated ({html.escape(str(source))}).\n"
                 f"Menu button refreshed. URL fp: <code>sha256:{url_fp}</code>"
             )
         else:
             msg = "🔌 Tunnel URL cleared (no active tunnel)."
+        await refresh_admins()
         for tg_id in list(CONFIG.admin_ids):
+            if not _wants_event(tg_id, "tunnel_url_changed"):
+                continue
             try:
                 await bot.send_message(tg_id, msg, parse_mode="HTML")
             except Exception as exc:  # noqa: BLE001
@@ -247,19 +350,34 @@ def _drain_queue() -> list[dict]:
     global _notify_offset
     try:
         with open(NOTIFY_QUEUE, "r+", encoding="utf-8") as f:
-            raw = f.read()
-            f.seek(0)
-            f.truncate()
-            _notify_offset = 0
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                raw = f.read()
+                f.seek(0)
+                f.truncate()
+                f.flush()
+                _notify_offset = 0
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     except FileNotFoundError:
         _notify_offset = 0
         return []
     except PermissionError:
         try:
             with open(NOTIFY_QUEUE, "r", encoding="utf-8") as f:
-                f.seek(_notify_offset)
-                raw = f.read()
-                _notify_offset = f.tell()
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                except OSError:
+                    pass
+                try:
+                    f.seek(_notify_offset)
+                    raw = f.read()
+                    _notify_offset = f.tell()
+                finally:
+                    try:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
             LOG.warning("notify queue is read-only for the bot — delivering by offset; "
                         "fix with: chmod 0660 %s && chown root:govless %s", NOTIFY_QUEUE, NOTIFY_QUEUE)
         except OSError as exc:
@@ -299,13 +417,14 @@ async def notify_watcher(bot: Bot) -> None:
             continue
         if not items:
             continue
+        await refresh_admins()
         for item in items[-20:]:  # a flood must not spam the chat
             event = str(item.get("event") or "manual")
-            text = str(item.get("message"))[:3500]
+            text = clamp_html_escaped(item.get("message"), 4000)
             for tg_id in list(CONFIG.admin_ids):
                 if not _wants_event(tg_id, event):
                     continue
                 try:
-                    await bot.send_message(tg_id, text)
+                    await bot.send_message(tg_id, text, parse_mode="HTML")
                 except Exception as exc:  # noqa: BLE001
                     LOG.debug("notify %s failed: %s", tg_id, exc)

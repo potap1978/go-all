@@ -38,9 +38,8 @@ RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 NEW="v25.12.8"   # тег xray в ответах API — нарочно не равен запасному
 FB=$(sed -n 's/^EGRESS_XVER_FALLBACK="\${EGRESS_XVER_FALLBACK:-\([^}]*\)}"$/\1/p' "$ROOT_DIR/lib/egress.sh")
 P3="v3.0.2"      # последний стабильный 3.x в списке релизов 3X-UI (выше него — пререлиз v3.1.0)
-P2="v2.8.11"     # последний стабильный 2.x там же — нарочно не равен запасному
+P2="v2.8.11"     # последний стабильный 2.x там же — его брать больше нельзя (только 3.x)
 RD="v3.0.9"      # куда ведёт редирект github.com/…/releases/latest — нарочно не равен P3
-LFB=$(sed -n 's/^XUI_LEGACY_FALLBACK="\([^"]*\)".*/\1/p' "$ROOT_DIR/lib/xui.sh")
 RDR_OK="https://github.com/MHSanaei/3x-ui/releases/tag/${RD}"
 mkdir -p "$TMP/bin" "$TMP/nopy" "$TMP/zip" "$TMP/tgz/x-ui"
 
@@ -230,12 +229,12 @@ xui_run() {
 # xui_expect <ветка> <ждём с python3> <ждём без python3> <что>. ERR — функция возвращает 1 и ничего не печатает.
 # Под set -euo pipefail удача — дошли до «RC=0»; ошибка — bash вышел ровно с 1, то есть сработал её return 1,
 # а не errexit на упавшей команде (он вышел бы с её кодом: у curl 22 или 6).
-# Редирект спрашивают только для ветки new и только если API версию не дал; старый api …/releases/latest — никогда.
+# Редирект спрашивают всегда, когда API версию 3.x не дал; старый api …/releases/latest — никогда.
 xui_expect() {
     local br="$1" w_py="$2" w_nopy="$3" what="$4" py mode want rdr bad
     for py in py nopy; do
         want="$w_py"; [ "$py" = nopy ] && want="$w_nopy"
-        rdr=0; [ "$br" != legacy ] && [ "$want" != "$P3" ] && rdr=1
+        rdr=0; [ "$want" != "$P3" ] && rdr=1
         for mode in plain strict; do
             xui_run "$br" "$py" "$mode"; bad=""
             if [ "$want" = ERR ]; then
@@ -264,8 +263,9 @@ awk '/^install_3xui\(\)/,/^}/' "$ROOT_DIR/lib/xui.sh" | grep -qF 'version=$(xui_
     && ok "install_3xui берёт версию у xui_resolve_version" || no "install_3xui не зовёт xui_resolve_version"
 [[ "$FB" =~ $RE ]] && ok "запасная версия xray EGRESS_XVER_FALLBACK=${FB} — вида vX.Y.Z" || no "запасная версия xray не найдена или не vX.Y.Z: «${FB}»"
 [ "$FB" != "$NEW" ] && ok "тег ответа (${NEW}) отличается от запасного" || no "тег ответа совпал с запасным — проверка ничего не докажет"
-[[ "$LFB" =~ ^v2\.[0-9]+\.[0-9]+$ ]] && [ "$LFB" != "$P2" ] && ok "запасная 2.x XUI_LEGACY_FALLBACK=${LFB} — вида v2.X.Y и не равна ${P2}" \
-    || no "запасная 2.x не найдена, не v2.X.Y или совпала с ${P2}: «${LFB}»"
+! grep -qE 'XUI_LEGACY_FALLBACK|get_latest_2x_version|select_xui_version' "$ROOT_DIR/lib/xui.sh" "$ROOT_DIR/govless.sh" \
+    && ok "поддержка новых установок 2.x (XUI_LEGACY_FALLBACK / get_latest_2x_version / select_xui_version) удалена" \
+    || no "в lib/xui.sh или govless.sh остались следы выбора/установки 2.x"
 # Построчный разбор tag_name в коде продукта (комментарии не в счёт: они как раз объясняют старую ошибку;
 # тесты не в счёт: в них этот разбор — образец ошибки).
 bad=$(cd "$ROOT_DIR" && grep -rn --include='*.sh' 'tag_name' govless.sh bootstrap.sh install.sh lib phase-a 2>/dev/null \
@@ -330,22 +330,22 @@ OUT=$(PATH="$TMP/bin:$PATH" FAKE_API="$TMP/xray.min.json" FAKE_ZIP="$ZIP" FAKE_L
 [ "$(printf '%s\n' "$OUT" | sed -n 's/^RC=//p')" = "0" ] && [ ! -s "$TMP/curl.log" ] \
     && ok "возвращает 0 и в сеть не ходит" || no "при готовом xray ходил в сеть или вернул не 0" "$(tr '\n' ' ' < "$TMP/curl.log")"
 
-echo "── 7. xui_resolve_version: версия из API, из редиректа, запасная 2.x ──"
+echo "── 7. xui_resolve_version: только 3.x (из API или из редиректа, даже если XUI_BRANCH=legacy) ──"
 net "$TMP/list.min.json" 0 "$RDR_OK" 0
 xui_expect new "$P3" "$RD" "список релизов одной строкой"
 xui_expect "" "$P3" "$RD" "XUI_BRANCH не задан — как new, список одной строкой"
 net "$TMP/list.pretty.json" 0 "$RDR_OK" 0
 xui_expect new "$P3" "$RD" "список релизов с переносами"
 net "$TMP/list.nostable3.json" 0 "$RDR_OK" 0
-xui_expect new "$RD" "$RD" "в списке нет стабильного 3.x (только пререлиз) → редирект"
+xui_expect new "$RD" "$RD" "в списке нет стабильного 3.x (только пререлиз + 2.x) → редирект, 2.x не берётся"
 for s in "empty.json 0" "html.txt 0" "ratelimit.json 0" "list.trunc.json 28" "nothing 6" "nothing 22"; do
     set -- $s; net "$TMP/$1" "$2" "$RDR_OK" 0
     xui_expect new "$RD" "$RD" "API: ${1} (curl ${2}) → редирект"
 done
 net "$TMP/list.min.json" 0 "$RDR_OK" 0
-xui_expect legacy "$P2" "$LFB" "legacy: список одной строкой"
+xui_expect legacy "$P3" "$RD" "XUI_BRANCH=legacy игнорируется — всё равно 3.x"
 net "$TMP/ratelimit.json" 0 "$RDR_OK" 0
-xui_expect legacy "$LFB" "$LFB" "legacy: лимит API → запасная ${LFB}, редирект не нужен"
+xui_expect legacy "$RD" "$RD" "XUI_BRANCH=legacy + лимит API → редирект 3.x"
 
 echo "── 8. xui_resolve_version: API не ответил и редирект плохой → return 1 ──"
 RB="https://github.com/MHSanaei/3x-ui/releases"
@@ -401,9 +401,10 @@ step_expect "" "$P3" "«Pro — авто», API с переносами"
 net "$TMP/ratelimit.json" 0 "$RDR_OK" 0; XL="$TMP/ratelimit.json"
 step_expect "" "$RD" "«Pro — авто», лимит API → редирект"
 net "$TMP/list.min.json" 0 "$RDR_OK" 0; XL="$TMP/xui.latest.min.json"
-step_expect "v2.9.4" "v2.9.4" "версия задана — как есть"
-[ "$(grep -cE 'api\.github\.com|releases/latest' "$TMP/curl.log")" = 0 ] && ok "версия задана — ни API, ни редиректа не спрашивали" \
-    || no "версия задана, а сеть всё равно спрашивали" "$(tr '\n' ' ' < "$TMP/curl.log")"
+step_expect "v3.10.2" "v3.10.2" "версия 3.x задана — как есть"
+[ "$(grep -cE 'api\.github\.com|releases/latest' "$TMP/curl.log")" = 0 ] && ok "версия 3.x задана — ни API, ни редиректа не спрашивали" \
+    || no "версия 3.x задана, а сеть всё равно спрашивали" "$(tr '\n' ' ' < "$TMP/curl.log")"
+step_expect "v2.9.4" "$P3" "передана старая 2.x — сбрасывается и берётся актуальная 3.x"
 net "$TMP/ratelimit.json" 0 "${RB}/tag/${RD}" 22; XL="$TMP/ratelimit.json"
 for mode in plain strict; do
     step_run "" "$mode"; want_rc=1; [ "$mode" = strict ] && want_rc=""

@@ -40,7 +40,14 @@ except Exception:  # noqa: BLE001
     TelegramObject = object  # type: ignore[assignment]
     Update = object  # type: ignore[assignment]
 
-from common import CONFIG, RATE_LIMITER, close_rpc, format_retry_after, get_rpc
+from common import (
+    CONFIG,
+    RATE_LIMITER,
+    close_rpc,
+    format_retry_after,
+    get_rpc,
+    safe_answer_cb,
+)
 from handlers import admin as h_admin
 from handlers import clients as h_clients
 from handlers import confirm as h_confirm
@@ -81,7 +88,8 @@ class RateLimitMiddleware(BaseMiddleware):  # type: ignore[misc]
         wait = format_retry_after(retry_after or 0)
         try:
             if is_callback:
-                await event.answer(  # type: ignore[attr-defined]
+                await safe_answer_cb(
+                    event,
                     f"Too many taps. Try again in {wait}.",
                     show_alert=True,
                 )
@@ -120,11 +128,18 @@ def build_dispatcher() -> "Dispatcher":
     # -> AttributeError) must give the user feedback, not a silent spinner.
     async def _on_handler_error(event: Any) -> bool:
         exc = getattr(event, "exception", None)
+        if exc is not None and "message is not modified" in str(exc).lower():
+            LOG.debug("ignoring unmodified message edit error in dispatcher: %r", exc)
+            return True
         upd = getattr(event, "update", None)
         cq = getattr(upd, "callback_query", None) if upd is not None else None
         if cq is not None:
             try:
-                await cq.answer("Меню устарело — отправьте /start. / Menu expired — send /start.", show_alert=True)
+                await safe_answer_cb(
+                    cq,
+                    "Меню устарело — отправьте /start. / Menu expired — send /start.",
+                    show_alert=True,
+                )
             except Exception:
                 pass
         LOG.warning("bot handler error: %r", exc)
@@ -144,6 +159,7 @@ async def _set_default_commands(bot: "Bot") -> None:
         BotCommand(command="addclient", description="Add a client"),
         BotCommand(command="setlimit", description="Set client traffic limit"),
         BotCommand(command="setexpiry", description="Set client expiry"),
+        BotCommand(command="tls", description="TLS mode (Pro: 1.2-1.3 / 1.2 / 1.3)"),
         BotCommand(command="site", description="Cover site template (Pro): status / search"),
         BotCommand(command="siteurl", description="Deploy a custom site template from a git URL"),
         BotCommand(command="help", description="Help"),

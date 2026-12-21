@@ -11,10 +11,15 @@
 # ── Install nginx ───────────────────────────────────────────────────────
 install_nginx() {
     if command -v nginx &>/dev/null; then
-        log_dim "$(t site_nginx_present)"
+        systemctl enable nginx 2>/dev/null || true
+        if [ -z "${SPINNER_PID:-}" ]; then
+            log_dim "$(t site_nginx_present)"
+        fi
         return 0
     fi
-    log_info "$(t site_nginx_installing)"
+    if [ -z "${SPINNER_PID:-}" ]; then
+        log_info "$(t site_nginx_installing)"
+    fi
     case "$(get_pkg_manager)" in
         apt) apt_update && apt_install nginx || return 1 ;;
         dnf) dnf install -y -q nginx || return 1 ;;
@@ -26,12 +31,16 @@ install_nginx() {
 # ── Install certbot ─────────────────────────────────────────────────────
 install_certbot() {
     if command -v certbot &>/dev/null; then
-        log_dim "$(t site_certbot_present)"
+        if [ -z "${SPINNER_PID:-}" ]; then
+            log_dim "$(t site_certbot_present)"
+        fi
         return 0
     fi
-    log_info "$(t site_certbot_installing)"
+    if [ -z "${SPINNER_PID:-}" ]; then
+        log_info "$(t site_certbot_installing)"
+    fi
     case "$(get_pkg_manager)" in
-        apt) apt_install certbot python3-certbot-nginx || return 1 ;;
+        apt) apt_update && apt_install certbot python3-certbot-nginx || return 1 ;;
         dnf) dnf install -y -q certbot python3-certbot-nginx || return 1 ;;
         yum) yum install -y -q certbot python3-certbot-nginx || return 1 ;;
     esac
@@ -96,8 +105,13 @@ server {
 WEBAPP_INCLUDE_PLACEHOLDER
 }
 EONGINX
-    # Ядро с ipv6.disable=1: nginx -t молчит, а restart падает на [::]:80 (QA S-16)
-    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80;/d' "$NGINX_SITE_CONF"
+    # Ensure ACME webroot directory always exists with nginx-readable permissions
+    # even on cert-reuse or Pro restore paths (TLS-2).
+    mkdir -p /var/www/certbot/.well-known/acme-challenge 2>/dev/null || true
+    chmod 755 /var/www /var/www/certbot /var/www/certbot/.well-known /var/www/certbot/.well-known/acme-challenge 2>/dev/null || true
+    chown -Rh root:www-data /var/www/certbot 2>/dev/null || chown -Rh root:nginx /var/www/certbot 2>/dev/null || true
+    # Kernel with ipv6.disable=1: nginx -t stays silent, restart fails on [::]:80 (QA S-16)
+    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80\b/d' "$NGINX_SITE_CONF"
 
     local escaped_domain
     escaped_domain=$(printf '%s\n' "$domain" | sed 's/[|&/\]/\\&/g')
@@ -112,8 +126,9 @@ EONGINX
     # might not match): a leftover `WEBAPP_INCLUDE_PLACEHOLDER` is an unknown
     # nginx directive and the whole site would fail to start.
     local webapp_line="    # Mini App snippet not installed (phase-a absent)"
-    [ -f /etc/nginx/snippets/govless-webapp.conf ] && \
-        webapp_line="    include /etc/nginx/snippets/govless-webapp.conf;"
+    local _webapp_snip="${GOVLESS_NGINX_SNIPPET:-/etc/nginx/snippets/govless-webapp.conf}"
+    [ -f "$_webapp_snip" ] && \
+        webapp_line="    include ${_webapp_snip};"
     local _tmp_conf
     _tmp_conf=$(mktemp) || return 1
     if awk -v repl="$webapp_line" '
@@ -164,8 +179,8 @@ server {
     disable_symlinks on from=$document_root;
 }
 EONGINX
-    # Ядро с ipv6.disable=1: nginx -t молчит, а restart падает на [::]:80 (QA S-16)
-    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80;/d' "$NGINX_SITE_CONF"
+    # Kernel with ipv6.disable=1: strip [::]:80 even with default_server (KD-S10)
+    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80\b/d' "$NGINX_SITE_CONF"
 
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null
     ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
@@ -197,8 +212,8 @@ server {
     }
 }
 EONGINX_TEMP
-    # Ядро с ipv6.disable=1: nginx -t молчит, а restart падает на [::]:80 (QA S-16)
-    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80;/d' "$NGINX_SITE_CONF"
+    # Kernel with ipv6.disable=1: nginx -t stays silent, restart fails on [::]:80 (QA S-16)
+    [ -f /proc/net/if_inet6 ] || sed -i '/listen \[::\]:80\b/d' "$NGINX_SITE_CONF"
 
     local escaped_domain
     escaped_domain=$(printf '%s\n' "$domain" | sed 's/[|&/\]/\\&/g')
@@ -207,11 +222,11 @@ EONGINX_TEMP
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null
     ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
 
-    # /var/www/certbot must be readable by nginx (www-data). Root's umask
-    # may default to 077 → drwx------ which blocks LE HTTP-01 challenge.
+    # /var/www/certbot must be readable by nginx (www-data) but root-owned so
+    # www-data cannot plant symlinks/FIFOs (R5-D-01).
     mkdir -p /var/www/certbot/.well-known/acme-challenge
     chmod 755 /var/www /var/www/certbot /var/www/certbot/.well-known /var/www/certbot/.well-known/acme-challenge
-    chown -R www-data:www-data /var/www/certbot 2>/dev/null || true
+    chown -Rh root:www-data /var/www/certbot 2>/dev/null || chown -Rh root:nginx /var/www/certbot 2>/dev/null || true
 }
 
 # ── Obtain SSL certificate ──────────────────────────────────────────────
@@ -225,25 +240,83 @@ obtain_ssl_certificate() {
 
     if [ -d "/etc/letsencrypt/live/$domain" ]; then
         log_dim "$(tf site_ssl_exists "$domain")"
+        _heal_certbot_webroot_renewal "$domain" || true
         return 0
     fi
 
     log_info "$(tf site_ssl_obtaining "$domain")"
 
+    # Snapshot any pre-existing non-temporary Pro nginx vhost & active state so
+    # a failed ACME challenge on 1->1 domain change (domainA -> domainB) restores
+    # domainA's live vhost and keeps nginx up instead of taking the site offline (R2-08).
+    local _prev_conf_bak="" _prev_had_link=0 _prev_nginx_active=0
+    if systemctl is-active --quiet nginx 2>/dev/null; then
+        _prev_nginx_active=1
+    fi
+    if [ -f "$NGINX_SITE_CONF" ] \
+       && ! grep -q '^# goVLESS — temporary config for SSL certificate' "$NGINX_SITE_CONF" 2>/dev/null; then
+        _prev_conf_bak=$(mktemp "${TMPDIR:-/tmp}/govless_prev_nginx.XXXXXX" 2>/dev/null || echo "")
+        if [ -n "$_prev_conf_bak" ]; then
+            chmod 600 "$_prev_conf_bak" 2>/dev/null || true
+            cp -p "$NGINX_SITE_CONF" "$_prev_conf_bak" 2>/dev/null || cp -f "$NGINX_SITE_CONF" "$_prev_conf_bak" 2>/dev/null || true
+        fi
+        if [ -L "$NGINX_SITE_LINK" ] || [ -e "$NGINX_SITE_LINK" ]; then
+            _prev_had_link=1
+        fi
+    fi
+
     _cleanup_temp_acme_nginx() {
         if [ "${KI_ACTIVE:-0}" != 1 ] && [ -f "$NGINX_SITE_CONF" ] \
            && grep -q '^# goVLESS — temporary config for SSL certificate' "$NGINX_SITE_CONF" 2>/dev/null; then
-            rm -f "$NGINX_SITE_CONF" "$NGINX_SITE_LINK" 2>/dev/null
-            if [ -z "$(ls -A /etc/nginx/sites-enabled/ 2>/dev/null)" ]; then
-                systemctl stop nginx 2>/dev/null || true
+            if [ -n "$_prev_conf_bak" ] && [ -s "$_prev_conf_bak" ]; then
+                cp -p "$_prev_conf_bak" "$NGINX_SITE_CONF" 2>/dev/null || cp -f "$_prev_conf_bak" "$NGINX_SITE_CONF" 2>/dev/null || true
+                if [ "$_prev_had_link" -eq 1 ]; then
+                    ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK" 2>/dev/null || true
+                else
+                    rm -f "$NGINX_SITE_LINK" 2>/dev/null || true
+                fi
+                if [ "$_prev_nginx_active" -eq 1 ]; then
+                    systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || systemctl start nginx 2>/dev/null || true
+                else
+                    systemctl stop nginx 2>/dev/null || true
+                fi
             else
-                systemctl reload nginx 2>/dev/null || true
+                rm -f "$NGINX_SITE_CONF" "$NGINX_SITE_LINK" 2>/dev/null
+                local _has_other=0 _cf
+                if [ -n "$(ls -A "$(dirname "$NGINX_SITE_LINK")" 2>/dev/null)" ]; then
+                    _has_other=1
+                elif [ -d "${GOVLESS_NGINX_DIR:-/etc/nginx}/conf.d" ]; then
+                    for _cf in "${GOVLESS_NGINX_DIR:-/etc/nginx}/conf.d"/*.conf; do
+                        [ -e "$_cf" ] || continue
+                        [ "$(basename "$_cf")" = "default.conf" ] && continue
+                        _has_other=1
+                        break
+                    done
+                fi
+                if [ "$_has_other" -eq 0 ]; then
+                    systemctl stop nginx 2>/dev/null || true
+                elif [ "$_prev_nginx_active" -eq 1 ]; then
+                    systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+                else
+                    systemctl stop nginx 2>/dev/null || true
+                fi
             fi
         fi
+        [ -n "$_prev_conf_bak" ] && rm -f "$_prev_conf_bak" 2>/dev/null || true
     }
 
     # Temp config for ACME
     generate_nginx_temp_config "$domain"
+    # S-2: If UFW is already active with default-deny incoming, allow 80/tcp
+    # before certbot runs HTTP-01 validation (never enable an inactive ufw).
+    if command -v ufw >/dev/null 2>&1; then
+        local _ufw_st
+        _ufw_st=$(ufw status 2>/dev/null || true)
+        if printf '%s\n' "$_ufw_st" | grep -q '^Status: active' \
+           && ! printf '%s\n' "$_ufw_st" | grep -qE '^80(/tcp)?[[:space:]]+ALLOW'; then
+            ufw allow 80/tcp >/dev/null 2>&1 || true
+        fi
+    fi
     if ! systemctl restart nginx 2>/dev/null; then
         log_error "$(t site_acme_restart_fail)"
         _cleanup_temp_acme_nginx
@@ -267,12 +340,20 @@ obtain_ssl_certificate() {
     sleep 2
 
     # Try certbot with one retry (handles transient nginx timing issues)
-    local attempt
+    local _rt _cb_log attempt _cb_tmp
+    _rt=$(_gv_runtime_dir) || { _cleanup_temp_acme_nginx; return 1; }
+    _cb_log="${_rt}/govless_certbot.log"
     for attempt in 1 2; do
-        if certbot "${certbot_args[@]}" >/tmp/govless_certbot.log 2>&1; then
+        rm -f "$_cb_log" 2>/dev/null || true
+        _cb_tmp=$(mktemp "${_rt}/govless_certbot.XXXXXX") || { _cleanup_temp_acme_nginx; return 1; }
+        chmod 600 "$_cb_tmp" 2>/dev/null || true
+        if certbot "${certbot_args[@]}" >"$_cb_tmp" 2>&1; then
+            _gv_atomic_replace "$_cb_tmp" "$_cb_log" || rm -f "$_cb_tmp"
+            [ -n "$_prev_conf_bak" ] && rm -f "$_prev_conf_bak" 2>/dev/null || true
             log_success "$(tf site_ssl_ok "$domain")"
             return 0
         fi
+        _gv_atomic_replace "$_cb_tmp" "$_cb_log" || rm -f "$_cb_tmp"
         if [ "$attempt" -eq 1 ]; then
             log_warning "$(t site_certbot_retry)"
             sleep 5
@@ -282,8 +363,8 @@ obtain_ssl_certificate() {
     done
 
     log_error "$(t site_ssl_fail)"
-    # Настоящая причина была скрыта 2>/dev/null, а подсказка винила DNS (QA U-04)
-    [ -s /tmp/govless_certbot.log ] && grep -v '^\s*$' /tmp/govless_certbot.log | tail -n 6 | sed 's/^/    /' >&2
+    # Show the real certbot failure tail instead of blaming DNS blindly (QA U-04)
+    [ -s "$_cb_log" ] && grep -v '^\s*$' "$_cb_log" | tail -n 6 | sed 's/^/    /' >&2
     log_dim "$(tf site_ssl_fail_dns "$domain")"
     log_dim "$(t site_ssl_fail_port)"
     # Clean up our temporary ACME nginx vhost so an aborted fresh Pro install
@@ -296,13 +377,17 @@ _install_certbot_deploy_hook() {
     # Codex 029 + agent finding: deploy_hook restarts x-ui + reloads nginx
     # after auto-renewal. Without this, xray keeps stale FD pointing at the
     # about-to-expire cert until next x-ui restart.
-    local hook_path="/etc/letsencrypt/renewal-hooks/deploy/govless-restart.sh"
+    local hook_path="${GOVLESS_LE_DIR:-/etc/letsencrypt}/renewal-hooks/deploy/govless-restart.sh"
     mkdir -p "$(dirname "$hook_path")" 2>/dev/null
     cat > "$hook_path" <<'HOOK'
 #!/bin/bash
 # Auto-installed by goVLESS — reloads services after LE cert renewal.
-systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null
-systemctl restart x-ui 2>/dev/null
+if systemctl is-active --quiet nginx 2>/dev/null; then
+    systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null
+fi
+if systemctl is-active --quiet x-ui 2>/dev/null; then
+    systemctl restart x-ui 2>/dev/null
+fi
 exit 0
 HOOK
     chmod +x "$hook_path"
@@ -313,9 +398,12 @@ HOOK
 setup_ssl_auto_renewal() {
     _install_certbot_deploy_hook
 
-    if [ -f /etc/systemd/system/certbot.timer ] || [ -f /lib/systemd/system/certbot.timer ]; then
-        systemctl enable certbot.timer 2>/dev/null
-        systemctl start certbot.timer 2>/dev/null
+    if [ -f /etc/systemd/system/certbot.timer ] \
+       || [ -f /lib/systemd/system/certbot.timer ] \
+       || [ -f /usr/lib/systemd/system/certbot.timer ] \
+       || systemctl list-unit-files certbot.timer 2>/dev/null | grep -q 'certbot\.timer'; then
+        systemctl enable certbot.timer 2>/dev/null || true
+        systemctl start certbot.timer 2>/dev/null || true
         log_success "$(t site_renew_timer)"
         return 0
     fi
@@ -324,6 +412,59 @@ setup_ssl_auto_renewal() {
         (crontab -l 2>/dev/null; echo "0 3 * * * certbot renew --quiet --post-hook 'systemctl reload nginx'") | crontab -
         log_success "$(t site_renew_cron)"
     fi
+}
+
+# Heal webroot ACME renewal on cert reuse / Pro restore / repair (TLS-2):
+# - ensures /var/www/certbot/.well-known/acme-challenge exists
+# - migrates standalone renewal config to webroot = /var/www/certbot so renewals
+#   succeed while nginx holds :80
+# - ensures deploy hook + certbot timer/cron are active
+_heal_certbot_webroot_renewal() {
+    local domain="${1:-}"
+    [ -n "$domain" ] || return 0
+    local le_dir="${GOVLESS_LE_DIR:-/etc/letsencrypt}"
+    local webroot="${GOVLESS_CERTBOT_WEBROOT:-/var/www/certbot}"
+    mkdir -p "${webroot}/.well-known/acme-challenge" 2>/dev/null || true
+    chmod 755 "$webroot" "${webroot}/.well-known" "${webroot}/.well-known/acme-challenge" 2>/dev/null || true
+    chown -Rh root:www-data "$webroot" 2>/dev/null || chown -Rh root:nginx "$webroot" 2>/dev/null || true
+
+    local rconf="${le_dir}/renewal/${domain}.conf"
+    if [ -f "$rconf" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$rconf" "$domain" "$webroot" <<'PYEOF' 2>/dev/null || true
+import os, re, sys, tempfile
+rconf, domain, webroot = sys.argv[1], sys.argv[2], sys.argv[3]
+txt = open(rconf, encoding="utf-8", errors="replace").read()
+changed = False
+if re.search(r'(?m)^\s*authenticator\s*=\s*standalone\s*$', txt):
+    txt = re.sub(r'(?m)^(\s*authenticator\s*=\s*)standalone(\s*)$', r'\1webroot\2', txt)
+    changed = True
+if re.search(r'(?m)^\s*authenticator\s*=\s*webroot\s*$', txt):
+    if not re.search(r'(?m)^\s*webroot_path\s*=', txt):
+        txt = re.sub(r'(?m)^(\s*authenticator\s*=\s*webroot\s*)$', rf'\1\nwebroot_path = {webroot},', txt, count=1)
+        changed = True
+    if "[[webroot_map]]" not in txt:
+        if not txt.endswith("\n"):
+            txt += "\n"
+        txt += f"\n[[webroot_map]]\n{domain} = {webroot}\n"
+        changed = True
+    elif not re.search(rf'(?m)^\s*{re.escape(domain)}\s*=\s*{re.escape(webroot)}\s*$', txt):
+        if re.search(rf'(?m)^\s*{re.escape(domain)}\s*=', txt):
+            txt = re.sub(rf'(?m)^\s*{re.escape(domain)}\s*=.*$', f"{domain} = {webroot}", txt)
+        else:
+            txt = txt.replace("[[webroot_map]]", f"[[webroot_map]]\n{domain} = {webroot}", 1)
+        changed = True
+if changed:
+    d = os.path.dirname(rconf) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".rconf.", dir=d)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(txt)
+    os.replace(tmp, rconf)
+PYEOF
+    fi
+    if command -v certbot >/dev/null 2>&1 || [ -f "$rconf" ] || [ -d "${le_dir}/live/${domain}" ]; then
+        setup_ssl_auto_renewal >/dev/null 2>&1 || true
+    fi
+    return 0
 }
 
 # ── Get SSL expiry date ─────────────────────────────────────────────────
@@ -337,13 +478,47 @@ get_ssl_expiry() {
     fi
 }
 
+# Atomically install staged file $1 onto $2 without following symlinks or
+# opening FIFOs (R5-D-01). Uses `mv -Tf` on Linux with `os.replace` fallback
+# on BSD/macOS where `mv` lacks `-T`.
+_gv_atomic_install_file() {
+    local src="$1" dst="$2"
+    if mv -Tf "$src" "$dst" 2>/dev/null; then
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$src" "$dst" 2>/dev/null && return 0
+    fi
+    if [ -L "$dst" ] || [ -p "$dst" ]; then
+        rm -f "$dst" 2>/dev/null || true
+    fi
+    mv -f "$src" "$dst"
+}
+
 # ── Deploy stub site (Lite mode) ───────────────────────────────────────
 deploy_stub_site() {
-    mkdir -p "$WEBSITE_ROOT"
-    # Ownership marker — used by remove_site_only to know it's safe to rm -rf
-    touch "${WEBSITE_ROOT}/.govless-owned" 2>/dev/null
+    # R5-D-01: Refuse to follow a symlinked webroot and install stub files via
+    # root-owned staging + atomic rename so pre-existing symlinks/FIFOs cannot
+    # be written through or hang the installer.
+    if [ -L "$WEBSITE_ROOT" ]; then
+        log_error "Refusing to deploy stub into symlink webroot: $WEBSITE_ROOT"
+        return 1
+    fi
+    mkdir -p "$WEBSITE_ROOT" || return 1
+    if [ -L "$WEBSITE_ROOT" ] || [ ! -d "$WEBSITE_ROOT" ]; then
+        log_error "Invalid webroot directory: $WEBSITE_ROOT"
+        return 1
+    fi
 
-    cat > "$WEBSITE_ROOT/index.html" << 'STUBHTML'
+    local _parent _stage
+    _parent=$(dirname "$WEBSITE_ROOT")
+    _stage=$( (umask 077 && mktemp -d "${_parent}/.govless_stub.XXXXXX" 2>/dev/null) \
+           || (umask 077 && mktemp -d "${TMPDIR:-/tmp}/govless_stub.XXXXXX" 2>/dev/null) ) || return 1
+
+    # Ownership marker — used by remove_site_only to know it's safe to rm -rf
+    : > "${_stage}/.govless-owned" || { rm -rf "$_stage" 2>/dev/null || true; return 1; }
+
+    cat > "${_stage}/index.html" << 'STUBHTML'
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -374,13 +549,41 @@ deploy_stub_site() {
 STUBHTML
 
     # Template marker so menus/bot can tell "built-in stub" from a real template
-    echo "__stub__" > "$WEBSITE_ROOT/.govless_template_id" 2>/dev/null || true
+    printf '__stub__\n' > "${_stage}/.govless_template_id" || { rm -rf "$_stage" 2>/dev/null || true; return 1; }
+    chown root:www-data "${_stage}/.govless-owned" "${_stage}/index.html" "${_stage}/.govless_template_id" 2>/dev/null \
+        || chown root:nginx "${_stage}/.govless-owned" "${_stage}/index.html" "${_stage}/.govless_template_id" 2>/dev/null || true
+    chmod 644 "${_stage}/.govless-owned" "${_stage}/index.html" "${_stage}/.govless_template_id" 2>/dev/null || true
+
+    if ! _gv_atomic_install_file "${_stage}/.govless-owned" "${WEBSITE_ROOT}/.govless-owned" \
+       || ! _gv_atomic_install_file "${_stage}/index.html" "${WEBSITE_ROOT}/index.html" \
+       || ! _gv_atomic_install_file "${_stage}/.govless_template_id" "${WEBSITE_ROOT}/.govless_template_id"; then
+        rm -rf "$_stage" 2>/dev/null || true
+        return 1
+    fi
+    rm -rf "$_stage" 2>/dev/null || true
     rm -f "$WEBSITE_ROOT/.govless_template_source" 2>/dev/null || true
-    chown -R www-data:www-data "$WEBSITE_ROOT" 2>/dev/null || chown -R nginx:nginx "$WEBSITE_ROOT" 2>/dev/null
+    chown -Rh root:www-data "$WEBSITE_ROOT" 2>/dev/null || chown -Rh root:nginx "$WEBSITE_ROOT" 2>/dev/null || true
     # dirs 755, files 644 — `chmod -R 755` marked every html/css/js executable (QA B13)
-    find "$WEBSITE_ROOT" -type d -exec chmod 755 {} + 2>/dev/null || true
-    find "$WEBSITE_ROOT" -type f -exec chmod 644 {} + 2>/dev/null || true
+    find "$WEBSITE_ROOT" -type d ! -type l -exec chmod 755 {} + 2>/dev/null || true
+    find "$WEBSITE_ROOT" -type f ! -type l -exec chmod 644 {} + 2>/dev/null || true
     log_success "$(t site_stub_deployed)"
+}
+
+# Deploy stub cleanly over an existing cover site: backs up existing $WEBSITE_ROOT,
+# removes orphaned template assets, and preserves .well-known (R4-L12).
+deploy_stub_site_clean() {
+    local _stub_tmp=""
+    _stub_tmp=$(mktemp -d "${TMPDIR:-/tmp}/govless_stub_clean.XXXXXX" 2>/dev/null) || return 1
+    WEBSITE_ROOT="$_stub_tmp" deploy_stub_site >/dev/null 2>&1 || true
+    if [ ! -f "$_stub_tmp/index.html" ]; then
+        rm -rf "$_stub_tmp" 2>/dev/null || true
+        return 1
+    fi
+    rm -f "$_stub_tmp/.govless-owned" 2>/dev/null || true
+    local _rc=0
+    deploy_template_to_nginx "$_stub_tmp" "__stub__" || _rc=1
+    rm -rf "$_stub_tmp" 2>/dev/null || true
+    return $_rc
 }
 
 # ── Service files must never reach the web root ────────────────────────
@@ -436,14 +639,52 @@ deploy_template_to_nginx() {
     # (the menu/bot showed "custom from Git: git" after a restore — QA BUG-05).
     [ -z "$source_url" ] && [ -f "$template_dir/.govless_template_source" ] && source_url=$(head -1 "$template_dir/.govless_template_source" 2>/dev/null || echo "")
 
+    # Stage new site in a sibling directory BEFORE touching $WEBSITE_ROOT so a
+    # copy/ENOSPC failure never leaves the live cover site destroyed (KD-N8).
+    local _parent _base _stage _old_bak
+    _parent=$(dirname "$WEBSITE_ROOT")
+    _base=$(basename "$WEBSITE_ROOT")
+    mkdir -p "$_parent" 2>/dev/null || return 1
+    _stage="${_parent}/.${_base}.new.$$"
+    _old_bak="${_parent}/.${_base}.old.$$"
+    rm -rf "$_stage" "$_old_bak" 2>/dev/null || true
+    if ! mkdir -p "$_stage" || ! cp -a "$template_dir/." "$_stage/"; then
+        rm -rf "$_stage" 2>/dev/null || true
+        log_error "$(t site_apply_failed)"
+        return 1
+    fi
+    rm -f "$_stage/.custom_git_source" "$_stage/.last_error" 2>/dev/null || true
+    strip_template_service_files "$_stage"
+    echo "$template_id" > "$_stage/.govless_template_id" 2>/dev/null || true
+    if [ -n "$source_url" ]; then
+        echo "$source_url" > "$_stage/.govless_template_source" 2>/dev/null || true
+    else
+        rm -f "$_stage/.govless_template_source" 2>/dev/null || true
+    fi
+    # Preserve existing ACME/verification .well-known tree across atomic site swap (R4-L12).
+    if [ ! -L "$WEBSITE_ROOT" ] && [ -d "$WEBSITE_ROOT/.well-known" ] && [ ! -L "$WEBSITE_ROOT/.well-known" ] && [ ! -e "$_stage/.well-known" ]; then
+        cp -a "$WEBSITE_ROOT/.well-known" "$_stage/.well-known" 2>/dev/null || true
+    fi
+    touch "${_stage}/.govless-owned" 2>/dev/null || true
+    chown -Rh root:www-data "$_stage" 2>/dev/null || chown -Rh root:nginx "$_stage" 2>/dev/null || true
+    # dirs 755, files 644 — `chmod -R 755` marked every html/css/js executable (QA B13)
+    find "$_stage" -type d ! -type l -exec chmod 755 {} + 2>/dev/null || true
+    find "$_stage" -type f ! -type l -exec chmod 644 {} + 2>/dev/null || true
+
     # Backup old site (atomic .tgz: write to .tmp, then mv into place so a
     # crash mid-tar never leaves a half-written archive). Skip if the backup
     # filesystem has < 100MB free.
-    if [ -d "$WEBSITE_ROOT" ] && [ "$(ls -A "$WEBSITE_ROOT" 2>/dev/null)" ]; then
+    if [ ! -L "$WEBSITE_ROOT" ] && [ -d "$WEBSITE_ROOT" ] && [ "$(ls -A "$WEBSITE_ROOT" 2>/dev/null)" ]; then
         local backup_dir="${SITE_BACKUP_DIR:-${GOVLESS_DIR:-/opt/govless}/site-backups}"
         mkdir -p "$backup_dir" 2>/dev/null && chmod 700 "$backup_dir" 2>/dev/null
-        local backup_final="${backup_dir}/site_$(date +%Y%m%d_%H%M%S).tgz"
-        local backup_tmp="${backup_final}.tmp"
+        local _b_ts backup_final backup_tmp _b_idx=1
+        _b_ts=$(date +%Y%m%d_%H%M%S)
+        backup_final="${backup_dir}/site_${_b_ts}.tgz"
+        while [ -e "$backup_final" ]; do
+            backup_final="${backup_dir}/site_${_b_ts}_${_b_idx}.tgz"
+            _b_idx=$((_b_idx + 1))
+        done
+        backup_tmp="${backup_final}.tmp.$$"
         # Free space on the backup filesystem, in KB (100MB = 102400 KB).
         local free_kb
         free_kb=$(df -Pk "$backup_dir" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -459,26 +700,25 @@ deploy_template_to_nginx() {
             rm -f "$backup_tmp" 2>/dev/null
             log_warning "$(t site_backup_failed_go)"
         fi
-        rm -rf "${WEBSITE_ROOT:?}"
     fi
 
-    mkdir -p "$WEBSITE_ROOT"
-    cp -a "$template_dir/." "$WEBSITE_ROOT/"
-    rm -f "$WEBSITE_ROOT/.custom_git_source" "$WEBSITE_ROOT/.last_error" 2>/dev/null || true
-    strip_template_service_files "$WEBSITE_ROOT"
-    echo "$template_id" > "$WEBSITE_ROOT/.govless_template_id" 2>/dev/null || true
-    if [ -n "$source_url" ]; then
-        echo "$source_url" > "$WEBSITE_ROOT/.govless_template_source" 2>/dev/null || true
-    else
-        rm -f "$WEBSITE_ROOT/.govless_template_source" 2>/dev/null || true
+    # Atomic directory swap with rollback if moving staged tree into place fails.
+    if [ -e "$WEBSITE_ROOT" ]; then
+        if ! mv "$WEBSITE_ROOT" "$_old_bak" 2>/dev/null; then
+            rm -rf "$_stage" 2>/dev/null || true
+            log_error "$(t site_apply_failed)"
+            return 1
+        fi
     fi
-    # Ownership marker — rm -rf above wiped it; without it remove_site_only
-    # refuses to clean the web root ("no ownership marker") after a template deploy.
+    if ! mv "$_stage" "$WEBSITE_ROOT" 2>/dev/null; then
+        [ -e "$_old_bak" ] && mv "$_old_bak" "$WEBSITE_ROOT" 2>/dev/null || true
+        rm -rf "$_stage" 2>/dev/null || true
+        log_error "$(t site_apply_failed)"
+        return 1
+    fi
+    rm -rf "$_old_bak" 2>/dev/null || true
+    strip_template_service_files "$WEBSITE_ROOT"
     touch "${WEBSITE_ROOT}/.govless-owned" 2>/dev/null || true
-    chown -R www-data:www-data "$WEBSITE_ROOT" 2>/dev/null || chown -R nginx:nginx "$WEBSITE_ROOT" 2>/dev/null
-    # dirs 755, files 644 — `chmod -R 755` marked every html/css/js executable (QA B13)
-    find "$WEBSITE_ROOT" -type d -exec chmod 755 {} + 2>/dev/null || true
-    find "$WEBSITE_ROOT" -type f -exec chmod 644 {} + 2>/dev/null || true
 
     log_success "$(t website_deployed)"
 }
@@ -490,20 +730,24 @@ setup_pro_website() {
     local email="${3:-}"
 
     log_step "$(t site_pro_setup)"
-    # Mark webroot as ours so remove_site_only knows it can rm it
-    mkdir -p "$WEBSITE_ROOT" && touch "${WEBSITE_ROOT}/.govless-owned" 2>/dev/null
+    if [ ! -d "$template_dir" ] || [ ! -f "$template_dir/index.html" ]; then
+        log_error "$(tf site_tpl_no_index "$template_dir")"
+        return 1
+    fi
+    [ -d "$WEBSITE_ROOT" ] || mkdir -p "$WEBSITE_ROOT" 2>/dev/null || true
 
     # 1. Install nginx
-    run_with_spinner "Installing nginx" install_nginx || return 1
+    run_with_spinner "$(t site_nginx_installing)" install_nginx || return 1
 
     # 2. Install certbot
-    run_with_spinner "Installing certbot" install_certbot || return 1
+    run_with_spinner "$(t site_certbot_installing)" install_certbot || return 1
 
-    # 3. Deploy template
-    deploy_template_to_nginx "$template_dir" || return 1
-
-    # 4. Get SSL certificate
+    # 3. Get SSL certificate BEFORE overwriting $WEBSITE_ROOT so a failed ACME
+    #    challenge on 1->1 domain change preserves the live cover site (R2-08)
     obtain_ssl_certificate "$domain" "$email" || return 1
+
+    # 4. Deploy template (creates .govless-owned marker)
+    deploy_template_to_nginx "$template_dir" || return 1
 
     # 5. Generate nginx config
     generate_nginx_pro_config "$domain" || return 1
@@ -545,10 +789,79 @@ cleanup_legacy_xuifast_nginx() {
     fi
 }
 
+# Tear down goVLESS's nginx site in interactive Lite mode so TCP :80 stays free.
+# Skips key-install nodes (contract v1 K11.1 keeps Lite stub on :80).
+teardown_lite_nginx() {
+    if [ "${KI_ACTIVE:-0}" = "1" ] \
+       || [ -f /etc/govless-keyinstall/state.json ] \
+       || [ -f "${KI_STATE:-/var/lib/govless-keyinstall/state.json}" ] \
+       || [ -f /var/lib/govless-keyinstall/state.json ]; then
+        # K-1: On key-install nodes transitioning Pro -> Lite, never leave a Pro
+        # vhost (with govless-webapp.conf / acme-challenge) exposed on TCP :80 —
+        # replace it with the clean Lite stub while preserving contract K11.1.
+        if [ -f "$NGINX_SITE_CONF" ] \
+           && grep -qE 'govless-webapp\.conf|/\.well-known/acme-challenge/|goVLESS Pro mode' "$NGINX_SITE_CONF" 2>/dev/null; then
+            generate_nginx_lite_config >/dev/null 2>&1 || true
+            deploy_stub_site >/dev/null 2>&1 || true
+            if nginx -t >/dev/null 2>&1; then
+                if [ "${GOVLESS_DEFER_XUI_RESTART:-0}" = "1" ] && systemctl is-active --quiet nginx 2>/dev/null; then
+                    systemctl reload nginx >/dev/null 2>&1 || true
+                else
+                    systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+        return 0
+    fi
+
+    [ -z "${GOVLESS_NGINX_SITES_ENABLED:-}" ] && cleanup_legacy_xuifast_nginx 2>/dev/null || true
+    rm -f "$NGINX_SITE_LINK" "$NGINX_SITE_CONF" \
+          "${GOVLESS_LE_DIR:-/etc/letsencrypt}/renewal-hooks/deploy/govless-restart.sh" 2>/dev/null || true
+
+    if ! command -v nginx >/dev/null 2>&1 \
+       && ! systemctl is-active --quiet nginx 2>/dev/null \
+       && ! systemctl is-enabled --quiet nginx 2>/dev/null; then
+        return 0
+    fi
+
+    local _sites_enabled="${GOVLESS_NGINX_SITES_ENABLED:-/etc/nginx/sites-enabled}"
+    local _conf_d="${GOVLESS_NGINX_CONF_D:-/etc/nginx/conf.d}"
+    local has_other_sites=false _f
+    if [ -d "$_sites_enabled" ] && [ -n "$(ls -A "$_sites_enabled" 2>/dev/null)" ]; then
+        has_other_sites=true
+    fi
+    if ! $has_other_sites && [ -d "$_conf_d" ]; then
+        for _f in "$_conf_d"/*.conf; do
+            [ -e "$_f" ] || continue
+            [ "$(basename "$_f")" = "default.conf" ] && continue
+            has_other_sites=true
+            break
+        done
+    fi
+
+    if ! $has_other_sites; then
+        if [ "${GOVLESS_DEFER_XUI_RESTART:-0}" = "1" ] && systemctl is-active --quiet nginx 2>/dev/null; then
+            # R5-REV-04: Pro Mini App Pro->Lite restore defers stopping nginx until
+            # govlessctl flushes HTTP 200 over the active nginx reverse proxy.
+            systemctl disable nginx >/dev/null 2>&1 || true
+        else
+            systemctl stop nginx >/dev/null 2>&1 || true
+            systemctl disable nginx >/dev/null 2>&1 || true
+        fi
+    elif systemctl is-active --quiet nginx 2>/dev/null; then
+        if [ "${GOVLESS_DEFER_XUI_RESTART:-0}" = "1" ]; then
+            nginx -t >/dev/null 2>&1 && { systemctl reload nginx >/dev/null 2>&1 || true; }
+        else
+            nginx -t >/dev/null 2>&1 && { systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true; }
+        fi
+    fi
+    return 0
+}
+
 setup_lite_nginx() {
     log_step "$(t site_stub_setup)"
 
-    run_with_spinner "Installing nginx" install_nginx || return 1
+    run_with_spinner "$(t site_nginx_installing)" install_nginx || return 1
 
     # Tech-debt: clean up legacy XUIFAST nginx symlinks before our nginx -t
     cleanup_legacy_xuifast_nginx

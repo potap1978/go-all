@@ -54,11 +54,19 @@ install_3xui() {
         INSERT INTO settings VALUES('webPort','${XUI_PANEL_PORT}'),('webBasePath','/pp/');
         CREATE TABLE inbounds(id INTEGER PRIMARY KEY, port INTEGER, protocol TEXT, remark TEXT, settings TEXT, stream_settings TEXT);"
     printf '%s\n' "$XUI_LOCAL_TARBALL" > "$T/xui_from"
-    printf 'Username: admin1\nPassword: secret1\n' > /tmp/govless_xui_install.log
-    : > /tmp/govless_cookie.txt
+    local _rt
+    _rt=$(_gv_runtime_dir)
+    printf 'Username: admin1\nPassword: secret1\n' > "${_rt}/govless_xui_install.log"
+    : > "${_rt}/govless_cookie.txt"
     touch "$T/listening"
 }
-configure_panel_tls() { configure_sub_server; }
+configure_panel_tls() {
+    : > "$T/cert.pem"
+    : > "$T/key.pem"
+    sqlite3 -init /dev/null "$XUI_DB" \
+        "DELETE FROM settings WHERE key IN ('webCertFile','webKeyFile'); INSERT INTO settings VALUES('webCertFile','$T/cert.pem'),('webKeyFile','$T/key.pem');"
+    configure_sub_server
+}
 ensure_client_subids() { :; }
 setup_api_base() { :; }
 wait_for_api() { :; }
@@ -67,10 +75,12 @@ recover_panel_login() { :; }
 generate_reality_keypair() { REALITY_PRIVATE_KEY=priv; REALITY_PUBLIC_KEY=pubkey; }
 _fake_inbound() {   # _fake_inbound <stream-json>
     fail_at inbound && return 1
-    python3 -I - "$XUI_DB" "$1" <<'EOF'
+    local _rt
+    _rt=$(_gv_runtime_dir)
+    python3 -I - "$XUI_DB" "$1" "${_rt}/govless_clients.json" <<'EOF'
 import json, sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
-clients = json.load(open("/tmp/govless_clients.json"))
+clients = json.load(open(sys.argv[3]))
 con.execute("INSERT INTO inbounds(port,protocol,remark,settings,stream_settings) VALUES (443,'vless','govless-x',?,?)",
             (json.dumps({"clients": clients}), sys.argv[2]))
 con.commit()

@@ -1,9 +1,9 @@
+/* generated from design/system.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/system.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // system.jsx — S1 Overview · S2 Panel access · S3 Mode switch · S4 Repair.
 
 const SYS_T = {

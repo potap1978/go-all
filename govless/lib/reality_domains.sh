@@ -59,7 +59,7 @@ RU_DOMAINS=(
     "ngs.ru"
     "nix.ru"
     "nplus1.ru"
-    "ok.ru"
+    "habr.com"
     "okko.tv"
     "onlinetrade.ru"
     "overclockers.ru"
@@ -81,8 +81,8 @@ RU_DOMAINS=(
     "tass.ru"
     "tele2.ru"
     "tutu.ru"
-    "uchi.ru"
-    "vk.com"
+    "mos.ru"
+    "rbc.ru"
     "vseinstrumenti.ru"
     "wildberries.ru"
     "wink.ru"
@@ -109,7 +109,7 @@ RU_DOMAINS=(
     "59.ru"
     "pyaterochka.ru"
     "pogoda.ru"
-    "dzen.ru"
+    "kommersant.ru"
     "nn.ru"
     "ufa1.ru"
     "msk1.ru"
@@ -293,11 +293,9 @@ select_reality_domain() {
         if [ "$choice" = "0" ]; then
             echo -ne "  ${WHITE}$(t lite_custom_prompt)${NC} " >&2
             read -r cdom || true
-            cdom=$(printf '%s' "$cdom" | tr -d '[:space:]' | sed -E 's#^https?://##; s#/.*$##')
-            if [ -z "$cdom" ]; then log_warning "$(t invalid_choice)" >&2; continue; fi
-            # Reject anything that isn't a plain hostname (no metachars/garbage that
-            # would become a broken Reality dest) — re-loop instead of accepting it.
-            if ! [[ "$cdom" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+            cdom=$(normalize_domain "$cdom")
+            # Reject anything that isn't a valid hostname matching api_create_reality_inbound (HC-13)
+            if [ -z "$cdom" ] || ! valid_domain "$cdom"; then
                 log_warning "$(t invalid_choice)" >&2; continue
             fi
             log_info "$(tf lite_testing_domain "$cdom")" >&2
@@ -311,10 +309,22 @@ select_reality_domain() {
             continue
         elif [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$total" ]; then
             selected="${domains[$((choice-1))]}"
-            # Curated list entries are pre-verified (real TLS1.3+h2 handshake at
-            # build time) — trust them, skip the flaky per-install re-probe.
-            log_success "$(tf lite_domain_ok "$selected")" >&2
-            echo "$selected"; return 0
+            if [ "${GOVLESS_SKIP_REALITY_PROBE:-0}" = "1" ]; then
+                log_success "$(tf lite_domain_ok "$selected")" >&2
+                echo "$selected"; return 0
+            fi
+            log_info "$(tf lite_testing_domain "$selected")" >&2
+            if test_reality_domain "$selected"; then
+                log_success "$(tf lite_domain_ok "$selected")" >&2
+                echo "$selected"; return 0
+            fi
+            log_warning "$(tf lite_domain_fail "$selected")" >&2
+            if command -v nft >/dev/null 2>&1 && nft list chain inet goinstall_shield vk_output >/dev/null 2>&1; then
+                log_warning "$(t lite_domain_shield_hint)" >&2
+            fi
+            if confirm "$(t pro_continue_anyway)"; then echo "$selected"; return 0; fi
+            log_info "$(t lite_pick_another)" >&2
+            continue
         else
             log_error "$(t invalid_choice)" >&2
             continue

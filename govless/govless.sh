@@ -23,7 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 for _ki_arg in "$@"; do
     case "$_ki_arg" in --action=*)
         if [ "${GOVLESS_KI_TEST:-}" != 1 ] || [ "${EUID:-0}" -eq 0 ]; then
-            unset GOVLESS_DIR GOVLESS_CONFIG GOVLESS_BACKUP_DIR GOVLESS_KI_STATE_DIR GOVLESS_PORTS_DIR \
+            unset GOVLESS_DIR GOVLESS_CONFIG GOVLESS_BACKUP_DIR GOVLESS_TGZ_BACKUP_DIR GOVLESS_KI_STATE_DIR GOVLESS_PORTS_DIR \
                   GOVLESS_KI_LOCK GOVLESS_INSTALL_DIR GOVLESS_SHORTCUT GOVLESS_KI_RUN GOVLESS_KI_LE_DIR \
                   GOVLESS_KI_ACME_DIR GOVLESS_KI_LELOG_DIR GOVLESS_KI_LELIB_DIR GOVLESS_KI_NGINX_DEFAULT
         fi ;;
@@ -45,6 +45,30 @@ source "${SCRIPT_DIR}/lib/keyinstall.sh"
 
 # ── Cleanup trap ────────────────────────────────────────────────────────
 trap cleanup_temp_files EXIT
+# Claim ownership of any APT timers paused by bootstrap.sh / install.sh so our
+# EXIT trap resumes them even if govless.sh exits before install_* runs.
+if [ -n "${_GV_PAUSED_APT_TIMERS:-}" ] && [ -z "${_GV_APT_PAUSE_OWNER_PID:-}" ]; then
+    _gv_clean_timers=""
+    _gv_raw_timers=()
+    IFS=' ' read -r -a _gv_raw_timers <<< "$_GV_PAUSED_APT_TIMERS"
+    for _gv_t in "${_gv_raw_timers[@]}"; do
+        case "$_gv_t" in
+            apt-daily.timer|apt-daily-upgrade.timer)
+                case " ${_gv_clean_timers} " in
+                    *" ${_gv_t} "*) ;;
+                    *) _gv_clean_timers="${_gv_clean_timers:+${_gv_clean_timers} }${_gv_t}" ;;
+                esac
+                ;;
+        esac
+    done
+    _GV_PAUSED_APT_TIMERS="$_gv_clean_timers"
+    export _GV_PAUSED_APT_TIMERS
+    if [ -n "$_GV_PAUSED_APT_TIMERS" ]; then
+        _GV_APT_PAUSE_OWNER_PID="${BASHPID:-$$}"
+    fi
+    unset _gv_clean_timers _gv_raw_timers _gv_t
+fi
+
 # Install by install key (Kaskad exit node, contract v1)
 # Machine mode: task JSON on stdin, one result line on stdout, no terminal and
 # no menu. Before the root check — a non-root call gets E_NOT_ROOT as JSON.
@@ -61,7 +85,14 @@ fi
 
 # ── Detect or pick language ─────────────────────────────────────────────
 init_language() {
-    local lang picked=""
+    local lang picked="" _env_lang=""
+    _env_lang="$(printf '%s' "${GOVLESS_LANG:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    if [ "$_env_lang" = "ru" ] || [ "$_env_lang" = "en" ]; then
+        load_language "$_env_lang"
+        save_language "$_env_lang"
+        init_state_db 2>/dev/null || true
+        return 0
+    fi
     lang=$(detect_language)
     if [ "$lang" = "en" ] && [ ! -f "${GOVLESS_DIR}/.language" ]; then
         # First run — ask user. Persist the choice ONLY if the user actually made
@@ -88,6 +119,7 @@ init_language() {
 # INSTALL FLOW — LITE MODE (Reality)
 # ═══════════════════════════════════════════════════════════════════════
 install_lite() {
+    _gv_pause_apt_background
     log_step "$(t install_lite_step)"
 
     local server_ip
@@ -97,14 +129,13 @@ install_lite() {
     local mask_domain
     mask_domain=$(select_reality_domain "$server_ip") || return 1
 
-    # Select 3X-UI version (Legacy 2.x or New 3.x) — but only if not
-    # already installed. Otherwise install_3xui will short-circuit and the
-    # user's choice would silently mismatch the actual binary (Codex 012 P2).
+    # 2. 3X-UI 3.x is used for all new installs; preserve existing panel metadata on reinstall.
     if xui_already_installed; then
         load_xui_version_from_config
         log_dim "3X-UI already installed (${XUI_BRANCH:-?} ${XUI_INSTALL_VERSION:-?}) — keeping it"
     else
-        select_xui_version
+        XUI_BRANCH="new"
+        XUI_INSTALL_VERSION=""
     fi
 
     # 3. Select transport protocol (TCP / XHTTP / gRPC)
@@ -134,8 +165,8 @@ install_lite() {
 
     confirm "$(t config_confirm)" "$(t confirm_install)" "$(t confirm_back)" || return 0
 
-    # 7. Install dependencies
-    install_dependencies || return 1
+    # 7. Install dependencies (batch Lite + Phase A APT packages in one transaction)
+    install_dependencies python3-venv python3-pip || return 1
 
     # Re-init state.db now that sqlite3 is guaranteed (first call in
     # init_language ran before deps install, may have been a no-op)
@@ -144,8 +175,11 @@ install_lite() {
     # 8. Install 3X-UI (critical — must succeed)
     install_3xui || return 1
 
+    # Free port 80 from any legacy goVLESS Lite nginx stub before panel TLS issuance
+    teardown_lite_nginx
+
     # B1/B2/B3 fix: enable panel TLS + bind sub server + lang via sqlite
-    configure_panel_tls "${LANG_CODE:-en}" || log_warning "$(t panel_tls_warn)"
+    configure_panel_tls "${LANG_CODE:-en}" "$server_ip" "" || log_warning "$(t panel_tls_warn)"
 
 
     # 9. Extract credentials & setup API (critical for panel access)
@@ -159,10 +193,9 @@ install_lite() {
     local auto_ok=true
 
     # 10. Wait for API & login
-    if run_with_spinner "$(t api_waiting)" wait_for_api 90 && api_login_with_retry; then
+    run_with_spinner "$(t api_waiting)" wait_for_api 90 || true
+    if api_login_or_recover_safe; then
         :  # API ready — language set earlier via configure_panel_tls (sqlite)
-    elif recover_panel_login && api_login_with_retry; then
-        log_success "$(t creds_recovered)"
     else
         log_warning "$(t api_login_fail_manual)"
         auto_ok=false
@@ -171,24 +204,33 @@ install_lite() {
     # so XuiClient loads the real HTTPS URL and fresh credentials (QA S-13+).
     systemctl cat govlessctl.service >/dev/null 2>&1 && systemctl restart govlessctl >/dev/null 2>&1 || true
     if systemctl cat govless-bot.service >/dev/null 2>&1 && grep -qE '^BOT_TOKEN=[^[:space:]]+' /etc/govless/bot.env 2>/dev/null; then
-        systemctl start govless-bot >/dev/null 2>&1 || true
+        systemctl reset-failed govless-bot >/dev/null 2>&1 || true
+        if systemctl is-active --quiet govless-bot 2>/dev/null; then
+            systemctl restart govless-bot >/dev/null 2>&1 || true
+        else
+            systemctl start govless-bot >/dev/null 2>&1 || true
+        fi
     fi
 
-    # 11. Generate Reality keypair + users + inbound
+    # 11. Generate Reality keypair + users + inbound (or update existing inbound on reinstall)
+    local _reused_inb=false
+    REUSED_INBOUND_PORT=""
     if $auto_ok; then
-        if generate_reality_keypair && generate_clients "$users_count" "lite"; then
-            # Create the inbound. v2.9.4's API can return non-zero even when the
-            # row IS committed, so don't trust the rc — verify by result below.
-            if reality_inbound_serving; then
-                # Переустановка: Reality-inbound уже отдаёт :443 — не пересоздаём
-                # (иначе красная "port already used"), переиспользуем существующий.
-                log_dim "$(t auto_config_reuse)"
-            else
-                api_create_reality_inbound "$mask_domain" || log_dim "$(t auto_config_api_note)"
-            fi
+        if reality_inbound_serving && api_reconfigure_existing_reality_inbound "$mask_domain"; then
+            _reused_inb=true
+            [ -n "${REUSED_USERS_COUNT:-}" ] && users_count="$REUSED_USERS_COUNT"
+            log_dim "$(t auto_config_reuse)"
+            local _serve=false _try
+            for _try in 1 2 3; do
+                systemctl reset-failed x-ui 2>/dev/null || true
+                systemctl restart x-ui 2>/dev/null || true
+                sleep 3
+                if reality_inbound_serving; then _serve=true; break; fi
+            done
+            $_serve || { log_warning "$(t auto_config_fail)"; auto_ok=false; }
+        elif generate_reality_keypair && generate_clients "$users_count" "lite"; then
+            api_create_reality_inbound "$mask_domain" || log_dim "$(t auto_config_api_note)"
             log_info "$(tf users_creating "$users_count")"
-            # Restart x-ui so it regenerates config.json from the DB, then verify
-            # xray is actually serving Reality on :443 (retry — v2 can be slow).
             local _serve=false _try
             for _try in 1 2 3; do
                 systemctl reset-failed x-ui 2>/dev/null || true
@@ -203,15 +245,8 @@ install_lite() {
         fi
     fi
 
-    # 12. Generate VLESS links
-    if $auto_ok; then
-        generate_all_vless_links "lite" "$server_ip" "$mask_domain" || auto_ok=false
-    fi
-
-    # 13. Setup stub nginx (optional, for port 80)
-    setup_lite_nginx || log_warning "$(t lite_nginx_optional_fail)"
-
-    # 14. Save config
+    # 12. Save config BEFORE generating/regenerating links so regenerate_links_from_db
+    #     reads freshly persisted server_ip, mask_domain, transport, and fingerprint (R2-15)
     config_set "mode" "lite"
     config_set "mask_domain" "$mask_domain"
     config_set "server_ip" "$server_ip"
@@ -220,11 +255,32 @@ install_lite() {
     config_set fp_offer_done "1"   # fresh install already chose fp — skip the post-update offer
     config_set "xui_branch" "$XUI_BRANCH"
     [ -n "$XUI_INSTALL_VERSION" ] && config_set "xui_version" "$XUI_INSTALL_VERSION"
-    config_set_int "port" 443
+    declare -F refresh_go_ports_registry >/dev/null 2>&1 && refresh_go_ports_registry 2>/dev/null || true
+    local _cfg_port=443
+    if $_reused_inb && [[ "${REUSED_INBOUND_PORT:-}" =~ ^[0-9]+$ ]] && [ "$REUSED_INBOUND_PORT" -ge 1 ] && [ "$REUSED_INBOUND_PORT" -le 65535 ]; then
+        _cfg_port="$REUSED_INBOUND_PORT"
+    fi
+    config_set_int "port" "$_cfg_port"
     config_set_int "users_count" "$users_count"
     config_set "version" "$GOVLESS_VERSION"
     config_set_int "schema" "$GOVLESS_SCHEMA"
     config_set "installed_at" "$(date -Iseconds)"
+
+    # 13. Generate VLESS links
+    if $auto_ok; then
+        if $_reused_inb; then
+            regenerate_links_from_db || auto_ok=false
+        else
+            generate_all_vless_links "lite" "$server_ip" "$mask_domain" || auto_ok=false
+        fi
+    fi
+
+    # 14. Ensure no legacy goVLESS Lite nginx stub holds TCP :80
+    teardown_lite_nginx
+    if declare -F _bot_installed >/dev/null 2>&1 && _bot_installed; then
+        declare -F bot_install_phasea >/dev/null 2>&1 && GOVLESS_QUIET=1 bot_install_phasea --quiet >/dev/null 2>&1 || true
+    fi
+    declare -F refresh_go_ports_registry >/dev/null 2>&1 && refresh_go_ports_registry 2>/dev/null || true
 
     # Save Reality keys to config ONLY if the inbound was actually created ($auto_ok).
     # On the failed-autoconfig path (e.g. :443 already held by an existing inbound) the
@@ -255,6 +311,7 @@ install_lite() {
 # INSTALL FLOW — PRO MODE (TLS)
 # ═══════════════════════════════════════════════════════════════════════
 install_pro() {
+    _gv_pause_apt_background
     log_step "$(t install_pro_step)"
     if [ "${GOVLESS_LAZY:-0}" = "1" ]; then
         log_info "$(t lazy_active)"
@@ -270,7 +327,7 @@ install_pro() {
     local domain _try=0
     while :; do
         echo -ne "  $(t pro_enter_domain) "
-        read -e -r domain || domain=""
+        read -r domain || domain=""
         domain=$(normalize_domain "$domain")
         if [ "$domain" = "0" ]; then log_info "$(t ms_cancelled)"; return 0; fi
         valid_domain "$domain" && break
@@ -362,16 +419,13 @@ install_pro() {
         fi
     fi
 
-    # Select 3X-UI version (Legacy 2.x or New 3.x) — but only if not
-    # already installed. Otherwise install_3xui will short-circuit and the
-    # user's choice would silently mismatch the actual binary (Codex 012 P2).
+    # 6. 3X-UI 3.x is used for all new installs; preserve existing panel metadata on reinstall.
     if xui_already_installed; then
         load_xui_version_from_config
         log_dim "3X-UI already installed (${XUI_BRANCH:-?} ${XUI_INSTALL_VERSION:-?}) — keeping it"
-    elif [ "${GOVLESS_LAZY:-0}" = "1" ]; then
-        XUI_BRANCH="new"   # newest 3.x
     else
-        select_xui_version
+        XUI_BRANCH="new"
+        XUI_INSTALL_VERSION=""
     fi
 
     # 6b. Transport + fingerprint (lazy = TCP + safari, no prompts)
@@ -399,8 +453,8 @@ install_pro() {
         confirm "$(t config_confirm)" "$(t confirm_install)" "$(t confirm_back)" || return 0
     fi
 
-    # 7. Install dependencies
-    install_dependencies || return 1
+    # 7. Install dependencies (batch Pro + Phase A APT packages in one transaction)
+    install_dependencies nginx certbot python3-certbot-nginx python3-venv python3-pip || return 1
 
     # Re-init state.db now that sqlite3 is guaranteed (first call in
     # init_language ran before deps install, may have been a no-op)
@@ -412,7 +466,14 @@ install_pro() {
     if [ -n "$port443_proc" ]; then
         case "$port443_proc" in
             xray|xray-linux-*) ;;
-            *) kill_port 443 ;;
+            *)
+                if [ "${GOVLESS_ALLOW_443_CONFLICT:-0}" = "1" ] || confirm "$(tf port443_kill_confirm "$port443_proc")"; then
+                    kill_port 443
+                else
+                    log_error "$(tf port443_listener "$port443_proc")"
+                    return 1
+                fi
+                ;;
         esac
     fi
 
@@ -420,11 +481,17 @@ install_pro() {
     if [ -n "$template_dir" ]; then
         setup_pro_website "$domain" "$template_dir" "$email" || return 1
     else
-        # No template — deploy stub and get SSL
+        # No template — obtain SSL BEFORE overwriting $WEBSITE_ROOT so a failed
+        # ACME challenge on 1->1 domain change preserves the live cover site (R2-08)
         install_nginx || return 1
         install_certbot || return 1
-        deploy_stub_site
+        [ -d "$WEBSITE_ROOT" ] || mkdir -p "$WEBSITE_ROOT" 2>/dev/null || true
         obtain_ssl_certificate "$domain" "$email" || return 1
+        if declare -F deploy_stub_site_clean >/dev/null 2>&1; then
+            deploy_stub_site_clean || deploy_stub_site
+        else
+            deploy_stub_site
+        fi
         generate_nginx_pro_config "$domain"
         systemctl restart nginx 2>/dev/null
         setup_ssl_auto_renewal
@@ -458,7 +525,7 @@ install_pro() {
     # with a browser-valid certificate (was: IP self-signed).
     configure_panel_tls "${LANG_CODE:-en}" "$server_ip" "$domain" \
         || log_warning "$(t panel_tls_domain_warn)"
-    configure_sub_server "pro" "$domain" 2>/dev/null || log_warning "$(t panel_subsrv_https_skipped)"
+    GOVLESS_SUB_FORCE_ENABLE=1 configure_sub_server "pro" "$domain" 2>/dev/null || log_warning "$(t panel_subsrv_https_skipped)"
     save_credentials
     setup_api_base
 
@@ -467,10 +534,9 @@ install_pro() {
     local auto_ok=true
 
     # 12. Wait for API & login
-    if run_with_spinner "$(t api_waiting)" wait_for_api 90 && api_login_with_retry; then
+    run_with_spinner "$(t api_waiting)" wait_for_api 90 || true
+    if api_login_or_recover_safe; then
         :  # API ready — language set earlier via configure_panel_tls (sqlite)
-    elif recover_panel_login && api_login_with_retry; then
-        log_success "$(t creds_recovered)"
     else
         log_warning "$(t api_login_fail_manual)"
         auto_ok=false
@@ -479,58 +545,80 @@ install_pro() {
     # so XuiClient loads the real HTTPS URL and fresh credentials (QA S-13+).
     systemctl cat govlessctl.service >/dev/null 2>&1 && systemctl restart govlessctl >/dev/null 2>&1 || true
     if systemctl cat govless-bot.service >/dev/null 2>&1 && grep -qE '^BOT_TOKEN=[^[:space:]]+' /etc/govless/bot.env 2>/dev/null; then
-        systemctl start govless-bot >/dev/null 2>&1 || true
+        systemctl reset-failed govless-bot >/dev/null 2>&1 || true
+        if systemctl is-active --quiet govless-bot 2>/dev/null; then
+            systemctl restart govless-bot >/dev/null 2>&1 || true
+        else
+            systemctl start govless-bot >/dev/null 2>&1 || true
+        fi
     fi
 
-    # 13. Generate users + TLS inbound
+    # 13. Generate users + TLS inbound (or update existing inbound on reinstall)
+    local _reused_inb=false
+    REUSED_INBOUND_PORT=""
     if $auto_ok; then
         local cert_file="/etc/letsencrypt/live/${domain}/fullchain.pem"
         local key_file="/etc/letsencrypt/live/${domain}/privkey.pem"
-        if generate_clients "$users_count" "pro"; then
-            if tls_inbound_serving; then
-                # Переустановка поверх рабочей панели: наш TLS-inbound уже отдаёт :443.
-                # НЕ пересоздаём (иначе панель вернёт "port 443 already used" и юзер
-                # увидит пугающую красную ошибку) — переиспользуем существующий.
-                log_dim "$(t auto_config_reuse)"
-                log_info "$(tf users_creating "$users_count")"
-                systemctl reset-failed x-ui 2>/dev/null || true
-                systemctl restart x-ui 2>/dev/null || true
-                sleep 2
-            elif api_create_tls_inbound "$domain" "$cert_file" "$key_file"; then
-                log_info "$(tf users_creating "$users_count")"
-                systemctl reset-failed x-ui 2>/dev/null || true
-                systemctl restart x-ui 2>/dev/null || true
-                sleep 2
-            else
-                log_warning "$(t auto_config_fail)"
-                auto_ok=false
-            fi
+        if tls_inbound_serving && api_reconfigure_existing_tls_inbound "$domain" "$cert_file" "$key_file"; then
+            _reused_inb=true
+            [ -n "${REUSED_USERS_COUNT:-}" ] && users_count="$REUSED_USERS_COUNT"
+            XUI_TLS_MODE="$(get_active_pro_tls_mode)"
+            log_dim "$(t auto_config_reuse)"
+            systemctl reset-failed x-ui 2>/dev/null || true
+            systemctl restart x-ui 2>/dev/null || true
+            sleep 2
+        elif generate_clients "$users_count" "pro" && api_create_tls_inbound "$domain" "$cert_file" "$key_file"; then
+            log_info "$(tf users_creating "$users_count")"
+            systemctl reset-failed x-ui 2>/dev/null || true
+            systemctl restart x-ui 2>/dev/null || true
+            sleep 2
         else
             log_warning "$(t auto_config_fail)"
             auto_ok=false
         fi
     fi
 
-    # 14. Generate VLESS links
-    if $auto_ok; then
-        generate_all_vless_links "pro" "$domain" || auto_ok=false
-    fi
-
-    # 15. Save config
+    # 14. Save config BEFORE generating/regenerating links so regenerate_links_from_db
+    #     reads freshly persisted domain, server_ip, transport, tls_version, and fingerprint (R2-15)
     config_set "mode" "pro"
     config_set "domain" "$domain"
     config_set "server_ip" "$server_ip"
     config_set "email" "$email"
     config_set "transport" "$XUI_TRANSPORT"
+    config_set "tls_version" "$(get_active_pro_tls_mode)"
     config_set "fingerprint" "$XUI_FP"
     config_set fp_offer_done "1"   # fresh install already chose fp — skip the post-update offer
-    config_set_int "port" 443
+    local _cfg_port=443
+    if $_reused_inb && [[ "${REUSED_INBOUND_PORT:-}" =~ ^[0-9]+$ ]] && [ "$REUSED_INBOUND_PORT" -ge 1 ] && [ "$REUSED_INBOUND_PORT" -le 65535 ]; then
+        _cfg_port="$REUSED_INBOUND_PORT"
+    fi
+    config_set_int "port" "$_cfg_port"
     config_set_int "users_count" "$users_count"
     config_set "version" "$GOVLESS_VERSION"
     config_set_int "schema" "$GOVLESS_SCHEMA"
     config_set "installed_at" "$(date -Iseconds)"
     config_set "xui_branch" "$XUI_BRANCH"
     [ -n "$XUI_INSTALL_VERSION" ] && config_set "xui_version" "$XUI_INSTALL_VERSION"
+    # Reconcile Phase-A Mini App units on Pro transport switch (TCP <-> XHTTP/gRPC, R4-L03)
+    if declare -F _bot_installed >/dev/null 2>&1 && _bot_installed; then
+        local _pro_tr
+        _pro_tr=$(printf '%s' "${XUI_TRANSPORT:-tcp}" | tr '[:upper:]' '[:lower:]')
+        if [ "${_pro_tr:-tcp}" = "tcp" ]; then
+            systemctl disable --now cloudflared-quick.service cloudflared-url.path tunnel-health.timer webapp-frontend.service >/dev/null 2>&1 || true
+            rm -f /run/govless/tunnel.url 2>/dev/null || true
+        fi
+        declare -F bot_install_phasea >/dev/null 2>&1 && GOVLESS_QUIET=1 bot_install_phasea --quiet >/dev/null 2>&1 || true
+    fi
+    declare -F refresh_go_ports_registry >/dev/null 2>&1 && refresh_go_ports_registry 2>/dev/null || true
+
+    # 15. Generate VLESS links
+    if $auto_ok; then
+        if $_reused_inb; then
+            regenerate_links_from_db || generate_all_vless_links "pro" "$domain" || auto_ok=false
+        else
+            generate_all_vless_links "pro" "$domain" || auto_ok=false
+        fi
+    fi
 
     # 16. Done!
     echo ""
@@ -559,6 +647,18 @@ post_install_flow() {
     # step must not abort the script under errexit.
     set +e
 
+    local _post_warned=false
+    if _whitevpn_active; then
+        echo ""
+        echo -e "  ${YELLOW}$(t dashboard_whitevpn_warn)${NC}"
+        _post_warned=true
+    fi
+    local _unsafe_fp=""
+    if _unsafe_fp=$(_xui_unsafe_fp); then
+        $_post_warned || echo ""
+        echo -e "  ${YELLOW}$(tf dashboard_fp_unsafe_warn "$_unsafe_fp")${NC}"
+    fi
+
     echo ""
     echo -ne "  $(t press_enter) "
     read -r
@@ -567,14 +667,17 @@ post_install_flow() {
     show_app_download
 
     # Show first user's QR — regen from DB first, prefer subscription URL
+    local _rt
+    _rt=$(_gv_runtime_dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}")
+    local _links_f="${_rt}/govless_links.json" _subs_f="${_rt}/govless_subs.json" _umap_f="${_rt}/govless_users_map.json"
     regenerate_links_from_db 2>/dev/null
-    if [ -s /tmp/govless_links.json ]; then
+    if [ -s "$_links_f" ]; then
         local first_name first_link first_sub
-        first_name=$(python3 -c "import json; d=json.load(open('/tmp/govless_links.json')); print(list(d.keys())[0])" 2>/dev/null)
-        first_link=$(python3 -c "import json; d=json.load(open('/tmp/govless_links.json')); print(list(d.values())[0])" 2>/dev/null)
+        first_name=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(list(d.keys())[0])" "$_links_f" 2>/dev/null)
+        first_link=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(list(d.values())[0])" "$_links_f" 2>/dev/null)
         first_sub=""
-        if [ "$mode" = "pro" ] && [ -s /tmp/govless_subs.json ]; then
-            first_sub=$(python3 -c "import json, sys; d=json.load(open('/tmp/govless_subs.json')); print(d.get(sys.argv[1],''))" "$first_name" 2>/dev/null)
+        if [ "$mode" = "pro" ] && [ -s "$_subs_f" ]; then
+            first_sub=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get(sys.argv[2],''))" "$_subs_f" "$first_name" 2>/dev/null)
         fi
 
         if [ -n "$first_name" ] && [ -n "$first_link" ]; then
@@ -595,8 +698,8 @@ post_install_flow() {
     local poll_interval="${GOVLESS_CONNTEST_INTERVAL:-3}"
     local elapsed=0
     local first_email
-    [ -s /tmp/govless_users_map.json ] || regenerate_links_from_db 2>/dev/null
-    first_email=$(python3 -c "import json; d=json.load(open('/tmp/govless_users_map.json')); print(list(d.keys())[0])" 2>/dev/null)
+    [ -s "$_umap_f" ] || regenerate_links_from_db 2>/dev/null
+    first_email=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(list(d.keys())[0])" "$_umap_f" 2>/dev/null)
 
     if [ -n "$first_email" ]; then
         while [ "$elapsed" -lt "$test_timeout" ]; do
@@ -609,7 +712,11 @@ post_install_flow() {
             _msg=$(tf test_offline "$first_email")
             # Show skip-hint INLINE on the wait line so user sees it
             printf "\r  %s (%ds)  ${DIM}[%s]${NC}    " "$_msg" "$elapsed" "$(t test_skip)" >&2
-            read -t "$poll_interval" -r </dev/tty 2>/dev/null && { echo ""; break; } || true
+            if { : </dev/tty; } 2>/dev/null; then
+                read -t "$poll_interval" -r </dev/tty && { echo ""; break; } || true
+            else
+                sleep "$poll_interval"
+            fi
             elapsed=$((elapsed + poll_interval))
         done
         echo ""
@@ -660,8 +767,10 @@ show_app_download() {
 
 # ── Show all users formatted ────────────────────────────────────────────
 show_all_users_formatted() {
+    local _rt
+    _rt=$(_gv_runtime_dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}")
     regenerate_links_from_db 2>/dev/null
-    if [ ! -s /tmp/govless_links.json ]; then
+    if [ ! -s "${_rt}/govless_links.json" ]; then
         return 1
     fi
 
@@ -711,18 +820,88 @@ show_dashboard() {
     domain=$(config_get domain "")
     mask=$(config_get mask_domain "")
 
-    local xui_ver transport_cfg
+    local xui_ver transport_cfg _live_vless_cnt=""
     xui_ver=$(xui_saved_version)
     transport_cfg=$(config_get transport "")
+
+    # Read live transport, mask_domain, and enabled VLESS inbound count from x-ui.db (N-1).
+    if [ -f "${XUI_DB:-/etc/x-ui/x-ui.db}" ] && command -v python3 >/dev/null 2>&1; then
+        local _db_meta=""
+        _db_meta=$(python3 - "${XUI_DB:-/etc/x-ui/x-ui.db}" <<'PYEOF' 2>/dev/null || true
+import json, sqlite3, sys
+try:
+    con = sqlite3.connect(sys.argv[1], timeout=2)
+    con.execute("PRAGMA busy_timeout = 2000")
+    cols = {r[1] for r in con.execute("PRAGMA table_info(inbounds)").fetchall()}
+    if "protocol" in cols:
+        rows = con.execute("SELECT port, enable, protocol, stream_settings FROM inbounds ORDER BY id DESC").fetchall()
+    else:
+        rows = [(r[0], r[1], "vless", r[2]) for r in con.execute("SELECT port, enable, stream_settings FROM inbounds ORDER BY id DESC").fetchall()]
+    con.close()
+    active = []
+    for port, en, proto, ss_raw in rows:
+        if not en or str(proto or "vless").strip().lower() != "vless":
+            continue
+        try:
+            ss = json.loads(ss_raw or "{}")
+        except Exception:
+            ss = {}
+        active.append((int(port or 443), ss))
+    picked = next((ss for p, ss in active if p == 443), None)
+    if picked is None and active:
+        picked = active[0][1]
+    tr = ""
+    mk = ""
+    if picked:
+        tr = str(picked.get("network") or "")
+        if picked.get("security") == "reality":
+            rs = picked.get("realitySettings") or {}
+            rset = rs.get("settings") or {}
+            snis = rs.get("serverNames") or []
+            mk = str(rset.get("serverName") or (snis[0] if snis else "") or (rs.get("dest") or "").rsplit(":", 1)[0])
+    print(f"{len(active)}\t{tr}\t{mk}")
+except Exception:
+    pass
+PYEOF
+        )
+        if [ -n "$_db_meta" ]; then
+            local _live_tr _live_mk
+            IFS=$'\t' read -r _live_vless_cnt _live_tr _live_mk <<<"$_db_meta"
+            [ -n "$_live_tr" ] && transport_cfg="$_live_tr"
+            [ -n "$_live_mk" ] && [ "$mode" = "lite" ] && mask="$_live_mk"
+        fi
+    fi
 
     echo -e "  $(t net_mode)    ${CYAN}${mode}${NC}"
     [ -n "$xui_ver" ] && echo -e "  $(t dashboard_xui_ver)  ${CYAN}${xui_ver}${NC}"
     [ -n "$transport_cfg" ] && echo -e "  $(t config_transport) ${CYAN}${transport_cfg^^}${NC}"
+    if [ "$mode" = "pro" ]; then
+        local _tls_cur _tls_disp
+        _tls_cur=$(get_active_pro_tls_mode)
+        case "$_tls_cur" in
+            1.2) _tls_disp="$(t tls_short_12)" ;;
+            1.3) [ "${transport_cfg:-tcp}" = "tcp" ] && _tls_disp="$(t tls_short_13)" || _tls_disp="TLS 1.3" ;;
+            *)   [ "${transport_cfg:-tcp}" = "tcp" ] && _tls_disp="$(t tls_short_12_13)" || _tls_disp="TLS 1.2–1.3" ;;
+        esac
+        echo -e "  $(t dashboard_tls_mode) ${CYAN}${_tls_disp}${NC}"
+    fi
     [ -n "$ip" ] && echo -e "  $(t net_ip)      ${CYAN}${ip}${NC}"
-    [ -n "$domain" ] && echo -e "  $(t net_domain)  ${CYAN}${domain}${NC}"
-    # Домен маскировки относится только к Lite (Reality). В Pro поле остаётся
-    # в конфиге от прошлого режима и вводило в заблуждение (QA BUG-29).
+    [ -n "$domain" ] && [ "$mode" = "pro" ] && echo -e "  $(t net_domain)  ${CYAN}${domain}${NC}"
+    # Masking domain belongs to Lite (Reality) only (QA BUG-29).
     [ -n "$mask" ] && [ "$mode" = "lite" ] && echo -e "  $(t config_mask) ${CYAN}${mask}${NC}"
+    if [ "$xui_st" = "running" ] && [ "$_live_vless_cnt" = "0" ]; then
+        echo -e "  ${YELLOW}$(t dashboard_no_active_inbound)${NC}"
+    fi
+    if _xui_uses_postgres; then
+        echo -e "  ${YELLOW}$(t dashboard_postgres_warn)${NC}"
+    fi
+    if _whitevpn_active; then
+        echo -e "  ${YELLOW}$(t dashboard_whitevpn_warn)${NC}"
+    fi
+    local _unsafe_fp=""
+    if _unsafe_fp=$(_xui_unsafe_fp); then
+        echo -e "  ${YELLOW}$(tf dashboard_fp_unsafe_warn "$_unsafe_fp")${NC}"
+    fi
     echo -e "  ${DIM}$(printf '─%.0s' {1..50})${NC}"
 }
 
@@ -737,7 +916,7 @@ BOT_ENV_FILE="/etc/govless/bot.env"
 # а systemctl enable/restart молча падал на несуществующем юните → бот не работал.
 _bot_installed() {
     [ -d /opt/govless/govlessctl ] && [ -d /opt/govless/bot ] \
-        && { [ -x /opt/govless/venv/bin/python ] || [ -L /opt/govless/venv/bin/python ] || [ -d /opt/govless/venv ]; } \
+        && { [ -x /opt/govless/venv/bin/python ] || [ -L /opt/govless/venv/bin/python ]; } \
         && systemctl cat govless-bot >/dev/null 2>&1
 }
 
@@ -778,10 +957,13 @@ _tg_curl_args() {
         http://*|https://*)     printf -- '--proxy %s' "$px" ;;
     esac
 }
-_bot_getme() {  # $1=token -> echoes username if ok, else returns 1
-    local resp
-    # shellcheck disable=SC2046
-    resp="$(curl -fsS --max-time 10 $(_tg_curl_args) "https://api.telegram.org/bot$1/getMe" 2>/dev/null)" || return 1
+_bot_getme() {  # $1=token -> echoes username if ok, else returns 1 (token on stdin via -K -, never in ps)
+    local resp _px_raw
+    local -a _px=()
+    _px_raw="$(_tg_curl_args)"
+    [ -n "$_px_raw" ] && read -r -a _px <<<"$_px_raw"
+    resp="$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$1" \
+        | curl -q -fsS --max-time 10 "${_px[@]}" -K - 2>/dev/null)" || return 1
     printf '%s' "$resp" | grep -q '"ok":true' || return 1
     printf '%s' "$resp" | grep -oE '"username":"[^"]*"' | head -n1 | sed -E 's/.*:"([^"]*)"/\1/'
 }
@@ -814,14 +996,47 @@ bot_set_token() {
     else log_info "$(t bot_reload_note)"; fi
 }
 
+_bot_normalize_admin_ids() {
+    # Convert whitespace/semicolons to commas so "111 222" becomes "111,222" (BW-S4).
+    printf '%s' "${1:-}" | tr '[:space:];' ',' | sed -E 's/,+/,/g; s/^,|,$//g'
+}
+
+_bot_all_admins() {
+    # Merge ADMIN_IDS from bot.env with live admins registered in govlessctl state.db (BW-S13).
+    local env_ids ctl_json=""
+    env_ids="$(_bot_normalize_admin_ids "$(_bot_env_get ADMIN_IDS 2>/dev/null || true)")"
+    if command -v govlessctl >/dev/null 2>&1 && [ -S /run/govlessctl.sock ]; then
+        ctl_json=$(govlessctl admin.list --format json 2>/dev/null || true)
+    fi
+    python3 - "$env_ids" "$ctl_json" <<'PYEOF' 2>/dev/null || printf '%s' "$env_ids"
+import json, re, sys
+seen, out = set(), []
+for tok in re.split(r'[,\s;]+', sys.argv[1] or ''):
+    if tok.isdigit() and tok not in seen:
+        seen.add(tok); out.append(tok)
+raw = (sys.argv[2] or '').strip()
+if raw:
+    try:
+        d = json.loads(raw)
+        items = d.get("admins") if isinstance(d, dict) else (d if isinstance(d, list) else [])
+        for it in items or []:
+            tid = str(it.get("tg_id") if isinstance(it, dict) else it).strip()
+            if tid.isdigit() and tid not in seen:
+                seen.add(tid); out.append(tid)
+    except Exception:
+        pass
+print(",".join(out))
+PYEOF
+}
+
 bot_manage_admins() {
     local cur ids
-    cur="$(_bot_env_get ADMIN_IDS)"
+    cur="$(_bot_all_admins)"
     if [ -n "$cur" ]; then echo -e "  $(tf bot_admins_current "$cur")"; else log_warning "$(t bot_admins_none)"; fi
     echo -e "  ${DIM}$(t bot_admins_hint)${NC}"
     echo -ne "  $(t bot_admins_prompt) "
     read -r ids
-    ids="$(printf '%s' "$ids" | tr -d '[:space:]')"
+    ids="$(_bot_normalize_admin_ids "$ids")"
     [ -z "$ids" ] && { log_warning "$(t bot_admins_unchanged)"; return; }
     if ! printf '%s' "$ids" | grep -qE '^[0-9]+(,[0-9]+)*$'; then
         log_warning "$(t bot_admins_invalid)"; return
@@ -833,25 +1048,39 @@ bot_manage_admins() {
 
 bot_show_status() {
     local tok ids uname svc mode svcs
-    tok="$(_bot_env_get BOT_TOKEN)"; ids="$(_bot_env_get ADMIN_IDS)"
+    tok="$(_bot_env_get BOT_TOKEN)"; ids="$(_bot_all_admins)"
     if [ -n "$tok" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_token_current_set)"; else echo -e "  ${YELLOW}—${NC} $(t bot_token_current_empty)"; fi
     if [ -n "$ids" ]; then echo -e "  $(tf bot_admins_current "$ids")"; else echo -e "  ${DIM}$(t bot_admins_none)${NC}"; fi
     if ! _bot_venv_healthy; then
         log_warning "$(t bot_venv_broken)"
     fi
-    # In Pro the WebApp is served by nginx (proxying /api/rpc to the daemon), so the
-    # standalone webapp-frontend service is intentionally unused; listing it here would
-    # show a misleading red ✗. Show it only in Lite (its real home); in Pro show a note.
+    # In Pro (TCP) the WebApp is served by nginx; in Lite (or Pro XHTTP/gRPC)
+    # webapp-frontend + cloudflared-quick serve the Mini App (BW-S13 / N-6).
     mode=$(config_get mode "lite")
-    if [ "$mode" = "pro" ]; then svcs="govlessctl govless-bot"; else svcs="govlessctl govless-bot webapp-frontend"; fi
+    local _live_tr
+    _live_tr=$(_xui_live_443_transport)
+    if [ "$mode" = "pro" ] && [ "$_live_tr" = "tcp" ]; then
+        svcs="govlessctl govless-bot"
+    else
+        svcs="govlessctl govless-bot webapp-frontend cloudflared-quick"
+    fi
     for svc in $svcs; do
         systemctl list-unit-files "${svc}.service" >/dev/null 2>&1 || continue
         if systemctl is-active --quiet "$svc" 2>/dev/null; then echo -e "  ${GREEN}✓${NC} ${svc}: $(t bot_status_running)"
         else echo -e "  ${RED}✗${NC} ${svc}: $(t bot_status_stopped)"; fi
     done
-    if [ "$mode" = "pro" ]; then
+    if [ "$mode" = "pro" ] && [ "$_live_tr" = "tcp" ]; then
         if [ "$(nginx_status 2>/dev/null)" = "running" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_webapp_via_nginx)"
         else echo -e "  ${YELLOW}○${NC} $(t bot_webapp_via_nginx)"; fi
+    else
+        local _turl=""
+        if command -v govlessctl >/dev/null 2>&1 && [ -S /run/govlessctl.sock ]; then
+            _turl=$(govlessctl tunnel.url_get --format json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('url') or '') if isinstance(d,dict) else '')" 2>/dev/null || true)
+        fi
+        if [ -z "$_turl" ] && [ -s /run/govless/tunnel.url ]; then
+            _turl=$(head -1 /run/govless/tunnel.url 2>/dev/null | tr -d '[:space:]') || _turl=""
+        fi
+        [ -n "$_turl" ] && echo -e "  ${CYAN}$(t bot_tunnel_url)${NC} ${_turl}"
     fi
     if [ -n "$tok" ] && uname="$(_bot_getme "$tok")" && [ -n "$uname" ]; then
         echo -e "  $(t bot_link): ${CYAN}https://t.me/${uname}${NC}"
@@ -874,7 +1103,7 @@ bot_install_phasea() {
     local installer="${SCRIPT_DIR}/phase-a/systemd/install/install_phase_a.sh"
     [ -f "$installer" ] || { log_error "$(t bot_phasea_missing)"; return 1; }
     log_info "$(t bot_installing_phasea)"
-    if bash "$installer"; then log_success "$(t bot_phasea_installed)"; return 0; fi
+    if bash "$installer" "$@"; then log_success "$(t bot_phasea_installed)"; return 0; fi
     log_error "$(t bot_phasea_fail)"; return 1
 }
 
@@ -887,14 +1116,14 @@ submenu_bot() {
             echo -e "  ${CYAN}2)${NC} $(t bot_opt_egress)"
             echo -e "  ${CYAN}0)${NC} $(t back)"
             echo ""
-            local c; read -rp "  ▸ " c
+            local c; read -rp "  ▸ " c || { echo ""; return; }
             case "$c" in
                 1) bot_install_phasea; _bot_installed && bot_setup_wizard ;;
                 2) egress_menu ;;
                 0) return ;;
                 *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
             esac
-            echo -ne "  $(t press_enter_return) "; read -r; continue
+            echo -ne "  $(t press_enter_return) "; read -r || { echo ""; return; }; continue
         fi
         echo -e "  ${CYAN}1)${NC} $(t bot_opt_token)"
         echo -e "  ${CYAN}2)${NC} $(t bot_opt_admins)"
@@ -924,16 +1153,17 @@ submenu_bot() {
 _bot_detect_admin() {  # $1=token -> prints "id|first_name|username"; rc 0 ok / 1 timeout
     # The bot polls getUpdates (single consumer) — stop it so we can read updates.
     systemctl stop govless-bot 2>/dev/null || true
-    # getUpdates тоже через прокси, если он настроен (см. _tg_curl_args): urllib
-    # не умеет SOCKS без сторонних модулей, поэтому ходим curl-ом.
-    python3 - "$1" "$(_tg_curl_args)" <<'PYEOF'
-import sys, json, time, subprocess, shlex
-tok = sys.argv[1]
-proxy_args = shlex.split(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else []
+    # getUpdates тоже через прокси, если он настроен (см. _tg_curl_args): токен
+    # передаём через окружение и stdin curl (-K -), никогда не в argv/ps (HC-05).
+    _GV_BOT_TOK="$1" python3 - "$(_tg_curl_args)" <<'PYEOF'
+import os, sys, json, time, subprocess, shlex
+tok = os.environ.get("_GV_BOT_TOK", "")
+proxy_args = shlex.split(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else []
 base = "https://api.telegram.org/bot%s/getUpdates" % tok
 def call(q, to=30):
-    r = subprocess.run(["curl", "-fsS", "--max-time", str(to)] + proxy_args + [base + "?" + q],
-                       capture_output=True, text=True, timeout=to + 5)
+    cfg = 'url = "%s?%s"\n' % (base, q)
+    r = subprocess.run(["curl", "-q", "-fsS", "--max-time", str(to)] + proxy_args + ["-K", "-"],
+                       input=cfg, capture_output=True, text=True, timeout=to + 5)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:120])
     return json.loads(r.stdout)
@@ -985,29 +1215,38 @@ bot_setup_wizard() {
             log_success "$(tf bot_token_ok "$uname")"; break
         fi
         log_warning "$(t bot_token_verify_fail)"
+        if confirm "$(t bot_save_anyway)"; then
+            uname=""
+            break
+        fi
     done
     _bot_env_set BOT_TOKEN "$tok"
 
-    # Step 2/3 — auto-detect first admin by messaging the bot
+    # Step 2/3 — auto-detect first admin by messaging the bot (or manual ID when offline)
     echo ""
     echo -e "  ${BOLD}$(t bot_wiz_step2)${NC}"
-    echo -e "  $(tf bot_wiz_open_bot "$uname")"
-    log_info "$(t bot_wiz_waiting)"
-    if det="$(_bot_detect_admin "$tok")"; then
-        IFS='|' read -r aid aname auser <<<"$det"
-        log_success "$(tf bot_wiz_detected "${aname:-${auser:-id}}" "$aid")"
-        # Первый, кто написал боту в окно ожидания, не обязательно владелец
-        # сервера (QA S-17) — подтверждаем, прежде чем выдать права.
-        if confirm "$(tf bot_wiz_confirm_admin "${aname:-${auser:-id}}" "$aid")"; then admins="$aid"; else admins=""; fi
+    if [ -n "$uname" ]; then
+        echo -e "  $(tf bot_wiz_open_bot "$uname")"
+        log_info "$(t bot_wiz_waiting)"
+        if det="$(_bot_detect_admin "$tok")"; then
+            IFS='|' read -r aid aname auser <<<"$det"
+            log_success "$(tf bot_wiz_detected "${aname:-${auser:-id}}" "$aid")"
+            # First sender in the wait window might not be the server owner (QA S-17) — confirm.
+            if confirm "$(tf bot_wiz_confirm_admin "${aname:-${auser:-id}}" "$aid")"; then admins="$aid"; else admins=""; fi
+        else
+            log_warning "$(t bot_wiz_detect_timeout)"
+            echo -ne "  $(t bot_admins_prompt) "; read -r m
+            m="$(_bot_normalize_admin_ids "$m")"
+            printf '%s' "$m" | grep -qE '^[0-9]+(,[0-9]+)*$' && admins="$m"
+        fi
     else
-        log_warning "$(t bot_wiz_detect_timeout)"
         echo -ne "  $(t bot_admins_prompt) "; read -r m
-        m="$(printf '%s' "$m" | tr -d '[:space:]')"
+        m="$(_bot_normalize_admin_ids "$m")"
         printf '%s' "$m" | grep -qE '^[0-9]+(,[0-9]+)*$' && admins="$m"
     fi
 
     # Step 3/3 — offer to add more admins
-    while [ -n "$admins" ]; do
+    while [ -n "$admins" ] && [ -n "$uname" ]; do
         echo ""
         confirm "$(t bot_wiz_add_more)" || break
         echo -e "  $(t bot_wiz_open_bot_more)"
@@ -1036,11 +1275,16 @@ bot_setup_wizard() {
         log_error "$(t bot_restart_fail)"
         return 1
     fi
+    local effective_admins="${admins:-$(_bot_all_admins 2>/dev/null || true)}"
     echo ""
-    if [ -n "$admins" ]; then
+    if [ -n "$effective_admins" ]; then
         echo -e "  ${GREEN}${BOLD}$(t bot_wiz_done_title)${NC}"
-        log_success "$(tf bot_wiz_done_bot "$uname")"
-        echo -e "  $(tf bot_admins_current "$admins")"
+        if [ -n "$uname" ]; then
+            log_success "$(tf bot_wiz_done_bot "$uname")"
+        else
+            log_success "$(t bot_wiz_done_bot_no_name)"
+        fi
+        echo -e "  $(tf bot_admins_current "$effective_admins")"
     else
         # Раньше здесь печаталось «Бот настроен ✓» и без администратора, а бот
         # в ответ на /start требовал «/admin <ADMIN_CLAIM_TOKEN>» — токен, который
@@ -1055,7 +1299,7 @@ bot_setup_wizard() {
         echo -e "  ${DIM}$(t bot_wiz_no_admin_alt)${NC}"
     fi
     echo -e "  $(t bot_wiz_webmenu)"
-    echo -e "  ${CYAN}https://t.me/${uname}${NC}"
+    [ -n "$uname" ] && echo -e "  ${CYAN}https://t.me/${uname}${NC}"
     echo ""
 }
 
@@ -1085,8 +1329,17 @@ main_menu() {
         echo ""
         echo -e "  ${DIM}$(t auto_refresh_30s)${NC}"
 
-        local choice
-        read -t 30 -rp "  ▸ " choice || { echo ""; continue; }
+        local choice="" _rc=0
+        read -t 30 -rp "  ▸ " choice || _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            # read -t returns >128 (142 = SIGALRM) on timeout; rc=1 is EOF (Ctrl+D / closed PTY)
+            if [ "$_rc" -gt 128 ]; then
+                echo ""
+                continue
+            fi
+            echo ""
+            return 0
+        fi
 
         case "$choice" in
             1) submenu_proxy ;;
@@ -1115,6 +1368,7 @@ submenu_proxy() {
         echo -e "  ${CYAN}3)${NC} $(t proxy_logs)"
         echo -e "  ${CYAN}4)${NC} $(t proxy_change_mode)"
         echo -e "  ${CYAN}5)${NC} $(t proxy_site_template)"
+        echo -e "  ${CYAN}6)${NC} $(t proxy_tls_version)"
         echo -e "  ${CYAN}0)${NC} $(t back)"
         echo ""
 
@@ -1126,6 +1380,7 @@ submenu_proxy() {
             3) xui_logs 50 ;;
             4) switch_mode_interactive ;;
             5) submenu_site; continue ;;
+            6) submenu_tls_version; continue ;;
             0) return ;;
             *)
                 log_warning "$(t invalid_choice)"
@@ -1133,6 +1388,75 @@ submenu_proxy() {
                 continue
                 ;;
         esac
+        echo -ne "  $(t press_enter_return) "
+        read -r
+    done
+}
+
+# ── Submenu: TLS mode (Pro: 1.2-1.3 default / 1.2 anti-drop / 1.3) ──────
+submenu_tls_version() {
+    while true; do
+        print_header "$(t tls_menu_title)"
+        if [ "$(config_get mode "lite")" != "pro" ]; then
+            log_warning "$(t tls_pro_only)"
+            echo -e "  ${DIM}$(t tls_hint_switch_pro)${NC}"
+            echo ""
+            echo -e "  ${CYAN}1)${NC} $(t site_switch_to_pro_now)"
+            echo -e "  ${CYAN}0)${NC} $(t back)"
+            echo ""
+            local lc
+            read -rp "  ▸ " lc || { echo ""; return; }
+            case "$lc" in
+                1) switch_mode_interactive ;;
+                0) return ;;
+                *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
+            esac
+            echo -ne "  $(t press_enter_return) "; read -r
+            continue
+        fi
+
+        local cur tr_cur m1213=" " m12=" " m13=" " cur_label
+        cur=$(get_active_pro_tls_mode)
+        tr_cur=$(config_get transport "tcp")
+        case "$cur" in
+            1.2)
+                m12="${GREEN}●${NC}"
+                cur_label="$(t tls_short_12)"
+                ;;
+            1.3)
+                m13="${GREEN}●${NC}"
+                [ "$tr_cur" = "tcp" ] && cur_label="$(t tls_short_13)" || cur_label="TLS 1.3"
+                ;;
+            *)
+                m1213="${GREEN}●${NC}"
+                [ "$tr_cur" = "tcp" ] && cur_label="$(t tls_short_12_13)" || cur_label="TLS 1.2–1.3"
+                ;;
+        esac
+
+        echo -e "  $(t tls_current_label) ${CYAN}${BOLD}${cur_label}${NC}"
+        echo -e "  ${DIM}$(t tls_menu_desc)${NC}"
+        echo ""
+        echo -e "  ${CYAN}1)${NC} ${m1213} $(t tls_opt_12_13)"
+        echo -e "  ${CYAN}2)${NC} ${m12} $(t tls_opt_12)"
+        echo -e "  ${CYAN}3)${NC} ${m13} $(t tls_opt_13)"
+        echo -e "  ${CYAN}0)${NC} $(t back)"
+        echo ""
+
+        local pick target=""
+        read -rp "  ▸ " pick || { echo ""; return; }
+        case "$pick" in
+            1) target="1.2-1.3" ;;
+            2) target="1.2" ;;
+            3) target="1.3" ;;
+            0) return ;;
+            *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
+        esac
+
+        if apply_pro_tls_version "$target"; then
+            echo ""
+            echo -e "  ${YELLOW}$(t tls_sub_refresh_hint)${NC}"
+        fi
+        echo ""
         echo -ne "  $(t press_enter_return) "
         read -r
     done
@@ -1212,28 +1536,33 @@ submenu_users() {
             1) show_all_users_formatted ;;
             2)
                 # All VLESS links as plain text (good for SSH copy-paste)
+                local _rt_u2
+                _rt_u2=$(_gv_runtime_dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}")
                 regenerate_links_from_db 2>/dev/null
-                if [ -s /tmp/govless_links.json ]; then
+                if [ -s "${_rt_u2}/govless_links.json" ]; then
                     python3 -c "
-import json
-d = json.load(open('/tmp/govless_links.json'))
+import json, sys
+d = json.load(open(sys.argv[1]))
 for name, link in d.items():
     print(f'{name}:')
     print(f'  {link}')
     print()
-"
+" "${_rt_u2}/govless_links.json"
                 else
                     log_warning "$(t users_no_links)"
                 fi
                 ;;
             3)
                 # Per-user QR: list users and let the operator PICK which one (loop to pick more).
+                local _rt_u3
+                _rt_u3=$(_gv_runtime_dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}")
+                local _lf_u3="${_rt_u3}/govless_links.json" _sf_u3="${_rt_u3}/govless_subs.json"
                 regenerate_links_from_db 2>/dev/null
-                if [ ! -s /tmp/govless_links.json ]; then
+                if [ ! -s "$_lf_u3" ]; then
                     log_warning "$(t users_no_links)"
                 else
                     local -a _qnames=()
-                    while IFS= read -r _qn; do [ -n "$_qn" ] && _qnames+=("$_qn"); done < <(python3 -c "import json;[print(k) for k in json.load(open('/tmp/govless_links.json')).keys()]" 2>/dev/null)
+                    while IFS= read -r _qn; do [ -n "$_qn" ] && _qnames+=("$_qn"); done < <(python3 -c "import json,sys;[print(k) for k in json.load(open(sys.argv[1])).keys()]" "$_lf_u3" 2>/dev/null)
                     if [ ${#_qnames[@]} -eq 0 ]; then
                         log_warning "$(t users_no_links)"
                     else
@@ -1243,12 +1572,17 @@ for name, link in d.items():
                             local _qi=1 _qn
                             for _qn in "${_qnames[@]}"; do echo -e "    ${CYAN}${_qi})${NC} ${_qn}"; _qi=$((_qi+1)); done
                             echo -e "    ${CYAN}0)${NC} $(t back)"
-                            local _qp; read -rp "  ▸ " _qp </dev/tty
+                            local _qp=""
+                            if { : </dev/tty; } 2>/dev/null; then
+                                read -rp "  ▸ " _qp </dev/tty || { echo ""; break; }
+                            else
+                                read -rp "  ▸ " _qp || { echo ""; break; }
+                            fi
                             [ "$_qp" = "0" ] && break
                             if [[ "$_qp" =~ ^[0-9]+$ ]] && [ "$_qp" -ge 1 ] && [ "$_qp" -le "${#_qnames[@]}" ]; then
                                 local _qsel="${_qnames[$((_qp-1))]}" _qlink _qsub=""
-                                _qlink=$(python3 -c "import json,sys; print(json.load(open('/tmp/govless_links.json')).get(sys.argv[1],''))" "$_qsel" 2>/dev/null)
-                                [ -s /tmp/govless_subs.json ] && _qsub=$(python3 -c "import json,sys; print(json.load(open('/tmp/govless_subs.json')).get(sys.argv[1],''))" "$_qsel" 2>/dev/null)
+                                _qlink=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],''))" "$_lf_u3" "$_qsel" 2>/dev/null)
+                                [ -s "$_sf_u3" ] && _qsub=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],''))" "$_sf_u3" "$_qsel" 2>/dev/null)
                                 show_user_link_choice "$_qsel" "$_qlink" "$_qsub"
                             else
                                 log_warning "$(t invalid_choice)"
@@ -1298,18 +1632,22 @@ submenu_manage() {
             1)
                 local new_lang
                 new_lang=$(pick_language_interactive)
-                load_language "$new_lang"
-                save_language "$new_lang"
+                if [ -n "$new_lang" ]; then
+                    load_language "$new_lang"
+                    save_language "$new_lang"
+                else
+                    log_warning "$(t invalid_choice)"
+                fi
                 ;;
             2) restart_xui ;;
             3) repair_user_facing ;;
             4) backup_govless ;;
             5)
-                # Pick the most recent backup interactively
-                local pick
-                local -a backups
-                if [ -d /root/govless-backups ]; then
-                    while IFS= read -r f; do backups+=("$f"); done < <(ls -t /root/govless-backups/govless-*.tgz 2>/dev/null)
+                # Pick a backup interactively (accepts any *.tgz, supports 0=Back + confirmation: BW-N13 / LIVE-1)
+                local pick _bdir="${GOVLESS_TGZ_BACKUP_DIR:-/root/govless-backups}"
+                local -a backups=()
+                if [ -d "$_bdir" ]; then
+                    while IFS= read -r f; do [ -n "$f" ] && backups+=("$f"); done < <(ls -t "$_bdir"/*.tgz 2>/dev/null)
                 fi
                 if [ ${#backups[@]} -eq 0 ]; then
                     log_warning "$(t backup_no_files)"
@@ -1320,9 +1658,15 @@ submenu_manage() {
                         echo -e "    ${CYAN}${i})${NC} $(basename "$b")"
                         i=$((i+1))
                     done
-                    read -rp "  ▸ " pick
-                    if [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#backups[@]}" ]; then
-                        restore_govless "${backups[$((pick-1))]}"
+                    echo -e "    ${CYAN}0)${NC} $(t back)"
+                    read -rp "  ▸ " pick || pick="0"
+                    if [ "$pick" = "0" ] || [ -z "$pick" ]; then
+                        continue
+                    elif [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#backups[@]}" ]; then
+                        local _chosen_bak="${backups[$((pick-1))]}"
+                        if confirm "$(tf restore_confirm "$(basename "$_chosen_bak")")"; then
+                            restore_govless "$_chosen_bak"
+                        fi
                     else
                         log_warning "$(t invalid_choice)"
                     fi
@@ -1483,10 +1827,16 @@ maybe_sync_version() {
     # never touches x-ui.db, but a restore point is cheap peace of mind.
     log_info "$(t version_update_backup)"
     backup_govless || log_warning "$(t version_update_backup_warn)"
+    declare -F install_xui_cred_sync_hook >/dev/null 2>&1 && install_xui_cred_sync_hook 2>/dev/null || true
+    declare -F config_del >/dev/null 2>&1 && config_del "xui_pass" 2>/dev/null || true
     local _phasea_ok=1
     if _bot_installed; then
         log_info "$(t version_update_phasea)"
-        bot_install_phasea || { log_warning "$(t version_update_phasea_fail)"; _phasea_ok=0; }
+        GOVLESS_QUIET=1 bot_install_phasea --quiet || { log_warning "$(t version_update_phasea_fail)"; _phasea_ok=0; }
+    elif [ -d /opt/govless/govlessctl ] && systemctl cat govlessctl >/dev/null 2>&1; then
+        # K-2: key-install nodes run govlessctl without bot — keep daemon in sync on update.
+        log_info "$(t version_update_phasea)"
+        GOVLESS_PHASEA_CTL_ONLY=1 GOVLESS_QUIET=1 bot_install_phasea --quiet || { log_warning "$(t version_update_phasea_fail)"; _phasea_ok=0; }
     fi
     # Версию пишем ПОСЛЕ перевыкладки phase-a: раньше она записывалась до неё,
     # и при сбое install_phase_a.sh демон и бот навсегда оставались на старом
@@ -1509,6 +1859,8 @@ maybe_sync_version() {
             log_warning "$(t version_update_nginx_fail)"
             [ -f "${NGINX_SITE_CONF}.pre-update" ] && mv -f "${NGINX_SITE_CONF}.pre-update" "$NGINX_SITE_CONF"
         fi
+    elif [ "$_mode" = "lite" ]; then
+        declare -F teardown_lite_nginx >/dev/null 2>&1 && teardown_lite_nginx || true
     fi
     log_success "$(tf version_update_done "$GOVLESS_VERSION")"
     echo -ne "  $(t press_enter_return) "
@@ -1518,7 +1870,7 @@ maybe_sync_version() {
 # ═══════════════════════════════════════════════════════════════════════
 # ── One-time fingerprint-change offer on update (Pro + subscription) ────
 # We reordered the fp picker and now recommend `safari` (fixed = faster/more
-# stable to connect) over the old `randomized` default. Existing Pro users on a
+# stable to connect) over the old `randomized` default (which intermittently fails on Go 1.26 Xray clients). Existing Pro users on a
 # subscription can switch seamlessly (their devices just refresh the sub). Offer
 # it once: explain the trade-off, warn that after the change they must refresh
 # the subscription on devices (or, if they handed out a raw key, re-scan it / set
@@ -1579,16 +1931,17 @@ maybe_offer_fingerprint_change() {
 main() {
     # ── systemd entry modes for the Telegram-API egress (no banner/preflight) ──
     case "${1:-}" in
-        # Без trap EXIT: cleanup_temp_files сносит общие /tmp/govless_cookie.txt
-        # и payload-файлы, а пробник потерь запускается таймером каждые 10 с —
-        # он выкидывал сессию панели у параллельной смены режима/автонастройки
-        # (QA S-03).
-        --egress-awg-up)   trap - EXIT; egress_awg_up; exit $? ;;
-        --egress-awg-down) trap - EXIT; egress_awg_teardown; exit $? ;;
-        --egress-probe)    trap - EXIT; egress_probe_sample; exit $? ;;
+        # Replace full cleanup_temp_files EXIT trap with ephemeral-only cleanup so
+        # timer/daemon invocations (e.g. egress-probe every 10s, site-template-*)
+        # never delete shared panel session cookies in /run/govless/cli or
+        # govless-cli-<uid>, while still removing a PID-owned mktemp -d fallback
+        # (QA S-03, R6-REV-02).
+        --egress-awg-up)   trap _gv_cleanup_ephemeral_runtime_dir EXIT; egress_awg_up; exit $? ;;
+        --egress-awg-down) trap _gv_cleanup_ephemeral_runtime_dir EXIT; egress_awg_teardown; exit $? ;;
+        --egress-probe)    trap _gv_cleanup_ephemeral_runtime_dir EXIT; egress_probe_sample; exit $? ;;
         # Cover-site template actions for the govlessctl daemon (bot / Mini App):
         # non-interactive, --json prints one result object on stdout.
-        --site-template-*) trap - EXIT; site_template_cli "$@"; exit $? ;;
+        --site-template-*) trap _gv_cleanup_ephemeral_runtime_dir EXIT; site_template_cli "$@"; exit $? ;;
     esac
     # `curl ... | bash` puts the SCRIPT on stdin, so interactive `read` prompts
     # hit EOF and every gate "declines" no matter what the user types. If stdin
@@ -1610,16 +1963,16 @@ main() {
     # Ярлык govless — всегда на текущий код (до early-return установки)
     install_govless_shortcut
 
-    # Чистая установка требует современную ОС; обновление уже установленного
-    # goVLESS не блокируется (старые ОС продолжают получать фиксы).
-    if ! { is_xui_installed && [ -f "$GOVLESS_CONFIG" ]; }; then
+    # Clean install requires a supported OS; existing configs are not blocked from
+    # maintenance/restore/uninstall even if x-ui was removed (N-2).
+    if [ ! -f "$GOVLESS_CONFIG" ]; then
         require_fresh_os
     fi
 
     # Check disk space
     if ! check_disk_space 500; then
         local avail
-        avail=$(df -m / 2>/dev/null | awk 'NR==2 {print $4}')
+        avail=$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}')
         log_error "$(tf err_low_disk "${avail:-?}" "500")"
         exit 1
     fi
@@ -1631,10 +1984,14 @@ main() {
         exit 1
     fi
 
-    # If already installed — show menu
-    if is_xui_installed && [ -f "$GOVLESS_CONFIG" ]; then
-        load_credentials
-        setup_api_base
+    # If already installed (even if x-ui binary was removed via `x-ui -> 6` or
+    # `remove_panel_only`) — enter main_menu so Restore / Reinstall / Remove
+    # remain reachable (N-2).
+    if [ -f "$GOVLESS_CONFIG" ]; then
+        if is_xui_installed; then
+            load_credentials 2>/dev/null || true
+            setup_api_base 2>/dev/null || true
+        fi
         # Interactive menu: handlers (restart/logs/backup/repair, empty user list, mode
         # switch) legitimately return non-zero; under `set -e` that would eject the
         # user from the menu to the shell. The install flow guards its own steps.

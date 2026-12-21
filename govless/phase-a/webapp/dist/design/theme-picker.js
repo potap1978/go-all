@@ -1,9 +1,9 @@
+/* generated from design/theme-picker.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/theme-picker.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // Settings → Theme & Language picker.
 // One component, parameterized by lang ('ru'|'en') and mode ('light'|'dark') —
 // 'mode' is the CURRENT app shell theme (so the picker chrome adapts), the

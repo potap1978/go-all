@@ -18,7 +18,7 @@ Group=govless
 WorkingDirectory=/opt/govless/webapp
 # server.py args mirror the previous stdlib invocation:
 #   --host/--port/--dist match exactly. --sock points at the daemon socket
-#   (group govless 0660, so this service can connect).
+#   (group govless-sock 0660, so this service can connect).
 ExecStart=/usr/bin/python3 /opt/govless/webapp/server.py \
     --host 127.0.0.1 \
     --port 8443 \

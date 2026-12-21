@@ -7,27 +7,45 @@
 # goVLESS v3.0.0 — Core utilities
 # Colors, logging, spinner, apt handling, IP/geo detection, JSON config
 
+# R6-LC-03: Ensure standard system tool directories are on PATH (Debian `su` and
+# minimal cron omit /usr/sbin:/sbin). Strictly APPEND missing directories so any
+# caller-supplied PATH prefix (e.g. test mocks/overrides) remains first. Skip
+# augmenting a hermetic non-system PATH used by isolated unit tests.
+if [ -z "${PATH:-}" ] || [[ ":${PATH}:" == *":/usr/bin:"* ]] || [[ ":${PATH}:" == *":/bin:"* ]] || [[ ":${PATH}:" == *":/usr/local/bin:"* ]] || [[ ":${PATH}:" == *":/usr/sbin:"* ]] || [[ ":${PATH}:" == *":/sbin:"* ]] || [[ ":${PATH}:" == *":/usr/local/sbin:"* ]]; then
+    for _gv_pdir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        case ":${PATH:-}:" in
+            *":${_gv_pdir}:"*) ;;
+            *) PATH="${PATH:+${PATH}:}${_gv_pdir}" ;;
+        esac
+    done
+    unset _gv_pdir
+    export PATH
+fi
+
 # ── Version & paths ─────────────────────────────────────────────────────
-GOVLESS_VERSION="1.5.1"
+GOVLESS_VERSION="1.5.6"
 GOVLESS_SCHEMA="1"
 GOVLESS_DIR="${GOVLESS_DIR:-/opt/govless}"
 GOVLESS_CONFIG="${GOVLESS_CONFIG:-${GOVLESS_DIR}/config.json}"
-XUI_DIR="/usr/local/x-ui"
+XUI_DIR="${XUI_DIR:-/usr/local/x-ui}"
 XUI_BIN="${XUI_DIR}/x-ui"
 get_xray_bin() {
-    local arch
+    local arch _found=""
     arch=$(uname -m)
     case "$arch" in
-        x86_64|amd64) arch="amd64" ;;
+        x86_64|amd64)  arch="amd64" ;;
         aarch64|arm64) arch="arm64" ;;
-        *) arch="amd64" ;;
+        armv7*)        arch="armv7" ;;
+        s390x)         arch="s390x" ;;
+        *)             arch="amd64" ;;
     esac
     local bin="${XUI_DIR}/bin/xray-linux-${arch}"
-    # Fallback: find any xray binary
-    if [ ! -f "$bin" ]; then
-        bin=$(find "${XUI_DIR}/bin/" -name 'xray*' -type f 2>/dev/null | head -1)
+    # Fallback: find any installed xray binary, keeping arch-specific target when dir is not created yet
+    if [ ! -f "$bin" ] && [ -d "${XUI_DIR}/bin" ]; then
+        _found=$(find "${XUI_DIR}/bin/" -name 'xray*' -type f 2>/dev/null | head -1 || true)
+        [ -n "$_found" ] && bin="$_found"
     fi
-    echo "${bin:-${XUI_DIR}/bin/xray-linux-amd64}"
+    echo "$bin"
 }
 XRAY_BIN="$(get_xray_bin)"
 XUI_DB="/etc/x-ui/x-ui.db"
@@ -41,6 +59,221 @@ TEMPLATES_CATALOG="${GOVLESS_DIR}/templates_catalog.json"
 
 # ── Security: restrict temp file permissions ───────────────────────────
 umask 077
+
+# ── Private 0700 runtime directory (R6-LC-01, R6-REV-02, R6-REV-03) ──────
+# Replaces predictable /tmp/govless_* session/cache files that any local user
+# could pre-create as directories (bypassing fs.protected_symlinks/regular).
+_gv_runtime_dir_is_safe() {
+    local d="${1:-}"
+    [ -n "$d" ] || return 1
+    while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do
+        d="${d%/}"
+    done
+    case "$d" in
+        /|/tmp|/var/tmp|/run|/var/run|/private/tmp|/private/var/tmp)
+            return 1
+            ;;
+    esac
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ -w "$d" ] || return 1
+    # Reject any group- or world-writable directory (mode & 0022 != 0) BEFORE
+    # accepting or touching its permissions. Note: /run/govless (0750) passes.
+    local mode=""
+    if mode=$(stat -c '%a' "$d" 2>/dev/null) && [[ "$mode" =~ ^[0-7]+$ ]]; then
+        :
+    elif mode=$(stat -f '%Lp' "$d" 2>/dev/null) && [[ "$mode" =~ ^[0-7]+$ ]]; then
+        :
+    elif command -v python3 >/dev/null 2>&1 \
+         && mode=$(python3 -c 'import os, sys; print(oct(os.lstat(sys.argv[1]).st_mode & 0o7777)[2:])' "$d" 2>/dev/null) \
+         && [[ "$mode" =~ ^[0-7]+$ ]]; then
+        :
+    else
+        return 1
+    fi
+    (( (8#$mode & 8#022) == 0 ))
+}
+
+_gv_init_runtime_dir() {
+    local d=""
+    local _explicit_unsafe=0
+    if [ -n "${GOVLESS_RUNTIME_DIR:-}" ]; then
+        d="$GOVLESS_RUNTIME_DIR"
+        while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+        if [ -n "$d" ] && [ ! -L "$d" ]; then
+            case "$d" in
+                /|/tmp|/var/tmp|/run|/var/run|/private/tmp|/private/var/tmp)
+                    ;;
+                *)
+                    if [ ! -e "$d" ]; then
+                        ( umask 077 && mkdir -p "$d" ) 2>/dev/null || true
+                    fi
+                    if _gv_runtime_dir_is_safe "$d"; then
+                        chmod 700 "$d" 2>/dev/null || true
+                        _GV_RUNTIME_DIR="$d"
+                        _GV_RUNTIME_DIR_EPHEMERAL=0
+                        _GV_RUNTIME_DIR_OWNER_PID=""
+                        export _GV_RUNTIME_DIR _GV_RUNTIME_DIR_EPHEMERAL _GV_RUNTIME_DIR_OWNER_PID
+                        return 0
+                    fi
+                    ;;
+            esac
+        fi
+        # Unsafe explicit GOVLESS_RUNTIME_DIR (symlink/wrong-owner/group-or-world-writable/system-root):
+        # fall through directly to an isolated 0700 mktemp -d without mutating the target.
+        _explicit_unsafe=1
+    fi
+
+    if [ "$_explicit_unsafe" -eq 0 ]; then
+        local _uid="${EUID:-$(id -u 2>/dev/null || echo 65534)}"
+        if [ "$_uid" -eq 0 ] \
+             && [ "$(uname -s 2>/dev/null || true)" = "Linux" ] \
+             && [ -d /run ] && [ ! -L /run ] && [ -w /run ]; then
+            local parent="/run/govless"
+            local cand="/run/govless/cli"
+            if [ ! -e "$parent" ] && [ ! -L "$parent" ]; then
+                if command -v getent >/dev/null 2>&1 && getent group govless >/dev/null 2>&1; then
+                    ( umask 027 && mkdir -p "$parent" && chown root:govless "$parent" && chmod 750 "$parent" ) 2>/dev/null || true
+                else
+                    ( umask 027 && mkdir -p "$parent" && chmod 750 "$parent" ) 2>/dev/null || true
+                fi
+            fi
+            if _gv_runtime_dir_is_safe "$parent"; then
+                if [ ! -e "$cand" ] && [ ! -L "$cand" ]; then
+                    ( umask 077 && mkdir -m 700 "$cand" ) 2>/dev/null || true
+                fi
+                if _gv_runtime_dir_is_safe "$cand"; then
+                    chmod 700 "$cand" 2>/dev/null || true
+                    _GV_RUNTIME_DIR="$cand"
+                    _GV_RUNTIME_DIR_EPHEMERAL=0
+                    _GV_RUNTIME_DIR_OWNER_PID=""
+                    export _GV_RUNTIME_DIR _GV_RUNTIME_DIR_EPHEMERAL _GV_RUNTIME_DIR_OWNER_PID
+                    return 0
+                fi
+            fi
+        fi
+
+        # Deterministic per-UID 0700 dir (XDG_RUNTIME_DIR/govless-cli if safe, else
+        # TMPDIR/govless-cli-<uid>) prevents ephemeral mktemp -d accumulation (R6-REV-02).
+        if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+            local _xdg="$XDG_RUNTIME_DIR"
+            while [ "${#_xdg}" -gt 1 ] && [ "${_xdg%/}" != "$_xdg" ]; do _xdg="${_xdg%/}"; done
+            if _gv_runtime_dir_is_safe "$_xdg"; then
+                local _xdg_cand="${_xdg}/govless-cli"
+                if [ ! -e "$_xdg_cand" ] && [ ! -L "$_xdg_cand" ]; then
+                    ( umask 077 && mkdir -m 700 "$_xdg_cand" ) 2>/dev/null || true
+                fi
+                if _gv_runtime_dir_is_safe "$_xdg_cand"; then
+                    chmod 700 "$_xdg_cand" 2>/dev/null || true
+                    _GV_RUNTIME_DIR="$_xdg_cand"
+                    _GV_RUNTIME_DIR_EPHEMERAL=0
+                    _GV_RUNTIME_DIR_OWNER_PID=""
+                    export _GV_RUNTIME_DIR _GV_RUNTIME_DIR_EPHEMERAL _GV_RUNTIME_DIR_OWNER_PID
+                    return 0
+                fi
+            fi
+        fi
+
+        local _tmp_base="${TMPDIR:-/tmp}"
+        while [ "${#_tmp_base}" -gt 1 ] && [ "${_tmp_base%/}" != "$_tmp_base" ]; do _tmp_base="${_tmp_base%/}"; done
+        [ -n "$_tmp_base" ] || _tmp_base="/tmp"
+        local _uid_cand="${_tmp_base}/govless-cli-${_uid}"
+        if [ ! -e "$_uid_cand" ] && [ ! -L "$_uid_cand" ]; then
+            ( umask 077 && mkdir -m 700 "$_uid_cand" ) 2>/dev/null || true
+        fi
+        if _gv_runtime_dir_is_safe "$_uid_cand"; then
+            chmod 700 "$_uid_cand" 2>/dev/null || true
+            _GV_RUNTIME_DIR="$_uid_cand"
+            _GV_RUNTIME_DIR_EPHEMERAL=0
+            _GV_RUNTIME_DIR_OWNER_PID=""
+            export _GV_RUNTIME_DIR _GV_RUNTIME_DIR_EPHEMERAL _GV_RUNTIME_DIR_OWNER_PID
+            return 0
+        fi
+    fi
+
+    # Per-process private 0700 fallback ONLY when deterministic/explicit dirs are squatted or unsafe
+    local _fb_base="${TMPDIR:-/tmp}"
+    while [ "${#_fb_base}" -gt 1 ] && [ "${_fb_base%/}" != "$_fb_base" ]; do _fb_base="${_fb_base%/}"; done
+    [ -n "$_fb_base" ] || _fb_base="/tmp"
+    d=$(umask 077 && mktemp -d "${_fb_base}/govless-cli.XXXXXX" 2>/dev/null) || return 1
+    if ! _gv_runtime_dir_is_safe "$d"; then
+        return 1
+    fi
+    chmod 700 "$d" 2>/dev/null || true
+    _GV_RUNTIME_DIR="$d"
+    _GV_RUNTIME_DIR_EPHEMERAL=1
+    _GV_RUNTIME_DIR_OWNER_PID="$$"
+    export _GV_RUNTIME_DIR _GV_RUNTIME_DIR_EPHEMERAL _GV_RUNTIME_DIR_OWNER_PID
+    return 0
+}
+
+_gv_runtime_dir() {
+    if [ -n "${GOVLESS_RUNTIME_DIR:-}" ]; then
+        local d="$GOVLESS_RUNTIME_DIR"
+        while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+        if [ -n "$d" ] && [ ! -L "$d" ]; then
+            case "$d" in
+                /|/tmp|/var/tmp|/run|/var/run|/private/tmp|/private/var/tmp)
+                    ;;
+                *)
+                    if [ ! -e "$d" ]; then
+                        ( umask 077 && mkdir -p "$d" ) 2>/dev/null || true
+                    fi
+                    if _gv_runtime_dir_is_safe "$d"; then
+                        chmod 700 "$d" 2>/dev/null || true
+                        printf '%s' "$d"
+                        return 0
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+    if [ -n "${_GV_RUNTIME_DIR:-}" ] && _gv_runtime_dir_is_safe "$_GV_RUNTIME_DIR"; then
+        printf '%s' "$_GV_RUNTIME_DIR"
+        return 0
+    fi
+    _gv_init_runtime_dir >/dev/null 2>&1 || return 1
+    printf '%s' "$_GV_RUNTIME_DIR"
+}
+
+# Remove ONLY an ephemeral mktemp -d runtime dir owned by this PID; never
+# delete shared /run/govless/cli or deterministic govless-cli-<uid> dirs.
+_gv_cleanup_ephemeral_runtime_dir() {
+    if [ "${_GV_RUNTIME_DIR_EPHEMERAL:-0}" = "1" ] \
+       && [ "${_GV_RUNTIME_DIR_OWNER_PID:-}" = "$$" ] \
+       && [ -n "${_GV_RUNTIME_DIR:-}" ] \
+       && _gv_runtime_dir_is_safe "$_GV_RUNTIME_DIR"; then
+        case "$_GV_RUNTIME_DIR" in
+            */govless-cli.*)
+                rm -rf "$_GV_RUNTIME_DIR" 2>/dev/null || true
+                ;;
+        esac
+    fi
+    if declare -F _gv_resume_apt_background >/dev/null 2>&1; then
+        _gv_resume_apt_background
+    fi
+}
+
+# Atomically replace <dst> with regular file <src> without following symlinks or
+# nesting <src> inside a pre-existing directory at <dst> (R6-LC-01).
+_gv_atomic_replace() {
+    local src="$1" dst="$2"
+    [ -f "$src" ] && [ ! -L "$src" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$src" "$dst" 2>/dev/null && return 0
+        return 1
+    fi
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+        return 1
+    fi
+    mv -Tf "$src" "$dst" 2>/dev/null && return 0
+    [ ! -d "$dst" ] || return 1
+    mv -f "$src" "$dst" 2>/dev/null
+}
+
+# Initialize runtime dir once in the parent shell so subshell `$(_gv_runtime_dir)`
+# calls always observe the same directory even when using the mktemp -d fallback.
+if [ -n "${GOVLESS_RUNTIME_DIR:-}" ] || [ -z "${_GV_RUNTIME_DIR:-}" ] || ! _gv_runtime_dir_is_safe "$_GV_RUNTIME_DIR"; then
+    _gv_init_runtime_dir >/dev/null 2>&1 || true
+fi
 
 # ── Colors ──────────────────────────────────────────────────────────────
 RED='\033[0;31m'
@@ -83,7 +316,7 @@ log_dim()     { echo -e "  ${DIM}$*${NC}" >&2; }
 # retries, and abort if the transfer stalls under 1 KB/s for 20s.
 gv_fetch() {
     local url="$1" out="$2" maxt="${3:-180}"; shift $(( $# >= 3 ? 3 : $# ))
-    curl -fL --connect-timeout 15 --max-time "$maxt" \
+    curl -q -fL --connect-timeout 15 --max-time "$maxt" \
          --retry 3 --retry-delay 2 --retry-connrefused \
          --speed-limit 1024 --speed-time 20 \
          -o "$out" "$@" "$url"
@@ -96,7 +329,9 @@ gv_fetch() {
 # (downloads, apt, git, systemctl), NOT for functions that must set shell vars.
 gv_step() {
     local label="$1"; shift
-    local logf; logf=$(mktemp /tmp/govless_step.XXXXXX 2>/dev/null || echo "/tmp/govless_step.$$")
+    local _rt
+    _rt=$(_gv_runtime_dir 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}")
+    local logf; logf=$(mktemp "${_rt}/govless_step.XXXXXX" 2>/dev/null) || return 1
     ( "$@" ) >"$logf" 2>&1 &
     local pid=$! t0=$SECONDS
     local spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' i=0
@@ -126,10 +361,12 @@ gv_step() {
 
 # ── Spinner ─────────────────────────────────────────────────────────────
 SPINNER_PID=""
+SPINNER_MSG=""
 SPINNER_FRAMES=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
 
 start_spinner() {
     local msg="${1:-}"
+    SPINNER_MSG="$msg"
     (
         local i=0
         while true; do
@@ -139,15 +376,16 @@ start_spinner() {
         done
     ) &
     SPINNER_PID=$!
-    disown "$SPINNER_PID" 2>/dev/null
+    disown "$SPINNER_PID" 2>/dev/null || true
 }
 
 stop_spinner() {
     if [ -n "$SPINNER_PID" ] && kill -0 "$SPINNER_PID" 2>/dev/null; then
-        kill "$SPINNER_PID" 2>/dev/null
-        wait "$SPINNER_PID" 2>/dev/null
+        kill "$SPINNER_PID" 2>/dev/null || true
+        wait "$SPINNER_PID" 2>/dev/null || true
     fi
     SPINNER_PID=""
+    SPINNER_MSG=""
     printf "\r\033[K" >&2
 }
 
@@ -295,6 +533,7 @@ get_pkg_manager() {
     if command -v apt-get &>/dev/null; then echo "apt"
     elif command -v dnf &>/dev/null; then echo "dnf"
     elif command -v yum &>/dev/null; then echo "yum"
+    elif command -v apk &>/dev/null; then echo "apk"
     else echo "unknown"
     fi
 }
@@ -306,45 +545,499 @@ get_pkg_manager() {
 # установка падала с "APT lock timeout (120s)" → "apt-get update failed".
 # Ждём до 15 минут, объясняя пользователю что происходит и кто держит лок.
 APT_LOCK_TIMEOUT="${APT_LOCK_TIMEOUT:-900}"
+_apt_lock_held() {
+    local lf="$1"
+    [ -e "$lf" ] || return 1
+    # apt-get / dpkg / unattended-upgrades use POSIX fcntl(F_SETLK) locks, which
+    # BSD flock(2) cannot see on Linux (R4-L01). Probe POSIX lockf first (and
+    # also check BSD flock so flock-based callers/tests are detected too).
+    if command -v python3 >/dev/null 2>&1; then
+        [ -r "$lf" ] || return 1
+        python3 - "$lf" <<'PYEOF' 2>/dev/null
+import errno, fcntl, sys
+
+path = sys.argv[1]
+try:
+    try:
+        f = open(path, "r+b")
+        posix_mode = fcntl.LOCK_EX
+    except PermissionError:
+        f = open(path, "rb")
+        posix_mode = fcntl.LOCK_SH
+    with f:
+        fd = f.fileno()
+        try:
+            fcntl.lockf(fd, posix_mode | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                sys.exit(0)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                sys.exit(0)
+except Exception:
+    sys.exit(1)
+sys.exit(1)
+PYEOF
+        return $?
+    elif command -v fuser >/dev/null 2>&1; then
+        fuser "$lf" >/dev/null 2>&1
+        return $?
+    elif command -v flock >/dev/null 2>&1; then
+        [ -r "$lf" ] || return 1
+        flock -n "$lf" true 2>/dev/null && return 1 || return 0
+    fi
+    return 1
+}
+
+_apt_any_locked() {
+    local -a _locks=(
+        /var/lib/dpkg/lock-frontend
+        /var/lib/dpkg/lock
+        /var/lib/apt/lists/lock
+        /var/cache/apt/archives/lock
+    )
+    if [ -n "${GOVLESS_APT_LOCK_FILES+x}" ]; then
+        IFS=':' read -r -a _locks <<< "$GOVLESS_APT_LOCK_FILES"
+    fi
+    local lf
+    for lf in "${_locks[@]}"; do
+        [ -n "$lf" ] && _apt_lock_held "$lf" && return 0
+    done
+    return 1
+}
+
+# Check whether a dpkg process is currently running (conservative if undetermined).
+_gv_dpkg_running() {
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -x dpkg >/dev/null 2>&1
+        return $?
+    fi
+    if [ -d /proc ]; then
+        local _c
+        for _c in /proc/[0-9]*/comm; do
+            [ -r "$_c" ] || continue
+            [ "$(cat "$_c" 2>/dev/null || true)" = "dpkg" ] && return 0
+        done
+        return 1
+    fi
+    return 0
+}
+
+# Pause active background APT timers so unattended-upgrades does not grab the
+# dpkg lock mid-install. Tracks paused timers in exported _GV_PAUSED_APT_TIMERS
+# and records owner PID in non-exported _GV_APT_PAUSE_OWNER_PID so only the
+# owning shell resumes them on EXIT.
+_gv_pause_apt_background() {
+    [ "${GOVLESS_NO_PAUSE_APT:-0}" = "1" ] && return 0
+    # Never stop timers from a subshell: subshells lack our EXIT trap to restore
+    # them and their _GV_PAUSED_APT_TIMERS updates are discarded on subshell exit.
+    [ "${BASHPID:-$$}" = "$$" ] || return 0
+    local _sysd_dir="/run/systemd/system"
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        [ "${GOVLESS_APT_PAUSE_TEST:-0}" = "1" ] || return 0
+        _sysd_dir="${GOVLESS_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+    fi
+    [ -d "$_sysd_dir" ] && command -v systemctl >/dev/null 2>&1 || return 0
+
+    local _t _cur=" ${_GV_PAUSED_APT_TIMERS:-} "
+    for _t in apt-daily.timer apt-daily-upgrade.timer; do
+        if systemctl is-active --quiet "$_t" 2>/dev/null; then
+            if systemctl stop "$_t" >/dev/null 2>&1; then
+                case "$_cur" in
+                    *" $_t "*) ;;
+                    *)
+                        _GV_PAUSED_APT_TIMERS="${_GV_PAUSED_APT_TIMERS:+${_GV_PAUSED_APT_TIMERS} }$_t"
+                        _cur=" ${_GV_PAUSED_APT_TIMERS} "
+                        ;;
+                esac
+            fi
+        fi
+    done
+    export _GV_PAUSED_APT_TIMERS="${_GV_PAUSED_APT_TIMERS:-}"
+    if [ -n "${_GV_PAUSED_APT_TIMERS:-}" ] && [ -z "${_GV_APT_PAUSE_OWNER_PID:-}" ]; then
+        _GV_APT_PAUSE_OWNER_PID="${BASHPID:-$$}"
+    fi
+    if ! _gv_dpkg_running; then
+        local _svc
+        for _svc in apt-daily.service packagekit.service; do
+            systemctl stop --no-block "$_svc" >/dev/null 2>&1 || true
+        done
+    fi
+    return 0
+}
+
+# Re-start background APT timers that this shell (or bootstrap.sh handoff) paused.
+_gv_resume_apt_background() {
+    [ "${_GV_APT_PAUSE_OWNER_PID:-}" = "${BASHPID:-$$}" ] || return 0
+    [ -n "${_GV_PAUSED_APT_TIMERS:-}" ] || return 0
+    local _sysd_dir="/run/systemd/system"
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        [ "${GOVLESS_APT_PAUSE_TEST:-0}" = "1" ] || return 0
+        _sysd_dir="${GOVLESS_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+    fi
+    [ -d "$_sysd_dir" ] && command -v systemctl >/dev/null 2>&1 || return 0
+
+    local -a _timers=()
+    IFS=' ' read -r -a _timers <<< "$_GV_PAUSED_APT_TIMERS"
+    local _t
+    for _t in "${_timers[@]}"; do
+        case "$_t" in
+            apt-daily.timer|apt-daily-upgrade.timer)
+                systemctl start --no-block "$_t" >/dev/null 2>&1 || true
+                ;;
+        esac
+    done
+    _GV_PAUSED_APT_TIMERS=""
+    export _GV_PAUSED_APT_TIMERS=""
+    return 0
+}
+
+# Politely ask Ubuntu's /usr/bin/unattended-upgrade to finish its active
+# MinimalSteps package cleanly and exit. Sends SIGTERM ONLY (never SIGKILL),
+# strictly excluding unattended-upgrade-shutdown, dpkg, apt-get, apt, and our
+# own PID/ancestors.
+_gv_request_unattended_upgrade_stop() {
+    [ "${GOVLESS_NO_STOP_UNATTENDED:-0}" = "1" ] && return 0
+    local _proc_root="/proc"
+    if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        [ -n "${GOVLESS_UNATTENDED_PROC_ROOT:-}" ] || return 0
+        _proc_root="$GOVLESS_UNATTENDED_PROC_ROOT"
+    fi
+    _gv_pause_apt_background
+    [ -d "$_proc_root" ] || return 0
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$_proc_root" "$$" "${BASHPID:-$$}" <<'PYEOF' 2>/dev/null || true
+import os, re, signal, sys
+
+proc_root = sys.argv[1]
+exclude = {0, 1, os.getpid(), os.getppid()}
+for raw in sys.argv[2:]:
+    try:
+        exclude.add(int(raw))
+    except ValueError:
+        pass
+
+if os.path.isdir("/proc"):
+    cur = os.getpid()
+    seen = set()
+    while cur > 1 and cur not in seen:
+        seen.add(cur)
+        exclude.add(cur)
+        try:
+            with open(f"/proc/{cur}/status", "r", encoding="utf-8", errors="ignore") as f:
+                ppid = 0
+                for line in f:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split(":", 1)[1].strip())
+                        break
+            cur = ppid
+        except Exception:
+            break
+
+EXACT_TARGETS = ("/usr/bin/unattended-upgrade", "/bin/unattended-upgrade")
+DENYLIST = {"dpkg", "apt-get", "apt", "unattended-upgrade-shutdown"}
+PY_BIN_RE = re.compile(r"^python(\d+(\.\d+)*)?$")
+NOARG_FLAGS = set("BEIOPSbdiqsuvx")
+ARG_FLAGS = set("WXQ")
+
+def is_unattended_upgrade(argv):
+    if not argv:
+        return False
+    arg0 = argv[0]
+    base0 = os.path.basename(arg0)
+    if base0 in DENYLIST:
+        return False
+    if arg0 in EXACT_TARGETS:
+        return True
+    if PY_BIN_RE.match(base0):
+        i = 1
+        n = len(argv)
+        while i < n:
+            a = argv[i]
+            if a == "--":
+                i += 1
+                break
+            if a == "-" or not a.startswith("-"):
+                break
+            if a.startswith("--"):
+                return False
+            flags = a[1:]
+            j = 0
+            while j < len(flags):
+                ch = flags[j]
+                if ch in NOARG_FLAGS:
+                    j += 1
+                elif ch in ARG_FLAGS:
+                    if j + 1 < len(flags):
+                        break
+                    if i + 1 >= n:
+                        return False
+                    i += 1
+                    break
+                else:
+                    return False
+            i += 1
+        if i >= n:
+            return False
+        script = argv[i]
+        if script == "-" or os.path.basename(script) in DENYLIST:
+            return False
+        return script in EXACT_TARGETS
+    return False
+
+def is_root_proc(proc_dir):
+    try:
+        with open(os.path.join(proc_dir, "status"), "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("Uid:"):
+                    parts = line.split(":", 1)[1].split()
+                    return bool(parts) and parts[0] == "0"
+    except OSError:
+        return False
+    return False
+
+try:
+    entries = os.listdir(proc_root)
+except OSError:
+    sys.exit(0)
+
+for name in entries:
+    if not name.isdigit():
+        continue
+    pid = int(name)
+    if pid <= 1 or pid in exclude:
+        continue
+    try:
+        with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
+            raw = f.read(65536)
+    except OSError:
+        continue
+    if not raw:
+        continue
+    argv = [p.decode("utf-8", "ignore") for p in raw.split(b"\x00") if p]
+    if is_unattended_upgrade(argv):
+        if os.geteuid() == 0 and proc_root == "/proc":
+            if not is_root_proc(os.path.join(proc_root, name)):
+                continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+PYEOF
+    else
+        local _anc=" $$ ${BASHPID:-$$} ${PPID:-0} " _cur="${BASHPID:-$$}" _hop=0 _pp _sline
+        if [ -d /proc ]; then
+            while [ "${_cur:-0}" -gt 1 ] && [ "$_hop" -lt 32 ]; do
+                _anc="${_anc}${_cur} "
+                _pp=""
+                if [ -r "/proc/${_cur}/status" ]; then
+                    while IFS= read -r _sline; do
+                        case "$_sline" in
+                            PPid:*)
+                                _sline="${_sline#PPid:}"
+                                read -r _pp _ <<< "$_sline" || _pp=""
+                                break
+                                ;;
+                        esac
+                    done < "/proc/${_cur}/status" 2>/dev/null || true
+                fi
+                case "$_pp" in ''|*[!0-9]*) break ;; esac
+                [ "$_pp" != "$_cur" ] || break
+                _cur="$_pp"
+                _hop=$((_hop + 1))
+            done
+        fi
+        local _d _pid _a _arg0 _base0 _matched _idx _argc _bad _tok _fl _fi _flen _ch _script _sbase _uid
+        local -a _argv=()
+        for _d in "$_proc_root"/[0-9]*; do
+            [ -r "$_d/cmdline" ] || continue
+            _pid="${_d##*/}"
+            case "$_pid" in ''|*[!0-9]*) continue ;; esac
+            if [ "$_pid" -le 1 ]; then continue; fi
+            case "$_anc" in *" $_pid "*) continue ;; esac
+            _argv=()
+            {
+                while IFS= read -r -d '' _a || [ -n "$_a" ]; do
+                    if [ -n "$_a" ]; then
+                        _argv+=("$_a")
+                    fi
+                done < "$_d/cmdline"
+            } 2>/dev/null || continue
+            [ ${#_argv[@]} -gt 0 ] || continue
+            _arg0="${_argv[0]}"
+            _base0="${_arg0##*/}"
+            case "$_base0" in
+                dpkg|apt-get|apt|unattended-upgrade-shutdown) continue ;;
+            esac
+            _matched=0
+            case "$_arg0" in
+                /usr/bin/unattended-upgrade|/bin/unattended-upgrade)
+                    _matched=1
+                    ;;
+                *)
+                    if [[ "$_base0" =~ ^python([0-9]+(\.[0-9]+)*)?$ ]]; then
+                        _idx=1
+                        _argc=${#_argv[@]}
+                        _bad=0
+                        while [ "$_idx" -lt "$_argc" ]; do
+                            _tok="${_argv[$_idx]}"
+                            if [ "$_tok" = "--" ]; then
+                                _idx=$((_idx + 1))
+                                break
+                            fi
+                            if [ "$_tok" = "-" ] || [[ "$_tok" != -* ]]; then
+                                break
+                            fi
+                            if [[ "$_tok" == --* ]]; then
+                                _bad=1
+                                break
+                            fi
+                            _fl="${_tok#-}"
+                            _fi=0
+                            _flen=${#_fl}
+                            while [ "$_fi" -lt "$_flen" ]; do
+                                _ch="${_fl:$_fi:1}"
+                                case "$_ch" in
+                                    B|E|I|O|P|S|b|d|i|q|s|u|v|x)
+                                        _fi=$((_fi + 1))
+                                        ;;
+                                    W|X|Q)
+                                        if [ $((_fi + 1)) -lt "$_flen" ]; then
+                                            break
+                                        fi
+                                        _idx=$((_idx + 1))
+                                        if [ "$_idx" -ge "$_argc" ]; then
+                                            _bad=1
+                                        fi
+                                        break
+                                        ;;
+                                    *)
+                                        _bad=1
+                                        break
+                                        ;;
+                                esac
+                            done
+                            if [ "$_bad" -eq 1 ]; then break; fi
+                            _idx=$((_idx + 1))
+                        done
+                        if [ "$_bad" -eq 0 ] && [ "$_idx" -lt "$_argc" ]; then
+                            _script="${_argv[$_idx]}"
+                            _sbase="${_script##*/}"
+                            case "$_sbase" in
+                                dpkg|apt-get|apt|unattended-upgrade-shutdown) ;;
+                                *)
+                                    case "$_script" in
+                                        /usr/bin/unattended-upgrade|/bin/unattended-upgrade)
+                                            _matched=1
+                                            ;;
+                                    esac
+                                    ;;
+                            esac
+                        fi
+                    fi
+                    ;;
+            esac
+            [ "$_matched" -eq 1 ] || continue
+            if [ "${EUID:-$(id -u)}" -eq 0 ] && [ "$_proc_root" = "/proc" ]; then
+                _uid=""
+                if [ -r "$_d/status" ]; then
+                    while IFS= read -r _sline; do
+                        case "$_sline" in
+                            Uid:*)
+                                _sline="${_sline#Uid:}"
+                                read -r _uid _ <<< "$_sline" || _uid=""
+                                break
+                                ;;
+                        esac
+                    done < "$_d/status" 2>/dev/null || true
+                fi
+                [ "$_uid" = "0" ] || continue
+            fi
+            kill -TERM "$_pid" 2>/dev/null || true
+        done
+    fi
+    return 0
+}
+
 apt_lock_wait() {
     local timeout="${1:-$APT_LOCK_TIMEOUT}"
-    local elapsed=0 holder=""
-    while fuser /var/lib/dpkg/lock-frontend &>/dev/null 2>&1 || \
-          fuser /var/lib/apt/lists/lock &>/dev/null 2>&1; do
+    local elapsed=0 holder="" lf _flf="" _saved_spinner=""
+    local -a _locks=(
+        /var/lib/dpkg/lock-frontend
+        /var/lib/dpkg/lock
+        /var/lib/apt/lists/lock
+        /var/cache/apt/archives/lock
+    )
+    if [ -n "${GOVLESS_APT_LOCK_FILES+x}" ]; then
+        IFS=':' read -r -a _locks <<< "$GOVLESS_APT_LOCK_FILES"
+    fi
+    while _apt_any_locked; do
+        if [ -n "${SPINNER_PID:-}" ]; then
+            _saved_spinner="${SPINNER_MSG:-}"
+            stop_spinner
+        fi
         if [ "$elapsed" -ge "$timeout" ]; then
             log_error "$(tf apt_lock_timeout "$timeout")"
             log_warning "$(t apt_lock_hint)"
             return 1
         fi
         if [ "$elapsed" -eq 0 ]; then
-            # Кто именно держит лок (обычно unattended-upgrades)
-            holder=$(fuser -v /var/lib/dpkg/lock-frontend 2>&1 | awk 'NR>1{print $NF}' | grep -v '^$' | head -1)
+            if command -v fuser >/dev/null 2>&1; then
+                for lf in "${_locks[@]}"; do
+                    [ -e "$lf" ] || continue
+                    _flf="$lf"
+                    case "$_flf" in -*) _flf="./$_flf" ;; esac
+                    holder=$(LC_ALL=C fuser -v "$_flf" 2>&1 | awk 'NR>1 && NF>=4 && $NF !~ /:$/ && $NF != "COMMAND" {print $NF; exit}') || true
+                    [ -n "$holder" ] && break
+                done
+            fi
             log_dim "$(tf apt_lock_waiting "${holder:-apt}")"
+            _gv_request_unattended_upgrade_stop
+        elif [ "$elapsed" -eq 10 ]; then
+            _gv_request_unattended_upgrade_stop
         elif [ $((elapsed % 30)) -eq 0 ]; then
-            # Живой прогресс, чтобы не выглядело зависанием
             log_dim "$(tf apt_lock_still "$elapsed" "$timeout")"
         fi
         sleep 2
         elapsed=$((elapsed + 2))
     done
-    [ "$elapsed" -gt 0 ] && log_success "$(t apt_lock_free)"
+    if [ "$elapsed" -gt 0 ]; then
+        if [ "${EUID:-$(id -u)}" -eq 0 ] && command -v dpkg >/dev/null 2>&1 \
+            && ! _apt_any_locked \
+            && [ -n "$(dpkg --audit 2>/dev/null || true)" ]; then
+            DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 \
+                dpkg --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true
+        fi
+        log_success "$(t apt_lock_free)"
+    fi
+    if [ -n "$_saved_spinner" ]; then
+        start_spinner "$_saved_spinner"
+    fi
     return 0
 }
 
 apt_update() {
-    apt_lock_wait || return 1
-    # First try a normal refresh.
-    if apt-get -o DPkg::Lock::Timeout=300 update -qq 2>/dev/null; then
+    local _force=0
+    [ "${1:-}" = "--force" ] && _force=1
+    if [ "$_force" -eq 0 ] && [ "${GOVLESS_APT_UPDATED:-0}" = "1" ]; then
         return 0
     fi
-    # A non-zero exit is usually a single broken THIRD-PARTY repo (expired GPG
-    # key, 404, etc.) — e.g. pkg.cloudflare.com. That must not block installing
-    # our deps from the working Ubuntu mirrors. Retry while tolerating per-repo
-    # errors; succeed as long as the base archive refreshed at least once.
-    apt-get -o DPkg::Lock::Timeout=300 update -o APT::Update::Error-Mode=any -qq 2>/dev/null || true
-    # Consider it OK if the main Ubuntu archive lists are present & fresh.
-    if apt-cache policy 2>/dev/null | grep -qE "ubuntu|noble|jammy|debian|/(updates|security)"; then
+    apt_lock_wait || return 1
+    # A single apt-get update refreshes every healthy repo before exiting non-zero
+    # if a broken third-party repo (expired GPG key, 404, etc.) fails.
+    if apt-get -o DPkg::Lock::Timeout=300 update -qq 2>/dev/null; then
+        export GOVLESS_APT_UPDATED=1
+        return 0
+    fi
+    # Succeed as long as healthy base archive lists (Ubuntu/Debian) are populated.
+    if apt-cache policy 2>/dev/null | grep -qE "https?://|o=(Ubuntu|Debian)|resolute|plucky|noble|jammy|trixie|bookworm|/(updates|security)"; then
         log_dim "$(t apt_thirdparty_repo_warn)"
+        export GOVLESS_APT_UPDATED=1
         return 0
     fi
     return 1
@@ -354,13 +1047,16 @@ apt_install() {
     apt_lock_wait || return 1
     # A broken third-party repo (expired GPG key, 404) can make apt refuse to
     # proceed. Our deps live in the Ubuntu archive, so try a normal install
-    # first, then retry telling apt to ignore unauthenticated/unsigned repo
-    # errors so the working mirrors are still usable.
+    # first; if cached lists were stale, refresh once via apt_update --force and
+    # retry before tolerating unsigned third-party repo metadata.
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >/dev/null 2>&1 && return 0
-    # Только «терпеть» сломанный сторонний репозиторий в метаданных
-    # (cloudflared GPG). Пакеты остаются подписанными: AllowUnauthenticated
-    # отключал проверку подписей для ВСЕХ источников и открывал подмену
-    # пакетов на http-зеркалах (QA S-08).
+    if [ "${GOVLESS_APT_UPDATED:-0}" = "1" ]; then
+        apt_update --force || true
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >/dev/null 2>&1 && return 0
+    fi
+    # Only tolerate a broken third-party repo's metadata (e.g. cloudflared GPG).
+    # Packages stay signed: AllowUnauthenticated would disable signature checks
+    # for all sources and allow package substitution on HTTP mirrors (QA S-08).
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq \
         -o Acquire::AllowInsecureRepositories=true \
         "$@" >/dev/null 2>&1
@@ -370,22 +1066,150 @@ apt_install() {
 CRITICAL_DEPS=(curl jq openssl qrencode sqlite3 python3 socat)
 OPTIONAL_DEPS=(git nginx certbot file expect dnsutils)
 
+# Install cron/crontab without pulling an MTA (exim4) on Debian/Ubuntu, and
+# enable the cron daemon on RHEL/Rocky/Alma/Fedora (cronie/crond) and Alpine (dcron).
+ensure_cron_installed() {
+    local pm
+    pm="$(get_pkg_manager)"
+    if command -v crontab >/dev/null 2>&1; then
+        case "$pm" in
+            apt)     systemctl enable --now cron >/dev/null 2>&1 || service cron start >/dev/null 2>&1 || true ;;
+            dnf|yum) systemctl enable --now crond >/dev/null 2>&1 || service crond start >/dev/null 2>&1 || true ;;
+            apk)     rc-update add dcron default >/dev/null 2>&1 || true
+                     rc-service dcron start >/dev/null 2>&1 || true ;;
+        esac
+        return 0
+    fi
+    case "$pm" in
+        apt)
+            apt_lock_wait || return 1
+            if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 \
+                install -y -qq --no-install-recommends cron >/dev/null 2>&1; then
+                apt_update --force || return 1
+                DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 \
+                    install -y -qq --no-install-recommends cron >/dev/null 2>&1 \
+                || return 1
+            fi
+            systemctl enable --now cron >/dev/null 2>&1 || service cron start >/dev/null 2>&1 || true
+            ;;
+        dnf)
+            dnf install -y -q cronie >/dev/null 2>&1 || return 1
+            systemctl enable --now crond >/dev/null 2>&1 || service crond start >/dev/null 2>&1 || true
+            ;;
+        yum)
+            yum install -y -q cronie >/dev/null 2>&1 || return 1
+            systemctl enable --now crond >/dev/null 2>&1 || service crond start >/dev/null 2>&1 || true
+            ;;
+        apk)
+            apk add --no-cache -q dcron >/dev/null 2>&1 || return 1
+            rc-update add dcron default >/dev/null 2>&1 || true
+            rc-service dcron start >/dev/null 2>&1 || crond >/dev/null 2>&1 || true
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    command -v crontab >/dev/null 2>&1
+}
+
+_gv_install_pkgs() {
+    case "$(get_pkg_manager)" in
+        apt) apt_update && apt_install "$@" ;;
+        dnf) dnf install -y -q "$@" >/dev/null 2>&1 ;;
+        yum) yum install -y -q "$@" >/dev/null 2>&1 ;;
+        apk) apk add --no-cache -q "$@" >/dev/null 2>&1 ;;
+        *)   return 1 ;;
+    esac
+}
+
+_gv_dpkg_installed() {
+    local _p _out
+    command -v dpkg >/dev/null 2>&1 || return 1
+    for _p in "$@"; do
+        _out="$(dpkg -s "$_p" 2>/dev/null)" || return 1
+        printf '%s\n' "$_out" | grep -q '^Status: install ok installed$' || return 1
+    done
+    return 0
+}
+
 install_dependencies() {
-    local missing=()
+    local pm
+    pm="$(get_pkg_manager)"
+    local missing=() extra_req=() extra_opt=() batch=() seen=" "
+    local need_cron=false cmd pkg
+
     for cmd in "${CRITICAL_DEPS[@]}"; do
         if ! command -v "$cmd" &>/dev/null; then
             missing+=("$cmd")
+            seen="${seen}${cmd} "
         fi
     done
+    command -v crontab >/dev/null 2>&1 || need_cron=true
 
-    if [ ${#missing[@]} -gt 0 ]; then
+    if [ "$pm" = "apt" ] && [ $# -gt 0 ]; then
+        for pkg in "$@"; do
+            [ -n "$pkg" ] || continue
+            case "$seen" in
+                *" ${pkg} "*) continue ;;
+            esac
+            if _gv_dpkg_installed "$pkg"; then
+                continue
+            fi
+            seen="${seen}${pkg} "
+            case "$pkg" in
+                python3-venv|python3-pip) extra_opt+=("$pkg") ;;
+                *)                        extra_req+=("$pkg") ;;
+            esac
+        done
+    fi
+
+    if [ "$pm" = "apt" ]; then
+        batch=("${missing[@]}" "${extra_req[@]}" "${extra_opt[@]}")
+        if [ ${#batch[@]} -gt 0 ]; then
+            log_info "$(tf deps_installing "${batch[*]}")"
+            apt_update || { log_error "$(t apt_update_failed)"; return 1; }
+            if ! apt_install "${batch[@]}"; then
+                if [ ${#extra_opt[@]} -gt 0 ]; then
+                    # Keep python3-venv/python3-pip non-fatal if a distro lacks one
+                    # so install_phase_a.sh can still run its versioned venv fallback.
+                    local req_only=("${missing[@]}" "${extra_req[@]}")
+                    if [ ${#req_only[@]} -gt 0 ]; then
+                        apt_install "${req_only[@]}" || {
+                            log_error "$(tf deps_install_failed "${req_only[*]}")"
+                            return 1
+                        }
+                    fi
+                    local _opkg
+                    for _opkg in "${extra_opt[@]}"; do
+                        apt_install "$_opkg" || true
+                    done
+                else
+                    log_error "$(tf deps_install_failed "${batch[*]}")"
+                    return 1
+                fi
+            fi
+            log_success "$(t deps_installed)"
+        fi
+    elif [ ${#missing[@]} -gt 0 ]; then
         log_info "$(tf deps_installing "${missing[*]}")"
-        apt_update || { log_error "$(t apt_update_failed)"; return 1; }
-        apt_install "${missing[@]}" || {
+        _gv_install_pkgs "${missing[@]}" || {
             log_error "$(tf deps_install_failed "${missing[*]}")"
             return 1
         }
         log_success "$(t deps_installed)"
+    fi
+
+    if $need_cron; then
+        log_info "$(tf deps_installing "cron")"
+        ensure_cron_installed || {
+            log_error "$(tf deps_install_failed "cron")"
+            return 1
+        }
+        if [ ${#batch[@]} -eq 0 ] && [ ${#missing[@]} -eq 0 ]; then
+            log_success "$(t deps_installed)"
+        fi
+    else
+        ensure_cron_installed >/dev/null 2>&1 || true
     fi
     # Speed-up: enable BBR congestion control (best-effort, never fatal).
     enable_bbr
@@ -394,15 +1218,21 @@ install_dependencies() {
 
 # ── Preflight: verify + install everything the installer needs, up front ──
 # Runs once at startup (before any mode is chosen) so a missing tool can never
-# surface as a confusing mid-install failure. command -> apt package mapping;
+# surface as a confusing mid-install failure. command -> package mapping;
 # base-system tools (grep/sed/awk/tar/gzip/systemctl...) are assumed present.
 preflight_deps() {
+    local pm dig_pkg="dnsutils" cron_pkg="cron"
+    pm="$(get_pkg_manager)"
+    case "$pm" in
+        dnf|yum) dig_pkg="bind-utils"; cron_pkg="cronie" ;;
+        apk)     dig_pkg="bind-tools"; cron_pkg="dcron" ;;
+    esac
     declare -A _pkg_for=(
         [curl]=curl [jq]=jq [openssl]=openssl [qrencode]=qrencode
-        [expect]=expect [sqlite3]=sqlite3 [dig]=dnsutils [python3]=python3
+        [expect]=expect [sqlite3]=sqlite3 [dig]="$dig_pkg" [python3]=python3
         [tar]=tar [gzip]=gzip
     )
-    local need=() seen_pkg=""
+    local need=() seen_pkg="" need_cron=false
     local cmd pkg
     for cmd in "${!_pkg_for[@]}"; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -410,18 +1240,33 @@ preflight_deps() {
             case " $seen_pkg " in *" $pkg "*) : ;; *) need+=("$pkg"); seen_pkg="$seen_pkg $pkg" ;; esac
         fi
     done
-    if [ ${#need[@]} -eq 0 ]; then
+    command -v crontab >/dev/null 2>&1 || need_cron=true
+
+    if [ ${#need[@]} -eq 0 ] && ! $need_cron; then
+        ensure_cron_installed >/dev/null 2>&1 || true
         log_success "$(t preflight_ok)"
         enable_bbr
         return 0
     fi
-    _gv_preflight_apt() { apt_update && apt_install "$@"; }
-    if ! gv_step "$(tf preflight_installing "${need[*]}")" _gv_preflight_apt "${need[@]}"; then
-        log_error "$(tf preflight_failed "${need[*]}")"; return 1
+
+    _gv_pause_apt_background
+    local display_need=("${need[@]}")
+    $need_cron && display_need+=("$cron_pkg")
+    _gv_preflight_run() {
+        if [ $# -gt 0 ]; then
+            _gv_install_pkgs "$@" || return 1
+        fi
+        ensure_cron_installed
+    }
+    if ! gv_step "$(tf preflight_installing "${display_need[*]}")" _gv_preflight_run "${need[@]}"; then
+        log_error "$(tf preflight_failed "${display_need[*]}")"; return 1
+    fi
+    if [ "$pm" = "apt" ] && [ ${#need[@]} -gt 0 ]; then
+        export GOVLESS_APT_UPDATED=1
     fi
     # Verify the criticals are now actually runnable.
     local cmd2 still=()
-    for cmd2 in curl jq openssl qrencode expect sqlite3 python3; do
+    for cmd2 in curl jq openssl qrencode expect sqlite3 python3 dig crontab; do
         command -v "$cmd2" >/dev/null 2>&1 || still+=("$cmd2")
     done
     if [ ${#still[@]} -gt 0 ]; then
@@ -477,18 +1322,49 @@ SYSCTL
 }
 
 # ── IP detection ────────────────────────────────────────────────────────
+_valid_ipv6() {
+    local ip="${1:-}"
+    ip="${ip#[}"; ip="${ip%]}"
+    [[ "$ip" == *:* ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$ip" <<'PYEOF' 2>/dev/null
+import ipaddress, sys
+try:
+    a = ipaddress.ip_address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+if a.version != 6 or not a.is_global or a.ipv4_mapped is not None:
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+}
+
 get_server_ip() {
-    local raw_ip
-    for svc in ifconfig.me api.ipify.org icanhazip.com ipinfo.io/ip; do
-        raw_ip=$(curl -s --max-time 10 "$svc" 2>/dev/null | tr -d '[:space:]') || true
+    local raw_ip svc
+    # Prefer IPv4 over HTTPS first so dual-stack hosts never fail _valid_ip
+    for svc in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com https://ipinfo.io/ip; do
+        raw_ip=$(curl -q -4 -fsSL --max-time 8 "$svc" 2>/dev/null | tr -d '[:space:]') || raw_ip=""
         if _valid_ip "$raw_ip"; then
             echo "$raw_ip"
             return 0
         fi
     done
-    # Fallback to local interface
-    raw_ip=$(ip -4 addr show scope global 2>/dev/null | grep -o 'inet [0-9.]*' | sed 's/inet //' | head -1) || true
+    # Fallback to local IPv4 global interface
+    raw_ip=$(ip -4 addr show scope global 2>/dev/null | grep -o 'inet [0-9.]*' | sed 's/inet //' | head -1) || raw_ip=""
     if _valid_ip "$raw_ip"; then
+        echo "$raw_ip"
+        return 0
+    fi
+    # IPv6-only VPS fallback: HTTPS IPv6 echo endpoints, then local global IPv6 interface
+    for svc in https://api64.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+        raw_ip=$(curl -q -6 -fsSL --max-time 8 "$svc" 2>/dev/null | tr -d '[:space:]') || raw_ip=""
+        if _valid_ipv6 "$raw_ip"; then
+            echo "$raw_ip"
+            return 0
+        fi
+    done
+    raw_ip=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4}' | head -1) || raw_ip=""
+    if _valid_ipv6 "$raw_ip"; then
         echo "$raw_ip"
         return 0
     fi
@@ -530,9 +1406,9 @@ get_ip_country() {
 
     # Try ipinfo.io first (lightweight, no key needed)
     if [ -n "$ip" ]; then
-        country=$(curl -s --max-time 5 "https://ipinfo.io/${ip}/country" 2>/dev/null | tr -d '[:space:]"') || true
+        country=$(curl -q -s --max-time 5 "https://ipinfo.io/${ip}/country" 2>/dev/null | tr -d '[:space:]"') || true
     else
-        country=$(curl -s --max-time 5 "https://ipinfo.io/country" 2>/dev/null | tr -d '[:space:]"') || true
+        country=$(curl -q -s --max-time 5 "https://ipinfo.io/country" 2>/dev/null | tr -d '[:space:]"') || true
     fi
 
     # Validate: must be 2 uppercase letters
@@ -543,9 +1419,9 @@ get_ip_country() {
 
     # Fallback: ip-api.com
     if [ -n "$ip" ]; then
-        country=$(curl -s --max-time 5 "http://ip-api.com/line/${ip}?fields=countryCode" 2>/dev/null | tr -d '[:space:]') || true
+        country=$(curl -q -s --max-time 5 "http://ip-api.com/line/${ip}?fields=countryCode" 2>/dev/null | tr -d '[:space:]') || true
     else
-        country=$(curl -s --max-time 5 "http://ip-api.com/line/?fields=countryCode" 2>/dev/null | tr -d '[:space:]') || true
+        country=$(curl -q -s --max-time 5 "http://ip-api.com/line/?fields=countryCode" 2>/dev/null | tr -d '[:space:]') || true
     fi
 
     if [[ "$country" =~ ^[A-Z]{2}$ ]]; then
@@ -582,7 +1458,7 @@ normalize_domain() {
 
 valid_domain() {
     local domain="$1"
-    [[ "$domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$ ]]
+    [[ "$domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]{2,})$ ]]
 }
 
 # DNS check: does domain point to our IP?
@@ -621,21 +1497,34 @@ resolve_domain_a() {
 
 DNS_BAD_AAAA=""
 
-# Resolve real IPv6 AAAA records for a domain (never IPv4-mapped ::ffff:).
+# Resolve real public IPv6 AAAA records for a domain (never IPv4-mapped ::ffff:,
+# and never link-local fe80::/10 or ::1 synthesized by local NSS/hosts; broken
+# public-DNS AAAA -> fe80:: or ::1 from @1.1.1.1/@8.8.8.8 is preserved so
+# check_dns_aaaa_ok flags it before certbot runs).
 resolve_domain_aaaa() {
-    local domain="$1" out=""
+    local domain="$1" out="" raw="" ns drc
     if command -v dig >/dev/null 2>&1; then
-        out=$(dig +short "$domain" AAAA 2>/dev/null | grep -E '^[0-9a-fA-F:]+$' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
-        if [ -n "$out" ]; then
-            echo "$out"
-            return 0
-        fi
-        # dig ran and returned no AAAA — authoritative answer, do not fall back
-        # to getent ahostsv6 (glibc AI_V4MAPPED synthesizes ::ffff: records).
-        return 1
+        for ns in "@1.1.1.1" "@8.8.8.8" ""; do
+            drc=0
+            raw=$(dig ${ns:+"$ns"} +time=2 +tries=1 +noall +comments +answer "$domain" AAAA 2>/dev/null) || drc=$?
+            if [ "$drc" -eq 0 ] && printf '%s\n' "$raw" | grep -qE 'status: (NOERROR|NXDOMAIN),'; then
+                if [ -n "$ns" ]; then
+                    out=$(printf '%s\n' "$raw" | awk '!/^;/ && $4 == "AAAA" {print $5}' | grep -E '^[0-9a-fA-F:]+$' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+                else
+                    out=$(printf '%s\n' "$raw" | awk '!/^;/ && $4 == "AAAA" {print $5}' | grep -E '^[0-9a-fA-F:]+$' | grep -F ':' | grep -viE '^(::ffff:|fe80:|fe[89ab][0-9a-f]:|::1$)' | sort -u) || out=""
+                fi
+                if [ -n "$out" ]; then
+                    echo "$out"
+                    return 0
+                fi
+                # Authoritative NOERROR/NXDOMAIN with no AAAA — do not fall back
+                # to getent ahostsv6 (glibc AI_V4MAPPED / NSS link-local synthesis).
+                return 1
+            fi
+        done
     fi
     if command -v host >/dev/null 2>&1; then
-        out=$(host -t AAAA "$domain" 2>/dev/null | awk '/has IPv6 address/ {print $NF}' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+        out=$(host -t AAAA "$domain" 2>/dev/null | awk '/has IPv6 address/ {print $NF}' | grep -F ':' | grep -viE '^(::ffff:|fe80:|fe[89ab][0-9a-f]:|::1$)' | sort -u) || out=""
         if [ -n "$out" ]; then
             echo "$out"
             return 0
@@ -643,7 +1532,7 @@ resolve_domain_aaaa() {
         return 1
     fi
     if command -v getent >/dev/null 2>&1; then
-        out=$(getent ahostsv6 "$domain" 2>/dev/null | awk '{print $1}' | grep -F ':' | grep -vi '^::ffff:' | sort -u) || out=""
+        out=$(getent ahostsv6 "$domain" 2>/dev/null | awk '{print $1}' | sed 's/%.*//' | grep -F ':' | grep -viE '^(::ffff:|fe80:|fe[89ab][0-9a-f]:|::1$)' | sort -u) || out=""
         if [ -n "$out" ]; then
             echo "$out"
             return 0
@@ -654,8 +1543,9 @@ resolve_domain_aaaa() {
 
 # True (0) if the domain has NO AAAA record OR every AAAA record belongs to one
 # of this machine's own IPv6 addresses. When an AAAA record points elsewhere
-# (e.g. registrar parking IPv6), Let's Encrypt prefers IPv6 and fails HTTP-01
-# with 404 — record the offending address in DNS_BAD_AAAA and return 1.
+# (e.g. registrar parking IPv6 or unroutable fe80::/::1 published in public DNS),
+# Let's Encrypt prefers IPv6 and fails HTTP-01 — record the offending address
+# in DNS_BAD_AAAA and return 1.
 check_dns_aaaa_ok() {
     local domain="$1" aaaa local6 bad=""
     DNS_BAD_AAAA=""
@@ -678,7 +1568,7 @@ for x in local_raw:
         pass
 for x in aaaa_raw:
     try:
-        ip = ipaddress.ip_address(x)
+        ip = ipaddress.ip_address(x.split("%")[0])
     except ValueError:
         continue
     if getattr(ip, "ipv4_mapped", None) is not None:
@@ -695,18 +1585,52 @@ PYEOF
     return 0
 }
 
-# True if expected_ip is in the A record set for domain (handles multi-A) AND
-# no AAAA record points to a foreign host.
+# Check whether a newline-separated list of IPv6 addresses contains target_ip
+# after RFC 5952 normalization (handles expanded vs compressed forms and brackets).
+_ipv6_list_contains() {
+    local list="${1:-}" target="${2:-}"
+    [ -n "$list" ] && [ -n "$target" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$list" "$target" <<'PYEOF' 2>/dev/null
+import ipaddress, sys
+t = sys.argv[2].strip().strip("[]").split("%")[0]
+try:
+    tip = ipaddress.ip_address(t)
+except ValueError:
+    sys.exit(1)
+if tip.version != 6:
+    sys.exit(1)
+for line in sys.argv[1].splitlines():
+    s = line.strip().strip("[]").split("%")[0]
+    if not s:
+        continue
+    try:
+        if ipaddress.ip_address(s) == tip:
+            sys.exit(0)
+    except ValueError:
+        pass
+sys.exit(1)
+PYEOF
+}
+
+# True if expected_ip is in the A record set (IPv4 VPS) or AAAA record set
+# (IPv6-only VPS) for domain AND no AAAA record points to a foreign host.
 check_dns() {
     local domain="$1"
     local expected_ip="$2"
-    local all a_ok=0
+    local all primary_ok=0
     DNS_BAD_AAAA=""
-    if all=$(resolve_domain_a "$domain") && echo "$all" | grep -qFx "$expected_ip"; then
-        a_ok=1
+    if _valid_ipv6 "$expected_ip"; then
+        if all=$(resolve_domain_aaaa "$domain") && _ipv6_list_contains "$all" "$expected_ip"; then
+            primary_ok=1
+        fi
+    else
+        if all=$(resolve_domain_a "$domain") && echo "$all" | grep -qFx "$expected_ip"; then
+            primary_ok=1
+        fi
     fi
     check_dns_aaaa_ok "$domain" || return 1
-    [ "$a_ok" -eq 1 ]
+    [ "$primary_ok" -eq 1 ]
 }
 
 # ── JSON config management ──────────────────────────────────────────────
@@ -716,7 +1640,7 @@ config_get() {
     local default="${2:-}"
     if [ -f "$GOVLESS_CONFIG" ] && command -v jq &>/dev/null; then
         local val
-        val=$(jq -r ".${key} // empty" "$GOVLESS_CONFIG" 2>/dev/null)
+        val=$(jq -r --arg k "$key" 'if has($k) and .[$k] != null then .[$k] else empty end' "$GOVLESS_CONFIG" 2>/dev/null)
         if [ -n "$val" ]; then
             echo "$val"
             return 0
@@ -731,14 +1655,14 @@ config_set() {
     mkdir -p "$(dirname "$GOVLESS_CONFIG")"
 
     if [ ! -f "$GOVLESS_CONFIG" ]; then
-        echo '{}' > "$GOVLESS_CONFIG"
+        ( umask 077 && echo '{}' > "$GOVLESS_CONFIG" )
     fi
 
     local tmp
-    tmp=$(mktemp) || return 1
+    tmp=$(mktemp "${GOVLESS_CONFIG}.tmp.XXXXXX") || return 1
     if jq --arg k "$key" --arg v "$value" '. + {($k): $v}' "$GOVLESS_CONFIG" > "$tmp" 2>/dev/null; then
-        mv "$tmp" "$GOVLESS_CONFIG"
-        chmod 600 "$GOVLESS_CONFIG"
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$GOVLESS_CONFIG"
     else
         rm -f "$tmp"
         return 1
@@ -751,14 +1675,28 @@ config_set_int() {
     mkdir -p "$(dirname "$GOVLESS_CONFIG")"
 
     if [ ! -f "$GOVLESS_CONFIG" ]; then
-        echo '{}' > "$GOVLESS_CONFIG"
+        ( umask 077 && echo '{}' > "$GOVLESS_CONFIG" )
     fi
 
     local tmp
-    tmp=$(mktemp) || return 1
+    tmp=$(mktemp "${GOVLESS_CONFIG}.tmp.XXXXXX") || return 1
     if jq --arg k "$key" --argjson v "$value" '. + {($k): $v}' "$GOVLESS_CONFIG" > "$tmp" 2>/dev/null; then
-        mv "$tmp" "$GOVLESS_CONFIG"
-        chmod 600 "$GOVLESS_CONFIG"
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$GOVLESS_CONFIG"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+config_del() {
+    local key="$1"
+    [ -f "$GOVLESS_CONFIG" ] && command -v jq &>/dev/null || return 0
+    local tmp
+    tmp=$(mktemp "${GOVLESS_CONFIG}.tmp.XXXXXX") || return 1
+    if jq --arg k "$key" 'del(.[$k])' "$GOVLESS_CONFIG" > "$tmp" 2>/dev/null; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$GOVLESS_CONFIG"
     else
         rm -f "$tmp"
         return 1
@@ -788,14 +1726,14 @@ random_string() {
 # ── Port check ──────────────────────────────────────────────────────────
 check_port() {
     local port="$1"
-    ss -tlnp 2>/dev/null | grep -E ":${port}\b" | head -1
+    ss -H -tlnp 2>/dev/null | awk -v p=":${port}" 'substr($4, length($4)-length(p)+1) == p {print; exit}'
 }
 
 # ── Disk space check ───────────────────────────────────────────────────
 check_disk_space() {
     local required_mb="${1:-500}"
     local available_mb
-    available_mb=$(df -m / 2>/dev/null | awk 'NR==2 {print $4}')
+    available_mb=$(df -Pm / 2>/dev/null | awk 'NR==2 {print $4}')
     if ! [[ "$available_mb" =~ ^[0-9]+$ ]]; then
         log_warning "$(t common_no_disk_space)"
         return 0
@@ -808,30 +1746,29 @@ check_disk_space() {
 
 # ── Cleanup trap helper ────────────────────────────────────────────────
 cleanup_temp_files() {
-    rm -f /tmp/govless_cookie.txt /tmp/govless_login_resp.json /tmp/govless_api_resp.json /tmp/govless_payload.json 2>/dev/null
-    rm -rf /tmp/govless_clone_* 2>/dev/null
+    local _rt="" _grt="${GOVLESS_RUNTIME_DIR:-}"
+    while [ "${#_grt}" -gt 1 ] && [ "${_grt%/}" != "$_grt" ]; do _grt="${_grt%/}"; done
+    if [ -n "$_grt" ] && _gv_runtime_dir_is_safe "$_grt"; then
+        _rt="$_grt"
+    elif [ -n "${_GV_RUNTIME_DIR:-}" ] && _gv_runtime_dir_is_safe "$_GV_RUNTIME_DIR"; then
+        _rt="$_GV_RUNTIME_DIR"
+    fi
+    if [ -n "$_rt" ]; then
+        rm -f "${_rt}/govless_cookie.txt" "${_rt}/govless_login_resp.json" "${_rt}/govless_api_resp.json" \
+              "${_rt}/govless_payload.json" "${_rt}/govless_links.json" "${_rt}/govless_subs.json" \
+              "${_rt}/govless_users_map.json" "${_rt}/govless_clients.json" \
+              "${_rt}/govless_xui_install.log" "${_rt}"/govless_xui_install*.log \
+              "${_rt}/govless_mode_switch_meta.json" "${_rt}/govless_mode_switch_inbound_snapshot.json" \
+              "${_rt}/govless_certbot.log" 2>/dev/null || true
+        if [ "$_rt" = "${_GV_RUNTIME_DIR:-}" ]; then
+            _gv_cleanup_ephemeral_runtime_dir
+        fi
+    fi
+    rm -rf /tmp/govless_clone_* 2>/dev/null || true
     # Downloaded site templates (mktemp dir, see lib/templates_catalog.sh)
     type cleanup_templates_cache &>/dev/null && cleanup_templates_cache
     stop_spinner
-}
-
-# ── Safe credentials reader (no eval/source) ──────────────────────────
-safe_read_credentials() {
-    local file="${1:-$CREDENTIALS_FILE}"
-    [ -f "$file" ] || return 1
-    while IFS='=' read -r key value; do
-        # Strip quotes
-        value="${value#\"}"
-        value="${value%\"}"
-        value="${value#\'}"
-        value="${value%\'}"
-        case "$key" in
-            XUI_PORT) XUI_PORT="$value" ;;
-            XUI_USER) XUI_USER="$value" ;;
-            XUI_PASS) XUI_PASS="$value" ;;
-            XUI_WEB_PATH) XUI_WEB_PATH="$value" ;;
-        esac
-    done < "$file"
+    _gv_resume_apt_background
 }
 
 # ── Safe process kill on port (fuser may not be installed) ─────────────
@@ -904,28 +1841,53 @@ dns_wait_or_choose() {
     [ "$wait_minutes" -lt 1 ] && wait_minutes=1
 
     # Immediate re-check before showing menu — DNS may have settled
-    local resolved
+    local resolved _is_v6=0 _disp_ip="${expected_ip#[}"
+    _disp_ip="${_disp_ip%]}"
+    if _valid_ipv6 "$expected_ip"; then
+        _is_v6=1
+    fi
     if check_dns "$domain" "$expected_ip"; then
         log_success "$(tf dns_resolved_ok "$domain")"
         return 0
     fi
     # For display, show the first resolved IP (or N/A if none)
-    resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+    if [ "$_is_v6" -eq 1 ]; then
+        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null | head -1)
+    else
+        resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+    fi
+
+    _dns_primary_missing() {
+        local _all=""
+        if [ "$_is_v6" -eq 1 ]; then
+            _all=$(resolve_domain_aaaa "$domain" 2>/dev/null || true)
+            [ -z "$resolved" ] || ! _ipv6_list_contains "$_all" "$expected_ip"
+        else
+            [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"
+        fi
+    }
 
     while true; do
+        local _pmiss=0
+        _dns_primary_missing && _pmiss=1
         if [ -n "${DNS_BAD_AAAA:-}" ]; then
             log_warning "$(tf pro_dns_aaaa_mismatch "$domain" "$DNS_BAD_AAAA")"
         fi
-        if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
-            log_warning "$(tf pro_dns_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+        if [ "$_pmiss" -eq 1 ]; then
+            log_warning "$(tf pro_dns_mismatch "$domain" "${resolved:-N/A}" "$_disp_ip")"
         fi
         echo ""
         echo -e "  $(t dns_menu_title)"
         echo -e "    ${CYAN}1)${NC} $(tf dns_menu_wait "$wait_minutes")"
         echo -e "    ${CYAN}2)${NC} $(t dns_menu_exit)"
-        if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
-            echo -e "    ${DIM}$(t dns_set_record_hint)${NC}"
-            echo -e "    ${DIM}A  ${domain}  →  ${expected_ip}${NC}"
+        if [ "$_pmiss" -eq 1 ]; then
+            if [ "$_is_v6" -eq 1 ]; then
+                echo -e "    ${DIM}$(t dns_set_aaaa_record_hint)${NC}"
+                echo -e "    ${DIM}AAAA  ${domain}  →  ${_disp_ip}${NC}"
+            else
+                echo -e "    ${DIM}$(t dns_set_record_hint)${NC}"
+                echo -e "    ${DIM}A  ${domain}  →  ${_disp_ip}${NC}"
+            fi
         fi
         if [ -n "${DNS_BAD_AAAA:-}" ]; then
             echo -e "    ${DIM}$(tf dns_remove_aaaa_hint "$DNS_BAD_AAAA")${NC}"
@@ -949,21 +1911,25 @@ dns_wait_or_choose() {
                         break
                     fi
                     elapsed=$((elapsed + interval))
-                    # check_dns matches any A record (multi-A safe), getent-first (no dnsutils needed)
+                    # check_dns matches any A record (or AAAA on IPv6-only VPS), getent-first (no dnsutils needed)
                     if check_dns "$domain" "$expected_ip"; then
                         echo ""
                         log_success "$(tf dns_resolved_ok "$domain")"
                         return 0
                     fi
-                    resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+                    if [ "$_is_v6" -eq 1 ]; then
+                        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null | head -1)
+                    else
+                        resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+                    fi
                 done
                 if [ "$elapsed" -ge "$total_sec" ]; then
                     echo ""
                     if [ -n "${DNS_BAD_AAAA:-}" ]; then
                         log_warning "$(tf pro_dns_aaaa_mismatch "$domain" "$DNS_BAD_AAAA")"
                     fi
-                    if [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"; then
-                        log_warning "$(tf dns_timeout_still_mismatch "$domain" "${resolved:-N/A}" "$expected_ip")"
+                    if _dns_primary_missing; then
+                        log_warning "$(tf dns_timeout_still_mismatch "$domain" "${resolved:-N/A}" "$_disp_ip")"
                     fi
                 fi
                 # Loop back to show menu — user can wait again or exit

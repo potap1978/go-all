@@ -23,8 +23,9 @@ Callback-data scheme (each ≤ 64 bytes):
   st:stub                   → ask before installing the built-in stub page
   st:stubgo                 → install the stub page
   st:bk                     → site backups
-  st:bk:<n>                 → ask before restoring backup #n
-  st:bkgo:<n>               → restore backup #n
+  st:bk:<key>               → ask before restoring backup (key = sha1(name)[:12])
+  st:bkgo:<key>             → restore backup by deterministic key
+  st:noop                   → no-op pagination indicator
   st:job                    → refresh the running job
 
 Commands:
@@ -39,6 +40,7 @@ by the daemon (site.template_get {key}), nothing is cached in the bot.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import logging
 import time
@@ -53,7 +55,7 @@ from aiogram.types import (
     Message,
 )
 
-from common import admin_only, get_rpc
+from common import admin_only, clamp_html_escaped, get_rpc, safe_answer_cb, safe_edit_text
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -177,28 +179,27 @@ def _status_kb(st: Dict[str, Any]) -> InlineKeyboardMarkup:
 
 async def _render_status(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
     try:
         st = await _status()
     except (RpcError, RpcTransportError) as exc:
-        await call.message.edit_text(  # type: ignore[union-attr]
+        await safe_edit_text(
+            call.message,
             f"<b>🌐 Cover site</b>\nCould not fetch status: {_code(exc)}",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
+        await safe_answer_cb(call)
         return
-    try:
-        await call.message.edit_text(  # type: ignore[union-attr]
-            _status_text(st), parse_mode="HTML", reply_markup=_status_kb(st),
-            disable_web_page_preview=True,
-        )
-    except Exception as exc:  # noqa: BLE001
-        # Refresh with nothing new → Telegram rejects the identical edit; that is
-        # not an error worth a WARNING per tap (QA E13: 29 warnings for 30 taps).
-        if "message is not modified" in str(exc):
-            return
-        raise
+    await safe_edit_text(
+        call.message,
+        _status_text(st),
+        parse_mode="HTML",
+        reply_markup=_status_kb(st),
+        disable_web_page_preview=True,
+    )
+    await safe_answer_cb(call)
 
 
 BUSY_TEXT = "Busy: a template change is already running — wait for it to finish, then try again."
@@ -218,7 +219,6 @@ def _rpc_error_text(prefix: str, exc: RpcError) -> str:
 @router.callback_query(F.data.in_({"m:site", "st:job"}))
 @admin_only
 async def cb_site(call: CallbackQuery) -> None:
-    await call.answer()
     await _render_status(call)
 
 
@@ -239,15 +239,17 @@ async def cmd_site(message: Message, command: CommandObject) -> None:
 
 
 async def _send_search(message: Message, word: str) -> None:
+    shown_word = word if len(word) <= 64 else word[:64] + "…"
+    shown_code = f"<code>{clamp_html_escaped(shown_word, 256)}</code>"
     try:
         res = await get_rpc().call("site.template_list", {"q": word[:64], "page": 0, "per": PAGE_SIZE})
     except (RpcError, RpcTransportError) as exc:
-        await message.answer(_alert("Search failed", exc))
+        await message.answer(_esc(_alert("Search failed", exc)), parse_mode="HTML")
         return
     items = res.get("items") or []
     if not items:
         await message.answer(
-            f"Nothing found for {_code(word)}. Try another word or browse categories.",
+            f"Nothing found for {shown_code}. Try another word or browse categories.",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="📂 Categories", callback_data="st:cat")],
@@ -266,7 +268,7 @@ async def _send_search(message: Message, word: str) -> None:
     rows.extend(_nav_rows())
     more = "" if res.get("total", 0) <= PAGE_SIZE else f" (first {PAGE_SIZE} of {res.get('total')} — refine the word)"
     await message.answer(
-        f"<b>Search:</b> {_code(word)}{_esc(more)}",
+        f"<b>Search:</b> {shown_code}{_esc(more)}",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -281,16 +283,18 @@ async def _send_search(message: Message, word: str) -> None:
 @admin_only
 async def cb_categories(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
-    await call.answer()
     try:
         cats = await get_rpc().call("site.template_categories", {})
     except (RpcError, RpcTransportError) as exc:
-        await call.message.edit_text(  # type: ignore[union-attr]
-            f"Could not fetch categories: {_code(exc)}", parse_mode="HTML",
+        await safe_edit_text(
+            call.message,
+            f"Could not fetch categories: {_code(exc)}",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
+        await safe_answer_cb(call)
         return
     rows: List[List[InlineKeyboardButton]] = []
     row: List[InlineKeyboardButton] = []
@@ -305,19 +309,27 @@ async def cb_categories(call: CallbackQuery) -> None:
     if row:
         rows.append(row)
     rows.extend(_nav_rows())
-    await call.message.edit_text(  # type: ignore[union-attr]
+    await safe_edit_text(
+        call.message,
         "<b>📂 Template categories</b>\nPick one — the list is paged, 8 per page.\n"
         "Search by name: <code>/site word</code>",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
+    await safe_answer_cb(call)
+
+
+@router.callback_query(F.data == "st:noop")
+@admin_only
+async def cb_noop(call: CallbackQuery) -> None:
+    await safe_answer_cb(call)
 
 
 @router.callback_query(F.data.startswith("st:l:"))
 @admin_only
 async def cb_list(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
     parts = (call.data or "").split(":")
     cat = parts[2] if len(parts) > 2 else ""
@@ -325,16 +337,18 @@ async def cb_list(call: CallbackQuery) -> None:
         page = int(parts[3]) if len(parts) > 3 else 0
     except ValueError:
         page = 0
-    await call.answer()
     try:
         res = await get_rpc().call("site.template_list", {"category": cat, "page": page, "per": PAGE_SIZE})
     except (RpcError, RpcTransportError) as exc:
-        await call.message.edit_text(  # type: ignore[union-attr]
-            f"Could not fetch templates: {_code(exc)}", parse_mode="HTML",
+        await safe_edit_text(
+            call.message,
+            f"Could not fetch templates: {_code(exc)}",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="📂 Categories", callback_data="st:cat")], *_nav_rows(),
             ]),
         )
+        await safe_answer_cb(call)
         return
     items = res.get("items") or []
     page = int(res.get("page") or 0)
@@ -349,7 +363,7 @@ async def cb_list(call: CallbackQuery) -> None:
     nav: List[InlineKeyboardButton] = []
     if page > 0:
         nav.append(InlineKeyboardButton(text="« Prev", callback_data=f"st:l:{cat}:{page - 1}"))
-    nav.append(InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data=f"st:l:{cat}:{page}"))
+    nav.append(InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="st:noop"))
     if page < pages - 1:
         nav.append(InlineKeyboardButton(text="Next »", callback_data=f"st:l:{cat}:{page + 1}"))
     rows.append(nav)
@@ -358,12 +372,14 @@ async def cb_list(call: CallbackQuery) -> None:
     name = ""
     if items:
         name = items[0].get("category_en") or cat
-    await call.message.edit_text(  # type: ignore[union-attr]
+    await safe_edit_text(
+        call.message,
         f"<b>📂 {_esc(name or cat)}</b> · {_esc(res.get('total'))} templates · page {page + 1}/{pages}\n"
         "Tap a template to see its description, preview link and license.",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
+    await safe_answer_cb(call)
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +423,7 @@ def _card_kb(t: Dict[str, Any], cat: str, page: int) -> InlineKeyboardMarkup:
 @admin_only
 async def cb_view(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
     parts = (call.data or "").split(":")
     key = parts[2] if len(parts) > 2 else ""
@@ -416,58 +432,67 @@ async def cb_view(call: CallbackQuery) -> None:
         page = int(parts[4]) if len(parts) > 4 else 0
     except ValueError:
         page = 0
-    await call.answer()
     try:
         res = await get_rpc().call("site.template_get", {"key": key})
     except (RpcError, RpcTransportError) as exc:
-        await call.message.edit_text(  # type: ignore[union-attr]
-            f"Template not available: {_code(exc)}", parse_mode="HTML",
+        await safe_edit_text(
+            call.message,
+            f"Template not available: {_code(exc)}",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="📂 Categories", callback_data="st:cat")], *_nav_rows(),
             ]),
         )
+        await safe_answer_cb(call)
         return
     t = res.get("template") or {}
-    await call.message.edit_text(  # type: ignore[union-attr]
-        _card_text(t), parse_mode="HTML", reply_markup=_card_kb(t, cat, page),
+    await safe_edit_text(
+        call.message,
+        _card_text(t),
+        parse_mode="HTML",
+        reply_markup=_card_kb(t, cat, page),
         disable_web_page_preview=True,
     )
+    await safe_answer_cb(call)
 
 
 @router.callback_query(F.data == "st:rnd")
 @admin_only
 async def cb_random(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
-    await call.answer()
     try:
         res = await get_rpc().call("site.template_random", {})
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert("Random failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("Random failed", exc), show_alert=True)
         return
     t = res.get("template") or {}
-    await call.message.edit_text(  # type: ignore[union-attr]
-        "🎲 <b>Random pick</b>\n\n" + _card_text(t), parse_mode="HTML",
-        reply_markup=_card_kb(t, "_", 0), disable_web_page_preview=True,
+    await safe_edit_text(
+        call.message,
+        "🎲 <b>Random pick</b>\n\n" + _card_text(t),
+        parse_mode="HTML",
+        reply_markup=_card_kb(t, "_", 0),
+        disable_web_page_preview=True,
     )
+    await safe_answer_cb(call)
 
 
 async def _apply_and_wait(call: CallbackQuery, params: Dict[str, Any], label: str) -> None:
     """Start the daemon job, then poll it and edit the message until it finishes."""
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
     params = dict(params, lang="en")  # bot UI is English → installer messages in English too
     try:
         res = await get_rpc().call("site.template_apply", params)
     except RpcError as exc:
-        await call.answer(_rpc_error_text("Apply failed", exc), show_alert=True)
+        await safe_answer_cb(call, _rpc_error_text("Apply failed", exc), show_alert=True)
         return
     except RpcTransportError as exc:
-        await call.answer(_alert("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("govlessctl unreachable", exc), show_alert=True)
         return
-    await call.answer("Started…")
+    await safe_answer_cb(call, "Started…")
     job = (res or {}).get("job") or {}
     job_id = job.get("id")
     started = time.time()
@@ -536,7 +561,7 @@ async def cb_apply(call: CallbackQuery) -> None:
         res = await get_rpc().call("site.template_get", {"key": key})
         name = (res.get("template") or {}).get("name") or key
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert("Template not available", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("Template not available", exc), show_alert=True)
         return
     await _apply_and_wait(call, {"key": key}, name)
 
@@ -550,10 +575,10 @@ async def cb_apply(call: CallbackQuery) -> None:
 @admin_only
 async def cb_stub_ask(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
-    await call.answer()
-    await call.message.edit_text(  # type: ignore[union-attr]
+    await safe_edit_text(
+        call.message,
         "⏭ <b>Built-in stub page</b>\nReplace the current site with the plain "
         "“Server is running” page? The current site is backed up first.",
         parse_mode="HTML",
@@ -562,6 +587,7 @@ async def cb_stub_ask(call: CallbackQuery) -> None:
             *_nav_rows(),
         ]),
     )
+    await safe_answer_cb(call)
 
 
 @router.callback_query(F.data == "st:stubgo")
@@ -573,6 +599,10 @@ async def cb_stub_go(call: CallbackQuery) -> None:
 # ---------------------------------------------------------------------------
 # Backups (previous sites)
 # ---------------------------------------------------------------------------
+
+
+def _backup_key(name: Any) -> str:
+    return hashlib.sha1(str(name or "").encode("utf-8")).hexdigest()[:12]
 
 
 async def _backups() -> List[Dict[str, Any]]:
@@ -596,76 +626,80 @@ def _fmt_size(n: Any) -> str:
 @admin_only
 async def cb_backups(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
-    await call.answer()
     try:
         backups = await _backups()
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert("Backups", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("Backups", exc), show_alert=True)
         return
     if not backups:
-        await call.message.edit_text(  # type: ignore[union-attr]
+        await safe_edit_text(
+            call.message,
             "No site backups yet — one is created on every template change.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
+        await safe_answer_cb(call)
         return
     rows = [
         [InlineKeyboardButton(
             text=f"↩️ {b.get('name')} · {_fmt_size(b.get('size'))}"[:60],
-            callback_data=f"st:bk:{i}",
+            callback_data=f"st:bk:{_backup_key(b.get('name'))}",
         )]
-        for i, b in enumerate(backups[:10])
+        for b in backups[:10]
     ]
     rows.extend(_nav_rows())
-    await call.message.edit_text(  # type: ignore[union-attr]
+    await safe_edit_text(
+        call.message,
         "<b>↩️ Previous sites</b>\nNewest first. Restoring replaces the current site (which is backed up too).",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
+    await safe_answer_cb(call)
 
 
-@router.callback_query(F.data.regexp(r"^st:bk:\d+$"))
+@router.callback_query(F.data.regexp(r"^st:bk:[0-9a-f]{12}$"))
 @admin_only
 async def cb_backup_ask(call: CallbackQuery) -> None:
     if call.message is None:
-        await call.answer(STALE, show_alert=True)
+        await safe_answer_cb(call, STALE, show_alert=True)
         return
-    idx = int((call.data or "").rsplit(":", 1)[-1])
-    await call.answer()
+    key = (call.data or "").rsplit(":", 1)[-1]
     try:
         backups = await _backups()
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert("Backups", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("Backups", exc), show_alert=True)
         return
-    if idx >= len(backups):
-        await call.answer("Backup list changed — open it again.", show_alert=True)
+    b = next((x for x in backups if _backup_key(x.get("name")) == key), None)
+    if b is None:
+        await safe_answer_cb(call, "Backup list changed — open it again.", show_alert=True)
         return
-    b = backups[idx]
-    await call.message.edit_text(  # type: ignore[union-attr]
+    await safe_edit_text(
+        call.message,
         f"Bring the site back from {_code(b.get('name'))} ({_esc(_fmt_size(b.get('size')))})?",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Yes, restore", callback_data=f"st:bkgo:{idx}")],
+            [InlineKeyboardButton(text="✅ Yes, restore", callback_data=f"st:bkgo:{key}")],
             [InlineKeyboardButton(text="« Backups", callback_data="st:bk")],
             *_nav_rows(),
         ]),
     )
+    await safe_answer_cb(call)
 
 
-@router.callback_query(F.data.regexp(r"^st:bkgo:\d+$"))
+@router.callback_query(F.data.regexp(r"^st:bkgo:[0-9a-f]{12}$"))
 @admin_only
 async def cb_backup_go(call: CallbackQuery) -> None:
-    idx = int((call.data or "").rsplit(":", 1)[-1])
+    key = (call.data or "").rsplit(":", 1)[-1]
     try:
         backups = await _backups()
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert("Backups", exc), show_alert=True)
+        await safe_answer_cb(call, _alert("Backups", exc), show_alert=True)
         return
-    if idx >= len(backups):
-        await call.answer("Backup list changed — open it again.", show_alert=True)
+    b = next((x for x in backups if _backup_key(x.get("name")) == key), None)
+    if b is None:
+        await safe_answer_cb(call, "Backup list changed — open it again.", show_alert=True)
         return
-    b = backups[idx]
     await _apply_and_wait(call, {"restore": b.get("path")}, str(b.get("name")))
 
 
@@ -692,14 +726,14 @@ async def cmd_siteurl(message: Message, command: CommandObject) -> None:
     try:
         res = await get_rpc().call("site.template_apply", {"custom_url": url, "lang": "en"})
     except RpcError as exc:
-        await message.answer(_rpc_error_text("Apply failed", exc))
+        await message.answer(_esc(_rpc_error_text("Apply failed", exc)), parse_mode="HTML")
         return
     except RpcTransportError as exc:
-        await message.answer(_alert("govlessctl unreachable", exc))
+        await message.answer(_esc(_alert("govlessctl unreachable", exc)), parse_mode="HTML")
         return
     job = (res or {}).get("job") or {}
     sent = await message.answer(
-        f"⏳ <b>Applying custom template</b>\n{_esc(url)}\nCloning and verifying… this takes 10–90 s.",
+        f"⏳ <b>Applying custom template</b>\n{clamp_html_escaped(url, 1000)}\nCloning and verifying… this takes 10–90 s.",
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
@@ -713,8 +747,10 @@ async def cmd_siteurl(message: Message, command: CommandObject) -> None:
         if (j.get("state") == "running" or not j) and time.time() - started < JOB_MAX_WAIT:
             continue
         break
-    if j.get("id") != job.get("id"):
+    if j.get("id") and j.get("id") != job.get("id"):
         text = "⚠️ Another template job replaced this one. Check /site."
+    elif not j:
+        text = "⚠️ Could not reach govlessctl for job status — check /site later."
     elif j.get("ok"):
         text = (
             f"✅ <b>Custom template deployed</b>\nHTTP check: {_code(j.get('http_code') or '?')}\n"

@@ -7,7 +7,7 @@
 # Deploy Pro mode: real SSL, website masking, VLESS TLS keys
 set +e
 
-SCRIPT_DIR="/root/goVLESS"
+SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 LOG="/tmp/deploy_pro.log"
 
 echo "=== goVLESS PRO DEPLOY $(date -Iseconds) ===" | tee "$LOG"
@@ -42,7 +42,7 @@ echo ">>> Cleanup done" | tee -a "$LOG"
 
 # ── 1. Install 3X-UI ─────────────────────────────────────────────
 echo ">>> Step 1: Installing 3X-UI..." | tee -a "$LOG"
-install_3xui "v3.0.1" 2>&1 | tee -a "$LOG"
+install_3xui "" 2>&1 | tee -a "$LOG"
 if [ ! -f "$XUI_BIN" ] || ! systemctl is-active --quiet x-ui; then
     echo "FATAL: 3X-UI install failed" | tee -a "$LOG"
     exit 1
@@ -124,6 +124,7 @@ generate_all_vless_links "pro" "$PRO_DOMAIN"
 config_set "mode" "pro"
 config_set "transport" "tcp"
 config_set "domain" "$PRO_DOMAIN"
+configure_panel_tls "en" "" "$PRO_DOMAIN" 2>&1 | tee -a "$LOG"
 save_credentials
 
 # ── RESULTS ───────────────────────────────────────────────────────
@@ -133,35 +134,37 @@ echo "  goVLESS PRO MODE — DEPLOYMENT COMPLETE" | tee -a "$LOG"
 echo "=============================================" | tee -a "$LOG"
 echo "" | tee -a "$LOG"
 echo "Domain: $PRO_DOMAIN" | tee -a "$LOG"
-echo "Panel URL: http://$PRO_DOMAIN:${XUI_PORT}${XUI_WEB_PATH}" | tee -a "$LOG"
+echo "Panel URL: ${XUI_URL_SCHEME:-https}://$PRO_DOMAIN:${XUI_PORT}${XUI_WEB_PATH}" | tee -a "$LOG"
 echo "Panel User: $XUI_USER" | tee -a "$LOG"
 echo "Panel Pass: $XUI_PASS" | tee -a "$LOG"
 echo "" | tee -a "$LOG"
 echo "SSL Certificate: $(openssl x509 -enddate -noout -in "$CERT_FILE" 2>/dev/null)" | tee -a "$LOG"
 echo "" | tee -a "$LOG"
 echo "=== VLESS KEYS ===" | tee -a "$LOG"
-python3 -c "
-import json
-with open('/tmp/govless_links.json') as f:
+_deploy_rt=$(_gv_runtime_dir 2>/dev/null || true)
+_deploy_links="${_deploy_rt:+${_deploy_rt}/govless_links.json}"
+python3 -c '
+import json, sys
+with open(sys.argv[1]) as f:
     links = json.load(f)
 for i, (name, link) in enumerate(links.items(), 1):
-    print(f'{i}. {name}:')
-    print(f'   {link}')
+    print(f"{i}. {name}:")
+    print(f"   {link}")
     print()
-" 2>/dev/null | tee -a "$LOG"
+' "$_deploy_links" 2>/dev/null | tee -a "$LOG"
 
 echo "=== SUBSCRIPTION (base64) ===" | tee -a "$LOG"
-python3 -c "
-import json, base64
-with open('/tmp/govless_links.json') as f:
+python3 -c '
+import json, base64, sys
+with open(sys.argv[1]) as f:
     links = json.load(f)
-all_links = '\n'.join(links.values())
+all_links = "\n".join(links.values())
 sub = base64.b64encode(all_links.encode()).decode()
 print(sub)
-" 2>/dev/null | tee -a "$LOG"
+' "$_deploy_links" 2>/dev/null | tee -a "$LOG"
 
 echo "" | tee -a "$LOG"
-echo "Website check: $(curl -sk -o /dev/null -w '%{http_code}' http://$PRO_DOMAIN)" | tee -a "$LOG"
+echo "Website check: $(curl -q -sk -o /dev/null -w '%{http_code}' http://$PRO_DOMAIN)" | tee -a "$LOG"
 echo "TLS check: $(echo | timeout 5 openssl s_client -connect $PRO_DOMAIN:443 -servername $PRO_DOMAIN 2>/dev/null | grep -c 'Verify return code')" | tee -a "$LOG"
 echo "" | tee -a "$LOG"
 echo "=== DEPLOY DONE ===" | tee -a "$LOG"

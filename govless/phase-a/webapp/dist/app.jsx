@@ -20,6 +20,41 @@
 
 const { useState, useEffect, useRef } = React;
 
+/* ─────────── Bundled theme tokens (L5 Pastel Mint / D2 Midnight Slate) ─────────── */
+const DEFAULT_TOKENS = {
+  L5: {
+    id: "L5", isDark: false,
+    bg: "#dfeee3", bgSoft: "#eaf2ed", card: "#ffffff", card2: "#f7f6f2",
+    border: "#e6efea", hair: "#eaf2ed",
+    ink: "#1c2820", ink2: "#3b524a", ink3: "#5b7568",
+    accent: "#3e8c5e", accent2: "#2c6045", accentSoft: "#e1efe4",
+    warn: "#b86a08", warnSoft: "rgba(255,180,0,0.16)",
+    danger: "#b3322f", dangerSoft: "rgba(232,90,90,0.12)",
+    switchOff: "#cfd9d3", shadow: "0 6px 24px rgba(33,72,52,0.05)",
+    chromeBg: "#fbf9f2",
+    font: '"IBM Plex Sans", "Inter", system-ui, sans-serif',
+    mono: '"IBM Plex Mono", monospace',
+    focusRing: "rgba(62,140,94,0.35)", avatarRadius: "50%", primaryInk: "#ffffff",
+  },
+  D2: {
+    id: "D2", isDark: true,
+    bg: "#13161f", bgSoft: "#191c27", card: "#1b2030", card2: "#1f243a",
+    border: "#232838", hair: "#22273a",
+    ink: "#e8e7e2", ink2: "#b9bccb", ink3: "#7d8294",
+    accent: "#6ee0a6", accent2: "#86e3b0", accentSoft: "rgba(110,224,166,0.10)",
+    warn: "#e6b066", warnSoft: "rgba(230,176,102,0.10)",
+    danger: "#e87a7a", dangerSoft: "rgba(232,122,122,0.10)",
+    switchOff: "#2a3046", shadow: "none", chromeBg: "#191c27",
+    font: '"Manrope", "IBM Plex Sans", sans-serif',
+    mono: '"IBM Plex Mono", monospace',
+    focusRing: "rgba(110,224,166,0.35)", avatarRadius: "12px", primaryInk: "#0c1322",
+  },
+};
+if (typeof window !== "undefined") {
+  window.TOKENS = window.TOKENS || DEFAULT_TOKENS;
+  window.getTokens = window.getTokens || ((t) => window.TOKENS[t] || window.TOKENS.D2);
+}
+
 /* ─────────── Real-data feed: mutate window.CONTENT before mount ─────────── */
 window.CONTENT = window.CONTENT || {
   appName: "goVLESS",
@@ -32,7 +67,7 @@ window.CONTENT = window.CONTENT || {
 };
 
 const TG = window.Telegram && window.Telegram.WebApp;
-if (TG) { TG.ready(); TG.expand(); TG.enableClosingConfirmation(); }
+if (TG) { TG.ready(); TG.expand(); if (typeof TG.enableClosingConfirmation === "function") TG.enableClosingConfirmation(); }
 // Best-effort light haptic on primary actions; no-op when TG/Haptics absent.
 function haptic() {
   try { if (TG && TG.HapticFeedback && TG.HapticFeedback.impactOccurred) TG.HapticFeedback.impactOccurred('light'); } catch(e){}
@@ -51,8 +86,29 @@ const LONG_RPC_METHODS = new Set([
   "backup.create", "backup.restore", "repair.run",
   "panel.creds_rotate", "cert.force_renew",
 ]);
+const RESTARTING_RPC_METHODS = new Set([
+  "tls.set", "panel.access_set", "panel.creds_rotate",
+  "cert.force_renew", "repair.run", "backup.restore",
+  "inbound.toggle", "system.restart",
+]);
+const READ_ONLY_RPC_METHODS = new Set([
+  "system.status", "client.list", "client.qr", "client.sub_url",
+  "inbound.list", "panel.access_get", "audit.tail", "admin.list",
+  "tunnel.url_get", "backup.list", "notifications.get",
+  "site.template_status", "site.template_categories", "site.template_list",
+  "site.template_get", "site.template_random", "site.template_job", "tls.get",
+]);
+let lastRestartRpcAt = 0;
 let rpcSeq = 0;
-async function rpc(method, params) {
+function sleepMs(ms) { return new Promise(r => setTimeout(r, ms)); }
+function isAuthError(e) { return !!(e && (e.code === 401 || e.code === 403)); }
+function isTransientError(e) {
+  if (!e) return false;
+  if (e.code === 429 || e.code === 502 || e.code === 503 || e.code === 504) return true;
+  if (e.isNetworkError || e.code == null) return true;
+  return false;
+}
+async function rpcOnce(method, params) {
   rpcSeq += 1;
   const body = { jsonrpc:"2.0", id:rpcSeq, method, params:params||{}, caller:"webapp", initData:INIT_DATA };
   const timeoutMs = LONG_RPC_METHODS.has(method) ? 190000 : 25000;
@@ -75,13 +131,38 @@ async function rpc(method, params) {
     if (e && (e.name==="AbortError" || e.code===20)) {
       const te = new Error((STR[TG_LANG]&&STR[TG_LANG].server_down) || "Server is not responding"); te.code=504; throw te;
     }
+    if (e && e.code == null) e.isNetworkError = true;
     throw e;
   } finally {
     clearTimeout(timer);
   }
 }
+async function rpc(method, params, opts) {
+  const canRetry = READ_ONLY_RPC_METHODS.has(method) && (
+    (opts && opts.retryOnTransient) || (Date.now() - lastRestartRpcAt < 10000)
+  );
+  const maxAttempts = canRetry ? 4 : 1;
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await rpcOnce(method, params);
+      if (RESTARTING_RPC_METHODS.has(method) || (res && typeof res === "object" && res.restarting)) {
+        lastRestartRpcAt = Date.now();
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      if (attempt + 1 < maxAttempts && !isAuthError(e) && isTransientError(e)) {
+        await sleepMs(1200);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
 
-const T_GET = (theme) => (window.TOKENS && window.TOKENS[theme]) || (window.getTokens && window.getTokens(theme));
+const T_GET = (theme) => (window.TOKENS && window.TOKENS[theme]) || DEFAULT_TOKENS[theme] || DEFAULT_TOKENS.D2;
 const STR = {
   ru: { site_changed_sub:"Шаблон сайта-маскировки заменён", creds_changed_sub:"Выданы новые логин и пароль панели", pw_unavailable:"Пароля нет на сервере — в базе панели хранится только его хеш. Посмотрите пароль в SSH: cat /root/.govless_credentials, или нажмите «Ротировать креды» ниже, чтобы задать новый.", site_template:"Сайт-маскировка", site_pro_only:"Сайт-маскировка есть только в Pro (свой домен + TLS). Переключение режима — в SSH: govless → 1 → 4.", site_current:"Текущий шаблон", site_stub:"стандартная заглушка", site_custom:"свой из Git", site_unknown:"неизвестен (положен вручную)", site_none:"сайта нет", site_catalog_fmt:"{n} проверенных шаблонов · {c} категорий", site_open:"Открыть сайт", site_random:"🎲 Случайный", site_random_label:"случайный шаблон", site_stub_btn:"⏭ Заглушка", site_backups:"↩ Бэкапы", site_search_ph:"Поиск по названию…", site_search:"Найти", site_categories:"Категории", site_results_fmt:"Найдено: {n}", site_prev:"« Назад", site_next:"Дальше »", site_apply:"Применить", site_apply_q:"Установить «{n}»? Текущий сайт будет сохранён в бэкап.", site_started:"Запущено — скачиваю и проверяю шаблон", site_applying_fmt:"Применяю: {n} · {s}с", site_done:"Шаблон установлен", site_failed:"Не удалось: ", site_prev_saved:"прежний сайт сохранён", site_preview:"Превью", site_repo:"Репозиторий", site_license:"Лицензия", site_custom_title:"Свой шаблон из Git", site_custom_hint:"Публичный https-репозиторий со статическим сайтом (index.html в корне, dist/, public/ или build/), до 100 МБ.", site_restore:"Вернуть", site_restore_q:"Вернуть сайт из {n}?", site_no_backups:"Бэкапов пока нет — они создаются при каждой смене шаблона", site_empty_list:"Ничего не найдено", site_hint:"Шаблон меняется и в боте (/site), и в SSH-меню (govless → 1 → 5).", site_pick_hint:"Выберите категорию, найдите по названию или возьмите случайный.", site_http_fmt:"Проверка HTTP: {c}", qr:"QR",
         vless:"VLESS-ссылка",
@@ -197,7 +278,7 @@ const STR = {
         already_acc:"Уже принято",
         btn_decline:"Не согласен",
         btn_accept:"Согласен · продолжить",
-        name_rules32:"Имя: латиница/цифры/-_., до 32",
+        name_rules32:"Имя: латиница/цифры/-_.@+, до 32",
         client_created:"Клиент создан",
         new_client:"Новый клиент",
         name:"Имя",
@@ -209,7 +290,7 @@ const STR = {
         client_name:"имя клиента",
         limit_gb2:"Лимит трафика (ГБ, 0 или пусто = ∞)",
         expiry_empty:"Срок действия (пусто = ∞)",
-        name_rules:"Имя: латиница/цифры/-_.",
+        name_rules:"Имя: латиница/цифры/-_.@+",
         confirm_big:"Подтвердите крупное изменение",
         expiry:"Срок действия",
         saving:"Сохраняю…",
@@ -226,7 +307,12 @@ const STR = {
         limit_hit:"Достигнут лимит трафика",
         quota_used:"клиент израсходовал свою квоту",
         mode_switched:"Переключён режим",
+        mode_switch:"Переключён режим",
         daemon_restart:"Перезапуск демона",
+        daemons:"Перезапуск демона",
+        restart_all:"⟲ Перезапустить всё",
+        panel_ssh_only_btn:"🔒 Только по SSH",
+        panel_public_btn:"🌐 Открыть публично",
         creds_updated:"Креды обновлены",
         rotate_creds_q:"Ротировать креды панели?",
         rotate_wip:"Ротация кредов: в разработке",
@@ -250,7 +336,7 @@ const STR = {
         rotate_creds_btn:"Ротировать креды",
         inbound_not_found:"Inbound не найден",
         time_locale:"ru-RU",
-        repair_warn:"Запускаю восстановление…",
+        repair_warn:"Восстановление завершено с предупреждениями",
         screen_in_dev:"Экран «{name}» в разработке",
         design_note2:"Дизайн готов в /design/, RPC-wiring запланирован в Batch 3.",
         retry_in:"Повторная попытка через",
@@ -282,8 +368,40 @@ const STR = {
         created_fmt:"Создан: {n} ({s})",
         expiry_until:"до",
         count_active:"активных",
-        disable_inbound_fmt:"Отключить inbound {id}? Активные сессии разорвутся." },
-  en: { site_changed_sub:"The cover-site template was replaced", creds_changed_sub:"New panel login and password issued", pw_unavailable:"The password is not stored on the server — the panel database keeps only its hash. Read it over SSH: cat /root/.govless_credentials, or press “Rotate credentials” below to set a new one.", site_template:"Cover site", site_pro_only:"The cover (masquerade) site exists only in Pro (own domain + TLS). Switch modes in SSH: govless → 1 → 4.", site_current:"Current template", site_stub:"built-in stub page", site_custom:"custom from Git", site_unknown:"unknown (placed manually)", site_none:"no site", site_catalog_fmt:"{n} verified templates · {c} categories", site_open:"Open site", site_random:"🎲 Random", site_random_label:"random template", site_stub_btn:"⏭ Stub page", site_backups:"↩ Backups", site_search_ph:"Search by name…", site_search:"Search", site_categories:"Categories", site_results_fmt:"Found: {n}", site_prev:"« Prev", site_next:"Next »", site_apply:"Apply", site_apply_q:"Deploy “{n}”? The current site is backed up first.", site_started:"Started — downloading and verifying the template", site_applying_fmt:"Applying: {n} · {s}s", site_done:"Template deployed", site_failed:"Failed: ", site_prev_saved:"previous site saved", site_preview:"Preview", site_repo:"Repository", site_license:"License", site_custom_title:"Custom template from Git", site_custom_hint:"A public https repository with a static site (index.html in the root, dist/, public/ or build/), up to 100 MB.", site_restore:"Restore", site_restore_q:"Bring the site back from {n}?", site_no_backups:"No backups yet — one is created on every template change", site_empty_list:"Nothing found", site_hint:"The template can also be changed in the bot (/site) and the SSH menu (govless → 1 → 5).", site_pick_hint:"Pick a category, search by name, or take a random one.", site_http_fmt:"HTTP check: {c}", clients_count:"clients", vpn_off:"VPN off", qr_unavail:"QR unavailable", restore_btn:"Restore", rotate_creds_btn:"Rotate credentials", inbound_not_found:"Inbound not found", time_locale:"en-US", repair_warn:"Running repair…", tunnel_changed:"Tunnel changed", cf_new_addr:"New Cloudflare address", lite_pro_done:"Lite/Pro switch complete", daemons_restarted:"Daemons restarted", qr:"QR",
+        disable_inbound_fmt:"Отключить inbound {id}? Активные сессии разорвутся.",
+        tls_title:"Режим TLS (Pro)",
+        tls_current:"Активный режим",
+        tls_pro_only:"Переключение версии TLS доступно только в режиме Pro (свой домен + сертификат). В режиме Lite протокол Reality всегда работает поверх TLS 1.3.",
+        tls_12_13_title:"TLS 1.2–1.3 + Vision (по умолчанию)",
+        tls_12_13_desc:"Максимум маскировки и скорости из коробки (min 1.2 · max 1.3 · XTLS Vision на TCP).",
+        tls_12_title:"Только TLS 1.2 (при обрывах у провайдера)",
+        tls_12_desc:"Ставит min 1.2 · max 1.2 и аккуратно убирает Vision на TCP (и возвращает при переключении назад).",
+        tls_13_title:"Только TLS 1.3 + Vision",
+        tls_13_desc:"Строго TLS 1.3 (min 1.3 · max 1.3 · XTLS Vision на TCP).",
+        tls_sub_hint:"У пользователей по подписке конфиг обновляется одной кнопкой «Обновить подписку» в приложении. Прямые ключи vless:// при смене Vision можно скопировать заново в разделе «Клиенты».",
+        tls_switched_fmt:"Режим TLS переключён: {v}",
+        tls_vision_on:"Vision включён",
+        tls_vision_off:"Без Vision",
+        tls_active_badge:"Выбрано",
+        bad_limit_gb:"Лимит трафика должен быть от 0 до 1048576 ГБ",
+        bad_expiry_date:"Укажите корректную дату (до 9999-12-31)",
+        past_expiry_date:"Дата истечения не может быть в прошлом",
+        expiry_after_use_fmt:"{d} дн. после 1-го подключения",
+        expiry_hours_after_use_fmt:"{h} ч. после 1-го подключения",
+        rel_expiry_warn_fmt:"Сейчас задан относительный срок: {v}. Если оставить поле пустым и сохранить, срок сбросится в безлимит (∞).",
+        access_denied:"Нет доступа администратора",
+        access_denied_hint:"Этот Telegram-аккаунт не добавлен в список администраторов. Попросите администратора выполнить /invite с вашим ID.",
+        rate_limited:"Слишком много запросов",
+        terms_declined_title:"Условия не приняты",
+        review_terms:"Вернуться к условиям",
+        network:"Сеть",
+        security:"Шифрование",
+        public_key:"Публичный ключ",
+        sni_dest:"SNI · Назначение",
+        short_ids:"Short IDs",
+        empty_val:"(пусто)",
+        copy_failed:"Не удалось скопировать" },
+  en: { site_changed_sub:"The cover-site template was replaced", creds_changed_sub:"New panel login and password issued", pw_unavailable:"The password is not stored on the server — the panel database keeps only its hash. Read it over SSH: cat /root/.govless_credentials, or press “Rotate credentials” below to set a new one.", site_template:"Cover site", site_pro_only:"The cover (masquerade) site exists only in Pro (own domain + TLS). Switch modes in SSH: govless → 1 → 4.", site_current:"Current template", site_stub:"built-in stub page", site_custom:"custom from Git", site_unknown:"unknown (placed manually)", site_none:"no site", site_catalog_fmt:"{n} verified templates · {c} categories", site_open:"Open site", site_random:"🎲 Random", site_random_label:"random template", site_stub_btn:"⏭ Stub page", site_backups:"↩ Backups", site_search_ph:"Search by name…", site_search:"Search", site_categories:"Categories", site_results_fmt:"Found: {n}", site_prev:"« Prev", site_next:"Next »", site_apply:"Apply", site_apply_q:"Deploy “{n}”? The current site is backed up first.", site_started:"Started — downloading and verifying the template", site_applying_fmt:"Applying: {n} · {s}s", site_done:"Template deployed", site_failed:"Failed: ", site_prev_saved:"previous site saved", site_preview:"Preview", site_repo:"Repository", site_license:"License", site_custom_title:"Custom template from Git", site_custom_hint:"A public https repository with a static site (index.html in the root, dist/, public/ or build/), up to 100 MB.", site_restore:"Restore", site_restore_q:"Bring the site back from {n}?", site_no_backups:"No backups yet — one is created on every template change", site_empty_list:"Nothing found", site_hint:"The template can also be changed in the bot (/site) and the SSH menu (govless → 1 → 5).", site_pick_hint:"Pick a category, search by name, or take a random one.", site_http_fmt:"HTTP check: {c}", clients_count:"clients", vpn_off:"VPN off", qr_unavail:"QR unavailable", restore_btn:"Restore", rotate_creds_btn:"Rotate credentials", inbound_not_found:"Inbound not found", time_locale:"en-US", repair_warn:"Repair finished with warnings", tunnel_changed:"Tunnel changed", cf_new_addr:"New Cloudflare address", lite_pro_done:"Lite/Pro switch complete", daemons_restarted:"Daemons restarted", qr:"QR",
         vless:"VLESS link",
         subscr:"Subscription URL",
         uuid_label:"UUID",
@@ -422,7 +540,7 @@ const STR = {
         already_acc:"Already accepted",
         btn_decline:"Decline",
         btn_accept:"Accept · continue",
-        name_rules32:"Name: latin/digits/-_., up to 32",
+        name_rules32:"Name: latin/digits/-_.@+, up to 32",
         client_created:"Client created",
         new_client:"New client",
         name:"Name",
@@ -434,7 +552,7 @@ const STR = {
         client_name:"client name",
         limit_gb2:"Traffic limit (GB, 0 or empty = inf)",
         expiry_empty:"Expiry (empty = inf)",
-        name_rules:"Name: latin/digits/-_.",
+        name_rules:"Name: latin/digits/-_.@+",
         confirm_big:"Confirm large change",
         expiry:"Expiry",
         saving:"Saving…",
@@ -451,7 +569,12 @@ const STR = {
         limit_hit:"Traffic limit reached",
         quota_used:"client used up its quota",
         mode_switched:"Mode switched",
+        mode_switch:"Mode switched",
         daemon_restart:"Daemon restart",
+        daemons:"Daemon restart",
+        restart_all:"⟲ Restart all",
+        panel_ssh_only_btn:"🔒 Switch to SSH-only",
+        panel_public_btn:"🌐 Switch to Public",
         creds_updated:"Credentials updated",
         rotate_creds_q:"Rotate panel credentials?",
         rotate_wip:"Credential rotation: in development",
@@ -460,19 +583,57 @@ const STR = {
         public:"Public",
         rotating:"Rotating…",
         keys_tile:"Keys",
-        lang_section:"Interface language" },
+        lang_section:"Interface language",
+        tls_title:"TLS mode (Pro)",
+        tls_current:"Active mode",
+        tls_pro_only:"TLS version switching is available in Pro mode only (own domain + TLS certificate). In Lite mode, Reality requires TLS 1.3 by protocol design.",
+        tls_12_13_title:"TLS 1.2–1.3 + Vision (default)",
+        tls_12_13_desc:"Maximum stealth and speed out of the box (min 1.2 · max 1.3 · XTLS Vision on TCP).",
+        tls_12_title:"TLS 1.2 only (for ISP TLS 1.3 drops)",
+        tls_12_desc:"Sets min 1.2 · max 1.2 and cleanly removes TCP Vision (restored automatically when switched back).",
+        tls_13_title:"TLS 1.3 only + Vision",
+        tls_13_desc:"Strict TLS 1.3 only (min 1.3 · max 1.3 · XTLS Vision on TCP).",
+        tls_sub_hint:"Subscription users get the updated config in one tap (“Update subscription” in their app). Re-copy direct vless:// links in Clients if Vision changed.",
+        tls_switched_fmt:"TLS mode switched: {v}",
+        tls_vision_on:"Vision active",
+        tls_vision_off:"Vision off",
+        tls_active_badge:"Active",
+        bad_limit_gb:"Traffic limit must be between 0 and 1048576 GB",
+        bad_expiry_date:"Enter a valid expiry date (up to 9999-12-31)",
+        past_expiry_date:"Expiry date cannot be in the past",
+        expiry_after_use_fmt:"{d}d after first use",
+        expiry_hours_after_use_fmt:"{h}h after first use",
+        rel_expiry_warn_fmt:"Current relative timer: {v}. Saving with an empty date will clear it to unlimited (∞).",
+        access_denied:"Admin access required",
+        access_denied_hint:"This Telegram account is not in the admin list. Ask an existing admin to run /invite with your ID.",
+        rate_limited:"Too many requests",
+        terms_declined_title:"Terms declined",
+        review_terms:"Review terms",
+        network:"Network",
+        security:"Security",
+        public_key:"Public key",
+        sni_dest:"SNI · dest",
+        short_ids:"Short IDs",
+        empty_val:"(empty)",
+        copy_failed:"Copy failed" },
 };
 
 /* ─────────── theme hook ─────────── */
 function useTheme() {
   const lsKey = "gov_" + USER_ID + "_theme";
-  const tgScheme = (TG && TG.colorScheme) || "dark";
+  const [tgScheme, setTgScheme] = useState(() => (TG && TG.colorScheme) || "dark");
   const [pref, setPref] = useState(() => { try { return localStorage.getItem(lsKey)||"system"; } catch(e){return "system";} });
   const resolved = pref==="system" ? (tgScheme==="light"?"L5":"D2") : pref==="light"?"L5":"D2";
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", pref);
     try { localStorage.setItem(lsKey, pref); } catch(e){}
   }, [pref]);
+  useEffect(() => {
+    if (!TG || !TG.onEvent) return;
+    const onThemeChanged = () => setTgScheme((TG && TG.colorScheme) || "dark");
+    TG.onEvent("themeChanged", onThemeChanged);
+    return () => { try { TG.offEvent("themeChanged", onThemeChanged); } catch(e){} };
+  }, []);
   const cycle = () => setPref(p => p==="system"?"light":p==="light"?"dark":"system");
   return { pref, resolved, cycle, setPref };
 }
@@ -515,34 +676,360 @@ function ToastHost() {
   );
 }
 
-/* ─────────── modal bus ─────────── */
-const ModalBus = { set: null };
-function ModalHost() {
-  const [node, setNode] = useState(null);
-  useEffect(() => { ModalBus.set = setNode; return () => { ModalBus.set = null; }; }, []);
-  if (!node) return null;
-  return (
-    <div onClick={(e) => { if (e.target === e.currentTarget) setNode(null); }} style={{
-      position:"fixed", inset:0, zIndex:200,
-      background:"rgba(0,0,0,0.78)", backdropFilter:"blur(6px)", WebkitBackdropFilter:"blur(6px)",
-      display:"flex", alignItems:"flex-end", justifyContent:"center", padding:12,
-      animation:"fadein 180ms ease-out",
-    }}>{node}</div>
+/* ─────────── modal bus (stack + hashchange auto-dismiss) ─────────── */
+let _modalIdSeq = 0;
+const MODAL_INTERACTIVE_SEL = 'button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])';
+function _isUsableOpener(el) {
+  if (!el || typeof el.focus !== "function") return false;
+  if (typeof document !== "undefined" && (el === document.body || el === document.documentElement)) return false;
+  const tag = String(el.tagName || el.tag || "").toUpperCase();
+  if (tag === "BODY" || tag === "HTML") return false;
+  if (el.isConnected === false) return false;
+  return true;
+}
+function _isDisabledEl(el) {
+  return Boolean(el && (el.disabled || (typeof el.hasAttribute === "function" && el.hasAttribute("disabled"))));
+}
+const ModalBus = {
+  stack: [],
+  set: null,
+  onDismiss: null,
+  opener: null,
+  lastFocus: null,
+  listeners: new Set(),
+  _sync() {
+    const top = ModalBus.stack.length ? ModalBus.stack[ModalBus.stack.length - 1] : null;
+    ModalBus.onDismiss = top ? top.onDismiss : null;
+    if (ModalBus.set) ModalBus.set([...ModalBus.stack]);
+    ModalBus.listeners.forEach(cb => { try { cb(ModalBus.stack.length); } catch(e) {} });
+  },
+};
+const openModal = (n, onDismiss = null) => {
+  // R6-UI-02 / R6-LIVE-01: capture opener synchronously BEFORE React commits modal autoFocus inputs.
+  // If an async 412-gated trigger disabled itself and Chromium blurred it to BODY, fall back to ModalBus.lastFocus.
+  if (ModalBus.stack.length === 0) {
+    const active = (typeof document !== "undefined" && document.activeElement) ? document.activeElement : null;
+    if (_isUsableOpener(active)) {
+      ModalBus.opener = active;
+    } else if (_isUsableOpener(ModalBus.lastFocus)) {
+      ModalBus.opener = ModalBus.lastFocus;
+    } else {
+      ModalBus.opener = active;
+    }
+  }
+  ModalBus.stack.push({ id: ++_modalIdSeq, node: n, onDismiss: onDismiss || null });
+  ModalBus._sync();
+};
+const closeModal = () => {
+  if (ModalBus.stack.length) ModalBus.stack.pop();
+  ModalBus._sync();
+};
+const dismissTopModal = () => {
+  if (!ModalBus.stack.length) return;
+  const entry = ModalBus.stack.pop();
+  ModalBus._sync();
+  if (entry && entry.onDismiss) {
+    try { entry.onDismiss(); } catch(e) {}
+  }
+};
+const dismissAllModals = () => {
+  if (!ModalBus.stack.length) return;
+  const popped = ModalBus.stack.splice(0, ModalBus.stack.length).reverse();
+  ModalBus._sync();
+  for (const entry of popped) {
+    if (entry && entry.onDismiss) {
+      try { entry.onDismiss(); } catch(e) {}
+    }
+  }
+};
+const MODAL_FOCUSABLE_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function _modalFocusableNodes(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(container.querySelectorAll(MODAL_FOCUSABLE_SEL)).filter(
+    el => el && !el.disabled && el.getAttribute && el.getAttribute("aria-hidden") !== "true"
   );
 }
-const openModal = (n) => ModalBus.set && ModalBus.set(n);
-const closeModal = () => ModalBus.set && ModalBus.set(null);
+function ModalHost() {
+  const [stack, setStack] = useState(() => [...ModalBus.stack]);
+  const topDialogRef = useRef(null);
+  const prevFocusRef = useRef(null);
+  const topId = stack && stack.length > 0 ? stack[stack.length - 1].id : 0;
+  useEffect(() => {
+    ModalBus.set = setStack;
+    const onHash = () => {
+      ModalBus.lastFocus = null;
+      dismissAllModals();
+    };
+    // R6-LIVE-01: track last focused/clicked non-modal interactive element in capture phase
+    // before React click handlers can set disabled={true} during async 412 handshakes.
+    const onDocInteract = (e) => {
+      if (ModalBus.stack.length > 0) return;
+      const raw = e && e.target;
+      if (!raw) return;
+      if (typeof raw.closest === "function") {
+        if (raw.closest('[role="dialog"]')) return;
+        const interactive = raw.closest(MODAL_INTERACTIVE_SEL);
+        if (_isUsableOpener(interactive)) ModalBus.lastFocus = interactive;
+      } else if (_isUsableOpener(raw)) {
+        ModalBus.lastFocus = raw;
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    const docTarget = (typeof document !== "undefined" && typeof document.addEventListener === "function") ? document : null;
+    if (docTarget) {
+      docTarget.addEventListener("focusin", onDocInteract, true);
+      docTarget.addEventListener("click", onDocInteract, true);
+    }
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      if (docTarget && typeof docTarget.removeEventListener === "function") {
+        docTarget.removeEventListener("focusin", onDocInteract, true);
+        docTarget.removeEventListener("click", onDocInteract, true);
+      }
+      ModalBus.set = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (!topId) {
+      const prev = prevFocusRef.current || ModalBus.opener;
+      prevFocusRef.current = null;
+      ModalBus.opener = null;
+      if (!prev || typeof prev.focus !== "function" || prev.isConnected === false) return;
+      if (!_isDisabledEl(prev)) {
+        try { prev.focus(); } catch(e) {}
+        return;
+      }
+      // R6-LIVE-01: opener button is still disabled while caller's `finally { setBusy(false) }`
+      // re-renders; retry across microtask/frame boundaries until re-enabled.
+      let cancelled = false;
+      let timerId = null;
+      let rafId = null;
+      let attempts = 0;
+      const maxAttempts = 12;
+      const retry = () => {
+        timerId = null;
+        rafId = null;
+        if (cancelled || ModalBus.stack.length > 0 || prev.isConnected === false) return;
+        const cur = typeof document !== "undefined" ? document.activeElement : null;
+        if (cur && cur !== prev && _isUsableOpener(cur)) return;
+        if (!_isDisabledEl(prev)) {
+          try { prev.focus(); } catch(e) {}
+          return;
+        }
+        if (++attempts >= maxAttempts) return;
+        if (attempts <= 3 && typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(retry);
+        } else {
+          timerId = setTimeout(retry, 25);
+        }
+      };
+      timerId = setTimeout(retry, 0);
+      return () => {
+        cancelled = true;
+        if (timerId != null) clearTimeout(timerId);
+        if (rafId != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      };
+    }
+    if (!prevFocusRef.current) {
+      if (ModalBus.opener) {
+        prevFocusRef.current = ModalBus.opener;
+      } else {
+        const active = (typeof document !== "undefined" && document.activeElement) ? document.activeElement : null;
+        prevFocusRef.current = _isUsableOpener(active)
+          ? active
+          : (_isUsableOpener(ModalBus.lastFocus) ? ModalBus.lastFocus : active);
+      }
+    }
+    const container = topDialogRef.current;
+    if (container) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const inside = active && typeof container.contains === "function" && container.contains(active);
+      if (!inside) {
+        const nodes = _modalFocusableNodes(container);
+        const target = nodes[0] || container;
+        if (target && typeof target.focus === "function") {
+          try { target.focus(); } catch(e) {}
+        }
+      }
+    }
+    const onKeyDown = (e) => {
+      if (!e) return;
+      if (e.key === "Escape") {
+        if (e.preventDefault) e.preventDefault();
+        dismissTopModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        const dlg = topDialogRef.current;
+        if (!dlg) return;
+        const nodes = _modalFocusableNodes(dlg);
+        if (nodes.length === 0) {
+          if (e.preventDefault) e.preventDefault();
+          if (typeof dlg.focus === "function") { try { dlg.focus(); } catch(_e) {} }
+          return;
+        }
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        const inside = active && typeof dlg.contains === "function" && dlg.contains(active);
+        if (!inside) {
+          if (e.preventDefault) e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey) {
+          if (active === first || active === dlg) {
+            if (e.preventDefault) e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          if (e.preventDefault) e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); };
+  }, [topId]);
+  if (!stack || stack.length === 0) return null;
+  return (
+    <>
+      {stack.map((entry, idx) => {
+        const isTop = idx === stack.length - 1;
+        return (
+          <div key={entry.id}
+            ref={isTop ? topDialogRef : undefined}
+            role="dialog"
+            aria-modal="true"
+            aria-hidden={!isTop || undefined}
+            tabIndex={-1}
+            onClick={(e) => {
+              if (isTop && e.target === e.currentTarget) dismissTopModal();
+            }} style={{
+              position:"fixed", inset:0, zIndex: 200 + idx,
+              background: isTop ? "rgba(0,0,0,0.78)" : "rgba(0,0,0,0.35)",
+              backdropFilter: isTop ? "blur(6px)" : "none",
+              WebkitBackdropFilter: isTop ? "blur(6px)" : "none",
+              display:"flex", alignItems:"flex-end", justifyContent:"center", padding:12,
+              animation:"fadein 180ms ease-out",
+            }}>{entry.node}</div>
+        );
+      })}
+    </>
+  );
+}
 
 /* ─────────── helpers ─────────── */
+function stripAnsi(s) {
+  return s == null ? "" : String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+function ruPlural(n, one, few, many) {
+  const a = Math.abs(Math.floor(Number(n) || 0)) % 100;
+  const b = a % 10;
+  if (a >= 11 && a <= 19) return many;
+  if (b === 1) return one;
+  if (b >= 2 && b <= 4) return few;
+  return many;
+}
+function fmtRuCount(n, one, few, many, enOne, enMany) {
+  if (TG_LANG === "ru") return `${n} ${ruPlural(n, one, few, many)}`;
+  return `${n} ${Math.abs(Number(n)) === 1 ? enOne : enMany}`;
+}
+function goBackOrHome(navigate) {
+  try {
+    if (window.history && window.history.length > 1) { window.history.back(); return; }
+  } catch(e) {}
+  navigate("#/");
+}
+function askConfirm(msg) {
+  return new Promise(res => {
+    try {
+      if (TG && TG.showConfirm) { TG.showConfirm(msg, (ok) => res(Boolean(ok))); return; }
+    } catch(e) {}
+    try { res(Boolean(window.confirm(msg))); } catch(e) { res(false); }
+  });
+}
+async function copyText(txt, L) {
+  haptic();
+  const s = txt == null ? "" : String(txt);
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(s);
+      toast(L.copied, "ok");
+      return true;
+    }
+  } catch(e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = s;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand && document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) { toast(L.copied, "ok"); return true; }
+  } catch(e) {}
+  toast(L.err + (L.copy_failed || "copy failed"), "err");
+  return false;
+}
 function formatBytes(n) {
   if (!n) return "0 B";
-  // 1024-based units are KiB/MiB/GiB — подписывать их как KB/GB значит
-  // расходиться с числом на 2,4 % на гигабайте и на 10 % на терабайте (QA BUG-35).
+  // 1024-based units are KiB/MiB/GiB — labeling them KB/GB diverges from IEC values.
   const u=["B","KiB","MiB","GiB","TiB"]; let v=n,i=0;
   while(v>=1024&&i<4){v/=1024;i++;}
   return v.toFixed(v<10?2:1)+" "+u[i];
 }
-function formatTs(ts) { return ts? new Date(ts*1000).toISOString().slice(0,10) : null; }
+function formatLimitGbPrefill(bytes) {
+  if (!bytes || bytes <= 0) return "";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 0.01) return gb.toFixed(2).replace(/\.?0+$/, "");
+  // Avoid rounding small non-zero caps (<10 MiB) to "0" (= unlimited) and avoid scientific notation.
+  const s = gb.toFixed(6).replace(/\.?0+$/, "");
+  return (!s || s === "0") ? "0.000001" : s;
+}
+function formatTs(ts) {
+  if (!ts || ts <= 0 || ts > 253402300799) return null;
+  const d = new Date(ts * 1000);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+function formatTsDateTime(ts) {
+  if (!ts || ts <= 0 || ts > 253402300799) return null;
+  const d = new Date(ts * 1000);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 19).replace("T", " ");
+}
+function formatClientExpiry(ts, L, withUntil) {
+  if (typeof ts === "number" && ts < 0) {
+    const days = Math.floor(Math.abs(ts) / 86400);
+    if (days >= 1) return (L.expiry_after_use_fmt || "{d}d after first use").replace("{d}", days);
+    const hours = Math.max(1, Math.floor(Math.abs(ts) / 3600));
+    return (L.expiry_hours_after_use_fmt || "{h}h after first use").replace("{h}", hours);
+  }
+  const f = formatTs(ts);
+  if (!f) return withUntil ? "∞" : L.never;
+  return withUntil ? (L.expiry_until + " " + f) : f;
+}
+function parseLimitGbInput(raw) {
+  const s = (raw == null ? "" : String(raw)).trim().replace(",", ".");
+  if (s === "") return { ok: true, empty: true, bytes: 0 };
+  if (!/^\d+(\.\d+)?$/.test(s)) return { ok: false };
+  const gb = Number(s);
+  if (!Number.isFinite(gb) || gb < 0 || gb > 1048576) return { ok: false };
+  return { ok: true, empty: false, bytes: gb === 0 ? 0 : Math.max(1, Math.floor(gb * 1024 * 1024 * 1024)) };
+}
+function parseExpiryDateInput(raw) {
+  const s = (raw == null ? "" : String(raw)).trim();
+  if (s === "") return { ok: true, empty: true, ts: 0 };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return { ok: false };
+  const ms = Date.parse(s + "T23:59:59Z");
+  if (!Number.isFinite(ms)) return { ok: false };
+  const d = new Date(ms);
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return { ok: false };
+  const ts = Math.floor(ms / 1000);
+  if (ts < 1 || ts > 253402300799) return { ok: false };
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (ts <= nowSec) return { ok: false, past: true };
+  return { ok: true, empty: false, ts };
+}
 function hueFor(s) { let h=0; for(const ch of s||"") h=(h*31+ch.charCodeAt(0))%360; return h; }
 
 function Header({ T, L, title, sub, onBack, themePref, onThemeClick, onSettings }) {
@@ -551,22 +1038,22 @@ function Header({ T, L, title, sub, onBack, themePref, onThemeClick, onSettings 
       display:"flex", alignItems:"center", height:54, padding:"0 14px", gap:8,
       background:T.chromeBg, borderBottom:`1px solid ${T.hair}`, position:"sticky", top:0, zIndex:10,
     }}>
-      <button onClick={onBack || (() => window.history.back())} style={{
-        width:36,height:36,background:"transparent",border:0,color:T.ink3,cursor:"pointer",
+      <button onClick={onBack || (() => { try { if (TG && TG.close) { TG.close(); return; } } catch(e){} window.history.back(); })} style={{
+        width:36,height:36,flexShrink:0,background:"transparent",border:0,color:T.ink3,cursor:"pointer",
         display:"flex",alignItems:"center",justifyContent:"center",borderRadius:8,
       }}>
         {onBack ? <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M11.5 3.5L6 9l5.5 5.5"/></svg>
                 : <span style={{fontSize:20,lineHeight:1,fontWeight:300}}>✕</span>}
       </button>
-      <div style={{flex:1,textAlign:"center",fontSize:14.5,fontWeight:600,lineHeight:1.15,color:T.ink}}>
+      <div style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",textAlign:"center",fontSize:14.5,fontWeight:600,lineHeight:1.15,color:T.ink}}>
         {title}
-        {sub && <small style={{display:"block",fontSize:11,fontWeight:400,color:T.ink3,marginTop:1}}>{sub}</small>}
+        {sub && <small style={{display:"block",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",fontSize:11,fontWeight:400,color:T.ink3,marginTop:1}}>{sub}</small>}
       </div>
       <button onClick={onThemeClick} title={L.theme_label} style={{
-        width:32,height:36,background:"transparent",border:0,color:T.ink3,cursor:"pointer",fontSize:16,borderRadius:8,
+        width:32,height:36,flexShrink:0,background:"transparent",border:0,color:T.ink3,cursor:"pointer",fontSize:16,borderRadius:8,
       }}>{themePref==="light"?"☀":themePref==="dark"?"☾":"◐"}</button>
       <button onClick={onSettings || (()=>{window.location.hash="#/settings"})} title="⋯" style={{
-        width:32,height:36,background:"transparent",border:0,color:T.ink3,cursor:"pointer",fontSize:18,letterSpacing:1,borderRadius:8,
+        width:32,height:36,flexShrink:0,background:"transparent",border:0,color:T.ink3,cursor:"pointer",fontSize:18,letterSpacing:1,borderRadius:8,
       }}>⋯</button>
     </div>
   );
@@ -599,16 +1086,25 @@ function btn(T, kind) {
 }
 
 /* ─────────── Typed-confirm modal ─────────── */
-function TypedConfirm({ T, L, expected, description, onResolve }) {
+function TypedConfirm({ T, L, expected, description, initialTtl = 60, onResolve }) {
   const [val, setVal] = useState("");
-  const [ttl, setTtl] = useState(60);
+  const [ttl, setTtl] = useState(() => {
+    const n = Number(initialTtl);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 60;
+  });
   useEffect(() => {
     const id = setInterval(() => setTtl(x => Math.max(0, x-1)), 1000);
     return () => clearInterval(id);
   }, []);
   const ok = val===expected && ttl>0;
+  const onSubmit = (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (!ok) return;
+    closeModal();
+    onResolve(true);
+  };
   return (
-    <div style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
+    <form noValidate onSubmit={onSubmit} style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
       border:`1px solid ${T.border}`,borderRadius:16,padding:18,
       boxShadow:"0 -12px 40px rgba(0,0,0,0.45)",
       animation:"slidein 220ms cubic-bezier(0.32,0.72,0,1)"}}>
@@ -621,55 +1117,71 @@ function TypedConfirm({ T, L, expected, description, onResolve }) {
         width:"100%",background:T.card2,color:T.ink,border:`1px solid ${T.border}`,
         padding:"10px 12px",borderRadius:8,fontFamily:T.mono,fontSize:13,minHeight:44}}/>
       <div style={{display:"flex",gap:8,marginTop:14}}>
-        <button onClick={()=>{closeModal(); onResolve(false);}} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
-        <button disabled={!ok} onClick={()=>{closeModal(); onResolve(true);}} style={{...btn(T,"danger"),flex:1,opacity:ok?1:0.6,cursor:ok?"pointer":"not-allowed"}}>{L.ok}</button>
+        <button type="button" onClick={()=>{closeModal(); onResolve(false);}} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
+        <button type="submit" disabled={!ok} onClick={onSubmit} style={{...btn(T,"danger"),flex:1,opacity:ok?1:0.6,cursor:ok?"pointer":"not-allowed"}}>{L.ok}</button>
       </div>
-    </div>
+    </form>
   );
 }
-function typedConfirm(T, L, expected, description) {
-  return new Promise(res => openModal(<TypedConfirm T={T} L={L} expected={expected} description={description} onResolve={res}/>));
+function typedConfirm(T, L, expected, description, initialTtl = 60) {
+  return new Promise(res => {
+    let settled = false;
+    const finish = (v) => { if (!settled) { settled = true; res(Boolean(v)); } };
+    openModal(
+      <TypedConfirm T={T} L={L} expected={expected} description={description} initialTtl={initialTtl} onResolve={finish}/>,
+      () => finish(false)
+    );
+  });
 }
 
 /* ─────────── HOME ─────────── */
 function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [data, setData] = useState({status:null, clients:null, audit:[], err:null, loaded:false});
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => {
+    setData({status:null, clients:null, audit:[], err:null, loaded:false});
+    setReloadKey(k => k + 1);
+  };
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       let s = null, c = [], a = [];
       let firstErr = null;
       try { s = await rpc("system.status", {}); }
       catch(e) { if (!firstErr) firstErr = e; }
+      if (firstErr && isAuthError(firstErr)) {
+        if (!cancelled) setData({status:null, clients:null, audit:[], err:firstErr, loaded:true});
+        return;
+      }
       try { c = await rpc("client.list", {}); }
       catch(e) { if (!firstErr) firstErr = e; }
+      if (!s && firstErr) {
+        if (!cancelled) setData({status:null, clients:null, audit:[], err:firstErr, loaded:true});
+        return;
+      }
       try { a = await rpc("audit.tail", { limit:5 }); }
       catch(e) { /* not critical */ }
+      if (cancelled) return;
       window.CONTENT.clients = c;
       window.CONTENT.clientsActive = c.filter(x=>x.enabled&&x.online).length;
       window.CONTENT.clientsTotal = c.length;
       window.CONTENT.mode = s ? s.mode : "lite";
-      // If both system.status AND client.list failed with the same 401, treat as auth error
-      if (!s && (c==null || c.length===0) && firstErr && firstErr.code===401) {
-        setData(d => ({...d, err: firstErr, loaded:true}));
-      } else {
-        setData({status:s, clients:c, audit:a, err:null, loaded:true});
-      }
+      setData({status:s, clients:c, audit:a, err:null, loaded:true});
     })();
-  }, []);
-  if (data.err) return <ErrorPane T={T} L={L} error={data.err} themePref={themePref} onThemeClick={onThemeClick}/>;
+    return () => { cancelled = true; };
+  }, [reloadKey]);
+  if (data.err) return <LoadErrorView T={T} L={L} error={data.err} onRetry={reload} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!data.loaded) return <LoadingPane T={T} L={L} themePref={themePref} onThemeClick={onThemeClick}/>;
-  // Fallback: status may be null (RPC error) — show degraded home with what we have
-  const s = data.status || { mode: window.CONTENT.mode || "—", transport: "—", xui_active: false, xray_active: false, version: "—" };
+  const s = data.status || { mode: "—", transport: "—", xui_active: false, xray_active: false, version: "—" };
   const cs = data.clients || [];
   const isOn = s.xui_active && s.xray_active;
-  // «Онлайн» — это c.online (из 3X-UI), а не c.enabled: экран показывал
-  // «3 / 3 клиентов онлайн» при нуле подключённых (QA BUG-24).
+  // Online count is c.online from 3X-UI, not c.enabled.
   const enabled = cs.filter(c=>c.enabled).length;
   const online = cs.filter(c=>c.enabled && c.online).length;
 
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.appName||"goVLESS"} sub={`${s.mode||"lite"} · ${s.transport||"reality"}`}
+      <Header T={T} L={L} title={L.appName||"goVLESS"} sub={`${s.mode||"—"} · ${s.transport||"—"}`}
         themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"6px 16px 24px",display:"flex",flexDirection:"column",gap:12}}>
         {/* Hero card — matches L5_PastelMint / D2_MidnightSlate */}
@@ -683,7 +1195,7 @@ function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
             VPN <span style={{color:T.accent}}>{isOn?L.state_on:L.state_off}</span>.
           </h1>
           <div style={{fontSize:12.5,color:T.ink3}}>
-            {s.mode==="lite"?L.cf_tunnel:L.nginx_le} · {enabled} {L.clients_count}
+            {s.mode==="lite"?L.cf_tunnel:L.nginx_le} · {fmtRuCount(enabled, "клиент", "клиента", "клиентов", "client", "clients")}
           </div>
           <div style={{display:"flex",gap:18,marginTop:18,paddingTop:16,borderTop:`1px solid ${T.isDark?T.hair:"#e6efea"}`}}>
             <div style={{flex:1}}>
@@ -731,7 +1243,7 @@ function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
         ) : (
           <div style={{background:T.card,borderRadius:22,padding:"6px 0",boxShadow:T.shadow,border:T.isDark?`1px solid ${T.border}`:"none"}}>
             {cs.slice(0,5).map((c,i)=>(
-              <div key={c.uuid} onClick={()=>navigate("#/clients/"+c.uuid)} style={{
+              <div key={`${c.inbound_id||0}:${c.uuid}`} onClick={()=>navigate("#/clients/"+c.uuid+(c.inbound_id?("?inbound_id="+encodeURIComponent(c.inbound_id)):""))} style={{
                 display:"flex",alignItems:"center",gap:12,padding:"11px 18px",cursor:"pointer",
                 borderTop:i>0?`1px solid ${T.hair}`:"none",
               }}>
@@ -739,7 +1251,7 @@ function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{fontSize:14,fontWeight:600,color:T.ink,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</div>
                   <div style={{fontSize:11.5,color:T.ink3,marginTop:2,fontFamily:T.mono}}>
-                    {formatBytes(c.traffic_used)} · {c.expiry_ts?L.expiry_until+" "+formatTs(c.expiry_ts):"∞"}
+                    {formatBytes(c.traffic_used)} · {formatClientExpiry(c.expiry_ts, L, true)}
                   </div>
                 </div>
                 <div style={{width:8,height:8,borderRadius:"50%",
@@ -755,6 +1267,7 @@ function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
             {[
               ["Inbounds", "#/inbounds"],
+              [L.tls_title, "#/tls"],
               [L.site_template, "#/site"],
               [L.system, "#/system"],
               [L.panel_access, "#/panel"],
@@ -783,17 +1296,25 @@ function HomeScreen({ T, L, themePref, onThemeClick, navigate }) {
 /* ─────────── CLIENTS LIST ─────────── */
 function ClientsListScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [cs, setCs] = useState(null);
+  const [err, setErr] = useState(null);
   const [filter, setFilter] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => { setErr(null); setCs(null); setReloadKey(k => k + 1); };
   useEffect(() => {
-    rpc("client.list", {}).then(setCs).catch(e => { toast(L.err+e.message, "err"); setCs([]); });
-  }, []);
+    rpc("client.list", {}).then(setCs).catch(e => { setErr(e); });
+  }, [reloadKey]);
   useEffect(() => {
-    if (window.location.hash.indexOf("add=1") !== -1) openAddClient(T, L, navigate);
+    if (window.location.hash.indexOf("add=1") !== -1) {
+      try { window.history.replaceState(null, "", "#/clients"); } catch(e) {}
+      openAddClient(T, L, navigate);
+    }
   }, []);
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const f = (cs||[]).filter(c => !filter || c.name.toLowerCase().includes(filter.toLowerCase()));
+  const activeCount = cs ? cs.filter(c=>c.enabled).length : 0;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.clients} sub={cs?`${cs.length} ${L.count_active}`:""} onBack={()=>navigate("#/")}
+      <Header T={T} L={L} title={L.clients} sub={cs?fmtRuCount(activeCount, "активный", "активных", "активных", "active", "active"):""} onBack={()=>navigate("#/")}
         themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"6px 16px 80px",display:"flex",flexDirection:"column",gap:10}}>
         <input value={filter} onChange={e=>setFilter(e.target.value)} placeholder={L.search}
@@ -806,7 +1327,7 @@ function ClientsListScreen({ T, L, themePref, onThemeClick, navigate }) {
            : <EmptyState T={T} icon="🔍" title={L.no_results} sub={`${L.search_no_match.replace("{q}", filter)}`}/>) :
          <div style={{background:T.card,borderRadius:22,padding:"6px 0",boxShadow:T.shadow,border:T.isDark?`1px solid ${T.border}`:"none"}}>
            {f.map((c,i)=>(
-             <div key={c.uuid} onClick={()=>navigate("#/clients/"+c.uuid)} style={{
+             <div key={`${c.inbound_id||0}:${c.uuid}`} onClick={()=>navigate("#/clients/"+c.uuid+(c.inbound_id?("?inbound_id="+encodeURIComponent(c.inbound_id)):""))} style={{
                display:"flex",alignItems:"center",gap:12,padding:"11px 18px",cursor:"pointer",
                borderTop:i>0?`1px solid ${T.hair}`:"none",
              }}>
@@ -814,7 +1335,7 @@ function ClientsListScreen({ T, L, themePref, onThemeClick, navigate }) {
                <div style={{flex:1,minWidth:0}}>
                  <div style={{fontSize:14,fontWeight:600,color:T.ink}}>{c.name}</div>
                  <div style={{fontSize:11.5,color:T.ink3,marginTop:2,fontFamily:T.mono}}>
-                   {formatBytes(c.traffic_used)} · {c.expiry_ts?L.expiry_until+" "+formatTs(c.expiry_ts):"∞"}
+                   {formatBytes(c.traffic_used)} · {formatClientExpiry(c.expiry_ts, L, true)}
                  </div>
                </div>
                <div style={{width:8,height:8,borderRadius:"50%",
@@ -835,52 +1356,74 @@ function ClientsListScreen({ T, L, themePref, onThemeClick, navigate }) {
 }
 
 /* ─────────── CLIENT CARD ─────────── */
-function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
+function ClientCardScreen({ T, L, uuid, inboundId, themePref, onThemeClick, navigate }) {
   const [cl, setCl] = useState(null);
   const [err, setErr] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionBusyRef = useRef(false);
+  const qrBusyRef = useRef(false);
   useEffect(() => {
+    setErr(null);
     rpc("client.list", {})
       .then(list => {
-        const c = list.find(x=>x.uuid===uuid);
+        const c = (inboundId && list.find(x => x.uuid===uuid && String(x.inbound_id)===String(inboundId)))
+          || list.find(x=>x.uuid===uuid);
         if (!c) setErr(new Error(L.not_found)); else setCl(c);
       })
       .catch(setErr);
-  }, [uuid, reloadKey]);
+  }, [uuid, inboundId, reloadKey]);
   const reload = () => setReloadKey(k=>k+1);
-  const onCopy = async (txt) => {
-    haptic();
-    try { await navigator.clipboard.writeText(txt); toast(L.copied, "ok"); }
-    catch(e) { toast(L.err+e.message, "err"); }
-  };
+  const onCopy = (txt) => copyText(txt, L);
   const onShowQR = async (preferSub) => {
+    if (qrBusyRef.current) return;
+    qrBusyRef.current = true;
     haptic();
     try {
-      const r = await rpc("client.qr", {uuid, prefer_subscription:preferSub});
+      const qrParams = {uuid, prefer_subscription:preferSub};
+      if (cl && cl.inbound_id) qrParams.inbound_id = cl.inbound_id;
+      const r = await rpc("client.qr", qrParams);
       const showSubCopy = r.kind !== "subscription" && r.sub_url;
       openModal(<QRModal T={T} L={L} qr={r} onCopyLink={()=>onCopy(r.link)} onCopySub={showSubCopy?()=>onCopy(r.sub_url):null}/>);
     } catch(e) { toast(L.err+e.message, "err"); }
+    finally { qrBusyRef.current = false; }
   };
   const runIssuedConfirm = async (method, description, onOk) => {
-    try { await rpc(method, {uuid}); }
-    catch(e) {
-      if (!(e.code===412 && e.detail && e.detail.confirm)) { toast(L.err+e.message, "err"); return; }
-      const ok = await typedConfirm(T, L, e.detail.confirm, description);
-      if (!ok) { toast(L.cancelled, "warn"); return; }
-      try { await rpc(method, {uuid, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); onOk(); }
-      catch(ee) { toast(L.err+ee.message, "err"); }
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    try {
+      try { await rpc(method, {uuid}); }
+      catch(e) {
+        if (!(e.code===412 && e.detail && e.detail.confirm)) { toast(L.err+e.message, "err"); return; }
+        const ok = await typedConfirm(T, L, e.detail.confirm, description, e.detail.ttl);
+        if (!ok) { toast(L.cancelled, "warn"); return; }
+        try { await rpc(method, {uuid, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); onOk(); }
+        catch(ee) { toast(L.err+ee.message, "err"); }
+      }
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
     }
   };
   const onToggle = async () => {
-    const method = cl.enabled?"client.disable":"client.enable";
-    try { await rpc(method, {uuid}); toast(cl.enabled?L.disabled:L.enabled, "ok"); reload(); }
-    catch(e) {
-      if (e.code===412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.confirm_q);
-        if (!ok) { toast(L.cancelled, "warn"); return; }
-        try { await rpc(method, {uuid, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); toast(L.done, "ok"); reload(); }
-        catch(ee) { toast(L.err+ee.message, "err"); }
-      } else toast(L.err+e.message, "err");
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setActionBusy(true);
+    try {
+      const method = cl.enabled?"client.disable":"client.enable";
+      try { await rpc(method, {uuid}); toast(cl.enabled?L.disabled:L.enabled, "ok"); reload(); }
+      catch(e) {
+        if (e.code===412 && e.detail && e.detail.confirm) {
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.confirm_q, e.detail.ttl);
+          if (!ok) { toast(L.cancelled, "warn"); return; }
+          try { await rpc(method, {uuid, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); toast(L.done, "ok"); reload(); }
+          catch(ee) { toast(L.err+ee.message, "err"); }
+        } else toast(L.err+e.message, "err");
+      }
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
     }
   };
   const onDelete = async () => {
@@ -902,7 +1445,7 @@ function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
     });
   };
 
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/clients")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/clients")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!cl) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/clients")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const card = (children) => (
     <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:18,padding:14,marginBottom:12,boxShadow:T.shadow}}>
@@ -918,7 +1461,7 @@ function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
           <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:14}}>
             <Avatar T={T} name={cl.name} hue={hueFor(cl.name)} size={56}/>
             <div style={{flex:1,minWidth:0}}>
-              <div style={{fontSize:16,fontWeight:700,color:T.ink,letterSpacing:"-0.2px"}}>{cl.name}</div>
+              <div style={{fontSize:16,fontWeight:700,color:T.ink,letterSpacing:"-0.2px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{cl.name}</div>
               <div style={{marginTop:6}}>
                 <Pill T={T} kind={cl.enabled?"ok":"warn"}>
                   {cl.enabled?L.is_on:L.is_off}{cl.online?" · online":""}
@@ -932,7 +1475,7 @@ function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
               {formatBytes(cl.traffic_used)} {cl.traffic_limit?"/ "+formatBytes(cl.traffic_limit):"/ ∞"}
             </div>
             <div style={{color:T.ink3}}>{L.expires}</div>
-            <div style={{color:T.ink,fontFamily:T.mono,fontSize:12}}>{cl.expiry_ts?formatTs(cl.expiry_ts):L.never}</div>
+            <div style={{color:T.ink,fontFamily:T.mono,fontSize:12}}>{formatClientExpiry(cl.expiry_ts, L, false)}</div>
             <div style={{color:T.ink3}}>{L.uuid_label}</div>
             <div style={{color:T.ink,fontFamily:T.mono,fontSize:11,wordBreak:"break-all"}}>{cl.uuid}</div>
           </div>
@@ -943,7 +1486,7 @@ function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
           <div style={{display:"flex",gap:8,marginTop:8}}>
             <button onClick={()=>onCopy(cl.sub_url)} style={btn(T,"secondary")}>{L.copy}</button>
             <button onClick={()=>onShowQR(true)} style={btn(T,"secondary")}>{L.qr}</button>
-            <button onClick={onRotateSub} style={btn(T,"warn")}>{L.rotate}</button>
+            <button onClick={onRotateSub} disabled={actionBusy} style={{...btn(T,"warn"),opacity:actionBusy?0.6:1}}>{L.rotate}</button>
           </div>
         </>)}
         {cl.link && card(<>
@@ -957,14 +1500,14 @@ function ClientCardScreen({ T, L, uuid, themePref, onThemeClick, navigate }) {
         {card(<>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.actions}</h3>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-            <button onClick={onToggle} style={btn(T, cl.enabled?"warn":"ok")}>
+            <button onClick={onToggle} disabled={actionBusy} style={{...btn(T, cl.enabled?"warn":"ok"),opacity:actionBusy?0.6:1}}>
               {cl.enabled?L.btn_disable:L.btn_enable}
             </button>
             <button onClick={()=>openModal(<EditFieldModal T={T} L={L} kind="limit" client={cl} onSave={reload}/>)} style={btn(T,"secondary")}>{L.btn_limit}</button>
             <button onClick={()=>openModal(<EditFieldModal T={T} L={L} kind="expiry" client={cl} onSave={reload}/>)} style={btn(T,"secondary")}>{L.btn_expiry}</button>
-            <button onClick={onReset} style={btn(T,"warn")}>{L.btn_reset}</button>
+            <button onClick={onReset} disabled={actionBusy} style={{...btn(T,"warn"),opacity:actionBusy?0.6:1}}>{L.btn_reset}</button>
             <button onClick={()=>openModal(<EditFieldModal T={T} L={L} kind="name" client={cl} onSave={reload}/>)} style={btn(T,"secondary")}>{L.btn_rename}</button>
-            <button onClick={onDelete} style={btn(T,"danger")}>{L.btn_delete}</button>
+            <button onClick={onDelete} disabled={actionBusy} style={{...btn(T,"danger"),opacity:actionBusy?0.6:1}}>{L.btn_delete}</button>
           </div>
         </>)}
       </div>
@@ -982,7 +1525,7 @@ function QRModal({ T, L, qr, onCopyLink, onCopySub }) {
         {qr.kind==="subscription"?L.qr_sub:L.qr_vless}
       </h3>
       {qr.qr_svg ? (
-        <div style={{width:"min(78vw, 320px)",maxWidth:"100%",margin:"6px auto",
+        <div className="qr-svg" style={{width:"min(78vw, 320px)",maxWidth:"100%",margin:"6px auto",
           background:"#fff",borderRadius:10,padding:12,boxShadow:"0 2px 10px rgba(0,0,0,0.2)"}}
           dangerouslySetInnerHTML={{__html:qr.qr_svg}}/>
       ) : (
@@ -992,32 +1535,12 @@ function QRModal({ T, L, qr, onCopyLink, onCopySub }) {
           {qr.qr_text||L.qr_unavail}
         </pre>
       )}
-      <div style={{display:"flex",gap:8,marginTop:14}}>
-        <button onClick={onCopyLink} style={btn(T,"secondary")}>
+      <div style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:14}}>
+        <button type="button" onClick={onCopyLink} style={{...btn(T,"secondary"),flex:"1 1 120px"}}>
           {qr.kind==="subscription"?L.copy_sub:L.copy_key}
         </button>
-        {qr.kind!=="subscription" && onCopySub && <button onClick={onCopySub} style={btn(T,"secondary")}>{L.copy_sub}</button>}
-        <button onClick={closeModal} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
-      </div>
-    </div>
-  );
-}
-
-/* ─────────── Generic wrapped design canvas screen ─────────── */
-/* Mounts an existing design component (visual-only preview) */
-function DesignFrame({ T, L, name, title, component, themePref, onThemeClick, onBack, lang="ru", extraProps }) {
-  const Comp = window[component];
-  return (
-    <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={title||name} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>
-      <div style={{flex:1, overflow:"hidden", position:"relative"}}>
-        {Comp ? <Comp theme={T.id} lang={lang} {...(extraProps||{})}/> : (
-          <div style={{padding:24,textAlign:"center",color:T.ink3}}>
-            <div style={{fontSize:32,marginBottom:8}}>🚧</div>
-            <div>Экран «{name}» в разработке</div>
-            <div style={{fontSize:12,marginTop:6}}>Дизайн готов в /design/, RPC-wiring запланирован в Batch 3.</div>
-          </div>
-        )}
+        {qr.kind!=="subscription" && onCopySub && <button type="button" onClick={onCopySub} style={{...btn(T,"secondary"),flex:"1 1 120px"}}>{L.copy_sub}</button>}
+        <button type="button" onClick={closeModal} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
       </div>
     </div>
   );
@@ -1035,8 +1558,9 @@ function LoadingPane({ T, L, onBack, themePref, onThemeClick, embedded }) {
     </div>
   );
 }
-function ErrorPane({ T, L, error, onBack, themePref, onThemeClick }) {
+function ErrorPane({ T, L, error, onRetry, onBack, themePref, onThemeClick }) {
   const is401 = error && error.code===401;
+  const is403 = error && error.code===403;
   // Fatal auth dead-end (401/HMAC): don't strand the user in a Mini App with
   // no way out — close it after a short delay so they return to Telegram.
   useEffect(() => {
@@ -1044,22 +1568,34 @@ function ErrorPane({ T, L, error, onBack, themePref, onThemeClick }) {
     const t = setTimeout(() => { try { TG.close(); } catch(e){} }, 2500);
     return () => clearTimeout(t);
   }, [is401]);
+  const icon = is401 ? "🔒" : is403 ? "🚫" : "⚠";
+  const heading = is401 ? L.rpc_unavailable : is403 ? L.access_denied : L.err.trim();
+  const detail = is401 ? L.rpc_unavail_hint : is403 ? L.access_denied_hint : (error?.message || String(error));
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
       <Header T={T} L={L} title="goVLESS" onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,display:"flex",alignItems:"center",justifyContent:"center",padding:24,textAlign:"center"}}>
         <div>
-          <div style={{fontSize:32,marginBottom:8}}>{is401?"🔒":"⚠"}</div>
+          <div style={{fontSize:32,marginBottom:8}}>{icon}</div>
           <div style={{fontSize:15,fontWeight:600,color:T.ink,marginBottom:6}}>
-            {is401?L.rpc_unavailable:L.err.trim()}
+            {heading}
           </div>
-          <div style={{fontSize:13,color:T.ink3,lineHeight:1.45,maxWidth:280}}>
-            {is401?L.rpc_unavail_hint:(error?.message||String(error))}
+          <div style={{fontSize:13,color:T.ink3,lineHeight:1.45,maxWidth:280,margin:"0 auto"}}>
+            {detail}
           </div>
+          {!is401 && !is403 && onRetry && (
+            <button onClick={onRetry} style={{...btn(T,"ok"),marginTop:16,padding:"0 22px"}}>{L.retry_now}</button>
+          )}
         </div>
       </div>
     </div>
   );
+}
+function LoadErrorView({ T, L, error, onRetry, onBack, themePref, onThemeClick }) {
+  if (!isAuthError(error) && isTransientError(error)) {
+    return <ErrorTimeoutPane T={T} L={L} error={error} onRetry={onRetry} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>;
+  }
+  return <ErrorPane T={T} L={L} error={error} onRetry={onRetry} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>;
 }
 
 
@@ -1143,16 +1679,20 @@ function SystemScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const [audit, setAudit] = useState([]);
   const [err, setErr] = useState(null);
   const [loaded, setLoaded] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [restartBusy, setRestartBusy] = useState(false);
+  const restartBusyRef = useRef(false);
+  const reload = () => { setErr(null); setLoaded(false); setReloadKey(k => k + 1); };
   const load = async () => {
     let firstErr = null;
     try { setStatus(await rpc("system.status", {})); } catch(e){ firstErr=e; }
+    if (firstErr) { setErr(firstErr); setLoaded(true); return; }
     try { setTunnel(await rpc("tunnel.url_get", {})); } catch(e){}
     try { setAudit(await rpc("audit.tail", {limit:10})); } catch(e){}
-    if (firstErr && firstErr.code===401) setErr(firstErr);
     setLoaded(true);
   };
-  useEffect(() => { load(); }, []);
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  useEffect(() => { load(); }, [reloadKey]);
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!loaded) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const s = status || {};
   const row = (k, v) => (
@@ -1172,6 +1712,7 @@ function SystemScreenReal({ T, L, themePref, onThemeClick, navigate }) {
           {row(<>{dot(s.nginx_active)}nginx</>, s.nginx_active?"active":s.mode==="lite"?"inactive (Lite)":"inactive")}
           {row(L.mode, s.mode || "—")}
           {row(L.transport, s.transport || "—")}
+          {s.mode==="pro" && s.tls_version && row(L.tls_title, s.tls_version)}
         </div>
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.version}</h3>
@@ -1183,7 +1724,13 @@ function SystemScreenReal({ T, L, themePref, onThemeClick, navigate }) {
             <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.tunnel}</h3>
             <div style={{marginBottom:8}}>
               <Pill T={T} kind={tunnel.url?"ok":"warn"}>
-                {tunnel.source==="pro"?"Pro · nginx":tunnel.source==="quick"?"Lite · Cloudflare Quick":tunnel.source==="named"?"Lite · Named":L.not_active}
+                {tunnel.source==="pro"
+                  ? "Pro · nginx"
+                  : tunnel.source==="quick"
+                    ? `${s.mode==="pro"?"Pro":"Lite"} · Cloudflare Quick`
+                    : tunnel.source==="named"
+                      ? `${s.mode==="pro"?"Pro":"Lite"} · Named`
+                      : L.not_active}
               </Pill>
             </div>
             {tunnel.url && <div style={{fontSize:11,color:T.ink3,fontFamily:T.mono,wordBreak:"break-all"}}>
@@ -1198,28 +1745,41 @@ function SystemScreenReal({ T, L, themePref, onThemeClick, navigate }) {
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.actions}</h3>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:6}}>
             <button onClick={()=>navigate("#/repair")} style={btn(T,"secondary")}>↻ {L.repair}</button>
-            <button onClick={async ()=>{
-              try { await rpc("system.restart", {}); toast(L.restart_2s,"ok"); setTimeout(()=>{window.location.reload();}, 8000); }
-              catch(e) {
-                if (e.code===412 && e.detail && e.detail.confirm) {
-                  const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.restart_q);
-                  if (!ok) { toast(L.cancelled,"warn"); return; }
-                  try { await rpc("system.restart", {confirm:e.detail.confirm, confirm_token:e.detail.confirm_token});
-                        toast(L.restart_2s,"ok"); setTimeout(()=>{window.location.reload();}, 8000); }
-                  catch(ee) { toast(L.err+ee.message,"err"); }
-                } else toast(L.err+e.message,"err");
+            <button disabled={restartBusy} onClick={async ()=>{
+              if (restartBusyRef.current) return;
+              restartBusyRef.current = true;
+              setRestartBusy(true);
+              try {
+                try { await rpc("system.restart", {}); toast(L.restart_2s,"ok"); setTimeout(()=>{window.location.reload();}, 8000); }
+                catch(e) {
+                  if (e.code===412 && e.detail && e.detail.confirm) {
+                    const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.restart_q, e.detail.ttl);
+                    if (!ok) { toast(L.cancelled,"warn"); return; }
+                    try { await rpc("system.restart", {confirm:e.detail.confirm, confirm_token:e.detail.confirm_token});
+                          toast(L.restart_2s,"ok"); setTimeout(()=>{window.location.reload();}, 8000); }
+                    catch(ee) { toast(L.err+ee.message,"err"); }
+                  } else toast(L.err+e.message,"err");
+                }
+              } finally {
+                restartBusyRef.current = false;
+                setRestartBusy(false);
               }
-            }} style={btn(T,"warn")}>⟲ Restart all</button>
+            }} style={{...btn(T,"warn"),opacity:restartBusy?0.6:1}}>{L.restart_all}</button>
           </div>
         </div>
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.recent_actions}</h3>
           {audit.length===0 ? <div style={{color:T.ink3,fontSize:13,padding:"8px 0"}}>{L.audit_empty}</div> :
            audit.map((e,i)=>(
-             <div key={i} style={{display:"flex",gap:10,padding:"6px 0",fontSize:12,borderTop:i>0?`1px solid ${T.hair}`:"none"}}>
-               <span style={{color:T.ink3,fontFamily:T.mono,width:80}}>{formatTs(e.ts)||"—"}</span>
-               <span style={{color:T.accent2,flex:1}}>{e.action||"—"}</span>
-               <span style={{color:T.ink3,maxWidth:"50%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{e.target||""}</span>
+             <div key={i} style={{display:"flex",flexDirection:"column",gap:2,padding:"7px 0",fontSize:12,borderTop:i>0?`1px solid ${T.hair}`:"none"}}>
+               <div style={{display:"flex",justifyContent:"space-between",gap:8,fontFamily:T.mono,fontSize:11,color:T.ink3}}>
+                 <span>{formatTsDateTime(e.ts)||"—"}</span>
+                 {e.admin_tg != null && <span>tg={String(e.admin_tg)}</span>}
+               </div>
+               <div style={{display:"flex",gap:8,alignItems:"baseline"}}>
+                 <span style={{color:T.accent2,fontWeight:500}}>{e.action||"—"}</span>
+                 <span style={{color:T.ink3,flex:1,textAlign:"right",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{e.target||""}</span>
+               </div>
              </div>
            ))
           }
@@ -1235,23 +1795,27 @@ function AdminsScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const [err, setErr] = useState(null);
   const [val, setVal] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => { setErr(null); setIds(null); setReloadKey(k=>k+1); };
   useEffect(() => {
-    rpc("admin.list", {}).then(setIds).catch(e => { if (e.code===401) setErr(e); else { setIds([]); toast(L.err+e.message,"err"); } });
+    rpc("admin.list", {}).then(setIds).catch(e => { setErr(e); });
   }, [reloadKey]);
   const onInvite = async () => {
+    if (busyRef.current) return;
     const tgid = val.trim();
-    if (!/^\d{4,12}$/.test(tgid)) { toast(L.bad_tg_id,"err"); return; }
+    if (!/^[1-9]\d{0,18}$/.test(tgid)) { toast(L.bad_tg_id,"err"); return; }
+    busyRef.current = true;
     setBusy(true);
     try { await rpc("admin.invite", {tg_id: tgid}); toast(L.invited,"ok"); setVal(""); setReloadKey(k=>k+1); }
     catch(e) { toast(L.err+e.message,"err"); }
-    setBusy(false);
+    finally { busyRef.current = false; setBusy(false); }
   };
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!ids) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.admins} sub={`${ids.length} ${L.count_active}`} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <Header T={T} L={L} title={L.admins} sub={fmtRuCount(ids.length, "активный", "активных", "активных", "active", "active")} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.current_admins}</h3>
@@ -1286,31 +1850,43 @@ function InboundsScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const [list, setList] = useState(null);
   const [err, setErr] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const toggleBusyRef = useRef(false);
+  const reload = () => { setErr(null); setList(null); setReloadKey(k=>k+1); };
   useEffect(() => {
-    rpc("inbound.list", {}).then(setList).catch(e => { if (e.code===401) setErr(e); else { setList([]); toast(L.err+e.message,"err"); } });
+    rpc("inbound.list", {}).then(setList).catch(e => { setErr(e); });
   }, [reloadKey]);
   const onToggle = async (ib) => {
-    if (ib.enable) {
-      // Disable needs a server-issued DISABLE-INBOUND confirm token:
-      // first call returns 412 with the token + expected string, then retry with both.
-      try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:false}); toast(L.disabled,"ok"); setReloadKey(k=>k+1); return; }
-      catch(e) {
-        if (!(e.code===412 && e.detail && e.detail.confirm)) { toast(L.err+e.message,"err"); return; }
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.disable_inbound_fmt.replace("{id}", ib.id));
-        if (!ok) { toast(L.cancelled,"warn"); return; }
-        try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:false, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); toast(L.disabled,"ok"); setReloadKey(k=>k+1); }
-        catch(ee) { toast(L.err+ee.message,"err"); }
+    if (toggleBusyRef.current) return;
+    toggleBusyRef.current = true;
+    setToggleBusy(true);
+    try {
+      if (ib.enable) {
+        // Disable needs a server-issued DISABLE-INBOUND confirm token:
+        // first call returns 412 with the token + expected string, then retry with both.
+        try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:false}); toast(L.disabled,"ok"); setReloadKey(k=>k+1); return; }
+        catch(e) {
+          if (!(e.code===412 && e.detail && e.detail.confirm)) { toast(L.err+e.message,"err"); return; }
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.disable_inbound_fmt.replace("{id}", ib.id), e.detail.ttl);
+          if (!ok) { toast(L.cancelled,"warn"); return; }
+          try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:false, confirm:e.detail.confirm, confirm_token:e.detail.confirm_token}); toast(L.disabled,"ok"); setReloadKey(k=>k+1); }
+          catch(ee) { toast(L.err+ee.message,"err"); }
+        }
+      } else {
+        try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:true}); toast(L.enabled,"ok"); setReloadKey(k=>k+1); }
+        catch(e) { toast(L.err+e.message,"err"); }
       }
-    } else {
-      try { await rpc("inbound.toggle", {inbound_id:ib.id, enable:true}); toast(L.enabled,"ok"); setReloadKey(k=>k+1); }
-      catch(e) { toast(L.err+e.message,"err"); }
+    } finally {
+      toggleBusyRef.current = false;
+      setToggleBusy(false);
     }
   };
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!list) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  const activeIb = list.filter(ib=>ib.enable).length;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title="Inbounds" sub={`${list.length} ${L.count_active}`} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <Header T={T} L={L} title="Inbounds" sub={fmtRuCount(activeIb, "активный", "активных", "активных", "active", "active")} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
         {list.length===0 ? <div style={{textAlign:"center",color:T.ink3,padding:"32px 12px",fontSize:13}}>{L.no_inbounds}</div> :
          list.map(ib => (
@@ -1322,13 +1898,13 @@ function InboundsScreenReal({ T, L, themePref, onThemeClick, navigate }) {
              <div style={{display:"grid",gridTemplateColumns:"max-content 1fr",gap:"6px 14px",fontSize:13,marginBottom:10}}>
                <div style={{color:T.ink3}}>{L.port}</div><div style={{color:T.ink,fontFamily:T.mono,fontSize:12,textAlign:"right"}}>{ib.port}</div>
                <div style={{color:T.ink3}}>{L.protocol}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.protocol}</div>
-               <div style={{color:T.ink3}}>Network</div><div style={{color:T.ink,textAlign:"right"}}>{ib.network || "—"}</div>
-               <div style={{color:T.ink3}}>Security</div><div style={{color:T.ink,textAlign:"right"}}>{ib.security || "—"}</div>
+               <div style={{color:T.ink3}}>{L.network}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.network || "—"}</div>
+               <div style={{color:T.ink3}}>{L.security}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.security || "—"}</div>
                <div style={{color:T.ink3}}>{L.clients}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.client_count}</div>
              </div>
              <div style={{display:"flex",gap:8}}>
                <button onClick={()=>navigate("#/inbounds/"+ib.id)} style={{...btn(T,"secondary"),flex:1}}>{L.more}</button>
-               <button onClick={()=>onToggle(ib)} style={{...btn(T, ib.enable?"warn":"ok"),flex:1}}>
+               <button disabled={toggleBusy} onClick={()=>onToggle(ib)} style={{...btn(T, ib.enable?"warn":"ok"),flex:1,opacity:toggleBusy?0.6:1}}>
                  {ib.enable?L.btn_disable:L.btn_enable}
                </button>
              </div>
@@ -1340,48 +1916,65 @@ function InboundsScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   );
 }
 
-/* ─────────── BACKUP (info-only — no backup RPC yet) ─────────── */
+/* ─────────── BACKUP ─────────── */
 function BackupScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const [list, setList] = useState(null);
   const [err, setErr] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [busyOp, setBusyOp] = useState(null); // "create" | "restore" | null
+  const busy = busyOp !== null;
+  const busyRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => { setErr(null); setList(null); setReloadKey(k=>k+1); };
   useEffect(() => {
     rpc("backup.list", {})
       .then(r => setList(r.backups || []))
-      .catch(e => { if (e.code===401) setErr(e); else { setList([]); toast(L.err+e.message,"err"); } });
+      .catch(e => { setErr(e); });
   }, [reloadKey]);
   const onCreate = async () => {
-    setBusy(true);
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyOp("create");
     try {
       const r = await rpc("backup.create", {});
       toast(`${L.created_fmt.replace("{n}", r.name).replace("{s}", formatBytes(r.size))}`, "ok");
       setReloadKey(k=>k+1);
     } catch(e) { toast(L.err+e.message,"err"); }
-    setBusy(false);
-  };
-  const onRestore = async (bk) => {
-    try { await rpc("backup.restore", {path: bk.path}); toast(L.restored,"ok"); }
-    catch(e) {
-      if (e.code===412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || `${L.confirm_restore_fmt.replace("{n}", bk.name)}`);
-        if (!ok) { toast(L.cancelled,"warn"); return; }
-        try { const r = await rpc("backup.restore", {path: bk.path, confirm: e.detail.confirm, confirm_token: e.detail.confirm_token});
-              toast(L.restored,"ok");
-              // After restore — recommend reload
-              setTimeout(()=>{ if(confirm(L.backup_done_q)) window.location.reload(); }, 800); }
-        catch(ee) { toast(L.err+ee.message,"err"); }
-      } else toast(L.err+e.message,"err");
+    finally {
+      busyRef.current = false;
+      setBusyOp(null);
     }
   };
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  const onRestore = async (bk) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyOp("restore");
+    try {
+      try { await rpc("backup.restore", {path: bk.path}); toast(L.restored,"ok"); }
+      catch(e) {
+        if (e.code===412 && e.detail && e.detail.confirm) {
+          const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || `${L.confirm_restore_fmt.replace("{n}", bk.name)}`, e.detail.ttl);
+          if (!ok) { toast(L.cancelled,"warn"); return; }
+          try {
+            await rpc("backup.restore", {path: bk.path, confirm: e.detail.confirm, confirm_token: e.detail.confirm_token});
+            toast(L.restored,"ok");
+            // After restore — recommend reload via Telegram WebApp confirm API
+            setTimeout(async ()=>{ if (await askConfirm(L.backup_done_q)) window.location.reload(); }, 1500);
+          } catch(ee) { toast(L.err+ee.message,"err"); }
+        } else toast(L.err+e.message,"err");
+      }
+    } finally {
+      busyRef.current = false;
+      setBusyOp(null);
+    }
+  };
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (list===null) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.backups} sub={`${list.length} ${L.files_count}`} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <Header T={T} L={L} title={L.backups} sub={fmtRuCount(list.length, "файл", "файла", "файлов", "file", "files")} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
         <button onClick={onCreate} disabled={busy} style={{...btn(T,"ok"),width:"100%",marginBottom:12,opacity:busy?0.6:1}}>
-          {busy?L.creating_backup:L.btn_create_backup}
+          {busyOp==="create"?L.creating_backup:L.btn_create_backup}
         </button>
         {list.length===0 ? (
           <EmptyState T={T} icon="📦" title={L.no_backups}
@@ -1397,7 +1990,7 @@ function BackupScreenReal({ T, L, themePref, onThemeClick, navigate }) {
                 <div style={{fontSize:11,color:T.ink3,fontFamily:T.mono,marginBottom:8}}>
                   {new Date(bk.ts*1000).toLocaleString(L.time_locale)}
                 </div>
-                <button onClick={()=>onRestore(bk)} style={{...btn(T,"warn"),width:"100%",fontSize:13}}>
+                <button disabled={busy} onClick={()=>onRestore(bk)} style={{...btn(T,"warn"),width:"100%",fontSize:13,opacity:busy?0.6:1}}>
                   ↻ {L.restore_btn}
                 </button>
               </div>
@@ -1411,23 +2004,34 @@ function BackupScreenReal({ T, L, themePref, onThemeClick, navigate }) {
 
 
 
-/* ─────────── REPAIR (Etap 2) ─────────── */
+/* ─────────── REPAIR ─────────── */
 function RepairScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [err, setErr] = useState(null);
   const [lastResult, setLastResult] = useState(null);
+  const onBack = () => goBackOrHome(navigate);
   const onRun = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await rpc("repair.run", {});
       setLastResult(r);
       if (r.ok) toast(L.restore_done, "ok");
       else toast(L.repair_warn, "warn");
-    } catch(e) { toast(L.err+e.message,"err"); }
-    setBusy(false);
+    } catch(e) {
+      if (isAuthError(e)) setErr(e);
+      else toast(L.err+e.message,"err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
+  if (err) return <LoadErrorView T={T} L={L} error={err} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.repair} onBack={()=>navigate("#/system")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <Header T={T} L={L} title={L.repair} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>{L.what_will_happen}</h3>
@@ -1448,8 +2052,8 @@ function RepairScreen({ T, L, themePref, onThemeClick, navigate }) {
                 {lastResult.ok?L.success:L.with_warnings}
               </Pill>
             </div>
-            {lastResult.stdout && <pre style={{fontFamily:T.mono,fontSize:10,color:T.ink2,background:T.bg,padding:8,borderRadius:6,overflow:"auto",maxHeight:200,margin:0,whiteSpace:"pre-wrap"}}>{lastResult.stdout}</pre>}
-            {lastResult.stderr && <pre style={{fontFamily:T.mono,fontSize:10,color:T.danger,background:T.bg,padding:8,borderRadius:6,overflow:"auto",maxHeight:120,margin:"8px 0 0",whiteSpace:"pre-wrap"}}>{lastResult.stderr}</pre>}
+            {lastResult.stdout && <pre style={{fontFamily:T.mono,fontSize:10,color:T.ink2,background:T.bg,padding:8,borderRadius:6,overflow:"auto",maxHeight:200,margin:0,whiteSpace:"pre-wrap"}}>{stripAnsi(lastResult.stdout)}</pre>}
+            {lastResult.stderr && <pre style={{fontFamily:T.mono,fontSize:10,color:T.danger,background:T.bg,padding:8,borderRadius:6,overflow:"auto",maxHeight:120,margin:"8px 0 0",whiteSpace:"pre-wrap"}}>{stripAnsi(lastResult.stderr)}</pre>}
           </div>
         )}
       </div>
@@ -1460,7 +2064,14 @@ function RepairScreen({ T, L, themePref, onThemeClick, navigate }) {
 /* ─────────── ABOUT ─────────── */
 function AboutScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const [s, setS] = useState(null);
-  useEffect(() => { rpc("system.status",{}).then(setS).catch(()=>setS({version:"—"})); }, []);
+  const [err, setErr] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => { setErr(null); setS(null); setReloadKey(k=>k+1); };
+  useEffect(() => {
+    rpc("system.status",{}).then(setS).catch(e => { setErr(e); });
+  }, [reloadKey]);
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (!s) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const row = (k, v) => (
     <div style={{display:"flex",justifyContent:"space-between",padding:"8px 0",fontSize:13,borderBottom:`1px solid ${T.hair}`}}>
       <span style={{color:T.ink3}}>{k}</span>
@@ -1506,12 +2117,33 @@ function AboutScreenReal({ T, L, themePref, onThemeClick, navigate }) {
 function DisclaimerScreenReal({ T, L, themePref, onThemeClick, navigate }) {
   const lsKey = "gov_" + USER_ID + "_disclaimer_accepted_v1";
   const [accepted, setAccepted] = useState(() => { try { return localStorage.getItem(lsKey)==="1"; } catch(e){return false;} });
+  const [declined, setDeclined] = useState(false);
   const onAccept = () => {
     try { localStorage.setItem(lsKey, "1"); } catch(e){}
     setAccepted(true);
+    setDeclined(false);
     toast(L.accepted, "ok");
     setTimeout(()=>navigate("#/"), 400);
   };
+  const onDecline = () => {
+    try { if (TG && TG.close) { TG.close(); } } catch(e) {}
+    setDeclined(true);
+  };
+  if (declined) {
+    return (
+      <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
+        <Header T={T} L={L} title={L.tos} themePref={themePref} onThemeClick={onThemeClick}/>
+        <div style={{flex:1,display:"flex",alignItems:"center",justifyContent:"center",padding:24,textAlign:"center"}}>
+          <div style={{maxWidth:300}}>
+            <div style={{fontSize:32,marginBottom:10}}>🚫</div>
+            <div style={{fontSize:16,fontWeight:700,color:T.ink,marginBottom:8}}>{L.terms_declined_title}</div>
+            <div style={{fontSize:13,color:T.ink3,lineHeight:1.5,marginBottom:18}}>{L.decline_close}</div>
+            <button onClick={()=>setDeclined(false)} style={{...btn(T,"secondary"),padding:"0 20px"}}>{L.review_terms}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
       <Header T={T} L={L} title={L.tos} sub={L.read_first} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
@@ -1541,7 +2173,7 @@ function DisclaimerScreenReal({ T, L, themePref, onThemeClick, navigate }) {
           <button onClick={()=>navigate("#/")} style={{...btn(T,"secondary"),flex:1}}>{L.already_acc}</button>
         ) : (
           <>
-            <button onClick={()=>navigate("#/")} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.btn_decline}</button>
+            <button onClick={onDecline} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.btn_decline}</button>
             <button onClick={onAccept} style={{...btn(T,"ok"),flex:1}}>{L.btn_accept}</button>
           </>
         )}
@@ -1557,26 +2189,58 @@ function DisclaimerScreenReal({ T, L, themePref, onThemeClick, navigate }) {
 function AddClientSheet({ T, L, onDone }) {
   const [name, setName] = useState("");
   const [limitGB, setLimitGB] = useState("");
+  const [limitBadInput, setLimitBadInput] = useState(false);
   const [expiry, setExpiry] = useState("");
+  const [expiryBadInput, setExpiryBadInput] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const limitRef = useRef(null);
+  const expiryRef = useRef(null);
   const submit = async () => {
+    if (busyRef.current) return;
     const nm = name.trim();
-    if (!nm || !/^[A-Za-z0-9_.\-]{1,32}$/.test(nm)) { toast(L.name_rules32, "err"); return; }
+    if (!nm || !/^[A-Za-z0-9_.\-@+]{1,32}$/.test(nm)) { toast(L.name_rules32, "err"); return; }
+    const hasLimitBad = (limitRef.current && limitRef.current.validity)
+      ? Boolean(limitRef.current.validity.badInput)
+      : limitBadInput;
+    if (hasLimitBad) {
+      toast(L.err + L.bad_limit_gb, "err"); return;
+    }
+    const lim = parseLimitGbInput(limitGB);
+    if (!lim.ok) { toast(L.err + L.bad_limit_gb, "err"); return; }
+    const hasExpiryBad = (expiryRef.current && expiryRef.current.validity)
+      ? Boolean(expiryRef.current.validity.badInput)
+      : expiryBadInput;
+    if (hasExpiryBad) {
+      toast(L.err + L.bad_expiry_date, "err"); return;
+    }
+    const exp = parseExpiryDateInput(expiry);
+    if (!exp.ok) { toast(L.err + (exp.past ? L.past_expiry_date : L.bad_expiry_date), "err"); return; }
+    busyRef.current = true;
     setBusy(true);
     try {
       const params = { name: nm };
-      const gb = parseFloat(limitGB.replace(",","."));
-      if (!isNaN(gb) && gb > 0) params.traffic_limit = Math.floor(gb * 1024 * 1024 * 1024);
-      if (expiry) params.expiry_ts = Math.floor(new Date(expiry).getTime()/1000);
+      if (!lim.empty && lim.bytes > 0) {
+        params.traffic_limit = lim.bytes;
+        params.traffic_unit = "bytes";
+      }
+      if (!exp.empty) params.expiry_ts = exp.ts;
       const r = await rpc("client.add", params);
       closeModal();
       toast(L.client_created, "ok");
       if (r && r.uuid) onDone(r.uuid);
     } catch(e) { toast(L.err + e.message, "err"); }
-    setBusy(false);
+    finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const onSubmit = (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    return submit();
   };
   return (
-    <div style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
+    <form noValidate onSubmit={onSubmit} style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
       border:`1px solid ${T.border}`,borderRadius:16,padding:18,
       boxShadow:"0 -12px 40px rgba(0,0,0,0.45)",
       animation:"slidein 220ms cubic-bezier(0.32,0.72,0,1)"}}>
@@ -1586,21 +2250,21 @@ function AddClientSheet({ T, L, onDone }) {
         style={{width:"100%",background:T.card2,color:T.ink,border:`1px solid ${T.border}`,
           padding:"10px 12px",borderRadius:8,fontFamily:T.mono,fontSize:13,minHeight:44}}/>
       <label style={{display:"block",fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>{L.limit_gb}</label>
-      <input value={limitGB} onChange={e=>setLimitGB(e.target.value)} type="number" min="0" step="0.1" placeholder="0"
+      <input ref={limitRef} value={limitGB} onChange={e=>{ setLimitGB(e.target.value); setLimitBadInput(Boolean(e.target.validity && e.target.validity.badInput)); }} type="number" min="0" step="any" placeholder="0"
         style={{width:"100%",background:T.card2,color:T.ink,border:`1px solid ${T.border}`,
           padding:"10px 12px",borderRadius:8,fontFamily:T.mono,fontSize:13,minHeight:44}}/>
       <label style={{display:"block",fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>{L.expiry_opt}</label>
-      <input value={expiry} onChange={e=>setExpiry(e.target.value)} type="date"
+      <input ref={expiryRef} value={expiry} onChange={e=>{ setExpiry(e.target.value); setExpiryBadInput(Boolean(e.target.validity && e.target.validity.badInput)); }} type="date"
         style={{width:"100%",background:T.card2,color:T.ink,border:`1px solid ${T.border}`,
           padding:"10px 12px",borderRadius:8,fontFamily:T.font,fontSize:13,minHeight:44}}/>
       <div style={{display:"flex",gap:8,marginTop:14}}>
-        <button onClick={closeModal} disabled={busy}
+        <button type="button" onClick={closeModal} disabled={busy}
           style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
-        <button onClick={submit} disabled={busy} style={{...btn(T,"ok"),flex:1,opacity:busy?0.6:1}}>
+        <button type="submit" onClick={onSubmit} disabled={busy} style={{...btn(T,"ok"),flex:1,opacity:busy?0.6:1}}>
           {busy?L.creating:L.btn_create}
         </button>
       </div>
-    </div>
+    </form>
   );
 }
 function openAddClient(T, L, navigate) {
@@ -1611,7 +2275,7 @@ function openAddClient(T, L, navigate) {
   }}/>);
 }
 
-/* ─────────── EditField modal (rename/limit/expiry) (Etap 1) ─────────── */
+/* ─────────── EditField modal (rename/limit/expiry) ─────────── */
 function EditFieldModal({ T, L, kind, client, onSave }) {
   let initial = "";
   let label = "";
@@ -1620,26 +2284,41 @@ function EditFieldModal({ T, L, kind, client, onSave }) {
   if (kind === "name") {
     initial = client.name; label = L.name; placeholder = L.client_name;
   } else if (kind === "limit") {
-    initial = client.traffic_limit ? (client.traffic_limit / 1024 / 1024 / 1024).toFixed(2).replace(".00","") : "";
+    initial = formatLimitGbPrefill(client.traffic_limit);
     label = L.limit_gb2; inputType = "number"; placeholder = "0";
   } else if (kind === "expiry") {
-    initial = client.expiry_ts ? new Date(client.expiry_ts*1000).toISOString().slice(0,10) : "";
+    initial = (client.expiry_ts && client.expiry_ts > 0) ? (formatTs(client.expiry_ts) || "") : "";
     label = L.expiry_empty; inputType = "date";
   }
+  const hasRelativeExpiry = kind === "expiry" && typeof client.expiry_ts === "number" && client.expiry_ts < 0;
   const [val, setVal] = useState(initial);
+  const [badInput, setBadInput] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const inputRef = useRef(null);
   const submit = async () => {
+    if (busyRef.current) return;
+    const hasBadInput = (inputRef.current && inputRef.current.validity)
+      ? Boolean(inputRef.current.validity.badInput)
+      : badInput;
+    busyRef.current = true;
     setBusy(true);
     const fields = {};
     try {
       if (kind === "name") {
-        if (!val.trim() || !/^[A-Za-z0-9_.\-]{1,32}$/.test(val.trim())) { toast(L.name_rules,"err"); setBusy(false); return; }
+        if (!val.trim() || !/^[A-Za-z0-9_.\-@+]{1,32}$/.test(val.trim())) { toast(L.name_rules,"err"); return; }
         fields.name = val.trim();
       } else if (kind === "limit") {
-        const gb = parseFloat((val||"").toString().replace(",","."));
-        fields.traffic_limit = (!isNaN(gb) && gb > 0) ? Math.floor(gb * 1024 * 1024 * 1024) : 0;
+        if (hasBadInput) { toast(L.err + L.bad_limit_gb, "err"); return; }
+        const lim = parseLimitGbInput(val);
+        if (!lim.ok) { toast(L.err + L.bad_limit_gb, "err"); return; }
+        fields.traffic_limit = lim.bytes;
+        fields.traffic_unit = "bytes";
       } else if (kind === "expiry") {
-        fields.expiry_ts = val ? Math.floor(new Date(val).getTime()/1000) : 0;
+        if (hasBadInput) { toast(L.err + L.bad_expiry_date, "err"); return; }
+        const exp = parseExpiryDateInput(val);
+        if (!exp.ok) { toast(L.err + (exp.past ? L.past_expiry_date : L.bad_expiry_date), "err"); return; }
+        fields.expiry_ts = exp.ts;
       }
       await rpc("client.update", {uuid: client.uuid, fields});
       closeModal();
@@ -1647,8 +2326,8 @@ function EditFieldModal({ T, L, kind, client, onSave }) {
       onSave();
     } catch(e) {
       if (e.code === 412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_big);
-        if (!ok) { toast(L.cancelled, "warn"); setBusy(false); return; }
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_big, e.detail.ttl);
+        if (!ok) { toast(L.cancelled, "warn"); return; }
         try {
           await rpc("client.update", {uuid: client.uuid, fields: fields,
             confirm: e.detail.confirm, confirm_token: e.detail.confirm_token});
@@ -1657,37 +2336,53 @@ function EditFieldModal({ T, L, kind, client, onSave }) {
           onSave();
         } catch(ee) { toast(L.err + ee.message, "err"); }
       } else toast(L.err + e.message, "err");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
+  };
+  const onSubmit = (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    return submit();
   };
   return (
-    <div style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
+    <form noValidate onSubmit={onSubmit} style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,
       border:`1px solid ${T.border}`,borderRadius:16,padding:18,
       boxShadow:"0 -12px 40px rgba(0,0,0,0.45)",
       animation:"slidein 220ms cubic-bezier(0.32,0.72,0,1)"}}>
       <h3 style={{fontSize:16,margin:"0 0 8px",color:T.ink}}>
         {kind==="name"?L.btn_rename:kind==="limit"?L.btn_limit:L.expiry} · {client.name}
       </h3>
+      {hasRelativeExpiry && (
+        <div style={{background:T.warnSoft,border:`1px solid ${T.warn}`,borderRadius:10,padding:"9px 11px",margin:"8px 0 10px",fontSize:12,color:T.ink,lineHeight:1.45}}>
+          {L.rel_expiry_warn_fmt.replace("{v}", formatClientExpiry(client.expiry_ts, L, false))}
+        </div>
+      )}
       <label style={{display:"block",fontSize:12,color:T.ink3,margin:"8px 0 4px"}}>{label}</label>
-      <input value={val} onChange={e=>setVal(e.target.value)} autoFocus type={inputType} placeholder={placeholder}
+      <input ref={inputRef} value={val} onChange={e=>{ setVal(e.target.value); setBadInput(Boolean(e.target.validity && e.target.validity.badInput)); }} autoFocus type={inputType}
+        min={inputType==="number" ? "0" : undefined}
+        step={inputType==="number" ? "any" : undefined}
+        placeholder={placeholder}
         style={{width:"100%",background:T.card2,color:T.ink,border:`1px solid ${T.border}`,
           padding:"10px 12px",borderRadius:8,fontFamily:inputType==="number"||inputType==="date"?T.font:T.mono,
           fontSize:13,minHeight:44}}/>
       <div style={{display:"flex",gap:8,marginTop:14}}>
-        <button onClick={closeModal} disabled={busy}
+        <button type="button" onClick={closeModal} disabled={busy}
           style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
-        <button onClick={submit} disabled={busy} style={{...btn(T,"ok"),flex:1,opacity:busy?0.6:1}}>
+        <button type="submit" onClick={onSubmit} disabled={busy} style={{...btn(T,"ok"),flex:1,opacity:busy?0.6:1}}>
           {busy?L.saving:L.btn_save}
         </button>
       </div>
-    </div>
+    </form>
   );
 }
 
-/* ─────────── InboundDetail (Etap 1) ─────────── */
+/* ─────────── InboundDetail ─────────── */
 function InboundDetailScreen({ T, L, id, themePref, onThemeClick, navigate }) {
   const [ib, setIb] = useState(null);
   const [err, setErr] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const reload = () => { setErr(null); setIb(null); setReloadKey(k=>k+1); };
   useEffect(() => {
     rpc("inbound.list", {})
       .then(list => {
@@ -1696,10 +2391,11 @@ function InboundDetailScreen({ T, L, id, themePref, onThemeClick, navigate }) {
         else setIb(found);
       })
       .catch(setErr);
-  }, [id]);
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/inbounds")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  }, [id, reloadKey]);
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/inbounds")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!ib) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/inbounds")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const reality = ib.stream && ib.stream.realitySettings;
+  const maskHost = reality && reality.dest ? String(reality.dest).replace(/:\d+$/, "") : "";
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
       <Header T={T} L={L} title={`Inbound #${ib.id}`} sub={ib.remark||""} onBack={()=>navigate("#/inbounds")}
@@ -1713,30 +2409,29 @@ function InboundDetailScreen({ T, L, id, themePref, onThemeClick, navigate }) {
           <div style={{display:"grid",gridTemplateColumns:"max-content 1fr",gap:"6px 14px",fontSize:13}}>
             <div style={{color:T.ink3}}>{L.port}</div><div style={{color:T.ink,fontFamily:T.mono,fontSize:12,textAlign:"right"}}>{ib.port}</div>
             <div style={{color:T.ink3}}>{L.protocol}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.protocol}</div>
-            <div style={{color:T.ink3}}>Network</div><div style={{color:T.ink,textAlign:"right"}}>{ib.network || "—"}</div>
-            <div style={{color:T.ink3}}>Security</div><div style={{color:T.ink,textAlign:"right"}}>{ib.security || "—"}</div>
+            <div style={{color:T.ink3}}>{L.network}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.network || "—"}</div>
+            <div style={{color:T.ink3}}>{L.security}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.security || "—"}</div>
             <div style={{color:T.ink3}}>{L.clients}</div><div style={{color:T.ink,textAlign:"right"}}>{ib.client_count}</div>
           </div>
         </div>
         {reality && (
           <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
             <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>Reality</h3>
-            <div style={{fontSize:12,color:T.ink3,marginBottom:4}}>Public key</div>
-            <div onClick={()=>{navigator.clipboard.writeText(reality.publicKey||"").then(()=>toast(L.copied,"ok"))}}
+            <div style={{fontSize:12,color:T.ink3,marginBottom:4}}>{L.public_key}</div>
+            <div onClick={()=>copyText(reality.publicKey||"", L)}
               style={linkBlock(T)}>{reality.publicKey||"—"}</div>
-            {/* Приватный ключ Reality здесь больше не показывается: он нужен
-                только самому xray, а утечка позволяет выдать себя за сервер. */}
-            <div style={{fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>SNI · dest</div>
+            {/* Reality private key is intentionally omitted on the client side. */}
+            <div style={{fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>{L.sni_dest}</div>
             <div style={linkBlock(T)}>{(reality.serverNames||[]).join(", ")||"—"} · {reality.dest||"—"}</div>
             {reality.shortIds && reality.shortIds.length>0 && <>
-              <div style={{fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>Short IDs</div>
+              <div style={{fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>{L.short_ids}</div>
               {reality.shortIds.map((s,i)=>(
-                <div key={i} style={{...linkBlock(T),margin:"4px 0"}}>{s||"(empty)"}</div>
+                <div key={i} style={{...linkBlock(T),margin:"4px 0"}}>{s||L.empty_val}</div>
               ))}
             </>}
-            {reality.dest && <>
+            {maskHost && <>
               <div style={{fontSize:12,color:T.ink3,margin:"12px 0 4px"}}>{L.mask_domain}</div>
-              <div style={linkBlock(T)}>{reality.dest}</div>
+              <div style={linkBlock(T)}>{maskHost}</div>
             </>}
           </div>
         )}
@@ -1745,29 +2440,35 @@ function InboundDetailScreen({ T, L, id, themePref, onThemeClick, navigate }) {
   );
 }
 
-/* ─────────── ErrorTimeout pane (Etap 1) ─────────── */
-function ErrorTimeoutPane({ T, L, onRetry, onBack, themePref, onThemeClick }) {
+/* ─────────── ErrorTimeout pane ─────────── */
+function ErrorTimeoutPane({ T, L, error, onRetry, onBack, themePref, onThemeClick }) {
   const [secs, setSecs] = useState(5);
+  const retryRef = useRef(onRetry);
+  retryRef.current = onRetry;
   useEffect(() => {
     const id = setInterval(() => {
-      setSecs(s => {
-        if (s <= 1) { onRetry && onRetry(); return 5; }
-        return s - 1;
-      });
+      setSecs(s => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => clearInterval(id);
   }, []);
+  useEffect(() => {
+    if (secs === 0) {
+      setSecs(5);
+      if (retryRef.current) retryRef.current();
+    }
+  }, [secs]);
+  const is429 = error && error.code === 429;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
       <Header T={T} L={L} title="goVLESS" onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,display:"flex",alignItems:"center",justifyContent:"center",padding:24,textAlign:"center"}}>
         <div>
           <div style={{fontSize:32,marginBottom:8}}>⏱</div>
-          <div style={{fontSize:15,fontWeight:600,color:T.ink,marginBottom:6}}>{L.server_down}</div>
+          <div style={{fontSize:15,fontWeight:600,color:T.ink,marginBottom:6}}>{is429 ? L.rate_limited : L.server_down}</div>
           <div style={{fontSize:13,color:T.ink3,lineHeight:1.45,marginBottom:18,maxWidth:280}}>
-            Повторная попытка через {secs}s
+            {L.retry_in} {secs}s
           </div>
-          <button onClick={onRetry} style={{...btn(T,"ok"),padding:"0 24px"}}>{L.retry_now}</button>
+          {onRetry && <button onClick={onRetry} style={{...btn(T,"ok"),padding:"0 24px"}}>{L.retry_now}</button>}
         </div>
       </div>
     </div>
@@ -1810,29 +2511,43 @@ function EmptyState({ T, icon = "👥", title, sub, actionLabel, onAction }) {
 
 
 
-/* ─────────── NOTIFICATIONS (Etap 3) ─────────── */
+/* ─────────── NOTIFICATIONS ─────────── */
 function NotificationsScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [prefs, setPrefs] = useState(null);
-  // Список событий приходит от демона: раньше экран показывал тумблеры, которых
-  // сервер не знает (traffic_limit_reached), и они молча ничего не делали.
   const [events, setEvents] = useState([]);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const busyRef = useRef(false);
+  const reload = () => { setErr(null); setPrefs(null); setReloadKey(k=>k+1); };
   useEffect(() => {
     rpc("notifications.get", {}).then(r => { setPrefs(r.prefs || {}); setEvents(r.events || Object.keys(r.prefs || {})); })
-      .catch(e => { if (e.code===401) setErr(e); else { setPrefs({}); setEvents([]); toast(L.err+e.message,"err"); } });
-  }, []);
+      .catch(e => { setErr(e); });
+  }, [reloadKey]);
   const toggle = async (k) => {
-    if (!prefs) return;
-    const next = {...prefs, [k]: !prefs[k]};
-    setPrefs(next);
+    if (!prefs || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    try { await rpc("notifications.set", {prefs: next}); toast(L.applied,"ok"); }
-    catch(e) { toast(L.err+e.message,"err"); setPrefs(prefs); /* rollback */ }
-    setBusy(false);
+    let snapshot = null;
+    let next = null;
+    setPrefs(prev => {
+      snapshot = prev || {};
+      next = {...snapshot, [k]: !snapshot[k]};
+      return next;
+    });
+    try {
+      await rpc("notifications.set", {prefs: next || {...prefs, [k]: !prefs[k]}});
+      toast(L.applied,"ok");
+    } catch(e) {
+      toast(L.err+e.message,"err");
+      if (snapshot) setPrefs(snapshot);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
   const row = (k, label, sub) => (
-    <div onClick={()=>toggle(k)} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",cursor:"pointer",borderBottom:`1px solid ${T.hair}`}}>
+    <div onClick={()=>toggle(k)} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",cursor:busy?"wait":"pointer",opacity:busy?0.7:1,borderBottom:`1px solid ${T.hair}`}}>
       <div style={{flex:1}}>
         <div style={{fontSize:14,fontWeight:500,color:T.ink}}>{label}</div>
         <div style={{fontSize:11.5,color:T.ink3,marginTop:2}}>{sub}</div>
@@ -1852,7 +2567,7 @@ function NotificationsScreen({ T, L, themePref, onThemeClick, navigate }) {
       </div>
     </div>
   );
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={reload} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!prefs) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
@@ -1876,39 +2591,96 @@ function NotificationsScreen({ T, L, themePref, onThemeClick, navigate }) {
   );
 }
 
-/* ─────────── PANEL ACCESS (Etap 3) ─────────── */
+/* ─────────── PANEL ACCESS ─────────── */
 function PanelAccessScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [info, setInfo] = useState(null);
   const [err, setErr] = useState(null);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
-  const load = () => rpc("panel.access_get", {})
-    .then(setInfo)
-    .catch(e => { if (e.code===401) setErr(e); else { setInfo({}); toast(L.err+e.message,"err"); } });
+  const busyRef = useRef(false);
+  const onBack = () => goBackOrHome(navigate);
+  const load = (opts) => {
+    setErr(null);
+    return rpc("panel.access_get", {}, opts)
+      .then(setInfo)
+      .catch(e => { setErr(e); });
+  };
+  const refreshAfterRestart = () => {
+    setTimeout(() => {
+      rpc("panel.access_get", {}, { retryOnTransient: true })
+        .then(setInfo)
+        .catch(() => {});
+    }, 1500);
+  };
   useEffect(() => { load(); }, []);
+  const applyRotateResult = (res) => {
+    if (res && typeof res === "object" && (res.username || res.password)) {
+      setInfo(prev => ({
+        ...(prev || {}),
+        username: res.username || (prev && prev.username),
+        password: res.password != null ? res.password : (prev && prev.password),
+        password_available: res.password ? true : (prev && prev.password_available),
+      }));
+    }
+    refreshAfterRestart();
+  };
   const onRotate = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    // Use dedicated RPC; gracefully degrade if daemon doesn't yet ship it.
-    try { await rpc("panel.creds_rotate", {}); toast(L.creds_updated,"ok"); load(); }
-    catch(e) {
+    try {
+      const r = await rpc("panel.creds_rotate", {});
+      toast(L.creds_updated,"ok");
+      applyRotateResult(r);
+    } catch(e) {
       if (e.code===412 && e.detail && e.detail.confirm) {
-        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.rotate_creds_q);
-        if (!ok) { toast(L.cancelled,"warn"); setBusy(false); return; }
-        try { await rpc("panel.creds_rotate", {confirm:e.detail.confirm, confirm_token:e.detail.confirm_token});
-              toast(L.creds_updated,"ok"); load(); }
-        catch(ee) { toast(L.err+ee.message,"err"); }
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description||L.rotate_creds_q, e.detail.ttl);
+        if (!ok) { toast(L.cancelled,"warn"); busyRef.current = false; setBusy(false); return; }
+        try {
+          const r = await rpc("panel.creds_rotate", {confirm:e.detail.confirm, confirm_token:e.detail.confirm_token});
+          toast(L.creds_updated,"ok");
+          applyRotateResult(r);
+        } catch(ee) { toast(L.err+ee.message,"err"); }
       } else if (e.code === -32601 || /method not found/i.test(e.message||"")) {
         toast(L.rotate_wip,"warn");
       } else toast(L.err+e.message,"err");
     }
+    busyRef.current = false;
     setBusy(false);
   };
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/system")} themePref={themePref} onThemeClick={onThemeClick}/>;
-  if (!info) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/system")} themePref={themePref} onThemeClick={onThemeClick}/>;
-  const onCopy = async (txt) => { try { await navigator.clipboard.writeText(txt); toast(L.copied,"ok"); } catch(e){} };
+  const onToggleAccess = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const nextMode = info.mode === "ssh-only" ? "public" : "ssh-only";
+    setBusy(true);
+    const applyMode = () => {
+      setInfo(prev => ({...(prev || {}), mode: nextMode, listen: nextMode === "ssh-only" ? "127.0.0.1" : "0.0.0.0"}));
+      refreshAfterRestart();
+    };
+    try {
+      await rpc("panel.access_set", {mode: nextMode});
+      toast(L.applied, "ok");
+      applyMode();
+    } catch(e) {
+      if (e.code === 412 && e.detail && e.detail.confirm) {
+        const ok = await typedConfirm(T, L, e.detail.confirm, e.detail.description || L.confirm_q, e.detail.ttl);
+        if (!ok) { toast(L.cancelled, "warn"); busyRef.current = false; setBusy(false); return; }
+        try {
+          await rpc("panel.access_set", {mode: nextMode, confirm: e.detail.confirm, confirm_token: e.detail.confirm_token});
+          toast(L.applied, "ok");
+          applyMode();
+        } catch(ee) { toast(L.err + ee.message, "err"); }
+      } else toast(L.err + e.message, "err");
+    }
+    busyRef.current = false;
+    setBusy(false);
+  };
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={()=>load()} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (!info) return <LoadingPane T={T} L={L} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>;
+  const onCopy = (txt) => copyText(txt, L);
   return (
     <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
-      <Header T={T} L={L} title={L.panel_access} onBack={()=>navigate("#/system")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <Header T={T} L={L} title={L.panel_access} onBack={onBack} themePref={themePref} onThemeClick={onThemeClick}/>
       <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow}}>
           <h3 style={{fontSize:14,margin:"0 0 10px",color:T.ink}}>3X-UI</h3>
@@ -1935,12 +2707,17 @@ function PanelAccessScreen({ T, L, themePref, onThemeClick, navigate }) {
                 {showPw?L.hide:L.show}
               </button>
             </div>
-            <div onClick={()=>{if(showPw)onCopy(info.password)}} style={{...linkBlock(T),filter:showPw?"none":"blur(5px)",cursor:showPw?"copy":"default"}}>
-              {info.password}
+            <div onClick={()=>{if(showPw)onCopy(info.password)}} style={{...linkBlock(T),cursor:showPw?"copy":"default",userSelect:showPw?"all":"none"}}>
+              {showPw ? info.password : "••••••••••••••••"}
             </div>
           </>}
           {info.mode && <div style={{marginTop:10}}><Pill T={T} kind={info.mode==="ssh-only"?"ok":"warn"}>{info.mode==="ssh-only"?"SSH-only":L.public}</Pill></div>}
-          <button onClick={onRotate} disabled={busy} style={{...btn(T,"warn"),width:"100%",marginTop:14,opacity:busy?0.6:1}}>
+          {info.mode && (
+            <button onClick={onToggleAccess} disabled={busy} style={{...btn(T,"secondary"),width:"100%",marginTop:14,opacity:busy?0.6:1}}>
+              {info.mode==="ssh-only"?L.panel_public_btn:L.panel_ssh_only_btn}
+            </button>
+          )}
+          <button onClick={onRotate} disabled={busy} style={{...btn(T,"warn"),width:"100%",marginTop:8,opacity:busy?0.6:1}}>
             {busy?L.rotating:L.rotate_creds_btn}
           </button>
         </div>
@@ -1948,8 +2725,6 @@ function PanelAccessScreen({ T, L, themePref, onThemeClick, navigate }) {
     </div>
   );
 }
-
-/* ─────────── App ─────────── */
 
 /* ─────────── COVER SITE / TEMPLATE (Pro, real RPC) ─────────── */
 // Same backend as the SSH menu (govless → 1 → 5) and the bot (/site):
@@ -1970,39 +2745,72 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
   const [now, setNow] = useState(Date.now());
   const [url, setUrl] = useState("");
   const [showBackups, setShowBackups] = useState(false);
+  const [pollErr, setPollErr] = useState("");
+  const mountedRef = useRef(true);
   const pollRef = useRef(null);
-  const ask = (msg) => new Promise(res => { try { if (TG && TG.showConfirm) { TG.showConfirm(msg, res); return; } } catch(e){} res(window.confirm(msg)); });
-  const openLink = (u) => { try { if (TG && TG.openLink) { TG.openLink(u); return; } } catch(e){} window.open(u, "_blank"); };
-  const stopPoll = () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; } };
+  const pollErrCountRef = useRef(0);
+  const busyRef = useRef(false);
+  const ask = askConfirm;
+  const openLink = (u) => { if (typeof u !== "string" || !/^https?:\/\//i.test(u)) return; try { if (TG && TG.openLink) { TG.openLink(u); return; } } catch(e){} window.open(u, "_blank", "noopener,noreferrer"); };
+  const stopPoll = () => { if (pollRef.current) { clearTimeout(pollRef.current); pollRef.current = null; } };
   const loadStatus = async () => {
+    setErr(null);
     try {
       const s = await rpc("site.template_status", {});
+      if (!mountedRef.current) return;
       setSt(s); setJob(s.job || null);
       if (s.job && s.job.state === "running") startPoll();
     } catch(e) {
-      if (e.code === 401) setErr(e); else setSt({ available:false, error:e.message });
+      if (!mountedRef.current) return;
+      setErr(e);
     }
   };
   const startPoll = () => {
+    if (!mountedRef.current) return;
     stopPoll();
-    pollRef.current = setInterval(async () => {
+    pollErrCountRef.current = 0;
+    setPollErr("");
+    const tick = async () => {
+      if (!mountedRef.current) { stopPoll(); return; }
       setNow(Date.now());
       try {
         const r = await rpc("site.template_job", {});
+        if (!mountedRef.current) { stopPoll(); return; }
+        pollErrCountRef.current = 0;
+        setPollErr("");
         const j = r.job || null; setJob(j);
         if (!j || j.state !== "running") {
           stopPoll();
           if (j && j.ok) toast(L.site_done, "ok");
           else if (j) toast(L.site_failed + (j.error || j.error_code || ""), "err");
           loadStatus();
+          return;
         }
-      } catch(e) {}
-    }, 2500);
+      } catch(e) {
+        if (!mountedRef.current) { stopPoll(); return; }
+        if (isAuthError(e)) {
+          stopPoll();
+          setErr(e);
+          return;
+        }
+        pollErrCountRef.current += 1;
+        if (pollErrCountRef.current >= 3) {
+          const msg = L.err + (e && e.message ? e.message : L.server_down);
+          setPollErr(msg);
+          if (pollErrCountRef.current === 3) toast(msg, "err");
+        }
+      }
+      if (mountedRef.current) {
+        pollRef.current = setTimeout(tick, 2500);
+      }
+    };
+    pollRef.current = setTimeout(tick, 2500);
   };
   useEffect(() => {
+    mountedRef.current = true;
     loadStatus();
-    rpc("site.template_categories", {}).then(c => setCats(c || [])).catch(() => {});
-    return () => stopPoll();
+    rpc("site.template_categories", {}).then(c => { if (mountedRef.current) setCats(c || []); }).catch(() => {});
+    return () => { mountedRef.current = false; stopPoll(); };
   }, []);
   const loadList = async (c, page, query) => {
     setListBusy(true);
@@ -2014,35 +2822,45 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
   };
   const pickCat = (c) => { setCat(c); setActiveQ(""); setQ(""); loadList(c, 0, ""); };
   const doSearch = () => { const w = q.trim(); if (!w) return; setActiveQ(w); setCat(""); loadList("", 0, w); };
-  const apply = async (params, label) => {
-    if (!(await ask(L.site_apply_q.replace("{n}", label)))) return;
-    haptic();
+  const apply = async (params, label, confirmTpl = L.site_apply_q) => {
+    if (busyRef.current || (job && job.state === "running")) return;
+    busyRef.current = true;
     try {
+      if (!(await ask((confirmTpl || L.site_apply_q).replace("{n}", label)))) return;
+      haptic();
       const r = await rpc("site.template_apply", {...params, lang: TG_LANG});
       setJob(r.job || null); closeModal(); startPoll();
       toast(L.site_started, "ok");
     } catch(e) { toast(L.err + e.message, "err"); }
+    finally { busyRef.current = false; }
   };
-  const openCard = (t) => openModal(
-    <div style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,border:`1px solid ${T.border}`,borderRadius:16,padding:18,
-      boxShadow:"0 -12px 40px rgba(0,0,0,0.45)",animation:"slidein 220ms cubic-bezier(0.32,0.72,0,1)",maxHeight:"80vh",overflowY:"auto"}}>
-      <h3 style={{fontSize:16,margin:"0 0 6px",color:T.ink}}>{t.name}</h3>
-      <div style={{fontSize:12,color:T.ink3,marginBottom:8,fontFamily:T.mono}}>
-        {t.source} · {TG_LANG==="en" ? (t.category_en||t.category) : t.category}{t.license ? ` · ${L.site_license}: ${t.license}` : ""}{t.stars ? ` · ★ ${t.stars}` : ""}
+  const jobRunning = !!(job && job.state==="running");
+  const openCard = (t) => {
+    const catObj = cats.find(c => c.id === t.category);
+    const catLabel = TG_LANG === "en"
+      ? (t.category_en || (catObj && (catObj.name_en || catObj.name)) || t.category)
+      : (t.category_ru || (catObj && catObj.name) || t.category);
+    openModal(
+      <div style={{width:"100%",maxWidth:480,background:T.card,color:T.ink,border:`1px solid ${T.border}`,borderRadius:16,padding:18,
+        boxShadow:"0 -12px 40px rgba(0,0,0,0.45)",animation:"slidein 220ms cubic-bezier(0.32,0.72,0,1)",maxHeight:"80vh",overflowY:"auto"}}>
+        <h3 style={{fontSize:16,margin:"0 0 6px",color:T.ink}}>{t.name}</h3>
+        <div style={{fontSize:12,color:T.ink3,marginBottom:8,fontFamily:T.mono}}>
+          {t.source} · {catLabel}{t.license ? ` · ${L.site_license}: ${t.license}` : ""}{t.stars ? ` · ★ ${t.stars}` : ""}
+        </div>
+        {t.description && <p style={{fontSize:13,color:T.ink2,margin:"6px 0 10px",lineHeight:1.5}}>{t.description}</p>}
+        <div style={{fontSize:11,color:T.ink3,fontFamily:T.mono,wordBreak:"break-all",marginBottom:12}}>id: {t.id}</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+          {t.preview_url && <button onClick={()=>openLink(t.preview_url)} style={{...btn(T,"secondary"),flex:1}}>👁 {L.site_preview}</button>}
+          {t.repo_url && <button onClick={()=>openLink(t.repo_url)} style={{...btn(T,"secondary"),flex:1}}>📦 {L.site_repo}</button>}
+        </div>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={closeModal} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
+          <button disabled={jobRunning} onClick={()=>apply({template_id:t.id}, t.name)} style={{...btn(T,"ok"),flex:1,opacity:jobRunning?0.6:1}}>✅ {L.site_apply}</button>
+        </div>
       </div>
-      {t.description && <p style={{fontSize:13,color:T.ink2,margin:"6px 0 10px",lineHeight:1.5}}>{t.description}</p>}
-      <div style={{fontSize:11,color:T.ink3,fontFamily:T.mono,wordBreak:"break-all",marginBottom:12}}>id: {t.id}</div>
-      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
-        {t.preview_url && <button onClick={()=>openLink(t.preview_url)} style={{...btn(T,"secondary"),flex:1}}>👁 {L.site_preview}</button>}
-        {t.repo_url && <button onClick={()=>openLink(t.repo_url)} style={{...btn(T,"secondary"),flex:1}}>📦 {L.site_repo}</button>}
-      </div>
-      <div style={{display:"flex",gap:8}}>
-        <button onClick={closeModal} style={{...btn(T,"secondary"),flex:"0 0 auto",padding:"0 18px"}}>{L.cancel}</button>
-        <button onClick={()=>apply({template_id:t.id}, t.name)} style={{...btn(T,"ok"),flex:1}}>✅ {L.site_apply}</button>
-      </div>
-    </div>
-  );
-  if (err) return <ErrorPane T={T} L={L} error={err} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+    );
+  };
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={loadStatus} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   if (!st) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
   const card = {background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow};
   const cur = st.current || null;
@@ -2051,7 +2869,6 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
     : cur.kind==="custom" ? `${L.site_custom}: ${cur.source_url||cur.id}`
     : cur.kind==="catalog" ? (cur.template ? `${cur.template.name}  [${cur.template.source}]` : cur.id)
     : `${L.site_unknown}`;
-  const jobRunning = !!(job && job.state==="running");
   const elapsed = jobRunning ? Math.max(0, Math.floor(now/1000 - (job.started_ts||now/1000))) : 0;
   const backups = st.backups || [];
   const urlOk = /^https:\/\/\S+$/.test(url.trim());
@@ -2081,9 +2898,12 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
           {job && (
             <div style={{...card, borderColor: job.state==="failed"?T.danger:job.state==="done"?T.accent:T.border}}>
               {jobRunning ? (
-                <div style={{display:"flex",alignItems:"center",gap:10,fontSize:13}}>
-                  <div style={{width:18,height:18,border:`3px solid ${T.hair}`,borderTopColor:T.accent,borderRadius:"50%",animation:"spin 800ms linear infinite",flexShrink:0}}/>
-                  <div>{L.site_applying_fmt.replace("{n}", job.name||job.target||"").replace("{s}", elapsed)}</div>
+                <div>
+                  <div style={{display:"flex",alignItems:"center",gap:10,fontSize:13}}>
+                    <div style={{width:18,height:18,border:`3px solid ${T.hair}`,borderTopColor:T.accent,borderRadius:"50%",animation:"spin 800ms linear infinite",flexShrink:0}}/>
+                    <div>{L.site_applying_fmt.replace("{n}", job.name||job.target||"").replace("{s}", elapsed)}</div>
+                  </div>
+                  {pollErr && <div style={{fontSize:12,color:T.danger,marginTop:6,lineHeight:1.4}}>{pollErr}</div>}
                 </div>
               ) : job.ok ? (
                 <div style={{fontSize:13}}>
@@ -2108,15 +2928,16 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
             {/* Разделы каталога — сетка на всю ширину, без горизонтальной прокрутки:
                 18 категорий в ленте со свайпом прятали половину списка и мешали
                 вертикальному скроллу экрана. */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+            <div style={{display:"grid",gridTemplateColumns:"minmax(0, 1fr) minmax(0, 1fr)",gap:6}}>
               {cats.map(c => (
                 <button key={c.id} onClick={()=>pickCat(c.id)} style={{
                   display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,
-                  padding:"9px 11px",borderRadius:10,fontSize:12,fontWeight:600,cursor:"pointer",
+                  minWidth:0,width:"100%",overflow:"hidden",
+                  padding:"9px 10px",borderRadius:10,fontSize:12,fontWeight:600,cursor:"pointer",
                   fontFamily:T.font,textAlign:"left",minHeight:40,
                   background: cat===c.id ? T.accent : T.card2, color: cat===c.id ? T.primaryInk : T.ink,
                   border:`1px solid ${cat===c.id?T.accent:T.border}`}}>
-                  <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                  <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",overflowWrap:"anywhere"}}>
                     {TG_LANG==="en" ? (c.name_en||c.name) : c.name}
                   </span>
                   <span style={{opacity:0.7,flexShrink:0,fontVariantNumeric:"tabular-nums"}}>{c.count}</span>
@@ -2180,7 +3001,7 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
                       <div style={{fontSize:12,fontFamily:T.mono,color:T.ink,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{b.name}</div>
                       <div style={{fontSize:11,color:T.ink3,fontFamily:T.mono}}>{formatBytes(b.size)} · {new Date(b.ts*1000).toLocaleString(L.time_locale)}</div>
                     </div>
-                    <button disabled={jobRunning} onClick={async()=>{ if (await ask(L.site_restore_q.replace("{n}", b.name))) { try { const r = await rpc("site.template_apply", {restore:b.path, lang:TG_LANG}); setJob(r.job||null); startPoll(); toast(L.site_started,"ok"); } catch(e){ toast(L.err+e.message,"err"); } } }} style={{...btn(T,"warn"),fontSize:12,minHeight:36,padding:"0 10px",opacity:jobRunning?0.6:1}}>↻ {L.site_restore}</button>
+                    <button disabled={jobRunning} onClick={()=>apply({restore:b.path}, b.name, L.site_restore_q)} style={{...btn(T,"warn"),fontSize:12,minHeight:36,padding:"0 10px",opacity:jobRunning?0.6:1}}>↻ {L.site_restore}</button>
                   </div>
                 ))}
               </div>
@@ -2192,9 +3013,87 @@ function SiteTemplateScreen({ T, L, themePref, onThemeClick, navigate }) {
   );
 }
 
+function TlsModeScreen({ T, L, themePref, onThemeClick, navigate }) {
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
+  const load = async () => {
+    setErr(null);
+    try { setInfo(await rpc("tls.get", {})); }
+    catch(e) { setErr(e); }
+  };
+  useEffect(() => { load(); }, []);
+  const pick = async (v) => {
+    if (busyRef.current || busy || (info && info.tls_version === v)) return;
+    busyRef.current = true;
+    haptic();
+    setBusy(v);
+    try {
+      const next = await rpc("tls.set", { tls_version: v });
+      setInfo(next);
+      toast(L.tls_switched_fmt.replace("{v}", v), "ok");
+    } catch(e) { toast(L.err + e.message, "err"); }
+    finally {
+      busyRef.current = false;
+      setBusy("");
+    }
+  };
+  if (err) return <LoadErrorView T={T} L={L} error={err} onRetry={load} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  if (!info) return <LoadingPane T={T} L={L} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>;
+  const card = {background:T.card,border:`1px solid ${T.border}`,borderRadius:14,padding:14,marginBottom:12,boxShadow:T.shadow};
+  const opts = [
+    ["1.2-1.3", L.tls_12_13_title, L.tls_12_13_desc],
+    ["1.2", L.tls_12_title, L.tls_12_desc],
+    ["1.3", L.tls_13_title, L.tls_13_desc],
+  ];
+  const cur = info.tls_version || "1.2-1.3";
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"100%",background:T.bg,color:T.ink,fontFamily:T.font}}>
+      <Header T={T} L={L} title={L.tls_title} sub={info.domain || (info.mode||"lite")} onBack={()=>navigate("#/")} themePref={themePref} onThemeClick={onThemeClick}/>
+      <div style={{flex:1,overflowY:"auto",padding:"14px 14px 32px"}}>
+        {!info.available ? (
+          <div style={card}>
+            <div style={{fontSize:13,color:T.ink2,lineHeight:1.5}}>
+              {info.mode === "pro" && !info.error ? L.inbound_not_found : L.tls_pro_only}
+            </div>
+            {info.error && <div style={{fontSize:12,color:T.danger,marginTop:8}}>{info.error}</div>}
+          </div>
+        ) : (<>
+          <div style={card}>
+            <h3 style={{fontSize:14,margin:"0 0 8px",color:T.ink}}>{L.tls_current}</h3>
+            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
+              <div style={{fontSize:16,fontWeight:700,fontFamily:T.mono,color:T.ink}}>TLS {cur}</div>
+              <Pill T={T} kind={info.vision ? "ok" : "warn"}>{info.vision ? L.tls_vision_on : L.tls_vision_off}</Pill>
+            </div>
+            <div style={{fontSize:12,color:T.ink3,marginTop:8,lineHeight:1.45}}>{L.tls_sub_hint}</div>
+          </div>
+          {opts.map(([val, title, desc]) => {
+            const active = cur === val;
+            return (
+              <div key={val} style={{...card, borderColor: active ? T.accent : T.border}}>
+                <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,marginBottom:6}}>
+                  <div style={{fontSize:14,fontWeight:700,color:T.ink}}>{title}</div>
+                  {active && <Pill T={T} kind="ok">{L.tls_active_badge}</Pill>}
+                </div>
+                <div style={{fontSize:12.5,color:T.ink2,lineHeight:1.45,marginBottom:10}}>{desc}</div>
+                <button disabled={active || !!busy} onClick={()=>pick(val)} style={{
+                  ...btn(T, active ? "secondary" : "ok"),
+                  width:"100%",
+                  opacity:(active || !!busy) ? 0.65 : 1,
+                }}>{busy === val ? L.saving : active ? L.tls_active_badge : L.btn_apply}</button>
+              </div>
+            );
+          })}
+        </>)}
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const { pref, resolved, cycle, setPref } = useTheme();
-  const T = TOKENS[resolved];
+  const T = (window.TOKENS && window.TOKENS[resolved]) || DEFAULT_TOKENS[resolved];
   const L = STR[TG_LANG];
   const { hash, navigate } = useRoute();
   const onThemeClick = () => {
@@ -2208,8 +3107,10 @@ function App() {
   if (hash === "#/" || hash === "" || hash === "#") {
     screen = <HomeScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/clients/")) {
-    const uuid = hash.slice(10).split("?")[0];
-    screen = <ClientCardScreen T={T} L={L} uuid={uuid} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
+    const [uuidPart, qs = ""] = hash.slice(10).split("?");
+    let inboundId = "";
+    try { inboundId = new URLSearchParams(qs).get("inbound_id") || ""; } catch(e) {}
+    screen = <ClientCardScreen T={T} L={L} uuid={uuidPart} inboundId={inboundId} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/clients")) {
     screen = <ClientsListScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/system")) {
@@ -2229,6 +3130,8 @@ function App() {
     screen = <NotificationsScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/panel")) {
     screen = <PanelAccessScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
+  } else if (hash.startsWith("#/tls")) {
+    screen = <TlsModeScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/site")) {
     screen = <SiteTemplateScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   } else if (hash.startsWith("#/settings")) {
@@ -2243,43 +3146,43 @@ function App() {
     screen = <HomeScreen T={T} L={L} themePref={pref} onThemeClick={onThemeClick} navigate={navigate}/>;
   }
   useEffect(() => {
+    if (document.documentElement && document.documentElement.style) {
+      document.documentElement.style.background = T.bg;
+    }
     document.body.style.background = T.bg;
     document.body.style.color = T.ink;
     document.body.style.fontFamily = T.font;
   }, [T]);
 
-  // T3714/T3744: sync TG.BackButton with hash routing
+  // T3714/T3744/R4-BW-08: sync TG.BackButton with hash routing & modal stack
   useEffect(() => {
     if (!TG || !TG.BackButton) return;
-    const isHome = hash === "#/" || hash === "" || hash === "#";
-    if (isHome) {
-      TG.BackButton.hide();
-    } else {
-      TG.BackButton.show();
-    }
+    const syncBackBtn = () => {
+      const isHome = hash === "#/" || hash === "" || hash === "#";
+      if (isHome && ModalBus.stack.length === 0) {
+        TG.BackButton.hide();
+      } else {
+        TG.BackButton.show();
+      }
+    };
+    syncBackBtn();
+    ModalBus.listeners.add(syncBackBtn);
     const onBack = () => {
+      if (ModalBus.stack.length > 0) {
+        dismissTopModal();
+        return;
+      }
       try {
         if (window.history.length > 1) window.history.back();
         else navigate("#/");
       } catch(e) { navigate("#/"); }
     };
     TG.BackButton.onClick(onBack);
-    return () => { try { TG.BackButton.offClick(onBack); } catch(e){} };
-  }, [hash]);
-
-  // T2634/T2664: listen for OS-level themeChanged so system-theme reacts live
-  useEffect(() => {
-    if (!TG || !TG.onEvent) return;
-    const onThemeChanged = () => {
-      if (pref === "system") {
-        // Force re-render — useTheme's resolved value depends on TG.colorScheme which just changed.
-        // Triggers via state nudge: call setPref(pref) which re-evaluates derived.
-        try { setPref(p => p); } catch(e){}
-      }
+    return () => {
+      ModalBus.listeners.delete(syncBackBtn);
+      try { TG.BackButton.offClick(onBack); } catch(e){}
     };
-    TG.onEvent("themeChanged", onThemeChanged);
-    return () => { try { TG.offEvent("themeChanged", onThemeChanged); } catch(e){} };
-  }, [pref, setPref]);
+  }, [hash]);
 
   return (
     <>
@@ -2296,6 +3199,9 @@ function App() {
         button { font-family: inherit; }
         button:active:not(:disabled) { transform: scale(0.97); opacity: 0.88; }
         @keyframes shimmer { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { animation-duration: 0.001ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; }
+        }
       `}</style>
     </>
   );

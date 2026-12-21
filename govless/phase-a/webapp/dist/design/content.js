@@ -1,9 +1,9 @@
+/* generated from design/content.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/content.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // Shared content for the Home/Главная screen — all 12 variants render the same data.
 const CONTENT = {
   appName: "goVLESS",

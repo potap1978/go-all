@@ -7,6 +7,7 @@
 // Each is fully self-contained: scoped <style> block + JSX. Artboard 360×740.
 // Content shared via window.CONTENT.
 
+(function() {
 const C = window.CONTENT;
 
 /* ─────────────────────────────────────────────────────────────
@@ -523,3 +524,4 @@ Object.assign(window, {
   L1_PaperMinimal, L2_SwissEditorial, L3_SoftCard,
   L4_MonoIndustrial, L5_PastelMint, L6_BrutalistWhite,
 });
+})();

@@ -1,9 +1,9 @@
+/* generated from design/theme-tokens.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/theme-tokens.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // Shared theme tokens, derived from brief §2.1 + §2.2.
 // Pass `theme: "L5" | "D2"` to any screen component; call getTokens(theme).
 

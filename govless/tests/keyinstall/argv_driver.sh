@@ -30,16 +30,17 @@ ki_fetch_xray_default "$T/argv-xdef.json"
 XUI_DB="$T/argv-x.db"
 ki_xui_login "argvUserZ3" "argvPassZ4" "/argvPathZ5" || echo "argv_driver: ki_xui_login failed" >&2
 
+_rt=$(_gv_runtime_dir)
 REALITY_PRIVATE_KEY="argvPrivZ6"; REALITY_PUBLIC_KEY="pubKeyZ"; XUI_TRANSPORT=tcp; XUI_FP=chrome
 printf '[{"id":"11111111-2222-4333-8444-555555555555","email":"alice","flow":"xtls-rprx-vision","enable":true}]' \
-    > /tmp/govless_clients.json
+    > "${_rt}/govless_clients.json"
 api_create_reality_inbound "www.example.com" "$T/argv-cookie" || echo "argv_driver: reality inbound failed" >&2
-cp /tmp/govless_payload.json "$T/argv-payload.json" 2>/dev/null
+cp "${_rt}/govless_payload.json" "$T/argv-payload.json" 2>/dev/null
 api_delete_inbound 5 "$T/argv-cookie" >/dev/null || echo "argv_driver: api_delete_inbound failed" >&2
 
 GOVLESS_CONFIG="$T/argv-config.json"; printf '{"mode":"lite"}\n' > "$GOVLESS_CONFIG"
 # the same call as ki_install's config step
 ki_py cfgset "$GOVLESS_CONFIG" reality_private_key <<<"$REALITY_PRIVATE_KEY" >/dev/null 2>&1 \
     || echo "argv_driver: cfgset failed" >&2
-rm -f /tmp/govless_clients.json /tmp/govless_payload.json /tmp/govless_api_resp.json /tmp/govless_login_resp.json
+rm -f "${_rt}/govless_clients.json" "${_rt}/govless_payload.json" "${_rt}/govless_api_resp.json" "${_rt}/govless_login_resp.json"
 exit 0

@@ -516,6 +516,8 @@ def cmd_xraytpl(db, default_file):
         if stored:
             tpl = _unwrap_template(rows[-1][0])
         else:
+            if not default_file or not os.path.isfile(default_file):
+                raise RuntimeError("no default xray template")
             with open(default_file) as f:
                 resp = json.load(f)
             tpl = resp.get("obj") if isinstance(resp, dict) and resp.get("success") else None
@@ -554,84 +556,165 @@ def _read_kv(path):
     d = {}
     try:
         for ln in open(path, encoding="utf-8", errors="replace"):
-            ln = ln.rstrip("\n")
+            ln = ln.rstrip("\r\n")
             if not ln or ln.startswith("#") or "=" not in ln:
                 continue
             k, v = ln.split("=", 1)
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-                v = v[1:-1]
             d[k] = v
     except OSError:
         pass
     return d
 
 
-def _vless_inbound(db):
-    """goVLESS's inbound: VLESS on :443, a govless-* one first → (id, settings, stream)."""
+def _vless_inbound_full(db):
+    """goVLESS's inbound: enabled VLESS (prefer :443, govless-* first, then any govless-*, else latest) -> (id, port, settings, stream)."""
     con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=10)
     try:
-        rows = con.execute(
-            "SELECT id, remark, settings, stream_settings FROM inbounds WHERE port=443 AND protocol='vless'").fetchall()
+        cols = {r[1] for r in con.execute("PRAGMA table_info(inbounds)").fetchall()}
+        if "enable" in cols:
+            rows = con.execute(
+                "SELECT id, port, remark, settings, stream_settings FROM inbounds "
+                "WHERE protocol='vless' AND enable=1 ORDER BY id DESC"
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT id, port, remark, settings, stream_settings FROM inbounds "
+                "WHERE protocol='vless' ORDER BY id DESC"
+            ).fetchall()
     finally:
         con.close()
-    rows = [r for r in rows if (r[1] or "").startswith("govless-")] or rows
-    if not rows:
-        raise RuntimeError("no inbound on :443")
-    ib, _remark, settings, stream = rows[0]
-    return ib, json.loads(settings or "{}"), json.loads(stream or "{}")
+    p443 = [r for r in rows if int(r[1] or 443) == 443]
+    if p443:
+        cand = [r for r in p443 if (r[2] or "").startswith("govless-")] or p443
+    elif rows:
+        cand = [r for r in rows if (r[2] or "").startswith("govless-")] or rows
+    else:
+        cand = []
+    if not cand:
+        raise RuntimeError("no active vless inbound")
+    ib, port, _remark, settings, stream = cand[0]
+    return ib, int(port or 443), json.loads(settings or "{}"), json.loads(stream or "{}")
 
 
-def _vless_exit(name, family, host, cid, stream, config, fp_def, domain_def):
+def _vless_inbound(db):
+    """goVLESS's inbound -> (id, settings, stream)."""
+    ib, _port, settings, stream = _vless_inbound_full(db)
+    return ib, settings, stream
+
+
+def _vless_exit(name, family, host, cid, stream, config, fp_def, domain_def, port=443, cli_flow=None):
     """One exit (K9.1 exits[]) of a client of the inbound."""
+    port = int(port or 443)
     hp = host if family == 4 else "[%s]" % host
-    net = stream.get("network", "tcp")
+    net = stream.get("network", "tcp") or "tcp"
     sec = stream.get("security")
     if sec == "reality":
-        rs = stream.get("realitySettings", {})
-        sni = config.get("mask_domain") or (rs.get("dest", "").rsplit(":", 1)[0])
-        fp = (rs.get("settings") or {}).get("fingerprint") or fp_def
-        sid = (rs.get("shortIds") or [""])[0]
-        pbk = (rs.get("settings") or {}).get("publicKey", "")
-        q = "encryption=none&type=%s&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F" % (
-            net, pbk, fp, sni, sid)
+        rs = stream.get("realitySettings") or {}
+        rset = rs.get("settings") or {}
+        sn_list = [s.strip() for s in (rs.get("serverNames") or []) if isinstance(s, str) and s.strip()]
+        sni = (rset.get("serverName") or (sn_list[0] if sn_list else "")
+               or config.get("mask_domain") or (rs.get("dest", "").rsplit(":", 1)[0]) or "")
+        fp = str(rset.get("fingerprint") or "").strip() or str(config.get("fingerprint") or "").strip() or str(fp_def or "").strip() or "safari"
+        sid = (rs.get("shortIds") or [""])[0] or ""
+        pbk = rset.get("publicKey") or rs.get("publicKey", "") or ""
+        spx = rset.get("spiderX") or "/"
+        q = "encryption=none&type=%s&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%s" % (
+            quote(str(net), safe=""), quote(str(pbk), safe=""), quote(str(fp), safe=""),
+            quote(str(sni), safe=""), quote(str(sid), safe=""), quote(str(spx), safe=""))
         if net == "tcp":
-            q += "&flow=xtls-rprx-vision"
+            fl = "xtls-rprx-vision" if cli_flow is None else str(cli_flow or "")
+            if fl:
+                q += "&flow=%s" % quote(fl, safe="")
         elif net == "grpc":
-            q += "&serviceName=govless&mode=multi"
+            gs = stream.get("grpcSettings") or {}
+            sn = quote(str(gs.get("serviceName") or ""), safe="")
+            gmode = "multi" if gs.get("multiMode") else "gun"
+            q += "&serviceName=%s&mode=%s" % (sn, gmode)
+            if gs.get("authority"):
+                q += "&authority=%s" % quote(str(gs["authority"]), safe="")
         elif net == "xhttp":
-            q += "&path=%2F&mode=auto"
+            xs = stream.get("xhttpSettings") or {}
+            xp = quote(str(xs.get("path") or "/"), safe="")
+            xm = quote(str(xs.get("mode") or "auto"), safe="")
+            q += "&path=%s&mode=%s" % (xp, xm)
+            if xs.get("host"):
+                q += "&host=%s" % quote(str(xs["host"]), safe="")
+        elif net == "ws":
+            ws = stream.get("wsSettings") or {}
+            wp = quote(str(ws.get("path") or "/"), safe="")
+            wh = ws.get("host") or (ws.get("headers") or {}).get("Host") or ""
+            q += "&path=%s" % wp
+            if wh:
+                q += "&host=%s" % quote(str(wh), safe="")
     elif sec == "tls":
-        ts = stream.get("tlsSettings", {})
-        sni = ts.get("serverName") or domain_def
-        fp = (ts.get("settings") or {}).get("fingerprint") or fp_def
-        q = "encryption=none&type=%s&security=tls&sni=%s&fp=%s" % (net, sni, fp)
+        ts = stream.get("tlsSettings") or {}
+        sni = ts.get("serverName") or domain_def or config.get("domain") or ""
+        fp = str((ts.get("settings") or {}).get("fingerprint") or "").strip() or str(config.get("fingerprint") or "").strip() or str(fp_def or "").strip() or "safari"
+        q = "encryption=none&type=%s&security=tls&sni=%s&fp=%s" % (
+            quote(str(net), safe=""), quote(str(sni), safe=""), quote(str(fp), safe=""))
+        alpn_list = [str(a) for a in (ts.get("alpn") or []) if a]
+        if "alpn" in ts:
+            alpn_q = quote(",".join(alpn_list), safe="") if alpn_list else ""
+        else:
+            alpn_q = {"tcp": "http%2F1.1", "xhttp": "h2%2Chttp%2F1.1", "grpc": "h2", "ws": "http%2F1.1"}.get(net, "")
+        if alpn_q:
+            q += "&alpn=%s" % alpn_q
         if net == "tcp":
-            q += "&alpn=http%2F1.1&flow=xtls-rprx-vision"
+            if cli_flow is None:
+                fl = "xtls-rprx-vision" if str(ts.get("maxVersion") or "1.3") != "1.2" else ""
+            else:
+                fl = str(cli_flow or "")
+            if fl:
+                q += "&flow=%s" % quote(fl, safe="")
         elif net == "xhttp":
-            q += "&alpn=h2&path=%2F&mode=auto"
+            xs = stream.get("xhttpSettings") or {}
+            xp = quote(str(xs.get("path") or "/"), safe="")
+            xm = quote(str(xs.get("mode") or "auto"), safe="")
+            q += "&path=%s&mode=%s" % (xp, xm)
+            if xs.get("host"):
+                q += "&host=%s" % quote(str(xs["host"]), safe="")
         elif net == "grpc":
-            q += "&alpn=h2&serviceName=govless&mode=multi"
+            gs = stream.get("grpcSettings") or {}
+            sn = quote(str(gs.get("serviceName") or ""), safe="")
+            gmode = "multi" if gs.get("multiMode") else "gun"
+            q += "&serviceName=%s&mode=%s" % (sn, gmode)
+            if gs.get("authority"):
+                q += "&authority=%s" % quote(str(gs["authority"]), safe="")
+        elif net == "ws":
+            ws = stream.get("wsSettings") or {}
+            wp = quote(str(ws.get("path") or "/"), safe="")
+            wh = ws.get("host") or (ws.get("headers") or {}).get("Host") or ""
+            q += "&path=%s" % wp
+            if wh:
+                q += "&host=%s" % quote(str(wh), safe="")
     else:
         raise RuntimeError("unknown security")
     return {"name": name, "kind": "vless", "profile": None, "line": None,
-            "family": family, "host": host, "port": 443, "transport": "tcp",
+            "family": family, "host": host, "port": port, "transport": "tcp",
             "format": "uri",
-            "key": "vless://%s@%s:443?%s#%s" % (cid, hp, q, quote(name))}
+            "key": "vless://%s@%s:%d?%s#%s" % (cid, hp, port, q, quote(str(name), safe=""))}
 
 
-def build_exits(task, db, config):
+def build_exits(task, db, config, replay=False):
     p, node = task["product"], task["node"]
     if not p["users"]:
         return []
-    _ib, settings, stream = _vless_inbound(db)
+    _ib, port, settings, stream = _vless_inbound_full(db)
     by_name = {c.get("email"): c for c in settings.get("clients", [])}
     exits = []
     for u in p["users"]:
         c = by_name.get(u["name"])
         if not c or not c.get("id"):
+            if replay:
+                continue
             raise RuntimeError("client missing")
         host = node["addr4"] if u["family"] == 4 else node["addr6"]
-        exits.append(_vless_exit(u["name"], u["family"], host, c["id"], stream, config, p["fp"], p["domain"]))
+        cli_flow = c["flow"] if "flow" in c else None
+        exits.append(_vless_exit(
+            u["name"], u["family"], host, c["id"], stream, config,
+            p["fp"], p["domain"] or config.get("domain") or "",
+            port=port, cli_flow=cli_flow,
+        ))
     return exits
 
 
@@ -740,15 +823,73 @@ def cmd_result(path, status, code, detail_file, changed, replayed, extra_file):
         if k in state:
             res[k] = state[k]
     if status == "ok" and state.get("with_exits"):
-        res["ports"] = port_list(task)
+        replay = replayed == "1"
         cfg = {}
         try:
             with open(state["config"]) as f:
                 cfg = json.load(f)
         except Exception:
             pass
-        res["exits"] = build_exits(task, state["db"], cfg)
-        replay = replayed == "1"
+        ports = port_list(task)
+        if replay:
+            live_mode = cfg.get("mode")
+            if live_mode in ("lite", "pro"):
+                res["mode"] = live_mode
+                res["domain"] = (cfg.get("domain") or res["domain"]) if live_mode == "pro" else None
+                for pe in ports:
+                    if pe["port"] == 80 and pe["note"] == "nginx":
+                        pe["role"] = "acme" if live_mode == "pro" else "site"
+            try:
+                con = sqlite3.connect("file:%s?mode=ro" % state["db"], uri=True, timeout=5)
+                try:
+                    tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "settings" in tbls:
+                        is_full = "inbounds" in tbls and "users" in tbls
+                        smap = {
+                            str(k): ("" if v is None else str(v).strip())
+                            for k, v in con.execute(
+                                "SELECT key, value FROM settings WHERE key IN "
+                                "('webPort','webListen','subEnable','subPort','subListen')"
+                            ).fetchall()
+                        }
+                        wp = smap.get("webPort", "") or ("2053" if is_full else "")
+                        wl = smap.get("webListen", "").lower()
+                        wl_bind = "loopback" if wl in ("127.0.0.1", "::1", "[::1]", "localhost") else "public"
+                        se = smap.get("subEnable", "").lower()
+                        sp = smap.get("subPort", "")
+                        sl = smap.get("subListen", "").lower()
+                        sl_bind = "loopback" if sl in ("127.0.0.1", "::1", "[::1]", "localhost") else "public"
+                        sub_disabled = se in ("false", "0", "no", "off")
+                        new_ports = []
+                        for pe in ports:
+                            if pe["role"] == "panel":
+                                if wp.isdigit() and 1 <= int(wp) <= 65535:
+                                    pe["port"] = int(wp)
+                                pe["bind"] = wl_bind
+                                new_ports.append(pe)
+                            elif pe["role"] == "sub":
+                                if sub_disabled:
+                                    continue
+                                if sp.isdigit() and 1 <= int(sp) <= 65535:
+                                    pe["port"] = int(sp)
+                                pe["bind"] = sl_bind
+                                new_ports.append(pe)
+                            else:
+                                new_ports.append(pe)
+                        ports = new_ports
+                finally:
+                    con.close()
+            except Exception:
+                pass
+            try:
+                _ib, live_port, _st, _ss = _vless_inbound_full(state["db"])
+                for pe in ports:
+                    if pe["role"] == "vless":
+                        pe["port"] = int(live_port)
+            except Exception:
+                pass
+        res["ports"] = ports
+        res["exits"] = build_exits(task, state["db"], cfg, replay=replay)
         try:
             res["access"] = build_access(state["creds"], state["db"] if replay else None)
         except Exception:
@@ -810,7 +951,7 @@ def cmd_present(path):
 # panel hashes (its own default user is a bcrypt hash), the plain text on old
 # panels that keep it plain.
 RE_BCRYPT = re.compile(r"^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$")
-RE_LOGIN = re.compile(r"^[\x21-\x7e]{1,128}$")          # printable ASCII, no spaces
+RE_LOGIN = re.compile(r"^[^\x00-\x1f\x7f-\x9f]{1,128}\Z")  # printable non-control chars (spaces & UTF-8 allowed)
 RE_BASEPATH = re.compile(r"^/((?!\.{1,2}/)[A-Za-z0-9._~-]{1,64}/){0,8}$")   # no "." / ".." segments
 _BCRYPT_B64 = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -976,25 +1117,33 @@ def cmd_wleft(before, now):
     print(json.dumps(["pkg:" + n for n in sorted(_pkg_set(now) - b)], separators=(",", ":")))
 
 
-def cmd_clients(path, transport, out_clients, out_map):
+def cmd_clients(path, transport, out_clients, out_map, max_ver=""):
     import uuid
     task = load_strict(path)
     check_task(task)
-    flow = "xtls-rprx-vision" if transport == "tcp" else ""
+    pro = task["product"]["mode"] == "pro"
+    eff_max = str(max_ver or os.environ.get("XUI_TLS_MAX_VERSION") or "").strip()
+    if not eff_max:
+        tls_mode = str(os.environ.get("XUI_TLS_MODE") or "").strip()
+        eff_max = "1.2" if tls_mode == "1.2" else "1.3"
+    use_vision = transport == "tcp" and (not pro or eff_max != "1.2")
+    flow = "xtls-rprx-vision" if use_vision else ""
     clients = []
     for u in task["product"]["users"]:
         cid = str(uuid.uuid4())
         clients.append({"id": cid, "alterId": 0, "email": u["name"], "limitIp": 0, "totalGB": 0,
                         "expiryTime": 0, "enable": True, "tgId": 0, "subId": cid,
                         "comment": "goVLESS user %s" % u["name"], "reset": 0, "flow": flow})
-    old = os.umask(0o077)
-    try:
-        with open(out_clients, "w") as f:
-            json.dump(clients, f)
-        with open(out_map, "w") as f:
-            json.dump({c["email"]: c["id"] for c in clients}, f)
-    finally:
-        os.umask(old)
+    def _safe_write_json(dst, data):
+        try:
+            os.unlink(dst)
+        except FileNotFoundError:
+            pass
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    _safe_write_json(out_clients, clients)
+    _safe_write_json(out_map, {c["email"]: c["id"] for c in clients})
 
 
 # ── key-user-add / key-user-del (U1): exits of Kaskad on an installed goVLESS ──
@@ -1029,10 +1178,12 @@ def _uinbound(db):
 
 
 def _uclients(db):
-    """email → [(inbound id, client id)] over every inbound (3X-UI emails are node-wide)."""
+    """email → [(inbound id, client id)] over every inbound + 3X-UI v3 clients table."""
     con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=10)
     try:
         rows = con.execute("SELECT id, settings FROM inbounds").fetchall()
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        crows = con.execute("SELECT email, id FROM clients").fetchall() if "clients" in tables else []
     finally:
         con.close()
     out = {}
@@ -1040,6 +1191,9 @@ def _uclients(db):
         for c in (json.loads(settings or "{}").get("clients") or []):
             if isinstance(c, dict) and isinstance(c.get("email"), str):
                 out.setdefault(c["email"], []).append((ib, c.get("id")))
+    for em, cid in crows:
+        if isinstance(em, str) and em and em not in out:
+            out[em] = [(0, cid)]
     return out
 
 
@@ -1108,18 +1262,39 @@ def cmd_uplan(kind, path, db, udir, ip_json):
             u["addr"] = _uaddr(u, t, local)
         ib, settings, stream = _uinbound(db)
         have = {c.get("email") for c in (settings.get("clients") or []) if isinstance(c, dict)}
-        tls = stream.get("network", "tcp") == "tcp" and stream.get("security") in ("tls", "reality")
+        all_by = _uclients(db)
+        pre_del = []
+        sec = stream.get("security")
+        ts = stream.get("tlsSettings") or {}
+        use_vision = (
+            stream.get("network", "tcp") == "tcp"
+            and (
+                sec == "reality"
+                or (sec == "tls" and str(ts.get("maxVersion") or "1.3") != "1.2")
+            )
+        )
         new = []
         for u in users:
             if u["name"] in have:
                 continue
+            existing_locs = all_by.get(u["name"]) or []
+            if existing_locs and all(int(loc_ib) == 0 for loc_ib, _cid in existing_locs):
+                pre_del.append(u["name"])
             cid = str(uuid.uuid4())
-            c = {"id": cid, "email": u["name"], "flow": "xtls-rprx-vision" if tls else "",
+            c = {"id": cid, "email": u["name"], "flow": "xtls-rprx-vision" if use_vision else "",
                  "limitIp": 0, "totalGB": 0, "expiryTime": 0, "enable": True, "tgId": 0,
                  "subId": secrets.token_urlsafe(12), "comment": "Kaskad", "reset": 0}
             _uwrite(os.path.join(udir, "add-%d.json" % len(new)), {"client": c, "inboundIds": [ib]})
             _uwrite(os.path.join(udir, "add-%d.form" % len(new)), {"clients": [c]})
             new.append(u["name"])
+        if pre_del:
+            old = os.umask(0o077)
+            try:
+                with open(os.path.join(udir, "pre-del.list"), "w") as f:
+                    for em in pre_del:
+                        f.write("%s\n" % em)
+            finally:
+                os.umask(old)
         plan = {"users": [{"name": u["name"], "family": u["family"], "addr": u["addr"]} for u in users],
                 "new": new}
         n = len(new)
@@ -1162,7 +1337,7 @@ def cmd_uout(kind, code, detail_file, udir, db, config, step, lang):
     if code == "CHECK":
         plan = _load_file(os.path.join(udir, "plan.json"))
         if kind == "add":
-            _ib, settings, stream = _vless_inbound(db)
+            _ib, port, settings, stream = _vless_inbound_full(db)
             by = {c.get("email"): c for c in (settings.get("clients") or []) if isinstance(c, dict)}
             added = [x for x in plan["new"] if x in by]
             res["changed"] = bool(added)
@@ -1174,8 +1349,10 @@ def cmd_uout(kind, code, detail_file, udir, db, config, step, lang):
                 except Exception:
                     pass
                 for u in plan["users"]:
-                    e = _vless_exit(u["name"], u["family"], u["addr"], by[u["name"]]["id"], stream, cfg,
-                                    "chrome", cfg.get("domain") or "")
+                    cli_row = by[u["name"]]
+                    cli_flow = cli_row["flow"] if "flow" in cli_row else None
+                    e = _vless_exit(u["name"], u["family"], u["addr"], cli_row["id"], stream, cfg,
+                                    "safari", cfg.get("domain") or "", port=port, cli_flow=cli_flow)
                     e["addr"] = u["addr"]
                     e["existed"] = u["name"] not in plan["new"]
                     res["exits"].append(e)
@@ -1223,7 +1400,7 @@ def main(argv):
             cmd_state(argv[2])
         elif cmd == "present" and len(argv) == 3:
             cmd_present(argv[2])
-        elif cmd == "clients" and len(argv) == 6:
+        elif cmd == "clients" and len(argv) in (6, 7):
             cmd_clients(*argv[2:])
         elif cmd == "xuilogin" and len(argv) == 3:
             cmd_xuilogin(argv[2])

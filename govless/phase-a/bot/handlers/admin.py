@@ -9,8 +9,9 @@ Admin-related commands: /admin <token>, /invite <tg_id>, /audit [N].
 
 from __future__ import annotations
 
-import logging
 import html
+import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -25,6 +26,9 @@ from rpc import RpcError, RpcTransportError
 LOG = logging.getLogger(__name__)
 
 router = Router(name="admin")
+
+MAX_TG_ID = 9223372036854775807
+TG_ID_RE = re.compile(r"^[1-9]\d{0,18}$")
 
 
 @router.message(Command("admin"))
@@ -47,10 +51,10 @@ async def cmd_admin_claim(message: Message, command: CommandObject, bot: Bot) ->
         elif exc.code in (401, 403):
             await message.answer("Invalid claim token.")
         else:
-            await message.answer(f"Claim failed: {exc.message}")
+            await message.answer(f"Claim failed: {html.escape(str(exc.message))}", parse_mode="HTML")
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {exc}")
+        await message.answer(f"govlessctl unreachable: {html.escape(str(exc))}", parse_mode="HTML")
         return
 
     CONFIG.admin_ids.add(user.id)
@@ -69,18 +73,25 @@ async def cmd_invite(message: Message, command: CommandObject, bot: Bot) -> None
             "Usage: <code>/invite &lt;tg_id&gt;</code>", parse_mode="HTML"
         )
         return
-    try:
-        new_id = int(arg.split()[0])
-    except ValueError:
-        await message.answer("tg_id must be an integer.")
+    tok = arg.split()[0]
+    if not TG_ID_RE.match(tok):
+        await message.answer(
+            f"tg_id must be a positive integer between 1 and {MAX_TG_ID}."
+        )
+        return
+    new_id = int(tok)
+    if new_id < 1 or new_id > MAX_TG_ID:
+        await message.answer(
+            f"tg_id must be a positive integer between 1 and {MAX_TG_ID}."
+        )
         return
     try:
         await get_rpc().call("admin.invite", {"tg_id": new_id})
     except RpcError as exc:
-        await message.answer(f"Invite failed: {exc.message}")
+        await message.answer(f"Invite failed: {html.escape(str(exc.message))}", parse_mode="HTML")
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {exc}")
+        await message.answer(f"govlessctl unreachable: {html.escape(str(exc))}", parse_mode="HTML")
         return
 
     CONFIG.admin_ids.add(new_id)
@@ -102,10 +113,10 @@ async def cmd_audit(message: Message, command: CommandObject) -> None:
     try:
         rows = await get_rpc().call("audit.tail", {"limit": limit})
     except RpcError as exc:
-        await message.answer(f"Audit failed: {exc.message}")
+        await message.answer(f"Audit failed: {html.escape(str(exc.message))}", parse_mode="HTML")
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {exc}")
+        await message.answer(f"govlessctl unreachable: {html.escape(str(exc))}", parse_mode="HTML")
         return
 
     if not rows:
@@ -120,15 +131,30 @@ async def cmd_audit(message: Message, command: CommandObject) -> None:
             when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S UTC"
             )
-        admin_tg = html.escape(str(row.get("admin_tg", "?")))
-        action = html.escape(str(row.get("action", "?")))
-        target = html.escape(str(row.get("target", "")))
+        admin_tg = html.escape(str(row.get("admin_tg", "?"))[:64])
+        action = html.escape(str(row.get("action", "?"))[:120])
+        raw_target = str(row.get("target") or "")
+        if len(raw_target) > 300:
+            raw_target = raw_target[:297] + "..."
+        target = html.escape(raw_target)
         lines.append(f"<code>{when}</code> tg={admin_tg} {action} {target}")
-    # Telegram limit 4096 chars; chunk if needed.
-    body = "\n".join(lines)
-    while body:
-        await message.answer(body[:4000], parse_mode="HTML")
-        body = body[4000:]
+    # Telegram limit 4096 chars; chunk by whole lines so HTML tags/entities never tear.
+    chunks: list[str] = []
+    cur_lines: list[str] = []
+    cur_len = 0
+    for line in lines:
+        add_len = len(line) + (1 if cur_lines else 0)
+        if cur_lines and cur_len + add_len > 3900:
+            chunks.append("\n".join(cur_lines))
+            cur_lines = [line]
+            cur_len = len(line)
+        else:
+            cur_lines.append(line)
+            cur_len += add_len
+    if cur_lines:
+        chunks.append("\n".join(cur_lines))
+    for chunk in chunks:
+        await message.answer(chunk, parse_mode="HTML")
 
 
 _ = time  # silence unused-import if optimizer ever drops it

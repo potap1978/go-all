@@ -63,13 +63,40 @@ get_language() { echo "$LANG_CODE"; }
 # ── Detect saved language ───────────────────────────────────────────────
 detect_language() {
     local cfg="${GOVLESS_CONFIG:-/opt/govless/config.json}"
+    local marker="${GOVLESS_DIR:-/opt/govless}/.language"
     local lang=""
+    if [[ "${GOVLESS_LANG:-}" =~ ^(en|ru)$ ]]; then
+        echo "$GOVLESS_LANG"
+        return 0
+    fi
     if [ -f "$cfg" ] && command -v jq &>/dev/null; then
         lang=$(jq -r '.language // empty' "$cfg" 2>/dev/null)
     fi
+    if [ -z "$lang" ] && [ -f "$marker" ]; then
+        lang=$(head -c 2 "$marker" 2>/dev/null | tr -d '[:space:]')
+    fi
     if [ -z "$lang" ]; then
-        local marker="${GOVLESS_DIR:-/opt/govless}/.language"
-        [ -f "$marker" ] && lang=$(head -c 2 "$marker" 2>/dev/null | tr -d '[:space:]')
+        local -a _seed_files=(
+            /opt/go-installer/.language
+            /opt/gotelegram/.language
+            /opt/godns/.language
+            /opt/goamnezia/.language
+            /opt/gowarp/.language
+            /opt/gokaskad/.language
+        )
+        if [ -n "${GOVLESS_LANG_SEED_FILES+x}" ]; then
+            IFS=':' read -r -a _seed_files <<< "$GOVLESS_LANG_SEED_FILES"
+        fi
+        local _sf _cand
+        for _sf in "${_seed_files[@]}"; do
+            [ -n "$_sf" ] && [ -f "$_sf" ] || continue
+            _cand=$(head -c 2 "$_sf" 2>/dev/null | tr -d '[:space:]')
+            if [[ "$_cand" =~ ^(en|ru)$ ]]; then
+                lang="$_cand"
+                save_language "$lang" 2>/dev/null || true
+                break
+            fi
+        done
     fi
     [[ "$lang" =~ ^(en|ru)$ ]] || lang="en"
     echo "$lang"
@@ -85,10 +112,10 @@ save_language() {
     local cfg="${GOVLESS_CONFIG:-/opt/govless/config.json}"
     if [ -f "$cfg" ] && command -v jq &>/dev/null; then
         local tmp
-        tmp=$(mktemp) || return 1
+        tmp=$(mktemp "${cfg}.tmp.XXXXXX") || return 1
         if jq --arg l "$lang" '. + {language: $l}' "$cfg" > "$tmp" 2>/dev/null; then
-            mv "$tmp" "$cfg"
-            chmod 600 "$cfg"
+            chmod 600 "$tmp" 2>/dev/null || true
+            mv -f "$tmp" "$cfg"
         else
             rm -f "$tmp"
         fi
@@ -99,17 +126,21 @@ save_language() {
 pick_language_interactive() {
     echo "" >&2
     echo "  ┌──────────────────────────────────────────┐" >&2
-    echo "  │  Select language / Выберите язык         │" >&2
+    echo "  │  Выберите язык / Select language         │" >&2
     echo "  ├──────────────────────────────────────────┤" >&2
-    echo "  │  1) English                              │" >&2
-    echo "  │  2) Русский                              │" >&2
+    echo "  │  1) Русский                              │" >&2
+    echo "  │  2) English                              │" >&2
     echo "  └──────────────────────────────────────────┘" >&2
     echo -n "  ▸ " >&2
     local ch=""
-    read -r ch </dev/tty 2>/dev/null || read -r ch 2>/dev/null || true
+    if { : </dev/tty; } 2>/dev/null; then
+        read -r ch </dev/tty || true
+    else
+        read -r ch 2>/dev/null || true
+    fi
     case "$ch" in
-        1|en|EN|english|English) echo "en" ;;
-        2|ru|RU|русский|Русский) echo "ru" ;;
-        *) echo "" ;;   # пустой/невалидный ввод = НЕТ выбора (не сохраняем язык)
+        1|ru|RU|русский|Русский) echo "ru" ;;
+        2|en|EN|english|English) echo "en" ;;
+        *) echo "" ;;   # empty/invalid input = no selection (preserve current language)
     esac
 }

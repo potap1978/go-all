@@ -34,7 +34,14 @@ from typing import Any, Callable, Dict, Optional
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, Message
 
-from common import PENDING, admin_only, format_rpc_result_for_chat, get_rpc
+from common import (
+    CONFIG,
+    PENDING,
+    admin_only,
+    format_rpc_result_for_chat,
+    get_rpc,
+    safe_answer_cb,
+)
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -92,8 +99,11 @@ def _panel_lockout(*, confirm: str, confirm_token: str | None = None) -> Dict[st
     return params
 
 
-def _cert_renew(target: str, *, confirm: str) -> Dict[str, Any]:
-    return {"domain_or_ip": target, "confirm": confirm}
+def _cert_renew(target: str, *, confirm: str, confirm_token: str | None = None) -> Dict[str, Any]:
+    params: Dict[str, Any] = {"domain_or_ip": target, "confirm": confirm}
+    if confirm_token:
+        params["confirm_token"] = confirm_token
+    return params
 
 
 # Registered destructive actions per CONTRACT.md table.
@@ -183,7 +193,7 @@ ACTIONS: Dict[str, ConfirmSpec] = {
         expected_template="RENEW {target}",
         rpc_method="cert.force_renew",
         build_params=lambda ctx: _cert_renew(
-            ctx["target"], confirm=ctx["confirm"]
+            ctx["target"], confirm=ctx["confirm"], confirm_token=ctx.get("confirm_token")
         ),
     ),
 }
@@ -202,7 +212,7 @@ async def start_confirm(
     spec = ACTIONS.get(action_key)
     if spec is None:
         if isinstance(target, CallbackQuery):
-            await target.answer("Unknown destructive action.", show_alert=True)
+            await safe_answer_cb(target, "Unknown destructive action.", show_alert=True)
         else:
             await target.answer("Unknown destructive action.")
         return
@@ -216,26 +226,36 @@ async def start_confirm(
     except KeyError as exc:
         LOG.error("confirm template missing key %s for %s", exc, action_key)
         if isinstance(target, CallbackQuery):
-            await target.answer("Internal error preparing confirm.", show_alert=True)
+            await safe_answer_cb(target, "Internal error preparing confirm.", show_alert=True)
         else:
             await target.answer("Internal error preparing confirm.")
         return
+
+    raw_ttl = context.get("ttl")
+    try:
+        ttl_sec = int(raw_ttl) if raw_ttl is not None and int(raw_ttl) > 0 else int(
+            getattr(CONFIG, "pending_ttl", PENDING.TTL_SECONDS) or PENDING.TTL_SECONDS
+        )
+    except (TypeError, ValueError):
+        ttl_sec = int(getattr(CONFIG, "pending_ttl", PENDING.TTL_SECONDS) or PENDING.TTL_SECONDS)
 
     PENDING.register(
         user_id=user.id,
         action=action_key,
         expected=expected,
         params={"context": context, "rpc_method": spec.rpc_method},
+        ttl=ttl_sec,
     )
+    ttl_label = f"{ttl_sec}s ({ttl_sec // 60} min)" if ttl_sec >= 60 and ttl_sec % 60 == 0 else f"{ttl_sec}s"
     text = (
         f"⚠️ <b>Destructive action</b>: {_esc(description)}\n\n"
         f"To confirm, reply with exactly:\n{_code(expected)}\n\n"
-        "(60s TTL; expired requires restart)"
+        f"({ttl_label} TTL; expired requires restart)"
     )
     if isinstance(target, CallbackQuery):
         if target.message is not None:
             await target.message.answer(text, parse_mode="HTML")
-        await target.answer()
+        await safe_answer_cb(target)
     else:
         await target.answer(text, parse_mode="HTML")
 
@@ -280,7 +300,7 @@ async def maybe_confirm(message: Message) -> None:
         params = spec.build_params(ctx)
     except Exception as exc:  # noqa: BLE001
         LOG.exception("confirm build_params failed: %s", exc)
-        await message.answer(f"Internal error: {exc}")
+        await message.answer(f"Internal error: {_esc(exc)}", parse_mode="HTML")
         return
 
     try:
@@ -295,6 +315,12 @@ async def maybe_confirm(message: Message) -> None:
     await message.answer(
         f"✅ Done.{format_rpc_result_for_chat(result)}", parse_mode="HTML"
     )
+    on_success = ctx.get("on_success")
+    if callable(on_success):
+        try:
+            await on_success()
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("post-confirm callback failed: %s", exc)
 
 
 # Helper used elsewhere if a handler wants to register a confirm of its own.

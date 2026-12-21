@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # govless-tunnel-escalation-check
-# Tracks restart timestamps. If >=3 restarts happened within 5 minutes,
+# Tracks restart timestamps. If >=3 restarts happened within 1 hour (default 3600s),
 # escalates: wall message + journald log + govlessctl notify-admins critical.
 
 set -euo pipefail
 
 RESTART_LOG="${GOVLESS_TUNNEL_RESTARTS_FILE:-/run/govless/tunnel.restarts}"
-WINDOW_SEC="${GOVLESS_TUNNEL_ESCALATION_WINDOW:-300}"
+WINDOW_SEC="${GOVLESS_TUNNEL_ESCALATION_WINDOW:-3600}"
 THRESHOLD="${GOVLESS_TUNNEL_ESCALATION_THRESHOLD:-3}"
 GOVLESSCTL="${GOVLESSCTL_BIN:-/usr/local/bin/govlessctl}"
 

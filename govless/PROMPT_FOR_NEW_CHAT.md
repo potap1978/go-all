@@ -23,7 +23,7 @@ cat ai-bridge/README.md
 
 ## Кратко о проекте
 - 2 режима: Lite (Reality, без домена) и Pro (TLS, свой домен)
-- 2 версии 3X-UI: New Generation (3.x) и Legacy (2.x)
+- Панель: 3X-UI 3.x (поддержка новых установок Legacy 2.x удалена; совместимость API для старых серверов сохранена)
 - 3 транспорта: TCP, XHTTP, gRPC
 - i18n: русский + английский
 
@@ -33,7 +33,7 @@ cat ai-bridge/README.md
 3. `set -euo pipefail`, `grep` в пайплайнах через `|| true`
 4. i18n: любая новая строка → в `lib/lang/ru.sh` И `lib/lang/en.sh`
 5. `bash -n` на все `.sh` перед коммитом
-6. 4 тест-комбинации перед релизом: Lite×NewGen, Lite×Legacy, Pro×NewGen, Pro×Legacy
+6. Тестирование перед релизом: Lite и Pro на 3X-UI 3.x (`test_regressions.sh`, `test_keyinstall.sh`, `test_bot_regressions.py`)
 
 ## VPS для тестов
 - IP, домен и доступ — у пользователя локально, **в репо не лежат**

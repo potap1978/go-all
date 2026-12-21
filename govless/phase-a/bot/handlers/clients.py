@@ -27,8 +27,10 @@ We resolve UUIDs against a freshly fetched client.list every time (stateless).
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
+import shutil
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,8 +43,12 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
+try:
+    from aiogram.types import BufferedInputFile
+except Exception:  # noqa: BLE001 — lightweight test stubs omit BufferedInputFile
+    BufferedInputFile = None  # type: ignore[assignment]
 
-from common import admin_only, get_rpc
+from common import admin_only, clamp_html_escaped, get_rpc, safe_answer_cb, safe_edit_text
 from rpc import RpcError, RpcTransportError
 
 from handlers.confirm import ACTIONS, start_confirm
@@ -52,6 +58,8 @@ LOG = logging.getLogger(__name__)
 router = Router(name="clients")
 
 PAGE_SIZE = 8
+MAX_EXPIRY_DAYS = 36500
+MAX_TRAFFIC_GIB = 2**32
 
 
 # ---------------------------------------------------------------------------
@@ -97,10 +105,27 @@ async def _resolve_identifier(identifier: str) -> Optional[Dict[str, Any]]:
     ident = identifier.strip()
     if not ident:
         return None
-    norm = ident.replace("-", "").lower()
-    for c in await _fetch_clients():
-        if _uuid_key(c.get("uuid", "")).startswith(norm) or str(c.get("name", "")) == ident:
+    clients_list = await _fetch_clients()
+    # 1. Exact client name match FIRST so short names like "cafe" or "a1" are
+    # never hijacked by an earlier client's UUID prefix (CTL-10).
+    for c in clients_list:
+        if str(c.get("name", "")) == ident:
             return c
+    ci_matches = [c for c in clients_list if str(c.get("name", "")).lower() == ident.lower()]
+    if len(ci_matches) == 1:
+        return ci_matches[0]
+
+    # 2. Exact full UUID match.
+    norm = ident.replace("-", "").lower()
+    for c in clients_list:
+        if _uuid_key(c.get("uuid", "")) == norm:
+            return c
+
+    # 3. Unique UUID prefix match (min 4 hex chars).
+    if len(norm) >= 4 and all(ch in "0123456789abcdef" for ch in norm):
+        pref_matches = [c for c in clients_list if _uuid_key(c.get("uuid", "")).startswith(norm)]
+        if len(pref_matches) == 1:
+            return pref_matches[0]
     return None
 
 
@@ -109,16 +134,20 @@ async def _resolve_for_message(message: Message, identifier: str, usage: str) ->
         client = await _resolve_identifier(identifier)
     except RpcError as exc:
         await message.answer(
-            f"Could not fetch clients: {_esc(exc.message)}\n\n{usage}",
+            f"Could not fetch clients: {clamp_html_escaped(exc.message, 500)}\n\n{usage}",
             parse_mode="HTML",
         )
         return None
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {_code(exc)}", parse_mode="HTML")
+        await message.answer(
+            f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
+            parse_mode="HTML",
+        )
         return None
     if client is None:
+        shown_ident = identifier if len(identifier) <= 64 else identifier[:64] + "…"
         await message.answer(
-            f"Client not found: {_code(identifier)}\n\n{usage}",
+            f"Client not found: <code>{clamp_html_escaped(shown_ident, 256)}</code>\n\n{usage}",
             parse_mode="HTML",
         )
     return client
@@ -128,10 +157,10 @@ async def _resolve_for_callback(call: CallbackQuery, identifier: str, *, prefix:
     try:
         client = await _resolve(identifier)
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert_text(f"{prefix} lookup failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text(f"{prefix} lookup failed", exc), show_alert=True)
         return None
     if client is None:
-        await call.answer("Client not found.", show_alert=True)
+        await safe_answer_cb(call, "Client not found.", show_alert=True)
     return client
 
 
@@ -160,7 +189,13 @@ def _client_row_text(c: Dict[str, Any]) -> str:
     return f"{state} {name[:24]} · {used} / {limit}"
 
 
+def _clamp_page(total: int, page: int) -> int:
+    max_page = max(0, (max(0, total) - 1) // PAGE_SIZE)
+    return max(0, min(page, max_page))
+
+
 def _list_kb(clients: List[Dict[str, Any]], page: int) -> InlineKeyboardMarkup:
+    page = _clamp_page(len(clients), page)
     rows: List[List[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text="➕ Add client", callback_data="cl:add")]
     ]
@@ -291,11 +326,19 @@ def _fmt_bytes(n: Optional[int]) -> str:
 def _fmt_expiry(ts: Any) -> str:
     try:
         value = int(ts or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return str(ts)
-    if value <= 0:
+    if value == 0:
         return "—"
-    return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    if value < 0:
+        days = abs(value) // 86400
+        if days >= 1:
+            return f"{days}d after first use"
+        return f"{max(1, abs(value) // 3600)}h after first use"
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (ValueError, OverflowError, OSError):
+        return "—"
 
 
 def _card_text(c: Dict[str, Any]) -> str:
@@ -364,13 +407,15 @@ def _command_usage(command: str) -> str:
     return "Unknown command."
 
 
-def _parse_nonnegative_int(raw: str, field: str) -> int:
+def _parse_nonnegative_int(raw: str, field: str, *, max_v: Optional[int] = None) -> int:
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{field} must be a number")
     if value < 0:
         raise ValueError(f"{field} must be 0 or greater")
+    if max_v is not None and value > max_v:
+        raise ValueError(f"{field} must be {max_v} or less")
     return value
 
 
@@ -438,10 +483,11 @@ async def cmd_add_client(message: Message, command: CommandObject) -> None:
     days: Optional[int] = None
     try:
         if len(args) >= 2:
-            traffic_gb = _parse_nonnegative_int(args[1], "traffic_gb")
+            traffic_gb = _parse_nonnegative_int(args[1], "traffic_gb", max_v=MAX_TRAFFIC_GIB)
             payload["traffic_limit"] = traffic_gb
+            payload["traffic_unit"] = "gib"
         if len(args) >= 3:
-            days = _parse_nonnegative_int(args[2], "days")
+            days = _parse_nonnegative_int(args[2], "days", max_v=MAX_EXPIRY_DAYS)
             payload["expiry_ts"] = 0 if days == 0 else int(time.time()) + days * 86400
         result = await get_rpc().call("client.add", payload)
     except ValueError as exc:
@@ -473,10 +519,11 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
     if client is None:
         return
     try:
-        limit = _parse_nonnegative_int(args[1], "traffic_gb")
+        limit = _parse_nonnegative_int(args[1], "traffic_gb", max_v=MAX_TRAFFIC_GIB)
+        limit_fields = {"traffic_limit": limit, "traffic_unit": "gib"}
         result = await get_rpc().call(
             "client.update",
-            {"uuid": client["uuid"], "fields": {"traffic_limit": limit}},
+            {"uuid": client["uuid"], "fields": limit_fields},
         )
         if isinstance(result, dict) and result.get("needs_confirm"):
             await start_confirm(
@@ -485,8 +532,9 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
                 context={
                     "uuid": client["uuid"],
                     "name": client.get("name", "?"),
-                    "fields": {"traffic_limit": limit},
+                    "fields": limit_fields,
                     "confirm_token": result.get("confirm_token"),
+                    "ttl": result.get("ttl"),
                 },
             )
             return
@@ -504,8 +552,9 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
                 context={
                     "uuid": client["uuid"],
                     "name": client.get("name", "?"),
-                    "fields": {"traffic_limit": limit},
+                    "fields": {"traffic_limit": limit, "traffic_unit": "gib"},
                     "confirm_token": exc.data.get("confirm_token"),
+                    "ttl": exc.data.get("ttl"),
                 },
             )
             return
@@ -531,7 +580,7 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
     if client is None:
         return
     try:
-        days = _parse_nonnegative_int(args[1], "days")
+        days = _parse_nonnegative_int(args[1], "days", max_v=MAX_EXPIRY_DAYS)
         expiry_ts = 0 if days == 0 else int(time.time()) + days * 86400
         result = await get_rpc().call(
             "client.update",
@@ -546,6 +595,7 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
                     "name": client.get("name", "?"),
                     "fields": {"expiry_ts": expiry_ts},
                     "confirm_token": result.get("confirm_token"),
+                    "ttl": result.get("ttl"),
                 },
             )
             return
@@ -565,6 +615,7 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
                     "name": client.get("name", "?"),
                     "fields": {"expiry_ts": expiry_ts},
                     "confirm_token": exc.data.get("confirm_token"),
+                    "ttl": exc.data.get("ttl"),
                 },
             )
             return
@@ -591,20 +642,22 @@ async def cb_clients_page(call: CallbackQuery) -> None:
 
 async def _render_list(call: CallbackQuery, *, page: int) -> None:
     if call.message is None:
-        await call.answer("Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
         return
-    await call.answer()
     try:
         clients = await _fetch_clients()
     except (RpcError, RpcTransportError) as exc:
-        await call.message.edit_text(  # type: ignore[union-attr]
+        await safe_edit_text(
+            call.message,
             f"Could not fetch clients: {_code(exc)}",
             parse_mode="HTML",
             reply_markup=_back_to_list_kb(),
         )
+        await safe_answer_cb(call)
         return
     if not clients:
-        await call.message.edit_text(  # type: ignore[union-attr]
+        await safe_edit_text(
+            call.message,
             "<b>Clients</b>\nNo clients yet.",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
@@ -614,8 +667,10 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
                 ]
             ),
         )
+        await safe_answer_cb(call)
         return
     total = len(clients)
+    page = _clamp_page(total, page)
     has_subscription = any(c.get("sub_url") for c in clients)
     hint = (
         "Tap a client to open subscriptions, VLESS links, QR, traffic and status."
@@ -626,9 +681,13 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
         f"<b>Users / Clients</b> ({total})\n"
         f"{hint}"
     )
-    await call.message.edit_text(  # type: ignore[union-attr]
-        text, parse_mode="HTML", reply_markup=_list_kb(clients, page)
+    await safe_edit_text(
+        call.message,
+        text,
+        parse_mode="HTML",
+        reply_markup=_list_kb(clients, page),
     )
+    await safe_answer_cb(call)
 
 
 # ---------------------------------------------------------------------------
@@ -636,19 +695,34 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _open_card(call: CallbackQuery, short: str) -> Optional[Dict[str, Any]]:
+async def _open_card(
+    call: CallbackQuery,
+    short: str,
+    *,
+    success_toast: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     try:
         client = await _resolve(short)
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert_text("Client lookup failed", exc), show_alert=True)
+        if success_toast is not None:
+            await safe_answer_cb(call, success_toast)
+        else:
+            await safe_answer_cb(call, _alert_text("Client lookup failed", exc), show_alert=True)
         return None
     if client is None:
-        await call.answer("Client not found (refresh).", show_alert=True)
+        if success_toast is not None:
+            await safe_answer_cb(call, success_toast)
+        else:
+            await safe_answer_cb(call, "Client not found (refresh).", show_alert=True)
         return None
     if call.message is not None:
-        await call.message.edit_text(
-            _card_text(client), parse_mode="HTML", reply_markup=_card_kb(client)
+        await safe_edit_text(
+            call.message,
+            _card_text(client),
+            parse_mode="HTML",
+            reply_markup=_card_kb(client),
         )
+    await safe_answer_cb(call, success_toast)
     return client
 
 
@@ -656,20 +730,20 @@ async def _open_card(call: CallbackQuery, short: str) -> Optional[Dict[str, Any]
 @admin_only
 async def cb_card(call: CallbackQuery) -> None:
     short = (call.data or "").split(":", 2)[-1]
-    await call.answer()
     await _open_card(call, short)
 
 
 @router.callback_query(F.data == "cl:add")
 @admin_only
 async def cb_add_help(call: CallbackQuery) -> None:
-    await call.answer()
     if call.message is not None:
-        await call.message.edit_text(
+        await safe_edit_text(
+            call.message,
             _add_help_text(),
             parse_mode="HTML",
             reply_markup=_back_to_list_kb(),
         )
+    await safe_answer_cb(call)
 
 
 @router.callback_query(F.data.startswith("cl:edit:"))
@@ -679,13 +753,14 @@ async def cb_edit_help(call: CallbackQuery) -> None:
     client = await _resolve_for_callback(call, ident, prefix="Client")
     if client is None:
         return
-    await call.answer()
     if call.message is not None:
-        await call.message.edit_text(
+        await safe_edit_text(
+            call.message,
             _edit_help_text(client),
             parse_mode="HTML",
             reply_markup=_back_to_list_kb(),
         )
+    await safe_answer_cb(call)
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +782,7 @@ def _parse_short(data: Optional[str]) -> Optional[str]:
 async def cb_enable(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="Client")
     if client is None:
@@ -715,10 +790,9 @@ async def cb_enable(call: CallbackQuery) -> None:
     try:
         await get_rpc().call("client.enable", {"uuid": client["uuid"]})
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert_text("Enable failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("Enable failed", exc), show_alert=True)
         return
-    await call.answer("Enabled.")
-    await _open_card(call, short)
+    await _open_card(call, short, success_toast="Enabled.")
 
 
 @router.callback_query(F.data.startswith("cl:dis:"))
@@ -726,7 +800,7 @@ async def cb_enable(call: CallbackQuery) -> None:
 async def cb_disable(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="Client")
     if client is None:
@@ -743,6 +817,7 @@ async def cb_disable(call: CallbackQuery) -> None:
                     "uuid": uuid,
                     "name": name,
                     "confirm_token": result.get("confirm_token"),
+                    "ttl": result.get("ttl"),
                 },
             )
             return
@@ -756,16 +831,16 @@ async def cb_disable(call: CallbackQuery) -> None:
                     "uuid": uuid,
                     "name": name,
                     "confirm_token": exc.data.get("confirm_token"),
+                    "ttl": exc.data.get("ttl"),
                 },
             )
             return
-        await call.answer(_alert_text("Disable failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("Disable failed", exc), show_alert=True)
         return
     except RpcTransportError as exc:
-        await call.answer(_alert_text("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("govlessctl unreachable", exc), show_alert=True)
         return
-    await call.answer("Disabled.")
-    await _open_card(call, short)
+    await _open_card(call, short, success_toast="Disabled.")
 
 
 @router.callback_query(F.data.startswith("cl:qr:"))
@@ -780,10 +855,42 @@ async def cb_qr_vless(call: CallbackQuery) -> None:
     await _send_qr(call, prefer_subscription=False)
 
 
+async def _render_qr_png(payload: str) -> Optional[bytes]:
+    if not payload:
+        return None
+    qrencode_bin = shutil.which("qrencode")
+    if not qrencode_bin:
+        return None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            qrencode_bin,
+            "-t",
+            "PNG",
+            "-s",
+            "6",
+            "-m",
+            "2",
+            "-o",
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _stderr = await asyncio.wait_for(
+            proc.communicate(payload.encode("utf-8")),
+            timeout=5.0,
+        )
+        if proc.returncode == 0 and stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+            return stdout
+    except Exception as exc:  # noqa: BLE001
+        LOG.debug("qrencode PNG generation failed: %s", exc)
+    return None
+
+
 async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="QR")
     if client is None:
@@ -794,14 +901,34 @@ async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
             {"uuid": client["uuid"], "prefer_subscription": prefer_subscription},
         )
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert_text("QR failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("QR failed", exc), show_alert=True)
         return
     qr = (res or {}).get("qr_text", "")
     link = (res or {}).get("link", client.get("link", ""))
     kind = (res or {}).get("kind", "vless")
-    await call.answer()
+    await safe_answer_cb(call)
     if call.message is not None:
         title = "Subscription QR" if kind == "subscription" else "VLESS QR"
+        if (
+            link
+            and BufferedInputFile is not None
+            and callable(getattr(call.message, "answer_photo", None))
+        ):
+            png = await _render_qr_png(link)
+            if png:
+                caption = f"<b>{title}</b>\n{_code(link)}"
+                split_link = len(caption) > 1000
+                try:
+                    await call.message.answer_photo(
+                        BufferedInputFile(png, filename="qr.png"),
+                        caption=f"<b>{title}</b>" if split_link else caption,
+                        parse_mode="HTML",
+                    )
+                    if split_link:
+                        await call.message.answer(_code(link), parse_mode="HTML")
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    LOG.debug("answer_photo QR failed, falling back to text QR: %s", exc)
         body = (
             f"<b>{title}</b>\n<pre>{_esc(qr)}</pre>\n{_code(link)}"
             if qr
@@ -815,7 +942,7 @@ async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
 async def cb_link(call: CallbackQuery) -> None:
     ident = _parse_short(call.data)
     if ident is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, ident, prefix="Link")
     if client is None:
@@ -826,9 +953,9 @@ async def cb_link(call: CallbackQuery) -> None:
             res = await get_rpc().call("client.qr", {"uuid": client["uuid"]})
             link = (res or {}).get("link", "")
         except (RpcError, RpcTransportError) as exc:
-            await call.answer(_alert_text("Link failed", exc), show_alert=True)
+            await safe_answer_cb(call, _alert_text("Link failed", exc), show_alert=True)
             return
-    await call.answer("Link sent.")
+    await safe_answer_cb(call, "Link sent.")
     if call.message is not None:
         await call.message.answer(
             f"🔗 <b>{_esc(client.get('name', '?'))}</b>\n{_code(link)}",
@@ -841,7 +968,7 @@ async def cb_link(call: CallbackQuery) -> None:
 async def cb_sub_url(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="Subscription")
     if client is None:
@@ -849,10 +976,10 @@ async def cb_sub_url(call: CallbackQuery) -> None:
     try:
         res = await get_rpc().call("client.sub_url", {"uuid": client["uuid"]})
     except (RpcError, RpcTransportError) as exc:
-        await call.answer(_alert_text("Subscription failed", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("Subscription failed", exc), show_alert=True)
         return
     sub = (res or {}).get("sub_url")
-    await call.answer()
+    await safe_answer_cb(call)
     if call.message is not None:
         if sub:
             await call.message.answer(
@@ -874,7 +1001,7 @@ async def _kick_confirm(
 ) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await call.answer("bad callback", show_alert=True)
+        await safe_answer_cb(call, "bad callback", show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="Client")
     if client is None:
@@ -887,11 +1014,12 @@ async def _kick_confirm(
     except RpcError as exc:
         if exc.code == 412 and isinstance(exc.data, dict) and exc.data.get("needs_confirm"):
             context["confirm_token"] = exc.data.get("confirm_token")
+            context["ttl"] = exc.data.get("ttl")
         else:
-            await call.answer(_alert_text("Confirm failed", exc), show_alert=True)
+            await safe_answer_cb(call, _alert_text("Confirm failed", exc), show_alert=True)
             return
     except RpcTransportError as exc:
-        await call.answer(_alert_text("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(call, _alert_text("govlessctl unreachable", exc), show_alert=True)
         return
     await start_confirm(
         call,

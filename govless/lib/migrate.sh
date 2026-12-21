@@ -41,10 +41,15 @@ backup_state() {
     dir="${GOVLESS_BACKUP_DIR}/${ts}"
     mkdir -p "$dir" 2>/dev/null || return 1
     [ -f "$GOVLESS_CONFIG" ] && cp -a "$GOVLESS_CONFIG" "$dir/config.json" 2>/dev/null
-    # WAL-checkpoint перед копией: без него -wal с последними записями остаётся
-    # за бортом и «страховочный» бэкап отстаёт от живой БД (QA S-14)
-    [ -f "$XUI_DB" ] && sqlite3 -init /dev/null -batch "$XUI_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1
-    [ -f "$XUI_DB" ] && cp -a "$XUI_DB" "$dir/x-ui.db" 2>/dev/null
+    # WAL checkpoint before copying (with busy_timeout + sidecars if checkpoint cannot truncate)
+    if [ -f "$XUI_DB" ]; then
+        if command -v sqlite3 >/dev/null 2>&1; then
+            sqlite3 -init /dev/null -cmd ".timeout 5000" -batch "$XUI_DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+        fi
+        cp -a "$XUI_DB" "$dir/x-ui.db" 2>/dev/null || true
+        [ -f "${XUI_DB}-wal" ] && cp -a "${XUI_DB}-wal" "$dir/x-ui.db-wal" 2>/dev/null || true
+        [ -f "${XUI_DB}-shm" ] && cp -a "${XUI_DB}-shm" "$dir/x-ui.db-shm" 2>/dev/null || true
+    fi
     echo "$dir"
 }
 
@@ -60,7 +65,8 @@ migrate_db_inbounds() {
     out=$(python3 - "$XUI_DB" <<'PYEOF'
 import sqlite3, json, sys
 db = sys.argv[1]
-con = sqlite3.connect(db)
+con = sqlite3.connect(db, timeout=5.0)
+con.execute("PRAGMA busy_timeout = 5000")
 con.row_factory = sqlite3.Row
 cur = con.cursor()
 try:
@@ -137,10 +143,12 @@ run_migrations() {
     # ── Schema 1 : connection-quality fixes (SERVER-ONLY) ──────────────────
     #    sniffing routeOnly + drop quic/fakedns, TLS rejectUnknownSni, BBR.
     #    None of these change the VLESS link → MIG_LINK_CHANGED stays 0.
+    local _mig_ok=1
     if [ "${from_schema:-0}" -lt 1 ] 2>/dev/null; then
         if migrate_db_inbounds; then
             log_success "$(t mig_inbound_ok)"
         else
+            _mig_ok=0
             log_warning "$(t mig_inbound_warn)"
         fi
         # Reuse goVLESS's own BBR helper (now also tunes buffers + MTU probing)
@@ -153,9 +161,10 @@ run_migrations() {
     systemctl restart x-ui >/dev/null 2>&1 || true
     sleep 1
 
-    # Record new schema (leave `version` for maybe_sync_version so Phase-A and
-    # Pro nginx vhost still redeploy on the same startup).
-    config_set_int "schema" "$to_schema" || log_warning "$(t mig_schema_save_warn)"
+    # Only bump schema when every migration step succeeded (KD-S14).
+    if [ "$_mig_ok" -eq 1 ]; then
+        config_set_int "schema" "$to_schema" || log_warning "$(t mig_schema_save_warn)"
+    fi
 
     print_upgrade_summary
 }

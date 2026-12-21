@@ -19,7 +19,8 @@ import html
 import logging
 import os
 import time
-from collections import defaultdict, deque
+import weakref
+from collections import OrderedDict, defaultdict, deque
 from typing import Any, Awaitable, Callable, Deque, Dict, Optional, Set, Tuple
 
 from rpc import GovlessRpcClient, reset_current_tg_id, set_current_tg_id
@@ -46,7 +47,7 @@ class Config:
         raw_admins = os.environ.get("ADMIN_IDS", "").strip()
         self.admin_ids: Set[int] = set()
         if raw_admins:
-            for tok in raw_admins.replace(",", " ").split():
+            for tok in raw_admins.replace(",", " ").replace(";", " ").split():
                 tok = tok.strip().strip('"').strip("'")
                 if not tok:
                     continue
@@ -55,8 +56,11 @@ class Config:
                 except ValueError:
                     LOG.warning("ignoring non-int ADMIN_IDS entry: %r", tok)
 
+        self.env_admin_ids: Set[int] = set(self.admin_ids)
+        self.pending_ttl: float = 300.0
+
     def reload_admins(self, new_ids: Set[int]) -> None:
-        self.admin_ids = set(new_ids)
+        self.admin_ids = set(self.env_admin_ids) | set(new_ids)
 
 
 CONFIG = Config()
@@ -89,6 +93,46 @@ async def close_rpc() -> None:
 # ---------------------------------------------------------------------------
 
 
+ADMIN_REFRESH_TTL_SECONDS = 5.0
+_LAST_ADMIN_REFRESH: float = 0.0
+_ADMIN_REFRESH_LOCK: Optional[asyncio.Lock] = None
+_ADMIN_REFRESH_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+async def refresh_admins(*, force: bool = False) -> Set[int]:
+    """Refresh CONFIG.admin_ids from govlessctl `admin.list` (cached with short TTL)."""
+    global _LAST_ADMIN_REFRESH, _ADMIN_REFRESH_LOCK, _ADMIN_REFRESH_LOOP
+    now = time.monotonic()
+    if not force and _LAST_ADMIN_REFRESH and (now - _LAST_ADMIN_REFRESH) < ADMIN_REFRESH_TTL_SECONDS:
+        return CONFIG.admin_ids
+    cur_loop = asyncio.get_running_loop()
+    if _ADMIN_REFRESH_LOCK is None or _ADMIN_REFRESH_LOOP is not cur_loop:
+        _ADMIN_REFRESH_LOCK = asyncio.Lock()
+        _ADMIN_REFRESH_LOOP = cur_loop
+    async with _ADMIN_REFRESH_LOCK:
+        now = time.monotonic()
+        if not force and _LAST_ADMIN_REFRESH and (now - _LAST_ADMIN_REFRESH) < ADMIN_REFRESH_TTL_SECONDS:
+            return CONFIG.admin_ids
+        if force and _LAST_ADMIN_REFRESH and (now - _LAST_ADMIN_REFRESH) < 1.0:
+            return CONFIG.admin_ids
+        try:
+            admins = await get_rpc().call("admin.list", {})
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("admin.list refresh failed: %s", exc)
+            return CONFIG.admin_ids
+        loaded: Set[int] = set(CONFIG.admin_ids)
+        if isinstance(admins, list):
+            loaded = set(CONFIG.env_admin_ids)
+            for admin_id in admins:
+                try:
+                    loaded.add(int(admin_id))
+                except (TypeError, ValueError):
+                    LOG.warning("ignoring non-int persisted admin id: %r", admin_id)
+            CONFIG.reload_admins(loaded)
+        _LAST_ADMIN_REFRESH = time.monotonic()
+        return CONFIG.admin_ids
+
+
 def is_admin(user_id: Optional[int]) -> bool:
     return user_id is not None and user_id in CONFIG.admin_ids
 
@@ -104,12 +148,14 @@ def admin_only(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitabl
     async def wrapper(event, *args, **kwargs):
         user = getattr(event, "from_user", None)
         uid = getattr(user, "id", None) if user else None
+        if not is_admin(uid) and uid is not None:
+            await refresh_admins(force=True)
         if not is_admin(uid):
             # Best-effort polite rejection; works for both types.
             try:
                 if hasattr(event, "answer") and hasattr(event, "data"):
                     # CallbackQuery
-                    await event.answer("Not authorized.", show_alert=True)
+                    await safe_answer_cb(event, "Not authorized.", show_alert=True)
                 elif hasattr(event, "answer"):
                     # Message
                     await event.answer("Not authorized.")
@@ -203,6 +249,24 @@ def format_retry_after(seconds: int) -> str:
     return f"~{minutes} min"
 
 
+def clamp_html_escaped(
+    raw: Any,
+    max_escaped_len: int = 4000,
+    *,
+    ellipsis: str = "…",
+) -> str:
+    """HTML-escape `raw` FIRST and clamp to <= max_escaped_len without splitting entities (R4-BW-10)."""
+    escaped = html.escape("" if raw is None else str(raw))
+    if len(escaped) <= max_escaped_len:
+        return escaped
+    limit = max(1, max_escaped_len - len(ellipsis))
+    cut = escaped[:limit]
+    amp = cut.rfind("&")
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    return cut + ellipsis
+
+
 def _fmt_result_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -239,7 +303,92 @@ def format_rpc_result_for_chat(result: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Pending typed-confirm registry. 60s TTL.
+# Telegram API safety helpers (duplicate callback answers / unmodified edits)
+# ---------------------------------------------------------------------------
+
+_ANSWERED_CB_IDS: "OrderedDict[str, None]" = OrderedDict()
+_ANSWERED_CB_MAX = 4096
+_ANSWERED_CB_OBJS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _is_cb_answered(call: Any) -> bool:
+    if getattr(call, "_gv_answered", False):
+        return True
+    cb_id = getattr(call, "id", None)
+    if cb_id is not None and str(cb_id):
+        return str(cb_id) in _ANSWERED_CB_IDS
+    try:
+        return call in _ANSWERED_CB_OBJS
+    except TypeError:
+        return False
+
+
+def _mark_cb_answered(call: Any) -> None:
+    try:
+        setattr(call, "_gv_answered", True)
+    except Exception:  # noqa: BLE001 — aiogram v3 CallbackQuery may be frozen
+        pass
+    cb_id = getattr(call, "id", None)
+    if cb_id is not None and str(cb_id):
+        key = str(cb_id)
+        _ANSWERED_CB_IDS[key] = None
+        _ANSWERED_CB_IDS.move_to_end(key)
+        while len(_ANSWERED_CB_IDS) > _ANSWERED_CB_MAX:
+            _ANSWERED_CB_IDS.popitem(last=False)
+        return
+    try:
+        _ANSWERED_CB_OBJS.add(call)
+    except TypeError:
+        pass
+
+
+async def safe_answer_cb(
+    call: Any,
+    text: Optional[str] = None,
+    *,
+    show_alert: bool = False,
+    **kwargs: Any,
+) -> bool:
+    """Answer a CallbackQuery at most once; ignore expired/duplicate errors."""
+    if call is None or _is_cb_answered(call):
+        return False
+    _mark_cb_answered(call)
+    try:
+        if text is None and not show_alert and not kwargs:
+            await call.answer()
+        elif text is None:
+            await call.answer(show_alert=show_alert, **kwargs)
+        else:
+            await call.answer(text, show_alert=show_alert, **kwargs)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc).lower()
+        if (
+            "query is too old" in msg
+            or "query id is invalid" in msg
+            or "already" in msg
+        ):
+            LOG.debug("ignoring expired/already-answered callback query: %s", exc)
+            return False
+        raise
+
+
+async def safe_edit_text(message: Any, text: str, **kwargs: Any) -> bool:
+    """Edit a message while treating 'message is not modified' as a clean no-op."""
+    if message is None:
+        return False
+    try:
+        await message.edit_text(text, **kwargs)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        if "message is not modified" in str(exc).lower():
+            LOG.debug("ignoring unmodified message edit")
+            return False
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Pending typed-confirm registry (default 300s TTL, matching daemon ttl=300).
 # ---------------------------------------------------------------------------
 
 
@@ -250,7 +399,7 @@ class PendingConfirm:
     Pruned by per-entry asyncio task scheduled on register.
     """
 
-    TTL_SECONDS = 60
+    TTL_SECONDS = 300
 
     def __init__(self) -> None:
         self._store: Dict[int, Tuple[str, str, float, Dict[str, Any]]] = {}
@@ -262,8 +411,13 @@ class PendingConfirm:
         action: str,
         expected: str,
         params: Dict[str, Any],
+        *,
+        ttl: Optional[float] = None,
     ) -> float:
-        expiry = time.time() + self.TTL_SECONDS
+        ttl_sec = float(ttl) if (ttl is not None and float(ttl) > 0) else float(
+            getattr(CONFIG, "pending_ttl", self.TTL_SECONDS) or self.TTL_SECONDS
+        )
+        expiry = time.time() + ttl_sec
         self._store[user_id] = (action, expected, expiry, params)
         # Cancel any prior expiry task; schedule a fresh one.
         old = self._tasks.pop(user_id, None)
@@ -274,12 +428,12 @@ class PendingConfirm:
         except RuntimeError:
             loop = None
         if loop is not None:
-            self._tasks[user_id] = loop.create_task(self._expire(user_id))
+            self._tasks[user_id] = loop.create_task(self._expire(user_id, ttl_sec))
         return expiry
 
-    async def _expire(self, user_id: int) -> None:
+    async def _expire(self, user_id: int, delay: Optional[float] = None) -> None:
         try:
-            await asyncio.sleep(self.TTL_SECONDS)
+            await asyncio.sleep(self.TTL_SECONDS if delay is None else delay)
         except asyncio.CancelledError:
             return
         cur = self._store.get(user_id)

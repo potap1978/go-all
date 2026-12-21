@@ -1,7 +1,7 @@
 [Unit]
 Description=goVLESS Telegram bot (aiogram)
 Documentation=https://github.com/potap1978/go-all
-After=govlessctl.service network-online.target
+After=govlessctl.service govless-egress.service network-online.target
 Wants=network-online.target
 Requires=govlessctl.service
 
@@ -11,6 +11,7 @@ User=govless
 Group=govless
 EnvironmentFile=/etc/govless/bot.env
 ExecStart=/usr/local/bin/govless-bot
+ExecReload=/bin/true
 Restart=on-failure
 RestartSec=10
 

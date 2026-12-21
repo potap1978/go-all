@@ -24,6 +24,32 @@ from typing import Any
 
 
 SOCKET_PATH = "/run/govlessctl.sock"
+SOCKET_TIMEOUT_SECONDS = 190
+
+
+_STRING_ARG_KEYS = frozenset({
+    "name",
+    "label",
+    "token",
+    "confirm",
+    "confirm_token",
+    "uuid",
+    "domain_or_ip",
+    "path",
+    "tls_version",
+    "q",
+    "category",
+    "template_id",
+    "key",
+    "custom_url",
+    "restore",
+    "message",
+    "severity",
+    "event",
+    "mode",
+    "lang",
+    "traffic_unit",
+})
 
 
 def _parse_arg(s: str) -> tuple[str, Any]:
@@ -33,6 +59,15 @@ def _parse_arg(s: str) -> tuple[str, Any]:
     k = k.strip()
     if not k:
         raise SystemExit(f"--arg key empty in: {s!r}")
+    if k in _STRING_ARG_KEYS:
+        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+            try:
+                parsed_str = json.loads(v)
+                if isinstance(parsed_str, str):
+                    return k, parsed_str
+            except (ValueError, TypeError):
+                pass
+        return k, v
     # Try JSON parse for ints/bools/dicts; else keep string.
     try:
         return k, json.loads(v)
@@ -60,7 +95,7 @@ def post_rpc(method: str, params: dict, socket_path: str = SOCKET_PATH) -> dict:
     )
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(60)
+    sock.settimeout(SOCKET_TIMEOUT_SECONDS)
     try:
         sock.connect(socket_path)
     except FileNotFoundError:
@@ -164,6 +199,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(response, ensure_ascii=False, indent=2))
         else:
             print(f"ERROR {err.get('code')}: {err.get('message')}", file=sys.stderr)
+            data = err.get("data")
+            if isinstance(data, dict) and data.get("needs_confirm"):
+                if data.get("description"):
+                    print(f"  description: {data['description']}", file=sys.stderr)
+                print(f"  confirm: {data.get('confirm', '')}", file=sys.stderr)
+                print(f"  confirm_token: {data.get('confirm_token', '')}", file=sys.stderr)
         return 1
 
     result = response.get("result")

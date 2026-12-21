@@ -361,7 +361,7 @@ expect "rollback of another product → E_KEY_FIELD_VALUE id" 2 E_KEY_FIELD_VALU
 mkdir -p "$T/nopy"
 for d in /bin /usr/bin; do
     for f in "$d"/*; do case "${f##*/}" in python*) continue ;; esac
-        [ -e "$T/nopy/${f##*/}" ] || ln -s "$f" "$T/nopy/${f##*/}"; done
+        [ -e "$T/nopy/${f##*/}" ] || [ -L "$T/nopy/${f##*/}" ] || ln -s "$f" "$T/nopy/${f##*/}"; done
 done
 OUT=$(env PATH="$T/nopy" "$BASH" "$TREE/govless.sh" --action=key-install --json < "$V2" 2>/dev/null); RC=$?
 check "no python3 → E_OS_UNSUPPORTED rc 3, one JSON line" "[ $RC = 3 ] && one_line && [ \"\$(field \"['code']\")\" = '\"E_OS_UNSUPPORTED\"' ] && keys_ok"
@@ -383,8 +383,8 @@ env GOVLESS_LOCAL_TREE="$T/nowhere" bash bootstrap.sh --action=key-install --jso
 check "bootstrap LOCAL_TREE pointing nowhere → rc 64" "[ $rc = 64 ]"
 
 # ── 5. static pins ───────────────────────────────────────────────────────
-check "gopack.json: id, version = GOVLESS_VERSION, contract [1], modes, family6, deps sha256" \
-    "python3 -I -c 'import json,re,sys; g=json.load(open(\"gopack.json\")); v=re.search(r\"GOVLESS_VERSION=\\\"([^\\\"]+)\\\"\", open(\"lib/common.sh\").read()).group(1); d=g[\"deps\"][0]; sys.exit(not (g[\"id\"]==\"govless\" and g[\"version\"]==v and g[\"contract\"]==[1] and sorted(g[\"modes\"])==[\"lite\",\"pro\"] and \"family6\" in g[\"features\"] and d[\"name\"]==\"govless-xui\" and re.match(r\"^[0-9a-f]{64}$\", d[\"sha256\"][\"amd64\"])))'"
+check "gopack.json: id, version = GOVLESS_VERSION, contract [1], modes, family6, deps v3.x + sha256" \
+    "python3 -I -c 'import json,re,sys; g=json.load(open(\"gopack.json\")); v=re.search(r\"GOVLESS_VERSION=\\\"([^\\\"]+)\\\"\", open(\"lib/common.sh\").read()).group(1); d=g[\"deps\"][0]; sys.exit(not (g[\"id\"]==\"govless\" and g[\"version\"]==v and g[\"contract\"]==[1] and sorted(g[\"modes\"])==[\"lite\",\"pro\"] and \"family6\" in g[\"features\"] and d[\"name\"]==\"govless-xui\" and re.match(r\"^v3\\.[0-9]+\\.[0-9]+$\", d.get(\"tag\",\"\")) and re.match(r\"^[0-9a-f]{64}$\", d[\"sha256\"][\"amd64\"])))'"
 check "gopack.json: caps key-user-add, key-user-del (U1)" "python3 -I -c 'import json,sys; sys.exit(json.load(open(\"gopack.json\")).get(\"caps\")!=[\"key-user-add\",\"key-user-del\"])'"
 check "gopack.sha256 and docs/terms.*.txt are current" "bash tools/gopack_build.sh --check >/dev/null"
 check "key install never prints panel secrets to stderr (show_credentials not called)" "! grep -q 'show_credentials' lib/keyinstall.sh"

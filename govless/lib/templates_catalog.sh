@@ -187,6 +187,28 @@ _tpl_repo_url_ok() {
     return 0
 }
 
+_tpl_ensure_git() {
+    if ! command -v git >/dev/null 2>&1; then
+        if declare -F _gv_install_pkgs >/dev/null 2>&1; then
+            _gv_install_pkgs git >/dev/null 2>&1 || true
+        elif declare -F get_pkg_manager >/dev/null 2>&1; then
+            case "$(get_pkg_manager)" in
+                apt) apt_update >/dev/null 2>&1 && apt_install git >/dev/null 2>&1 || true ;;
+                dnf) dnf install -y -q git >/dev/null 2>&1 || true ;;
+                yum) yum install -y -q git >/dev/null 2>&1 || true ;;
+            esac
+        fi
+        if ! command -v git >/dev/null 2>&1; then
+            log_error "git is required to download templates"
+            return 1
+        fi
+    fi
+    if declare -F check_disk_space >/dev/null 2>&1; then
+        check_disk_space 150 || return 1
+    fi
+    return 0
+}
+
 _tpl_git_clone() {
     local url="${1:-}" dest="${2:-}"
     shift 2 2>/dev/null || return 1
@@ -194,6 +216,7 @@ _tpl_git_clone() {
         log_error "$(tf tplcat_bad_url "${url:-<empty>}")"
         return 1
     fi
+    _tpl_ensure_git || return 1
     # Keep git's stderr: callers silence it, and a "no GitHub connectivity"
     # used to surface as a misleading "no index.html".
     if [ -z "${_TPL_GIT_ERR:-}" ] || [ ! -f "$_TPL_GIT_ERR" ]; then
@@ -208,12 +231,21 @@ _tpl_git_clone() {
             _TPL_GIT_ERR=$(mktemp "${TMPDIR:-/tmp}/govless_git_err.XXXXXXXX" 2>/dev/null || echo "/dev/null")
         fi
     fi
-    GIT_TERMINAL_PROMPT=0 git \
-        -c protocol.allow=never \
-        -c protocol.https.allow=always \
-        -c protocol.ext.allow=never \
-        -c protocol.file.allow=never \
-        clone --depth 1 "$@" -- "$url" "$dest" 2>"$_TPL_GIT_ERR"
+    local -a _git_cmd=(
+        git
+        -c protocol.allow=never
+        -c protocol.https.allow=always
+        -c protocol.ext.allow=never
+        -c protocol.file.allow=never
+        -c http.lowSpeedLimit=1024
+        -c http.lowSpeedTime=20
+        clone --depth 1 "$@" -- "$url" "$dest"
+    )
+    if command -v timeout >/dev/null 2>&1; then
+        GIT_TERMINAL_PROMPT=0 timeout "${CUSTOM_GIT_CLONE_TIMEOUT:-90}" "${_git_cmd[@]}" 2>"$_TPL_GIT_ERR"
+    else
+        GIT_TERMINAL_PROMPT=0 "${_git_cmd[@]}" 2>"$_TPL_GIT_ERR"
+    fi
 }
 
 # ── Where is the page? ─────────────────────────────────────────────────
@@ -235,9 +267,11 @@ _tpl_pick_index_dir() {
         -not -path '*/.github/*' -not -path '*/.git/*' 2>/dev/null \
         | awk '{ print gsub("/","/") "\t" $0 }' | sort -n | head -1 | cut -f2-) || true
     [ -n "$d" ] && { printf '%s' "$(dirname "$d")"; return 0; }
-    # No index.html but home.html / main.html — same landing page
+    # No index.html but home.html / main.html — same landing page (never follow symlinks: R2-05)
     for d in home.html main.html Home.html; do
-        [ -f "$base/$d" ] && { cp "$base/$d" "$base/index.html" 2>/dev/null && printf '%s' "$base" && return 0; }
+        if [ -f "$base/$d" ] && [ ! -L "$base/$d" ] && [ ! -L "$base/index.html" ]; then
+            cp -P "$base/$d" "$base/index.html" 2>/dev/null && printf '%s' "$base" && return 0
+        fi
     done
     return 1
 }
@@ -276,9 +310,11 @@ _tpl_clone_sparse() {
     fi
     if [ -d "$tmp_clone" ]; then
         git -C "$tmp_clone" sparse-checkout set "$sparse" 2>/dev/null || true
+        rm -rf "$tmp_clone/.git" 2>/dev/null || true
+        find "$tmp_clone" -type l -delete 2>/dev/null || true
         _tpl_mark_cloned "$tmp_clone"
-        if [ -d "$tmp_clone/$sparse" ]; then
-            cp -r "$tmp_clone/$sparse/." "$dest/" 2>/dev/null || true
+        if [ -d "$tmp_clone/$sparse" ] && [ ! -L "$tmp_clone/$sparse" ]; then
+            cp -RP "$tmp_clone/$sparse/." "$dest/" 2>/dev/null || true
         fi
     fi
     rm -rf "$tmp_clone"
@@ -353,9 +389,10 @@ download_template() {
             if [ -d "$tw_tmp" ]; then
                 _tpl_mark_cloned "$tw_tmp"
                 rm -rf "$tw_tmp/.git"
+                find "$tw_tmp" -type l -delete 2>/dev/null || true
                 local tw_dir
                 if tw_dir=$(_tpl_pick_index_dir "$tw_tmp"); then
-                    cp -r "$tw_dir/." "$clone_dir/" 2>/dev/null || true
+                    cp -RP "$tw_dir/." "$clone_dir/" 2>/dev/null || true
                 fi
             fi
             rm -rf "$tw_tmp"
@@ -386,7 +423,8 @@ download_template() {
         # fallback: page in a sub-folder (non-standard layout)
         local fallback_dir
         if fallback_dir=$(_tpl_pick_index_dir "$clone_dir") && [ "$fallback_dir" != "$clone_dir" ] && [ "$fallback_dir" != "$clone_dir/." ]; then
-            cp -r "$fallback_dir/." "$clone_dir/" 2>/dev/null || true
+            cp -RP "$fallback_dir/." "$clone_dir/" 2>/dev/null || true
+            find "$clone_dir" -type l -delete 2>/dev/null || true
             if _tpl_page_ok "$clone_dir"; then
                 log_success "$(tf templates_downloaded_subfolder "$name")"
                 echo "$clone_dir"
@@ -515,6 +553,10 @@ download_custom_git_template() {
         log_error "$(t custom_git_bad_url)"
         return 1
     fi
+    if ! _tpl_ensure_git; then
+        TEMPLATE_DL_ERROR="download_failed"; printf '%s' "$TEMPLATE_DL_ERROR" > "$output_dir/.last_error" 2>/dev/null || true
+        return 1
+    fi
 
     _parse_custom_git_url "$url"
     local clean_url="$CUSTOM_GIT_CLEAN"
@@ -571,6 +613,10 @@ download_custom_git_template() {
     rm -f "$err_file"
 
     rm -rf "$tmp_clone/.git"
+    # Strip symlinks immediately after clone (before size scan, index probing,
+    # _tpl_pick_index_dir, or cp) so symlinks can never be dereferenced into
+    # regular files inside the template directory (R2-05).
+    find "$tmp_clone" -type l -delete 2>/dev/null || true
 
     local size_mb
     size_mb=$(_clone_dir_size_mb "$tmp_clone")
@@ -591,7 +637,7 @@ download_custom_git_template() {
     for sub in "" "dist" "public" "build" "_site" "site" "docs" "out" "www"; do
         try_dir="$tmp_clone"
         [ -n "$sub" ] && try_dir="$tmp_clone/$sub"
-        if [ -f "$try_dir/index.html" ]; then
+        if [ ! -L "$try_dir" ] && [ -f "$try_dir/index.html" ] && [ ! -L "$try_dir/index.html" ]; then
             found_dir="$try_dir"
             break
         fi
@@ -612,7 +658,7 @@ download_custom_git_template() {
     [ -z "$rel_path" ] && rel_path="(root)"
     log_dim "$(tf custom_git_found_at "$rel_path")"
 
-    cp -r "$found_dir"/. "$clone_dir/" 2>/dev/null || true
+    cp -RP "$found_dir"/. "$clone_dir/" 2>/dev/null || true
     find "$clone_dir" -type l -delete 2>/dev/null || true   # QA BUG-13
     rm -rf "$tmp_clone"
 
@@ -962,12 +1008,16 @@ site_domain() { config_get domain "" 2>/dev/null || true; }
 # id = catalog id | custom_<hash> | __stub__ | __unknown__ | __none__
 site_template_current() {
     local root="${WEBSITE_ROOT:-/var/www/html}" id="" src=""
-    if [ -f "$root/.govless_template_id" ]; then
-        id=$(head -1 "$root/.govless_template_id" 2>/dev/null | tr -d '[:space:]')
+    if [ ! -L "$root" ] && [ -d "$root" ]; then
+        if [ -f "$root/.govless_template_id" ] && [ ! -L "$root/.govless_template_id" ]; then
+            id=$(head -1 "$root/.govless_template_id" 2>/dev/null | tr -d '[:space:]')
+        fi
+        if [ -f "$root/.govless_template_source" ] && [ ! -L "$root/.govless_template_source" ]; then
+            src=$(head -1 "$root/.govless_template_source" 2>/dev/null | tr -d '\r\n')
+        fi
     fi
-    [ -f "$root/.govless_template_source" ] && src=$(head -1 "$root/.govless_template_source" 2>/dev/null | tr -d '\r\n')
     if [ -z "$id" ]; then
-        if [ -f "$root/index.html" ]; then
+        if [ ! -L "$root" ] && [ -f "$root/index.html" ] && [ ! -L "$root/index.html" ]; then
             if grep -q 'This server is configured and operating normally' "$root/index.html" 2>/dev/null; then
                 id="$SITE_STUB_ID"
             else
@@ -1014,12 +1064,18 @@ _site_lock() {
     # goes to stderr. Keep the 2>/dev/null scoped to the group command.
     { exec 9>>"$SITE_LOCK_FILE"; } 2>/dev/null || return 0
     if ! flock -n 9; then
+        { exec 9>&-; } 2>/dev/null || true
         SITE_RESULT_ERROR_CODE="busy"
         SITE_RESULT_ERROR="$(t site_busy)"
         log_error "$(t site_busy)"
         return 1
     fi
     return 0
+}
+
+_site_unlock() {
+    flock -u 9 2>/dev/null || true
+    { exec 9>&-; } 2>/dev/null || true
 }
 
 _site_reload_nginx() {
@@ -1039,14 +1095,21 @@ _site_reload_nginx() {
 # не доказывал (QA BUG-30). Петля осталась запасным вариантом: на некоторых VPS
 # запрос к собственному внешнему адресу не проходит (hairpin NAT).
 site_http_code() {
-    local domain code
+    local domain code local_code
     domain=$(site_domain)
     if [ -n "$domain" ]; then
-        code=$(curl -s -o /dev/null -m 12 -w '%{http_code}' "https://${domain}/" 2>/dev/null) || code="000"
+        code=$(curl -q -s -o /dev/null -m 12 -w '%{http_code}' "https://${domain}/" 2>/dev/null) || code="000"
         [ "$code" != "000" ] && { printf '%s' "$code"; return 0; }
         log_dim "$(t site_check_loopback)"
+        local_code=$(curl -q -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: ${domain}" http://127.0.0.1/ 2>/dev/null) || local_code="000"
+        if [ "$local_code" != "000" ]; then
+            printf 'local-%s' "$local_code"
+            return 0
+        fi
+        printf '000'
+        return 0
     fi
-    curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: ${domain:-localhost}" http://127.0.0.1/ 2>/dev/null || echo "000"
+    curl -q -s -o /dev/null -m 8 -w '%{http_code}' -H "Host: localhost" http://127.0.0.1/ 2>/dev/null || echo "000"
 }
 
 # Deploy a verified template dir, reload nginx, persist id, verify HTTP.
@@ -1080,6 +1143,8 @@ _site_finalize() {
     [ -n "${LAST_SITE_BACKUP:-}" ] && log_dim "$(tf site_backup_line "$LAST_SITE_BACKUP")"
     if [ "$SITE_RESULT_HTTP" = "200" ]; then
         log_info "$(tf site_apply_url "$(site_domain)")"
+    elif [[ "$SITE_RESULT_HTTP" == local-* ]]; then
+        log_warning "$(tf site_check_local_only "$(site_domain)" "${SITE_RESULT_HTTP#local-}")"
     else
         log_warning "$(tf site_check_fail "$SITE_RESULT_HTTP")"
     fi
@@ -1135,17 +1200,26 @@ site_template_apply() {
         return 1
     fi
     _site_lock || return 1
-    local name dir
+    local name dir _rc=0
     name=$(get_template_field "$id" name 2>/dev/null || true)
     [ -n "$name" ] || name="$id"
     log_step "$(tf site_apply_start "$name")"
-    _templates_cache_dir >/dev/null || return 1
+    if ! _templates_cache_dir >/dev/null; then
+        _site_unlock
+        return 1
+    fi
+    if declare -F _gv_pause_apt_background >/dev/null 2>&1; then
+        _gv_pause_apt_background
+    fi
     if ! dir=$(download_template "$id") || [ -z "$dir" ]; then
         _site_download_error "$name"
         log_error "$(t site_apply_failed)"
+        _site_unlock
         return 1
     fi
-    _site_finalize "$dir" "$id"
+    _site_finalize "$dir" "$id" || _rc=1
+    _site_unlock
+    return $_rc
 }
 
 # site_template_apply_custom <https git url>
@@ -1155,14 +1229,23 @@ site_template_apply_custom() {
     _site_require_pro || return 1
     _site_lock || return 1
     log_step "$(tf site_apply_start "$url")"
-    _templates_cache_dir >/dev/null || return 1
-    local dir
+    if ! _templates_cache_dir >/dev/null; then
+        _site_unlock
+        return 1
+    fi
+    if declare -F _gv_pause_apt_background >/dev/null 2>&1; then
+        _gv_pause_apt_background
+    fi
+    local dir _rc=0
     if ! dir=$(download_custom_git_template "$url") || [ -z "$dir" ]; then
         _site_download_error "$url"
         log_error "$(t site_apply_failed)"
+        _site_unlock
         return 1
     fi
-    _site_finalize "$dir" "$(basename "$dir")"
+    _site_finalize "$dir" "$(basename "$dir")" || _rc=1
+    _site_unlock
+    return $_rc
 }
 
 # site_template_apply_random — up to 3 different catalog entries
@@ -1171,21 +1254,29 @@ site_template_apply_random() {
     _site_require_pro || return 1
     load_catalog || { SITE_RESULT_ERROR_CODE="no_catalog"; SITE_RESULT_ERROR="$(tf templates_catalog_not_found "$CATALOG_FILE")"; return 1; }
     _site_lock || return 1
-    _templates_cache_dir >/dev/null || return 1
-    local attempt id dir name
+    if ! _templates_cache_dir >/dev/null; then
+        _site_unlock
+        return 1
+    fi
+    if declare -F _gv_pause_apt_background >/dev/null 2>&1; then
+        _gv_pause_apt_background
+    fi
+    local attempt id dir name _rc=0
     for attempt in 1 2 3; do
         id=$(pick_random_template_id) || id=""
         [ -n "$id" ] || continue
         name=$(get_template_field "$id" name 2>/dev/null || true)
         log_step "$(tf site_apply_start "${name:-$id}")"
         if dir=$(download_template "$id") && [ -n "$dir" ]; then
-            _site_finalize "$dir" "$id"
-            return $?
+            _site_finalize "$dir" "$id" || _rc=$?
+            _site_unlock
+            return $_rc
         fi
         _site_download_error "${name:-$id}"
         [ "$attempt" -lt 3 ] && log_info "$(t site_random_retry)"
     done
     log_error "$(t site_apply_failed)"
+    _site_unlock
     return 1
 }
 
@@ -1195,17 +1286,22 @@ site_template_apply_stub() {
     _site_require_pro || return 1
     _site_lock || return 1
     local stub_dir
-    stub_dir=$(mktemp -d "${TMPDIR:-/tmp}/govless_stub.XXXXXXXX") || return 1
+    if ! stub_dir=$(mktemp -d "${TMPDIR:-/tmp}/govless_stub.XXXXXXXX"); then
+        _site_unlock
+        return 1
+    fi
     WEBSITE_ROOT="$stub_dir" deploy_stub_site >/dev/null 2>&1 || true
     if [ ! -f "$stub_dir/index.html" ]; then
         rm -rf "$stub_dir"
         SITE_RESULT_ERROR_CODE="deploy_failed"; SITE_RESULT_ERROR="$(t site_apply_failed)"
+        _site_unlock
         return 1
     fi
     rm -f "$stub_dir/.govless-owned" 2>/dev/null || true
     local rc=0
     _site_finalize "$stub_dir" "$SITE_STUB_ID" || rc=1
     rm -rf "$stub_dir"
+    _site_unlock
     [ "$rc" -eq 0 ] && log_success "$(t site_stub_done)"
     return $rc
 }
@@ -1228,11 +1324,15 @@ site_restore_backup() {
     [ -f "$file" ] || { SITE_RESULT_ERROR_CODE="not_found"; SITE_RESULT_ERROR="$(t site_restore_failed)"; log_error "$(t site_restore_failed)"; return 1; }
     _site_lock || return 1
     local stage
-    stage=$(mktemp -d "${TMPDIR:-/tmp}/govless_site_restore.XXXXXXXX") || return 1
+    if ! stage=$(mktemp -d "${TMPDIR:-/tmp}/govless_site_restore.XXXXXXXX"); then
+        _site_unlock
+        return 1
+    fi
     if ! tar -xzf "$file" -C "$stage" 2>/dev/null || [ ! -f "$stage/index.html" ]; then
         rm -rf "$stage"
         SITE_RESULT_ERROR_CODE="restore_failed"; SITE_RESULT_ERROR="$(t site_restore_failed)"
         log_error "$(t site_restore_failed)"
+        _site_unlock
         return 1
     fi
     local id
@@ -1242,6 +1342,7 @@ site_restore_backup() {
     local rc=0
     _site_finalize "$stage" "$id" || rc=1
     rm -rf "$stage"
+    _site_unlock
     [ "$rc" -eq 0 ] && log_success "$(tf site_restore_done "$(basename "$file")")"
     return $rc
 }
@@ -1252,6 +1353,9 @@ site_change_from_catalog() {
     _site_require_pro || return 1
     load_catalog || return 1
     _templates_cache_dir >/dev/null || return 1
+    if declare -F _gv_pause_apt_background >/dev/null 2>&1; then
+        _gv_pause_apt_background
+    fi
     local out
     # From the menu "0" means Back, not "install the stub" (QA BUG-04): the stub
     # has its own explicit menu item with a confirmation.
@@ -1264,20 +1368,29 @@ site_change_from_catalog() {
         return 0
     fi
     _site_lock || return 1
-    _site_finalize "$out" "$(basename "$out")"
+    local _rc=0
+    _site_finalize "$out" "$(basename "$out")" || _rc=1
+    _site_unlock
+    return $_rc
 }
 
 site_change_custom_git() {
     _site_reset_result
     _site_require_pro || return 1
     _templates_cache_dir >/dev/null || return 1
+    if declare -F _gv_pause_apt_background >/dev/null 2>&1; then
+        _gv_pause_apt_background
+    fi
     local dir
     if ! dir=$(download_custom_git_template) || [ -z "$dir" ]; then
         log_warning "$(t site_change_cancelled)"
         return 1
     fi
     _site_lock || return 1
-    _site_finalize "$dir" "$(basename "$dir")"
+    local _rc=0
+    _site_finalize "$dir" "$(basename "$dir")" || _rc=1
+    _site_unlock
+    return $_rc
 }
 
 site_restore_menu() {
@@ -1318,6 +1431,9 @@ site_check() {
         log_success "$(tf site_check_ok "$code")"
         log_info "$(tf site_apply_url "$(site_domain)")"
         return 0
+    elif [[ "$code" == local-* ]] && [ -f "${WEBSITE_ROOT:-/var/www/html}/index.html" ]; then
+        log_warning "$(tf site_check_local_only "$(site_domain)" "${code#local-}")"
+        return 1
     fi
     log_error "$(tf site_check_fail "$code")"
     return 1
@@ -1327,7 +1443,15 @@ site_check() {
 site_offer_template_after_switch() {
     site_is_pro || return 0
     echo "" >&2
-    if confirm "$(t site_offer_after_switch)"; then
+    local _cur _cur_id _prompt
+    _cur=$(site_template_current)
+    _cur_id="${_cur%%	*}"
+    if [ -n "$_cur_id" ] && [ "$_cur_id" != "$SITE_STUB_ID" ] && [ "$_cur_id" != "__none__" ]; then
+        _prompt="$(tf site_offer_after_switch_keep "$(site_template_label)")"
+    else
+        _prompt="$(t site_offer_after_switch)"
+    fi
+    if confirm "$_prompt"; then
         site_change_from_catalog || true
     else
         log_info "$(t ms_tpl_hint)"
@@ -1402,5 +1526,7 @@ site_template_cli() {
     if [ "$json" -eq 1 ]; then
         if [ "$rc" -eq 0 ]; then _site_json_result true "$action"; else _site_json_result false "$action"; fi
     fi
+    _site_unlock
+    cleanup_templates_cache 2>/dev/null || true
     return $rc
 }

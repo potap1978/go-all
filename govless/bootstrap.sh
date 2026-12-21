@@ -8,6 +8,21 @@
 # Usage: bash <(curl -sL URL/bootstrap.sh)
 set -euo pipefail
 
+# R6-LC-03: Ensure standard system tool directories are on PATH (Debian `su` and
+# minimal cron omit /usr/sbin:/sbin). Strictly APPEND missing directories so any
+# caller-supplied PATH prefix (e.g. test mocks/overrides) remains first. Skip
+# augmenting a hermetic non-system PATH used by isolated unit tests.
+if [ -z "${PATH:-}" ] || [[ ":${PATH}:" == *":/usr/bin:"* ]] || [[ ":${PATH}:" == *":/bin:"* ]] || [[ ":${PATH}:" == *":/usr/local/bin:"* ]] || [[ ":${PATH}:" == *":/usr/sbin:"* ]] || [[ ":${PATH}:" == *":/sbin:"* ]] || [[ ":${PATH}:" == *":/usr/local/sbin:"* ]]; then
+    for _gv_pdir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        case ":${PATH:-}:" in
+            *":${_gv_pdir}:"*) ;;
+            *) PATH="${PATH:+${PATH}:}${_gv_pdir}" ;;
+        esac
+    done
+    unset _gv_pdir
+    export PATH
+fi
+
 # Codex 019: ensure git never tries interactive auth on any path.
 # Without these, `git fetch` against a private HTTPS remote with no
 # credentials will fall through to `Username for 'https://github.com:'`
@@ -41,13 +56,14 @@ REPO_CANONICAL="$REPO"
 # git would persist it into .git/config and leak via stderr on failure).
 GIT_AUTH_ARGS=()
 if [ -n "${GH_TOKEN:-}" ] && [[ "$REPO" == https://github.com/* ]] && [[ "$REPO" != *"@"* ]]; then
-    AUTH_B64=$(printf "x-access-token:%s" "$GH_TOKEN" | base64 -w0)
+    AUTH_B64=$(printf "x-access-token:%s" "$GH_TOKEN" | base64 | tr -d '\r\n')
     # Через окружение, а не `git -c …`: аргументы командной строки читает любой
     # локальный пользователь в `ps`/`/proc/<pid>/cmdline`, окружение — только root
     # (QA S-22). git ≥ 2.31 (Ubuntu 22.04+, Debian 12+).
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0="http.${REPO}.extraHeader"
     export GIT_CONFIG_VALUE_0="Authorization: Basic $AUTH_B64"
+    unset GH_TOKEN
 fi
 
 # Colors
@@ -66,6 +82,7 @@ if [ -n "${GOVLESS_LOCAL_TREE:-}" ]; then
         echo "goVLESS: GOVLESS_LOCAL_TREE needs a package tree (govless.sh, gopack.json) and --action=…" >&2
         exit 64
     fi
+    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_B64 GH_TOKEN
     exec bash "$LOCAL_TREE/govless.sh" "$@"
 fi
 
@@ -90,14 +107,196 @@ echo ""
 
 # Root check
 if [ "$(id -u)" -ne 0 ]; then
-    echo -e "  ${RED}✗${NC} Run as root: ${BOLD}sudo bash bootstrap.sh${NC}"
+    echo -e "  ${RED}✗${NC} Run as root: ${BOLD}sudo --preserve-env=GH_TOKEN,GOVLESS_BRANCH,GOVLESS_REPO,GOVLESS_LANG,GOVLESS_INSTALL_DIR bash bootstrap.sh${NC}"
     exit 1
 fi
+
+# Pause background APT timers immediately so unattended-upgrades cannot grab the
+# dpkg lock mid-install. Keep _GV_APT_PAUSE_OWNER_PID unset so govless.sh claims
+# ownership and resumes them in its EXIT trap; our EXIT trap restores them if
+# bootstrap exits before exec'ing govless.sh (e.g. error or GOVLESS_BOOTSTRAP_ONLY=1).
+NEW_DIR=""
+_GV_PAUSED_APT_TIMERS=""
+_gv_boot_resume_apt() {
+    [ -n "${_GV_PAUSED_APT_TIMERS:-}" ] || return 0
+    [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 || return 0
+    local -a _timers=()
+    IFS=' ' read -r -a _timers <<< "$_GV_PAUSED_APT_TIMERS"
+    local _t
+    for _t in "${_timers[@]}"; do
+        case "$_t" in
+            apt-daily.timer|apt-daily-upgrade.timer)
+                systemctl start --no-block "$_t" >/dev/null 2>&1 || true
+                ;;
+        esac
+    done
+    _GV_PAUSED_APT_TIMERS=""
+    export _GV_PAUSED_APT_TIMERS=""
+}
+_gv_boot_cleanup() {
+    rm -rf "${NEW_DIR:-}" 2>/dev/null || true
+    _gv_boot_resume_apt
+}
+trap _gv_boot_cleanup EXIT
+
+unset _GV_APT_PAUSE_OWNER_PID
+if [ "${GOVLESS_NO_PAUSE_APT:-0}" != "1" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    _gv_cur_timers=" "
+    for _gv_t in apt-daily.timer apt-daily-upgrade.timer; do
+        if systemctl is-active --quiet "$_gv_t" 2>/dev/null; then
+            if systemctl stop "$_gv_t" >/dev/null 2>&1; then
+                case "$_gv_cur_timers" in
+                    *" $_gv_t "*) ;;
+                    *)
+                        _GV_PAUSED_APT_TIMERS="${_GV_PAUSED_APT_TIMERS:+${_GV_PAUSED_APT_TIMERS} }$_gv_t"
+                        _gv_cur_timers=" ${_GV_PAUSED_APT_TIMERS} "
+                        ;;
+                esac
+            fi
+        fi
+    done
+    export _GV_PAUSED_APT_TIMERS="${_GV_PAUSED_APT_TIMERS:-}"
+    unset _gv_t _gv_cur_timers
+    if command -v pgrep >/dev/null 2>&1 && ! pgrep -x dpkg >/dev/null 2>&1; then
+        for _gv_s in apt-daily.service packagekit.service; do
+            systemctl stop --no-block "$_gv_s" >/dev/null 2>&1 || true
+        done
+        unset _gv_s
+    fi
+fi
+
+# Politely ask Ubuntu's /usr/bin/unattended-upgrade to finish its active
+# MinimalSteps package and exit (SIGTERM only, never SIGKILL, never dpkg).
+_gv_boot_stop_unattended() {
+    [ "${GOVLESS_NO_STOP_UNATTENDED:-0}" = "1" ] && return 0
+    [ -d /proc ] || return 0
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - /proc "$$" "${BASHPID:-$$}" <<'PYEOF' 2>/dev/null || true
+import os, re, signal, sys
+
+proc_root = sys.argv[1]
+exclude = {0, 1, os.getpid(), os.getppid()}
+for raw in sys.argv[2:]:
+    try:
+        exclude.add(int(raw))
+    except ValueError:
+        pass
+if os.path.isdir("/proc"):
+    cur = os.getpid()
+    seen = set()
+    while cur > 1 and cur not in seen:
+        seen.add(cur)
+        exclude.add(cur)
+        try:
+            with open(f"/proc/{cur}/status", "r", encoding="utf-8", errors="ignore") as f:
+                ppid = 0
+                for line in f:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split(":", 1)[1].strip())
+                        break
+            cur = ppid
+        except Exception:
+            break
+
+EXACT_TARGETS = ("/usr/bin/unattended-upgrade", "/bin/unattended-upgrade")
+DENYLIST = {"dpkg", "apt-get", "apt", "unattended-upgrade-shutdown"}
+PY_BIN_RE = re.compile(r"^python(\d+(\.\d+)*)?$")
+NOARG_FLAGS = set("BEIOPSbdiqsuvx")
+ARG_FLAGS = set("WXQ")
+
+def is_unattended_upgrade(argv):
+    if not argv:
+        return False
+    arg0 = argv[0]
+    base0 = os.path.basename(arg0)
+    if base0 in DENYLIST:
+        return False
+    if arg0 in EXACT_TARGETS:
+        return True
+    if PY_BIN_RE.match(base0):
+        i = 1
+        n = len(argv)
+        while i < n:
+            a = argv[i]
+            if a == "--":
+                i += 1
+                break
+            if a == "-" or not a.startswith("-"):
+                break
+            if a.startswith("--"):
+                return False
+            flags = a[1:]
+            j = 0
+            while j < len(flags):
+                ch = flags[j]
+                if ch in NOARG_FLAGS:
+                    j += 1
+                elif ch in ARG_FLAGS:
+                    if j + 1 < len(flags):
+                        break
+                    if i + 1 >= n:
+                        return False
+                    i += 1
+                    break
+                else:
+                    return False
+            i += 1
+        if i >= n:
+            return False
+        script = argv[i]
+        if script == "-" or os.path.basename(script) in DENYLIST:
+            return False
+        return script in EXACT_TARGETS
+    return False
+
+def is_root_proc(proc_dir):
+    try:
+        with open(os.path.join(proc_dir, "status"), "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("Uid:"):
+                    parts = line.split(":", 1)[1].split()
+                    return bool(parts) and parts[0] == "0"
+    except OSError:
+        return False
+    return False
+
+try:
+    entries = os.listdir(proc_root)
+except OSError:
+    sys.exit(0)
+for name in entries:
+    if not name.isdigit():
+        continue
+    pid = int(name)
+    if pid <= 1 or pid in exclude:
+        continue
+    try:
+        with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
+            raw = f.read(65536)
+    except OSError:
+        continue
+    if not raw:
+        continue
+    argv = [p.decode("utf-8", "ignore") for p in raw.split(b"\x00") if p]
+    if is_unattended_upgrade(argv):
+        if os.geteuid() == 0 and proc_root == "/proc":
+            if not is_root_proc(os.path.join(proc_root, name)):
+                continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+PYEOF
+    fi
+}
 
 # Install git if missing (wait up to 300s for boot-time unattended-upgrades dpkg lock)
 if ! command -v git &>/dev/null; then
     echo -e "  ${CYAN}ℹ${NC}  Installing git..."
-    DEBIAN_FRONTEND=noninteractive timeout 360 apt-get -o DPkg::Lock::Timeout=300 -o APT::Update::Error-Mode=any update -qq >/dev/null 2>&1 || true
+    _gv_boot_stop_unattended
+    if DEBIAN_FRONTEND=noninteractive timeout 360 apt-get -o DPkg::Lock::Timeout=300 update -qq >/dev/null 2>&1; then
+        export GOVLESS_APT_UPDATED=1
+    fi
     DEBIAN_FRONTEND=noninteractive timeout 360 apt-get -o DPkg::Lock::Timeout=300 install -y -qq git >/dev/null 2>&1 || true
     command -v git &>/dev/null || die "Failed to install git via apt-get." "Wait for system package updates to finish or run: apt-get update && apt-get install -y git"
 fi
@@ -150,7 +349,10 @@ if [ -d "$INSTALL_DIR/.git" ] && [ -z "$FOREIGN_ORIGIN" ]; then
     # branch" (survivable) from "no update happened, wrong branch" (fatal).
     WAS_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     # Heals clones made by earlier versions of this script, which are still
-    # single-branch on every server installed so far.
+    # single-branch on every server installed so far, and normalizes origin URL
+    # to $REPO_CANONICAL so GIT_CONFIG_KEY_0 (http.<REPO>.extraHeader) matches
+    # even when the existing clone's origin lacked `.git` or differed in case (HC-12).
+    git config remote.origin.url "$REPO_CANONICAL" 2>/dev/null || true
     git config --replace-all remote.origin.fetch "$ALL_BRANCHES_REFSPEC" 2>/dev/null || true
 
     # Keep a shallow clone shallow — otherwise fetching a branch it has never
@@ -216,6 +418,7 @@ else
     rm -rf "$NEW_DIR"
     if ! timeout 180 git "${GIT_AUTH_ARGS[@]}" clone --progress -b "$BRANCH" --depth 1 "$REPO_CANONICAL" "$NEW_DIR"; then
         rm -rf "$NEW_DIR"
+        NEW_DIR=""
         echo -e "  ${RED}✗${NC} Failed to reach $REPO_CANONICAL (branch $BRANCH)."
         echo -e "  ${RED}✗${NC} Check the network; set GH_TOKEN only if the repository needs auth."
         if [ -e "$INSTALL_DIR" ]; then
@@ -225,6 +428,7 @@ else
     fi
     rm -rf "$INSTALL_DIR"
     mv "$NEW_DIR" "$INSTALL_DIR"
+    NEW_DIR=""
     # Widen it here too, not only on update: the FIRST branch switch after a
     # fresh install has to work without a reinstall.
     git -C "$INSTALL_DIR" config --replace-all remote.origin.fetch "$ALL_BRANCHES_REFSPEC" 2>/dev/null || true
@@ -263,6 +467,13 @@ cd "$INSTALL_DIR/$SUBDIR"
 # is still readable by access(2) but opening it fails with ENXIO, and the old
 # `[ -r /dev/tty ]` sent the installer straight into
 # "bootstrap.sh: /dev/tty: No such device or address" right after "✓ Ready".
+# Scrub GitHub auth env vars before handing off to interactive govless.sh (KD-S9, R4-L05)
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_B64 GH_TOKEN
+# If offline fallback landed on a pre-v1.5.5 govless.sh that does not handle
+# _GV_PAUSED_APT_TIMERS, resume our paused timers before exec so they never leak.
+# Keep EXIT trap armed: successful exec does not fire EXIT, while failed exec/tty
+# open retains recovery.
+grep -q '_GV_PAUSED_APT_TIMERS' govless.sh 2>/dev/null || _gv_boot_resume_apt
 if [ ! -t 0 ] && (exec 3</dev/tty) 2>/dev/null; then
     exec bash govless.sh "$@" < /dev/tty
 else

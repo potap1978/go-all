@@ -49,7 +49,7 @@ cat > "$CLIENT_CONF" << 'EOF'
       "security": "tls",
       "tlsSettings": {
         "serverName": "${TEST_DOMAIN:-test.example.com}",
-        "fingerprint": "chrome",
+        "fingerprint": "safari",
         "alpn": ["h2", "http/1.1"]
       }
     }

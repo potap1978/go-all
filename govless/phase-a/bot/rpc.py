@@ -33,6 +33,40 @@ RPC_URL = "http://localhost/rpc"  # host part ignored when using UnixConnector
 RETRY_COUNT = 3
 RETRY_BACKOFF_SECONDS = 5.0
 DEFAULT_TIMEOUT_SECONDS = 30.0
+LONG_TIMEOUT_SECONDS = 190.0
+
+LONG_RPC_METHODS = frozenset(
+    {
+        "backup.create",
+        "backup.restore",
+        "repair.run",
+        "panel.creds_rotate",
+        "cert.force_renew",
+    }
+)
+
+READ_ONLY_METHODS = frozenset(
+    {
+        "system.status",
+        "client.list",
+        "client.qr",
+        "client.sub_url",
+        "inbound.list",
+        "panel.access_get",
+        "audit.tail",
+        "admin.list",
+        "tunnel.url_get",
+        "backup.list",
+        "notifications.get",
+        "site.template_status",
+        "site.template_categories",
+        "site.template_list",
+        "site.template_get",
+        "site.template_random",
+        "site.template_job",
+        "tls.get",
+    }
+)
 
 
 class RpcError(Exception):
@@ -58,6 +92,7 @@ class GovlessRpcClient:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._socket_path = socket_path
+        self._timeout_seconds = float(timeout_seconds)
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._id_counter = itertools.count(1)
         self._session: Optional[aiohttp.ClientSession] = None
@@ -98,6 +133,11 @@ class GovlessRpcClient:
         if caller == "local" and actor_tg_id is not None:
             body["tg_id"] = str(actor_tg_id)
 
+        req_timeout = aiohttp.ClientTimeout(
+            total=max(self._timeout_seconds, LONG_TIMEOUT_SECONDS)
+            if method in LONG_RPC_METHODS
+            else self._timeout_seconds
+        )
         last_err: Optional[Exception] = None
         for attempt in range(1, RETRY_COUNT + 1):
             try:
@@ -106,6 +146,7 @@ class GovlessRpcClient:
                     RPC_URL,
                     data=json.dumps(body).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
+                    timeout=req_timeout,
                 ) as resp:
                     text = await resp.text()
                     try:
@@ -143,6 +184,11 @@ class GovlessRpcClient:
                     RETRY_COUNT,
                     exc,
                 )
+                # Never auto-retry mutating RPCs after a timeout: the daemon may
+                # still be executing the first call (or already consumed a
+                # single-use confirm_token).
+                if isinstance(exc, asyncio.TimeoutError) and method not in READ_ONLY_METHODS:
+                    raise RpcTransportError(str(exc)) from exc
                 if attempt < RETRY_COUNT:
                     await asyncio.sleep(RETRY_BACKOFF_SECONDS)
                     continue

@@ -44,9 +44,12 @@ import json
 import http.server
 import logging
 import os
+import posixpath
+import re
 import socket
 import socketserver
 import sys
+import urllib.parse
 from typing import Optional
 
 log = logging.getLogger("govless-webapp")
@@ -61,19 +64,10 @@ HEALTH_TIMEOUT = 5.0  # seconds, mirrors nginx proxy_read_timeout for healthz
 WEBAPP_CSP = (
     "default-src 'self' https://telegram.org https://*.telegram.org; "
     "img-src 'self' data:; "
-    "script-src 'self' https://telegram.org https://cdnjs.cloudflare.com; "
+    "script-src 'self' https://telegram.org; "
     "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
     "font-src 'self' https://fonts.gstatic.com data:; "
     "connect-src 'self'; "
-    "frame-ancestors https://web.telegram.org https://*.telegram.org;"
-)
-DESIGN_CSP = (
-    "default-src 'self' https://telegram.org https://*.telegram.org; "
-    "img-src 'self' data: blob:; "
-    "script-src 'self' https://telegram.org https://unpkg.com https://cdnjs.cloudflare.com 'unsafe-inline' 'unsafe-eval'; "
-    "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; "
-    "font-src 'self' https://fonts.gstatic.com data:; "
-    "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
     "frame-ancestors https://web.telegram.org https://*.telegram.org;"
 )
 
@@ -97,7 +91,11 @@ class UnixHTTPConnection(http.client.HTTPConnection):
     def connect(self) -> None:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
-        sock.connect(self._sock_path)
+        try:
+            sock.connect(self._sock_path)
+        except Exception:
+            sock.close()
+            raise
         self.sock = sock
 
 
@@ -159,25 +157,62 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
     # we set it via the dist_dir kwarg below.
 
     # ── routing ──
+    def _normalized_path(self) -> str:
+        raw_path = self.path.split("?", 1)[0].split("#", 1)[0]
+        unquoted = urllib.parse.unquote(raw_path)
+        collapsed = re.sub(r"/+", "/", unquoted)
+        if not collapsed.startswith("/"):
+            collapsed = "/" + collapsed
+        norm = posixpath.normpath(collapsed)
+        if norm.startswith("//"):
+            norm = "/" + norm.lstrip("/")
+        return norm
+
+    def _is_blocked_static_path(self) -> bool:
+        norm = self._normalized_path()
+        if norm == "/design" or norm.startswith("/design/"):
+            return True
+        dist_dir = getattr(self, "directory", None)
+        if dist_dir:
+            try:
+                design_root = os.path.realpath(os.path.join(dist_dir, "design"))
+                target = os.path.realpath(self.translate_path(self.path))
+                if target == design_root or target.startswith(design_root + os.sep):
+                    return True
+            except (OSError, ValueError):
+                pass
+        return False
+
     def do_POST(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler API)
-        if self.path == "/api/rpc":
+        if urllib.parse.urlsplit(self.path).path == "/api/rpc":
             self._proxy_rpc()
             return
         # No other POST endpoint exists; behave like nginx (405).
         self.send_error(405, "method not allowed")
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path == "/api/healthz":
+        if urllib.parse.urlsplit(self.path).path == "/api/healthz":
             self._proxy_health()
+            return
+        if self._is_blocked_static_path():
+            self.send_error(404, "not found")
             return
         # Anything else → static file from DIST_DIR.
         super().do_GET()
 
     def do_HEAD(self) -> None:  # noqa: N802
-        if self.path in ("/api/rpc", "/api/healthz"):
+        if urllib.parse.urlsplit(self.path).path in ("/api/rpc", "/api/healthz"):
             self.send_error(405, "method not allowed")
             return
+        if self._is_blocked_static_path():
+            self.send_error(404, "not found")
+            return
         super().do_HEAD()
+
+    def list_directory(self, path):  # noqa: ARG002
+        """Disable HTML directory listings (e.g. /vendor/) to mirror Pro nginx autoindex off (U26-NIT-01)."""
+        self.send_error(403, "directory listing forbidden")
+        return None
 
     # ── proxies ──
     def _client_ip(self) -> str:
@@ -188,6 +223,19 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         )
 
     def _proxy_rpc(self) -> None:
+        # Mirror Pro daemon.py R2-06 CSRF guard before parsing or rewriting headers:
+        # require an explicit application/json media type so simple cross-origin
+        # form/text POSTs are rejected with HTTP 415.
+        raw_ct = self.headers.get("Content-Type") or ""
+        media_type = raw_ct.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            body_415 = (
+                b'{"jsonrpc":"2.0","id":null,"error":'
+                b'{"code":415,"message":"Content-Type must be application/json"}}'
+            )
+            self._write_response(415, body_415, "application/json")
+            return
+
         length_hdr = self.headers.get("Content-Length")
         try:
             length = int(length_hdr) if length_hdr is not None else 0
@@ -198,7 +246,6 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(413, "payload too large")
             return
         body = self.rfile.read(length) if length else b""
-        ctype = self.headers.get("Content-Type", "application/json")
 
         # The relay runs as user `govless` — the same account the bot uses for
         # trusted `caller:"local"` calls. Forwarding the client's JSON verbatim
@@ -246,11 +293,14 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        # Match the security headers nginx emits in govless-webapp.conf.
+        # Match the security headers nginx emits in govless-webapp.conf without
+        # calling our static end_headers() override (which would duplicate them
+        # and attach an HTML Content-Security-Policy onto JSON API replies).
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        self.end_headers()
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
         if body:
             self.wfile.write(body)
 
@@ -258,8 +308,8 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self) -> None:
         """Mirror the CSP and nosniff headers nginx emits for ``/app/``.
 
-        Only emitted for static responses (proxied API responses set their
-        own headers via ``_write_response``).
+        Only emitted for static responses (proxied API responses write their
+        own headers via ``_write_response`` and call ``super().end_headers()``).
         """
         # SimpleHTTPRequestHandler calls end_headers() once per static reply.
         # We add the headers here so both index.html and assets pick them up.
@@ -270,11 +320,7 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         # The Mini App is updated frequently during RC; clients must not
         # serve a stale shell that points at an old /api/rpc shape.
         self.send_header("Cache-Control", "no-store")
-        # CSP mirrors govless-webapp.conf (Pro mode). The design canvas is a
-        # preview-only React+Babel page, so it gets a slightly wider CSP scoped
-        # to /design/ while the production Mini App stays locked down.
-        csp = DESIGN_CSP if self.path.startswith("/design/") else WEBAPP_CSP
-        self.send_header("Content-Security-Policy", csp)
+        self.send_header("Content-Security-Policy", WEBAPP_CSP)
         super().end_headers()
 
     # ── access log ──

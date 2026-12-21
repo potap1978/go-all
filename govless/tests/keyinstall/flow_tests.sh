@@ -55,12 +55,14 @@ touch "$T/acct-passwd" "$T/acct-group"
 mkdir -p "$T/extra/run-govless" "$T/extra/var-log-x-ui"
 touch "$T/extra/tmpfiles-govless.conf" "$T/extra/govless-audit-prune" "$T/extra/var-log-x-ui/3xui.log"
 PHA
-mkdir -p "$T/fx/run"
+mkdir -p "$T/fx/run" "$T/fx/rt"
+chmod 700 "$T/fx/rt"
 rm -rf "$T/ports"
 
 flow() {   # flow <task> <action> [env…]
     local tf="$1" action="$2"; shift 2
     OUT=$(env PATH="$T/bin2:$PATH" T="$T/fx" GOVLESS_DIR="$T/fx/opt" GOVLESS_CONFIG="$T/fx/opt/config.json" \
+          GOVLESS_RUNTIME_DIR="$T/fx/rt" \
           GOVLESS_KI_STATE_DIR="$T/fx/state" GOVLESS_KI_LOCK="$T/fx/lock" GOVLESS_PORTS_DIR="$T/fx/ports" \
           GOVLESS_INSTALL_DIR="$T/fx/installer" GOVLESS_SHORTCUT="$T/fx/govless" GOVLESS_KI_RUN="$T/fx/run" \
           GOVLESS_KI_LE_DIR="$T/fx/le" GOVLESS_KI_ACME_DIR="$T/fx/acme" GOVLESS_KI_NGINX_DEFAULT="$T/fx/nginx-default" \
@@ -87,7 +89,7 @@ check "flow: code laid out in the installer dir, shortcut points there" "[ -f '$
 check "flow: registry govless.json = result ports" "[ \"\$(jq -c .ports '$T/fx/ports/govless.json')\" = \"\$(jq -c .ports tests/keyinstall/v2_result.json)\" ]"
 check "flow: packages present before are recorded with commas (Н-1)" "jq -e '.pkgs_before==\"curl,openssl,jq,git,file\" or (.pkgs_before|split(\",\")|length)==5' '$T/fx/state/state.json' >/dev/null"
 check "flow: xray template stored without metrics, API on 127.0.0.1:62789 (Н-3)" "sqlite3 '$T/fx/etc-x-ui/x-ui.db' \"select value from settings where key='xrayTemplateConfig'\" | python3 -I -c 'import json,sys; t=json.load(sys.stdin); sys.exit(\"metrics\" in t or t[\"inbounds\"][0][\"port\"]!=62789)'"
-check "flow: no client uuids, 3X-UI install log (panel login) or cookie left in /tmp (Н-5, Н-13)" "[ ! -e /tmp/govless_clients.json ] && [ ! -e /tmp/govless_users_map.json ] && [ ! -e /tmp/govless_xui_install.log ] && [ ! -e /tmp/govless_cookie.txt ]"
+check "flow: no client uuids, 3X-UI install log (panel login) or cookie left in runtime dir or /tmp (Н-5, Н-13)" "[ ! -e '$T/fx/rt/govless_clients.json' ] && [ ! -e '$T/fx/rt/govless_users_map.json' ] && [ ! -e '$T/fx/rt/govless_xui_install.log' ] && [ ! -e '$T/fx/rt/govless_cookie.txt' ] && [ ! -e /tmp/govless_clients.json ] && [ ! -e /tmp/govless_users_map.json ] && [ ! -e /tmp/govless_xui_install.log ] && [ ! -e /tmp/govless_cookie.txt ]"
 check "flow: full package list saved before the install (W_LEFT, Н-13)" "grep -qx curl '$T/fx/state/pkgs-before' && ! grep -q nginx '$T/fx/state/pkgs-before' && ! grep -q removed-before '$T/fx/state/pkgs-before'"
 check "flow: no work directory left in the run dir" "[ -z \"\$(ls -A '$T/fx/run')\" ]"
 check "flow: state ok, no secrets in the state file" "jq -e '.state==\"ok\"' '$T/fx/state/state.json' >/dev/null && ! grep -q secret1 '$T/fx/state/state.json'"
@@ -112,15 +114,17 @@ check "… access [] — a login that no longer opens the panel is not handed ou
 sqlite3 "$T/fx/etc-x-ui/x-ui.db" "update users set password='secret1'"
 
 printf '{"contract":1,"iid":"2b9e4d7a1c6f3058","id":"govless"}' > "$T/rb.json"
-# What a killed key-install leaves (stand 2.З): its work dir and /tmp files.
+# What a killed key-install leaves (stand 2.З): its work dir and scratch files.
 mkdir -p "$T/fx/run/govless-ki.999999.dead" "$T/fx/run/govless-ki.OldName" "$T/fx/run/govless-ki.$$.alive"
+printf 'Username: admin1\nPassword: secret1\n' > "$T/fx/rt/govless_xui_install.log"
+: > "$T/fx/rt/govless_remove_failures.log"; : > "$T/fx/rt/govless_certbot.log"
 printf 'Username: admin1\nPassword: secret1\n' > /tmp/govless_xui_install.log
 : > /tmp/govless_remove_failures.log; : > /tmp/govless_certbot.log
 flow "$T/rb.json" key-rollback
 expect "flow key-rollback: rc 0, OK" 0 OK '{}'
 check "flow key-rollback: user and group govless removed (Н-13)" "[ ! -e '$T/fx/acct-passwd' ] && [ ! -e '$T/fx/acct-group' ]"
 check "flow key-rollback: tmpfiles rule, /run dir, audit-prune helper, panel log removed (Н-13)" "[ -z \"\$(ls -A '$T/fx/extra')\" ]"
-check "flow key-rollback: /tmp files of the install removed, panel login with them (Н-13)" "[ ! -e /tmp/govless_xui_install.log ] && [ ! -e /tmp/govless_remove_failures.log ] && [ ! -e /tmp/govless_certbot.log ]"
+check "flow key-rollback: runtime and legacy /tmp files of the install removed, panel login with them (Н-13)" "[ ! -e '$T/fx/rt/govless_xui_install.log' ] && [ ! -e '$T/fx/rt/govless_remove_failures.log' ] && [ ! -e '$T/fx/rt/govless_certbot.log' ] && [ ! -e /tmp/govless_xui_install.log ] && [ ! -e /tmp/govless_remove_failures.log ] && [ ! -e /tmp/govless_certbot.log ]"
 check "flow key-rollback: dead work dirs removed, a live one kept (Н-13)" "[ ! -e '$T/fx/run/govless-ki.999999.dead' ] && [ ! -e '$T/fx/run/govless-ki.OldName' ] && [ -d '$T/fx/run/govless-ki.$$.alive' ]"
 check "flow key-rollback: lock file removed (Н-13)" "[ ! -e '$T/fx/lock' ]"
 rmdir "$T/fx/run/govless-ki.$$.alive"
@@ -321,8 +325,8 @@ flow "$T/lite.json" key-install
 expect "flow lite + sni auto + xhttp: rc 0" 0 OK '{}'
 check "flow lite: Reality link on the node address, pbk, xhttp" "field \"['exits'][0]['key']\" | grep -q '@192.0.2.10:443?encryption=none&type=xhttp&security=reality&pbk=pubkey&fp=chrome&sni=' && field \"['exits'][1]['key']\" | grep -qF '@[2001:db8:10::2]:443?'"
 check "flow lite: masking site is never github; port 80 role site" "! field \"['exits'][0]['key']\" | grep -q github && [ \"\$(field \"['ports'][1]['role']\")\" = '\"site\"' ]"
-check "flow lite: Reality private key in config.json (written through stdin, 0600)" "[ \"\$(jq -r .reality_private_key '$T/fx/opt/config.json')\" = priv ] && [ \"\$(stat -f %Lp '$T/fx/opt/config.json' 2>/dev/null || stat -c %a '$T/fx/opt/config.json')\" = 600 ]"
+check "flow lite: Reality private key in config.json (written through stdin, 0600)" "[ \"\$(jq -r .reality_private_key '$T/fx/opt/config.json')\" = priv ] && [ \"\$(stat -c %a '$T/fx/opt/config.json' 2>/dev/null || stat -f %Lp '$T/fx/opt/config.json')\" = 600 ]"
 check "flow lite: domain null, panel URL on the node address" "[ \"\$(field \"['domain']\")\" = null ] && field \"['access'][0]['url']\" | grep -q 'https://192.0.2.10:28443/pp/'"
 flow "$T/rb.json" key-rollback
 expect "flow lite: key-rollback OK" 0 OK '{}'
-rm -f /tmp/govless_clients.json /tmp/govless_users_map.json
+rm -f "$T/fx/rt/govless_clients.json" "$T/fx/rt/govless_users_map.json" /tmp/govless_clients.json /tmp/govless_users_map.json

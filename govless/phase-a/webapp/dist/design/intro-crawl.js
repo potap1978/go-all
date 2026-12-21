@@ -1,9 +1,9 @@
+/* generated from design/intro-crawl.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/intro-crawl.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // First-run intro: a yellow perspective crawl on a starfield + a CTA strip.
 // 360×740. Animated (loops). Two languages.
 

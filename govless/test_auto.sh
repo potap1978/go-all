@@ -183,15 +183,10 @@ fi
 # ── Test 5: GitHub API (version detection) ────────────────────
 log "--- Test group: GitHub API ---"
 
-if type get_latest_2x_version &>/dev/null; then
-    ver2=$(get_latest_2x_version 2>/dev/null)
-    if [[ "$ver2" =~ ^v2\.[0-9]+\.[0-9]+$ ]]; then
-        pass "get_latest_2x_version: $ver2"
-    else
-        fail "get_latest_2x_version returned: '$ver2'"
-    fi
+if ! type get_latest_2x_version &>/dev/null && ! type select_xui_version &>/dev/null; then
+    pass "legacy 2.x version picker/lookup removed (3.x only)"
 else
-    fail "get_latest_2x_version not found"
+    fail "legacy 2.x functions still present"
 fi
 
 if type get_latest_3x_version &>/dev/null; then

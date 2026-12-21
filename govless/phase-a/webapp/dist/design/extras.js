@@ -1,9 +1,9 @@
+/* generated from design/extras.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/extras.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // admins.jsx · inbounds.jsx · settings-about.jsx · backup.jsx
 // Batched into one delivery (lighter screens, share chrome).
 

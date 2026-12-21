@@ -1,18 +1,19 @@
+/* generated from design/variants-dark.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // goVLESS — Copyright (c) 2025-2026 potap1978. All rights reserved.
 // Licensed under the goVLESS Source-Available License (see the LICENSE file).
 // Redistribution, mirroring, or republishing in any form — whole or partial,
 // modified or not — is prohibited without prior written permission.
 
-/* generated from design/variants-dark.jsx by tools/build-webapp.js — DO NOT EDIT (edit the .jsx) */
 // 6 DARK variants of the goVLESS Home / Главная screen.
-const C = window.CONTENT;
+(function () {
+  const C = window.CONTENT;
 
-/* ─────────────────────────────────────────────────────────────
-   D1 — Carbon Pro
-   Near-black bg, sharp green pill, precise Plex Sans + Plex Mono.
-   ───────────────────────────────────────────────────────────── */
-function D1_CarbonPro() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D1 — Carbon Pro
+     Near-black bg, sharp green pill, precise Plex Sans + Plex Mono.
+     ───────────────────────────────────────────────────────────── */
+  function D1_CarbonPro() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D1 { background:#0c0c0e; color:#eeece4; font-family:"IBM Plex Sans", sans-serif; }
         .D1 .hd { display:flex; align-items:center; height:50px; padding:0 14px; gap:10px; border-bottom:1px solid #1d1d20; background:#101013; flex:0 0 auto; }
         .D1 .x { color:#7a7a7e; font-size:18px; width:28px; }
@@ -51,140 +52,140 @@ function D1_CarbonPro() {
         .D1 .nm .s { font-size:11px; color:#8a8a8e; font-family:"IBM Plex Mono", monospace; margin-top:1px; }
         .D1 .dot { width:8px; height:8px; border-radius:50%; }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D1"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "x"
-  }, "\u2715"), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, C.appName, /*#__PURE__*/React.createElement("small", null, "Lite \xB7 Reality")), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hero"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "pill"
-  }, C.status), /*#__PURE__*/React.createElement("div", {
-    className: "lead"
-  }, "VPN \u0432\u043A\u043B\u044E\u0447\u0451\u043D."), /*#__PURE__*/React.createElement("div", {
-    className: "leadsub"
-  }, "tunnel-fra-04.trycloudflare.com"), /*#__PURE__*/React.createElement("div", {
-    className: "progr"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "bar"
-  }, /*#__PURE__*/React.createElement("span", {
-    style: {
-      width: '21%'
-    }
-  })), /*#__PURE__*/React.createElement("div", {
-    className: "lbl"
-  }, /*#__PURE__*/React.createElement("span", null, "\u0422\u0440\u0430\u0444\u0438\u043A ", /*#__PURE__*/React.createElement("b", null, "218.4 GB"), " / 1 TB"), /*#__PURE__*/React.createElement("span", null, "21%")))), /*#__PURE__*/React.createElement("div", {
-    className: "stats"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "stat"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "4/5"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B")), /*#__PURE__*/React.createElement("div", {
-    className: "stat"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "14\u0434"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "\u0410\u043F\u0442\u0430\u0439\u043C")), /*#__PURE__*/React.createElement("div", {
-    className: "stat"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "12", /*#__PURE__*/React.createElement("small", {
-    style: {
-      fontSize: 11,
-      color: '#8a8a8e',
-      marginLeft: 2
-    }
-  }, "ms")), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "RPC"))), /*#__PURE__*/React.createElement("div", {
-    className: "qa"
-  }, /*#__PURE__*/React.createElement("button", {
-    className: "p"
-  }, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.7",
-    strokeLinecap: "round"
-  }, /*#__PURE__*/React.createElement("path", {
-    d: "M12 5v14M5 12h14"
-  })), "\u041A\u043B\u0438\u0435\u043D\u0442"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.6"
-  }, /*#__PURE__*/React.createElement("rect", {
-    x: "3",
-    y: "3",
-    width: "7",
-    height: "7",
-    rx: "1"
-  }), /*#__PURE__*/React.createElement("rect", {
-    x: "14",
-    y: "3",
-    width: "7",
-    height: "7",
-    rx: "1"
-  }), /*#__PURE__*/React.createElement("rect", {
-    x: "3",
-    y: "14",
-    width: "7",
-    height: "7",
-    rx: "1"
-  }), /*#__PURE__*/React.createElement("path", {
-    d: "M14 14h3v3M19 17v4M14 21h3",
-    strokeLinecap: "round"
-  })), "QR"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.6",
-    strokeLinecap: "round"
-  }, /*#__PURE__*/React.createElement("path", {
-    d: "M10 13l4-4M6.5 9.5L8 8a4 4 0 0 1 5.7 5.7L12 15M11.5 14.5L10 16a4 4 0 0 1-5.7-5.7L6 8.5"
-  })), "\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0430")), /*#__PURE__*/React.createElement("div", {
-    className: "sec"
-  }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 (", C.clientsTotal, ") \u2192")), /*#__PURE__*/React.createElement("div", {
-    className: "list"
-  }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "li",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "av",
-    style: {
-      background: `oklch(0.55 0.13 ${c.hue})`
-    }
-  }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: "dot",
-    style: {
-      background: c.on ? '#4ed28c' : '#3a3a3d',
-      boxShadow: c.on ? '0 0 6px #4ed28c' : 'none'
-    }
-  })))))));
-}
+      className: "frame D1"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "x"
+    }, "\u2715"), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, C.appName, /*#__PURE__*/React.createElement("small", null, "Lite \xB7 Reality")), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hero"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "pill"
+    }, C.status), /*#__PURE__*/React.createElement("div", {
+      className: "lead"
+    }, "VPN \u0432\u043A\u043B\u044E\u0447\u0451\u043D."), /*#__PURE__*/React.createElement("div", {
+      className: "leadsub"
+    }, "tunnel-fra-04.trycloudflare.com"), /*#__PURE__*/React.createElement("div", {
+      className: "progr"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "bar"
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        width: '21%'
+      }
+    })), /*#__PURE__*/React.createElement("div", {
+      className: "lbl"
+    }, /*#__PURE__*/React.createElement("span", null, "\u0422\u0440\u0430\u0444\u0438\u043A ", /*#__PURE__*/React.createElement("b", null, "218.4 GB"), " / 1 TB"), /*#__PURE__*/React.createElement("span", null, "21%")))), /*#__PURE__*/React.createElement("div", {
+      className: "stats"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "stat"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "4/5"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B")), /*#__PURE__*/React.createElement("div", {
+      className: "stat"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "14\u0434"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "\u0410\u043F\u0442\u0430\u0439\u043C")), /*#__PURE__*/React.createElement("div", {
+      className: "stat"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "12", /*#__PURE__*/React.createElement("small", {
+      style: {
+        fontSize: 11,
+        color: '#8a8a8e',
+        marginLeft: 2
+      }
+    }, "ms")), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "RPC"))), /*#__PURE__*/React.createElement("div", {
+      className: "qa"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: "p"
+    }, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.7",
+      strokeLinecap: "round"
+    }, /*#__PURE__*/React.createElement("path", {
+      d: "M12 5v14M5 12h14"
+    })), "\u041A\u043B\u0438\u0435\u043D\u0442"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.6"
+    }, /*#__PURE__*/React.createElement("rect", {
+      x: "3",
+      y: "3",
+      width: "7",
+      height: "7",
+      rx: "1"
+    }), /*#__PURE__*/React.createElement("rect", {
+      x: "14",
+      y: "3",
+      width: "7",
+      height: "7",
+      rx: "1"
+    }), /*#__PURE__*/React.createElement("rect", {
+      x: "3",
+      y: "14",
+      width: "7",
+      height: "7",
+      rx: "1"
+    }), /*#__PURE__*/React.createElement("path", {
+      d: "M14 14h3v3M19 17v4M14 21h3",
+      strokeLinecap: "round"
+    })), "QR"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.6",
+      strokeLinecap: "round"
+    }, /*#__PURE__*/React.createElement("path", {
+      d: "M10 13l4-4M6.5 9.5L8 8a4 4 0 0 1 5.7 5.7L12 15M11.5 14.5L10 16a4 4 0 0 1-5.7-5.7L6 8.5"
+    })), "\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0430")), /*#__PURE__*/React.createElement("div", {
+      className: "sec"
+    }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 (", C.clientsTotal, ") \u2192")), /*#__PURE__*/React.createElement("div", {
+      className: "list"
+    }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "li",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "av",
+      style: {
+        background: `oklch(0.55 0.13 ${c.hue})`
+      }
+    }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: "dot",
+      style: {
+        background: c.on ? '#4ed28c' : '#3a3a3d',
+        boxShadow: c.on ? '0 0 6px #4ed28c' : 'none'
+      }
+    })))))));
+  }
 
-/* ─────────────────────────────────────────────────────────────
-   D2 — Midnight Slate
-   Deep blue-slate, warm cards, soft rounded, calm.
-   ───────────────────────────────────────────────────────────── */
-function D2_MidnightSlate() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D2 — Midnight Slate
+     Deep blue-slate, warm cards, soft rounded, calm.
+     ───────────────────────────────────────────────────────────── */
+  function D2_MidnightSlate() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D2 { background:#13161f; color:#e8e7e2; font-family:"Manrope", sans-serif; }
         .D2 .hd { display:flex; align-items:center; height:54px; padding:0 16px; gap:10px; flex:0 0 auto; }
         .D2 .x { color:#7d8294; font-size:18px; width:28px; }
@@ -221,114 +222,114 @@ function D2_MidnightSlate() {
         .D2 .sw.off { background:#2a3046; }
         .D2 .sw.off::after { left:2px; right:auto; background:#7d8294; }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D2"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "x"
-  }, "\u2715"), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, C.appName, /*#__PURE__*/React.createElement("small", null, "Mini App")), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hero"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "pill"
-  }, "Protected \xB7 Lite"), /*#__PURE__*/React.createElement("h1", {
-    className: "h1"
-  }, "\u0422\u0443\u043D\u043D\u0435\u043B\u044C \u0430\u043A\u0442\u0438\u0432\u0435\u043D."), /*#__PURE__*/React.createElement("div", {
-    className: "sub"
-  }, "Reality \u043F\u043E\u0432\u0435\u0440\u0445 Cloudflare \xB7 4 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430 \u043E\u043D\u043B\u0430\u0439\u043D"), /*#__PURE__*/React.createElement("div", {
-    className: "meta"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "mt"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "218 GB"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "\u042D\u0442\u043E\u0442 \u043C\u0435\u0441\u044F\u0446")), /*#__PURE__*/React.createElement("div", {
-    className: "mt"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "14\u0434 06:22"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "\u0410\u043F\u0442\u0430\u0439\u043C")))), /*#__PURE__*/React.createElement("div", {
-    className: "qa"
-  }, /*#__PURE__*/React.createElement("button", {
-    className: "p"
-  }, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "2",
-    strokeLinecap: "round"
-  }, /*#__PURE__*/React.createElement("path", {
-    d: "M12 5v14M5 12h14"
-  })), "\u041A\u043B\u0438\u0435\u043D\u0442"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.7"
-  }, /*#__PURE__*/React.createElement("rect", {
-    x: "3",
-    y: "3",
-    width: "7",
-    height: "7",
-    rx: "1.5"
-  }), /*#__PURE__*/React.createElement("rect", {
-    x: "14",
-    y: "3",
-    width: "7",
-    height: "7",
-    rx: "1.5"
-  }), /*#__PURE__*/React.createElement("rect", {
-    x: "3",
-    y: "14",
-    width: "7",
-    height: "7",
-    rx: "1.5"
-  }), /*#__PURE__*/React.createElement("path", {
-    d: "M14 14h3v3M19 17v4M14 21h3",
-    strokeLinecap: "round"
-  })), "QR"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.7",
-    strokeLinecap: "round"
-  }, /*#__PURE__*/React.createElement("path", {
-    d: "M10 13l4-4M6.5 9.5L8 8a4 4 0 0 1 5.7 5.7L12 15M11.5 14.5L10 16a4 4 0 0 1-5.7-5.7L6 8.5"
-  })), "\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0430")), /*#__PURE__*/React.createElement("div", {
-    className: "sec"
-  }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 \u2192")), /*#__PURE__*/React.createElement("div", {
-    className: "list"
-  }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "li",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "av",
-    style: {
-      background: `oklch(0.58 0.12 ${c.hue})`
-    }
-  }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: `sw ${c.on ? '' : 'off'}`
-  })))))));
-}
+      className: "frame D2"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "x"
+    }, "\u2715"), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, C.appName, /*#__PURE__*/React.createElement("small", null, "Mini App")), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hero"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "pill"
+    }, "Protected \xB7 Lite"), /*#__PURE__*/React.createElement("h1", {
+      className: "h1"
+    }, "\u0422\u0443\u043D\u043D\u0435\u043B\u044C \u0430\u043A\u0442\u0438\u0432\u0435\u043D."), /*#__PURE__*/React.createElement("div", {
+      className: "sub"
+    }, "Reality \u043F\u043E\u0432\u0435\u0440\u0445 Cloudflare \xB7 4 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430 \u043E\u043D\u043B\u0430\u0439\u043D"), /*#__PURE__*/React.createElement("div", {
+      className: "meta"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "mt"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "218 GB"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "\u042D\u0442\u043E\u0442 \u043C\u0435\u0441\u044F\u0446")), /*#__PURE__*/React.createElement("div", {
+      className: "mt"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "14\u0434 06:22"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "\u0410\u043F\u0442\u0430\u0439\u043C")))), /*#__PURE__*/React.createElement("div", {
+      className: "qa"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: "p"
+    }, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "2",
+      strokeLinecap: "round"
+    }, /*#__PURE__*/React.createElement("path", {
+      d: "M12 5v14M5 12h14"
+    })), "\u041A\u043B\u0438\u0435\u043D\u0442"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.7"
+    }, /*#__PURE__*/React.createElement("rect", {
+      x: "3",
+      y: "3",
+      width: "7",
+      height: "7",
+      rx: "1.5"
+    }), /*#__PURE__*/React.createElement("rect", {
+      x: "14",
+      y: "3",
+      width: "7",
+      height: "7",
+      rx: "1.5"
+    }), /*#__PURE__*/React.createElement("rect", {
+      x: "3",
+      y: "14",
+      width: "7",
+      height: "7",
+      rx: "1.5"
+    }), /*#__PURE__*/React.createElement("path", {
+      d: "M14 14h3v3M19 17v4M14 21h3",
+      strokeLinecap: "round"
+    })), "QR"), /*#__PURE__*/React.createElement("button", null, /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.7",
+      strokeLinecap: "round"
+    }, /*#__PURE__*/React.createElement("path", {
+      d: "M10 13l4-4M6.5 9.5L8 8a4 4 0 0 1 5.7 5.7L12 15M11.5 14.5L10 16a4 4 0 0 1-5.7-5.7L6 8.5"
+    })), "\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0430")), /*#__PURE__*/React.createElement("div", {
+      className: "sec"
+    }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 \u2192")), /*#__PURE__*/React.createElement("div", {
+      className: "list"
+    }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "li",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "av",
+      style: {
+        background: `oklch(0.58 0.12 ${c.hue})`
+      }
+    }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: `sw ${c.on ? '' : 'off'}`
+    })))))));
+  }
 
-/* ─────────────────────────────────────────────────────────────
-   D3 — Terminal
-   JetBrains Mono, green-on-black, ASCII frames, TUI vibe.
-   ───────────────────────────────────────────────────────────── */
-function D3_Terminal() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D3 — Terminal
+     JetBrains Mono, green-on-black, ASCII frames, TUI vibe.
+     ───────────────────────────────────────────────────────────── */
+  function D3_Terminal() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D3 { background:#0a0b0a; color:#c9d9c1; font-family:"JetBrains Mono", monospace; font-size:12px; line-height:1.55; }
         .D3 .hd { display:flex; align-items:center; height:32px; padding:0 12px; gap:8px; background:#11140f; border-bottom:1px solid #1c2018; }
         .D3 .dots { display:flex; gap:5px; }
@@ -367,143 +368,143 @@ function D3_Terminal() {
         .D3 .footer .cur::before { content:"▎"; animation:blink 1s steps(2) infinite; }
         @keyframes blink { 50% { opacity:0; } }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D3"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "dots"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "r"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "y"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "g"
-  })), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, "~/goVLESS \xB7 status"), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "pr"
-  }, "$"), " ", /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, "govless status")), /*#__PURE__*/React.createElement("div", {
-    className: "ln dim"
-  }, "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  protocol  "), /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, "vless+reality")), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  mode      "), /*#__PURE__*/React.createElement("span", {
-    className: "ok"
-  }, "lite")), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  endpoint  "), /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, "tunnel-fra-04.trycloudflare.com")), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  uptime    "), /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, C.uptime)), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  rpc       "), /*#__PURE__*/React.createElement("span", {
-    className: "ok"
-  }, "ok"), /*#__PURE__*/React.createElement("span", {
-    className: "dim"
-  }, " \xB7 12ms")), /*#__PURE__*/React.createElement("div", {
-    className: "ln"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "  health    "), /*#__PURE__*/React.createElement("span", {
-    className: "ok"
-  }, "\u25CF PROTECTED")), /*#__PURE__*/React.createElement("div", {
-    className: "box"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "ttl"
-  }, /*#__PURE__*/React.createElement("span", null, "TRAFFIC"), /*#__PURE__*/React.createElement("span", {
-    className: "dim"
-  }, "\u2014 monthly")), /*#__PURE__*/React.createElement("div", {
-    className: "bar"
-  }, "[\u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591] 21%"), /*#__PURE__*/React.createElement("div", {
-    className: "row"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "used"), /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, "218.4 GB")), /*#__PURE__*/React.createElement("div", {
-    className: "row"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lb"
-  }, "cap"), /*#__PURE__*/React.createElement("span", {
-    className: "vl"
-  }, "1024.0 GB"))), /*#__PURE__*/React.createElement("div", {
-    className: "box"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "ttl"
-  }, /*#__PURE__*/React.createElement("span", null, "ACTIONS"), /*#__PURE__*/React.createElement("span", {
-    className: "dim"
-  }, "\u21B5 to run")), /*#__PURE__*/React.createElement("button", {
-    className: "btn p"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "k"
-  }, '> '), "add client"), /*#__PURE__*/React.createElement("button", {
-    className: "btn"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "k"
-  }, "[1]"), " show qr"), /*#__PURE__*/React.createElement("button", {
-    className: "btn"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "k"
-  }, "[2]"), " copy subscription url"), /*#__PURE__*/React.createElement("button", {
-    className: "btn"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "k"
-  }, "[3]"), " switch mode lite \u2192 pro")), /*#__PURE__*/React.createElement("div", {
-    className: "box"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "ttl"
-  }, /*#__PURE__*/React.createElement("span", null, "CLIENTS \xB7 4 of 5"), /*#__PURE__*/React.createElement("span", {
-    className: "dim"
-  }, "--all")), C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "cli",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "id"
-  }, "[", String(i + 1).padStart(2, '0'), "]"), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " \xB7 exp ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: `st ${c.on ? 'on' : 'off'}`
-  }, c.on ? '● on' : '○ off'))))), /*#__PURE__*/React.createElement("div", {
-    className: "footer"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "cur"
-  }, "user@govless"), /*#__PURE__*/React.createElement("span", null, "v0.9.4 \xB7 ru"))));
-}
+      className: "frame D3"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "dots"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "r"
+    }), /*#__PURE__*/React.createElement("span", {
+      className: "y"
+    }), /*#__PURE__*/React.createElement("span", {
+      className: "g"
+    })), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, "~/goVLESS \xB7 status"), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "pr"
+    }, "$"), " ", /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, "govless status")), /*#__PURE__*/React.createElement("div", {
+      className: "ln dim"
+    }, "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  protocol  "), /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, "vless+reality")), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  mode      "), /*#__PURE__*/React.createElement("span", {
+      className: "ok"
+    }, "lite")), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  endpoint  "), /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, "tunnel-fra-04.trycloudflare.com")), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  uptime    "), /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, C.uptime)), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  rpc       "), /*#__PURE__*/React.createElement("span", {
+      className: "ok"
+    }, "ok"), /*#__PURE__*/React.createElement("span", {
+      className: "dim"
+    }, " \xB7 12ms")), /*#__PURE__*/React.createElement("div", {
+      className: "ln"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "  health    "), /*#__PURE__*/React.createElement("span", {
+      className: "ok"
+    }, "\u25CF PROTECTED")), /*#__PURE__*/React.createElement("div", {
+      className: "box"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "ttl"
+    }, /*#__PURE__*/React.createElement("span", null, "TRAFFIC"), /*#__PURE__*/React.createElement("span", {
+      className: "dim"
+    }, "\u2014 monthly")), /*#__PURE__*/React.createElement("div", {
+      className: "bar"
+    }, "[\u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591] 21%"), /*#__PURE__*/React.createElement("div", {
+      className: "row"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "used"), /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, "218.4 GB")), /*#__PURE__*/React.createElement("div", {
+      className: "row"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "lb"
+    }, "cap"), /*#__PURE__*/React.createElement("span", {
+      className: "vl"
+    }, "1024.0 GB"))), /*#__PURE__*/React.createElement("div", {
+      className: "box"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "ttl"
+    }, /*#__PURE__*/React.createElement("span", null, "ACTIONS"), /*#__PURE__*/React.createElement("span", {
+      className: "dim"
+    }, "\u21B5 to run")), /*#__PURE__*/React.createElement("button", {
+      className: "btn p"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, '> '), "add client"), /*#__PURE__*/React.createElement("button", {
+      className: "btn"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, "[1]"), " show qr"), /*#__PURE__*/React.createElement("button", {
+      className: "btn"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, "[2]"), " copy subscription url"), /*#__PURE__*/React.createElement("button", {
+      className: "btn"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, "[3]"), " switch mode lite \u2192 pro")), /*#__PURE__*/React.createElement("div", {
+      className: "box"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "ttl"
+    }, /*#__PURE__*/React.createElement("span", null, "CLIENTS \xB7 4 of 5"), /*#__PURE__*/React.createElement("span", {
+      className: "dim"
+    }, "--all")), C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "cli",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "id"
+    }, "[", String(i + 1).padStart(2, '0'), "]"), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " \xB7 exp ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: `st ${c.on ? 'on' : 'off'}`
+    }, c.on ? '● on' : '○ off'))))), /*#__PURE__*/React.createElement("div", {
+      className: "footer"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "cur"
+    }, "user@govless"), /*#__PURE__*/React.createElement("span", null, "v0.9.4 \xB7 ru"))));
+  }
 
-/* ─────────────────────────────────────────────────────────────
-   D4 — Dark Paper
-   Warm dark, serif headlines (Newsreader), amber accent, calm.
-   ───────────────────────────────────────────────────────────── */
-function D4_DarkPaper() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D4 — Dark Paper
+     Warm dark, serif headlines (Newsreader), amber accent, calm.
+     ───────────────────────────────────────────────────────────── */
+  function D4_DarkPaper() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D4 { background:#1c1814; color:#ece6da; font-family:"IBM Plex Sans", sans-serif; }
         .D4 .hd { display:flex; align-items:center; height:50px; padding:0 16px; gap:10px; border-bottom:1px solid #2a251f; flex:0 0 auto; }
         .D4 .x { color:#8a7f6f; font-size:18px; width:28px; }
@@ -537,71 +538,71 @@ function D4_DarkPaper() {
         .D4 .li .st { font-size:11px; color:#bcb3a2; text-transform:uppercase; letter-spacing:0.06em; }
         .D4 .li .st.on { color:#c79a4c; }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D4"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "x"
-  }, "\u2715"), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, "goVLESS", /*#__PURE__*/React.createElement("small", null, "Mini App \xB7 Lite")), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "kicker"
-  }, "Status \xB7 14 \u0434\u043D\u0435\u0439 \u0431\u0435\u0437 \u0441\u0431\u043E\u0435\u0432"), /*#__PURE__*/React.createElement("h1", {
-    className: "h1"
-  }, "VPN ", /*#__PURE__*/React.createElement("em", null, "\u0432\u043A\u043B\u044E\u0447\u0451\u043D"), "."), /*#__PURE__*/React.createElement("p", {
-    className: "lede"
-  }, "\u0422\u0443\u043D\u043D\u0435\u043B\u044C Reality \u0441\u0442\u0430\u0431\u0438\u043B\u0435\u043D. ", C.clientsActive, " \u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u043D\u043B\u0430\u0439\u043D, \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430\u044F \u043A\u0432\u043E\u0442\u0430 \u2014 \u043E\u043A\u043E\u043B\u043E 80%.")), /*#__PURE__*/React.createElement("div", {
-    className: "rule"
-  }), /*#__PURE__*/React.createElement("div", {
-    className: "grid"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "4", /*#__PURE__*/React.createElement("small", null, "/ 5"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "\u0422\u0440\u0430\u0444\u0438\u043A"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "218", /*#__PURE__*/React.createElement("small", null, "GB"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "\u0410\u043F\u0442\u0430\u0439\u043C"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "14", /*#__PURE__*/React.createElement("small", null, "\u0434\u043D\u0435\u0439"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "RPC"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "12", /*#__PURE__*/React.createElement("small", null, "ms")))), /*#__PURE__*/React.createElement("div", {
-    className: "qa"
-  }, /*#__PURE__*/React.createElement("button", {
-    className: "p"
-  }, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043A\u043B\u0438\u0435\u043D\u0442\u0430"), /*#__PURE__*/React.createElement("button", null, "QR \xB7 \u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F"), /*#__PURE__*/React.createElement("button", null, "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443")), /*#__PURE__*/React.createElement("div", {
-    className: "clients-h"
-  }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 \u2192")), /*#__PURE__*/React.createElement("div", null, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "li",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "nu"
-  }, String(i + 1).padStart(2, '0')), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: `st ${c.on ? 'on' : ''}`
-  }, c.on ? 'on' : 'off')))))));
-}
+      className: "frame D4"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "x"
+    }, "\u2715"), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, "goVLESS", /*#__PURE__*/React.createElement("small", null, "Mini App \xB7 Lite")), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "kicker"
+    }, "Status \xB7 14 \u0434\u043D\u0435\u0439 \u0431\u0435\u0437 \u0441\u0431\u043E\u0435\u0432"), /*#__PURE__*/React.createElement("h1", {
+      className: "h1"
+    }, "VPN ", /*#__PURE__*/React.createElement("em", null, "\u0432\u043A\u043B\u044E\u0447\u0451\u043D"), "."), /*#__PURE__*/React.createElement("p", {
+      className: "lede"
+    }, "\u0422\u0443\u043D\u043D\u0435\u043B\u044C Reality \u0441\u0442\u0430\u0431\u0438\u043B\u0435\u043D. ", C.clientsActive, " \u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u043D\u043B\u0430\u0439\u043D, \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430\u044F \u043A\u0432\u043E\u0442\u0430 \u2014 \u043E\u043A\u043E\u043B\u043E 80%.")), /*#__PURE__*/React.createElement("div", {
+      className: "rule"
+    }), /*#__PURE__*/React.createElement("div", {
+      className: "grid"
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "4", /*#__PURE__*/React.createElement("small", null, "/ 5"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "\u0422\u0440\u0430\u0444\u0438\u043A"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "218", /*#__PURE__*/React.createElement("small", null, "GB"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "\u0410\u043F\u0442\u0430\u0439\u043C"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "14", /*#__PURE__*/React.createElement("small", null, "\u0434\u043D\u0435\u0439"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "RPC"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "12", /*#__PURE__*/React.createElement("small", null, "ms")))), /*#__PURE__*/React.createElement("div", {
+      className: "qa"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: "p"
+    }, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043A\u043B\u0438\u0435\u043D\u0442\u0430"), /*#__PURE__*/React.createElement("button", null, "QR \xB7 \u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F"), /*#__PURE__*/React.createElement("button", null, "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443")), /*#__PURE__*/React.createElement("div", {
+      className: "clients-h"
+    }, /*#__PURE__*/React.createElement("h2", null, "\u041A\u043B\u0438\u0435\u043D\u0442\u044B"), /*#__PURE__*/React.createElement("a", null, "\u0412\u0441\u0435 \u2192")), /*#__PURE__*/React.createElement("div", null, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "li",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "nu"
+    }, String(i + 1).padStart(2, '0')), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " \xB7 \u0434\u043E ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: `st ${c.on ? 'on' : ''}`
+    }, c.on ? 'on' : 'off')))))));
+  }
 
-/* ─────────────────────────────────────────────────────────────
-   D5 — Neon Cyber
-   Dark blue, cyan/lime accents, restrained sci-fi.
-   ───────────────────────────────────────────────────────────── */
-function D5_NeonCyber() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D5 — Neon Cyber
+     Dark blue, cyan/lime accents, restrained sci-fi.
+     ───────────────────────────────────────────────────────────── */
+  function D5_NeonCyber() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D5 { background:#070b14; color:#e5ecf5; font-family:"Space Grotesk", sans-serif; position:relative; }
         .D5::before { content:""; position:absolute; inset:0; background:
           radial-gradient(circle at 20% 0%, rgba(58,255,208,0.10), transparent 50%),
@@ -645,83 +646,83 @@ function D5_NeonCyber() {
         .D5 .led.on { background:#3affd0; box-shadow:0 0 8px #3affd0; }
         .D5 .led.off { background:#142035; }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D5"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "x"
-  }, "\u2715"), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, "goVLESS", /*#__PURE__*/React.createElement("small", null, "node \xB7 fra-04")), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hero"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "glow"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "pill"
-  }, "\u25CF Online \xB7 Lite"), /*#__PURE__*/React.createElement("h1", {
-    className: "h1"
-  }, "VPN ", /*#__PURE__*/React.createElement("span", {
-    className: "v"
-  }, "activ\u0435"), "."), /*#__PURE__*/React.createElement("div", {
-    className: "sub"
-  }, "reality \xB7 cf-tunnel \xB7 14d 06:22"), /*#__PURE__*/React.createElement("div", {
-    className: "stats"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "v g"
-  }, "4/5"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "clients")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "218.4", /*#__PURE__*/React.createElement("small", {
-    style: {
-      fontSize: 10,
-      opacity: 0.6,
-      marginLeft: 3
-    }
-  }, "GB")), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "month")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "21%"), /*#__PURE__*/React.createElement("div", {
-    className: "l"
-  }, "of cap")))), /*#__PURE__*/React.createElement("div", {
-    className: "qa"
-  }, /*#__PURE__*/React.createElement("button", {
-    className: "p"
-  }, "+ \u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043A\u043B\u0438\u0435\u043D\u0442\u0430", /*#__PURE__*/React.createElement("small", null, "SCAN \xB7 DEEP-LINK")), /*#__PURE__*/React.createElement("button", {
-    className: "s"
-  }, "QR", /*#__PURE__*/React.createElement("small", null, "SHARE")), /*#__PURE__*/React.createElement("button", {
-    className: "s"
-  }, "SUB", /*#__PURE__*/React.createElement("small", null, "COPY"))), /*#__PURE__*/React.createElement("div", {
-    className: "sec"
-  }, /*#__PURE__*/React.createElement("h2", null, "// active clients"), /*#__PURE__*/React.createElement("a", null, "view all \u2192")), /*#__PURE__*/React.createElement("div", {
-    className: "list"
-  }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "li",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "id"
-  }, "[", String(i + 1).padStart(2, '0'), "]"), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " \xB7 exp ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: `led ${c.on ? 'on' : 'off'}`
-  })))))));
-}
+      className: "frame D5"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "x"
+    }, "\u2715"), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, "goVLESS", /*#__PURE__*/React.createElement("small", null, "node \xB7 fra-04")), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hero"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "glow"
+    }), /*#__PURE__*/React.createElement("span", {
+      className: "pill"
+    }, "\u25CF Online \xB7 Lite"), /*#__PURE__*/React.createElement("h1", {
+      className: "h1"
+    }, "VPN ", /*#__PURE__*/React.createElement("span", {
+      className: "v"
+    }, "activ\u0435"), "."), /*#__PURE__*/React.createElement("div", {
+      className: "sub"
+    }, "reality \xB7 cf-tunnel \xB7 14d 06:22"), /*#__PURE__*/React.createElement("div", {
+      className: "stats"
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "v g"
+    }, "4/5"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "clients")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "218.4", /*#__PURE__*/React.createElement("small", {
+      style: {
+        fontSize: 10,
+        opacity: 0.6,
+        marginLeft: 3
+      }
+    }, "GB")), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "month")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "21%"), /*#__PURE__*/React.createElement("div", {
+      className: "l"
+    }, "of cap")))), /*#__PURE__*/React.createElement("div", {
+      className: "qa"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: "p"
+    }, "+ \u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043A\u043B\u0438\u0435\u043D\u0442\u0430", /*#__PURE__*/React.createElement("small", null, "SCAN \xB7 DEEP-LINK")), /*#__PURE__*/React.createElement("button", {
+      className: "s"
+    }, "QR", /*#__PURE__*/React.createElement("small", null, "SHARE")), /*#__PURE__*/React.createElement("button", {
+      className: "s"
+    }, "SUB", /*#__PURE__*/React.createElement("small", null, "COPY"))), /*#__PURE__*/React.createElement("div", {
+      className: "sec"
+    }, /*#__PURE__*/React.createElement("h2", null, "// active clients"), /*#__PURE__*/React.createElement("a", null, "view all \u2192")), /*#__PURE__*/React.createElement("div", {
+      className: "list"
+    }, C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "li",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "id"
+    }, "[", String(i + 1).padStart(2, '0'), "]"), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " \xB7 exp ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: `led ${c.on ? 'on' : 'off'}`
+    })))))));
+  }
 
-/* ─────────────────────────────────────────────────────────────
-   D6 — Brutalist Dark
-   Pitch black, white outlines, massive Space Grotesk display.
-   ───────────────────────────────────────────────────────────── */
-function D6_BrutalistDark() {
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
+  /* ─────────────────────────────────────────────────────────────
+     D6 — Brutalist Dark
+     Pitch black, white outlines, massive Space Grotesk display.
+     ───────────────────────────────────────────────────────────── */
+  function D6_BrutalistDark() {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("style", null, `
         .D6 { background:#000; color:#fff; font-family:"Space Grotesk", sans-serif; }
         .D6 .hd { display:flex; height:48px; align-items:center; padding:0 14px; gap:8px; border-bottom:2px solid #fff; }
         .D6 .x { font-size:20px; font-weight:700; }
@@ -754,73 +755,74 @@ function D6_BrutalistDark() {
         .D6 .cli .st { font-size:11px; font-weight:700; padding:4px 8px; border:2px solid #fff; text-transform:uppercase; background:#000; color:#fff; }
         .D6 .cli .st.off { color:#aaa; border-color:#444; }
       `), /*#__PURE__*/React.createElement("div", {
-    className: "frame D6"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hd"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "x"
-  }, "\u2715"), /*#__PURE__*/React.createElement("div", {
-    className: "ti"
-  }, C.appName), /*#__PURE__*/React.createElement("div", {
-    className: "m"
-  }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
-    className: "body"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "hero"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "stamp"
-  }, "Protected"), /*#__PURE__*/React.createElement("h1", null, "VPN ON.", /*#__PURE__*/React.createElement("small", null, "Lite \xB7 Reality \xB7 CF tunnel \xB7 14d"))), /*#__PURE__*/React.createElement("div", {
-    className: "meta"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "Clients"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "4/5")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "Month"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "218", /*#__PURE__*/React.createElement("span", {
-    style: {
-      fontSize: 13,
-      fontWeight: 600,
-      marginLeft: 2
-    }
-  }, "GB"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    className: "k"
-  }, "RPC"), /*#__PURE__*/React.createElement("div", {
-    className: "v"
-  }, "12", /*#__PURE__*/React.createElement("span", {
-    style: {
-      fontSize: 13,
-      fontWeight: 600,
-      marginLeft: 2
-    }
-  }, "ms")))), /*#__PURE__*/React.createElement("div", {
-    className: "qa"
-  }, /*#__PURE__*/React.createElement("button", {
-    className: "p"
-  }, "+ Add client", /*#__PURE__*/React.createElement("small", null, "scan \xB7 paste")), /*#__PURE__*/React.createElement("button", null, "QR", /*#__PURE__*/React.createElement("small", null, "share")), /*#__PURE__*/React.createElement("button", null, "Sub", /*#__PURE__*/React.createElement("small", null, "copy"))), /*#__PURE__*/React.createElement("div", {
-    className: "sec"
-  }, /*#__PURE__*/React.createElement("h2", null, "Clients"), /*#__PURE__*/React.createElement("a", null, "All \u2192")), C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
-    className: "cli",
-    key: i
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "av"
-  }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
-    className: "nm"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "n"
-  }, c.name), /*#__PURE__*/React.createElement("div", {
-    className: "s"
-  }, c.used, " / exp ", c.days)), /*#__PURE__*/React.createElement("div", {
-    className: `st ${c.on ? '' : 'off'}`
-  }, c.on ? 'ON' : 'OFF'))))));
-}
-Object.assign(window, {
-  D1_CarbonPro,
-  D2_MidnightSlate,
-  D3_Terminal,
-  D4_DarkPaper,
-  D5_NeonCyber,
-  D6_BrutalistDark
-});
+      className: "frame D6"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hd"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "x"
+    }, "\u2715"), /*#__PURE__*/React.createElement("div", {
+      className: "ti"
+    }, C.appName), /*#__PURE__*/React.createElement("div", {
+      className: "m"
+    }, "\u22EF")), /*#__PURE__*/React.createElement("div", {
+      className: "body"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "hero"
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "stamp"
+    }, "Protected"), /*#__PURE__*/React.createElement("h1", null, "VPN ON.", /*#__PURE__*/React.createElement("small", null, "Lite \xB7 Reality \xB7 CF tunnel \xB7 14d"))), /*#__PURE__*/React.createElement("div", {
+      className: "meta"
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "Clients"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "4/5")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "Month"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "218", /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 13,
+        fontWeight: 600,
+        marginLeft: 2
+      }
+    }, "GB"))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      className: "k"
+    }, "RPC"), /*#__PURE__*/React.createElement("div", {
+      className: "v"
+    }, "12", /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 13,
+        fontWeight: 600,
+        marginLeft: 2
+      }
+    }, "ms")))), /*#__PURE__*/React.createElement("div", {
+      className: "qa"
+    }, /*#__PURE__*/React.createElement("button", {
+      className: "p"
+    }, "+ Add client", /*#__PURE__*/React.createElement("small", null, "scan \xB7 paste")), /*#__PURE__*/React.createElement("button", null, "QR", /*#__PURE__*/React.createElement("small", null, "share")), /*#__PURE__*/React.createElement("button", null, "Sub", /*#__PURE__*/React.createElement("small", null, "copy"))), /*#__PURE__*/React.createElement("div", {
+      className: "sec"
+    }, /*#__PURE__*/React.createElement("h2", null, "Clients"), /*#__PURE__*/React.createElement("a", null, "All \u2192")), C.clients.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      className: "cli",
+      key: i
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "av"
+    }, c.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()), /*#__PURE__*/React.createElement("div", {
+      className: "nm"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "n"
+    }, c.name), /*#__PURE__*/React.createElement("div", {
+      className: "s"
+    }, c.used, " / exp ", c.days)), /*#__PURE__*/React.createElement("div", {
+      className: `st ${c.on ? '' : 'off'}`
+    }, c.on ? 'ON' : 'OFF'))))));
+  }
+  Object.assign(window, {
+    D1_CarbonPro,
+    D2_MidnightSlate,
+    D3_Terminal,
+    D4_DarkPaper,
+    D5_NeonCyber,
+    D6_BrutalistDark
+  });
+})();

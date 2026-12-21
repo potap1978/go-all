@@ -35,8 +35,11 @@ for i, x in enumerate(a):
 path = url.split("/pp", 1)[1]
 v2 = os.path.exists(os.path.join(U, "v2panel"))
 con = sqlite3.connect(os.path.join(U, "x-ui.db"))
+has_ctbl = bool(con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='clients'").fetchone())
 rows = {ib: json.loads(s) for ib, s in con.execute("SELECT id, settings FROM inbounds")}
 emails = {c["email"] for s in rows.values() for c in s.get("clients", [])}
+if has_ctbl:
+    emails |= {r[0] for r in con.execute("SELECT email FROM clients")}
 def save():
     for ib, s in rows.items():
         con.execute("UPDATE inbounds SET settings=? WHERE id=?", (json.dumps(s), ib))
@@ -44,7 +47,10 @@ def save():
 def add(ib, c):
     if c["email"] in emails or os.path.exists(os.path.join(U, "add-fail")):
         return False
-    rows[ib]["clients"].append(c); save(); return True
+    rows[ib]["clients"].append(c)
+    if has_ctbl:
+        con.execute("INSERT INTO clients(id, email) VALUES(?, ?)", (c["id"], c["email"]))
+    save(); return True
 code, ok = 200, False
 if path == "/panel/api/clients/add":
     if v2: code = 404
@@ -58,6 +64,9 @@ elif path.startswith("/panel/api/clients/del/"):
         for s in rows.values():
             n = len(s["clients"]); s["clients"] = [c for c in s["clients"] if c["email"] != e]
             ok = ok or len(s["clients"]) != n
+        if has_ctbl:
+            cur = con.execute("DELETE FROM clients WHERE email=?", (e,))
+            ok = ok or (cur.rowcount > 0)
         save()
 elif re.match(r"^/panel/api/inbounds/\d+/delClient/", path):
     ib, cid = int(path.split("/")[4]), path.rsplit("/", 1)[1]
@@ -212,3 +221,57 @@ OUT=$(env PATH="$U/bin:$T/bin:$PATH" T="$U" GOVLESS_KI_STATE_DIR="$U/state" GOVL
       GOVLESS_KI_TEST=1 bash tests/keyinstall/user_driver.sh "$TREE" --action=key-user-add < /dev/null 2>/dev/null); RC=$?
 uexpect "user-add without --json: rc 64, E_USAGE in the U1 form" 64 false E_USAGE
 check "… exits [] (not the install result)" "[ \"\$(field \"['exits']\")\" = '[]' ] && [ \"\$(field \"['status']\")\" = '' ]"
+
+# Pro TCP+TLS inbound switched to TLS 1.2 (maxVersion=1.2) omits xtls-rprx-vision flow
+u_tls_node() {
+    local maxv="$1"
+    rm -f "$U/x-ui.db" "$U/v2panel" "$U/add-fail" "$U/login-fail" "$U/curl-argv"
+    sqlite3 "$U/x-ui.db" "CREATE TABLE users(username TEXT, password TEXT);
+        INSERT INTO users VALUES('admin1','x');
+        CREATE TABLE settings(key TEXT, value TEXT);
+        INSERT INTO settings VALUES('webPort','2053'),('webBasePath','/pp/');
+        CREATE TABLE inbounds(id INTEGER PRIMARY KEY, port INTEGER, protocol TEXT, remark TEXT, settings TEXT, stream_settings TEXT);
+        INSERT INTO inbounds VALUES(7,443,'vless','govless-vless-tls',
+          '{\"clients\":[]}',
+          '{\"network\":\"tcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"vpn.example.com\",\"minVersion\":\"1.2\",\"maxVersion\":\"${maxv}\",\"settings\":{\"fingerprint\":\"safari\"}}}');"
+    printf 'USERNAME=admin1\nPASSWORD=secret1\nPORT=2053\nWEB_PATH=/pp/\n' > "$U/creds"
+    printf '{"mode":"pro","domain":"vpn.example.com","tls_version":"%s"}\n' "$maxv" > "$U/config.json"
+}
+u_tls_node "1.2"
+ucall add "{\"contract\":1,\"users\":[{\"name\":\"$N4\",\"family\":4}],$A4}"
+uexpect "user-add on Pro TLS 1.2 (maxVersion=1.2): rc 0, OK" 0 true OK '{}'
+check "… TLS 1.2 omits flow=xtls-rprx-vision in both DB and vless:// URI" \
+    "python3 -I -c 'import json,sqlite3,sys; k=json.loads(sys.argv[1])[\"exits\"][0][\"key\"]; c=json.loads(sqlite3.connect(sys.argv[2]).execute(\"select settings from inbounds where id=7\").fetchone()[0])[\"clients\"][0]; sys.exit(not (c[\"flow\"]==\"\" and \"flow=\" not in k and \"security=tls\" in k and \"alpn=http%2F1.1\" in k))' \"\$OUT\" '$U/x-ui.db'"
+
+u_tls_node "1.3"
+ucall add "{\"contract\":1,\"users\":[{\"name\":\"$N4\",\"family\":4}],$A4}"
+uexpect "user-add on Pro TLS 1.3 (maxVersion=1.3): rc 0, OK" 0 true OK '{}'
+check "… TLS 1.3 includes flow=xtls-rprx-vision in both DB and vless:// URI" \
+    "python3 -I -c 'import json,sqlite3,sys; k=json.loads(sys.argv[1])[\"exits\"][0][\"key\"]; c=json.loads(sqlite3.connect(sys.argv[2]).execute(\"select settings from inbounds where id=7\").fetchone()[0])[\"clients\"][0]; sys.exit(not (c[\"flow\"]==\"xtls-rprx-vision\" and \"flow=xtls-rprx-vision\" in k))' \"\$OUT\" '$U/x-ui.db'"
+
+# CTL-07: enabled :443 inbound selected over disabled :443 inbound, serverNames[0] SNI + xhttpSettings honored,
+# and orphaned 3X-UI v3.12+ `clients` rows cleaned/healed on key-user-del and key-user-add
+rm -f "$U/x-ui.db" "$U/v2panel" "$U/add-fail" "$U/login-fail" "$U/curl-argv"
+sqlite3 "$U/x-ui.db" "CREATE TABLE users(username TEXT, password TEXT);
+    INSERT INTO users VALUES('admin1','x');
+    CREATE TABLE settings(key TEXT, value TEXT);
+    INSERT INTO settings VALUES('webPort','2053'),('webBasePath','/pp/');
+    CREATE TABLE clients(id TEXT, email TEXT UNIQUE);
+    INSERT INTO clients VALUES('99999999-9999-4999-8999-999999999999','$N4');
+    CREATE TABLE inbounds(id INTEGER PRIMARY KEY, port INTEGER, protocol TEXT, remark TEXT, enable INTEGER, settings TEXT, stream_settings TEXT);
+    INSERT INTO inbounds VALUES(1,443,'vless','govless-old-disabled',0,'{\"clients\":[]}','{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"dest\":\"dead.example.com:443\",\"shortIds\":[\"00\"],\"settings\":{\"publicKey\":\"deadkey\"}}}');
+    INSERT INTO inbounds VALUES(2,443,'vless','govless-active',1,'{\"clients\":[]}',
+      '{\"network\":\"xhttp\",\"security\":\"reality\",\"xhttpSettings\":{\"path\":\"/api/v2\",\"mode\":\"packet-up\"},\"realitySettings\":{\"dest\":\"127.0.0.1:8443\",\"serverNames\":[\"www.microsoft.com\"],\"shortIds\":[\"cd34\"],\"settings\":{\"publicKey\":\"livekey\",\"fingerprint\":\"chrome\"}}}');"
+printf 'USERNAME=admin1\nPASSWORD=secret1\nPORT=2053\nWEB_PATH=/pp/\n' > "$U/creds"
+printf '{"mode":"lite","mask_domain":"stale.example.com"}\n' > "$U/config.json"
+
+ucall add "{\"contract\":1,\"users\":[{\"name\":\"$N4\",\"family\":4}],$A4}"
+uexpect "CTL-07 user-add heals orphaned v3 clients row & picks enabled :443 inbound: rc 0, OK" 0 true OK '{}'
+check "… added to enabled inbound #2 with serverNames[0] SNI and custom xhttp path/mode" \
+    "python3 -I -c 'import json,sqlite3,sys; k=json.loads(sys.argv[1])[\"exits\"][0][\"key\"]; con=sqlite3.connect(sys.argv[2]); c1=json.loads(con.execute(\"select settings from inbounds where id=1\").fetchone()[0])[\"clients\"]; c2=json.loads(con.execute(\"select settings from inbounds where id=2\").fetchone()[0])[\"clients\"]; sys.exit(not (len(c1)==0 and len(c2)==1 and \"sni=www.microsoft.com\" in k and \"pbk=livekey\" in k and \"path=%2Fapi%2Fv2&mode=packet-up\" in k))' \"\$OUT\" '$U/x-ui.db'"
+
+sqlite3 "$U/x-ui.db" "UPDATE inbounds SET settings='{\"clients\":[]}' WHERE id=2;"
+ucall del "{\"contract\":1,\"names\":[\"$N4\"]}"
+uexpect "CTL-07 user-del removes orphaned v3 clients row: rc 0, OK" 0 true OK '{}'
+check "… orphaned row reported in removed and gone from clients table" \
+    "[ \"\$(field \"['removed']\")\" = '[\"$N4\"]' ] && [ \"\$(sqlite3 '$U/x-ui.db' 'SELECT COUNT(*) FROM clients')\" = 0 ]"

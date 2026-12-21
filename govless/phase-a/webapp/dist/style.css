@@ -712,7 +712,7 @@ label {
   --ok:             #3e8c5e;
   --warn:           #b86a08;
 }
-[data-theme="light"] html,
+html[data-theme="light"],
 [data-theme="light"] body { background: #dfeee3; color: #1c2820; }
 
 [data-theme="dark"] {
@@ -733,8 +733,17 @@ label {
   --ok:             #6ee0a6;
   --warn:           #e6b066;
 }
-[data-theme="dark"] html,
+html[data-theme="dark"],
 [data-theme="dark"] body { background: #13161f; color: #e8e7e2; }
+
+@media (prefers-color-scheme: light) {
+  html[data-theme="system"],
+  html[data-theme="system"] body { background: #dfeee3; color: #1c2820; }
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="system"],
+  html[data-theme="system"] body { background: #13161f; color: #e8e7e2; }
+}
 
 /* Theme button — sits between back and refresh in header */
 .themebtn { font-size: 16px; }
