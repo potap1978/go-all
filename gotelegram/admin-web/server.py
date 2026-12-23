@@ -61,7 +61,7 @@ ADMIN_TOKEN_FILE = Path(os.getenv("GOTELEGRAM_ADMIN_TOKEN_FILE", str(ADMIN_DIR /
 
 HOST = os.getenv("GOTELEGRAM_ADMIN_HOST", "127.0.0.1")
 PORT = int(os.getenv("GOTELEGRAM_ADMIN_PORT", "1984"))
-VERSION = "2.10.65"  # запасное значение: живое берётся из config.json / lib/common.sh
+VERSION = "2.10.66"  # запасное значение: живое берётся из config.json / lib/common.sh
 ADMIN_TOKEN_HEADER = "X-GoTelegram-Token"
 ADMIN_TOKEN_PARAM = "token"
 ADMIN_TOKEN_ENV = "GOTELEGRAM_ADMIN_TOKEN"

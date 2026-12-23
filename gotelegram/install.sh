@@ -1,6 +1,6 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════════════════
-# goTelegram Pro v2.10.65 — MTProxy powered by telemt (Rust + Tokio)
+# goTelegram Pro v2.10.66 — MTProxy powered by telemt (Rust + Tokio)
 # Anti-DPI • Fake TLS • TCP Splice • JA3/JA4 Resistance • i18n (EN/RU)
 #
 # Install:
@@ -1756,6 +1756,46 @@ auto_migrate_legacy_state() {
     _GT_MIGRATE_V4_PORT=""
     return $_rc
 }
+# Idempotent reconciliation of installed periodic systemd timers/services so upgrades
+# (including same-version hotfix runs where config.json version == GOTELEGRAM_VERSION)
+# always pick up RandomizedDelaySec / Nice / lean ExecStart and re-arm active timers.
+_gt_reconcile_periodic_timers() {
+    local sdir="${MET_SYSTEMD_DIR:-/etc/systemd/system}"
+    local mt="${MET_TIMER:-gotelegram-metrics}"
+    if [ -f "${sdir}/${mt}.timer" ] || [ -f "${sdir}/${mt}.service" ]; then
+        if ! grep -q '^RandomizedDelaySec=' "${sdir}/${mt}.timer" 2>/dev/null \
+           || ! grep -q '^Nice=' "${sdir}/${mt}.service" 2>/dev/null \
+           || grep -q 'lib/common\.sh' "${sdir}/${mt}.service" 2>/dev/null; then
+            type metrics_install_timer >/dev/null 2>&1 && metrics_install_timer
+        fi
+    fi
+    if type _warp_refresh_units_if_installed >/dev/null 2>&1; then
+        WARP_SYSTEMD_DIR="${WARP_SYSTEMD_DIR:-$sdir}" _warp_refresh_units_if_installed
+    fi
+    if [ -f "${sdir}/gotelegram-mekofix-tune.timer" ] \
+       && { ! grep -q '^RandomizedDelaySec=' "${sdir}/gotelegram-mekofix-tune.timer" 2>/dev/null \
+            || ! grep -q '^Nice=' "${sdir}/gotelegram-mekofix-tune.service" 2>/dev/null; }; then
+        if type _mf_install_tuner >/dev/null 2>&1; then
+            MEKOFIX_SYSTEMD_DIR="${MEKOFIX_SYSTEMD_DIR:-$sdir}" _mf_install_tuner
+        fi
+    fi
+    if [ -f "${sdir}/gotelegram-stats.service" ] \
+       && ! grep -q '^Nice=' "${sdir}/gotelegram-stats.service" 2>/dev/null; then
+        if awk '{print} /^\[Service\]$/{print "Nice=10"}' "${sdir}/gotelegram-stats.service" > "${sdir}/gotelegram-stats.service.tmp" 2>/dev/null \
+           && chmod 644 "${sdir}/gotelegram-stats.service.tmp" 2>/dev/null \
+           && mv -f "${sdir}/gotelegram-stats.service.tmp" "${sdir}/gotelegram-stats.service" 2>/dev/null; then
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl daemon-reload 2>/dev/null || true
+                if systemctl is-active --quiet gotelegram-stats.service 2>/dev/null; then
+                    systemctl restart gotelegram-stats.service >/dev/null 2>&1 || true
+                fi
+            fi
+        else
+            rm -f "${sdir}/gotelegram-stats.service.tmp" 2>/dev/null || true
+        fi
+    fi
+}
+
 _auto_migrate_legacy_state_locked() {
     # Чистая установка этой же версии — мигрировать нечего. Раньше функция
     # выходила ниже по проверке файлов, НЕ поставив маркер, и человек при каждом
@@ -1763,6 +1803,7 @@ _auto_migrate_legacy_state_locked() {
     # вопрос про версию ядра — плюс лишний архив на диск каждый раз.
     if [ "$(read_config_or_default version "")" = "$GOTELEGRAM_VERSION" ] \
        && [ -f "$GOTELEGRAM_CONFIG" ] && [ -z "${MIGRATED_FROM:-}" ]; then
+        _gt_reconcile_periodic_timers
         touch "$GOTELEGRAM_DIR/.migrated_${GOTELEGRAM_VERSION}" 2>/dev/null || true
         touch "$GOTELEGRAM_DIR/.preupgrade_${GOTELEGRAM_VERSION}_done" 2>/dev/null || true
         return 0
@@ -1771,6 +1812,7 @@ _auto_migrate_legacy_state_locked() {
     local current_version
     current_version=$(read_config_or_default version "")
     if [ -f "$marker" ] && [ "$current_version" = "$GOTELEGRAM_VERSION" ]; then
+        [ -f "$GOTELEGRAM_CONFIG" ] && _gt_reconcile_periodic_timers
         return 0
     fi
     # запомним, с какой версии обновляемся — для показа ченджлога в main()
@@ -2012,6 +2054,7 @@ _auto_migrate_legacy_state_locked() {
     dns_resolver_tune
     apply_log_hygiene
     metrics_install_timer
+    _gt_reconcile_periodic_timers
     # Чистим возможный старый завал snap_*.json в /run/gotelegram/snapshots и
     # перезапускаем демон статистики, чтобы подхватил обновлённый lib/stats.sh.
     rm -rf "${STATS_DIR:-/run/gotelegram}/snapshots" 2>/dev/null || true

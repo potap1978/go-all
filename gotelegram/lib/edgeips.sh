@@ -41,6 +41,8 @@ _EDGEIPS_NEXT_SAMPLE_TS=0
 _EDGEIPS_SAMPLE_STAMP_FILE=""
 _EDGEIPS_NEXT_GUARD_TS=0
 _EDGEIPS_GUARD_STAMP_FILE=""
+_EDGEIPS_SSH_PORTS_SIG=""
+_EDGEIPS_SSH_PORTS_VAL=""
 
 
 # Внешние IPv4 машины. Петля, приватные и CGNAT (100.64.0.0/10) диапазоны не считаются:
@@ -367,14 +369,44 @@ EDGEIPS_SSH_MAX_FIX="${EDGEIPS_SSH_MAX_FIX:-3}"
 # в Ubuntu 24.04 сокет держит systemd (socket activation) и до первого входа
 # процесса sshd вообще нет, на части машин стоит dropbear. Порт же known из
 # конфигурации, а порт сессии — из SSH_CONNECTION.
+_edgeips_ssh_conf_sig_into() {
+    local __var="$1" _c="${EDGEIPS_SSHD_CONFIG:-/etc/ssh/sshd_config}" _d="${EDGEIPS_SSHD_CONFIG_DIR:-/etc/ssh/sshd_config.d}"
+    local _f _st _mf="0" _sb="" _acc=""
+    type _mf_ssh_ports >/dev/null 2>&1 && _mf="1"
+    _sb=$(command -v sshd 2>/dev/null || true)
+    _acc="mf=${_mf};sb=${_sb};sc=${SSH_CONNECTION:-}"
+    for _f in "$_c" "$_d"/*.conf; do
+        [ -f "$_f" ] || continue
+        _st=$(stat -c '%i:%Y:%s' "$_f" 2>/dev/null || stat -f '%i:%m:%z' "$_f" 2>/dev/null || echo "present")
+        _acc="${_acc};${_f}=${_st}"
+    done
+    printf -v "$__var" '%s' "$_acc"
+}
+
+_edgeips_refresh_ssh_ports_cache() {
+    local _sig="" _val=""
+    _edgeips_ssh_conf_sig_into _sig
+    if [ "$_sig" = "${_EDGEIPS_SSH_PORTS_SIG:-}" ] && [ -n "${_EDGEIPS_SSH_PORTS_VAL:-}" ]; then
+        return 0
+    fi
+    if type _mf_ssh_ports >/dev/null 2>&1; then
+        _val=$(_mf_ssh_ports)
+    else
+        local p="" _c="${EDGEIPS_SSHD_CONFIG:-/etc/ssh/sshd_config}" _d="${EDGEIPS_SSHD_CONFIG_DIR:-/etc/ssh/sshd_config.d}"
+        command -v sshd >/dev/null 2>&1 && p="$(timeout 3 sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')"
+        [ -n "$p" ] || p="$(awk '/^[[:space:]]*Port[[:space:]]+[0-9]+/{print $2; exit}' "$_c" 2>/dev/null)"
+        [ -n "$p" ] || [ ! -d "$_d" ] || p="$(awk '/^[[:space:]]*Port[[:space:]]+[0-9]+/{print $2; exit}' "$_d"/*.conf 2>/dev/null)"
+        [ -n "$p" ] || p="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{print $4}')"
+        [[ "$p" =~ ^[0-9]+$ ]] || p=22
+        _val="$p"
+    fi
+    _EDGEIPS_SSH_PORTS_SIG="$_sig"
+    _EDGEIPS_SSH_PORTS_VAL="$_val"
+}
+
 edgeips_ssh_ports() {
-    if type _mf_ssh_ports >/dev/null 2>&1; then _mf_ssh_ports; return 0; fi
-    local p=""
-    command -v sshd >/dev/null 2>&1 && p="$(timeout 3 sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')"
-    [ -n "$p" ] || p="$(awk '/^[[:space:]]*Port[[:space:]]+[0-9]+/{print $2; exit}' /etc/ssh/sshd_config 2>/dev/null)"
-    [ -n "$p" ] || p="$(printf '%s' "${SSH_CONNECTION:-}" | awk '{print $4}')"
-    [[ "$p" =~ ^[0-9]+$ ]] || p=22
-    printf '%s\n' "$p"
+    _edgeips_refresh_ssh_ports_cache
+    printf '%s\n' "${_EDGEIPS_SSH_PORTS_VAL:-22}"
 }
 
 # На чём SSH слушает ПРЯМО СЕЙЧАС: "all" либо список адресов. Пустой ответ и
@@ -564,6 +596,8 @@ edgeips_ssh_guard() {
     [ -d "$EDGEIPS_STATE_DIR" ] || mkdir -p "$EDGEIPS_STATE_DIR" 2>/dev/null
     printf '%s' "$now" > "$EDGEIPS_SSH_STAMP" 2>/dev/null
 
+    # Warm SSH port cache in parent daemon shell before entering $(edgeips_ssh_audit) subshell.
+    _edgeips_refresh_ssh_ports_cache
     audit="$(edgeips_ssh_audit 2>/dev/null)"
     local fixed=0
     while IFS=$'\t' read -r ip st; do

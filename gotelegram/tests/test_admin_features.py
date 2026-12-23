@@ -1551,7 +1551,7 @@ class Wave1AdminWebTests(unittest.TestCase):
         self.assertIn(".muted {", styles)
         self.assertIn(".sidebar-backdrop", styles)
         self.assertIn('<section class="panel" id="edgeIpsCard" hidden>', index)
-        self.assertIn("?v=2.10.65", index)
+        self.assertIn("?v=2.10.66", index)
         self.assertIn('id="sidebarBackdrop"', index)
         self.assertIn('id="sidebarCloseBtn"', index)
 
@@ -2275,8 +2275,8 @@ class Wave1AdminWebTests(unittest.TestCase):
             tmpdir = Path(raw)
             server = load_server(tmpdir)
 
-            # Release 2.10.65: VERSION bumped to 2.10.65
-            self.assertEqual(server.VERSION, "2.10.65")
+            # Release 2.10.66: VERSION bumped to 2.10.66
+            self.assertEqual(server.VERSION, "2.10.66")
 
             # W3-10: _web_profile_lines supports single-quoted TOML keys with escaping
             profs = server._web_profile_lines([

@@ -2034,11 +2034,11 @@ UEOF
         self.assertIn('local lr_args="/etc/logrotate.d/gotelegram /etc/logrotate.d/gotelegram-nginx"', lb_src)
         self.assertNotIn('[ -f /etc/logrotate.d/gotelegram-nginx ] && lr_args=', lb_src)
 
-        # Release 2.10.65: consistent version across shell, server, and index.html
-        self.assertIn('GOTELEGRAM_VERSION="2.10.65"', (ROOT / "lib/common.sh").read_text(encoding="utf-8"))
-        self.assertIn("goTelegram Pro v2.10.65", (ROOT / "install.sh").read_text(encoding="utf-8").splitlines()[2])
-        self.assertIn('VERSION = "2.10.65"', (ROOT / "admin-web/server.py").read_text(encoding="utf-8"))
-        self.assertIn("?v=2.10.65", (ROOT / "admin-web/static/index.html").read_text(encoding="utf-8"))
+        # Release 2.10.66: consistent version across shell, server, and index.html
+        self.assertIn('GOTELEGRAM_VERSION="2.10.66"', (ROOT / "lib/common.sh").read_text(encoding="utf-8"))
+        self.assertIn("goTelegram Pro v2.10.66", (ROOT / "install.sh").read_text(encoding="utf-8").splitlines()[2])
+        self.assertIn('VERSION = "2.10.66"', (ROOT / "admin-web/server.py").read_text(encoding="utf-8"))
+        self.assertIn("?v=2.10.66", (ROOT / "admin-web/static/index.html").read_text(encoding="utf-8"))
 
     # ── Release 2.10.64: MEKO V4 umask 077 perms, debug log, fail-closed verify ──
     def test_v4_hardening_umask077_perms_and_verify(self):

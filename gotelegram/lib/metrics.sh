@@ -3,14 +3,14 @@
 # (1м/5м/1ч/1д), «идёт ли трафик», статус WARP-вотчдога. Активный сэмплер (TCP-коннекты
 # к дата-центрам Telegram) — работает и с WARP, и без, чтобы можно было решить, включать ли WARP.
 
-MET_LOSS_LOG="/var/log/gotelegram-loss.log"
+MET_LOSS_LOG="${MET_LOSS_LOG:-/var/log/gotelegram-loss.log}"
 MET_LOSS_MAX=$((6*1024*1024))            # ~6 МБ (>1 суток при 30с)
-MET_TIMER="gotelegram-metrics"
+MET_TIMER="${MET_TIMER:-gotelegram-metrics}"
 # Подсети дата-центров Telegram (как в WARP-модуле)
 MET_TG_SUBNETS="91.108.4.0/22 91.108.8.0/22 91.108.12.0/22 91.108.16.0/22 91.108.20.0/22 91.108.56.0/22 91.105.192.0/23 149.154.160.0/20 185.76.151.0/24"
 # Резервные цели: используются, только если карты ДЦ ещё нет (первые минуты
 # после установки, пока telemt не забрал proxy-config у Telegram).
-MET_TG_PROBES="149.154.167.51 91.108.56.107"
+MET_TG_PROBES="${MET_TG_PROBES:-149.154.167.51 91.108.56.107}"
 # Карта «ДЦ-группа → middle-proxy эндпоинт», которую telemt сам регулярно
 # забирает у Telegram. Единственный достоверный источник: адреса в ней — те же,
 # которыми ходит сам прокси. Захардкоженная пара выше мерила КЛИЕНТСКИЕ адреса
@@ -18,10 +18,11 @@ MET_TG_PROBES="149.154.167.51 91.108.56.107"
 MET_TG_MAP="${MET_TG_MAP:-/var/lib/telemt/cache/proxy-config-v4.txt}"
 MET_PROBE_TIMEOUT="${MET_PROBE_TIMEOUT:-3}"   # сек на один коннект
 MET_PROBE_PER_GROUP="${MET_PROBE_PER_GROUP:-3}"  # сколько эндпоинтов щупать в группе
+MET_PROBE_CONCURRENCY="${MET_PROBE_CONCURRENCY:-12}"  # max concurrent sockets inside the single python3 process
 # Объём трафика через Cloudflare = счётчики WARP-интерфейса (rx+tx) по дельте за тик.
-MET_CF_IFACE="gtwarp"
-MET_CF_LOG="/var/log/gotelegram-cf.log"
-MET_CF_SNAP="/run/gotelegram-cf.snap"
+MET_CF_IFACE="${MET_CF_IFACE:-gtwarp}"
+MET_CF_LOG="${MET_CF_LOG:-/var/log/gotelegram-cf.log}"
+MET_CF_SNAP="${MET_CF_SNAP:-/run/gotelegram-cf.snap}"
 MET_CF_MAX=$((6*1024*1024))
 
 _met_dir() { echo "${GOTELEGRAM_DIR:-/opt/gotelegram}"; }
@@ -31,31 +32,76 @@ _met_log_ensure() {
     local f
     for f in "$@"; do
         [ -n "$f" ] || continue
-        [ -e "$f" ] || ( umask 077; : > "$f" ) 2>/dev/null || true
-        chmod 600 "$f" 2>/dev/null || true
+        if [ -L "$f" ]; then
+            rm -f "$f" 2>/dev/null || continue
+        fi
+        if [ ! -e "$f" ]; then
+            ( umask 077; : > "$f" ) 2>/dev/null || true
+            chmod 600 "$f" 2>/dev/null || true
+        fi
     done
 }
 
-# «группа ip порт» построчно из карты Telegram.
+# Return "<size_bytes> <octal_mode>" in a single stat call (GNU and BSD/macOS).
+_met_stat_size_mode() {
+    local f="$1" out=""
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "0 600"; return 0; }
+    out=$(stat -c '%s %a' "$f" 2>/dev/null || stat -f '%z %Lp' "$f" 2>/dev/null || echo "0 600")
+    printf '%s\n' "$out"
+}
+
+# Emit "<group> <ip> <port>" lines from Telegram proxy-config (IPv4 and [IPv6], strict validation, no head SIGPIPE).
 _met_map_endpoints() {
     [ -s "$MET_TG_MAP" ] || return 1
-    sed -nE 's/^[[:space:]]*proxy_for[[:space:]]+(-?[0-9]+)[[:space:]]+([0-9.]+):([0-9]+);.*/\1 \2 \3/p' \
-        "$MET_TG_MAP" 2>/dev/null | head -200
+    awk '
+        /^[[:space:]]*proxy_for[[:space:]]/ {
+            g = $2; ep = $3
+            sub(/;.*$/, "", ep)
+            if (g !~ /^-?[0-9]+$/) next
+            ip = ""; port = ""
+            if (ep ~ /^\[[0-9A-Fa-f:.]+\]:[0-9]+$/) {
+                sub(/^\[/, "", ep)
+                split(ep, a, /\]:/)
+                ip = a[1]; port = a[2]
+            } else if (ep ~ /^[0-9.]+:[0-9]+$/) {
+                split(ep, a, ":")
+                ip = a[1]; port = a[2]
+            }
+            if (ip != "" && port ~ /^[0-9]+$/ && port + 0 >= 1 && port + 0 <= 65535) {
+                print g, ip, port
+                if (++n >= 200) exit
+            }
+        }
+    ' "$MET_TG_MAP" 2>/dev/null
 }
 
 # ДЦ-группы, к которым прокси прямо сейчас реально подключён. Смысл: незачем
 # записывать в «потери» Сингапур, если ни один наш клиент туда не ходит — метрика
 # должна отвечать на вопрос «плохо ли МОИМ пользователям», а не «как дела у Telegram».
 _met_live_groups() {
-    local peers eps
-    # Внимание: с фильтром состояния ss НЕ печатает колонку State, и peer уезжает
-    # с $5 на $4. Берём $NF — верно в обоих форматах.
-    peers=$(ss -tnH state established 2>/dev/null | awk '{print $NF}' | sed 's/:[0-9]*$//' | sort -u)
-    [ -n "$peers" ] || return 1
-    eps=$(_met_map_endpoints) || return 1
-    printf '%s\n' "$eps" | awk -v P="$peers" '
-        BEGIN { n=split(P,a,"\n"); for(i=1;i<=n;i++) live[a[i]]=1 }
-        ($2 in live) { print $1 }' | sort -u
+    local ss_out eps="${1:-}"
+    # Note: with state filter, ss omits the State column; take the last field in both formats.
+    ss_out=$(ss -tnH state established 2>/dev/null) || true
+    [ -n "$ss_out" ] || return 1
+    if [ -z "$eps" ]; then
+        eps=$(_met_map_endpoints) || return 1
+    fi
+    [ -n "$eps" ] || return 1
+    awk -v S="$ss_out" '
+        BEGIN {
+            n = split(S, lines, "\n")
+            for (i = 1; i <= n; i++) {
+                m = split(lines[i], f, /[[:space:]]+/)
+                peer = f[m]
+                if (peer == "") continue
+                sub(/:[0-9]+$/, "", peer)
+                gsub(/^\[|\]$/, "", peer)
+                sub(/^::ffff:/, "", peer)
+                if (peer != "") live[peer] = 1
+            }
+        }
+        ($2 in live) && !seen[$1]++ { print $1 }
+    ' <<< "$eps"
 }
 
 # Реальная проба узла (отправка байтов + ожидание ответа/EOF): голый TCP-connect
@@ -97,60 +143,297 @@ finally:
 PY
         return $?
     fi
-    timeout "$t" bash -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
+    timeout "$t" "${BASH:-bash}" -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
         printf "\357\357\357\357\357\357\357\357" >&3 2>/dev/null || exit 1
         head -c 1 <&3 >/dev/null 2>&1' _ "$ip" "$port" 2>/dev/null
 }
 
-# Активная проба. echo "ok total", где total = 100 очков на КАЖДУЮ группу, а ok —
-# сколько из них группа набрала. Так одна больная группа даёт свою честную долю
-# (при 12 группах — максимум 8%), а не утаскивает всю метрику в красное, как было
-# раньше, когда потери считались долей неудачных попыток по двум адресам.
+# Active quality probe: prints "<ok> <total>" with 100 points per probed DC group.
+# Runs all probes inside ONE single-threaded python3 asyncio event loop using raw
+# non-blocking sockets (loop.sock_connect/sendall/recv — zero getaddrinfo threads,
+# zero /tmp directories) bounded by asyncio.Semaphore(MET_PROBE_CONCURRENCY=12),
+# keeping PEAK PYTHON = 1, PEAK RUNNING (R) <= 1, and worst-case 36-blackhole time <= 9s.
 _met_probe() {
-    local eps groups tmp g ip port cnt tried okc pct total=0 ok=0
+    [ -s "$MET_TG_MAP" ] || { _met_probe_legacy "${1:-2}"; return; }
+
+    if command -v python3 >/dev/null 2>&1; then
+        local ss_out="" out="" rc=0
+        ss_out=$(ss -tnH state established 2>/dev/null || true)
+        out=$(MET_SS_OUT="$ss_out" python3 - "$MET_TG_MAP" "$MET_PROBE_TIMEOUT" "$MET_PROBE_PER_GROUP" "$MET_PROBE_CONCURRENCY" 2>/dev/null <<'PY'
+import asyncio, ipaddress, os, re, socket, sys
+
+map_path = sys.argv[1]
+try:
+    timeout_s = max(0.2, float(sys.argv[2]))
+except ValueError:
+    timeout_s = 3.0
+try:
+    per_group = max(1, int(sys.argv[3]))
+except ValueError:
+    per_group = 3
+try:
+    concurrency = max(1, min(64, int(sys.argv[4])))
+except ValueError:
+    concurrency = 12
+
+line_re = re.compile(r"^\s*proxy_for\s+(-?\d+)\s+(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+)):(\d+);")
+entries = []
+try:
+    with open(map_path, "r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            m = line_re.match(raw)
+            if not m:
+                continue
+            grp = m.group(1)
+            ip_s = m.group(2) if m.group(2) is not None else m.group(3)
+            try:
+                port = int(m.group(4))
+                if not (1 <= port <= 65535):
+                    continue
+                addr = ipaddress.ip_address(ip_s)
+            except ValueError:
+                continue
+            entries.append((grp, addr, port))
+            if len(entries) >= 200:
+                break
+except OSError:
+    sys.exit(2)
+
+if not entries:
+    sys.exit(2)
+
+live_peers = set()
+ss_out = os.environ.get("MET_SS_OUT", "")
+if ss_out:
+    for raw in ss_out.splitlines():
+        parts = raw.split()
+        if not parts:
+            continue
+        peer = parts[-1]
+        idx = peer.rfind(":")
+        if idx <= 0:
+            continue
+        host = peer[:idx]
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        if host.lower().startswith("::ffff:"):
+            host = host[7:]
+        try:
+            live_peers.add(ipaddress.ip_address(host))
+        except ValueError:
+            continue
+
+live_groups = []
+live_seen = set()
+all_groups = []
+all_seen = set()
+by_group = {}
+for grp, addr, port in entries:
+    if grp not in all_seen:
+        all_seen.add(grp)
+        all_groups.append(grp)
+    if addr in live_peers and grp not in live_seen:
+        live_seen.add(grp)
+        live_groups.append(grp)
+    bucket = by_group.setdefault(grp, [])
+    if len(bucket) < per_group:
+        bucket.append((addr, port))
+
+target_groups = live_groups if live_groups else all_groups
+if not target_groups:
+    sys.exit(2)
+
+async def probe_endpoint(loop, sem, addr, port):
+    async with sem:
+        af = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+        s = socket.socket(af, socket.SOCK_STREAM)
+        s.setblocking(False)
+        async def _io():
+            await loop.sock_connect(s, (str(addr), port))
+            await loop.sock_sendall(s, b"\xef" * 8)
+            await loop.sock_recv(s, 1)
+        try:
+            await asyncio.wait_for(_io(), timeout=timeout_s)
+            return True
+        except (OSError, asyncio.TimeoutError):
+            return False
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+async def main():
+    loop = asyncio.get_running_loop()
+    sem = asyncio.Semaphore(concurrency)
+    tasks = []
+    for grp in target_groups:
+        for addr, port in by_group.get(grp, ()):
+            tasks.append((grp, asyncio.create_task(probe_endpoint(loop, sem, addr, port))))
+    if not tasks:
+        return None
+    results = await asyncio.gather(*(t for _, t in tasks))
+    counts = {}
+    for (grp, _), ok_flag in zip(tasks, results):
+        tried, okc = counts.get(grp, (0, 0))
+        counts[grp] = (tried + 1, okc + (1 if ok_flag else 0))
+    total = 0
+    ok = 0
+    for grp in target_groups:
+        tried, okc = counts.get(grp, (0, 0))
+        if tried <= 0:
+            continue
+        total += 100
+        ok += (okc * 100) // tried
+    if total <= 0:
+        return None
+    return f"{ok} {total}"
+
+res = asyncio.run(main())
+if not res:
+    sys.exit(2)
+print(res)
+PY
+) || rc=$?
+        if [ "$rc" -eq 0 ] && [[ "$out" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            echo "$out"
+            return 0
+        fi
+        _met_probe_legacy "${1:-2}"
+        return
+    fi
+
+    # Bounded shell fallback when python3 is absent: strict field validation, <=6 concurrent workers,
+    # and EXIT/INT/TERM/HUP cleanup trap inside an isolated subshell so $tmp never leaks on SIGTERM.
+    local eps groups per_grp=3 _fb_rc=0
+    [[ "$MET_PROBE_PER_GROUP" =~ ^[1-9][0-9]*$ ]] && per_grp="$MET_PROBE_PER_GROUP"
     eps=$(_met_map_endpoints) || { _met_probe_legacy "${1:-2}"; return; }
     [ -n "$eps" ] || { _met_probe_legacy "${1:-2}"; return; }
-    groups=$(_met_live_groups)
-    # Прокси лежит или только поднялся — меряем все группы из карты.
-    [ -n "$groups" ] || groups=$(printf '%s\n' "$eps" | awk '{print $1}' | sort -u)
-    tmp=$(mktemp -d 2>/dev/null) || { _met_probe_legacy "${1:-2}"; return; }
+    groups=$(_met_live_groups "$eps")
+    [ -n "$groups" ] || groups=$(awk '!seen[$1]++ {print $1}' <<< "$eps")
 
-    # Коннекты параллельно: последовательно 12 групп по 3 адреса не уложились бы
-    # в 30-секундный тик таймера.
-    for g in $groups; do
-        cnt=0
-        while read -r gg ip port; do
-            [ "$gg" = "$g" ] || continue
-            cnt=$((cnt+1)); [ "$cnt" -gt "$MET_PROBE_PER_GROUP" ] && break
-            ( _met_endpoint_responds "$ip" "$port" "$MET_PROBE_TIMEOUT" \
-                && echo 1 > "$tmp/$g.$cnt" || echo 0 > "$tmp/$g.$cnt" ) &
-        done <<EOF_MAP
-$eps
-EOF_MAP
-    done
-    wait 2>/dev/null
+    (
+        local tmp="" g gg ip port cnt tried okc pct val running=0 max_jobs=6 total=0 ok=0
+        local -a pids=()
+        _met_fb_cleanup() {
+            local p
+            for p in ${pids[@]+"${pids[@]}"}; do
+                kill "$p" 2>/dev/null || true
+            done
+            wait ${pids[@]+"${pids[@]}"} 2>/dev/null || true
+            pids=()
+            [ -n "${tmp:-}" ] && rm -rf "$tmp" 2>/dev/null || true
+            tmp=""
+        }
+        trap '_met_fb_cleanup' EXIT
+        trap '_met_fb_cleanup; trap - INT; kill -INT $BASHPID' INT
+        trap '_met_fb_cleanup; trap - TERM; kill -TERM $BASHPID' TERM
+        trap '_met_fb_cleanup; trap - HUP; kill -HUP $BASHPID' HUP
+        tmp=$(mktemp -d 2>/dev/null) || exit 2
 
-    for g in $groups; do
-        tried=0; okc=0
-        for f in "$tmp/$g."*; do
-            [ -f "$f" ] || continue
-            tried=$((tried+1)); [ "$(cat "$f" 2>/dev/null)" = "1" ] && okc=$((okc+1))
-        done
-        [ "$tried" -gt 0 ] || continue
-        pct=$(( okc * 100 / tried ))
-        total=$((total+100)); ok=$((ok+pct))
-    done
-    rm -rf "$tmp" 2>/dev/null
-    [ "$total" -gt 0 ] || { _met_probe_legacy "${1:-2}"; return; }
-    echo "$ok $total"
+        while IFS= read -r g; do
+            [[ "$g" =~ ^-?[0-9]+$ ]] || continue
+            cnt=0
+            while IFS=' ' read -r gg ip port; do
+                [ "$gg" = "$g" ] || continue
+                [[ "$ip" =~ ^[0-9A-Fa-f:.]+$ ]] || continue
+                [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || continue
+                cnt=$((cnt+1)); [ "$cnt" -gt "$per_grp" ] && break
+                ( _met_endpoint_responds "$ip" "$port" "$MET_PROBE_TIMEOUT" \
+                    && printf '1\n' > "$tmp/$g.$cnt" || printf '0\n' > "$tmp/$g.$cnt" ) &
+                pids+=("$!")
+                running=$((running+1))
+                if [ "$running" -ge "$max_jobs" ]; then
+                    wait ${pids[@]+"${pids[@]}"} 2>/dev/null || true
+                    pids=()
+                    running=0
+                fi
+            done <<< "$eps"
+        done <<< "$groups"
+        wait ${pids[@]+"${pids[@]}"} 2>/dev/null || true
+        pids=()
+
+        while IFS= read -r g; do
+            [[ "$g" =~ ^-?[0-9]+$ ]] || continue
+            tried=0; okc=0
+            for f in "$tmp/$g."*; do
+                [ -f "$f" ] || continue
+                tried=$((tried+1))
+                val=""
+                IFS= read -r val < "$f" 2>/dev/null || val=""
+                [ "$val" = "1" ] && okc=$((okc+1))
+            done
+            [ "$tried" -gt 0 ] || continue
+            pct=$(( okc * 100 / tried ))
+            total=$((total+100)); ok=$((ok+pct))
+        done <<< "$groups"
+        _met_fb_cleanup
+        [ "$total" -gt 0 ] || exit 2
+        echo "$ok $total"
+    ) || _fb_rc=$?
+    [ "$_fb_rc" -eq 0 ] && return 0
+    [ "$_fb_rc" -gt 128 ] && return "$_fb_rc"
+    _met_probe_legacy "${1:-2}"
 }
 
 # Старый способ — только как запасной, пока карты ДЦ ещё нет на диске.
 _met_probe_legacy() {
     local n="${1:-2}" ip i ok=0 total=0 port=443
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n=2
     type _warp_probe_port >/dev/null 2>&1 && port=$(_warp_probe_port)
+    if command -v python3 >/dev/null 2>&1; then
+        local out=""
+        out=$(python3 - "$port" "$n" $MET_TG_PROBES 2>/dev/null <<'PY'
+import asyncio, ipaddress, socket, sys
+
+port = int(sys.argv[1])
+repeats = max(1, int(sys.argv[2]))
+ips = []
+for raw in sys.argv[3:]:
+    try:
+        ips.append(ipaddress.ip_address(raw))
+    except ValueError:
+        continue
+
+async def probe_one(loop, sem, addr):
+    async with sem:
+        af = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+        s = socket.socket(af, socket.SOCK_STREAM)
+        s.setblocking(False)
+        async def _io():
+            await loop.sock_connect(s, (str(addr), port))
+            await loop.sock_sendall(s, b"\xef" * 8)
+            await loop.sock_recv(s, 1)
+        try:
+            await asyncio.wait_for(_io(), timeout=2.0)
+            return 1
+        except (OSError, asyncio.TimeoutError):
+            return 0
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+async def main():
+    loop = asyncio.get_running_loop()
+    sem = asyncio.Semaphore(12)
+    tasks = [asyncio.create_task(probe_one(loop, sem, addr)) for addr in ips for _ in range(repeats)]
+    if not tasks:
+        return "0 0"
+    res = await asyncio.gather(*tasks)
+    return f"{sum(res)} {len(tasks)}"
+
+print(asyncio.run(main()))
+PY
+) || out=""
+        if [[ "$out" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            echo "$out"
+            return 0
+        fi
+    fi
     for ip in $MET_TG_PROBES; do
-        for i in $(seq 1 "$n"); do
+        for ((i=1; i<=n; i++)); do
             total=$((total+1))
             _met_endpoint_responds "$ip" "$port" 2 && ok=$((ok+1))
         done
@@ -161,24 +444,39 @@ _met_probe_legacy() {
 # суммарные байты (rx+tx) WARP-интерфейса; пусто если интерфейса нет (WARP выкл)
 _met_cf_bytes() {
     [ -d "/sys/class/net/$MET_CF_IFACE" ] || return 1
-    local rx tx
-    rx=$(cat "/sys/class/net/$MET_CF_IFACE/statistics/rx_bytes" 2>/dev/null || echo 0)
-    tx=$(cat "/sys/class/net/$MET_CF_IFACE/statistics/tx_bytes" 2>/dev/null || echo 0)
+    local rx=0 tx=0
+    IFS= read -r rx < "/sys/class/net/$MET_CF_IFACE/statistics/rx_bytes" 2>/dev/null || rx=0
+    IFS= read -r tx < "/sys/class/net/$MET_CF_IFACE/statistics/tx_bytes" 2>/dev/null || tx=0
+    [[ "$rx" =~ ^[0-9]+$ ]] || rx=0
+    [[ "$tx" =~ ^[0-9]+$ ]] || tx=0
     echo $((rx+tx))
 }
 # записать дельту байтов через CF за интервал (обрабатывает сброс счётчика при пересоздании iface)
 _met_cf_sample() {
-    local cur prev delta now
-    cur=$(_met_cf_bytes) || { rm -f "$MET_CF_SNAP" 2>/dev/null; return 0; }
-    now=$(date +%s); prev=$(cat "$MET_CF_SNAP" 2>/dev/null)
-    echo "$cur" > "$MET_CF_SNAP" 2>/dev/null
-    [ -z "$prev" ] && return 0
+    if [ ! -d "/sys/class/net/$MET_CF_IFACE" ]; then
+        [ -e "$MET_CF_SNAP" ] && rm -f "$MET_CF_SNAP" 2>/dev/null
+        return 0
+    fi
+    local rx=0 tx=0 cur prev="" delta now="" sz=0 mode="600"
+    IFS= read -r rx < "/sys/class/net/$MET_CF_IFACE/statistics/rx_bytes" 2>/dev/null || rx=0
+    IFS= read -r tx < "/sys/class/net/$MET_CF_IFACE/statistics/tx_bytes" 2>/dev/null || tx=0
+    [[ "$rx" =~ ^[0-9]+$ ]] || rx=0
+    [[ "$tx" =~ ^[0-9]+$ ]] || tx=0
+    cur=$((rx+tx))
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+    [ -r "$MET_CF_SNAP" ] && { IFS= read -r prev < "$MET_CF_SNAP" 2>/dev/null || prev=""; }
+    printf '%s\n' "$cur" > "$MET_CF_SNAP" 2>/dev/null
+    [[ "$prev" =~ ^[0-9]+$ ]] || return 0
     if [ "$cur" -ge "$prev" ] 2>/dev/null; then delta=$((cur-prev)); else delta="$cur"; fi
     _met_log_ensure "$MET_CF_LOG"
-    printf '%s %s
-' "$now" "$delta" >> "$MET_CF_LOG" 2>/dev/null
-    local sz; sz=$(stat -c %s "$MET_CF_LOG" 2>/dev/null || echo 0)
-    [ "$sz" -gt "$MET_CF_MAX" ] 2>/dev/null && { ( umask 077; tail -c $((MET_CF_MAX/2)) "$MET_CF_LOG" | tail -n +2 > "$MET_CF_LOG.tmp" ) 2>/dev/null && mv -f "$MET_CF_LOG.tmp" "$MET_CF_LOG" && chmod 600 "$MET_CF_LOG" 2>/dev/null; }
+    printf '%s %s\n' "$now" "$delta" >> "$MET_CF_LOG" 2>/dev/null
+    read -r sz mode <<< "$(_met_stat_size_mode "$MET_CF_LOG")"
+    [ "$mode" != "600" ] && chmod 600 "$MET_CF_LOG" 2>/dev/null || true
+    if [ "$sz" -gt "$MET_CF_MAX" ] 2>/dev/null; then
+        ( umask 077; tail -c $((MET_CF_MAX/2)) "$MET_CF_LOG" | tail -n +2 > "$MET_CF_LOG.tmp" ) 2>/dev/null \
+            && mv -f "$MET_CF_LOG.tmp" "$MET_CF_LOG" && chmod 600 "$MET_CF_LOG" 2>/dev/null
+    fi
 }
 # Все 4 окна CF-трафика (1м 5м 1ч 1д) за один проход awk
 _met_cf_all_windows() {
@@ -225,8 +523,9 @@ _met_bytes_human() {
 
 # Один тик сэмплера (для systemd-таймера): проба + запись "epoch total ok" + кап лога.
 metrics_sample_tick() {
-    local now r ok total
-    now=$(date +%s)
+    local now="" r ok total
+    printf -v now '%(%s)T' -1 2>/dev/null || now=""
+    [[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
     r=$(_met_probe 2); ok=${r% *}; total=${r#* }
     _met_log_ensure "$MET_LOSS_LOG"
     printf '%s %s %s\n' "$now" "$total" "$ok" >> "$MET_LOSS_LOG" 2>/dev/null
@@ -236,7 +535,9 @@ metrics_sample_tick() {
 
 _met_log_cap() {
     [ -f "$MET_LOSS_LOG" ] || return 0
-    local sz; sz=$(stat -c %s "$MET_LOSS_LOG" 2>/dev/null || echo 0)
+    local sz=0 mode="600"
+    read -r sz mode <<< "$(_met_stat_size_mode "$MET_LOSS_LOG")"
+    [ "$mode" != "600" ] && chmod 600 "$MET_LOSS_LOG" 2>/dev/null || true
     if [ "$sz" -gt "$MET_LOSS_MAX" ] 2>/dev/null; then
         ( umask 077; tail -c $((MET_LOSS_MAX/2)) "$MET_LOSS_LOG" | tail -n +2 > "$MET_LOSS_LOG.tmp" ) 2>/dev/null \
             && mv -f "$MET_LOSS_LOG.tmp" "$MET_LOSS_LOG" && chmod 600 "$MET_LOSS_LOG" 2>/dev/null
@@ -327,33 +628,44 @@ warp_watch_status() {
     echo "${st}:${age}"
 }
 
-# ── systemd таймер сэмплера (каждые 30с) ─────────────────────────────────────
+# ── systemd timer for quality sampler (30s + RandomizedDelaySec=5 against LOAD_FREQ resonance) ──
 metrics_install_timer() {
-    local gd; gd="$(_met_dir)"
+    local gd sdir
+    gd="$(_met_dir)"
+    sdir="${MET_SYSTEMD_DIR:-/etc/systemd/system}"
+    [ -f "$MET_LOSS_LOG" ] && [ ! -L "$MET_LOSS_LOG" ] && chmod 600 "$MET_LOSS_LOG" 2>/dev/null || true
+    [ -f "$MET_CF_LOG" ] && [ ! -L "$MET_CF_LOG" ] && chmod 600 "$MET_CF_LOG" 2>/dev/null || true
     command -v systemctl >/dev/null 2>&1 || return 0
-    cat > "/etc/systemd/system/${MET_TIMER}.service" <<EOF
+    mkdir -p "$sdir" 2>/dev/null || true
+    cat > "${sdir}/${MET_TIMER}.service" <<EOF
 [Unit]
 Description=goTelegram quality sampler (loss to Telegram)
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'source $gd/lib/common.sh 2>/dev/null; source $gd/lib/metrics.sh; metrics_sample_tick'
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart=/bin/bash -c 'source "${gd}/lib/metrics.sh" && metrics_sample_tick'
 EOF
-    cat > "/etc/systemd/system/${MET_TIMER}.timer" <<EOF
+    cat > "${sdir}/${MET_TIMER}.timer" <<EOF
 [Unit]
 Description=goTelegram quality sampler каждые 30с
 [Timer]
 OnBootSec=30
 OnUnitActiveSec=30
-AccuracySec=5
+AccuracySec=1s
+RandomizedDelaySec=5
 [Install]
 WantedBy=timers.target
 EOF
     systemctl daemon-reload 2>/dev/null || true
     systemctl enable --now "${MET_TIMER}.timer" >/dev/null 2>&1 || true
+    systemctl restart "${MET_TIMER}.timer" >/dev/null 2>&1 || true
 }
 metrics_remove_timer() {
+    local sdir="${MET_SYSTEMD_DIR:-/etc/systemd/system}"
     systemctl disable --now "${MET_TIMER}.timer" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/${MET_TIMER}.timer" "/etc/systemd/system/${MET_TIMER}.service" 2>/dev/null
+    rm -f "${sdir}/${MET_TIMER}.timer" "${sdir}/${MET_TIMER}.service" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
 }
 

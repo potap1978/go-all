@@ -262,9 +262,110 @@ PY
         fi
         return 1
     fi
-    timeout "$t" bash -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
+    timeout "$t" "${BASH:-bash}" -c 'ip="$1"; port="$2"; exec 3<>/dev/tcp/"${ip}"/"${port}" 2>/dev/null || exit 1
         printf "\357\357\357\357\357\357\357\357" >&3 2>/dev/null || exit 1
         head -c 1 <&3 >/dev/null 2>&1' _ "$ip" "$port" 2>/dev/null
+}
+
+# Batch endpoint probe inside ONE single-threaded python3 asyncio process.
+# Modes: any (exit 0 as soon as any target responds) | count (prints "alive total").
+# Pass script via -c so stdin stays connected to the piped candidate IP stream.
+_warp_endpoints_respond_batch() {
+    local mode="$1" port="$2" t="${3:-4}" iface="${4:-}"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import asyncio, ipaddress, os, socket, sys
+
+mode = sys.argv[1]
+try:
+    port = int(sys.argv[2])
+    timeout_s = max(0.2, float(sys.argv[3]))
+except ValueError:
+    if mode == "count":
+        print("0 0")
+    sys.exit(1)
+iface = sys.argv[4] if len(sys.argv) > 4 else ""
+raw_ips = [line.strip() for line in sys.stdin if line.strip()]
+addrs = []
+for ip_s in raw_ips:
+    try:
+        addrs.append(ipaddress.ip_address(ip_s))
+    except ValueError:
+        continue
+
+if not addrs:
+    if mode == "count":
+        print("0 0")
+        sys.exit(0)
+    sys.exit(1)
+
+if iface and sys.platform.startswith("linux") and not os.path.exists(f"/sys/class/net/{iface}"):
+    if mode == "count":
+        print(f"0 {len(addrs)}")
+        sys.exit(0)
+    sys.exit(1)
+
+async def probe_one(loop, addr):
+    af = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+    s = socket.socket(af, socket.SOCK_STREAM)
+    try:
+        if iface:
+            opt = getattr(socket, "SO_BINDTODEVICE", 25)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, opt, iface.encode("utf-8") + b"\0")
+            except OSError:
+                return False
+        s.setblocking(False)
+        async def _io():
+            await loop.sock_connect(s, (str(addr), port))
+            await loop.sock_sendall(s, b"\xef" * 8)
+            await loop.sock_recv(s, 1)
+        await asyncio.wait_for(_io(), timeout=timeout_s)
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+async def main():
+    loop = asyncio.get_running_loop()
+    tasks = [asyncio.create_task(probe_one(loop, addr)) for addr in addrs]
+    if mode == "any":
+        try:
+            for fut in asyncio.as_completed(tasks):
+                if await fut:
+                    return True
+            return False
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    res = await asyncio.gather(*tasks)
+    print(f"{sum(1 for ok in res if ok)} {len(addrs)}")
+    return True
+
+ok = asyncio.run(main())
+sys.exit(0 if ok else 1)
+' "$mode" "$port" "$t" "$iface" 2>/dev/null
+        return $?
+    fi
+    local ip alive=0 total=0
+    while IFS= read -r ip; do
+        [ -n "$ip" ] || continue
+        total=$((total + 1))
+        if _warp_endpoint_responds "$ip" "$port" "$t" "$iface"; then
+            [ "$mode" = "any" ] && return 0
+            alive=$((alive + 1))
+        fi
+    done
+    if [ "$mode" = "count" ]; then
+        echo "$alive $total"
+        return 0
+    fi
+    return 1
 }
 
 # Эндпоинты для проб: сперва из фактической карты этого сервера (это ровно те
@@ -281,24 +382,16 @@ _warp_probe_targets() {
 
 _warp_reach_via_warp() {
     ip addr show "$WARP_IFACE" >/dev/null 2>&1 || return 1
-    local ip port
+    local port
     port=$(_warp_probe_port)
-    while read -r ip; do
-        [ -n "$ip" ] || continue
-        _warp_endpoint_responds "$ip" "$port" 4 "$WARP_IFACE" && return 0
-    done <<< "$(_warp_probe_targets "$port")"
-    return 1
+    _warp_probe_targets "$port" | _warp_endpoints_respond_batch any "$port" 4 "$WARP_IFACE"
 }
 
 # По фактическому policy-route (тестирует путь, которым пойдёт telemt). Для pre-flight в enable.
 _warp_tg_reachable() {
-    local ip port
+    local port
     port=$(_warp_probe_port)
-    while read -r ip; do
-        [ -n "$ip" ] || continue
-        _warp_endpoint_responds "$ip" "$port" 6 && return 0
-    done <<< "$(_warp_probe_targets "$port")"
-    return 1
+    _warp_probe_targets "$port" | _warp_endpoints_respond_batch any "$port" 6
 }
 
 # ── policy-routing (идемпотентно, с защитой чужой таблицы) ───────────────────
@@ -544,9 +637,38 @@ warp_egress_watch_tick() {
 }
 
 # ── systemd юниты ─────────────────────────────────────────────────────────────
+_warp_write_watch_units() {
+    local gd="$1" sdir="$2"
+    cat > "${sdir}/${WARP_WATCH_SVC}.service" <<EOF
+[Unit]
+Description=goTelegram WARP-egress watchdog
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart=/bin/bash -c 'source "${gd}/lib/common.sh" 2>/dev/null; source "${gd}/lib/warp_connector.sh" 2>/dev/null; source "${gd}/lib/warp_egress.sh"; warp_egress_watch_tick'
+EOF
+    cat > "${sdir}/${WARP_WATCH_SVC}.timer" <<EOF
+[Unit]
+Description=goTelegram WARP-egress watchdog каждые 30с
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=30
+AccuracySec=1s
+RandomizedDelaySec=5
+[Install]
+WantedBy=timers.target
+EOF
+}
 _warp_install_units() {
-    local gd; gd="$(_warp_dir)"
-    cat > "/etc/systemd/system/${WARP_BOOT_SVC}.service" <<EOF
+    local gd sdir
+    gd="$(_warp_dir)"
+    sdir="${WARP_SYSTEMD_DIR:-/etc/systemd/system}"
+    mkdir -p "$sdir" 2>/dev/null || true
+    cat > "${sdir}/${WARP_BOOT_SVC}.service" <<EOF
 [Unit]
 Description=goTelegram WARP-egress routing (Telegram DC → Cloudflare)
 After=network-online.target wg-quick@${WARP_IFACE}.service
@@ -559,40 +681,36 @@ RemainAfterExit=yes
 #     не проходит — снимается обратно, чтобы сервер не встал после перезагрузки;
 #  2) откат при неудаче — раньше ExecStart падал, а половина policy-правил оставалась жить;
 #  3) ExecStopPost — снятие маршрутов, когда юнит остановлен или свалился в failed.
-ExecStart=/bin/bash -c 'source $gd/lib/common.sh 2>/dev/null; source $gd/lib/warp_connector.sh 2>/dev/null; source $gd/lib/warp_egress.sh; warp_egress_is_on || exit 0; ip addr show ${WARP_IFACE} >/dev/null 2>&1 || exit 1; _warp_setup_routing || { _warp_teardown_routing; exit 1; }; if ! _warp_tg_reachable; then _warp_wlog "BOOT: порт \${WARP_ME_PORT} через WARP не проходит — routing снят, остаёмся на прямом egress"; _warp_teardown_routing; exit 1; fi'
-ExecStopPost=/bin/bash -c 'source $gd/lib/common.sh 2>/dev/null; source $gd/lib/warp_egress.sh; _warp_teardown_routing'
+ExecStart=/bin/bash -c 'source "${gd}/lib/common.sh" 2>/dev/null; source "${gd}/lib/warp_connector.sh" 2>/dev/null; source "${gd}/lib/warp_egress.sh"; warp_egress_is_on || exit 0; ip addr show ${WARP_IFACE} >/dev/null 2>&1 || exit 1; _warp_setup_routing || { _warp_teardown_routing; exit 1; }; if ! _warp_tg_reachable; then _warp_wlog "BOOT: порт \${WARP_ME_PORT} через WARP не проходит — routing снят, остаёмся на прямом egress"; _warp_teardown_routing; exit 1; fi'
+ExecStopPost=/bin/bash -c 'source "${gd}/lib/common.sh" 2>/dev/null; source "${gd}/lib/warp_egress.sh"; _warp_teardown_routing'
 [Install]
 WantedBy=multi-user.target
 EOF
-    cat > "/etc/systemd/system/${WARP_WATCH_SVC}.service" <<EOF
-[Unit]
-Description=goTelegram WARP-egress watchdog
-After=network-online.target
-Wants=network-online.target
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c 'source $gd/lib/common.sh 2>/dev/null; source $gd/lib/warp_connector.sh 2>/dev/null; source $gd/lib/warp_egress.sh; warp_egress_watch_tick'
-EOF
-    cat > "/etc/systemd/system/${WARP_WATCH_SVC}.timer" <<EOF
-[Unit]
-Description=goTelegram WARP-egress watchdog каждые 30с
-[Timer]
-OnBootSec=45
-OnUnitActiveSec=30
-AccuracySec=5
-[Install]
-WantedBy=timers.target
-EOF
+    _warp_write_watch_units "$gd" "$sdir"
     systemctl daemon-reload 2>/dev/null || true
     systemctl enable --now "${WARP_BOOT_SVC}.service" >/dev/null 2>&1 || true
     systemctl enable --now "${WARP_WATCH_SVC}.timer" >/dev/null 2>&1 || true
+    systemctl restart "${WARP_WATCH_SVC}.timer" >/dev/null 2>&1 || true
+}
+_warp_refresh_units_if_installed() {
+    local sdir="${WARP_SYSTEMD_DIR:-/etc/systemd/system}"
+    [ -f "${sdir}/${WARP_WATCH_SVC}.timer" ] || return 0
+    if grep -q '^RandomizedDelaySec=' "${sdir}/${WARP_WATCH_SVC}.timer" 2>/dev/null \
+       && grep -q '^Nice=' "${sdir}/${WARP_WATCH_SVC}.service" 2>/dev/null; then
+        return 0
+    fi
+    _warp_write_watch_units "$(_warp_dir)" "$sdir"
+    command -v systemctl >/dev/null 2>&1 || return 0
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl try-restart "${WARP_WATCH_SVC}.timer" >/dev/null 2>&1 || true
 }
 _warp_remove_units() {
+    local sdir="${WARP_SYSTEMD_DIR:-/etc/systemd/system}"
     systemctl disable --now "${WARP_WATCH_SVC}.timer" >/dev/null 2>&1 || true
     systemctl stop "${WARP_WATCH_SVC}.service" >/dev/null 2>&1 || true
     systemctl disable --now "${WARP_BOOT_SVC}.service" >/dev/null 2>&1 || true
     systemctl disable --now "wg-quick@${WARP_IFACE}" >/dev/null 2>&1 || true
-    rm -f "/etc/systemd/system/${WARP_WATCH_SVC}.timer" "/etc/systemd/system/${WARP_WATCH_SVC}.service" "/etc/systemd/system/${WARP_BOOT_SVC}.service" 2>/dev/null
+    rm -f "${sdir}/${WARP_WATCH_SVC}.timer" "${sdir}/${WARP_WATCH_SVC}.service" "${sdir}/${WARP_BOOT_SVC}.service" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
 }
 
@@ -753,12 +871,68 @@ _warp_valid_key() { printf '%s' "$1" | grep -qE '^[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}
 # echo: "ok total min avg max loss"  (мс; loss — %)
 _warp_probe_tg() {
     local n="${1:-10}" ip="${2:-}" port="${3:-}" i ok=0 sum=0 min="" max="" ms start end
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n=10
     [ -n "$port" ] || port=$(_warp_probe_port)
     if [ -z "$ip" ]; then
         ip=$(_warp_probe_targets "$port" | head -1)
         [ -n "$ip" ] || ip="149.154.167.51"
     fi
-    for i in $(seq 1 "$n"); do
+    if command -v python3 >/dev/null 2>&1; then
+        local out=""
+        out=$(python3 - "$n" "$ip" "$port" 2>/dev/null <<'PY'
+import socket, sys, time
+
+n = max(1, int(sys.argv[1]))
+ip = sys.argv[2]
+port = int(sys.argv[3])
+af = socket.AF_INET6 if ":" in ip else socket.AF_INET
+
+samples = []
+for _ in range(n):
+    t0 = time.monotonic()
+    deadline = t0 + 2.0
+    s = socket.socket(af, socket.SOCK_STREAM)
+    try:
+        s.settimeout(2.0)
+        s.connect((ip, port))
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            continue
+        s.settimeout(rem)
+        s.sendall(b"\xef" * 8)
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            continue
+        s.settimeout(rem)
+        s.recv(1)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        samples.append(ms)
+    except OSError:
+        pass
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+ok = len(samples)
+if ok > 0:
+    min_ms = min(samples)
+    max_ms = max(samples)
+    avg_ms = sum(samples) // ok
+    loss = ((n - ok) * 100) // n
+else:
+    min_ms = avg_ms = max_ms = 0
+    loss = 100
+print(f"{ok} {n} {min_ms} {avg_ms} {max_ms} {loss}")
+PY
+) || out=""
+        if [[ "$out" =~ ^[0-9]+([[:space:]][0-9]+){5}$ ]]; then
+            echo "$out"
+            return 0
+        fi
+    fi
+    for ((i=1; i<=n; i++)); do
         start=$(date +%s%N 2>/dev/null)
         [[ "$start" =~ ^[0-9]+$ ]] || start=0
         if _warp_endpoint_responds "$ip" "$port" 2; then
@@ -786,7 +960,7 @@ _warp_probe_tg() {
 # Справка о карте: что на каких портах лежит + ЖИВАЯ проба доступности.
 # Раскладка по портам сама по себе ничего не решает — 8888 через WARP проходит.
 warp_egress_coverage_text() {
-    local cov c n bad core cc cn port alive=0 total=0 ip
+    local cov c n bad core cc cn port alive=0 total=0
     if ! cov=$(_warp_map_coverage); then
         echo "Карта ДЦ ещё не получена (${WARP_MAP_V4}) — раскладку показать не по чему. Обычно она появляется через минуту после старта telemt."
         return 0
@@ -804,11 +978,8 @@ warp_egress_coverage_text() {
             "$WARP_PASS_PORTS" "$c" "$n" "$cc" "$cn" "$WARP_ME_PORT" "$bad"
     fi
 
-    while read -r ip; do
-        [ -n "$ip" ] || continue
-        total=$((total + 1))
-        _warp_endpoint_responds "$ip" "$port" 4 && alive=$((alive + 1))
-    done <<< "$(_warp_probe_targets "$port")"
+    read -r alive total <<< "$(_warp_probe_targets "$port" | _warp_endpoints_respond_batch count "$port" 4)"
+    alive=${alive:-0}; total=${total:-0}
     printf 'Живая проба порта %s (%s — текущий путь): отвечают %s из %s.\n' \
         "$port" "$(_warp_routing_present && echo 'через WARP' || echo 'прямой egress')" "$alive" "$total"
     echo "Раскладка по портам справочная: порт ${WARP_ME_PORT} через Cloudflare проходит (проверено), поэтому включение решается живой пробой, а не составом карты."
@@ -826,12 +997,9 @@ warp_egress_coverage_json() {
     # verdict описывает СОСТАВ КАРТЫ, а не пригодность WARP: 8888 через
     # Cloudflare проходит, решает живая проба (поле probe_*).
     local verdict="full"; [ "$bad" != "-" ] && verdict="partial"
-    local port alive=0 total=0 ip; port=$(_warp_probe_port)
-    while read -r ip; do
-        [ -n "$ip" ] || continue
-        total=$((total + 1))
-        _warp_endpoint_responds "$ip" "$port" 4 && alive=$((alive + 1))
-    done <<< "$(_warp_probe_targets "$port")"
+    local port alive=0 total=0; port=$(_warp_probe_port)
+    read -r alive total <<< "$(_warp_probe_targets "$port" | _warp_endpoints_respond_batch count "$port" 4)"
+    alive=${alive:-0}; total=${total:-0}
     local via="direct"; _warp_routing_present && via="warp"
     printf '{"status":"ok","map":"%s","groups_ok":%s,"groups_total":%s,"core_ok":%s,"core_total":%s,"only_me_port":"%s","me_port":%s,"probe_via":"%s","probe_alive":%s,"probe_total":%s}\n' \
         "$verdict" "$c" "$n" "${cc:-0}" "${cn:-0}" "$bad" "$WARP_ME_PORT" "$via" "$alive" "$total"
@@ -853,6 +1021,11 @@ warp_egress_status() {
     local on tier egress relay colo hs trace
     # state отдаём машинным on/off: русский литерал ломал разбор `case` в install.sh и в en-локали показывался по-русски
     if warp_egress_is_on; then on="on"; else on="off"; fi
+    if ! ip addr show "$WARP_IFACE" >/dev/null 2>&1; then
+        tier=$(config_get warp_tier 2>/dev/null || true); [ -z "$tier" ] && tier="?"
+        echo "state=$on"; echo "tier=$tier"; echo "egress=N/A"; echo "colo=?"; echo "handshake=—"; echo "route=напрямую"
+        return 0
+    fi
     trace=$(_warp_trace)
     tier=$(_warp_tf "$trace" warp); case "$tier" in on) tier=free;; plus) tier=plus;; *) tier=$(wc_verify_iface "$WARP_IFACE" 2>/dev/null || echo "?");; esac
     egress=$(_warp_tf "$trace" ip); [ -z "$egress" ] && egress=$(curl -s4 --max-time 3 --interface "$WARP_IFACE" ifconfig.me 2>/dev/null | tr -cd '0-9A-Fa-f.:'); [ -z "$egress" ] && egress="N/A"
@@ -866,8 +1039,12 @@ warp_egress_status_json() {
     local on tier egress iface route colo hs trace w
     warp_egress_is_on && on="on" || on="off"
     ip addr show "$WARP_IFACE" >/dev/null 2>&1 && iface="up" || iface="down"
+    tier=$(config_get warp_tier 2>/dev/null || true)
+    if [ "$iface" != "up" ]; then
+        printf '{"warp_egress":"%s","iface":"down","tier":"%s","egress":"","colo":"","handshake":-1,"routing":"off"}\n' "$on" "${tier//\"/}"
+        return 0
+    fi
     trace=$(_warp_trace)
-    tier=$(config_get warp_tier 2>/dev/null)
     if [ -z "$tier" ]; then w=$(_warp_tf "$trace" warp); case "$w" in on) tier=free;; plus) tier=plus;; *) tier="";; esac; fi
     egress=$(_warp_tf "$trace" ip); [ -z "$egress" ] && egress=$(curl -s4 --max-time 3 --interface "$WARP_IFACE" ifconfig.me 2>/dev/null | tr -cd '0-9A-Fa-f.:')
     colo=$(_warp_tf "$trace" colo)

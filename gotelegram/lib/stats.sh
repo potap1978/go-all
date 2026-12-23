@@ -48,6 +48,7 @@ _STATS_NEXT_GUARD_TS=0
 _STATS_LAST_SNAP_FILE=""
 _STATS_LAST_SNAP_KEY=""
 _STATS_LAST_SNAP_TS=0
+_STATS_USERS_BATCH_UNSUPPORTED=0
 
 _stats_file_sig_into() {
     local __var="$1" __f="$2" __v=""
@@ -447,33 +448,85 @@ stats_collect_users() {
         return 0
     fi
 
-    local existing_users=""
-    existing_users=$(awk -F, -v ts="$current_minute" '$1 == ts { print $2 }' "$USER_HISTORY_FILE" 2>/dev/null || true)
+    local -A seen=()
+    local -a need_users=()
+    local user payload total conns active_ips recent_ips batch_done=0
+    while IFS= read -r user; do
+        [[ -n "$user" ]] && seen["$user"]=1
+    done < <(awk -F, -v ts="$current_minute" '$1 == ts { print $2 }' "$USER_HISTORY_FILE" 2>/dev/null || true)
 
-    local user payload total conns active_ips recent_ips
     while IFS= read -r user; do
         [[ -n "$user" ]] || continue
-        if printf '%s\n' "$existing_users" | grep -Fxq "$user"; then
-            continue
-        fi
-
-        payload=$(curl -sS --max-time 2 "http://127.0.0.1:9091/v1/users/${user}" 2>/dev/null || true)
-        [[ -n "$payload" ]] || continue
-        total=0; conns=0; active_ips=0; recent_ips=0
-        IFS=$'\t' read -r total conns active_ips recent_ips < <(
-            printf '%s' "$payload" | jq -r '[
-                (.data.total_octets // .total_octets // 0),
-                (.data.current_connections // .current_connections // 0),
-                (.data.active_unique_ips // .active_unique_ips // 0),
-                (.data.recent_unique_ips // .recent_unique_ips // 0)
-            ] | @tsv' 2>/dev/null || printf '0\t0\t0\t0\n'
-        )
-        [[ "$total" =~ ^[0-9]+$ ]] || total=0
-        [[ "$conns" =~ ^[0-9]+$ ]] || conns=0
-        [[ "$active_ips" =~ ^[0-9]+$ ]] || active_ips=0
-        [[ "$recent_ips" =~ ^[0-9]+$ ]] || recent_ips=0
-        echo "$current_minute,$user,$total,$conns,$active_ips,$recent_ips" >> "$USER_HISTORY_FILE" 2>/dev/null
+        [[ -n "${seen[$user]:-}" ]] && continue
+        need_users+=("$user")
     done < <(stats_active_users)
+
+    # Batch GET /v1/users when >=2 users need sampling: 1 curl + 1 jq instead of 5*U forks/min.
+    if (( ${#need_users[@]} >= 2 )) && [ "${_STATS_USERS_BATCH_UNSUPPORTED:-0}" != "1" ]; then
+        local batch_payload need_str batch_rows=""
+        batch_payload=$(curl -sS --max-time 3 "http://127.0.0.1:9091/v1/users" 2>/dev/null || true)
+        if [[ -z "$batch_payload" ]]; then
+            batch_done=1
+        else
+            need_str=$(printf '%s\n' "${need_users[@]}")
+            if batch_rows=$(printf '%s' "$batch_payload" | jq -r --arg users "$need_str" '
+                (if type == "object" and .ok == false then error("unsupported")
+                 elif type == "array" then
+                     reduce .[] as $e ({}; if ($e|type) == "object" then (($e.username // $e.name // $e.user // "")|tostring) as $u | if $u != "" then .[$u] = $e else . end else . end)
+                 elif type == "object" and (.data | type) == "array" then
+                     reduce .data[] as $e ({}; if ($e|type) == "object" then (($e.username // $e.name // $e.user // "")|tostring) as $u | if $u != "" then .[$u] = $e else . end else . end)
+                 elif type == "object" and (.data | type) == "object" and ((.data | to_entries | length) == 0 or ((.data | to_entries[0].value | type) == "object")) then
+                     .data
+                 else error("not_batch") end) as $map
+                | "__BATCH_OK__",
+                  (
+                    ($users | split("\n")[]) as $u
+                    | select($u != "" and ($map | has($u)))
+                    | $map[$u] as $v
+                    | [
+                        $u,
+                        (($v.total_octets // 0) | tostring),
+                        (($v.current_connections // 0) | tostring),
+                        (($v.active_unique_ips // 0) | tostring),
+                        (($v.recent_unique_ips // 0) | tostring)
+                      ] | @tsv
+                  )
+            ' 2>/dev/null) && [[ "$batch_rows" == "__BATCH_OK__"* ]]; then
+                batch_done=1
+                while IFS=$'\t' read -r user total conns active_ips recent_ips; do
+                    [[ -n "$user" && "$user" != "__BATCH_OK__" ]] || continue
+                    [[ "$total" =~ ^[0-9]+$ ]] || total=0
+                    [[ "$conns" =~ ^[0-9]+$ ]] || conns=0
+                    [[ "$active_ips" =~ ^[0-9]+$ ]] || active_ips=0
+                    [[ "$recent_ips" =~ ^[0-9]+$ ]] || recent_ips=0
+                    echo "$current_minute,$user,$total,$conns,$active_ips,$recent_ips" >> "$USER_HISTORY_FILE" 2>/dev/null
+                done <<< "$batch_rows"
+            else
+                _STATS_USERS_BATCH_UNSUPPORTED=1
+            fi
+        fi
+    fi
+
+    if [ "$batch_done" != "1" ]; then
+        for user in ${need_users[@]+"${need_users[@]}"}; do
+            payload=$(curl -sS --max-time 2 "http://127.0.0.1:9091/v1/users/${user}" 2>/dev/null || true)
+            [[ -n "$payload" ]] || continue
+            total=0; conns=0; active_ips=0; recent_ips=0
+            IFS=$'\t' read -r total conns active_ips recent_ips < <(
+                printf '%s' "$payload" | jq -r '[
+                    (.data.total_octets // .total_octets // 0),
+                    (.data.current_connections // .current_connections // 0),
+                    (.data.active_unique_ips // .active_unique_ips // 0),
+                    (.data.recent_unique_ips // .recent_unique_ips // 0)
+                ] | @tsv' 2>/dev/null || printf '0\t0\t0\t0\n'
+            )
+            [[ "$total" =~ ^[0-9]+$ ]] || total=0
+            [[ "$conns" =~ ^[0-9]+$ ]] || conns=0
+            [[ "$active_ips" =~ ^[0-9]+$ ]] || active_ips=0
+            [[ "$recent_ips" =~ ^[0-9]+$ ]] || recent_ips=0
+            echo "$current_minute,$user,$total,$conns,$active_ips,$recent_ips" >> "$USER_HISTORY_FILE" 2>/dev/null
+        done
+    fi
 
     echo "$current_minute" > "$USER_STATS_COLLECT_STAMP" 2>/dev/null || true
     _STATS_LAST_USER_MIN="$current_minute"
@@ -963,6 +1016,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
+Nice=10
 ExecStart=/bin/bash -c 'source /opt/gotelegram/lib/common.sh; source /opt/gotelegram/lib/stats.sh; [ -f /opt/gotelegram/lib/edgeips.sh ] && source /opt/gotelegram/lib/edgeips.sh; stats_init; while true; do stats_collect; sleep 1; done'
 Restart=always
 RestartSec=5

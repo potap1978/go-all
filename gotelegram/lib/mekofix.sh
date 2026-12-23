@@ -579,25 +579,31 @@ mekofix_autotune() {
 }
 _mf_install_tuner() {
     # каталог берём из GOTELEGRAM_DIR: функции _mf_dir не существует, и её вызов молча давал /opt/gotelegram даже при нестандартной установке
-    local gd; gd="${GOTELEGRAM_DIR:-/opt/gotelegram}"
-    cat > "/etc/systemd/system/${MEKOFIX_TUNE_SVC}.service" <<EOF
+    local gd sdir
+    gd="${GOTELEGRAM_DIR:-/opt/gotelegram}"
+    sdir="${MEKOFIX_SYSTEMD_DIR:-/etc/systemd/system}"
+    mkdir -p "$sdir" 2>/dev/null || true
+    cat > "${sdir}/${MEKOFIX_TUNE_SVC}.service" <<EOF
 [Unit]
 Description=goTelegram SYN-fix autotune
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'source ${gd}/lib/common.sh 2>/dev/null; source ${gd}/lib/mekofix.sh; mekofix_autotune'
+Nice=19
+ExecStart=/bin/bash -c 'source "${gd}/lib/common.sh" 2>/dev/null; source "${gd}/lib/mekofix.sh"; mekofix_autotune'
 EOF
-    cat > "/etc/systemd/system/${MEKOFIX_TUNE_SVC}.timer" <<EOF
+    cat > "${sdir}/${MEKOFIX_TUNE_SVC}.timer" <<EOF
 [Unit]
 Description=goTelegram SYN-fix autotune каждые 5 мин
 [Timer]
 OnBootSec=300
 OnUnitActiveSec=300
+RandomizedDelaySec=30
 [Install]
 WantedBy=timers.target
 EOF
     systemctl daemon-reload 2>/dev/null || true
     systemctl enable --now "${MEKOFIX_TUNE_SVC}.timer" >/dev/null 2>&1 || true
+    systemctl restart "${MEKOFIX_TUNE_SVC}.timer" >/dev/null 2>&1 || true
 }
 
 mekofix_is_active() {

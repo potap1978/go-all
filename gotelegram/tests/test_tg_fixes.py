@@ -2803,5 +2803,670 @@ class TestWave2ShellFixes(unittest.TestCase):
             self.assertEqual(len(guard_log.read_text(encoding="utf-8").splitlines()), 2)
 
 
+class MetricsAndPeriodicLoadFixesTests(unittest.TestCase):
+    """Regression suite for 1-vCPU Load Average & fork-storm elimination across metrics, WARP, stats, and timers."""
+
+    def test_met_probe_single_python_process_protocol_scoring_ipv6_and_injection_safety(self):
+        import socket
+        import struct
+        import threading
+
+        stop = threading.Event()
+        closers = []
+        received_frames = []
+
+        def start_tcp_server(mode: str, family=socket.AF_INET):
+            srv = socket.socket(family, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bind_host = "::1" if family == socket.AF_INET6 else "127.0.0.1"
+            srv.bind((bind_host, 0))
+            srv.listen(64)
+            port = srv.getsockname()[1]
+            held = []
+
+            def run():
+                srv.settimeout(0.2)
+                while not stop.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except OSError:
+                        continue
+                    if mode == "reply1":
+                        try:
+                            conn.settimeout(1.0)
+                            data = conn.recv(16)
+                            received_frames.append(data)
+                            conn.sendall(b"\x01")
+                        except OSError:
+                            pass
+                        finally:
+                            conn.close()
+                    elif mode == "eof":
+                        try:
+                            conn.settimeout(1.0)
+                            data = conn.recv(16)
+                            received_frames.append(data)
+                        except OSError:
+                            pass
+                        finally:
+                            conn.close()
+                    elif mode == "reset":
+                        try:
+                            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                        except OSError:
+                            pass
+                        conn.close()
+                    elif mode == "blackhole":
+                        # Accept TCP handshake immediately (like Cloudflare WARP edge) then stay silent.
+                        held.append(conn)
+
+            th = threading.Thread(target=run, daemon=True)
+            th.start()
+
+            def cleanup():
+                srv.close()
+                for c in held:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+                th.join(timeout=2)
+
+            closers.append(cleanup)
+            return port
+
+        # Allocate an unused port that is guaranteed closed (ECONNREFUSED).
+        closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed_sock.bind(("127.0.0.1", 0))
+        refused_port = closed_sock.getsockname()[1]
+        closed_sock.close()
+
+        try:
+            p_reply = start_tcp_server("reply1")
+            p_eof = start_tcp_server("eof")
+            p_rst = start_tcp_server("reset")
+            p_bh = start_tcp_server("blackhole")
+            has_v6 = True
+            try:
+                p_v6 = start_tcp_server("reply1", family=socket.AF_INET6)
+            except OSError:
+                has_v6 = False
+                p_v6 = 0
+
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                work_tmp = tmp / "tmp_work"
+                work_tmp.mkdir()
+                pwn_file = tmp / "pwned"
+
+                # Group 1: 3/3 alive (reply1, eof, reply1) -> 100
+                # Group 2: 2/3 alive (reply1, eof, refused) -> 66
+                # Group 3: 1/3 alive (eof, reset, blackhole) -> 33
+                # Group 4: 0/3 alive (refused, reset, blackhole) -> 0
+                # Plus extra 4th endpoint in Group 4 (reply1) that MUST be ignored when MET_PROBE_PER_GROUP=3
+                # Plus malformed/injection lines that MUST be safely ignored
+                map_lines = [
+                    "# proxy-config test",
+                    f"proxy_for 1 127.0.0.1:{p_reply};",
+                    f"proxy_for 1 127.0.0.1:{p_eof};",
+                    f"proxy_for 1 127.0.0.1:{p_reply};",
+                    f"proxy_for 2 127.0.0.1:{p_reply};",
+                    f"proxy_for 2 127.0.0.1:{p_eof};",
+                    f"proxy_for 2 127.0.0.1:{refused_port};",
+                    f"proxy_for 3 127.0.0.1:{p_eof};",
+                    f"proxy_for 3 127.0.0.1:{p_rst};",
+                    f"proxy_for 3 127.0.0.1:{p_bh};",
+                    f"proxy_for 4 127.0.0.1:{refused_port};",
+                    f"proxy_for 4 127.0.0.1:{p_rst};",
+                    f"proxy_for 4 127.0.0.1:{p_bh};",
+                    f"proxy_for 4 127.0.0.1:{p_reply};",
+                    f"proxy_for 1 $(touch {pwn_file}):443;",
+                    f"proxy_for ../../etc 127.0.0.1:{p_reply};",
+                    "proxy_for 1 999.999.999.999:443;",
+                    f"proxy_for 1 127.0.0.1:70000;",
+                ]
+                map_file = tmp / "proxy-config-v4.txt"
+                map_file.write_text("\n".join(map_lines) + "\n", encoding="utf-8")
+
+                # Wrap python3 to prove PEAK PYTHON == 1 and TOTAL PYTHON CALLS == 1 per _met_probe!
+                bin_dir = tmp / "bin"
+                bin_dir.mkdir()
+                real_py = subprocess.check_output(["which", "python3"], text=True).strip()
+                py_log = tmp / "py_calls.log"
+                py_active = tmp / "py_active"
+                py_wrap = bin_dir / "python3"
+                py_wrap.write_text(textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    mkdir -p "{py_active}"
+                    touch "{py_active}/$$"
+                    cur=$(ls -1 "{py_active}" 2>/dev/null | wc -l | tr -d ' ')
+                    echo "start pid=$$ concurrent=$cur" >> "{py_log}"
+                    "{real_py}" "$@"
+                    rc=$?
+                    rm -f "{py_active}/$$"
+                    exit $rc
+                """), encoding="utf-8")
+                py_wrap.chmod(0o755)
+
+                # 1) All 4 groups probed (ss returns unrelated peer) -> 100 + 66 + 33 + 0 = 199 / 400
+                res = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export TMPDIR="{work_tmp}"
+                    export MET_TG_MAP="{map_file}"
+                    export MET_PROBE_TIMEOUT="0.4"
+                    export MET_PROBE_PER_GROUP="3"
+                    source "{ROOT / 'lib' / 'metrics.sh'}"
+                    ss() {{ echo "0 0 10.0.0.2:22 198.51.100.9:54321"; }}
+                    _met_probe
+                """))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout.strip(), "199 400")
+                self.assertFalse(pwn_file.exists(), "Injection payload in proxy-config MUST NOT execute")
+                self.assertEqual(list(work_tmp.iterdir()), [], "_met_probe MUST create zero /tmp directories")
+                calls = py_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(calls), 1, f"Expected exactly 1 python3 invocation, got: {calls}")
+                self.assertIn("concurrent=1", calls[0])
+                self.assertTrue(any(f == b"\xef" * 8 for f in received_frames), received_frames)
+
+                # 2) Live-group filtering via ss (established peer matches 127.0.0.1 -> groups 1..4 all have 127.0.0.1;
+                #    test distinct group IP filtering with IPv6 [::1] when available)
+                if has_v6:
+                    v6_map = tmp / "proxy-config-v6.txt"
+                    v6_map.write_text(
+                        f"proxy_for -1 [::1]:{p_v6};\nproxy_for 2 127.0.0.1:{refused_port};\n",
+                        encoding="utf-8",
+                    )
+                    res_v6 = run_bash(textwrap.dedent(f"""\
+                        export MET_TG_MAP="{v6_map}"
+                        export MET_PROBE_TIMEOUT="0.5"
+                        source "{ROOT / 'lib' / 'metrics.sh'}"
+                        ss() {{ echo "0 0 [::1]:51234 [::1]:{p_v6}"; }}
+                        _met_probe
+                    """))
+                    self.assertEqual(res_v6.returncode, 0, res_v6.stdout + res_v6.stderr)
+                    # Only live group -1 ([::1]) should be measured -> 100 100
+                    self.assertEqual(res_v6.stdout.strip(), "100 100")
+
+                # 3) python3-missing fallback: build restricted PATH without python3, verify bounded shell fallback
+                no_py_bin = tmp / "no_py_bin"
+                no_py_bin.mkdir()
+                for tool in ("awk", "sed", "sort", "head", "cat", "rm", "mktemp", "timeout", "printf", "wc", "stat", "chmod", "mv", "tail", "date"):
+                    found = subprocess.run(["which", tool], capture_output=True, text=True)
+                    if found.returncode == 0 and found.stdout.strip():
+                        (no_py_bin / tool).symlink_to(found.stdout.strip())
+                res_fb = run_bash(textwrap.dedent(f"""\
+                    export TMPDIR="{work_tmp}"
+                    export MET_TG_MAP="{map_file}"
+                    export MET_PROBE_TIMEOUT="1"
+                    export MET_PROBE_PER_GROUP="3"
+                    source "{ROOT / 'lib' / 'metrics.sh'}"
+                    export PATH="{no_py_bin}"
+                    ss() {{ return 0; }}
+                    _met_probe
+                """))
+                self.assertEqual(res_fb.returncode, 0, res_fb.stdout + res_fb.stderr)
+                self.assertEqual(res_fb.stdout.strip(), "199 400")
+                self.assertFalse(pwn_file.exists())
+                self.assertEqual(list(work_tmp.iterdir()), [], "Shell fallback leaked temp directory")
+
+                # 3b) SIGTERM during python3-missing shell fallback against blackhole cleans up $TMPDIR
+                import signal
+                import time as _time
+                bh_only_map = tmp / "bh_only.txt"
+                bh_only_map.write_text(f"proxy_for 1 127.0.0.1:{p_bh};\n", encoding="utf-8")
+                sig_proc = subprocess.Popen(
+                    [
+                        "bash", "-u", "-c",
+                        textwrap.dedent(f"""\
+                            export TMPDIR="{work_tmp}"
+                            export MET_TG_MAP="{bh_only_map}"
+                            export MET_PROBE_TIMEOUT="5"
+                            source "{ROOT / 'lib' / 'metrics.sh'}"
+                            export PATH="{no_py_bin}"
+                            ss() {{ return 0; }}
+                            _met_probe
+                        """),
+                    ],
+                    cwd=ROOT,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                for _ in range(30):
+                    if list(work_tmp.iterdir()):
+                        break
+                    _time.sleep(0.05)
+                os.killpg(sig_proc.pid, signal.SIGTERM)
+                sig_proc.communicate(timeout=5)
+                self.assertEqual(list(work_tmp.iterdir()), [], "SIGTERM during shell fallback leaked temp directory")
+
+                # 4) Missing/empty MET_TG_MAP falls back to _met_probe_legacy in a single python3 call
+                py_log.write_text("", encoding="utf-8")
+                res_leg = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export MET_TG_MAP="{tmp}/missing_map.txt"
+                    export MET_TG_PROBES="127.0.0.1"
+                    source "{ROOT / 'lib' / 'metrics.sh'}"
+                    _warp_probe_port() {{ echo "{p_reply}"; }}
+                    _met_probe 2
+                """))
+                self.assertEqual(res_leg.returncode, 0, res_leg.stdout + res_leg.stderr)
+                self.assertEqual(res_leg.stdout.strip(), "2 2")
+                self.assertEqual(len(py_log.read_text(encoding="utf-8").splitlines()), 1)
+        finally:
+            stop.set()
+            for fn in closers:
+                fn()
+
+    def test_met_probe_36_blackhole_worst_case_wall_clock_and_single_thread(self):
+        import socket
+        import threading
+        import time
+
+        bh_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        bh_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bh_srv.bind(("127.0.0.1", 0))
+        bh_srv.listen(128)
+        bh_port = bh_srv.getsockname()[1]
+        stop = threading.Event()
+        held = []
+
+        def accept_blackhole():
+            bh_srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    c, _ = bh_srv.accept()
+                    held.append(c)
+                except OSError:
+                    continue
+
+        th = threading.Thread(target=accept_blackhole, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                # 12 DC groups * 3 endpoints = 36 blackholed targets
+                lines = [
+                    f"proxy_for {g} 127.0.0.1:{bh_port};"
+                    for g in range(1, 13)
+                    for _ in range(3)
+                ]
+                map_file = tmp / "map36.txt"
+                map_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+                # With MET_PROBE_TIMEOUT=0.3 and MET_PROBE_CONCURRENCY=12:
+                # 36 / 12 = 3 waves * 0.3s = ~0.9s (proving Semaphore(12) bounds concurrency
+                # AND total wall-clock scales to 3 * 3s = 9s << 30s at MET_PROBE_TIMEOUT=3s).
+                t0 = time.monotonic()
+                res = run_bash(textwrap.dedent(f"""\
+                    export MET_TG_MAP="{map_file}"
+                    export MET_PROBE_TIMEOUT="0.3"
+                    export MET_PROBE_PER_GROUP="3"
+                    export MET_PROBE_CONCURRENCY="12"
+                    source "{ROOT / 'lib' / 'metrics.sh'}"
+                    ss() {{ return 0; }}
+                    _met_probe
+                """))
+                elapsed = time.monotonic() - t0
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout.strip(), "0 1200")
+                self.assertGreaterEqual(elapsed, 0.85, f"Semaphore(12) must bound 36 probes into 3 waves (took {elapsed:.2f}s)")
+                self.assertLess(elapsed, 2.2, f"36 blackholed probes took too long ({elapsed:.2f}s)")
+        finally:
+            stop.set()
+            bh_srv.close()
+            for c in held:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            th.join(timeout=2)
+
+    def test_metrics_sample_tick_standalone_no_common_sh_and_strict_0600_perms(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            loss_log = tmp / "gotelegram-loss.log"
+            cf_log = tmp / "gotelegram-cf.log"
+            cf_snap = tmp / "cf.snap"
+            victim = tmp / "victim.txt"
+            victim.write_text("KEEP", encoding="utf-8")
+            # Pre-plant symlink at loss_log -> must be unlinked, never written through!
+            loss_log.symlink_to(victim)
+
+            closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM) if "socket" in globals() else __import__("socket").socket(__import__("socket").AF_INET, __import__("socket").SOCK_STREAM)
+            closed_sock.bind(("127.0.0.1", 0))
+            closed_port = closed_sock.getsockname()[1]
+            closed_sock.close()
+
+            map_file = tmp / "empty_or_refused.txt"
+            map_file.write_text(f"proxy_for 1 127.0.0.1:{closed_port};\n", encoding="utf-8")
+
+            # Run WITHOUT sourcing lib/common.sh (exact ExecStart environment of gotelegram-metrics.service)
+            res = run_bash(textwrap.dedent(f"""\
+                export MET_TG_MAP="{map_file}"
+                export MET_LOSS_LOG="{loss_log}"
+                export MET_CF_LOG="{cf_log}"
+                export MET_CF_SNAP="{cf_snap}"
+                export MET_CF_IFACE="gt_nonexistent_warp0"
+                export MET_PROBE_TIMEOUT="0.3"
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                ss() {{ return 0; }}
+                metrics_sample_tick
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "KEEP")
+            self.assertFalse(loss_log.is_symlink())
+            self.assertEqual(stat.S_IMODE(loss_log.stat().st_mode), 0o600)
+            parts = loss_log.read_text(encoding="utf-8").strip().split()
+            self.assertEqual(len(parts), 3)
+            self.assertEqual(parts[1:], ["100", "0"])
+
+            # Repair pre-existing 0644 permissions automatically on tick
+            loss_log.chmod(0o644)
+            res2 = run_bash(textwrap.dedent(f"""\
+                export MET_TG_MAP="{map_file}"
+                export MET_LOSS_LOG="{loss_log}"
+                export MET_CF_LOG="{cf_log}"
+                export MET_CF_SNAP="{cf_snap}"
+                export MET_CF_IFACE="gt_nonexistent_warp0"
+                export MET_PROBE_TIMEOUT="0.3"
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                ss() {{ return 0; }}
+                metrics_sample_tick
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertEqual(stat.S_IMODE(loss_log.stat().st_mode), 0o600)
+
+    def test_timer_deresonance_nice_and_same_version_upgrade_reconcile(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+            sdir = tmp / "systemd"
+            sdir.mkdir()
+            gt_dir = tmp / "opt" / "gotelegram"
+            gt_dir.mkdir(parents=True)
+            gt_cfg = gt_dir / "config.json"
+            # Same version as GOTELEGRAM_VERSION (dynamically read from lib/common.sh) to test Trap 2 early-return upgrade path!
+            cur_ver = re.search(r'^GOTELEGRAM_VERSION="([^"]+)"', (ROOT / "lib" / "common.sh").read_text(encoding="utf-8"), re.M).group(1)
+            self.assertEqual(cur_ver, "2.10.66")
+            gt_cfg.write_text(
+                json.dumps({"version": cur_ver, "mode": "pro", "domain": "example.com", "port": 443, "secret": "a" * 32}),
+                encoding="utf-8",
+            )
+
+            # Seed legacy 2.10.65 unit files lacking RandomizedDelaySec / Nice
+            (sdir / "gotelegram-metrics.service").write_text(
+                "[Unit]\nDescription=old\n[Service]\nType=oneshot\nExecStart=/bin/bash -c 'source /opt/gotelegram/lib/common.sh; source /opt/gotelegram/lib/metrics.sh; metrics_sample_tick'\n",
+                encoding="utf-8",
+            )
+            (sdir / "gotelegram-metrics.timer").write_text(
+                "[Unit]\nDescription=old\n[Timer]\nOnBootSec=30\nOnUnitActiveSec=30\nAccuracySec=5\n[Install]\nWantedBy=timers.target\n",
+                encoding="utf-8",
+            )
+            (sdir / "gotelegram-warp-watch.service").write_text(
+                "[Unit]\nDescription=old warp\n[Service]\nType=oneshot\nExecStart=/bin/true\n",
+                encoding="utf-8",
+            )
+            (sdir / "gotelegram-warp-watch.timer").write_text(
+                "[Unit]\nDescription=old warp\n[Timer]\nOnBootSec=45\nOnUnitActiveSec=30\nAccuracySec=5\n",
+                encoding="utf-8",
+            )
+            (sdir / "gotelegram-stats.service").write_text(
+                "[Unit]\nDescription=stats\n[Service]\nType=simple\nUser=root\nExecStart=/bin/true\n",
+                encoding="utf-8",
+            )
+
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            sc_log = tmp / "systemctl.log"
+            (bin_dir / "systemctl").write_text(
+                f'#!/usr/bin/env bash\necho "$*" >> "{sc_log}"\nexit 0\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "systemctl").chmod(0o755)
+
+            res = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export MET_SYSTEMD_DIR="{sdir}"
+                export WARP_SYSTEMD_DIR="{sdir}"
+                export MET_LOSS_LOG="{tmp}/loss.log"
+                export MET_CF_LOG="{tmp}/cf.log"
+                export GT_CONFIG_LOCK="{tmp}/users.lock"
+                source "{inst_funcs}"
+                auto_migrate_legacy_state
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            met_svc = (sdir / "gotelegram-metrics.service").read_text(encoding="utf-8")
+            met_tmr = (sdir / "gotelegram-metrics.timer").read_text(encoding="utf-8")
+            warp_svc = (sdir / "gotelegram-warp-watch.service").read_text(encoding="utf-8")
+            warp_tmr = (sdir / "gotelegram-warp-watch.timer").read_text(encoding="utf-8")
+            stats_svc = (sdir / "gotelegram-stats.service").read_text(encoding="utf-8")
+
+            self.assertIn("Nice=19", met_svc)
+            self.assertIn("IOSchedulingClass=best-effort", met_svc)
+            self.assertIn("IOSchedulingPriority=7", met_svc)
+            self.assertNotIn("lib/common.sh", met_svc)
+            self.assertIn("AccuracySec=1s", met_tmr)
+            self.assertIn("RandomizedDelaySec=5", met_tmr)
+
+            self.assertIn("Nice=19", warp_svc)
+            self.assertIn("AccuracySec=1s", warp_tmr)
+            self.assertIn("RandomizedDelaySec=5", warp_tmr)
+            self.assertIn("Nice=10", stats_svc)
+
+            sc_calls = sc_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("daemon-reload", sc_calls)
+            self.assertIn("enable --now gotelegram-metrics.timer", sc_calls)
+            # Trap 1: MUST explicitly restart gotelegram-metrics.timer so active timer re-arms RandomizedDelaySec!
+            self.assertIn("restart gotelegram-metrics.timer", sc_calls)
+            # WARP refresh uses try-restart (never enabling WARP if disabled)
+            self.assertIn("try-restart gotelegram-warp-watch.timer", sc_calls)
+            self.assertNotIn("enable --now gotelegram-warp-watch.timer", sc_calls)
+
+            # Second run must be a 0-call idempotent no-op!
+            sc_log.write_text("", encoding="utf-8")
+            res2 = run_bash(textwrap.dedent(f"""\
+                export PATH="{bin_dir}:$PATH"
+                export GOTELEGRAM_DIR="{gt_dir}"
+                export GOTELEGRAM_CONFIG="{gt_cfg}"
+                export MET_SYSTEMD_DIR="{sdir}"
+                export WARP_SYSTEMD_DIR="{sdir}"
+                export MET_LOSS_LOG="{tmp}/loss.log"
+                export MET_CF_LOG="{tmp}/cf.log"
+                export GT_CONFIG_LOCK="{tmp}/users.lock"
+                source "{inst_funcs}"
+                auto_migrate_legacy_state
+            """))
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertEqual(sc_log.read_text(encoding="utf-8").strip(), "")
+
+    def test_warp_batch_probes_status_shortcircuit_stats_batch_users_and_sshd_cache(self):
+        import socket
+        import threading
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(32)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    c, _ = srv.accept()
+                    try:
+                        c.settimeout(1.0)
+                        c.recv(16)
+                        c.sendall(b"\x01")
+                    finally:
+                        c.close()
+                except OSError:
+                    continue
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                bin_dir = tmp / "bin"
+                bin_dir.mkdir()
+                real_py = subprocess.check_output(["which", "python3"], text=True).strip()
+                py_calls = tmp / "py.log"
+                (bin_dir / "python3").write_text(
+                    f'#!/usr/bin/env bash\necho "py" >> "{py_calls}"\nexec "{real_py}" "$@"\n',
+                    encoding="utf-8",
+                )
+                (bin_dir / "python3").chmod(0o755)
+                curl_calls = tmp / "curl.log"
+                (bin_dir / "curl").write_text(
+                    textwrap.dedent(f"""\
+                        #!/usr/bin/env bash
+                        echo "$*" >> "{curl_calls}"
+                        case "$*" in
+                            */v1/users)
+                                printf '{{"ok":true,"data":[{{"username":"u1","total_octets":10,"current_connections":1,"active_unique_ips":1,"recent_unique_ips":1}},{{"username":"u2","total_octets":20,"current_connections":2,"active_unique_ips":2,"recent_unique_ips":3}},{{"username":"u3","total_octets":30,"current_connections":0,"active_unique_ips":0,"recent_unique_ips":1}}]}}\\n'
+                                ;;
+                            *)
+                                exit 1
+                                ;;
+                        esac
+                    """),
+                    encoding="utf-8",
+                )
+                (bin_dir / "curl").chmod(0o755)
+                wg_calls = tmp / "wg.log"
+                (bin_dir / "wg").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{wg_calls}"\nexit 1\n', encoding="utf-8")
+                (bin_dir / "wg").chmod(0o755)
+                sshd_calls = tmp / "sshd.log"
+                (bin_dir / "sshd").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{sshd_calls}"\necho "port 2222"\n', encoding="utf-8")
+                (bin_dir / "sshd").chmod(0o755)
+
+                wmap = tmp / "wmap.txt"
+                wmap.write_text(f"proxy_for 1 127.0.0.1:{port};\nproxy_for 2 127.0.0.1:{port};\n", encoding="utf-8")
+                cfg = tmp / "config.json"
+                cfg.write_text('{"warp_egress":"off","warp_tier":""}', encoding="utf-8")
+
+                # 1) _warp_probe_tg 5 + warp_egress_coverage_json + warp_egress_status_json when iface down
+                res_w = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export GOTELEGRAM_CONFIG="{cfg}"
+                    export WARP_MAP_V4="{wmap}"
+                    export WARP_ME_PORT="{port}"
+                    export WARP_IFACE="gt_down_iface0"
+                    source "{ROOT / 'lib' / 'common.sh'}"
+                    source "{ROOT / 'lib' / 'warp_egress.sh'}"
+                    _warp_middle_proxy_on() {{ return 0; }}
+                    ip() {{ return 1; }}
+                    p=$(_warp_probe_tg 5 127.0.0.1 {port})
+                    c=$(warp_egress_coverage_json)
+                    sj=$(warp_egress_status_json)
+                    st=$(warp_egress_status)
+                    printf 'PROBE=%s\\nCOV=%s\\nSJ=%s\\nST=%s\\n' "$p" "$c" "$sj" "$(printf '%s' "$st" | tr '\\n' ';')"
+                """))
+                self.assertEqual(res_w.returncode, 0, res_w.stdout + res_w.stderr)
+                lines = dict(l.split("=", 1) for l in res_w.stdout.strip().splitlines())
+                p_parts = lines["PROBE"].split()
+                self.assertEqual(p_parts[0], "5")
+                self.assertEqual(p_parts[1], "5")
+                self.assertEqual(p_parts[5], "0")
+                cov = json.loads(lines["COV"])
+                self.assertEqual(cov["probe_alive"], 1)
+                self.assertEqual(cov["probe_total"], 1)
+                sj = json.loads(lines["SJ"])
+                self.assertEqual(sj["iface"], "down")
+                self.assertEqual(sj["routing"], "off")
+                self.assertEqual(sj["handshake"], -1)
+                # 1 python3 call for _warp_probe_tg + 1 python3 call for warp_egress_coverage_json = 2 total (was 6+)
+                self.assertEqual(len(py_calls.read_text(encoding="utf-8").splitlines()), 2)
+                # 0 curl and 0 wg calls when gtwarp is down!
+                self.assertFalse(curl_calls.exists())
+                self.assertFalse(wg_calls.exists())
+
+                # 2) stats_collect_users batch /v1/users:
+                #    Minute 1 returns valid empty {"ok":true,"data":[]} -> must NOT poison _STATS_USERS_BATCH_UNSUPPORTED!
+                #    Minute 2 returns populated batch data -> still uses 1 curl call (total 2 curl calls across 2 minutes, not 1+3=4).
+                toml = tmp / "telemt.toml"
+                toml.write_text('[access.users]\nu1 = "' + "a" * 32 + '"\nu2 = "' + "b" * 32 + '"\nu3 = "' + "c" * 32 + '"\n', encoding="utf-8")
+                uhist = tmp / "uhist.csv"
+                empty_flag = tmp / "return_empty_batch"
+                empty_flag.write_text("1", encoding="utf-8")
+                (bin_dir / "curl").write_text(
+                    textwrap.dedent(f"""\
+                        #!/usr/bin/env bash
+                        echo "$*" >> "{curl_calls}"
+                        case "$*" in
+                            */v1/users)
+                                if [ -f "{empty_flag}" ]; then
+                                    rm -f "{empty_flag}"
+                                    printf '{{"ok":true,"data":[]}}\\n'
+                                else
+                                    printf '{{"ok":true,"data":[{{"username":"u1","total_octets":10,"current_connections":1,"active_unique_ips":1,"recent_unique_ips":1}},{{"username":"u2","total_octets":20,"current_connections":2,"active_unique_ips":2,"recent_unique_ips":3}},{{"username":"u3","total_octets":30,"current_connections":0,"active_unique_ips":0,"recent_unique_ips":1}}]}}\\n'
+                                fi
+                                ;;
+                            *)
+                                exit 1
+                                ;;
+                        esac
+                    """),
+                    encoding="utf-8",
+                )
+                (bin_dir / "curl").chmod(0o755)
+                res_s = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export STATS_DIR="{tmp}"
+                    export USER_HISTORY_FILE="{uhist}"
+                    export USER_STATS_COLLECT_STAMP="{tmp}/ustamp"
+                    export TELEMT_CONFIG_FILE="{toml}"
+                    export STATS_CLEANUP_STAMP="{tmp}/cstamp"
+                    echo 1800000000 > "{tmp}/cstamp"
+                    source "{ROOT / 'lib' / 'stats.sh'}"
+                    stats_collect_users 1800000010
+                    stats_collect_users 1800000070
+                    echo "UNSUP=${{_STATS_USERS_BATCH_UNSUPPORTED:-0}}"
+                """))
+                self.assertEqual(res_s.returncode, 0, res_s.stdout + res_s.stderr)
+                self.assertIn("UNSUP=0", res_s.stdout)
+                self.assertEqual(len(curl_calls.read_text(encoding="utf-8").splitlines()), 2)
+                u_rows = uhist.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(u_rows), 4, u_rows)  # header + 3 users from minute 2
+                self.assertIn("1800000060,u2,20,2,2,3", u_rows)
+
+                # 3) edgeips_ssh_guard caches sshd -T across ticks and invalidates on sshd_config change
+                sshd_cfg = tmp / "sshd_config"
+                sshd_cfg.write_text("Port 2222\n", encoding="utf-8")
+                res_e = run_bash(textwrap.dedent(f"""\
+                    export PATH="{bin_dir}:$PATH"
+                    export EDGEIPS_STATE_DIR="{tmp}"
+                    export EDGEIPS_SSH_STAMP="{tmp}/ssh.stamp"
+                    export EDGEIPS_SSHD_CONFIG="{sshd_cfg}"
+                    export EDGEIPS_SSHD_CONFIG_DIR="{tmp}/sshd_d"
+                    export EDGEIPS_SSH_INTERVAL=5
+                    source "{ROOT / 'lib' / 'edgeips.sh'}"
+                    ss() {{ echo "0 128 0.0.0.0:2222 0.0.0.0:*"; }}
+                    edgeips_list() {{ echo "203.0.113.10"; }}
+                    edgeips_ssh_configured() {{ echo "203.0.113.10"; }}
+                    edgeips_ssh_guard 0 1000
+                    edgeips_ssh_guard 0 1010
+                    edgeips_ssh_guard 0 1020
+                    echo "COUNT1=$(wc -l < "{sshd_calls}" | tr -d ' ')"
+                    echo "# touched" >> "{sshd_cfg}"
+                    edgeips_ssh_guard 0 1030
+                    echo "COUNT2=$(wc -l < "{sshd_calls}" | tr -d ' ')"
+                """))
+                self.assertEqual(res_e.returncode, 0, res_e.stdout + res_e.stderr)
+                self.assertIn("COUNT1=1", res_e.stdout)
+                self.assertIn("COUNT2=2", res_e.stdout)
+        finally:
+            stop.set()
+            srv.close()
+            th.join(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()
