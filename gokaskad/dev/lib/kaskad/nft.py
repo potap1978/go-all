@@ -748,6 +748,10 @@ def apply(st, runner, write_file=True, later=None, check_v6=False):
     ctx = {"runner": runner, "live6": live6}  # one set of gateway elements + live6 for script, check and file
     script = render_update(st, live, ctx, live6=live6)
     ok, err = check(script, runner)
+    if not ok and "reject with icmpv6 type admin-prohibited" in script:
+        ctx["no_ip6_reject"] = True
+        script = render_update(st, live, ctx, live6=live6)
+        ok, err = check(script, runner)
     recreated = False
     # recreate only if nothing foreign would be lost: no gw_* objects, or the gateway section is active
     # (then render_full carries the whole gateway part); kaskad_fwd6 is standalone and carries no gw_* objects
@@ -758,10 +762,23 @@ def apply(st, runner, write_file=True, later=None, check_v6=False):
                           counters6=(live6 or {}).get("counters"))
         if check(full, runner)[0]:
             script, ok, recreated = full, True, True
+        elif not ctx.get("no_ip6_reject") and "reject with icmpv6 type admin-prohibited" in full:
+            ctx["no_ip6_reject"] = True
+            full = _full_text(st, fwds, live.get("counters"), dict(ctx, live=live),
+                              counters6=(live6 or {}).get("counters"))
+            if check(full, runner)[0]:
+                script, ok, recreated = full, True, True
     if not ok:
         raise KaskadError(tr("nft.check_rejected", error=_short(err)),
                           data={"stage": "check", "detail": _short(err)})
     res = runner.run([NFT, "-f", STDIN], input=script)
+    if not res.ok and not ctx.get("no_ip6_reject") and "reject with icmpv6 type admin-prohibited" in script:
+        ctx["no_ip6_reject"] = True
+        script = (_full_text(st, fwds, live.get("counters"), dict(ctx, live=live),
+                             counters6=(live6 or {}).get("counters"))
+                  if recreated else render_update(st, live, ctx, live6=live6))
+        if check(script, runner)[0]:
+            res = runner.run([NFT, "-f", STDIN], input=script)
     if not res.ok:
         err = _err_text(res)
         raise KaskadError(tr("nft.apply_failed", error=_short(err)), data={"stage": "apply", "detail": _short(err)})

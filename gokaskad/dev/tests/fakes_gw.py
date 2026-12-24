@@ -93,7 +93,7 @@ def strip_awg_keepalive(cfg):
     return n
 
 
-_OUT_MSS_RE = re.compile(r'(\\?)"tcpMaxSeg\1": 1360\b')
+_OUT_MSS_RE = re.compile(r'(\\?)"tcpMaxSeg\1": (?:1000|1360)\b')
 
 
 def unstage_outbound_mss(cfg):

@@ -97,7 +97,8 @@ def _socks_bound(leg, port, host, domain):
         return False
     active = [o for o in cfg.get("outbounds", []) if o.get("tag") == leg["tag"]]
     if (len(active) != 1 or active[0].get("protocol") != "vless"
-            or active[0].get("settings") != leg["outbound"]["settings"]
+            or xray.adapt_outbound(active[0], flat=False).get("settings")
+            != xray.adapt_outbound(leg["outbound"], flat=False).get("settings")
             or (domain and not flow.pilot_tls_ok(active[0], host, domain))
             or (not domain and (active[0].get("streamSettings") or {}).get("security") != "reality")):
         return False

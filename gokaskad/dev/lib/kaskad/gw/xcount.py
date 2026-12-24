@@ -153,6 +153,8 @@ def vision(ob):
     if isinstance(so, dict) and so.get("mark"):
         return False
     s = ob.get("settings")
+    if isinstance(s, dict) and str(s.get("flow") or "").startswith(VISION):
+        return True
     vnext = s.get("vnext") if isinstance(s, dict) else None
     for vn in vnext if isinstance(vnext, list) else []:
         users = vn.get("users") if isinstance(vn, dict) else None

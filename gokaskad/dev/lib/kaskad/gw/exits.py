@@ -128,7 +128,7 @@ PROBE_TIMEOUT = 4                   # s: one wait for the connections of every l
 PROBE_TARGETS = (("1.1.1.1", 80), ("104.16.123.96", 443), ("140.82.121.3", 443))
 PROBE_STAGGER = 1.0                 # s: the next target of a leg only when the earlier ones have not answered (Н3)
 SO_MARK = getattr(socket, "SO_MARK", 36)          # Linux: the route mark of a socket (root)
-OUTBOUND_MSS = 1360                 # tcpMaxSeg of Xray TCP exits: fits 1280 B inner AWG + TLS/Vision in 1 segment (<=1420 B outer IPv6)
+OUTBOUND_MSS = 1000                 # tcpMaxSeg of Xray TCP exits (matches EGRESS_MSS=1000: splits ~1.8 KB PQ TLS/Reality ClientHello on low-MTU paths)
 METRICS_ADDR = "127.0.0.1:10852"    # metrics listener of kaskad-gw-xray (observatory in /debug/vars)
 HEAL_RETRY = 60                     # ``--egress-awg-heal`` that did not help: again in a minute (one that did — at once)
 BACKSTOP_METRIC = 1000              # ``unreachable default metric 1000`` in table 256+N (egress_awg_route_leg)
@@ -398,8 +398,9 @@ def tag(eid, role="abroad"):
 
 
 def outbound_server(ob):
-    """(host, port) of the server of an xray outbound: ``settings.vnext[0]`` (vless, vmess), ``settings.servers[0]``
-    (trojan, shadowsocks), ``settings.address``/``port`` (hysteria) — (None, None) when there is none."""
+    """(host, port) of the server of an xray outbound: ``settings.vnext[0]`` (vless, vmess < 26.12),
+    ``settings.servers[0]`` (trojan, shadowsocks, socks, http < 26.12), or flat ``settings.address``/``port``
+    (hysteria, and all outbound protocols on Xray >= 26.12) — (None, None) when there is none."""
     s = (ob or {}).get("settings") if isinstance(ob, dict) else None
     if not isinstance(s, dict):
         return None, None

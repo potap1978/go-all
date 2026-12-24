@@ -572,6 +572,53 @@ def xray_dns_allow(uid, dns_ip, st):
             % (uid, dns_ip, dnsd.PORT, dnsd.PORT_RU)]
 
 
+def xray_dns_ready(runner, st=None):
+    """True when the live ``gw_out`` chain does not block ``kaskad-xray`` traffic to local gateway dnsmasq ports
+    (``10.77.0.1:{5354, 5394}``) via a pre-3.5 ``xray_fence`` rule lacking ``xray_dns_allow`` above it."""
+    uid = xray_uid()
+    if uid is None:
+        return True
+    items, why = _chain_items(runner, "gw_out")
+    if items is None:
+        return "No such file" in str(why or "")
+    from . import dns as dnsd
+    dns_ip = addr.dns_ip(st)
+    want_ports = {dnsd.PORT, dnsd.PORT_RU}
+    daddr_left = {"payload": {"protocol": "ip", "field": "daddr"}}
+    for it in items:
+        r = it.get("rule") if isinstance(it, dict) else None
+        if not isinstance(r, dict) or r.get("chain") != "gw_out":
+            continue
+        expr = r.get("expr") or []
+        if not expr or not isinstance(expr[-1], dict):
+            continue
+        ms = [e["match"] for e in expr if isinstance(e, dict) and isinstance(e.get("match"), dict)]
+        if not any(m.get("left") == {"meta": {"key": "skuid"}} and m.get("op", "==") == "=="
+                   and str(m.get("right")) == str(uid) for m in ms):
+            continue
+        if "accept" in expr[-1]:
+            ip_ok = any(m.get("left") == daddr_left and m.get("op", "==") == "=="
+                        and str(m.get("right")) == dns_ip for m in ms)
+            ports = set()
+            for m in ms:
+                pl = (m.get("left") or {}).get("payload") if isinstance(m.get("left"), dict) else None
+                if isinstance(pl, dict) and pl.get("field") == "dport" and m.get("op", "==") == "==":
+                    right = m.get("right")
+                    vals = right.get("set") if isinstance(right, dict) else [right]
+                    for v in vals or ():
+                        if isinstance(v, int) and not isinstance(v, bool):
+                            ports.add(v)
+                        elif isinstance(v, str) and v.isdigit():
+                            ports.add(int(v))
+            if ip_ok and want_ports <= ports:
+                return True
+        if "drop" in expr[-1]:
+            if any(m.get("left") == daddr_left and m.get("op", "==") == "=="
+                   and m.get("right") == "@gw_nets" for m in ms):
+                return False
+    return True
+
+
 def xray_fence(uid, keep=()):
     """U-1 (HUNT-security 2026-11-15, gw_out): the sockets of xray's user never open the devices' networks (gw_nets) nor
     the private ranges (gw_priv) — but DNS (port 53: a resolver of the hoster in its LAN, the gateway's own 10.77.0.1)
@@ -1358,17 +1405,19 @@ def ipsec_on(st):
     return any(k in IPSEC_KINDS for k in model.enabled_kinds(st))
 
 
-def rules6(st, names=None):
+def rules6(st, names=None, reject=True):
     """gw_fwd6: no IPv6 of the clients is forwarded when V6T is off — fast ICMPv6 ``admin-prohibited`` reject per
     interface pattern (and for IPsec while IKEv2 is on) so dual-stack clients fail over immediately to IPv4 instead of
-    stalling on silent SYN/QUIC retransmits. While V6T is on (``v6net.on``), ``v6net.fwd_head`` handles valid client
-    traffic above and these tail rules stay ``drop`` for spoofed packets."""
+    stalling on silent SYN/QUIC retransmits (falling back to ``drop`` on stripped kernels lacking ``nft_reject_ipv6``).
+    While V6T is on (``v6net.on``), ``v6net.fwd_head`` handles valid client traffic above and these tail rules stay
+    ``drop`` for spoofed packets."""
     names = ifaces(st) if names is None else names
     on6 = v6net.on(st)
-    verdict = "drop" if on6 else FWD6_REJECT
+    use_drop = on6 or not reject
+    verdict = "drop" if use_drop else FWD6_REJECT
     out = ['iifname "%s" %s' % (n, verdict) for n in names]
     if ipsec_on(st):
-        out.append(IPSEC6_DROP if on6 else IPSEC6_REJECT)
+        out.append(IPSEC6_DROP if use_drop else IPSEC6_REJECT)
     return out
 
 
@@ -1842,7 +1891,7 @@ def _refill(st, elems, ruonly=None):
     return out
 
 
-def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=None):
+def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=None, reject6=True):
     """Script lines that bring the live gateway part to ``st`` in the same transaction as the forwards:
     objects created if missing, chains flushed and refilled, gw_nets, gw_priv, gw_live, gw_route and gw_rd
     refilled (atomic for packets), the ip6 table refilled in place. The networks of Russia (gw_ru, gw_ru_ver) are
@@ -1917,7 +1966,7 @@ def update_lines(st, live, p=None, pre6_live=False, cap6_live=False, v6_live=Non
             "add chain %s %s { %s }" % (TABLE6, CHAIN6_OUT, HOOK6_OUT),
             "flush chain %s %s" % (TABLE6, CHAIN6), "flush chain %s %s" % (TABLE6, CHAIN6_OUT)]
     out.extend(v6net.ip6_head(st, p, v6_live))         # V6T: its sets before the rules (migrates old concat gw_ru6)
-    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6, r) for r in v6net.fwd_head(st, p) + rules6(st))
+    out.extend("add rule %s %s %s" % (TABLE6, CHAIN6, r) for r in v6net.fwd_head(st, p) + rules6(st, reject=reject6))
     out.extend("add rule %s %s %s" % (TABLE6, CHAIN6_OUT, r)
                for r in rules6_out(_uid(p), st, p.get("xkeep6")) + v6net.out_tail(st, p))
     pre = pre6_rules(st)
@@ -2213,14 +2262,17 @@ class _Section(object):
         if ipv6_off():                     # ranges of gw_ru are loaded apart (rules.apply), not in this file
             return ""
         pl = plan(st, ctx=ctx)
-        return _table6_text(TABLE6_NAME, rules6(st), rules6_out(_uid(pl), st, pl.get("xkeep6")), pre6_rules(st),
-                            cap6_rules(st), v6net.table6(st, plan(st, ctx=ctx)))
+        rej = not bool((ctx or {}).get("no_ip6_reject"))
+        return _table6_text(TABLE6_NAME, rules6(st, reject=rej), rules6_out(_uid(pl), st, pl.get("xkeep6")),
+                            pre6_rules(st), cap6_rules(st), v6net.table6(st, plan(st, ctx=ctx)))
 
     def update_lines(self, st, live, ctx=None):
+        rej = not bool((ctx or {}).get("no_ip6_reject"))
         return update_lines(st, live, plan(st, ctx=ctx), pre6_live=False if ipv6_off() or pre6_rules(st)
                             else _pre6_live(ctx),
                             cap6_live=False if ipv6_off() or cap6_rules(st) else _cap6_live(ctx),
-                            v6_live=None if ipv6_off() else v6net.live_state(st, live, ctx))
+                            v6_live=None if ipv6_off() else v6net.live_state(st, live, ctx),
+                            reject6=rej)
 
     def verify(self, st, live, ctx=None):
         return verify(st, live, ctx=ctx)
@@ -2749,9 +2801,15 @@ def apply_ip6(runner, st):
     if ipv6_off():
         return
     p = plan(st, runner, ports=False) if v6net.on(st) else None
-    res = runner.run([nft.NFT, "-f", nft.STDIN], input=_table6_text(TABLE6_NAME, rules6(st), rules6_out(xray_uid(), st),
-                                                                    pre6_rules(st), cap6_rules(st),
-                                                                    v6net.table6(st, p, runner)))
+    t6 = v6net.table6(st, p, runner)
+    out6 = rules6_out(xray_uid(), st)
+    pre6 = pre6_rules(st)
+    cap6 = cap6_rules(st)
+    txt = _table6_text(TABLE6_NAME, rules6(st), out6, pre6, cap6, t6)
+    res = runner.run([nft.NFT, "-f", nft.STDIN], input=txt)
+    if not res.ok and FWD6_REJECT in txt:
+        res = runner.run([nft.NFT, "-f", nft.STDIN], input=_table6_text(
+            TABLE6_NAME, rules6(st, reject=False), out6, pre6, cap6, t6))
     if not res.ok:
         raise KaskadError(tr("gw_net.err.ip6_apply", error=(res.err or res.out).strip()[:300]))
 
@@ -2789,7 +2847,12 @@ def probe(runner, st=None):
                                      pre6=pre6,
                                      cap6=['iifname "lo" return', 'iifname != "kgw-prob*" ip6 saddr != fd00::/48 return']
                                      + list(CAP6_ALLOW) + ["drop"])            # V0: the constructs of gw_cap6
-    return nft.check(text, runner)
+    ok, err = nft.check(text, runner)
+    if not ok and not ipv6_off() and FWD6_REJECT in text:
+        ok2, _ = nft.check(text.replace(FWD6_REJECT, "drop"), runner)
+        if ok2:
+            return True, ""
+    return ok, err
 
 
 # ── the address clients connect to (Endpoint of WireGuard/AmneziaWG, server of PPP/IKEv2/...) ──

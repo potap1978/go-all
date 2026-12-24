@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11 и 3.5)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5 и 3.5.1)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.1 — совместимость с Xray 26.12.22+ и стабильность выходов VLESS**
+
+- Ядро Xray обновляется до 26.12.22+ и откатывается на 26.11.9 и 26.3.27 с перестройкой конфигов шлюза и бота между плоскими `settings` (`multiplex`) и прежними `vnext`/`servers` (`mux`), а также с точным чтением `xray api bi`.
+- На выходах Xray восстановлен MSS 1000 для низкого MTU на маршрутах к нодам: рукопожатия TLS 1.3 и Reality не зависают после обновления.
+- При обновлении таблица шлюза применяется до перезапуска сборщика, с откатом на `drop` без модуля `nft_reject_ipv6`, проверкой допуска DNS в `gw_out`, дочитыванием TCP-ответов DNS и сбросом кэша `gw-all` при перезапуске Xray.
+
+*In English.* **3.5.1 — Xray 26.12.22+ compatibility and VLESS exit stability**
+
+- Xray core upgrades to 26.12.22+ and rolls back to 26.11.9 or 26.3.27, adapting gateway and bot configs between flat `settings` (`multiplex`) and legacy `vnext`/`servers` (`mux`) and parsing `xray api bi` table output accurately.
+- Xray exits restore MSS 1000 for low-MTU server paths so TLS 1.3 and Reality handshakes do not stall after updating.
+- Updates apply gateway firewall rules before restarting the collector, fall back to `drop` without `nft_reject_ipv6`, verify local DNS access in `gw_out`, preserve half-closed TCP DNS replies, and clear cached `gw-all` overrides on Xray restart.
 
 **3.5 — маршрутизация и каскад VLESS, живая скорость на схеме и правила для торрентов**
 
@@ -3667,6 +3679,30 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.1 на 3.5** — сохраните копию настроек. Если ядро Xray обновлено до 26.12.22+, перед откатом К3 верните ядро Xray на 26.11.9 или 26.3.27 в разделе «Ядро Xray». Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
+  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  bash installer-3.5.sh
+```
+
+**Откат с 3.5.1 на 3.5** — сохраните копию настроек. Если ядро Xray обновлено до 26.12.22+, перед откатом К3 верните ядро Xray на 26.11.9 или 26.3.27 в разделе «Ядро Xray». Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
+  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  bash installer-3.5.sh
+```
+
+**Откат с 3.5.1 на 3.5** — сохраните копию настроек. Если ядро Xray обновлено до 26.12.22+, перед откатом К3 верните ядро Xray на 26.11.9 или 26.3.27 в разделе «Ядро Xray». Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
+  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  bash installer-3.5.sh
+```
+
 **Откат с 3.5 на 3.4.11** — сохраните копию настроек. В 3.4.11 вернутся прежние параметры буферов и маршрутизации DNS на входах Xray, обновление скоростей на схеме и прежнее отображение фильтра торрентов в правилах. Формат сохранённых настроек совместим.
 
 ```bash
@@ -4041,6 +4077,22 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
+
+
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
+  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  bash installer-3.5.sh
+```
+
+*In English.* **Rolling back from 3.5.1 to 3.5** — back up your settings. If Xray core was updated to 26.12.22+, roll Xray core back to 26.11.9 or 26.3.27 in Xray Core before rolling back K3. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
+  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  bash installer-3.5.sh
+```
 
 *In English.* **Rolling back from 3.5 to 3.4.11** — back up your settings. Version 3.4.11 restores the previous Xray inbound DNS and buffer settings, diagram speed updates and torrent filter display in routing rules. Saved settings remain compatible.
 

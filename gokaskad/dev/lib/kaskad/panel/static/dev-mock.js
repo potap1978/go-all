@@ -262,7 +262,7 @@
   var db;
   function freshDb() {
     var d = {
-      gen: 1, seq: 100, version: "3.5",
+      gen: 1, seq: 100, version: "3.5.1",
       gw: { enabled: !EMPTY && !GW_OFF && !LEGACY, host: EMPTY || Q.get("host") === "none" ? "" : SRV, host_auto: true, net: { base: "10.77.0.0/16", dns: "10.77.0.1" }, route: { via: "pool", fail: "direct" } },   // как на сервере владельца O: пул, при отказе — напрямую
       inbounds: {}, users: [], devices: [], forwards: [], exits: [], events: [], subs: [], subNext: 1, snapshot: false,
       // как kaskad.rules.ops.status(): devices, users, ru_direct, default_applied досчитывает GET /api/rules

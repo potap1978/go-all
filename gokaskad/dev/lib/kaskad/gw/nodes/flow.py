@@ -398,8 +398,14 @@ def pilot_tls_ok(outbound, host, domain):
         return False
     stream = outbound.get("streamSettings") or {}
     tls = stream.get("tlsSettings") or {}
-    servers = (outbound.get("settings") or {}).get("vnext") or []
-    return (len(servers) == 1 and servers[0].get("address") in (host, domain) and servers[0].get("port") == 443
+    settings = outbound.get("settings") if isinstance(outbound.get("settings"), dict) else {}
+    if "vnext" in settings:
+        servers = settings.get("vnext") or []
+        ep_ok = len(servers) == 1 and isinstance(servers[0], dict) \
+            and servers[0].get("address") in (host, domain) and servers[0].get("port") == 443
+    else:
+        ep_ok = settings.get("address") in (host, domain) and settings.get("port") == 443
+    return (ep_ok
             and stream.get("network") in ("tcp", "raw") and stream.get("security") == "tls"
             and tls.get("serverName") == domain and tls.get("allowInsecure", False) is False
             and tls.get("verifyPeerCertByName", domain) == domain and not tls.get("pinnedPeerCertSha256"))

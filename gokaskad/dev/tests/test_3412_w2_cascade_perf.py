@@ -26,12 +26,10 @@ from tests.gwcase import GwCase
 
 class OutboundMss1360Test(GwCase):
 
-    def test_outbound_mss_1360_across_xray_tcp_exits_and_single_segment_fit(self):
-        self.assertEqual(exits.OUTBOUND_MSS, 1360)
-        # 1360 MSS -> <= 1400 B outer IPv4 / <= 1420 B outer IPv6, and >= 1348 B payload after 12 B TCP timestamps
-        # (> 1280 B inner AWG MTU + ~32 B TLS/Vision framing).
-        self.assertLessEqual(exits.OUTBOUND_MSS + 20 + 40, 1420)
-        self.assertGreaterEqual(exits.OUTBOUND_MSS - 12, 1280 + 36)
+    def test_outbound_mss_1000_across_xray_tcp_exits_for_low_mtu_pq_tls_handshake(self):
+        # 3.5.1 P0 fix: OUTBOUND_MSS restored to 1000 (matching EGRESS_MSS=1000 and 19cbbcd6) so ~1.8 KB PQ
+        # X25519MLKEM768 TLS 1.3 / Reality ClientHellos segment cleanly on low-MTU / GRE / TSPU RU VPS paths.
+        self.assertEqual(exits.OUTBOUND_MSS, 1000)
 
         self.scenario(save=True)
         write_pool([
@@ -46,13 +44,13 @@ class OutboundMss1360Test(GwCase):
         by_proto = dict((e.get("proto") or e.get("kind"), e) for e in pool)
         for proto in ("vless", "trojan", "socks5", "http"):
             so = by_proto[proto]["outbound"]["streamSettings"]["sockopt"]
-            self.assertEqual(so.get("tcpMaxSeg"), 1360, proto)
+            self.assertEqual(so.get("tcpMaxSeg"), 1000, proto)
         # Hysteria2 is UDP/QUIC (no tcpMaxSeg); AWG freedom leg keeps its own leg_mtu MSS
         hy2_so = (by_proto["hysteria2"]["outbound"].get("streamSettings") or {}).get("sockopt") or {}
         self.assertNotIn("tcpMaxSeg", hy2_so)
         self.assertEqual(by_proto["awg"]["outbound"]["streamSettings"]["sockopt"]["tcpMaxSeg"], 1160)
         self.assertEqual(proxy_exit.outbound("socks5://u:p@198.51.100.23:1080", "gx-s", exits.OUTBOUND_MSS)
-                         ["streamSettings"]["sockopt"]["tcpMaxSeg"], 1360)
+                         ["streamSettings"]["sockopt"]["tcpMaxSeg"], 1000)
 
 
 class GwAllHysteresisAndSaturationTest(unittest.TestCase):
