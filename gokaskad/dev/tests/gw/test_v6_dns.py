@@ -96,9 +96,11 @@ class OnTest(Case):
             self.assertIn("\nport=%d\n" % port, text)
             self.assertIn("\nlisten-address=10.77.0.1\n", text)
             self.assertIn("\nbind-interfaces\n", text)
-        self.assertEqual([ln for ln in pool6.splitlines() if ln.startswith("server=")], ["server=127.0.0.1#10853"])
+        self.assertEqual([ln for ln in pool6.splitlines() if ln.startswith("server=")],
+                         ["server=127.0.0.1#10853", "server=127.0.0.1#10855"])
         self.assertIn("\nstrict-order\n", direct6)
-        self.assertEqual([ln for ln in direct6.splitlines() if ln.startswith("server=")][:1], ["server=127.0.0.1#10853"])
+        self.assertEqual([ln for ln in direct6.splitlines() if ln.startswith("server=")][:2],
+                         ["server=127.0.0.1#10853", "server=127.0.0.1#10855"])
         self.assertTrue(dns.active6(self.w.runner))
         for u, conf, pid in ((dns.UNIT6, V6_CONFS[0], dns.PID_FILE6), (dns.UNIT_DIRECT6, V6_CONFS[1], dns.PID_FILE_DIRECT6)):
             unit = self.read("/etc/systemd/system/" + u)

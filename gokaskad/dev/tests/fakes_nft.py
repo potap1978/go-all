@@ -321,9 +321,15 @@ _GW_RULES = [
                  _m(_DADDR, "@" + g[2], "!="), {"snat": {"addr": g[3]}}], [g[0], g[2]])),
     (r'^iifname "([\w*.-]+)" drop$',
      lambda g: ([_m({"meta": {"key": "iifname"}}, g[0]), {"drop": None}], [])),
+    (r'^iifname "([\w*.-]+)" reject with icmpv6 type admin-prohibited$',
+     lambda g: ([_m({"meta": {"key": "iifname"}}, g[0]),
+                 {"reject": {"type": "icmpv6", "expr": "admin-prohibited"}}], [])),
     # F8 (3.3.7.15): gw_fwd6 — IPv6 out of IPsec (IKEv2) is not forwarded
     (r"^meta ipsec exists drop$",
      lambda g: ([_m({"meta": {"key": "ipsec"}}, True), {"drop": None}], [])),
+    (r"^meta ipsec exists reject with icmpv6 type admin-prohibited$",
+     lambda g: ([_m({"meta": {"key": "ipsec"}}, True),
+                 {"reject": {"type": "icmpv6", "expr": "admin-prohibited"}}], [])),
     # V0 (SPEC-V6T §7.1, net.cap6_rules): gw_cap6 — the IPv6 of the capture reaches only ping, PMTU, NDP and DNS of
     # the node; «not of the capture» — the interfaces of OpenConnect and the prefix (any number of them)
     (r'^((?:iifname != "[\w*.-]+" )*)((?:ip6 saddr != [0-9a-f:]+/\d+ ?)+) return$',
@@ -384,6 +390,10 @@ _GW_RULES = [
      lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_DADDR, {"prefix": {"addr": g[1], "len": int(g[2])}}),
                  _m({"ct": {"key": "direction"}}, "original"), _m(_L4, {"set": ["tcp", "udp"]}),
                  _m({"payload": {"protocol": "th", "field": "dport"}}, _port(g[3]), "!="), {"drop": None}], [])),
+    (r"^meta skuid (\d+) ip daddr %s meta l4proto \{ tcp, udp \} th dport \{ (\d+(?:, \d+)*) \} accept$" % _IP,
+     lambda g: ([_m({"meta": {"key": "skuid"}}, int(g[0])), _m(_DADDR, g[1]), _m(_L4, {"set": ["tcp", "udp"]}),
+                 _m({"payload": {"protocol": "th", "field": "dport"}}, {"set": [_port(x) for x in g[2].split(", ")]}),
+                 {"accept": None}], [])),
     # U-1 (HUNT-security 2026-11-15, net.xray_fence): xray's sockets — nor the devices' networks, nor private ranges
     (r"^meta skuid (\d+) ip daddr @(\w+) ((?:ip daddr != %s/\d+ )?)((?:ip daddr != \{ [\d., ]+ \} )?)"
      r"ct direction original meta l4proto \{ tcp, udp \} th dport != (\d+) drop$" % _IP,

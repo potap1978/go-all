@@ -147,8 +147,8 @@ delete table ip6 kaskad6
 table ip6 kaskad6 {
 	chain gw_fwd6 {
 		type filter hook forward priority -4; policy accept;
-		iifname "kgw-wg" drop
-		iifname "kgw-awg2" drop
+		iifname "kgw-wg" reject with icmpv6 type admin-prohibited
+		iifname "kgw-awg2" reject with icmpv6 type admin-prohibited
 	}
 	chain gw_out6 {
 		type filter hook output priority -4; policy accept;

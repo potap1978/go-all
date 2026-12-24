@@ -35,7 +35,7 @@ CHAIN_PRIO4 = "gw_prio"
 CHAIN_PRIO6 = "gw_prio6"
 
 BUILTIN_IDS = ("ads", "torrent", "force", "ru")
-CORE_BUILTIN_IDS = ("ads", "force", "ru")
+CORE_BUILTIN_IDS = ("ads", "torrent", "force", "ru")
 MAX_PRIORITY_RULES = 64
 MAX_RULE_NAME = 80
 
@@ -126,6 +126,30 @@ def is_schedule_active(sched, now_dt=None, at_time=None):
         return wday in days_set and (s_m <= cur_m < e_m)
     prev_wday = (wday - 2) % 7 + 1
     return (cur_m >= s_m and wday in days_set) or (cur_m < e_m and prev_wday in days_set)
+
+
+def is_builtin_active(st, rid, now_dt=None):
+    """True when built-in ``rid`` (``'ads'`` or ``'torrent'``) is enabled in ``gateway.rules`` and currently inside its
+    optional schedule window in ``gateway.rules_priority``."""
+    rc_fn = getattr(model, "rules_conf", None)
+    if not callable(rc_fn):
+        return False
+    rconf = rc_fn(st)
+    if rid == "ads" and not rconf["block_ads"]:
+        return False
+    if rid == "torrent" and not rconf["block_torrent"]:
+        return False
+    raw = _gw(st).get(PRIORITY_KEY)
+    items = raw.get("items") if isinstance(raw, dict) else None
+    if isinstance(items, list):
+        for it in items:
+            if isinstance(it, dict) and it.get("id") == rid:
+                try:
+                    sched = validate_schedule(it.get("schedule"))
+                except KaskadError:
+                    sched = None
+                return bool(is_schedule_active(sched, now_dt=now_dt))
+    return True
 
 
 def schedule_sig_path():
@@ -268,6 +292,9 @@ def doh_status(st, v=None):
         **vpn_dns.status(st),
         "dns_filter": {
             "block_ads": bool(rconf["block_ads"]),
+            "ads_effective": bool(is_builtin_active(st, "ads")),
+            "block_torrent": bool(rconf["block_torrent"]),
+            "torrent_effective": bool(rapply.torrent_on(st)),
             "code": "BLOCK_ADS",
             "excluded": list(lists.BLOCK_ADS_EXCLUDE),
             "blocked_domains_count": ads_count,
@@ -297,7 +324,7 @@ def mutate_doh(st, block_public=None, server_enabled=None):
 
 def _default_builtin_items(st):
     rconf = model.rules_conf(st)
-    items = [
+    return [
         {
             "id": "ads",
             "builtin": True,
@@ -307,18 +334,15 @@ def _default_builtin_items(st):
             "action": "block",
             "who": "all",
         },
-    ]
-    if rconf["block_torrent"]:
-        items.append({
+        {
             "id": "torrent",
             "builtin": True,
             "name": "",
-            "enabled": True,
+            "enabled": bool(rconf["block_torrent"]),
             "source": "builtin:torrent",
             "action": "block",
             "who": "all",
-        })
-    items.extend([
+        },
         {
             "id": "force",
             "builtin": True,
@@ -337,7 +361,70 @@ def _default_builtin_items(st):
             "action": "direct",
             "who": "all",
         },
-    ])
+    ]
+
+
+def is_global_block_item(it):
+    """True for a leading-compatible global block rule (``action == 'block'`` for ``who == 'all'``)."""
+    return bool(isinstance(it, dict) and it.get("action") == "block" and (it.get("who") or "all") == "all")
+
+
+def leading_block_end(items):
+    """Index right after the leading global-block prefix of ``items``."""
+    for idx, it in enumerate(items):
+        if not is_global_block_item(it):
+            return idx
+    return len(items)
+
+
+def builtin_slot(items, rid, enabled=True):
+    """Canonical insertion index for built-in ``rid`` inside ``items``."""
+    ids = [x["id"] for x in items]
+    if rid == "ads":
+        return 0
+    if rid == "torrent":
+        if enabled:
+            end = leading_block_end(items)
+            if "ads" in ids[:end]:
+                return ids.index("ads") + 1
+            return end
+        bound = min([ids.index(k) for k in ("force", "ru") if k in ids] or [len(ids)])
+        if "ads" in ids[:bound]:
+            return ids.index("ads") + 1
+        return bound
+    if rid == "force" and "ru" in ids:
+        return ids.index("ru")
+    return len(ids)
+
+
+def torrent_order_valid(items):
+    """Validate that built-in ``torrent`` never sits below ``force``/``ru`` (and, while enabled, never sits below any
+    non-global-block rule, matching global BitTorrent protocol/DPI enforcement)."""
+    t_idx = next((i for i, x in enumerate(items) if isinstance(x, dict) and x.get("id") == "torrent"), None)
+    if t_idx is None:
+        return True
+    tor = items[t_idx]
+    tor_en = bool(tor.get("enabled"))
+    for prev in items[:t_idx]:
+        if not isinstance(prev, dict):
+            continue
+        if prev.get("id") in ("force", "ru"):
+            return False
+        if tor_en and not is_global_block_item(prev):
+            return False
+    return True
+
+
+def hoist_enabled_torrent(items):
+    """Ensure ``torrent`` inside ``items`` satisfies ``torrent_order_valid`` (hoisting it into the leading global-block
+    prefix when enabled)."""
+    if torrent_order_valid(items):
+        return items
+    t_idx = next((i for i, x in enumerate(items) if isinstance(x, dict) and x.get("id") == "torrent"), None)
+    if t_idx is None:
+        return items
+    tor = items.pop(t_idx)
+    items.insert(builtin_slot(items, "torrent", enabled=bool(tor.get("enabled"))), tor)
     return items
 
 
@@ -346,33 +433,39 @@ def is_customized(st):
     raw = _gw(st).get(PRIORITY_KEY)
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
         return False
-    stored = raw["items"]
+    if removed_builtins(st):
+        return True
+    if any(not isinstance(x, dict) for x in raw["items"]):
+        return True
+    stored = stored_priority_items(st)
     defaults = _default_builtin_items(st)
     if len(stored) != len(defaults):
         return True
     for a, b in zip(stored, defaults):
-        if not isinstance(a, dict):
-            return True
         if (a.get("id") != b["id"]
                 or bool(a.get("enabled", True)) != b["enabled"]
                 or a.get("source") != b["source"]
                 or a.get("action") != b["action"]
                 or (a.get("who") or "all") != b["who"]
+                or bool(a.get("name"))
                 or bool(a.get("schedule"))):
             return True
     return False
 
 
 def removed_builtins(st):
-    """Core built-ins (``ads``/``force``/``ru``) the owner deleted from the list (``rules_priority.removed``). ``ads``
-    comes back by itself when its switch ``block_ads`` is turned on elsewhere (CLI, bot), as ``torrent`` does."""
+    """Core built-ins (``ads``/``torrent``/``force``/``ru``) the owner deleted from the list (``rules_priority.removed``).
+    ``ads`` and ``torrent`` come back automatically when their switch in ``gateway.rules`` is turned on elsewhere."""
     raw = _gw(st).get(PRIORITY_KEY)
     got = raw.get(REMOVED_KEY) if isinstance(raw, dict) else None
     if not isinstance(got, list):
         return set()
+    rconf = model.rules_conf(st)
     out = set(x for x in got if x in CORE_BUILTIN_IDS)
-    if "ads" in out and model.rules_conf(st)["block_ads"]:
+    if "ads" in out and rconf["block_ads"]:
         out.discard("ads")
+    if "torrent" in out and rconf["block_torrent"]:
+        out.discard("torrent")
     return out
 
 
@@ -444,27 +537,19 @@ def stored_priority_items(st):
 
     # Re-enabled via CLI/bot after deletion. Respect any explicit order of existing items.
     if rconf["block_ads"] and "ads" not in seen:
-        out.insert(0, default_builtin_item(st, "ads"))
+        out.insert(builtin_slot(out, "ads", enabled=True), default_builtin_item(st, "ads"))
         seen.add("ads")
 
     if rconf["block_torrent"] and "torrent" not in seen:
-        ins_idx = 1 if out and out[0]["id"] == "ads" else 0
-        out.insert(ins_idx, {
-            "id": "torrent",
-            "builtin": True,
-            "name": "",
-            "enabled": True,
-            "source": "builtin:torrent",
-            "action": "block",
-            "who": "all",
-        })
+        out.insert(builtin_slot(out, "torrent", enabled=True), default_builtin_item(st, "torrent"))
         seen.add("torrent")
 
     for def_item in _default_builtin_items(st):
-        if def_item["id"] in CORE_BUILTIN_IDS and def_item["id"] not in seen and def_item["id"] not in removed:
-            out.append(def_item)
-            seen.add(def_item["id"])
-    return out
+        rid = def_item["id"]
+        if rid in CORE_BUILTIN_IDS and rid not in seen and rid not in removed:
+            out.insert(builtin_slot(out, rid, enabled=bool(def_item.get("enabled"))), def_item)
+            seen.add(rid)
+    return hoist_enabled_torrent(out)
 
 
 def priority_ver(st):

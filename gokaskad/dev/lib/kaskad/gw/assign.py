@@ -197,18 +197,19 @@ def relative_better(cur, cand, states, tier, metrics):
     tol_pct = max(0.0, float((tier or {}).get("tolerance_pct", 20) or 0) / 100.0)
     ratio = max(1.0 + tol_pct, SMART_RTT_RATIO)
     compare = _rtt_mode((cur, cand), metrics)
-    if compare == "rtt":
+    sat = s_cur == "ok" and latency.saturated(m_cur, l_cur)
+    if compare == "rtt" and not sat:
         c_rtt, n_rtt = m_cur.get("rtt"), m_cand.get("rtt")
         if _num(c_rtt) and _num(n_rtt) and n_rtt > 0:
             if c_rtt >= n_rtt * ratio and (c_rtt - n_rtt) >= tol_ms:
                 return True
-    elif compare == "x_norm":
+    elif compare == "x_norm" and not sat:
         c_xn, n_xn = m_cur.get("x_norm"), m_cand.get("x_norm")
         if _num(c_xn) and _num(n_xn) and n_xn > 0:
             if c_xn >= n_xn * ratio:
                 return True
     c_sp, n_sp = m_cur.get("speed_mbps"), m_cand.get("speed_mbps")
-    if _num(c_sp) and _num(n_sp) and c_sp > 0 and n_sp >= c_sp * SMART_SPEED_RATIO:
+    if not sat and _num(c_sp) and _num(n_sp) and c_sp > 0 and n_sp >= c_sp * SMART_SPEED_RATIO:
         if compare == "rtt":
             c_rtt, n_rtt = m_cur.get("rtt"), m_cand.get("rtt")
             if _num(c_rtt) and _num(n_rtt) and (n_rtt > c_rtt + tol_ms or (c_rtt > 0 and n_rtt > c_rtt * 1.25)):
@@ -842,7 +843,7 @@ def _tier_said(tiers, tid, side):
                 **({side + "n": i + 1} if i is not None else {}))
 
 
-def _best_of(grp, states, metrics, skip_quota=False, previous=None):
+def _best_of(grp, states, metrics, skip_quota=False, previous=None, rehome=False):
     """The best exit of the active tier of a group for the node itself (``gw-all``): its method; «even» — the least
     response of its kind with the tolerance (§2.6, §4.4)."""
     i, k = _klass(states, grp)
@@ -853,15 +854,20 @@ def _best_of(grp, states, metrics, skip_quota=False, previous=None):
         return None
     t = _tiers(grp)[i]
     metrics = _group_metrics(grp, states, metrics)
-    if previous in cands and not manual(t) and t.get("method", "even") in ("even", "best_rtt") and \
-            not _rtt_mode(cands, metrics):
-        return previous
+    if previous in cands and not manual(t) and t.get("method", "even") in ("even", "best_rtt"):
+        mode = _rtt_mode(cands, metrics)
+        if not mode:
+            return previous
+        if not rehome and _num(((metrics or {}).get(previous) or {}).get(mode)):
+            eff_t = dict(t, method="best_rtt") if t.get("method", "even") == "even" else t
+            better = smart_pick("node", previous, cands, states, eff_t, metrics)
+            return better if better else previous
     if t.get("method", "even") == "even" and not manual(t):
         return _best_rtt("node", cands, t, metrics)
     return _choose("node", cands, t, metrics)
 
 
-def gw_all(policy, states, metrics=None, prev=None):
+def gw_all(policy, states, metrics=None, prev=None, rehome=False):
     """(target, exit, dns_via) of ``gw-all`` (§2.6, С4): the best of «main»; «main» on its last step — «direct» when
     its fail is direct, else the best of another foreign group (in the order of the list, no exit with a quota), else
     «block». ``prev`` — the ``gw_all`` of the last decision: its exit of «main» that is «unknown» now and was usable
@@ -869,7 +875,7 @@ def gw_all(policy, states, metrics=None, prev=None):
     main = P.group(policy, P.MAIN)
     gx = exits.ABROAD_PREFIX
     pe = prev[len(gx):] if isinstance(prev, str) and prev.startswith(gx) else None
-    e = _best_of(main, states, metrics, previous=pe) if main else None
+    e = _best_of(main, states, metrics, previous=pe, rehome=rehome) if main else None
     if e:
         return exits.tag(e, "abroad"), e, P.MAIN
     if pe and main and _tier_index(main, pe) is not None and _state(states, pe) == "unknown" and \
@@ -921,7 +927,11 @@ def assign(devices_by_group, states, policy, pins, metrics, node, now):
                            if isinstance(t.get("id"), str))
         out["groups"][gid] = gp
     if not node.get("offline"):
-        tgt, e, via = gw_all(policy, states, metrics, pins.get("gw_all"))
+        old_main = old_groups.get(P.MAIN) if isinstance(old_groups.get(P.MAIN), dict) else {}
+        new_main = out["groups"].get(P.MAIN) or {}
+        rehomed = (new_main.get("night_on") and new_main.get("night_on") != old_main.get("night_on")) \
+            or P.MAIN in (node.get("regroup") or ())
+        tgt, e, via = gw_all(policy, states, metrics, pins.get("gw_all"), rehome=bool(rehomed))
         out["gw_all"], out["gw_all_exit"], out["dns_via"] = tgt, e, via
         for ev in out["events"]:
             if ev["kind"] == "group_last_step" and ev["group"] == P.MAIN:

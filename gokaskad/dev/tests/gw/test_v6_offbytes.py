@@ -10,7 +10,7 @@ from unittest import mock
 
 from kaskad import nft, state
 from kaskad.gw import net
-from tests.fakes_gw import register_dummies
+from tests.fakes_gw import norm_ru_plain, register_dummies
 from tests.fakes_nft import F443
 from tests.gw import oldcode
 from tests.gw.test_v6cap import no_ipv6
@@ -91,7 +91,7 @@ class OffBytesTest(V6Case):
                 self.assertEqual(new_full.count(OLD_DNS), 0, name)
                 self.assertEqual(old_full.count(OLD_DNS), 1, name)
                 old_full = old_full.replace("\t\t%s\n" % OLD_DNS, "")
-            self.assertEqual(new_full, old_full, name)
+            self.assertEqual(norm_ru_plain(new_full), old_full, name)
             nft.apply(st, self.w.runner)
             live = nft.read_live(self.w.runner)
             new_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
@@ -99,7 +99,7 @@ class OffBytesTest(V6Case):
                 old_up = nft.render_update(st, copy.deepcopy(live), {"runner": self.w.runner})
             if capture:
                 old_up = old_up.replace("add rule ip6 kaskad6 gw_cap6 %s\n" % OLD_DNS, "")
-            self.assertEqual(new_up, old_up, name)
+            self.assertEqual(norm_ru_plain(new_up), old_up, name)
             self.assertNotIn("gw_aaaa", new_up + new_full)
             self.assertNotIn("gw_tun6", new_up + new_full)
             # the rules of ip kaskad, gw_dns, the capture, the script of the map

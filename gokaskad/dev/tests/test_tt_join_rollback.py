@@ -25,7 +25,9 @@ import sys
 import tempfile
 import unittest
 
-from tests.fakes_gw import norm_ru_plain, parser_source, strip_xcount_marks, strip_xray_fence, unseal_legs, unseal_legs_text
+from tests.fakes_gw import (norm_ru_plain, parser_source, strip_pipe_buffer_text, strip_xcount_marks,
+                            strip_xray_fence, unseal_legs, unseal_legs_text,
+                            unstage_outbound_mss_text, unstage_vless_mux_text)
 from tests.test_tt_x1 import link_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -152,6 +154,12 @@ class PlainByteForByteTest(unittest.TestCase):
         new["issue"] = json.dumps(doc, sort_keys=True, ensure_ascii=False)
         old["issue"] = json.dumps(json.loads(old["issue"]), sort_keys=True, ensure_ascii=False)
         new["xray"], n = strip_xcount_marks(new["xray"])  # 3.3.7.23: the mark of the VLESS outbound with Vision (2e)
+        self.assertEqual(n, 1)
+        new["xray"], n = unstage_outbound_mss_text(new["xray"])  # 3.4.12: OUTBOUND_MSS = 1360
+        self.assertEqual(n, 1)
+        new["xray"], n = unstage_vless_mux_text(new["xray"])     # 3.4.12: VLESS XUDP mux
+        self.assertEqual(n, 1)
+        new["xray"], n = strip_pipe_buffer_text(new["xray"])  # 3.4.12: policy.levels["0"].bufferSize = 512
         self.assertEqual(n, 1)
         legs = unseal_legs(json.loads(new["xray"]))
         new["xray"], n = unseal_legs_text(new["xray"])    # 3.3.7.25 T-25: the AmneziaWG legs ForceIPv4 (seal_legs)

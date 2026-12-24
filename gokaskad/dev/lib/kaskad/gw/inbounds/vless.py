@@ -15,7 +15,8 @@ kaskad-gw-xray.service), like SOCKS5 (docs/k3/SPEC-vless-inbound.md). Two modes 
               more)
 
     xray_inbounds(st, sec)          -> [inbound]  a client per device with vless in its access — its own UUID, email
-                                       = the device login; no sniffing; present while the inbound is on, with no
+                                       = the device login (gw/xray.py attaches CLIENT_SNIFF with routeOnly=False);
+                                       present while the inbound is on, with no
                                        client too: the first device comes without a restart
     xray_routing(st, sec, target)   -> [rule]     per user, one chain each (the wave-3 rules of the user, then its
                                        route), every rule tagged ``vl-<login>-<hash>-<n>``: the core adds and removes
@@ -42,6 +43,7 @@ inbound, ``alpn_of``; an older record — ``alpn=http/1.1``); the same link as a
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -51,6 +53,7 @@ import secrets as _secrets
 import shutil
 import socket
 import ssl
+import threading
 import time
 import uuid
 from urllib.parse import quote
@@ -110,6 +113,36 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 _now = time.time                    # tests patch it
 _rng = random.Random()              # tests seed it: the order sites of a list are tried in
+_ROUND = threading.local()          # per-round statsquery / systemctl is-active cache inside stats_round()
+
+
+@contextlib.contextmanager
+def stats_round():
+    """Share one ``systemctl is-active kaskad-gw-xray`` and one ``xray api statsquery`` across all Xray-backed
+    inbounds (VLESS, Hysteria2, SOCKS5) polled in the same collection round, with zero cross-round or cross-test state."""
+    cur = getattr(_ROUND, "cache", None)
+    if cur is not None:
+        yield cur
+        return
+    cache = {}
+    _ROUND.cache = cache
+    try:
+        yield cache
+    finally:
+        _ROUND.cache = None
+
+
+def xray_active(runner):
+    """``tunnel.is_active(runner, XRAY_UNIT)``, shared across Xray-backed inbounds inside ``stats_round()``."""
+    cache = getattr(_ROUND, "cache", None)
+    if cache is None:
+        return tunnel.is_active(runner, XRAY_UNIT)
+    key = ("active", id(runner), XRAY_UNIT)
+    if key in cache:
+        return cache[key][1]
+    val = tunnel.is_active(runner, XRAY_UNIT)
+    cache[key] = (runner, val)
+    return val
 
 
 def uuid_key(device_id):
@@ -888,7 +921,7 @@ class VlessInbound(Inbound):
         installed = isinstance(info, dict)
         idle = installed and not info.get("accounts")
         port = _int(info.get("port")) if installed else None
-        active = installed and tunnel.is_active(runner, XRAY_UNIT)
+        active = installed and xray_active(runner)
         # by the fact (T-M6-qs330b №1): xray of the gateway runs AND the port of VLESS listens — not by state.json
         listens = _listens(runner, port) if active and port else None
         running = bool(active and listens is not False)
@@ -917,13 +950,22 @@ class VlessInbound(Inbound):
         xray = os.path.join(paths.opt(), "gw", "xray")
         if not os.path.exists(xray):
             return None
+        cache = getattr(_ROUND, "cache", None)
+        key = ("counters", id(runner), xray)
+        if cache is not None and key in cache:
+            got = cache[key][1]
+            return dict(got) if isinstance(got, dict) else None
         res = runner.run([xray, "api", "statsquery", "--server=127.0.0.1:%d" % STATS_PORT, "-timeout", "3",
                           "-pattern", "user>>>"], timeout=6)
         if not res.ok:
+            if cache is not None:
+                cache[key] = (runner, None)
             return None
         try:
             doc = json.loads(res.out or "{}")
         except ValueError:
+            if cache is not None:
+                cache[key] = (runner, None)
             return None
         out = {}
         for s in (doc.get("stat") or []) if isinstance(doc, dict) else []:
@@ -933,6 +975,8 @@ class VlessInbound(Inbound):
             v = _int((s or {}).get("value", 0)) or 0                # protobuf JSON: an int64 as a string, 0 omitted
             up, down = out.get(parts[1], (0, 0))
             out[parts[1]] = (up + v, down) if parts[3] == "uplink" else (up, down + v)
+        if cache is not None:
+            cache[key] = (runner, dict(out))
         return out
 
     def traffic(self, runner, users, now=None):

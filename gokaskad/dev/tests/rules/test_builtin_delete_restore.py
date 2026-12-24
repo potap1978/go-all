@@ -17,21 +17,23 @@ class BuiltinDeleteRestoreTest(GwCase):
         return [x["id"] for x in priority.stored_priority_items(state.load())]
 
     def test_delete_and_restore_each_core_builtin(self):
-        self.assertEqual(self.ids(), ["ads", "force", "ru"])
-        for rid in ("ru", "ads", "force"):          # force after ru: no direct RU left, no consent asked
+        self.assertEqual(self.ids(), ["ads", "torrent", "force", "ru"])
+        for rid in ("ru", "ads", "torrent", "force"):   # force after ru: no direct RU left, no consent asked
             res = rules_ops.delete_priority_item(self.w.runner, rid)
             self.assertEqual(res["deleted"], rid)
             self.assertNotIn(rid, self.ids())
             self.assertIn(rid, res["priority"]["removed_builtins"])
-        self.assertEqual(self.ids(), [])                       # all three gone: not refilled with the defaults
+        self.assertEqual(self.ids(), [])                       # all four gone: not refilled with the defaults
         self.assertTrue(priority.is_customized(state.load()))
         self.assertFalse(model.rules_conf(state.load())["block_ads"])
 
         rules_ops.update_priority_item(self.w.runner, "ads")      # preset: original settings, enabled
+        rules_ops.update_priority_item(self.w.runner, "torrent")
         rules_ops.update_priority_item(self.w.runner, "force")
-        self.assertEqual(self.ids(), ["ads", "force"])
+        self.assertEqual(self.ids(), ["ads", "torrent", "force"])
         st = state.load()
         self.assertTrue(model.rules_conf(st)["block_ads"])
+        self.assertTrue(model.rules_conf(st)["block_torrent"])
         self.assertEqual(sorted(priority.removed_builtins(st)), ["ru"])
         force = next(x for x in priority.stored_priority_items(st) if x["id"] == "force")
         self.assertEqual((force["enabled"], force["action"], force["source"]), (True, "group:main", "builtin:force"))
@@ -61,7 +63,7 @@ class BuiltinDeleteRestoreTest(GwCase):
         self.assertNotIn("ads", self.ids())
         with state.transaction() as st:
             model.set_rules_conf(st, block_ads=True)
-        self.assertEqual(self.ids(), ["ads", "force", "ru"])
+        self.assertEqual(self.ids(), ["ads", "torrent", "force", "ru"])
 
     def test_switch_restores_ads_before_torrents_once_and_keeps_explicit_order(self):
         rules_ops.delete_priority_item(self.w.runner, "ads")

@@ -15731,6 +15731,10 @@
           // «Российские сайты» (T15 Q6, кадры 4.1–4.2) — под выбором профиля
           ruSitesRow(d),
           U.p(t("rf.help")),
+          U.btns([
+            U.btn(t("ru.filterToBlock"), "tertiary", () => goNav("rules", { tab: "block" }), { md: true, icon: "ban" }),
+            U.btn(t("ru.filterToPrio"), "tertiary", () => goNav("rules", { tab: "rules-lists" }), { md: true, icon: "filter" }),
+          ]),
         ];
       };
       const setBlock = (b) => act(() => API.rules.blocks(b), { busy: t("ib.applying"), ok: t("c.saved"), reload: ["rules"] });
@@ -18592,7 +18596,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.4.11" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

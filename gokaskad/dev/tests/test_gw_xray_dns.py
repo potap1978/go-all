@@ -31,7 +31,7 @@ class XrayRenderTest(GwCase):
         tpv = "tproxy-" + self.vid
         # stage 1 (SPEC-stage1-exits §1.3: «без влияния на маршрут»; §2.4, §5.1, §5.2): + the API (stats-in, always
         # with exits), the pool inbound for the probes of the pool (pool-socks) and the probes of the xray exit
-        self.assertEqual(tags, ["tproxy-in", tpv, "dns-in", "metrics-in", "stats-in", xray.POOL_SOCKS_TAG,
+        self.assertEqual(tags, ["tproxy-in", tpv, "dns-in", "dns-in2", "metrics-in", "stats-in", xray.POOL_SOCKS_TAG,
                                 xray.probe_tag(self.vid)])
         # T-M6 №9: no access log — no journal line per connection of a client or per poll of the API
         self.assertEqual(cfg["log"], {"loglevel": "warning", "access": "none"})
@@ -43,8 +43,11 @@ class XrayRenderTest(GwCase):
         self.assertNotIn("sniffing", tp)
         own = cfg["inbounds"][1]                                   # the VLESS exit of line 1: its own TPROXY port
         self.assertEqual((own["listen"], own["port"], own["streamSettings"]), ("127.0.0.1", 12401, tp["streamSettings"]))
-        self.assertEqual(cfg["inbounds"][2]["settings"], {"address": "1.1.1.1", "port": 53, "network": "tcp,udp"})
-        self.assertEqual(cfg["inbounds"][3]["port"], xray.METRICS_PORT)
+        self.assertEqual(cfg["inbounds"][2]["settings"],
+                         {"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "userLevel": 1})
+        self.assertEqual((cfg["inbounds"][3]["port"], cfg["inbounds"][3]["settings"]),
+                         (xray.DNS_PORT2, {"address": "1.0.0.1", "port": 53, "network": "tcp,udp", "userLevel": 1}))
+        self.assertEqual(cfg["inbounds"][4]["port"], xray.METRICS_PORT)
         self.assertEqual("127.0.0.1:%d" % xray.METRICS_PORT, exits.METRICS_ADDR)
         obs = [o["tag"] for o in cfg["outbounds"]]
         # stage 1 (§2.2): fail-block — the block of the last step of a group, no restart; «block» stays the last
@@ -168,7 +171,9 @@ class XrayRenderTest(GwCase):
         self.assertNotIn("b-%s-direct" % self.vid, bals)
         last = [r for r in cfg["routing"]["rules"] if r.get("inboundTag") == ["socks-in"]][-1]
         self.assertEqual((last.get("user"), last["outboundTag"]), (None, "block"))             # unknown users
-        socks = [r for r in cfg["routing"]["rules"] if r.get("inboundTag") == ["socks-in"]]
+        dns_rules = [r for r in cfg["routing"]["rules"] if r.get("inboundTag") == ["socks-in"] and r.get("port") == 53]
+        self.assertEqual([r.get("outboundTag") for r in dns_rules], [xray.LOCAL_DNS_TAG])
+        socks = [r for r in cfg["routing"]["rules"] if r.get("inboundTag") == ["socks-in"] and r.get("port") != 53]
         first_open = next(i for i, r in enumerate(socks) if not r.get("user"))
         self.assertTrue(all(r.get("user") for r in socks[:first_open]))                         # users first
         self.assertEqual(set(r["outboundTag"] for r in socks[first_open:]), {"block"})           # then block
@@ -301,7 +306,8 @@ class DnsTest(GwCase):
     def test_direct_upstream_only_for_direct_devices(self):
         st = self.scenario(save=False)
         both = dns.conf_text(st, True, direct=True)
-        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=1.1.1.1\nserver=1.0.0.1\n", both)   # pool first
+        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=127.0.0.1#10855\nserver=1.1.1.1\nserver=1.0.0.1\n",
+                      both)   # pool first
         pool_only = dns.conf_text(st, True, direct=False)
         self.assertNotIn("1.1.1.1", pool_only)
         self.assertNotIn("strict-order", pool_only)
@@ -312,9 +318,9 @@ class DnsTest(GwCase):
         res = dns.apply(st, self.w.runner, via_pool=True, direct=exits.direct_needed(st))
         # 3.3.7.2 (SEC-3371 Б-2): kaskad-dns — the pool only; the direct upstream in kaskad-gw-dnsdirect
         # (d-3: fail=direct)
-        self.assertEqual(res["servers"], ["127.0.0.1#10853"])
-        self.assertEqual(res["direct_servers"], ["127.0.0.1#10853", "1.1.1.1", "1.0.0.1"])
-        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=1.1.1.1\nserver=1.0.0.1\n",
+        self.assertEqual(res["servers"], ["127.0.0.1#10853", "127.0.0.1#10855"])
+        self.assertEqual(res["direct_servers"], ["127.0.0.1#10853", "127.0.0.1#10855", "1.1.1.1", "1.0.0.1"])
+        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=127.0.0.1#10855\nserver=1.1.1.1\nserver=1.0.0.1\n",
                       self.read("/etc/kaskad/gw/dnsmasq-direct.conf"))
         self.assertIn("\nport=5364\n", self.read("/etc/kaskad/gw/dnsmasq-direct.conf"))
         self.assertNotIn("1.1.1.1", self.read("/etc/kaskad/gw/dnsmasq.conf"))

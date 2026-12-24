@@ -17,7 +17,8 @@ from kaskad.panel import scheme
 from kaskad.rules import apply as rapply
 from kaskad.rules import ops as rops
 from kaskad.rules import rfgate
-from tests.fakes_gw import register_dummies, strip_awg_keepalive, unseal_legs
+from tests.fakes_gw import (register_dummies, strip_awg_keepalive, strip_client_dns_and_sniff,
+                            strip_pipe_buffer, unseal_legs, unstage_outbound_mss, unstage_vless_mux)
 from tests.gw.test_trace import DNS, fake_dns
 from tests.rules_helpers import consented
 from tests.test_rules_gw import SOCKS_IN, RulesGwCase
@@ -321,10 +322,16 @@ class UpdatedNodeTest(GateCase):
         st = self.need_state(gen=1, socks=True)
         sec = secrets.load()
         rapply.sync_assets(st, sec, list(xray._adapters(st)))
-        doc = {"nft": nft.render_full(st), "dnsmasq": rapply.dnsmasq_lines(st),
+        doc = {"nft": nft.render_full(st).replace('" reject with icmpv6 type admin-prohibited', '" drop'),
+               "dnsmasq": rapply.dnsmasq_lines(st),
                "xray": json.loads(json.dumps(xray.render(st, sec, exits.pool(None)), sort_keys=True))}
         strip_awg_keepalive(doc["xray"])                 # Н3: the keepalive of the AWG outbounds — not of the rules
         self.assertEqual(unseal_legs(doc["xray"]), 1)    # T-25: the AWG leg ForceIPv4 — not of the rules either
+        self.assertEqual(unstage_outbound_mss(doc["xray"]), 1)  # 3.4.12: OUTBOUND_MSS = 1360
+        self.assertEqual(unstage_vless_mux(doc["xray"]), 1)     # 3.4.12: VLESS XUDP mux
+        self.assertEqual(strip_pipe_buffer(doc["xray"]), 1)  # 3.4.12: 512 KiB pipe buffer — not of the rules either
+        n_sniff, n_obs, n_rules = strip_client_dns_and_sniff(doc["xray"])  # 3.4.12: client :53 DNS + safe sniffing
+        self.assertEqual((n_sniff, n_obs, n_rules >= 2), (1, 2, True))
         got = json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1).replace(self.root, "<ROOT>")
         self.assertIn("ext:", got)                                               # the lists of Russia are drawn
         self.golden("rf_legacy_gen1.json", got)

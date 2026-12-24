@@ -636,7 +636,7 @@ def _ordered(devs, order):
     return sorted(devs, key=lambda d: (rank.get(d.get("id"), len(rank)), devs.index(d)))
 
 
-def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_pool=None):
+def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_pool=None, now_dt=None):
     """The graph of ``st`` (no commands). ``pool`` — ``pool_exits()``, ``snap`` — the exits
     snapshot, ``layout`` — ``load_layout()``, ``lists_ready`` — the lists are stored, ``ru`` — ``ru_state()`` (what
     «Россия напрямую» does now; without it: «ok» when the lists are stored), ``decision`` — ``exits.decision(st,
@@ -781,14 +781,25 @@ def build(st, pool, snap, layout, lists_ready=None, ru=None, decision=None, ru_p
                       "targetHandle": "in", "data": {"kind": kind}})
 
     # the filter of the node: dnsmasq answers every client the same (and xray every SOCKS5 user) — before any profile
-    conf = model.rules_conf(st) if supported else {"block_ads": False, "block_torrent": False}
+    if supported:
+        try:
+            from ..rules import apply as rules_apply
+            from ..rules import priority as rules_priority
+            ads_on = bool(rules_priority.is_builtin_active(st, "ads", now_dt=now_dt))
+            tor_on = bool(rules_apply.torrent_on(st, now_dt=now_dt))
+        except ImportError:
+            conf = model.rules_conf(st)
+            ads_on = bool(conf.get("block_ads"))
+            tor_on = bool(conf.get("block_torrent"))
+    else:
+        ads_on, tor_on = False, False
     nodes.append({"id": FILTER, "type": "filter", "position": _position(layout, FILTER),
-                  "data": {"ads": bool(conf.get("block_ads")), "torrent": bool(conf.get("block_torrent")),
+                  "data": {"ads": ads_on, "torrent": tor_on,
                            "lists": lists_ready,
-                           "rows": [{"id": "ads", "title": tr("panel.scheme.rowAds"), "on": bool(conf.get("block_ads")),
+                           "rows": [{"id": "ads", "title": tr("panel.scheme.rowAds"), "on": ads_on,
                                      "target": "block"},
                                     {"id": "torrent", "title": tr("panel.scheme.rowTorrent"),
-                                     "on": bool(conf.get("block_torrent")), "target": "block"},
+                                     "on": tor_on, "target": "block"},
                                     {"id": "pass", "title": tr("panel.scheme.rowRest"), "on": True, "target": "rules"}]}})
     # «реклама» и «торренты» отсеивает сам фильтр (ответ DNS «нет адреса»): путь кончается его строкой — линии в
     # «Блок» нет, тот узел — маршрут «блок» и отказ «блок» (ревизия М2)
@@ -952,11 +963,13 @@ def _inputs_key():
 
 
 def _ru_signatures():
-    """What ``ru_state`` reads besides the store: the state of the last load into the table, dnsmasq's abilities."""
+    """What ``ru_state`` and scheduled filter rows read besides the store: last load state, dnsmasq abilities, schedule sig."""
     try:
         from ..gw import dns
         from ..rules import apply as rules_apply
-        return (snapshot.signature(rules_apply.load_state_path()), snapshot.signature(dns.features_path()))
+        from ..rules import priority as rules_priority
+        return (snapshot.signature(rules_apply.load_state_path()), snapshot.signature(dns.features_path()),
+                snapshot.signature(rules_priority.schedule_sig_path()))
     except ImportError:
         return None
 

@@ -688,8 +688,8 @@ class TtInbound(Inbound):
     def xray_inbounds(self, st, sec):
         """``gw-tt``: socks on 127.0.0.1:TT_BRIDGE_PORT, the login and the password of each TT device (the server passes
         the device's own, RFC 1929), UDP on (the UDP of the devices: one path for all or closed — ``udp_target``).
-        **No sniffing** (Р-5): the gateway xray routes with IPOnDemand, which would check the addresses of a sniffed
-        name instead of the real destination — its block of private addresses (gw/xray.py). nft keeps the port to the
+        gw/xray.py attaches ``CLIENT_SNIFF`` with ``routeOnly: False`` (Р-5 safe: spoofed SNI overwrites the dialed
+        target to ``domain:port`` and ``IPOnDemand`` checks its addresses against ``blocked_ips``). nft keeps the port to the
         server and root (``nft_rules``): xray takes the UDP of SOCKS by the address of the ASSOCIATE, 127.0.0.1 for all."""
         if not tunnel.wanted(st, self.kind):
             return []

@@ -175,7 +175,7 @@ class LightRoundTest(ActWorld):
                                       "tx": 20}]}}
         doc = collect.LIVE.light(st, stats, now=self.now + 4)
         self.assertEqual(doc["devices"][self.did], {"online": True, "inbound": "wg", "addr": "10.77.1.10",
-                                                    "since": int(self.now) - 5, "rx": 10, "tx": 20})
+                                                    "since": int(self.now) - 5, "rx": 10, "tx": 20, "at": doc["ts"]})
         for k in ("inbounds", "exits", "events", "gateway", "groups"):
             self.assertEqual(json.loads(json.dumps(doc[k])), before[k], k)
         self.assertGreater(doc["seq"], before["seq"])

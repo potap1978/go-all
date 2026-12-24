@@ -612,12 +612,20 @@ def set_blocks(runner, ads=None, torrent=None):
     def mutate(new, sec):
         conf = model.set_rules_conf(new, block_ads=ads, block_torrent=torrent)
         box = new["gateway"].get(priority.PRIORITY_KEY)
-        if ads and isinstance(box, dict) and "ads" in _removed_list(box):
-            # Persist the restoration so a later switch-off only disables it.
-            box["items"] = priority.stored_priority_items(new)
-            box[priority.REMOVED_KEY] = [rid for rid in _removed_list(box) if rid != "ads"]
+        if isinstance(box, dict):
+            rem = _removed_list(box)
+            if ads and "ads" in rem:
+                rem = [rid for rid in rem if rid != "ads"]
+                box[priority.REMOVED_KEY] = rem
+            if torrent and "torrent" in rem:
+                rem = [rid for rid in rem if rid != "torrent"]
+                box[priority.REMOVED_KEY] = rem
+            if isinstance(box.get("items"), list) or ads or torrent:
+                # Persist restored built-ins and hoist enabled torrent if needed so a later switch-off only disables it.
+                box["items"] = priority.stored_priority_items(new)
         return conf
     conf, res = _change(runner, mutate)
+    priority.write_schedule_sig(priority.schedule_sig(state.load()))
     with util.journal_lang():
         util.log_action(tr("rules.log.block", ads=_yes_no(conf["block_ads"]), torrent=_yes_no(conf["block_torrent"])))
     return {"ok": True, "rules": conf, "apply": res}
@@ -823,6 +831,9 @@ def reorder_priority(runner, order, ver=None, rf=None):
             priority.enforce_priority_rf_gate(old_st, new, needed_orgs, rf=rf,
                                               require_direct_gate=need_direct_gate)
 
+        if not priority.torrent_order_valid(reordered):
+            raise KaskadError(tr("rules.priority.bad_order"), code=USAGE)
+
         pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
         pbox["items"] = reordered
         return reordered
@@ -831,14 +842,21 @@ def reorder_priority(runner, order, ver=None, rf=None):
     done, res = _change(runner, mutate)
     util.log_action("RULES priority: order=%s" % ",".join(it["id"] for it in done))
     st_now = state.load()
+    priority.write_schedule_sig(priority.schedule_sig(st_now))
     return {"ok": True, "priority": priority.view_priority(st_now), "ver": priority.priority_ver(st_now), "apply": res}
 
 
 def add_priority_item(runner, name, source_val, action, who="all", enabled=True, position=None, rf=None,
                       schedule=_UNSET):
-    """Add a new custom priority rule (``POST /api/rules/priority/items``)."""
+    """Add a new custom priority rule (``POST /api/rules/priority/items``). Adding ``source='builtin:torrent'`` restores
+    or updates the built-in ``id='torrent'`` item instead of creating an orphan domain-only ``pr-<hex>`` rule."""
+    src_raw = str(source_val or "").strip() if isinstance(source_val, str) else ""
+    is_builtin_torrent = (src_raw == "builtin:torrent")
     clean_nm = state.clean_name(name if isinstance(name, str) else "")
-    if not clean_nm or len(clean_nm) > priority.MAX_RULE_NAME:
+    if not is_builtin_torrent:
+        if not clean_nm or len(clean_nm) > priority.MAX_RULE_NAME:
+            raise KaskadError(tr("rules.priority.bad_name", max=priority.MAX_RULE_NAME), code=USAGE)
+    elif len(clean_nm) > priority.MAX_RULE_NAME:
         raise KaskadError(tr("rules.priority.bad_name", max=priority.MAX_RULE_NAME), code=USAGE)
     if not isinstance(enabled, bool):
         raise KaskadError(tr("rules.panel.bool", field="enabled"), code=USAGE)
@@ -848,6 +866,31 @@ def add_priority_item(runner, name, source_val, action, who="all", enabled=True,
         import copy
         old_st = state.load()
         cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
+        if is_builtin_torrent:
+            act_chk = "block" if action in (None, "") else priority.validate_action(new, action)
+            who_chk = "all" if who in (None, "") else priority.validate_who(new, who)
+            if act_chk != "block" or who_chk != "all":
+                raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+            target_item = next((x for x in cur_items if x["id"] == "torrent"), None)
+            if target_item is None:
+                target_item = priority.default_builtin_item(new, "torrent")
+                cur_items.insert(_builtin_slot(cur_items, "torrent", enabled=bool(enabled)), target_item)
+            target_item["enabled"] = bool(enabled)
+            if schedule is not _UNSET:
+                target_item["schedule"] = clean_sched
+            if isinstance(position, int) and 0 <= position < len(cur_items):
+                cur_idx = next(i for i, x in enumerate(cur_items) if x["id"] == "torrent")
+                cur_items.insert(position, cur_items.pop(cur_idx))
+                if not priority.torrent_order_valid(cur_items):
+                    raise KaskadError(tr("rules.priority.bad_order"), code=USAGE)
+            else:
+                priority.hoist_enabled_torrent(cur_items)
+            model.set_rules_conf(new, block_torrent=bool(enabled))
+            pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
+            pbox["items"] = cur_items
+            pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != "torrent"]
+            return dict(target_item)
+
         if len(cur_items) >= priority.MAX_PRIORITY_RULES:
             raise KaskadError(tr("rules.priority.too_many", max=priority.MAX_PRIORITY_RULES), code=USAGE)
         src_ok = priority.validate_source(new, source_val)
@@ -886,6 +929,7 @@ def add_priority_item(runner, name, source_val, action, who="all", enabled=True,
             cur_items.insert(len(cur_items) - 1, rec)
         else:
             cur_items.append(rec)
+        priority.hoist_enabled_torrent(cur_items)
         pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
         pbox["items"] = cur_items
         return rec
@@ -913,27 +957,18 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
         old_st = state.load()
         cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
         target_item = next((x for x in cur_items if x["id"] == item_id), None)
-        if target_item is None and item_id == "torrent":
-            target_item = {
-                "id": "torrent",
-                "builtin": True,
-                "name": "",
-                "enabled": False,
-                "source": "builtin:torrent",
-                "action": "block",
-                "who": "all",
-            }
-            ins_idx = 1 if cur_items and cur_items[0]["id"] == "ads" else 0
-            cur_items.insert(ins_idx, target_item)
         restored = target_item is None and item_id in priority.removed_builtins(new)
         if restored:                                    # a deleted built-in back from the presets, original settings
             target_item = priority.default_builtin_item(new, item_id)
-            cur_items.insert(_builtin_slot(cur_items, item_id), target_item)
+            ins_en = bool(enabled) if enabled is not None else True
+            cur_items.insert(_builtin_slot(cur_items, item_id, enabled=ins_en), target_item)
         if target_item is None:
             raise KaskadError(tr("rules.priority.not_found", id=item_id), data={"not_found": True})
 
         if target_item["builtin"]:
             if source_val is not None and source_val != target_item["source"]:
+                raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+            if who is not None and who != "all":
                 raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
             if item_id in ("ads", "torrent") and action is not None and action != "block":
                 raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
@@ -958,7 +993,10 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
                     raise KaskadError(tr("rules.priority.bad_name", max=priority.MAX_RULE_NAME), code=USAGE)
                 target_item["name"] = clean_nm
             if source_val is not None:
-                target_item["source"] = priority.validate_source(new, source_val)
+                src_chk = priority.validate_source(new, source_val)
+                if src_chk == "builtin:torrent":
+                    raise KaskadError(tr("rules.priority.builtin_fixed"), code=USAGE)
+                target_item["source"] = src_chk
             if action is not None:
                 target_item["action"] = priority.validate_action(new, action)
             if who is not None:
@@ -970,6 +1008,7 @@ def update_priority_item(runner, item_id, name=None, source_val=None, action=Non
             priority.validate_action(new, target_item["action"])
         if clean_sched is not _UNSET:
             target_item["schedule"] = clean_sched
+        priority.hoist_enabled_torrent(cur_items)
 
         det = priority.source_details(new, target_item["source"])
         req_direct = (
@@ -1017,20 +1056,15 @@ def _removed_list(pbox):
     return [x for x in got if x in priority.CORE_BUILTIN_IDS] if isinstance(got, list) else []
 
 
-def _builtin_slot(items, rid):
-    """Where a restored built-in goes: ``ads`` on top, ``force`` right above «Россия напрямую», ``ru`` last."""
-    ids = [x["id"] for x in items]
-    if rid == "ads":
-        return 0
-    if rid == "force" and "ru" in ids:
-        return ids.index("ru")
-    return len(ids)
+def _builtin_slot(items, rid, enabled=True):
+    """Where a restored built-in goes: ``ads`` on top, ``torrent`` in the block prefix, ``force`` above ``ru``."""
+    return priority.builtin_slot(items, rid, enabled=enabled)
 
 
 def delete_priority_item(runner, item_id, rf=None):
     """Delete a priority rule (``DELETE /api/rules/priority/items`` or ``/items/<id>``). A core built-in (``ads``,
-    ``force``, ``ru``) leaves the list too and is kept in ``rules_priority.removed`` — never appended back by itself;
-    the preset of «Добавить правило» returns it (``update_priority_item``). Deleting ``force`` on a node with
+    ``torrent``, ``force``, ``ru``) leaves the list too and is kept in ``rules_priority.removed`` — never appended back
+    by itself; the preset of «Добавить правило» returns it (``update_priority_item``). Deleting ``force`` on a node with
     «Россия напрямую» asks the ⚠РФ consent as turning it off does."""
     if not isinstance(item_id, str) or not priority._RULE_ID.match(item_id):
         raise KaskadError(tr("rules.priority.not_found", id=repr(item_id)), code=USAGE)
@@ -1039,19 +1073,17 @@ def delete_priority_item(runner, item_id, rf=None):
         import copy
         old_st = state.load()
         cur_items = [copy.deepcopy(x) for x in priority.stored_priority_items(new)]
-        if item_id == "torrent":
-            model.set_rules_conf(new, block_torrent=False)
-            cur_items = [x for x in cur_items if x["id"] != "torrent"]
-        else:
-            if not any(x["id"] == item_id for x in cur_items):
-                raise KaskadError(tr("rules.priority.not_found", id=item_id), data={"not_found": True})
-            cur_items = [x for x in cur_items if x["id"] != item_id]
+        if not any(x["id"] == item_id for x in cur_items):
+            raise KaskadError(tr("rules.priority.not_found", id=item_id), data={"not_found": True})
+        cur_items = [x for x in cur_items if x["id"] != item_id]
         pbox = new.setdefault("gateway", {}).setdefault(priority.PRIORITY_KEY, {})
         pbox["items"] = cur_items
         if item_id in priority.CORE_BUILTIN_IDS:
             pbox[priority.REMOVED_KEY] = [x for x in _removed_list(pbox) if x != item_id] + [item_id]
             if item_id == "ads":
                 model.set_rules_conf(new, block_ads=False)
+            elif item_id == "torrent":
+                model.set_rules_conf(new, block_torrent=False)
             elif item_id == "force":
                 _check_force_removal(old_st, new, rf)
         return item_id

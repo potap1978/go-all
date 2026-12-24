@@ -473,7 +473,8 @@ class XrayTest(RulesGwCase):
         self.assertEqual(direct["outboundTag"], "direct")
         self.assertNotIn("ext:roscomvpn-geosite.dat:faceit", direct["domain"])       # not in this file: not named
         # all before the route rules of the users; the block of private addresses stays first
-        first_user_route = next(i for i, r in enumerate(rules) if r.get("user") and "domain" not in r and "ip" not in r)
+        first_user_route = next(i for i, r in enumerate(rules)
+                                if r.get("user") and "domain" not in r and "ip" not in r and r.get("port") != 53)
         self.assertLess(rules.index(ip), first_user_route)
         private = next(i for i, r in enumerate(rules) if "127.0.0.0/8" in r.get("ip", []))
         self.assertLess(private, rules.index(block[0]))

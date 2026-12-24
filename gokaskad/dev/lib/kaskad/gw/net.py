@@ -90,8 +90,8 @@ as they are; the others close leaks and isolate clients (``rules()``, the notes 
         ip saddr @gw_nets oifname != "lo" ip daddr != @gw_nets masquerade }                           V
     table ip6 kaskad6 {
         chain gw_fwd6 { type filter hook forward priority -4; policy accept;
-            iifname "kgw-wg" drop ...                       # one rule per iface pattern of the inbounds
-            meta ipsec exists drop }                        # F8: IKEv2 on — IPv6 out of IPsec has no kgw-* iface
+            iifname "kgw-wg" reject with icmpv6 type admin-prohibited ...   # fast ICMPv6 reject when V6T is off (drop when on)
+            meta ipsec exists reject with icmpv6 type admin-prohibited }    # F8: IKEv2 on — IPv6 out of IPsec has no kgw-* iface
         chain gw_out6 { type filter hook output priority -4; policy accept;
             meta skuid 990 ip6 daddr ::1 ct direction original meta l4proto { tcp, udp } th dport != 53 drop
             meta skuid 990 ip6 daddr { fc00::/7, fe80::/10 } ct direction original meta l4proto { tcp, udp }
@@ -554,6 +554,22 @@ def fence_keep(exprs, proto="ip", uid=None):
             if isinstance(v, str):
                 out.add(v)
     return out
+
+
+def xray_client_inbounds_on(st):
+    """True when at least one Xray client inbound (SOCKS5, VLESS, Hysteria2, TrustTunnel bridge) is enabled."""
+    return any(k in (model.XRAY_KINDS + model.XRAY_BRIDGED) for k in model.enabled_kinds(st))
+
+
+def xray_dns_allow(uid, dns_ip, st):
+    """Allow xray's user to reach the gateway's own dnsmasq instances (kaskad-dns 5354, kaskad-gw-dnsru 5394)
+    on ``dns_ip`` (10.77.0.1) while an Xray client inbound is enabled, so client :53 queries can be redirected
+    there before ``xray_fence``."""
+    if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0 or not xray_client_inbounds_on(st):
+        return []
+    from . import dns as dnsd
+    return ["meta skuid %d ip daddr %s meta l4proto { tcp, udp } th dport { %d, %d } accept"
+            % (uid, dns_ip, dnsd.PORT, dnsd.PORT_RU)]
 
 
 def xray_fence(uid, keep=()):
@@ -1289,6 +1305,7 @@ def rules(st, p=None, spoof=None):
     if uid is not None:
         out.append("meta skuid %d ip daddr %s ct direction original meta l4proto { tcp, udp } th dport != %d drop"
                    % (uid, LOOPBACK, DNS_PORT))
+        out += xray_dns_allow(uid, dns, st)
         out += xray_fence(uid, p.get("xkeep") or ())     # U-1: nor the devices' networks, nor private ranges
         if bt:                                         # TORRENT-1: what xray sends out itself (direct, AmneziaWG legs)
             out += rules_apply.nft_bt_rules("meta skuid %d " % uid)
@@ -1330,7 +1347,9 @@ def ifaces(st):
     return out
 
 
+FWD6_REJECT = "reject with icmpv6 type admin-prohibited"
 IPSEC6_DROP = "meta ipsec exists drop"
+IPSEC6_REJECT = "meta ipsec exists %s" % FWD6_REJECT
 IPSEC6_NAME = "IPsec"               # how read_ip6/ip6_problems name that rule next to the interface patterns
 
 
@@ -1340,13 +1359,16 @@ def ipsec_on(st):
 
 
 def rules6(st, names=None):
-    """gw_fwd6: no IPv6 of the clients is forwarded — one drop per interface pattern of the inbounds and (F8, PLAN-n13
-    §8.0), while IKEv2 is on, the IPv6 that comes out of IPsec: such a packet has no kgw-* interface (it arrives on the
-    external one), so ``iifname "kgw-*" drop`` never sees it."""
+    """gw_fwd6: no IPv6 of the clients is forwarded when V6T is off — fast ICMPv6 ``admin-prohibited`` reject per
+    interface pattern (and for IPsec while IKEv2 is on) so dual-stack clients fail over immediately to IPv4 instead of
+    stalling on silent SYN/QUIC retransmits. While V6T is on (``v6net.on``), ``v6net.fwd_head`` handles valid client
+    traffic above and these tail rules stay ``drop`` for spoofed packets."""
     names = ifaces(st) if names is None else names
-    out = ['iifname "%s" drop' % n for n in names]
+    on6 = v6net.on(st)
+    verdict = "drop" if on6 else FWD6_REJECT
+    out = ['iifname "%s" %s' % (n, verdict) for n in names]
     if ipsec_on(st):
-        out.append(IPSEC6_DROP)
+        out.append(IPSEC6_DROP if on6 else IPSEC6_REJECT)
     return out
 
 
@@ -2219,6 +2241,7 @@ class _Section(object):
         if later is not None:
             merge_lost(later, lost)
             return {}
+        ensure_socket_buffers(runner)
         n = cut_lost(runner, st, lost)
         return {"cut": n} if n else {}
 
@@ -2580,10 +2603,10 @@ def _iifname_of(r):
 
 
 def _is_ipsec6_drop(r):
-    """The rule is exactly ``meta ipsec exists drop`` (F8)."""
+    """The rule is ``meta ipsec exists drop`` or ``meta ipsec exists reject with icmpv6 type admin-prohibited`` (F8)."""
     ex = r.get("expr") or []
     return (len(ex) == 2 and _is_mark_match(ex[0], {"meta": {"key": "ipsec"}}, True)
-            and isinstance(ex[1], dict) and "drop" in ex[1])
+            and isinstance(ex[1], dict) and ("drop" in ex[1] or "reject" in ex[1]))
 
 
 def read_ip6(runner):
@@ -2761,7 +2784,8 @@ def probe(runner, st=None):
         pre6 = ['iifname != "lo" iifname != "%s" ct direction original fib daddr type local %s dport { %s } '
                 'ip6 daddr != { 2001:db8::1 } drop' % (CLIENT_IFACES, pr, ps)
                 for pr, ps in mip._port_groups(sample["mip"]["in"]["ports"])]
-        text += "\n" + _table6_text(PROBE_TABLE6, ['iifname "kgw-probe" drop', IPSEC6_DROP], rules6_out(1),
+        text += "\n" + _table6_text(PROBE_TABLE6, ['iifname "kgw-probe" %s' % FWD6_REJECT, IPSEC6_REJECT, IPSEC6_DROP],
+                                     rules6_out(1),
                                      pre6=pre6,
                                      cap6=['iifname "lo" return', 'iifname != "kgw-prob*" ip6 saddr != fd00::/48 return']
                                      + list(CAP6_ALLOW) + ["drop"])            # V0: the constructs of gw_cap6
@@ -3480,6 +3504,27 @@ def rpf_ifaces(runner):
     return sorted(n for n in exits.links(runner)
                   if n == DUMMY or (n.startswith(CLIENT_IFACES.rstrip("*")) and _IFACE.match(n))
                   or re.match(r"^kawg\d+$", n))
+
+
+SOCKET_BUF_MIN = 8388608
+SOCKET_BUF_KEYS = ("net.core.rmem_max", "net.core.wmem_max")
+
+
+def ensure_socket_buffers(runner):
+    """Raise kernel socket buffer ceilings to at least SOCKET_BUF_MIN (8 MiB, matching tcp_rmem/tcp_wmem)
+    and persist in /etc/sysctl.d/90-kaskad-gw.conf so upgraded nodes get it on gateway apply without
+    lowering any larger admin-configured ceiling."""
+    done = []
+    for key in SOCKET_BUF_KEYS:
+        cur = _sysctl_int(runner, key)
+        if cur is not None and cur >= SOCKET_BUF_MIN:
+            continue
+        try:
+            gsys.sysctl_set(runner, key, SOCKET_BUF_MIN)
+            done.append("%s=%d" % (key, SOCKET_BUF_MIN))
+        except KaskadError:
+            pass
+    return done
 
 
 def _sysctl_int(runner, key):

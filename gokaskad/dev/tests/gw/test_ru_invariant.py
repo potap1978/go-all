@@ -211,13 +211,46 @@ def oracle_users(devs):
     return out
 
 
+def _is_local_dns_redirect(ob):
+    """True when ``ob`` is a freedom redirect strictly to the gateway's own dnsmasq (10.77.0.1:5354 / :5394)."""
+    if not isinstance(ob, dict) or ob.get("protocol") != "freedom":
+        return False
+    redir = ((ob.get("settings") or {}).get("redirect") if isinstance(ob.get("settings"), dict) else None) or ""
+    return redir in ("10.77.0.1:%d" % dns.PORT, "10.77.0.1:%d" % dns.PORT_RU)
+
+
+def oracle_xray_dnsru(cfg):
+    """{(inbound tag, user)} of Xray rules redirecting client DNS to ``kaskad-gw-dnsru`` (10.77.0.1:5394): requires ⚠РФ
+    consent and an active ``ru_direct`` device (never ``block`` by choice), and must match ``port == 53`` only."""
+    ru_tags = set(ob.get("tag") for ob in cfg.get("outbounds") or []
+                  if _is_local_dns_redirect(ob) and ob["settings"]["redirect"].endswith(":%d" % dns.PORT_RU))
+    out = set()
+    for r in (cfg.get("routing") or {}).get("rules") or []:
+        if r.get("outboundTag") not in ru_tags:
+            continue
+        if r.get("inboundTag") == [xray.INT_DNS_TAG]:
+            continue                                 # gw-dns-int -> gw-dns-ru is checked separately by oracle_dns_route
+        if r.get("port") != 53:
+            out.add((None, None))
+            continue
+        if r.get("network") == "udp" and not r.get("user"):
+            continue                                 # SOCKS UDP rule: verified only when all accounts on inbound are ru
+        for tag in r.get("inboundTag") or [None]:
+            for user in r.get("user") or [None]:
+                out.add((tag, user))
+    return out
+
+
 def oracle_direct(cfg):
     """{(inbound tag, user)} of every rule of ``cfg`` that sends what it matches (any ``domain`` / ``ip``) to an outbound
-    leaving from the node itself — ``freedom`` without a mark (a freedom with ``sockopt.mark`` is a leg of an AWG exit) —
+    leaving from the node itself — ``freedom`` without a mark (a freedom with ``sockopt.mark`` is a leg of an AWG exit;
+    a freedom redirecting strictly to 10.77.0.1:5354/5394 is local dnsmasq) —
     or to a Russian exit («gr-…», any protocol: a home router is «Россия напрямую» for R2 too, SEC-s1-q2 С-1).
     None — a rule without inbounds / users (all of them). Read here, not by ``xray.ru_direct_paths`` (-sec-2 Н-1)."""
     own = set()
     for ob in cfg.get("outbounds") or []:
+        if _is_local_dns_redirect(ob):
+            continue
         so = (ob.get("streamSettings") or {}).get("sockopt") or {}
         if ob.get("protocol") == "freedom" and not so.get("mark") and not so.get("interface") or \
                 str(ob.get("tag") or "").startswith("gr-"):
@@ -252,7 +285,7 @@ def oracle_route_direct(cfg):
     return out
 
 
-POOL_DNS = "127.0.0.1#10853"            # dnsmasq's only upstream through the exits (xray dns-in); anything else leaves the node
+POOL_DNS = ("127.0.0.1#10853", "127.0.0.1#10855")  # dnsmasq's only upstreams through the exits (xray dns-in/dns-in2)
 
 
 def oracle_exit_hosts(cfg):
@@ -292,23 +325,66 @@ def oracle_ru_dns(cfg):
 
 def oracle_own(cfg):
     """The tags of the outbounds that leave from the node itself: ``freedom`` without a mark or an interface (a freedom
-    with ``sockopt.mark`` is a leg of an AWG exit)."""
+    with ``sockopt.mark`` is a leg of an AWG exit; local dnsmasq redirects 10.77.0.1:5354/5394 stay on the node)."""
     own = set()
     for ob in cfg.get("outbounds") or []:
+        if _is_local_dns_redirect(ob):
+            continue
         so = (ob.get("streamSettings") or {}).get("sockopt") or {}
         if ob.get("protocol") == "freedom" and not so.get("mark") and not so.get("interface"):
             own.add(ob.get("tag"))
     return own
 
 
-DNS_INS = ("gw-dns-int", "dns-in")      # xray's own DNS and the pool DNS of dnsmasq (127.0.0.1#10853)
+DNS_INS = ("gw-dns-int", "dns-in", "dns-in2")  # xray's own DNS and the pool DNS of dnsmasq (127.0.0.1#10853/#10855)
 
 
 MATCHERS = ("domain", "ip", "port", "sourcePort", "network", "source", "sourceIP", "localIP", "localPort", "protocol",
             "attrs", "vlessRoute", "process")
 
 
-def oracle_dns_route(cfg, direct_ok=False):
+def oracle_closed_before_ip(cfg, ib, user):
+    """True when ``(ib, user)`` ends in a blackhole before the first ``ip:`` rule it could match (so IPOnDemand never
+    resolves its domain via ``gw-dns-int``)."""
+    holes = set(ob.get("tag") for ob in cfg.get("outbounds") or [] if ob.get("protocol") == "blackhole")
+    for r in (cfg.get("routing") or {}).get("rules") or []:
+        ins, users = r.get("inboundTag") or [], r.get("user") or []
+        if (ins and ib not in ins) or (users and user not in users):
+            continue
+        if r.get("ip"):
+            return False
+        if not any(r.get(k) for k in MATCHERS):
+            return r.get("outboundTag") in holes
+    return False
+
+
+def oracle_int_dnsru_ok(st, cfg, rtext, goes_direct):
+    """True when ``gw-dns-int`` may safely route to ``kaskad-gw-dnsru`` (10.77.0.1:5394): ⚠РФ consent is allowed,
+    ``kaskad-gw-dnsru`` is wanted, and every active Xray client user either goes directly, applies ``ru_direct`` with
+    direct Russian routing, or is closed in a blackhole before the first ``ip:`` rule (Р-Г9)."""
+    if not oracle_allowed(st) or not rtext:
+        return False
+    users = oracle_users(st["gateway"]["devices"])
+    hot = oracle_hot_users(cfg)
+    if not hot:
+        return False
+    ru_groups = dict((g.get("id"), g) for g in ((st.get("gateway") or {}).get("exit_policy") or {}).get("groups") or ()
+                     if isinstance(g, dict) and g.get("role") == "ru")
+    for ib, user in hot:
+        d = users.get(user)
+        if d is None or not oracle_active(st, d) or oracle_via(st, d) == "block":
+            continue
+        if goes_direct(user) or oracle_closed_before_ip(cfg, ib, user):
+            continue
+        rvia = model.ru_via_of(st, d)["via"]
+        ru_can_direct = (rvia == model.RU_VIA_DIRECT
+                         or (rvia in ru_groups and ru_groups[rvia].get("fail") == "direct"))
+        if not (oracle_profile(st, d) == RU and ru_can_direct):
+            return False
+    return True
+
+
+def oracle_dns_route(cfg, direct_ok=False, ru_dns_ok=False):
     """Where the DNS of xray and of dnsmasq goes by ROUTING (REV-s1-kt1a-2 З-1: «gw-dns-int → direct» moves every name
     past the pool with the servers unchanged). Every rule that may take a query of ``gw-dns-int`` / ``dns-in`` counts —
     without inbounds or with that one, no user (a query has none), down to the first of them without a matcher (the
@@ -331,8 +407,12 @@ def oracle_dns_route(cfg, direct_ok=False):
     own_dns = (cfg.get("dns") or {}).get("tag") if isinstance(cfg.get("dns"), dict) else None
     if cfg.get("dns") is not None and not own_dns:
         bad.append("dns: no tag — xray's own DNS is routed by no rule")
-    for tag in ([own_dns] if own_dns else []) + ["dns-in"]:
-        if tag == "dns-in" and not any(i.get("tag") == "dns-in" for i in cfg.get("inbounds") or []):
+    loc_pool_tags = set(ob.get("tag") for ob in cfg.get("outbounds") or []
+                        if _is_local_dns_redirect(ob) and ob["settings"]["redirect"].endswith(":%d" % dns.PORT))
+    loc_ru_tags = set(ob.get("tag") for ob in cfg.get("outbounds") or []
+                      if _is_local_dns_redirect(ob) and ob["settings"]["redirect"].endswith(":%d" % dns.PORT_RU))
+    for tag in ([own_dns] if own_dns else []) + ["dns-in", "dns-in2"]:
+        if tag in ("dns-in", "dns-in2") and not any(i.get("tag") == tag for i in cfg.get("inbounds") or []):
             continue
         mine = []
         for r in rules:
@@ -343,6 +423,8 @@ def oracle_dns_route(cfg, direct_ok=False):
             if not any(r.get(k) for k in MATCHERS):
                 break
         node_ok = not exits_ and tag == own_dns and direct_ok
+        local_pool_ok = bool(exits_) and tag == own_dns
+        local_ru_ok = bool(ru_dns_ok) and tag == own_dns
         if not mine or any(r.get(k) for k in MATCHERS for r in mine[-1:]):
             if exits_:                                   # with exits its own rule to them, never «whatever comes first»
                 bad.append("%s: no rule (the first outbound %s)" % (tag, outs[:1]))
@@ -350,6 +432,10 @@ def oracle_dns_route(cfg, direct_ok=False):
         for r in mine:                                   # every rule that may take it: none to the node
             if r.get("outboundTag") is not None or r.get("_first"):
                 t = r.get("outboundTag")
+                if t in loc_pool_tags and local_pool_ok:
+                    continue
+                if t in loc_ru_tags and local_ru_ok:
+                    continue
                 if t in own and not node_ok or t not in own and t not in exits_ and t not in holes:
                     bad.append("%s -> %s%s" % (tag, t, " (no rule: the first outbound)" if r.get("_first") else ""))
                 continue
@@ -444,9 +530,9 @@ def oracle_dnsmasq_ru(text, direct_ok=False):
     for ln in lines:
         if ln.startswith("server=/"):
             up = ln.rsplit("/", 1)[1]
-            if up != POOL_DNS:
+            if up not in POOL_DNS:
                 out.append(ln)
-        elif ln.startswith("server=") and ln[len("server="):] != POOL_DNS and not direct_ok:
+        elif ln.startswith("server=") and ln[len("server="):] not in POOL_DNS and not direct_ok:
             out.append(ln)
     return out
 
@@ -490,12 +576,12 @@ def oracle_dnsru(text, direct, others):
     for ln in lines:
         if ln.startswith("server=/"):
             body, up = ln[len("server=/"):].rsplit("/", 1)
-            if up in (POOL_DNS, "#"):
+            if up in POOL_DNS or up == "#":
                 continue
             bad = [n for n in body.split("/") if n not in allowed]
             if bad:
                 out.append("dnsru: %s past the pool to %s" % (bad[:3], up))
-        elif ln.startswith("server=") and ln[len("server="):] != POOL_DNS:
+        elif ln.startswith("server=") and ln[len("server="):] not in POOL_DNS:
             out.append("dnsru: shared %s" % ln)
     return out
 
@@ -711,9 +797,11 @@ class InvariantTest(B7Case):
         gw_dns = dict(net.rules(st, p))["gw_dns"]
         drawn_exits = [o["tag"] for o in cfg.get("outbounds") or [] if str(o.get("tag")).startswith(("gx-", "gr-"))]
         dns_int = [r for r in cfg["routing"]["rules"] if "gw-dns-int" in (r.get("inboundTag") or [])]
-        return {"xray": xray.ru_direct_paths(cfg), "direct": oracle_direct(cfg), "ru_dns": oracle_ru_dns(cfg),
+        return {"xray": xray.ru_direct_paths(cfg), "direct": oracle_direct(cfg), "xray_dnsru": oracle_xray_dnsru(cfg),
+                "ru_dns": oracle_ru_dns(cfg),
                 "route_direct": oracle_route_direct(cfg),
-                "dns_route": oracle_dns_route(cfg, oracle_someone_direct(st, True)),
+                "dns_route": oracle_dns_route(cfg, oracle_someone_direct(st, True),
+                                              oracle_int_dnsru_ok(st, cfg, rtext, goes)),
                 "names_past": oracle_names_past_exits(cfg, goes), "names_checked": oracle_names_checked(cfg, goes),
                 "legs_dns": oracle_legs_dns(cfg),                                       # T-25: the legs ForceIPv4
                 "no_exits": not drawn_exits, "dns_int": (dns_int[0].get("outboundTag") if dns_int else None),
@@ -732,7 +820,7 @@ class InvariantTest(B7Case):
                 "rd": list(p["rd"] or []), "ruonly": list(p["ruonly"] or []),
                 "rx": dict(p.get("rx") or {}), "rx_text": net.rx_elements(st, p),     # Q2: gw_rx
                 "rd_text": net.rd_addresses(st, p), "ruonly_text": net.ruonly_addresses(st, p),
-                "dns": rapply.kernel_clients(st), "targets": exits.targets(st, dec),
+                "dns": rapply.kernel_clients(st), "dnsru_wanted": rapply.dnsru_clients(st), "targets": exits.targets(st, dec),
                 # the kernel (SEC-s1-kt2a З-1): the cells of numgen as the full apply draws them, the marks of gw_route
                 "numgen": oracle_numgen_cells(dict(net.rules(st, p))["gw_pre"]), "elems": dict(p["elems"])}
 
@@ -767,7 +855,7 @@ class InvariantTest(B7Case):
                 bad.append("xray %s: «напрямую» by its route, route %s, active %s" % (
                     user, oracle_route(st, d) if d else None, oracle_active(st, d) if d else None))
         if not oracle_allowed(st):
-            for k in ("direct", "rd", "ruonly", "rd_text", "ruonly_text", "dns", "rx", "rx_text"):
+            for k in ("direct", "xray_dnsru", "rd", "ruonly", "rd_text", "ruonly_text", "dns", "dnsru_wanted", "rx", "rx_text"):
                 if got[k]:
                     bad.append("no permission — %s: %s" % (k, got[k]))
             return bad
@@ -776,7 +864,7 @@ class InvariantTest(B7Case):
 
         def may(d):
             return oracle_profile(st, d) == RU and oracle_active(st, d) and oracle_via(st, d) != "block"
-        for tag, user in sorted(got["direct"], key=str):
+        for tag, user in sorted(got["direct"] | got["xray_dnsru"], key=str):
             d = login.get(user)
             if d is None:
                 bad.append("xray %s: a direct rule of no device (%s)" % (user, tag))

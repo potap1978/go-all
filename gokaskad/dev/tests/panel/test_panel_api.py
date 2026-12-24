@@ -131,7 +131,7 @@ class ReadsTest(PanelCase):
         self.collect()
         doc = self.ok("GET", "/api/overview")
         self.assertEqual(doc["devices"][did], {"online": True, "inbound": "wg", "addr": "10.77.1.10",
-                                               "since": 1790000000, "rx": 10, "tx": 20})
+                                               "since": 1790000000, "rx": 10, "tx": 20, "at": doc["live"]["ts"]})
         self.assertEqual((doc["gateway"]["online"], doc["live"]["ts"]),
                          (1, json.loads(self.read("/run/kaskad/live.json"))["ts"]))
 

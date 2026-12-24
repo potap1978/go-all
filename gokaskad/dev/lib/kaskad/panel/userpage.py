@@ -2147,7 +2147,8 @@ def _custom_base_name(st, user, dr, opts):
     if row_name:
         proto = _conf_title(st, dr["kind"]) if dr["conf"] is not None else subrecipe.kind_title(dr["kind"])
         brand = opts.get("prefix") or issue_os.BRAND
-        rendered = subrecipe.render_row_name(row_name, device=dr["d"].get("name") or "",
+        rendered = subrecipe.render_row_name(row_name.replace("{prefix}", "{brand}"),
+                                             device=dr["d"].get("name") or "",
                                              user=(user or {}).get("name") or "", protocol=proto, brand=brand)
         if rendered:
             return rendered, True

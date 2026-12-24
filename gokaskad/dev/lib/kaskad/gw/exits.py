@@ -128,7 +128,7 @@ PROBE_TIMEOUT = 4                   # s: one wait for the connections of every l
 PROBE_TARGETS = (("1.1.1.1", 80), ("104.16.123.96", 443), ("140.82.121.3", 443))
 PROBE_STAGGER = 1.0                 # s: the next target of a leg only when the earlier ones have not answered (Н3)
 SO_MARK = getattr(socket, "SO_MARK", 36)          # Linux: the route mark of a socket (root)
-OUTBOUND_MSS = 1000                 # tcpMaxSeg of VLESS outbounds, the egress default EGRESS_MSS
+OUTBOUND_MSS = 1360                 # tcpMaxSeg of Xray TCP exits: fits 1280 B inner AWG + TLS/Vision in 1 segment (<=1420 B outer IPv6)
 METRICS_ADDR = "127.0.0.1:10852"    # metrics listener of kaskad-gw-xray (observatory in /debug/vars)
 HEAL_RETRY = 60                     # ``--egress-awg-heal`` that did not help: again in a minute (one that did — at once)
 BACKSTOP_METRIC = 1000              # ``unreachable default metric 1000`` in table 256+N (egress_awg_route_leg)
@@ -3742,9 +3742,10 @@ def hrw(key, cands):
 
 
 def usable(st, exits, alive):
-    """Exits the gateway may use now: parsed, enabled for the gateway, alive."""
+    """Exits the gateway may use now: parsed, enabled for the gateway, not in maintenance, alive."""
     return [e for e in exits if parsed(e) and role_of(e) == "abroad" and e["id"] in alive
-            and model.exit_pref(st, e["id"])["enabled"]]
+            and model.exit_pref(st, e["id"])["enabled"]
+            and model.exit_pref(st, e["id"]).get("manual") != "maintenance"]
 
 
 def xray_exits(st, exits):
@@ -3855,7 +3856,8 @@ def decision(st, snap=None, pool_exits=None, policy=None, pins_doc=None, alive=N
             rec = recs.get(e["id"]) if isinstance(recs.get(e["id"]), dict) else {}
             s, shown = health_of(rec)
             measured[e["id"]] = dict(latency.metrics(rec, now, e), loss=latency.loss(rec))
-        if not parsed(e) or not model.exit_pref(st, e["id"])["enabled"]:
+        pref = model.exit_pref(st, e["id"])
+        if not parsed(e) or not pref["enabled"] or pref.get("manual") == "maintenance":
             s = "off"
         states[e["id"]] = s
     pol = policy if policy is not None else P.load(st, list(pool_exits or []))
@@ -3864,7 +3866,23 @@ def decision(st, snap=None, pool_exits=None, policy=None, pins_doc=None, alive=N
     for gid, g in ((doc or {}).get("groups") or {}).items():
         if isinstance(g, dict):
             groups[gid] = dict(g)
-    return {"version": 1, "groups": groups, "states": states, "gw_all": (doc or {}).get("gw_all"),
+    prev_all = (doc or {}).get("gw_all")
+    gw_all = prev_all
+    pe = prev_all[len(ABROAD_PREFIX):] if isinstance(prev_all, str) and prev_all.startswith(ABROAD_PREFIX) else None
+    if pe is not None and states.get(pe) not in USABLE:
+        from . import assign as A
+        rich = {}
+        for eid, s in states.items():
+            rec = recs.get(eid) if alive is None and isinstance(recs.get(eid), dict) else None
+            _, sh = health_of(rec) if rec is not None else (s, None)
+            rich[eid] = {"state": s, "shown": sh} if sh else s
+        gw_all = A.gw_all(pol, rich, measured, prev=prev_all)[0]
+    elif prev_all in ("block", "direct") or prev_all is None:
+        from . import assign as A
+        cand = A.gw_all(pol, states, measured, prev=prev_all)[0]
+        if isinstance(cand, str) and cand.startswith(ABROAD_PREFIX):
+            gw_all = cand
+    return {"version": 1, "groups": groups, "states": states, "gw_all": gw_all,
             "exit_metrics": measured, "quota_off": quota_off(snap, set(rows)) if alive is None else [], "policy": pol, "rows": rows}
 
 

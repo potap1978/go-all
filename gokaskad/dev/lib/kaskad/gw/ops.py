@@ -2904,12 +2904,14 @@ def _route_write(runner, what, ref, via, fail, direct_ok):
         return obj
 
     def check(old, new):
+        box["before"], box["after"] = old, new
         obj = find(new, box["id"]) if box.get("id") else None
         box["direct"] = cfg.route_direct(old, new, obj)
         cfg.need_direct_ok({"direct": box["direct"]}, direct_ok)
         box["users"] = cfg.users_direct(old, new, obj) if what == "user" and obj is not None else []
         cfg.need_direct_ok_users(box["direct"], box["users"], direct_ok)    # his next devices too (п. 2, 03.11)
     obj, res = _change(runner, mutate, check=check)
+    flush_moved_devices(runner, box.get("before"), box.get("after"))
     if box.get("direct") or box.get("users"):
         util.log_tr(cfg.direct_ok_log_key(via), n=len(box["direct"]), name=str(obj.get("name") or ""),
                     id=str(obj.get("id") or ""))
@@ -2960,12 +2962,14 @@ def default_route(runner, via, fail=None, direct_ok=False, *, nobody_ok=False):
         return model.set_default_route(new, via, fail or model.kept_fail(new, "default"))
 
     def check(old, new):
+        box["before"], box["after"] = old, new
         box["direct"] = cfg.default_direct(old, new)
         # Do not grant blanket consent based on the wizard's earlier view.
         # A device may have been created between opening the step and taking the state lock.
         empty_wizard = nobody_ok is True and old.get("gateway", {}).get("devices", []) == []
         cfg.need_direct_ok_default(box["direct"], direct_ok is True or (empty_wizard and box["direct"] == []))
     r, res = _change(runner, mutate, check=check)
+    flush_moved_devices(runner, box.get("before"), box.get("after"))
     if box.get("direct") is not None:
         util.log_tr("gw_cfg.log.direct_ok_default", n=len(box["direct"]))
     util.log_action("GW route default -> %s%s" % (r["via"], (" (%s)" % r["fail"]) if r["via"] not in ("block", "direct") else ""))
@@ -2998,6 +3002,7 @@ def _path_write(runner, mutate, dry, rf, direct_ok):
         return changes
 
     def check(old, new):
+        box["before"] = old
         box["changes"] = direct_users(old, new, cfg.diff(old, new))
         box["after"] = new
         cfg.need_direct_ok(box["changes"], direct_ok)
@@ -3012,6 +3017,7 @@ def _path_write(runner, mutate, dry, rf, direct_ok):
         out["changes"]["sub"] = cfg.sub_diff(st, new)
         return out, new, None
     out, res = _change(runner, lambda new, sec: first(new, False), rf=rf, check=check)
+    flush_moved_devices(runner, box.get("before"), box.get("after"))
     _say(pre)
     out["changes"] = box["changes"]
     return out, box["after"], res
@@ -4391,6 +4397,119 @@ def reserve_text(rec, now):
     return ""
 
 
+def _target_marks(target_dict, dec, rows_by_id):
+    """Concrete outbound ct marks (low 16 bits) an active kernel device may hold under ``target_dict``."""
+    from . import policy as P
+    if not isinstance(target_dict, dict):
+        return set()
+    m = target_dict.get("mark")
+    if m == exits.MARK_SPREAD:
+        grp = P.group(dec.get("policy") or {}, target_dict.get("group") or P.MAIN)
+        states = dec.get("states") or {}
+        return set(
+            rows_by_id[eid]["mark"]
+            for eid in P.exits_of(grp)
+            if states.get(eid) in exits.USABLE and isinstance((rows_by_id.get(eid) or {}).get("mark"), int)
+        )
+    if isinstance(m, int) and not isinstance(m, bool) and m not in (0, exits.MARK_BLOCK, exits.MARK_NODE):
+        return {m}
+    return set()
+
+
+def flush_moved_devices(runner, before_st, after_st, before_pool=None, before_dec=None):
+    """Immediately drop stale kernel conntrack flows on old mark(s) for active devices whose resolved main-route or
+    ``ru_target`` mark changed between ``before_st`` and ``after_st`` after an explicit admin route or group/exit
+    policy write (including switches between two healthy ``'ok'`` exits, where ``collect._flush_moved`` and ``lost_way``
+    do not cut)."""
+    if (runner is None or not isinstance(before_st, dict) or not isinstance(after_st, dict)
+            or not model.enabled(after_st) or after_st.get("engine") != "nft"):
+        return None
+    pool1 = exits.pool_fallback(roles=exits.ROLES)
+    pool0 = pool1 if before_pool is None else before_pool
+    rows0 = dict((e.get("id"), e) for e in pool0 if isinstance(e, dict) and e.get("id"))
+    rows1 = dict((e.get("id"), e) for e in pool1 if isinstance(e, dict) and e.get("id"))
+    dec0 = exits.decision(before_st, pool_exits=pool0) if before_dec is None else before_dec
+    dec1 = exits.decision(after_st, pool_exits=pool1)
+    kinds = model.enabled_kinds(after_st)
+    leases = {}
+    for ip, dev in hooks.leases_for(after_st):
+        leases.setdefault(dev.get("id"), []).append(ip)
+    by_id0 = dict((d.get("id"), d) for d in model.devices(before_st) if isinstance(d, dict) and d.get("id"))
+    by_mark = {}
+    for dev in model.devices(after_st):
+        dev0 = by_id0.get(dev.get("id"))
+        if dev0 is None or not model.device_active(before_st, dev0) or not model.device_active(after_st, dev):
+            continue
+        dev_ips = list(model.live_ips(after_st, dev, kinds)) + leases.get(dev.get("id"), [])
+        if not dev_ips:
+            continue
+        main0 = _target_marks(exits.target(before_st, dev0, decision=dec0), dec0, rows0)
+        main1 = _target_marks(exits.target(after_st, dev, decision=dec1), dec1, rows1)
+        ru0 = _target_marks(exits.ru_target(before_st, dev0, decision=dec0), dec0, rows0)
+        ru1 = _target_marks(exits.ru_target(after_st, dev, decision=dec1), dec1, rows1)
+        stale = (main0 - main1) | ((ru0 - ru1) - main1)
+        for old_mark in stale:
+            by_mark.setdefault(old_mark, set()).update(dev_ips)
+    if not by_mark:
+        return 0
+    n = 0
+    for old_mark, ips in sorted(by_mark.items()):
+        try:
+            got = net.flush_devices(runner, sorted(ips), old_mark)
+        except KaskadError:
+            continue
+        if got is None:
+            return None
+        n += got
+    return n
+
+
+def flush_exit_devices(runner, before_st, after_st, eid):
+    """Immediately drop stale kernel conntrack flows carrying ``eid``'s mark for active devices whose target moved off
+    ``eid`` after an admin disable or maintenance switch (avoiding a 0..10 s blackhole/old-leg window before the next
+    collector tick runs ``collect._flush_moved``)."""
+    if runner is None or not eid or not model.enabled(after_st) or after_st.get("engine") != "nft":
+        return None
+    from . import policy as P
+    pool_exits = exits.pool_fallback(roles=exits.ROLES)
+    row = next((e for e in pool_exits if e.get("id") == eid), None)
+    old_mark = row.get("mark") if isinstance(row, dict) else None
+    if not isinstance(old_mark, int):
+        return 0
+    dec0 = exits.decision(before_st, pool_exits=pool_exits)
+    dec1 = exits.decision(after_st, pool_exits=pool_exits)
+    if (dec1.get("states") or {}).get(eid) != "off":
+        return 0
+    was_usable = (dec0.get("states") or {}).get(eid) in exits.USABLE
+    main_grp = P.group(dec0.get("policy") or {}, P.MAIN)
+    was_in_main = bool(was_usable and main_grp and eid in P.exits_of(main_grp))
+    kinds = model.enabled_kinds(after_st)
+    leases = {}
+    for ip, dev in hooks.leases_for(after_st):
+        leases.setdefault(dev.get("id"), []).append(ip)
+    by_id0 = dict((d.get("id"), d) for d in model.devices(before_st) if isinstance(d, dict) and d.get("id"))
+    ips = set()
+    for dev in model.devices(after_st):
+        if not model.device_active(after_st, dev):
+            continue
+        dev0 = by_id0.get(dev.get("id")) or dev
+        t0 = exits.target(before_st, dev0, decision=dec0)
+        t1 = exits.target(after_st, dev, decision=dec1)
+        moved_main = (
+            (t0.get("mark") == old_mark and t1.get("mark") != old_mark)
+            or (was_in_main and t0.get("mark") == exits.MARK_SPREAD and t0.get("group") == P.MAIN)
+        )
+        rt0 = exits.ru_target(before_st, dev0, decision=dec0)
+        rt1 = exits.ru_target(after_st, dev, decision=dec1)
+        moved_ru = bool(rt0 and rt0.get("mark") == old_mark and (not rt1 or rt1.get("mark") != old_mark))
+        if moved_main or moved_ru:
+            ips.update(model.live_ips(after_st, dev, kinds))
+            ips.update(leases.get(dev.get("id"), ()))
+    if not ips:
+        return 0
+    return net.flush_devices(runner, sorted(ips), old_mark)
+
+
 def exit_set(runner, eid, on=None, name=None, allow_duplicate=False, via="cli"):
     """The switch and the name of an exit. A name alone — the light write of ``rename`` (no apply, T13); with the
     switch — the name checked the same way (``names.check``, duplicates), then applied with it."""
@@ -4401,13 +4520,19 @@ def exit_set(runner, eid, on=None, name=None, allow_duplicate=False, via="cli"):
     if name is not None:
         from . import rename
         name = rename.checked_exit_name(eid, name, allow_duplicate)
+    snap_box = {}
 
     def mutate(new, sec):
+        snap_box["before"] = copy.deepcopy(new)
         if on and _is_tt_exit(eid):                     # the joint С-6: switching a TT exit on ends «tt-down»
             from .inbounds import tt
             tt.lift_down_ban(new)
-        return model.set_exit(new, eid, enabled=on, name=name)
+        p_new = model.set_exit(new, eid, enabled=on, name=name)
+        snap_box["after"] = copy.deepcopy(new)
+        return p_new
     p, res = _change(runner, mutate)
+    if on is False and snap_box.get("before") is not None and snap_box.get("after") is not None:
+        flush_exit_devices(runner, snap_box["before"], snap_box["after"], eid)
     with util.journal_lang():
         util.log_action("GW exit %s: %s" % (eid, ", ".join(x for x in (
             None if on is None else tr("gw_ops.exit.on" if on else "gw_ops.exit.off"),

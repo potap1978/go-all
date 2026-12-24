@@ -610,6 +610,8 @@ DECIDED = {
     ("rules/apply.py", "", "XRAY_BRIDGED"): "tt учтён (SOCKS_KINDS)",
     ("rules/priority.py", "dry_run", "XRAY_KINDS"): "tt учтён (XRAY_BRIDGED)",
     ("rules/priority.py", "dry_run", "XRAY_BRIDGED"): "tt учтён (мост gw-tt в xray_kinds)",
+    ("gw/net.py", "xray_client_inbounds_on", "XRAY_KINDS"): "tt учтён (XRAY_BRIDGED)",
+    ("gw/net.py", "xray_client_inbounds_on", "XRAY_BRIDGED"): "tt учтён (мосту gw-tt нужен локальный dnsmasq)",
 }
 CONSTANTS = ("XRAY_KINDS", "XRAY_BRIDGED", "NO_SESSIONS", "XRAY_TAGS", "NO_SESSION_KINDS")
 

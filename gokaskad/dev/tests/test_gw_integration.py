@@ -87,7 +87,8 @@ class WireGuardTest(RealAdapterCase):
         self.assertNotIn("private", json.dumps(doc))
         self.assertTrue(self.w.sysd.units["kaskad-gw-wg.service"]["active"])
         self.assertEqual(self.w.ufw.rules, [("51820/udp", "kaskad-gw wg")])   # the adapter's own rule
-        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"), ['iifname "kgw-wg" drop'])
+        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
+                         ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited'])
         self.assertIn((["wireguard-tools"], True), [(c[-1:], "--no-install-recommends" in c)
                                                      for c in self.w.runner.commands(["env"])])
 

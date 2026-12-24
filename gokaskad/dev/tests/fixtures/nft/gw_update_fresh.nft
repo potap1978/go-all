@@ -100,5 +100,5 @@ add chain ip6 kaskad6 gw_fwd6 { type filter hook forward priority -4; policy acc
 add chain ip6 kaskad6 gw_out6 { type filter hook output priority -4; policy accept; }
 flush chain ip6 kaskad6 gw_fwd6
 flush chain ip6 kaskad6 gw_out6
-add rule ip6 kaskad6 gw_fwd6 iifname "kgw-wg" drop
-add rule ip6 kaskad6 gw_fwd6 iifname "kgw-awg2" drop
+add rule ip6 kaskad6 gw_fwd6 iifname "kgw-wg" reject with icmpv6 type admin-prohibited
+add rule ip6 kaskad6 gw_fwd6 iifname "kgw-awg2" reject with icmpv6 type admin-prohibited

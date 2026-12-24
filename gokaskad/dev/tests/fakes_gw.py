@@ -93,6 +93,63 @@ def strip_awg_keepalive(cfg):
     return n
 
 
+_OUT_MSS_RE = re.compile(r'(\\?)"tcpMaxSeg\1": 1360\b')
+
+
+def unstage_outbound_mss(cfg):
+    """3.4.12: Xray TCP exit ``sockopt.tcpMaxSeg`` raised from ``1000`` to ``exits.OUTBOUND_MSS`` (``1360``).
+    Restores ``1000`` in place on non-freedom outbounds for pre-3.4.12 golden comparisons; -> count."""
+    n = 0
+    for ob in (cfg or {}).get("outbounds") or []:
+        so = ((ob or {}).get("streamSettings") or {}).get("sockopt") or {}
+        if ob.get("protocol") != "freedom" and so.get("tcpMaxSeg") == exits.OUTBOUND_MSS:
+            so["tcpMaxSeg"] = 1000
+            n += 1
+    return n
+
+
+def unstage_outbound_mss_text(text):
+    """``unstage_outbound_mss`` on the TEXT of an ``indent`` dump of xray.json (plain or JSON-escaped). -> (text, count)."""
+    n = [0]
+
+    def back(m):
+        n[0] += 1
+        return '%s"tcpMaxSeg%s": 1000' % (m.group(1), m.group(1))
+    return _OUT_MSS_RE.sub(back, text), n[0]
+
+
+def unstage_vless_mux(cfg):
+    """3.4.12: VLESS exit outbounds carry XUDP ``mux`` (``xray.vless_xudp_mux(flow)``).
+    Strips that exact ``mux`` dict in place on ``protocol == "vless"`` outbounds for pre-3.4.12 golden comparisons;
+    -> count."""
+    from kaskad.gw import xray
+    n = 0
+    for ob in (cfg or {}).get("outbounds") or []:
+        if isinstance(ob, dict) and ob.get("protocol") == "vless":
+            want = xray.vless_xudp_mux(xray._vless_flow(ob))
+            if ob.get("mux") == want:
+                del ob["mux"]
+                n += 1
+    return n
+
+
+def unstage_vless_mux_text(text):
+    """``unstage_vless_mux`` on the TEXT of an ``indent`` dump of xray.json (plain or outer JSON dict). -> (text, count)."""
+    def transform(doc_s):
+        cfg = json.loads(doc_s)
+        k = unstage_vless_mux(cfg)
+        from kaskad import util
+        return util.json_text(cfg), k
+
+    outer = json.loads(text)
+    if isinstance(outer, dict) and isinstance(outer.get("xray"), str):
+        outer["xray"], k = transform(outer["xray"])
+        trail = "\n" if text.endswith("\n") else ""
+        ind = 1 if text.startswith("{\n ") else None
+        return json.dumps(outer, sort_keys=True, ensure_ascii=False, indent=ind) + trail, k
+    return transform(text)
+
+
 def unseal_legs(cfg):
     """T-25: the other change of the render against the code before — the AmneziaWG legs of the gateway are
     ForceIPv4 (``xray.seal_legs``), they were UseIPv4 as the parser draws them. Put back in ``cfg`` in place; -> how
@@ -145,6 +202,113 @@ def strip_xcount_marks(text):
     for rx in _XC_MARK:
         text = rx.sub(drop, text)
     return text, n[0]
+
+
+_PIPE_BUF = (re.compile(r'(\\?)"bufferSize\1": 512,(?:\\n|\n) *'),
+             re.compile(r',(?:\\n|\n) *(\\?)"bufferSize\1": 512(?=\\n|\n)'))
+
+
+def strip_pipe_buffer(cfg):
+    """3.4.12: ``policy.levels["0"]["bufferSize"] == 512`` and ``policy.levels["1"]`` (``dns-in``/``dns-in2`` short
+    ``connIdle: 15``) + ``dns-in2`` secondary pool DNS inbound. Removed in place for historical golden comparisons;
+    -> 1 when ``bufferSize`` was present, 0 otherwise."""
+    from kaskad.gw import xray
+    levels = ((cfg or {}).get("policy") or {}).get("levels")
+    n = 0
+    if isinstance(levels, dict):
+        lv0 = levels.get("0")
+        if isinstance(lv0, dict) and lv0.get("bufferSize") == xray.PIPE_BUFFER_KIB:
+            del lv0["bufferSize"]
+            n = 1
+        if levels.get(str(xray.DNS_USER_LEVEL)) == xray.DNS_LEVEL_POLICY:
+            del levels[str(xray.DNS_USER_LEVEL)]
+    for ib in list((cfg or {}).get("inbounds") or ()):
+        if isinstance(ib, dict) and ib.get("tag") == xray.DNS_IN_TAG:
+            sett = ib.get("settings")
+            if isinstance(sett, dict) and sett.get("userLevel") == xray.DNS_USER_LEVEL:
+                del sett["userLevel"]
+        elif isinstance(ib, dict) and ib.get("tag") == xray.DNS_IN2_TAG:
+            cfg["inbounds"].remove(ib)
+    rules = ((cfg or {}).get("routing") or {}).get("rules")
+    if isinstance(rules, list):
+        cfg["routing"]["rules"] = [r for r in rules
+                                   if not (isinstance(r, dict) and r.get("inboundTag") == [xray.DNS_IN2_TAG])]
+    return n
+
+
+def strip_pipe_buffer_text(text):
+    """3.4.12: ``strip_pipe_buffer`` on the TEXT of an ``indent`` dump of xray.json (plain or JSON-escaped).
+    -> (text, how many ``bufferSize`` entries were taken)."""
+    def transform(doc_s):
+        cfg = json.loads(doc_s)
+        k = strip_pipe_buffer(cfg)
+        from kaskad import util
+        return util.json_text(cfg), k
+
+    try:
+        outer = json.loads(text)
+    except ValueError:
+        outer = None
+    if isinstance(outer, dict) and isinstance(outer.get("xray"), str):
+        outer["xray"], k = transform(outer["xray"])
+        return json.dumps(outer, ensure_ascii=False), k
+    if isinstance(outer, dict) and "policy" in outer:
+        return transform(text)
+    n = [0]
+
+    def drop(_m):
+        n[0] += 1
+        return ""
+    for rx in _PIPE_BUF:
+        text = rx.sub(drop, text)
+    return text, n[0]
+
+
+def strip_client_dns_and_sniff(cfg):
+    """3.4.12: strip ``CLIENT_SNIFF``, ``gw-dns-local``/``gw-dns-ru`` outbounds, ``port: 53`` client DNS redirect
+    rules, and local-dnsmasq ``gw-dns-int`` routing in place for pre-3.4.12 golden comparisons.
+    -> (n_sniff, n_outbounds, n_rules)."""
+    from kaskad.gw import xray
+    n_sniff = 0
+    for ib in (cfg or {}).get("inbounds") or []:
+        if isinstance(ib, dict) and ib.get("sniffing") == xray.CLIENT_SNIFF:
+            del ib["sniffing"]
+            n_sniff += 1
+    obs = (cfg or {}).get("outbounds") or []
+    kept_obs = [ob for ob in obs if not (isinstance(ob, dict)
+                                         and ob.get("tag") in (xray.LOCAL_DNS_TAG, xray.LOCAL_DNS_RU_TAG))]
+    n_obs = len(obs) - len(kept_obs)
+    if n_obs:
+        cfg["outbounds"] = kept_obs
+    has_gw_all = any(isinstance(b, dict) and b.get("tag") == "gw-all"
+                     for b in (((cfg or {}).get("routing") or {}).get("balancers") or ()))
+    rules = ((cfg or {}).get("routing") or {}).get("rules") or []
+    first_blocked = next((i for i, r in enumerate(rules)
+                          if isinstance(r, dict) and "127.0.0.0/8" in (r.get("ip") or ())), len(rules))
+    was_local_int_dns = False
+    for r in rules:
+        if (isinstance(r, dict) and r.get("inboundTag") == [xray.INT_DNS_TAG]
+                and r.get("outboundTag") in (xray.LOCAL_DNS_TAG, xray.LOCAL_DNS_RU_TAG)):
+            was_local_int_dns = True
+            if has_gw_all:
+                r.pop("outboundTag", None)
+                r["balancerTag"] = "gw-all"
+            else:
+                r["outboundTag"] = "block"
+    kept_rules = []
+    n_rules = 0
+    for i, r in enumerate(rules):
+        if (isinstance(r, dict) and r.get("port") == 53 and "ip" not in r and "domain" not in r
+                and r.get("outboundTag") in (xray.LOCAL_DNS_TAG, xray.LOCAL_DNS_RU_TAG, "block")):
+            n_rules += 1
+            continue
+        if (was_local_int_dns and i < first_blocked and isinstance(r, dict)
+                and r.get("outboundTag") in (xray.FAIL_BLOCK, "block") and not r.get("ruleTag")
+                and (r.get("user") or r.get("network") == "udp")):
+            continue
+        kept_rules.append(r)
+    cfg["routing"]["rules"] = kept_rules
+    return n_sniff, n_obs, n_rules
 
 
 # 3.3.7.26 (REV-26 U-1, U1-b, U1-c; gw/net.py xray_fence, xray_fence6): the rules of the fence of xray's user — the
@@ -241,7 +405,9 @@ def norm_ru_plain(obj, *, singleton_leg=False):
                 .replace("type ipv6_addr; flags interval; auto-merge;", "type ipv6_addr . inet_proto; flags interval;")
                 .replace("type ipv6_addr\n\t\tflags interval\n\t\tauto-merge\n",
                          "type ipv6_addr . inet_proto\n\t\tflags interval\n")
-                .replace("ip6 daddr @gw_ru6 ", "ip6 daddr . meta l4proto @gw_ru6 "))
+                .replace("ip6 daddr @gw_ru6 ", "ip6 daddr . meta l4proto @gw_ru6 ")
+                .replace('" reject with icmpv6 type admin-prohibited', '" drop')
+                .replace("meta ipsec exists reject with icmpv6 type admin-prohibited", "meta ipsec exists drop"))
 
     def walk(o):
         if isinstance(o, str):
@@ -252,6 +418,9 @@ def norm_ru_plain(obj, *, singleton_leg=False):
             return [walk(x) for x in o]
         if isinstance(o, dict):
             d = dict((k, walk(v)) for k, v in o.items())
+            if d.get("chain") == "gw_fwd6" and isinstance(d.get("expr"), list) and len(d["expr"]) == 2 \
+                    and d["expr"][-1] == {"reject": {"type": "icmpv6", "expr": "admin-prohibited"}}:
+                d["expr"] = [d["expr"][0], {"drop": None}]
             if d.get("name") == "gw_ru" and d.get("type") == "ipv4_addr" and "flags" in d:
                 d["type"] = ["ipv4_addr", "inet_proto"]
                 d.pop("auto-merge", None)

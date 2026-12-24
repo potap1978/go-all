@@ -281,8 +281,13 @@ class RuDnsRg9Test(RealTargetCase):
             self.assertEqual(self.direct_dns(cfg), [])
             self.assertNotIn("ext:", json.dumps(cfg["dns"]))
             self.assertEqual(cfg["dns"]["servers"][-2:], ["1.1.1.1", "1.0.0.1"])
-            self.assertEqual(rules_of(cfg, inboundTag=["gw-dns-int"])[0].get("balancerTag"), "gw-all")
+            self.assertEqual(rules_of(cfg, inboundTag=["gw-dns-int"])[0].get("outboundTag"), xray.LOCAL_DNS_TAG)
         self.assertEqual(self.render(self.dead())["dns"], self.render(self.dec())["dns"])   # no restart when they fall
+        # Kernel-only node (no Xray client inbound): gw-dns-int still uses gw-all
+        self.node(socks=False)
+        for dec in (self.dead(), self.dec()):
+            cfg_k = self.render(dec)
+            self.assertEqual(rules_of(cfg_k, inboundTag=["gw-dns-int"])[0].get("balancerTag"), "gw-all")
 
     def test_dnsmasq_has_no_direct_names(self):
         self.node()

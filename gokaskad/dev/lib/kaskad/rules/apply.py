@@ -532,6 +532,27 @@ def kernel_clients(st, is_ready=None):
     return False
 
 
+def dnsru_clients(st, is_ready=None):
+    """Some active device on an enabled inbound (kernel path or Xray client inbound) applies ``ru_direct`` and needs
+    ``kaskad-gw-dnsru`` (3.4.12): ``nftset=`` in ``dnsmasq_lines`` stays gated on ``kernel_clients`` alone."""
+    if kernel_clients(st, is_ready=is_ready):
+        return True
+    why = _why(st, is_ready)
+    if why:
+        return False
+    xkinds = [k for k in model.enabled_kinds(st) if k in SOCKS_KINDS]
+    if not xkinds:
+        return False
+    for d in model.devices(st):
+        if (not model.device_active(st, d)
+                or not any(k in xkinds for k in d.get("access") or [])
+                or model.route_of(st, d)["via"] == "block"):
+            continue
+        if ru_ok(st, device=d, why=why):
+            return True
+    return False
+
+
 # ── domains (dnsmasq) ──────────────────────────────────────────────────────
 
 def _parse_domains(data):
@@ -696,9 +717,10 @@ XRAY_SNIFF = {"enabled": True, "destOverride": [], "metadataOnly": False, "route
 BT_ANNOUNCE = (b"GET /announce?info_hash=", b"GET /announce.php?info_hash=", b"GET /ann?info_ha")
 
 
-def torrent_on(st):
-    """The switch «Торрент-трекеры и раздачи» (``gateway.rules.block_torrent``)."""
-    return bool(model.rules_conf(st)["block_torrent"])
+def torrent_on(st, now_dt=None):
+    """The switch «Торрент-трекеры и раздачи» (``gateway.rules.block_torrent``), honoring its priority-rule schedule."""
+    from . import priority
+    return priority.is_builtin_active(st, "torrent", now_dt=now_dt)
 
 
 def doh_on(st):
@@ -799,15 +821,37 @@ def nft_tracker_ip_rules(family="ip", match="", pairs=None):
             % (match, family, ", ".join("%s . %d" % (a, p) for a, p in pairs))]
 
 
-def xray_tracker_ip_rule(tags, pairs):
-    """The rule of xray for the same trackers by address (SOCKS5, VLESS, TrustTunnel, Hysteria2 — through a VLESS exit
-    gw_out never sees them): their addresses AND their ports; None without any."""
+def xray_tracker_ip_rules(tags, pairs):
+    """Xray rules for the same trackers by exact ``(address, port)`` relation (SOCKS5, VLESS, TrustTunnel, Hysteria2 —
+    through a VLESS exit gw_out never sees them): grouped per port / identical IP set so a ``:6969`` tracker IP never
+    gets ``:80``/``:443`` blocked; ``[]`` without any."""
     if not pairs:
-        return None
-    ips = sorted(set(a for a, _ in pairs), key=lambda a: (ipaddress.ip_address(a).version, ipaddress.ip_address(a)))
-    ports = sorted(set(p for _, p in pairs))
-    return {"type": "field", "inboundTag": list(tags), "ip": ips, "port": ",".join(str(p) for p in ports),
-            "outboundTag": "block"}
+        return []
+    by_port = {}
+    for addr, port in pairs:
+        by_port.setdefault(int(port), set()).add(addr)
+    ip_key = lambda a: (ipaddress.ip_address(a).version, ipaddress.ip_address(a))
+    ports_by_ips = {}
+    for port in sorted(by_port):
+        ips_t = tuple(sorted(by_port[port], key=ip_key))
+        ports_by_ips.setdefault(ips_t, []).append(port)
+    t_list = list(tags)
+    return [
+        {
+            "type": "field",
+            "inboundTag": t_list,
+            "ip": list(ips_t),
+            "port": ",".join(str(p) for p in plist),
+            "outboundTag": "block",
+        }
+        for ips_t, plist in ports_by_ips.items()
+    ]
+
+
+def xray_tracker_ip_rule(tags, pairs):
+    """Single-rule compatibility helper; multi-port callers use ``xray_tracker_ip_rules``."""
+    rules = xray_tracker_ip_rules(tags, pairs)
+    return rules[0] if rules else None
 
 
 def nft_dns_guard(family="ip"):
@@ -954,12 +998,12 @@ def xray_rules(st, sec, target, adapters, man=None, is_ready=None, chained=(), s
         for tags, users in found:
             if set(tags) & set(chained):
                 if tpairs:
-                    rules.append(xray_tracker_ip_rule(tags, tpairs))
+                    rules.extend(xray_tracker_ip_rules(tags, tpairs))
                 if shared:
                     pooled.extend(users)
                 continue
             if tpairs:
-                rules.append(xray_tracker_ip_rule(tags, tpairs))
+                rules.extend(xray_tracker_ip_rules(tags, tpairs))
             rules.extend(priority.compile_xray_priority_rules(st, target, list(tags), users, ok, man))
         if chained:
             c_tags = sorted(set(chained))
@@ -970,7 +1014,7 @@ def xray_rules(st, sec, target, adapters, man=None, is_ready=None, chained=(), s
                         seen.add(u)
                         c_users.append((u, d))
             if tpairs and not any(set(tags) & set(chained) for tags, _ in found):
-                rules.append(xray_tracker_ip_rule(c_tags, tpairs))
+                rules.extend(xray_tracker_ip_rules(c_tags, tpairs))
             seen_tags = set()
             for idx, rule in enumerate(priority.compile_xray_priority_rules(st, target, c_tags, c_users, ok, man)):
                 if "user" in rule:
@@ -998,7 +1042,7 @@ def xray_rules(st, sec, target, adapters, man=None, is_ready=None, chained=(), s
             rules.append({"type": "field", "inboundTag": list(tags),
                           "domain": [_ext(GEOSITE_ASSET, c) for c in block] + tnames, "outboundTag": "block"})
         if tpairs:
-            rules.append(xray_tracker_ip_rule(tags, tpairs))
+            rules.extend(xray_tracker_ip_rules(tags, tpairs))
         if set(tags) & set(chained):
             if shared:
                 pooled.extend(users)

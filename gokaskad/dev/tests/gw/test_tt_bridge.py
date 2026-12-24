@@ -16,7 +16,8 @@ from unittest import mock
 from kaskad.gw import collect, exits, model, pending, registry, trace, xray
 from kaskad.gw.inbounds import tt as ttm
 from tests import realbin
-from tests.fakes_gw import unseal_legs
+from tests.fakes_gw import (strip_client_dns_and_sniff, strip_pipe_buffer, unseal_legs,
+                            unstage_outbound_mss, unstage_vless_mux)
 from tests.gw.s1_xray import S1Case
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,8 +65,13 @@ class Socks5ByteForByteTest(S1Case):
         self.assertFalse(any(r.get("network") == "udp" for r in out["udp_mixed"]["routing"]))
         self.assertTrue(any(str(r.get("ruleTag", "")).startswith("sk-") and "domain" in r
                             for r in out["udp_off"]["routing"]))                                  # lists per user
-        for k in ("render_mixed", "render_one", "render_pin"):    # T-25: the AWG leg ForceIPv4 — the one change
+        for k in ("render_mixed", "render_one", "render_pin"):    # T-25: the AWG leg ForceIPv4; 3.4.12: sniff/DNS/buf/MSS/mux
             self.assertEqual(unseal_legs(out[k]), 1, k)
+            self.assertEqual(unstage_outbound_mss(out[k]), 2, k)
+            self.assertEqual(unstage_vless_mux(out[k]), 2, k)
+            self.assertEqual(strip_pipe_buffer(out[k]), 1, k)
+            n_sniff, n_obs, _ = strip_client_dns_and_sniff(out[k])
+            self.assertEqual((n_sniff, n_obs), (1, 2), k)
         golden(self, "socks5-golden.json", json.loads(json.dumps(out).replace(self.root, "")))
 
 
@@ -179,7 +185,7 @@ class BridgeRenderTest(BridgeCase):
         cfg = self.render()
         ib = [i for i in cfg["inbounds"] if i.get("tag") == "gw-tt"]
         self.assertEqual(len(ib), 1)
-        self.assertNotIn("sniffing", ib[0])
+        self.assertEqual(ib[0].get("sniffing"), xray.CLIENT_SNIFF)
         rules = cfg["routing"]["rules"]
         priv = [r for r in rules if r.get("outboundTag") == "block" and "ip" in r and "tproxy-in" in r["inboundTag"]]
         local = [r for r in rules if r.get("domain") == ["full:localhost"] and "tproxy-in" in r["inboundTag"]]

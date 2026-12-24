@@ -72,7 +72,8 @@ else:
             self.assertEqual(sorted(self.w.ufw.rules), sorted([
                 ("1701/udp", "kaskad-gw l2tp"), ("500/udp", "kaskad-gw ipsec"), ("4500/udp", "kaskad-gw ipsec"),
                 ("Anywhere/esp", "kaskad-gw ipsec")]))
-            self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"), ['iifname "kgw-l2tp*" drop'])
+            self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
+                             ['iifname "kgw-l2tp*" reject with icmpv6 type admin-prohibited'])
             self.assertEqual(self.ok("gw", "inbound", "install", "ikev2")[1], "")
             rec = model.inbound(state.load(), "ikev2")
             self.assertEqual((rec["subnet"], rec["cert"], rec["cert_host"]), ("10.77.8.0/24", "self", "203.0.113.10"))

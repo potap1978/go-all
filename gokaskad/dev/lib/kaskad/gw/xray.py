@@ -45,17 +45,16 @@ Why IPOnDemand (the spec text said IPIfNonMatch): with IPIfNonMatch xray resolve
 matched it — a SOCKS5 user rule matches every request, so ``evil.example`` -> 127.0.0.1 would never meet
 the block rule. IPOnDemand resolves when the first rule with IPs is evaluated: the block rule stands
 first, so names pointing at private addresses are blocked too. The lookup goes through gw-dns-int
-(through the pool). IPOnDemand resolves the target DOMAIN first — a sniffed one too (routing/dns/
-context.go: GetTargetDomain returns the routeOnly RouteTarget) — and checks ITS addresses instead of the
-real destination: so the client inbounds have no sniffing (a fake SNI or Host to a private address would
-pass, every TLS connection would cost a lookup). TPROXY connections then carry only their real
-destination IP: no lookup at all. The one exception — TORRENT-1, only while «Торрент-трекеры и раздачи» is on: the
-client inbounds (tproxy-*, SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel) sniff with an EMPTY destOverride
-(``rules.apply.xray_sniff``) — xray names the protocol (``protocol: bittorrent`` -> block, ``rules.apply.
-xray_bt_rule``, right after the block of private addresses; tproxy-<id> — in the rules ``px-`` of its exit) and never
-replaces the destination nor its routing target (dispatcher: ``shouldOverride`` is false without a protocol to
-override), so the block of private addresses still checks the real address. Its cost: a connection whose server speaks
-first (SMTP, FTP) waits up to 200 ms for the client's first bytes before xray dials out.
+(through the pool). Client adapter inbounds (SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel) sniff
+HTTP/TLS/QUIC domains with ``routeOnly: False`` (``CLIENT_SNIFF``, SPEC-TT Р-5 safe): a sniffed SNI/Host
+replaces the dialed destination itself with ``domain:port`` (so a spoofed public SNI to a private/metadata IP
+never dials the raw IP on the exit, while ``IPOnDemand`` + ``blocked_ips`` blocks names resolving to private
+IPs, and raw-IP Russian YouTube GGC connections match ``geosite:youtube -> gx-<exit>``). Plain client DNS
+(``port: 53`` TCP/UDP) on those inbounds is redirected above ``blocked_ips`` to the gateway's local dnsmasq
+(``kaskad-gw-dnsru`` 10.77.0.1:5394 for ``ru_direct`` users when active, else ``kaskad-dns`` 10.77.0.1:5354).
+TPROXY connections (``tproxy-*``) carry only their real destination IP (kernel nftables + dnsmasq already
+routed them): no domain sniffing there, only protocol sniffing (``destOverride: []``) while «Торрент-трекеры
+и раздачи» is on (``rules.apply.xray_sniff`` -> ``protocol: bittorrent`` -> block).
 
 The config depends on the pool, the adapters' accounts and the node's addresses — NOT on liveness and NOT
 on the routes of TPROXY devices, so a dead or revived leg or a device moved to another exit never
@@ -115,6 +114,7 @@ TPROXY_PORT = net.TPROXY_PORT
 # DNS through the pool down). The next ``gw apply`` (install.sh runs it after an update) renders xray.json and
 # dnsmasq.conf (``dns.POOL_SERVER``) with this port; the old pair keeps working until then.
 DNS_PORT = 10853
+DNS_PORT2 = 10855                   # dns-in2 -> 1.0.0.1:53 (secondary pool upstream for dnsmasq)
 METRICS_PORT = 10852
 STATS_PORT = 10854                  # the StatsService of the VLESS inbound (inbounds/vless.py STATS_PORT)
 STATS_TAG = "gw-stats"
@@ -153,6 +153,11 @@ EGRESS_API_PORT = 10851             # the API of the bot's xray (install.sh EGRE
 CLASH_ADDRS = ("127.0.0.1", "0.0.0.0", "*", "", "::", "::ffff:127.0.0.1")
 _SS_PID = re.compile(r'\("([^"]+)",pid=(\d+)')
 UPSTREAM_DNS = "1.1.1.1"
+UPSTREAM_DNS2 = "1.0.0.1"
+DNS_IN_TAG = "dns-in"
+DNS_IN2_TAG = "dns-in2"
+DNS_USER_LEVEL = 1
+DNS_LEVEL_POLICY = {"connIdle": 15, "handshake": 4, "uplinkOnly": 0, "downlinkOnly": 0, "bufferSize": 16}
 INT_DNS_TAG = "gw-dns-int"
 INT_DNS_SERVERS = ("1.1.1.1", "1.0.0.1")
 # T-25: how a ``freedom`` of the gateway resolves a name. One of xray 26.3.27 (proxy/freedom/freedom.go) whose
@@ -165,6 +170,12 @@ INT_DNS_SERVERS = ("1.1.1.1", "1.0.0.1")
 # resolves the server.
 LEG_DNS = "ForceIPv4"
 DIRECT_TAG = "direct"
+LOCAL_DNS_TAG = "gw-dns-local"      # freedom redirect -> 10.77.0.1:5354 (kaskad-dns) for Xray client :53
+LOCAL_DNS_RU_TAG = "gw-dns-ru"      # freedom redirect -> 10.77.0.1:5394 (kaskad-gw-dnsru) for ru_direct Xray client :53
+LOCAL_DNS_TAGS = (LOCAL_DNS_TAG, LOCAL_DNS_RU_TAG)
+PIPE_BUFFER_KIB = 512               # policy.levels["0"].bufferSize (512 KiB internal transport/pipe vs 4 KiB default)
+CLIENT_SNIFF = {"enabled": True, "destOverride": ["http", "tls", "quic"], "metadataOnly": False, "routeOnly": False}
+_LAST_BO = {"gw_all": None}         # last applied gw-all target in this process (cross-checked with pins.json)
 CREDENTIAL = "xray.json"
 USER = net.XRAY_USER
 NOLOGIN = ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")
@@ -1232,14 +1243,176 @@ def _tproxy_inbound(tag, port, sniff=None):
     return ib
 
 
-def _sniffed(inbounds, sniff):
-    """TORRENT-1: the client inbounds of the adapters (SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel) with the
-    sniffing of the protocol while the switch is on (``sniff``); ``inbounds`` are copies (``adapter_inbounds``)."""
-    if sniff:
-        for ib in inbounds:
-            if isinstance(ib, dict) and ib.get("protocol") in rules_apply.XRAY_PROTOCOLS:
-                ib["sniffing"] = dict(sniff)
+def _sniffed(inbounds, sniff=None):
+    """Attach HTTP/TLS/QUIC domain sniffing with ``routeOnly: False`` (``CLIENT_SNIFF``, SPEC-TT Р-5 safe) to every
+    client adapter inbound (SOCKS5, VLESS, Hysteria2, the bridge of TrustTunnel); BitTorrent protocol sniffing runs
+    under ``enabled: True`` as well whenever ``sniff`` (TORRENT-1) adds ``xray_bt_rule``."""
+    for ib in inbounds:
+        if isinstance(ib, dict) and ib.get("protocol") in rules_apply.XRAY_PROTOCOLS:
+            ib["sniffing"] = dict(CLIENT_SNIFF, destOverride=list(CLIENT_SNIFF["destOverride"]))
     return inbounds
+
+
+def _local_dns_outbound(tag, dns_ip, port):
+    return {
+        "tag": tag,
+        "protocol": "freedom",
+        "settings": {
+            "redirect": "%s:%d" % (dns_ip, port),
+            "domainStrategy": LEG_DNS,
+            "userLevel": DNS_USER_LEVEL,
+            "finalRules": [{"action": "allow", "ip": ["%s/32" % dns_ip], "port": str(port)}],
+        },
+    }
+
+
+def _client_dns_outbounds(st):
+    """Hardcoded freedom redirects to the gateway's own dnsmasq instances on ``addr.dns_ip(st)`` (10.77.0.1:5354 and
+    10.77.0.1:5394): destination IP and port are overwritten unconditionally, never dialing the client's target IP.
+    ``finalRules`` explicitly allows the single /32 + port for Xray 26.11+ private-IP guards."""
+    from . import dns as dnsd
+    dns_ip = net.addr.dns_ip(st)
+    return [
+        _local_dns_outbound(LOCAL_DNS_TAG, dns_ip, dnsd.PORT),
+        _local_dns_outbound(LOCAL_DNS_RU_TAG, dns_ip, dnsd.PORT_RU),
+    ]
+
+
+def _rule_has_open_target(r):
+    if not isinstance(r, dict):
+        return False
+    if r.get("balancerTag"):
+        return True
+    ot = r.get("outboundTag")
+    return ot is not None and ot not in ("block", FAIL_BLOCK)
+
+
+def _client_dns_plan(st, sec, adapters, extra_tags, pool_tags, target, ru_out,
+                     shared_rules=(), users_rules=(), decision=None):
+    """Compute plain client ``port: 53`` routing rules (placed above ``blocked_ips``) and whether ``gw-dns-int`` may
+    safely route to ``kaskad-gw-dnsru`` (``use_ru_int_dns``) without ever leaking an ``all_exit`` user's domain to
+    direct Russian DNS or blackholing ``:53`` / multi-group priority failover rules."""
+    if not extra_tags:
+        return [], False, []
+    from . import dns as dnsd
+    extra_set = set(extra_tags)
+    ru_ok_node = bool(dnsd.ru_wanted(st) and rules_apply._why(st) is None)
+    found = rules_apply.socks_users(st, sec, adapters)
+    ru_users = set()
+    open_non_ru = False
+    chosen_block = {}
+    fail_closed = {}
+    for t_list, users in found:
+        ins = tuple(sorted(t for t in t_list if t in extra_set))
+        if not ins:
+            continue
+        for u, d in users:
+            if not model.device_active(st, d):
+                continue
+            tgt = target(model.route_of(st, d), d)
+            if tgt == {"outboundTag": "block"}:
+                chosen_block.setdefault(ins, set()).add(u)
+                continue
+            if ru_ok_node and rules_apply.ru_ok(st, device=d, why=None) and ru_out(d) == "direct":
+                ru_users.add(u)
+                continue
+            if tgt == {"outboundTag": "direct"}:
+                continue
+            if tgt == {"outboundTag": FAIL_BLOCK}:
+                fail_closed.setdefault(ins, set()).add(u)
+                continue
+            open_non_ru = True
+    if fail_closed and (shared_rules or users_rules):
+        check_rules = list(shared_rules or ()) + list(users_rules or ())
+        for ins in list(fail_closed):
+            ins_set = set(ins)
+            still_closed = set()
+            for u in fail_closed[ins]:
+                has_open = any(
+                    _rule_has_open_target(r)
+                    and u in (r.get("user") or ())
+                    and (not r.get("inboundTag") or bool(ins_set & set(r.get("inboundTag") or ())))
+                    for r in check_rules
+                )
+                if has_open:
+                    open_non_ru = True
+                else:
+                    still_closed.add(u)
+            if still_closed:
+                fail_closed[ins] = still_closed
+            else:
+                del fail_closed[ins]
+    out = []
+    if pool_tags and chosen_block:
+        for ins, us in sorted(chosen_block.items()):
+            if us:
+                out.append({"type": "field", "inboundTag": list(ins), "user": sorted(us),
+                            "port": 53, "outboundTag": "block"})
+    if ru_users:
+        out.append({"type": "field", "inboundTag": list(extra_tags), "user": sorted(ru_users),
+                    "port": 53, "outboundTag": LOCAL_DNS_RU_TAG})
+        ru_udp = []
+        for _, ad in adapters:
+            udp_fn = getattr(ad, "udp_target", None)
+            if not callable(udp_fn):
+                continue
+            try:
+                ibs = ad.xray_inbounds(st, sec) or []
+                ut = udp_fn(st, sec, target)
+            except Exception:                   # noqa: BLE001 — adapters are other work packages
+                continue
+            if ut is None or ut in ({"outboundTag": "block"}, {"outboundTag": "direct"}):
+                continue
+            s_tags = [ib.get("tag") for ib in ibs if isinstance(ib, dict) and ib.get("protocol") == "socks"
+                      and ib.get("tag") in extra_set]
+            if not s_tags:
+                continue
+            accs = [u for t_list, us in found if set(s_tags) & set(t_list)
+                    for u, dv in us if model.device_active(st, dv)]
+            if accs and all(u in ru_users for u in accs):
+                ru_udp.extend(s_tags)
+        if ru_udp:
+            out.append({"type": "field", "inboundTag": sorted(set(ru_udp)), "network": "udp",
+                        "port": 53, "outboundTag": LOCAL_DNS_RU_TAG})
+    if pool_tags:
+        out.append({"type": "field", "inboundTag": list(extra_tags), "port": 53, "outboundTag": LOCAL_DNS_TAG})
+    closed_rules = [{"type": "field", "inboundTag": list(ins), "user": sorted(us), "outboundTag": "block"}
+                    for ins, us in sorted(chosen_block.items()) if us]
+    has_fail_closed = any(bool(us) for us in fail_closed.values())
+    closed_rules += [{"type": "field", "inboundTag": list(ins), "user": sorted(us), "outboundTag": FAIL_BLOCK}
+                     for ins, us in sorted(fail_closed.items()) if us]
+    if ru_users and not open_non_ru:
+        for _, ad in adapters:
+            udp_fn = getattr(ad, "udp_target", None)
+            if not callable(udp_fn):
+                continue
+            try:
+                ibs = ad.xray_inbounds(st, sec) or []
+                ut = udp_fn(st, sec, target)
+            except Exception:                   # noqa: BLE001 — adapters are other work packages
+                continue
+            s_tags = [ib.get("tag") for ib in ibs if isinstance(ib, dict) and ib.get("protocol") == "socks"
+                      and ib.get("tag") in extra_set and (ib.get("settings") or {}).get("udp")]
+            if not s_tags:
+                continue
+            accs = [u for t_list, us in found if set(s_tags) & set(t_list)
+                    for u, dv in us if model.device_active(st, dv)]
+            if accs and not all(u in ru_users for u in accs):
+                if ut in ({"outboundTag": FAIL_BLOCK}, {"outboundTag": "block"}):
+                    closed_rules.append({"type": "field", "inboundTag": sorted(set(s_tags)),
+                                         "network": "udp", "outboundTag": ut["outboundTag"]})
+                    if ut == {"outboundTag": FAIL_BLOCK}:
+                        has_fail_closed = True
+                elif ut is not None:
+                    open_non_ru = True
+    all_xray_ru = bool(ru_users and not open_non_ru)
+    gw_all_live = bool(pool_tags and (decision or {}).get("gw_all") not in (None, "block", FAIL_BLOCK))
+    use_ru_int_dns = bool(all_xray_ru and (not has_fail_closed or not gw_all_live))
+    return out, use_ru_int_dns, (closed_rules if use_ru_int_dns else [])
+
+
+def _client_dns_rules(st, sec, adapters, extra_tags, pool_tags, target, ru_out):
+    return _client_dns_plan(st, sec, adapters, extra_tags, pool_tags, target, ru_out)[0]
 
 
 def _server_name(e):
@@ -1291,8 +1464,30 @@ def _aaaa_only_names(usable, mp=None):
     return sorted(out)
 
 
+def vless_xudp_mux(flow=""):
+    """XUDP mux config for VLESS outbounds: ``concurrency: -1`` keeps all TCP un-muxed (preserving Vision zero-copy splice
+    and ``xcount``), ``xudpConcurrency: 64`` multiplexes UDP ``:53`` bursts over warm streams without worker-rollover
+    packet loss, and ``xudpProxyUDP443`` MUST be ``"reject"`` on ``xtls-rprx-vision`` so QUIC ``UDP :443`` remains
+    rejected per Vision DPI/congestion specification."""
+    return {
+        "enabled": True,
+        "concurrency": -1,
+        "xudpConcurrency": 64,
+        "xudpProxyUDP443": "reject" if flow == "xtls-rprx-vision" else "allow",
+    }
+
+
+def _vless_flow(ob):
+    vnext = ((ob.get("settings") or {}).get("vnext") if isinstance(ob, dict) else None) or ()
+    users = (vnext[0].get("users") if vnext and isinstance(vnext[0], dict) else None) or ()
+    flow = users[0].get("flow") if users and isinstance(users[0], dict) else ""
+    return str(flow or "")
+
+
 def _outbound_for(e, mp):
     ob = copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e))
+    if isinstance(ob, dict) and ob.get("protocol") == "vless" and "mux" not in ob:
+        ob["mux"] = vless_xudp_mux(_vless_flow(ob))
     if not isinstance(ob, dict) or not _check_endpoint_family(e):
         return ob
     if _v4_addr(ob.get("sendThrough")):
@@ -1687,8 +1882,12 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     inbounds = [_tproxy_inbound("tproxy-in", TPROXY_PORT, sniff)]
     inbounds += [_tproxy_inbound(exits.tproxy_tag(e["id"]), exits.tproxy_port(e), sniff) for e in xr]
     if pool_tags:
-        inbounds.append({"tag": "dns-in", "listen": "127.0.0.1", "port": DNS_PORT, "protocol": "dokodemo-door",
-                         "settings": {"address": UPSTREAM_DNS, "port": 53, "network": "tcp,udp"}})
+        inbounds.append({"tag": DNS_IN_TAG, "listen": "127.0.0.1", "port": DNS_PORT, "protocol": "dokodemo-door",
+                         "settings": {"address": UPSTREAM_DNS, "port": 53, "network": "tcp,udp",
+                                      "userLevel": DNS_USER_LEVEL}})
+        inbounds.append({"tag": DNS_IN2_TAG, "listen": "127.0.0.1", "port": DNS_PORT2, "protocol": "dokodemo-door",
+                         "settings": {"address": UPSTREAM_DNS2, "port": 53, "network": "tcp,udp",
+                                      "userLevel": DNS_USER_LEVEL}})
     if metrics_on:
         inbounds.append({"tag": "metrics-in", "listen": "127.0.0.1", "port": METRICS_PORT,
                          "protocol": "dokodemo-door", "settings": {"address": "127.0.0.1"}})
@@ -1709,6 +1908,8 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     # 3.3.7.23: a VLESS with Vision — SO_MARK of its slot (``e["xmark"]``, by its id), the node counts its bytes
     # (gw/xcount.py; xray's own counter of a spliced connection moves only when it ends)
     outbounds = [_outbound_for(e, mp) for e in drawn]
+    if extra_tags:
+        outbounds += _client_dns_outbounds(st)
     direct = {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}}
     if mip.direct_send(mp):
         direct["sendThrough"] = mip.direct_send(mp)
@@ -1788,20 +1989,45 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     target.decision = decision
     target.known = known
     rules = []
+    adapters = list(_adapters(st))
+    shared_rules = rules_apply.xray_rules(st, sec, target, adapters, chained=hot)
+    chains = []
+    adapter_plain_rules = []
+    users_rules = []
+    for _, ad in adapters:
+        got = copy.deepcopy(ad.xray_routing(st, sec, target) or [])
+        users_rules.extend(got)
+        (chains if getattr(ad, "xray_hot", False) else adapter_plain_rules).extend(got)
+    cdns_rules, use_ru_int_dns, fail_closed_rules = _client_dns_plan(
+        st, sec, adapters, extra_tags, pool_tags, target, ru_out,
+        shared_rules=shared_rules, users_rules=users_rules, decision=decision)
+    tcp_proxy_dns = bool(pool_tags and proxy_exit.tcp_dns(drawn, (decision or {}).get("gw_all")))
+    use_local_int_dns = bool(extra_tags and not tcp_proxy_dns and (pool_tags or use_ru_int_dns))
     if api:
         rules.append({"type": "field", "inboundTag": ["stats-in"], "outboundTag": STATS_TAG})
     if metrics_on:
         rules.append({"type": "field", "inboundTag": ["metrics-in"], "outboundTag": "metrics"})
     if pool_tags:
-        rules.append({"type": "field", "inboundTag": [INT_DNS_TAG], "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])})
-        rules.append({"type": "field", "inboundTag": ["dns-in"], "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])})
+        if use_local_int_dns:
+            dns_int = {"type": "field", "inboundTag": [INT_DNS_TAG],
+                       "outboundTag": LOCAL_DNS_RU_TAG if use_ru_int_dns else LOCAL_DNS_TAG}
+            rules.append(dns_int)
+        else:
+            dns_int = {"type": "field", "inboundTag": [INT_DNS_TAG],
+                       "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])}
+            rules.append(dns_int)
+        rules.append({"type": "field", "inboundTag": [DNS_IN_TAG], "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])})
+        rules.append({"type": "field", "inboundTag": [DNS_IN2_TAG], "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])})
     else:
         # no exit drawn (none, all off by the owner, all off by the quota «remove»): xray's own DNS is silent (Р-Г9,
-        # REV-337-final-sec З-1/Д-2) — «direct» only when some user of SOCKS5/VLESS really goes directly (below)
-        dns_int = {"type": "field", "inboundTag": [INT_DNS_TAG], "outboundTag": "block"}
+        # REV-337-final-sec З-1/Д-2) — «direct» only when some user of SOCKS5/VLESS really goes directly (below), or
+        # ``gw-dns-ru`` when every open Xray user applies «Россия напрямую» (3.4.12)
+        dns_int = {"type": "field", "inboundTag": [INT_DNS_TAG],
+                   "outboundTag": LOCAL_DNS_RU_TAG if use_local_int_dns and use_ru_int_dns else "block"}
         rules.append(dns_int)
     blocked = blocked_ips(node_addrs)
     first_ip = len(rules)                    # the fail-block of «всё через выход» goes here (no exit, someone direct)
+    rules.extend(cdns_rules)
     rules.append({"type": "field", "inboundTag": list(clients), "ip": blocked, "outboundTag": "block"})
     rules.append({"type": "field", "inboundTag": list(clients), "domain": ["full:localhost"], "outboundTag": "block"})
     if sniff:                    # TORRENT-1: a sniffed handshake of BitTorrent — before every route of the clients
@@ -1825,22 +2051,21 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         rules.extend(px)
     if pool_tags:
         rules.append({"type": "field", "inboundTag": [POOL_SOCKS_TAG], "balancerTag": bal("gw-all", [exits.ABROAD_PREFIX])})
-    rules.extend(rules_apply.xray_rules(st, sec, target, list(_adapters(st)), chained=hot))
-    chains = []
-    users_direct = False
-    users_rules = []
-    for _, ad in _adapters(st):
-        got = copy.deepcopy(ad.xray_routing(st, sec, target) or [])
-        users_direct = users_direct or _goes_direct(got, balancers)
-        users_rules.extend(got)
-        (chains if getattr(ad, "xray_hot", False) else rules).extend(got)
+    rules.extend(shared_rules)
+    rules.extend(adapter_plain_rules)
+    users_direct = _goes_direct(users_rules, balancers)
     if not pool_tags and users_direct:            # a route or a last step «напрямую» of a user: its names must resolve
+        use_local_int_dns = False
         dns_int["outboundTag"] = "direct"
         # …and only theirs: everyone else is closed before the first rule with IPs (IPOnDemand would resolve the names
         # of their requests through the direct DNS — off the node past the exits; REV-337-last-sec Д-1). Their own
         # rules already end in fail-block or block; a change of the list goes live as a change of the routing
         rules[first_ip:first_ip] = [{"type": "field", "inboundTag": ins, "user": users, "outboundTag": FAIL_BLOCK}
                                     for ins, users in _not_direct(users_rules, balancers)]
+    elif use_local_int_dns and use_ru_int_dns and fail_closed_rules:
+        # Mixed node with all foreign exits down: close failed-closed all_exit users before ip:blocked so IPOnDemand never
+        # resolves their names through kaskad-gw-dnsru (Р-Г9)
+        rules[first_ip:first_ip] = fail_closed_rules
     closed = [t for t in extra_tags if t not in hot]
     if closed:                               # whatever an adapter's rules did not route: blocked
         rules.append({"type": "field", "inboundTag": closed, "outboundTag": "block"})
@@ -1862,10 +2087,16 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
     usable_all = _usable(st, pool_exits)
     xsrc = (mp or {}).get("xsrc") or {}
     usable_dns = [dict(e, outbound=mip.xray_outbound(e, mp)) if xsrc.get(e.get("id")) else e for e in usable_all]
-    cfg = {"log": {"loglevel": "warning", "access": "none"}, "dns": dns_config(usable_dns),
+    dns_cfg = dns_config(usable_dns, mp=mp) if xsrc or _aaaa_only_names(usable_dns, mp=mp) else dns_config(usable_dns)
+    levels = {"0": {"connIdle": 300, "handshake": 4, "uplinkOnly": 2, "downlinkOnly": 5,
+                    "bufferSize": PIPE_BUFFER_KIB}}
+    if pool_tags or extra_tags:
+        levels[str(DNS_USER_LEVEL)] = dict(DNS_LEVEL_POLICY)
+    cfg = {"log": {"loglevel": "warning", "access": "none"},
+           "dns": dns_cfg,
            "inbounds": inbounds,
            "outbounds": outbounds, "routing": routing,
-           "policy": {"levels": {"0": {"connIdle": 300, "handshake": 4, "uplinkOnly": 2, "downlinkOnly": 5}}}}
+           "policy": {"levels": levels}}
     if obs_sel:
         cfg["observatory"] = {"subjectSelector": obs_sel, "probeURL": exits.primary_probe_url(),
                               "probeInterval": "%ds" % _observatory_s(st, pool_exits), "enableConcurrency": True}
@@ -1881,6 +2112,18 @@ def _render_s1(st, sec, pool_exits, node_addrs, decision):
         if limits.needs_xray_online(st):
             cfg["policy"]["levels"]["0"]["statsUserOnline"] = True
     cfg = proxy_exit.filter_udp(cfg, drawn, (decision or {}).get("gw_all"), INT_DNS_TAG, INT_DNS_SERVERS)
+    if any(isinstance(ob, dict) and ob.get("tag") == "proxy-dns" for ob in cfg.get("outbounds") or ()):
+        patched_rules = []
+        for r in (cfg.get("routing") or {}).get("rules") or ():
+            if r.get("inboundTag") == [DNS_IN2_TAG]:
+                if r.get("network") == "udp":
+                    continue
+                r = dict(r)
+                r.pop("balancerTag", None)
+                r.pop("network", None)
+                r["outboundTag"] = "proxy-dns"
+            patched_rules.append(r)
+        cfg["routing"] = dict(cfg["routing"], rules=patched_rules)
     return seal_legs(cfg)                    # T-25: the AmneziaWG legs ForceIPv4 (v6x.patch adds no outbound)
 
 
@@ -2100,9 +2343,29 @@ def _ru_out_tag(t, include_ru_exits=True):
     return t == "direct" or (include_ru_exits and isinstance(t, str) and t.startswith(exits.RU_PREFIX))
 
 
+def _is_local_dns_redirect(ob):
+    """True when ``ob`` is one of the gateway's local dnsmasq freedom redirects (``gw-dns-local``, ``gw-dns-ru``):
+    hardcoded ``settings.redirect`` to a private/loopback IPv4 on a gateway dnsmasq port — never leaves the node."""
+    if not isinstance(ob, dict) or ob.get("protocol") != "freedom" or ob.get("tag") not in LOCAL_DNS_TAGS:
+        return False
+    redir = ((ob.get("settings") or {}).get("redirect") if isinstance(ob.get("settings"), dict) else None) or ""
+    host, sep, port_s = str(redir).rpartition(":")
+    if not sep or not port_s.isdigit():
+        return False
+    from . import dns as dnsd
+    if int(port_s) not in (dnsd.PORT, dnsd.PORT_RU):
+        return False
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
+
+
 def _direct_tags(cfg, include_ru_exits=True):
     """The tags of the outbounds that go out from the node itself — ``freedom`` without a mark or an interface (a
-    freedom with ``sockopt.mark`` is a leg of an AWG exit) — and every outbound of a RUSSIAN exit («gr-<id>»: the
+    freedom with ``sockopt.mark`` is a leg of an AWG exit; ``gw-dns-local``/``gw-dns-ru`` redirect to local dnsmasq) —
+    and every outbound of a RUSSIAN exit («gr-<id>»: the
     freedom with the mark of its AWG leg or a vless; SEC-s1-q2 С-1 — Russia through a home router needs the consent
     ⚠РФ as Russia from the node's address does)."""
     out = set()
@@ -2111,6 +2374,8 @@ def _direct_tags(cfg, include_ru_exits=True):
             out.add(ob["tag"])
             continue
         if not isinstance(ob, dict) or ob.get("protocol") != "freedom" or not isinstance(ob.get("tag"), str):
+            continue
+        if _is_local_dns_redirect(ob):
             continue
         ss = ob.get("streamSettings")
         so = (ss.get("sockopt") or {}) if isinstance(ss, dict) else {}
@@ -2391,7 +2656,21 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
             out["before"] = True
             if plan is not None:
                 plan["adapters"] = hot_adapters(st, sec)
-            if plan is not None and hot_apply(runner, xray, plan, bo=(decision or {}).get("gw_all")):
+                from . import pins as PN
+                want_bo = (decision or {}).get("gw_all")
+                prev_bo = _LAST_BO["gw_all"]
+                if prev_bo is None:
+                    prev_bo = (PN.read() or {}).get("gw_all")
+                rm_obs = set(plan.get("rm_outbounds") or ())
+                plan["bo_changed"] = bool(want_bo and ((prev_bo is not None and prev_bo != str(want_bo))
+                                                       or (prev_bo in rm_obs)))
+            want_bo = (decision or {}).get("gw_all")
+            if plan is not None and hot_apply(runner, xray, plan, bo=want_bo):
+                if want_bo and (plan.get("routing") is not None and _has_bal(plan["routing"], "gw-all")
+                                or (plan.get("has_gw_all") and plan.get("bo_changed"))):
+                    _LAST_BO["gw_all"] = str(want_bo)
+                elif plan.get("routing") is not None and not _has_bal(plan["routing"], "gw-all"):
+                    _LAST_BO["gw_all"] = None
                 ran["running"] = cfg           # the running xray took it through the API
                 _clear_pending()
                 out["hot"] = dict((k, len(v)) for k, v in plan.items() if isinstance(v, list) and v)
@@ -2445,6 +2724,7 @@ def _apply_locked(st, sec, runner, cfg, text, xray, copied, decision, defer_rest
         out["started"], out["restarted"] = r["started"], r["restarted"]
         if r["started"] or r["restarted"]:
             _restarted(runner, cfg)
+            _LAST_BO["gw_all"] = str((decision or {}).get("gw_all")) if (decision or {}).get("gw_all") else None
     finally:
         w = _front().after_xray(runner)                # nginx follows what xray runs now
         if w:
@@ -3626,6 +3906,7 @@ def hot_plan(old, new, tags, modes=None, seen=None, whole=(), owner=False, why=N
         return None                  # nothing the API does (a restart re-reads the file) / a mass move over the limit
     return {"add_outbounds": add_outbounds, "rm_outbounds": rm_outbounds, "add_inbounds": add_inbounds,
             "rm_inbounds": rm_inbounds, "add_rules": add_rules, "rm_rules": rm_rules, "routing": routing,
+            "has_gw_all": _has_bal(rn, "gw-all"),
             "add_users": add_users, "rm_users": [], "modes": modes,
             "inbounds": dict((ib["tag"], ib) for ib in new.get("inbounds") or [] if ib.get("tag") in tags)}
 
@@ -3728,6 +4009,9 @@ def _hot_calls(plan, server, put, call, grpc=None, bo=None):
         # none) — nothing to put: xray answers «cannot find tag» and the live change became a restart (KT3-7)
         if bo and _has_bal(plan["routing"], "gw-all") and not call(["bo", server, "-b", "gw-all", str(bo)]):
             return False
+    elif bo and plan.get("has_gw_all") and plan.get("bo_changed"):
+        if not call(["bo", server, "-b", "gw-all", str(bo)]):
+            return False
     for batch in _batches(plan.get("add_rules") or []):
         if not call(["adrules", server, "-append", put({"routing": {"rules": batch}})]):
             return False
@@ -3792,7 +4076,9 @@ def _log_hot(plan):
 
 
 def _has_bal(routing, tag):
-    return any(isinstance(b, dict) and b.get("tag") == tag for b in (routing or {}).get("balancers") or [])
+    if not isinstance(routing, dict):
+        return False
+    return any(isinstance(b, dict) and b.get("tag") == tag for b in routing.get("balancers") or [])
 
 
 _bal_seen = {"key": None, "tags": None}
@@ -3833,6 +4119,8 @@ def balancer_override(runner, target=None, balancer="gw-all", port=STATS_PORT, x
         with util.journal_lang():
             util.log_action(tr("gw_xray.log.api_refused", cmd="bo", err=util.redact(
                 (res.err or res.out or "").strip()[-200:] or tr("gw_xray.why.code", rc=res.rc))))
+    if res.ok and port == STATS_PORT and balancer == "gw-all":
+        _LAST_BO["gw_all"] = None if target is None else str(target)
     return res.ok
 
 
@@ -3895,6 +4183,7 @@ def internal_ports(st=None, pool_exits=None, runner=None, decision=None):
     ``probe-<id>`` 12700+N of each xray exit drawn. ``decision`` None — ``exits.decision(st)`` (§2.4)."""
     out = [(pr, TPROXY_PORT, tr("gw_xray.port.tproxy")) for pr in ("tcp", "udp")]
     out += [(pr, DNS_PORT, tr("gw_xray.port.dns")) for pr in ("tcp", "udp")]
+    out += [(pr, DNS_PORT2, tr("gw_xray.port.dns")) for pr in ("tcp", "udp")]
     out += [("tcp", METRICS_PORT, tr("gw_xray.port.metrics"))]
     try:
         if st is None:

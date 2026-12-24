@@ -2073,17 +2073,19 @@ def _forget_connections(st, runner, log):
 
 def inbound_statuses(st, runner):
     """{kind: adapter.status() or None (it failed)} of every enabled inbound with an adapter — one call each;
-    ``sessions`` and the live snapshot share it."""
+    ``sessions`` and the live snapshot share it (and Xray-backed adapters share one ``statsquery`` per round)."""
     from . import registry
+    from .inbounds import vless
     out = {}
-    for kind in model.enabled_kinds(st):
-        ad = registry.get(kind)
-        if ad is None:
-            continue
-        try:
-            out[kind] = ad.status(runner) or {}
-        except KaskadError:
-            out[kind] = None
+    with vless.stats_round():
+        for kind in model.enabled_kinds(st):
+            ad = registry.get(kind)
+            if ad is None:
+                continue
+            try:
+                out[kind] = ad.status(runner) or {}
+            except KaskadError:
+                out[kind] = None
     return out
 
 
@@ -2092,6 +2094,8 @@ def sessions(st, runner, stats=None, collect_ips=True):
     hook records the adapter did not report; ``last`` — VLESS/Hysteria2 only). ``stats`` — ``inbound_statuses`` already
     taken this round."""
     from . import hooks, limits, registry
+    if stats is None:
+        stats = inbound_statuses(st, runner)
     limited = limits.ip_limited_devices(st) if collect_ips else set()
     deadline = time.monotonic() + 2.0
     out = []
@@ -2100,13 +2104,7 @@ def sessions(st, runner, stats=None, collect_ips=True):
         ad = registry.get(kind)
         if ad is None:
             continue
-        if stats is not None:
-            got = (stats.get(kind) or {}).get("sessions") or []
-        else:
-            try:
-                got = (ad.status(runner) or {}).get("sessions") or []
-            except KaskadError:
-                got = []
+        got = (stats.get(kind) or {}).get("sessions") or []
         targets = {s.get("device") for s in got if s.get("device") in limited}
         peers = {}
         if targets:
@@ -3728,7 +3726,7 @@ def _exits_open(counters, now):
         if got is None or last is None or len(cur) >= EXA_MAX:
             continue
         cur[eid] = [delta(got[0], last[0]), delta(got[1], last[1])]
-    return {"at": int(now), "cur": cur}
+    return {"at": round(float(now), 3), "cur": cur}
 
 
 def loop(runner, interval=INTERVAL, rounds=None):

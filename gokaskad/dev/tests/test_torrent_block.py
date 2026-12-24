@@ -98,7 +98,7 @@ class KernelTest(RulesGwCase):
         out = rules["gw_out"]
         self.assertEqual([r for r in out if "@th," in r], rapply.nft_bt_rules("meta skuid 990 "))
         loop = next(n for n, r in enumerate(out) if r.startswith("meta skuid 990 ip daddr 127.0.0.0/8"))
-        fence = net.xray_fence(990)                                  # U-1: right after the loopback rule
+        fence = net.xray_fence(990)                              # U-1: the fence sits between the loopback and ours
         self.assertEqual(out[loop + 1:loop + 1 + len(fence)], fence)
         self.assertEqual(out[loop + 1 + len(fence)], "meta skuid 990 " + DHT_Q)
         # nothing in the forward chain, the post-routing or IPv6 of the old table
@@ -182,14 +182,18 @@ class XrayTest(RulesGwCase):
 
     def test_on_sniffs_the_protocol_only_off_as_before(self):
         off, cfg = self.render(False), self.render(True)
-        self.assertFalse([ib for ib in off["inbounds"] if "sniffing" in ib])
+        self.assertEqual(dict((ib["tag"], ib["sniffing"]) for ib in off["inbounds"] if "sniffing" in ib),
+                         {"socks-in": xray.CLIENT_SNIFF})
         self.assertNotIn("bittorrent", json.dumps(off))
         sniffed = dict((ib["tag"], ib["sniffing"]) for ib in cfg["inbounds"] if "sniffing" in ib)
         xr = [ib["tag"] for ib in cfg["inbounds"] if ib["tag"].startswith("tproxy-") and ib["tag"] != "tproxy-in"]
         self.assertTrue(xr, "the scenario has a VLESS exit")
         self.assertEqual(sorted(sniffed), sorted(["tproxy-in", "socks-in"] + xr))
-        for s in sniffed.values():
-            # never a name: no destOverride — IPOnDemand checks the real address (gw/xray.py notes)
+        self.assertEqual(sniffed["socks-in"], xray.CLIENT_SNIFF)
+        for tag, s in sniffed.items():
+            if tag == "socks-in":
+                continue
+            # TPROXY inbounds keep protocol-only sniffing (empty destOverride)
             self.assertEqual(s, {"enabled": True, "destOverride": [], "metadataOnly": False, "routeOnly": True})
         for ib in cfg["inbounds"]:                       # the probes, the pool, DNS, the API, the metrics: as before
             if ib["tag"] not in sniffed:
@@ -201,7 +205,7 @@ class XrayTest(RulesGwCase):
         self.assertEqual(main["inboundTag"], ["tproxy-in", "socks-in"])          # never pool-socks
         private = next(n for n, r in enumerate(rules) if "127.0.0.0/8" in r.get("ip", []) and "tproxy-in" in r["inboundTag"])
         self.assertEqual(rules.index(main), private + 2)                          # after the block of addresses, localhost
-        first_user = next(n for n, r in enumerate(rules) if r.get("user"))
+        first_user = next(n for n, r in enumerate(rules) if r.get("user") and r.get("port") != 53)
         self.assertLess(rules.index(main), first_user)
         for tag in xr:                                   # each exit: its own rule, before its route, tagged px-<id>-…
             own = [r for r in rules if str(r.get("ruleTag", "")).startswith(xray.PX_PREFIX + tag[len("tproxy-"):] + "-")]

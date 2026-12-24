@@ -57,7 +57,7 @@ class LiveTest(PanelCase):
         wg = d["inbounds"]["wg"]
         self.assertEqual((wg["enabled"], wg["running"], wg["sessions"], wg["ports"]), (True, True, 1, "51820/udp"))
         self.assertEqual(d["devices"][self.did], {"online": True, "inbound": "wg", "addr": "10.77.1.10",
-                                                  "since": 1790000000, "rx": 10, "tx": 20})
+                                                  "since": 1790000000, "rx": 10, "tx": 20, "at": d["ts"]})
         self.assertIsInstance(d["forwards"]["tcp:443"]["packets"], int)
         self.assertEqual((d["exits"][self.aid]["kind"], d["exits"][self.aid]["state"], d["exits"][self.aid]["alive"]),
                          ("awg", "ok", True))

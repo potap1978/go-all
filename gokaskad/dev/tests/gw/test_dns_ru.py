@@ -28,6 +28,8 @@ REL_24 = "e7209998"                     # 3.3.7.24 as released (rel-24)
 OLD_NET = oldcode.load("net", REL_24)
 OLD_DNS = oldcode.load("dns", REL_24)
 POOL = "127.0.0.1#10853"
+POOL2 = "127.0.0.1#10855"
+POOLS = [POOL, POOL2]
 GROUPS = {"block": ["ads.example", "an.shop.example"], "force": ["video.example", "music.shop.example"],
           "direct": ["shop.example", "bank.example"], "missing": []}
 
@@ -84,10 +86,10 @@ class ConfigTest(RulesGwCase):
                    "strict-order", "pid-file=/run/kaskad-gw-dnsru.pid"):
             self.assertIn(ln, lines)
         self.assertEqual([ln for ln in lines if ln.startswith("server=") and not ln.startswith("server=/")],
-                         ["server=" + POOL])                                      # every other name: the pool only
+                         ["server=" + p for p in POOLS])                          # every other name: the pool only
         for name in GROUPS["direct"]:                                             # node's resolver, reserve, pool last
             # REV-25 Z1 (coordinator 15.11): direct FIRST, always — not only while the exits are down (SPEC §5)
-            self.assertEqual(servers_of(text, name), ["77.88.8.8", "1.1.1.1", "1.0.0.1", POOL])
+            self.assertEqual(servers_of(text, name), ["77.88.8.8", "1.1.1.1", "1.0.0.1"] + POOLS)
         self.assertEqual(servers_of(text, "music.shop.example"), ["#"])           # «всегда через выход» under a direct
         self.assertEqual(servers_of(text, "video.example"), [])                   # one: the default (the pool)
         self.assertEqual(servers_of(text, "ads.example"), [])
@@ -98,7 +100,7 @@ class ConfigTest(RulesGwCase):
         self.assertTrue(rl)
         # variant Б never: the shared kaskad-dns has no line by domain at all
         self.assertFalse([ln for ln in main.splitlines() if ln.startswith("server=/")])
-        self.assertEqual([ln for ln in main.splitlines() if ln.startswith("server=")], ["server=" + POOL])
+        self.assertEqual([ln for ln in main.splitlines() if ln.startswith("server=")], ["server=" + p for p in POOLS])
 
     def test_without_the_pool_only_the_names_of_the_list_resolve(self):
         st = self.ru_state()
@@ -122,7 +124,7 @@ class ConfigTest(RulesGwCase):
             for n in body.split("/"):
                 got.setdefault(n, []).append(up)
         self.assertEqual(sorted(got), sorted(names))
-        self.assertTrue(all(v == ["77.88.8.8", "1.1.1.1", "1.0.0.1", POOL] for v in got.values()))
+        self.assertTrue(all(v == ["77.88.8.8", "1.1.1.1", "1.0.0.1"] + POOLS for v in got.values()))
 
     def test_the_twin_answers_aaaa_and_fills_the_sets_of_ipv6(self):
         st = self.ru_state()
@@ -131,7 +133,7 @@ class ConfigTest(RulesGwCase):
         self.assertIn("\nport=5395\n", text)
         self.assertIn("kaskad-gw-dnsru6.service", text.splitlines()[0])
         self.assertIn("#ip6#kaskad6#gw_ru_dns6", text)
-        self.assertEqual(servers_of(text, "yandex.ru"), ["77.88.8.8", "1.1.1.1", "1.0.0.1", POOL])
+        self.assertEqual(servers_of(text, "yandex.ru"), ["77.88.8.8", "1.1.1.1", "1.0.0.1"] + POOLS)
 
     def test_the_seeded_lists(self):
         """The real grouping: a name of «напрямую» under «всегда через выход» is not direct (music.youtube.com under
@@ -345,8 +347,11 @@ class LifeTest(RulesGwCase):
     def test_the_main_configs_are_those_of_3_3_7_24(self):
         if OLD_DNS is None:
             self.skipTest("no git history of %s" % REL_24)
-        self.assertEqual(dns.text_of(self.st, True, True), OLD_DNS.text_of(self.st, True, True))
-        self.assertEqual(dns.direct_text_of(self.st, True), OLD_DNS.direct_text_of(self.st, True))
+        norm_dns = lambda s: (s.replace("cache-size=4096\ndns-forward-max=1024\n", "cache-size=1000\n")
+                              .replace("server=%s\n" % POOL2, ""))
+        new_txt, new_rl = dns.text_of(self.st, True, True)
+        self.assertEqual((norm_dns(new_txt), new_rl), OLD_DNS.text_of(self.st, True, True))
+        self.assertEqual(norm_dns(dns.direct_text_of(self.st, True)), OLD_DNS.direct_text_of(self.st, True))
         self.assertEqual(dns.unit_text("/usr/sbin/dnsmasq"), OLD_DNS.unit_text("/usr/sbin/dnsmasq"))
         self.assertEqual(dns.unit_text("/usr/sbin/dnsmasq", True), OLD_DNS.unit_text("/usr/sbin/dnsmasq", True))
 

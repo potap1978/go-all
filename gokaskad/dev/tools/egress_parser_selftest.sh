@@ -218,9 +218,11 @@ same=1; for i in 1 2 3 4 6; do
     [ "$(V6PY awgconf "$i" < "$TMP/pool_v6.txt")" = "$(PY awgconf "$i" < "$TMP/pool_v6.txt")" ] || { same=0; no "awgconf #$i отличается от v6" "$(diff <(V6PY awgconf "$i" < "$TMP/pool_v6.txt") <(PY awgconf "$i" < "$TMP/pool_v6.txt") | tr '\n' '|')"; }
 done; [ "$same" = 1 ] && ok "awgconf для всех строк v6 — байт в байт как у v6"
 [ "$(V6PY awglist < "$TMP/pool_v6.txt")" = "$(PY awglist < "$TMP/pool_v6.txt")" ] && ok "awglist — как у v6" || no "awglist отличается"
-# T-M6 №9: новый парсер выключает access-лог xray (строка на каждое соединение в журнале) — в остальном как у v6
-norm() { python3 -c 'import json,sys; c=json.load(sys.stdin); c["log"]["access"]="none"; print(json.dumps(c, sort_keys=True))'; }
-[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" ] && ok "конфиг xray — как у v6 (кроме access-лога)" || no "конфиг xray отличается от v6"
+# T-M6 №9: новый парсер выключает access-лог xray; 3.4.12: VLESS XUDP mux (xudpConcurrency=64, Vision UDP:443 reject) — в остальном как у v6
+[ "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | python3 -c 'import json,sys; c=json.load(sys.stdin); vl=[o for o in c["outbounds"] if o.get("protocol")=="vless"][0]; fl=((vl["settings"]["vnext"][0]["users"][0]).get("flow") or ""); want={"enabled":True,"concurrency":-1,"xudpConcurrency":64,"xudpProxyUDP443":"reject" if fl=="xtls-rprx-vision" else "allow"}; print(vl.get("mux")==want)')" = "True" ] \
+  && ok "конфиг xray: VLESS XUDP mux (xudpConcurrency=64, Vision UDP:443 guard)" || no "mux конфига xray"
+norm() { python3 -c 'import json,sys; c=json.load(sys.stdin); c["log"]["access"]="none"; [o.pop("mux",None) for o in c.get("outbounds",[]) if o.get("protocol")=="vless"]; print(json.dumps(c, sort_keys=True))'; }
+[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" ] && ok "конфиг xray — как у v6 (кроме access-лога и XUDP mux)" || no "конфиг xray отличается от v6"
 [ "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["log"])')" = "{'loglevel': 'warning', 'access': 'none'}" ] \
   && ok "конфиг xray: loglevel warning, access-лог выключен (api-in раз в 10 с не пишется в журнал)" || no "log конфига xray"
 [ "$(V6PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" = "$(PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" ] && ok "list: имя, узел, сеть — как у v6 (меняется только подпись линии)" || no "list отличается не только подписью"

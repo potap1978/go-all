@@ -3,4 +3,4 @@
 Stdlib only, Python >= 3.8. Entry point: ``python3 -m kaskad`` (wrapper /opt/kaskad/bin/kaskadctl).
 """
 
-__version__ = "3.4.11"
+__version__ = "3.5"

@@ -1265,28 +1265,30 @@ def _units_of(ad, status):
 
 # ── the snapshot ───────────────────────────────────────────────────────────
 
-def sessions_of(st, stats, hook_sessions):
+def sessions_of(st, stats, hook_sessions, now=None):
     """Sessions merged as ``collect.sessions`` merges them (the adapters first, then hook records nobody
-    reported), with ``rx``/``tx`` None where nobody measured them."""
+    reported), with ``rx``/``tx``/``at`` None where nobody measured them."""
+    at = round(float(now), 3) if now is not None else None
     out, seen = [], set()
     for kind in model.enabled_kinds(st):
         s = stats.get(kind)
         for x in (s or {}).get("sessions") or []:
             if not isinstance(x, dict):
                 continue
+            rx, tx = _int(x.get("rx")), _int(x.get("tx"))
             rec = {"kind": kind, "device": x.get("device"), "ip": x.get("ip"), "since": epoch(x.get("since")),
-                   "rx": _int(x.get("rx")), "tx": _int(x.get("tx"))}
+                   "rx": rx, "tx": tx, "at": at if (rx is not None and tx is not None) else None}
             out.append(rec)
             seen.add((kind, rec["ip"]))
     for x in hook_sessions or []:
         if (x.get("kind"), x.get("ip")) not in seen:
             out.append({"kind": x.get("kind"), "device": x.get("device"), "ip": x.get("ip"),
-                        "since": epoch(x.get("since")), "rx": None, "tx": None})
+                        "since": epoch(x.get("since")), "rx": None, "tx": None, "at": None})
     return out
 
 
 def devices_of(st, sess):
-    """{device id: {"online", "inbound", "addr", "since", "rx", "tx"}} of every device of the state."""
+    """{device id: {"online", "inbound", "addr", "since", "rx", "tx", "at"}} of every device of the state."""
     by = {}
     for s in sess:
         if s.get("device"):
@@ -1298,13 +1300,20 @@ def devices_of(st, sess):
             continue
         mine = by.get(did) or []
         if not mine:
-            out[did] = {"online": False, "inbound": None, "addr": None, "since": None, "rx": None, "tx": None}
+            out[did] = {"online": False, "inbound": None, "addr": None, "since": None,
+                        "rx": None, "tx": None, "at": None}
             continue
         last = max(mine, key=lambda s: s.get("since") or 0)
         rx = [s["rx"] for s in mine if s.get("rx") is not None]
         tx = [s["tx"] for s in mine if s.get("tx") is not None]
+        ats = [s["at"] for s in mine if s.get("rx") is not None and s.get("tx") is not None and s.get("at") is not None]
+        if last.get("rx") is not None and last.get("tx") is not None and last.get("at") is not None:
+            last_at = last["at"]
+        else:
+            last_at = min(ats) if ats else None
         out[did] = {"online": True, "inbound": last.get("kind"), "addr": last.get("ip"), "since": last.get("since"),
-                    "rx": sum(rx) if rx else None, "tx": sum(tx) if tx else None}
+                    "rx": sum(rx) if rx else None, "tx": sum(tx) if tx else None,
+                    "at": last_at if (rx and tx) else None}
     return out
 
 
@@ -1981,7 +1990,7 @@ class Live(object):
             hook_sessions = hooks.sessions()
         except (KaskadError, OSError, ValueError):
             hook_sessions = []
-        sess = sessions_of(st, stats, hook_sessions)
+        sess = sessions_of(st, stats, hook_sessions, now=now)
         gw_on = model.enabled(st)
         inbounds = {}
         problems = []
@@ -2127,7 +2136,7 @@ class Live(object):
             hook_sessions = hooks.sessions()
         except (KaskadError, OSError, ValueError):
             hook_sessions = []
-        sess = sessions_of(st, stats, hook_sessions)
+        sess = sessions_of(st, stats, hook_sessions, now=now)
         self.seq += 1
         doc = dict(self.doc)
         doc.update({"ts": round(now, 3), "seq": self.seq, "devices": self._since(devices_of(st, sess), now),
@@ -2143,6 +2152,7 @@ class Live(object):
         if self.doc is None or self.st is None:
             return None
         now = _now() if now is None else now
+        sample_at = round(float(now), 3)
         sess = [dict(s) for s in self.sessions]
         inbounds = {}
         for kind, rec in (self.doc.get("inbounds") or {}).items():
@@ -2160,6 +2170,7 @@ class Live(object):
                     for s in sess:
                         if s.get("kind") == kind and s.get("device") in by_dev:
                             s["rx"], s["tx"] = by_dev[s["device"]]
+                            s["at"] = sample_at
             if _ifaces(ad):                         # no interfaces (VLESS): the counters of the full round stay
                 rec["rx"], rec["tx"] = iface_bytes(_ifaces(ad))
             inbounds[kind] = rec

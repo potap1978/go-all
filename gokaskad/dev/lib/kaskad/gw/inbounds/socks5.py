@@ -37,7 +37,7 @@ from kaskad.gw import issue_os, registry
 from kaskad.gw.inbounds import tunnel
 from kaskad import paths, util
 from kaskad.gw.inbounds.base import Inbound, InboundError
-from kaskad.gw.inbounds.vless import VlessInbound
+from kaskad.gw.inbounds.vless import VlessInbound, xray_active
 from kaskad.gw.inbounds.texts import lazy_texts
 from kaskad.i18n import retr, tr, trs
 
@@ -284,7 +284,7 @@ class Socks5Inbound(Inbound):
         info = tunnel.read_json(self.state_path(), None)
         installed = isinstance(info, dict)
         idle = installed and not info.get("accounts")
-        running = installed and (idle or tunnel.is_active(runner, XRAY_UNIT))
+        running = installed and (idle or xray_active(runner))
         out = {"kind": self.kind, "installed": installed, "running": running,
                "port": info.get("port") if installed else None, "sessions": [], "units": [XRAY_UNIT]}
         if idle:

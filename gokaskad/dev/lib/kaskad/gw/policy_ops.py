@@ -428,7 +428,8 @@ def _tg_indexes(st):
         return None
 
 
-def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_moves=None, after=None, direct_ok=None):
+def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_moves=None, after=None, direct_ok=None,
+        flush_exit=None, flush_moved=False):
     """A write of the list of §7.9: ``mutate(st)`` -> dict of the answer (it raises a Refused/KaskadError to refuse).
     ``dry`` — in a ``state.transaction`` on a copy: ``{ok, dry, rev, moves, warnings}``, nothing written but the count;
     else through ``ops._change`` (the gateway on — applied): ``{ok, rev, moves, warnings, …mutate's}``. ``check`` —
@@ -463,6 +464,7 @@ def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_move
     seen = {}
 
     def chk(old, new):
+        box["before"], box["after"] = old, new
         if after is not None:
             after(old, new)
         if direct_ok is not None:                       # «мимо выходов» on the state as it will be saved
@@ -473,6 +475,8 @@ def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_move
         cur = check_rev(new, want_rev) if check else R.note(new)
         before = copy.deepcopy(new)
         out = mutate(new) or {}
+        box["before"] = before
+        box["after"] = copy.deepcopy(new)
         box["moves"] = safe_impact(before, new)
         if want_moves is not None and moves_sig(box["moves"]) != want_moves:
             raise moves_changed()
@@ -480,8 +484,12 @@ def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_move
         box["was"] = cur
         box["tg"] = (_tg_indexes(before), _tg_indexes(new))
         return out
-    out, res = ops._change(runner, m, check=chk) if after is not None or direct_ok is not None else \
+    out, res = ops._change(runner, m, check=chk) if (after is not None or direct_ok is not None or flush_moved) else \
         ops._change(runner, m)
+    if flush_exit and box.get("before") is not None and box.get("after") is not None:
+        ops.flush_exit_devices(runner, box["before"], box["after"], flush_exit)
+    if flush_moved and box.get("before") is not None and box.get("after") is not None:
+        ops.flush_moved_devices(runner, box["before"], box["after"])
     tg = box.get("tg") or (None, None)
     if tg[0] != tg[1] and tg[1] is not None:
         tg_rebuild(runner)
@@ -1357,14 +1365,14 @@ def group_delete(runner, gid, exits_to=None, reassign=None, tg_proxy_to=None, ne
     mutate = _group_out(gid, box, exits_to, reassign, tg_proxy_to, new_exits_to, subs_to, want_rev)
     if dry or not subs_to:
         return run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves,
-                   direct_ok=direct_ok)
+                   direct_ok=direct_ok, flush_moved=True)
     # ``subs_to``: the lock of the subscriptions taken FIRST (its order — subscriptions, then state — as their refresh
     # takes them) and held over the write: busy — «занято» with nothing written; the group gone — its subscriptions
     # moved in the same lock, never left on a group that is no more (проверка T7, З-1).
     from . import exitsubs
     with exitsubs._locked():
         out = run(runner, mutate, None, dry, check=False, what="group del %s" % gid, want_moves=want_moves,
-                  direct_ok=direct_ok)
+                  direct_ok=direct_ok, flush_moved=True)
         if box.get("subs"):
             _subs_group(box["subs"][0], box["subs"][1])
     return out
@@ -1521,6 +1529,8 @@ def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves
     if want_moves is not None and moves_sig(moves) != want_moves:
         raise moves_changed()
     _need_of(need, direct_ok)                           # before the keys go: they never come back
+    pool0 = exits.pool_fallback(roles=exits.ROLES)
+    dec0 = exits.decision(st0, pool_exits=pool0)
     dropped, warnings = _drop_ru_keys(runner, drop)
     if dropped:
         after_pool("group drop")
@@ -1532,6 +1542,7 @@ def _group_drop(runner, gid, reassign=None, want_rev=None, dry=False, want_moves
             e.data = dict(getattr(e, "data", None) or {}, dropped=dropped, rev=current_rev())
             util.log_action("GW policy: group del %s broke off, its keys are gone: %s" % (gid, ", ".join(dropped)))
         raise
+    ops.flush_moved_devices(runner, st0, state.load(), before_pool=pool0, before_dec=dec0)
     if moves is not None:
         ans["moves"] = moves                    # counted before the keys went: what the person was shown
     ans["dropped"] = dropped
@@ -1620,12 +1631,14 @@ def find_exit(st, eid, want_rev):
     return check_rev(st, want_rev)
 
 
-def _exit_run(runner, eid, change, want_rev, dry, what, want_moves=None, direct_ok=None):
+def _exit_run(runner, eid, change, want_rev, dry, what, want_moves=None, direct_ok=None, flush=False,
+              flush_moved=False):
     """A button over one exit: gone first, then ``rev``, then ``change(st)``; ``direct_ok`` — as ``run``."""
     def mutate(st):
         find_exit(st, eid, want_rev)
         return change(st) or {}
-    return run(runner, mutate, None, dry, check=False, what=what, want_moves=want_moves, direct_ok=direct_ok)
+    return run(runner, mutate, None, dry, check=False, what=what, want_moves=want_moves, direct_ok=direct_ok,
+               flush_exit=eid if (flush and not dry) else None, flush_moved=bool(flush_moved and not dry))
 
 
 def exit_manual(runner, eid, how, want_rev=None, dry=False):
@@ -1639,7 +1652,7 @@ def exit_manual(runner, eid, how, want_rev=None, dry=False):
     def change(st):
         model.set_exit(st, eid, manual=MANUAL_STATES[how])
         return {"state": how}
-    out = _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, how))
+    out = _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, how), flush=(how == "maintenance"))
     if how == "restore" and not dry:
         _restore_request(eid)
     return out
@@ -1677,7 +1690,8 @@ def exit_enabled(runner, eid, on, want_rev=None, dry=False):
     def change(st):
         model.set_exit(st, eid, enabled=bool(on))
         return {"enabled": bool(on)}
-    return _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, "on" if on else "off"))
+    return _exit_run(runner, eid, change, want_rev, dry, "exit %s %s" % (eid, "on" if on else "off"),
+                     flush=not bool(on))
 
 
 def _role_target(eid, group, confirm_role, want_rev):
@@ -1808,15 +1822,18 @@ def exit_move(runner, eid, group=None, tier=None, confirm_role=False, want_rev=N
                            "reset": ops.role_reset_state(st, eid)}
         return out
     if to_role is None or dry:
-        return _exit_run(runner, eid, change, want_rev, dry, what, want_moves, direct_ok=direct_ok)
+        return _exit_run(runner, eid, change, want_rev, dry, what, want_moves, direct_ok=direct_ok, flush_moved=True)
     # С2 (REV-s1-q4): every refusal before the line moves
     pre = _exit_run(runner, eid, change, want_rev, True, what, direct_ok=direct_ok)
     if want_moves is not None and moves_sig(pre.get("moves") or []) != want_moves:
         raise moves_changed()                           # KT3-9 (``--yes``): the moves a person agreed to — before the line
     _need_of(pre, direct_ok)                            # «мимо выходов» — before the line moves too
+    st_pre = state.load()
+    pool_pre = exits.pool_fallback(roles=exits.ROLES)
+    dec_pre = exits.decision(st_pre, pool_exits=pool_pre)
     moved = ops.exit_role_move(runner, eid, to_role)
     if moved is None:                                   # moved meanwhile: the policy as usual
-        return _exit_run(runner, eid, change, None, False, what, want_moves, direct_ok=direct_ok)
+        return _exit_run(runner, eid, change, None, False, what, want_moves, direct_ok=direct_ok, flush_moved=True)
     try:
         ans = _exit_run(runner, eid, change, None, False, what, want_moves, direct_ok=direct_ok)    # rev checked above
     except Exception as e:
@@ -1831,6 +1848,7 @@ def exit_move(runner, eid, group=None, tier=None, confirm_role=False, want_rev=N
         util.log_action("GW policy: %s refused, the key back in the file of %s" % (what, moved["from"]))
         raise
     _reset_files(eid, ans)
+    ops.flush_moved_devices(runner, st_pre, state.load(), before_pool=pool_pre, before_dec=dec_pre)
     if pre.get("block") and "block" not in ans:        # 3.3.7.16 Ф2: counted before the line moved (then the source
         ans["block"] = pre["block"]                     # of the levels is broken already and lists nobody)
     return ans
@@ -2364,7 +2382,7 @@ def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False, direc
             res.update(_dry_direct(st, new, what, None if what == "default" else
                                    (model.find_user if what == "user" else model.find_device)(new, box["id"])))
         return res
-    out = run(runner, mutate, None, check=False, after=saved)
+    out = run(runner, mutate, None, check=False, after=saved, flush_moved=True)
     out["ver"] = box.get("ver")
     if what != "default":
         out[what] = box.get("obj")

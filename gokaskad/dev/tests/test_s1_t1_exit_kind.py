@@ -15,7 +15,8 @@ from kaskad.gw import collect, exits, model, net, ops, trace, xray
 from kaskad.gw.inbounds import vless as vless_in
 from kaskad.panel import scheme
 from tests import jsparts
-from tests.fakes_gw import VLESS_A, VLESS_B, register_dummies, strip_awg_keepalive, write_pool
+from tests.fakes_gw import (VLESS_A, VLESS_B, register_dummies, strip_awg_keepalive,
+                            unstage_outbound_mss, unstage_vless_mux, write_pool)
 from tests.gwcase import GwCase
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "gw")
@@ -128,7 +129,8 @@ class ExitKindTest(GwCase):
         old = [tuple(x) for x in want["ports"]]
         self.assertEqual([x for x in ports if x in old], old)
         cfg = xray.render(st, sec, pool)
-        self.assertEqual(sorted(set(p for pr, p, _ in ports if (pr, p) not in [(a, b) for a, b, _ in old])),
+        self.assertEqual(sorted(set(p for pr, p, _ in ports
+                                    if p != xray.DNS_PORT2 and (pr, p) not in [(a, b) for a, b, _ in old])),
                          sorted(set(xray.guarded_ports(cfg)) - set(p for _, p, _ in old)))
         got["ports"] = old
         p = net.plan(st, self.w.runner)
@@ -147,8 +149,10 @@ class ExitKindTest(GwCase):
             d["route"] = [None, {"via": "exit:" + self.vid, "fail": "direct"},
                           {"via": "exit:" + self.vid, "fail": "block"}][i % 3]
         got["xray_socks"] = xray._render_335(st, sec, pool)
-        for k in ("xray", "xray_socks"):                # Н3: the keepalive of the AWG outbounds — the one change
+        for k in ("xray", "xray_socks"):                # Н3: the keepalive of the AWG outbounds; 3.4.12: OUTBOUND_MSS + XUDP mux
             self.assertEqual(strip_awg_keepalive(got[k]), 1, k)
+            self.assertEqual(unstage_outbound_mss(got[k]), 2, k)
+            self.assertEqual(unstage_vless_mux(got[k]), 2, k)
         self.assertEqual(json.loads(json.dumps(got, sort_keys=True, default=str)), want)
 
     def test_now_of_balancer(self):

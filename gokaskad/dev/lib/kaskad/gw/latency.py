@@ -12,6 +12,11 @@ from . import exits
 
 PERIOD = 60
 MAX_ACTIVE = 4
+BUSY_BPS = 20 * 1000 * 1000         # >= 20 Mbps combined rx+tx: active bulk/4K stream inflating in-tunnel HTTP RTT
+BUSY_TCP_BPS = 8 * 1000 * 1000      # >= 8 Mbps on a TCP exit whose out-of-band TCP connect RTT stays < 100 ms
+BUSY_HOLD_S = 30                    # hold active-traffic saturation across 10 s ticks / 4K ABR chunk gaps
+SAT_MAX_RTT_MS = 1000.0             # extreme stall (> 1 s) still permits smart switch
+SAT_MAX_LOSS_PCT = 2.0              # any > 2 % probe failure rate disables saturation hold
 
 
 def local_socks(ob):
@@ -206,6 +211,7 @@ def update(records, pr, off, now, reset=()):
     plan = pr.get("plan") or {}
     own = set(plan.get("socks") or ()) | set(plan.get("rechecked") or ())
     http = {eid for eid, _, _ in plan.get("http") or ()}
+    counters = pr.get("counters") if isinstance(pr.get("counters"), dict) else {}
     from . import xcount
     dials = xcount.config_dials()
     for e in pr["pool"]:
@@ -238,6 +244,22 @@ def update(records, pr, off, now, reset=()):
                 win["tcp_after"] = after
         win["target"] = target
         win["udp"] = udp_transport(e)
+        cnt = counters.get(eid)
+        if (isinstance(cnt, (tuple, list)) and len(cnt) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in cnt)):
+            total = int(cnt[0]) + int(cnt[1])
+            prev_cnt = win.get("cnt")
+            if (isinstance(prev_cnt, list) and len(prev_cnt) == 2 and isinstance(prev_cnt[0], int)
+                    and not isinstance(prev_cnt[0], bool) and fresh(prev_cnt[1], now, 2 * PERIOD)):
+                dt = now - prev_cnt[1]
+                db = total - prev_cnt[0]
+                if dt > 0 and db >= 0:
+                    bps = round((db * 8.0) / dt, 1)
+                    win["bps"] = bps
+                    win["bps_ts"] = now
+                    if bps >= BUSY_BPS:
+                        win["busy_ts"] = now
+            win["cnt"] = [total, now]
         if not target or eid in (plan.get("idle") or ()):
             win["tcp_ms"], win["tcp_ts"] = None, None
         elif eid in (pr.get("tcp") or {}) and pr.get("tcp_targets", {}).get(eid, target) == target:
@@ -372,7 +394,33 @@ def metrics(h, now, e=None):
         if vals:
             rtt, base = statistics.median(vals), norm(h)
             result.update(rtt=rtt, rtt_kind="tcp", rtt_ts=tcp["ts"], x_norm=rtt / base if base else None)
+    if win.get("bps_ts") is not None and fresh(win.get("bps_ts"), now, 2 * PERIOD):
+        result["bps"] = win.get("bps", 0.0) if fresh(win.get("bps_ts"), now, BUSY_HOLD_S) else 0.0
+        result["busy"] = fresh(win.get("busy_ts"), now, BUSY_HOLD_S)
     return result
+
+
+def saturated(m, loss_pct=None):
+    """True when healthy exit ``m`` is actively carrying heavy user traffic whose queue inflates in-tunnel HTTP RTT."""
+    if not isinstance(m, dict):
+        return False
+    if loss_pct is not None and (not isinstance(loss_pct, (int, float)) or isinstance(loss_pct, bool)
+                                 or loss_pct > SAT_MAX_LOSS_PCT):
+        return False
+    rtt = m.get("rtt")
+    if valid(rtt) and rtt > SAT_MAX_RTT_MS:
+        return False
+    if m.get("busy") is True:
+        return True
+    bps = m.get("bps")
+    if isinstance(bps, (int, float)) and not isinstance(bps, bool) and bps >= BUSY_BPS:
+        return True
+    if (m.get("rtt_kind") == "http" and isinstance(bps, (int, float)) and not isinstance(bps, bool)
+            and bps >= BUSY_TCP_BPS and valid(m.get("tcp_rtt")) and m["tcp_rtt"] < 100.0):
+        txn = m.get("tcp_x_norm")
+        if txn is None or (isinstance(txn, (int, float)) and not isinstance(txn, bool) and txn < 1.5):
+            return True
+    return False
 
 
 def comparable(metrics, ids):
@@ -383,7 +431,12 @@ def comparable(metrics, ids):
     selected = {}
     for e in ids:
         m = metrics.get(e) or {}
-        selected[e] = dict(m, rtt_kind="http", rtt=m.get("http_rank_ms"), rtt_ts=m.get("http_ts"), x_norm=None)
+        rec = dict(m, rtt_kind="http", rtt=m.get("http_rank_ms"), rtt_ts=m.get("http_ts"), x_norm=None)
+        if m.get("rtt_kind") == "tcp" and valid(m.get("rtt")):
+            rec["tcp_rtt"] = m["rtt"]
+            if m.get("x_norm") is not None:
+                rec["tcp_x_norm"] = m["x_norm"]
+        selected[e] = rec
     return "http", selected
 
 

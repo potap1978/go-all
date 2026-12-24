@@ -22,7 +22,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.fakes_gw import strip_xray_fence
+from tests.fakes_gw import norm_ru_plain, strip_xray_fence
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REV13, REV14 = "bc541e29", "fc5ef683"
@@ -104,7 +104,7 @@ class RollbackTest(unittest.TestCase):
         new, old = self.new["null"], self.old[REV14]["null"]
         self.assertTrue(new["boot6"] and new["apply6"] and new["upd6"] and new["file6"])     # really rendered
         for k in ("boot6", "apply6", "upd6", "file6"):
-            got, n = strip_xray_fence(new[k])           # 3.3.7.26 REV-26 U-1: the fence of xray's user in gw_out6 (two
+            got, n = strip_xray_fence(norm_ru_plain(new[k]))  # 3.3.7.26 REV-26 U-1: the fence of xray's user in gw_out6
             self.assertEqual((n, strip_xray_fence(old[k])[1]), (2, 0), k)            # rules) — the one change
             self.assertEqual(got, old[k], k)
         self.assertNotIn("gw_pre6", json.dumps(new))

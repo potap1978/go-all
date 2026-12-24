@@ -272,7 +272,7 @@ class OcFwd6Test(RootCase):
         registry.reset()
         self.addCleanup(registry.reset)
         self.assertIsInstance(registry.get("ocserv"), ocserv.OcservInbound)
-        self.assertIn('iifname "kgw-oc*" drop', net.rules6(gw_state(OC, [])))
+        self.assertIn('iifname "kgw-oc*" reject with icmpv6 type admin-prohibited', net.rules6(gw_state(OC, [])))
 
 
 # ── IKEv2 (strongSwan) ────────────────────────────────────────────────────────
@@ -684,8 +684,8 @@ class Cap6Test(NetCase):
             self.assertEqual(norm_ru_plain(net._Section().update_lines(st, None)), old._Section().update_lines(st, None))
         st = self.with_kinds(ocserv=True, ikev2=True)
         no_ipv6("default")
-        self.assertEqual(net._Section().full_extra(st), old._Section().full_extra(st))
+        self.assertEqual(norm_ru_plain(net._Section().full_extra(st)), old._Section().full_extra(st))
         ipv6_on()
-        new, was = net._Section().full_extra(st), old._Section().full_extra(st)
+        new, was = norm_ru_plain(net._Section().full_extra(st)), old._Section().full_extra(st)
         self.assertEqual(new.replace("\tchain gw_cap6 {\n\t\ttype filter hook input priority -4; policy accept;\n\t\t"
                                      + "\n\t\t".join(CAP6_OC) + "\n\t}\n", ""), was)     # the chain is all that is new

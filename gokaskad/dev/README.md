@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10 и 3.4.11)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11 и 3.5)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5 — маршрутизация и каскад VLESS, живая скорость на схеме и правила для торрентов**
+
+- Входы Xray ведут порт 53 в раздельный DNS шлюза и читают домен из HTTP, TLS и QUIC на IP-подключениях. Кэши CDN идут через выход, учтены правила `finalRules` Xray 26.11+, а без выходов российские сайты работают сразу.
+- В каскаде VLESS буфер увеличен до 512 КиБ, буферы сокетов — до 8 МиБ, сегмент выходов Xray — до MSS 1360, а DNS идёт через XUDP с запретом UDP 443 для Vision. Под нагрузкой выход стабилен, смена пути чистит сессии.
+- На «Схеме» скорость VLESS не падает в ноль между опросами и после перехода с AmneziaWG, а «Фильтр узла» открывает «Блокировку». Фильтр торрентов виден в списках, учитывает расписание и закрывает точные порты.
+
+*In English.* **3.5 — VLESS routing and cascade performance, live diagram speeds and torrent rules**
+
+- Xray client inbounds route port 53 to local split DNS and sniff HTTP, TLS and QUIC domains on raw-IP connections. Force-routed CDN caches use exits, Xray 26.11+ `finalRules` work, and Russian sites open if exits fail.
+- VLESS cascade speed and stability improve with a 512 KiB relay buffer, 8 MiB socket buffers, MSS 1360 on Xray exits, and XUDP DNS with UDP 443 rejected on Vision. Heavy load holds the exit; route switches flush flows.
+- On the Diagram, VLESS speeds stay steady between fast polls and after switching from AmneziaWG, and Server filter opens Blocking. Torrent trackers and seeding stays visible when off, follows schedules and exact ports.
 
 **3.4.11 — установка нод и проверка сервера**
 
@@ -3655,6 +3667,14 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5 на 3.4.11** — сохраните копию настроек. В 3.4.11 вернутся прежние параметры буферов и маршрутизации DNS на входах Xray, обновление скоростей на схеме и прежнее отображение фильтра торрентов в правилах. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/35a533a9c30914fa369615255a23dd5e76aca035/gokaskad/dev/install.sh -o installer-3.4.11.sh &&
+  echo 'd78420cfab944a35822078646b3b64d480a618c433f27edddedd2bfec02eeb83  installer-3.4.11.sh' | sha256sum -c - &&
+  bash installer-3.4.11.sh
+```
+
 Явная переменная `KASKAD_BRANCH` при установке заменяет прежний выбор.
 Без неё сохраняется запись в настройках. Если записи нет, установщик 3.4 сверяет версии с GitHub.
 При совпадении с `main` выбирается `main`, даже если та же версия есть в `test`. Если файл новее `main`
@@ -4021,6 +4041,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
+
+*In English.* **Rolling back from 3.5 to 3.4.11** — back up your settings. Version 3.4.11 restores the previous Xray inbound DNS and buffer settings, diagram speed updates and torrent filter display in routing rules. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/35a533a9c30914fa369615255a23dd5e76aca035/gokaskad/dev/install.sh -o installer-3.4.11.sh &&
+  echo 'd78420cfab944a35822078646b3b64d480a618c433f27edddedd2bfec02eeb83  installer-3.4.11.sh' | sha256sum -c - &&
+  bash installer-3.4.11.sh
+```
 
 *In English.* **Rolling back from 3.4.11 to 3.4.10** - there is nowhere to roll back to: this build has no separate 3.4.10 file, the version shipped together with 3.4.11. Roll back straight to 3.4.9 (block below).
 

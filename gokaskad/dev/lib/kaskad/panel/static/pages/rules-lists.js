@@ -771,6 +771,7 @@
     if (res.priority) syncServerOrder(res.priority);
     else if (Array.isArray(res.items)) syncServerOrder(res);
     if (res.status) S.rulesDoc = res.status;
+    if (K && typeof K.load === "function") K.load("rules");
   }
 
   function refreshDohQuiet() {
@@ -782,6 +783,7 @@
       Object.keys(rfExtra).length ? rfExtra : undefined);
     const fin = (res) => {
       applyRuleWriteResult(res);
+      refreshDohQuiet();
       if (onDone) onDone();
       notify(t(item.builtin ? "rl.builtinDeleted" : "rl.ruleDeleted"), "success");
       render();
@@ -858,7 +860,9 @@
     const whos = arr(S.priorityDoc && S.priorityDoc.available_who);
     const customLists = dedupedCustomLists();
 
-    const catalogOpts = rawSources.filter((s) => isObj(s) && str(s.value).indexOf("custom:") !== 0);
+    const catalogOpts = rawSources.filter(
+      (s) => isObj(s) && str(s.value).indexOf("custom:") !== 0 && (!isEdit || existingRule.builtin || s.value !== "builtin:torrent")
+    );
     if (isEdit && existingRule.source && str(existingRule.source).indexOf("custom:") !== 0) {
       if (!catalogOpts.some((s) => s.value === existingRule.source)) {
         catalogOpts.unshift({
@@ -999,6 +1003,10 @@
       ruleUrlWarnHost
     );
 
+    function isBuiltinTorrentPick() {
+      return !isEdit && !isLockedBuiltin && srcType === "catalog" && catalogSel.value === "builtin:torrent";
+    }
+
     function syncSrcTypeUi() {
       cardCatalog.classList.toggle("is-on", srcType === "catalog");
       cardCustom.classList.toggle("is-on", srcType === "custom");
@@ -1006,8 +1014,8 @@
       catalogWrap.hidden = srcType !== "catalog";
       customWrap.hidden = srcType !== "custom";
       urlWrap.hidden = srcType !== "url";
+      syncBuiltinCatalogLock();
     }
-    syncSrcTypeUi();
 
     const actOpts = actions.slice();
     if (!actOpts.some((a) => a.value === "all_ru_group")) {
@@ -1039,6 +1047,25 @@
       selected: isEdit ? o.value === existingRule.who : o.value === "all",
       text: o.label
     })));
+
+    function syncBuiltinCatalogLock() {
+      if (isLockedBuiltin) return;
+      if (isBuiltinTorrentPick()) {
+        actSel.value = "block";
+        actSel.disabled = true;
+        whoSel.value = "all";
+        whoSel.disabled = true;
+        nameIn.disabled = true;
+        nameIn.placeholder = t("rl.presetTorrent");
+      } else {
+        actSel.disabled = isEdit && existingRule.builtin && existingRule.id !== "force";
+        whoSel.disabled = false;
+        nameIn.disabled = false;
+        nameIn.placeholder = t("rl.fldRuleNamePh");
+      }
+    }
+    catalogSel.addEventListener("change", () => syncBuiltinCatalogLock());
+    syncSrcTypeUi();
 
     let enabledVal = isEdit ? Boolean(existingRule.enabled) : true;
     const swBtn = el("button", {
@@ -1205,12 +1232,12 @@
           if (savedId) {
             S.ruleSourceMeta[savedId] = { srcType, source: resolvedSource, url: usedUrl };
           }
-          if (res && res.priority) syncServerOrder(res.priority);
-          else if (res && Array.isArray(res.items)) syncServerOrder(res);
-          if (res && res.status) S.rulesDoc = res.status;
+          if (res) applyRuleWriteResult(res);
+          refreshDohQuiet();
           closeModal();
           notify(t("rl.ruleSaved"), "success");
-          render();
+          if (!isEdit && resolvedSource === "builtin:torrent" && savedId === "torrent") focusRule("torrent");
+          else render();
           runDryRunQuiet();
         } catch (err) {
           saveBtn.disabled = false;
@@ -1901,8 +1928,10 @@
   }
 
   // ── Row Actions Popover Menu (⋯) ─────────────────────────────────────────
-  function openRowMenu(anchorBtn, item, idx, total) {
+  function openRowMenu(anchorBtn, item, idx, total, minIdx, maxIdx) {
     closeMenu();
+    const lo = typeof minIdx === "number" ? minIdx : 0;
+    const hi = typeof maxIdx === "number" ? maxIdx : total - 1;
     const menu = el("div", { class: "w2-rl-menu", role: "menu" });
     const addItem = (label, iconName, danger, onClick) => {
       menu.appendChild(el("button", {
@@ -1920,10 +1949,10 @@
     if (item.list_id) {
       addItem(t("rl.editList"), "file", false, () => openCustomListModal(item.list_id));
     }
-    if (idx > 0) {
+    if (idx > lo) {
       addItem(t("rl.upTip"), "up", false, () => moveRule(idx, -1));
     }
-    if (idx < total - 1) {
+    if (idx < hi) {
       addItem(t("rl.dnTip"), "down", false, () => moveRule(idx, 1));
     }
     if (item.deletable) {
@@ -1942,9 +1971,44 @@
   }
 
   // ── Priority Reorder & Save Actions ──────────────────────────────────────
+  function isGlobalBlockRule(it) {
+    return Boolean(it && it.action === "block" && (!it.who || it.who === "all"));
+  }
+
+  function isOrderValid(list) {
+    const tIdx = list.findIndex((x) => x && x.id === "torrent");
+    if (tIdx < 0) return true;
+    const tor = list[tIdx];
+    for (let i = 0; i < tIdx; i += 1) {
+      const prev = list[i];
+      if (!prev) continue;
+      if (prev.id === "force" || prev.id === "ru") return false;
+      if (tor.enabled && !isGlobalBlockRule(prev)) return false;
+    }
+    return true;
+  }
+
+  function canMoveRuleTo(list, fromIdx, toIdx) {
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length) return false;
+    if (fromIdx === toIdx) return true;
+    const copy = list.slice();
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+    return isOrderValid(copy);
+  }
+
+  function ruleOrderBounds(list, fromIdx) {
+    let minIdx = fromIdx;
+    while (minIdx > 0 && canMoveRuleTo(list, fromIdx, minIdx - 1)) minIdx -= 1;
+    let maxIdx = fromIdx;
+    while (maxIdx < list.length - 1 && canMoveRuleTo(list, fromIdx, maxIdx + 1)) maxIdx += 1;
+    return [minIdx, maxIdx];
+  }
+
   function moveRule(fromIdx, delta) {
     const toIdx = fromIdx + delta;
     if (fromIdx < 0 || toIdx < 0 || fromIdx >= S.draftOrder.length || toIdx >= S.draftOrder.length) return;
+    if (!canMoveRuleTo(orderedItems(), fromIdx, toIdx)) return;
     const next = S.draftOrder.slice();
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
@@ -1960,9 +2024,7 @@
         apiReq("PUT", "/api/rules/priority", Object.assign({ order: S.draftOrder.slice(), ver }, rfExtra))
       );
       if (!res) return false;
-      if (res.priority) syncServerOrder(res.priority);
-      else if (Array.isArray(res.items)) syncServerOrder(res);
-      if (res.status) S.rulesDoc = res.status;
+      applyRuleWriteResult(res);
       notify(t("rl.orderSaved"), "success");
       render();
       runDryRunQuiet();
@@ -2281,6 +2343,8 @@
     let rows = [];
     let fromIdx = -1;
     let targetIdx = -1;
+    let dragMinIdx = 0;
+    let dragMaxIdx = 0;
     let centers = [];
     let slot = 0;
     let minDy = 0;
@@ -2294,6 +2358,9 @@
       rows = Array.from(listEl.children).filter((n) => n.classList && n.classList.contains("w2-rule"));
       fromIdx = rows.indexOf(rowEl);
       targetIdx = fromIdx;
+      const bounds = fromIdx >= 0 ? ruleOrderBounds(orderedItems(), fromIdx) : [0, Math.max(0, rows.length - 1)];
+      dragMinIdx = bounds[0];
+      dragMaxIdx = bounds[1];
       const boxes = rows.map((r) => r.getBoundingClientRect());
       centers = boxes.map((b) => b.top + b.height / 2);
       const me = boxes[fromIdx];
@@ -2301,8 +2368,8 @@
       const prev = boxes[fromIdx - 1] || null;
       const gap = next ? Math.max(0, next.top - me.bottom) : (prev ? Math.max(0, me.top - prev.bottom) : 0);
       slot = me.height + gap;
-      minDy = boxes.length ? boxes[0].top - me.top : 0;
-      maxDy = boxes.length ? boxes[boxes.length - 1].bottom - me.bottom : 0;
+      minDy = boxes.length ? boxes[dragMinIdx].top - me.top : 0;
+      maxDy = boxes.length ? boxes[dragMaxIdx].bottom - me.bottom : 0;
       listEl.classList.add("is-dragging");
       rowEl.classList.add("is-lifted");
       if (gripEl) gripEl.setAttribute("aria-pressed", "true");
@@ -2332,8 +2399,8 @@
       rowEl.style.setProperty("--rl-dy", Math.round(dy) + "px");
       const myCenter = centers[fromIdx] + dy;
       let ti = fromIdx;
-      while (ti > 0 && myCenter < centers[ti - 1]) ti -= 1;
-      while (ti < rows.length - 1 && myCenter > centers[ti + 1]) ti += 1;
+      while (ti > dragMinIdx && myCenter < centers[ti - 1]) ti -= 1;
+      while (ti < dragMaxIdx && myCenter > centers[ti + 1]) ti += 1;
       if (ti === targetIdx) return;
       targetIdx = ti;
       rows.forEach((r, i) => {
@@ -2392,7 +2459,9 @@
     window.addEventListener("keydown", onEsc, true);
   }
 
-  function buildOrderGrip(item, idx) {
+  function buildOrderGrip(item, idx, minIdx, maxIdx) {
+    const lo = typeof minIdx === "number" ? minIdx : 0;
+    const hi = typeof maxIdx === "number" ? maxIdx : S.draftOrder.length - 1;
     const pressed = S.liftedId === item.id;
     let grip = null;
     if (window.Kit && typeof window.Kit.orderGrip === "function") {
@@ -2431,12 +2500,12 @@
         render();
         return;
       }
-      if (ev.key === "ArrowUp" && idx > 0) {
+      if (ev.key === "ArrowUp" && idx > lo) {
         ev.preventDefault();
         moveRule(idx, -1);
         const nextGrip = S.host && S.host.querySelector('[data-ord-grip="' + item.id + '"]');
         if (nextGrip) nextGrip.focus();
-      } else if (ev.key === "ArrowDown" && idx < S.draftOrder.length - 1) {
+      } else if (ev.key === "ArrowDown" && idx < hi) {
         ev.preventDefault();
         moveRule(idx, 1);
         const nextGrip = S.host && S.host.querySelector('[data-ord-grip="' + item.id + '"]');
@@ -2513,24 +2582,27 @@
         render();
       };
 
+      const [minIdx, maxIdx] = ruleOrderBounds(items, idx);
+
       const upBtn = el("button", {
         type: "button",
         class: "ga-btn ga-btn--ghost ga-btn--sm ga-btn--icon w2-ord-up",
         "aria-label": t("rl.upAria"),
         title: t("rl.upTip"),
-        disabled: idx === 0,
+        disabled: idx <= minIdx,
         onClick: (ev) => {
           ev.stopPropagation();
           moveRule(idx, -1);
         }
       }, svgIcon("up", 13));
 
+      const dnLockedByTorrent = idx >= maxIdx && item.id === "torrent" && idx < items.length - 1;
       const dnBtn = el("button", {
         type: "button",
         class: "ga-btn ga-btn--ghost ga-btn--sm ga-btn--icon w2-ord-dn",
         "aria-label": t("rl.dnAria"),
-        title: t("rl.dnTip"),
-        disabled: idx === items.length - 1,
+        title: dnLockedByTorrent ? t("rl.torrentTopTip") : t("rl.dnTip"),
+        disabled: idx >= maxIdx,
         onClick: (ev) => {
           ev.stopPropagation();
           moveRule(idx, 1);
@@ -2584,7 +2656,7 @@
         title: t("rl.moreTip"),
         onClick: (ev) => {
           ev.stopPropagation();
-          openRowMenu(moreBtn, item, idx, items.length);
+          openRowMenu(moreBtn, item, idx, items.length, minIdx, maxIdx);
         }
       }, svgIcon("dots", 15));
 
@@ -2644,7 +2716,7 @@
             toggleExpand();
           }
         },
-          el("div", { class: "w2-rule__ord" }, buildOrderGrip(item, idx), upBtn, dnBtn),
+          el("div", { class: "w2-rule__ord" }, buildOrderGrip(item, idx, minIdx, maxIdx), upBtn, dnBtn),
           el("span", { class: "w2-rule-num", text: "#" + (idx + 1) }),
           togBtn,
           el("span", { class: "w2-rule__src", "data-rule-col": "source" },
@@ -2833,6 +2905,11 @@
     const hint = !supported ? t("rl.vpnDnsUpdate") : reason ? t(reason) : t("rl.dohFoot");
     const df = isObj(doh.dns_filter) ? doh.dns_filter : {};
     const adsOn = df.block_ads === true;
+    const adsEff = df.ads_effective !== undefined ? df.ads_effective === true : adsOn;
+    const torOn = df.block_torrent !== undefined
+      ? df.block_torrent === true
+      : Boolean(S.rulesDoc && S.rulesDoc.block_torrent === true);
+    const torEff = df.torrent_effective !== undefined ? df.torrent_effective === true : torOn;
     const blockedCount = fmtInt(df.blocked_domains_count || 0);
 
     const change = async (vpn, want) => {
@@ -2887,7 +2964,12 @@
             "data-col-badge": "03-doh", text: t(up ? "rl.stActive" : "rl.vpnDnsNoAnswer") })));
     }
 
-    const filterSubText = adsOn ? t("rl.dnsFilterSubOn", { n: blockedCount }) : t("rl.dnsFilterOff");
+    const filterSubText = !adsOn
+      ? t("rl.dnsFilterOff")
+      : (adsEff ? t("rl.dnsFilterSubOn", { n: blockedCount }) : t("rl.dnsFilterSchedOff"));
+    const torSubText = !torOn
+      ? t("rl.torrentFilterOff")
+      : (torEff ? t("rl.torrentFilterSubOn") : t("rl.torrentFilterSchedOff"));
 
     return el("div", { class: "gx-card w2-card-compact", "data-pair": "b-r", id: "rlDohCard" },
       el("div", { class: "gx-card__head w2-nowrap-head w2-head-eq" },
@@ -2917,7 +2999,19 @@
             )
           ),
           el("div", { class: "gx-kv__end" },
-            el("span", { class: "gx-chip gx-chip--tag w2-badge-96", "data-col-badge": "03-doh", text: t(adsOn ? "rl.stActive" : "rl.vpnDnsDisabled") })
+            el("span", { class: "gx-chip gx-chip--tag w2-badge-96", "data-col-badge": "03-doh", text: t(adsOn && adsEff ? "rl.stActive" : "rl.vpnDnsDisabled") })
+          )
+        ),
+        el("div", { class: "gx-kv__row", "data-doh-filter": "torrent" },
+          el("div", { class: "gx-kv__k", text: t("rl.torrentFilterK") }),
+          el("div", { class: "gx-kv__v" },
+            el("div", { class: "gx-kv__text" },
+              document.createTextNode(t("rl.torrentFilterMain")),
+              el("small", { text: torSubText })
+            )
+          ),
+          el("div", { class: "gx-kv__end" },
+            el("span", { class: "gx-chip gx-chip--tag w2-badge-96", "data-col-badge": "03-doh", text: t(torOn && torEff ? "rl.stActive" : "rl.vpnDnsDisabled") })
           )
         )
       ),

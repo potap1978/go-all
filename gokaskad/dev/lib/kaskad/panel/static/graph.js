@@ -1548,20 +1548,30 @@ if (!edgeLive(e)) c += ' is-idle';
     if (ts == null) ts = L.ts;                           // патч без ts: часы прежние
     if (ts == null) return;                              // патчу не на что лечь (полного события ещё не было)
     var advanced = L.ts == null || ts > L.ts;
-    // скорость: разница счётчиков rx+tx между снимками; устройство не пришло в разнице — счётчики не менялись
+    // скорость: разница счётчиков rx+tx по времени их чтения at (в 2-секундном LIVE.fast без опроса xray at прежний —
+    // скорость VLESS/прокси не затирается нулём; когда at сдвинулся без прироста байтов или устройство ушло — сразу 0)
     Object.keys(L.devices).forEach(function (id) {
-      var v = L.devices[id], b = (typeof v.rx === 'number' && typeof v.tx === 'number') ? v.rx + v.tx : null, pr = S.prev[id];
+      var v = L.devices[id];
+      if (!v || !v.online) { S.rates[id] = 0; delete S.prev[id]; return; }
+      var hasAt = typeof v.at === 'number', at = hasAt ? v.at : ts;
+      var b = (typeof v.rx === 'number' && typeof v.tx === 'number') ? v.rx + v.tx : null, pr = S.prev[id];
       if (b == null) { S.rates[id] = null; delete S.prev[id]; return; }
-      if (!pr) { S.prev[id] = { b: b, t: ts }; if (!(id in S.rates)) S.rates[id] = v.online ? null : 0; return; }
+      if (!pr) { S.prev[id] = { b: b, t: at, hasAt: hasAt }; S.rates[id] = null; return; }
+      if (hasAt && pr.hasAt) {
+        if (at === pr.t && b >= pr.b) { if (ts - at > LIVE_STALE) S.rates[id] = null; return; }
+        if (b < pr.b || at <= pr.t) { S.prev[id] = { b: b, t: at, hasAt: true }; S.rates[id] = null; return; }
+        S.rates[id] = (b - pr.b) * 8 / (at - pr.t);
+        S.prev[id] = { b: b, t: at, hasAt: true };
+        return;
+      }
       if (seen[id] || full) {
         // тот же снимок ещё раз (схему перечитали) — скорость прежняя; счётчик пошёл назад (пир добавлен заново,
         // интерфейс перезапущен) или часы назад — скорость не известна, а не прежняя (F7)
-        if (b === pr.b && ts === pr.t) return;
-        if (b < pr.b || ts <= pr.t) { S.prev[id] = { b: b, t: ts }; S.rates[id] = v.online ? null : 0; return; }
-        S.rates[id] = (b - pr.b) * 8 / (ts - pr.t);
-        S.prev[id] = { b: b, t: ts };
+        if (b === pr.b && at === pr.t) return;
+        if (b < pr.b || at <= pr.t) { S.prev[id] = { b: b, t: at, hasAt: hasAt }; S.rates[id] = null; return; }
+        S.rates[id] = (b - pr.b) * 8 / (at - pr.t);
+        S.prev[id] = { b: b, t: at, hasAt: hasAt };
       } else if (advanced) S.rates[id] = 0;
-      if (!v.online) S.rates[id] = 0;
     });
     exitRates(L.metrics);
     if (advanced) L.ts = ts;
@@ -3065,7 +3075,7 @@ var cl = S.liveEl[id] && S.liveEl[id].cand; if (cl && cl.hidden === cand) cl.hid
       });
       body.appendChild(fl);
       body.appendChild(h('p', { cls: 'kg-muted', text: t('graph.filter.help') }));
-      body.appendChild(h('div', { cls: 'kg-btns' }, h('a', { cls: 'kg-btn kg-btn--tertiary kg-btn--sm', href: '#rules', text: t('graph.filter.toRulesPage') })));
+      body.appendChild(h('div', { cls: 'kg-btns' }, h('a', { cls: 'kg-btn kg-btn--tertiary kg-btn--sm', href: '#rules?tab=block', text: t('graph.filter.toRulesPage') })));
     } else {
       var title = nodeTitle(id), isDef = S.draft.def.via === id;
       box.appendChild(inspHead(n.type === 'exit' ? exitBadge(dt) : icon(n.type === 'pool' || n.type === 'group' ? 'pool' : n.type === 'direct' ? 'house' : 'ban', 20),

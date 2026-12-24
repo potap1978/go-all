@@ -87,7 +87,8 @@ class RenderTest(GwCase):
                       "10.77.3.10 : 0x102 }", lines)
         self.assertTrue(text.startswith("table ip kaskad\ndelete table ip kaskad\ntable ip kaskad {\n"))
         self.assertIn("table ip6 kaskad6\ndelete table ip6 kaskad6\ntable ip6 kaskad6 {\n", text)
-        self.assertIn('\t\tiifname "kgw-wg" drop\n\t\tiifname "kgw-awg2" drop\n', text)
+        self.assertIn('\t\tiifname "kgw-wg" reject with icmpv6 type admin-prohibited\n'
+                      '\t\tiifname "kgw-awg2" reject with icmpv6 type admin-prohibited\n', text)
         # one table: forwards first (wave-1 text unchanged), the gateway inside the same block
         self.assertLess(text.index("chain fwd_post"), text.index("set gw_nets"))
         self.assertEqual(text.count("table ip kaskad {"), 1)
@@ -197,7 +198,7 @@ class RenderTest(GwCase):
         text = nft.render_full(st)
         self.assertNotIn("flush ruleset", text)
         self.assertNotIn('iifname "kgw-wg', text)
-        self.assertIn('iifname "kgw-awg2" drop', text)
+        self.assertIn('iifname "kgw-awg2" reject with icmpv6 type admin-prohibited', text)
         self.assertTrue(any("недопустимое имя интерфейса" in p for p in net.bad_data(st)))
         registry.register(DummyInbound("wg", ifaces=["kgw-wg"]))
         st["gateway"]["devices"][0]["ips"]["wg"] = "192.0.2.10"           # outside the base
@@ -251,8 +252,9 @@ class ApplyTest(GwCase):
         self.assertEqual(self.w.nft.elements("gw_priv"), list(net.PRIVATE))
         self.assertEqual(self.w.nft.elements("gw_route"), {"10.77.1.10": 0x102, "10.77.1.11": 0x102,
                                                            "10.77.1.12": 0x301, "10.77.3.10": 0x102})
-        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"), ['iifname "kgw-wg" drop',
-                                                                        'iifname "kgw-awg2" drop'])
+        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
+                         ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited',
+                          'iifname "kgw-awg2" reject with icmpv6 type admin-prohibited'])
         self.assertEqual(self.w.nft.rules("gw_out6", "kaskad6", "ip6"), [])                 # no xray user yet
         self.assertEqual(nft.verify(st, nft.read_live(self.w.runner)), [])
         self.assertEqual(self.read("/etc/kaskad/net/kaskad.nft"), nft.render_full(st))

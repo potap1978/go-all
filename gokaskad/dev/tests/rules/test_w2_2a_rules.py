@@ -932,7 +932,7 @@ class RulesListsChromeUiTest(PanelCase):
 
         # E2E assertions (including Z3 zero inline [style] attributes while ⋯ menu and modal are open)
         self.assertIn("rutracker.org", res["adsDomainsText"])
-        self.assertEqual(res["orderBeforeSave"][:2], ["force", "ads"])
+        self.assertEqual(res["orderBeforeSave"][:2], ["torrent", "ads"])
         self.assertIn("dns.google", res["dryText"])
         self.assertEqual(res["menuCheck"]["allDomStyles"], 0)
         self.assertGreater(res["menuCheck"]["left"], 100)
@@ -947,8 +947,9 @@ class RulesListsChromeUiTest(PanelCase):
         st_final = state.load()
         self.assertTrue(priority.public_doh_on(st_final))
         saved_ids = [x["id"] for x in priority.stored_priority_items(st_final)]
-        self.assertEqual(saved_ids[:2], ["force", "ads"])
-        self.assertEqual(priority.stored_priority_items(st_final)[0]["action"], "group:main")
+        self.assertEqual(saved_ids[:2], ["torrent", "ads"])
+        self.assertEqual(priority.stored_priority_items(st_final)[0]["action"], "block")
+        self.assertEqual(priority.stored_priority_items(st_final)[2]["action"], "group:main")
 
     def test_web_i18n_parity_zero_cyrillic_in_js_and_english_chrome_render(self):
         import re as _re

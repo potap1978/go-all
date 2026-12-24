@@ -40,7 +40,7 @@ from kaskad import paths, util
 from kaskad.gw import issue_os, registry
 from kaskad.gw.inbounds import pki, tunnel
 from kaskad.gw.inbounds.base import Inbound, InboundError
-from kaskad.gw.inbounds.vless import VlessInbound
+from kaskad.gw.inbounds.vless import VlessInbound, xray_active
 from kaskad.i18n import retr, tr, trs
 
 KIND = "hy2"
@@ -524,7 +524,7 @@ class Hy2Inbound(Inbound):
         installed = isinstance(info, dict)
         idle = installed and not info.get("accounts")
         port = info.get("port") if installed else None
-        active = installed and tunnel.is_active(runner, XRAY_UNIT)
+        active = installed and xray_active(runner)
         listens = _listens_udp(runner, port) if active and isinstance(port, int) else None
         running = bool(active and listens is not False)
         out = {"kind": self.kind, "installed": installed, "running": running, "port": port, "sessions": [],

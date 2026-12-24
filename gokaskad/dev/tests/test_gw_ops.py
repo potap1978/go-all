@@ -228,7 +228,8 @@ class InboundTest(CliGwCase):
         self.assertTrue(self.ads["wg"].running)
         self.assertEqual(self.w.ufw.rules, [])                            # UFW is the adapter's business
         self.assertEqual(self.w.runner.commands(["ufw"]), [])
-        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"), ['iifname "kgw-wg" drop'])
+        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
+                         ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited'])
         self.assertEqual(secrets.load()["wg.server.private"], "SERVERKEY-wg")
         self.assertIn("GW inbound install: wg port=51820", self.log())
         out, _ = self.ok("gw", "inbound", "list")
@@ -794,8 +795,9 @@ class SessionsTest(CliGwCase):
         self.assertEqual(rows, [("ocserv", "10.77.11.10", "Ноутбук"), ("wg", "10.77.1.10", "Ноутбук")])
         out, _ = self.ok("gw", "sessions")
         self.assertIn("10.77.11.10", out)
-        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"), ['iifname "kgw-wg" drop',
-                                                                        'iifname "vpns*" drop'])
+        self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
+                         ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited',
+                          'iifname "vpns*" reject with icmpv6 type admin-prohibited'])
 
     def test_collect_off_gateway(self):
         save_state()

@@ -59,14 +59,15 @@ class SystemResolversTest(GwCase):
                    0o644)
         self.assertEqual(dns.system_servers(st), ["77.88.8.8", "2a02:6b8::feed:ff", "77.88.8.1"])   # at most 3
         text = dns.direct_text_of(st, True)
-        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=77.88.8.8\nserver=2a02:6b8::feed:ff\n"
-                      "server=77.88.8.1\nserver=1.1.1.1\nserver=1.0.0.1\n", text)
+        self.assertIn("strict-order\nserver=127.0.0.1#10853\nserver=127.0.0.1#10855\nserver=77.88.8.8\n"
+                      "server=2a02:6b8::feed:ff\nserver=77.88.8.1\nserver=1.1.1.1\nserver=1.0.0.1\n", text)
         self.assertNotIn("127.0.0.53", text)
         self.assertIn("kaskad-gw-dnsdirect.service", text.splitlines()[0])         # REV-3372 П-3: its own header
         self.assertIn("5364", text.splitlines()[1])
         # kaskad-dns never gets them
         self.assertFalse([ln for ln in dns.text_of(st, True)[0].splitlines()
-                          if ln.startswith("server=") and ln != "server=127.0.0.1#10853"])
+                          if ln.startswith("server=") and ln not in ("server=127.0.0.1#10853",
+                                                                     "server=127.0.0.1#10855")])
 
     def test_etc_resolv_conf_when_resolved_names_nothing(self):
         st = self.scenario(save=False)
@@ -91,7 +92,8 @@ class SystemResolversTest(GwCase):
         st = self.scenario(save=False)
         self.write("/run/systemd/resolve/resolv.conf", "nameserver 77.88.8.8\n", 0o644)
         res = dns.apply(st, self.w.runner, via_pool=True, direct=True)
-        self.assertEqual(res["direct_servers"], ["127.0.0.1#10853", "77.88.8.8", "1.1.1.1", "1.0.0.1"])
+        self.assertEqual(res["direct_servers"],
+                         ["127.0.0.1#10853", "127.0.0.1#10855", "77.88.8.8", "1.1.1.1", "1.0.0.1"])
         self.write("/run/systemd/resolve/resolv.conf", "nameserver 77.88.8.1\n", 0o644)
         res = dns.apply(st, self.w.runner, via_pool=True, direct=True)
         self.assertTrue(res["direct"]["changed"])
@@ -144,7 +146,8 @@ class DnsDirectLifeTest(CliGwCase):
             self.run_cli("gw", "apply")
         text = self.read("/etc/kaskad/gw/dnsmasq.conf")
         self.assertNotIn("1.1.1.1", text)
-        self.assertEqual([ln for ln in text.splitlines() if ln.startswith("server=")], ["server=127.0.0.1#10853"])
+        self.assertEqual([ln for ln in text.splitlines() if ln.startswith("server=")],
+                         ["server=127.0.0.1#10853", "server=127.0.0.1#10855"])
 
 
 class DirectDnsFlowsTest(GwCase):

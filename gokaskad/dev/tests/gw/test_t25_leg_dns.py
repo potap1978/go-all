@@ -28,7 +28,8 @@ class LegsTest(S1Case):
     def test_every_freedom_but_direct_is_force(self):
         self.node()
         cfg = self.render()
-        self.assertEqual(freedoms(cfg), {"gx-" + self.aid: "ForceIPv4", "direct": "UseIPv4"})
+        self.assertEqual(freedoms(cfg), {"gx-" + self.aid: "ForceIPv4", xray.LOCAL_DNS_TAG: "ForceIPv4",
+                                         xray.LOCAL_DNS_RU_TAG: "ForceIPv4", "direct": "UseIPv4"})
         self.assertEqual(xray.freedom_leaks(cfg), [])
         # the proxy exits carry the name to their server; their own sockopt resolves only the server, Force as before
         for ob in cfg["outbounds"]:

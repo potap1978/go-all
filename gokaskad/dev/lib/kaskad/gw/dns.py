@@ -104,6 +104,10 @@ DIRECT_SERVERS = ("1.1.1.1", "1.0.0.1")        # the reserve of kaskad-gw-dnsdir
 RESOLV_FILES = ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf")
 SYSTEM_MAX = 3                                    # dnsmasq tries them in order (strict-order): a few are enough
 POOL_SERVER = "127.0.0.1#10853"           # = xray.DNS_PORT (F1: 5353 is mDNS; a test keeps them equal)
+POOL_SERVER2 = "127.0.0.1#10855"          # = xray.DNS_PORT2 (secondary pool upstream -> 1.0.0.1:53)
+POOL_SERVERS = (POOL_SERVER, POOL_SERVER2)
+CACHE_SIZE = 4096
+FORWARD_MAX = 1024
 FILTER_AAAA_SINCE = (2, 89)
 NFTSET_SINCE = (2, 87)
 PORT = 5354                         # dnsmasq's own port: the clients' 10.77.0.1:53 is DNATed here (gw_dns)
@@ -327,7 +331,8 @@ def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT
         "no-hosts",
         "domain-needed",
         "bogus-priv",
-        "cache-size=1000",
+        "cache-size=%d" % CACHE_SIZE,
+        "dns-forward-max=%d" % FORWARD_MAX,
         "pid-file=%s" % pid]
     from . import vpn_dns
     if vpn_dns.wanted(st):
@@ -337,7 +342,7 @@ def conf_text(st, via_pool, direct=None, filter_aaaa=True, rules=None, port=PORT
     if (via_pool and direct) or split:
         lines.append("strict-order")
     if via_pool:
-        lines.append("server=%s" % POOL_SERVER)
+        lines.extend("server=%s" % s for s in POOL_SERVERS)
     if direct:
         lines.extend("server=%s" % s for s in direct_servers(st))
     if not via_pool and not direct:
@@ -443,10 +448,10 @@ def text_of6(st, via_pool, direct=False, nftset=True):
 # ── 3.3.7.25 (B1-a): kaskad-gw-dnsru — the names of the list «напрямую» directly, by person ──────────
 
 def ru_wanted(st):
-    """kaskad-gw-dnsru is needed: some active device of the kernel path applies «Россия напрямую» (the lists, the consent
-    ⚠РФ — ``rules.apply.kernel_clients``, the condition of the nftset lines too) and the lists have names «напрямую». By
-    the settings, never by the state of the exits (as kaskad-gw-dnsdirect)."""
-    if not rules_apply.kernel_clients(st):
+    """kaskad-gw-dnsru is needed: some active device of the kernel or Xray client path applies «Россия напрямую» (the
+    lists, the consent — ``rules.apply.dnsru_clients``) and the lists have names «напрямую». By the settings, never by
+    the state of the exits (as kaskad-gw-dnsdirect)."""
+    if not rules_apply.dnsru_clients(st):
         return False
     g = rules_apply.groups(st)
     return bool(g and g.get("direct"))
@@ -483,7 +488,7 @@ def ru_lines(st, via_pool, g=None):
     direct = list((g or {}).get("direct") or [])
     if not direct:
         return []
-    ups = direct_servers(st) + ([POOL_SERVER] if via_pool else [])
+    ups = direct_servers(st) + (list(POOL_SERVERS) if via_pool else [])
     dset = set(direct)
     force = [n for n in (g.get("force") or []) if _has_parent(n, dset)]
     room = RU_LINE_MAX - len("server=//") - max(len(u) for u in ups + ["#"])

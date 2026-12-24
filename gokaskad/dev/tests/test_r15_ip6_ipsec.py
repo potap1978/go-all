@@ -12,7 +12,7 @@ from tests.fakes_gw import register_dummies
 from tests.fakes_nft import F443
 from tests.gwcase import GwCase
 
-RULE = "meta ipsec exists drop"
+RULE = "meta ipsec exists reject with icmpv6 type admin-prohibited"
 
 
 class Ip6IpsecTest(GwCase):
@@ -27,7 +27,8 @@ class Ip6IpsecTest(GwCase):
         st = self.ikev2()
         rs = net.rules6(st)
         self.assertIn(RULE, rs)                                         # without the fix: only the iifname drops
-        self.assertEqual(rs[:2], ['iifname "kgw-wg" drop', 'iifname "kgw-awg2" drop'])
+        self.assertEqual(rs[:2], ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited',
+                                  'iifname "kgw-awg2" reject with icmpv6 type admin-prohibited'])
         for text in (nft.render_full(st), nft.render_update(st, None)):
             self.assertIn(RULE, text)
 
@@ -39,7 +40,8 @@ class Ip6IpsecTest(GwCase):
         st = self.ikev2()
         nft.apply(st, self.w.runner)
         self.assertEqual(self.w.nft.rules("gw_fwd6", "kaskad6", "ip6"),
-                         ['iifname "kgw-wg" drop', 'iifname "kgw-awg2" drop', RULE])
+                         ['iifname "kgw-wg" reject with icmpv6 type admin-prohibited',
+                          'iifname "kgw-awg2" reject with icmpv6 type admin-prohibited', RULE])
         self.assertEqual(net.ip6_problems(st, self.w.runner), [])
         self.assertEqual(net.read_ip6(self.w.runner)["rules"], ["kgw-wg", "kgw-awg2", net.IPSEC6_NAME])
         self.w.nft.drop_rule("gw_fwd6", 2, "kaskad6", "ip6")              # the IPsec rule lost

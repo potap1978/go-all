@@ -349,18 +349,25 @@ class XrayTest(RulesGwCase):
         self.assertEqual((names[0]["inboundTag"], names[0]["outboundTag"]), (["socks-in"], "block"))
         for n in ("domain:rutracker.org", "domain:tracker.alpha-open.org", "domain:torrent.ubuntu.com"):
             self.assertIn(n, names[0]["domain"])
-        byip = [r for r in rules if "93.158.213.92" in r.get("ip", [])]
-        self.assertEqual(len(byip), 1)
-        self.assertEqual(byip[0], {"type": "field", "inboundTag": ["socks-in"], "outboundTag": "block",
-                                   "ip": ["45.9.60.30", "91.216.110.53", "93.158.213.92", "185.121.168.96",
-                                          "2a01:4f8:c0c:1234::1"], "port": "443,451,1337,6969"})
-        first_user = next(n for n, r in enumerate(rules) if r.get("user"))
+        byip = [r for r in rules if r.get("ip") and r.get("port") and r.get("outboundTag") == "block"]
+        self.assertEqual(byip, [
+            {"type": "field", "inboundTag": ["socks-in"], "outboundTag": "block",
+             "ip": ["45.9.60.30"], "port": "443"},
+            {"type": "field", "inboundTag": ["socks-in"], "outboundTag": "block",
+             "ip": ["91.216.110.53"], "port": "451"},
+            {"type": "field", "inboundTag": ["socks-in"], "outboundTag": "block",
+             "ip": ["93.158.213.92", "185.121.168.96"], "port": "1337"},
+            {"type": "field", "inboundTag": ["socks-in"], "outboundTag": "block",
+             "ip": ["2a01:4f8:c0c:1234::1"], "port": "6969"},
+        ])
+        first_user = next(n for n, r in enumerate(rules) if r.get("user") and r.get("port") != 53)
         self.assertLess(rules.index(names[0]), first_user)
-        self.assertLess(rules.index(byip[0]), first_user)
+        for rule in byip:
+            self.assertLess(rules.index(rule), first_user)
 
     def test_without_the_lists_of_roscomvpn_the_names_all_the_same(self):
         cfg = self.render(True, lists_=False)
         names = [r for r in cfg["routing"]["rules"] if "domain:t-ru.org" in r.get("domain", [])]
         self.assertEqual(len(names), 1)
         self.assertFalse([d for d in names[0]["domain"] if d.startswith("ext:")])
-        self.assertFalse([r for r in cfg["routing"]["rules"] if r.get("port")])     # nothing downloaded — no address
+        self.assertFalse([r for r in cfg["routing"]["rules"] if r.get("port") and r.get("port") != 53])  # nothing downloaded — no address
