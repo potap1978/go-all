@@ -380,6 +380,9 @@ def facts_of(info):
     v6_uniq = [x for i, x in enumerate(v6) if x not in v6[:i]][:8]
     warns = flow.conflict_warnings(info.get("conflicts"), has_v6=bool(v6_uniq))
     conflicts = [{"code": c, "text": tr("gw_nodes.ui.conflict_" + c)} for c in warns if c in flow.CONFLICT_WARNS]
+    pend = info.get("pending_rollback")
+    pend = pend if isinstance(pend, str) and kik.IID(pend) else None
+    partial = [p for p in (info.get("partial_products") or []) if p in PRODUCTS]
     return {"os": result.clean(info["node"]["os"], 64), "arch": result.clean(info["node"]["arch"], 32),
             "mem_mb": info["node"]["mem_mb"], "disk_free_mb": info["node"]["disk_free_mb"],
             "v4": v4_uniq,
@@ -387,6 +390,8 @@ def facts_of(info):
             "products": dict((k, info["products"].get(k)) for k in ("goinstaller",) + PRODUCTS),
             "ufw": dict(info["ufw"]),
             "conflicts": conflicts,
+            "pending_rollback": pend,
+            "partial_products": partial,
             "take_no": {"code": why[0], "text": flow.text(*why)} if why else None}
 
 
@@ -406,6 +411,9 @@ def what_opts(v, facts):
     extra = sorted(k for k in v if k not in WHAT_KEYS)
     if extra:
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field=result.clean(extra[0], 24)), code=USAGE)
+    pend = (facts or {}).get("pending_rollback")
+    if isinstance(pend, str) and kik.IID(pend):
+        raise KaskadError(flow.text("E_ROLLBACK_PENDING", {"iid": pend}), code=USAGE)
     if v.get("take") is True:
         return _take_opts(v, facts)
     if v.get("accept_terms") is not True:              # W2.0: the terms — a tick on the same step, never assumed
@@ -414,6 +422,10 @@ def what_opts(v, facts):
     if not isinstance(prods, list) or not prods or any(p not in PRODUCTS for p in prods) or len(set(prods)) != len(prods):
         raise KaskadError(tr("gw_nodes.web.err.products"), code=USAGE)
     prods = [p for p in PRODUCTS if p in prods]
+    partial = (facts or {}).get("partial_products") or []
+    for p in prods:
+        if p in partial:
+            raise KaskadError(flow.text("E_PARTIAL_INSTALL", {"product": p}), code=USAGE)
     have = (facts or {}).get("products") or {}
     for p in prods:
         if have.get(p):
@@ -506,6 +518,10 @@ def _take_opts(v, facts):
     prods = [p for p in PRODUCTS if have.get(p)]
     if not prods:
         raise KaskadError(tr("gw_nodes.web.err.take_none"), code=USAGE)
+    partial = (facts or {}).get("partial_products") or []
+    for p in prods:
+        if p in partial:
+            raise KaskadError(flow.text("E_PARTIAL_INSTALL", {"product": p}), code=USAGE)
     no = (facts or {}).get("take_no")
     if isinstance(no, dict) and isinstance(no.get("text"), str):   # Н-75: the window showed it unavailable already
         raise KaskadError(no["text"], code=USAGE)

@@ -645,6 +645,36 @@ class PartUTest(NodesWebCase):
         self.assertIn("уже стоит goAmnezia Pro 1.0.14", doc["error"])
         self.answer(sid, "what", {"take": True, "families": [4], "ga_mode": "lite"}, status=400)   # take: nothing else
 
+    def test_pending_rollback_refuses_window_before_what(self):
+        pend = "0123456789abcdef"
+        ik = self.nw.R + "/opt/go-installer/install-key/" + pend
+        os.makedirs(ik, exist_ok=True)
+        with open(ik + "/journal.json", "w") as f:
+            f.write("{}")
+        self.nw.goinstall(installed={"goamnezia": {"version": "1.0.14", "mode": "lite", "caps": []}})
+        sid = self.start()
+        self.wait_step(sid, "fp")
+        self.answer(sid, "fp", 1)
+        self.wait_step(sid, "password")
+        self.password(sid, nw.PASSWORD)
+        st = self.wait_step(sid, "refused")
+        self.assertEqual(st["code"], "E_ROLLBACK_PENDING")
+        self.assertIn("goinstall --install-key rollback --iid " + pend, st["text"])
+
+        # web.what_opts also blocks installing govless if facts carry pending_rollback, and blocks partial goamnezia.
+        facts = {"v4": [nw.HOST], "v6": [], "products": {"goinstaller": "1.3.6", "goamnezia": "unknown", "govless": None},
+                 "pending_rollback": pend, "partial_products": ["goamnezia"]}
+        with self.assertRaises(Exception) as cm:
+            web.what_opts(dict(WHAT, products=["govless"], gv_mode="lite"), facts)
+        self.assertIn(pend, str(cm.exception))
+        facts_partial = dict(facts, pending_rollback=None)
+        with self.assertRaises(Exception) as cm2:
+            web.what_opts(dict(WHAT, products=["goamnezia"], ga_mode="lite"), facts_partial)
+        self.assertIn("незавершённая установка", str(cm2.exception))
+        with self.assertRaises(Exception) as cm3:
+            web.what_opts({"take": True, "families": [4]}, facts_partial)
+        self.assertIn("незавершённая установка", str(cm3.exception))
+
 
 class StageTest(NodesWebCase):
     """The ring of the step «Установка» (W2.0): the stages from the files of the node, numbers only."""

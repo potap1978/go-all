@@ -390,5 +390,11 @@
  "gw_nodes.code.E_DOCKER_LOCK_OLD": "На ноде выхода стоит старая версия агента goKaskad K-3 (до 1.3.0), которая не поддерживает защиту DOCKER-USER. Обновите или переподключите ноду выхода.",
  "gw_nodes.err.bad_gw_ip": "Адрес сервера goKaskad K-3 «{value}» не подходит: нужен публичный IPv4 (/24–/32) или IPv6 (/48–/128).",
  "gw_nodes.err.bad_bool": "Ожидается логическое значение (вкл/выкл).",
- "gw_nodes.err.bad_xui_creds": "Некорректные данные доступа к панели 3X-UI."
+ "gw_nodes.err.bad_xui_creds": "Некорректные данные доступа к панели 3X-UI.",
+ "gw_nodes.code.E_ROLLBACK_PENDING.iid": "На ноде не закончен откат прошлой установки ({iid}). Завершите его от root на ноде: goinstall --install-key rollback --iid {iid} — затем добавьте ноду снова.",
+ "gw_nodes.code.E_ROLLBACK_PENDING.rolled_back": "Прерванная установка ({iid}) на ноде откачена. Повторите добавление ноды.",
+ "gw_nodes.code.E_PARTIAL_INSTALL": "На ноде осталась незавершённая установка {product}. Проверьте или снимите её через меню продукта / goInstaller от root на ноде — затем повторите попытку.",
+ "gw_nodes.code.E_INSTALL_LOCK": "Установке {product} на шаге {step} мешает другая операция APT или dpkg (например, фоновые обновления Ubuntu). Подождите несколько минут и повторите попытку.",
+ "gw_nodes.code.E_INSTALL_SPACE": "При установке {product} на шаге {step} закончилось место на диске. Проверьте свободное место и доступные inode на ноде.",
+ "gw_nodes.code.E_SETUP_FAILED.needrestart": "Не удалось записать исключение needrestart для ноды выхода. На ноде всё вернули как было."
 }

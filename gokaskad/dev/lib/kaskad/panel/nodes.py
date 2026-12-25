@@ -79,7 +79,7 @@ def _row(n, snap=None, runner=None):
         # A finished rollback has no step to resume. Start a new SSH check.
         p["restart"] = (not p["deleting"] and not n.get("enrolled") and not n.get("bound")
                         and (not t or t["step"] == "failed"))
-    diagnostic = flow.docker_code(p["code"], n.get("detail"))
+    diagnostic = flow.docker_code(p["code"], n.get("detail")) or flow.install_code(p["code"], n.get("detail"))
     if diagnostic and n.get("state") == "failed":
         p["diagnostic"] = diagnostic
         # A support summary must never include the host, credentials or remote output.

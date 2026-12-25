@@ -390,11 +390,33 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5 и 3.5.1)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2 и 3.5.3)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.3 — защита установки нод выхода от `needrestart`, автооткат и диагностика APT/диска**
+
+- При настройке ноды выхода на Ubuntu/Debian с `needrestart` записывается собственный drop-in `/etc/needrestart/conf.d/99-kaskad-node.conf` (убирается при отключении и откате, чужие файлы и симлинки не трогаются), а юнит `kaskad-node-install-<iid>` защищён от повторного запуска (`ConditionPathExists` + `O_EXCL`), чтобы фоновые обновления ОС не обрывали и не перезапускали установку по кругу.
+- Если установка ноды всё же прервалась с собственным `E_ROLLBACK_PENDING`, K-3 автоматически откатывает её до отключения ноды, а проба заранее обнаруживает незавершённый откат (`goinstall --install-key rollback --iid <iid>`) и недоустановленные продукты (`E_PARTIAL_INSTALL`) вместо ложного `E_CAPS_OLD`.
+- Диагностика блокировок APT/dpkg (`E_INSTALL_LOCK`) и нехватки места на диске (`E_INSTALL_SPACE`) расширена с шага `docker` на остальные шаги установки (`cert`, `nginx`, `site` и др.) для goAmnezia Pro и goVLESS без утечки сырого журнала.
+
+*In English.* **3.5.3 — exit-node `needrestart` protection, self-rollback recovery, and APT/disk diagnostics**
+
+- During exit-node setup on Ubuntu/Debian systems with `needrestart`, K-3 installs an owned drop-in `/etc/needrestart/conf.d/99-kaskad-node.conf` (cleaned up on unenroll/undo while leaving foreign configs and symlinks untouched) and guards `kaskad-node-install-<iid>` against re-execution (`ConditionPathExists` + `O_EXCL`) so background OS upgrades cannot kill and re-trigger an installation.
+- Self-referential `E_ROLLBACK_PENDING` results now trigger automatic rollback before unenrolling the exit node, and probing detects unfinished rollbacks (`goinstall --install-key rollback --iid <iid>`) and interrupted product installs (`E_PARTIAL_INSTALL`) upfront instead of showing a misleading `E_CAPS_OLD`.
+- Safe APT/dpkg lock (`E_INSTALL_LOCK`) and disk-space (`E_INSTALL_SPACE`) failure diagnostics now cover non-docker installation steps (`cert`, `nginx`, `site`, etc.) for both goAmnezia Pro and goVLESS without exposing raw journal lines.
+
+**3.5.2 — графики отклика и частота замеров выходов AmneziaWG**
+
+- На выходах AmneziaWG в простое и в запасных уровнях замер HTTP-отклика следует за основным периодом группы вместе с плановой проверкой раз в 3–5 мин без 12-кратного растягивания до 36–60 мин и без лишних пробуждений сборщика.
+- В карточке «Выходы · час» и на суточном графике «Отклик» в карточке выхода редкие замеры живых и запасных выходов AmneziaWG соединяются в непрерывную линию без распада на точки и пунктир, а минуты со 100% потерями проб, отключение выхода и остановка сборщика честно разрывают график.
+
+*In English.* **3.5.2 — AmneziaWG latency charts and probe cadence**
+
+- On idle and standby-tier AmneziaWG exits, HTTP latency probes follow the group's base period alongside each scheduled 3–5 min health check without 12x stretching to 36–60 min or extra collector wakeups.
+- In the “Exits · hour” card and the 24-hour “Latency” chart of the exit detail view, sparse samples of active and standby AmneziaWG exits render as continuous lines instead of isolated dots or broken dashes, while 100% probe-loss minutes, down states, and collector downtime still break the line honestly.
 
 **3.5.1 — совместимость с Xray 26.12.22+ и стабильность выходов VLESS**
 
@@ -3679,6 +3701,14 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.3 на 3.5.1** — сохраните копию настроек. В 3.5.1 вернутся прежняя частота HTTP-проб AmneziaWG и отображение графиков задержек. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/13fb1216107a179f9c66da2d4a67fe3f8a434e64/gokaskad/dev/install.sh -o installer-3.5.1.sh &&
+  echo 'dbea1163e588d58b4a797186ceda07f9c4e35fc7194cbd649578ffb5ee863c57  installer-3.5.1.sh' | sha256sum -c - &&
+  bash installer-3.5.1.sh
+```
+
 **Откат с 3.5.1 на 3.5** — сохраните копию настроек. Если ядро Xray обновлено до 26.12.22+, перед откатом К3 верните ядро Xray на 26.11.9 или 26.3.27 в разделе «Ядро Xray». Формат сохранённых настроек совместим.
 
 ```bash
@@ -4079,6 +4109,15 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
 
+*In English.* **Rolling back from 3.5.3 to 3.5.1** — back up your settings. Version 3.5.1 restores the previous AmneziaWG HTTP probe cadence and latency chart rendering. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/13fb1216107a179f9c66da2d4a67fe3f8a434e64/gokaskad/dev/install.sh -o installer-3.5.1.sh &&
+  echo 'dbea1163e588d58b4a797186ceda07f9c4e35fc7194cbd649578ffb5ee863c57  installer-3.5.1.sh' | sha256sum -c - &&
+  bash installer-3.5.1.sh
+```
+
+*In English.* **Rolling back from 3.5.1 to 3.5** — back up your settings. If Xray core was updated to 26.12.22+, roll Xray core back to 26.11.9 or 26.3.27 in Xray Core before rolling back K3. Saved settings remain compatible.
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&

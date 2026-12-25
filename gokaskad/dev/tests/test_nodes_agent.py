@@ -1018,5 +1018,418 @@ class Retake(AgentCase):
         self.assertEqual(self.w.leftovers(), [])
 
 
+class NeedrestartAndRecovery(AgentCase):
+    """Regression tests for Ubuntu 24.04 unattended-upgrades/needrestart incident chain."""
+
+    NID = "n-0123abcd"
+    OLD = "n-ffffffff"
+    FP = "SHA256:" + "B" * 43
+
+    def setUp(self):
+        super().setUp()
+        self.src = self.w.agent_source()
+        nw._exe(self.w.stubs + "/visudo", "#!/bin/sh\nexit 0\n")
+        nw._exe(self.w.stubs + "/chown", "#!/bin/sh\nexit 0\n")
+        nw._exe(self.w.stubs + "/useradd", '#!/bin/sh\n: > "%s/.user-kaskad"\n' % self.R)
+        nw._exe(self.w.stubs + "/passwd", "#!/bin/sh\nexit 0\n")
+        nw._exe(self.w.stubs + "/userdel", '#!/bin/sh\nrm -rf "%s/home/kaskad" "%s/.user-kaskad"\n' % (self.R, self.R))
+        nw._exe(self.w.stubs + "/pkill", "#!/bin/sh\nexit 0\n")
+        nw._exe(self.w.stubs + "/id", '#!/bin/sh\nif [ "$1" = -u ]; then echo 0; exit 0; fi\n'
+                                     '[ -f "%s/.user-kaskad" ]\n' % self.R)
+
+    def _run_script(self, script):
+        p = subprocess.run(["/bin/bash", "-s"], input=script.encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env={"PATH": self.w.path, "LANG": "C"}, timeout=60)
+        lines = p.stdout.decode().strip().splitlines()
+        self.assertTrue(lines, p.stderr.decode())
+        return json.loads(lines[-1])
+
+    def test_needrestart_conf_perl_syntax_and_regex(self):
+        perl = shutil.which("perl")
+        if not perl:
+            self.skipTest("perl not available")
+        code = ("use strict; use warnings; our %nrconf = (override_rc => { qr(^dbus) => 0 });\n"
+                + agent.NEEDRESTART_TEXT
+                + "my @m = grep { 'kaskad-node-install-7f3a9c21d4e85b60' =~ $_ } keys %{$nrconf{override_rc}};\n"
+                "my @m2 = grep { 'kaskad-node-install-7f3a9c21d4e85b60.service' =~ $_ } keys %{$nrconf{override_rc}};\n"
+                "my @m3 = grep { 'kaskad-node-unenroll' =~ $_ } keys %{$nrconf{override_rc}};\n"
+                "my @no = grep { 'ssh.service' =~ $_ } keys %{$nrconf{override_rc}};\n"
+                "die 'install' unless @m && @m2 && @m3;\n"
+                "die 'ssh' if @no;\n"
+                "die 'dbus lost' unless exists $nrconf{override_rc}{qr(^dbus)};\n"
+                "die 'value' unless $nrconf{override_rc}{qr(^kaskad-node-)} == 0;\n")
+        p = subprocess.run([perl, "-e", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+
+    def test_setup_writes_and_undo_removes_owned_needrestart_conf(self):
+        confd = self.R + agent.NEEDRESTART_CONFD
+        conf = self.R + agent.NEEDRESTART_CONF
+        # No /etc/needrestart -> nothing created.
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       root=self.R, path=self.w.path))["ok"])
+        self.assertFalse(os.path.lexists(self.R + agent.NEEDRESTART_DIR))
+
+        # Only needrestart.conf exists -> conf.d created, owned drop-in written; undo removes both.
+        os.makedirs(self.R + agent.NEEDRESTART_DIR, exist_ok=True)
+        with open(self.R + agent.NEEDRESTART_MAIN, "w") as f:
+            f.write("# main\n")
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       take=False, root=self.R, path=self.w.path))["ok"])
+        self.assertTrue(os.path.isfile(conf))
+        self.assertEqual(os.stat(conf).st_mode & 0o777, 0o644)
+        with open(conf) as f:
+            self.assertEqual(f.read(), agent.NEEDRESTART_TEXT)
+        # Simulate failure before commit -> undo via node.json removes owned drop-in (conf.d itself stays).
+        self.assertTrue(self._run_script(scripts.undo(self.NID, root=self.R, path=self.w.path))["ok"])
+        self.assertFalse(os.path.lexists(conf))
+
+        # Take-over over existing owned drop-in: restoring after replacing it with a foreign file leaves foreign untouched.
+        os.makedirs(confd, exist_ok=True)
+        self.w.kaskad_user()
+        with open(conf, "w") as f:
+            f.write(agent.NEEDRESTART_TEXT)
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       take=True, root=self.R, path=self.w.path))["ok"])
+        other_nid = "n-eeeeeeee"
+        self.assertTrue(self._run_script(scripts.setup(other_nid, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       take=True, root=self.R, path=self.w.path))["ok"])
+        admin_override = "# admin override\n$nrconf{override_rc}{qr(^bar)} = 0;\n"
+        with open(conf, "w") as f:
+            f.write(admin_override)
+        self.assertTrue(self._run_script(scripts.undo(other_nid, root=self.R, path=self.w.path))["ok"])
+        with open(conf) as f:
+            self.assertEqual(f.read(), admin_override)
+        # Re-establish owned drop-in and verify take-over undo restores previous owned copy cleanly.
+        os.makedirs(confd, exist_ok=True)
+        self.w.kaskad_user()
+        with open(conf, "w") as f:
+            f.write(agent.NEEDRESTART_TEXT)
+        third_nid = "n-dddddddd"
+        self.assertTrue(self._run_script(scripts.setup(third_nid, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       take=True, root=self.R, path=self.w.path))["ok"])
+        self.assertTrue(self._run_script(scripts.undo(third_nid, root=self.R, path=self.w.path))["ok"])
+        with open(conf) as f:
+            self.assertEqual(f.read(), agent.NEEDRESTART_TEXT)
+        os.unlink(conf)
+        shutil.rmtree(self.R + scripts.PREV, ignore_errors=True)
+        shutil.rmtree(self.R + "/etc/kaskad-node", ignore_errors=True)
+        for p in ("/etc/passwd", "/etc/shadow", "/etc/group", "/.user-kaskad"):
+            try:
+                os.unlink(self.R + p)
+            except OSError:
+                pass
+        shutil.rmtree(self.R + "/home/kaskad", ignore_errors=True)
+
+        # Concurrent conf.d creation between snapshot and write does not abort setup and does not drop conf.d.
+        shutil.rmtree(confd)
+        nw._exe(self.w.stubs + "/passwd", '#!/bin/sh\nmkdir -p "%s"\nexit 0\n' % confd)
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       root=self.R, path=self.w.path))["ok"])
+        self.assertTrue(os.path.isfile(conf))
+        self.assertTrue(os.path.isdir(confd))
+        nw._exe(self.w.stubs + "/passwd", "#!/bin/sh\nexit 0\n")
+        self.assertTrue(self._run_script(scripts.undo(self.NID, root=self.R, path=self.w.path))["ok"])
+        self.assertTrue(os.path.isdir(confd))
+        self.assertFalse(os.path.lexists(conf))
+
+        # Failure mid-setup restores/cleans up conf.d created by setup.
+        shutil.rmtree(confd, ignore_errors=True)
+        nw._exe(self.w.stubs + "/passwd", "#!/bin/sh\nexit 1\n")
+        res = self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                             root=self.R, path=self.w.path))
+        self.assertFalse(res["ok"])
+        self.assertFalse(os.path.lexists(conf))
+        self.assertFalse(os.path.lexists(confd))
+        nw._exe(self.w.stubs + "/passwd", "#!/bin/sh\nexit 0\n")
+
+        # Foreign 99-kaskad-node.conf (no marker) is never overwritten or removed.
+        os.makedirs(confd, exist_ok=True)
+        foreign = "# custom admin override\n$nrconf{override_rc}{qr(^foo)} = 0;\n"
+        with open(conf, "w") as f:
+            f.write(foreign)
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       root=self.R, path=self.w.path))["ok"])
+        with open(conf) as f:
+            self.assertEqual(f.read(), foreign)
+        self.assertTrue(self._run_script(scripts.undo(self.NID, root=self.R, path=self.w.path))["ok"])
+        with open(conf) as f:
+            self.assertEqual(f.read(), foreign)
+
+        # Symlinked conf.d is never followed.
+        shutil.rmtree(confd)
+        victim = self.R + "/tmp/nr-victim"
+        os.makedirs(victim, exist_ok=True)
+        os.symlink(victim, confd)
+        self.assertTrue(self._run_script(scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600,
+                                                       root=self.R, path=self.w.path))["ok"])
+        self.assertEqual(os.listdir(victim), [])
+
+    def test_setup_bash_syntax(self):
+        for s in (scripts.setup(self.NID, IID, nw.PUBKEY, self.src, self.FP, 1794312600, root=self.R, path=self.w.path),
+                  scripts.undo(self.NID, root=self.R, path=self.w.path)):
+            p = subprocess.run(["/bin/bash", "-n"], input=s.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.returncode, 0, p.stderr.decode())
+
+    def test_unenroll_needrestart_ownership_and_symlinks(self):
+        confd = self.R + agent.NEEDRESTART_CONFD
+        conf = self.R + agent.NEEDRESTART_CONF
+        os.makedirs(confd, exist_ok=True)
+        with open(conf, "w") as f:
+            f.write(agent.NEEDRESTART_TEXT)
+        self.assertEqual(self.code("unenroll", b'{"confirm": "unenroll"}'), "OK")
+        self.assertFalse(os.path.lexists(conf))
+
+        # Restore policy.json (removed by previous unenroll) before testing foreign/symlink cases.
+        def _restore_policy():
+            os.makedirs(self.R + "/etc/kaskad-node", exist_ok=True)
+            with open(self.R + agent.POLICY, "w") as pf:
+                pf.write(scripts.policy_json())
+            os.chmod(self.R + agent.POLICY, 0o644)
+
+        # Foreign file stays.
+        _restore_policy()
+        with open(conf, "w") as f:
+            f.write("# foreign\n")
+        self.assertEqual(self.code("unenroll", b'{"confirm": "unenroll"}'), "OK")
+        self.assertTrue(os.path.isfile(conf))
+
+        # Symlinked file stays and target is untouched.
+        _restore_policy()
+        os.unlink(conf)
+        target = self.R + "/tmp/keep-me"
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w") as f:
+            f.write(agent.NEEDRESTART_TEXT)
+        os.symlink(target, conf)
+        self.assertEqual(self.code("unenroll", b'{"confirm": "unenroll"}'), "OK")
+        self.assertTrue(os.path.isfile(target))
+        self.assertTrue(os.path.islink(conf))
+
+        # FIFO in place of drop-in does not block unenroll and is left untouched.
+        _restore_policy()
+        os.unlink(conf)
+        os.mkfifo(conf)
+        self.assertEqual(self.code("unenroll", b'{"confirm": "unenroll"}'), "OK")
+        self.assertTrue(os.path.exists(conf))
+        os.unlink(conf)
+
+        # Symlinked /etc/needrestart/conf.d is ignored.
+        _restore_policy()
+        shutil.rmtree(confd)
+        nr_tgt = self.R + "/tmp/nr-dir-keep"
+        os.makedirs(nr_tgt, exist_ok=True)
+        with open(nr_tgt + "/99-kaskad-node.conf", "w") as f:
+            f.write(agent.NEEDRESTART_TEXT)
+        os.symlink(nr_tgt, confd)
+        self.assertEqual(self.code("unenroll", b'{"confirm": "unenroll"}'), "OK")
+        self.assertTrue(os.path.isfile(nr_tgt + "/99-kaskad-node.conf"))
+
+    def test_install_start_guard_prevents_second_exec_on_restart(self):
+        key, d, _m = self.w.package(IID, created=1794312600)
+        self.send(key, d)
+        self.call("pkg-verify " + IID)
+        self.w.set_scenario(apply="die")
+        self.assertEqual(self.call("install-start " + IID, key.encode())["state"], "running")
+        runs = self.w.systemd_runs()
+        self.assertEqual(len(runs), 1)
+        argv = runs[0]["argv"]
+        exec_guard = agent._pkg(IID) + "/.exec-started"
+        self.assertIn("Restart=no", argv)
+        self.assertIn("ConditionPathExists=!" + exec_guard, argv)
+        self.assertTrue(os.path.isfile(exec_guard))
+        # Simulate external systemctl restart bypassing ConditionPathExists: re-run ExecStart command directly.
+        idx = argv.index(sys.executable) if sys.executable in argv else argv.index("/usr/bin/python3")
+        calls_file = self.w.gi_calls
+        if os.path.exists(calls_file):
+            with open(calls_file) as f:
+                before = f.read()
+        else:
+            before = ""
+        p = subprocess.run(argv[idx:], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        if os.path.exists(calls_file):
+            with open(calls_file) as f:
+                after = f.read()
+        else:
+            after = ""
+        self.assertEqual(after, before)
+        self.assertFalse(os.path.exists(agent._pkg(IID) + "/result.json"))
+        self.assertEqual(self.call("install-status " + IID)["state"], "dead")
+
+    def test_install_start_timeout_preserves_exec_guard(self):
+        key, d, _m = self.w.package(IID, created=1794312600)
+        self.send(key, d)
+        self.call("pkg-verify " + IID)
+        guard = agent._pkg(IID) + "/.exec-started"
+        def timeout_run(argv, **kw):
+            open(guard, "w").close()
+            return 124, "", "timeout"
+        with mock.patch.object(agent, "run", side_effect=timeout_run):
+            self.assertEqual(self.code("install-start " + IID, key.encode()), "E_INTERNAL")
+        self.assertTrue(os.path.exists(guard))
+        self.assertTrue(os.path.exists(agent._pkg(IID) + "/.started"))
+        self.assertEqual(self.code("install-start " + IID, key.encode()), "E_NOT_READY")
+
+    def test_exec_once_guard_positive_first_run(self):
+        guard = self.R + "/tmp/exec-guard"
+        os.makedirs(os.path.dirname(guard), exist_ok=True)
+        marker = self.R + "/tmp/exec-ran"
+        p = subprocess.run([sys.executable, "-I", "-c", agent._EXEC_ONCE_GUARD, guard,
+                            sys.executable, "-c", "open(%r, 'w').write('ok')" % marker],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        self.assertTrue(os.path.isfile(guard))
+        self.assertEqual(os.stat(guard).st_mode & 0o777, 0o600)
+        self.assertTrue(os.path.isfile(marker))
+        os.unlink(marker)
+        p2 = subprocess.run([sys.executable, "-I", "-c", agent._EXEC_ONCE_GUARD, guard,
+                             sys.executable, "-c", "open(%r, 'w').write('bad')" % marker],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(p2.returncode, 0, p2.stderr.decode())
+        self.assertFalse(os.path.exists(marker))
+
+    def test_install_start_refuses_existing_exec_guard_and_cleans_on_failure(self):
+        key, d, _m = self.w.package(IID, created=1794312600)
+        self.send(key, d)
+        self.call("pkg-verify " + IID)
+        guard = agent._pkg(IID) + "/.exec-started"
+        open(guard, "w").close()
+        self.assertEqual(self.code("install-start " + IID, key.encode()), "E_NOT_READY")
+        os.unlink(guard)
+        nw._exe(self.w.stubs + "/systemd-run", "#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.code("install-start " + IID, key.encode()), "E_INTERNAL")
+        self.assertFalse(os.path.exists(guard))
+        self.assertFalse(os.path.exists(agent._pkg(IID) + "/.started"))
+
+    def test_probe_pending_rollback_and_partial_products(self):
+        # Clean node.
+        p0 = self.call("probe", ssh=False, env={})
+        self.assertIsNone(p0["pending_rollback"])
+        self.assertEqual(p0["partial_products"], [])
+
+        # Unfinished journal.json without done.json.
+        ik = self.R + agent.INSTALL_KEY_DIR + "/" + IID
+        os.makedirs(ik, exist_ok=True)
+        with open(ik + "/journal.json", "w") as f:
+            f.write("{}")
+        p1 = self.call("probe", ssh=False, env={})
+        self.assertEqual(p1["pending_rollback"], IID)
+
+        # Completed done.json clears it.
+        with open(ik + "/done.json", "w") as f:
+            json.dump({"status": "ok", "rolled_back": False}, f)
+        self.assertIsNone(self.call("probe", ssh=False, env={})["pending_rollback"])
+
+        # Failed + rolled_back=False flags pending again; corrupt/incomplete done.json falls back to journal.json.
+        for done_doc, want in (
+            ({"status": "failed", "rolled_back": False}, IID),
+            ({}, IID),
+            ({"status": "failed"}, IID),
+            ({"status": "partial"}, IID),
+            ({"status": "failed", "rolled_back": None}, IID),
+            ({"status": "ok", "rolled_back": False}, None),
+            ({"status": "failed", "rolled_back": True}, None),
+            ({"status": "refused", "rolled_back": False}, IID),
+            ({"status": "refused", "rolled_back": True}, None),
+        ):
+            with open(ik + "/done.json", "w") as f:
+                json.dump(done_doc, f)
+            self.assertEqual(self.call("probe", ssh=False, env={})["pending_rollback"], want, done_doc)
+
+        # Symlinked journal.json is ignored.
+        shutil.rmtree(ik)
+        os.makedirs(ik, exist_ok=True)
+        tgt = self.R + "/tmp/fake-journal"
+        os.makedirs(os.path.dirname(tgt), exist_ok=True)
+        open(tgt, "w").close()
+        os.symlink(tgt, ik + "/journal.json")
+        self.assertIsNone(self.call("probe", ssh=False, env={})["pending_rollback"])
+
+        # Additive pending_rollback from goInstaller caps JSON.
+        shutil.rmtree(self.R + agent.INSTALL_KEY_DIR)
+        self.w.goinstall()
+        with mock.patch.object(agent, "_probe_caps",
+                               return_value=({"goinstaller": "ok", "products": {}}, IID)):
+            self.assertEqual(self.call("probe", ssh=False, env={})["pending_rollback"], IID)
+        self.assertEqual(agent._pending_from_caps({"pending_rollback": {"iid": IID}}), IID)
+        self.assertEqual(agent._pending_from_caps({"pending_rollback": [IID]}), IID)
+        self.assertIsNone(agent._pending_from_caps({"pending_rollback": "not-an-iid"}))
+
+        # Interrupted goamnezia install traces.
+        ga = self.R + "/opt/goamnezia"
+        os.makedirs(ga, exist_ok=True)
+        with open(ga + "/config.json", "w") as f:
+            json.dump({"installed": False}, f)
+        self.assertEqual(self.call("probe", ssh=False, env={})["partial_products"], ["goamnezia"])
+        with open(ga + "/config.json", "w") as f:
+            json.dump({"installed": True}, f)
+        self.assertEqual(self.call("probe", ssh=False, env={})["partial_products"], [])
+        with open(ga + "/.key-install.json", "w") as f:
+            json.dump({"state": "installing"}, f)
+        self.assertEqual(self.call("probe", ssh=False, env={})["partial_products"], ["goamnezia"])
+        with open(ga + "/.key-install.json", "w") as f:
+            json.dump({"state": "installed"}, f)
+        self.assertEqual(self.call("probe", ssh=False, env={})["partial_products"], [])
+
+    def test_install_failure_lock_and_space_beyond_docker(self):
+        # Ubuntu 24.04 frontend lock on docker step.
+        docker_res = dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                          detail=dict(product="goamnezia", step="docker"))
+        with mock.patch.object(agent, "run",
+                               return_value=(0, "Unable to acquire the dpkg frontend lock\n"
+                                                "Failed to install Docker (apt-get install docker.io)", "")):
+            self.assertEqual(agent._docker_failure(IID, docker_res), "lock")
+
+        # Non-docker steps (cert, nginx, site) on goamnezia and govless.
+        for prod, step in (("goamnezia", "cert"), ("goamnezia", "nginx"), ("govless", "site")):
+            res = dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                       detail=dict(product=prod, step=step), products=[])
+            for entry, want in (("Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend) PRIVATE", "lock"),
+                                ("Could not get lock /var/lib/apt/lists/lock PRIVATE", "lock"),
+                                ("No space left on device PRIVATE", "space"),
+                                ("unrelated certbot timeout", None)):
+                with mock.patch.object(agent, "run", return_value=(0, entry, "")) as run:
+                    self.assertEqual(agent._install_failure(IID, res), want, (prod, step, entry))
+                    self.assertIn("_SYSTEMD_UNIT=kaskad-node-install-" + IID + ".service", run.call_args[0][0])
+                    self.assertLessEqual(run.call_args[1]["timeout"], 4)
+
+        # Structured detail.reason accepted only from allowlist; non-allowlisted reason must NOT fall back to journal grep.
+        res_struct = dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                          detail=dict(product="goamnezia", step="cert", reason="dpkg_lock"), products=[])
+        with mock.patch.object(agent, "run") as run:
+            self.assertEqual(agent._install_failure(IID, res_struct), "lock")
+            run.assert_not_called()
+        res_bad = dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                       detail=dict(product="govless", step="cert", reason="dns_timeout"), products=[])
+        with mock.patch.object(agent, "run",
+                               return_value=(0, "Could not get lock /var/lib/dpkg/lock-frontend", "")) as run:
+            self.assertIsNone(agent._install_failure(IID, res_bad))
+            run.assert_not_called()
+
+        # Non-fatal apt retry line ("Waiting for cache lock...") is ignored; unfiltered tail is bounded (-n 20, no --grep).
+        res_cert = dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                        detail=dict(product="govless", step="cert"), products=[])
+        with mock.patch.object(agent, "run",
+                               return_value=(0, "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend\n"
+                                                "certbot timeout", "")) as run:
+            self.assertIsNone(agent._install_failure(IID, res_cert))
+            self.assertFalse(any(str(a).startswith("--grep=") for a in run.call_args[0][0]))
+            self.assertIn("-n", run.call_args[0][0])
+
+        # act_install_result returns install_failure for cert lock without leaking journal text.
+        d = agent._pkg(IID)
+        os.makedirs(d, exist_ok=True)
+        open(d + "/.started", "w").close()
+        with open(d + "/result.json", "w") as f:
+            json.dump(dict(iid=IID, code="E_INSTALL_FAILED", status="failed",
+                           detail=dict(product="goamnezia", step="cert"), products=[]), f)
+        with mock.patch.object(agent, "run",
+                               return_value=(0, "E: Unable to acquire the dpkg frontend lock SECRET", "")):
+            out = self.call("install-result " + IID)
+        self.assertEqual(out["install_failure"], "lock")
+        self.assertNotIn("SECRET", json.dumps(out))
+
+
 if __name__ == "__main__":
     unittest.main()

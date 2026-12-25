@@ -971,12 +971,21 @@
     // Н-75: взять нельзя (проба спросила goInstaller) — вариант недоступен с причиной сразу, а не отказ после нажатия;
     // выбран тогда первый вариант, где ничего не стоит (нет такого — ничего, кнопка выключена)
     const takeNo = isObj(f.take_no) && f.take_no.text ? String(f.take_no.text) : "";
+    const pendRb = typeof f.pending_rollback === "string" && /^[0-9a-f]{16}$/.test(f.pending_rollback) ? f.pending_rollback : "";
+    const partial = arr(f.partial_products).filter((x) => typeof x === "string");
+    const busyMap = Object.assign({}, have);
+    partial.forEach((id) => { if (!busyMap[id]) busyMap[id] = "partial"; });
+    const freeProds = () => freeProducts(busyMap);
     if (c.take === null && present.length) {
-      if (takeNo) { c.take = false; c.products = freeProducts(have); } else { c.take = true; c.products = present.slice(); }
+      if (takeNo || pendRb) { c.take = false; c.products = pendRb ? [] : freeProds(); } else { c.take = true; c.products = present.slice(); }
     }
-    if (c.take && (!present.length || takeNo)) { c.take = false; c.products = freeProducts(have); }
+    if (c.take && (!present.length || takeNo || pendRb)) { c.take = false; c.products = pendRb ? [] : freeProds(); }
+    if (!c.take && pendRb) c.products = [];
+    else if (!c.take && c.products.some((id) => partial.indexOf(id) >= 0)) c.products = freeProds();
     // Н-7: отказ проверки — на месте строки фактов
     body.push(refused ? refusal(st, t("nw.noChange")) : U.p(t("nw.checked", { facts: factsLine(f) })));
+    const pendMsg = pendRb ? (takeNo || ("E_ROLLBACK_PENDING (" + pendRb + "): goinstall --install-key rollback --iid " + pendRb)) : "";
+    if (!refused && pendRb) body.push(U.al("danger", pendMsg, "", { code: "E_ROLLBACK_PENDING", role: "alert" }));
     if (!refused) {
       const cfMap = { whitevpn: "nw.cf.whitevpn", hostguard: "nw.cf.hostguard", whitevpn_hostguard: "nw.cf.whitevpn_hostguard",
         docker_user_drop: "nw.cf.docker_user_drop", ipv6_forwarding: "nw.cf.ipv6_forwarding" };
@@ -1009,23 +1018,27 @@
     if (ga && gv) c.ga_mode = "lite";                 // оба — goAmnezia Pro только «Лайт» (правило сервера, web.what_opts)
     const needDomain = !c.take && ((ga && c.ga_mode !== "lite") || (gv && c.gv_mode === "pro"));
     let go = null;
-    const ok = () => c.products.length && (c.take || c.accept_terms) && (!needDomain || c.domain);
+    const ok = () => !pendRb && c.products.length && !c.products.some((id) => partial.indexOf(id) >= 0) && (c.take || c.accept_terms) && (!needDomain || c.domain);
     const sync = () => { if (go) go.disabled = !ok(); };
     // Н-103 (круг 14): goAmnezia Pro отдаёт по выходу на каждый включённый профиль (3.1 и 2.0 — четыре на два адреса), а
     // сколько профилей включено, нода скажет, только выдав выходы, — число не обещаем: «по выходу на профиль и адрес»
     const takeN = (prods) => (prods.indexOf("goamnezia") >= 0 ? t("nw.nOutProf") : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: prods }), f)));
     if (!W.more || refused || c.take) {
-      const take = present.length ? { title: t("nw.take"), desc: refused || takeNo ? "" : takeN(present),
-        note: takeNo || t("nw.takeNote", { v: present.map((id) => TITLE[id] + " " + have[id]).join(", ") }), on: !!c.take, dis: refused || !!takeNo,
+      const take = present.length ? { title: t("nw.take"), desc: refused || takeNo || pendRb ? "" : takeN(present),
+        note: pendRb ? "" : (takeNo || t("nw.takeNote", { v: present.map((id) => TITLE[id] + " " + have[id]).join(", ") })),
+        on: !!c.take, dis: refused || !!takeNo || !!pendRb,
         pick: () => { c.take = true; c.products = present.slice(); W.more = false; draw(W); } } : null;
       body.push(lab(t("nw.what")), U.radio(PICKS.map((p) => {
-        const busy = p.p.filter((id) => have[id]);
+        const part = p.p.filter((id) => partial.indexOf(id) >= 0);
+        const busy = p.p.filter((id) => have[id] && part.indexOf(id) < 0);
+        const note = part.length ? t("nw.partial") : (busy.length ? t("nw.present", { v: busy.map((id) => TITLE[id] + " " + have[id]).join(", ") }) : "");
         return { title: pickName(p), desc: refused ? "" : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: p.p }), f)),
-          note: busy.length ? t("nw.present", { v: busy.map((id) => TITLE[id] + " " + have[id]).join(", ") }) : "",
-          on: !c.take && pickOf(c) === p, dis: refused || busy.length > 0,
+          note,
+          on: !c.take && c.products.length > 0 && pickOf(c) === p, dis: refused || !!pendRb || part.length > 0 || busy.length > 0,
           pick: () => { c.take = false; c.products = p.p.slice(); if (p.id === "both") c.ga_mode = "lite"; draw(W); } };
       }).concat(take ? [take] : []), { aria: t("nw.what") }));
-      if (!refused && c.take) body.push(U.p(t("nw.takeText")));
+      if (!refused && pendRb) { /* banner above already explains the pending rollback */ }
+      else if (!refused && c.take) body.push(U.p(t("nw.takeText")));
       else if (!refused) {
         const tune = U.btn(t("nw.tune"), "link", () => { W.more = true; draw(W); });
         tune.setAttribute("aria-expanded", "false");
@@ -1046,9 +1059,9 @@
     }
     // владелец 14.11: у сервера Kaskad нет IPv6 (facts.kaskad_v6 — сервер спросил своё ядро о маршруте и адресе) — выходы
     // ноды по IPv6 не заработают, устройства молча пойдут по IPv4: сказать до «Поставить» / «Взять», с «Только IPv4»
-    if (!refused && f.kaskad_v6 === false && v6Planned(c, f)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6B"), {
+    if (!refused && !pendRb && f.kaskad_v6 === false && v6Planned(c, f)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6B"), {
       btns: arr(f.v4).length ? [U.btn(t("nw.k6Only4"), "tertiary", () => { c.families = [4]; draw(W); })] : [] }));
-    if (!refused && !c.take) {
+    if (!refused && !pendRb && !c.take) {
       // предупреждения ufw — те же, что говорит flow.add в CLI (gw_nodes.ui.ufw_*), но до «Поставить», а не после
       if (f.ufw && f.ufw.limit22) body.push(U.al("warning", t("nw.ufwLimit22"), ""));
       if (f.ufw && f.ufw.active && needDomain && c.auto_compat === false) body.push(U.al("warning", t("nw.ufwDomain"), ""));

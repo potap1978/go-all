@@ -130,10 +130,10 @@
     return a.map((v, i) => (isNum(v) && v > 0 ? [r1((i / Math.max(1, n - 1)) * W), r1(H - 1 - clamp(Math.log(v / 10) / Math.log(50), 0, 1) * (H - 2))] : null));
   }
   // стенд it1 Н-2: ответ выхода AmneziaWG меряется не каждую минуту — HTTP-проба раз в max(3P, 30) с под трафиком и
-  // max(12P, 120) с без него (collect.probe_plan, policy.awg_rtt_period), минута без замера у живого выхода — не обрыв.
-  // Пропуск внутри ряда соединяем, если в нём нет минуты «не работает» (st 3) или полной потери и он не длиннее XN_GAP
-  // минут либо во все его минуты выход «работает» / «с перебоями» (st 1–2). Минута «не работает», полная потеря, пропуск
-  // без строк (st 0) длиннее XN_GAP и края ряда — честный разрыв. pts — xnPts; -> те же точки без соединённых null
+  // max(12P, 120, eff_P) с без него (collect.probe_plan, policy.awg_rtt_period), минута без замера у живого выхода — не
+  // обрыв. Пропуск внутри ряда соединяем, если в нём нет минуты «не работает» (st 3) или полной потери и подряд идущих
+  // минут без строк (st 0) не больше XN_GAP (одиночный пропуск такта _minute внутри интервала AWG не рвёт линию).
+  // Минута «не работает», полная потеря, подряд без строк (st 0) длиннее XN_GAP и края ряда — честный разрыв.
   const XN_GAP = 2;
   function xnJoin(pts, st, loss) {
     const P = arr(pts), S = arr(st), L = arr(loss), drop = [];
@@ -141,12 +141,13 @@
       if (P[i]) continue;
       let j = i;
       while (j < P.length && !P[j]) j++;
-      let down = false, alive = true;
+      let down = false, silence = 0, maxSilence = 0;
       for (let k = i; k < j; k++) {
-        if (S[k] === 3 || (isNum(L[k]) && L[k] >= 100)) down = true;
-        if (S[k] !== 1 && S[k] !== 2) alive = false;
+        if (S[k] === 3 || (isNum(L[k]) && L[k] >= 1)) down = true;
+        if (S[k] === 1 || S[k] === 2) silence = 0;
+        else if (++silence > maxSilence) maxSilence = silence;
       }
-      if (i > 0 && j < P.length && !down && (j - i <= XN_GAP || alive)) for (let k = i; k < j; k++) drop[k] = true;
+      if (i > 0 && j < P.length && !down && maxSilence <= XN_GAP) for (let k = i; k < j; k++) drop[k] = true;
       i = j;
     }
     return P.filter((_p, k) => !drop[k]);
@@ -444,7 +445,7 @@
     return K.blk(() => {
       wantHour();
       const xs = arr(ctx.exits ? ctx.exits() : []);
-      return { v: D.v, xs: xs.map((x) => [x.id, x.name, x.word, x.tone, !!x.ru]) };
+      return { v: D.v, xs: xs.map((x) => [x.id, x.name, x.word, x.tone, !!x.ru, x.off !== undefined ? !!x.off : x.tone === "off"]) };
     }, () => {
       const xs = arr(ctx.exits ? ctx.exits() : []);
       const all = U.btn(t("ovb.xnAll"), "link", () => K.goNav("exits", { tab: "list" }));
@@ -455,7 +456,7 @@
       const ru1 = xs.find((x) => x.ru), shown = ru1 && xs.indexOf(ru1) >= XN_MAX ? xs.slice(0, XN_MAX - 1).concat(ru1) : xs.slice(0, XN_MAX);
       const rows = shown.map((x) => {
         const e = j && Object.prototype.hasOwnProperty.call(j.exits, x.id) && isObj(j.exits[x.id]) ? j.exits[x.id] : null;
-        const off = x.tone === "off";
+        const off = x.off !== undefined ? !!x.off : x.tone === "off";
         const pts = e && !off ? xnJoin(xnPts(e.rtt, 96, 22), e.st, e.loss) : [];
         const pL = segs(pts).map(mono).join(""), now = e && !off ? lastNum(e.rtt) : null;
         const vtxt = isNum(now) ? fmtN(now, 0) + NB + t("ovb.ms") : DASH;

@@ -328,3 +328,13 @@ class Transfer(TaskCase):
                 flow.transfer(sess, store.load_task(IID))
             self.assertEqual(cm.exception.ncode, "E_RESULT_INVALID", files)
             self.assertEqual(sess.calls, ["pkg-begin"])               # nothing sent
+
+    def test_info_validates_pending_rollback_and_partial_products(self):
+        base = {"ok": True, "time": 1, "node": {"os": "ubuntu-24.04", "arch": "amd64", "mem_mb": 2048,
+                                                "disk_free_mb": 10000}}
+        ok = result.info(dict(base, pending_rollback=IID, partial_products=["goamnezia", "goamnezia", "evil"]))
+        self.assertEqual(ok["pending_rollback"], IID)
+        self.assertEqual(ok["partial_products"], ["goamnezia"])
+        bad = result.info(dict(base, pending_rollback="bad;rm", partial_products="goamnezia"))
+        self.assertIsNone(bad["pending_rollback"])
+        self.assertEqual(bad["partial_products"], [])

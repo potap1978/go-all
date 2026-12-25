@@ -43,6 +43,12 @@ _ROOT = ""                          # tests only (module variables, never the en
 _PATH = PATH                        # … and the PATH of their stub commands
 EOF_MARK = "KASKAD_B64_END"
 PREV = agent.PREV                   # NODE-RETAKE: the files of the node as they were before the setup (root, 0700)
+NR_DIR = agent.NEEDRESTART_DIR
+NR_CONFD = agent.NEEDRESTART_CONFD
+NR_MAIN = agent.NEEDRESTART_MAIN
+NR_CONF = agent.NEEDRESTART_CONF
+NR_MARK = agent.NEEDRESTART_MARK
+NR_TEXT = agent.NEEDRESTART_TEXT
 # what a setup replaces and its undo puts back: <name in PREV>:<path> (a directory goes whole)
 KEPT = ("k:etc/kaskad-node", "a:usr/local/sbin/kaskad-node", "s:etc/sudoers.d/kaskad-node",
         "h:home/kaskad/.ssh/authorized_keys")
@@ -160,13 +166,19 @@ def _linked():
     return '{ [ -L "$R/home/kaskad" ] || [ -L "$R/home/kaskad/.ssh" ]; }'
 
 
+def _needrestart_vars():
+    return ['NR_DIR="$R%s"' % NR_DIR, 'NR_CONFD="$R%s"' % NR_CONFD, 'NR_MAIN="$R%s"' % NR_MAIN,
+            'NR="$R%s"' % NR_CONF, "NR_MARK='%s'" % NR_MARK,
+            'nr_owned() { [ -f "$1" ] && [ ! -L "$1" ] && { IFS= read -r _nr_l < "$1" && [ "$_nr_l" = "$NR_MARK" ]; }; }']
+
+
 def _restore():
     """Bash: ``restore`` — the files of PREV back where they were (``<name>.none`` — there was none: what this run put
     there goes), what this run made (the home's .ssh, /var/lib/kaskad-node, the user kaskad) goes, PREV goes. Nothing
     of PREV (no ``by``) — nothing touched. A copy cut short (no ``done``: the run stopped while it copied, nothing
     outside PREV written yet) — only PREV goes (REV-NODE-RETAKE S1). The home or its .ssh a link — nothing of it is
     touched (N2). A file that could not be put back — PREV stays, the only copy is not lost (nit 1)."""
-    return [
+    return _needrestart_vars() + [
         "restore() {",
         '    [ -f "$B/done" ] || { rm -rf "$B"; return 0; }',
         "    K=0; L=0; %s && L=1" % _linked(),
@@ -177,6 +189,15 @@ def _restore():
         '        elif [ -f "$n.none" ]; then rm -rf "$p"; fi',
         "    done",
         '    rm -f "$R/etc/sudoers.d/.kaskad-node.tmp" "$R/usr/local/sbin/.kaskad-node.tmp"',
+        '    if [ ! -L "$NR_DIR" ] && [ -d "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ]; then',
+        '        rm -f "$NR_CONFD/.99-kaskad-node.conf.tmp"',
+        '        if [ -f "$B/n" ]; then',
+        '            if { [ ! -e "$NR" ] && [ ! -L "$NR" ]; } || nr_owned "$NR"; then mv -f "$B/n" "$NR" || K=1; else K=1; fi',
+        '        elif [ -f "$B/nr.none" ] && nr_owned "$NR"; then',
+        '            rm -f "$NR" || K=1',
+        "        fi",
+        '        [ -f "$B/nr.dir.made" ] && rmdir "$NR_CONFD" >/dev/null 2>&1',
+        "    fi",
         '    if [ "$L" = 0 ]; then',
         '        rm -f "$R/home/kaskad/.ssh/.authorized_keys.tmp"',
         '        [ -f "$B/ssh.made" ] && rm -rf "$R/home/kaskad/.ssh"',
@@ -291,6 +312,15 @@ def setup(nid, iid, pubkey, agent_src, fp, enrolled, take=False, root=None, path
         "done",
         '[ -e "$R/home/kaskad/.ssh" ] || [ -L "$R/home/kaskad/.ssh" ] || : > "$B/ssh.made" || die snapshot',
         '[ -e "$R/var/lib/kaskad-node" ] || [ -L "$R/var/lib/kaskad-node" ] || : > "$B/lib.made" || die snapshot',
+        'if [ -d "$NR_DIR" ] && [ ! -L "$NR_DIR" ]; then',
+        '    if [ -d "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ]; then',
+        '        if nr_owned "$NR"; then cp -a "$NR" "$B/n.part" && mv -f "$B/n.part" "$B/n" || die snapshot',
+        '        elif [ ! -e "$NR" ] && [ ! -L "$NR" ]; then : > "$B/nr.none" || die snapshot; fi',
+        '    elif [ ! -e "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ] && [ -f "$NR_MAIN" ] && [ ! -L "$NR_MAIN" ]; then',
+        '        : > "$B/nr.none" || die snapshot',
+        '        : > "$B/nr.dir.made" || die snapshot',
+        "    fi",
+        "fi",
         ': > "$B/done" || die snapshot',
         # a take-over (REV-NODE-RETAKE N2, nit 7): before the first write nothing of the Kaskad before runs as kaskad —
         # its sessions and processes end (none can put a link where root writes next), its «unenroll» put off for a
@@ -323,6 +353,21 @@ def setup(nid, iid, pubkey, agent_src, fp, enrolled, take=False, root=None, path
         "printf '%s' > \"$S\" && chmod 0440 \"$S\" || die sudoers" % sudoers,
         'visudo -cf "$S" >/dev/null 2>&1 || { rm -f "$S"; die sudoers_check; }',
         'mv -f "$S" "$R/etc/sudoers.d/kaskad-node" || die sudoers',
+        # Protect kaskad-node-* transient units from Ubuntu/Debian needrestart restarts (owned marker drop-in only).
+        'if [ -f "$B/n" ] || [ -f "$B/nr.none" ]; then',
+        '    if [ -f "$B/nr.dir.made" ]; then',
+        '        if [ -d "$NR_DIR" ] && [ ! -L "$NR_DIR" ] && [ -d "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ]; then rm -f "$B/nr.dir.made"',
+        '        elif [ -d "$NR_DIR" ] && [ ! -L "$NR_DIR" ] && [ ! -e "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ]; then '
+        'install -d -m 0755 -o root -g root "$NR_CONFD" || die needrestart',
+        '        else die needrestart; fi',
+        "    fi",
+        '    if [ -d "$NR_DIR" ] && [ ! -L "$NR_DIR" ] && [ -d "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ] '
+        '&& { { [ ! -e "$NR" ] && [ ! -L "$NR" ]; } || nr_owned "$NR"; }; then',
+        '        NT="$NR_CONFD/.99-kaskad-node.conf.tmp"; rm -f "$NT"',
+        '        ( set -C; base64 -d > "$NT" %s\n        ) && chown root:root "$NT" && chmod 0644 "$NT" && mv -f "$NT" "$NR" '
+        '|| { rm -f "$NT"; die needrestart; }' % _heredoc(NR_TEXT.encode("ascii")),
+        "    fi",
+        "fi",
         # the home and its .ssh are kaskad's: a link there (made since the check of ``_WHO``) — root writes nothing
         # through it (``install -d`` would chown its target)
         "{ %s || [ -L \"$R/home/kaskad/.ssh/authorized_keys\" ]; } && die ssh_link" % _linked(),
@@ -402,6 +447,7 @@ def undo(nid, root=None, path=None):
         "else 1)' \"$N\" \"$NID\" >/dev/null 2>&1 || { %s; exit 0; }" % _out(False, "E_SETUP_FAILED", "other_gateway"),
         # the home or its .ssh a link (kaskad's own): nothing removed through it — userdel -r takes the home (N2)
         '%s || rm -f "$R/home/kaskad/.ssh/authorized_keys"' % _linked(),
+        'if [ ! -L "$NR_DIR" ] && [ -d "$NR_CONFD" ] && [ ! -L "$NR_CONFD" ]; then nr_owned "$NR" && rm -f "$NR"; fi',
         'rm -f "$R/etc/sudoers.d/kaskad-node" "$R/usr/local/sbin/kaskad-node"',
         'rm -rf "$R/etc/kaskad-node" "$R/var/lib/kaskad-node"',
         "if id kaskad >/dev/null 2>&1; then pkill -KILL -u kaskad >/dev/null 2>&1; sleep 1; "

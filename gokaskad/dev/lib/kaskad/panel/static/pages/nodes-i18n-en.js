@@ -367,5 +367,6 @@ window.KASKAD_I18N_ADD_EN.nodes = {
   "nw.cf.hostguard": "HostGuard detected",
   "nw.cf.whitevpn_hostguard": "WhiteVPN and HostGuard detected",
   "nw.cf.docker_user_drop": "Packet drop rules in DOCKER-USER chain",
-  "nw.cf.ipv6_forwarding": "net.ipv6.conf.all.forwarding is disabled"
+  "nw.cf.ipv6_forwarding": "net.ipv6.conf.all.forwarding is disabled",
+  "nw.partial": "unfinished installation"
 };

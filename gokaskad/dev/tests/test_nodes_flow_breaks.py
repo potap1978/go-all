@@ -354,5 +354,195 @@ class Window(FlowCase):
         self.assertGreaterEqual(t["expires"] - self.clock[0], flow.TAG_TTL - 60)
 
 
+class IncidentChain(FlowCase):
+    """Regression tests for self-E_ROLLBACK_PENDING, probe detection, and non-docker lock/space diagnostics."""
+
+    def test_self_rollback_pending_runs_rollback_before_unenroll(self):
+        calls = []
+        orig = flow.agent_call
+
+        def spy(sess, action, words=(), stdin=b"", tries=None):
+            calls.append(action)
+            if action == "install-result":
+                doc = orig(sess, action, words, stdin, tries)
+                doc["result"] = dict(doc["result"], status="refused", code="E_ROLLBACK_PENDING",
+                                     rolled_back=False, detail={"iid": words[0]}, products=[])
+                return doc
+            return orig(sess, action, words, stdin, tries)
+
+        with mock.patch.object(flow, "agent_call", spy):
+            res, _ = self.add()
+        n = self.node(res["node"])
+        self.assertIn("install-rollback", calls)
+        self.assertIn("unenroll", calls)
+        self.assertLess(calls.index("install-rollback"), calls.index("unenroll"))
+        self.assertEqual((n["state"], n["code"], n["enrolled"]), ("failed", "E_ROLLBACK_PENDING", False))
+        self.assertTrue(n["detail"].get("rolled_back"))
+        self.assertIn(res["iid"], flow.state_text(n))
+        self.assertFalse(os.path.exists(store.key_file(res["node"])))
+        self.assertEqual(self.w.fire_timers(), 1)
+        self.assertEqual(self.w.leftovers(), [])
+
+    def test_foreign_rollback_pending_does_not_rollback(self):
+        other = "0123456789abcdef"
+        calls = []
+        orig = flow.agent_call
+
+        def spy(sess, action, words=(), stdin=b"", tries=None):
+            calls.append(action)
+            if action == "install-result":
+                doc = orig(sess, action, words, stdin, tries)
+                doc["result"] = dict(doc["result"], status="refused", code="E_ROLLBACK_PENDING",
+                                     rolled_back=False, detail={"iid": other}, products=[])
+                return doc
+            return orig(sess, action, words, stdin, tries)
+
+        with mock.patch.object(flow, "agent_call", spy):
+            res, _ = self.add()
+        n = self.node(res["node"])
+        self.assertNotIn("install-rollback", calls)
+        self.assertIn("unenroll", calls)
+        self.assertFalse(n["detail"].get("rolled_back"))
+        self.assertIn("goinstall --install-key rollback --iid " + other, flow.state_text(n))
+
+    def test_self_rollback_pending_stuck_when_rollback_has_left(self):
+        orig = flow.agent_call
+
+        def spy(sess, action, words=(), stdin=b"", tries=None):
+            if action == "install-result":
+                doc = orig(sess, action, words, stdin, tries)
+                doc["result"] = dict(doc["result"], status="refused", code="E_ROLLBACK_PENDING",
+                                     rolled_back=False, detail={"iid": words[0]}, products=[])
+                return doc
+            if action == "install-rollback":
+                return {"ok": True, "code": "OK", "result": {"status": "failed", "code": "E_ROLLBACK_FAILED",
+                                                              "detail": {"left": ["svc:amnezia-awg3"]}, "warnings": []}}
+            return orig(sess, action, words, stdin, tries)
+
+        with mock.patch.object(flow, "agent_call", spy):
+            res, _ = self.add()
+        n = self.node(res["node"])
+        self.assertEqual((n["state"], n["code"], n["enrolled"]), ("stuck", "E_ROLLBACK_FAILED", True))
+        self.assertEqual(n["left"], ["svc:amnezia-awg3"])
+
+    def test_self_rollback_pending_no_such_or_none_not_marked_rolled_back(self):
+        orig = flow.agent_call
+        for rb_reply in ({"ok": False, "code": "E_NO_SUCH", "message": "gone"},
+                         {"ok": True, "code": "OK", "result": None}):
+            def spy(sess, action, words=(), stdin=b"", tries=None, _rb=rb_reply):
+                if action == "install-result":
+                    doc = orig(sess, action, words, stdin, tries)
+                    doc["result"] = dict(doc["result"], status="refused", code="E_ROLLBACK_PENDING",
+                                         rolled_back=False, detail={"iid": words[0]}, products=[])
+                    return doc
+                if action == "install-rollback":
+                    return _rb
+                return orig(sess, action, words, stdin, tries)
+
+            with mock.patch.object(flow, "agent_call", spy):
+                res, _ = self.add()
+            n = self.node(res["node"])
+            self.assertFalse(n["detail"].get("rolled_back"), rb_reply)
+            self.assertIn("goinstall --install-key rollback --iid " + res["iid"], flow.state_text(n))
+            store.save({"schema": 1, "nodes": []})
+            os.unlink(self.w.R + "/.systemd-run.log")
+
+    def test_self_rollback_pending_already_rolled_back(self):
+        calls = []
+        orig = flow.agent_call
+
+        def spy(sess, action, words=(), stdin=b"", tries=None):
+            calls.append(action)
+            if action == "install-result":
+                doc = orig(sess, action, words, stdin, tries)
+                doc["result"] = dict(doc["result"], status="refused", code="E_ROLLBACK_PENDING",
+                                     rolled_back=True, detail={"iid": words[0]}, products=[])
+                return doc
+            return orig(sess, action, words, stdin, tries)
+
+        with mock.patch.object(flow, "agent_call", spy):
+            res, _ = self.add()
+        n = self.node(res["node"])
+        self.assertNotIn("install-rollback", calls)
+        self.assertTrue(n["detail"].get("rolled_back"))
+        self.assertNotIn("goinstall --install-key rollback", flow.state_text(n))
+
+    def test_install_rollback_falls_back_when_pkg_removed(self):
+        from kaskad.gw.nodes import agent
+        iid = "7f3a9c21d4e85b60"
+        self.w.goinstall()
+        with mock.patch.object(agent, "ROOT", self.w.R):
+            argv = agent._installer_argv(iid, "rollback")
+        self.assertIsNotNone(argv)
+        self.assertIn(self.w.R + "/usr/local/bin/goinstall", argv)
+        self.assertEqual(argv[-5:], ["--install-key", "rollback", "--iid", iid, "--json"])
+        os.unlink(self.w.R + "/usr/local/bin/goinstall")
+        os.symlink("/bin/true", self.w.R + "/usr/local/bin/goinstall")
+        with mock.patch.object(agent, "ROOT", self.w.R):
+            self.assertIsNone(agent._installer_argv(iid, "rollback"))
+
+    def test_non_docker_lock_and_space_diagnostics(self):
+        from kaskad.panel import nodes as panel_nodes
+        orig = flow.agent_call
+
+        for step, cause, want_diag in (("cert", "lock", "E_INSTALL_LOCK"),
+                                       ("site", "space", "E_INSTALL_SPACE")):
+            def spy(sess, action, *args, _cause=cause, **kwargs):
+                doc = orig(sess, action, *args, **kwargs)
+                if action == "install-result":
+                    doc["install_failure"] = _cause
+                return doc
+
+            self.w.set_scenario(apply="failed:" + step)
+            with mock.patch.object(flow, "agent_call", spy):
+                res, _ = self.add()
+            n = self.node(res["node"])
+            row = panel_nodes._row(n)
+            self.assertEqual(n["detail"]["step"], step + ":" + cause)
+            self.assertEqual(row["diagnostic"], want_diag)
+            self.assertIn(step, row["text"])
+            self.assertIn(want_diag, row["support"])
+            store.save({"schema": 1, "nodes": []})
+            os.unlink(self.w.R + "/.systemd-run.log")
+
+        # Structured detail.reason works directly from result.json too.
+        self.w.set_scenario(apply="failed:cert")
+        res_base, _ = self.add()
+        task = store.load_task(res_base["iid"])
+        sess = mock.Mock()
+        raw = {"contract": 1, "iid": res_base["iid"], "status": "failed", "code": "E_INSTALL_FAILED",
+               "message": "fail", "detail": {"product": "govless", "step": "cert", "reason": "apt_lock"},
+               "changed": True, "rolled_back": True, "replayed": False, "bind": {"tag": task["tag"]},
+               "installer": {"id": "goinstaller", "version": "1.3.6"},
+               "node": {"os": "ubuntu-24.04", "arch": "amd64", "mem_mb": 1968},
+               "shield": None, "products": [], "warnings": []}
+        with mock.patch.object(flow, "agent_call", return_value={"ok": True, "code": "OK", "result": raw}):
+            parsed = flow.fetch_result(sess, task)
+        self.assertEqual(parsed["detail"]["step"], "cert:lock")
+        self.assertEqual(flow.install_code(parsed["code"], parsed["detail"]), "E_INSTALL_LOCK")
+        self.assertEqual(flow.install_code("E_INSTALL_FAILED", {"product": "govless", "step": "docker:lock"}),
+                         "E_INSTALL_LOCK")
+
+    def test_probe_pending_rollback_refuses_before_what_and_not_caps_old(self):
+        pend = "0123456789abcdef"
+        ik = self.w.R + "/opt/go-installer/install-key/" + pend
+        os.makedirs(ik, exist_ok=True)
+        with open(ik + "/journal.json", "w") as f:
+            f.write("{}")
+        with self.assertRaises(flow.NodeError) as cm:
+            self.add()
+        self.assertEqual(cm.exception.ncode, "E_ROLLBACK_PENDING")
+        self.assertEqual(cm.exception.detail.get("iid"), pend)
+        self.assertIn("goinstall --install-key rollback --iid " + pend, str(cm.exception))
+        __import__("shutil").rmtree(self.w.R + "/opt/go-installer/install-key")
+
+        # Partial goamnezia with caps empty -> E_PARTIAL_INSTALL (not E_CAPS_OLD).
+        info = {"products": {"goamnezia": "unknown"}, "caps": {"goinstaller": "ok", "products": {}},
+                "pending_rollback": None, "partial_products": ["goamnezia"]}
+        self.assertEqual(flow.take_why(info, ["goamnezia"]), ("E_PARTIAL_INSTALL", {"product": "goamnezia"}))
+        info_pend = dict(info, pending_rollback=pend)
+        self.assertEqual(flow.take_why(info_pend, ["goamnezia"]), ("E_ROLLBACK_PENDING", {"iid": pend}))
+
+
 if __name__ == "__main__":
     unittest.main()

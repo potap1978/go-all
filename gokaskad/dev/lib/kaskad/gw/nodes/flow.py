@@ -92,6 +92,15 @@ REC_PLACES = ("panel", "cli")
 
 
 _DOCKER_CAUSES = ("podman", "package", "lock", "space", "dns", "service", "api", "network", "overlap", "firewall")
+_INSTALL_CAUSES = ("lock", "space")
+_REASON_CAUSES = {
+    "lock": "lock",
+    "apt_lock": "lock",
+    "dpkg_lock": "lock",
+    "space": "space",
+    "disk_full": "space",
+    "no_space": "space",
+}
 
 
 def docker_code(code, detail):
@@ -105,6 +114,20 @@ def docker_code(code, detail):
     return "E_DOCKER_" + cause.upper() if cause in _DOCKER_CAUSES else "E_DOCKER"
 
 
+def install_code(code, detail):
+    """Classify non-docker E_INSTALL_FAILED substeps (<step>:lock or <step>:space) into fixed support codes."""
+    if code != "E_INSTALL_FAILED" or not isinstance(detail, dict):
+        return None
+    step = detail.get("step")
+    if not isinstance(step, str) or ":" not in step:
+        return None
+    base, _, cause = step.partition(":")
+    if not base or (detail.get("product") == "goamnezia" and base == "docker") \
+            or not result._TOKEN.match(base) or cause not in _INSTALL_CAUSES:
+        return None
+    return "E_INSTALL_" + cause.upper()
+
+
 def text(code, detail=None, message=None, rec=None):
     """The words of a code for a person, in the language of the moment (раздел 7.2 п. 8): our own text by ``code``;
     the node's ``message`` — only a cleaned detail after it; a step of the product for E_INSTALL_FAILED (К0 п. 11).
@@ -114,6 +137,11 @@ def text(code, detail=None, message=None, rec=None):
     diagnostic = docker_code(code, detail)
     if diagnostic:
         return tr("gw_nodes.code." + diagnostic)
+    ic = install_code(code, detail)
+    if ic:
+        base_step = detail["step"].partition(":")[0]
+        prod = _title(detail["product"]) if detail.get("product") in kik.PRODUCTS else "goAmnezia Pro / goVLESS"
+        return tr("gw_nodes.code." + ic, product=prod, step=result.clean(base_step, 32))
     d = dict((k, result.clean(v, 80) if isinstance(v, str) else v) for k, v in (detail or {}).items()
              if not isinstance(v, (dict, list)))
     if isinstance(d.get("product"), str):
@@ -167,6 +195,8 @@ def _variant(code, d):
         v = d["reason"]
     elif code == "E_CAPS_OLD" and str(d.get("product") or "").lower() == "goinstaller":
         v = "goinstaller"                           # Н-75: goInstaller itself cannot (or is not there) — not «{product}»
+    elif code == "E_ROLLBACK_PENDING" and isinstance(d.get("iid"), str) and kik.IID(d["iid"]):
+        v = "rolled_back" if d.get("rolled_back") is True else "iid"
     elif code == "E_NODE_PRESENT" and d.get("why") == "same":
         v = "same"                                  # NODE-RETAKE: this very node, in the list under another address
     elif code == "E_PRODUCT_PRESENT" and d.get("take") == "no":
@@ -817,6 +847,30 @@ def fetch_result(sess, task):
     if (reason in _DOCKER_CAUSES and parsed["detail"].get("step") == "docker"
             and docker_code(parsed["code"], parsed["detail"]) and parsed["status"] == "failed"):
         return dict(parsed, detail=dict(parsed["detail"], step="docker:" + reason))
+    if parsed["status"] == "failed" and parsed["code"] == "E_INSTALL_FAILED":
+        cause = doc.get("install_failure")
+        d = dict(parsed["detail"])
+        step_of = d.get("step")
+        prod_of = d.get("product")
+        fp = next((p for p in parsed["products"]
+                   if isinstance(p, dict) and p.get("status") == "failed"
+                   and isinstance(p.get("detail"), dict)
+                   and (not prod_of or p.get("id") == prod_of)), None)
+        if fp:
+            step_of = step_of or fp["detail"].get("step")
+            prod_of = prod_of or fp.get("id")
+        if cause not in _INSTALL_CAUSES:
+            for src in (d, fp["detail"] if fp else {}):
+                raw_reason = src.get("reason")
+                if isinstance(raw_reason, str) and raw_reason.lower() in _REASON_CAUSES:
+                    cause = _REASON_CAUSES[raw_reason.lower()]
+                    break
+        if (cause in _INSTALL_CAUSES and isinstance(step_of, str) and ":" not in step_of
+                and not (prod_of == "goamnezia" and step_of == "docker") and result._TOKEN.match(step_of)):
+            d["step"] = step_of + ":" + cause
+            if prod_of in kik.PRODUCTS:
+                d.setdefault("product", prod_of)
+            return dict(parsed, detail=d)
     return parsed
 
 
@@ -918,6 +972,8 @@ def cleanup(sess, task):
             return left
         # a full rollback: its W_LEFT, an empty one too (Н-44); the images the mediator took off are not in it
         _keep(task, r, images=result.images(doc.get("images")))
+        if isinstance(r, dict) and r.get("status") == "ok":
+            store.update_task(task["iid"], rollback_ok=True)
     if not task.get("enrolled_before"):
         try:
             doc = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
@@ -1005,12 +1061,18 @@ def _drive(sess, iid, stop=None):
                                     if isinstance(p.get("detail"), dict) and p["detail"].get("step")), None)
                     if res["code"] == "E_INSTALL_FAILED" and step_of and "step" not in d:
                         d["step"] = step_of
-                    diagnostic = docker_code(res["code"], d)
+                    diagnostic = docker_code(res["code"], d) or install_code(res["code"], d)
                     msg = "" if diagnostic else result.clean(res["message"], 200)
                     log("refused" if res["status"] == "refused" else "failed", iid=iid, node=nid,
                         code=res["code"], diagnostic=diagnostic)
+                    # An involuntary unit restart (e.g. needrestart) can make the second run refuse with
+                    # E_ROLLBACK_PENDING pointing at our own iid — that run already touched the node, so roll it back.
+                    self_pending = (res["code"] == "E_ROLLBACK_PENDING" and d.get("iid") == iid
+                                    and not res["rolled_back"])
+                    if res["code"] == "E_ROLLBACK_PENDING" and d.get("iid") == iid and res["rolled_back"]:
+                        d["rolled_back"] = True
                     _step(iid, "cleanup", code=res["code"], detail=d, message=msg,
-                          started=res["status"] == "failed" and not res["rolled_back"])
+                          started=self_pending or (res["status"] == "failed" and not res["rolled_back"]))
                     continue
                 if task.get("pilot") and not pilot_product_ok(res["products"], task["pilot"]):
                     raise NodeError("E_RESULT_INVALID")
@@ -1122,7 +1184,11 @@ def _drive(sess, iid, stop=None):
                     store.drop_node(nid)
                     return None
                 code = task.get("code") or "E_INTERNAL"
-                _node_state(nid, "failed", code=code, detail=task.get("detail") or {}, message=task.get("message"),
+                detail = dict(task.get("detail") or {})
+                if code == "E_ROLLBACK_PENDING" and detail.get("iid") == iid \
+                        and (store.load_task(iid) or {}).get("rollback_ok") is True:
+                    detail["rolled_back"] = True
+                _node_state(nid, "failed", code=code, detail=detail, message=task.get("message"),
                             enrolled=bool(task.get("enrolled_before")), left=left)
                 _step(iid, "failed")
                 log("cleaned", iid=iid, node=nid, code=code)
@@ -1431,12 +1497,19 @@ def add(opts, ui, runner=None, net=None, follow=True):
         check_facts(info, _now(), host=host)
         store.update_node(nid, facts=dict(info["node"]), state="check")
         _holder(opts, info, ui, nid, iid, host)      # NODE-RETAKE: the node of another Kaskad — taken only by consent
+        if info.get("pending_rollback"):
+            raise NodeError("E_ROLLBACK_PENDING", {"iid": info["pending_rollback"]})
         if ui.what(opts, info):                      # the window of the panel: the choice after the probe (NODE-W1)
             check_choice(opts)
+        partial = [p for p in opts["products"] if p in (info.get("partial_products") or ())]
+        if partial and not opts.get("take"):
+            raise NodeError("E_PARTIAL_INSTALL", {"product": partial[0]})
         present = [p for p in opts["products"] if info["products"].get(p)]
         if present and not opts.get("take"):         # U2, Н-65: a product there — its exits may be taken instead
             why = take_why(info, present)
             if why is not None:                      # Н-75: they cannot be — the reason, not a question
+                if why[0] in ("E_ROLLBACK_PENDING", "E_PARTIAL_INSTALL"):
+                    raise NodeError(*why)
                 ui.say(text(*why))
             if why is not None or ui.choose(
                     tr("gw_nodes.ui.take_q", product=_title(present[0]), version=info["products"][present[0]]),
@@ -1752,6 +1825,13 @@ def take_why(info, prods):
     """Н-75: can the exits of ``prods`` (on the node already) be taken — by what the probe asked of goInstaller
     (result.info ``caps``) before Kaskad changes anything. -> None (they can, or the probe could not tell: the refusal
     of ``caps`` comes after Ш5, as before) or (code, detail) of the reason, for the choice and for the refusal."""
+    pend = info.get("pending_rollback")
+    if isinstance(pend, str) and kik.IID(pend):
+        return "E_ROLLBACK_PENDING", {"iid": pend}
+    partial = info.get("partial_products") or ()
+    for p in prods:
+        if p in partial:
+            return "E_PARTIAL_INSTALL", {"product": p}
     c = info.get("caps")
     if not isinstance(c, dict):
         return None

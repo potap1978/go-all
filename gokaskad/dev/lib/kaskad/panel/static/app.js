@@ -6970,7 +6970,7 @@
     health: ovbHealth,
     // «Выходы · час»: зарубежные, за ними российские с меткой РФ (владелец 28.10, решение 6; стенд it1 Н-2 — «Дом» не
     // был виден); ряды часа ядро пишет для всех выходов (metrics.exit_hour)
-    exits: () => exAbRows().concat(exRuRows()).map((r) => { const w = exitWord(r); return { id: r.id, name: r.name, word: w.text, tone: w.tone, ru: r.role === "ru" }; }),
+    exits: () => exAbRows().concat(exRuRows()).map((r) => { const w = exitWord(r); return { id: r.id, name: r.name, word: w.text, tone: w.tone, ru: r.role === "ru", off: exitGwOff(r.state) || !r.enabled }; }),
     openExit: (id) => openExitDetail(id),
     events: () => ovEvCard(),
     seen: () => (S.seenAt ? hhmm(S.seenAt) : ""),
@@ -18596,7 +18596,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.1" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.3" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

@@ -1077,7 +1077,8 @@ def exit_hour(now=None):
     """«Выходы · час» on the Сводка (круг 1, Т1): the last 60 minutes of m1 of every exit by the minute — ONE query for
     all exits (``history`` gives 1440 points of one exit). -> {charts, step: 60, t0, n: 60, now, exits: {id: {rtt:
     [ms | null], loss: [% | null], mbps: [Мбит/с | null], st: [0–3]}}}: ``rtt`` — rtt_med, ``loss`` — loss of the
-    minute, ``mbps`` — (rx + tx) · 8 / 60 s / 10⁶; ``st`` — 1 works, 2 degraded, 3 down, 0 standby / unknown / no
+    minute, ``mbps`` — (rx + tx) · 8 / 60 s / 10⁶; ``st`` — 1 works / standby, 2 degraded, 3 down (or all probes of
+    the minute failed), 0 unknown / no
     row. Minute i covers [t0 + 60 i, t0 + 60 (i + 1)); the last one is the minute ``now`` is in (part of it). A
     repeated key («e-…-201», ``policy.repeat_id``) is left out; at most EXA_MAX exits. No sqlite3 or no base ->
     {charts: False}."""
@@ -1090,7 +1091,8 @@ def exit_hour(now=None):
     try:
         rows = conn.execute(
             "SELECT exit, (ts - ?) / 60, AVG(rtt_med), AVG(loss), SUM(rx), SUM(tx), SUM(rx IS NOT NULL OR tx IS NOT "
-            "NULL), MAX(CASE state WHEN 'off' THEN 3 WHEN 'degraded' THEN 2 WHEN 'ok' THEN 1 ELSE 0 END) FROM m1 "
+            "NULL), MAX(CASE WHEN state = 'off' OR (n > 0 AND ok = 0) THEN 3 WHEN state = 'degraded' THEN 2 "
+            "WHEN state IN ('ok', 'standby') THEN 1 ELSE 0 END) FROM m1 "
             "WHERE ts >= ? AND ts <= ? GROUP BY exit, (ts - ?) / 60", (t0, t0, now, t0)).fetchall()
     except sqlite3.Error:
         return out

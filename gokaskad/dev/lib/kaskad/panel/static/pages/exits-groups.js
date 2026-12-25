@@ -3687,6 +3687,46 @@
     });
     ro.observe(n);
   }
+  // ответ AmneziaWG меряется раз в 2–5 мин (m1 держит строки трафика/состояния каждую минуту, но rtt_med там null):
+  // как xnJoin на Сводке, внутренние пустые минуты живого выхода (ok / degraded / standby, без «off» и без > 2 пустых
+  // шагов подряд) опускаем, сохраняя концы ряда pts[0]/pts[last] (единая ось ts0..ts1 со строкой «Состояние» и трафиком)
+  function rttPointsOf(pts, c, lossCol, step, states) {
+    if (!Array.isArray(pts) || pts.length < 3 || !(c > 0)) return pts;
+    const S = Array.isArray(states) ? states : [], sStep = step > 0 ? step : 60, drop = [];
+    const has = (v) => typeof v === "number" && isFinite(v);
+    let si = 0;
+    const stAt = (ts) => {
+      while (si < S.length && S[si][1] <= ts) si++;
+      const s = si < S.length ? S[si] : null;
+      return s && s[0] <= ts && ts < s[1] ? s[2] : null;
+    };
+    for (let i = 0; i < pts.length; i++) {
+      if (has(pts[i][c])) continue;
+      let j = i;
+      while (j < pts.length && !has(pts[j][c])) j++;
+      if (i > 0 && j < pts.length) {
+        let down = false, silence = 0, maxSilence = 0;
+        for (let k = i; k < j; k++) {
+          if (lossCol > 0 && has(pts[k][lossCol]) && pts[k][lossCol] >= 1) down = true;
+        }
+        const tA = pts[i - 1][0], tB = pts[j][0];
+        if (has(tA) && has(tB) && tB > tA) {
+          if ((tB - tA) / sStep > 1440) maxSilence = 3;
+          else {
+            for (let ts = tA + sStep; ts < tB; ts += sStep) {
+              const st = stAt(ts);
+              if (st === "off") down = true;
+              if (st === "ok" || st === "degraded" || st === "standby") silence = 0;
+              else if (++silence > maxSilence) maxSilence = silence;
+            }
+          }
+        }
+        if (!down && maxSilence <= 2) for (let k = i; k < j; k++) drop[k] = true;
+      }
+      i = j;
+    }
+    return pts.filter((_p, k) => !drop[k]);
+  }
   // shown() — один раз, когда графики впервые нарисованы (или пришла ошибка): окно, открытое на «Графиках», листается
   // к ним ещё раз — до этого под блоком мало места, и он не доходит до верха
   function chartsBlock(id, shown) {
@@ -3714,24 +3754,26 @@
       const units = t("fmt.bytes").split(" "), step = Number(j.step) || 0;
       const per = step === 300 ? "grid.per5m" : step === 3600 ? "grid.perH" : step === 86400 ? "grid.perD" : "grid.perS";
       const stepT = step >= 3600 ? step / 3600 + " " + t("fmt.h") : Math.max(1, Math.round(step / 60)) + " " + t("fmt.m");
+      const rttPts = rttPointsOf(pts, col("rtt_med"), col("loss"), step, j.states);
       // ряд: столбец истории, название, единица (null — объём за шаг ряда), подсказка, вид, правило оси
       const mk = (name, title, unit, fmt, kind, o) => {
         const c = name === "traffic" ? trafficCol : col(name);
         if (!(c > 0)) return null;
-        const axis = C.axis(pts, c, Object.assign({ K: sm ? 2 : 3, sep }, o || {}));
-        return { title, unit: unit === null ? t(per, { u: units[axis.k + 1] || "", d: stepT }) : unit, fmt, kind, c, axis };
+        const p = name === "rtt_med" ? rttPts : pts;
+        const axis = C.axis(p, c, Object.assign({ K: sm ? 2 : 3, sep }, o || {}));
+        return { title, unit: unit === null ? t(per, { u: units[axis.k + 1] || "", d: stepT }) : unit, fmt, kind, c, axis, p };
       };
       const rows = [mk("rtt_med", t("ep.chRtt"), t("grid.ms"), (v) => t("ep.ms", { n: K.fmtInt(v) })), mk("loss", t("ep.chLoss"), "%", (v) => K.fmtInt(v) + "%"),
         mk("mbps", t("ep.chSpeed"), t("grid.mbps"), (v) => t("ep.mbps", { n: K.fmtInt(v) }), "dots"), mk("traffic", t("ep.chTraffic"), null, (v) => K.fmtBytes(v), null, { bytes: true }),
         mk("devices", t("ep.chDevices"), "", (v) => K.fmtInt(v), null, { min: 1 })].filter(Boolean);
-      const yw = C.yw([].concat(...rows.map((r) => (C.scale(pts, r.c).n ? r.axis.ys : []))));
+      const yw = C.yw([].concat(...rows.map((r) => (C.scale(r.p, r.c).n ? r.axis.ys : []))));
       box.style.setProperty("--grid-yw", yw + "px");                    // и отступ легенды полосы «Состояние»
       // 90 дней — вид отметок по длине данных, а не по вкладке: ось идёт от первой точки ряда, и у выхода моложе ~2 мес.
       // 1-х чисел на ней 0–1 (REV-33714 Б-1); ось берёт первый вид с ≥ 2 отметками: 1-е число → понедельник → полночь
       const time = { kind: st.range === "1d" ? "h" : st.range === "7d" ? "d" : ["m", "w", "d"], hours: sm ? 6 : 4, lang: K.lang, narrow: sm };
       const ts0 = pts.length ? pts[0][0] : 0, ts1 = pts.length ? pts[pts.length - 1][0] : 1;
       box.replaceChildren(...[C.band({ title: t("ep.chStates"), states: j.states || [], ts0, ts1, width, yw, label: (s) => tk("ep.st.", s) }),
-        ...rows.map((r) => C.chart({ title: r.title, unit: r.unit, points: pts, col: r.c, fmt: r.fmt, fmtTs: fmtT, kind: r.kind, axis: r.axis, yw, sm, time, end: t("grid.now"), emptyText: t("ep.noData") }))]);
+        ...rows.map((r) => C.chart({ title: r.title, unit: r.unit, points: r.p, col: r.c, fmt: r.fmt, fmtTs: fmtT, kind: r.kind, axis: r.axis, yw, sm, time, end: t("grid.now"), emptyText: t("ep.noData") }))]);
     };
     const mark = () => { const m = K.liveMark ? K.liveMark("metrics") : null; return m && Number.isFinite(Number(m.ts)) ? Number(m.ts) : null; };
     const draw = (quiet) => {

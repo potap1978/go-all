@@ -72,13 +72,15 @@
   // путь линии в поле w × высота (y — место значения; без y — шкала ряда на 150 px), разрывы — на пропусках
   function path(points, col, sc, w, y) {
     const Y = y || yDef(sc);
-    let d = "", up = false;
+    let d = "", up = false, one = false;
     points.forEach((p) => {
       const v = p[col];
-      if (!has(v)) { up = false; return; }
+      if (!has(v)) { if (one) d += "h.01"; up = false; one = false; return; }
       d += (up ? "L" : "M") + xOf(p[0], sc, w).toFixed(1) + " " + Y(v).toFixed(1);
+      one = !up;
       up = true;
     });
+    if (one) d += "h.01";
     return d;
   }
   // ближайшая к x (px поля шириной w) точка с данными

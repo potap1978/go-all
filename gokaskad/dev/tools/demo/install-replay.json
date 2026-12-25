@@ -1,5 +1,5 @@
 {
- "version": "3.5.1",
+ "version": "3.5.3",
  "sources": [
   {
    "chapter": "Download / Скачивание",
@@ -130,7 +130,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}━━━ goKaskad K-3 v3.5.1 ━━━{/}"
+   "s": "{magenta}━━━ goKaskad K-3 v3.5.3 ━━━{/}"
   },
   {
    "k": "out",
@@ -199,7 +199,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}║              goKaskad K-3 v3.5.1 — Загрузка                  ║{/}"
+   "s": "{magenta}║              goKaskad K-3 v3.5.3 — Загрузка                  ║{/}"
   },
   {
    "k": "out",
@@ -305,7 +305,7 @@
   },
   {
    "k": "out",
-   "s": "  {green}✅  goKaskad K-3 v3.5.1 готов к работе!{/}"
+   "s": "  {green}✅  goKaskad K-3 v3.5.3 готов к работе!{/}"
   },
   {
    "k": "out",
@@ -500,7 +500,7 @@
   },
   {
    "k": "out",
-   "s": "{cyan}━━━ goKaskad K-3 v3.5.1 ━━━{/}"
+   "s": "{cyan}━━━ goKaskad K-3 v3.5.3 ━━━{/}"
   },
   {
    "k": "out",
@@ -629,7 +629,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}━━━ goKaskad K-3 v3.5.1.1.1 · github.com/potap1978/go-all ━━━{/}"
+   "s": "{magenta}━━━ goKaskad K-3 v3.5.3 · github.com/potap1978/go-all ━━━{/}"
   },
   {
    "k": "out",
@@ -734,7 +734,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}━━━ goKaskad K-3 v3.5.1 ━━━{/}"
+   "s": "{magenta}━━━ goKaskad K-3 v3.5.3 ━━━{/}"
   },
   {
    "k": "out",
@@ -803,7 +803,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}║              goKaskad K-3 v3.5.1 — Loading                   ║{/}"
+   "s": "{magenta}║              goKaskad K-3 v3.5.3 — Loading                   ║{/}"
   },
   {
    "k": "out",
@@ -909,7 +909,7 @@
   },
   {
    "k": "out",
-   "s": "  {green}✅  goKaskad K-3 v3.5.1 is ready.{/}"
+   "s": "  {green}✅  goKaskad K-3 v3.5.3 is ready.{/}"
   },
   {
    "k": "out",
@@ -1104,7 +1104,7 @@
   },
   {
    "k": "out",
-   "s": "{cyan}━━━ goKaskad K-3 v3.5.1 ━━━{/}"
+   "s": "{cyan}━━━ goKaskad K-3 v3.5.3 ━━━{/}"
   },
   {
    "k": "out",
@@ -1233,7 +1233,7 @@
   },
   {
    "k": "out",
-   "s": "{magenta}━━━ goKaskad K-3 v3.5.1.1.1 · github.com/potap1978/go-all ━━━{/}"
+   "s": "{magenta}━━━ goKaskad K-3 v3.5.3 · github.com/potap1978/go-all ━━━{/}"
   },
   {
    "k": "out",

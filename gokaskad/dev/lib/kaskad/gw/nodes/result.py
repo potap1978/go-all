@@ -326,6 +326,12 @@ def info(obj):
                 and _is_int(p.get("port")) and 0 < p["port"] < 65536]
     prods = obj.get("products") if isinstance(obj.get("products"), dict) else {}
     ufw = obj.get("ufw") if isinstance(obj.get("ufw"), dict) else {}
+    pend = obj.get("pending_rollback")
+    partial = obj.get("partial_products") if isinstance(obj.get("partial_products"), list) else []
+    partial_clean = []
+    for p in partial[:8]:
+        if isinstance(p, str) and p in kik.PRODUCTS and p not in partial_clean:
+            partial_clean.append(p)
     return {"agent": obj.get("agent") if _str(obj.get("agent"), 32) else None, "time": obj["time"],
             "node": {"os": clean(nd["os"], 64), "arch": clean(nd["arch"], 32), "mem_mb": nd["mem_mb"],
                      "disk_free_mb": nd["disk_free_mb"]},
@@ -337,7 +343,9 @@ def info(obj):
             "products": dict((k, clean(prods.get(k), 32) if isinstance(prods.get(k), str) else None)
                              for k in ("goinstaller", "goamnezia", "govless")),
             "ufw": {"active": ufw.get("active") is True, "limit22": ufw.get("limit22") is True},
-            "caps": _probe_caps(obj.get("caps"))}
+            "caps": _probe_caps(obj.get("caps")),
+            "pending_rollback": pend if isinstance(pend, str) and kik.IID(pend) else None,
+            "partial_products": partial_clean}
 
 
 def _probe_caps(c):

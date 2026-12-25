@@ -184,20 +184,33 @@ test("стенд it1 Н-1: polyOf — звено без данных не точ
 });
 
 test("стенд it1 Н-2: xnJoin — пропуск 1–2 мин и минуты «работает» без замера не рвут линию; «не работает» и долгая тишина — рвут", () => {
-  const { xnJoin, xnPts, segs } = P();
+  const { xnJoin, xnPts, segs, mono } = P();
   const n = (rtt, st, loss) => segs(xnJoin(xnPts(rtt, 96, 22), st, loss)).length;
+  const pathOf = (rtt, st, loss) => segs(xnJoin(xnPts(rtt, 96, 22), st, loss)).map(mono).join("");
   const alt = Array.from({ length: 60 }, (_x, i) => (i % 2 ? null : 110));        // HTTP-проба раз в 2 мин (стенд: 29 из 60)
   eq(segs(xnPts(alt, 96, 22)).length, 30);                                       // было: 30 обрывков-точек
   eq(n(alt, Array(60).fill(1), Array(60).fill(0)), 1);                           // живой выход — одна линия
   eq(n(alt, Array(60).fill(0), Array(60).fill(null)), 1);                        // без строк, но ≤ 2 мин — тоже
   const g3 = [110, null, null, null, 120], st3 = [1, 0, 0, 0, 1];
   eq(n(g3, st3, []), 2);                                                         // 3 мин без строк — честный разрыв
+  eq(n([110, null, null, null, null, 120], [1, 1, 0, 0, 0, 1], []), 2);          // 3 мин подряд st=0 внутри окна — разрыв
   eq(n(g3, [1, 1, 2, 1, 1], []), 1);                                             // 3 мин «работает» без замера (12P) — линия
   eq(n([110, null, 120], [1, 3, 1], []), 2);                                     // минута «не работает» — разрыв всегда
-  eq(n([110, null, 120], [1, 1, 1], [0, 100, 0]), 2);                            // полная потеря — разрыв
+  eq(n([110, null, 120], [1, 1, 1], [0, 100, 0]), 2);                            // полная потеря (%) — разрыв
+  eq(n([110, null, 120], [1, 1, 1], [0, 1, 0]), 2);                              // полная потеря (m1 0..1: 1.0) — разрыв
+  eq(n([110, null, 120], [1, 1, 1], [0, 0.5, 0]), 1);                            // частичная потеря < 1.0 — не обрыв
   eq(n([null, null, 110, 120, null], [1, 1, 1, 1, 1], []), 1);                   // края не достраиваем
   eq(xnJoin(xnPts([null, null, 110, 120, null], 96, 22), [1, 1, 1, 1, 1], []).length, 5);
   eq(xnJoin([], null, undefined), []);
+
+  // Screenshot 1 & 2 (3.5.2): живой AWG (проба раз в 4 мин + одиночные пропуски такта _minute каждые ~8 мин, st=0)
+  const driftSt = Array.from({ length: 60 }, (_x, i) => ([5, 14, 23, 31, 40, 48, 56, 59].includes(i) ? 0 : 1));
+  const awg4m = Array.from({ length: 60 }, (_x, i) => (i % 4 === 2 ? 143 + (i % 3) : null));
+  eq(n(awg4m, driftSt, Array(60).fill(0)), 1);                                   // Screenshot 2: без пунктира «— ——— —»
+  ok(!pathOf(awg4m, driftSt, Array(60).fill(0)).includes("h.01"), "continuous curve without dots");
+  const twoPts = Array(60).fill(null); twoPts[6] = 147; twoPts[55] = 149;
+  eq(n(twoPts, driftSt, Array(60).fill(0)), 1);                                  // Screenshot 1: 2 редкие точки соединены
+  ok(!pathOf(twoPts, driftSt, Array(60).fill(0)).includes("h.01"), "2 points joined into a line");
 });
 
 test("provOf / calibOf (владелец 28.10, решения 4 и 5): «предварительно» — по ответу сервера, не по догадке панели", () => {

@@ -452,7 +452,9 @@ def probe_plan(st, pol, pool_exits, mono):
       failed one in RECHECK s, 3.3.5);
       «Лениво» — only while the group had traffic for the last 10 min, its exits not good — always (every 15 s), a good
       one of an idle group — once in LAZY_WAKE_S and its recheck (``_lazy_wake``);
-      the response probe — ``max(3P, 30)`` s with traffic through the exit for the last minute, else ``max(12P, 120)``;
+      the response probe — ``max(3 * base_P, 30)`` s with traffic through the exit for the last minute, else
+      ``max(12 * base_P, 120)``, floored by the effective ``p`` so stretched idle/standby checks measure RTT on each
+      scheduled wakeup without multiplying ``p`` by 12×;
     * an exit off by its quota with ``action = remove`` — nothing at all."""
     from . import policy as P
     if MEM.start_mono is None:
@@ -501,8 +503,10 @@ def probe_plan(st, pol, pool_exits, mono):
         if not tg.get("http"):                          # T15 Q3 (SPEC-groups §6.1, Б3): the Russian targets — no HTTP
             out.setdefault("conn", set()).add(eid)      # to Yandex; the response is the time of the TCP connection
             continue
-        hp = P.awg_rtt_period(p, traffic=_busy([eid], mono, RTT_TRAFFIC_S))
-        out.setdefault("http_period", {})[eid] = hp
+        hp = max(P.awg_rtt_period(base_p, traffic=_busy([eid], mono, RTT_TRAFFIC_S)), p)
+        cad = max(p, LAZY_WAKE_S) if eid in out["idle"] else p
+        hp_i, cad_i = int(hp), int(cad)
+        out.setdefault("http_period", {})[eid] = ((hp_i + cad_i - 1) // cad_i) * cad_i if cad_i > 0 else hp
         hl = MEM.http_at.get(eid)
         if e.get("mark") and (hl is None or mono - hl >= hp - exits.CHECK_SLACK):
             out["http"].append((eid, e["mark"], tg["http"]))

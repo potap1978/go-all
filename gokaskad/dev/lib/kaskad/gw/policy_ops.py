@@ -2691,9 +2691,15 @@ LAST_POINT_S = 600          # the last minute point of an exit is «now» while 
 
 def rtt_keep_s(grp):
     """How old the last measured response of an exit of ``grp`` may be to stand for «now» (Л3, «Отклик —»): the HTTP
-    probe of an idle AmneziaWG exit runs once in max(12P, 120) s (``awg_rtt_period``) — a minute without traffic has
-    no rtt_med; at least LAST_POINT_S, else the idle period of the group's own P and a minute of slack."""
-    return max(LAST_POINT_S, P.awg_rtt_period(P.freq_p(grp), traffic=False) + 60)
+    probe of an idle AmneziaWG exit runs once in max(12 * base_P, 120, eff_P) s (``awg_rtt_period``) — a minute without
+    traffic has no rtt_med; at least LAST_POINT_S, else the scheduled idle HTTP interval and a minute of slack."""
+    base = P.freq_p(grp)
+    hp = int(P.awg_rtt_period(base, traffic=False))
+    pace = P.pace_of(grp)
+    cads = ((base, P.STANDBY_TIER_S, P.IDLE_ECO_S) if pace == "eco"
+            else (base, P.IDLE_SMART_S, P.STANDBY_TIER_S) if pace == "smart" else (base,))
+    eff = max([((hp + int(c) - 1) // int(c)) * int(c) for c in cads if int(c) > 0] or [hp])
+    return max(LAST_POINT_S, eff + 60)
 
 
 def _last_metrics(ids, now, keep=None):

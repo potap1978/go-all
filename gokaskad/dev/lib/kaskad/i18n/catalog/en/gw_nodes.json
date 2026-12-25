@@ -390,5 +390,11 @@
  "gw_nodes.code.E_DOCKER_LOCK_OLD": "The exit node runs an older goKaskad K-3 agent (before 1.3.0) that does not support DOCKER-USER protection. Refresh or re-enroll the exit node agent.",
  "gw_nodes.err.bad_gw_ip": "Gateway address “{value}” is invalid: a public IPv4 (/24–/32) or IPv6 (/48–/128) is required.",
  "gw_nodes.err.bad_bool": "Expected a boolean value (on/off).",
- "gw_nodes.err.bad_xui_creds": "Invalid 3X-UI panel access credentials."
+ "gw_nodes.err.bad_xui_creds": "Invalid 3X-UI panel access credentials.",
+ "gw_nodes.code.E_ROLLBACK_PENDING.iid": "The rollback of the previous installation ({iid}) is not finished on the exit node. Finish it as root on the node: goinstall --install-key rollback --iid {iid} — then add the exit node again.",
+ "gw_nodes.code.E_ROLLBACK_PENDING.rolled_back": "The interrupted installation ({iid}) on the exit node was rolled back. Try adding the exit node again.",
+ "gw_nodes.code.E_PARTIAL_INSTALL": "An unfinished {product} installation remains on the exit node. Check or remove it via the product menu or goInstaller as root on the node, then try again.",
+ "gw_nodes.code.E_INSTALL_LOCK": "{product} installation at step {step} is blocked by another APT or dpkg operation (for example, background Ubuntu updates). Wait a few minutes and try again.",
+ "gw_nodes.code.E_INSTALL_SPACE": "{product} installation at step {step} ran out of disk space. Check free disk space and available inodes on the exit node.",
+ "gw_nodes.code.E_SETUP_FAILED.needrestart": "Could not write the needrestart exclusion for the exit node. Everything on the exit node is as it was."
 }

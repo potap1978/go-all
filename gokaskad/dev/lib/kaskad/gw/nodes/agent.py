@@ -58,6 +58,13 @@ WHITEVPN_IPSET_RULES = "/etc/ipset.rules"
 LOG = "/var/log/kaskad-node.log"
 PKG = "/var/lib/kaskad-node/pkg"
 PREV = "/var/lib/kaskad-node-prev"  # NODE-RETAKE: the copy of the management before a setup (scripts.PREV)
+NEEDRESTART_DIR = "/etc/needrestart"
+NEEDRESTART_CONFD = "/etc/needrestart/conf.d"
+NEEDRESTART_MAIN = "/etc/needrestart/needrestart.conf"
+NEEDRESTART_CONF = "/etc/needrestart/conf.d/99-kaskad-node.conf"
+NEEDRESTART_MARK = "# kaskad-node: exclude Kaskad exit node units from needrestart restarts"
+NEEDRESTART_TEXT = NEEDRESTART_MARK + "\n$nrconf{override_rc}{qr(^kaskad-node-)} = 0;\n"
+INSTALL_KEY_DIR = "/opt/go-installer/install-key"
 AK = "/home/kaskad/.ssh/authorized_keys"
 ROOT_AK = "/root/.ssh/authorized_keys"
 PORTS_D = "/etc/go-ports.d"
@@ -482,9 +489,10 @@ def _installer_argv(iid, verb):
     if verb == "apply":
         return env + ["/bin/bash", gi, "--install-key", "apply", "--key-file", d + "/key", "--pkg-dir", d,
                       "--result-file", d + "/result.json", "--json"]
-    if os.path.isfile(gi) and not os.path.islink(gi):
+    if not os.path.islink(d) and not os.path.islink(d + "/goinstaller") \
+            and os.path.isfile(gi) and not os.path.islink(gi):
         return env + ["/bin/bash", gi, "--install-key", "rollback", "--iid", iid, "--json"]
-    if os.path.isfile(P(GOINSTALL)):
+    if os.path.isfile(P(GOINSTALL)) and not os.path.islink(P(GOINSTALL)):
         return env + [P(GOINSTALL), "--install-key", "rollback", "--iid", iid, "--json"]
     return None
 
@@ -732,27 +740,97 @@ def _conflicts():
             "ipv6_forwarding": ipv6_fwd}
 
 
+def _pending_rollback():
+    """Safely scan ``/opt/go-installer/install-key`` (no symlinks, bounded) for an unfinished installation:
+    a directory matching R_IID with ``done.json`` saying failed+rolled_back=False, or without a valid ``done.json``
+    while ``journal.json`` exists as a regular file (matches goInstaller's cmd_state)."""
+    gi_dir = P("/opt/go-installer")
+    base = P(INSTALL_KEY_DIR)
+    if os.path.islink(gi_dir) or os.path.islink(base) or not os.path.isdir(base):
+        return None
+    names = []
+    try:
+        with os.scandir(base) as it:
+            for idx, entry in enumerate(it):
+                if idx >= 1024:
+                    break
+                if R_IID.fullmatch(entry.name):
+                    names.append(entry.name)
+                    if len(names) >= 256:
+                        break
+    except OSError:
+        return None
+    for n in sorted(names):
+        d = os.path.join(base, n)
+        try:
+            st = os.lstat(d)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        done = _json_file(os.path.join(d, "done.json"), limit=16384)
+        if isinstance(done, dict):
+            if done.get("status") == "failed" and done.get("rolled_back") is False:
+                return n
+            if done.get("status") == "ok" or done.get("rolled_back") is True \
+                    or (done.get("status") == "refused" and done.get("rolled_back") is not False):
+                continue
+        try:
+            jst = os.lstat(os.path.join(d, "journal.json"))
+        except OSError:
+            continue
+        if stat.S_ISREG(jst.st_mode):
+            return n
+    return None
+
+
+def _pending_from_caps(doc):
+    """Accept an additive ``pending_rollback`` field from newer goInstaller ``caps`` output (strict R_IID only)."""
+    raw = doc.get("pending_rollback") if isinstance(doc, dict) else None
+    if isinstance(raw, str) and R_IID.fullmatch(raw):
+        return raw
+    if isinstance(raw, dict) and isinstance(raw.get("iid"), str) and R_IID.fullmatch(raw["iid"]):
+        return raw["iid"]
+    if isinstance(raw, list) and raw and isinstance(raw[0], str) and R_IID.fullmatch(raw[0]):
+        return raw[0]
+    return None
+
+
+def _partial_products():
+    """Detect interrupted product installs (no symlinks) without modifying anything."""
+    out = []
+    ga = P("/opt/goamnezia")
+    if os.path.isdir(ga) and not os.path.islink(ga):
+        ki = _json_file(os.path.join(ga, ".key-install.json"), limit=1 << 16)
+        cfg = _json_file(os.path.join(ga, "config.json"), limit=1 << 16)
+        if (isinstance(ki, dict) and ki.get("state") in ("installing", "partial")) \
+                or (isinstance(cfg, dict) and cfg.get("installed") is False):
+            out.append("goamnezia")
+    return out
+
+
 def info(agent):
     return {"agent": agent, "time": _now(),
             "node": {"os": _os_release(), "arch": _arch(), "mem_mb": _mem_mb(), "disk_free_mb": _disk_free_mb()},
             "addrs": _addrs(), "listen": _listen(), "reserved": _reserved(), "products": _products(),
-            "ufw": _ufw(), "conflicts": _conflicts()}
+            "ufw": _ufw(), "conflicts": _conflicts(),
+            "pending_rollback": _pending_rollback(), "partial_products": _partial_products()}
 
 
 def _probe_caps(prods):
     """The probe only (Н-75): can the products already here give exits — asked of goInstaller (``--install-key caps``,
     it reads its files, nothing stays) before Kaskad changes anything, so the window says «Взять выходы» unavailable
-    at the choice, not after it. -> {"goinstaller": "ok", "products": {id: [caps]}} | {"goinstaller": "old"} (it
-    knows no ``caps``) | {"goinstaller": "none"} | None (no product here, or no answer in time — not known)."""
+    at the choice, not after it. -> ({"goinstaller": "ok", "products": {id: [caps]}} | {"goinstaller": "old"} |
+    {"goinstaller": "none"} | None, pending_iid_or_None)."""
     if not (prods.get("goamnezia") or prods.get("govless")):
-        return None
+        return None, None
     gi = P(GOINSTALL)
     if not os.path.isfile(gi) or os.path.islink(gi):
-        return {"goinstaller": "none"}
+        return {"goinstaller": "none"}, None
     env = ["/usr/bin/env", "-i"] + ["%s=%s" % (k, ENV[k]) for k in ("PATH", "HOME", "LANG")]
     rc, out, _ = run(env + [gi, "--install-key", "caps", "--json"], stdin=b"", timeout=CAPS_PROBE_TIMEOUT)
     if rc in (124, 127):
-        return None
+        return None, None
     doc = _last_json(out)
     if isinstance(doc, dict) and doc.get("ok") is True and isinstance(doc.get("products"), dict):
         got = {}
@@ -760,10 +838,10 @@ def _probe_caps(prods):
             x = doc["products"].get(pid)
             if isinstance(x, dict) and isinstance(x.get("caps"), list):
                 got[pid] = [c for c in x["caps"][:16] if isinstance(c, str) and R_TOKEN.match(c)]
-        return {"goinstaller": "ok", "products": got}
+        return {"goinstaller": "ok", "products": got}, _pending_from_caps(doc)
     if rc != 0 and (doc is None or (isinstance(doc, dict) and doc.get("code") == "E_USAGE")):
-        return {"goinstaller": "old"}                 # before 1.3.2: the action unknown (the usage, rc 64)
-    return None
+        return {"goinstaller": "old"}, None           # before 1.3.2: the action unknown (the usage, rc 64)
+    return None, None
 
 
 def _root_setup_left():
@@ -1012,6 +1090,20 @@ def act_pkg_verify(a, _stdin):
         os.close(fd)
 
 
+# Layer 2 non-re-entrancy guard: even if an external systemctl restart bypasses
+# needrestart overrides and ConditionPathExists, go-installer.sh apply never runs twice.
+_EXEC_ONCE_GUARD = (
+    "import errno,os,sys\n"
+    "g=sys.argv[1]; cmd=sys.argv[2:]\n"
+    "try:\n"
+    "    fd=os.open(g,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)\n"
+    "except OSError as e:\n"
+    "    sys.exit(0 if e.errno==errno.EEXIST else 1)\n"
+    "os.close(fd)\n"
+    "os.execv(cmd[0],cmd)\n"
+)
+
+
 def act_install_start(a, stdin):
     iid = a[0]
     raw = stdin(KEY_MAX + 64)
@@ -1040,16 +1132,25 @@ def act_install_start(a, stdin):
             fail("E_NOT_READY", "the last run ended without a result: roll back first")
         if not os.path.exists(d + "/.verified") or not m:
             fail("E_NOT_READY", "the package is not verified")
+        exec_guard = d + "/.exec-started"
+        if os.path.lexists(exec_guard):
+            fail("E_NOT_READY", "the last run was already executed: roll back first")
         _write(d + "/key", (key + "\n").encode("ascii"))
         _write(d + "/.started", str(_now()).encode("ascii"))     # before the unit: a lost answer still reads «running»
+        py = sys.executable or "/usr/bin/python3"
         rc, _out, _err = run(["systemd-run", "--unit=" + unit(iid), "--collect", "--quiet",
-                              "-p", "RuntimeMaxSec=%d" % INSTALL_TIMEOUT] + _installer_argv(iid, "apply"), timeout=60)
+                              "-p", "RuntimeMaxSec=%d" % INSTALL_TIMEOUT,
+                              "-p", "Restart=no",
+                              "-p", "ConditionPathExists=!%s" % exec_guard,
+                              py, "-I", "-c", _EXEC_ONCE_GUARD, exec_guard] + _installer_argv(iid, "apply"),
+                             timeout=60)
         if rc != 0:
-            for n in ("/.started", "/key"):
-                try:
-                    os.unlink(d + n)
-                except OSError:
-                    pass
+            if rc != 124 and not _active(iid) and not os.path.lexists(exec_guard):
+                for n in ("/.started", "/key"):
+                    try:
+                        os.unlink(d + n)
+                    except OSError:
+                        pass
             fail("E_INTERNAL", "systemd-run failed")
         ok(state="running")
     finally:
@@ -1066,12 +1167,29 @@ def act_install_status(a, _stdin):
 # Older goAmnezia installers report only step=docker. Their stderr is in the
 # systemd journal of this installation. Return only a fixed category, never
 # journal lines (the same unit can handle keys and user credentials).
+_LOCK_MARKERS = (
+    "unable to acquire the dpkg frontend lock",
+    "could not get lock /var/lib/",
+    "unable to lock directory /var/lib/",
+    "unable to lock the administration directory",
+)
+_SPACE_MARKERS = (
+    "no space left on device",
+)
 _DOCKER_MARKERS = (
     ("podman", ("обнаружен podman", "podman detected instead of docker")),
     ("package", ("не удалось установить docker", "failed to install docker (apt-get")),
     ("service", ("служба docker не запущена", "the docker service is not running")),
     ("network", ("не удалось создать сеть docker", "failed to create the docker network")),
 )
+_REASON_CAUSES = {
+    "lock": "lock",
+    "apt_lock": "lock",
+    "dpkg_lock": "lock",
+    "space": "space",
+    "disk_full": "space",
+    "no_space": "space",
+}
 
 
 def _docker_failure(iid, res):
@@ -1082,7 +1200,9 @@ def _docker_failure(iid, res):
         return None
     rc, out, _ = run(["/usr/bin/journalctl", "--no-pager", "-q", "-b", "-n", "32", "-o", "cat",
                       "_SYSTEMD_UNIT=" + unit(iid) + ".service",
-                      "--grep=([Dd]ocker|[Pp]odman|Could not get lock|No space left on device|Temporary failure resolving)"],
+                      "--grep=(docker|podman|unable to acquire the dpkg frontend lock|could not get lock /var/lib/"
+                      "|unable to lock directory /var/lib/|unable to lock the administration directory"
+                      "|no space left on device|temporary failure resolving)"],
                      stdin=b"", timeout=4)
     if rc:
         return None
@@ -1092,11 +1212,55 @@ def _docker_failure(iid, res):
             if not any(marker in line for marker in markers):
                 continue
             if reason == "package":
-                for cause, marker in (("space", "no space left on device"), ("lock", "could not get lock /var/lib/"),
-                                      ("dns", "temporary failure resolving")):
-                    if any(marker in entry for entry in lines):
-                        return cause
+                if any(m in entry for entry in lines for m in _SPACE_MARKERS):
+                    return "space"
+                if any(m in entry for entry in lines for m in _LOCK_MARKERS):
+                    return "lock"
+                if any("temporary failure resolving" in entry for entry in lines):
+                    return "dns"
             return reason
+    return None
+
+
+def _install_failure(iid, res):
+    """Classify non-docker E_INSTALL_FAILED attempts (cert, nginx, site, etc.) into fixed
+    categories ('lock' or 'space') using structured detail.reason or bounded journalctl markers.
+    Never returns raw journal text."""
+    if not (res.get("status") == "failed" and res.get("code") == "E_INSTALL_FAILED"
+            and res.get("iid") == iid and R_IID.fullmatch(iid)):
+        return None
+    detail = res.get("detail") if isinstance(res.get("detail"), dict) else {}
+    step = detail.get("step")
+    prod = detail.get("product")
+    prod_detail = {}
+    products = res.get("products") if isinstance(res.get("products"), list) else []
+    for p in products:
+        if isinstance(p, dict) and p.get("status") == "failed" and (not prod or p.get("id") == prod):
+            prod = prod or p.get("id")
+            if isinstance(p.get("detail"), dict):
+                prod_detail = p["detail"]
+                step = step or prod_detail.get("step")
+            break
+    if prod not in ("goamnezia", "govless") or not isinstance(step, str) or ":" in step or not R_TOKEN.fullmatch(step):
+        return None
+    if prod == "goamnezia" and step == "docker":
+        return None
+    for d in (detail, prod_detail):
+        raw_reason = d.get("reason")
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            return _REASON_CAUSES.get(raw_reason.lower())
+    rc, out, _ = run(["/usr/bin/journalctl", "--no-pager", "-q", "-b", "-n", "20", "-o", "cat",
+                      "_SYSTEMD_UNIT=" + unit(iid) + ".service"],
+                     stdin=b"", timeout=4)
+    if rc:
+        return None
+    for line in reversed(out[-16384:].lower().splitlines()):
+        if "waiting for cache lock" in line:
+            continue
+        if any(m in line for m in _LOCK_MARKERS):
+            return "lock"
+        if any(m in line for m in _SPACE_MARKERS):
+            return "space"
     return None
 
 
@@ -1117,6 +1281,9 @@ def act_install_result(a, _stdin):
     reason = _docker_failure(iid, res)
     if reason:
         ok(result=res, docker_failure=reason)
+    cause = _install_failure(iid, res)
+    if cause:
+        ok(result=res, install_failure=cause)
     ok(result=res)
 
 
@@ -1239,6 +1406,45 @@ def _unlink_ak():
         os.close(fd)
 
 
+def _remove_needrestart_conf():
+    """Remove our needrestart drop-in ONLY if dirs/file are non-symlinks and first line matches NEEDRESTART_MARK."""
+    o_dir = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    o_reg = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd_nr = os.open(P(NEEDRESTART_DIR), o_dir)
+    except OSError:
+        return
+    try:
+        try:
+            fd_cd = os.open("conf.d", o_dir, dir_fd=fd_nr)
+        except OSError:
+            return
+        try:
+            name = os.path.basename(NEEDRESTART_CONF)
+            try:
+                fd_f = os.open(name, o_reg, dir_fd=fd_cd)
+            except OSError:
+                return
+            try:
+                if not stat.S_ISREG(os.fstat(fd_f).st_mode):
+                    return
+                head = os.read(fd_f, 4096)
+            finally:
+                os.close(fd_f)
+            first = head.split(b"\n", 1)[0] if b"\n" in head else None
+            if first != NEEDRESTART_MARK.encode("ascii"):
+                return
+            try:
+                os.unlink(name, dir_fd=fd_cd)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    fail("E_INTERNAL", "cannot remove a file")
+        finally:
+            os.close(fd_cd)
+    finally:
+        os.close(fd_nr)
+
+
 def act_unenroll(_a, stdin):
     data = stdin(256)
     try:
@@ -1254,6 +1460,7 @@ def act_unenroll(_a, stdin):
     _docker_user_clear_all()
     _remove_docker_lock_persistence()
     clear_compat()
+    _remove_needrestart_conf()
     _unlink_ak()
     for path in (P("/etc/sudoers.d/kaskad-node"), P(POLICY), P(NODE)):
         try:
@@ -2709,7 +2916,10 @@ def main(argv=None, environ=None, stdin=None, stdout=None):
                 if not _is_root():
                     fail("E_NOT_ALLOWED", "root only")
                 facts = info(None)
-                ok(caps=_probe_caps(facts["products"]), **facts)
+                caps, pend = _probe_caps(facts["products"])
+                if facts.get("pending_rollback") is None and pend:
+                    facts["pending_rollback"] = pend
+                ok(caps=caps, **facts)
             if argv == ["docker-user-restore"] and "SSH_ORIGINAL_COMMAND" not in environ and "SUDO_USER" not in environ:
                 os.environ.clear()
                 os.environ.update(ENV)
