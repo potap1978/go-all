@@ -10,8 +10,9 @@
         вёрстки (--spark-w / --spark-h), поэтому рисуем, когда ячейка видна (fit / watch), и заново — при смене размера.
      2. 48 окон по 30 мин; окно i — точка в центре окна: x = (i + 0,5)·sx, sx = W / (47 + f), f — доля последнего
         (неполного) окна. Отрезок начинается у левого края первого окна и кончается в x = W («сейчас»).
-     3. Высота — объём окна (КиБ rx + tx), логарифм, одна шкала на весь список: t = clamp(ln(kb/lo) / ln(hi/lo), 0, 1)^1,7,
-        y = base − (base − top)·t, base = H − 0,75, top = 1. Люди: lo = 20 КиБ, hi = 500 МиБ; выходы: 2 МиБ и 5 ГиБ.
+     3. Высота — амплитуда строки по пику суток на общей логарифмической шкале (amp = clamp(ln(peak/lo) / ln(hi/lo), 0, 1)^1,7)
+        и форма внутри суток пропорционально этому пику: t = amp · clamp((kb − lo) / (peak − lo), 0, 1)^0,85,
+        y = base − (base − top)·t, base = H − 0,75, top = 1. Пользователи: lo = 20 КиБ, hi = 500 МиБ; выходы: 2 МиБ и 5 ГиБ.
      4. Нет трафика, не в сети, выключено — линия на нуле; нет данных (окно без раунда сборщика) — разрыв, по нулю
         пунктир с зазором 1,5 px от концов линии.
      5. Сглаживание — монотонная кубическая (Fritsch–Carlson): без выбросов ниже нуля и выше пика.
@@ -60,13 +61,24 @@
   // путь линии строки: o {kb: [48] КиБ за окно, nd: [48] true — нет данных, frac — доля последнего окна (0–1],
   // scale: [lo, hi] КиБ}; → {l, nd, cy, sx}
   function line(o, W, H) {
-    var sc = o.scale || SCALE.people, L = Math.log(sc[1] / sc[0]);
+    var sc = o.scale || SCALE.people, lo = sc[0], L = Math.log(sc[1] / lo);
     var f = Math.min(1, Math.max(0.05, o.frac === undefined ? 1 : +o.frac || 0));
     var sx = W / (NW - 1 + f), base = H - 0.75, top = 1;
-    var y = function (kb) { return !(kb > sc[0]) ? base : base - (base - top) * Math.pow(Math.min(1, Math.log(kb / sc[0]) / L), 1.7); };
     var isNd = function (i) { return !o.nd || !!o.nd[i]; };
+    var peak = 0, i;
+    if (o.kb) {
+      for (i = 0; i < NW; i++) {
+        if (!isNd(i)) { var v = +o.kb[i] || 0; if (v > peak) { peak = v; } }
+      }
+    }
+    var amp = !(peak > lo) ? 0 : Math.pow(Math.min(1, Math.log(peak / lo) / L), 1.7);
+    var span = peak - lo;
+    var y = function (kb) {
+      if (!(kb > lo) || !(span > 0)) { return base; }
+      return base - (base - top) * amp * Math.pow(Math.min(1, (kb - lo) / span), 0.85);
+    };
     var cx = function (i) { return i === NW - 1 ? (NW - 1 + f / 2) * sx : (i + 0.5) * sx; };
-    var pL = "", pNd = "", seg = [], ndFrom = -1, last = base, i;
+    var pL = "", pNd = "", seg = [], ndFrom = -1, last = base;
     var flush = function () { if (seg.length) { pL += mono(seg); seg = []; } };
     for (i = 0; i < NW; i++) {
       if (isNd(i)) {

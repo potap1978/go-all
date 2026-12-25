@@ -48,7 +48,8 @@ class StaticTest(unittest.TestCase):
         self.assertNotRegex(js, r"innerHTML|outerHTML|insertAdjacentHTML|setAttribute\(\s*[\"']style")   # CSP
         self.assertIn("g.KaskadSpark = S;", js)
         self.assertIn("var NW = 48;", js)
-        self.assertIn("Math.pow(Math.min(1, Math.log(kb / sc[0]) / L), 1.7)", js)    # логарифм, степень 1,7
+        self.assertIn("Math.pow(Math.min(1, Math.log(peak / lo) / L), 1.7)", js)      # амплитуда пика: логарифм, степень 1,7
+        self.assertIn("Math.pow(Math.min(1, (kb - lo) / span), 0.85)", js)            # форма внутри суток: пропорционально пику
         self.assertIn('viewBox: "0 0 " + W + " " + H', js)                            # viewBox — пиксели ячейки
 
     def test_sizes_of_the_line(self):

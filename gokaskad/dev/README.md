@@ -390,11 +390,21 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2 и 3.5.3)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3 и 3.5.4)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.4 — выбор активного входа на «Схеме» по трафику и пропорциональные линии «Активность · сутки»**
+
+- На «Схеме» активный вход выбирается по трафику (метка `last` Xray и рост счётчиков от 512 Б на 2 с опросах): фоновые пересогласования WireGuard и AmneziaWG раз в 2 мин не перехватывают Hysteria2 и VLESS, а переключение на подключённый AmneziaWG видно за 2 с.
+- Линия «Активность · сутки» в таблице пользователей строится пропорционально пику строки (как в окне «Сутки») при сохранении логарифмической амплитуды между строками: нет среза выше 500 МиБ и ложных ночных холмов от 1–3 МБ.
+
+*In English.* **3.5.4 — traffic-based active inbound selection on the Diagram and proportional 24h activity preview lines**
+
+- On the Diagram, active inbound selection follows real traffic (Xray `last` timestamps and >= 512 B growth on 2 s ticks): idle 2 min WireGuard and AmneziaWG rekeys never hijack Hysteria2 or VLESS, and reverse switches to connected AmneziaWG update in 2 s.
+- The “Activity · 24h” preview line scales buckets proportionally to each row's peak like the expanded “24h” modal while keeping cross-row peak amplitude, avoiding >500 MiB ceiling clipping and inflated 1–3 MB night hills.
 
 **3.5.3 — защита установки нод выхода от `needrestart`, автооткат и диагностика APT/диска**
 
@@ -3701,6 +3711,14 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.4 на 3.5.3** — сохраните копию настроек. В 3.5.3 вернутся прежний выбор входа на «Схеме» по времени `since` и прежнее логарифмическое масштабирование каждого окна предпросмотра активности. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/756ece7593bf0b023c74bea67d59424c1418ff41/gokaskad/dev/install.sh -o installer-3.5.3.sh &&
+  echo '3b1382ad79cdcadc9e53d3b9ef1771afc233da9280282e0205fc159d961566ae  installer-3.5.3.sh' | sha256sum -c - &&
+  bash installer-3.5.3.sh
+```
+
 **Откат с 3.5.3 на 3.5.1** — сохраните копию настроек. В 3.5.1 вернутся прежняя частота HTTP-проб AmneziaWG и отображение графиков задержек. Формат сохранённых настроек совместим.
 
 ```bash
@@ -3709,7 +3727,6 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
   bash installer-3.5.1.sh
 ```
 
-**Откат с 3.5.1 на 3.5** — сохраните копию настроек. Если ядро Xray обновлено до 26.12.22+, перед откатом К3 верните ядро Xray на 26.11.9 или 26.3.27 в разделе «Ядро Xray». Формат сохранённых настроек совместим.
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
@@ -4108,6 +4125,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
+
+*In English.* **Rolling back from 3.5.4 to 3.5.3** — back up your settings. Version 3.5.3 restores the previous `since`-based active inbound selection on the Diagram and the previous per-bucket logarithmic scaling of the activity preview. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/756ece7593bf0b023c74bea67d59424c1418ff41/gokaskad/dev/install.sh -o installer-3.5.3.sh &&
+  echo '3b1382ad79cdcadc9e53d3b9ef1771afc233da9280282e0205fc159d961566ae  installer-3.5.3.sh' | sha256sum -c - &&
+  bash installer-3.5.3.sh
+```
 
 *In English.* **Rolling back from 3.5.3 to 3.5.1** — back up your settings. Version 3.5.1 restores the previous AmneziaWG HTTP probe cadence and latency chart rendering. Saved settings remain compatible.
 
