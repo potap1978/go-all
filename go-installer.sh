@@ -415,6 +415,69 @@ _goamnezia_installed() {
     grep -qE '"installed"[[:space:]]*:[[:space:]]*true' "$f" 2>/dev/null
 }
 
+# Half-installed goAmnezia pro (e.g. SIGTERM mid key-install before config.json got
+# "installed": true): .key-install.json reports state "installing" or "partial".
+_goamnezia_key_install_state() {
+    local cfg d f st="" sz
+    cfg=$(prod_config_file goamnezia) || return 1
+    d=$(dirname -- "$cfg")
+    [ -d "$d" ] && [ ! -L "$d" ] || return 1
+    f="$d/.key-install.json"
+    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        st=$(python3 -I - "$f" <<'PY' 2>/dev/null || true
+import json, os, stat, sys
+def nodup(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("dup")
+        d[k] = v
+    return d
+def badconst(_x):
+    raise ValueError("const")
+fd = -1
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    with os.fdopen(fd, "rb") as fh:
+        fd = -1
+        raw = fh.read(65537)
+    if len(raw) > 65536:
+        sys.exit(1)
+    o = json.loads(raw.decode("utf-8"), object_pairs_hook=nodup, parse_constant=badconst)
+except Exception:
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    sys.exit(1)
+if isinstance(o, dict) and o.get("state") in ("installing", "partial"):
+    print(o["state"])
+PY
+        )
+    else
+        # Best-effort fallback when python3 is absent (size-capped).
+        sz=$(head -c 65537 -- "$f" 2>/dev/null | wc -c | tr -d ' ')
+        case "$sz" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$sz" -le 65536 ] || return 1
+        st=$(sed -n -E '/"state"[[:space:]]*:[[:space:]]*"(installing|partial)"/{s/.*"state"[[:space:]]*:[[:space:]]*"(installing|partial)".*/\1/p;q;}' "$f" 2>/dev/null) || st=""
+    fi
+    case "$st" in
+        installing|partial) printf '%s' "$st"; return 0 ;;
+    esac
+    return 1
+}
+
+_prod_incomplete() {
+    [ -n "${GOINST_FAKE_INSTALLED+x}" ] && return 1
+    [ "$1" = goamnezia ] || return 1
+    ! prod_installed goamnezia || return 1
+    _goamnezia_key_install_state >/dev/null
+}
+
 # У goDNS config.json появляется уже при выборе языка; «стоит» — только
 # когда есть домен, отпечаток применённой конфигурации или версия.
 _godns_state_present() {
@@ -4175,7 +4238,7 @@ install_flow() {
 
 # Короткий статус для `--list`: там колонок нет, только версия или прочерк.
 status_line() {
-    local id="$1" v free
+    local id="$1" v free kst
     if prod_installed "$id"; then
         v=$(prod_version "$id")
         if free=$(prod_free_edition "$id"); then
@@ -4184,6 +4247,9 @@ status_line() {
             return 0
         fi
         printf "${GREEN}[%s%s]${NC}" "$(bi "установлен" "installed")" "${v:+ $v}"
+    elif [ -z "${GOINST_FAKE_INSTALLED+x}" ] && [ "$id" = goamnezia ] && kst=$(_goamnezia_key_install_state); then
+        v=$(prod_version "$id")
+        printf "${YELLOW}[%s: %s%s]${NC}" "$(bi "установка не завершена" "incomplete")" "$kst" "${v:+ $v}"
     else
         printf "${DIM}[—]${NC}"
     fi
@@ -4819,11 +4885,26 @@ USAGE
 
 valid_id() { local p; for p in "${PRODUCTS[@]}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
 
+_ik_pending_rollback() {
+    local d="${GOINST_DIR}/install-key" pend=""
+    [ -d "$d" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    pend=$(_ik_py pending "$d" 2>/dev/null) || return 1
+    [[ "$pend" =~ ^[0-9a-f]{16}$ ]] || return 1
+    printf '%s' "$pend"
+}
+
 list_products() {
-    local n
+    local n pend=""
     for n in "${PRODUCTS[@]}"; do
         printf "  %-16s %s\n" "$(prod_name "$n")" "$(status_line "$n")"
     done
+    pend=$(_ik_pending_rollback) || pend=""
+    if [ -n "$pend" ]; then
+        printf '\n' >&2
+        warn "$(bi "Обнаружена незавершённая установка по ключу (${pend})." "An interrupted key installation was found (${pend}).")"
+        say "$(bi "Откат:" "Rollback:") goinstall --install-key rollback --iid ${pend}"
+    fi
 }
 
 # Таблица версий: что стоит на сервере и что лежит в каждой ветке.
@@ -18197,9 +18278,20 @@ ik_env_reset() {
 }
 
 ik_cleanup() {
-    [ -n "$IK_LOCKED" ] && [ -n "$IK_LOCK" ] && rm -rf -- "$IK_LOCK" 2>/dev/null
+    [ -n "${IK_LOCKED:-}" ] && [ -n "${IK_LOCK:-}" ] && rm -rf -- "${IK_LOCK:-}" 2>/dev/null
     IK_LOCKED=""
-    case "$IK_WD" in */goinst-ik.*) rm -rf -- "$IK_WD" ;; esac
+    if [ -n "${IK_DIR:-}" ]; then
+        rm -f -- "$IK_DIR/journal.json.tmp.$$" "$IK_DIR/progress.json.tmp.$$" "$IK_DIR/done.json.tmp.$$" 2>/dev/null || true
+    fi
+    case "${IK_WD:-}" in */goinst-ik.*) rm -rf -- "$IK_WD" ;; esac
+}
+
+ik_sig() {
+    local sig="$1" rc="$2"
+    trap '' TERM INT HUP
+    [ -n "${IK_DIR:-}" ] && ik_log "signal $sig"
+    [ -n "${IK_UACT:-}" ] && ik_ulog "signal_$sig" "$rc"
+    exit "$rc"
 }
 
 # Без python3 разобрать ключ нечем: E_INTERNAL, JSON собран руками.
@@ -18613,17 +18705,18 @@ ik_rollback_product() {  # ik_rollback_product <id> <каталог устано
     IK_RBLEFT=()
     if [ -x "$bd/$id" ]; then
         cmd=("$bd/$id" --action=key-rollback --json)
-    elif [ -f "$jd/pending.$id" ]; then
-        # Откат продукта не подтверждён, а его команды уже нет (Н-28): «нечего
-        # откатывать» здесь неправда — key-rollback из его дерева в пакете,
-        # того же, что сверено при установке. Нет дерева — прежний left.
+    elif [ -f "$jd/pending.$id" ] || _prod_incomplete "$id"; then
+        # Откат продукта не подтверждён или установка оборвалась до создания
+        # команды (Н-28): «нечего откатывать» здесь неправда — key-rollback из
+        # его дерева в пакете, того же, что сверено при установке. Нет дерева —
+        # прежний left (если есть pending.<id>).
         for e in ${IK_JTREES[@]+"${IK_JTREES[@]}"}; do
             read -r t r h <<< "$e"
             [ "$t" = "$id" ] && [ -n "$IK_JPKG" ] && _ik_py treeok "$IK_JPKG/$id" "$id" "$h" && break
             t=""
         done
         if [ "${t:-}" != "$id" ]; then
-            mapfile -t IK_RBLEFT < "$jd/pending.$id"
+            [ -f "$jd/pending.$id" ] && mapfile -t IK_RBLEFT < "$jd/pending.$id"
             ik_log "rollback $id: no command, no package tree"
             return 1
         fi
@@ -18679,6 +18772,7 @@ ik_prod_left() {  # ik_prod_left <id> <id/proto/port>…
     [ -e "$(ik_reg_dir)/$id.json" ] && { ik_log "left $id registry"; left=0; }
     [ -e "$(ik_bindir)/$id" ] && { ik_log "left $id command"; left=0; }
     prod_installed "$id" && { ik_log "left $id installed"; left=0; }
+    _prod_incomplete "$id" && { ik_log "left $id incomplete"; left=0; }
     scan_listeners
     for e in "$@"; do
         [ "${e%%/*}" = "$id" ] || continue
@@ -18948,6 +19042,9 @@ ik_main() {
     IK_WD=$(mktemp -d "${TMPDIR:-/tmp}/goinst-ik.XXXXXX") || { ik_nopy "no temporary directory"; return 1; }
     chmod 700 "$IK_WD"
     trap 'ik_cleanup' EXIT
+    trap 'ik_sig SIGTERM 143' TERM
+    trap 'ik_sig SIGINT 130' INT
+    trap 'ik_sig SIGHUP 129' HUP
     ik_lock_path
     case "$act" in
         check)    [ -z "$rf$riid" ] || bad=1 ;;
@@ -19001,6 +19098,9 @@ ik_umain() {
     IK_WD=$(mktemp -d "${TMPDIR:-/tmp}/goinst-ik.XXXXXX") || { ik_unopy "no temporary directory"; return 1; }
     chmod 700 "$IK_WD"
     trap 'ik_cleanup' EXIT
+    trap 'ik_sig SIGTERM 143' TERM
+    trap 'ik_sig SIGINT 130' INT
+    trap 'ik_sig SIGHUP 129' HUP
     ik_lock_path
     [ -n "$js" ] || bad=1
     if [ "$act" = caps ]; then [ -z "$id" ] || bad=1
@@ -19029,14 +19129,18 @@ ik_ulog() {  # ik_ulog <код> <rc> — общий журнал режима к
 ik_caps() {
     local p d v m rc=0
     local -a toks=()
+    toks+=("b=$GOINST_DIR/install-key")
     while IFS= read -r d; do [ -n "$d" ] && toks+=("a=$d"); done < <(shield_if_addrs)
     for p in goamnezia govless; do
-        prod_installed "$p" || continue
-        prod_free_lite "$p" && continue
-        v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
-        m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
-        toks+=("p=$p|$v|$m")
-        while IFS= read -r d; do [ -n "$d" ] && toks+=("d=$d"); done < <(prod_local_dirs "$p")
+        if prod_installed "$p"; then
+            prod_free_lite "$p" && continue
+            v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
+            m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
+            toks+=("p=$p|$v|$m")
+            while IFS= read -r d; do [ -n "$d" ] && toks+=("d=$d"); done < <(prod_local_dirs "$p")
+        elif _prod_incomplete "$p"; then
+            toks+=("i=$p")
+        fi
     done
     _ik_py ucaps "$GOINST_VERSION" ${toks[@]+"${toks[@]}"} || rc=$?
     if [ "$rc" -eq 70 ]; then ik_unopy "python3 failed"; rc=1; fi
@@ -19076,7 +19180,7 @@ ik_user() {  # ik_user <user-add|user-del> <id>
 # ── машинный вывод К7.3 ─────────────────────────────────────────────────
 list_json() {
     local p inst v r m
-    local -a rows=()
+    local -a rows=("@base=$GOINST_DIR/install-key")
     for p in "${PRODUCTS[@]}"; do
         inst=0; v=""; r=""; m=""
         if prod_installed "$p"; then
@@ -19084,6 +19188,8 @@ list_json() {
             v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
             r=$(ik_tok "$(prod_installed_ref "$p" 2>/dev/null)")
             m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
+        elif _prod_incomplete "$p"; then
+            rows+=("@incomplete=$p")
         fi
         rows+=("$p|$inst|$v|$r|$m")
     done
@@ -19131,7 +19237,7 @@ ports_json() {
 # SHA-256 и адреса строго разбирает стандартная библиотека, а не grep.
 _ik_py() {
     ( umask 077; exec python3 -I - "$@" ) <<'IKPY'
-import sys, os, re, json, hashlib, base64, ipaddress, socket, signal, time
+import sys, os, re, json, hashlib, base64, ipaddress, socket, signal, stat, time
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
@@ -19593,39 +19699,82 @@ def load_parsed(wd):
 
 
 # ── состояние установок (п. 12–13) ──────────────────────────────────────
-def read_small_json(path, limit=65536):
+def read_small_json(path, limit=65536, nofollow=False):
+    fd = -1
     try:
-        with open(path, "rb") as f:
-            raw = f.read(limit + 1)
+        if nofollow:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                raw = f.read(limit + 1)
+        else:
+            with open(path, "rb") as f:
+                raw = f.read(limit + 1)
         if len(raw) > limit:
             return None
         o = strict_load(raw.decode("utf-8"))
         return o if isinstance(o, dict) else None
     except Exception:
         return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def find_pending_rollback(base):
+    """First <iid> in base with an unfinished install or failed rollback, or None."""
+    if os.path.islink(base) or not os.path.isdir(base):
+        return None
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for n in names:
+        if not re.match(r"\A[0-9a-f]{16}\Z", n):
+            continue
+        nd = os.path.join(base, n)
+        if os.path.islink(nd) or not os.path.isdir(nd):
+            continue
+        dp = os.path.join(nd, "done.json")
+        d = read_small_json(dp, nofollow=True)
+        if d is not None:
+            if d.get("status") == "failed" and d.get("rolled_back") is False:
+                return n
+        else:
+            jp = os.path.join(nd, "journal.json")
+            try:
+                if stat.S_ISREG(os.lstat(jp).st_mode):
+                    return n
+            except OSError:
+                pass
+    return None
+
+
+def cmd_pending(base):
+    n = find_pending_rollback(base)
+    if n is not None:
+        say(n)
+    return 0
 
 
 def cmd_state(base, iid, keysha):
     """replay | conflict | fresh, и pending <iid> — незавершённый откат где угодно."""
     verdict = "fresh"
-    d = read_small_json(os.path.join(base, iid, "done.json"))
+    d = read_small_json(os.path.join(base, iid, "done.json"), nofollow=True)
     if d is not None:
         if d.get("key_sha256") != keysha:
             verdict = "conflict"
         elif d.get("status") == "ok":
             verdict = "replay"
     say("state", verdict)
-    try:
-        names = sorted(os.listdir(base))
-    except OSError:
-        names = []
-    for n in names:
-        if not re.match(r"\A[0-9a-f]{16}\Z", n):
-            continue
-        d = read_small_json(os.path.join(base, n, "done.json"))
-        if d is not None and d.get("status") == "failed" and d.get("rolled_back") is False:
-            say("pending", n)
-            break
+    pend = find_pending_rollback(base)
+    if pend is not None:
+        say("pending", pend)
     return 0
 
 
@@ -20425,11 +20574,25 @@ def cmd_emit(wd, version, code, changed, rolled, replayed, rfile, *detail):
 
 # ── машинный вывод К7.3 ─────────────────────────────────────────────────
 def cmd_listjson(*rows):
-    out = []
+    out, base, inc = [], None, []
     for r in rows:
+        if r.startswith("@base="):
+            base = r[6:]
+            continue
+        if r.startswith("@incomplete="):
+            pid = r[12:]
+            if pid and pid not in inc:
+                inc.append(pid)
+            continue
         pid, inst, ver, ref, mode = r.split("|")
         out.append({"id": pid, "installed": inst == "1", "version": ver or None, "ref": ref or None, "mode": mode or None})
-    sys.stdout.write(jdump({"contract": 1, "products": out}) + "\n")
+    res = {"contract": 1, "products": out}
+    pend = find_pending_rollback(base) if base else None
+    if pend is not None:
+        res["pending_rollback"] = pend
+    if inc:
+        res["incomplete"] = inc
+    sys.stdout.write(jdump(res) + "\n")
     return 0
 
 
@@ -20504,11 +20667,18 @@ def pub_addrs(lst):
 
 
 def cmd_ucaps(version, *toks):
-    addrs, prods, dirs, cur = [], {}, {}, None
+    addrs, prods, dirs, cur, base, inc = [], {}, {}, None, None, []
     for t in toks:
         k, _, v = t.partition("=")
         if k == "a":
             addrs.append(v)
+        elif k == "b":
+            base = v
+            cur = None
+        elif k == "i":
+            if v in ("goamnezia", "govless") and v not in inc:
+                inc.append(v)
+            cur = None
         elif k == "p":
             cur, ver, mode = v.split("|")
             prods[cur] = {"version": ver or None, "mode": mode or None}
@@ -20517,7 +20687,13 @@ def cmd_ucaps(version, *toks):
             dirs[cur].append(v)
     for pid in prods:
         prods[pid]["caps"] = caps_of(pid, dirs[pid])
-    sys.stdout.write(jdump({"ok": True, "goinstaller": version, "addrs": pub_addrs(addrs), "products": prods}) + "\n")
+    res = {"ok": True, "goinstaller": version, "addrs": pub_addrs(addrs), "products": prods}
+    pend = find_pending_rollback(base) if base else None
+    if pend is not None:
+        res["pending_rollback"] = pend
+    if inc:
+        res["incomplete"] = inc
+    sys.stdout.write(jdump(res) + "\n")
     return 0
 
 
@@ -20546,7 +20722,7 @@ def cmd_uout(path, codefile):
 
 def main(argv):
     cmd, a = argv[0], argv[1:]
-    fn = {"parse": cmd_parse, "state": cmd_state, "pkg": lambda wd, pd, arch, *sf: cmd_pkg(wd, pd, arch, sf),
+    fn = {"parse": cmd_parse, "state": cmd_state, "pending": cmd_pending, "pkg": lambda wd, pd, arch, *sf: cmd_pkg(wd, pd, arch, sf),
           "dns": cmd_dns, "reg": cmd_reg, "task": cmd_task, "prodres": cmd_prodres, "rbres": cmd_rbres, "pports": cmd_pports, "rbagain": cmd_rbagain, "wleft": cmd_wleft,
           "prodwleft": cmd_prodwleft, "leftdetail": cmd_leftdetail, "pstep": cmd_pstep,
           "treesha": cmd_treesha, "treeok": cmd_treeok,
