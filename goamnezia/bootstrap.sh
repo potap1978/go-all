@@ -468,19 +468,22 @@ if [ "$LOADER_SELF" = "1" ]; then
     echo -e "  ${DIM}• $(bs loader_self)${NC}"
 fi
 
-for cmd in curl jq tar; do
-    if ! command -v "$cmd" &>/dev/null; then
-        # Сухой прогон пакетов не ставит: apt-get update/install на машине разработчика или в CI меняет чужую
-        # систему, а root у сухого прогона нет по договору (см. DRY выше). Печатаем, что сделали бы, и идём
-        # дальше — самому загрузчику из трёх нужны только curl и tar (находка L2-03).
-        if [ "$DRY" = "1" ]; then
-            echo -e "  ${DIM}DRY: apt-get install -y ${cmd} — $(bs dry_no_apt)${NC}"
-            continue
+# In GOAMNEZIA_BS_LAYOUT_ONLY=1 (key-install), keyinstall.sh installs all apt deps in one batch right after layout.
+if [ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" != "1" ]; then
+    for cmd in curl jq tar; do
+        if ! command -v "$cmd" &>/dev/null; then
+            # Сухой прогон пакетов не ставит: apt-get update/install на машине разработчика или в CI меняет чужую
+            # систему, а root у сухого прогона нет по договору (см. DRY выше). Печатаем, что сделали бы, и идём
+            # дальше — самому загрузчику из трёх нужны только curl и tar (находка L2-03).
+            if [ "$DRY" = "1" ]; then
+                echo -e "  ${DIM}DRY: apt-get install -y ${cmd} — $(bs dry_no_apt)${NC}"
+                continue
+            fi
+            echo -e "  ${CYAN}↻${NC} $(bs installing) $cmd..."
+            apt-get update -qq && apt-get install -y -qq "$cmd" >/dev/null 2>&1
         fi
-        echo -e "  ${CYAN}↻${NC} $(bs installing) $cmd..."
-        apt-get update -qq && apt-get install -y -qq "$cmd" >/dev/null 2>&1
-    fi
-done
+    done
+fi
 
 download_file() {
     local remote_path="$1"
@@ -1073,7 +1076,7 @@ fi
 # ── Новая версия запускается? ────────────────────────────────────────────────
 # Зависимости нового кода — ДО компиляции Python и раскладки: старый интерпретатор не должен
 # объявить исправный выпуск «битым». В dry-run пакеты машины не меняем.
-if [ "$DRY" != 1 ]; then
+if [ "$DRY" != 1 ] && [ "${GOAMNEZIA_BS_LAYOUT_ONLY:-0}" != "1" ]; then
     if ! ( LIB_DIR="$STAGE/lib"
         # shellcheck source=/dev/null
         source "$LIB_DIR/deps.sh"

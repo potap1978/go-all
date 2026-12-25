@@ -30,7 +30,7 @@ V3_KEYS = ["HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "R
 I_KEYS = ["I1", "I2", "I3", "I4", "I5"]
 # Универсальный I1 (KEENETIC-I1): только тег <b>, как у lib/awgkeys.py default_i1().
 DEFAULT_I1 = "<b 0x1a2b858000010001000000000000>"
-QUIC_I1 = "<b 0xc30000000108><r 16>"
+QUIC_I1 = "<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>"
 
 # ── X25519 ────────────────────────────────────────────────────────────────────
 P = 2 ** 255 - 19

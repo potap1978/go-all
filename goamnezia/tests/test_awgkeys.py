@@ -328,11 +328,23 @@ class TestGenParams(unittest.TestCase):
         self.assertEqual(awg.gen_params("3.1", "router")["I1"], "")
 
     def test_quic_i1_is_well_formed_1200_bytes(self):
+        self.assertEqual(awg.QUIC_I1, "<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>")
+        self.assertEqual(awg.LEGACY_QUIC_I1, "<b 0xc30000000108><r 8><b 0x0000449e><r 1182>")
         self.assertIsNone(awg._check_ipacket(awg.QUIC_I1))
-        total = 0
-        for m in re.finditer(r"<([a-z]+) ([^<>]+)>", awg.QUIC_I1):
-            total += (len(m.group(2)) - 2) // 2 if m.group(1) == "b" else int(m.group(2))
-        self.assertEqual(total, 1200)
+        tags = [(m.group(1), m.group(2)) for m in re.finditer(r"<([a-z]+) ([^<>]+)>", awg.QUIC_I1)]
+        self.assertEqual(tags, [("b", "0xc30000000108"), ("r", "8"), ("b", "0x0000449e"), ("r", "1000"), ("r", "182")])
+        sizes = [(len(arg) - 2) // 2 if name == "b" else int(arg) for name, arg in tags]
+        self.assertEqual(sizes, [6, 8, 4, 1000, 182])
+        self.assertEqual(sum(sizes), 1200)
+        # QUIC v1 Initial: 0xc3, version 1, DCID len 8 + 8 random bytes, SCID 0, token 0, varint 0x449e = 1182 payload.
+        hdr1 = bytes.fromhex(tags[0][1][2:])
+        hdr2 = bytes.fromhex(tags[2][1][2:])
+        self.assertEqual((hdr1[0], hdr1[1:5], hdr1[5]), (0xc3, b"\x00\x00\x00\x01", 8))
+        varint_len = ((hdr2[2] & 0x3f) << 8) | hdr2[3]
+        self.assertEqual((hdr2[0], hdr2[1], varint_len), (0, 0, 1000 + 182))
+        for name, arg in tags:
+            if name in ("r", "rc", "rd"):
+                self.assertLessEqual(int(arg), awg.IPACKET_RAND_MAX)
 
     def test_default_i1_universal(self):
         """KEENETIC-I1: I1 по умолчанию 1.5, 2.0 и 3.1 — только тег <b> (Keenetic 5.1.x не принимает I1, который
@@ -358,22 +370,32 @@ class TestGenParams(unittest.TestCase):
         self.assertEqual(len(bytes.fromhex(awg.default_i1()[5:-1])), 44)
 
     def test_i1_universal_migration(self):
-        """KEENETIC-I1, миграция и подхват: новый I1 — только если I1 ровно прежнее умолчание (после normalize_params);
-        свой I1 человека, пустой и уже универсальный — None; I2–I5 на решение не влияют."""
+        """KEENETIC-I1, миграция и подхват: новый I1 — только если I1 ровно прежнее умолчание (LEGACY_DEFAULT_I1) или
+        прежний пресет quic (LEGACY_QUIC_I1 с <r 1182>) после normalize_params; свой I1 человека, пустой, уже
+        универсальный и новый QUIC_I1 — None; I2–I5 на решение не влияют."""
         legacy = {"I1": awg.LEGACY_DEFAULT_I1, "I2": "<b 0x01><r 4>"}
         new = awg.i1_universal(legacy)
         self.assertRegex(new, awg.DEFAULT_I1_RE)
         self.assertEqual(legacy["I2"], "<b 0x01><r 4>")          # набор не меняется на месте
         self.assertRegex(awg.i1_universal({"I1": "  " + awg.LEGACY_DEFAULT_I1 + "\n"}), awg.DEFAULT_I1_RE)
+        legacy_quic = {"I1": awg.LEGACY_QUIC_I1, "I2": "<b 0x01><r 4>"}
+        self.assertEqual(awg.i1_universal(legacy_quic), awg.QUIC_I1)
+        self.assertEqual(awg.i1_universal({"I1": "  " + awg.LEGACY_QUIC_I1 + "\n"}), awg.QUIC_I1)
         for own in ("", None, I1_SAMPLE, "<r 2><b 0x0102>", awg.LEGACY_DEFAULT_I1.upper(),
-                    awg.LEGACY_DEFAULT_I1 + "<r 4>", awg.QUIC_I1):
+                    awg.LEGACY_DEFAULT_I1 + "<r 4>", awg.LEGACY_QUIC_I1.upper(),
+                    awg.LEGACY_QUIC_I1 + "<r 4>", "<b 0x01><r 1182>", awg.QUIC_I1):
             self.assertIsNone(awg.i1_universal({"I1": own}), own)
         self.assertIsNone(awg.i1_universal({}))
         self.assertIsNone(awg.i1_universal({"I1": new}))        # повтор после замены — ничего
+        self.assertIsNone(awg.i1_universal({"I1": awg.QUIC_I1}))
         # CLI: stdin — JSON params; есть замена — строка I1, нет — пусто; код 0 в обоих случаях.
         code, out, err = cli("i1-universal", stdin=json.dumps(legacy))
         self.assertEqual(code, 0, err)
         self.assertRegex(out.strip(), awg.DEFAULT_I1_RE)
+        code, out, err = cli("i1-universal", stdin=json.dumps(legacy_quic))
+        self.assertEqual((code, out.strip()), (0, awg.QUIC_I1), err)
+        code, out, err = cli("i1-universal", stdin=json.dumps({"I1": awg.QUIC_I1}))
+        self.assertEqual((code, out), (0, ""), err)
         code, out, err = cli("i1-universal", stdin=json.dumps({"I1": I1_SAMPLE}))
         self.assertEqual((code, out), (0, ""), err)
         code, out, _ = cli("i1-universal", stdin="[]")
@@ -1358,8 +1380,8 @@ class TestKmodStageA(unittest.TestCase):
     поэтому правила зависят не от движка сервера, а от того, кто пишет: write — мы (только общие теги), adopt — подхват
     уже работающих конфигов (теги любой реализации, тег не всех — предупреждение)."""
 
-    def problem(self, value, mode="write"):
-        p = awg._ipacket_problem(value, mode)
+    def problem(self, value, mode="write", line=None):
+        p = awg._ipacket_problem(value, mode, line)
         return p[0] if p else None
 
     def test_dangerous_ipackets_rejected_in_both_modes(self):
@@ -1388,9 +1410,9 @@ class TestKmodStageA(unittest.TestCase):
         for v, tag in (("<b 0x01><d><r 5>", "d"), ("<b 0x01><ds><r 5>", "ds"), ("<b 0x01><dz 2><r 5>", "dz")):
             self.assertEqual(self.problem(v), "program_only", v)
             self.assertIsNone(self.problem(v, "adopt"), v)
-            self.assertEqual(awg.ipacket_warnings({"I2": v}), [("I2", "program_only", tag)], v)
+            self.assertEqual(awg.ipacket_warnings({"I2": v}), [("I2", "program_only", tag, "")], v)
         self.assertEqual(awg.ipacket_warnings({"I1": "<b 0x01><c><r 5><c>", "I3": "<b 0x02><r 4>"}),
-                         [("I1", "kernel_only", "c")])
+                         [("I1", "kernel_only", "c", "")])
         self.assertEqual(self.problem("<dz -2>", "adopt"), "size")
         self.assertEqual(self.problem("<d 5>", "adopt"), "noarg")
         self.assertEqual(self.problem("<c 5>", "adopt"), "noarg")
@@ -1407,14 +1429,14 @@ class TestKmodStageA(unittest.TestCase):
             self.assertIn("I2: <c> is understood only by the kernel module", err, engine)
 
     def test_write_needs_b_first_adopt_warns(self):
-        """KEENETIC-I1: KeeneticOS 5.1.x не принимает ключ, если I начинается не с <b> («invalid I1 value»). Мы пишем
-        только пакеты с <b 0x…> в начале — в каждом из I1–I5; подхват — предупреждение, без отказа."""
+        """KEENETIC-I1: на линиях 1.5 и 2.0 KeeneticOS 5.1.x не принимает ключ, если I начинается не с <b>
+        («invalid I1 value»). Мы пишем только пакеты с <b 0x…> в начале — в каждом из I1–I5; подхват — предупреждение."""
         bad = "<r 2><b 0x0102>"
         for k in awg.I_KEYS:
             params = dict(sample_params("2.0"), **{k: bad})
             self.assertEqual(awg.ipacket_problems(params), [(k, "b_first", "r", "")], k)
             self.assertEqual(awg.ipacket_problems(params, "adopt"), [], k)
-            self.assertEqual(awg.ipacket_warnings(params), [(k, "b_first", "r")], k)
+            self.assertEqual(awg.ipacket_warnings(params), [(k, "b_first", "r", "")], k)
             errs = awg.validate_params("2.0", params)
             self.assertIn("%s: the packet must start with <b 0x…>: KeeneticOS 5.1 rejects a packet that starts with <r>"
                           % k, errs)
@@ -1423,7 +1445,7 @@ class TestKmodStageA(unittest.TestCase):
             self.assertEqual((code, out.splitlines()), (2, ["%s\tb_first\tr\t-" % k]), k)
             code, out, _ = cli("ipackets", "--mode", "adopt", stdin=json.dumps(params))
             self.assertEqual((code, out.splitlines()), (0, ["%s\tb_first\tr\t-" % k]), k)
-        # Прежнее умолчание приложения Amnezia — тоже отказ при записи и предупреждение при подхвате.
+        # Прежнее умолчание приложения Amnezia — тоже отказ при записи на 1.5/2.0 и предупреждение при подхвате.
         self.assertEqual(self.problem(awg.LEGACY_DEFAULT_I1), "b_first")
         self.assertIsNone(self.problem(awg.LEGACY_DEFAULT_I1, "adopt"))
         # Любой первый тег, кроме <b>; <r 2> в конце — можно (форум Keenetic, тема 29439).
@@ -1435,7 +1457,83 @@ class TestKmodStageA(unittest.TestCase):
         self.assertEqual(self.problem("<r 2><x 1>"), "unknown")
         self.assertEqual(self.problem("<r -2><b 0x01>"), "size")
         self.assertEqual(self.problem("<c><b 0x01>"), "kernel_only")
-        self.assertEqual(awg.ipacket_warnings({"I1": "<c><b 0x01>"}), [("I1", "kernel_only", "c"), ("I1", "b_first", "c")])
+        self.assertEqual(awg.ipacket_warnings({"I1": "<c><b 0x01>"}),
+                         [("I1", "kernel_only", "c", ""), ("I1", "b_first", "c", "")])
+
+    def test_ipacket_rand_max_1000(self):
+        """Спецификация AmneziaWG CPS и KeeneticOS (5.1 и 5.2 с AWG 3.1) ограничивают <r>, <rc>, <rd> 1000 байтами на
+        один тег. В write — отказ rand_max с тегом и числом; в adopt — предупреждение, без отказа."""
+        self.assertEqual(awg.IPACKET_RAND_MAX, 1000)
+        for tag in ("r", "rc", "rd"):
+            ok_pkt = "<b 0x01><%s 1000><%s 279>" % (tag, tag)
+            self.assertIsNone(self.problem(ok_pkt, "write"))
+            self.assertEqual(awg.ipacket_warnings({"I1": ok_pkt}), [])
+            bad_pkt = "<b 0x01><%s 1001>" % tag
+            for line in (None, "1.5", "2.0", "3.1"):
+                self.assertEqual(awg._ipacket_problem(bad_pkt, "write", line)[:3], ("rand_max", tag, "1001"), (tag, line))
+                self.assertIsNone(self.problem(bad_pkt, "adopt", line), (tag, line))
+            self.assertEqual(awg.ipacket_warnings({"I2": bad_pkt}, line="3.1"), [("I2", "rand_max", tag, "1001")])
+            p = dict(sample_params("3.1"), I2=bad_pkt)
+            self.assertTrue(any("I2: <%s 1001> exceeds 1000 bytes" % tag in e for e in awg.validate_params("3.1", p)))
+            self.assertEqual(awg.validate_params("3.1", p, "adopt"), [])
+            code, out, _ = cli("ipackets", "--line", "3.1", stdin=json.dumps({"I2": bad_pkt}))
+            self.assertEqual((code, out.splitlines()), (2, ["I2\trand_max\t%s\t1001" % tag]))
+            code, out, _ = cli("ipackets", "--mode", "adopt", "--line", "3.1", stdin=json.dumps({"I2": bad_pkt}))
+            self.assertEqual((code, out.splitlines()), (0, ["I2\trand_max\t%s\t1001" % tag]))
+        # Прежний QUIC_I1 (<r 1182>) отвергается в write и даёт предупреждение в adopt.
+        self.assertEqual(awg._ipacket_problem(awg.LEGACY_QUIC_I1, "write")[:3], ("rand_max", "r", "1182"))
+        self.assertEqual(awg.ipacket_warnings({"I1": awg.LEGACY_QUIC_I1}), [("I1", "rand_max", "r", "1182")])
+        # Тег <b> не случайный — hex-тело > 1000 байт (≤ 1280) допустимо.
+        big_b = "<b 0x" + ("ab" * 1200) + ">"
+        self.assertIsNone(self.problem(big_b, "write"))
+        # Превышение общего лимита 1280 байт остаётся too_big в обоих режимах.
+        for mode in awg.IPACKET_MODES:
+            self.assertEqual(self.problem("<r 1281>", mode, "3.1"), "too_big", mode)
+
+    def test_b_first_skipped_on_line_3_1(self):
+        """AWG 3.1 работает только с KeeneticOS 5.2+, где ошибка первого тега исправлена: на 3.1 валидные CPS-пакеты
+        с <r>/<t>/<rc>/<rd> в начале проходят в write и не дают предупреждения b_first в adopt; на 1.5 и 2.0 правило
+        остаётся и в write, и в adopt."""
+        for pkt, tag in (("<r 2><b 0x0102>", "r"), ("<t><b 0x01>", "t"), ("<rc 8><rd 4>", "rc"),
+                         ("<rd 16><r 10>", "rd"), (awg.LEGACY_DEFAULT_I1, "r")):
+            self.assertIsNone(self.problem(pkt, "write", "3.1"), pkt)
+            self.assertIsNone(self.problem(pkt, "adopt", "3.1"), pkt)
+            p31 = dict(sample_params("3.1"), I1=pkt)
+            self.assertEqual(awg.validate_params("3.1", p31, "write"), [], pkt)
+            self.assertEqual(awg.ipacket_problems(p31, "write"), [], pkt)
+            self.assertEqual(awg.ipacket_warnings(p31), [], pkt)
+            for line in ("1.5", "2.0"):
+                pl = dict(sample_params(line), I1=pkt)
+                self.assertEqual(awg.ipacket_problems(pl, "write"), [("I1", "b_first", tag, "")])
+                self.assertEqual(awg.ipacket_warnings(pl), [("I1", "b_first", tag, "")])
+        # На 3.1 kernel_only и rand_max по-прежнему ловятся, но без ложного b_first; на 1.5/2.0 у пакета без ведущего
+        # <b> (<r 1100>) первым в write возвращается b_first, чтобы не заставлять чинить в два захода.
+        self.assertEqual(awg.ipacket_warnings({"I1": "<c><b 0x01>"}, line="3.1"), [("I1", "kernel_only", "c", "")])
+        self.assertEqual(awg.ipacket_problems({"I1": "<r 1001>"}, "write", line="3.1"), [("I1", "rand_max", "r", "1001")])
+        self.assertEqual(awg.ipacket_warnings({"I1": "<r 1001>"}, line="3.1"), [("I1", "rand_max", "r", "1001")])
+        for line in (None, "1.5", "2.0"):
+            self.assertEqual(awg._ipacket_problem("<r 1100>", "write", line)[:3], ("b_first", "r", ""), line)
+        self.assertEqual(awg._ipacket_problem("<r 1100>", "write", "3.1")[:3], ("rand_max", "r", "1100"))
+        self.assertEqual(awg.ipacket_warnings({"I1": "<r 1100>"}, line="2.0"),
+                         [("I1", "b_first", "r", ""), ("I1", "rand_max", "r", "1100")])
+        # CLI ipackets: явный --line на частичном объекте {I1: ...} и автоопределение detect_line по JSON и .conf.
+        partial_i1 = json.dumps({"I1": "<r 4><b 0x0102>"})
+        self.assertEqual(cli("ipackets", "--line", "3.1", stdin=partial_i1)[:2], (0, ""))
+        self.assertEqual(cli("ipackets", "--mode", "adopt", "--line", "3.1", stdin=partial_i1)[:2], (0, ""))
+        self.assertEqual(cli("ipackets", "--line", "2.0", stdin=partial_i1)[:2], (2, "I1\tb_first\tr\t-\n"))
+        self.assertEqual(cli("ipackets", "--line", "1.5", stdin=partial_i1)[:2], (2, "I1\tb_first\tr\t-\n"))
+        # Без --line: detect_line отличает полный JSON / .conf 3.1 от 2.0.
+        p31_full = dict(sample_params("3.1"), I1="<r 4><b 0x0102>")
+        p20_full = dict(sample_params("2.0"), I1="<r 4><b 0x0102>")
+        self.assertEqual(cli("ipackets", stdin=json.dumps(p31_full))[:2], (0, ""))
+        self.assertEqual(cli("ipackets", "--mode", "adopt", stdin=json.dumps(p31_full))[:2], (0, ""))
+        self.assertEqual(cli("ipackets", stdin=json.dumps(p20_full))[:2], (2, "I1\tb_first\tr\t-\n"))
+        conf31 = awg.render_server_conf("3.1", {"params": p31_full, "server": {"privkey": awg.genkey(), "subnet": "10.8.3.0/24", "port": 40001}, "peers": []})
+        conf20 = awg.render_server_conf("2.0", {"params": p20_full, "server": {"privkey": awg.genkey(), "subnet": "10.8.2.0/24", "port": 40000}, "peers": []})
+        self.assertEqual(cli("ipackets", stdin=conf31)[:2], (0, ""))
+        self.assertEqual(cli("ipackets", "--mode", "adopt", stdin=conf31)[:2], (0, ""))
+        self.assertEqual(cli("ipackets", stdin=conf20)[:2], (2, "I1\tb_first\tr\t-\n"))
+        self.assertEqual(cli("ipackets", "--mode", "adopt", stdin=conf20)[:2], (0, "I1\tb_first\tr\t-\n"))
 
     def test_size_counts_every_tag(self):
         self.assertIsNone(self.problem("<b 0x01><rc 1000><rd 279>"))

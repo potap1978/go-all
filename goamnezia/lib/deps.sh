@@ -544,11 +544,42 @@ deps_missing_list() {
     return 0
 }
 
+# The key installer returns a fixed reason only. APT output may contain credentials.
+_deps_classify_err() {
+    local err="${1:-}"
+    GA_DEPS_FAIL_KIND=""
+    GA_DEPS_QR_UNAVAILABLE=""
+    [ -s "$err" ] || return 0
+    if grep -Eqi 'No space left on device|not enough free space' "$err"; then
+        GA_DEPS_FAIL_KIND=space
+    elif grep -Eqi 'Could not get lock /var/lib/|Unable to acquire the dpkg frontend lock|Unable to lock (directory /var/lib/|the administration directory)' "$err"; then
+        GA_DEPS_FAIL_KIND=lock
+    elif grep -Eqi 'Temporary failure resolving|Could not resolve ' "$err"; then
+        GA_DEPS_FAIL_KIND=dns
+    fi
+    return 0
+}
+
+# Remaining DPkg::Lock::Timeout in seconds, clamped to [0, 30] so a hijacked lock fails promptly.
+_deps_apt_step_tmo() {
+    local deadline="${1:-0}" now rem
+    now=$(date +%s 2>/dev/null || echo 0)
+    rem=$((deadline - now))
+    [ "$rem" -lt 0 ] && rem=0
+    [ "$rem" -gt 30 ] && rem=30
+    printf '%s' "$rem"
+}
+
 # deps_install_missing [--yes] [профиль…] — доустановка недостающих apt-пакетов.
 #   0 — ставить нечего / поставили / сухой прогон;
 #   1 — установка не удалась либо критичное осталось.
 deps_install_missing() {
     local yes=0 profiles=() a pkgs="" err=""
+    local lock_wait="${GA_APT_LOCK_WAIT:-120}" lock_deadline step_tmo
+    [[ "$lock_wait" =~ ^[0-9]{1,4}$ ]] || lock_wait=120
+    lock_wait=$((10#$lock_wait))
+    GA_DEPS_FAIL_KIND=""
+    GA_DEPS_QR_UNAVAILABLE=""
 
     while [ $# -gt 0 ]; do
         a="${1:-}"
@@ -601,8 +632,14 @@ deps_install_missing() {
     fi
 
     log_step "$(tf deps_installing "$pkgs")"
-    # Ждём чужой apt/dpkg-лок, если common.sh загружен (unattended-upgrades)
-    if type apt_lock_wait >/dev/null 2>&1; then apt_lock_wait 120 >/dev/null 2>&1 || true; fi
+    lock_deadline=$(( $(date +%s 2>/dev/null || echo 0) + lock_wait ))
+    # Fail fast with GA_DEPS_FAIL_KIND=lock instead of stacking multiple DPkg::Lock::Timeout waits.
+    if type apt_lock_wait >/dev/null 2>&1; then
+        if ! apt_lock_wait "$lock_wait" >/dev/null; then
+            GA_DEPS_FAIL_KIND=lock
+            return 1
+        fi
+    fi
 
     # Запасное значение — /dev/null, и удалять его НЕЛЬЗЯ: на devtmpfs файл сам
     # не вернётся, а без него от root встаёт половина системы. Отсюда правило
@@ -619,23 +656,57 @@ deps_install_missing() {
     local dpkg_opts="-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
     # Нужный пакет может быть уже установлен, но стар: свежий индекс нужен ДО первого install.
     log_dim "$(t deps_update_index)"
-    if ! DEBIAN_FRONTEND=noninteractive apt-get update -qq -o DPkg::Lock::Timeout=120 >"$err" 2>&1 </dev/null; then
-        log_warning "$(t deps_update_index_failed)"
-    fi
-    # shellcheck disable=SC2086
-    if ! DEBIAN_FRONTEND=noninteractive apt-get install --no-remove -y -qq -o DPkg::Lock::Timeout=120 $dpkg_opts $pkgs \
-            >"$err" 2>&1 </dev/null; then
-        log_dim "$(t deps_install_retry)"
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq -o DPkg::Lock::Timeout=120 >/dev/null 2>&1 </dev/null || true
-        # shellcheck disable=SC2086
-        if ! DEBIAN_FRONTEND=noninteractive apt-get install --no-remove -y -qq -o DPkg::Lock::Timeout=120 $dpkg_opts $pkgs \
-                >"$err" 2>&1 </dev/null; then
+    step_tmo=$(_deps_apt_step_tmo "$lock_deadline")
+    if ! LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get update -qq -o "DPkg::Lock::Timeout=$step_tmo" >"$err" 2>&1 </dev/null; then
+        _deps_classify_err "$err"
+        if [ "$GA_DEPS_FAIL_KIND" = lock ] || [ "$GA_DEPS_FAIL_KIND" = space ]; then
             log_error "$(tf deps_install_failed "$pkgs")"
             [ -s "$err" ] && tail -n 5 "$err" | sed 's/^/    /' >&2
             [ "$err" = /dev/null ] || rm -f "$err"
             return 1
         fi
+        GA_DEPS_FAIL_KIND=""
+        GA_DEPS_QR_UNAVAILABLE=""
+        log_warning "$(t deps_update_index_failed)"
     fi
+    step_tmo=$(_deps_apt_step_tmo "$lock_deadline")
+    # shellcheck disable=SC2086
+    if ! LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install --no-remove -y -qq -o "DPkg::Lock::Timeout=$step_tmo" $dpkg_opts $pkgs \
+            >"$err" 2>&1 </dev/null; then
+        _deps_classify_err "$err"
+        if [ "$GA_DEPS_FAIL_KIND" = lock ] || [ "$GA_DEPS_FAIL_KIND" = space ]; then
+            log_error "$(tf deps_install_failed "$pkgs")"
+            [ -s "$err" ] && tail -n 5 "$err" | sed 's/^/    /' >&2
+            [ "$err" = /dev/null ] || rm -f "$err"
+            return 1
+        fi
+        # Optional qrencode may be absent on minimal mirrors; let _gk_deps retry once without qr.
+        if [ -z "$GA_DEPS_FAIL_KIND" ] && [ -s "$err" ] \
+           && grep -Eqi "Unable to locate package qrencode|Package 'qrencode' has no installation candidate" "$err"; then
+            GA_DEPS_QR_UNAVAILABLE=1
+            [ "$err" = /dev/null ] || rm -f "$err"
+            return 1
+        fi
+        log_dim "$(t deps_install_retry)"
+        step_tmo=$(_deps_apt_step_tmo "$lock_deadline")
+        LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get update -qq -o "DPkg::Lock::Timeout=$step_tmo" >/dev/null 2>&1 </dev/null || true
+        step_tmo=$(_deps_apt_step_tmo "$lock_deadline")
+        # shellcheck disable=SC2086
+        if ! LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install --no-remove -y -qq -o "DPkg::Lock::Timeout=$step_tmo" $dpkg_opts $pkgs \
+                >"$err" 2>&1 </dev/null; then
+            log_error "$(tf deps_install_failed "$pkgs")"
+            _deps_classify_err "$err"
+            if [ -z "$GA_DEPS_FAIL_KIND" ] && [ -s "$err" ] \
+               && grep -Eqi "Unable to locate package qrencode|Package 'qrencode' has no installation candidate" "$err"; then
+                GA_DEPS_QR_UNAVAILABLE=1
+            fi
+            [ -s "$err" ] && tail -n 5 "$err" | sed 's/^/    /' >&2
+            [ "$err" = /dev/null ] || rm -f "$err"
+            return 1
+        fi
+    fi
+    GA_DEPS_FAIL_KIND=""
+    GA_DEPS_QR_UNAVAILABLE=""
     [ "$err" = /dev/null ] || rm -f "$err"
     hash -r
     log_success "$(t deps_installed_ok)"

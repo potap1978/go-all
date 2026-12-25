@@ -1058,6 +1058,77 @@ check "мост: тот же отказ (status error), ни отвергнут�
     '[ "$(jget .status)" = error ] && [ "$(param awg3 HeaderProtectionKey)" = "$_n3_k2" ] && GA_ERR_MSG= _n3_clean "$_n3_bad" "$_n3_k2"' \
     "status=$(jget .status) code=$(jget .code) $(_n3_where "$_n3_bad" "$_n3_k2")"
 
+section "14: QUIC_I1 (<r 1000><r 182>), предел 1000 байт на тег <r>/<rc>/<rd> и b_first на 1.5/2.0 против 3.1"
+I1_QUIC_LEG='<b 0xc30000000108><r 8><b 0x0000449e><r 1182>'
+I1_QUIC_NEW='<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>'
+# а) Предел 1000 байт на один случайный тег (<r>, <rc>, <rd>): отказ словами (ru и en) и в set-param, и в param-check.
+for _rm in "awg2|I1|<b 0x01><r 1182>|<r 1182>|1000 байт|<r 1000><r 182>" \
+           "awg3|I2|<b 0x01><rc 1050>|<rc 1050>|1000 байт|<rc 1000><rc 50>" \
+           "awg3|I3|<rd 1001>|<rd 1001>|1000 байт|<rd 1000><rd 1>"; do
+    IFS='|' read -r _p _k _v _t1 _t2 _t3 <<<"$_rm"
+    refused "$_p" "$_k" "$_v" "$_t1" "$_t2" "$_t3"
+    run amnezia_profile_param_check "$_p" "$_k" "$_v"
+    check "param-check $_p $_k = $_v — тот же отказ rand_max (rc 2)" \
+        '[ "$rc" = 2 ] && [ "$GA_ERR_CODE" = params_invalid ] && grep -qF -- "$_t3" <<<"$GA_ERR_MSG"' "rc=$rc $GA_ERR_MSG"
+done
+load_language en >/dev/null 2>&1
+refused awg2 I1 "$I1_QUIC_LEG" "<r 1182>" "at most 1000 bytes" "<r 1000><r 182>"
+load_language ru >/dev/null 2>&1
+accepted awg2 I1 "$I1_QUIC_NEW"
+accepted awg3 I2 "<b 0x01><rc 1000><rd 279>"
+
+# б) Правило b_first: на 3.1 валидные CPS-пакеты с <r>/<t>/<rc>/<rd> в начале проходят, на 1.5 и 2.0 — отказ b_first.
+run amnezia_profile_install awg1 40002 default
+check "awg1 (1.5) поставлен для сверки b_first" '[ "$rc" = 0 ] && [ "$(ga_profile_line awg1)" = 1.5 ]' "$(errs)"
+for _bf in "<r 4><b 0x0102>|<r>" "<t><b 0x01>|<t>" "<rc 8><rd 4>|<rc>" "<rd 8>|<rd>"; do
+    IFS='|' read -r _v _tag <<<"$_bf"
+    refused awg1 I1 "$_v" "начинается с $_tag" "Keenetic (KeeneticOS 5.1)"
+    refused awg2 I1 "$_v" "начинается с $_tag" "Keenetic (KeeneticOS 5.1)"
+    run amnezia_profile_param_check awg3 I1 "$_v"
+    check "param-check awg3 (3.1) I1 = $_v — код 0" '[ "$rc" = 0 ]' "rc=$rc $GA_ERR_MSG"
+    accepted awg3 I1 "$_v"
+done
+
+# в) Миграция LEGACY_QUIC_I1 → QUIC_I1: пропуск без Docker и при чужом пире, затем замена без рестарта и идемпотентность.
+setparams awg3 "$(jq -cn --arg v "$I1_QUIC_LEG" '{I1: $v, I2: ""}')"
+run amnezia_write_server_conf awg3
+cp "$STATE_DIR/amnezia-awg3/awg0.conf" "$LIVE3"
+_q_dcs=$(declare -f docker_container_state)
+docker_container_state() { echo "$GA_DOCKER_STATE_UNREACHABLE"; }
+run _migrate_i1_universal
+eval "$_q_dcs"
+check "LEGACY_QUIC_I1, Docker не отвечает: пропуск amnezia_i1q_skip, новый QUIC_I1 — отдельной строкой без разрыва" \
+    '[ "$rc" = 0 ] && [ "$(param awg3 I1)" = "$I1_QUIC_LEG" ] && grep -qF "Профиль awg3: пакет I1 пресета quic (<r 1182>) не заменён на совместимый (<r 1000><r 182>) — Docker не ответил." "$ERR" && grep -qxF "    $I1_QUIC_NEW" "$ERR"' \
+    "$(errs)"
+_q_pub=$(ga_awgkeys_pubkey "$(ga_awgkeys genkey)")
+printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.8.3.251/32\n' "$_q_pub" >>"$LIVE3"
+run _migrate_i1_universal
+check "LEGACY_QUIC_I1, чужой пир в контейнере: пропуск foreign_peers (amnezia_i1q_skip_foreign), I1 не тронут" \
+    '[ "$rc" = 0 ] && [ "$(param awg3 I1)" = "$I1_QUIC_LEG" ] && grep -qF "пакет I1 пресета quic (<r 1182>) не заменён" "$ERR" && grep -qF "I1 заменится сам" "$ERR"' \
+    "$(errs)"
+cp "$STATE_DIR/amnezia-awg3/awg0.conf" "$LIVE3"
+_q_aud_before=$(_i1_aud)
+run _migrate_i1_universal
+check "LEGACY_QUIC_I1 → QUIC_I1: config.json и «# I1 = …» в конфиге сервера обновлены без рестарта, журнал legacy-quic->quic, строка mig_i1_quic" \
+    '[ "$rc" = 0 ] && [ "$(param awg3 I1)" = "$I1_QUIC_NEW" ] && conf_has awg3 "# I1 = $I1_QUIC_NEW" && ! grep -q "docker restart" "$ERR" && grep -qF "\"details\":\"awg3 I1 legacy-quic->quic\"" "$GOAMNEZIA_AUDIT_LOG" && grep -qF "Сигнатурный пакет I1 пресета quic обновлён (awg3): <r 1182> разбит на <r 1000><r 182>" "$ERR" && [ "$(_i1_aud)" = $((_q_aud_before + 1)) ]' \
+    "rc=$rc I1=$(param awg3 I1) $(errs)"
+run _migrate_i1_universal
+check "повтор _migrate_i1_universal на новом QUIC_I1 идемпотентен: ни записи, ни журнала, ни вывода" \
+    '[ "$rc" = 0 ] && [ "$(param awg3 I1)" = "$I1_QUIC_NEW" ] && [ "$(_i1_aud)" = $((_q_aud_before + 1)) ] && [ ! -s "$ERR" ]' \
+    "rc=$rc $(errs)"
+
+# г) amnezia_profile_reline (3.1 → 2.0): после <r 4><b …> на 3.1 и с пресетом quic перестановка выдаёт валидный 2.0.
+run amnezia_profile_remove awg1
+run amnezia_profile_remove awg2
+run amnezia_profile_install awg2 40000 quic "" 3.1
+check "подготовка reline: на awg2 и awg3 обе 3.1, у awg2 пресет quic" \
+    '[ "$rc" = 0 ] && [ "$(ga_profile_line awg2)" = 3.1 ] && [ "$(ga_profile_line awg3)" = 3.1 ]' "$(errs)"
+accepted awg2 I1 "<r 4><b 0x0102>"
+run amnezia_profile_reline awg2 2.0
+check "reline awg2 (3.1 → 2.0, preset=quic): линия 2.0, I1 = обновлённый QUIC_I1 (<r 1000><r 182>), набор проходит validate --line 2.0" \
+    '[ "$rc" = 0 ] && [ "$(ga_profile_line awg2)" = 2.0 ] && [ "$(param awg2 I1)" = "$I1_QUIC_NEW" ] && jq -c .profiles.awg2.params "$CONFIG_FILE" | python3 "$ROOT/lib/awgkeys.py" validate --line 2.0' \
+    "rc=$rc code=$GA_ERR_CODE msg=$GA_ERR_MSG I1=$(param awg2 I1)"
+
 DONE=1
 printf '\nИТОГ: %d пройдено, %d провалено\n' "$pass" "$fail"
 [ "$fail" = 0 ]

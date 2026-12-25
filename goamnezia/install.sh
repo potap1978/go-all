@@ -12345,10 +12345,19 @@ _migrate_server_mtu() {
 _migrate_i1_universal() {
     type ga_amn_i1_universal_all >/dev/null 2>&1 || return 0
     ga_dry || command -v docker >/dev/null 2>&1 || return 0
-    local fixed
+    local fixed p def_list="" quic_list=""
     fixed=$(ga_with_config_lock ga_amn_i1_universal_all) || return 0
     [ -n "$fixed" ] || return 0
-    log_dim "$(tf mig_i1_universal "$(printf '%s' "$fixed" | tr '\n' ' ' | sed 's/ *$//')")"
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if [[ "$(ga_config_get ".profiles.$p.params.I1" 2>/dev/null)" == *"<r "* ]]; then
+            quic_list="${quic_list:+$quic_list }$p"
+        else
+            def_list="${def_list:+$def_list }$p"
+        fi
+    done <<<"$fixed"
+    [ -n "$def_list" ] && log_dim "$(tf mig_i1_universal "$def_list")"
+    [ -n "$quic_list" ] && log_dim "$(tf mig_i1_quic "$quic_list")"
     return 0
 }
 

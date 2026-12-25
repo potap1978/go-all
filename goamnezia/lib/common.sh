@@ -10,7 +10,7 @@
 # Единственная константа версии продукта. Всё остальное (config.json, баннер,
 # metadata бэкапа, MCP serverInfo) берёт значение отсюда — в goTelegram версия
 # была продублирована в четырёх местах и трижды разъезжалась.
-GOAMNEZIA_VERSION="1.0.14"
+GOAMNEZIA_VERSION="1.0.16"
 GOAMNEZIA_NAME="goAmnezia pro"
 
 # ── Пути (контракт §1) ────────────────────────────────────────────────────────
@@ -919,31 +919,95 @@ install_pkg() {
 }
 
 # ── Ожидание apt-лока и установка ─────────────────────────────────────────────
-# На свежих Ubuntu/Debian unattended-upgrades держит dpkg lock первые минуты
-# после загрузки → любой apt-get install падает с «Could not get lock».
-# Ждём освобождения до 300 с, потом полагаемся на нативный DPkg::Lock::Timeout.
+# apt_lock_busy — return 0 if apt/dpkg lock files are held or apt/dpkg processes are active.
+# Reads /proc/locks via python3 first because minimal Debian/Ubuntu images omit fuser (psmisc),
+# and flock(1) does not conflict with POSIX fcntl(F_SETLK) locks used by apt/dpkg.
+apt_lock_busy() {
+    local -a lock_files=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock)
+    local rc=1
+    if [ -r /proc/locks ] && command -v python3 >/dev/null 2>&1; then
+        python3 -I - /proc/locks "${lock_files[@]}" <<'PY' >/dev/null 2>&1
+import os, sys
+locks_path = sys.argv[1]
+targets = set()
+for p in sys.argv[2:]:
+    try:
+        st = os.stat(p)
+        targets.add((os.major(st.st_dev), os.minor(st.st_dev), st.st_ino))
+    except OSError:
+        pass
+if not targets:
+    sys.exit(1)
+try:
+    with open(locks_path, "r", encoding="ascii", errors="replace") as fh:
+        for ln in fh:
+            parts = ln.split()
+            if len(parts) < 6 or parts[1] == "->":
+                continue
+            dev_ino = parts[5].split(":")
+            if len(dev_ino) != 3:
+                continue
+            try:
+                key = (int(dev_ino[0], 16), int(dev_ino[1], 16), int(dev_ino[2], 10))
+            except ValueError:
+                continue
+            if key in targets:
+                sys.exit(0)
+except OSError:
+    sys.exit(2)
+sys.exit(1)
+PY
+        rc=$?
+        [ "$rc" -eq 0 ] && return 0
+    fi
+    if { [ ! -r /proc/locks ] || [ "$rc" -ne 1 ] || ! command -v python3 >/dev/null 2>&1; } \
+       && command -v fuser >/dev/null 2>&1; then
+        fuser "${lock_files[@]}" >/dev/null 2>&1 && return 0
+    fi
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -x dpkg >/dev/null 2>&1 && return 0
+        pgrep -x apt >/dev/null 2>&1 && return 0
+        pgrep -x apt-get >/dev/null 2>&1 && return 0
+        # Ubuntu 24.04 runs `/usr/bin/python3 /usr/bin/unattended-upgrade`; exclude the idle shutdown daemon.
+        pgrep -f '^(/usr/bin/python3[0-9.]* +)?/usr/bin/unattended-upgrade( |$)' >/dev/null 2>&1 && return 0
+        pgrep -f '^(/bin/sh +)?/usr/lib/apt/apt\.systemd\.daily( +(install|update))?( |$)' >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+# On fresh Ubuntu/Debian images unattended-upgrades holds dpkg locks after boot;
+# wait up to max_wait seconds before failing with apt_locked.
 apt_lock_wait() {
     local max_wait="${1:-300}"
-    local waited=0
-    local warned=0
-    while fuser /var/lib/dpkg/lock-frontend &>/dev/null \
-          || fuser /var/lib/dpkg/lock &>/dev/null \
-          || fuser /var/lib/apt/lists/lock &>/dev/null \
-          || pgrep -f '^/usr/bin/unattended-upgrade' &>/dev/null; do
-        if [ "$warned" = "0" ]; then
-            log_warning "$(tf apt_locked "$max_wait")"
-            warned=1
-        fi
-        sleep 3
-        waited=$((waited + 3))
-        if [ "$waited" -ge "$max_wait" ]; then
+    [[ "$max_wait" =~ ^[0-9]{1,4}$ ]] || max_wait=300
+    max_wait=$((10#$max_wait))
+    local waited=0 elapsed=0 warned=0 t0 rem step
+    t0=$(date +%s 2>/dev/null || echo 0)
+    while apt_lock_busy; do
+        elapsed=$(( $(date +%s 2>/dev/null || echo 0) - t0 ))
+        [ "$elapsed" -lt 0 ] && elapsed=0
+        if [ "$waited" -ge "$max_wait" ] || [ "$elapsed" -ge "$max_wait" ]; then
             ga_set_error apt_locked
             log_error "$(tf apt_lock_timeout "$max_wait")"
             log_dim "$(t apt_lock_hint)"
             return 1
         fi
+        if [ "$warned" = "0" ]; then
+            log_warning "$(tf apt_locked "$max_wait")"
+            warned=1
+        fi
+        rem=$(( max_wait - (elapsed > waited ? elapsed : waited) ))
+        step=3
+        [ "$rem" -lt "$step" ] && step="$rem"
+        [ "$step" -lt 1 ] && step=1
+        sleep "$step"
+        waited=$((waited + step))
     done
-    [ "$warned" = "1" ] && log_success "$(tf apt_lock_released "$waited")"
+    if [ "$warned" = "1" ]; then
+        elapsed=$(( $(date +%s 2>/dev/null || echo 0) - t0 ))
+        [ "$elapsed" -gt "$waited" ] && waited="$elapsed"
+        log_success "$(tf apt_lock_released "$waited")"
+    fi
     return 0
 }
 

@@ -1071,8 +1071,8 @@
             "3.1": "no"
           },
           "note": {
-            "ru": "1.5/2.0 — со стабильной 5.1.1 (в канале разработчика — с 5.1 Alpha 3), лучше 5.1.3+; на 5.0.8 и старше импорт падает с «invalid H1 value». Ключи 1.5/2.0 импортируются: сигнатурный пакет I1 начинается с <b …>. Ключ, скачанный раньше (I1 начинается с <r 2>, импорт падает с «invalid I1 value»), скачайте заново после обновления. 3.1 — пока только в dev-прошивке (канал разработчиков)",
-            "en": "1.5/2.0 need stable 5.1.1 (dev channel: 5.1 Alpha 3), better 5.1.3+; on 5.0.8 and older the import fails with “invalid H1 value”. 1.5/2.0 keys import: the I1 signature packet starts with <b …>. A key downloaded earlier (I1 starts with <r 2>, the import fails with “invalid I1 value”) — download it again after the update. 3.1 only in dev firmware (developer channel) so far"
+            "ru": "1.5/2.0 — со стабильной 5.1.1 (в канале разработчика — с 5.1 Alpha 3), лучше 5.1.3+; на 5.0.8 и старше импорт падает с «invalid H1 value». Ключи 1.5/2.0 и (на KeeneticOS 5.2) 3.1, включая пресет quic, импортируются: в каждом теге <r> — не больше 1000 байт (<r 1000><r 182>), на 1.5/2.0 I1 начинается с <b …>. Ключ, скачанный раньше (I1 начинается с <r 2> на 5.1 или содержит <r 1182> до 1.0.15, импорт падает с «invalid I1 value»), скачайте заново после обновления. 3.1 — пока только в dev-прошивке (KeeneticOS 5.2, канал разработчиков; проверено вживую с пресетом quic 24.12.2026)",
+            "en": "1.5/2.0 need stable 5.1.1 (dev channel: 5.1 Alpha 3), better 5.1.3+; on 5.0.8 and older the import fails with “invalid H1 value”. 1.5/2.0 and (on KeeneticOS 5.2) 3.1 keys, including the quic preset, import: each <r> tag is at most 1000 bytes (<r 1000><r 182>), and on 1.5/2.0 I1 starts with <b …>. A key downloaded earlier (I1 starts with <r 2> on 5.1 or had <r 1182> before 1.0.15, the import fails with “invalid I1 value”) — download it again after the update. 3.1 only in dev firmware (KeeneticOS 5.2, developer channel; verified live with the quic preset on 24.12.2026) so far"
           }
         }
       },

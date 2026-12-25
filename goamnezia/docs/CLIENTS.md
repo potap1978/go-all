@@ -458,11 +458,14 @@ pages`), `mirror-request` (заявка со страницы, с id стран�
 * WG Tunnel: github.com/wgtunnel/android (5.6.0 — 27.08.2026, AmneziaWG 3.1); Google Play
   `com.zaneschepke.wireguardautotunnel`; IzzyOnDroid.
 * mihomo: релиз 1.19.30 (16.08.2026) — AmneziaWG 3.0/3.1; wiki.metacubex.one/en/config/proxies/wg/.
-* Keenetic: docs.amnezia.org …/keenetic-os-awg/ (1.5/2.0 с 5.1 Alpha 3; 3.1 — пока только в dev-прошивке, сведения
-  владельца 16.10.2026). KeeneticOS 5.1.x не принимает I1, который начинается не с `<b …>` (умолчание приложения
-  `<r 2><b …>` — «invalid I1 value»; без `<r 2>` в начале импорт проходит — форум Keenetic, тема 29439, 29.10.2026):
-  с 1.0.13 I1 по умолчанию — один тег `<b 0x…>` (KEENETIC-I1), ключ, скачанный раньше, — скачать заново; пресет
-  `quic` на Keenetic не проверен. Роутеры и 3.1 —
+* Keenetic: docs.amnezia.org …/keenetic-os-awg/ (1.5/2.0 с 5.1 Alpha 3; 3.1 — пока только в dev-прошивке KeeneticOS 5.2,
+  сведения владельца 16.10.2026). KeeneticOS 5.1.x не принимает I1, который начинается не с `<b …>` (умолчание приложения
+  `<r 2><b …>` — «invalid I1 value»; без `<r 2>` в начале импорт проходит — форум Keenetic, тема 29439, 29.10.2026; в
+  KeeneticOS 5.2 с AWG 3.1 ошибка первого тега исправлена), а спецификация AmneziaWG CPS и KeeneticOS/Netcraze NDMS (и 5.1,
+  и 5.2) ограничивают каждый случайный тег `<r>`/`<rc>`/`<rd>` 1000 байтами: с 1.0.13 I1 по умолчанию — один тег `<b 0x…>`
+  (KEENETIC-I1), а с 1.0.15 в пресете `quic` хвост `<r 1182>` разбит на `<r 1000><r 182>` (те же 1200 байт QUIC v1 Initial
+  на проводе; прежний `LEGACY_QUIC_I1` мигрируется без рестарта; импорт и рукопожатие AWG 3.1 + `quic` проверены вживую на
+  роутере Keenetic / Netcraze владельца 24.12.2026); ключ, скачанный раньше, — скачать заново. Роутеры и 3.1 —
   amnezia.org/blog (14.09.2026). OpenWrt: github.com/2Grey/awg-openwrt. MikroTik: timbrs/amneziawg-mikrotik-c.
 
 Не подтверждено: работа AmneziaWG в incy на Apple TV (и передача ключа через «TV relay»); поддержка 3.x в

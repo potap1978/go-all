@@ -484,7 +484,7 @@ awg_keys_genkey / awg_keys_pubkey <priv> / awg_keys_genpsk   → base64 в stdou
 |---|---|---|
 | `gen-params --line 1.0\|1.5\|2.0\|3.1 [--preset default\|quic\|router]` | — | JSON params (все ключи из §3.1, ненужные — `""`) |
 | `validate --line L [--ipackets write\|adopt]` | JSON params на stdin | exit 0 / 2 + текст ошибки в stderr; `--ipackets` — правила тегов I1–I5 (по умолчанию `write`); `--engine` принимается для совместимости и ни на что не влияет |
-| `ipackets [--mode write\|adopt]` | JSON params или `.conf` на stdin | только I1–I5, строки `ключ<TAB>код<TAB>тег<TAB>число` (пустое поле — `-`): exit 2 — беды (отказ), коды `syntax`, `b_hex`, `noarg`, `size`, `unknown`, `too_big`, а в `write` ещё `kernel_only` (`<c>`), `program_only` (`<d>` `<ds>` `<dz>`) и `b_first` (пакет начинается не с `<b 0x…>`, KEENETIC-I1, с 1.0.13; тег — первый тег пакета); exit 0 в `adopt` — предупреждения `kernel_only` / `program_only` / `b_first`. Ядро переводит их в слова (`ga_amn_ipacket_reason`, `ga_amn_ipacket_warnings`; ключи `amnezia_err_ipacket_<код>`, `amnezia_warn_ipacket_<код>`); `--engine` принимается и ни на что не влияет |
+| `ipackets [--mode write\|adopt] [--line L]` | JSON params или `.conf` на stdin | только I1–I5, строки `ключ<TAB>код<TAB>тег<TAB>число` (пустое поле — `-`): exit 2 — беды (отказ), коды `syntax`, `b_hex`, `noarg`, `size`, `unknown`, `too_big`, а в `write` ещё `kernel_only` (`<c>`), `program_only` (`<d>` `<ds>` `<dz>`), `rand_max` (`<r>`/`<rc>`/`<rd>` > 1000 байт в одном теге, `IPACKET_RAND_MAX = 1000`: спецификация AmneziaWG CPS и KeeneticOS/Netcraze NDMS ограничивают случайный тег 1000 байтами) и (на линиях кроме `3.1`) `b_first` (пакет начинается не с `<b 0x…>`, KEENETIC-I1; на `3.1` правило не действует — AWG 3.1 поддерживается с KeeneticOS 5.2+, где пакеты с `<r>`/`<t>`/`<rc>`/`<rd>` в начале принимаются; `--line` задаёт линейку явно, без него — `detect_line` по входу); exit 0 в `adopt` — предупреждения `kernel_only` / `program_only` / `rand_max` / `b_first` (последнее — кроме `3.1`). Ядро переводит их в слова (`ga_amn_ipacket_reason`, `ga_amn_ipacket_warnings`; ключи `amnezia_err_ipacket_<код>`, `amnezia_warn_ipacket_<код>`); `--engine` принимается и ни на что не влияет |
 | `genkey` / `pubkey` / `genpsk` | `pubkey` читает приватник аргументом | base64 (X25519 на чистом Python, clamping по RFC 7748) |
 | `conf --line L` | stdin JSON `{params, client:{ip, privkey, psk}, server:{pubkey, endpoint_host, port}, dns:[…], mtu}` | текст `.conf` для клиента (строки с пустыми значениями не печатать; для 1.0 не печатать `I*`, `S3/S4`, 3.x-строки; для 1.5 печатать `I*`) |
 | `server-conf --line L` | stdin JSON `{params, server:{privkey, subnet, port}, peers:[{pubkey, psk, ip}]}` | текст серверного `awg0.conf` (`[Interface]` + `[Peer]`…, `I*` закомментированы `# I1 = …` как у Amnezia) |
@@ -495,7 +495,7 @@ awg_keys_genkey / awg_keys_pubkey <priv> / awg_keys_genpsk   → base64 в stdou
 | `detect-line` | stdin JSON params или текст `.conf` | `1.0`/`1.5`/`2.0`/`3.1` по правилам Amnezia (3.x-поле → 3.1; S3/S4 или дефис в H → 2.0; любой I → 1.5; иначе 1.0) |
 | `packet-risk` (S4-FIX, с 1.0.12) | stdin JSON params | `{packet, budget, s4, safe_s4, mtu}` или `null`: пакет данных при стандартном MTU 1280 больше 1400 (S4 > 40) |
 | `fix-s4` | stdin JSON params профиля с риском | `{S4, packet, budget}` — новый S4 12–24 (`S4_GEN_RANGE`, S4-MARGIN с 1.0.13): размеры попарно различны, класс пакетов данных не совпадает с рукопожатием (PARAM-06); риска нет — exit 2 |
-| `i1-universal` (KEENETIC-I1, с 1.0.13) | stdin JSON params | I1 ровно прежнее умолчание (`LEGACY_DEFAULT_I1` после `normalize_params`) — строка универсального I1 со свежим ID (`default_i1()`); любой другой I1, пустой и quic — пустой вывод, exit 0; не JSON-объект — exit 2. Им пользуется миграция `_migrate_i1_universal` и подхват (§4.7) |
+| `i1-universal` (KEENETIC-I1, с 1.0.13) | stdin JSON params | I1 ровно прежнее умолчание (`LEGACY_DEFAULT_I1` после `normalize_params`) — строка универсального I1 со свежим ID (`default_i1()`); ровно прежний пресет quic (`LEGACY_QUIC_I1` с `<r 1182>`) — обновлённый `QUIC_I1` (`<r 1000><r 182>`); любой другой I1, пустой и уже обновлённый `QUIC_I1` — пустой вывод, exit 0; не JSON-объект — exit 2. Им пользуется миграция `_migrate_i1_universal`, подхват и сверка (§4.7) |
 | `mtu-check --mtu N` | stdin JSON params | `{mtu, s4, packet, warnings}`: `path` (MTU выше 1280 и пакет больше 1440) |
 | `limits --line L [--key K]` (с 1.0.13) | stdin JSON params; с `--key` — `{params: набор после записи, old: прежнее значение ключа}` (значения — stdin, не argv) | строки `код<TAB>ключ<TAB>значение<TAB>числа…` (пустое поле — `-`) — пределы того, что пишем мы (`limit_problems`, ниже): `corridor` (lo, hi, значение новых профилей), `timing_order` (срок, RekeyAfterTime.hi, «K = v (lo–hi); …» — что вне коридора), `junk_burst` (Jc, Jmax, Jc × Jmax, 16384), `jc_ipackets` (Jc, число I, сумма, 127), `trailers_loss` (H, S через запятую, S4, ширина, «1 из N»). С `--key` — только то, что запись этого ключа ломает или ухудшает, exit 2 (отказ); без — весь набор (подхват: предупреждения), exit 0. Слова — `ga_amn_limits_reason` / `ga_amn_limits_warnings` (ключи `amnezia_err_*` / `amnezia_warn_*`) |
 
@@ -506,8 +506,10 @@ awg_keys_genkey / awg_keys_pubkey <priv> / awg_keys_genpsk   → base64 в stdou
   `<b 0x{ID}8580…>` — DNS-ответ icloud.com, как у приложения, а ID транзакции — 2 случайных байта (`secrets`), свой у
   каждого профиля. Прежнее умолчание приложения `<r 2><b 0x8580…>` (`LEGACY_DEFAULT_I1`) KeeneticOS 5.1 не принимает
   («invalid I1 value»: пакет должен начинаться с `<b>`), а `<b …>` первым понимают модуль ядра, amneziawg-go, Keenetic,
-  GL.iNet и OpenWrt. Пресет `quic` — `I1` в виде QUIC Initial (`<b 0xc…>` + `<r …>`, не менялся; начинается с `<b`, но
-  на Keenetic вживую не проверен), пресет `router` = 1.0 без `I`.
+  GL.iNet и OpenWrt. Пресет `quic` — `I1` в виде QUIC v1 Initial на 1200 байт:
+  `<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>` (с 1.0.15 хвост 1182 байта разбит на `<r 1000><r 182>`, чтобы
+  каждый тег `<r>` не превышал лимит 1000 байт спецификации AmneziaWG CPS и KeeneticOS/Netcraze NDMS; проверено вживую с
+  AWG 3.1 на Keenetic / Netcraze 24.12.2026; прежний `LEGACY_QUIC_I1` с `<r 1182>` мигрируется бесшовно), пресет `router` = 1.0 без `I`.
 - 2.0: + `S3`, `S4` случайные 15–64/**12–24**, `H1–H4` — диапазоны `a-b` шириной 1000–5000, попарно
   непересекающиеся, `I1` как в 1.5. Размеры `148+S1`, `92+S2`, `64+S3`, `32+S4` попарно различны.
   Почему S4 ≤ 40 (MTU-01, с 1.0.12): внешний пакет данных = MTU туннеля + 80 (IPv6: 40 + UDP 8 + WireGuard 32; у IPv4 —
@@ -561,11 +563,17 @@ awg_keys_genkey / awg_keys_pubkey <priv> / awg_keys_genpsk   → base64 в stdou
   телефонах — amneziawg-go; роутеры и Linux — модуль ядра), а **не движок сервера**:
   - **write** — то, что пишем мы: `profile-set-param` I1–I5 (SSH, бот, панель, MCP), генератор, перегенерация
     (`profile-regen`). Только теги, понятные обеим реализациям: `b t r rc rd`; `<c>` и `<d> <ds> <dz>` — отказ словами.
-    С 1.0.13 (KEENETIC-I1) каждый из I1–I5 ещё и начинается с `<b 0x…>`: иначе отказ `b_first` словами — почему
-    (KeeneticOS 5.1 не принимает пакет, который начинается не с `<b>`) и как исправить (начните с `<b 0x…>`).
+    В каждом случайном теге `<r>`, `<rc>`, `<rd>` — не больше 1000 байт (`IPACKET_RAND_MAX = 1000`, код `rand_max`:
+    спецификация AmneziaWG CPS и роутеры Keenetic в 5.1 и 5.2 ограничивают один случайный тег 1000 байтами; отказ
+    подсказывает разбить тег, например `<r 1000><r 182>`). На линиях 1.5 и 2.0 (кроме `3.1`) каждый из I1–I5 ещё и
+    начинается с `<b 0x…>` (KEENETIC-I1, с 1.0.13; проверяется раньше `rand_max`, чтобы для `<r 1100>` сразу сказать про
+    ведущий `<b 0x…>`): иначе отказ `b_first` словами — почему (KeeneticOS 5.1 не принимает пакет, который начинается не
+    с `<b>`) и как исправить; с 1.0.15 на линии `3.1` (KeeneticOS 5.2+, где ошибка первого тега исправлена) пакеты с
+    `<r>`/`<t>`/`<rc>`/`<rd>` в начале допускаются.
   - **adopt** — подхват уже работающих конфигов (`import-adopt`). Годится тег любой реализации; тег, который понимает не
-    каждая (`<c>`; `<d> <ds> <dz>`), и пакет, который начинается не с `<b>` (`b_first`, например прежнее умолчание
-    `<r 2><b …>`), — **не отказ, а предупреждение словами** (`ipacket_warnings` в ответе): люди,
+    каждая (`<c>`; `<d> <ds> <dz>`), случайный тег `<r>`/`<rc>`/`<rd>` больше 1000 байт (`rand_max`) и (кроме линии `3.1`)
+    пакет, который начинается не с `<b>` (`b_first`, например прежнее умолчание `<r 2><b …>`), — **не отказ, а
+    предупреждение словами** (`ipacket_warnings` в ответе): люди,
     которые подключаются сейчас, не должны после подхвата остаться без сервиса. Те же правила — у уже записанных I в
     `profile-set-param` другого ключа (подхваченный `<c>` в I1 не мешает поменять Jc; записать `<c>` снова — нельзя).
     Привязка старого ключа (`user-attach-key`) берёт из ссылки или `.conf` только ключи, I1–I5 не переносит.
@@ -831,9 +839,9 @@ ga_amn_mss_apply <profile> [quiet]                   # правила MSS в р�
                                                      #   только что получил блок (обновление: подъём, тик сторожа, миграция) или профиль подхвачен у приложения
                                                      #   (его start.sh не трогаем: правило ставят служба изоляции со старта контейнера и тик);
                                                      #   ga_amn_mtu_live — вместе со сменой MTU на лету
-ga_amn_ipacket_reason <json params> [write|adopt]    # stdout — слова о первой беде I1–I5 (awgkeys.py ipackets --mode) или пусто
-ga_amn_ipacket_warnings <json params>                # stdout — по строке слов на тег I1–I5, который понимает не каждая реализация (подхват), или пусто
-ga_amn_i1_universal <profile>                        # KEENETIC-I1 (с 1.0.13): I1 ровно прежнее умолчание → универсальный путём profile-set-param
+ga_amn_ipacket_reason <json params> [write|adopt] [line] # stdout — слова о первой беде I1–I5 (awgkeys.py ipackets --mode [--line]) или пусто
+ga_amn_ipacket_warnings <json params> [line]         # stdout — по строке слов на предупреждения I1–I5 при подхвате (kernel_only, program_only, rand_max, а кроме 3.1 — b_first), или пусто
+ga_amn_i1_universal <profile>                        # KEENETIC-I1 (с 1.0.13): I1 ровно LEGACY_DEFAULT_I1 или LEGACY_QUIC_I1 → универсальный / QUIC_I1 путём profile-set-param
                                                      #   (клиентский, без рестарта); stdout — имя профиля, если заменён; всегда rc 0; пропуск —
                                                      #   строка-предупреждение и журнал profile-i1-universal-skipped (KEENETIC-I1-R)
 ga_amn_i1_universal_all                              # то же по всем профилям (шаг миграции _migrate_i1_universal, под замком конфига)
@@ -1695,13 +1703,15 @@ docs/PANEL.md §4).
   прежде: полей `others*` нет. SSH, панель и бот спрашивают об этом до согласия и передают ответ сюда; сами ключи
   остальным больше не выдают. При отказах (`reline_rolled_back`, `reline_partial`, `reline_failed`) остальным ключ не
   выдаётся.
-- **Универсальный I1** (KEENETIC-I1, с 1.0.13, решение владельца 29.10) — шаг миграции `_migrate_i1_universal`
+- **Универсальный I1 и QUIC I1** (KEENETIC-I1, с 1.0.13; расширено для `LEGACY_QUIC_I1`) — шаг миграции `_migrate_i1_universal`
   (в обеих ветках: смена версии и тот же код, после `_migrate_kmod`; под замком конфига) — `ga_amn_i1_universal_all`:
-  у каждого установленного профиля, у которого I1 ровно прежнее умолчание (`awgkeys.py i1-universal`), ставит
-  универсальный I1 со свежим ID тем же путём, что `profile-set-param` клиентского параметра
+  у каждого установленного профиля, у которого I1 ровно прежнее умолчание (`LEGACY_DEFAULT_I1`) или прежний пресет quic
+  (`LEGACY_QUIC_I1` с `<r 1182>`, `awgkeys.py i1-universal`), ставит универсальный I1 со свежим ID либо обновлённый
+  `QUIC_I1` (`<r 1000><r 182>`) тем же путём, что `profile-set-param` клиентского параметра
   (`_amnezia_profile_set_param_locked`, `GA_AMN_PARAM_QUIET=1`): `config.json`, строка `# I1 = …` в конфиге контейнера,
   `awg syncconf` — без рестарта, без перевыпуска ключей, без разрыва сессий. Журнал — `profile-i1-universal` «<p> I1
-  legacy-default->universal», в выводе обновления — строка `mig_i1_universal`. Свой I1 и I2–I5 не трогаются, повтор
+  legacy-default->universal» (или «<p> I1 legacy-quic->quic»), в выводе обновления — строка `mig_i1_universal` (и/или
+  `mig_i1_quic`). Свой I1 и I2–I5 не трогаются, повтор
   ничего не меняет. Пропуск (rc 0, обновление не падает; повторит следующее обновление кода): Docker не отвечает,
   контейнера нет, конфиг контейнера или `users.json` не прочитались (или не разобрались пиры), в живом конфиге есть пир,
   которого нет в `users.json` этого профиля (`_ga_amn_foreign_peer_any`: перезапись конфига сняла бы человека,

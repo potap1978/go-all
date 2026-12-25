@@ -284,12 +284,17 @@ done
 : >"$CFS/amnezia-awg3/.iplink"
 irej "движок не узнан — то же правило: <c> → отказ" awg3 "<c><r 5>" "понимает только модуль ядра"
 engine_fixture amnezia-awg3 "$IPLINK_KMOD"
-# KEENETIC-I1: пакет, который пишем мы, начинается с <b> — иначе Keenetic 5.1 не примет ключ; в каждом из I1–I5.
+# KEENETIC-I1: на 1.5/2.0 пакет начинается с <b> (иначе Keenetic 5.1 не примет ключ); на 3.1 (KeeneticOS 5.2+) <t>/<r>
+# в начале допустимы, а случайный тег > 1000 байт отвергается на любой линии.
 for _k in I1 I2 I3 I4 I5; do
-    irej "KEENETIC-I1: $_k = <r 2><b 0x0102> → отказ: почему (Keenetic) и как исправить (начните с <b 0x…>)" \
+    irej "KEENETIC-I1: $_k = <r 2><b 0x0102> на 2.0 → отказ: почему (Keenetic) и как исправить (начните с <b 0x…>)" \
         awg2 "<r 2><b 0x0102>" "$_k не принят: пакет начинается с <r>, а роутеры Keenetic (KeeneticOS 5.1)" "$_k"
 done
-irej "KEENETIC-I1: <t><b 0x01> → отказ словами «Начните с <b 0x…>»" awg3 "<t><b 0x01>" "Начните с <b 0x…>"
+irej "KEENETIC-I1: <t><b 0x01> на 2.0 (awg2) → отказ словами «Начните с <b 0x…>»" awg2 "<t><b 0x01>" "Начните с <b 0x…>"
+run amnezia_profile_set_param awg3 I2 "<t><b 0x01>"
+check "3.1 (awg3): <t><b 0x01> принято без отказа b_first" \
+    '[ "$rc" = 0 ] && [ "$(jq -r .profiles.awg3.params.I2 "$CONFIG_FILE")" = "<t><b 0x01>" ]' "rc=$rc code=$GA_ERR_CODE msg=$GA_ERR_MSG"
+irej "rand_max: <b 0x01><r 1182> → отказ словами про 1000 байт и <r 1000><r 182>" awg3 "<b 0x01><r 1182>" "<r 1000><r 182>"
 run amnezia_profile_set_param awg2 I2 "<b 0x01><t><rc 8><rd 4><r 2>"
 check "общие теги (b t r rc rd) на программе — принято" \
     '[ "$rc" = 0 ] && [ "$(jq -r .profiles.awg2.params.I2 "$CONFIG_FILE")" = "<b 0x01><t><rc 8><rd 4><r 2>" ]' "rc=$rc $(errs)"
@@ -312,7 +317,8 @@ ga_config_merge '{"profiles":{"awg3":{"params":{"I3":""}}}}' >/dev/null 2>&1
 load_language en >/dev/null 2>&1
 irej "по-английски — тоже словами" awg3 "<rc -5>" "must be a positive number, here it is «-5»"
 irej "по-английски: <c> — словами про клиентов на телефонах" awg3 "<c><r 5>" "AmneziaVPN clients on phones will not connect"
-irej "по-английски: KEENETIC-I1 — почему и как исправить" awg3 "<r 2><b 0x0102>" "Keenetic routers (KeeneticOS 5.1) reject a key whose signature packet does not start with <b>. Start with <b 0x…>"
+irej "по-английски: KEENETIC-I1 (2.0) — почему и как исправить" awg2 "<r 2><b 0x0102>" "Keenetic routers (KeeneticOS 5.1) reject a key whose signature packet does not start with <b>. Start with <b 0x…>"
+irej "по-английски: rand_max (3.1) — 1000 байт на случайный тег и пример разбивки" awg3 "<b 0x01><r 1182>" "allow at most 1000 bytes in a single <r>, <rc> or <rd> tag. Split it into two tags in a row — e.g. <r 1000><r 182>."
 load_language ru >/dev/null 2>&1
 
 # ── А3. Модуль ядра на хосте ─────────────────────────────────────────────────

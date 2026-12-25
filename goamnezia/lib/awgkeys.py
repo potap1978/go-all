@@ -11,8 +11,9 @@ AmneziaWG (1.0 / 1.5 / 2.0 / 3.1), ключей X25519 и форматов кл�
 Подкоманды (вход — stdin/аргументы, результат — stdout, ошибки — stderr, код 2):
   gen-params --line L [--preset P]   → JSON params (все ключи из CONTRACT §3.1)
   validate --line L [--ipackets M]   ← JSON params на stdin; exit 0 / 2 (M — правила I1–I5: write | adopt, см. ниже)
-  ipackets [--mode M]                ← JSON params или .conf; только I1–I5; → строки «ключ<TAB>код<TAB>тег<TAB>число»
-                                       (пустое поле — «-»): exit 2 — беды (отказ); exit 0 в adopt — предупреждения
+  ipackets [--mode M] [--line L]     ← JSON params или .conf; только I1–I5; → строки «ключ<TAB>код<TAB>тег<TAB>число»
+                                       (пустое поле — «-»): exit 2 — беды (отказ); exit 0 в adopt — предупреждения;
+                                       --line задаёт линейку явно (по умолчанию detect_line; на 3.1 b_first не действует)
                                        (--engine у обеих принимается для совместимости и ни на что не влияет)
   genkey | pubkey <priv|-> | genpsk  → base64
   conf --line L                      ← JSON {params, client, server, dns, mtu}; → текст .conf клиента
@@ -51,10 +52,10 @@ import zlib
 
 __all__ = [
     "LINES", "PRESETS", "PARAM_KEYS", "AWG_IFACE_KEYS", "AWG3_KEYS",
-    "I1_DNS_ANSWER", "LEGACY_DEFAULT_I1", "DEFAULT_I1_RE", "default_i1", "i1_universal", "QUIC_I1",
+    "I1_DNS_ANSWER", "LEGACY_DEFAULT_I1", "DEFAULT_I1_RE", "default_i1", "i1_universal", "LEGACY_QUIC_I1", "QUIC_I1",
     "x25519", "genkey", "pubkey", "genpsk", "is_key",
     "normalize_params", "detect_line", "validate_params", "gen_params", "ipacket_problems", "ipacket_warnings",
-    "IPACKET_MODES", "ENGINES",
+    "IPACKET_MODES", "IPACKET_RAND_MAX", "ENGINES",
     "PACKET_OVERHEAD", "PACKET_BUDGET", "PACKET_PATH", "MTU_STANDARD", "MTU_MIN", "MTU_WIRED", "S4_SAFE_MAX",
     "packet_s4", "packet_size", "packet_risk", "pick_safe_s4", "mtu_warnings", "s4_size_class_free",
     "AWG3_GEN", "AWG3_GEN_KEEPALIVE", "AWG3_CORRIDORS", "JUNK_BURST_MAX", "JC_IPACKETS_MAX", "TRAILERS_H_WIDTH_MAX",
@@ -193,6 +194,11 @@ JC_IPACKETS_MAX = 127
 TRAILERS_H_WIDTH_MAX = 2 ** 20
 # Длина I-пакета (сумма по всем тегам) не должна превышать MTU 1280 — иначе фрагментация.
 IPACKET_MAX_BYTES = 1280
+# По спецификации AmneziaWG CPS (docs.amnezia.org/documentation/amnezia-wg/) и в KeeneticOS / Netcraze NDMS
+# (и 5.1, и 5.2 с AWG 3.1) один случайный тег <r length>, <rc N>, <rd N> допускает не больше 1000 байт:
+# <r 1182> при импорте .conf отвергается с «Invalid I1 value», а <r 1000><r 182> даёт те же 1182 байта на проводе.
+IPACKET_RAND_MAX = 1000
+_IPACKET_RAND_TAGS = ("r", "rc", "rd")
 # Теги сигнатурных пакетов I1–I5 по реализациям (KMOD-02), сверено по исходникам 08.10.2026:
 #   модуль ядра amneziawg-linux-kernel-module v3.1.20260906, src/junk.c (jp_parse_tags): b c t r rc rd;
 #   программа amneziawg-go v3.1.20260828, device/obf.go (obfBuilders): b t r rc rd d ds dz.
@@ -203,11 +209,13 @@ IPACKET_MAX_BYTES = 1280
 # его интерфейса не доходят. Поэтому годность тега решают реализации у клиентов — приложение AmneziaVPN на телефонах
 # (amneziawg-go), роутеры и Linux с модулем ядра, — а не движок сервера. Правила (IPACKET_MODES):
 #   write — то, что пишем мы (profile-set-param, генератор): только общие теги IPACKET_TAGS_COMMON — их поймёт любой, —
-#           и пакет начинается с <b 0x…> (KEENETIC-I1: KeeneticOS 5.1.x не принимает ключ, если I начинается с другого
-#           тега, например <r 2> — прежнее умолчание приложения Amnezia);
-#   adopt — подхват уже работающих конфигов: теги любой реализации, а тег, который знает не каждая (c; d ds dz), и
-#           пакет не с <b> — предупреждение, а не отказ: люди, которые подключаются сейчас, не должны остаться без
-#           сервиса. Прежнее умолчание (LEGACY_DEFAULT_I1) подхват и миграция меняют на универсальное сами.
+#           в каждом теге <r>/<rc>/<rd> не больше 1000 байт (IPACKET_RAND_MAX), а на линиях 1.5 и 2.0 пакет ещё и
+#           начинается с <b 0x…> (KEENETIC-I1: KeeneticOS 5.1.x не принимает ключ, если I начинается с другого тега,
+#           например <r 2>; AWG 3.1 поддерживается только с KeeneticOS 5.2+, где ошибка первого тега исправлена);
+#   adopt — подхват уже работающих конфигов: теги любой реализации, а тег, который знает не каждая (c; d ds dz),
+#           <r>/<rc>/<rd> больше 1000 байт и (кроме линии 3.1) пакет не с <b> — предупреждение, а не отказ: люди,
+#           которые подключаются сейчас, не должны остаться без сервиса. Прежнее умолчание (LEGACY_DEFAULT_I1) и прежний
+#           пресет quic (LEGACY_QUIC_I1) подхват и миграция меняют сами.
 # В обоих правилах отрицательный и нулевой размер, незнакомый обеим реализациям тег и пакет больше 1280 байт — отказ.
 IPACKET_TAGS = {"kernel": frozenset(("b", "c", "t", "r", "rc", "rd")),
                 "program": frozenset(("b", "t", "r", "rc", "rd", "d", "ds", "dz"))}
@@ -239,20 +247,29 @@ def default_i1():
     return "<b 0x%s%s>" % (secrets.token_hex(2), I1_DNS_ANSWER)
 
 
-def i1_universal(params):
-    """Новый I1 для профиля, у которого I1 ровно прежнее умолчание (LEGACY_DEFAULT_I1), иначе None.
-
-    Миграция при обновлении и подхват контейнера приложения: свой I1 человека и I2–I5 не трогаем,
-    повторный вызов после замены ничего не меняет (I1 уже не прежнее умолчание).
-    """
-    return default_i1() if normalize_params(params)["I1"] == LEGACY_DEFAULT_I1 else None
-
-
 # Пресет quic — наша сборка, похожая на QUIC v1 Initial клиента: первый байт 0xc3
 # (long header, fixed bit, тип Initial), версия 0x00000001, DCID 8 случайных байт,
-# пустые SCID и token, длина 0x449e (varint = 1182), затем 1182 байт «шифротекста».
-# Итого ровно 1200 байт — минимальный размер клиентского Initial по RFC 9000.
-QUIC_I1 = "<b 0xc30000000108><r 8><b 0x0000449e><r 1182>"
+# пустые SCID и token, длина 0x449e (varint = 1182), затем 1182 байт «шифротекста»
+# двумя тегами <r 1000><r 182> (спецификация AmneziaWG CPS и KeeneticOS допускают ≤ 1000 байт на один тег <r>;
+# на проводе те же ровно 1200 байт — минимальный размер клиентского Initial по RFC 9000).
+# Прежнее значение с одним <r 1182> оставлено только для бесшовной миграции и подхвата.
+LEGACY_QUIC_I1 = "<b 0xc30000000108><r 8><b 0x0000449e><r 1182>"
+QUIC_I1 = "<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>"
+
+
+def i1_universal(params):
+    """Новый I1 для профиля, у которого I1 ровно прежнее умолчание (LEGACY_DEFAULT_I1) или прежний пресет quic
+    (LEGACY_QUIC_I1 с <r 1182>), иначе None.
+
+    Миграция при обновлении и подхват контейнера: свой I1 человека и I2–I5 не трогаем,
+    повторный вызов после замены ничего не меняет (I1 уже универсальный или обновлённый QUIC_I1).
+    """
+    i1 = normalize_params(params)["I1"]
+    if i1 == LEGACY_DEFAULT_I1:
+        return default_i1()
+    if i1 == LEGACY_QUIC_I1:
+        return QUIC_I1
+    return None
 
 # Приложение узнаёт контейнер по имени; любое другое имя даёт DockerContainer::None и
 # ключ не подключится. Поэтому в vpn:// уходит только одно из этих двух имён.
@@ -449,20 +466,25 @@ def _parse_range(v):
     return a, b
 
 
-def _ipacket_scan(v, mode="write"):
-    """Один проход по сигнатурному пакету: (беда или None, [(код, тег)] — предупреждения подхвата).
+def _ipacket_scan(v, mode="write", line=None):
+    """Один проход по сигнатурному пакету: (беда или None, [(код, тег, число)] — предупреждения подхвата).
 
     Беда — (код, тег, число, сообщение). Коды (ядро переводит их в слова, amnezia_err_ipacket_<код>): syntax, b_hex,
-    noarg, size, unknown, too_big — в любом правиле; kernel_only (<c>), program_only (<d> <ds> <dz>) и b_first (пакет
-    начинается не с <b>, KEENETIC-I1) — бедой только в write, в adopt они идут вторым элементом как предупреждения
-    (amnezia_warn_ipacket_<код>). Тег — имя без скобок (у b_first — первый тег пакета), число — у size как записано,
-    у too_big — байты. Раньше незнакомые теги пропускались, а размер считался только у b/r/c/t: <rc -5> (падение
-    модуля ядра, #237), <rc 99999> (зацикленный `awg show`, #228) и <x 1> проходили."""
+    noarg, size, unknown, too_big — в любом правиле; kernel_only (<c>), program_only (<d> <ds> <dz>), rand_max (<r>,
+    <rc>, <rd> больше 1000 байт в одном теге) и b_first (пакет начинается не с <b> на линиях кроме 3.1, KEENETIC-I1) —
+    бедой только в write, в adopt они идут вторым элементом как предупреждения (amnezia_warn_ipacket_<код>). На линии
+    3.1 правило b_first не действует (AWG 3.1 поддерживается с KeeneticOS 5.2+, где пакеты с <r>/<t>/<rc>/<rd> в начале
+    принимаются). Тег — имя без скобок (у b_first — первый тег пакета), число — у size как записано, у rand_max — байты
+    тега, у too_big — байты пакета. Раньше незнакомые теги пропускались, а размер считался только у b/r/c/t: <rc -5>
+    (падение модуля ядра, #237), <rc 99999> (зацикленный `awg show`, #228) и <x 1> проходили."""
+    if line is not None and line not in LINES:
+        raise AwgError("unknown line %r" % (line,))
     if mode not in IPACKET_MODES:
         mode = "write"
     pos = 0
     total = 0
     partial = []
+    over_rand = []
     first = ""
     for m in _TAG_RE.finditer(v):
         if m.start() != pos:
@@ -481,8 +503,8 @@ def _ipacket_scan(v, mode="write"):
                 who = "the kernel module" if in_kernel else "the amneziawg-go program"
                 return (code, name, "", "<%s> is understood only by %s; clients on the other implementation reject it"
                         % (name, who)), partial
-            if (code, name) not in partial:
-                partial.append((code, name))
+            if (code, name, "") not in partial:
+                partial.append((code, name, ""))
         if name == "b":
             if not arg or not _HEX_BYTES_RE.match(arg):
                 return ("b_hex", name, "", "<b> needs 0x followed by an even number of hex digits"), partial
@@ -491,7 +513,10 @@ def _ipacket_scan(v, mode="write"):
             if not arg or not _INT_RE.match(arg) or int(arg) < 1:
                 shown = re.sub(r"[^0-9A-Za-z+.-]", "", arg or "")[:12]
                 return ("size", name, shown, "<%s> needs a positive byte count" % name), partial
-            total += int(arg)
+            n = int(arg)
+            total += n
+            if name in _IPACKET_RAND_TAGS and n > IPACKET_RAND_MAX:
+                over_rand.append((name, str(n)))
         else:
             if arg is not None:
                 return ("noarg", name, "", "<%s> takes no argument" % name), partial
@@ -500,50 +525,69 @@ def _ipacket_scan(v, mode="write"):
         return ("syntax", "", "", "invalid tag syntax"), partial
     if total > IPACKET_MAX_BYTES:
         return ("too_big", "", str(total), "packet is %d bytes, limit is %d" % (total, IPACKET_MAX_BYTES)), partial
-    # KEENETIC-I1: пакет, который начинается не с <b>, KeeneticOS 5.1.x не принимает (ключ не загружается: «invalid I1
-    # value»). То, что пишем мы, — только с <b 0x…>; уже записанное (подхват) — предупреждение.
-    if first != "b":
+    # KEENETIC-I1: на линиях 1.5 и 2.0 пакет, который начинается не с <b>, KeeneticOS 5.1.x не принимает (ключ не
+    # загружается: «invalid I1 value»). В write проверяем раньше over_rand, чтобы для <r 1100> на 1.5/2.0 сразу сказать
+    # про ведущий <b 0x…>, а не возвращать вторую ошибку после разбивки. На линии 3.1 (KeeneticOS 5.2+) ошибка 5.1
+    # исправлена, пакеты с <r>/<t>/<rc>/<rd> в начале допустимы без отказа и без ложного предупреждения о 5.1.
+    if first != "b" and line != "3.1":
         if mode == "write":
             return ("b_first", first, "", "the packet must start with <b 0x…>: KeeneticOS 5.1 rejects a packet that "
                     "starts with <%s>" % first), partial
-        partial.append(("b_first", first))
+        partial.append(("b_first", first, ""))
+    if over_rand:
+        rname, rnum = over_rand[0]
+        if mode == "write":
+            return ("rand_max", rname, rnum,
+                    "<%s %s> exceeds %d bytes: the AmneziaWG spec and Keenetic routers allow at most %d bytes per "
+                    "<%s> tag (split it, e.g. <%s %d><%s %d>)"
+                    % (rname, rnum, IPACKET_RAND_MAX, IPACKET_RAND_MAX, rname, rname, IPACKET_RAND_MAX,
+                       rname, int(rnum) - IPACKET_RAND_MAX)), partial
+        for rname, rnum in over_rand:
+            if ("rand_max", rname, rnum) not in partial:
+                partial.append(("rand_max", rname, rnum))
     return None, partial
 
 
-def _ipacket_problem(v, mode="write"):
+def _ipacket_problem(v, mode="write", line=None):
     """Первая беда сигнатурного пакета или None (см. _ipacket_scan)."""
-    return _ipacket_scan(v, mode)[0]
+    return _ipacket_scan(v, mode, line)[0]
 
 
-def _check_ipacket(v, mode="write"):
+def _check_ipacket(v, mode="write", line=None):
     """Сообщение о первой беде сигнатурного пакета (для validate) или None."""
-    problem = _ipacket_problem(v, mode)
+    problem = _ipacket_problem(v, mode, line)
     return problem[3] if problem else None
 
 
-def ipacket_problems(params, mode="write"):
+def ipacket_problems(params, mode="write", line=None):
     """[(ключ, код, тег, число)] — беды I1–I5 параметров: отказ (подкоманда ipackets, exit 2)."""
+    if line is not None and line not in LINES:
+        raise AwgError("unknown line %r" % (line,))
     p = normalize_params(params)
+    eff_line = line or detect_line(p)
     out = []
     for k in I_KEYS:
         if p[k]:
-            problem = _ipacket_problem(p[k], mode)
+            problem = _ipacket_problem(p[k], mode, eff_line)
             if problem:
                 out.append((k,) + problem[:3])
     return out
 
 
-def ipacket_warnings(params):
-    """[(ключ, код, тег)] — теги, которые понимает не каждая реализация, и пакет, который начинается не с <b>
-    (Keenetic), в I1–I5 без бед: при подхвате это предупреждение словами (amnezia_warn_ipacket_kernel_only /
-    _program_only / _b_first), а не отказ."""
+def ipacket_warnings(params, line=None):
+    """[(ключ, код, тег, число)] — теги, которые понимает не каждая реализация, случайный тег > 1000 байт и (на линиях
+    кроме 3.1) пакет, который начинается не с <b> (KeeneticOS 5.1), в I1–I5 без бед: при подхвате это предупреждение
+    словами (amnezia_warn_ipacket_kernel_only / _program_only / _rand_max / _b_first), а не отказ."""
+    if line is not None and line not in LINES:
+        raise AwgError("unknown line %r" % (line,))
     p = normalize_params(params)
+    eff_line = line or detect_line(p)
     out = []
     for k in I_KEYS:
         if p[k]:
-            problem, partial = _ipacket_scan(p[k], "adopt")
+            problem, partial = _ipacket_scan(p[k], "adopt", eff_line)
             if not problem:
-                out.extend((k, code, tag) for code, tag in partial)
+                out.extend((k, code, tag, num) for code, tag, num in partial)
     return out
 
 
@@ -793,7 +837,7 @@ def validate_params(line, params, ipackets="write"):
 
     for k in I_KEYS:
         if p[k]:
-            problem = _check_ipacket(p[k], ipackets)
+            problem = _check_ipacket(p[k], ipackets, line)
             if problem:
                 errs.append("%s: %s" % (k, problem))
 
@@ -1860,6 +1904,8 @@ def _build_parser():
     p = sub.add_parser("ipackets", help="check I1-I5 of JSON params or a .conf on stdin: lines key<TAB>code<TAB>tag<TAB>number; "
                                         "exit 2 on problems, exit 0 with warning lines in adopt mode")
     p.add_argument("--mode", default="write", choices=IPACKET_MODES)
+    p.add_argument("--line", default=None, choices=LINES,
+                   help="AmneziaWG line (default: detect from stdin); line 3.1 allows I1-I5 not starting with <b>")
     p.add_argument("--engine", default="unknown", choices=ENGINES,
                    help="accepted for compatibility; I1-I5 tags do not depend on the server engine")
 
@@ -1887,8 +1933,8 @@ def _build_parser():
     sub.add_parser("detect-line", help="detect AmneziaWG line from JSON params or .conf on stdin")
     p = sub.add_parser("parse-conf", help="server awg0.conf/wg0.conf from stdin -> JSON (line, params, subnet, port, peers); secrets only with --with-secrets")
     p.add_argument("--with-secrets", action="store_true", help="include the server private key and peer preshared keys")
-    sub.add_parser("i1-universal", help="new universal I1 when I1 of JSON params on stdin is exactly the old default "
-                                        "(<r 2><b 0x...>), else nothing; exit 0")
+    sub.add_parser("i1-universal", help="replacement I1 when I1 of JSON params on stdin is exactly the old default "
+                                        "(<r 2><b 0x...>) or old quic (<b ...><r 1182>), else nothing; exit 0")
     sub.add_parser("packet-risk", help="data packet risk of a profile (JSON params on stdin) at the standard MTU 1280 -> JSON or null")
     sub.add_parser("fix-s4", help="a safe S4 (12-24, packet sizes stay distinct) for a profile at risk (JSON params on stdin) -> JSON; exit 2 without risk")
     p = sub.add_parser("mtu-check", help="what an MTU surely breaks for a profile (JSON params on stdin) -> JSON {mtu, packet, warnings}")
@@ -1948,10 +1994,10 @@ def _run(args):
             return 2
     elif args.cmd == "ipackets":
         params = _read_params_stdin()
-        problems = ipacket_problems(params, args.mode)
-        # exit 2 — беды (отказ); без бед в adopt — предупреждения (код, тег; число — «-»). Пустое поле — «-»:
+        problems = ipacket_problems(params, args.mode, args.line)
+        # exit 2 — беды (отказ); без бед в adopt — предупреждения (код, тег, число; пустое поле — «-»):
         # табуляция у bash — пробельный разделитель, и соседние табы схлопнулись бы.
-        rows = problems or ([w + ("",) for w in ipacket_warnings(params)] if args.mode == "adopt" else [])
+        rows = problems or (ipacket_warnings(params, args.line) if args.mode == "adopt" else [])
         for row in rows:
             sys.stdout.write("\t".join(v or "-" for v in row) + "\n")
         if problems:

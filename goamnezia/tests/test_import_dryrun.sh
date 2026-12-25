@@ -541,12 +541,12 @@ _s4_ru="(в панели — «$(_s4_lbl prParams 1)» → «$(_s4_lbl prEditPar
 _s4_en="(in the panel — «$(_s4_lbl prParams 2)» → «$(_s4_lbl prEditParam 2)»)"
 _s4_ok() {
     local k
-    for k in kernel_only program_only b_first; do
+    for k in kernel_only program_only b_first rand_max; do
         grep "^I18N\[amnezia_warn_ipacket_$k\]=" "$ROOT/lib/lang/ru.d/amnezia.sh" | grep -qF "карточки профиля $_s4_ru" || return 1
         grep "^I18N\[amnezia_warn_ipacket_$k\]=" "$ROOT/lib/lang/en.d/amnezia.sh" | grep -qF "on the profile card $_s4_en" || return 1
     done
 }
-check "S4: строки ipacket (kernel_only, program_only, b_first; ru и en) называют путь в панели подписями app.js: $_s4_ru, $_s4_en" \
+check "S4: строки ipacket (kernel_only, program_only, b_first, rand_max; ru и en) называют путь в панели подписями app.js: $_s4_ru, $_s4_en" \
     '[ "$(_s4_lbl prParams 1)" = "Параметры маскировки" ] && [ "$(_s4_lbl prEditParam 1)" = "Изменить параметр" ] && [ "$(_s4_lbl prParams 2)" = "Obfuscation parameters" ] && [ "$(_s4_lbl prEditParam 2)" = "Change a parameter" ] && _s4_ok' \
     "ru=$_s4_ru en=$_s4_en"
 # KEENETIC-I1-N (N5): Keenetic 5.1 ключи 3.1 не берёт при любом I1 (B-4) — совет «чтобы подходили и Keenetic» уточняет
@@ -588,6 +588,26 @@ for _c in "<x 1>|тег <x> не знают" "<rc 1000><rd 281>|1281 байт" "
         '[ "$rc" = 2 ] && [ "$GA_ERR_CODE" = params_invalid ] && grep -qF "$_why" <<<"$GA_ERR_MSG" && grep -qF "amnezia-awg2" <<<"$GA_ERR_MSG" && [ "$(jq -c ".profiles.awg2 // null" "$CONFIG_FILE")" = null ] && ! grep -q "docker cp\|docker exec -d" "$ERR"' \
         "rc=$rc code=$GA_ERR_CODE msg=$GA_ERR_MSG"
 done
+# QUIC_I1 и предел 1000 байт на случайный тег, а также отсутствие b_first на линии 3.1 (KeeneticOS 5.2+).
+I1_QUIC_LEG='<b 0xc30000000108><r 8><b 0x0000449e><r 1182>'
+I1_QUIC_NEW='<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>'
+kmod_reset "$I1_QUIC_LEG"
+run import_adopt amnezia-awg2
+check "подхват с LEGACY_QUIC_I1 (<r 1182>): бесшовно мигрирует в QUIC_I1 (<r 1000><r 182>) без рестарта, ipacket_warnings пуст, журнал legacy-quic->quic" \
+    '[ "$rc" = 0 ] && [ "$(jq -r .profiles.awg2.params.I1 "$CONFIG_FILE")" = "$I1_QUIC_NEW" ] && grep -qxF "# I1 = $I1_QUIC_NEW" "$STATE_DIR/amnezia-awg2/awg0.conf" && ! grep -q "docker restart" "$ERR" && [ "$(jget ".ipacket_warnings | length")" = 0 ] && audit_has profile-i1-universal "awg2 I1 legacy-quic->quic"' \
+    "rc=$rc I1=$(jq -r .profiles.awg2.params.I1 "$CONFIG_FILE") warn=$(jget .ipacket_warnings)"
+kmod_reset "<b 0x01><r 1050>"
+run import_adopt amnezia-awg2
+check "подхват со своим <b 0x01><r 1050>: подхвачен как есть, предупреждение rand_max с примером <r 1000><r 50>" \
+    '[ "$rc" = 0 ] && [ "$(jq -r .profiles.awg2.params.I1 "$CONFIG_FILE")" = "<b 0x01><r 1050>" ] && [ "$(jget ".ipacket_warnings | length")" = 1 ] && w=$(jget ".ipacket_warnings[0]") && grep -qF "I1 содержит <r 1050>" <<<"$w" && grep -qF "1000 байт" <<<"$w" && grep -qF "<r 1000><r 50>" <<<"$w"' \
+    "rc=$rc warn=$(jget .ipacket_warnings)"
+kmod_reset "<r 4><b 0x0102>"
+sed 's|^# I1 = .*|# I1 = <r 4><b 0x0102>|' "$FX/awg2_conf_line31.txt" \
+    >"$GOAMNEZIA_CONTAINER_FS_DIR/amnezia-awg2/opt/amnezia/awg/awg0.conf"
+run import_adopt amnezia-awg2
+check "подхват 3.1 со своим I1 = <r 4><b 0x0102>: подхвачен на линии 3.1 без ложного предупреждения b_first про KeeneticOS 5.1" \
+    '[ "$rc" = 0 ] && [ "$(jget .line)" = 3.1 ] && [ "$(jq -r .profiles.awg2.params.I1 "$CONFIG_FILE")" = "<r 4><b 0x0102>" ] && [ "$(jget ".ipacket_warnings | length")" = 0 ]' \
+    "rc=$rc line=$(jget .line) warn=$(jget .ipacket_warnings)"
 
 # ── 5c. 1.0.13: подхват с тем, что продукт сам так не записал бы ─────────────
 # Пределы того, что пишем мы (живые проверки 08.10: PARAM-03, 05, 08, 09) — у чужого работающего конфига не отказ, а

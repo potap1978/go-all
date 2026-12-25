@@ -97,6 +97,12 @@ _gk_cleanup() {
     GK_W=""
 }
 
+_gk_signal() {
+    trap - TERM INT HUP EXIT
+    _gk_cleanup
+    exit "$1"
+}
+
 # Ссылки и реестр портов. Сухой прогон пишет только в каталоги, заданные проверкой, иначе — в рабочий каталог.
 _gk_bindir() {
     if ga_dry; then printf '%s' "${GOAMNEZIA_BIN_DIR:-$GK_W/nobin}"; else printf '/usr/local/bin'; fi
@@ -446,7 +452,27 @@ _gk_site() {
 # выпуск, режим и домен в config.json, путь панели. Сайт уже развёрнут (index.html на месте) — шаблон модуль не
 # скачивает. Адрес панели в поток ошибок не печатается (GA_SITE_SECRET_QUIET).
 _gk_cert() {
-    GA_SITE_SECRET_QUIET=1 website_enable_pro "$GK_DOMAIN" "" "$GK_MODE" >&2 || return 1
+    local GA_DEPS_FAIL_KIND="" GA_ERR_CODE=""
+    GK_STEP=cert
+    if ! GA_SITE_SECRET_QUIET=1 website_enable_pro "$GK_DOMAIN" "" "$GK_MODE" >&2; then
+        case "$GA_ERR_CODE" in
+            nginx_install_failed)
+                case "$GA_DEPS_FAIL_KIND" in
+                    lock)  GK_STEP=nginx:lock ;;
+                    dns)   GK_STEP=nginx:dns ;;
+                    space) GK_STEP=nginx:space ;;
+                    *)     GK_STEP=nginx:package ;;
+                esac ;;
+            certbot_install_failed)
+                case "$GA_DEPS_FAIL_KIND" in
+                    lock)  GK_STEP=cert:lock ;;
+                    dns)   GK_STEP=cert:dns ;;
+                    space) GK_STEP=cert:space ;;
+                    *)     GK_STEP=cert:package ;;
+                esac ;;
+        esac
+        return 1
+    fi
     [ "$(ga_site_cert_kind)" = letsencrypt ] && [ "$(ga_site_mode)" = "$GK_MODE" ]
 }
 
@@ -488,14 +514,89 @@ print("".join(secrets.choice(a) for _ in range(20)))') || return 1
     return 0
 }
 
+# The goInstaller contract allows a short substep in detail.step. Only send
+# known values, never the text returned by APT or the Docker daemon.
+_gk_docker() {
+    local GA_DEPS_FAIL_KIND="" GA_ERR_CODE=""
+    GK_STEP=docker
+    if ! docker_ensure_installed >&2; then
+        case "$GA_ERR_CODE" in
+            docker_unsupported_runtime) GK_STEP=docker:podman ;;
+            docker_not_running) GK_STEP=docker:service ;;
+            docker_api_unavailable) GK_STEP=docker:api ;;
+            docker_install_failed)
+                case "$GA_DEPS_FAIL_KIND" in
+                    lock) GK_STEP=docker:lock ;;
+                    dns) GK_STEP=docker:dns ;;
+                    space) GK_STEP=docker:space ;;
+                    *) GK_STEP=docker:package ;;
+                esac ;;
+        esac
+        return 1
+    fi
+    if ! docker_ensure_network >&2; then
+        case "$GA_ERR_CODE" in
+            docker_network_overlap) GK_STEP=docker:overlap ;;
+            docker_network_firewall) GK_STEP=docker:firewall ;;
+            docker_network_space) GK_STEP=docker:space ;;
+            *) GK_STEP=docker:network ;;
+        esac
+        return 1
+    fi
+}
+
+# Install all apt dependencies required for GK_MODE in a single upfront batch so
+# unattended-upgrades cannot grab the dpkg lock between docker, qr, nginx and certbot.
+_gk_deps() {
+    local -a profs=(core) profs_no_qr=(core)
+    local GA_DEPS_FAIL_KIND="" GA_DEPS_QR_UNAVAILABLE=""
+    if ! (command -v docker >/dev/null 2>&1 && docker --version 2>/dev/null | grep -qi podman); then
+        profs+=(docker)
+        profs_no_qr+=(docker)
+    fi
+    profs+=(qr)
+    # Both lite_site and pro invoke website_enable_pro (nginx + certbot) during key-install.
+    case "$GK_MODE" in
+        lite_site|pro)
+            profs+=(web tls)
+            profs_no_qr+=(web tls)
+            ;;
+    esac
+    GK_STEP=deps
+    if ga_dry; then
+        _ga_ensure_deps >&2 || return 1
+        return 0
+    fi
+    type deps_install_missing >/dev/null 2>&1 || return 1
+    if ! deps_install_missing --yes "${profs[@]}" >&2; then
+        # Keep optional qrencode in the single upfront batch, but never let an unavailable
+        # optional package abort key-install; never retry lock/space/dns or critical failures.
+        if [ -z "$GA_DEPS_FAIL_KIND" ] && [ "${GA_DEPS_QR_UNAVAILABLE:-}" = 1 ]; then
+            log_warning "$(t deps_install_retry)"
+            GA_DEPS_FAIL_KIND=""
+            GA_DEPS_QR_UNAVAILABLE=""
+            if deps_install_missing --yes "${profs_no_qr[@]}" >&2; then
+                return 0
+            fi
+        fi
+        case "$GA_DEPS_FAIL_KIND" in
+            lock)  GK_STEP=deps:lock ;;
+            dns)   GK_STEP=deps:dns ;;
+            space) GK_STEP=deps:space ;;
+            *)     GK_STEP=deps:package ;;
+        esac
+        return 1
+    fi
+    return 0
+}
+
 _gk_install_steps() {
-    local spec p port preset line name prof fam
+    local spec p port preset line name prof fam GA_KEY_DEPS_BATCHED=1
     GK_STEP=marker
     _gk_py marker set installing || return 1
     GK_STEP=files
     _gk_files || return 1
-    GK_STEP=deps
-    _ga_ensure_deps >&2 || return 1
+    _gk_deps || return 1
     init_dirs
     GK_STEP=config
     _gk_config || return 1
@@ -519,7 +620,6 @@ _gk_install_steps() {
         lite_site|pro)
             GK_STEP=site
             _gk_site || return 1
-            GK_STEP=cert
             _gk_cert || return 1
             _gk_hold panel
             GK_STEP=panel
@@ -1422,6 +1522,9 @@ ga_key_main() {
         return $?
     fi
     trap '_gk_cleanup' EXIT
+    trap '_gk_signal 143' TERM
+    trap '_gk_signal 130' INT
+    trap '_gk_signal 129' HUP
     # К8: задание — stdin; терминал вместо задания — то же, что пустое задание.
     if [ -t 0 ]; then
         : >"$GK_W/stdin"

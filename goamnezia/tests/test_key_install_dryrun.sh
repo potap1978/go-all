@@ -989,6 +989,57 @@ tmp_swept() {
 check "Н-20: брошенные (файл, каталог, секретный) сняты; живой, чужой, ссылка и её цель — на месте" tmp_swept \
     "$(ls -A "$S/tmp" "$S/shm" | tr '\n' ' ')"
 
+# H11: SIGTERM during key-install (e.g. needrestart) right after awg3 profile install leaves
+# config.json with installed:false, .key-install.json with state:installing, and symlink intact.
+# Dry-run docker_rm does not mutate .state fixtures, so live docker stop/rm + network rm are tested
+# in tests/test_apt_batch_and_diag.sh; here we verify SIGTERM trap cleanup and end-to-end rollback.
+stand h11
+jq -c '.product.profiles = [{"profile":"awg3","line":"3.1","port":443,"preset":"quic"}] | .product.users = [{"name":"k-7f3a9c21-awg3-v4","profile":"awg3","family":4}]' \
+    "$TASKS/v1.json" >"$TASKS/v1-awg3.json"
+if key_bg "$TASKS/v1-awg3.json" keys; then
+    jq '.installed = false' "$S/goamnezia/config.json" >"$S/goamnezia/config.json.tmp" \
+        && mv "$S/goamnezia/config.json.tmp" "$S/goamnezia/config.json"
+    jq '.state = "installing"' "$S/goamnezia/.key-install.json" >"$S/goamnezia/.key-install.json.tmp" \
+        && mv "$S/goamnezia/.key-install.json.tmp" "$S/goamnezia/.key-install.json"
+    kill -TERM "$BG" 2>/dev/null
+    wait "$BG"; sig_rc=$?
+    rm -f "$HOLD" "$HOLD.at"
+    check "H11: SIGTERM exits 143 and wipes temp .gk.* immediately" \
+        '[ "$sig_rc" = 143 ] && [ -z "$(find "$S/shm" -name ".gk.*")" ]' \
+        "sig_rc=$sig_rc shm=$(ls -A "$S/shm" | tr '\n' ' ')"
+    check "H11: interrupted state matches incident (installed:false, state:installing, symlink intact)" \
+        'jq -e ".installed == false" "$S/goamnezia/config.json" &&
+         jq -e ".state == \"installing\" and .profiles == [\"awg3\"]" "$S/goamnezia/.key-install.json" &&
+         [ -L "$S/bin/goamnezia" ]'
+    key rollback "$TASKS/rb-own.json"
+    answer "H11: key-rollback cleans interrupted awg3 install — OK" 0 ok OK
+    check "H11: /opt/goamnezia, symlink and awg3 build context gone" \
+        '[ ! -e "$S/goamnezia" ] && [ ! -L "$S/bin/goamnezia" ] && [ ! -e "$S/build/amnezia-awg3" ]' \
+        "$(ls -A "$S" "$S/bin" "$S/build" 2>&1 | tr '\n' ' ')"
+else
+    bad "H11: install did not reach keys hold point"; bg_kill
+fi
+
+# H12: Variant where SIGTERM interrupted before config.json recorded awg3 installed_at.
+stand h12
+if key_bg "$TASKS/v1-awg3.json" keys; then
+    jq '.installed = false | .profiles = {}' "$S/goamnezia/config.json" >"$S/goamnezia/config.json.tmp" \
+        && mv "$S/goamnezia/config.json.tmp" "$S/goamnezia/config.json"
+    jq '.state = "installing"' "$S/goamnezia/.key-install.json" >"$S/goamnezia/.key-install.json.tmp" \
+        && mv "$S/goamnezia/.key-install.json.tmp" "$S/goamnezia/.key-install.json"
+    kill -TERM "$BG" 2>/dev/null
+    wait "$BG"; sig_rc=$?
+    rm -f "$HOLD" "$HOLD.at"
+    key rollback "$TASKS/rb-own.json"
+    answer "H12: key-rollback cleans interrupted install without installed_at — OK" 0 ok OK
+    check "H12: SIGTERM exited 143, temp dir, /opt/goamnezia and symlink removed" \
+        '[ "$sig_rc" = 143 ] && [ -z "$(find "$S/shm" -name ".gk.*")" ] &&
+         [ ! -e "$S/goamnezia" ] && [ ! -L "$S/bin/goamnezia" ] && [ ! -e "$S/build/amnezia-awg3" ]' \
+        "sig_rc=$sig_rc $(ls -A "$S" "$S/bin" "$S/build" 2>&1 | tr '\n' ' ')"
+else
+    bad "H12: install did not reach keys hold point"; bg_kill
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 section "I. Режимы с доменом (lite_site, pro): сайт из пакета, сертификат, панель (EXIT-NODE-KEY-2)"
 # Пакет узла: компонент site-template рядом с goamnezia (К0 п. 1 и 5) — index.html и файлы сайта, .template-id, README

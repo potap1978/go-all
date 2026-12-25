@@ -539,20 +539,37 @@ sh_fn "show_upgrade_changelog 1.0.10"
 out=$(tr -s ' \n' ' ' <<<"$out")
 check "ru, с 1.0.10: «Из 1.0.11:» одной строкой — подписка на пользователя и панель на слабом сервере, префикс один" \
     'grep -qF "Из 1.0.11: подписка на пользователя" <<<"$out" && grep -qF "панель на слабом сервере — за доли секунды" <<<"$out" && [ "$(grep -o "Из 1.0.11:" <<<"$out" | wc -l | tr -d " ")" = 1 ]' "$out"
-# 1.0.14: тому, кто обновляется с main 1.0.13, — только новое 1.0.14 (установка по ключу goInstaller, откат, IPv6 сайта
-# и панели), ровно три пункта; всё прошлое помечено «Из <версии>:» и не показывается. С 1.0.11 пункты «Из 1.0.13:» есть.
+# 1.0.16: тому, кто обновляется с main 1.0.15, — только новое 1.0.16 (единый пакет apt в key-install, /proc/locks,
+# коды этапов, SIGTERM), ровно один пункт; с 1.0.14 добавляется «Из 1.0.15:» (итого два); с 1.0.13 добавляется ещё
+# «Из 1.0.14:» (итого три); с 1.0.11 видны пункты 1.0.16, «Из 1.0.15:», «Из 1.0.14:» и «Из 1.0.13:».
+sh_fn "show_upgrade_changelog 1.0.15"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "ru, с 1.0.15: один пункт 1.0.16 — единый пакет apt, блокировки без fuser, SIGTERM; без «Из …:»" \
+    'grep -qF "Обновление 1.0.15 → 1.0.16" <<<"$out" && grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "SIGTERM" <<<"$out" && ! grep -qE "Из 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 1 ]' "$out"
+sh_fn "load_language en >/dev/null 2>&1; show_upgrade_changelog 1.0.15"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "en, с 1.0.15: тот же один пункт 1.0.16; без «From …:»" \
+    'grep -qF "Upgrade 1.0.15 → 1.0.16" <<<"$out" && grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "SIGTERM" <<<"$out" && ! grep -qE "From 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 1 ]' "$out"
+sh_fn "show_upgrade_changelog 1.0.14"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "ru, с 1.0.14: пункт 1.0.16 + «Из 1.0.15:» (Keenetic quic <r 1000><r 182> и KeeneticOS 5.2+); без «Из 1.0.14:»" \
+    'grep -qF "Обновление 1.0.14 → 1.0.16" <<<"$out" && grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "Из 1.0.15:" <<<"$out" && grep -qF "<r 1000><r 182>" <<<"$out" && grep -qF "KeeneticOS 5.2+" <<<"$out" && ! grep -qE "Из 1\.0\.1[0-4]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 2 ]' "$out"
+sh_fn "load_language en >/dev/null 2>&1; show_upgrade_changelog 1.0.14"
+out=$(tr -s ' \n' ' ' <<<"$out")
+check "en, с 1.0.14: пункт 1.0.16 + «From 1.0.15:»; без «From 1.0.14:»" \
+    'grep -qF "Upgrade 1.0.14 → 1.0.16" <<<"$out" && grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "From 1.0.15:" <<<"$out" && grep -qF "<r 1000><r 182>" <<<"$out" && grep -qF "KeeneticOS 5.2+" <<<"$out" && ! grep -qE "From 1\.0\.1[0-4]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 2 ]' "$out"
 sh_fn "show_upgrade_changelog 1.0.13"
 out=$(tr -s ' \n' ' ' <<<"$out")
-check "ru, с 1.0.13: три пункта 1.0.14 — ключ goInstaller на узел выхода Kaskad, откат, IPv6; без «Из …:»" \
-    'grep -qF "Обновление 1.0.13 → " <<<"$out" && grep -qF "goAmnezia pro 1.0.14 — установка по ключу goInstaller на узел выхода Kaskad" <<<"$out" && grep -qF "Откат по ключу" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "Из 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
+check "ru, с 1.0.13: пункт 1.0.16 + «Из 1.0.15:» + «Из 1.0.14:» (ключ goInstaller, IPv6, logrotate, WhiteVPN); без «Из 1.0.13:»" \
+    'grep -qF "Обновление 1.0.13 → 1.0.16" <<<"$out" && grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "Из 1.0.15:" <<<"$out" && grep -qF "Из 1.0.14: установка, откат и выдача выходов по ключу goInstaller" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "Из 1\.0\.1[0-3]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
 sh_fn "load_language en >/dev/null 2>&1; show_upgrade_changelog 1.0.13"
 out=$(tr -s ' \n' ' ' <<<"$out")
-check "en, с 1.0.13: те же три пункта 1.0.14; без «From …:»" \
-    'grep -qF "goAmnezia pro 1.0.14 — install by a goInstaller key on a Kaskad exit node" <<<"$out" && grep -qF "Rollback by key" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "From 1\.0\.1[0-9]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
+check "en, с 1.0.13: пункт 1.0.16 + «From 1.0.15:» + «From 1.0.14:»; без «From 1.0.13:»" \
+    'grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "From 1.0.15:" <<<"$out" && grep -qF "From 1.0.14: install, rollback and exit-user management by a goInstaller key" <<<"$out" && grep -qF "IPv6" <<<"$out" && ! grep -qE "From 1\.0\.1[0-3]:" <<<"$out" && [ "$(grep -o "•" <<<"$out" | wc -l | tr -d " ")" = 3 ]' "$out"
 sh_fn "show_upgrade_changelog 1.0.11"
 out=$(tr -s ' \n' ' ' <<<"$out")
-check "ru, с 1.0.11: пункты 1.0.14 и «Из 1.0.13:» (модуль ядра, TCP MSS) показаны" \
-    'grep -qF "goAmnezia pro 1.0.14 —" <<<"$out" && grep -qF "Из 1.0.13: ускорение AmneziaWG модулем ядра" <<<"$out" && grep -qF "Из 1.0.13: подгонка TCP MSS" <<<"$out"' "$out"
+check "ru, с 1.0.11: пункты 1.0.16, «Из 1.0.15:», «Из 1.0.14:» и «Из 1.0.13:» (модуль ядра, TCP MSS) показаны" \
+    'grep -qF "goAmnezia pro 1.0.16 —" <<<"$out" && grep -qF "Из 1.0.15:" <<<"$out" && grep -qF "Из 1.0.14:" <<<"$out" && grep -qF "Из 1.0.13: ускорение AmneziaWG модулем ядра" <<<"$out" && grep -qF "Из 1.0.13: подгонка TCP MSS" <<<"$out"' "$out"
 check "строк «Что нового» в словарях не больше двенадцати" \
     '[ "$(grep -c "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/ru.d/menu.sh")" -le 12 ] && [ "$(grep -c "^I18N\[upd_l[0-9]*\]=" "$ROOT/lib/lang/en.d/menu.sh")" -le 12 ]'
 

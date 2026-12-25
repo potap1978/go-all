@@ -5,13 +5,25 @@
 пошаговые рецепты и список мест, куда лезть не надо.
 
 Начат на 0.1.0 (коммит `57579c5`); история решений в §3 дописывалась до 0.5.x, дальше — в документах по
-областям и в итогах выпусков. Ветки: `main` — стабильная, её ставит `bootstrap.sh` по умолчанию (сейчас 1.0.14,
-выпуск 21.12.2026); `dev` — экспериментальная (`GOAMNEZIA_BRANCH=dev`), выпуски сначала идут в неё (§6, «Выкладка»);
+областям и в итогах выпусков. Ветки: `main` — стабильная, её ставит `bootstrap.sh` по умолчанию (сейчас 1.0.16,
+выпуск 24.12.2026); `dev` — экспериментальная (`GOAMNEZIA_BRANCH=dev`), выпуски сначала идут в неё (§6, «Выкладка»);
 `test` — ветка кандидатов на проверку владельцу (`GOAMNEZIA_BRANCH=test`), в `main` — только по его слову.
 Актуальное состояние продукта — [docs/MAP.md](docs/MAP.md); прежний `AUDIT.md` — в
 [docs/archive/](docs/archive/README.md). **При расхождении любого документа с кодом верить коду.**
 
-> **Последний выпуск (21.12.2026, 1.0.14 в `main` и `dev`, метка `v1.0.14`)** — [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md):
+> **Последний выпуск (24.12.2026, 1.0.16 в `main` и `dev`, метка `v1.0.16`)** — [docs/RELEASE_1.0.16.md](docs/RELEASE_1.0.16.md):
+> единый стартовый пакет `apt-get` в `key-install` (`_gk_deps()`, пропуск `apt` в `bootstrap.sh` при
+> `GOAMNEZIA_BS_LAYOUT_ONLY=1` и в `ga_amn_ensure_qr_dep` при `GA_KEY_DEPS_BATCHED=1`, фолбэк без опционального
+> `qrencode`), `apt_lock_busy()` через `/proc/locks` без `fuser`, fail-fast и `LC_ALL=C` в `deps_install_missing()`,
+> проброс `GA_DEPS_FAIL_KIND` в `detail.step` (`deps:*`, `nginx:*`, `cert:*`), ловушка `TERM`/`INT`/`HUP` в
+> `ga_key_main()` и живой прогон на свежей Ubuntu 24.04 (21/21 OK).
+
+> **Выпуск 1.0.15 (24.12.2026, метка `v1.0.15`)** — [docs/RELEASE_1.0.15.md](docs/RELEASE_1.0.15.md):
+> разбивка хвоста `QUIC_I1` на `<r 1000><r 182>` с бесшовной миграцией `LEGACY_QUIC_I1` без рестарта (проверено вживую на
+> роутере Keenetic / Netcraze с AWG 3.1), проверка `IPACKET_RAND_MAX = 1000` (`rand_max`) на `<r>`/`<rc>`/`<rd>` и снятие
+> запрета/предупреждения `b_first` с линии `3.1` при сохранении защиты на `1.5` и `2.0`.
+
+> **Выпуск 1.0.14 (21.12.2026)** — [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md):
 > `key-install`, `key-rollback`, `key-user-add`, `key-user-del` для узлов выхода Kaskad, `gopack.json` в каталоге
 > установки, ожидание Docker на нодах K3, IPv6 у nginx, параметры профиля в `jq` через stdin, защита `logrotate` от
 > `203/EXEC`, read-only детектор и предупреждение об активном WhiteVPN.
@@ -31,8 +43,9 @@
 ### Что прочитать, в этом порядке
 
 1. **[docs/MAP.md](docs/MAP.md)** — что есть сейчас и где что живёт; открытое — `docs/FINDINGS_TRACKER.md`
-   (точка продолжения — вверху); итог последнего выпуска — [docs/RELEASE_1.0.13.md](docs/RELEASE_1.0.13.md), кандидата
-   1.0.14 — [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md).
+   (точка продолжения — вверху); итоги выпусков — [docs/RELEASE_1.0.16.md](docs/RELEASE_1.0.16.md),
+   [docs/RELEASE_1.0.15.md](docs/RELEASE_1.0.15.md), [docs/RELEASE_1.0.14.md](docs/RELEASE_1.0.14.md),
+   [docs/RELEASE_1.0.13.md](docs/RELEASE_1.0.13.md).
 2. **`docs/CONTRACT.md`** — контракт модулей: раскладка на сервере, схемы
    `config.json` / `users.json`, сигнатуры всех функций, правила диспетчера,
    переменные окружения стендов. Это источник правды по интерфейсам между
@@ -127,7 +140,7 @@ admin-web/                 server.py, static/, install_admin.sh
 goamnezia-mcp/             server.py, README.md, AGENT_GUIDE.md
 tests/                     проверки и фикстуры
 docs/                      CONTRACT, MAP, MENU, BOT, PANEL, PRO, PREFLIGHT, CLIENTS, SUBSCRIPTION, SHARE,
-                           EDGEIPS, KMOD_PLAN, FINDINGS_TRACKER, RELEASE_1.0.13, RELEASE_1.0.14
+                           EDGEIPS, KMOD_PLAN, FINDINGS_TRACKER, RELEASE_1.0.13, RELEASE_1.0.14, RELEASE_1.0.15
 ```
 
 ### Где что на сервере
@@ -437,16 +450,19 @@ docs/                      CONTRACT, MAP, MENU, BOT, PANEL, PRO, PREFLIGHT, CLIE
     панель (`LINE_FAMILY` в `admin-web/server.py`) для списка параметров.
 33. **Версия продукта — одна константа** `GOAMNEZIA_VERSION` в `lib/common.sh`.
     В goTelegram она была продублирована в четырёх местах и трижды разъезжалась.
-34. **I1 по умолчанию — один тег `<b 0x…>`** (KEENETIC-I1, 29.10). Умолчание приложения Amnezia
-    `<r 2><b 0x8580…>` KeeneticOS 5.1 не принимает («invalid I1 value»): пакет должен начинаться с `<b>`.
-    Поэтому `default_i1()` в `lib/awgkeys.py` — тот же DNS-ответ icloud.com, а 2 байта ID транзакции —
-    случайные (`secrets`) при генерации; прежнее значение — `LEGACY_DEFAULT_I1`, только для миграции.
-    Правило `write` (генератор, `profile-set-param`) требует `<b` первым в каждом из I1–I5 (код `b_first`),
-    `adopt` — только предупреждает. Шаг миграции `_migrate_i1_universal` и подхват меняют ровно прежнее
-    умолчание путём `profile-set-param` клиентского параметра: I-пакеты шлёт только клиент, у сервера они
-    закомментированы, поэтому без рестарта и перевыпуска. Профиль, в живом конфиге которого есть пир не из
-    `users.json` (добавлен приложением), пропускается: перезапись конфига сняла бы этого человека.
-    Пресет `quic` не менялся (начинается с `<b`), на Keenetic вживую не проверен.
+34. **I1 по умолчанию — один тег `<b 0x…>`, а в `QUIC_I1` случайный хвост разбит по ≤ 1000 байт** (KEENETIC-I1, 29.10;
+    расширено для `QUIC_I1` и 3.1). Умолчание приложения Amnezia `<r 2><b 0x8580…>` KeeneticOS 5.1 не принимает
+    («invalid I1 value»): на 5.1 пакет должен начинаться с `<b>` (в KeeneticOS 5.2+ для AWG 3.1 ошибка исправлена), а
+    спецификация AmneziaWG CPS и KeeneticOS/Netcraze NDMS (5.1 и 5.2) ограничивают один случайный тег `<r>`/`<rc>`/`<rd>`
+    1000 байтами (`IPACKET_RAND_MAX = 1000`). Поэтому `default_i1()` в `lib/awgkeys.py` — тот же DNS-ответ icloud.com с
+    2 случайными байтами ID (`secrets`), а `QUIC_I1` (с 1.0.15) — `<b 0xc30000000108><r 8><b 0x0000449e><r 1000><r 182>`
+    (те же 1200 байт QUIC v1 Initial на проводе; проверено вживую с AWG 3.1 на роутере Keenetic / Netcraze 24.12.2026);
+    прежние значения `LEGACY_DEFAULT_I1` и `LEGACY_QUIC_I1` оставлены только для бесшовной миграции. Правило `write`
+    (генератор, `profile-set-param`) отвергает `<r>`/`<rc>`/`<rd>` > 1000 байт (код `rand_max`) на любой линии и требует
+    `<b` первым (код `b_first`, проверяется раньше `rand_max`) на линиях кроме `3.1`; `adopt` — только предупреждает
+    (`b_first` — также кроме `3.1`). Шаг миграции `_migrate_i1_universal`, подхват и сверка меняют ровно
+    `LEGACY_DEFAULT_I1` и `LEGACY_QUIC_I1` путём `profile-set-param` клиентского параметра: без рестарта и перевыпуска,
+    пропуская профили с чужими пирами в живом конфиге.
 35. **S4 генератора — 12–24, а предел — 40** (S4-MARGIN, 29.10). `S4_GEN_RANGE` (генератор 2.0 и
     `pick_safe_s4` у «Исправить S4») — 12–24: пакет 1280 + 80 + 24 = 1384, запас 16 байт. `S4_SAFE_MAX` = 40
     остаётся ручным пределом `profile-set-param` и порогом `packet_risk`: не «чинить» их до 24 — выданные
