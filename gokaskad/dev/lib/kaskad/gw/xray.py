@@ -1848,8 +1848,33 @@ def _vless_flow(ob):
     return str(flow or "")
 
 
+_UNSAFE_RANDOM_FPS = frozenset(("randomized", "random", "randomizednoalpn"))
+
+
+def normalize_outbound_fp(ob):
+    """Normalize unsafe random uTLS fingerprints (randomized/random) and empty/missing values
+    to 'safari' (owner policy; never 'chrome') on outbound realitySettings/tlsSettings."""
+    if not isinstance(ob, dict):
+        return ob
+    ss = ob.get("streamSettings")
+    if not isinstance(ss, dict):
+        return ob
+    proto = str(ob.get("protocol") or "").lower()
+    for key in ("realitySettings", "tlsSettings"):
+        sec = ss.get(key)
+        if not isinstance(sec, dict):
+            continue
+        if key == "tlsSettings" and proto == "hysteria":
+            continue
+        raw = sec.get("fingerprint")
+        fp = raw.strip() if isinstance(raw, str) else ""
+        if not fp or fp.lower() in _UNSAFE_RANDOM_FPS:
+            sec["fingerprint"] = "safari"
+    return ob
+
+
 def _outbound_for(e, mp):
-    ob = copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e))
+    ob = normalize_outbound_fp(copy.deepcopy(xcount.outbound(mip.xray_outbound(e, mp), e)))
     if (isinstance(ob, dict) and ob.get("protocol") == "vless" and "mux" not in ob
             and "multiplex" not in (ob.get("settings") if isinstance(ob.get("settings"), dict) else {})):
         ob["mux"] = vless_xudp_mux(_vless_flow(ob))

@@ -571,6 +571,8 @@ def _said_s1(kind, a, lang):
         if said is not None:
             return said
     if kind == "exit_degraded":
+        if a.get("why") == "filtered":
+            return tr("gw_live.event.exit_degraded_filtered", lang, name=name)
         return tr("gw_live.event.exit_degraded", lang, name=name, what=_metric(a, lang))
     if kind == "exit_rule_push":
         return tr("gw_live.event.exit_rule_push", lang, name=name, rule=_rule(a, lang), what=_metric(a, lang))

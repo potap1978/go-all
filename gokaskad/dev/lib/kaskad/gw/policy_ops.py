@@ -2824,8 +2824,21 @@ def exit_fields(st, rows, snap=None, now=None):
         if r.get("udp") and not measured:
             r["udp_status"] = "unknown"
         rank = latency.metrics(recent, now, r)
+        live_state = r.get("state") if "state" in r else exits.state_of(rec)
+        filt_on = bool(
+            r.get("role", "abroad") == "abroad"
+            and checked
+            and model.enabled(st)
+            and hs in ("ok", "degraded")
+            and live_state == "alive"
+            and rec.get("alive") is not False
+            and isinstance(rec.get("filtered"), dict)
+            and rec["filtered"].get("on") is True
+        )
+        if not filt_on:
+            r.pop("filter_warning", None)
         r.update({
-            "health": hs, "reasons": [_reason(x) for x in rec.get("reasons") or []],
+            "health": hs, "reasons": [_reason(x) for x in (rec.get("reasons") or []) if x != "filtered" or filt_on],
             "group": grp.get("id") if grp else None,
             "tier": grp["tiers"][ti].get("id") if grp is not None else None,
             "devices": on.get(eid, 0),
@@ -2837,6 +2850,9 @@ def exit_fields(st, rows, snap=None, now=None):
             "last_check_ts": m.get("ts") or (snap.get("at") if rec else None),
             "recovering": bool(rec.get("recovering")), "off_until": rec.get("off_until"),
             "unstable": bool(rec.get("unstable")), "unstable_until": rec.get("unstable_until"),
+            "filtered": filt_on,
+            "filter_domains": (sorted(str(k) for k, v in (rec["filtered"].get("domains") or {}).items() if v != "ok")
+                               if filt_on else []),
             "manual": pref.get("manual"), "manual_why": pref.get("manual_why"),
             # 03.11 «Сняты сторожем»: since when in this state and the rules that took it out (what they saw)
             "state_since": _ts(rec.get("state_since")), "rules_on": _rules_on(rec),

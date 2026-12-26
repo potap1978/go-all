@@ -47,7 +47,7 @@ import time
 
 from ... import paths, state, sysrun, tz, util
 from ...errors import KaskadError
-from .. import exits, model, pins, policy as P
+from .. import exits, filtercheck, model, pins, policy as P
 from ..metrics import delta
 from . import fetch, geo, services, speed
 
@@ -977,6 +977,42 @@ def manual_speed(runner, eid, force=False, now=None):
     return out[-1] if out else None
 
 
+def do_filter(run):
+    """Low-frequency filtering diagnostic for enabled, alive ``role="abroad"`` exits (WhiteVPN / DNS-IP filter)."""
+    n = 0
+    for x in run.exits:
+        if x.removed or not x.enabled or x.via is None:
+            continue
+        if exits.role_of(x.row) != "abroad":
+            continue
+        rec = run.rec(x.id)
+        if x.dead is True:
+            if rec.get("filter_dead") is not True:
+                run.set(x.id, filter_dead=True)
+            continue
+        back = (rec.get("filter_dead") is True or bool(getattr(x, "returned", False))) and x.dead is False
+        when = rec.get("filter_due")
+        if not back and when is not None and when > run.now:
+            continue
+        if n >= filtercheck.FILTER_PER_RUN or not run.fits(filtercheck.WORST_S):
+            if back and rec.get("filter_dead") is not True:
+                run.set(x.id, filter_dead=True)
+            continue
+        n += 1
+        if rec.get("filter_dead") is not None:
+            run.set(x.id, filter_dead=None)
+        try:
+            res = filtercheck.check_exit(x.via, deadline=run.deadline)
+        except Exception:  # noqa: BLE001 — one check never breaks the run
+            res = filtercheck.classify(None, {})
+        if res.get("filtered") is True or res.get("filtered") is False:
+            run.add(x.id, "filter", filtered=res["filtered"], status=res.get("status"),
+                    control_status=res.get("control_status"), domains=res.get("domains") or {}, at=int(run.now))
+            run.set(x.id, filter_due=run.now + jitter(filtercheck.FILTER_EVERY_S))
+        else:
+            run.set(x.id, filter_due=run.now + jitter(filtercheck.FILTER_RETRY_S))
+
+
 def tick(runner, now=None):
     """One planned run. -> {"ok", "results": n} (None of the gateway off: nothing done)."""
     now = _now() if now is None else now
@@ -992,7 +1028,8 @@ def tick(runner, now=None):
     try:
         _housekeep(run)
         for name, stage in (("geo", lambda: do_geo(run, reqs)), ("v6", lambda: do_v6(run, st)),
-                            ("speed", lambda: do_speed(run)), ("services", lambda: do_services(run))):
+                            ("speed", lambda: do_speed(run)), ("services", lambda: do_services(run)),
+                            ("filter", lambda: do_filter(run))):
             try:
                 stage()
                 if name == "geo":

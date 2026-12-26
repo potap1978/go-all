@@ -42,7 +42,7 @@ class Release3371Test(unittest.TestCase):
         self.assertTrue(kaskad.__version__ == "3.3.7.1" or kaskad.__version__.startswith(("3.3.7.", "3.4", "3.5")), kaskad.__version__)
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh"))
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7, 3\.3\.7\.1(, 3\.3\.7\.\d+)*, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3 и 3\.5\.4\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7, 3\.3\.7\.1(, 3\.3\.7\.\d+)*, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3, 3\.5\.4 и 3\.5\.5\)")
         self.assertLess(self.readme.index("**3.3.7.1 — "), self.readme.index("**3.3.7 — "))
         self.assertNotIn("**3.3.8 — ", self.readme)
         order = subprocess.run(["sort", "-V"], input="3.3.8\n3.3.7.1\n3.3.7\n", capture_output=True, text=True).stdout

@@ -84,11 +84,12 @@ def fresh(now):
             "unstable_until": None, "unstable": False, "recovering": False, "shown": None, "tries": [], "oks": 0,
             "last_try_id": None, "rules": {}, "samples": [], "norm_rtt": [], "rtt_hour": None,
             "geo": {"loc": None, "ip": None, "pending": None, "told_all": None}, "speed": None, "services": {},
-            "quota": {}, "last_ok": None, "last_rtt": None, "tcp": {}, "tcp_target": None, "norm_tcp": []}
+            "quota": {}, "last_ok": None, "last_rtt": None, "tcp": {}, "tcp_target": None, "norm_tcp": [],
+            "filtered": None}
 
 
 SNAPSHOT_KEYS = ("state", "reasons", "since", "off_until", "falls", "unstable_until", "unstable", "recovering",
-                 "norm_rtt", "geo", "shown", "rules", "quota", "tcp_target", "norm_tcp")
+                 "norm_rtt", "geo", "shown", "rules", "quota", "tcp_target", "norm_tcp", "filtered")
 RULE_KEPT = ("active", "then", "info", "since", "pushed_at")   # a rule in the snapshot: its state, not its windows
 MANUAL = ("disabled", "maintenance", "manual_standby")         # the owner's own states (3.3.5 had «disabled» too)
 
@@ -689,27 +690,38 @@ def _quota(h, reasons, o, eid, grp, ctx):
 
 # ── state ──────────────────────────────────────────────────────────────────
 
-def _of_reason(r, h):
+def _filtered_degrades(grp):
+    """True when a filtered abroad exit should degrade to prefer unfiltered exits (strict / prefer_unfiltered)."""
+    if grp is None or grp.get("role", "abroad") != "abroad":
+        return False
+    if "prefer_unfiltered" in grp:
+        return bool(grp.get("prefer_unfiltered"))
+    return P.preset_of(grp) == "strict"
+
+
+def _of_reason(r, h, grp=None):
     if r in ("dead", "disabled", "maintenance"):
         return "off"
     if r == "quota":
         return "off" if (h.get("quota") or {}).get("action") == "remove" else "standby"
     if r in ("manual_standby", "unstable"):
         return "standby"
+    if r == "filtered":
+        return "degraded" if _filtered_degrades(grp) else None
     if r.startswith("rule:"):
         then = ((h.get("rules") or {}).get(r[5:]) or {}).get("then")
         return {"degraded": "degraded", "standby": "standby", "remove": "off"}.get(then)
     return None
 
 
-def _state(reasons, h):
+def _state(reasons, h, grp=None):
     """(state, why): the strictest of the active reasons; only «unknown» — «unknown»."""
     best, why = "ok", None
     order = list(_WHY_ORDER) + sorted(r for r in reasons if r not in _WHY_ORDER)
     for r in order:
         if r not in reasons:
             continue
-        s = _of_reason(r, h)
+        s = _of_reason(r, h, grp)
         if s and SEVERITY[s] > SEVERITY[best]:
             best, why = s, r
     if best == "ok" and "unknown" in reasons:
@@ -793,6 +805,18 @@ def evaluate(prev, obs, policy, node, now):
             h["speed"] = _num(o.get("speed_mbps"))
         if isinstance(o.get("services"), dict):
             h.setdefault("services", {}).update(o["services"])
+        if grp is not None and grp.get("role", "abroad") != "abroad":
+            h["filtered"] = None
+        elif isinstance(o.get("filtered"), dict) and isinstance(o["filtered"].get("on"), bool):
+            f_in = o["filtered"]
+            f_doms = f_in.get("domains") if isinstance(f_in.get("domains"), dict) else {}
+            cs = f_in.get("control_status")
+            h["filtered"] = {
+                "on": f_in["on"],
+                "at": _num(f_in.get("at")) or now,
+                "control_status": cs if isinstance(cs, int) and not isinstance(cs, bool) else None,
+                "domains": {str(k)[:64]: str(v)[:32] for k, v in list(f_doms.items())[:8]},
+            }
         if not paused:
             _geo(h, o, eid, grp, ctx)
         if not points and any(o.get(k) is not None for k in ("speed_mbps", "services", "geo", "traffic")):
@@ -833,8 +857,13 @@ def evaluate(prev, obs, policy, node, now):
                 _back(h, reasons)
             else:
                 h["recovering"] = True         # answers again, the pause holds it (§4.3, Н5): no events
+        if (grp is None or grp.get("role", "abroad") == "abroad") and isinstance(h.get("filtered"), dict) \
+                and h["filtered"].get("on") is True:
+            reasons.add("filtered")
+        else:
+            reasons.discard("filtered")
         h["reasons"] = sorted(reasons)
-        h["state"] = _state(reasons, h)[0]
+        h["state"] = _state(reasons, h, grp)[0]
         if old is not None and old.get("legacy"):
             old = _legacy_view(old, reasons)
         h.pop("legacy", None)
@@ -895,7 +924,7 @@ def _groups(work, ctx):
                 reasons = set(h["reasons"])
                 _back(h, reasons)
                 h["reasons"] = sorted(reasons)
-                h["state"] = _state(reasons, h)[0]
+                h["state"] = _state(reasons, h, grp)[0]
         if grp.get("flap_standby"):
             for eid, h in hs.items():
                 if h.get("_returned"):
@@ -920,7 +949,7 @@ def _groups(work, ctx):
             else:
                 reasons.discard("unstable")    # the only usable one: stays in work, marked «нестабилен»
             h["reasons"] = sorted(reasons)
-            h["state"] = _state(reasons, h)[0]
+            h["state"] = _state(reasons, h, grp)[0]
     for eid, (h, o, grp, ti, old) in work.items():
         if grp is None:
             h["unstable_until"] = None
@@ -933,7 +962,7 @@ def _events(eid, h, o, grp, old, ctx):
     if old is None:
         h["since"] = now
         if new not in ("ok", "unknown"):
-            why = _state(set(h["reasons"]), h)[1]
+            why = _state(set(h["reasons"]), h, grp)[1]
             _transition(eid, grp, None, new, why, h, o, ctx)
         return
     was = old.get("state")
@@ -946,7 +975,7 @@ def _events(eid, h, o, grp, old, ctx):
         return
     dead_before = "dead" in (old.get("reasons") or [])
     dead_now = "dead" in h["reasons"]
-    why = _state(set(h["reasons"]), h)[1]
+    why = _state(set(h["reasons"]), h, grp)[1]
     if new != was and not dead_now and not (was in PROBED and new in PROBED):
         # the window of «упал» starts anew on a change of the state (§3.2) — not between ok, degraded and standby: the
         # exit was probed all along, its checks stand (Н12, T-KT1: back from «в запасе», a 15 s outage gave «упал» in
@@ -988,6 +1017,10 @@ def _transition(eid, grp, was, new, why, h, o, ctx, old=None):
 def _degraded_event(eid, h, grp, ctx):
     rid = next((r[5:] for r in h["reasons"] if r.startswith("rule:")
                 and (h["rules"].get(r[5:]) or {}).get("then") == "degraded"), None)
+    if rid is None and "filtered" in h["reasons"]:
+        ctx.ev("exit_degraded", eid, grp, why="filtered", rule=None, metric=None, value=None,
+               threshold=None, unit=None, rtt_kind=None)
+        return
     info = ((h.get("rules") or {}).get(rid) or {}).get("info") or {}
     ctx.ev("exit_degraded", eid, grp, rule=rid, metric=info.get("metric"), value=info.get("value"),
            threshold=info.get("threshold"), unit=info.get("unit"), rtt_kind=info.get("rtt_kind"))

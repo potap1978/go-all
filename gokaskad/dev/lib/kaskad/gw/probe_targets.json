@@ -9,9 +9,11 @@
  "abroad": {"tcp": [["1.1.1.1", 80], ["104.16.123.96", 443], ["140.82.121.3", 443]],
             "http": "http://cp.cloudflare.com/generate_204",
             "direct": [["1.1.1.1", 80]],
-            "dns": [["1.1.1.1", 53], ["8.8.8.8", 53]], "dns_name": "cp.cloudflare.com"},
+            "dns": [["1.1.1.1", 53], ["8.8.8.8", 53]], "dns_name": "cp.cloudflare.com",
+            "filter_domains": ["instagram.com", "x.com"]},
  "ru": {"tcp": [["77.88.55.242", 443], ["5.255.255.242", 443]],
         "http": null,
         "direct": [["77.88.55.242", 443]],
-        "dns": [["77.88.8.8", 53], ["77.88.8.1", 53]], "dns_name": "ya.ru"}
+        "dns": [["77.88.8.8", 53], ["77.88.8.1", 53]], "dns_name": "ya.ru",
+        "filter_domains": []}
 }

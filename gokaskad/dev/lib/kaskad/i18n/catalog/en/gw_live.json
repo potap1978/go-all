@@ -17,6 +17,7 @@
  "gw_live.event.exit_dead_why": "Exit “{name}” is down: {detail}",
  "gw_live.event.exit_dead_why_n": "Exit “{name}” is down: {detail} (drops in 15 min: {n})",
  "gw_live.event.exit_degraded": "Exit “{name}” is degraded: {what}",
+ "gw_live.event.exit_degraded_filtered": "Exit “{name}” responds, but filters foreign websites (WhiteVPN or DNS/IP filtering may be enabled on the exit server)",
  "gw_live.event.exit_failover": "Switched from level “{from}” to “{to}”: {devices}",
  "gw_live.event.exit_failover_back": "Devices are back on the primary level “{to}” ({devices})",
  "gw_live.event.exit_failover_back_none": "Back on the primary level “{to}”",

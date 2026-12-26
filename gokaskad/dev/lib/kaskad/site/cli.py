@@ -270,6 +270,9 @@ def cmd_issue(args):
     lines = [res["text"], cert_line(res["cert"])]
     if res.get("consumers"):
         lines.append(tr("site_cli.issue.reloaded", names=", ".join(c["name"] for c in res["consumers"])))
+    hint = res.get("host_switch_hint")
+    if isinstance(hint, dict) and hint.get("text"):
+        lines.append(hint["text"])
     emit(args, res, lines)
     return errors.OK
 

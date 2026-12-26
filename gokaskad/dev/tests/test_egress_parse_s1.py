@@ -105,11 +105,11 @@ class SchemesTest(Quiet):
     def test_version_one_number(self):
         """§9.2: the number of the stage = the number of dev + 1 (19 — 3.3.5 → 20; with 3.3.6 in, 25 → 26: SPEC-todo-coordinator
         «Стык 3.3.6 ↔ этап 1»); one constant for the core."""
-        self.assertEqual(parser().PARSER_VERSION, 30)              # 29: TrustTunnel (SPEC-TT §3.2)
-        self.assertEqual(exits.PARSER_MIN, 30)                   # стык TT С-6 (SPEC-TT §9.2): ядро ждёт tt://
+        self.assertEqual(parser().PARSER_VERSION, 31)              # 31: random/empty uTLS fp -> safari; 30: SOCKS5/HTTP; 29: TrustTunnel
+        self.assertEqual(exits.PARSER_MIN, 31)                   # стык TT С-6 (SPEC-TT §9.2): ядро ждёт tt://
         self.assertEqual(exitsubs.PARSER_MIN, exits.PARSER_MIN)
         with open(INSTALL_SH, encoding="utf-8") as f:
-            self.assertIn("# PARSER_VER=30 ", f.read())
+            self.assertIn("# PARSER_VER=31 ", f.read())
         for n in ("xray_outbound", "link_proto", "peer_key"):
             self.assertIn(n, exits.REQUIRED)
 
@@ -388,10 +388,10 @@ class CoreTest(GwCase):
         self._v19()
         self.w.script.calls.clear()
         mod = exits.load_parser(self.w.runner)
-        self.assertEqual(mod.PARSER_VERSION, 30)
+        self.assertEqual(mod.PARSER_VERSION, 31)
         self.assertEqual(len(self.calls()), 1)
         self._v19(mtime=2)                                                  # another file of 3.3.5 (another mtime)
-        self.assertEqual(exitsubs._parser(self.w.runner).PARSER_VERSION, 30)
+        self.assertEqual(exitsubs._parser(self.w.runner).PARSER_VERSION, 31)
         self.assertEqual(len(self.calls()), 2)
 
     def test_a_rewrite_that_does_not_help(self):

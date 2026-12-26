@@ -1,4 +1,5 @@
 {
+ "gw_ops.check.exit_filtered": "выход «{name}»: {warn}",
  "gw_ops.check.inbound_down": "протокол {title} не работает",
  "gw_ops.check.inbound_down_no_part": "протокол {title} не работает — не запускаю: нет части шлюза в таблице nftables",
  "gw_ops.check.no_compat_in": "нет правила совместимости iptables ({comment}): UFW режет DNS и путь через xray",

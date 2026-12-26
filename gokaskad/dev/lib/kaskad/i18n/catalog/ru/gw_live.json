@@ -17,6 +17,7 @@
  "gw_live.event.exit_dead_why": "Выход «{name}» не работает: {detail}",
  "gw_live.event.exit_dead_why_n": "Выход «{name}» не работает: {detail} (обрывов за 15 мин: {n})",
  "gw_live.event.exit_degraded": "Выход «{name}» ухудшен: {what}",
+ "gw_live.event.exit_degraded_filtered": "Выход «{name}» отвечает, но фильтрует зарубежные сайты (возможно, на сервере выхода включён WhiteVPN или фильтрация DNS/IP)",
  "gw_live.event.exit_failover": "Переход с уровня «{from}» на «{to}»: {devices}",
  "gw_live.event.exit_failover_back": "Устройства вернулись на основной уровень «{to}» ({devices})",
  "gw_live.event.exit_failover_back_none": "Снова основной уровень «{to}»",

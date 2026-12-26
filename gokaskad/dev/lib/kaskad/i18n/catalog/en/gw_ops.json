@@ -1,4 +1,5 @@
 {
+ "gw_ops.check.exit_filtered": "exit “{name}”: {warn}",
  "gw_ops.check.inbound_down": "the {title} protocol is down",
  "gw_ops.check.inbound_down_no_part": "the {title} protocol is down — not starting it: the gateway part is missing from the nftables table",
  "gw_ops.check.no_compat_in": "the iptables compatibility rule ({comment}) is missing: UFW cuts DNS and the path through xray",

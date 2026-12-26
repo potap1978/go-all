@@ -109,8 +109,8 @@ class OtherSchemesSelfEp(DnsCase):
             self.assertIn("self_ep", codes)
             self.assertIn("gw_net", codes)
             self.assertIn("unsupported_scheme", codes)
-        self.assertEqual(exits.PARSER_MIN, 30)                   # стык TT С-6 (SPEC-TT §9.2): ядро ждёт tt://
-        self.assertEqual(self.p.PARSER_VERSION, 30)
+        self.assertEqual(exits.PARSER_MIN, 31)                   # стык TT С-6 (SPEC-TT §9.2): ядро ждёт tt://; 31: fp->safari
+        self.assertEqual(self.p.PARSER_VERSION, 31)
 
 
 if __name__ == "__main__":

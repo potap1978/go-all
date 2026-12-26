@@ -108,6 +108,7 @@
  "gw_exits.twice.address": "at two addresses",
  "gw_exits.twice.text": "at one address, written differently",
  "gw_exits.twice.repeat": "as the same line",
+ "gw_exits.warn.filtered": "Exit responds, but filters foreign websites (WhiteVPN or DNS/IP filtering may be enabled on the exit server)",
  "gw_exits.why.no_answer_for": "no answer for {ago}",
  "gw_exits.why.still": "{detail} (for {ago} now)"
 }

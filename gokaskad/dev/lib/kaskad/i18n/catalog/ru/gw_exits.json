@@ -108,6 +108,7 @@
  "gw_exits.twice.address": "по двум адресам",
  "gw_exits.twice.text": "по одному адресу, но записан по-разному",
  "gw_exits.twice.repeat": "одной и той же строкой",
+ "gw_exits.warn.filtered": "Выход отвечает, но фильтрует зарубежные сайты (возможно, на сервере выхода включён WhiteVPN или фильтрация DNS/IP)",
  "gw_exits.why.no_answer_for": "нет ответа {ago}",
  "gw_exits.why.still": "{detail} (уже {ago})"
 }

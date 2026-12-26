@@ -4960,6 +4960,21 @@ def exit_preview(runner, text, tofu_by=None, embedded=False):
         for x in items:
             if x.pop("gw_net", None) and free:
                 x["suggest_base"] = free
+    if any(x.get("in_pool") for x in items):
+        ex_snap = (exits.load_snapshot().get("exits") or {})
+        ru_ids = set(i for i, _ in exits.line_ids(role="ru"))
+        for x in items:
+            if not x.get("in_pool"):
+                continue
+            eid = x.get("same_peer") or x.get("id")
+            if eid in ru_ids:
+                continue
+            rec = ex_snap.get(eid) if isinstance(ex_snap, dict) else None
+            if isinstance(rec, dict) and exits.usable_rec(rec) and rec.get("alive") is not False:
+                frec = rec.get("filtered")
+                if isinstance(frec, dict) and frec.get("on") is True:
+                    x["filtered"] = True
+                    x["filter_warning"] = tr("gw_exits.warn.filtered")
     return {"ok": True, "items": items, "subscription": False, "module_build": module_build(items),
             "text": tr("gw_ops.exit.all_in_pool") if not new else ""}
 
@@ -6133,7 +6148,7 @@ def _rules_kernel(st, live, repair):
     return [{"kind": "gw_rules", "detail": text, "repaired": False}] if text else []
 
 
-def check(st, runner, repair=False, log=None, ndp_cached=None, ndp_probe=None):
+def check(st, runner, repair=False, log=None, ndp_cached=None, ndp_probe=None, filter_probe=None):
     """The gateway part of the watchdog (``net check`` calls it when the gateway is on): routing (the kill
     switch first), ip6 table, compat-in, then — not during boot — services, inbounds and the exits (only if
     the collector is not running). Returns problems ``{"kind", "detail", "repaired", "error"?}``. The table
@@ -6264,6 +6279,35 @@ def check(st, runner, repair=False, log=None, ndp_cached=None, ndp_probe=None):
                 if st != before:
                     state.save(st)                      # ⚠РФ: what an adapter filled in — no rfgate.check
             add("gw_inbound", tr("gw_ops.check.inbound_down", title=ad.title or kind), fix)
+    if not repair:
+        snap = exits.load_snapshot()
+        ex_snap = (snap.get("exits") or {}) if isinstance(snap, dict) else {}
+        enabled_abroad = [e for e in pool_exits
+                          if exits.role_of(e) == "abroad" and model.exit_pref(st, e.get("id"))["enabled"]]
+        live_filter = None
+        if callable(filter_probe):
+            try:
+                live_filter = filter_probe(enabled_abroad, snap) or {}
+            except Exception:  # noqa: BLE001 — optional diagnostic never breaks gw check
+                live_filter = {}
+        for e in enabled_abroad:
+            eid = e.get("id")
+            live_val = (live_filter[eid] or {}).get("filtered") if (live_filter is not None and eid in live_filter) else None
+            if isinstance(live_val, bool):
+                is_filt = live_val
+            else:
+                rec = ex_snap.get(eid) if isinstance(ex_snap, dict) else None
+                if isinstance(rec, dict) and exits.usable_rec(rec) and rec.get("alive") is not False:
+                    frec = rec.get("filtered")
+                    is_filt = (isinstance(frec, dict) and frec.get("on") is True) or (
+                        "filtered" in (rec.get("reasons") or []))
+                else:
+                    is_filt = False
+            if is_filt:
+                probs.append({"kind": "gw_exit_filtered",
+                              "detail": tr("gw_ops.check.exit_filtered", name=exits.label(st, e),
+                                           warn=tr("gw_exits.warn.filtered")),
+                              "repaired": False})
     if repair and not gsys.unit_active(runner, collect.UNIT):
         try:
             collect.exits_tick(st, runner, log=lambda text: log("gw_exit", text))

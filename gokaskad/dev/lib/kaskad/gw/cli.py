@@ -411,6 +411,8 @@ def cmd_apply(args):
 def cmd_check(args):
     runner = _r()
     pre_probe = None
+    if args.repair and getattr(args, "probe_filter", False):
+        raise errors.KaskadError(tr("gw_cli.err.probe_filter_repair"), code=errors.USAGE)
     if args.repair:
         pre_probe = ndp.probe()
         with state.locked():
@@ -418,7 +420,11 @@ def cmd_check(args):
             probs = ops.check(st, runner, repair=True, ndp_probe=pre_probe)
     else:
         st = state.load()
-        probs = ops.check(st, runner, repair=False, ndp_cached=False)
+        fprobe = None
+        if getattr(args, "probe_filter", False):
+            from . import filtercheck
+            fprobe = filtercheck.probe_pool
+        probs = ops.check(st, runner, repair=False, ndp_cached=False, filter_probe=fprobe)
         # «нет интернета у устройств» — то же правило, что красная строка меню 17; не чинится само, поэтому только
         # в проверке без --repair (сторож с --repair не будет каждую минуту писать «не исправлено»)
         try:
@@ -846,6 +852,8 @@ def cmd_exit_preview(args):
         lines.append("%s %s%s%s%s" % (x.get("id") or "—", x.get("title") or "", (" · %s" % x["where"]) if x.get("where") else "",
                                       tr("gw_cli.exit.in_pool") if x.get("in_pool") else "",
                                       (" — %s" % x["problem"]) if x.get("problem") else ""))
+        if x.get("filter_warning"):
+            lines.append("  ⚠ " + x["filter_warning"])
         lines.extend("  " + w for w in tofu_lines(x.get("tofu")))
     emit(args, res, lines or [tr("gw_cli.exit.no_keys")])
     return errors.OK
@@ -2048,6 +2056,7 @@ def register(subparsers):
     pc = add_json_flag(sub.add_parser("check", help=tr("gw_cli.help.check")))
     pc.add_argument("--repair", action="store_true")
     pc.add_argument("--quiet", action="store_true")
+    pc.add_argument("--probe-filter", action="store_true", help=tr("gw_cli.help.check_probe_filter"))
     pc.set_defaults(func=cmd_check)
     pl = add_json_flag(sub.add_parser("collect", help=tr("gw_cli.collect.help"), description=tr("gw_cli.collect.help")))
     pl.add_argument("--once", action="store_true", help=tr("gw_cli.help.once"))

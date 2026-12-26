@@ -255,6 +255,7 @@
  "site.ops.stub_name": "Placeholder page",
  "site.ops.switch_failed": "The domain was not changed: {why}. The previous domain {old} is back — the site, the panel on the domain and VLESS work as before.",
  "site.ops.switch_failed_partial": "The domain was not changed: {why}. The previous domain {old} came back only partly: {problems}.",
+ "site.ops.switch_host_hint": "The certificate for {domain} is ready, but the client address still points to an IP ({host}). Existing non-TLS keys are untouched. To switch new client key issuance to the domain, run: {cmd}",
  "site.ops.this_server": "this server",
  "site.ops.tick_not_handed": "The new certificate of {domain} was not handed to the panel and the protocols: {error}. Repeat item 19 → 2 in the SSH menu.",
  "site.ops.tick_renewed_not_handed": "The certificate of {domain} is renewed until {until}, but goKaskad K-3 did not hand it to the panel and the protocols: {error}. Repeat item 19 → 2 in the SSH menu.",

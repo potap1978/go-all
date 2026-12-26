@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3 и 3.5.4)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4 и 3.5.5)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.5 — нормализация uTLS-отпечатка `safari`, диагностика фильтрации на зарубежных выходах и подсказка смены адреса после сертификата**
+
+- Парсер выходов (`PARSER_VER=31`) и рендер Xray (как для `< 26.12`, так и для плоских выходов `26.12.22+` и горячей замены `ado`) автоматически нормализуют `fp=randomized`, `random`, `randomizednoalpn` и пустой `fp` в `safari` (никогда в `chrome`), сохраняя явно заданные отпечатки (`safari`, `firefox`, `ios`, `chrome`) и не трогая `hysteria`.
+- Добавлена фоновая и ручная (`kaskadctl gw check --probe-filter`) проверка зарубежных выходов на фильтрацию зарубежных сайтов (WhiteVPN или фильтрация DNS/IP через обычный TCP `:53`, HTTP `:80` и TLS `:443`, без DoH `:443`/DoT `:853`): предупреждение показывается в панели, CLI и предпросмотре, в строгом пресете выход деградирует с предпочтением чистых выходов без разрыва трафика, а внутренние выходы `ru` не затрагиваются.
+- После выпуска боевого сертификата Let's Encrypt (`site cert issue`) при включённом шлюзе с IPv4-адресом клиентов возвращается подсказка `host_switch_hint` (в CLI печатается команда `kaskadctl gw host <домен>`, в панели открывается диалог смены адреса) без скрытой перезаписи `gateway.host` и без поломки существующих ключей.
+
+*In English.* **3.5.5 — `safari` uTLS fingerprint normalization, foreign-site filtering diagnostics on abroad exits, and post-certificate host switch hint**
+
+- The exit parser (`PARSER_VER=31`) and Xray renderer (covering pre-`26.12`, flat `26.12.22+` outbounds, and live `ado` hot-apply) normalize `fp=randomized`, `random`, `randomizednoalpn`, and empty/missing `fp` to `safari` (never `chrome`), preserving explicit fingerprints (`safari`, `firefox`, `ios`, `chrome`) and leaving `hysteria` untouched.
+- Added periodic and on-demand (`kaskadctl gw check --probe-filter`) filtering detection for `abroad` exits (WhiteVPN or DNS/IP filtering using plain TCP `:53`, HTTP `:80`, and TLS `:443`, never DoH `:443` or DoT `:853`): warnings surface in the panel, CLI, and preview, `strict` groups degrade filtered exits in favor of unfiltered ones without blackholing traffic, and `ru` exits ignore filtering.
+- After issuing a production Let's Encrypt certificate (`site cert issue`) while the gateway is enabled on a raw IPv4 client address, K-3 returns an explicit `host_switch_hint` (printing `kaskadctl gw host <domain>` in CLI and opening the host dialog in the panel) without silently modifying `gateway.host` or breaking existing keys.
 
 **3.5.4 — выбор активного входа на «Схеме» по трафику и пропорциональные линии «Активность · сутки»**
 
@@ -3711,7 +3723,16 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.5 на 3.5.4** — сохраните копию настроек. В 3.5.4 вернутся прежний парсер `PARSER_VER=30`, выбор активного входа на «Схеме» по трафику и спарклайны активности за 24 ч; отключатся проверка фильтрации foreign-сайтов и нормализация `fp` в `safari`. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/d7350a7f249d4cdbeb393ba59a64b28f2d649850/gokaskad/dev/install.sh -o installer-3.5.4.sh &&
+  echo '6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a  installer-3.5.4.sh' | sha256sum -c - &&
+  bash installer-3.5.4.sh
 **Откат с 3.5.4 на 3.5.3** — сохраните копию настроек. В 3.5.3 вернутся прежний выбор входа на «Схеме» по времени `since` и прежнее логарифмическое масштабирование каждого окна предпросмотра активности. Формат сохранённых настроек совместим.
+
+```
+
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/756ece7593bf0b023c74bea67d59424c1418ff41/gokaskad/dev/install.sh -o installer-3.5.3.sh &&
@@ -4125,6 +4146,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
+
+*In English.* **Rolling back from 3.5.5 to 3.5.4** — back up your settings. Version 3.5.4 restores `PARSER_VER=30`, traffic-based active inbound selection on the Diagram and 24h activity sparklines, and removes foreign-site filter checks and `fp` normalization to `safari`. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/d7350a7f249d4cdbeb393ba59a64b28f2d649850/gokaskad/dev/install.sh -o installer-3.5.4.sh &&
+  echo '6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a  installer-3.5.4.sh' | sha256sum -c - &&
+  bash installer-3.5.4.sh
+```
 
 *In English.* **Rolling back from 3.5.4 to 3.5.3** — back up your settings. Version 3.5.3 restores the previous `since`-based active inbound selection on the Diagram and the previous per-bucket logarithmic scaling of the activity preview. Saved settings remain compatible.
 
@@ -4738,3 +4767,4 @@ journalctl -u 'kaskad-gw-*' -n 50
 ## Лицензия
 
 Для частного использования. Распространение запрещено.
+

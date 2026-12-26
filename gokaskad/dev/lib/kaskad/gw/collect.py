@@ -1174,6 +1174,15 @@ def _results():
             x["speed_mbps"] = r.get("mbps")
         elif r.get("kind") == "svc" and r.get("svc"):
             x.setdefault("services", {})[r["svc"]] = bool(r.get("ok"))
+        elif r.get("kind") == "filter" and isinstance(r.get("filtered"), bool):
+            doms = r.get("domains") if isinstance(r.get("domains"), dict) else {}
+            cs = r.get("control_status")
+            x["filtered"] = {
+                "on": r["filtered"],
+                "at": r.get("at"),
+                "control_status": cs if isinstance(cs, int) and not isinstance(cs, bool) else None,
+                "domains": {str(k)[:64]: str(v)[:32] for k, v in list(doms.items())[:8]},
+            }
         elif r.get("kind") == "geo_pass":
             gpass = {"direct_loc": r.get("direct_loc"), "locs": dict(r.get("locs") or {})}
     return out, new, gpass

@@ -305,7 +305,7 @@ _HEALTH = {"ok": "gw_cli.health.ok", "degraded": "gw_cli.health.degraded", "stan
            "off": "gw_cli.health.off", "unknown": "gw_cli.health.unknown"}
 _REASON = {"dead": "gw_cli.reason.dead", "disabled": "gw_cli.reason.disabled", "maintenance": "gw_cli.reason.maintenance",
            "quota": "gw_cli.reason.quota", "country": "gw_cli.reason.country", "manual_standby": "gw_cli.reason.manual",
-           "unstable": "gw_cli.reason.unstable"}
+           "unstable": "gw_cli.reason.unstable", "filtered": "gw_cli.reason.filtered"}
 _METRIC = {"rtt": "gw_cli.metric.rtt", "loss": "gw_cli.metric.loss", "jitter": "gw_cli.metric.jitter",
            "speed": "gw_cli.metric.speed", "service": "gw_cli.metric.service", "country": "gw_cli.metric.country"}
 

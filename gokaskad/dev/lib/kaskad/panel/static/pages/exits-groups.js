@@ -83,9 +83,9 @@
     "ep.spH.only_quiet", "ep.st.ok", "ep.st.degraded", "ep.st.standby", "ep.st.off", "ep.st.unknown", "ep.st.nodata",
     "ep.st.dead", "ep.metric.rtt", "ep.metric.loss", "ep.metric.jitter", "ep.metric.speed", "ep.metric.traffic",
     "ep.metric.country", "ep.metric.country_changed", "ep.metric.service", "ep.op.gt", "ep.op.lt", "ep.op.eq", "ep.op.ne", "ep.why.rule", "ep.why.dead", "ep.why.sub_confirm", "ep.why.manual_standby",
-    "ep.why.manual_maintenance", "ep.why.quota", "ep.why.disabled", "ep.why.country", "ep.why.unstable", "ep.quotaAction.remove", "ep.quotaAction.standby",
+    "ep.why.manual_maintenance", "ep.why.quota", "ep.why.disabled", "ep.why.country", "ep.why.unstable", "ep.why.filtered", "ep.quotaAction.remove", "ep.quotaAction.standby",
     "ep.quotaAction.push", "ep.whyT.rule", "ep.whyT.dead", "ep.whyT.disabled", "ep.whyT.country", "ep.whyT.sub_confirm",
-    "ep.whyT.manual_standby", "ep.whyT.manual_maintenance", "ep.whyT.quota", "ep.whyT.unstable",
+    "ep.whyT.manual_standby", "ep.whyT.manual_maintenance", "ep.whyT.quota", "ep.whyT.unstable", "ep.whyT.filtered", "ep.filtered",
     "ep.preset.ru_home", "ep.presetD.ru_home", "ep.methodInfo.even", "ep.methodInfo.best_rtt", "ep.methodInfo.weights", "ep.methodInfo.capacity", "ep.methodInfo.least_conn",
     "ep.method.manual", "ep.methodInfo.manual", "ep.ord.note.rtt", "ep.ord.note.x_norm", "ep.ord.note.weights", "ep.ord.note.capacity",
     "ep.ord.note.even", "ep.ord.note.per_connection", "ep.ord.note.least_conn", "ep.ord.why.degraded", "ep.ord.why.standby", "ep.ord.why.off", "ep.ord.why.unknown",
@@ -1813,6 +1813,13 @@
   }
   // «2 ч», «9 д», «5 мин» — крупной единицей
   const agoText = (sec) => K.fmtDur(sec >= 86400 ? Math.floor(sec / 86400) * 86400 : sec >= 3600 ? Math.floor(sec / 3600) * 3600 : Math.max(60, Math.floor(sec / 60) * 60));
+  // «Вернуть» в строке снятого: подтверждение на месте под строкой (li.ge-ca, data-hold-row — фоновая перерисовка его
+  // не закрывает), сухой прогон ?dry=1 и что изменится: встанет в уровень по силе, сторож снимет снова, если проверки не
+  // пройдут. Сервер: POST gw/exits/<id>/manual {state: restore, rev} (договор R-groups-exits-api, п. 4)
+  // держит ли снятого сторож (упал, нестабилен, правило, квота «снять»): после «Вернуть» сервер ставит его «проверяется»
+  // (health unknown) до первой годной проверки; квота «в запас» и ручной запрет снимаются сразу
+  const backHeld = (r) => !!r && ((r.rulesOn || []).length > 0 || (r.reasons || []).some((x) => x && (["dead", "unstable", "rule"].indexOf(x.code) >= 0
+    || (x.code === "quota" && !(r.quota && r.quota.action === "standby")))));
   // причина «не участвует» словами (доска r1, ge-st): снят сторожем — по правилу, что держит его снятым («потери > 10 %
   // 5 мин подряд · с 18:05»), не отвечает («не отвечает с 14:20 · 3 проверки подряд»), иначе причина снимка и время;
   // ждёт первой проверки; снят вручную или выключен — причина снимка. back — «Вернуть» (снят сторожем или вручную)
@@ -1829,15 +1836,9 @@
     if (ro && rl && rl.when) return { text: join(t("ep.ord.tk.rule", { what: ((rl.when.conds || []).map(condText).join(rl.when.match === "any" ? t("ep.or") : t("ep.and"))), hold: holdText(rl.when.hold) }), since(ro.since || r.stateSince)), icon, tone, back: true };
     if ((r.reasons || []).some((x) => x && x.code === "dead") || (bad && r.state === "dead"))
       return { text: join(t("ep.ord.tk.silent", { t: K.fmtTs(r.silentSince || r.stateSince) || "—" }), r.fails > 0 ? K.tn("ep.ord.tk.fails", r.fails) : ""), icon, tone, back: true };
-    return { text: join(reasonText(r) || tk("ep.ord.why.", r.pstate), since(r.stateSince)), icon, tone, back: true };
+    const canBack = backHeld(r) || !!(r && (r.manual || r.manualWhy)) || (r.reasons || []).some((x) => x && x.code === "quota");
+    return { text: join(reasonText(r) || tk("ep.ord.why.", r.pstate), since(r.stateSince)), icon, tone, back: canBack };
   }
-  // «Вернуть» в строке снятого: подтверждение на месте под строкой (li.ge-ca, data-hold-row — фоновая перерисовка его
-  // не закрывает), сухой прогон ?dry=1 и что изменится: встанет в уровень по силе, сторож снимет снова, если проверки не
-  // пройдут. Сервер: POST gw/exits/<id>/manual {state: restore, rev} (договор R-groups-exits-api, п. 4)
-  // держит ли снятого сторож (упал, нестабилен, правило, квота «снять»): после «Вернуть» сервер ставит его «проверяется»
-  // (health unknown) до первой годной проверки; квота «в запас» и ручной запрет снимаются сразу
-  const backHeld = (r) => !!r && ((r.rulesOn || []).length > 0 || (r.reasons || []).some((x) => x && (["dead", "unstable", "rule"].indexOf(x.code) >= 0
-    || (x.code === "quota" && !(r.quota && r.quota.action === "standby")))));
   // «Что изменится» у «Вернуть» — по причине снятия (REV-groups-exits-all З1): квота — снята до конца периода; правило —
   // сработает снова по своему условию и выдержке (и что сделает); иначе — сторож снимет снова, если N проверок подряд не пройдут
   function backLines(gid, tr, ti, name, r, n) {
@@ -3641,8 +3642,8 @@
     return has(prefix + c) ? t(prefix + c, a) : "";
   }
   function reasonText(r) {
-    // строже всего — первая по порядку снимка: упал, выключен, обслуживание, квота, страна; затем остальные
-    const order = ["dead", "disabled", "maintenance", "quota", "country"];
+    // строже всего — первая по порядку снимка: упал, выключен, обслуживание, квота, страна, запас, нестабилен, правило, фильтрация
+    const order = ["dead", "disabled", "maintenance", "quota", "country", "manual_standby", "unstable", "rule", "filtered"];
     const why = r.reasons.slice().sort((x, y) => (order.indexOf(x.code) + 1 || 99) - (order.indexOf(y.code) + 1 || 99))[0];
     if (!why) return "";
     if (why.code === "manual_standby" && r.manualWhy === "sub_confirm") return t("ep.why.sub_confirm");
@@ -3653,6 +3654,7 @@
     const out = [];
     if (r.recovering) out.push(U.chip(t("ep.recovering", { t: r.offUntil ? hhmm(r.offUntil) : "—" }), "warning"));
     if (r.unstable) out.push(U.chip(t("ep.unstable", { t: r.unstableUntil ? hhmm(r.unstableUntil) : "—" }), "warning"));
+    if (r.filtered) out.push(U.chip(t("ep.filtered"), "warning"));
     if (r.manualWhy === "sub_confirm") out.push(U.chip(t("ep.subConfirm"), "warning"));
     if (exitMuteOf(r.id)) out.push(U.chip(t("ep.mutedMark"), "default", { nodot: true }));
     return out;
@@ -3916,7 +3918,7 @@
     sheet = s;
     const body = K.blk(() => {
       const r = rowOf(id);
-      return { r: r ? [r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.tcpMs, r.httpMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.manualWhy, r.speed, r.reasons, r.addr, r.ip, exitMuteOf(id)] : null, rev: readRev() };
+      return { r: r ? [r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.enabled, r.group, r.tier, r.rttMs, r.tcpMs, r.httpMs, r.lossPct, r.devices, r.country, r.quota, r.recovering, r.unstable, r.filtered, r.manualWhy, r.speed, r.reasons, r.addr, r.ip, exitMuteOf(id)] : null, rev: readRev() };
     }, (v) => {
       const r = rowOf(id);
       if (!r) { s.setHead([el("div", { class: "kk-eg-dhead" }, el("h2", { class: "gx-h2", text: exitName(id) })), s.closeBtn()]); return [K.R.exits.loaded ? U.al("warning", t("kit.goneElse"), "") : U.skel(3)]; }

@@ -87,7 +87,7 @@ class SecurityFix3351InTest(unittest.TestCase):
 
     def test_the_parser_refuses_a_bad_address(self):
         src = text("install.sh")
-        self.assertIn("# PARSER_VER=30 ", src)              # 3.3.6: v25 (селекторы), v26 (точка в конце), v27 (REV-336-dot-sec); 28 — с этапом 1; 29 — TrustTunnel
+        self.assertIn("# PARSER_VER=31 ", src)              # 3.3.6: v25 (селекторы), v26 (точка в конце), v27 (REV-336-dot-sec); 28 — с этапом 1; 29 — TrustTunnel; 31 — fp->safari
         from tests.test_334_xray import parser               # egress_parse.py exactly as install.sh writes it
         ep = parser()
         self.assertGreaterEqual(ep.PARSER_VERSION, 26)

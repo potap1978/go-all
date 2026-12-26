@@ -57,6 +57,7 @@ class RunCase(RootCase):
             mock.patch.object(speed, "run", self.fake_speed),
             mock.patch.object(speed, "run_up", self.fake_up),       # 03.11: the upload phase — never the network
             mock.patch.object(services, "check", self.fake_svc),
+            mock.patch.object(run.filtercheck, "check_exit", lambda *a, **k: {"filtered": None, "status": "inconclusive", "control_status": None, "domains": {}}),
         ]
         for p in self.patches:
             p.start()

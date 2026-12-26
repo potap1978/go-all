@@ -1230,10 +1230,35 @@ def adopt(runner, doc=None, vless_auto=False):
     return {"adopted": True, "consumers": cons, "warnings": warnings}
 
 
+def _host_switch_hint(st, domain, staging=False):
+    """Actionable hint when a real Let's Encrypt certificate is ready while gateway is on and gw host is raw IPv4."""
+    if staging or not domain:
+        return None
+    import ipaddress
+    import shlex
+    from ..gw import model as gm
+    if not gm.enabled(st):
+        return None
+    cur = (gm.public_host(st) or "").strip()
+    if not cur or cur.lower() == str(domain).lower():
+        return None
+    try:
+        ipaddress.IPv4Address(cur)
+    except ValueError:
+        return None
+    cmd = "kaskadctl gw host %s" % shlex.quote(str(domain))
+    return {
+        "current_host": cur,
+        "domain": str(domain),
+        "command": cmd,
+        "text": tr("site.ops.switch_host_hint", host=cur, domain=model.unicode(domain), cmd=cmd),
+    }
+
+
 def issue(runner, staging=False, vless_auto=True):
     """See the module doc. ``vless_auto`` False — a compound action that puts the site back itself (the change of the
     domain): no §3.3 step after the first certificate. -> {"ok", "issued", "kept", "cert": CERT, "warnings",
-    "consumers", "text"}."""
+    "consumers", "text", "host_switch_hint"?}."""
     st = _load()
     d = _need_domain(st)
     s = model.peek(st)
@@ -1246,8 +1271,12 @@ def issue(runner, staging=False, vless_auto=True):
             and _covers_all(live, d, extra) and (not live["staging"] or staging):
         cons = _finish(runner, d, live["staging"], warnings, vless_auto=first and not live["staging"])
         text = tr("site.ops.still_valid", domain=model.unicode(d), days=certinfo.days_left(live))
-        return {"ok": True, "issued": False, "kept": True, "cert": certinfo.doc(live, "letsencrypt"),
-                "warnings": warnings, "consumers": cons, "text": text}
+        out = {"ok": True, "issued": False, "kept": True, "cert": certinfo.doc(live, "letsencrypt"),
+               "warnings": warnings, "consumers": cons, "text": text}
+        hint = _host_switch_hint(st, d, staging=live["staging"])
+        if hint is not None:
+            out["host_switch_hint"] = hint
+        return out
     force = live is not None and live["staging"] and not staging
     _free_owned_80(runner, s)
     p = port80(st, runner)
@@ -1294,9 +1323,13 @@ def issue(runner, staging=False, vless_auto=True):
     util.log_tr("site.ops.log_cert_issued" if issued else "site.ops.log_cert_kept", domain=d,
                 until=new["not_after"][:10])
     text = tr("site.ops.issued" if issued else "site.ops.kept_by_certbot", domain=model.unicode(d))
-    return {"ok": True, "issued": issued, "kept": not issued, "cert": certinfo.doc(new, "letsencrypt"),
-            "warnings": warnings, "warning_codes": codes, "warning_items": _items(warnings, coded), "consumers": cons,
-            "text": text}
+    out = {"ok": True, "issued": issued, "kept": not issued, "cert": certinfo.doc(new, "letsencrypt"),
+           "warnings": warnings, "warning_codes": codes, "warning_items": _items(warnings, coded), "consumers": cons,
+           "text": text}
+    hint = _host_switch_hint(st, d, staging=new["staging"])
+    if hint is not None:
+        out["host_switch_hint"] = hint
+    return out
 
 
 def renew(runner):
