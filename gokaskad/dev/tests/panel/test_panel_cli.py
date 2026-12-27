@@ -69,7 +69,7 @@ class PanelCliTest(GwCase):
         self.assertEqual(rc, 0, err)
         text = self.read("/etc/systemd/system/kaskad-panel.service")
         for line in ("Type=notify", "NotifyAccess=main", "ExecStart=%s panel serve" % paths.kaskadctl(), "Restart=on-failure", "Nice=10",
-                     "CPUQuota=25%", "MemoryMax=384M", "NoNewPrivileges=yes", "ExecReload=/bin/kill -HUP $MAINPID"):
+                     "CPUQuota=25%", "MemoryMax=512M", "NoNewPrivileges=yes", "ExecReload=/bin/kill -HUP $MAINPID"):
             self.assertIn(line + "\n", text)
         self.assertEqual(self.w.sysd.units["kaskad-panel.service"], {"enabled": True, "active": True})
         conf.write_status({"pid": 4242, "listen": [{"kind": "local", "addr": "127.0.0.1:1980", "scheme": "http"}],

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 
 from .. import state, util
@@ -131,6 +132,17 @@ _MODE_INTENTS = (
 )
 
 _MCP_CACHE = {}
+_MCP_LOCK = threading.Lock()
+
+
+class _NullStream(object):
+    """Thread-safe zero-retention sink for embedded MCP server logs inside kaskad-panel."""
+
+    def write(self, text):
+        return len(text) if text else 0
+
+    def flush(self):
+        pass
 
 
 def _mcp_dir():
@@ -140,16 +152,18 @@ def _mcp_dir():
 def get_mcp_runtime(lang="ru", scopes=None):
     """Build or reuse an in-process MCP Server instance with all Wave 1+2 tools."""
     norm_lang = "en" if str(lang or "").lower().startswith("en") else "ru"
-    cached = _MCP_CACHE.get(norm_lang)
-    if cached is None:
-        env = dict(os.environ)
-        env["KASKAD_MCP_LANG"] = norm_lang
-        env["KASKAD_MCP_EXTENDED"] = "1"
-        settings, log, catalog, bridge, audit = mcp_server.build(
-            env, _mcp_dir(), io.StringIO(), include_extended=True
-        )
-        cached = (settings, log, catalog, bridge, audit)
-        _MCP_CACHE[norm_lang] = cached
+    with _MCP_LOCK:
+        cached = _MCP_CACHE.get(norm_lang)
+        if cached is None:
+            env = dict(os.environ)
+            env["KASKAD_MCP_LANG"] = norm_lang
+            env["KASKAD_MCP_EXTENDED"] = "1"
+            use_inproc = not bool(env.get("KASKAD_MCP_CTL"))
+            settings, log, catalog, bridge, audit = mcp_server.build(
+                env, _mcp_dir(), _NullStream(), include_extended=True, inproc=use_inproc
+            )
+            cached = (settings, log, catalog, bridge, audit)
+            _MCP_CACHE[norm_lang] = cached
     settings, log, catalog, bridge, audit = cached
     srv = mcp_server.Server(settings, catalog, bridge, audit, log, scopes=scopes)
     srv.initialized = True

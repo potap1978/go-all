@@ -46,8 +46,8 @@ MENU_PASSWORD = "panel.cli.menuPassword"
 # (kaskad.sysrun.heavy -> systemd-run --scope: kaskadctl ~66 MB, the pool rebuild, nft with 35 602 networks); what stays
 # in the cgroup is the light ones (ip, systemctl, xray api ≈30 MB, bash of gokaskad), the page cache of the files it
 # reads, and a backup in a request decoded in place (a 19 MB body: +70 MB peak, measured). 111 + 70 + 40 ≈ 220 MB at
-# worst: 384M keeps that with a margin and is still a fifth of a 2 GB node.
-MEMORY_MAX = "384M"
+# worst: 512M keeps generous headroom for concurrent panel/MCP traffic and backup uploads on 1-2 GB nodes.
+MEMORY_MAX = "512M"
 
 
 def unit_text():

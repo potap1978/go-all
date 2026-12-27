@@ -51,7 +51,7 @@ LOCAL_HOST = "127.0.0.1"
 LOCAL_PORT = 1980
 PUBLIC_PORTS = (30000, 60999)
 UNIT = "kaskad-panel.service"
-MEMORY_MAX = "384M"
+MEMORY_MAX = "512M"
 UFW_COMMENT = "kaskad-panel"
 DEFAULTS = {"schema": 1, "require_password": False,
             "public": {"on": False, "port": 0, "bind": "", "host": "", "cert_host": ""},

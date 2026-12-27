@@ -611,6 +611,14 @@ _AFTER_LIVE = set()         # the threads of ``Request.after`` not finished yet 
 _AFTER_LOCK = threading.Lock()
 
 
+def _clear_mcp_cache_if_loaded():
+    """Invalidate the MCP read cache without forcing an eager import of kaskad.mcp.server."""
+    mod = sys.modules.get("kaskad.mcp.server")
+    fn = getattr(mod, "clear_mcp_cache", None) if mod is not None else None
+    if fn is not None:
+        fn()
+
+
 def _run_after(fns, method, path):
     """``Request.after`` of a request whose answer has left (or could not: the client went away, the handler failed) —
     AFTER_S later in a thread of its own, one after another; a failure of one is a line in the journal, the next
@@ -624,6 +632,8 @@ def _run_after(fns, method, path):
                     log_t("journal.srv.handler_error", method=method, route=path + " (after)",
                           err=traceback.format_exc())
         finally:
+            if method in ("POST", "PUT", "PATCH", "DELETE") and path != "/api/v1/mcp":
+                _clear_mcp_cache_if_loaded()
             with _AFTER_LOCK:
                 _AFTER_LIVE.discard(t)
     t = threading.Timer(AFTER_S, run)
@@ -1011,6 +1021,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             resp = routes.error_response(routes.HttpError(500, tr("panel.server.internal")))
         if page_key is not None and getattr(resp, "status", 200) == 404:
             auth.PAGES.miss(page_key)
+        if method in ("POST", "PUT", "PATCH", "DELETE") and path != "/api/v1/mcp" and getattr(resp, "status", 500) < 400:
+            _clear_mcp_cache_if_loaded()
         if isinstance(resp, sse.Stream):
             # F19b: a stream of a listener that is closed (the open mode off, nginx's socket off) ends at once; its
             # name (Host) no longer one of the listener's (the domain of the open mode changed) — as a new request

@@ -186,7 +186,7 @@ HEAVY_BINARIES = ("apt-get", "dpkg", "make", "cmake", "certbot", "dkms",
                   "kaskadctl")          # any command of the core: a whole Python with the gateway (~66 MB)
 # modes of gokaskad (install.sh) that rebuild the pool (its egress_rebuild runs ``kaskadctl gw apply`` and nft) or
 # fetch and unpack a program; the others — light, in place (--egress-awg-heal: the legs are their own units anyway)
-HEAVY_SCRIPT_MODES = ("--egress-add", "--egress-del", "--egress-replace", "--egress-ensure-xray")
+HEAVY_SCRIPT_MODES = ("--egress-add", "--egress-del", "--egress-replace", "--egress-ensure-xray", "--update-check")
 NFT_HEAVY_INPUT = 64 * 1024             # ``nft -f -`` of a larger script (the networks of Russia: ~1 MB) — heavy
 
 

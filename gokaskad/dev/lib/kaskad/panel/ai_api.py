@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -43,6 +44,9 @@ from ..mcp import server as mcp_server
 from .routes import HttpError, Response, json_response, route
 
 MAX_TRANSCRIBE_BYTES = 8 * 1024 * 1024
+MCP_HTTP_MAX_INFLIGHT = 8
+MCP_HTTP_ACQUIRE_TIMEOUT = 5.0
+_MCP_HTTP_SEM = threading.BoundedSemaphore(MCP_HTTP_MAX_INFLIGHT)
 _BEARER_VERIFIER = None
 
 
@@ -265,9 +269,32 @@ def mcp_http_post(req):
             status=400,
         )
 
-    scopes = auth_info.get("scopes") or ["mcp:read"]
-    srv, _catalog = dispatcher.get_mcp_runtime(lang=lang, scopes=scopes)
-    responses = srv.handle_line(raw_str)
+    if not _MCP_HTTP_SEM.acquire(timeout=MCP_HTTP_ACQUIRE_TIMEOUT):
+        rpc_id = None
+        try:
+            parsed = util.json_in(raw_str)
+            if isinstance(parsed, dict) and "id" in parsed:
+                rpc_id = parsed.get("id")
+        except (ValueError, RecursionError):
+            rpc_id = None
+        return json_response(
+            {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {
+                    "code": -32005,
+                    "message": tr("ai.err.mcp_busy", lang),
+                },
+            },
+            status=429,
+            headers={"Retry-After": "2"},
+        )
+    try:
+        scopes = auth_info.get("scopes") or ["mcp:read"]
+        srv, _catalog = dispatcher.get_mcp_runtime(lang=lang, scopes=scopes)
+        responses = srv.handle_line(raw_str)
+    finally:
+        _MCP_HTTP_SEM.release()
 
     sess_id = str((req.headers or {}).get("mcp-session-id") or "").strip()
     if not re.match(r"\A[A-Za-z0-9_-]{4,64}\Z", sess_id):

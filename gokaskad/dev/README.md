@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5 и 3.5.6)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5, 3.5.6 и 3.5.7)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.7 — защита веб-панели от OOM при параллельных запросах MCP, встроенное чтение без форков и изоляция подпроцессов**
+
+- 27 проверенных read-only команд MCP выполняются in-process с потокобезопасным `cli.emit` и общим singleflight + TTL-кэшем (инвалидация при записях MCP и панели), а также убрана утечка `StringIO` в `dispatcher`.
+- Подпроцессы MCP и `--update-check` вынесены в `systemd-run --scope` с `choom -n 500` (и `/proc/<pid>/oom_score_adj`), добавлены лимит 2 подпроцесса, лимит батча `MAX_BATCH=20` и очистка при `BaseException`.
+- На `POST /api/v1/mcp` добавлен ограничитель 8 одновременных запросов с `HTTP 429` (`Retry-After: 2`), а лимит памяти `kaskad-panel.service` увеличен до `MemoryMax=512M`.
+
+*In English.* **3.5.7 — MCP Zero-OOM panel hardening, zero-fork in-process reads, and subprocess isolation**
+
+- 27 verified read-only MCP commands now run in-process with thread-safe `cli.emit` and a shared singleflight + short-TTL cache (invalidated on MCP and panel writes), fixing the unbounded `StringIO` log leak.
+- Mutating MCP subprocesses and `--update-check` run in `systemd-run --scope` with `choom -n 500` (plus `/proc/<pid>/oom_score_adj` fallback), bounded to 2 concurrent subprocesses, `MAX_BATCH=20`, and `BaseException` cleanup.
+- `POST /api/v1/mcp` enforces an 8-inflight admission gate returning `HTTP 429` (`Retry-After: 2`) on saturation, and `kaskad-panel.service` raises `MemoryMax=512M` for headroom.
 
 **3.5.6 — защита от зависаний сети и подпроцессов, ускорение смены маршрута и компактная метка WhiteVPN**
 
@@ -3735,6 +3747,14 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.7 на 3.5.6** — сохраните копию настроек. В 3.5.6 вернутся прежний запуск read-only команд MCP через отдельные подпроцессы без in-process кэша, прежний admission gate и лимит `MemoryMax` панели. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/1348c9d660f5d47bbd0dcdc50d712d703a757751/gokaskad/dev/install.sh -o installer-3.5.6.sh &&
+  echo 'fa1d4b21365ead7d2cea9d4d9fc0ca6214271bb60150bf68bf1c7db9c15eaeb0  installer-3.5.6.sh' | sha256sum -c - &&
+  bash installer-3.5.6.sh
+```
+
 **Откат с 3.5.6 на 3.5.5** — сохраните копию настроек. В 3.5.5 вернутся прежние полная пересборка при смене маршрута, подробные предупреждения WhiteVPN и прежние таймауты/дедлайны Wave 2. Формат сохранённых настроек совместим.
 
 ```bash
@@ -4169,6 +4189,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
+
+*In English.* **Rolling back from 3.5.7 to 3.5.6** — back up your settings. Version 3.5.6 restores subprocess-per-call execution for read-only MCP tools without the in-process singleflight cache, along with the previous admission gate and panel `MemoryMax`. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/1348c9d660f5d47bbd0dcdc50d712d703a757751/gokaskad/dev/install.sh -o installer-3.5.6.sh &&
+  echo 'fa1d4b21365ead7d2cea9d4d9fc0ca6214271bb60150bf68bf1c7db9c15eaeb0  installer-3.5.6.sh' | sha256sum -c - &&
+  bash installer-3.5.6.sh
+```
 
 *In English.* **Rolling back from 3.5.6 to 3.5.5** — back up your settings. Version 3.5.5 restores the previous full reconcile on route edits, verbose WhiteVPN filtering notices and the previous Wave 2 timeouts/deadlines. Saved settings remain compatible.
 

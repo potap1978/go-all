@@ -28,13 +28,15 @@ Errors go to stderr. ``KaskadError`` raised from a handler is turned into its me
 
 import argparse
 import contextlib
+import contextvars
 import importlib
 import json
 import os
 import sys
+import threading
 
 from . import __version__, errors, util
-from .i18n import tr
+from .i18n import tr, use_lang
 
 GROUPS = ("kaskad.cli_fwd", "kaskad.cli_net", "kaskad.migrate.cli", "kaskad.gw.cli",
           "kaskad.rules.cli", "kaskad.panel.cli", "kaskad.panel.userpage_cli",
@@ -54,10 +56,41 @@ def safe_stdout(stream=None):
         pass
 
 
+_EMIT_SINK = contextvars.ContextVar("kaskad_emit_sink", default=None)
+_INPROC_PARSER = None
+_INPROC_PARSER_LOCK = threading.Lock()
+_INPROC_PARSE_LOCK = threading.Lock()
+
+
+class _ParseError(Exception):
+    """Raised by _InprocParser instead of writing sys.stderr / calling sys.exit."""
+
+    def __init__(self, status, message=""):
+        super().__init__(message)
+        self.status = int(status)
+        self.message = str(message or "")
+
+
+class _InprocParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _ParseError(errors.USAGE, message)
+
+    def exit(self, status=0, message=None):
+        raise _ParseError(status, message or "")
+
+    def _print_message(self, message, file=None):
+        pass
+
+
 def emit(args, obj, text=None):
     """Print the result: JSON with --json, otherwise ``text`` (str or list of lines)."""
     if getattr(args, "json", False):
-        sys.stdout.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+        raw = json.dumps(obj, ensure_ascii=False, sort_keys=True)
+        sink = _EMIT_SINK.get()
+        if sink is not None:
+            sink.append(raw)
+            return
+        sys.stdout.write(raw + "\n")
     elif text is not None:
         if isinstance(text, (list, tuple)):
             text = "\n".join(text)
@@ -75,8 +108,8 @@ def _version(args):
     return errors.OK
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(prog="kaskadctl", description="goKaskad K-3")
+def build_parser(parser_class=argparse.ArgumentParser):
+    parser = parser_class(prog="kaskadctl", description="goKaskad K-3")
     sub = parser.add_subparsers(dest="group")
     pv = add_json_flag(sub.add_parser("version", help=tr("cli.version_help")))
     pv.set_defaults(func=_version)
@@ -112,6 +145,48 @@ def _panel_child():
         return contextlib.nullcontext()
     from .gw import xray
     return xray.after_child()
+
+
+def _inproc_parser():
+    global _INPROC_PARSER
+    p = _INPROC_PARSER
+    if p is not None:
+        return p
+    with _INPROC_PARSER_LOCK:
+        if _INPROC_PARSER is None:
+            _INPROC_PARSER = build_parser(parser_class=_InprocParser)
+        return _INPROC_PARSER
+
+
+def run_inproc(argv, lang="ru"):
+    """Execute a verified read-only kaskadctl --json argv in-process with thread-safe emit/lang isolation.
+
+    Returns ``(rc, out_text, err_text)`` matching subprocess ``kaskadctl`` so callers can run the same JSON parser
+    and exit-code mapper without touching global ``sys.stdout``/``sys.stderr``.
+    """
+    buf = []
+    tok = _EMIT_SINK.set(buf)
+    try:
+        with use_lang(lang):
+            parser = _inproc_parser()
+            try:
+                with _INPROC_PARSE_LOCK:
+                    args = parser.parse_args(list(argv))
+            except _ParseError as e:
+                return e.status, "\n".join(buf), e.message
+            func = getattr(args, "func", None)
+            if func is None:
+                return errors.USAGE, "", "missing command"
+            try:
+                rc = func(args)
+                rc = errors.OK if rc is None else int(rc)
+            except errors.KaskadError as e:
+                if getattr(args, "json", False):
+                    emit(args, {"ok": False, "error": str(e), "code": e.code, "data": e.data})
+                return e.code, "\n".join(buf), str(e)
+            return rc, "\n".join(buf), ""
+    finally:
+        _EMIT_SINK.reset(tok)
 
 
 def main(argv=None):

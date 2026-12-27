@@ -47,15 +47,17 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import unicodedata
 
-from .. import __version__, paths, util
+from .. import __version__, paths, sysrun, util
 from . import ext as mcp_ext
 
 PRODUCT = "kaskad"
@@ -68,6 +70,7 @@ DEFAULT_TIMEOUT = 300.0                    # секунд на одну кома
 KILL_GRACE = 3.0                           # секунд между SIGTERM и SIGKILL по таймауту
 AUDIT_LINE_MAX = 4096
 MAX_RPC_LINE = 256 * 1024
+MAX_BATCH = 20
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -197,6 +200,8 @@ T = {
                       "en": "Tool '{name}' is on the hard security blacklist and is physically unreachable"},
     "err_scope": {"ru": "Токену не хватает прав для вызова «{name}» (нужна область «{scope}»)",
                   "en": "Token lacks scope to call '{name}' (requires '{scope}')"},
+    "err_busy": {"ru": "Сервер MCP сейчас занят выполнением других команд. Повторите попытку чуть позже",
+                 "en": "MCP server is busy running other commands. Try again shortly"},
 }
 
 
@@ -1175,12 +1180,158 @@ def _variant_problems(tool, var, leaves, used, probs):
 
 
 # ---------------------------------------------------------------------------------------------
+# In-process read-only fast path, singleflight + short TTL micro-cache, and subprocess isolation
+# ---------------------------------------------------------------------------------------------
+
+# Verified read-only kaskadctl commands safe for in-process execution inside kaskad-panel.
+# Maps cmd tuple -> (ttl_seconds, allow_positional_args).
+INPROC_READ_CMDS = {
+    ("host", "health"): (3.0, False),
+    ("host", "score"): (5.0, False),
+    ("host", "bench", "history"): (5.0, False),
+    ("host", "bench", "show"): (5.0, True),
+    ("host", "bench", "schedule", "list"): (5.0, False),
+    ("host", "bench"): (5.0, False),  # strictly requires --dry and rejects mutating flags
+    ("host", "share"): (5.0, False),
+    ("gw", "exits"): (3.0, False),
+    ("gw", "groups"): (3.0, False),
+    ("gw", "policy"): (3.0, False),
+    ("gw", "sessions"): (2.0, False),
+    ("gw", "activity"): (5.0, True),
+    ("gw", "status"): (3.0, False),
+    ("gw", "user", "list"): (3.0, False),
+    ("gw", "device", "list"): (3.0, False),
+    ("gw", "inbound", "list"): (3.0, False),
+    ("gw", "scheme"): (3.0, False),
+    ("fwd", "list"): (3.0, False),
+    ("rules", "status"): (3.0, False),
+    ("site", "status"): (3.0, False),
+    ("site", "shared443", "status"): (3.0, False),
+    ("panel", "status"): (3.0, False),
+    ("bot", "status"): (3.0, False),
+    ("bot", "proxy"): (3.0, False),
+    ("backup", "summary"): (3.0, False),
+    ("update", "check"): (60.0, False),
+    ("version",): (60.0, False),
+}
+
+_INPROC_PREFIXES = tuple(sorted(INPROC_READ_CMDS.keys(), key=len, reverse=True))
+_HOST_BENCH_FORBIDDEN = ("--yes", "--confirm", "--scheduled", "--retry")
+_MCP_SCOPE_FAILED = sysrun.SCOPE_FAILED + ("Unknown assignment",)
+_SUBPROC_SEM = threading.BoundedSemaphore(2)
+_SUBPROC_WAIT = 15.0
+
+
+def _match_inproc_ttl(tail, readonly):
+    """Return cache TTL if ``tail`` is a strictly verified read-only in-process command, else None."""
+    if not readonly or not tail or "--json" not in tail:
+        return None
+    seq = tuple(str(x) for x in tail)
+    for prefix in _INPROC_PREFIXES:
+        n = len(prefix)
+        if seq[:n] != prefix:
+            continue
+        ttl, allow_pos = INPROC_READ_CMDS[prefix]
+        rest = seq[n:]
+        if not allow_pos and any(not a.startswith("-") for a in rest):
+            continue
+        if prefix == ("host", "bench"):
+            if "--dry" not in rest:
+                return None
+            if any(a == f or a.startswith(f + "=") for a in rest for f in _HOST_BENCH_FORBIDDEN):
+                return None
+        return ttl
+    return None
+
+
+class ReadCache(object):
+    """Process-wide singleflight + bounded short-TTL cache for verified read-only MCP commands."""
+
+    def __init__(self, max_entries=128):
+        self._lock = threading.Lock()
+        self._entries = {}      # key -> (expires_monotonic, doc)
+        self._inflight = {}     # key -> {"event": Event, "doc": None, "err": None}
+        self._gen = 0
+        self._max_entries = max(16, int(max_entries))
+
+    def clear(self):
+        with self._lock:
+            self._gen += 1
+            self._entries.clear()
+            self._inflight.clear()
+
+    def get_or_run(self, key, ttl, fn):
+        now = time.monotonic()
+        leader = False
+        slot = None
+        start_gen = 0
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None:
+                if hit[0] > now:
+                    return copy.deepcopy(hit[1])
+                self._entries.pop(key, None)
+            slot = self._inflight.get(key)
+            if slot is None:
+                slot = {"event": threading.Event(), "doc": None, "err": None}
+                self._inflight[key] = slot
+                start_gen = self._gen
+                leader = True
+        if not leader:
+            slot["event"].wait()
+            if slot["err"] is not None:
+                raise slot["err"]
+            return copy.deepcopy(slot["doc"])
+        try:
+            doc = fn()
+        except BaseException as exc:
+            slot["err"] = exc
+            with self._lock:
+                if self._inflight.get(key) is slot:
+                    self._inflight.pop(key, None)
+            slot["event"].set()
+            raise
+        slot["doc"] = doc
+        ok_to_cache = (
+            ttl > 0
+            and isinstance(doc, dict)
+            and doc.get("ok") is not False
+            and not doc.get("exit_code")
+        )
+        with self._lock:
+            if self._inflight.get(key) is slot:
+                self._inflight.pop(key, None)
+            if ok_to_cache and self._gen == start_gen:
+                now2 = time.monotonic()
+                if len(self._entries) >= self._max_entries:
+                    expired = [k for k, v in self._entries.items() if v[0] <= now2]
+                    for k in expired:
+                        self._entries.pop(k, None)
+                    while len(self._entries) >= self._max_entries:
+                        oldest = min(self._entries.items(), key=lambda kv: kv[1][0])[0]
+                        self._entries.pop(oldest, None)
+                self._entries[key] = (now2 + float(ttl), copy.deepcopy(doc))
+        slot["event"].set()
+        return copy.deepcopy(doc)
+
+
+_READ_CACHE = ReadCache(max_entries=128)
+
+
+def clear_mcp_cache():
+    """Invalidate the process-wide MCP read cache across all languages."""
+    _READ_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------------------------
 # Мост: kaskadctl … --json
 # ---------------------------------------------------------------------------------------------
 
 class Bridge(object):
-    """kaskadctl отдельным процессом. stdout и stderr команды — во временные безымянные файлы, а не в каналы: команда,
-    которую перестали ждать, дописывает их спокойно и не падает от SIGPIPE, когда сервер уже вышел.
+    """kaskadctl отдельным процессом (или in-process для проверенных read-only команд в панели).
+
+    stdout и stderr подпроцесса — во временные безымянные файлы, а не в каналы: команда, которую перестали ждать,
+    дописывает их спокойно и не падает от SIGPIPE, когда сервер уже вышел.
 
     Таймаут: команда чтения (и любая без изменений) останавливается — SIGTERM группе, через 3 с SIGKILL; изменяющая —
     НЕ останавливается: внутри может идти apt/dpkg или сборка модуля, и убить её посреди — хуже, чем подождать. Ответ —
@@ -1189,29 +1340,47 @@ class Bridge(object):
 
     PROGRESS_EVERY = 15.0
 
-    def __init__(self, ctl, timeout, lang, log):
+    def __init__(self, ctl, timeout, lang, log, inproc=False):
         self.ctl = list(ctl)
         self.timeout = timeout
         self.lang = lang
         self.log = log
+        self.inproc = bool(inproc)
 
-    def run(self, tail, stdin_text=None, timeout=None, kill_on_timeout=True, progress=None):
-        """kaskadctl с хвостом argv → dict. Ошибка запуска, таймаут, ответ без JSON — тоже dict (ok false)."""
+    def _run_inproc(self, tail):
+        """Execute a whitelisted read-only command in-process with identical JSON/exit-code mapping."""
+        from .. import cli
+        self.log.debug("kaskadctl(inproc): %s (+%d args)" % (" ".join(tail[:3]), max(0, len(tail) - 3)))
+        try:
+            rc, out_text, err_text = cli.run_inproc(tail, lang=self.lang)
+        except Exception as exc:  # noqa: BLE001 — never crash MCP session on handler exception
+            self.log.error("kaskadctl(inproc) %s: %s\n%s" % (" ".join(tail[:3]), exc, traceback.format_exc()))
+            return {"ok": False, "code": "transport", "code_name": "transport", "exit_code": 1,
+                    "error": msg(self.lang, "transport_no_json", rc=1),
+                    "stderr_tail": util.redact(clip_text(exc, 500))}
+        return self._finish_output(tail, rc, out_text, err_text)
+
+    def _exec_subproc(self, cmd, tail, stdin_text, timeout, kill_on_timeout, progress, write_oom_adj=False):
+        """Spawn one subprocess command with temp-file stdout/stderr, timeout handling, and BaseException cleanup."""
         import tempfile
-        import threading
-        timeout = float(timeout or self.timeout)
-        cmd = self.ctl + list(tail)
-        # В журнал — только команда и число аргументов: значения (имена людей, ключи) туда не идут.
-        self.log.debug("kaskadctl: %s (+%d арг.)" % (" ".join(tail[:3]), max(0, len(tail) - 3)))
         out_f = tempfile.TemporaryFile()
         err_f = tempfile.TemporaryFile()
+        proc = None
+        feed_t = None
         try:
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
                                         stdout=out_f, stderr=err_f, start_new_session=True)
             except (OSError, ValueError) as exc:
-                return {"ok": False, "code": "transport", "code_name": "transport",
-                        "error": msg(self.lang, "transport_cannot_run", bin=self.ctl[0], error=str(exc))}
+                return None, None, "", "", {"ok": False, "code": "transport", "code_name": "transport",
+                                            "error": msg(self.lang, "transport_cannot_run", bin=self.ctl[0],
+                                                         error=str(exc))}
+            if write_oom_adj:
+                try:
+                    with open("/proc/%d/oom_score_adj" % proc.pid, "wb") as fh:
+                        fh.write(b"500\n")
+                except OSError:
+                    pass
             if stdin_text is not None:
                 payload = stdin_text.encode("utf-8")
 
@@ -1225,23 +1394,28 @@ class Bridge(object):
                             proc.stdin.close()
                         except OSError:
                             pass
-                threading.Thread(target=feed, daemon=True).start()
+                feed_t = threading.Thread(target=feed, daemon=True)
+                feed_t.start()
             started = time.time()
             timed_out = False
-            while True:
-                left = timeout - (time.time() - started)
-                if left <= 0:
-                    timed_out = True
-                    break
-                try:
-                    proc.wait(timeout=min(left, self.PROGRESS_EVERY))
-                    break
-                except subprocess.TimeoutExpired:
-                    if progress is not None and time.time() - started < timeout:
-                        try:
-                            progress(int(time.time() - started))
-                        except Exception:  # noqa: BLE001 — уведомление не должно ронять вызов
-                            pass
+            try:
+                while True:
+                    left = timeout - (time.time() - started)
+                    if left <= 0:
+                        timed_out = True
+                        break
+                    try:
+                        proc.wait(timeout=min(left, self.PROGRESS_EVERY))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if progress is not None and time.time() - started < timeout:
+                            try:
+                                progress(int(time.time() - started))
+                            except Exception:  # noqa: BLE001 — уведомление не должно ронять вызов
+                                pass
+            except BaseException:
+                self._kill_group(proc)
+                raise
             if timed_out:
                 if kill_on_timeout:
                     self._kill_group(proc)
@@ -1254,16 +1428,20 @@ class Bridge(object):
                        "stderr_tail": util.redact(self._tail(err_text, 10))}
                 if not kill_on_timeout:
                     doc["pid"] = proc.pid
-                return doc
+                return True, None, "", err_text, doc
+            if feed_t is not None:
+                feed_t.join(timeout=1.0)
             out_text, err_text = self._read(out_f), self._read(err_f)
+            return False, proc.returncode, out_text, err_text, None
         finally:
             out_f.close()
             err_f.close()
-        err_text = ANSI_RE.sub("", err_text)
+
+    def _finish_output(self, tail, rc, out_text, err_text):
+        err_text = ANSI_RE.sub("", err_text or "")
         if err_text.strip():
             self.log.debug("kaskadctl stderr: %s" % util.redact(self._tail(err_text, 20)))
-        rc = proc.returncode
-        doc = self.parse(out_text)
+        doc = self.parse(out_text or "")
         if doc is None:
             if rc == 2:
                 # Разбор аргументов kaskadctl (argparse) отказал: это неверные параметры, а не сбой связи.
@@ -1286,6 +1464,60 @@ class Bridge(object):
             if warn and "error" not in doc:
                 doc["stderr_tail"] = util.redact("\n".join(warn[-5:]))
         return doc
+
+    def run(self, tail, stdin_text=None, timeout=None, kill_on_timeout=True, progress=None, readonly=False):
+        """kaskadctl с хвостом argv → dict. Ошибка запуска, таймаут, ответ без JSON — тоже dict (ok false)."""
+        tail = list(tail)
+        if self.inproc and stdin_text is None:
+            ttl = _match_inproc_ttl(tail, readonly)
+            if ttl is not None:
+                key = (self.lang, tuple(tail))
+                return _READ_CACHE.get_or_run(key, ttl, lambda: self._run_inproc(tail))
+        timeout = float(timeout or self.timeout)
+        cmd = self.ctl + tail
+        # В журнал — только команда и число аргументов: значения (имена людей, ключи) туда не идут.
+        self.log.debug("kaskadctl: %s (+%d арг.)" % (" ".join(tail[:3]), max(0, len(tail) - 3)))
+        if self.inproc:
+            if not _SUBPROC_SEM.acquire(timeout=_SUBPROC_WAIT):
+                return {"ok": False, "code": "busy", "code_name": "busy", "error": msg(self.lang, "err_busy")}
+        try:
+            if self.inproc:
+                choom = shutil.which("choom")
+                oom_cmd = ([choom, "-n", "500", "--"] + cmd) if choom else list(cmd)
+                use_scope = bool(os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"))
+                if use_scope:
+                    scoped_cmd = ["systemd-run", "--scope", "--quiet", "--collect",
+                                  "--description=kaskad-mcp job", "--"] + oom_cmd
+                    timed_out, rc, out_text, err_text, early = self._exec_subproc(
+                        scoped_cmd, tail, stdin_text, timeout, kill_on_timeout, progress,
+                        write_oom_adj=(not choom),
+                    )
+                    if early is not None:
+                        return early
+                    if rc != 0 and any(m in (err_text or "") for m in _MCP_SCOPE_FAILED):
+                        timed_out, rc, out_text, err_text, early = self._exec_subproc(
+                            oom_cmd, tail, stdin_text, timeout, kill_on_timeout, progress,
+                            write_oom_adj=(not choom),
+                        )
+                        if early is not None:
+                            return early
+                else:
+                    timed_out, rc, out_text, err_text, early = self._exec_subproc(
+                        oom_cmd, tail, stdin_text, timeout, kill_on_timeout, progress,
+                        write_oom_adj=(not choom),
+                    )
+                    if early is not None:
+                        return early
+            else:
+                timed_out, rc, out_text, err_text, early = self._exec_subproc(
+                    cmd, tail, stdin_text, timeout, kill_on_timeout, progress, write_oom_adj=False
+                )
+                if early is not None:
+                    return early
+        finally:
+            if self.inproc:
+                _SUBPROC_SEM.release()
+        return self._finish_output(tail, rc, out_text, err_text)
 
     @staticmethod
     def _read(f, limit=8 * 1024 * 1024):
@@ -1459,6 +1691,9 @@ class Server(object):
             # Пакеты убраны из 2025-06-18, но клиенты 2025-03-26 могут их слать.
             if not message:
                 return [self._error_response(None, INVALID_REQUEST, "Invalid Request: empty batch")]
+            if len(message) > MAX_BATCH:
+                return [self._error_response(None, INVALID_REQUEST,
+                                             "Invalid Request: batch too large (max %d)" % MAX_BATCH)]
             responses = [r for r in (self.handle_message(item) for item in message) if r is not None]
             return [responses] if responses else []
         response = self.handle_message(message)
@@ -1600,11 +1835,15 @@ class Server(object):
                              "params": {"progressToken": token, "progress": elapsed, "total": limit,
                                         "message": msg(self.lang, "progress", tool=tool.name, seconds=elapsed)}})
         started = time.time()
-        if tool.handler:
-            response = mcp_ext.execute_handler(tool.handler, clean, stdin_text=stdin_text, lang=self.lang)
-        else:
-            response = self.bridge.run(tail, stdin_text=stdin_text, timeout=tool.timeout or self.settings.timeout,
-                                       kill_on_timeout=var.readonly, progress=progress)
+        try:
+            if tool.handler:
+                response = mcp_ext.execute_handler(tool.handler, clean, stdin_text=stdin_text, lang=self.lang)
+            else:
+                response = self.bridge.run(tail, stdin_text=stdin_text, timeout=tool.timeout or self.settings.timeout,
+                                           kill_on_timeout=var.readonly, progress=progress, readonly=var.readonly)
+        finally:
+            if not var.readonly:
+                clear_mcp_cache()
         stdin_text = None
         ms = int((time.time() - started) * 1000)
         failed = response.get("ok") is False or bool(response.get("exit_code"))
@@ -1699,7 +1938,7 @@ class Server(object):
         tool = res["tool"]
         started = time.time()
         response = self.bridge.run(list(tool.cmd) + list(tool.static_args) + ["--json"],
-                                   timeout=tool.timeout or self.settings.timeout)
+                                   timeout=tool.timeout or self.settings.timeout, readonly=True)
         ms = int((time.time() - started) * 1000)
         failed = response.get("ok") is False or bool(response.get("exit_code"))
         self._audit("resource", tool.name, " ".join(tool.cmd), {"uri": uri}, "error" if failed else "success",
@@ -1863,12 +2102,12 @@ def serve(server, stdin, stdout, log):
             return 0
 
 
-def build(environ, script_dir, log_stream, include_extended=None):
+def build(environ, script_dir, log_stream, include_extended=None, inproc=False):
     settings = Settings(environ, script_dir)
     log = Log(settings.log_level, log_stream)
     ext_flag = settings.extended if include_extended is None else bool(include_extended)
     catalog = load_catalog(settings.actions_json, settings.lang, log, script_dir, include_extended=ext_flag)
-    bridge = Bridge(settings.ctl, settings.timeout, settings.lang, log)
+    bridge = Bridge(settings.ctl, settings.timeout, settings.lang, log, inproc=inproc)
     try:
         bridge.PROGRESS_EVERY = max(0.5, float(environ.get(env_name("PROGRESS")) or Bridge.PROGRESS_EVERY))
     except ValueError:

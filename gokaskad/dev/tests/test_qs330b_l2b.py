@@ -2,7 +2,7 @@
 
     №3   heavy children of the panel (kaskadctl, the rebuild of the pool, nft with the networks of Russia, apt…) run in a
          ``systemd-run --scope`` — out of the panel's MemoryMax (one rule: kaskad.sysrun.heavy); no systemd-run or no
-         scope — in place; the limit of the unit is the measured 384M;
+         scope — in place; the limit of the unit is the measured 512M;
     №6   DELETE of a device (a person) the panel repeats — the browser re-sends it when the connection broke before the
          answer — is «уже удалено», 200; a name that is not there stays an error;
     №7   all.txt, all.yaml, the bare address and all.vpn of one goAmnezia subscription are ONE subscription, in any order;
@@ -43,6 +43,7 @@ class HeavyTest(CliGwCase):
         yes = [([CTL, "gw", "apply"], None), ([CTL, "site", "templates-index"], None),
                ([SCRIPT, "--egress-replace", "0123456789abcdef"], "vless://x\n"), ([SCRIPT, "--egress-add"], "k\n"),
                ([SCRIPT, "--egress-del", "1", "0123456789"], None), ([SCRIPT, "--egress-ensure-xray"], None),
+               ([SCRIPT, "--update-check"], None),
                (["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "x"], None),
                (["dpkg", "-i", "x.deb"], None), (["make", "-C", "/x"], None), (["dkms", "build", "x/1"], None),
                (["certbot", "renew"], None), (["nft", "-f", "-"], big), (["nft", "-f", "/etc/kaskad/net/kaskad.nft"], None),
@@ -106,8 +107,16 @@ class HeavyTest(CliGwCase):
 
     def test_the_unit_has_the_measured_limit(self):
         text = pcli.unit_text()
-        self.assertIn("MemoryMax=384M\n", text)
+        self.assertIn("MemoryMax=512M\n", text)
         self.assertNotIn("MemoryMax=200M", text)
+
+    def test_update_check_runs_in_scope(self):
+        inner, sr = self.scoped()
+        res = sr.run([SCRIPT, "--update-check"], timeout=30)
+        argv, _inp = inner.calls[-1]
+        self.assertEqual(argv[:5], ["systemd-run", "--scope", "--quiet", "--collect", "--description=kaskad-panel job"])
+        self.assertEqual(argv[5:], [SCRIPT, "--update-check"])
+        self.assertEqual(res.out, "out:%s --update-check" % SCRIPT)
 
 
 class SubscriptionRefreshOutsideTest(SubsCase):
