@@ -12,6 +12,7 @@ import hashlib
 from html.parser import HTMLParser
 import http.client
 import http.cookiejar
+import io
 import ipaddress
 import json
 import os
@@ -20,6 +21,7 @@ import pwd
 import re
 import resource
 import selectors
+import signal
 import socket
 import ssl
 import stat
@@ -269,6 +271,112 @@ def _emit(step, view, engine, code="pending", **kwargs):
         print(json.dumps(item, separators=(",", ":")), file=sys.stderr, flush=True)
 
 
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        with contextlib.suppress(OSError):
+            proc.kill()
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+
+class _DeadlineRawIO(io.RawIOBase):
+    def __init__(self, wrapper):
+        self._w = wrapper
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        self._checkClosed()
+        while True:
+            try:
+                return self._w.recv_into(b)
+            except InterruptedError:
+                continue
+
+    def close(self):
+        if self.closed:
+            return
+        super().close()
+        self._w._dec_ref()
+
+
+class _DeadlineSocket:
+    def __init__(self, sock, deadline, io_timeout=None):
+        self._sock = sock
+        self._deadline = float(deadline)
+        self._io_timeout = float(io_timeout) if isinstance(io_timeout, (int, float)) and io_timeout > 0 else None
+        self._io_refs = 0
+        self._closed = False
+
+    def _left(self):
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        return left
+
+    def _arm(self):
+        left = self._left()
+        t = min(self._io_timeout, left) if self._io_timeout is not None else left
+        self._sock.settimeout(max(0.01, t))
+
+    def recv(self, bufsize, flags=0):
+        self._arm()
+        return self._sock.recv(bufsize, flags) if flags else self._sock.recv(bufsize)
+
+    def recv_into(self, buf, nbytes=0, flags=0):
+        self._arm()
+        if flags:
+            return self._sock.recv_into(buf, nbytes, flags)
+        return self._sock.recv_into(buf, nbytes) if nbytes else self._sock.recv_into(buf)
+
+    def send(self, data, flags=0):
+        self._arm()
+        return self._sock.send(data, flags) if flags else self._sock.send(data)
+
+    def sendall(self, data, flags=0):
+        view = memoryview(data)
+        total, length = 0, len(view)
+        while total < length:
+            self._arm()
+            n = self._sock.send(view[total:], flags) if flags else self._sock.send(view[total:])
+            if n <= 0:
+                raise OSError("socket connection broken")
+            total += n
+
+    def makefile(self, mode="r", buffering=None, *args, **kwargs):
+        if mode in ("rb", "r") and not args and not kwargs:
+            self._io_refs += 1
+            raw = _DeadlineRawIO(self)
+            if buffering == 0:
+                return raw
+            bufsize = io.DEFAULT_BUFFER_SIZE if buffering is None or buffering < 0 else buffering
+            return io.BufferedReader(raw, buffer_size=bufsize)
+        self._arm()
+        return self._sock.makefile(mode, buffering, *args, **kwargs)
+
+    def _dec_ref(self):
+        self._io_refs = max(0, self._io_refs - 1)
+        if self._closed and self._io_refs == 0:
+            self._sock.close()
+
+    def close(self):
+        self._closed = True
+        if self._io_refs <= 0:
+            self._sock.close()
+
+    def settimeout(self, timeout):
+        if timeout is None or not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+            self._arm()
+        else:
+            self._sock.settimeout(max(0.01, min(float(timeout), self._left())))
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
 def _stream(cmd, source, observe):
     # stderr of the Python worker is a separate, bounded JSON-lines channel.
     # Chromium stderr is always closed. No untrusted bytes reach the callback.
@@ -314,7 +422,7 @@ def _stream(cmd, source, observe):
             return out
         finally:
             if proc.poll() is None:
-                proc.kill()
+                _kill_group(proc)
 
 
 def _worker(argv, observe=None):
@@ -327,11 +435,20 @@ def _worker(argv, observe=None):
         if observe is not None:
             out = _stream(cmd, source, observe)
         else:
-            proc = subprocess.run(cmd, input=source, cwd="/",
-                                  env={"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  timeout=_TIMEOUT + 8, start_new_session=True)
-            out = proc.stdout if proc.returncode == 0 else b""
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    cwd="/", env={"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
+                                    start_new_session=True)
+            try:
+                stdout, _ = proc.communicate(input=source, timeout=_TIMEOUT + 8)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                raise
+            finally:
+                for strm in (proc.stdin, proc.stdout):
+                    if strm is not None:
+                        with contextlib.suppress(OSError):
+                            strm.close()
+            out = stdout if proc.returncode == 0 else b""
         if argv == ["profiles-worker"]:
             return json.loads(out) if len(out) <= 8192 else []
         if len(out) < 1024:
@@ -439,15 +556,26 @@ def _connect(timeout, provider="adminvps"):
     host = _HOSTS[provider]
     # Pin the TCP peer to the validated DNS result. No proxy environment, second
     # lookup or redirect handling by the HTTP client. Deliberately IPv4 only.
+    io_t = float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else 8.0
+    end = time.monotonic() + max(0.5, io_t)
     peers = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
     addresses = [ipaddress.ip_address(p[4][0]) for p in peers]
     if not addresses or any(not a.is_global or a.is_multicast or a.is_reserved for a in addresses):
         raise _Stop("blocked")
     context = ssl.create_default_context()
-    conn = http.client.HTTPSConnection(host, timeout=timeout, context=context)
-    raw = socket.create_connection((str(addresses[0]), 443), timeout=timeout)
+    conn = http.client.HTTPSConnection(host, timeout=io_t, context=context)
+    left = end - time.monotonic()
+    if left <= 0:
+        raise socket.timeout("timed out")
+    raw = socket.create_connection((str(addresses[0]), 443), timeout=max(0.01, min(io_t, left)))
     try:
-        conn.sock = context.wrap_socket(raw, server_hostname=host)
+        left = end - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        raw.settimeout(max(0.01, min(io_t, left)))
+        ssl_sock = context.wrap_socket(raw, server_hostname=host)
+        conn.sock = _DeadlineSocket(ssl_sock, end, io_timeout=io_t)
+        conn._kaskad_deadline = end
     except BaseException:
         raw.close()
         raise
@@ -988,7 +1116,8 @@ def _chrome(directory, visible, *, signin=False, aeza_page=False, workspace=Fals
             stack.callback(os.close, f)
         proc = subprocess.Popen([sys.executable, "-I", "-c", _PIPE, str(src), str(dst)] + args,
                                 cwd=directory, env=env, pass_fds=(src, dst),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
         try:
             yield send, recv, proc
         finally:
@@ -997,8 +1126,7 @@ def _chrome(directory, visible, *, signin=False, aeza_page=False, workspace=Fals
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                _kill_group(proc)
 
 
 def _over_budget(pid):

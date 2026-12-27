@@ -394,17 +394,22 @@
 
   async function fetchFallbackOpencckEndpoint() {
     if (typeof fetch !== "function") return null;
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), 15000) : null;
     try {
       const res = await fetch(resolvePanelUrl("/api/opencck-sites"), {
         method: "GET",
         credentials: "same-origin",
         cache: "no-store",
+        signal: ac ? ac.signal : undefined,
         headers: { Accept: "application/json" }
       });
       if (!res || !res.ok) return null;
       return await res.json();
     } catch (_e) {
       return null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

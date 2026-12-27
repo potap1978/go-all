@@ -1041,6 +1041,8 @@ def _drive(sess, iid, stop=None):
                     except (NodeError, sshc.SshError, KaskadError) as err:
                         log("compat_pre_ufw_failed", iid=iid, node=nid,
                             code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
+                store.update_task(iid, started=True)
+                task["started"] = True
                 start(sess, task)
                 log("started", iid=iid, node=nid)
                 _step(iid, "wait", started=True)
@@ -1214,7 +1216,8 @@ def _drive(sess, iid, stop=None):
                 store.update_task(iid, halt=code)        # the service stops here: «Проверить снова» goes on
                 return store.load_task(iid)
             log("failed", iid=iid, node=nid, code=code)
-            _step(iid, "cleanup", code=code, detail=detail)
+            extra = {"started": True} if step == "start" else {}
+            _step(iid, "cleanup", code=code, detail=detail, **extra)
 
 
 def _keep(task, r, left=(), images=None):

@@ -107,6 +107,8 @@ def transcribe_audio(audio_bytes, mime_type="audio/ogg", channel="web", cfg=None
                 res = providers.transcribe_whisper_compat(raw, mime_type=clean_mime, provider=backend, cfg=cfg)
             tokens = int(res.get("tokens") or 0)
             store.add_tokens(tokens)
+    except store.BillingBusyError:
+        raise VoiceError(tr("ai.err.busy"), status=503)
     except providers.ProviderError as exc:
         raise VoiceError(exc.message, status=exc.status or 502)
 

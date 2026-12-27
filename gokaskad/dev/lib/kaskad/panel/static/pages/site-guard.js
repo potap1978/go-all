@@ -50,24 +50,36 @@
   async function apiReq(method, path, body) {
     if (K && typeof K.req === "function") return K.req(method, path, body);
     if (K && typeof K.request === "function") return K.request(method, path, body);
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), 20000) : null;
     const opts = {
       method,
       credentials: "same-origin",
-      headers: { "X-Kaskad-Admin": "1" }
+      headers: { "X-Kaskad-Admin": "1" },
+      signal: ac ? ac.signal : undefined
     };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(apiBaseUrl(path), opts);
-    const doc = await resp.json();
-    if (!resp.ok || (isObj(doc) && doc.ok === false)) {
-      const err = new Error((isObj(doc) && (doc.error || doc.text)) || ("HTTP " + resp.status));
-      err.status = resp.status;
-      err.data = doc;
+    try {
+      const resp = await fetch(apiBaseUrl(path), opts);
+      const doc = await resp.json();
+      if (!resp.ok || (isObj(doc) && doc.ok === false)) {
+        const err = new Error((isObj(doc) && (doc.error || doc.text)) || ("HTTP " + resp.status));
+        err.status = resp.status;
+        err.data = doc;
+        throw err;
+      }
+      return doc;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error((K && typeof K.t === "function" && K.t("err.timeout")) || "Request timed out");
+      }
       throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return doc;
   }
 
   async function uploadZipBytes(file) {
@@ -79,24 +91,36 @@
       return apiReq("POST", "/api/site/staging/zip", {});
     }
     const url = apiBaseUrl("/api/site/staging/zip" + qs({ name: fname }));
-    const resp = await fetch(url, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "X-Kaskad-Admin": "1",
-        "Content-Type": "application/zip",
-        "X-File-Name": encodeURIComponent(fname)
-      },
-      body: file
-    });
-    const doc = await resp.json();
-    if (!resp.ok || (isObj(doc) && doc.ok === false)) {
-      const err = new Error((isObj(doc) && (doc.error || doc.text)) || ("HTTP " + resp.status));
-      err.status = resp.status;
-      err.data = doc;
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), 120000) : null;
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        signal: ac ? ac.signal : undefined,
+        headers: {
+          "X-Kaskad-Admin": "1",
+          "Content-Type": "application/zip",
+          "X-File-Name": encodeURIComponent(fname)
+        },
+        body: file
+      });
+      const doc = await resp.json();
+      if (!resp.ok || (isObj(doc) && doc.ok === false)) {
+        const err = new Error((isObj(doc) && (doc.error || doc.text)) || ("HTTP " + resp.status));
+        err.status = resp.status;
+        err.data = doc;
+        throw err;
+      }
+      return doc;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error((K && typeof K.t === "function" && K.t("err.timeout")) || "Request timed out");
+      }
       throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return doc;
   }
 
   function makeEl(tag, attrs, ...children) {

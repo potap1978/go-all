@@ -25,6 +25,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -160,16 +161,55 @@ def _now():
     return int(time.time())
 
 
+def _kill_pgrp(p):
+    """Terminate an entire subprocess process group cleanly on timeout (reaping the child without pipe hang)."""
+    if p is None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    for stream in (p.stdin, p.stdout, p.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
 def run(argv, stdin=None, timeout=60):
     """A command with the cleared environment; never a shell. -> (rc, stdout text, stderr text)."""
+    p = None
     try:
-        p = subprocess.run(list(argv), input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(ENV),
-                           timeout=timeout, close_fds=True)
+        p = subprocess.Popen(
+            list(argv),
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(ENV),
+            close_fds=True,
+            start_new_session=True,
+        )
+        out, err = p.communicate(input=stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
+        _kill_pgrp(p)
         return 124, "", "timeout"
     except OSError:
+        _kill_pgrp(p)
         return 127, "", "not found"
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except BaseException:
+        _kill_pgrp(p)
+        raise
+    return p.returncode, (out or b"").decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace")
 
 
 def fail(code, message="", **extra):
@@ -1177,10 +1217,10 @@ _SPACE_MARKERS = (
     "no space left on device",
 )
 _DOCKER_MARKERS = (
-    ("podman", ("обнаружен podman", "podman detected instead of docker")),
-    ("package", ("не удалось установить docker", "failed to install docker (apt-get")),
-    ("service", ("служба docker не запущена", "the docker service is not running")),
-    ("network", ("не удалось создать сеть docker", "failed to create the docker network")),
+    ("podman", ("обнаружен podman", "podman detected instead of docker")),  # i18n: skip — upstream Russian installer stderr match
+    ("package", ("не удалось установить docker", "failed to install docker (apt-get")),  # i18n: skip — upstream Russian installer stderr match
+    ("service", ("служба docker не запущена", "the docker service is not running")),  # i18n: skip — upstream Russian installer stderr match
+    ("network", ("не удалось создать сеть docker", "failed to create the docker network")),  # i18n: skip — upstream Russian installer stderr match
 )
 _REASON_CAUSES = {
     "lock": "lock",
@@ -1511,14 +1551,27 @@ def _goinstall(words, stdin=b""):
     if not os.path.isfile(P(GOINSTALL)) or os.path.islink(P(GOINSTALL)):
         fail("E_PRODUCT_MISSING", "no goInstaller on the node", detail={"product": "goinstaller"})
     env = ["/usr/bin/env", "-i"] + ["%s=%s" % (k, ENV[k]) for k in ("PATH", "HOME", "LANG")]
+    p = None
     try:
-        p = subprocess.run(env + [P(GOINSTALL), "--install-key"] + list(words) + ["--json"], input=stdin,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=USER_TIMEOUT, close_fds=True)
+        p = subprocess.Popen(
+            env + [P(GOINSTALL), "--install-key"] + list(words) + ["--json"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            start_new_session=True,
+        )
+        out, _ = p.communicate(input=stdin, timeout=USER_TIMEOUT)
     except subprocess.TimeoutExpired:
+        _kill_pgrp(p)
         fail("E_TIMEOUT", "goInstaller did not answer in time", detail={"product": "goinstaller"})
     except OSError:
+        _kill_pgrp(p)
         fail("E_PRODUCT_MISSING", "goInstaller does not run", detail={"product": "goinstaller"})
-    out = p.stdout or b""
+    except BaseException:
+        _kill_pgrp(p)
+        raise
+    out = out or b""
     if len(out) > USER_ANSWER_MAX + 2:
         fail("E_INTERNAL", "the answer is too big")
     res = _last_json(out.decode("utf-8", "replace"))

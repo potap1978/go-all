@@ -41,13 +41,18 @@
       body.session_ttl = Number(duration.value);
       duration.disabled = true;
     }
-    fetch(form.getAttribute("data-api"), {
+    var ac = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = ac ? setTimeout(function () { ac.abort(); }, 20000) : null;
+    function clearT() { if (timer) { clearTimeout(timer); timer = null; } }
+    var opts = {
       method: "POST", credentials: "same-origin", cache: "no-store",
       headers: { "Content-Type": "application/json", "X-Kaskad-Admin": "1" },
       body: JSON.stringify(body)
-    }).then(function (r) {
+    };
+    if (ac) opts.signal = ac.signal;
+    fetch(form.getAttribute("data-api"), opts).then(function (r) {
       return r.json().catch(function () { return null; });
-    }).then(done, fail);
+    }).then(function (j) { clearT(); done(j); }, function () { clearT(); fail(); });
   }
 
   btn.addEventListener("click", function (ev) {

@@ -864,12 +864,27 @@ def budget_error(status, lang=None):
     return tr("ai.err.daily_limit_reached", lang, used=status["used"], limit=status["limit"])
 
 
+BILLING_LOCK_TIMEOUT = 15.0
+
+
+class BillingBusyError(TimeoutError):
+    """Raised when the AI billing slot lock stays contended past its timeout."""
+
+
 @contextlib.contextmanager
-def billing_slot():
+def billing_slot(timeout=BILLING_LOCK_TIMEOUT):
     """Serialize provider calls across panel, Telegram and collector, without locking settings during HTTP."""
     fd = os.open(os.path.join(ai_run_dir(), "billing.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise BillingBusyError("AI billing slot busy")
+                time.sleep(0.05)
         yield budget_status()
     finally:
         os.close(fd)

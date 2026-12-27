@@ -429,7 +429,7 @@ def _tg_indexes(st):
 
 
 def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_moves=None, after=None, direct_ok=None,
-        flush_exit=None, flush_moved=False):
+        flush_exit=None, flush_moved=False, route_only=False):
     """A write of the list of §7.9: ``mutate(st)`` -> dict of the answer (it raises a Refused/KaskadError to refuse).
     ``dry`` — in a ``state.transaction`` on a copy: ``{ok, dry, rev, moves, warnings}``, nothing written but the count;
     else through ``ops._change`` (the gateway on — applied): ``{ok, rev, moves, warnings, …mutate's}``. ``check`` —
@@ -484,8 +484,8 @@ def run(runner, mutate, want_rev=None, dry=False, check=True, what="", want_move
         box["was"] = cur
         box["tg"] = (_tg_indexes(before), _tg_indexes(new))
         return out
-    out, res = ops._change(runner, m, check=chk) if (after is not None or direct_ok is not None or flush_moved) else \
-        ops._change(runner, m)
+    out, res = ops._change(runner, m, check=chk, route_only=route_only) if (after is not None or direct_ok is not None or flush_moved) else \
+        ops._change(runner, m, route_only=route_only)
     if flush_exit and box.get("before") is not None and box.get("after") is not None:
         ops.flush_exit_devices(runner, box["before"], box["after"], flush_exit)
     if flush_moved and box.get("before") is not None and box.get("after") is not None:
@@ -2382,7 +2382,7 @@ def set_route(runner, what, ref, via, fail=None, want_ver=None, dry=False, direc
             res.update(_dry_direct(st, new, what, None if what == "default" else
                                    (model.find_user if what == "user" else model.find_device)(new, box["id"])))
         return res
-    out = run(runner, mutate, None, check=False, after=saved, flush_moved=True)
+    out = run(runner, mutate, None, check=False, after=saved, flush_moved=True, route_only=True)
     out["ver"] = box.get("ver")
     if what != "default":
         out[what] = box.get("obj")

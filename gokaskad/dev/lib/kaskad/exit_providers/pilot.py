@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import selectors
+import signal
 import subprocess
 import threading
 import time
@@ -843,7 +844,13 @@ def _drive(j):
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
 
 
 def _link(key, receipt):

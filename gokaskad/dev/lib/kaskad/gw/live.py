@@ -1294,13 +1294,14 @@ def sessions_of(st, stats, hook_sessions, now=None):
 
 
 def _sess_rank(s):
-    act = s.get("last")
+    act = s.get("_act") if "_act" in s else s.get("last")
+    delta = s.get("_delta") or 0
     if isinstance(act, (int, float)) and not isinstance(act, bool) and act > 0:
-        return (act, s.get("since") or 0)
+        return (act, delta, s.get("since") or 0)
     start = s.get("_start")
     if not (isinstance(start, (int, float)) and not isinstance(start, bool) and start > 0):
         start = s.get("since") or 0
-    return (start, s.get("since") or 0)
+    return (start, delta, s.get("since") or 0)
 
 
 def devices_of(st, sess):
@@ -1562,32 +1563,37 @@ class Live(object):
             raw_since = s.get("since") if isinstance(s.get("since"), (int, float)) \
                 and not isinstance(s.get("since"), bool) and s.get("since") > 0 else None
             prev = self._sess_track.get(key)
+            delta = 0
             if prev is None:
                 start = raw_since if (raw_since is not None and raw_since <= ts_now) else ts_now
                 if not self._sess_primed:
                     act = ad_last
                 else:
+                    if rx is not None and tx is not None:
+                        delta = rx + tx
                     if ad_last is not None:
                         act = ad_last
-                    elif rx is not None and tx is not None and (rx + tx) >= ACTIVE_GROWTH_BYTES:
+                    elif delta >= ACTIVE_GROWTH_BYTES:
                         act = ts_now
                     else:
                         act = None
             else:
                 start = prev["start"]
                 act = prev["last"]
-                if ad_last is not None and (act is None or ad_last > act):
-                    act = ad_last
                 if rx is not None and tx is not None and prev["rx"] is not None and prev["tx"] is not None:
                     if rx < prev["rx"] or tx < prev["tx"]:
                         delta = rx + tx
                     else:
                         delta = (rx - prev["rx"]) + (tx - prev["tx"])
                     if delta >= ACTIVE_GROWTH_BYTES:
-                        act = max(ts_now, act or 0)
+                        act = max(ts_now, ad_last or 0, act or 0)
+                elif ad_last is not None and (act is None or ad_last > act):
+                    act = ad_last
             self._sess_track[key] = {"rx": rx, "tx": tx, "last": act, "start": start, "seen": ts_now}
             s["_start"] = start
-            if act is not None:
+            s["_delta"] = delta
+            s["_act"] = act
+            if ad_last is None and act is not None:
                 s["last"] = act
         self._sess_primed = True
         for k in [k for k, v in self._sess_track.items() if ts_now - v["seen"] > SINCE_KEEP]:

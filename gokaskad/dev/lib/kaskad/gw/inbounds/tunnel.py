@@ -795,12 +795,12 @@ def _ufw_record(path, kind):
     """ufw.json: {"kind", "want": [(port, proto)] or None (unknown: a file of 3.1.0), "open": [...], "sig"}."""
     doc = read_json(path, None)
     if isinstance(doc, list):                                   # 3.1.0: only the confirmed ports
-        return {"kind": kind, "want": None, "open": _ufw_items(doc), "sig": None}
+        return {"kind": kind, "want": None, "open": _ufw_items(doc), "sig": None, "inactive": False}
     if not isinstance(doc, dict):
-        return {"kind": kind, "want": None, "open": [], "sig": None}
+        return {"kind": kind, "want": None, "open": [], "sig": None, "inactive": False}
     want = doc.get("want")
     return {"kind": str(doc.get("kind") or kind), "want": _ufw_items(want) if isinstance(want, list) else None,
-            "open": _ufw_items(doc.get("open")), "sig": doc.get("sig")}
+            "open": _ufw_items(doc.get("open")), "sig": doc.get("sig"), "inactive": bool(doc.get("inactive") is True)}
 
 
 def _spec(item):
@@ -839,9 +839,15 @@ def ufw_live(runner):
     return out
 
 
+def _sig_present(sig):
+    return isinstance(sig, list) and any(x is not None for x in sig)
+
+
 def _write_ufw(path, directory, rec):
     doc = {"kind": rec["kind"], "want": [list(x) for x in rec["want"] or []],
            "open": [list(x) for x in rec["open"]], "sig": rec["sig"]}
+    if rec.get("inactive") is True:
+        doc["inactive"] = True
     if read_json(path, None) != json.loads(json.dumps(doc)) and (doc["want"] or doc["open"] or os.path.isdir(directory)):
         ensure_dir(directory)
         util.atomic_write(path, json.dumps(doc, sort_keys=True) + "\n", 0o600)
@@ -851,18 +857,27 @@ def sync_ufw(runner, directory, kind, want):
     """UFW follows ``want`` = [(port, proto)]: rules an earlier apply added and that are not wanted any
     more are deleted; wanted ports not added yet are allowed. Only ports ``ufw_allow`` confirmed (a truthy
     return: UFW active, rule in place) are remembered, so UFW is touched only on changes (``ufw`` takes
-    ~0.5 s a call on 1 vCPU) and a port refused while UFW was inactive is tried again on the next apply.
+    ~0.5 s a call on 1 vCPU) and a port refused while UFW was inactive is tried again when UFW's files change.
     A port None is a rule for the whole protocol (ESP of IPsec, GRE of PPTP).
 
-    F2: the remembered ports are trusted only while UFW's files are as they were after the last sync
-    (``ufw_signature``); otherwise one ``ufw status`` says which of them are really there (``ufw reset``, a rule
-    deleted by hand, UFW switched off). ``want`` itself is kept for the watchdog (``ufw_check``)."""
+    F2: the remembered ports (and inactive UFW state when real /etc/ufw/* files exist) are trusted only while UFW's
+    files are as they were after the last sync (``ufw_signature``); otherwise one ``ufw status`` says which of them
+    are really there (``ufw reset``, a rule deleted by hand, UFW switched off/on). ``want`` itself is kept for the
+    watchdog (``ufw_check``)."""
     want = _ufw_items(want)
     path = os.path.join(directory, UFW_FILE)
     rec = _ufw_record(path, kind)
     have = rec["open"]
-    if have and rec["sig"] != ufw_signature():
+    cur_sig = ufw_signature()
+    if not have and rec.get("inactive") and rec["sig"] == cur_sig and _sig_present(cur_sig):
+        if rec["want"] != want:
+            _write_ufw(path, directory, {"kind": kind, "want": want, "open": [], "sig": cur_sig, "inactive": True})
+        return
+    ufw_off = False
+    if have and rec["sig"] != cur_sig:
         live = ufw_live(runner)
+        if live is None:
+            ufw_off = True
         have = [x for x in have if live is not None and _spec(x) in live["allow"]]
     comment = "kaskad-gw %s" % kind
     opened = []
@@ -871,11 +886,18 @@ def sync_ufw(runner, directory, kind, want):
             opened.append((port, proto))
         else:
             gwsys.ufw_delete(runner, port, proto, comment)
-    for port, proto in want:
-        if (port, proto) not in have and gwsys.ufw_allow(runner, port, proto, comment):
-            opened.append((port, proto))
+    if not ufw_off:
+        for port, proto in want:
+            if (port, proto) not in have:
+                if gwsys.ufw_allow(runner, port, proto, comment):
+                    opened.append((port, proto))
+                else:
+                    ufw_off = True
+                    break
+    new_sig = ufw_signature()
+    inactive = bool(ufw_off and not opened and _sig_present(new_sig))
     _write_ufw(path, directory, {"kind": kind, "want": want, "open": sorted(opened, key=_ufw_key),
-                                 "sig": ufw_signature()})
+                                 "sig": new_sig, "inactive": inactive})
 
 
 def close_ufw(runner, directory, kind):

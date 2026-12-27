@@ -2935,6 +2935,10 @@ def _http_probe_once(marks, url, timeout):
                 raw_s.settimeout(max(0.05, left0))
                 t0 = time.monotonic()
                 raw_s.connect(addr)
+                left_tls = deadline - time.monotonic()
+                if left_tls <= 0:
+                    return
+                raw_s.settimeout(max(0.05, left_tls))
                 tls_s = ctx.wrap_socket(raw_s, server_hostname=host)
                 raw_s = None
                 left1 = deadline - time.monotonic()
@@ -3080,9 +3084,14 @@ def http_probe(marks, url=PROBE_URL, timeout=PROBE_TIMEOUT, fallbacks=None):
 SOCKS_HOST = "127.0.0.1"            # probe-<id> of the gateway xray (xray.probe_port, §5.2)
 
 
-def _recv_n(s, n):
+def _recv_n(s, n, deadline=None):
     got = b""
     while len(got) < n:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("deadline")
+            s.settimeout(max(0.01, left))
         part = s.recv(n - len(got))
         if not part:
             raise OSError("closed")
@@ -3090,14 +3099,20 @@ def _recv_n(s, n):
     return got
 
 
-def _socks_reply(s):
+def _socks_reply(s, deadline=None):
     """Read the reply of a SOCKS5 CONNECT: -> its REP (0 — granted). xray grants at once, before it dials (SE §5.3):
     the grant proves nothing of the far side — the DNS answer does (``_socks_one``)."""
-    head = _recv_n(s, 4)
-    n = {1: 4, 4: 16}.get(head[3])
-    if n is None:
-        n = _recv_n(s, 1)[0]
-    _recv_n(s, n + 2)
+    head = _recv_n(s, 4, deadline)
+    atyp = head[3]
+    if atyp == 1:
+        n = 4
+    elif atyp == 4:
+        n = 16
+    elif atyp == 3:
+        n = _recv_n(s, 1, deadline)[0]
+    else:
+        raise OSError("bad socks atyp")
+    _recv_n(s, n + 2, deadline)
     return head[1]
 
 
@@ -3116,25 +3131,39 @@ def _socks_one(port, ip, dport, name, timeout):
     query «A ``name``» over TCP. -> (ok, rtt ms | None): ok True — a DNS answer of that query came back (any RCODE: the
     far side answered), rtt — from the query to the answer; None — 127.0.0.1:``port`` refused (the inbound is not
     there: xray down, the exit not drawn)."""
+    deadline = time.monotonic() + max(0.05, float(timeout))
     try:
-        s = socket.create_connection((SOCKS_HOST, port), timeout=timeout)
+        s = socket.create_connection((SOCKS_HOST, port), timeout=max(0.05, deadline - time.monotonic()))
     except ConnectionRefusedError:
         return None, None
     except OSError:
         return False, None
     try:
-        s.settimeout(timeout)
-        s.sendall(b"\x05\x01\x00")
-        if _recv_n(s, 2) != b"\x05\x00":
+        left = deadline - time.monotonic()
+        if left <= 0:
             return False, None
+        s.settimeout(max(0.01, left))
+        s.sendall(b"\x05\x01\x00")
+        if _recv_n(s, 2, deadline) != b"\x05\x00":
+            return False, None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False, None
+        s.settimeout(max(0.01, left))
         s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ip) + struct.pack(">H", int(dport)))
-        if _socks_reply(s) != 0:
+        if _socks_reply(s, deadline) != 0:
             return False, None
         qid = int.from_bytes(os.urandom(2), "big")
         t0 = time.monotonic()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False, None
+        s.settimeout(max(0.01, left))
         s.sendall(dns_query(name, qid))
-        n = struct.unpack(">H", _recv_n(s, 2))[0]
-        ans = _recv_n(s, n) if n >= 12 else b""
+        n = struct.unpack(">H", _recv_n(s, 2, deadline))[0]
+        if n < 12 or n > 4096:
+            return False, None
+        ans = _recv_n(s, n, deadline)
         if len(ans) < 12 or struct.unpack(">H", ans[:2])[0] != qid or not ans[2] & 0x80:
             return False, None
         return True, int((time.monotonic() - t0) * 1000 + 0.5)
@@ -3173,8 +3202,11 @@ def socks_probe(items, timeout=PROBE_TIMEOUT):
                for k, (p, t, n) in items.items()]
     for th in threads:
         th.start()
+    end = time.monotonic() + float(timeout) + 0.5
     for th in threads:
-        th.join(timeout + 1)
+        rem = end - time.monotonic()
+        if rem > 0:
+            th.join(rem)
     return out
 
 

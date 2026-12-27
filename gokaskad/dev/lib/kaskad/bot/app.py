@@ -314,8 +314,15 @@ class App(object):
 
     def sync_commands(self, force=False):
         """Synchronize commands and private-chat Mini App buttons independently."""
-        with self._menu_lock:
-            return self._sync_menus(force)
+        if force:
+            with self._menu_lock:
+                return self._sync_menus(True)
+        if not self._menu_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._sync_menus(False)
+        finally:
+            self._menu_lock.release()
 
     def _menu_limited(self, error):
         """Pause menu writes without blocking updates or sleeping inside the menu lock."""
@@ -345,7 +352,7 @@ class App(object):
             except (ApiError, NetworkError) as e:
                 self.commands_lang = None
                 self.note_error("Telegram (setMyCommands): %s" % e)
-                if self._menu_limited(e):
+                if isinstance(e, NetworkError) or self._menu_limited(e):
                     return False
                 ok = False
             else:
@@ -355,7 +362,7 @@ class App(object):
                 api.set_chat_menu_button()
             except (ApiError, NetworkError) as e:
                 self.note_error("Telegram (setChatMenuButton): %s" % e)
-                if self._menu_limited(e):
+                if isinstance(e, NetworkError) or self._menu_limited(e):
                     return False
                 ok = False
             else:
@@ -376,7 +383,7 @@ class App(object):
                 self.note_error("Telegram (setChatMenuButton): %s" % e)
                 self._chat_menus.pop(uid, None)
                 ok = False
-                if self._menu_limited(e):
+                if isinstance(e, NetworkError) or self._menu_limited(e):
                     break  # Persist successful updates from this batch.
                 continue
             if uid in active:

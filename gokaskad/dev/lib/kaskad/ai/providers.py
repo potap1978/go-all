@@ -262,18 +262,24 @@ def resolve_pinned_direct_target(hostname, port, allow_local=False, resolver=Non
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTP connection pinned to a pre-validated IP (prevents DNS rebinding TOCTOU)."""
 
-    def __init__(self, host, port, pinned_af, pinned_ip, timeout=45.0):
+    def __init__(self, host, port, pinned_af, pinned_ip, timeout=45.0, deadline=None):
         super(_PinnedHTTPConnection, self).__init__(host, port=port, timeout=timeout)
         self._pinned_af = pinned_af
         self._pinned_ip = pinned_ip
+        self._kaskad_deadline = float(deadline) if deadline is not None else None
 
     def connect(self):
+        io_t = socks._timeout_val(self.timeout, 45.0)
+        end = self._kaskad_deadline if self._kaskad_deadline is not None else (time.monotonic() + io_t)
+        left = end - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
         raw = socket.socket(self._pinned_af, socket.SOCK_STREAM)
-        raw.settimeout(self.timeout)
+        raw.settimeout(max(0.01, min(io_t, left)))
         try:
             target = (self._pinned_ip, self.port, 0, 0) if self._pinned_af == socket.AF_INET6 else (self._pinned_ip, self.port)
             raw.connect(target)
-            self.sock = raw
+            self.sock = socks._DeadlineSocket(raw, end, io_timeout=io_t)
         except BaseException:
             try:
                 raw.close()
@@ -285,7 +291,7 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """HTTPS connection pinned to a pre-validated IP with full TLS SNI & X.509 hostname verification."""
 
-    def __init__(self, sni_host, port, pinned_af, pinned_ip, timeout=45.0):
+    def __init__(self, sni_host, port, pinned_af, pinned_ip, timeout=45.0, deadline=None):
         ctx = ssl.create_default_context()
         if hasattr(ssl, "TLSVersion"):
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -293,15 +299,25 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._sni_host = sni_host
         self._pinned_af = pinned_af
         self._pinned_ip = pinned_ip
+        self._kaskad_deadline = float(deadline) if deadline is not None else None
 
     def connect(self):
+        io_t = socks._timeout_val(self.timeout, 45.0)
+        end = self._kaskad_deadline if self._kaskad_deadline is not None else (time.monotonic() + io_t)
+        left = end - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
         raw = socket.socket(self._pinned_af, socket.SOCK_STREAM)
-        raw.settimeout(self.timeout)
+        raw.settimeout(max(0.01, min(io_t, left)))
         try:
             target = (self._pinned_ip, self.port, 0, 0) if self._pinned_af == socket.AF_INET6 else (self._pinned_ip, self.port)
             raw.connect(target)
-            self.sock = self._context.wrap_socket(raw, server_hostname=self._sni_host)
-            self.sock.settimeout(self.timeout)
+            left = end - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("timed out")
+            raw.settimeout(max(0.01, min(io_t, left)))
+            ssl_sock = self._context.wrap_socket(raw, server_hostname=self._sni_host)
+            self.sock = socks._DeadlineSocket(ssl_sock, end, io_timeout=io_t)
         except BaseException:
             try:
                 raw.close()
@@ -319,10 +335,11 @@ def _pinned_direct_request(url, method="GET", body=None, headers=None, timeout=4
     path_q = parts.path or "/"
     if parts.query:
         path_q = "%s?%s" % (path_q, parts.query)
+    deadline = time.monotonic() + max(0.1, socks._timeout_val(timeout, 45.0))
     conn = (
-        _PinnedHTTPSConnection(host, pinned_port, af, pinned_ip, timeout=timeout)
+        _PinnedHTTPSConnection(host, pinned_port, af, pinned_ip, timeout=timeout, deadline=deadline)
         if scheme == "https"
-        else _PinnedHTTPConnection(host, pinned_port, af, pinned_ip, timeout=timeout)
+        else _PinnedHTTPConnection(host, pinned_port, af, pinned_ip, timeout=timeout, deadline=deadline)
     )
     try:
         try:
@@ -330,11 +347,14 @@ def _pinned_direct_request(url, method="GET", body=None, headers=None, timeout=4
             req_hdrs.setdefault("Connection", "close")
             conn.request(method, path_q, body=body, headers=req_hdrs)
             res = conn.getresponse()
-            data = res.read(socks.MAX_BODY + 1)
+            data = socks.read_bounded(
+                res,
+                socks.MAX_BODY,
+                deadline,
+                too_big_err=lambda: OSError("Response body exceeds 16 MiB limit"),
+            )
         except http.client.HTTPException as exc:
             raise OSError("HTTP protocol error: %s" % type(exc).__name__)
-        if len(data) > socks.MAX_BODY:
-            raise OSError("Response body exceeds 16 MiB limit")
         return socks.Response(res.status, res.reason, list(res.getheaders()), data)
     finally:
         try:
@@ -1377,20 +1397,24 @@ class BudgetExhausted(ProviderError):
 
 def metered_chat_completion(messages, lang=None, **kwargs):
     """Charge each completed round before another channel or tool round can start."""
-    with use_lang(lang), store.billing_slot() as status:
-        if status["exhausted"]:
-            raise BudgetExhausted(status, lang)
-        turn = chat_completion(messages, **kwargs)
-        usage = turn.get("usage") or {}
-        total = int(usage.get("total_tokens") or 0)
-        if total <= 0:
-            total = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0) + int(
-                usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-        if total <= 0:
-            total = _estimate_tokens(messages, turn.get("text"))
-        store.add_tokens(total)
-        turn["usage"] = dict(usage, total_tokens=total)
-        return turn
+    try:
+        slot = store.billing_slot()
+        with use_lang(lang), slot as status:
+            if status["exhausted"]:
+                raise BudgetExhausted(status, lang)
+            turn = chat_completion(messages, **kwargs)
+            usage = turn.get("usage") or {}
+            total = int(usage.get("total_tokens") or 0)
+            if total <= 0:
+                total = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0) + int(
+                    usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+            if total <= 0:
+                total = _estimate_tokens(messages, turn.get("text"))
+            store.add_tokens(total)
+            turn["usage"] = dict(usage, total_tokens=total)
+            return turn
+    except store.BillingBusyError:
+        raise ProviderError(tr("ai.err.busy", lang), status=503)
 
 
 def chat_completion(

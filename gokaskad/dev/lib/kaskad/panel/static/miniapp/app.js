@@ -52,8 +52,19 @@
         headers.set("X-Kaskad-Admin", "1");
         // WebKit sends Origin: null on writes with no-referrer. Send just
         // the origin to this same-origin API, never a path or launch data.
-        const result = await fetch(dest.href, {...init, headers, mode:"same-origin",
-          credentials:"omit", redirect:"error", cache:"no-store", referrerPolicy:"strict-origin"});
+        let ac = null, timer = null;
+        if (!init.signal && typeof AbortController === "function") {
+          ac = new AbortController();
+          timer = setTimeout(() => ac.abort(), 30000);
+        }
+        let result;
+        try {
+          result = await fetch(dest.href, {...init, headers, mode:"same-origin",
+            credentials:"omit", redirect:"error", cache:"no-store", referrerPolicy:"strict-origin",
+            signal: init.signal || (ac ? ac.signal : undefined)});
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         if (result.status === 401 && child === panel.contentWindow) end();
         return result;
       }
@@ -165,14 +176,32 @@
   }
   async function api(action, data = {}, signal) {
     const audio = data instanceof Blob;
-    const res = await fetch("./api", {method:"POST", credentials:"omit", cache:"no-store", redirect:"error", signal,
-      headers:{"Content-Type":audio ? data.type : "application/json","X-Kaskad-Admin":"1",
-               "X-K3-Action":action,"X-K3-Session":session,"X-K3-Lang":lang},
-      body:audio ? data : JSON.stringify(data)});
-    if (res.status === 401) { end(); throw Error(connect); }
-    const obj = await res.json();
-    if (!res.ok) throw Object.assign(Error(obj.error || failed), {status:res.status});
-    return obj;
+    const ms = (action === "progress" || action === "terminal" || action === "activity" || action === "logout") ? 15000 : 120000;
+    let ac = null, timer = null, onAbort = null;
+    let effSignal = signal;
+    if (typeof AbortController === "function") {
+      ac = new AbortController();
+      timer = setTimeout(() => ac.abort(), ms);
+      if (signal) {
+        if (signal.aborted) ac.abort();
+        else { onAbort = () => ac.abort(); signal.addEventListener("abort", onAbort, { once: true }); }
+      }
+      effSignal = ac.signal;
+    }
+    let res;
+    try {
+      res = await fetch("./api", {method:"POST", credentials:"omit", cache:"no-store", redirect:"error", signal: effSignal,
+        headers:{"Content-Type":audio ? data.type : "application/json","X-Kaskad-Admin":"1",
+                 "X-K3-Action":action,"X-K3-Session":session,"X-K3-Lang":lang},
+        body:audio ? data : JSON.stringify(data)});
+      if (res.status === 401) { end(); throw Error(connect); }
+      const obj = await res.json();
+      if (!res.ok) throw Object.assign(Error(obj.error || failed), {status:res.status});
+      return obj;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    }
   }
   const paths = {
     account:"M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",

@@ -191,17 +191,22 @@ def _rx_home(st, pool_exits):
         return None
 
 
-def _apply(st, sec, runner, probe=True, pre=None, owner=True):
+def _apply(st, sec, runner, probe=True, pre=None, owner=True, route_only=False):
     """Bring the system to ``st`` (the caller holds the lock and saves afterwards). Raises KaskadError
     if the table or the routing fail; a failing adapter, xray or DNS is a warning. ``pre`` — apply the
     table and the routing before the adapters (None: only if the gw part is missing from the live table). ``owner``
     False — not a change of the owner (``gw apply --auto``: a refresh of a subscription): xray is not restarted for a
-    group it leaves without exits (``xray.apply_now``, LV8)."""
+    group it leaves without exits (``xray.apply_now``, LV8). ``route_only`` True — only a user/device/default route
+    changed (no inbound/port/UFW/unit/MTU change): skips inbound adapters, routing table reconcile, and timer/unit
+    ensures while keeping nft, conntrack flush, xray, and DNS fully intact."""
     res = {"warnings": []}
-    for note in gwmtu.refresh(st):                     # §6.1: the card of the node -> the server MTU of the inbounds
-        util.log_action("GW: %s" % note)
-    _protect(st, runner, res, pre)
-    _apply_adapters(st, sec, runner, res)
+    if route_only:
+        res["inbounds"] = {}
+    else:
+        for note in gwmtu.refresh(st):                 # §6.1: the card of the node -> the server MTU of the inbounds
+            util.log_action("GW: %s" % note)
+        _protect(st, runner, res, pre)
+        _apply_adapters(st, sec, runner, res)
     sec.save(keep_deleted=True)
     pool_error = None
     renum, taken = [], []
@@ -242,7 +247,7 @@ def _apply(st, sec, runner, probe=True, pre=None, owner=True):
     hold = exits.ru_hold() if pool_error is None else None
     if hold:                                                            # REV-s1-q4-2 С-1: the lines whose legs wait —
         renum = sorted(set(renum) | set(hold["lines"]))                 # their old connections are forgotten too
-    if pool_error is None:
+    if pool_error is None and not route_only:
         for note in gwmtu.sync_legs(st, runner, pool_exits):   # §6.1: the legs' MTU by the card, live, no restart
             util.log_action("GW: %s" % note)
     ru0 = net.ru_live(runner)                                           # SEC-s1-q2 Б-2: the Russian sets before
@@ -261,11 +266,12 @@ def _apply(st, sec, runner, probe=True, pre=None, owner=True):
     if renum:                                                           # gw_route has the new marks: now forget
         res["renumbered"] = renum                                       # what went out under the old ones
         res["flushed"] = forget_renumbered(runner, renum)
-    res["routing"] = net.ensure_routing(runner, st)
-    try:
-        compat.ensure_in(runner)
-    except KaskadError as e:
-        _warn(res, str(e))
+    if not route_only:
+        res["routing"] = net.ensure_routing(runner, st)
+        try:
+            compat.ensure_in(runner)
+        except KaskadError as e:
+            _warn(res, str(e))
     if pool_error is None:
         dec = None
         try:
@@ -323,20 +329,21 @@ def _apply(st, sec, runner, probe=True, pre=None, owner=True):
         net.sync_dnsru_gate(runner, st, res.get("dns"))
     except KaskadError:
         pass
-    gsys.ensure_unit(runner, collect.UNIT, collect.unit_text())
-    try:                                       # stage 1 (T6): the unit of probes — speed, services, country (§5.7)
-        res["probe_unit"] = probe_unit.ensure(runner)
-    except KaskadError as e:
-        _warn(res, tr("gw_probe.warn.unit", err=e))
-    try:                                       # wave 3: the daily lists of RoscomVPN; the first download at once
-        res["rules_timer"] = rules_timer.ensure(runner)
-        rules_timer.kick(runner)
-    except KaskadError as e:
-        _warn(res, tr("gw_ops.warn.rules_timer", err=e))
-    try:
-        res["ndp"] = ndp.reconcile(runner)
-    except (KaskadError, OSError, ValueError) as e:
-        _warn(res, str(e))
+    if not route_only:
+        gsys.ensure_unit(runner, collect.UNIT, collect.unit_text())
+        try:                                       # stage 1 (T6): the unit of probes — speed, services, country (§5.7)
+            res["probe_unit"] = probe_unit.ensure(runner)
+        except KaskadError as e:
+            _warn(res, tr("gw_probe.warn.unit", err=e))
+        try:                                       # wave 3: the daily lists of RoscomVPN; the first download at once
+            res["rules_timer"] = rules_timer.ensure(runner)
+            rules_timer.kick(runner)
+        except KaskadError as e:
+            _warn(res, tr("gw_ops.warn.rules_timer", err=e))
+        try:
+            res["ndp"] = ndp.reconcile(runner)
+        except (KaskadError, OSError, ValueError) as e:
+            _warn(res, str(e))
     return res
 
 
@@ -355,7 +362,7 @@ def _say(notes):
         util.log_tr(key, **kw)
 
 
-def _change(runner, mutate, rf=None, check=None, after_save=None):
+def _change(runner, mutate, rf=None, check=None, after_save=None, route_only=False):
     """Load -> mutate(copy, sec) -> the model steps -> ``check`` -> the check ⚠РФ -> apply the copy if the gateway is
     on -> save state, then the secrets (with deletions). Returns (mutate result, apply result or None).
     ``after_save(out)`` runs under the same lock only after the state change succeeds.
@@ -384,7 +391,7 @@ def _change(runner, mutate, rf=None, check=None, after_save=None):
         res = None
         if model.enabled(new):
             require_engine(new)
-            res = _apply(new, sec, runner, probe=False)
+            res = _apply(new, sec, runner, probe=False, route_only=route_only)
         else:
             sec.save(keep_deleted=True)
         state.save(new)
@@ -2910,7 +2917,7 @@ def _route_write(runner, what, ref, via, fail, direct_ok):
         cfg.need_direct_ok({"direct": box["direct"]}, direct_ok)
         box["users"] = cfg.users_direct(old, new, obj) if what == "user" and obj is not None else []
         cfg.need_direct_ok_users(box["direct"], box["users"], direct_ok)    # his next devices too (п. 2, 03.11)
-    obj, res = _change(runner, mutate, check=check)
+    obj, res = _change(runner, mutate, check=check, route_only=True)
     flush_moved_devices(runner, box.get("before"), box.get("after"))
     if box.get("direct") or box.get("users"):
         util.log_tr(cfg.direct_ok_log_key(via), n=len(box["direct"]), name=str(obj.get("name") or ""),
@@ -2968,7 +2975,7 @@ def default_route(runner, via, fail=None, direct_ok=False, *, nobody_ok=False):
         # A device may have been created between opening the step and taking the state lock.
         empty_wizard = nobody_ok is True and old.get("gateway", {}).get("devices", []) == []
         cfg.need_direct_ok_default(box["direct"], direct_ok is True or (empty_wizard and box["direct"] == []))
-    r, res = _change(runner, mutate, check=check)
+    r, res = _change(runner, mutate, check=check, route_only=True)
     flush_moved_devices(runner, box.get("before"), box.get("after"))
     if box.get("direct") is not None:
         util.log_tr("gw_cfg.log.direct_ok_default", n=len(box["direct"]))
@@ -4507,7 +4514,10 @@ def flush_exit_devices(runner, before_st, after_st, eid):
             ips.update(leases.get(dev.get("id"), ()))
     if not ips:
         return 0
-    return net.flush_devices(runner, sorted(ips), old_mark)
+    try:
+        return net.flush_devices(runner, sorted(ips), old_mark)
+    except KaskadError:
+        return None
 
 
 def exit_set(runner, eid, on=None, name=None, allow_duplicate=False, via="cli"):

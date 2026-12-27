@@ -412,6 +412,7 @@ class Monitor(object):
         self._skip_told = set()         # the days of the push of the skips decided by this bot (memory only)
         self._done_key = None           # done_tick: (mtime of the queue, the mark) of its last full look
         self._done_told = set()         # (ts, id) of the checks whose push this bot decided (memory only)
+        self._last_send_net_err = False
 
     # ── thread ──
     def start(self):
@@ -591,6 +592,7 @@ class Monitor(object):
         return ok
 
     def _send(self, text, markup=None):
+        self._last_send_net_err = False
         chat = self.app.cfg.chat_id
         if not chat or not self.app.cfg.token:
             return False
@@ -600,7 +602,11 @@ class Monitor(object):
             else:
                 self.app.api.send_message(chat, text, markup)
             return True
-        except (ApiError, NetworkError) as e:
+        except NetworkError as e:
+            self._last_send_net_err = True
+            self.app.note_error(tr("bot.log.alert_not_sent", why=e))
+            return False
+        except ApiError as e:
             self.app.note_error(tr("bot.log.alert_not_sent", why=e))
             return False
 
@@ -671,15 +677,25 @@ class Monitor(object):
 
         cur_keys = []
         dirty = False
+        net_aborted = False
         custom = ext.get("thresholds") or {}
+
+        def _try_direct(kind, text, markup=None):
+            nonlocal net_aborted
+            if net_aborted:
+                return False
+            ok = self._direct(kind, text, now, markup)
+            if not ok and self._last_send_net_err:
+                net_aborted = True
+            return ok
 
         def early(kind, sig, text, uid=None):
             nonlocal dirty
             cur_keys.append(sig)
-            if sig in self._lim_sent:
+            if sig in self._lim_sent or net_aborted:
                 return
             markup = user_limit_markup(uid, lang=self.app.lang()) if uid else None
-            if not _push_on(kind) or (not quiet_now and self._direct(kind, text, now, markup)):
+            if not _push_on(kind) or (not quiet_now and _try_direct(kind, text, markup)):
                 self._lim_sent.append(sig)
                 dirty = True
 
@@ -687,6 +703,8 @@ class Monitor(object):
             # A missing snapshot is not evidence of a new quota period.
             cur_keys.extend(k for k in self._lim_sent if not k.startswith("exit_warn:"))
         for row in rows or ():
+            if net_aborted:
+                break
             if not isinstance(row, dict):
                 continue
             u = row.get("user") if isinstance(row.get("user"), dict) else {}
@@ -704,12 +722,14 @@ class Monitor(object):
                             self._quiet_held.append({"ts": now, "text": txt, "uid": uid, "direct": "user_expire"})
                             self._lim_sent.append(sig)
                             dirty = True
-                        elif self._direct("user_expire", txt, now, mk):
+                        elif _try_direct("user_expire", txt, mk):
                             self._lim_sent.append(sig)
                             dirty = True
                     else:
                         self._lim_sent.append(sig)
                         dirty = True
+            if net_aborted:
+                break
             pct = row.get("pct")
             over_quota = row["quota_exceeded"] if "quota_exceeded" in row else bool(
                 row.get("over_quota") or (isinstance(pct, (int, float)) and pct >= 100 and row.get("quota_bytes"))
@@ -720,6 +740,8 @@ class Monitor(object):
             if days and not row.get("expired") and type(exp) in (int, float) and 0 < exp - now <= days * 86400:
                 early("user_expire", "exp_warn:%s:%s" % (uid, exp), tr("bot.mon.limit.exp_warn",
                       user=h(uname), date=h(str(row.get("expires_date") or ""))), uid)
+            if net_aborted:
+                break
             warn = custom.get("user_quota")
             used, quota = row.get("used_bytes"), row.get("quota_bytes")
             if type(used) is int and type(quota) is int and quota > 0:
@@ -733,6 +755,8 @@ class Monitor(object):
                           gb="%.2f" % ((quota - used) / (1024 ** 3))))
                 elif warn and type(pct) in (int, float) and warn <= pct < 100:
                     early("user_quota", sig, tr("bot.mon.limit.quota_warn", user=h(uname), pct=int(pct)))
+            if net_aborted:
+                break
             if over_quota and row.get("quota_bytes"):
                 sig_q = "quota100:%s:%s" % (uid, row.get("period_start") or "")
                 cur_keys.append(sig_q)
@@ -744,7 +768,7 @@ class Monitor(object):
                             self._quiet_held.append({"ts": now, "text": txt, "uid": uid, "direct": "user_quota"})
                             self._lim_sent.append(sig_q)
                             dirty = True
-                        elif self._direct("user_quota", txt, now, mk):
+                        elif _try_direct("user_quota", txt, mk):
                             self._lim_sent.append(sig_q)
                             dirty = True
                     else:
@@ -752,7 +776,7 @@ class Monitor(object):
                         dirty = True
         warn = custom.get("exit_quota")
         left = custom.get("exit_remaining")
-        if (warn and warn < 100) or left:
+        if not net_aborted and ((warn and warn < 100) or left):
             from ..gw import pins, policy
             live = data.live_doc()
             exits = live.get("exits")
@@ -762,6 +786,8 @@ class Monitor(object):
                 traffic = pins.traffic_read()
                 zone = tz.zone()
                 for eid, rec in exits.items():
+                    if net_aborted:
+                        break
                     if not isinstance(rec, dict):
                         continue
                     pref = model.exit_pref(st, eid)
@@ -783,11 +809,12 @@ class Monitor(object):
                     elif warn and warn <= pct < 100:
                         early("exit_quota", sig, tr("bot.mon.limit.exit_warn",
                               name=h(str(rec.get("label") or eid)), pct=int(pct)))
-        active_set = set(cur_keys)
-        pruned = sorted(set(k for k in self._lim_sent if k in active_set))
-        if pruned != sorted(set(self._lim_sent)):
-            self._lim_sent = pruned
-            dirty = True
+        if not net_aborted:
+            active_set = set(cur_keys)
+            pruned = sorted(set(k for k in self._lim_sent if k in active_set))
+            if pruned != sorted(set(self._lim_sent)):
+                self._lim_sent = pruned
+                dirty = True
         if dirty:
             self._persist()
 

@@ -569,6 +569,8 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-exa__t > .ks-sv { min-width: 0; }
 .gx-chip.kk-exip { height: 18px; padding: 0 6px; font: 500 .6875rem/1 var(--font); }
 .gx-chip.kk-exip::before { display: none; }
+.gx-xt--exa .gx-xt__r[data-eid] .gx-xt__nl { overflow: hidden; }
+.gx-xt--exa .gx-xt__r[data-eid] .gx-xt__nl > .gx-chip.kk-exip { display: inline-block; height: 1.125rem; line-height: 1.125rem; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 /* адрес и метка второй строкой под именем — только когда столбцам не хватает места (data-exl="s") */
 .gx-xt__nb > .kk-exa2 { display: none; }
 .gx-xt--exa[data-exl="s"] .gx-xt__nb > .kk-exa2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -599,6 +601,8 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-exm2__k + .kk-exm2__a::before { content: "· "; font-family: var(--font); color: var(--text-3); }
 .kk-exm2__a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 .8125rem/1.125rem var(--mono); }
 .kk-exm2 > .kk-exip { margin-left: auto; }
+.kk-exm2:has(> .gx-chip--warning) { flex-wrap: wrap; row-gap: 4px; }
+.kk-exm2:has(> .gx-chip--warning) > .kk-exm2__a { flex: 1 1 6rem; min-width: 6rem; }
 .kk-dn--row .gx-xt--exa .gx-xt__x { width: 100%; gap: 6px; padding-right: 2px; }
 .kk-dn--lg .gx-xt--exa .gx-xt__r { height: auto; min-height: var(--xt-row); padding-top: 6px; padding-bottom: 6px; }
 .kk-dn--lg .gx-xt--exa .gx-xt__x { width: 100%; }

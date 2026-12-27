@@ -289,22 +289,40 @@
     });
   }
 
+  function fetchTextTimed(url, opts, ms) {
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ac ? setTimeout(function () { ac.abort(); }, ms || 20000) : null;
+    function clearT() { if (timer) { clearTimeout(timer); timer = null; } }
+    var init = Object.assign({}, opts || {});
+    if (ac) { init.signal = ac.signal; }
+    return fetch(url, init).then(function (r) {
+      return r.text().then(function (txt) {
+        clearT();
+        return {status: r.status, ok: r.ok, text: txt};
+      });
+    }).then(function (res) {
+      clearT();
+      return res;
+    }, function (err) {
+      clearT();
+      throw err;
+    });
+  }
+
   function switchExit(ec, optId, box, statusNode) {
     var cur = ec.current || 'inherit';
     if (S.routeBusy || cur === optId) { return; }
     S.routeBusy = true;
     statusNode.textContent = t('exit_saving');
     syncExitChips(box, cur, true);
-    fetch(base() + '/route', {
+    fetchTextTimed(base() + '/route', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: {'Content-Type': 'application/json', 'X-Kaskad-Lang': LANG},
       body: JSON.stringify({target: optId, route_nonce: ec.route_nonce || ''})
-    }).then(function (r) {
-      return r.text().then(function (txt) {
-        var js = null;
-        try { js = JSON.parse(txt); } catch (e) { js = null; }
-        return {status: r.status, js: js};
-      });
+    }, 20000).then(function (r) {
+      var js = null;
+      try { js = JSON.parse(r.text); } catch (e) { js = null; }
+      return {status: r.status, js: js};
     }).then(function (res) {
       var js = res.js || {};
       if (typeof js.route_nonce === 'string' && js.route_nonce) {
@@ -449,9 +467,9 @@
   }
 
   function refreshNonce() {
-    return fetch(base(), {credentials: 'same-origin', cache: 'no-store'}).then(function (r) {
+    return fetchTextTimed(base(), {credentials: 'same-origin', cache: 'no-store'}, 20000).then(function (r) {
       if (!r.ok) { throw new Error('http'); }
-      return r.text();
+      return r.text;
     }).then(function (txt) {
       var doc = new DOMParser().parseFromString(txt, 'text/html');   // inert: nothing in it runs
       var m = doc.querySelector('meta[name="kaskad-nonce"]');
@@ -493,15 +511,13 @@
   }
 
   function requestKeys() {
-    fetch(base() + '/keys', {
+    fetchTextTimed(base() + '/keys', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: {'Content-Type': 'application/json', 'X-Kaskad-Lang': LANG}, body: JSON.stringify({nonce: S.nonce})
-    }).then(function (r) {
-      return r.text().then(function (txt) {
-        var js = null;
-        try { js = JSON.parse(txt); } catch (e) { js = null; }
-        return {status: r.status, js: js};
-      });
+    }, 20000).then(function (r) {
+      var js = null;
+      try { js = JSON.parse(r.text); } catch (e) { js = null; }
+      return {status: r.status, js: js};
     }).then(onAnswer, function () { fail(t('failed'), 'retry'); });
   }
 

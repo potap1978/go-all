@@ -34,6 +34,7 @@ import zipfile
 from .. import paths, util
 from ..errors import CONFLICT, USAGE, KaskadError
 from ..i18n import tr
+from ..net import socks
 from . import scanner, tplhealth
 
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024            # 32 MiB compressed archive limit (single-repo & uploaded zips)
@@ -321,27 +322,49 @@ def check_ssrf(url):
 class PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Socket-pinned HTTPS connection connecting directly to validated ``pinned_ip`` with ``server_hostname=host`` (Z1)."""
 
-    def __init__(self, host, pinned_ip, port=443, timeout=FETCH_ARCHIVE_TIMEOUT, context=None):
+    def __init__(self, host, pinned_ip, port=443, timeout=FETCH_ARCHIVE_TIMEOUT, context=None, deadline=None):
         super().__init__(host, port=port, timeout=timeout, context=context)
         self.pinned_ip = pinned_ip
+        self._kaskad_deadline = float(deadline) if deadline is not None else None
 
     def connect(self):
-        raw_sock = _create_tcp_socket((self.pinned_ip, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        io_t = socks._timeout_val(self.timeout, FETCH_ARCHIVE_TIMEOUT)
+        end = self._kaskad_deadline if self._kaskad_deadline is not None else (time.monotonic() + io_t)
+        left = end - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        raw_sock = _create_tcp_socket((self.pinned_ip, self.port), max(0.01, min(io_t, left)))
+        try:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("timed out")
+            raw_sock.settimeout(max(0.01, min(io_t, left)))
+            ssl_sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+            self.sock = socks._DeadlineSocket(ssl_sock, end, io_timeout=io_t)
+        except BaseException:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            raise
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     """HTTPSHandler that resolves & SSRF-checks each target once and pins the TCP socket to that exact IP."""
 
-    def __init__(self, context=None):
+    def __init__(self, context=None, deadline=None):
         super().__init__(context=context)
         self._ssl_ctx = context or ssl.create_default_context()
+        self._deadline = float(deadline) if deadline is not None else None
 
     def https_open(self, req):
         host, pinned_ip = resolve_and_check_ssrf(req.full_url)
+        end = getattr(req, "_kaskad_deadline", None)
+        if type(end) not in (int, float):
+            end = self._deadline
         return self.do_open(
             lambda h, **kw: PinnedHTTPSConnection(host, pinned_ip, timeout=kw.get("timeout", FETCH_ARCHIVE_TIMEOUT),
-                                                  context=self._ssl_ctx),
+                                                  context=self._ssl_ctx, deadline=end),
             req,
         )
 
@@ -354,14 +377,23 @@ class _SafeGitHubRedirect(urllib.request.HTTPRedirectHandler):
         host = (sp.hostname or "").lower()
         if sp.scheme.lower() != "https" or sp.username or sp.password or sp.port is not None or host not in ALLOWED_HOSTS:
             raise KaskadError(tr("site.guard.bad_url_host"), code=USAGE, data={"reason": "ssrf_blocked"})
-        return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+        new_req = urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+        if new_req is not None and hasattr(req, "_kaskad_deadline"):
+            new_req._kaskad_deadline = req._kaskad_deadline
+        return new_req
 
 
 def _open_archive(req, timeout):
     """Network hook for archive download using socket-pinned PinnedHTTPSConnection (zero DNS-rebinding TOCTOU)."""
     ctx = ssl.create_default_context()
-    opener = urllib.request.build_opener(_PinnedHTTPSHandler(context=ctx), _SafeGitHubRedirect())
-    return opener.open(req, timeout=timeout)
+    end = getattr(req, "_kaskad_deadline", None)
+    if type(end) not in (int, float):
+        end = time.monotonic() + max(1.0, float(timeout))
+    left = end - time.monotonic()
+    if left <= 0:
+        raise socket.timeout("timed out")
+    opener = urllib.request.build_opener(_PinnedHTTPSHandler(context=ctx, deadline=end), _SafeGitHubRedirect())
+    return opener.open(req, timeout=max(0.05, min(float(timeout), left)))
 
 
 def _stream_pinned_archive(owner, repo, commit_sha, dst_file, kind="tar.gz", max_bytes=MAX_ARCHIVE_BYTES,
@@ -374,10 +406,12 @@ def _stream_pinned_archive(owner, repo, commit_sha, dst_file, kind="tar.gz", max
         raise KaskadError(tr("site.guard.bad_url"), code=USAGE, data={"reason": "bad_url"})
     arch = "zip" if kind == "zip" else "tar.gz"
     url = "https://codeload.github.com/%s/%s/%s/%s" % (owner, repo, arch, sha)
+    end = time.monotonic() + max(0.5, float(timeout))
     req = urllib.request.Request(url, method="GET", headers={
         "User-Agent": "kaskad-site-guard/3.4",
         "Accept": "application/octet-stream,*/*",
     })
+    req._kaskad_deadline = end
     cap = int(max_bytes)
     cap_mb = max(1, cap // (1024 * 1024))
     try:
@@ -386,9 +420,12 @@ def _stream_pinned_archive(owner, repo, commit_sha, dst_file, kind="tar.gz", max
             if cl and cl.strip().isdigit() and int(cl.strip()) > cap:
                 raise KaskadError(tr("site.guard.archive_too_big", mb=cap_mb),
                                   code=USAGE, data={"reason": "too_big"})
+            read_fn = socks._pick_read(resp)
             total = 0
             while True:
-                chunk = resp.read(CHUNK_BYTES)
+                if time.monotonic() > end:
+                    raise socket.timeout("timed out")
+                chunk = read_fn(CHUNK_BYTES)
                 if not chunk:
                     break
                 total += len(chunk)

@@ -91,6 +91,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import stat
 import tempfile
@@ -104,6 +105,7 @@ from urllib.parse import urlsplit
 from .. import conflicts, paths, sysrun, util
 from ..errors import USAGE, KaskadError, LockedError
 from ..i18n import tr
+from ..net import socks
 from ..rules import apply as rules_apply
 from . import exits, mip, model, net, proxy_exit, xcount
 from . import sys as gsys
@@ -673,23 +675,36 @@ class _GitHubHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
         if u.scheme != "https" or not (host == "github.com" or host == "api.github.com" or
                                        host.endswith(".githubusercontent.com")):
             raise urllib.error.URLError("disallowed redirect origin: %s" % host)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and hasattr(req, "_kaskad_deadline"):
+            new_req._kaskad_deadline = req._kaskad_deadline
+        return new_req
 
 
 def _default_urlopen(req, timeout=10.0):
     ctx = ssl.create_default_context()
+    end = getattr(req, "_kaskad_deadline", None)
+    if type(end) not in (int, float):
+        end = time.monotonic() + max(0.5, float(timeout))
+    left = end - time.monotonic()
+    if left <= 0:
+        raise socket.timeout("timed out")
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=ctx),
+        socks.deadline_https_handler(end, context=ctx),
         _GitHubHTTPSRedirectHandler(),
     )
-    return opener.open(req, timeout=timeout)
+    return opener.open(req, timeout=max(0.05, min(float(timeout), left)))
 
 
-def _read_bounded(resp, max_bytes):
+def _read_bounded(resp, max_bytes, deadline=None):
     chunks = []
     total = 0
+    read_fn = socks._pick_read(resp)
+    has_deadline = type(deadline) in (int, float)
     while True:
-        chunk = resp.read(min(65536, max_bytes - total + 1))
+        if has_deadline and time.monotonic() > deadline:
+            raise socket.timeout("timed out")
+        chunk = read_fn(min(65536, max_bytes - total + 1))
         if not chunk:
             break
         if isinstance(chunk, str):
@@ -769,13 +784,15 @@ def check_latest_release(timeout=10.0, urlopen=None, with_releases=False):
     if not asset_name:
         raise KaskadError("Unsupported architecture for Xray core update: %s" % cur_arch)
     open_fn = urlopen or _default_urlopen
+    end = time.monotonic() + max(0.5, float(timeout))
     req = urllib.request.Request(
         GITHUB_LATEST_RELEASE_URL,
         headers={"Accept": "application/vnd.github+json", "User-Agent": "Kaskad-GW"},
     )
+    req._kaskad_deadline = end
     try:
         with open_fn(req, timeout=timeout) as resp:
-            raw = _read_bounded(resp, XRAY_MAX_API_BYTES)
+            raw = _read_bounded(resp, XRAY_MAX_API_BYTES, deadline=end)
     except KaskadError:
         raise
     except Exception as e:
@@ -830,11 +847,13 @@ def recent_releases(timeout=10.0, urlopen=None, limit=RECENT_RELEASES):
     asset_name = XRAY_RELEASE_ASSETS.get(arch())
     if not asset_name:
         return []
+    end = time.monotonic() + max(0.5, float(timeout))
     req = urllib.request.Request(GITHUB_RELEASES_URL,
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "Kaskad-GW"})
+    req._kaskad_deadline = end
     try:
         with (urlopen or _default_urlopen)(req, timeout=timeout) as resp:
-            doc = json.loads(_read_bounded(resp, XRAY_MAX_LIST_BYTES).decode("utf-8"))
+            doc = json.loads(_read_bounded(resp, XRAY_MAX_LIST_BYTES, deadline=end).decode("utf-8"))
     except Exception:                                    # KaskadError, network, JSON: no list, the check still answers
         return []
     out = []
@@ -1109,10 +1128,13 @@ def update_core(runner=None, target_version=None, timeout=120.0, urlopen=None, r
     td = tempfile.mkdtemp(prefix=".xray-upd-", dir=eg_dir)
     tmp_cfg = None
     try:
+        dgst_t = min(float(timeout), 30.0)
+        dgst_end = time.monotonic() + max(0.5, dgst_t)
         req_dgst = urllib.request.Request(dgst_url, headers={"User-Agent": "Kaskad-GW"})
+        req_dgst._kaskad_deadline = dgst_end
         try:
-            with open_fn(req_dgst, timeout=min(float(timeout), 30.0)) as resp:
-                dgst_raw = _read_bounded(resp, XRAY_MAX_DGST_BYTES)
+            with open_fn(req_dgst, timeout=dgst_t) as resp:
+                dgst_raw = _read_bounded(resp, XRAY_MAX_DGST_BYTES, deadline=dgst_end)
         except KaskadError:
             raise
         except Exception as e:
@@ -1120,13 +1142,18 @@ def update_core(runner=None, target_version=None, timeout=120.0, urlopen=None, r
         expected_zip_sha = parse_dgst_sha256(dgst_raw)
 
         zip_path = os.path.join(td, asset_name)
+        zip_end = time.monotonic() + max(1.0, float(timeout))
         req_zip = urllib.request.Request(zip_url, headers={"User-Agent": "Kaskad-GW"})
+        req_zip._kaskad_deadline = zip_end
         h_zip = hashlib.sha256()
         total_zip = 0
         try:
             with open_fn(req_zip, timeout=float(timeout)) as resp, open(zip_path, "wb") as zout:
+                read_fn = socks._pick_read(resp)
                 while True:
-                    chunk = resp.read(65536)
+                    if time.monotonic() > zip_end:
+                        raise socket.timeout("timed out")
+                    chunk = read_fn(65536)
                     if not chunk:
                         break
                     total_zip += len(chunk)

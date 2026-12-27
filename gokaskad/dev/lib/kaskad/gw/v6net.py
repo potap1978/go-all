@@ -1172,8 +1172,8 @@ def _saved():
     return _SAVED[key]
 
 
-def _ct(runner, argv):
-    res = runner.run(["conntrack"] + argv, timeout=30)
+def _ct(runner, argv, timeout=30):
+    res = runner.run(["conntrack"] + argv, timeout=timeout)
     got = re.search(r"(\d+) flow entr", (res.err or "") + (res.out or ""))
     return int(got.group(1)) if got else 0
 
@@ -1208,13 +1208,27 @@ def v6_of(st, ips4):
     return _sort6(set(out))
 
 
-def ct_devices(runner, addrs, mark, st=None):
+def ct_devices(runner, addrs, mark, st=None, budget_s=None):
     """The twin of ``net.flush_devices``: the /128 of those devices, ``-f ipv6``, while IPv6 is on."""
     st = _saved() if st is None else st
     if not addrs or not isinstance(mark, int) or st is None or not on(st):
         return 0
-    return sum(_ct(runner, ["-D", "-f", "ipv6", "-s", a, "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | mark)])
-               for a in v6_of(st, addrs))
+    deadline = None if budget_s is None else (time.monotonic() + max(0.2, float(budget_s)))
+    dropped = 0
+    for a in v6_of(st, addrs):
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0.05:
+                break
+            per = min(5.0, max(0.2, rem))
+        else:
+            per = 30
+        dropped += _ct(
+            runner,
+            ["-D", "-f", "ipv6", "-s", a, "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | mark)],
+            timeout=per,
+        )
+    return dropped
 
 
 def ct_base(runner, st):

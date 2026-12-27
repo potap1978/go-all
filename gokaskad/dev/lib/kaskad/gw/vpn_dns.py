@@ -8,6 +8,7 @@ import os
 import socket
 import ssl
 import struct
+import time
 
 from .. import conflicts, paths, util
 from ..errors import KaskadError, USAGE
@@ -148,9 +149,14 @@ def apply(st, runner, direct, six, ru):
     return gsys.ensure_unit(runner, UNIT, unit_text(st), restart=changed)
 
 
-def _read(sock, size):
+def _read(sock, size, deadline=None):
     buf = bytearray()
     while len(buf) < size:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("DNS probe deadline")
+            sock.settimeout(max(0.01, left))
         data = sock.recv(size - len(buf))
         if not data:
             raise ValueError("short DNS response")
@@ -163,15 +169,27 @@ def probe(ip, name, proto, backend, context=None, timeout=0.8):
     labels = b"".join(bytes([len(s)]) + s.encode("ascii") for s in CHECK_NAME.split("."))
     question = labels + b"\0\0\1\0\1"
     query = os.urandom(2) + struct.pack("!5H", 256, 1, 0, 0, 0) + question
+    deadline = time.monotonic() + max(0.05, float(timeout))
     try:
         ctx = context or ssl.create_default_context()
         if proto == HTTPS:
             ctx.set_alpn_protocols(["http/1.1"])
-        with socket.create_connection((ip, port(proto, backend)), timeout) as conn:
+        with socket.create_connection((ip, port(proto, backend)), max(0.05, deadline - time.monotonic())) as conn:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            conn.settimeout(max(0.01, left))
             with ctx.wrap_socket(conn, server_hostname=name) as sock:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                sock.settimeout(max(0.01, left))
                 if proto == TLS:
                     sock.sendall(struct.pack("!H", len(query)) + query)
-                    data = _read(sock, struct.unpack("!H", _read(sock, 2))[0])
+                    size = struct.unpack("!H", _read(sock, 2, deadline))[0]
+                    if size < 12 or size > 4096:
+                        return False
+                    data = _read(sock, size, deadline)
                 else:
                     headers = ("POST /dns-query HTTP/1.1\r\nHost: %s\r\n"
                                "Content-Type: application/dns-message\r\nAccept: application/dns-message\r\n"
@@ -181,7 +199,17 @@ def probe(ip, name, proto, backend, context=None, timeout=0.8):
                         resp.begin()
                         if resp.status != 200 or resp.headers.get_content_type() != "application/dns-message":
                             return False
-                        data = resp.read(65536)
+                        chunks = bytearray()
+                        while len(chunks) < 4096:
+                            left = deadline - time.monotonic()
+                            if left <= 0:
+                                return False
+                            sock.settimeout(max(0.01, left))
+                            part = resp.read1(min(4096 - len(chunks), 4096)) if hasattr(resp, "read1") else resp.read(4096 - len(chunks))
+                            if not part:
+                                break
+                            chunks.extend(part)
+                        data = bytes(chunks)
         return (len(data) >= 12 + len(question) + 16 and data[:2] == query[:2]
                 and data[2] & 128 and not data[3] & 15 and data[4:8] == b"\0\1\0\1"
                 and data[12:12 + len(question)] == question

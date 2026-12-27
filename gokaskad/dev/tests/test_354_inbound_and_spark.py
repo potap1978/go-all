@@ -312,6 +312,80 @@ console.log(JSON.stringify({ r0: r0, r1: r1, in1: in1, r2: r2, in2: in2 }));
                      now=1055.0 + live.SINCE_KEEP + 5.0)
         self.assertEqual(lv._sess_track, {})
 
+    def test_7_same_second_hy2_to_vless_switch_and_512b_fin_tail(self):
+        """(7) UI-8: VlessInbound.traffic() preserves positive-growth s['last'] for gw/reissue port-change detection,
+        while Live._stamp_sessions + _sess_rank suppress <512 B FIN/ACK tails via _act and tie-break same-second
+        active timestamps by largest byte delta (without leaking _act/_delta into live.json)."""
+        from kaskad.gw.inbounds.vless import VlessInbound
+
+        vl = VlessInbound()
+        # 1. VlessInbound.traffic() (inherited by Hy2) keeps advancing s["last"] on any >0 growth for reissue.fresh.
+        with mock.patch.object(vl, "counters", return_value={"u-1": (10000, 20000)}):
+            s0, _, _ = vl.traffic(self.w.runner, {"u-1": self.did}, now=1000.0)
+        self.assertEqual(s0[0]["last"], 1000)
+        with mock.patch.object(vl, "counters", return_value={"u-1": (10100, 20100)}):  # +200 B < 512 B
+            s1, _, _ = vl.traffic(self.w.runner, {"u-1": self.did}, now=1003.0)
+        self.assertEqual(s1[0]["last"], 1003)
+
+        # 2. Live._stamp_sessions keeps _act at 1000 on +200 B Hy2 noise even when adapter last jumps to 1003,
+        #    so VLESS (active at 1002 with >=512 B) wins; and on same-second activity, larger byte delta wins.
+        st = state.load()
+        st["gateway"]["inbounds"]["vless"] = {"enabled": True, "port": 8443}
+        state.save(st)
+        lv = live.Live()
+        pool = exits.pool(self.w.runner)
+        stats_0 = {
+            "hy2": {"running": True, "rx": 50000, "tx": 100000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1000, "rx": 50000, "tx": 100000},
+            ]},
+            "vless": {"running": True, "rx": 1000, "tx": 2000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 990, "rx": 1000, "tx": 2000},
+            ]},
+        }
+        d0 = lv.full(st, self.w.runner, stats_0, {}, pool, now=1000.0)
+        self.assertEqual(d0["devices"][self.did]["inbound"], "hy2")
+
+        # t=1002: VLESS carries real traffic (+3000 B >= 512 B); Hy2 idle.
+        stats_v = {
+            "hy2": {"running": True, "rx": 50000, "tx": 100000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1000, "rx": 50000, "tx": 100000},
+            ]},
+            "vless": {"running": True, "rx": 2000, "tx": 4000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1002, "rx": 2000, "tx": 4000},
+            ]},
+        }
+        dv = lv.light(st, stats_v, now=1002.0)
+        self.assertEqual(dv["devices"][self.did]["inbound"], "vless")
+
+        # t=1003: Hy2 gets +200 B FIN/ACK tail (adapter advances last -> 1003!), VLESS pauses -> _act for Hy2 stays 1000, VLESS stays winner!
+        stats_noise = {
+            "hy2": {"running": True, "rx": 50100, "tx": 100100, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1003, "rx": 50100, "tx": 100100},
+            ]},
+            "vless": {"running": True, "rx": 2000, "tx": 4000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1002, "rx": 2000, "tx": 4000},
+            ]},
+        }
+        dn = lv.light(st, stats_noise, now=1003.0)
+        self.assertEqual(dn["devices"][self.did]["inbound"], "vless")
+        self.assertEqual(lv._sess_track[(self.did, "hy2", "")]["last"], 1000)
+
+        # t=1005: same-second switch where both grow >= 512 B (hy2 +600 B teardown vs vless +50,000 B) -> vless wins by delta.
+        stats_1 = {
+            "hy2": {"running": True, "rx": 50400, "tx": 100400, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1005, "rx": 50400, "tx": 100400},
+            ]},
+            "vless": {"running": True, "rx": 12000, "tx": 44000, "sessions": [
+                {"device": self.did, "ip": None, "since": 900, "last": 1005, "rx": 12000, "tx": 44000},
+            ]},
+        }
+        d1 = lv.light(st, stats_1, now=1005.0)
+        self.assertEqual(d1["devices"][self.did]["inbound"], "vless")
+        raw = json.dumps(d1)
+        self.assertNotIn('"_delta"', raw)
+        self.assertNotIn('"_act"', raw)
+        self._assert_no_internal_keys(d1)
+
 
 @unittest.skipUnless(HAS_NODE, "node is required to execute spark.js")
 class OrganicSparklineTest(unittest.TestCase):

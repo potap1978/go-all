@@ -99,6 +99,10 @@
 .kk-on2 { gap: 6px; }
 .kk-on2__d { flex: none; display: inline-flex; gap: 3px; }
 .kk-on2 .gx-dot { width: 8px; height: 8px; }
+.gx-xt--k1 .kk-on2 { gap: 4px; }
+.gx-xt--k1 .kk-on2__d { gap: 2px; }
+.gx-xt--k1 .kk-on2 .gx-dot { width: 6px; height: 6px; }
+.gx-xt--k1 .kk-on2 > .gx-xt__t { font-size: .78125rem; font-variant-numeric: tabular-nums; }
 /* «Маршрут» (kk-rt): имя группы или выхода (r3: без значка — ширина отдана линии); у устройства без своего маршрута —
    маршрут пользователя тише */
 .gx-xt__t.kk-rt--inh { color: var(--text-3); }

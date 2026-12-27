@@ -236,13 +236,22 @@ def _socks_connect_domain(port, host, dport, timeout):
         raise
 
 
+def _via_connect(via, ip, port, timeout, deadline):
+    if isinstance(via, fetch.Via):
+        return via.connect(ip, port, timeout, deadline=deadline)
+    return via.connect(ip, port, timeout)
+
+
 def _dns_query_tcp(via, dns_ip, dport, domain, timeout=DNS_TIMEOUT):
     tid, frame = _build_dns_query(domain)
     deadline = time.monotonic() + max(0.1, float(timeout))
     s = None
     try:
-        s = via.connect(dns_ip, dport, timeout)
-        s.settimeout(max(0.1, deadline - time.monotonic()))
+        s = _via_connect(via, dns_ip, dport, max(0.1, deadline - time.monotonic()), deadline)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "inconclusive", None
+        s.settimeout(max(0.05, left))
         s.sendall(frame)
         ln = struct.unpack("!H", _recv_exact(s, 2, deadline))[0]
         if ln < 12 or ln > 4096:
@@ -285,14 +294,20 @@ def _control_http_204(via, url, dns_targets, timeout=CONTROL_TIMEOUT):
                 ip = got
                 break
         if ip:
-            s = via.connect(ip, port, max(0.1, deadline - time.monotonic()))
+            left = deadline - time.monotonic()
+            if left <= 0.05:
+                return None
+            s = _via_connect(via, ip, port, max(0.05, left), deadline)
         elif getattr(via, "kind", None) == "xray" and deadline - time.monotonic() > 0.1:
             s = _socks_connect_domain(via.port, host, port, max(0.1, deadline - time.monotonic()))
         else:
             return None
         req = ("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: kaskad-probe\r\n\r\n"
                % (path, host)).encode("ascii")
-        s.settimeout(max(0.1, deadline - time.monotonic()))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        s.settimeout(max(0.05, left))
         s.sendall(req)
         data = b""
         while b"\n" not in data and len(data) < 512:
@@ -317,18 +332,22 @@ def _control_http_204(via, url, dns_targets, timeout=CONTROL_TIMEOUT):
 
 def _tls_connect_check(via, domain, ip=None, timeout=CONNECT_TIMEOUT):
     """Attempt a TCP+TLS handshake to ``domain:443`` through ``via`` -> ``"ok"|"connect_drop"|"inconclusive"``."""
+    deadline = time.monotonic() + max(0.1, float(timeout))
     s = None
     wrapped = None
     try:
         if ip is not None:
             if not _global_ipv4(ip):
                 return "inconclusive"
-            s = via.connect(ip, 443, timeout)
+            s = _via_connect(via, ip, 443, max(0.05, deadline - time.monotonic()), deadline)
         elif getattr(via, "kind", None) == "xray":
-            s = _socks_connect_domain(via.port, domain, 443, timeout)
+            s = _socks_connect_domain(via.port, domain, 443, max(0.05, deadline - time.monotonic()))
         else:
             return "inconclusive"
-        s.settimeout(max(0.1, float(timeout)))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "connect_drop"
+        s.settimeout(max(0.05, left))
         ctx = ssl.create_default_context()
         wrapped = ctx.wrap_socket(s, server_hostname=domain)
         s = None

@@ -3671,7 +3671,7 @@ def flush_marks(runner, marks):
     return n + v6net.ct_marks(runner, marks)          # V6T (С-2): the twin ``-f ipv6`` while IPv6 is on
 
 
-def flush_devices(runner, addrs, mark):
+def flush_devices(runner, addrs, mark, budget_s=10.0):
     """``conntrack -D -s <addr> --mark 0x4b00XXXX/0xff00ffff`` per address of the devices moved off an exit (§2.3: «снят»;
     «ухудшен»/«в запас» only with ``drop_on_degrade``): their open connections through it are forgotten — the next
     packet takes the new mark in gw_pre. -> the number of deleted entries, None without conntrack(8)."""
@@ -3680,16 +3680,24 @@ def flush_devices(runner, addrs, mark):
         return 0
     if not runner.which("conntrack"):
         return None
+    deadline = time.monotonic() + max(0.2, float(budget_s))
     n = 0
     for a in addrs:
         try:
             ipaddress.IPv4Address(a)
         except ValueError:
             continue
-        res = runner.run(["conntrack", "-D", "-s", a, "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | mark)], timeout=30)
+        rem = deadline - time.monotonic()
+        if rem <= 0.05:
+            break
+        res = runner.run(["conntrack", "-D", "-s", a, "--mark", "0x%x/0xff00ffff" % (CT_KASKAD | mark)],
+                         timeout=min(5.0, max(0.2, rem)))
         got = re.search(r"(\d+) flow entr", (res.err or "") + (res.out or ""))
         n += int(got.group(1)) if got else 0
-    return n + v6net.ct_devices(runner, addrs, mark)   # V6T (С-2): their /128, ``-f ipv6``
+    rem6 = deadline - time.monotonic()
+    if rem6 <= 0.05:
+        return n
+    return n + v6net.ct_devices(runner, addrs, mark, budget_s=max(0.2, rem6))   # V6T (С-2): their /128, ``-f ipv6``
 
 
 _CT_SRC = re.compile(r"\bsrc=(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")

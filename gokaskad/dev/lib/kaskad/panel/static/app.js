@@ -13526,9 +13526,12 @@
       const pick = (k, dflt) => (lv && k in lv ? lv[k] : dflt);
       const hsAt = num(pick("handshake_at", null));
       const silAt = num(pick("silent_since", r.silentSince));
-      return Object.assign({}, r, { state: exitState(r), detail: (lv && lv.detail) || r.detail, since: (lv && lv.since) || r.since,
+      const st = exitState(r);
+      const lvFlt = lv && typeof lv.filtered === "boolean" ? lv.filtered : (lv && isObj(lv.filtered) ? (lv.filtered.on === true || lv.filtered.filtered === true) : r.filtered);
+      return Object.assign({}, r, { state: st, detail: (lv && lv.detail) || r.detail, since: (lv && lv.since) || r.since,
         hs: hsAt ? Math.max(0, Math.round(nowS - hsAt)) : null, silent: silAt ? Math.max(0, Math.round(nowS - silAt)) : null,
-        fails: num(pick("fails", r.fails)) || 0, dies: num(pick("dies_after", r.diesAfter)) });
+        fails: num(pick("fails", r.fails)) || 0, dies: num(pick("dies_after", r.diesAfter)),
+        filtered: st === "alive" && !exitOff(r) && lvFlt === true });
     });
     // others — рабочие выходы той же роли (как ops.exits_view): российский домашний роутер зарубежный не подменит
     const working = (role) => rows.filter((r) => r.enabled && r.state === "alive" && (r.role === "ru") === role).length;
@@ -14561,12 +14564,14 @@
       chips: [r.source ? U.chip(r.source.name, "accent", { icon: "link", tip: t("xs.fromSub") }) : null,
         // этап 1: группа и состояние по политике (ухудшен, в запасе, снят) — подробности в детали выхода
         r.hasPolicy && r.group ? U.chip(groupName(r.group), "default", { icon: "pool", tip: t("ex.groupTip") }) : null,
-        !off && r.hasPolicy && PST_KEY[r.pstate] ? U.chip(t(PST_KEY[r.pstate]), r.pstate === "off" ? "danger" : "warning") : null].filter(Boolean),
+        !off && r.hasPolicy && PST_KEY[r.pstate] ? U.chip(t(PST_KEY[r.pstate]), r.pstate === "off" ? "danger" : "warning") : null,
+        !off && r.state === "alive" && r.filtered ? U.chip(t("ex.filtered"), "warning", { nodot: true, tip: t("ex.filteredTip") }) : null].filter(Boolean),
       rows: exitOwn(r.id) ? [{ k: t("ex.forGw"), v: r.enabled ? t("ex.forGwOn") : t("ex.forGwOff") }, since, third].concat(bare ? [] : [{ k: t("ex.xt.latency"), v: exLatency(r), live: true }]) : [],
       alert: r.problem ? { k: "danger", text: r.problem } : r.samePeer ? { k: "warning", text: t(isXrayExit(r) && (r.proto || "vless") === "vless" ? "ex.samePeerVless" : "ex.samePeer", { name: exitNameOf(r.samePeer), how: t(EXIT_TWICE[r.sameHow] || "ex.twice.text") }) } : off ? null : r.state === "nodata" ? { k: "default", text: starting ? t("ex.startingText") : t("ex.nodataText") } : (r.state === "dead" ? { k: "danger", text: exitDeadText(r) }
         : (r.state === "alive" && r.fails > 0 && known(r.silent) ? { k: "warning", text: exitSilentText(r) }
+        : (r.state === "alive" && r.filtered ? { k: "warning", text: t("ex.filteredTip") }
         : (r.state === "unknown" ? { k: "default", text: exitGwOff(r.state) ? t("ex.gwOffText") : r.detail && (r.detailCode ? r.detailCode !== "detail.not_checked" : r.detail !== t("ex.unknown")) ? r.detail : t("ex.unknownText") }
-        : null))),
+        : null)))),
       // одна строка действий во всех плитках (HANDOFF v2 §12): «Выключить» — второстепенной слева, справа значки —
       // карандаш «Переименовать» и корзина «Удалить» (подтверждение на месте). У повтора ключа настроек нет — только корзина
       btns: bare ? [] : exitOwn(r.id) ? [exitToggleAct(r), U.btn(t("ex.details"), "ghost", () => openExitDetail(r.id), { aria: t("ex.detailsName", { name: r.name }) })] : [],
@@ -14662,7 +14667,7 @@
         out.push(el("div", { class: "kk-ex-msegs" }, ...exSegs(v.rows, true)));
         const exM = (r, before) => {
           const w = exitWord(r), kind = exitKindText(r);
-          const sub = el("span", { class: "kk-exm2" }, kind ? el("span", { class: "kk-exm2__k", text: kind }) : null, exAddrNode(r, "kk-exm2__a"), exIpChip(r));
+          const sub = el("span", { class: "kk-exm2" }, kind ? el("span", { class: "kk-exm2__k", text: kind }) : null, exAddrNode(r, "kk-exm2__a"), typeof exFilteredChip === "function" ? exFilteredChip(r) : null, exIpChip(r));
           return K.mrow({ cls: "kk-exm", lead: countryBadge(r.node?.id || r.id), title: exNameOf(r), subNode: sub, end: K.mst(w.text, w.tone), key: "exit:" + r.id,
             aria: [exNameOf(r), kind, SM() ? "" : r.addr || r.host || "", exIpWord(r)].filter(Boolean).join(", "),
             onClick: () => { if (before) before(); P.exits.fromList = true; goNav("exits", { focus: r.id }); } });
@@ -14889,6 +14894,12 @@
     c.classList.add("kk-exip");
     return c;
   }
+  function exFilteredChip(r) {
+    if (!r || !r.filtered || exitOff(r) || r.state !== "alive") return null;
+    const c = U.chip(t("ex.filtered"), "warning", { nodot: true, tip: t("ex.filteredTip") });
+    c.classList.add("kk-exip");
+    return c;
+  }
   function exAddrNode(r, cls) {
     const a = r.addr || r.host || "";                       // сервер прошлой версии — без addr: адрес ключа (host)
     if (!a) return el("span", { class: cls + " gx-xt__mut", text: DASH });
@@ -14910,7 +14921,7 @@
     // NODE-W5: выход ноды — узел её дерева (ops.tree: mid | end — последний, угол скруглён); найденное поиском — подсветкой
     const tr = ops.tree ? el("i", { class: "gx-xt__tr gx-xt__tr--d" + (ops.tree === "end" ? " gx-xt__tr--end" : ""), "aria-hidden": "true" }) : null;
     const x = el("button", { type: "button", class: "gx-xt__x" }, tr, icon("chevron-down", 14, "gx-xt__chev"), countryBadge(r.node?.id || r.id),
-      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, ...hitText(name, ops.q || ""))), lg, sub2),
+      el("span", { class: "gx-xt__nb" }, el("span", { class: "gx-xt__nl" }, el("span", { class: "gx-xt__n", title: [r.name, type].filter(Boolean).join(" · ") }, ...hitText(name, ops.q || "")), exFilteredChip(r)), lg, sub2),
       own ? exSpark(r, a, "gx-spark--row kk-nlg kk-nmd", true) : null);
     const aria = [name, st.w, type, r.addr && !SM() ? r.addr : "", exIpWord(r), exLatency(r, true), own && a ? t("pp.act.day", { v: fmtBytes(vol) }) : ""].filter(Boolean).join(", ");
     const cell = (cls, text, tip, ck, live) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, (live ? liveT : (x) => x)(el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text })));
@@ -18600,7 +18611,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.5" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.6" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

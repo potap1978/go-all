@@ -343,19 +343,40 @@ def _socks(port, ip, dport, timeout, deadline=None):
         raise FetchError("addr", addr=str(ip)[:64])
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        s.settimeout(timeout)
+        t0 = timeout if deadline is None else min(timeout, max(0.05, deadline - _mono()))
+        if deadline is not None and deadline - _mono() <= 0:
+            raise FetchError("timeout")
+        s.settimeout(t0)
         try:
             s.connect(("127.0.0.1", int(port)))
         except OSError:
             raise FetchError("socks", rep="no_inbound")
+        if deadline is not None:
+            left = deadline - _mono()
+            if left <= 0:
+                raise FetchError("timeout")
+            s.settimeout(min(timeout, left))
         s.sendall(b"\x05\x01\x00")
         if _recv_exact(s, 2, deadline) != b"\x05\x00":
             raise FetchError("socks", rep="auth")
+        if deadline is not None:
+            left = deadline - _mono()
+            if left <= 0:
+                raise FetchError("timeout")
+            s.settimeout(min(timeout, left))
         s.sendall(b"\x05\x01\x00" + dst + struct.pack("!H", dport))
         head = _recv_exact(s, 4, deadline)
         if head[0] != 5 or head[1] != 0:
             raise FetchError("socks", rep=head[1])
-        _recv_exact(s, {1: 6, 4: 18}.get(head[3], 0) or (ord(_recv_exact(s, 1, deadline)) + 2), deadline)
+        atyp = head[3]
+        if atyp == 1:
+            _recv_exact(s, 6, deadline)
+        elif atyp == 4:
+            _recv_exact(s, 18, deadline)
+        elif atyp == 3:
+            _recv_exact(s, ord(_recv_exact(s, 1, deadline)) + 2, deadline)
+        else:
+            raise FetchError("socks", rep=8)
     except FetchError:
         drop(s)
         raise

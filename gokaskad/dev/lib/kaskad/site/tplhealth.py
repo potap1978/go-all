@@ -45,6 +45,7 @@ import urllib.request
 
 from .. import paths, util
 from ..i18n import tr
+from ..net import socks
 
 STATES = ("alive", "gone", "no_preview", "unknown")
 TEXTS = dict((s, "site.tplhealth." + s) for s in STATES)      # state -> catalog key (the text — tr() at use)
@@ -288,21 +289,37 @@ def _open(req, timeout, schemes):
     """The only place that goes to the network (tests replace it). No key, no auth handler, no cookies; only public
     addresses (check_target), redirects too."""
     check_target(req.full_url)
-    return urllib.request.build_opener(_Redirect(schemes)).open(req, timeout=timeout)
+    end = getattr(req, "_kaskad_deadline", None)
+    if type(end) not in (int, float):
+        end = _mono() + max(0.1, float(timeout))
+    left = end - _mono()
+    if left <= 0:
+        raise socket.timeout("timed out")
+    opener = urllib.request.build_opener(
+        socks.deadline_http_handler(end),
+        socks.deadline_https_handler(end),
+        _Redirect(schemes),
+    )
+    return opener.open(req, timeout=max(0.05, min(float(timeout), left)))
 
 
 _ORIG_OPEN = _open
 
 
-def _http(url, method, timeout, schemes, read=0):
+def _http(url, method, timeout, schemes, read=0, deadline=None):
     """-> (status, first ``read`` bytes) or (None, b"") on a network error."""
     if urllib.parse.urlsplit(url).scheme.lower() not in schemes:
         return None, b""
+    end = float(deadline) if deadline is not None else (_mono() + max(0.1, float(timeout)))
+    left = end - _mono()
+    if left <= 0:
+        return None, b""
     req = urllib.request.Request(url, method=method, headers={"User-Agent": "Mozilla/5.0 (compatible; kaskad)",
                                                               "Accept": "*/*"})
+    req._kaskad_deadline = end
     try:
-        with _open(req, timeout, schemes) as r:
-            body = r.read(read) if read else b""
+        with _open(req, min(float(timeout), left), schemes) as r:
+            body = socks.read_prefix(r, read, end) if read else b""
             return getattr(r, "status", None) or r.getcode(), body
     except urllib.error.HTTPError as e:
         code = e.code
@@ -318,9 +335,13 @@ def _http(url, method, timeout, schemes, read=0):
 def preview_state(url, timeout=HTTP_TIMEOUT):
     """"ok" | "gone" | "unknown" for a preview (http/https only)."""
     t = min(timeout, HTTP_TIMEOUT)
-    code, _ = _http(url, "HEAD", t, ("http", "https"))
+    end = _mono() + max(0.1, float(t))
+    code, _ = _http(url, "HEAD", t, ("http", "https"), deadline=end)
     if code in (405, 501):
-        code, _ = _http(url, "GET", t, ("http", "https"), read=READ_MAX)
+        left = end - _mono()
+        if left <= 0:
+            return "unknown"
+        code, _ = _http(url, "GET", left, ("http", "https"), read=READ_MAX, deadline=end)
     if code is None:
         return "unknown"
     if 200 <= code < 300:

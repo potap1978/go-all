@@ -1,7 +1,10 @@
 """DNS for an approved, paid Pro exit. Only create a vacant subdomain, never edit a zone."""
+import contextlib
 import json
+import os
 from pathlib import Path
 import selectors
+import signal
 import subprocess
 import time
 
@@ -86,7 +89,13 @@ def _admin(j, claim):
             try:
                 proc.wait(timeout=6)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
 
 
 def ensure(j, claim):

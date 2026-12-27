@@ -8,6 +8,7 @@ systemctl, ss and so on. Commands are argv lists, never shell strings: no ``eval
 
 import os
 import shutil
+import signal
 import subprocess
 
 
@@ -65,16 +66,52 @@ class SystemRunner(Runner):
         if env:
             self.env.update(env)
 
-    def run(self, argv, input=None, check=False, timeout=60, env=None):
+    @staticmethod
+    def _kill_pgrp(p):
+        if p is None:
+            return
         try:
-            p = subprocess.run(list(argv), input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               universal_newlines=True, timeout=timeout,
-                               env=self.env if not env else dict(self.env, **env))
-            res = Result(argv, p.returncode, p.stdout, p.stderr)
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        for stream in (p.stdin, p.stdout, p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def run(self, argv, input=None, check=False, timeout=60, env=None):
+        p = None
+        try:
+            p = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+                env=self.env if not env else dict(self.env, **env),
+                start_new_session=True,
+            )
+            out, err = p.communicate(input=input, timeout=timeout)
+            res = Result(argv, p.returncode, out, err)
         except FileNotFoundError as e:
             res = Result(argv, 127, "", str(e))
         except subprocess.TimeoutExpired:
+            self._kill_pgrp(p)
             res = Result(argv, 124, "", "timeout after %ss" % timeout)
+        except BaseException:
+            self._kill_pgrp(p)
+            raise
         if check and not res.ok:
             raise CommandError(res)
         return res

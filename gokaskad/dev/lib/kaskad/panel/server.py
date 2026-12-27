@@ -1620,6 +1620,15 @@ class Panel(object):
     def refresh_addresses(self):
         """An address of the node came or went (every ADDR_EVERY s from ``serve``): the listeners follow."""
         with self._lock:
+            pub = dict(self.cfg["public"])
+        if pub["on"] and pub.get("bind"):
+            try:
+                fresh = conf.listen_addresses(sysrun.default_runner(), pub["bind"])
+            except Exception:                         # noqa: BLE001 — never a reason not to listen on bind
+                fresh = [pub["bind"]]
+        else:
+            fresh = []
+        with self._lock:
             # The runtime directory may have been recreated while the listener
             # was alive. nginx then has no route to the panel until a restart.
             if self.cfg["proxy"]["on"]:
@@ -1629,8 +1638,13 @@ class Panel(object):
                     self._reconcile_proxy()
                     self.write_status()
             old = self._addrs
-            self._addrs = None
-            if self._listen_addrs() == (old or []) or not self.cfg["public"]["on"]:
+            if self.cfg["public"]["on"] and self.cfg["public"].get("bind") == pub.get("bind"):
+                self._addrs = list(fresh)
+                cur = list(self._addrs)
+            else:
+                self._addrs = None
+                cur = self._listen_addrs()
+            if cur == (old or []) or not self.cfg["public"]["on"]:
                 return False
             self._reconcile()
         log_t("journal.srv.public_addrs", addrs=", ".join(self._addrs or []))

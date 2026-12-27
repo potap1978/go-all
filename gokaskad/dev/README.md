@@ -390,11 +390,23 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4 и 3.5.5)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5 и 3.5.6)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.6 — защита от зависаний сети и подпроцессов, ускорение смены маршрута и компактная метка WhiteVPN**
+
+- Сквозные дедлайны TCP/TLS/SOCKS5/HTTP (шлюз, бот, ИИ с `billing_slot`, Xray/GitHub/Aeza), завершение групп процессов (`killpg`), `AbortController` на `fetch` и неблокирующий бот/панель.
+- Ускорена смена маршрута (`route_only` без лишней пересборки входов + кэш выключенного UFW), а переключение VLESS/Hysteria2 на «Схеме» в одну секунду выбирает вход по приросту трафика (>= 512 Б).
+- Компактная жёлтая метка «Возможен WhiteVPN» в «Группах» и «Всех выходах» с кратким предупреждением в 1 строку, уплотнена ячейка «В сети» (`.kk-on2`), исправлены EN-термины и `egress_active_index`.
+
+*In English.* **3.5.6 — network and subprocess hang hardening, faster route switching, and compact WhiteVPN badge**
+
+- End-to-end monotonic deadlines for TCP/TLS/SOCKS5/HTTP (gateway, bot, AI `billing_slot`, Xray/GitHub/Aeza), process-group `killpg` on timeouts, `AbortController` fetch timeouts, and non-blocking bot/panel locks.
+- Faster user/device route switches (`route_only` fast path + cached inactive UFW), and sub-5 s Diagram switching between VLESS and Hysteria2 ignoring <512 B tails and tie-breaking by byte delta.
+- Compact yellow “Possible WhiteVPN” badge across Groups and All Exits with a 1-line warning, compact desktop “Online” cell (`.kk-on2`), fixed EN exit-node wording and multi-line `egress_active_index`.
 
 **3.5.5 — нормализация uTLS-отпечатка `safari`, диагностика фильтрации на зарубежных выходах и подсказка смены адреса после сертификата**
 
@@ -3723,12 +3735,23 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.6 на 3.5.5** — сохраните копию настроек. В 3.5.5 вернутся прежние полная пересборка при смене маршрута, подробные предупреждения WhiteVPN и прежние таймауты/дедлайны Wave 2. Формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/20dcbaf97ab36d98835bf9e442c4e49371b0df67/gokaskad/dev/install.sh -o installer-3.5.5.sh &&
+  echo '49a406b8d4557cd2ef962ca3daa0cbb3eefd6a05a51e0e86cba5c7a4f17c775b  installer-3.5.5.sh' | sha256sum -c - &&
+  bash installer-3.5.5.sh
 **Откат с 3.5.5 на 3.5.4** — сохраните копию настроек. В 3.5.4 вернутся прежний парсер `PARSER_VER=30`, выбор активного входа на «Схеме» по трафику и спарклайны активности за 24 ч; отключатся проверка фильтрации foreign-сайтов и нормализация `fp` в `safari`. Формат сохранённых настроек совместим.
+
+```
+
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/d7350a7f249d4cdbeb393ba59a64b28f2d649850/gokaskad/dev/install.sh -o installer-3.5.4.sh &&
   echo '6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a  installer-3.5.4.sh' | sha256sum -c - &&
   bash installer-3.5.4.sh
+```
+
 **Откат с 3.5.4 на 3.5.3** — сохраните копию настроек. В 3.5.3 вернутся прежний выбор входа на «Схеме» по времени `since` и прежнее логарифмическое масштабирование каждого окна предпросмотра активности. Формат сохранённых настроек совместим.
 
 ```
@@ -4146,6 +4169,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
+
+*In English.* **Rolling back from 3.5.6 to 3.5.5** — back up your settings. Version 3.5.5 restores the previous full reconcile on route edits, verbose WhiteVPN filtering notices and the previous Wave 2 timeouts/deadlines. Saved settings remain compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/20dcbaf97ab36d98835bf9e442c4e49371b0df67/gokaskad/dev/install.sh -o installer-3.5.5.sh &&
+  echo '49a406b8d4557cd2ef962ca3daa0cbb3eefd6a05a51e0e86cba5c7a4f17c775b  installer-3.5.5.sh' | sha256sum -c - &&
+  bash installer-3.5.5.sh
+```
 
 *In English.* **Rolling back from 3.5.5 to 3.5.4** — back up your settings. Version 3.5.4 restores `PARSER_VER=30`, traffic-based active inbound selection on the Diagram and 24h activity sparklines, and removes foreign-site filter checks and `fp` normalization to `safari`. Saved settings remain compatible.
 
@@ -4767,4 +4798,5 @@ journalctl -u 'kaskad-gw-*' -n 50
 ## Лицензия
 
 Для частного использования. Распространение запрещено.
+
 

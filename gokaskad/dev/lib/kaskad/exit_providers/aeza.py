@@ -6,6 +6,7 @@ Only a local operator can change profiles. No credentials in the queue or comman
 import contextlib
 from decimal import Decimal, ROUND_HALF_UP
 import getpass
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import socket
 import stat
 import sys
 import tempfile
+import time
 import warnings
 
 
@@ -222,6 +224,9 @@ def _post_order(key, product_id, count, name, term, *, exit_node=False):
 
 
 def _response(conn, limit, expected=200):
+    deadline = getattr(conn, "_kaskad_deadline", None)
+    if type(deadline) not in (int, float):
+        deadline = time.monotonic() + 14.0
     resp = conn.getresponse()
     if resp.status in (401, 403):
         raise _Stop("login_required")
@@ -231,9 +236,31 @@ def _response(conn, limit, expected=200):
         raise _Stop("unavailable")
     if resp.headers.get_content_type() != "application/json":
         raise _Stop("layout_changed")
-    raw = resp.read(limit + 1)
-    if len(raw) > limit:
-        raise _Stop("blocked")
+    fp = getattr(resp, "fp", None)
+    use_stream = (
+        isinstance(resp, io.BufferedIOBase) or isinstance(fp, io.BufferedIOBase)
+        or isinstance(getattr(fp, "fp", None), io.BufferedIOBase)
+    ) and callable(getattr(resp, "read1", None))
+    if use_stream:
+        chunks, total = [], 0
+        read_fn = resp.read1
+        while True:
+            if time.monotonic() > deadline:
+                raise socket.timeout("timed out")
+            chunk = read_fn(min(65536, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise _Stop("blocked")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    else:
+        if time.monotonic() > deadline:
+            raise socket.timeout("timed out")
+        raw = resp.read(limit + 1)
+        if len(raw) > limit:
+            raise _Stop("blocked")
     try:
         return json.loads(raw, parse_float=Decimal, parse_constant=_invalid_constant,
                           object_pairs_hook=_unique_fields)

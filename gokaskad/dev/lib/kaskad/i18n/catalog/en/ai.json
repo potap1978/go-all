@@ -158,6 +158,7 @@
   "ai.err.audio_too_large": "Audio recording is too large (maximum {max_mb} MB).",
   "ai.err.bad_field": "Invalid value for field “{field}”.",
   "ai.err.bad_url": "Invalid provider URL (only http:// and https:// without embedded credentials are allowed).",
+  "ai.err.busy": "AI Operator is busy with another request. Try again shortly.",
   "ai.err.invalid_token_limit": "Check the daily and monthly token limits.",
   "ai.err.monthly_limit_reached": "Monthly AI limit reached ({used} of {limit} tokens). Adjust the limit in Settings or wait for the next month.",
   "ai.err.daily_limit_reached": "Daily AI token limit reached ({used} / {limit}). Raise the daily cap in AI Settings or wait until tomorrow.",

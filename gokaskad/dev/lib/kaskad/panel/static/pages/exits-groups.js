@@ -2264,7 +2264,13 @@
         const kd = r ? kindText(r) : "", desc = [was ? t("ep.ord.was", { x: was }) : "", kd && kd !== ((r && r.nameShort) || exitName(id)) ? kd : ""]
           .filter(Boolean).join(" · ");
         const famChip = typeof ipBadge === "function" ? ipBadge(r) : null;
-        const descTitle = [ipWord(r), desc].filter(Boolean).join(" · ");
+        const showFlt = !ru && !!(r && r.filtered && r.role !== "ru" && r.enabled !== false && r.state === "alive");
+        let fltChip = null;
+        if (showFlt) {
+          fltChip = U.chip(t("ep.filtered"), "warning", { nodot: true, tip: t("ep.why.filtered") });
+          fltChip.classList.add("kk-exip");
+        }
+        const descTitle = [ipWord(r), showFlt ? t("ep.why.filtered") : "", desc].filter(Boolean).join(" · ");
         const ms = c.ms ? c.ms.text : r && r.rttMs !== null && r.rttMs !== undefined ? t("ep.ms", { n: K.fmtInt(r.rttMs) }) : "—";
         const stale = (rk.st === "none" && mode === "ranked" && tr.exits.length > 1) || capOld;
         const cls = "kk-eg-exit" + (c.out ? " is-out" : "") + (stale ? " is-stale" : "") + (lifted === id ? " is-lifted" : "")
@@ -2278,7 +2284,7 @@
           // метка ряда или места — первой (колонка меток макета), за ней ручка и ↑↓
           el("span", { class: "kk-eg-ord" }, el("span", { class: "kk-eg-rk" + (labOn ? "" : " gx-vh"), title: c.tip || null, text: c.tag || "" }), grip, up, dn),
           el("button", { type: "button", class: "kk-eg-exit__n", onclick: () => openExit(id) }, el("b", { text: (r && r.nameShort) || exitName(id), title: exitName(id) }),
-            famChip ? el("span", { class: "gx-desc", title: descTitle || null }, famChip, desc ? " " + desc : null)
+            (famChip || fltChip) ? el("span", { class: "gx-desc", title: descTitle || null }, famChip, famChip && fltChip ? " " : null, fltChip, desc ? " " + desc : null)
               : el("span", { class: "gx-desc", title: descTitle || null, text: desc })),
           nodeCell(r), v && !chip && !st ? ordBar(v) : null,
           // отклик и устройства на выходе (РФ-группы Ш1: по «Устройств» видно, как разложены устройства) — две колонки
@@ -3554,7 +3560,7 @@
   function build(root) {
     cardsBox = el("div", { class: "kk-eg-cards" });
     const top = K.blk(() => ({ st: K.R.policy.loaded ? (K.R.policy.missing ? "missing" : "ready") : K.R.policy.error ? "error" : "loading",
-      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.group, r.tier, r.rttMs, r.httpRankMs, r.udpTransport, r.rankLossPct, r.enabled]),
+      rev: pol() ? pol().rev : null, sig: pol() ? JSON.stringify(pol().policy) : "", ex: rows().map((r) => [r.id, r.name, r.proto, r.udp, r.udpStatus, r.pstate, r.group, r.tier, r.rttMs, r.httpRankMs, r.udpTransport, r.rankLossPct, r.enabled, r.filtered]),
       rk: ranksSig(), sq: sqSig(), sp: rows().map((r) => [r.id, r.speed, r.rulesOn, r.stateSince, r.devices, r.rttNorm]), k6: k6No() }), (v) => {
       if (v.st === "loading") return K.Tpl.state("loading", { rows: 3, card: true });
       if (v.st === "error") return K.Tpl.state("error", { text: K.R.policy.error ? K.R.policy.error.message : "", onRetry: () => K.loadAll(["policy"]) });
@@ -3654,7 +3660,7 @@
     const out = [];
     if (r.recovering) out.push(U.chip(t("ep.recovering", { t: r.offUntil ? hhmm(r.offUntil) : "—" }), "warning"));
     if (r.unstable) out.push(U.chip(t("ep.unstable", { t: r.unstableUntil ? hhmm(r.unstableUntil) : "—" }), "warning"));
-    if (r.filtered) out.push(U.chip(t("ep.filtered"), "warning"));
+    if (r.filtered && r.role !== "ru" && r.enabled !== false && r.state === "alive") out.push(U.chip(t("ep.filtered"), "warning"));
     if (r.manualWhy === "sub_confirm") out.push(U.chip(t("ep.subConfirm"), "warning"));
     if (exitMuteOf(r.id)) out.push(U.chip(t("ep.mutedMark"), "default", { nodot: true }));
     return out;

@@ -3,16 +3,21 @@ import os
 import platform
 import pwd
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
 from .. import aptlock, util
 from ..errors import KaskadError
+from ..net import socks
 from . import browser as b
+
+_ORIG_URLOPEN = urllib.request.urlopen
 
 _LOCK = threading.Lock()
 _running = False
@@ -74,8 +79,20 @@ def _install_package():
         folder = Path(tmp)
         key, source = folder / "google.asc", folder / "chrome.list"
         _log("Chrome signing key", "start")
-        with urllib.request.urlopen("https://dl.google.com/linux/linux_signing_key.pub", timeout=20) as response:
-            data = response.read(131073)
+        key_url = "https://dl.google.com/linux/linux_signing_key.pub"
+        key_deadline = time.monotonic() + 20.0
+        if urllib.request.urlopen is _ORIG_URLOPEN:
+            opener = urllib.request.build_opener(socks.deadline_https_handler(key_deadline, context=ssl.create_default_context()))
+            cm = opener.open(key_url, timeout=20)
+        else:
+            cm = urllib.request.urlopen(key_url, timeout=20)
+        with cm as response:
+            data = socks.read_bounded(
+                response,
+                131072,
+                key_deadline,
+                too_big_err=lambda: ValueError("signing key"),
+            )
         if not data or len(data) > 131072:
             raise ValueError("signing key")
         key.write_bytes(data)

@@ -21,7 +21,10 @@ from tests.fakes_gw import write_pool, write_ru_pool
 from tests.gwcase import GwCase
 from tests.test_334_xray import parser as egress_parser
 
-RU_WARN = "Выход отвечает, но фильтрует зарубежные сайты (возможно, на сервере выхода включён WhiteVPN или фильтрация DNS/IP)"
+RU_WARN = "Возможно, стоит WhiteVPN и мешает работе"
+RU_WHY = "возможно, стоит WhiteVPN и мешает работе"
+RU_BADGE = "Возможен WhiteVPN"
+EN_BADGE = "Possible WhiteVPN"
 EX_A = "e-aaaaaaaaaa"
 EX_B = "e-bbbbbbbbbb"
 NOW = 1_800_000_000.0
@@ -417,10 +420,22 @@ class HealthPolicyAndUiTest(unittest.TestCase):
 
     def test_exact_ru_and_en_warning_strings(self):
         self.assertEqual(i18n.tr("gw_exits.warn.filtered", "ru"), RU_WARN)
-        self.assertIn("WhiteVPN", i18n.tr("gw_exits.warn.filtered", "en"))
-        js_ru_path = os.path.join(os.path.dirname(exits.__file__), "..", "panel", "static", "pages", "exits-groups-i18n-ru.js")
-        with open(js_ru_path, encoding="utf-8") as f:
-            self.assertIn(RU_WARN, f.read())
+        self.assertEqual(i18n.tr("gw_exits.warn.filtered", "en"), "WhiteVPN may be installed and blocking sites")
+        static_dir = os.path.join(os.path.dirname(exits.__file__), "..", "panel", "static")
+        with open(os.path.join(static_dir, "pages", "exits-groups-i18n-ru.js"), encoding="utf-8") as f:
+            eg_ru = f.read()
+        with open(os.path.join(static_dir, "pages", "exits-groups-i18n-en.js"), encoding="utf-8") as f:
+            eg_en = f.read()
+        with open(os.path.join(static_dir, "i18n-ru.js"), encoding="utf-8") as f:
+            app_ru = f.read()
+        with open(os.path.join(static_dir, "i18n-en.js"), encoding="utf-8") as f:
+            app_en = f.read()
+        self.assertIn('"ep.filtered": "%s"' % RU_BADGE, eg_ru)
+        self.assertIn('"ep.why.filtered": "%s"' % RU_WHY, eg_ru)
+        self.assertIn('"ep.filtered": "%s"' % EN_BADGE, eg_en)
+        self.assertIn('"ex.filtered": "%s"' % RU_BADGE, app_ru)
+        self.assertIn('"ex.filteredTip": "%s"' % RU_WARN, app_ru)
+        self.assertIn('"ex.filtered": "%s"' % EN_BADGE, app_en)
 
 
 class GwCheckAndPreviewTest(GwCase):
@@ -818,6 +833,59 @@ class PanelExitsGroupsJsFilteredTest(unittest.TestCase):
         self.assertEqual(got["txtUnstable"], "ep.why.unstable")
         self.assertIn("ep.why.rule", got["txtRule"])
         self.assertEqual(got["txtFilteredOnly"], "ep.why.filtered")
+
+    def test_compact_yellow_whitevpn_badge_wiring_in_groups_and_all_exits(self):
+        static_dir = os.path.abspath(os.path.join(os.path.dirname(exits.__file__), "..", "panel", "static"))
+        with open(os.path.join(static_dir, "pages", "exits-groups.js"), encoding="utf-8") as f:
+            eg_src = f.read()
+        with open(os.path.join(static_dir, "app.js"), encoding="utf-8") as f:
+            app_src = f.read()
+        # 1. exits-groups.js renders compact yellow fltChip inline in .kk-eg-exit__n > .gx-desc (also for compat rows)
+        self.assertIn('U.chip(t("ep.filtered"), "warning", { nodot: true, tip: t("ep.why.filtered") })', eg_src)
+        self.assertIn('fltChip.classList.add("kk-exip")', eg_src)
+        # 2. exits-groups.js top blk() signature includes r.filtered so active compat rows re-render live
+        self.assertRegex(eg_src, r"r\.enabled,\s*r\.filtered\]")
+        # 3. app.js uses core i18n key ex.filtered (never lazy ep.filtered) on #exits?tab=all desktop/card/mobile,
+        #    guards exFilteredChip in exitsMlist for standalone jsparts extraction, and requires alive state.
+        self.assertIn('U.chip(t("ex.filtered"), "warning", { nodot: true, tip: t("ex.filteredTip") })', app_src)
+        self.assertIn("exFilteredChip(r)", app_src)
+        self.assertIn('typeof exFilteredChip === "function" ? exFilteredChip(r) : null', app_src)
+        self.assertIn('if (!r || !r.filtered || exitOff(r) || r.state !== "alive") return null;', app_src)
+        self.assertIn('filtered: st === "alive" && !exitOff(r) && lvFlt === true', app_src)
+        self.assertIn("lv.filtered.on === true || lv.filtered.filtered === true", app_src)
+        self.assertIn('!ru && !!(r && r.filtered && r.role !== "ru" && r.enabled !== false && r.state === "alive")', eg_src)
+        self.assertIn('if (r.filtered && r.role !== "ru" && r.enabled !== false && r.state === "alive")', eg_src)
+        self.assertNotIn("ep.filtered", app_src)
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to verify exits-groups.js marks()")
+    def test_marks_filtered_defensive_guards(self):
+        js_path = os.path.abspath(os.path.join(
+            os.path.dirname(exits.__file__), "..", "panel", "static", "pages", "exits-groups.js",
+        ))
+        with open(js_path, encoding="utf-8") as f:
+            src = f.read()
+        i = src.index("  function marks(r) {")
+        j = src.index("  function quotaBlock(r) {", i)
+        harness = "\n".join([
+            "const U = { chip: (label, tone) => ({ label, tone }) };",
+            "const t = (k) => k;",
+            "const hhmm = () => '12:00';",
+            "const exitMuteOf = () => false;",
+            src[i:j],
+            "console.log(JSON.stringify({",
+            "  aliveAbroad: marks({ id: 'e1', filtered: true, role: 'abroad', enabled: true, state: 'alive' }),",
+            "  ruRole: marks({ id: 'e2', filtered: true, role: 'ru', enabled: true, state: 'alive' }),",
+            "  disabled: marks({ id: 'e3', filtered: true, role: 'abroad', enabled: false, state: 'alive' }),",
+            "  dead: marks({ id: 'e4', filtered: true, role: 'abroad', enabled: true, state: 'dead' }),",
+            "}));",
+        ])
+        proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=15, check=True)
+        got = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(len(got["aliveAbroad"]), 1)
+        self.assertEqual(got["aliveAbroad"][0]["label"], "ep.filtered")
+        self.assertEqual(got["ruRole"], [])
+        self.assertEqual(got["disabled"], [])
+        self.assertEqual(got["dead"], [])
 
 
 if __name__ == "__main__":
