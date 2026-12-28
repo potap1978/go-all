@@ -1,33 +1,857 @@
-// Точка входа — единственный файл, который правится под продукт.
-// Здесь только список разделов. Разделы — зеркало SSH-меню godns.sh:
-// человек, привыкший к терминалу, находит всё на тех же местах.
-import { mountShell } from './shell.js';
+// Main application shell & router for goDNS Pro v1.1.0 web panel.
+// Coordinates the 7 pages, desktop sidebar / top nav / mobile tabs, drift & stale banners,
+// RU/EN live switch, Appearance drawer, ⌘K command palette, and smart background polling.
+
+import { t, getLang, setLang, initI18n, onLangChange } from './i18n.js';
 import * as api from './api.js';
 import { initTelegram } from './tg-webapp.js';
-import { t } from './i18n.js';
+import {
+  el, ic, icon, U, toast, hasOpenModal, closeTopLayer, closeAllLayers, openCommandPalette,
+} from './ui.js';
+import {
+  applyLookToDom, getLook, getResolvedTheme, getNavMode, setLook,
+  loadServerAppearance, onLookChange, openAppearanceDrawer,
+} from './appearance.js';
 
-// Значки — символы Unicode, а не иконочный пакет: внешних ресурсов в системе
-// нет, а моноширинный шрифт рисует их ровно по сетке.
-const SECTIONS = [
-  { id: 'overview',  title: t('ui_sec_overview'),   icon: '◉', short: t('ui_short_overview'),  load: () => import('./sections/overview.js') },
-  { id: 'cert',      title: t('ui_sec_cert'),  icon: '◈', short: t('ui_short_cert'),   load: () => import('./sections/cert.js') },
-  { id: 'upstreams', title: t('ui_sec_upstreams'),    icon: '⇄', short: t('ui_short_upstreams'),  load: () => import('./sections/upstreams.js') },
-  { id: 'ports',     title: t('ui_sec_ports'), icon: '⌸', short: t('ui_short_ports'),  load: () => import('./sections/ports.js') },
-  { id: 'check',     title: t('ui_sec_check'),    icon: '⧗', short: t('ui_short_check'),   load: () => import('./sections/check.js') },
-  { id: 'service',   title: t('ui_sec_service'),      icon: '⚙', short: t('ui_short_service'),  load: () => import('./sections/service.js') },
-  { id: 'backups',   title: t('ui_sec_backups'),       icon: '▣', short: t('ui_short_backups'),   load: () => import('./sections/backups.js') },
-  { id: 'connect',   title: t('ui_sec_connect'), icon: '⌁', short: t('ui_short_connect'),  load: () => import('./sections/connect.js') },
+const PAGE_LOADERS = {
+  overview: () => import('./pages/overview.js'),
+  users: () => import('./pages/users.js'),
+  filters: () => import('./pages/filters.js'),
+  upstreams: () => import('./pages/upstreams.js'),
+  network: () => import('./pages/network.js'),
+  logs: () => import('./pages/logs.js'),
+  settings: () => import('./pages/settings.js'),
+};
+const LOADED_PAGES = {};
+const PAGE_PROMISES = {};
+let prefetchScheduled = false;
+
+function ensurePage(pageId) {
+  if (LOADED_PAGES[pageId]) return Promise.resolve(LOADED_PAGES[pageId]);
+  const loader = PAGE_LOADERS[pageId];
+  if (!loader) return Promise.resolve(null);
+  if (!PAGE_PROMISES[pageId]) {
+    PAGE_PROMISES[pageId] = loader().then((ns) => {
+      const mod = (ns && ns.default) || ns;
+      LOADED_PAGES[pageId] = mod;
+      return mod;
+    }).catch((err) => {
+      delete PAGE_PROMISES[pageId];
+      throw err;
+    });
+  }
+  return PAGE_PROMISES[pageId];
+}
+
+function schedulePagePrefetch() {
+  if (prefetchScheduled) return;
+  prefetchScheduled = true;
+  const kick = () => {
+    setTimeout(() => {
+      const run = () => {
+        Object.keys(PAGE_LOADERS).forEach((id) => {
+          if (!LOADED_PAGES[id] && !PAGE_PROMISES[id]) {
+            ensurePage(id).catch(() => {});
+          }
+        });
+      };
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(run, { timeout: 2500 });
+      } else {
+        run();
+      }
+    }, 1800);
+  };
+  if (document.readyState === 'complete') kick();
+  else window.addEventListener('load', kick, { once: true });
+}
+
+const NAV_ITEMS = [
+  { id: 'overview', icon: 'house', label: () => t('ui_nav_overview') },
+  { id: 'users', icon: 'persons', label: () => t('ui_nav_users') },
+  { id: 'filters', icon: 'shield-check', label: () => t('ui_nav_filters') },
+  { id: 'upstreams', icon: 'arrow-right-arrow-left', label: () => t('ui_nav_upstreams') },
+  { id: 'network', icon: 'globe', label: () => t('ui_nav_network') },
+  { id: 'logs', icon: 'stethoscope', label: () => t('ui_nav_logs') },
+  { id: 'settings', icon: 'gear', label: () => t('ui_nav_settings') },
 ];
 
-// Внутри Telegram — родная «назад» вместо второй стрелки в интерфейсе.
-const tg = initTelegram({ onBack: () => { location.hash = '#/' + SECTIONS[0].id; } });
+// Backward-compatible aliases for legacy bookmarks
+const ROUTE_ALIAS = {
+  cert: { id: 'network' },
+  ports: { id: 'network' },
+  check: { id: 'logs' },
+  service: { id: 'logs' },
+  backups: { id: 'settings', params: { tab: 'backups' } },
+  connect: { id: 'users' },
+};
 
-const shell = mountShell({
-  sections: SECTIONS,
-  api,
-  storageKey: 'godns',
-  titleSuffix: 'goDNS Pro',
-  onRoute: (id, nested) => tg.back && tg.back(nested),
-});
+const appState = {
+  page: 'overview',
+  params: new URLSearchParams(),
+  pageData: {},
+  overviewSnap: null,
+  usersSnap: null,
+  authMethods: null,
+  updateSnap: null,
+  staleError: '',
+  moreOpen: false,
+  pollTimer: null,
+  loadSeq: 0,
+};
 
-export { shell, tg };
+const tg = initTelegram();
+
+function parseLocationHash() {
+  const raw = (location.hash || '').replace(/^#\/?/, '').trim();
+  if (!raw || raw.startsWith('tgWebAppData=')) {
+    return { id: 'overview', params: new URLSearchParams() };
+  }
+  const [rawId, qs = ''] = raw.split('?');
+  const cleanId = rawId.replace(/\/+$/, '').toLowerCase();
+  const params = new URLSearchParams(qs);
+  if (ROUTE_ALIAS[cleanId]) {
+    const alias = ROUTE_ALIAS[cleanId];
+    if (alias.params) {
+      Object.entries(alias.params).forEach(([k, v]) => { if (!params.has(k)) params.set(k, v); });
+    }
+    return { id: alias.id, params };
+  }
+  return { id: PAGE_LOADERS[cleanId] ? cleanId : 'overview', params };
+}
+
+export function navigate(pageId, paramsObj = null) {
+  const target = PAGE_LOADERS[pageId] ? pageId : 'overview';
+  const qs = paramsObj ? new URLSearchParams(paramsObj).toString() : '';
+  const nextHash = `#${target}${qs ? `?${qs}` : ''}`;
+  if (location.hash === nextHash) {
+    appState.params = new URLSearchParams(qs);
+    loadCurrentPage(true);
+  } else {
+    location.hash = nextHash;
+  }
+}
+
+function hostSubtitle() {
+  const ov = appState.overviewSnap;
+  return (ov && ov.domain) || location.hostname || 'goDNS Pro';
+}
+
+function serviceChip() {
+  const ov = appState.overviewSnap;
+  if (!ov || !ov.service) return null;
+  if (ov.service === 'running') return U.chip(t('ui_lib_svc_running'), 'success');
+  if (ov.service === 'stopped') return U.chip(t('ui_lib_svc_stopped'), 'warning');
+  return U.chip(t('ui_lib_svc_not_installed'), 'default');
+}
+
+function navBadgeFor(id) {
+  const ov = appState.overviewSnap;
+  if (!ov) return null;
+  if (id === 'users' && ov.users_summary && Number(ov.users_summary.total) > 0) {
+    return { text: String(ov.users_summary.active ?? ov.users_summary.total), tone: 'accent' };
+  }
+  if (id === 'filters' && ov.filters_summary && ov.filters_summary.enabled) {
+    return { text: 'ON', tone: 'success' };
+  }
+  if (id === 'network' && ov.domain && ov.cert_days !== null && ov.cert_days !== undefined && Number(ov.cert_days) <= 14) {
+    return { text: '!', tone: Number(ov.cert_days) <= 0 ? 'danger' : 'warning' };
+  }
+  const upd = appState.updateSnap;
+  if (id === 'settings' && upd && (upd.running || (upd.last_check && upd.last_check.update_available))) {
+    return { text: '↑', tone: upd.running ? 'warning' : 'accent' };
+  }
+  return null;
+}
+
+function buildUpdatePill(compact = false) {
+  const upd = appState.updateSnap;
+  if (!upd) return null;
+  if (upd.running) {
+    return el('button', {
+      type: 'button',
+      class: `gx-updpill gx-updpill--run${compact ? ' gx-updpill--sm' : ''}`,
+      title: t('ui_upd_pill_running'),
+      onclick: () => navigate('settings', { tab: 'updates' }),
+    }, icon('arrow-rotate-right', 14), el('span', { text: compact ? '…' : t('ui_upd_pill_running') }));
+  }
+  const chk = upd.last_check;
+  if (chk && chk.update_available && chk.remote_version) {
+    return el('button', {
+      type: 'button',
+      class: `gx-updpill${compact ? ' gx-updpill--sm' : ''}`,
+      title: t('ui_upd_pill_tip', chk.remote_version),
+      onclick: () => navigate('settings', { tab: 'updates' }),
+    }, el('span', { text: t('ui_upd_pill', chk.remote_version) }));
+  }
+  return null;
+}
+
+async function refreshUpdateBadge() {
+  const res = await api.getQuiet('/update/status');
+  if (res && res.data) {
+    appState.updateSnap = res.data;
+    renderShell();
+  }
+}
+
+async function handleLogout() {
+  try {
+    await api.post('/auth/logout', {});
+  } catch (e) {
+    // Reload regardless so server renders sign-in page
+  }
+  location.reload();
+}
+
+async function handleApplyDrift(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api.post('/service/restart', {}, { busy: t('ui_svc_applying') });
+    toast(t('ui_svc_applied'));
+    await refreshOverviewSnap();
+    await loadCurrentPage(true);
+  } catch (err) {
+    toast(err.message, '', 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderDriftAndStale() {
+  const driftBar = document.getElementById('driftBar');
+  const ov = appState.overviewSnap;
+  const drifted = Boolean(ov && ov.drift);
+  if (driftBar) {
+    driftBar.hidden = !drifted;
+    driftBar.innerHTML = '';
+    if (drifted) {
+      driftBar.append(U.al('warning', t('ui_drift_title'), t('ui_drift_desc'), {
+        card: true,
+        btns: [
+          U.btn(t('ui_drift_apply_btn'), 'primary', (_ev, btn) => handleApplyDrift(btn), { icon: 'arrow-rotate-right' }),
+        ],
+      }));
+    }
+  }
+
+  const staleBar = document.getElementById('staleBar');
+  if (staleBar) {
+    staleBar.hidden = !appState.staleError;
+    staleBar.innerHTML = '';
+    if (appState.staleError) {
+      staleBar.append(U.al('warning', t('ui_stale', appState.staleError), '', {
+        btns: [U.btn(t('ui_btn_retry'), 'tertiary', () => loadCurrentPage(true), { icon: 'arrow-rotate-right' })],
+      }));
+    }
+  }
+}
+
+function buildNavBtn(item, mode) {
+  const cur = item.id === appState.page;
+  const lbl = item.label();
+  const badge = navBadgeFor(item.id);
+  if (mode === 'icons') {
+    const b = el('button', {
+      type: 'button',
+      class: 'gx-nav__item',
+      title: lbl,
+      'aria-label': lbl,
+      'aria-current': cur ? 'page' : null,
+      onclick: () => navigate(item.id),
+    }, icon(item.icon, 20));
+    if (badge) b.append(el('span', { class: `gx-nav__dot gx-nav__dot--${badge.tone}` }));
+    return b;
+  }
+  if (mode === 'top') {
+    return el('button', {
+      type: 'button',
+      'aria-current': cur ? 'page' : null,
+      onclick: () => navigate(item.id),
+    }, icon(item.icon, 15), lbl);
+  }
+  const b = el('button', {
+    type: 'button',
+    class: 'gx-nav__item',
+    'aria-current': cur ? 'page' : null,
+    onclick: () => navigate(item.id),
+  }, icon(item.icon, 18), el('span', { class: 'gx-nav__label', text: lbl }));
+  if (badge) b.append(el('span', { class: `gx-badge gx-badge--${badge.tone}`, text: badge.text }));
+  return b;
+}
+
+function isTunnelSession() {
+  if (appState.authMethods && typeof appState.authMethods.local_listener === 'boolean') {
+    return appState.authMethods.local_listener;
+  }
+  return api.isLoopbackHost();
+}
+
+function canLogout() {
+  if (tg.inside) return false;
+  if (isTunnelSession() && appState.authMethods && appState.authMethods.trust_tunnel && !api.hasTunnelToken()) {
+    return false;
+  }
+  return true;
+}
+
+function renderSidebar(mode) {
+  const side = document.getElementById('side');
+  if (!side) return;
+  side.innerHTML = '';
+  const visible = mode === 'full' || mode === 'icons';
+  side.hidden = !visible;
+  side.className = `gx-side${mode === 'icons' ? ' gx-side--icons' : ''}`;
+  if (!visible) return;
+
+  const tunnel = isTunnelSession();
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.1';
+
+  if (mode === 'icons') {
+    side.append(
+      el('div', { class: 'gx-logo', 'aria-hidden': 'true', text: 'DNS' }),
+      el('nav', { class: 'gx-nav', 'aria-label': t('ui_burger') }, NAV_ITEMS.map((it) => buildNavBtn(it, 'icons'))),
+      el('div', { class: 'gx-side__foot' },
+        canLogout() ? el('button', {
+          type: 'button',
+          class: 'gx-side__ic',
+          title: t('ui_logout'),
+          'aria-label': t('ui_logout'),
+          html: ic('arrow-right-from-square', 19),
+          onclick: handleLogout,
+        }) : null,
+        el('button', {
+          type: 'button',
+          class: 'gx-side__ic',
+          title: t('ui_lk_title'),
+          'aria-label': t('ui_lk_title'),
+          html: ic('palette', 19),
+          onclick: openAppearanceDrawer,
+        })),
+    );
+    return;
+  }
+
+  const sessBox = el('div', { class: `gx-sess${tunnel ? ' is-tunnel' : ''}` },
+    el('div', { class: 'gx-sess__top' },
+      icon(tunnel ? 'terminal' : 'lock', 15),
+      el('span', { class: 'gx-sess__title', text: tunnel ? t('ui_sess_tunnel') : t('ui_sess_https') }),
+      canLogout() ? el('button', {
+        type: 'button',
+        class: 'gx-sess__out',
+        onclick: handleLogout,
+      }, icon('arrow-right-from-square', 13), t('ui_logout')) : null),
+    el('div', { class: 'gx-sess__who', text: tg.inside ? 'Telegram Mini App' : hostSubtitle() }),
+    el('div', { class: 'gx-sess__sys' },
+      el('span', {}, icon('shield-check', 13), `goDNS Pro v${ver} · dnsdist`)));
+
+  side.append(
+    el('div', { class: 'gx-brand' },
+      el('div', { class: 'gx-logo', 'aria-hidden': 'true', text: 'DNS' }),
+      el('div', { style: 'min-width:0' },
+        el('div', { class: 'gx-brand__name', text: 'goDNS Pro' }),
+        el('div', { class: 'gx-brand__host', text: hostSubtitle() }))),
+    el('nav', { class: 'gx-nav', 'aria-label': t('ui_burger') },
+      el('div', { class: 'gx-nav__cap', text: t('ui_nav_group_resolver') }),
+      NAV_ITEMS.map((it) => buildNavBtn(it, 'full'))),
+    el('div', { class: 'gx-side__foot' },
+      sessBox,
+      el('button', { type: 'button', class: 'gx-side__look', onclick: openAppearanceDrawer },
+        icon('palette', 17),
+        t('ui_lk_title'),
+        el('span', { class: 'gx-side__swatch', 'aria-hidden': 'true' }))),
+  );
+}
+
+function buildLangSwitch() {
+  const cur = getLang();
+  return el('div', { class: 'gx-langseg', role: 'group', 'aria-label': 'Language' },
+    [['ru', 'RU'], ['en', 'EN']].map(([code, label]) => el('button', {
+      type: 'button',
+      'aria-pressed': String(cur === code),
+      text: label,
+      onclick: () => setLang(code),
+    })));
+}
+
+function renderHeader(mode) {
+  const head = document.getElementById('head');
+  if (!head) return;
+  head.innerHTML = '';
+  const navMeta = NAV_ITEMS.find((n) => n.id === appState.page) || NAV_ITEMS[0];
+  const titleText = navMeta.label();
+  const dark = getResolvedTheme() === 'dark';
+  const kbd = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? '⌘K' : 'Ctrl K';
+
+  if (mode === 'phone') {
+    head.className = 'gx-phead';
+    const phoneNodes = [
+      el('div', { class: 'gx-logo gx-logo--sm', 'aria-hidden': 'true', text: 'DNS' }),
+      el('div', { class: 'gx-phead__t' },
+        el('div', { class: 'gx-phead__host' },
+          el('span', { class: 'gx-phead__dom', text: hostSubtitle() }),
+          serviceChip()),
+        el('h1', { class: 'gx-phead__title', text: titleText })),
+      buildUpdatePill(true),
+      el('button', {
+        type: 'button',
+        class: 'gx-roundbtn',
+        'aria-label': t('ui_cmd_placeholder'),
+        html: ic('magnifier', 18),
+        onclick: () => openCommandPalette(buildCommandItems),
+      }),
+      el('button', {
+        type: 'button',
+        class: 'gx-roundbtn',
+        'aria-label': t('ui_lk_title'),
+        html: ic('palette', 18),
+        onclick: openAppearanceDrawer,
+      }),
+    ].filter(Boolean);
+    head.append(...phoneNodes);
+    return;
+  }
+
+  head.className = 'gx-head';
+  if (mode === 'top') {
+    head.append(
+      el('div', { class: 'gx-logo gx-logo--sm', 'aria-hidden': 'true', text: 'DNS' }),
+      el('nav', { class: 'gx-topnav', 'aria-label': t('ui_burger') }, NAV_ITEMS.map((it) => buildNavBtn(it, 'top'))),
+      el('h1', { class: 'gx-vh', text: titleText }),
+    );
+  } else {
+    const titleWrap = el('div', { class: 'gx-head__title' });
+    if (getLook().density !== 'min') {
+      titleWrap.append(el('div', { class: 'gx-crumb' },
+        el('span', { text: hostSubtitle() }),
+        icon('chevron-right', 11),
+        el('span', { text: titleText })));
+    }
+    titleWrap.append(el('div', { class: 'gx-h1row' },
+      el('h1', { class: 'gx-h1', text: titleText }),
+      serviceChip()));
+    head.append(titleWrap);
+  }
+
+  const headRight = [
+    el('div', { class: 'gx-head__sp' }),
+    buildUpdatePill(false),
+    el('button', {
+      type: 'button',
+      class: 'gx-search',
+      title: `${t('ui_cmd_placeholder')} (${kbd})`,
+      onclick: () => openCommandPalette(buildCommandItems),
+    }, icon('magnifier', 15), el('span', { class: 'gx-search__t', text: t('ui_cmd_search_btn') }), el('kbd', { class: 'ga-kbd', text: kbd })),
+    el('button', {
+      type: 'button',
+      class: 'gx-iconbtn',
+      'aria-label': t('ui_btn_refresh'),
+      title: t('ui_btn_refresh'),
+      html: ic('arrow-rotate-right', 17),
+      onclick: (ev) => {
+        const b = ev.currentTarget;
+        b.classList.remove('is-spin');
+        void b.offsetWidth;
+        b.classList.add('is-spin');
+        setTimeout(() => b.classList.remove('is-spin'), 700);
+        refreshOverviewSnap();
+        loadCurrentPage(true);
+      },
+    }),
+    el('button', {
+      type: 'button',
+      class: 'gx-iconbtn',
+      'aria-label': dark ? t('ui_lk_light') : t('ui_lk_dark'),
+      title: dark ? t('ui_lk_light') : t('ui_lk_dark'),
+      html: ic(dark ? 'sun' : 'moon', 17),
+      onclick: () => setLook({ theme: dark ? 'light' : 'dark' }),
+    }),
+    buildLangSwitch(),
+    el('button', { type: 'button', class: 'gx-viewbtn', onclick: openAppearanceDrawer },
+      icon('sliders', 15),
+      el('span', { text: t('ui_lk_short') })),
+  ].filter(Boolean);
+  head.append(...headRight);
+
+  if (isTunnelSession()) {
+    head.append(el('span', { class: 'gx-tunchip', title: t('ui_sess_tunnel') },
+      icon('terminal', 15),
+      el('span', { class: 'gx-tunchip__t', text: t('ui_sess_tunnel') })));
+  }
+  if (canLogout()) {
+    head.append(el('button', {
+      type: 'button',
+      class: 'gx-iconbtn',
+      title: t('ui_logout'),
+      'aria-label': t('ui_logout'),
+      html: ic('arrow-right-from-square', 17),
+      onclick: handleLogout,
+    }));
+  }
+}
+
+function closeMoreSheet() {
+  appState.moreOpen = false;
+  document.querySelectorAll('.gx-more-bd, .gx-more').forEach((n) => n.remove());
+}
+
+function openMoreSheet() {
+  if (appState.moreOpen) {
+    closeMoreSheet();
+    renderMobileTabs(getNavMode());
+    return;
+  }
+  appState.moreOpen = true;
+  const bd = el('div', { class: 'gx-more-bd', onclick: () => { closeMoreSheet(); renderMobileTabs(getNavMode()); } });
+  const box = el('div', { class: 'gx-more', role: 'dialog' },
+    ...NAV_ITEMS.slice(3).map((it) => el('button', {
+      type: 'button',
+      class: 'gx-more__item',
+      'aria-current': it.id === appState.page ? 'page' : null,
+      onclick: () => {
+        closeMoreSheet();
+        navigate(it.id);
+      },
+    }, icon(it.icon, 20), el('span', { text: it.label() }), icon('chevron-right', 14))),
+    el('div', { class: 'gx-more__foot' },
+      buildLangSwitch(),
+      canLogout() ? U.btn(t('ui_logout'), 'tertiary', handleLogout, { icon: 'arrow-right-from-square' }) : null));
+  document.getElementById('layers').append(bd, box);
+  renderMobileTabs(getNavMode());
+}
+
+function renderMobileTabs(mode) {
+  const tabs = document.getElementById('tabs');
+  if (!tabs) return;
+  tabs.innerHTML = '';
+  tabs.hidden = mode !== 'phone';
+  if (tabs.hidden) {
+    closeMoreSheet();
+    return;
+  }
+  const inMore = !['overview', 'users', 'filters'].includes(appState.page) || appState.moreOpen;
+  NAV_ITEMS.slice(0, 3).forEach((it) => {
+    const cur = it.id === appState.page && !appState.moreOpen;
+    tabs.append(el('button', {
+      type: 'button',
+      'aria-current': cur ? 'page' : null,
+      onclick: () => { closeMoreSheet(); navigate(it.id); },
+    }, el('span', { class: 'gx-tabs__pill', html: ic(it.icon, 20) }), it.label()));
+  });
+  tabs.append(el('button', {
+    type: 'button',
+    class: inMore ? 'is-on' : '',
+    'aria-expanded': String(appState.moreOpen),
+    onclick: openMoreSheet,
+  }, el('span', { class: 'gx-tabs__pill', html: ic('ellipsis', 20) }), t('ui_nav_more')));
+}
+
+export function renderShell() {
+  const mode = getNavMode();
+  const appEl = document.getElementById('app');
+  if (appEl) appEl.classList.toggle('has-side', mode === 'full' || mode === 'icons');
+  const navMeta = NAV_ITEMS.find((n) => n.id === appState.page) || NAV_ITEMS[0];
+  document.title = `${navMeta.label()} · goDNS Pro`;
+  renderSidebar(mode);
+  renderHeader(mode);
+  renderMobileTabs(mode);
+  renderDriftAndStale();
+}
+
+function makeCtx() {
+  return {
+    api,
+    go: navigate,
+    params: appState.params,
+    overview: appState.overviewSnap,
+    boot: {
+      get via_tunnel() {
+        return isTunnelSession();
+      },
+    },
+    openAppearance: openAppearanceDrawer,
+    refresh: () => loadCurrentPage(true).then(() => scheduleNextPoll()),
+    reschedulePoll: () => scheduleNextPoll(),
+    refreshShell: async () => {
+      await refreshOverviewSnap();
+      renderShell();
+    },
+    refreshUpdateBadge: () => refreshUpdateBadge(),
+    setUsersSnap: (list) => { appState.usersSnap = list; },
+  };
+}
+
+function hasEditingFocus() {
+  const elAct = document.activeElement;
+  if (!elAct) return false;
+  const tag = (elAct.tagName || '').toUpperCase();
+  return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(elAct.isContentEditable);
+}
+
+function captureInputFocus(host) {
+  const elAct = document.activeElement;
+  if (!elAct || !host || !host.contains(elAct)) return null;
+  if ((elAct.tagName || '').toUpperCase() !== 'INPUT') return null;
+  const focusKey = elAct.id || (elAct.dataset && elAct.dataset.focusKey) || '';
+  if (!focusKey) return null;
+  const snap = { key: focusKey, isId: Boolean(elAct.id), start: null, end: null, dir: 'none' };
+  try {
+    snap.start = elAct.selectionStart;
+    snap.end = elAct.selectionEnd;
+    snap.dir = elAct.selectionDirection || 'none';
+  } catch (e) { /* range/checkbox inputs don't expose selectionStart */ }
+  return snap;
+}
+
+function restoreInputFocus(host, snap) {
+  if (!snap || !host) return;
+  let target = null;
+  if (snap.isId) {
+    target = document.getElementById(snap.key);
+    if (target && !host.contains(target)) target = null;
+  } else {
+    target = host.querySelector(`[data-focus-key="${snap.key.replace(/"/g, '\\"')}"]`);
+  }
+  if (!target) return;
+  try {
+    target.focus({ preventScroll: true });
+    if (snap.start !== null && snap.end !== null && typeof target.setSelectionRange === 'function') {
+      target.setSelectionRange(snap.start, snap.end, snap.dir);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+function renderActivePage() {
+  const pageId = appState.page;
+  const mod = LOADED_PAGES[pageId];
+  const host = document.querySelector(`section[data-page="${pageId}"]`);
+  const data = appState.pageData[pageId];
+  if (!mod || !host || !data) return;
+  const focusSnap = captureInputFocus(host);
+  const loader = document.getElementById('pageLoader');
+  if (loader) loader.hidden = true;
+  try {
+    mod.render(host, data, makeCtx());
+    restoreInputFocus(host, focusSnap);
+  } catch (err) {
+    host.innerHTML = '';
+    host.append(U.al('danger', t('ui_render_failed', err.message), ''));
+  }
+}
+
+async function refreshOverviewSnap() {
+  const res = await api.getQuiet('/overview');
+  if (res && res.data) {
+    appState.overviewSnap = res.data;
+    renderDriftAndStale();
+  }
+}
+
+async function loadCurrentPage(manual = false) {
+  const pageId = appState.page;
+  if (!PAGE_LOADERS[pageId]) return;
+  const mySeq = ++appState.loadSeq;
+  const host = document.querySelector(`section[data-page="${pageId}"]`);
+  const loader = document.getElementById('pageLoader');
+  const hasCached = Boolean(appState.pageData[pageId]);
+  const hasRenderedDom = Boolean(host && host.childElementCount > 0);
+  if (loader) loader.hidden = hasCached || hasRenderedDom;
+
+  try {
+    const mod = await ensurePage(pageId);
+    if (!mod || mySeq !== appState.loadSeq || pageId !== appState.page) return;
+    const data = await mod.load(makeCtx(), { manual });
+    if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
+    appState.pageData[pageId] = data;
+    if (pageId === 'overview' && data && data.overview) {
+      appState.overviewSnap = data.overview;
+    } else if (pageId === 'overview' && data && data.service) {
+      appState.overviewSnap = data;
+    }
+    if (pageId === 'users' && data && Array.isArray(data.users)) {
+      appState.usersSnap = data.users;
+    }
+    appState.staleError = '';
+    if (loader) loader.hidden = true;
+    renderShell();
+    renderActivePage();
+    schedulePagePrefetch();
+  } catch (err) {
+    if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
+    if (loader) loader.hidden = true;
+    if (hasCached) {
+      appState.staleError = err.message;
+      renderDriftAndStale();
+    } else if (host) {
+      host.innerHTML = '';
+      host.append(U.al('danger', err.message, '', {
+        card: true,
+        btns: [U.btn(t('ui_btn_retry'), 'primary', () => loadCurrentPage(true), { icon: 'arrow-rotate-right' })],
+      }));
+    }
+  } finally {
+    if (loader && mySeq === appState.loadSeq) loader.hidden = true;
+  }
+}
+
+function scheduleNextPoll() {
+  clearTimeout(appState.pollTimer);
+  const mod = LOADED_PAGES[appState.page];
+  const interval = mod && typeof mod.getInterval === 'function'
+    ? mod.getInterval()
+    : (mod && mod.interval ? mod.interval : 0);
+  if (!interval) return;
+  appState.pollTimer = setTimeout(async () => {
+    if (!document.hidden && !hasOpenModal() && !api.isBusy() && !hasEditingFocus()) {
+      await loadCurrentPage(false);
+    }
+    scheduleNextPoll();
+  }, interval);
+}
+
+function syncRouteFromHash() {
+  const { id, params } = parseLocationHash();
+  const changed = id !== appState.page;
+  appState.page = id;
+  appState.params = params;
+  document.querySelectorAll('section[data-page]').forEach((sec) => {
+    sec.hidden = sec.dataset.page !== id;
+  });
+  if (changed) {
+    closeMoreSheet();
+    closeAllLayers();
+    const main = document.getElementById('main');
+    if (main) main.scrollTop = 0;
+  }
+  renderShell();
+  if (appState.pageData[id]) renderActivePage();
+  loadCurrentPage(true).then(() => scheduleNextPoll());
+}
+
+function buildCommandItems() {
+  const grpSec = t('ui_cmd_grp_sections');
+  const grpAct = t('ui_cmd_grp_actions');
+  const grpUsr = t('ui_cmd_grp_users');
+  const dark = getResolvedTheme() === 'dark';
+
+  const items = NAV_ITEMS.map((n) => ({
+    group: grpSec,
+    icon: n.icon,
+    label: n.label(),
+    keys: n.id,
+    go: () => navigate(n.id),
+  }));
+
+  items.push(
+    { group: grpSec, icon: 'key', label: t('ui_set_tab_access'), keys: 'access password tunnel ssh 2fa login', go: () => navigate('settings', { tab: 'access' }) },
+    { group: grpSec, icon: 'arrow-down-to-line', label: t('ui_set_tab_updates'), keys: 'update github version branch pat token upgrade', go: () => navigate('settings', { tab: 'updates' }) },
+    { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'backup restore archive', go: () => navigate('settings', { tab: 'backups' }) },
+    { group: grpSec, icon: 'palette', label: t('ui_lk_title'), keys: 'theme dark light accent appearance', go: () => openAppearanceDrawer() },
+    { group: grpAct, icon: 'plus', label: t('ui_usr_btn_add'), keys: 'add create user dns', go: () => navigate('users', { action: 'add' }) },
+    { group: grpAct, icon: 'arrow-rotate-right', label: t('ui_flt_btn_sync_now'), keys: 'sync update filter blocklist adguard', go: () => navigate('filters', { action: 'sync' }) },
+    { group: grpAct, icon: 'magnifier', label: t('ui_flt_test_title'), keys: 'test check domain filter', go: () => navigate('filters', { action: 'test' }) },
+    { group: grpAct, icon: 'clock', label: t('ui_ups_btn_measure'), keys: 'benchmark latency rtt upstream', go: () => navigate('upstreams') },
+    { group: grpAct, icon: 'stethoscope', label: t('ui_chk_quick'), keys: 'selftest check diagnostic', go: () => navigate('logs') },
+    { group: grpAct, icon: dark ? 'sun' : 'moon', label: dark ? t('ui_lk_light') : t('ui_lk_dark'), keys: 'theme dark light', go: () => setLook({ theme: dark ? 'light' : 'dark' }) },
+    { group: grpAct, icon: 'globe', label: getLang() === 'ru' ? 'Switch to English' : 'Переключить на русский', keys: 'lang language ru en', go: () => setLang(getLang() === 'ru' ? 'en' : 'ru') },
+  );
+
+  (appState.usersSnap || []).forEach((u) => {
+    items.push({
+      group: grpUsr,
+      icon: 'person',
+      label: u.name,
+      hint: u.slug ? `/dns/… (${u.slug})` : '',
+      keys: `${u.name} ${u.slug || ''} ${u.note || ''}`,
+      go: () => navigate('users', { user: u.id }),
+    });
+  });
+
+  return items;
+}
+
+// ── Bootstrap ───────────────────────────────────────────────────────────
+async function start() {
+  applyLookToDom();
+  await initI18n();
+
+  const loaderText = document.getElementById('pageLoaderText');
+  if (loaderText) loaderText.textContent = t('ui_loading');
+
+  onLangChange(() => {
+    const lt = document.getElementById('pageLoaderText');
+    if (lt) lt.textContent = t('ui_loading');
+    const curData = appState.pageData[appState.page];
+    appState.pageData = curData ? { [appState.page]: curData } : {};
+    if (LOADED_PAGES.overview && typeof LOADED_PAGES.overview.invalidateCache === 'function') {
+      LOADED_PAGES.overview.invalidateCache();
+    }
+    renderShell();
+    renderActivePage();
+    if (appState.page !== 'overview') {
+      refreshOverviewSnap().then(() => renderShell());
+    }
+    loadCurrentPage(true).then(() => scheduleNextPoll());
+  });
+
+  onLookChange(() => {
+    renderShell();
+    renderActivePage();
+  });
+
+  let resizeTimer = null;
+  const layoutTier = () => (window.innerWidth <= 1024 ? 1 : (window.innerWidth <= 1260 ? 2 : 3));
+  let lastTier = layoutTier();
+  window.addEventListener('resize', () => {
+    applyLookToDom();
+    renderShell();
+    const nowTier = layoutTier();
+    if (nowTier !== lastTier) {
+      lastTier = nowTier;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => renderActivePage(), 80);
+    }
+  });
+
+  window.addEventListener('hashchange', syncRouteFromHash);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !hasOpenModal() && !api.isBusy()) {
+      loadCurrentPage(false);
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+      ev.preventDefault();
+      openCommandPalette(buildCommandItems);
+      return;
+    }
+    if (ev.key === 'Escape') {
+      if (appState.moreOpen) {
+        closeMoreSheet();
+        renderMobileTabs(getNavMode());
+        return;
+      }
+      closeTopLayer();
+    }
+  });
+
+  // Load auth methods & server appearance in background without blocking initial route render.
+  // Skip duplicate /api/overview fetch when initial route is already #overview.
+  api.getQuiet('/auth/methods').then((res) => {
+    if (res && res.data) {
+      appState.authMethods = res.data;
+      renderShell();
+    }
+  });
+  loadServerAppearance();
+  setTimeout(() => { refreshUpdateBadge(); }, 1200);
+  const initialRoute = parseLocationHash();
+  if (initialRoute.id !== 'overview') {
+    refreshOverviewSnap().then(() => renderShell());
+  }
+
+  syncRouteFromHash();
+}
+
+start();

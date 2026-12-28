@@ -27,11 +27,17 @@ source "${SCRIPT_DIR}/lib/i18n.sh"
 source "${SCRIPT_DIR}/lib/domain.sh"
 source "${SCRIPT_DIR}/lib/certs.sh"
 source "${SCRIPT_DIR}/lib/certs_issue.sh"
+if [ -r "${SCRIPT_DIR}/lib/ipcert.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/ipcert.sh"
+fi
 source "${SCRIPT_DIR}/lib/providers.sh"
 source "${SCRIPT_DIR}/lib/bench.sh"
 source "${SCRIPT_DIR}/lib/engine.sh"
 source "${SCRIPT_DIR}/lib/logs.sh"
 source "${SCRIPT_DIR}/lib/stats.sh"
+source "${SCRIPT_DIR}/lib/filters.sh"
+source "${SCRIPT_DIR}/lib/users.sh"
 source "${SCRIPT_DIR}/lib/qr.sh"
 source "${SCRIPT_DIR}/lib/selftest.sh"
 source "${SCRIPT_DIR}/lib/backup.sh"
@@ -87,7 +93,7 @@ init_language() {
 # Выравниваем ВРУЧНУЮ, а не через printf '%-12s': bash считает в printf
 # БАЙТЫ, а не символы, поэтому кириллическая подпись (2 байта на букву)
 # разъезжается ровно на свою длину.
-_dash_pad() { pad_label "$1" "${2:-${GODNS_LBL_W:-12}}"; }
+_dash_pad() { pad_label "$1" "${2:-${GODNS_LBL_W:-14}}"; }
 
 _dash_row() {   # _dash_row <подпись С двоеточием> <значение с цветом>
     printf '  %s %b\n' "$(_dash_pad "$1")" "$2"
@@ -106,7 +112,8 @@ show_dashboard() {
     echo -e "  ${MAGENTA}$(t banner_subtitle)${NC}"
     echo -e "  ${MAGENTA}$(printf '*%.0s' $(seq 1 $w))${NC}"
 
-    local running="no" state_txt domain doh_port dot_port policy ups days secret
+    local running="no" state_txt domain cert_mode="" cert_host="" host_disp="" dot_host_disp="" doh_port dot_port policy ups days secret
+    local raw_bip="" raw_bip6="" bip="" bip6="" bip_txt="" u_tot="0" u_act="0" f_en="no" f_cnt="0" free_443_ip=""
     engine_is_running && running="yes"
     if [ "$running" = "yes" ]; then
         state_txt="${GREEN}● $(t state_running)${NC}"
@@ -122,8 +129,53 @@ show_dashboard() {
         _dash_row "" "${YELLOW}⚠ $(t dash_drift)${NC}"
     fi
 
+    raw_bip=$(config_get bind_ip "") || raw_bip=""
+    raw_bip6=$(config_get bind_ip6 "") || raw_bip6=""
+    bip=$(godns_bind_ip) || bip=""
+    bip6=$(godns_bind_ip6) || bip6=""
+    case "$bip" in none|NONE|off|OFF) bip="" ; raw_bip="none" ;; esac
+    case "$bip6" in none|NONE|off|OFF) bip6="" ; raw_bip6="none" ;; all|ALL|'*'|'::') bip6="" ;; esac
+    if [ "$raw_bip" = "none" ]; then
+        bip_txt="${WHITE}$(tf dash_bind_v6_only "${bip6:-::}")${NC}"
+    elif [ -n "$bip" ] && [ -n "$bip6" ]; then
+        bip_txt="${WHITE}${bip}${NC} ${DIM}+ ${bip6}${NC}"
+    elif [ -n "$bip" ]; then
+        bip_txt="${WHITE}${bip}${NC}"
+    elif [ -n "$bip6" ]; then
+        bip_txt="${WHITE}${bip6}${NC}"
+    elif [ "$raw_bip6" = "none" ]; then
+        bip_txt="${DIM}$(t dash_bind_v4_only)${NC}"
+    else
+        bip_txt="${DIM}$(t dash_bind_all)${NC}"
+    fi
+    if [ "$raw_bip" = "none" ] || [ "$raw_bip6" = "none" ] || [ -n "$bip" ] || [ -n "$bip6" ] || godns_state_present; then
+        _dash_row "$(t dash_bind_ip):" "$bip_txt"
+    fi
+
     domain=$(config_get domain "") || domain=""
-    if [ -n "$domain" ]; then
+    cert_mode=$(config_get cert_mode "") || cert_mode=""
+    cert_host=$(config_get cert_host "") || cert_host=""
+    host_disp="$domain"
+    if [ "$cert_mode" = "ip" ] || { [ -z "$domain" ] && [ -n "$cert_host" ]; }; then
+        host_disp="${cert_host:-$(godns_public_ip 2>/dev/null || true)}"
+        _dash_row "$(t dash_ip_cert):" "${WHITE}${host_disp:-—}${NC} ${DIM}(IP-cert)${NC}"
+        days=$(certs_days_left "$(config_get cert_path "")" 2>/dev/null) || days="?"
+        local cert_iso="" cert_when="" days_txt=""
+        cert_iso=$(certs_expiry_iso "$(config_get cert_path "")" 2>/dev/null) || cert_iso=""
+        cert_when=$(domain_date_human "$cert_iso")
+        case "$days" in
+            ''|\?)      days_txt="${DIM}$(tf dash_cert_days "?")${NC}" ;;
+            -*|0)        days_txt="${RED}${BOLD}$(tf dash_cert_gone "${cert_when:-?}")${NC}" ;;
+            *)
+                if [ "$days" -le 2 ] 2>/dev/null; then
+                    days_txt="${YELLOW}$(tf dash_cert_soon2 "${cert_when:-?}" "$days")${NC}"
+                else
+                    days_txt="${DIM}$(tf dash_cert_until "${cert_when:-?}" "$days")${NC}"
+                fi
+                ;;
+        esac
+        _dash_row "$(t dash_cert):" "$days_txt"
+    elif [ -n "$domain" ]; then
         # Две РАЗНЫЕ даты, и раньше они стояли одной строкой: рядом с
         # именем домена печаталось «осталось дней: 89», а считало это
         # сертификат. Читалось как срок домена. Сроки не связаны между
@@ -176,7 +228,12 @@ show_dashboard() {
     doh_port=$(config_get doh_port "") || doh_port=""
     dot_port=$(config_get dot_port "") || dot_port=""
     secret=$(config_get doh_path "") || secret=""
-    if [ -n "$doh_port" ] && [ -n "$domain" ]; then
+    if [ -n "$doh_port" ] && [ -n "$host_disp" ]; then
+        dot_host_disp="$host_disp"
+        case "$dot_host_disp" in
+            \[*\]) ;;
+            *:*)   dot_host_disp="[${dot_host_disp}]" ;;
+        esac
         _dash_row "$(t dash_doh):" "${WHITE}$(godns_doh_url)${NC}"
         # ГРАБЛИ: эта проверка тут уже была и ПРОПАЛА при переписывании
         # блока под строки статистики. Оператор, выключивший DoT, снова
@@ -184,7 +241,7 @@ show_dashboard() {
         # выдать. Регресс закрыт проверкой в test_structure.sh: ни один
         # экран не имеет права печатать адрес DoT без этого условия.
         if [ "$(config_get dot_enabled no)" = "yes" ]; then
-            _dash_row "$(t dash_dot):" "${WHITE}${domain}:${dot_port:-853}${NC}"
+            _dash_row "$(t dash_dot):" "${WHITE}${dot_host_disp}:${dot_port:-853}${NC}"
         else
             _dash_row "$(t dash_dot):" "${RED}$(t dash_dot_off)${NC}"
         fi
@@ -208,6 +265,28 @@ show_dashboard() {
             ups_show="${ups_show%,*},…"
         fi
         _dash_row "$(t dash_upstreams):" "${WHITE}${n}${NC} ${DIM}(${ups_show})${NC}"
+    fi
+
+    u_tot=$(users_count 2>/dev/null) || u_tot="0"
+    case "$u_tot" in ''|*[!0-9]*) u_tot="0" ;; esac
+    if [ "$u_tot" -gt 0 ]; then
+        u_act=$(users_active_count 2>/dev/null) || u_act="0"
+        case "$u_act" in ''|*[!0-9]*) u_act="0" ;; esac
+        _dash_row "$(t dash_users):" "${WHITE}$(tf dash_users_fmt "$u_act" "$u_tot")${NC}"
+    fi
+
+    f_en=$(config_get filters_enabled "no") || f_en="no"
+    if [ "$f_en" = "yes" ]; then
+        f_cnt=$(json_get "${GODNS_FILTERS_VAR:-${GODNS_STATS_DIR:-/var/lib/godns}/filters}/meta.json" "total_effective" "0" 2>/dev/null) || f_cnt="0"
+        _dash_row "$(t dash_filters):" "${GREEN}$(tf dash_filters_on "$(fmt_thousands "${f_cnt:-0}")")${NC}"
+    elif [ -n "$doh_port" ]; then
+        _dash_row "$(t dash_filters):" "${DIM}$(t dash_filters_off)${NC}"
+    fi
+    if declare -F godns_multi_ip_free_443 >/dev/null 2>&1; then
+        free_443_ip=$(godns_multi_ip_free_443 2>/dev/null) || free_443_ip=""
+    fi
+    if [ -n "$free_443_ip" ]; then
+        echo -e "  ${CYAN}★ $(tf multi_ip_443_tip "$free_443_ip")${NC}"
     fi
     print_rule
 }
@@ -236,33 +315,543 @@ _wiz_header() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════
-# ШАГ 1 — СЕРТИФИКАТ
+# STEP 1 — BIND IP SELECTION & NEIGHBOUR MAP
+# ═══════════════════════════════════════════════════════════════════════
+wizard_bind_ip() {
+    local tsv="" line="" rest="" kind="" cid="" cname="" cact="" cdom="" csum=""
+    local ip="" fam="" is_prim="" v443="" o443="" o853="" o80="" recp=""
+    local all_v443="free" all_o443="-" all_o853="-" all_o80="-" all_recp="443"
+    local raw_cur_bip="" raw_cur_bip6="" cur_bip="" cur_bip6="" prev_bip="" prev_bip6="" new_bip="" new_bip6=""
+    local comp_count=0 cdot="" cstate="" cextra="" idx=0 total_choices=0 all_idx=0
+    local def_idx=0 first_free_pub_idx=0 first_free_idx=0 prim_idx=0 k=0 badge="" cur_tag=""
+    local p443_txt="" p853_txt="" p80_txt="" rec_line="" choice="" srv_fb=""
+    local cur_doh="" conflict_who="" only_v6="" v6_chk_port="443" v6_busy_who="" v6_def="n"
+    local sel_v443="" sel_o443="" sel_recp="" sel_target_ip="" alt_port="" can_use_443="no"
+    local cur_cmode="" cur_chost="" target_ip="" busy_owner=""
+    local ip_col_w=18 sub_pad="" _sw=0
+    local -a ip_choices=() ip_fams=() ip_prim=() ip_v443=() ip_o443=() ip_o853=() ip_o80=() ip_rec=()
+    local -a v6_pool=()
+
+    _wiz_header wiz_ip_title wiz_ip_title_solo
+
+    raw_cur_bip=$(config_get bind_ip "") || raw_cur_bip=""
+    raw_cur_bip6=$(config_get bind_ip6 "") || raw_cur_bip6=""
+    cur_bip=$(godns_bind_ip) || cur_bip=""
+    cur_bip6=$(godns_bind_ip6) || cur_bip6=""
+    case "$cur_bip" in none|NONE|off|OFF) cur_bip="" ; raw_cur_bip="none" ;; esac
+    case "$cur_bip6" in none|NONE|off|OFF) cur_bip6="" ; raw_cur_bip6="none" ;; all|ALL|'*'|'::') cur_bip6="" ;; esac
+    cur_doh=$(config_get doh_port "") || cur_doh=""
+    tsv=$(godns_ip_map_tsv 2>/dev/null) || tsv=""
+
+    echo -e "  ${WHITE}${BOLD}$(t ipmap_comp_hdr)${NC}"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        kind="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        case "$kind" in
+            C)
+                cid="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                cname="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                cact="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                cdom="${rest%%$'\t'*}"; csum="${rest#*$'\t'}"
+                csum="${csum%%$'\t'*}"
+                comp_count=$((comp_count + 1))
+                if [ "$cact" = "yes" ]; then
+                    cdot="${GREEN}●${NC}"
+                    cstate="$(t ipmap_comp_active)"
+                else
+                    cdot="${YELLOW}○${NC}"
+                    cstate="$(t ipmap_comp_inactive)"
+                fi
+                cextra=""
+                if [ -n "$cdom" ] && [ "$cdom" != "-" ]; then
+                    cextra="${cextra} · ${WHITE}${cdom}${NC}"
+                fi
+                if [ -n "$csum" ] && [ "$csum" != "-" ]; then
+                    cextra="${cextra} · ${DIM}${csum}${NC}"
+                fi
+                echo -e "    ${cdot} $(pad_label "$cname" 18) ${DIM}${cstate}${NC}${cextra}"
+                ;;
+            I)
+                ip="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                fam="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                is_prim="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                v443="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                o443="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                o853="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                o80="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                recp="${rest%%$'\t'*}"
+                if [ "$fam" = "6" ]; then
+                    v6_pool+=("$ip")
+                fi
+                ip_choices+=("$ip")
+                ip_fams+=("$fam")
+                ip_prim+=("$is_prim")
+                ip_v443+=("$v443")
+                ip_o443+=("$o443")
+                ip_o853+=("$o853")
+                ip_o80+=("$o80")
+                ip_rec+=("$recp")
+                ;;
+            A)
+                rest="${rest#*$'\t'}"
+                rest="${rest#*$'\t'}"
+                rest="${rest#*$'\t'}"
+                all_v443="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                all_o443="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                all_o853="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                all_o80="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                all_recp="${rest%%$'\t'*}"
+                ;;
+        esac
+    done <<< "$tsv"
+
+    if [ "$comp_count" -eq 0 ]; then
+        echo -e "    ${DIM}$(t ipmap_comp_none)${NC}"
+    fi
+
+    # Fallback if host IP discovery returned nothing in a minimal container.
+    if [ "${#ip_choices[@]}" -eq 0 ]; then
+        srv_fb=$(get_server_ip 2>/dev/null) || srv_fb=""
+        if [ -n "$srv_fb" ] && valid_ip4 "$srv_fb"; then
+            ip_choices+=("$srv_fb")
+            ip_fams+=("4")
+            ip_prim+=("yes")
+            ip_v443+=("$all_v443")
+            ip_o443+=("$all_o443")
+            ip_o853+=("$all_o853")
+            ip_o80+=("$all_o80")
+            ip_rec+=("$all_recp")
+        fi
+    fi
+
+    echo ""
+    echo -e "  ${WHITE}${BOLD}$(t ipmap_ips_hdr)${NC}"
+
+    for ((k = 0; k < ${#ip_choices[@]}; k++)); do
+        _sw=$(str_width "${ip_choices[$k]}")
+        if [ "$_sw" -gt "$ip_col_w" ]; then ip_col_w="$_sw"; fi
+    done
+    if [ "$ip_col_w" -gt 26 ]; then ip_col_w=26; fi
+    sub_pad=$(printf '%*s' "$((ip_col_w + 8))" "")
+
+    for ((k = 0; k < ${#ip_choices[@]}; k++)); do
+        idx=$((k + 1))
+        ip="${ip_choices[$k]}"
+        v443="${ip_v443[$k]}"
+        o443="${ip_o443[$k]}"
+        o853="${ip_o853[$k]}"
+        o80="${ip_o80[$k]}"
+        recp="${ip_rec[$k]}"
+
+        if { [ "$v443" = "free" ] || [ "$v443" = "ours" ]; } && [ "${ip_fams[$k]}" = "4" ]; then
+            if [ "$first_free_idx" -eq 0 ]; then
+                first_free_idx="$idx"
+            fi
+            if [ "$first_free_pub_idx" -eq 0 ] && ! godns_ip_is_private "$ip"; then
+                first_free_pub_idx="$idx"
+            fi
+        fi
+        if [ "$prim_idx" -eq 0 ] && [ "${ip_prim[$k]}" = "yes" ]; then
+            prim_idx="$idx"
+        fi
+        if [ -n "$cur_bip" ] && [ "$ip" = "$cur_bip" ]; then
+            def_idx="$idx"
+        elif { [ "$raw_cur_bip" = "none" ] || [ -z "$cur_bip" ]; } && [ -n "$cur_bip6" ] && [ "$ip" = "$cur_bip6" ]; then
+            def_idx="$idx"
+        fi
+
+        case "$v443" in
+            free)
+                badge="${GREEN}[$(t ipmap_badge_free)]${NC}"
+                rec_line="${GREEN}└ $(t ipmap_rec_free)${NC}"
+                ;;
+            ours)
+                badge="${CYAN}[$(t ipmap_badge_ours)]${NC}"
+                rec_line="${CYAN}└ $(t ipmap_rec_ours)${NC}"
+                ;;
+            wildcard_busy)
+                badge="${YELLOW}[$(t ipmap_badge_wild) — ${o443}]${NC}"
+                rec_line="${YELLOW}└ $(tf ipmap_rec_wild "$o443" "$recp")${NC}"
+                ;;
+            *)
+                badge="${YELLOW}[$(t ipmap_badge_busy) — ${o443}]${NC}"
+                rec_line="${DIM}└ $(tf ipmap_rec_coloc "$recp")${NC}"
+                ;;
+        esac
+
+        cur_tag=""
+        if [ -n "$cur_bip" ] && [ "$ip" = "$cur_bip" ]; then
+            cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
+        elif { [ "$raw_cur_bip" = "none" ] || [ -z "$cur_bip" ]; } && [ -n "$cur_bip6" ] && [ "$ip" = "$cur_bip6" ]; then
+            cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
+        fi
+
+        if [ "$o443" = "-" ] || [ "$v443" = "free" ]; then
+            p443_txt=":443 $(t ipmap_port_free)"
+        else
+            p443_txt=":443 ${o443}"
+        fi
+        if [ "$o853" = "-" ]; then p853_txt=":853 $(t ipmap_port_free)"; else p853_txt=":853 ${o853}"; fi
+        if [ "$o80" = "-" ];  then p80_txt=":80 $(t ipmap_port_free)";   else p80_txt=":80 ${o80}";   fi
+
+        echo -e "    ${CYAN}${idx})${NC} $(pad_label "$ip" "$ip_col_w" trunc) ${badge}${cur_tag}  ${DIM}${p443_txt} · ${p853_txt} · ${p80_txt}${NC}"
+        echo -e "${sub_pad}${rec_line}"
+    done
+
+    if [ "$first_free_pub_idx" -gt 0 ]; then
+        first_free_idx="$first_free_pub_idx"
+    fi
+
+    all_idx=$(( ${#ip_choices[@]} + 1 ))
+    total_choices="$all_idx"
+    cur_tag=""
+    if [ "$raw_cur_bip" != "none" ] && [ -z "$cur_bip" ] && [ -z "$cur_bip6" ] && godns_state_present; then
+        cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
+    fi
+    echo -e "    ${CYAN}${all_idx})${NC} $(t ipmap_all_label)${cur_tag}"
+    if [ "$all_v443" = "free" ] || [ "$all_v443" = "ours" ]; then
+        echo -e "${sub_pad}${GREEN}└ $(t ipmap_all_free)${NC}"
+    else
+        echo -e "${sub_pad}${DIM}└ $(tf ipmap_all_busy "$all_o443" "$all_recp")${NC}"
+    fi
+
+    if [ "$def_idx" -eq 0 ]; then
+        if godns_state_present && [ "$raw_cur_bip" != "none" ] && [ -z "$cur_bip" ] && [ -z "$cur_bip6" ]; then
+            def_idx="$all_idx"
+        elif [ "$first_free_idx" -gt 0 ]; then
+            def_idx="$first_free_idx"
+        elif [ "$prim_idx" -gt 0 ]; then
+            def_idx="$prim_idx"
+        else
+            def_idx="$all_idx"
+        fi
+    fi
+
+    echo ""
+    while true; do
+        echo -ne "  $(tf ipmap_pick_prompt "$def_idx") " >&2
+        godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+        choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+        [ -z "$choice" ] && choice="$def_idx"
+        if [ "$choice" = "0" ]; then
+            log_info "$(t startup_cancelled)"
+            return 1
+        fi
+        case "$choice" in
+            *[!0-9]*) log_warning "$(t invalid_choice)"; continue ;;
+        esac
+        if [ "$choice" -lt 1 ] || [ "$choice" -gt "$total_choices" ]; then
+            log_warning "$(t invalid_choice)"
+            continue
+        fi
+        break
+    done
+
+    if [ "$choice" -eq "$all_idx" ]; then
+        sel_v443="$all_v443"
+        sel_o443="$all_o443"
+        sel_recp="$all_recp"
+        sel_target_ip=""
+        new_bip=""
+        new_bip6=""
+        if [ "${#v6_pool[@]}" -gt 0 ]; then
+            v6_chk_port="${cur_doh:-443}"
+            v6_busy_who=""
+            if port_in_use_on_ip "$v6_chk_port" "::"; then
+                v6_busy_who=$(port_owner_on_ip "$v6_chk_port" "::") || v6_busy_who=""
+                if _port_is_ours "$v6_busy_who"; then
+                    v6_busy_who=""
+                elif [ -z "$v6_busy_who" ]; then
+                    v6_busy_who="busy"
+                fi
+            fi
+            v6_def="y"
+            if [ "$raw_cur_bip6" = "none" ]; then
+                v6_def="n"
+            fi
+            if [ -n "$v6_busy_who" ]; then
+                log_warning "$(tf ipmap_v6_busy_warn "::" "$v6_chk_port" "$v6_busy_who")"
+                v6_def="n"
+            fi
+            if confirm "$(tf ipmap_v6_pair_ask "::")" "$v6_def"; then
+                new_bip6=""
+            else
+                new_bip6="none"
+            fi
+        fi
+    else
+        k=$((choice - 1))
+        sel_v443="${ip_v443[$k]}"
+        sel_o443="${ip_o443[$k]}"
+        sel_recp="${ip_rec[$k]}"
+        sel_target_ip="${ip_choices[$k]}"
+        if [ "${ip_fams[$k]}" = "6" ]; then
+            new_bip="none"
+            new_bip6="${ip_choices[$k]}"
+        else
+            new_bip="${ip_choices[$k]}"
+            new_bip6="none"
+            if [ "${#v6_pool[@]}" -gt 0 ]; then
+                if [ -n "$cur_bip6" ] && valid_ip6 "$cur_bip6"; then
+                    only_v6="$cur_bip6"
+                    v6_def="y"
+                else
+                    only_v6="${v6_pool[0]}"
+                    v6_def="n"
+                fi
+                v6_chk_port="${cur_doh:-443}"
+                v6_busy_who=""
+                if port_in_use_on_ip "$v6_chk_port" "$only_v6"; then
+                    v6_busy_who=$(port_owner_on_ip "$v6_chk_port" "$only_v6") || v6_busy_who=""
+                    if _port_is_ours "$v6_busy_who"; then
+                        v6_busy_who=""
+                    elif [ -z "$v6_busy_who" ]; then
+                        v6_busy_who="busy"
+                    fi
+                fi
+                if [ -n "$v6_busy_who" ]; then
+                    log_warning "$(tf ipmap_v6_busy_warn "$only_v6" "$v6_chk_port" "$v6_busy_who")"
+                    v6_def="n"
+                fi
+                if confirm "$(tf ipmap_v6_pair_ask "$only_v6")" "$v6_def"; then
+                    new_bip6="$only_v6"
+                fi
+            fi
+        fi
+    fi
+
+    prev_bip="${raw_cur_bip:-$cur_bip}"
+    prev_bip6="${raw_cur_bip6:-$cur_bip6}"
+    if [ "$prev_bip" != "$new_bip" ]; then
+        config_set bind_ip_prev "${prev_bip:-all}" || return 1
+    fi
+    if [ "$prev_bip6" != "$new_bip6" ]; then
+        config_set bind_ip6_prev "${prev_bip6:-all}" || return 1
+    fi
+    config_set bind_ip "$new_bip" || return 1
+    config_set bind_ip6 "$new_bip6" || return 1
+
+    if [ "$new_bip" = "none" ]; then
+        log_success "$(tf ipmap_saved_v6_only "$new_bip6")"
+    elif [ -n "$new_bip" ] && [ -n "$new_bip6" ] && [ "$new_bip6" != "none" ]; then
+        log_success "$(tf ipmap_saved_ip "${new_bip} + ${new_bip6}")"
+    elif [ -n "$new_bip" ]; then
+        log_success "$(tf ipmap_saved_ip "$new_bip")"
+    elif [ "$new_bip6" = "none" ]; then
+        log_success "$(t ipmap_saved_v4_only)"
+    else
+        log_success "$(t ipmap_saved_all)"
+    fi
+
+    # Standalone reconfigure UX: offer switching DoH port to :443 on free
+    # dedicated IP, or off :443 when moving onto a busy IP / 0.0.0.0, and
+    # offer re-issuing IP cert when cert_mode=ip moves to another concrete IP.
+    if [ "$GODNS_IN_WIZARD" != "yes" ]; then
+        if [ -n "$cur_doh" ] && [ "$cur_doh" != "443" ] && [ -n "$sel_target_ip" ]; then
+            can_use_443="no"
+            if [ "$sel_v443" = "free" ] || [ "$sel_v443" = "ours" ]; then
+                can_use_443="yes"
+                if [ "$new_bip" != "none" ] && valid_ip6 "$new_bip6" && port_in_use_on_ip 443 "$new_bip6"; then
+                    busy_owner=$(port_owner_on_ip 443 "$new_bip6") || busy_owner=""
+                    if ! _port_is_ours "$busy_owner"; then
+                        can_use_443="no"
+                    fi
+                fi
+            fi
+            if [ "$can_use_443" = "yes" ]; then
+                echo ""
+                log_info "$(tf ipmap_443_free_upgrade_hint "$sel_target_ip" "$cur_doh")"
+                if confirm "$(t ipmap_443_free_upgrade_ask)" y; then
+                    config_set doh_port "443" || return 1
+                    cur_doh="443"
+                    log_success "$(t ipmap_443_upgraded)"
+                fi
+            fi
+        elif [ "$cur_doh" = "443" ]; then
+            busy_owner=""
+            if [ "$sel_v443" != "free" ] && [ "$sel_v443" != "ours" ] && [ -n "$sel_o443" ] && [ "$sel_o443" != "-" ] && ! _port_is_ours "$sel_o443"; then
+                busy_owner="$sel_o443"
+            fi
+            if [ -z "$busy_owner" ] && [ "$new_bip" != "none" ] && port_in_use_on_ip 443 "${new_bip:-0.0.0.0}"; then
+                busy_owner=$(port_owner_on_ip 443 "${new_bip:-0.0.0.0}") || busy_owner=""
+                if _port_is_ours "$busy_owner"; then
+                    busy_owner=""
+                elif [ -z "$busy_owner" ]; then
+                    busy_owner="busy"
+                fi
+            fi
+            if [ -z "$busy_owner" ] && valid_ip6 "$new_bip6" && port_in_use_on_ip 443 "$new_bip6"; then
+                busy_owner=$(port_owner_on_ip 443 "$new_bip6") || busy_owner=""
+                if _port_is_ours "$busy_owner"; then
+                    busy_owner=""
+                elif [ -z "$busy_owner" ]; then
+                    busy_owner="busy"
+                fi
+            fi
+            if [ -n "$busy_owner" ]; then
+                alt_port="$sel_recp"
+                if [ -z "$alt_port" ] || [ "$alt_port" = "443" ] || ! valid_port "$alt_port"; then
+                    alt_port=$(first_free_port_on_ip "${new_bip:-0.0.0.0}" 4443 8453 8443 9443 2>/dev/null) || alt_port="4443"
+                fi
+                echo ""
+                log_warning "$(tf ipmap_443_busy_downgrade_warn "$busy_owner" "$alt_port")"
+                if confirm "$(tf ipmap_443_busy_downgrade_ask "$alt_port")" y; then
+                    config_set doh_port "$alt_port" || return 1
+                    cur_doh="$alt_port"
+                    log_success "$(tf ipmap_443_downgraded "$alt_port")"
+                fi
+            fi
+        fi
+
+        cur_cmode=$(config_get cert_mode "") || cur_cmode=""
+        cur_chost=$(config_get cert_host "") || cur_chost=""
+        target_ip=""
+        if [ -n "$new_bip" ] && [ "$new_bip" != "none" ]; then
+            target_ip="$new_bip"
+        elif valid_ip6 "$new_bip6"; then
+            target_ip="$new_bip6"
+        fi
+        if [ "$cur_cmode" = "ip" ] && [ -n "$target_ip" ] && [ "$target_ip" != "$cur_chost" ]; then
+            echo ""
+            log_warning "$(tf ipmap_ipcert_changed_warn "${cur_chost:-—}" "$target_ip")"
+            if confirm "$(tf ipmap_ipcert_reissue_ask "$target_ip")" y; then
+                _wizard_issue_ip_cert "$target_ip" || true
+            fi
+        fi
+    fi
+
+    if [ -n "$cur_doh" ]; then
+        if [ "$new_bip" != "none" ] && port_in_use_on_ip "$cur_doh" "${new_bip:-0.0.0.0}"; then
+            conflict_who=$(port_owner_on_ip "$cur_doh" "${new_bip:-0.0.0.0}") || conflict_who=""
+            if ! _port_is_ours "$conflict_who"; then
+                log_warning "$(tf ipmap_port_conflict_warn "$cur_doh" "${conflict_who:-?}")"
+            fi
+        fi
+        if valid_ip6 "$new_bip6" && port_in_use_on_ip "$cur_doh" "$new_bip6"; then
+            conflict_who=$(port_owner_on_ip "$cur_doh" "$new_bip6") || conflict_who=""
+            if ! _port_is_ours "$conflict_who"; then
+                log_warning "$(tf ipmap_port_conflict_warn "$cur_doh" "${conflict_who:-?}")"
+            fi
+        fi
+    fi
+    return 0
+}
+
+# Resolve target IP for Let's Encrypt shortlived IP cert: configured bind_ip
+# (or concrete bind_ip6) first, then primary public server IP.
+_wizard_resolve_ipcert_target() {
+    local bip="" bip6="" pub=""
+    bip=$(godns_bind_ip 2>/dev/null) || bip=""
+    case "$bip" in none|NONE|off|OFF|all|ALL|'*') bip="" ;; esac
+    if [ -n "$bip" ] && valid_ip "$bip"; then
+        printf '%s' "$bip"
+        return 0
+    fi
+    bip6=$(godns_bind_ip6 2>/dev/null) || bip6=""
+    case "$bip6" in none|NONE|off|OFF|all|ALL|'*'|'::') bip6="" ;; esac
+    if [ -n "$bip6" ] && valid_ip6 "$bip6"; then
+        printf '%s' "$bip6"
+        return 0
+    fi
+    pub=$(godns_public_ip 2>/dev/null) || pub=""
+    if [ -n "$pub" ] && valid_ip "$pub"; then
+        printf '%s' "$pub"
+        return 0
+    fi
+    pub=$(get_server_ip 2>/dev/null) || pub=""
+    printf '%s' "$pub"
+    return 0
+}
+
+_wizard_issue_ip_cert() {
+    local target_ip="${1:-}" out="" rc=0 parsed="" ok_flag="" chosen_ip="" cert_p="" key_p="" err_txt=""
+    if [ -z "$target_ip" ]; then
+        target_ip=$(_wizard_resolve_ipcert_target) || target_ip=""
+    fi
+    if [ -z "$target_ip" ]; then
+        log_error "$(t certs_ip_no_ip)"
+        return 1
+    fi
+    if ! declare -F ipcert_issue >/dev/null 2>&1; then
+        log_error "$(t ipcert_unavailable)"
+        return 1
+    fi
+    log_info "$(tf certs_ip_issuing "$target_ip")"
+    out=$(ipcert_issue --ip "$target_ip" --json 2>/dev/null) || rc=$?
+    parsed=$(printf '%s' "$out" | python3 -c '
+import json, sys
+raw = sys.stdin.read().strip()
+doc = {}
+for line in reversed(raw.splitlines()):
+    s = line.strip()
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            cand = json.loads(s)
+            if isinstance(cand, dict):
+                doc = cand
+                break
+        except Exception:
+            pass
+ok = "yes" if doc.get("ok") else "no"
+cd = doc.get("cert") if isinstance(doc.get("cert"), dict) else {}
+ip = str(cd.get("ip") or doc.get("ip") or "").replace("\t", " ")
+fc = str(cd.get("fullchain") or doc.get("fullchain") or "").replace("\t", " ")
+pk = str(cd.get("privkey") or doc.get("privkey") or "").replace("\t", " ")
+txt = str(doc.get("text") or doc.get("reason") or "").replace("\t", " ").replace("\n", " ")
+print("%s\t%s\t%s\t%s\t%s" % (ok, ip, fc, pk, txt))
+' 2>/dev/null) || parsed=$'no\t\t\t\t'
+    IFS=$'\t' read -r ok_flag chosen_ip cert_p key_p err_txt <<< "$parsed"
+    if [ "$rc" -ne 0 ] || [ "$ok_flag" != "yes" ]; then
+        log_error "$(tf certs_ip_issue_failed "${err_txt:-ACME error}")"
+        return 1
+    fi
+    [ -n "$chosen_ip" ] || chosen_ip="$target_ip"
+    [ -n "$cert_p" ] || cert_p="${GODNS_ETC}/tls/ip/current/fullchain.pem"
+    [ -n "$key_p" ] || key_p="${GODNS_ETC}/tls/ip/current/privkey.pem"
+
+    config_set cert_mode "ip" || return 1
+    config_set cert_host "$chosen_ip" || return 1
+    config_set domain "" || return 1
+    config_set cert_path "$cert_p" || return 1
+    config_set key_path "$key_p" || return 1
+    config_set cert_source "Let's Encrypt IP (shortlived)" || return 1
+    config_set cert_owned_by_godns "no" || return 1
+    log_success "$(tf certs_ip_issued "$chosen_ip")"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# ШАГ 2 — СЕРТИФИКАТ
 # ═══════════════════════════════════════════════════════════════════════
 wizard_cert() {
+    local total=0 issue_num=1 ipcert_num=2 target_ip="" choice="" idx=0 rec=""
+    local usable="" domain="" cert="" key="" src="" src_txt="" prev_domain="" prev_owned=""
     _wiz_header wiz_cert_title wiz_cert_title_solo
     # certs_discover сам объявляет и поиск, и «не найдено» — дублировать эти
     # строки здесь значило показывать оператору одно и то же дважды подряд.
     certs_discover || true
 
-    # Сертификата нет вообще — это штатный случай: goVLESS в Lite-режиме его
-    # не выпускает, а goTelegram в Lite не ставит ни nginx, ни certbot.
-    if [ "${#CERT_CANDIDATES[@]}" -eq 0 ]; then
+    total="${#CERT_CANDIDATES[@]}"
+    if [ "$total" -eq 0 ]; then
         log_dim "$(t certs_none_hint)"
         echo ""
-        if confirm "$(t certs_offer_issue)" y; then
-            certs_issue_interactive && return 0
-            return 1
-        fi
-        return 1
+    else
+        certs_render_menu
     fi
 
-    certs_render_menu
-    local total="${#CERT_CANDIDATES[@]}"
-    local issue_num=$((total + 1))
+    if declare -F _wizard_resolve_ipcert_target >/dev/null 2>&1; then
+        target_ip=$(_wizard_resolve_ipcert_target) || target_ip=""
+    fi
+    issue_num=$((total + 1))
+    ipcert_num=$((total + 2))
     echo -e "  ${CYAN}${issue_num})${NC} $(t certs_issue_new)"
+    if [ -n "$target_ip" ]; then
+        echo -e "  ${CYAN}${ipcert_num})${NC} $(tf certs_issue_ip_opt "$target_ip")"
+    else
+        echo -e "  ${CYAN}${ipcert_num})${NC} $(t certs_issue_ip_opt_plain)"
+    fi
     echo -e "  ${CYAN}0)${NC} $(t back)"
 
-    local choice="" idx rec
     while true; do
         echo ""
         echo -ne "  $(t certs_pick) " >&2
@@ -273,12 +862,16 @@ wizard_cert() {
             certs_issue_interactive && return 0
             return 1
         fi
+        if [ "$choice" -eq "$ipcert_num" ]; then
+            _wizard_issue_ip_cert "$target_ip" && return 0
+            return 1
+        fi
         idx=$((choice - 1))
         if [ "$idx" -lt 0 ] || [ "$idx" -ge "$total" ]; then
             log_warning "$(t invalid_choice)"; continue
         fi
         rec="${CERT_CANDIDATES[$idx]}"
-        local usable; usable=$(printf '%s' "$rec" | cut -f7)
+        usable=$(printf '%s' "$rec" | cut -f7)
         if [ "$usable" != "yes" ]; then
             log_warning "$(t certs_unusable_pick)"
             log_dim "$(printf '%s' "$rec" | cut -f8)"
@@ -287,7 +880,6 @@ wizard_cert() {
         break
     done
 
-    local domain cert key src
     domain=$(printf '%s' "$rec" | cut -f1)
     cert=$(printf '%s' "$rec" | cut -f2)
     key=$(printf '%s' "$rec" | cut -f3)
@@ -297,7 +889,6 @@ wizard_cert() {
     # уходил сырой `certs_src_letsencrypt|iwanttowatchyoutube.site`, и
     # оператор читал внутренний идентификатор вместо фразы — ровно тот
     # класс, ради которого написан check-str-usage.
-    local src_txt=""
     src_txt=$(_certs_render_label "$src") || src_txt="$src"
 
     # ГРАБЛИ вторые: признак «сертификат выпущен нами» сбрасывался ВСЕГДА,
@@ -306,14 +897,15 @@ wizard_cert() {
     # «certbot renew … # goDNS» только у своей линии. Потеряв признак,
     # удаление оставляло чужому виду свою строку в crontab навсегда.
     # Сбрасываем, только если выбрали ДРУГОЙ домен.
-    local prev_domain prev_owned
     prev_domain=$(config_get domain "") || prev_domain=""
     prev_owned=$(config_get cert_owned_by_godns "no") || prev_owned="no"
 
     config_set domain "$domain"
+    config_set cert_mode "domain"
+    config_set cert_host ""
     config_set cert_path "$cert"
     config_set key_path "$key"
-    config_set cert_source "$src"
+    config_set cert_source "$src_txt"
     if [ "$prev_owned" = "yes" ] && [ "$prev_domain" = "$domain" ]; then
         : # тот же наш сертификат — владение сохраняем
     else
@@ -917,63 +1509,69 @@ wizard_ports() {
     # Оператор заходил посмотреть, жал Enter дважды — и подписывался на
     # переезд резолвера на другой порт, отключая всех клиентов. Текущее
     # значение всегда важнее свободного.
-    local doh_default dot_default
+    local doh_default dot_default raw_bip="" bip="" bip6="" chk_target="" v6_443_busy="no" nb="" doh_port="" dot_port=""
+    local dot_now="n" dot_want="no" suggested="" path="" why="" prev_doh="" prev_dot=""
+    raw_bip=$(config_get bind_ip "") || raw_bip=""
+    bip=$(godns_bind_ip) || bip=""
+    bip6=$(godns_bind_ip6) || bip6=""
+    case "$bip" in none|NONE|off|OFF) bip=""; raw_bip="none" ;; esac
+    case "$bip6" in none|NONE|off|OFF|all|ALL|'*'|'::') bip6="" ;; esac
+    if valid_ip6 "$bip6" && port_in_use_on_ip 443 "$bip6" && ! _port_is_ours "$(port_owner_on_ip 443 "$bip6")"; then
+        v6_443_busy="yes"
+    fi
     doh_default=$(config_get doh_port "") || doh_default=""
     dot_default=$(config_get dot_port "") || dot_default=""
     if [ -z "$doh_default" ]; then
-        # 443 ПЕРВЫМ, если он свободен. У DoH нет своего порта намеренно
-        # (RFC 8484): на 443 он неотличим от обычного HTTPS, а на 8443 —
-        # выделяется, и вдобавок из гостевых и корпоративных сетей наружу
-        # часто выпускают только 80 и 443.
-        #
-        # Если 443 занят, значит рядом уже стоит сосед (goVLESS отдаёт его
-        # xray, goTelegram — SNI-диспетчеру nginx), и трогать его нельзя.
-        #
-        # Но «свободен» ≠ «останется свободным»: goTelegram занимает :443
-        # только после настройки прокси, а до того порт пуст. Мастер это
-        # видел и брал 443, обещая «DoH не отличить от HTTPS». Через день
-        # сосед настраивался — и либо не поднимался, либо сносил резолвер у
-        # всех клиентов разом. Сосед на диске есть — 443 не предлагаем.
-        # Сосед на диске — не берём ни 443, ни его прочие порты, даже
-        # если они сейчас свободны: godns_first_free_port пропускает всё,
-        # что числится за соседом по построению. Первый вариант этой
-        # правки предлагал 8443 — порт САЙТА goTelegram.
-        if godns_neighbour_present >/dev/null 2>&1; then
-            doh_default=$(godns_first_free_port 4443 8444 9444 5443 7444) \
+        if [ "$raw_bip" = "none" ] && valid_ip6 "$bip6"; then
+            if [ "$v6_443_busy" = "no" ]; then
+                doh_default="443"
+            else
+                doh_default=$(first_free_port_on_ip "$bip6" 4443 8453 9444 5443 7444) \
+                    || doh_default="4443"
+            fi
+        elif [ -n "$bip" ]; then
+            if { ! port_in_use_on_ip 443 "$bip" || _port_is_ours "$(port_owner_on_ip 443 "$bip")"; } \
+               && [ "$v6_443_busy" = "no" ]; then
+                doh_default="443"
+            else
+                doh_default=$(first_free_port_on_ip "$bip" 4443 8453 9444 5443 7444) \
+                    || doh_default="4443"
+            fi
+        elif godns_neighbour_present >/dev/null 2>&1; then
+            doh_default=$(godns_first_free_port 4443 8453 9444 5443 7444) \
                 || doh_default="4443"
         else
-            doh_default=$(first_free_port 443 8443 4443 8444 9443) || doh_default="8443"
+            doh_default=$(first_free_port 443 8443 4443 8453 9443) || doh_default="8443"
         fi
     fi
     if [ -z "$dot_default" ]; then
         dot_default="853"
-        if port_in_use 853; then
-            dot_default=$(first_free_port 8853 9853 1853) || dot_default="8853"
+        chk_target="${bip:-0.0.0.0}"
+        [ "$raw_bip" = "none" ] && chk_target="$bip6"
+        if port_in_use_on_ip 853 "$chk_target"; then
+            dot_default=$(first_free_port_on_ip "$chk_target" 8853 9853 1853) || dot_default="8853"
         fi
     fi
 
-    if port_in_use 443; then
-        # «Порт 443 занят: dnsdist» + совет «берём свой порт» сбивали с
-        # толку, когда 443 держит наш же работающий dnsdist: оператор менял
-        # порт, спасаясь от самого себя. Про свой порт не предупреждаем.
-        if ! _port_is_ours "$(port_owner 443)"; then
+    chk_target="${bip:-0.0.0.0}"
+    [ "$raw_bip" = "none" ] && chk_target="$bip6"
+    if port_in_use_on_ip 443 "$chk_target"; then
+        if ! _port_is_ours "$(port_owner_on_ip 443 "$chk_target")"; then
             _port_warn_if_busy 443 "$(t ports_443_note)"
         fi
     else
-        local nb=""
         nb=$(godns_neighbour_present) || nb=""
-        if [ -n "$nb" ]; then
-            # Сосед стоит, но 443 ещё не занял. Говорим правду: порт пуст
-            # СЕЙЧАС, и занять его — значит поссориться с соседом позже.
+        if [ -n "$nb" ] && [ -z "$bip" ] && [ "$raw_bip" != "none" ]; then
             log_warning "$(tf ports_443_neighbour "$nb")"
             log_dim "$(t ports_443_neighbour_why)"
+        elif [ -n "$bip" ] || { [ "$raw_bip" = "none" ] && [ -n "$chk_target" ]; }; then
+            log_success "$(tf ports_443_dedicated_ip "$chk_target")"
         else
             log_success "$(t ports_443_free)"
             log_dim "$(t ports_443_future)"
         fi
     fi
 
-    local doh_port dot_port
     doh_port=$(_ask_port "$(t ports_ask_doh)" "$doh_default") || return 1
 
     # Честно и СРАЗУ, а не когда человек уже раздал адрес клиентам.
@@ -1012,18 +1610,8 @@ wizard_ports() {
     echo -e "  ${DIM}$(t ports_dot_why)${NC}"
     echo -e "  ${DIM}$(t ports_dot_android)${NC}"
     echo ""
-    local dot_port="" dot_now="n"
-    # Умолчание — ТЕКУЩЕЕ состояние, а не «нет». Оператор с работающим DoT,
-    # зашедший сменить только порт DoH и жмущий Enter на всех вопросах,
-    # молча выключал DoT: клиенты Android отваливались без единого
-    # сообщения. Те же грабли «текущее важнее свободного» для портов здесь
-    # уже починены — для DoT почему-то нет.
     [ "$(config_get dot_enabled "no")" = "yes" ] && dot_now="y"
-    # dot_enabled НЕ пишем здесь. Раньше «да» записывалось до того, как
-    # спрошен порт, и отмена на следующем же вопросе оставляла половину
-    # настройки применённой: в конфиге DoT включён, порт прежний, экран
-    # сказал «Отменено». Все записи — одной группой в конце функции.
-    local dot_want="no"
+    dot_want="no"
     if confirm "$(t ports_dot_ask)" "$dot_now"; then
         dot_want="yes"
         dot_port=$(_ask_port "$(t ports_ask_dot)" "$dot_default") || return 1
@@ -1036,9 +1624,6 @@ wizard_ports() {
         log_dim "$(t ports_dot_off)"
     fi
 
-    # Секретный путь. dnsdist сверяет путь точно и отдаёт 404 на любой другой —
-    # то есть путь здесь настоящий, а не декоративный.
-    local suggested path=""
     suggested=$(config_get doh_path "") || suggested=""
     [ -z "$suggested" ] && suggested=$(random_path 12)
     echo ""
@@ -1047,14 +1632,6 @@ wizard_ports() {
     path="$GODNS_REPLY"
     [ -z "$path" ] && path="$suggested"
     path="${path#/}"
-    # ГРАБЛИ: проверялся только СОСТАВ символов, но не длина — и путь из
-    # одной буквы принимался молча. Поймано случайным вводом на живом
-    # сервере: получился адрес вида https://домен:4443/n. А точная сверка
-    # пути в dnsdist — единственное, что отличает наш резолвер от
-    # открытого: короткий путь подбирается за секунды, и резолвером
-    # начинают пользоваться посторонние. Генератор даёт 12 символов;
-    # меньше восьми принимать нельзя.
-    local why=""
     why=$(godns_doh_path_ok "$path") || {
         case "$why" in
             short) log_warning "$(tf ports_path_short "$GODNS_DOH_PATH_MIN")" ;;
@@ -1064,10 +1641,6 @@ wizard_ports() {
         path="$suggested"
     }
 
-    # Прежние порты запоминаем, чтобы закрыть их в файрволе после смены:
-    # иначе на сервере навсегда остаётся открытая дыра на порт, который
-    # больше никто не слушает.
-    local prev_doh prev_dot
     prev_doh=$(config_get doh_port "") || prev_doh=""
     prev_dot=$(config_get dot_port "") || prev_dot=""
     [ -n "$prev_doh" ] && [ "$prev_doh" != "$doh_port" ] && config_set doh_port_prev "$prev_doh"
@@ -1160,6 +1733,10 @@ wizard_deploy() {
     fi
     [ "$_grc" -eq 2 ] && log_warning "$(t deploy_cert_access_unproven)"
 
+    # Initialize personal users and filter lists stores before rendering dnsdist.conf.
+    users_ensure_init >/dev/null 2>&1 || true
+    filters_ensure_init >/dev/null 2>&1 || true
+
     # Бюджет логов — ДО engine_apply, а не после. Порядок обязателен:
     # drop-in юнита уводит вывод службы в /var/log/godns/dnsdist.log через
     # StandardOutput=append:, и systemd открывает этот файл сам. Если каталога
@@ -1214,27 +1791,43 @@ wizard_full() {
     echo -e "  ${DIM}$(t wiz_intro)${NC}"
     echo ""
 
-    wizard_cert      || { log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
-    wizard_upstreams || { log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
-    wizard_policy    || { log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
-    wizard_ports     || { log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_bind_ip   || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_cert      || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_upstreams || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_policy    || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_ports     || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
 
     echo ""
     print_header "$(t wiz_summary_title)"
     show_plan
     echo ""
     confirm "$(t wiz_confirm)" y || {
+        GODNS_IN_WIZARD="no"
         log_info "$(t startup_cancelled)"
         _wizard_restore_config
         return 1
     }
 
-    wizard_deploy || return 1
+    wizard_deploy || { GODNS_IN_WIZARD="no"; return 1; }
+    GODNS_IN_WIZARD="no"
+
+    if declare -F webui_install >/dev/null 2>&1; then
+        echo ""
+        WEBUI_PASSWORD_JUST_ISSUED="no"
+        run_action cli_webui_autodeploy
+        if [ "${WEBUI_PASSWORD_JUST_ISSUED:-no}" = "yes" ]; then
+            WEBUI_PASSWORD_JUST_ISSUED="no"
+            echo ""
+            echo -ne "  $(t webui_pwd_save_enter) "
+            read -r || true
+        fi
+    fi
 
     echo ""
     run_action selftest_quick
     echo ""
     run_action submenu_connect
+    GODNS_SUBMENU_BACK="no"
     # Отдельным БЛОКОМ в конце мастера: это тот момент, когда человек
     # закончил настройку и сейчас закроет терминал. Строкой в общем потоке
     # она тонет между выводом самопроверки и подсказками клиентам.
@@ -1257,7 +1850,28 @@ wizard_full() {
 # Оператор должен увидеть то же, что выбирал в списке: имя, фильтрацию и
 # задержку.
 show_plan() {
-    local d; d=$(config_get domain "") || d=""
+    local d="" raw_bip="" raw_bip6="" bip="" bip6="" bip_txt="" ids="" n=0 id=""
+    d=$(config_get domain "") || d=""
+    raw_bip=$(config_get bind_ip "") || raw_bip=""
+    raw_bip6=$(config_get bind_ip6 "") || raw_bip6=""
+    bip=$(godns_bind_ip) || bip=""
+    bip6=$(godns_bind_ip6) || bip6=""
+    case "$bip" in none|NONE|off|OFF) bip=""; raw_bip="none" ;; esac
+    case "$bip6" in none|NONE|off|OFF) bip6=""; raw_bip6="none" ;; all|ALL|'*'|'::') bip6="" ;; esac
+    if [ "$raw_bip" = "none" ]; then
+        bip_txt="${WHITE}$(tf dash_bind_v6_only "${bip6:-::}")${NC}"
+    elif [ -n "$bip" ] && [ -n "$bip6" ]; then
+        bip_txt="${WHITE}${bip}${NC} ${DIM}+ ${bip6}${NC}"
+    elif [ -n "$bip" ]; then
+        bip_txt="${WHITE}${bip}${NC}"
+    elif [ -n "$bip6" ]; then
+        bip_txt="${WHITE}${bip6}${NC}"
+    elif [ "$raw_bip6" = "none" ]; then
+        bip_txt="${DIM}$(t dash_bind_v4_only)${NC}"
+    else
+        bip_txt="${DIM}$(t dash_bind_all)${NC}"
+    fi
+    _dash_row "$(t plan_bind_ip):"   "$bip_txt"
     _dash_row "$(t plan_domain):"    "${WHITE}${d}${NC}"
     _dash_row "$(t plan_cert):"      "${DIM}$(config_get cert_path "")${NC}"
     _dash_row "$(t plan_doh):"       "${WHITE}$(godns_doh_url)${NC}"
@@ -1268,11 +1882,11 @@ show_plan() {
     fi
     _dash_row "$(t plan_policy):"    "${WHITE}$(t "policy_$(config_get policy fastest)")${NC}"
 
-    local ids; ids=$(config_get upstream_ids "") || ids=""
+    ids=$(config_get upstream_ids "") || ids=""
     if [ -z "$ids" ]; then
         _dash_row "$(t plan_upstreams):" "${DIM}—${NC}"
     else
-        local n=0 id
+        n=0
         for id in ${ids//,/ }; do n=$((n + 1)); done
         _dash_row "$(t plan_upstreams):" "${WHITE}${n}${NC}"
         for id in ${ids//,/ }; do
@@ -1430,7 +2044,7 @@ main_menu() {
                 if godns_state_present; then
                     run_action submenu_connect
                 else
-                    run_action wizard_full
+                    run_action wizard_entry
                 fi
                 ;;
             6) run_action submenu_connect ;;
@@ -1458,32 +2072,54 @@ main_menu() {
 # Самое частое действие после установки — дать человеку адрес. Раньше оно
 # лежало на третьем уровне (5→3), глубже, чем «удалить goDNS».
 submenu_connect() {
+    local dom="" cm="" ch="" host="" host_dot="" doh="" dot="" u_tot="0" u_act="0" choice=""
     while true; do
         print_header "$(t menu_connect)"
-        local dom doh dot
         dom=$(config_get domain "") || dom=""
-        if [ -z "$dom" ]; then
+        cm=$(config_get cert_mode "") || cm=""
+        ch=$(config_get cert_host "") || ch=""
+        host="$dom"
+        if [ "$cm" = "ip" ] || [ -z "$host" ]; then
+            host="${ch:-$dom}"
+        fi
+        if [ -z "$host" ]; then
             log_error "$(t test_no_domain)"
             echo -ne "  $(t press_enter_return) "; read -r; return
         fi
+        host_dot="$host"
+        case "$host_dot" in
+            \[*\]) ;;
+            *:*)   host_dot="[${host_dot}]" ;;
+        esac
         doh=$(godns_doh_url) || doh=""
         echo -e "  ${BOLD}$(t test_snip_url)${NC}  ${CYAN}${doh}${NC}"
         if [ "$(config_get dot_enabled "no")" = "yes" ]; then
-            dot="${dom}:$(config_get dot_port 853)"
+            dot="${host_dot}:$(config_get dot_port 853)"
             echo -e "  ${BOLD}$(t test_snip_dot)${NC}  ${CYAN}${dot}${NC}"
         else
             echo -e "  ${BOLD}$(t test_snip_dot)${NC}  ${DIM}$(t test_snip_dot_off)${NC}"
         fi
         print_rule
-        echo -e "  ${CYAN}1)${NC} $(t test_snip_sec_qr)"
-        echo -e "  ${CYAN}2)${NC} $(t test_snip_sec_profile)"
-        echo -e "  ${CYAN}3)${NC} $(t test_snip_sec_routers)"
-        echo -e "  ${CYAN}4)${NC} $(t test_snip_sec_os)"
-        echo -e "  ${CYAN}5)${NC} $(t test_snip_sec_browsers)"
-        echo -e "  ${CYAN}6)${NC} $(t test_snip_sec_all)"
-        echo -e "  ${CYAN}0)${NC} $(t back)"
+        echo -e "  ${DIM}── $(t cn_grp_general) ──${NC}"
+        echo -e "  ${CYAN} 1)${NC} $(t test_snip_sec_qr)"
+        echo -e "  ${CYAN} 2)${NC} $(t test_snip_sec_profile)"
+        echo -e "  ${CYAN} 3)${NC} $(t test_snip_sec_routers)"
+        echo -e "  ${CYAN} 4)${NC} $(t test_snip_sec_os)"
+        echo -e "  ${CYAN} 5)${NC} $(t test_snip_sec_browsers)"
+        echo -e "  ${CYAN} 6)${NC} $(t test_snip_sec_all)"
+        u_tot=$(users_count 2>/dev/null) || u_tot="0"
+        u_act=$(users_active_count 2>/dev/null) || u_act="0"
+        case "$u_tot" in ''|*[!0-9]*) u_tot="0" ;; esac
+        case "$u_act" in ''|*[!0-9]*) u_act="0" ;; esac
+        echo -e "  ${DIM}── $(t cn_grp_users) ──  [$(tf users_m_badge "$u_act" "$u_tot")]${NC}"
+        echo -e "  ${CYAN} 7)${NC} $(t users_m_list)"
+        echo -e "  ${CYAN} 8)${NC} $(t users_m_add)"
+        echo -e "  ${CYAN} 9)${NC} $(t users_m_toggle)"
+        echo -e "  ${CYAN}10)${NC} $(t users_m_fmode)"
+        echo -e "  ${CYAN}11)${NC} $(t users_m_rotate)"
+        echo -e "  ${CYAN}12)${NC} $(t users_m_remove)"
+        echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
-        local choice
         read -rp "  ▸ " choice || { echo ""; _back; return; }
         GODNS_SUBMENU_BACK="no"
         case "$choice" in
@@ -1493,13 +2129,18 @@ submenu_connect() {
             4) run_action selftest_snip_os ;;
             5) run_action selftest_snip_browsers ;;
             6) run_action selftest_snip_all ;;
+            7) run_action cli_users_list ;;
+            8) run_action cli_users_add_flow ;;
+            9) run_action reconfigure cli_users_toggle ;;
+            10) run_action reconfigure cli_users_filter_mode ;;
+            11) run_action cli_users_rotate_flow ;;
+            12) run_action reconfigure cli_users_remove ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
-        # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -1554,7 +2195,7 @@ submenu_observe() {
         # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -1570,9 +2211,10 @@ toggle_query_log() {
 
 # ── Раздел 3: настройки DNS ─────────────────────────────────────────────
 submenu_dns() {
+    local pol="" dot_state="" ncust=0 raw_bip_cur="" raw_bip6_cur="" bind_ip_cur="" bind_ip6_cur="" bind_lbl=""
+    local fl_en="no" fl_cnt="0" fl_state="" fl_sched="" fl_sched_lbl="" fl_act="" fl_act_lbl="" rl_state="" choice=""
     while true; do
         print_header "$(t menu_dns)"
-        local pol dot_state
         pol=$(config_get policy "roundrobin") || pol="roundrobin"
         case "$pol" in
             roundrobin) pol=$(t policy_roundrobin) ;;
@@ -1583,27 +2225,72 @@ submenu_dns() {
         else
             dot_state="${RED}$(t dash_dot_off)${NC}"
         fi
+        raw_bip_cur=$(config_get bind_ip "") || raw_bip_cur=""
+        raw_bip6_cur=$(config_get bind_ip6 "") || raw_bip6_cur=""
+        bind_ip_cur=$(godns_bind_ip) || bind_ip_cur=""
+        bind_ip6_cur=$(godns_bind_ip6) || bind_ip6_cur=""
+        case "$bind_ip_cur" in none|NONE|off|OFF) bind_ip_cur=""; raw_bip_cur="none" ;; esac
+        case "$bind_ip6_cur" in none|NONE|off|OFF) bind_ip6_cur=""; raw_bip6_cur="none" ;; all|ALL|'*'|'::') bind_ip6_cur="" ;; esac
+        if [ "$raw_bip_cur" = "none" ]; then
+            bind_lbl="$(tf dash_bind_v6_only "${bind_ip6_cur:-::}")"
+        elif [ -n "$bind_ip_cur" ] && [ -n "$bind_ip6_cur" ]; then
+            bind_lbl="${bind_ip_cur} + ${bind_ip6_cur}"
+        elif [ -n "$bind_ip_cur" ]; then
+            bind_lbl="$bind_ip_cur"
+        elif [ -n "$bind_ip6_cur" ]; then
+            bind_lbl="$bind_ip6_cur"
+        elif [ "$raw_bip6_cur" = "none" ]; then
+            bind_lbl="0.0.0.0"
+        else
+            bind_lbl="$(t ports_bind_all_short)"
+        fi
+        fl_en=$(config_get filters_enabled "no") || fl_en="no"
+        if [ "$fl_en" = "yes" ]; then
+            fl_cnt=$(json_get "${GODNS_FILTERS_VAR:-${GODNS_STATS_DIR:-/var/lib/godns}/filters}/meta.json" "total_effective" "0" 2>/dev/null) || fl_cnt="0"
+            fl_state="${GREEN}$(tf filters_c_state_on "$(fmt_thousands "${fl_cnt:-0}")")${NC}"
+        else
+            fl_state="${DIM}$(t filters_c_state_off)${NC}"
+        fi
+        fl_sched=$(config_get filters_schedule "off") || fl_sched="off"
+        case "$fl_sched" in
+            6h)  fl_sched_lbl=$(t fl_badge_sched_6h) ;;
+            12h) fl_sched_lbl=$(t fl_badge_sched_12h) ;;
+            24h) fl_sched_lbl=$(t fl_badge_sched_24h) ;;
+            *)   fl_sched_lbl=$(t fl_badge_sched_off) ;;
+        esac
+        fl_act=$(config_get filters_action "nxdomain") || fl_act="nxdomain"
+        case "$fl_act" in
+            zero)    fl_act_lbl=$(t fl_badge_act_zero) ;;
+            refused) fl_act_lbl=$(t fl_badge_act_refused) ;;
+            *)       fl_act_lbl=$(t fl_badge_act_nxdomain) ;;
+        esac
+
         echo -e "  ${DIM}── $(t dns_grp_upstreams) ──${NC}"
         echo -e "  ${CYAN} 1)${NC} $(t ups_reselect)"
         echo -e "  ${CYAN} 2)${NC} $(t ups_policy)   ${DIM}[${pol}]${NC}"
         echo -e "  ${CYAN} 3)${NC} $(t ups_measure)"
-        local ncust=0
         ncust=$(prov_custom_count 2>/dev/null) || ncust=0
         echo -e "  ${CYAN} 4)${NC} $(t ups_custom_add)   ${DIM}[$(tf ups_custom_count "${ncust:-0}")]${NC}"
         echo -e "  ${CYAN} 5)${NC} $(t ups_custom_remove)"
         echo -e "  ${DIM}── $(t dns_grp_ports) ──${NC}"
-        echo -e "  ${CYAN} 6)${NC} $(t ports_change)   ${DIM}[DoH $(config_get doh_port 443)]${NC}"
-        echo -e "  ${CYAN} 7)${NC} $(t ports_newpath)"
-        echo -e "  ${CYAN} 8)${NC} $(t ports_dot_toggle)   ${DIM}[${NC}${dot_state}${DIM}]${NC}"
+        echo -e "  ${CYAN} 6)${NC} $(t ports_bind_menu)   ${DIM}[${bind_lbl}]${NC}"
+        echo -e "  ${CYAN} 7)${NC} $(t ports_change)   ${DIM}[DoH $(config_get doh_port 443)]${NC}"
+        echo -e "  ${CYAN} 8)${NC} $(t ports_newpath)"
+        echo -e "  ${CYAN} 9)${NC} $(t ports_dot_toggle)   ${DIM}[${NC}${dot_state}${DIM}]${NC}"
+        echo -e "  ${DIM}── $(t dns_grp_filters) ──${NC}"
+        echo -e "  ${CYAN}10)${NC} $(t filters_m_toggle)   ${DIM}[${NC}${fl_state}${DIM}]${NC}"
+        echo -e "  ${CYAN}11)${NC} $(t filters_m_presets)"
+        echo -e "  ${CYAN}12)${NC} $(t filters_m_sources)"
+        echo -e "  ${CYAN}13)${NC} $(t filters_m_custom)"
+        echo -e "  ${CYAN}14)${NC} $(t filters_m_sync)   ${DIM}[${fl_sched_lbl}]${NC}"
+        echo -e "  ${CYAN}15)${NC} $(t filters_m_action)   ${DIM}[${fl_act_lbl}]${NC}"
+        echo -e "  ${CYAN}16)${NC} $(t filters_m_test)"
         echo -e "  ${DIM}── $(t dns_grp_cert) ──${NC}"
-        echo -e "  ${CYAN} 9)${NC} $(t cert_rescan)"
-        echo -e "  ${CYAN}10)${NC} $(t cert_show)"
-        echo -e "  ${CYAN}11)${NC} $(t cert_renew_hook)"
-        echo -e "  ${CYAN}12)${NC} $(t certs_issue_new)"
+        echo -e "  ${CYAN}17)${NC} $(t cert_rescan)"
+        echo -e "  ${CYAN}18)${NC} $(t cert_show)"
+        echo -e "  ${CYAN}19)${NC} $(t cert_renew_hook)"
+        echo -e "  ${CYAN}20)${NC} $(t certs_issue_new)"
         echo -e "  ${DIM}── $(t dns_grp_limit) ──${NC}"
-        # Состояние — в строке пункта. В песочнице меню движка нет, и
-        # обёртка отсутствует: тогда «?», а не падение экрана.
-        local rl_state=""
         rl_state=$(engine_ratelimit_qps 2>/dev/null) || rl_state=""
         if [ "$rl_state" = "0" ]; then
             rl_state=$(t rl_state_off)
@@ -1612,10 +2299,9 @@ submenu_dns() {
         else
             rl_state="?"
         fi
-        echo -e "  ${CYAN}13)${NC} $(t rl_menu)   ${DIM}[${rl_state}]${NC}"
+        echo -e "  ${CYAN}21)${NC} $(t rl_menu)   ${DIM}[${rl_state}]${NC}"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
-        local choice
         read -rp "  ▸ " choice || { echo ""; _back; return; }
         GODNS_SUBMENU_BACK="no"
         case "$choice" in
@@ -1624,27 +2310,28 @@ submenu_dns() {
             3) run_action measure_only ;;
             4) run_action reconfigure custom_upstream_add ;;
             5) run_action reconfigure custom_upstream_remove ;;
-            6) run_action reconfigure wizard_ports ;;
-            7)  # Смена пути отваливает ВСЕХ клиентов разом.
-                if typed_confirm "$(t ports_newpath_word)" "$(t ports_newpath_warn)"; then
-                    run_action rotate_path
-                else
-                    log_info "$(t startup_cancelled)"
-                fi
-                ;;
-            8) run_action reconfigure toggle_dot ;;
-            9) run_action reconfigure wizard_cert ;;
-            10) run_action cert_show_current ;;
-            11) run_action cert_reinstall_hook ;;
-            12) run_action reconfigure certs_issue_interactive ;;
-            13) run_action reconfigure wizard_ratelimit ;;
+            6) run_action reconfigure wizard_bind_ip ;;
+            7) run_action reconfigure wizard_ports ;;
+            8) run_action cli_rotate_path_ask ;;
+            9) run_action reconfigure toggle_dot ;;
+            10) run_action reconfigure cli_filters_toggle ;;
+            11) run_action reconfigure cli_filters_presets ;;
+            12) run_action reconfigure cli_filters_sources ;;
+            13) run_action reconfigure cli_filters_custom_rules ;;
+            14) run_action cli_filters_sync_and_schedule ;;
+            15) run_action reconfigure cli_filters_action ;;
+            16) run_action cli_filters_test_domain ;;
+            17) run_action reconfigure wizard_cert ;;
+            18) run_action cert_show_current ;;
+            19) run_action cert_reinstall_hook ;;
+            20) run_action reconfigure certs_issue_interactive ;;
+            21) run_action reconfigure wizard_ratelimit ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
-        # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -1671,6 +2358,8 @@ submenu_godns() {
         echo -e "  ${CYAN}10)${NC} $(t logs_menu_install)"
         echo -e "  ${CYAN}11)${NC} $(t menu_language)   ${DIM}[${lang}]${NC}"
         echo -e "  ${CYAN}12)${NC} $(t menu_about)"
+        echo -e "  ${CYAN}13)${NC} $(t upd_menu_check)"
+        echo -e "  ${CYAN}14)${NC} $(t gh_menu_settings)"
         print_rule
         echo -e "  ${CYAN}99)${NC} ${RED}$(t svc_uninstall)${NC}"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
@@ -1691,6 +2380,8 @@ submenu_godns() {
             10) run_action godns_logs_apply_all ;;
             11) run_action language_menu ;;
             12) run_action submenu_about ;;
+            13) run_action cli_update_interactive ;;
+            14) run_action cli_github_settings ;;
             99) run_action uninstall_godns ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
@@ -1698,7 +2389,7 @@ submenu_godns() {
         # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -1814,6 +2505,7 @@ reconfigure() {
     if engine_apply; then
         firewall_open_ports || true
         godns_mark_applied
+        webui_sync_after_reconfigure || true
         log_success "$(t reconf_applied)"
         return 0
     fi
@@ -1902,6 +2594,774 @@ rotate_path() {
     fi
     log_success "$(tf ports_newpath_ok "$p")"
     run_action submenu_connect
+    GODNS_SUBMENU_BACK="no"
+    return 0
+}
+
+cli_rotate_path_ask() {
+    if typed_confirm "$(t ports_newpath_word)" "$(t ports_newpath_warn)"; then
+        rotate_path
+        return $?
+    fi
+    log_info "$(t startup_cancelled)"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# PERSONAL USERS (/dns/<token>) — CLI MANAGEMENT
+# ═══════════════════════════════════════════════════════════════════════
+_PICKED_UID=""
+_PICKED_UNAME=""
+_PICKED_UENABLED=""
+_PICKED_UFMODE=""
+_PICKED_UPATH=""
+_PICKED_USLUG=""
+
+_cli_users_fmode_label() {
+    case "${1:-global}" in
+        on)  t users_c_fm_on ;;
+        off) t users_c_fm_off ;;
+        *)   t users_c_fm_global ;;
+    esac
+    return 0
+}
+
+_cli_users_pick() {
+    local utsv="" line="" rest="" uid="" uname="" uslug="" upath="" uen="" ufmode=""
+    local idx=0 choice="" st_lbl="" fm_lbl=""
+    local -a ids=() names=() slugs=() paths=() enableds=() fmodes=()
+
+    _PICKED_UID=""
+    _PICKED_UNAME=""
+    _PICKED_UENABLED=""
+    _PICKED_UFMODE=""
+    _PICKED_UPATH=""
+    _PICKED_USLUG=""
+
+    utsv=$(users_list_tsv 2>/dev/null) || utsv=""
+    if [ -z "$utsv" ]; then
+        log_info "$(t users_c_none)"
+        return 1
+    fi
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        uid="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        uname="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        uslug="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        upath="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        uen="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        ufmode="${rest%%$'\t'*}"
+        ids+=("$uid")
+        names+=("$uname")
+        slugs+=("$uslug")
+        paths+=("$upath")
+        enableds+=("$uen")
+        fmodes+=("$ufmode")
+        idx=$((idx + 1))
+        if [ "$uen" = "true" ]; then
+            st_lbl="${GREEN}$(t users_c_state_on)${NC}"
+        else
+            st_lbl="${YELLOW}$(t users_c_state_paused)${NC}"
+        fi
+        fm_lbl=$(_cli_users_fmode_label "$ufmode")
+        echo -e "  ${CYAN}${idx})${NC} $(pad_label "$uname" 22 trunc) [${st_lbl}] ${DIM}[${fm_lbl}]${NC}"
+    done <<< "$utsv"
+
+    echo ""
+    echo -ne "  $(t users_c_pick_prompt) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$choice" in
+        ''|0) log_info "$(t startup_cancelled)"; return 1 ;;
+        *[!0-9]*) log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+    if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#ids[@]}" ]; then
+        log_warning "$(t invalid_choice)"
+        return 1
+    fi
+    idx=$((choice - 1))
+    _PICKED_UID="${ids[$idx]}"
+    _PICKED_UNAME="${names[$idx]}"
+    _PICKED_USLUG="${slugs[$idx]}"
+    _PICKED_UPATH="${paths[$idx]}"
+    _PICKED_UENABLED="${enableds[$idx]}"
+    _PICKED_UFMODE="${fmodes[$idx]}"
+    return 0
+}
+
+cli_users_show_card() {
+    local uid="${1:-}" ujson="" parsed="" rest="" uname="" uslug="" upath=""
+    local q1h="0" q24="0" qtot="0" b24="0" spark="" udoh="" udot="" dom=""
+    local prof_out="" prof_rc=0
+
+    [ -n "$uid" ] || return 1
+    ujson=$(users_get_json "$uid" 2>/dev/null) || return 1
+    parsed=$(GODNS_UJSON="$ujson" python3 - <<'UPY' 2>/dev/null
+import json, os, sys
+d = json.loads(os.environ.get("GODNS_UJSON", "{}"))
+st = d.get("stats") or {}
+vals = [
+    str(d.get("name", "")).replace("\t", " "),
+    str(d.get("slug", "")),
+    str(d.get("path", "")),
+    str(st.get("queries_1h", 0)),
+    str(st.get("queries_24h", 0)),
+    str(st.get("queries_total", 0)),
+    str(st.get("blocked_24h", 0)),
+    str(st.get("spark_24h", "")),
+]
+sys.stdout.write("\t".join(vals))
+UPY
+    ) || parsed=""
+
+    uname="${parsed%%$'\t'*}"; rest="${parsed#*$'\t'}"
+    uslug="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    upath="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    q1h="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    q24="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    qtot="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    b24="${rest%%$'\t'*}"; spark="${rest#*$'\t'}"
+
+    udoh=$(users_doh_url "$uid" 2>/dev/null) || udoh=""
+    if [ "$(config_get dot_enabled "no")" = "yes" ]; then
+        udot=$(users_dot_host "$uid" 2>/dev/null) || udot=""
+    fi
+    dom=$(config_get domain "example.com") || dom="example.com"
+
+    print_header "$(tf users_c_card_title "${uname:-$uid}")"
+    kv_row "$(t users_c_card_doh)" "${CYAN}${BOLD}${udoh:-—}${NC}" 25
+    if [ -n "$udot" ]; then
+        kv_row "$(t users_c_card_dot)" "${CYAN}${BOLD}${udot}${NC}" 25
+    else
+        kv_row "$(t users_c_card_dot)" "${DIM}$(tf users_c_card_dot_none "${dom:-example.com}")${NC}" 25
+    fi
+    kv_row "$(t users_c_card_stats)" "${WHITE}${q1h} / ${q24} / ${qtot}${NC} ${DIM}($(tf users_c_card_blocked24 "${b24}")) ${spark}${NC}" 25
+
+    if [ -n "$upath" ] && [ -n "$(config_get domain "")" ]; then
+        prof_out=$(st_apple_profile_write "${GODNS_DIR}/godns-${uslug:-$uid}.mobileconfig" "$upath" "$uname") || prof_rc=$?
+        if [ "$prof_rc" -eq 0 ] && [ -n "$prof_out" ]; then
+            kv_row "$(t users_c_card_profile)" "${WHITE}${prof_out}${NC}" 25
+        else
+            kv_row "$(t users_c_card_profile)" "${DIM}$(t users_c_card_profile_na)${NC}" 25
+        fi
+    fi
+
+    if [ -n "$udoh" ] && [ -t 0 ]; then
+        echo ""
+        if confirm "$(t users_c_card_qr_ask)" n; then
+            if ! godns_qr_available; then
+                godns_qr_ensure || true
+            fi
+            if godns_qr_available; then
+                echo ""
+                godns_qr_term "$udoh" | sed 's/^/    /'
+            else
+                log_warning "$(t qr_no_pkg)"
+            fi
+        fi
+    fi
+    return 0
+}
+
+cli_users_list() {
+    local utsv="" stsv="" line="" rest="" uid="" uname="" uslug="" upath="" uen="" ufmode=""
+    local idx=0 st_lbl="" fm_lbl="" q24="0" b24="0" udoh="" choice=""
+    local sline="" skey="" srest="" sq24="" sb24=""
+    local -a ids=()
+
+    print_header "$(t users_c_list_title)"
+    utsv=$(users_list_tsv 2>/dev/null) || utsv=""
+    if [ -z "$utsv" ]; then
+        log_info "$(t users_c_none)"
+        return 0
+    fi
+    stsv=$(godns_user_stats_tsv 2>/dev/null) || stsv=""
+
+    echo -e "  ${DIM}#   $(pad_label "$(t users_c_col_name)" 20) $(pad_label "$(t users_c_col_state)" 10) $(pad_label "$(t users_c_col_filter)" 12) $(t users_c_col_q24)${NC}"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        uid="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        uname="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        uslug="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        upath="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        uen="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        ufmode="${rest%%$'\t'*}"
+        ids+=("$uid")
+        idx=$((idx + 1))
+
+        q24="0"; b24="0"
+        if [ -n "$stsv" ]; then
+            while IFS= read -r sline; do
+                [ -n "$sline" ] || continue
+                skey="${sline%%$'\t'*}"
+                if [ "$skey" = "$uid" ]; then
+                    srest="${sline#*$'\t'}"
+                    srest="${srest#*$'\t'}"
+                    sq24="${srest%%$'\t'*}"; srest="${srest#*$'\t'}"
+                    srest="${srest#*$'\t'}"
+                    srest="${srest#*$'\t'}"
+                    srest="${srest#*$'\t'}"
+                    sb24="${srest%%$'\t'*}"
+                    q24="${sq24:-0}"
+                    b24="${sb24:-0}"
+                    break
+                fi
+            done <<< "$stsv"
+        fi
+
+        if [ "$uen" = "true" ]; then
+            st_lbl="${GREEN}$(pad_label "$(t users_c_state_on)" 10)${NC}"
+        else
+            st_lbl="${YELLOW}$(pad_label "$(t users_c_state_paused)" 10)${NC}"
+        fi
+        fm_lbl=$(pad_label "$(_cli_users_fmode_label "$ufmode")" 12)
+        udoh=$(users_doh_url "$uid" 2>/dev/null) || udoh="/${upath}"
+        echo -e "  ${CYAN}$(pad_label "${idx})" 3)${NC} ${WHITE}$(pad_label "$uname" 20 trunc)${NC} ${st_lbl} ${DIM}${fm_lbl}${NC} ${WHITE}${q24}/${b24}${NC}"
+        echo -e "      ${DIM}└${NC} ${CYAN}${udoh}${NC}"
+    done <<< "$utsv"
+
+    echo ""
+    echo -ne "  $(t users_c_card_ask) " >&2
+    godns_read_line || { echo "" >&2; return 0; }
+    choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$choice" in
+        ''|0) return 0 ;;
+        *[!0-9]*) log_warning "$(t invalid_choice)"; return 0 ;;
+    esac
+    if [ "$choice" -ge 1 ] && [ "$choice" -le "${#ids[@]}" ]; then
+        cli_users_show_card "${ids[$((choice - 1))]}"
+    else
+        log_warning "$(t invalid_choice)"
+    fi
+    return 0
+}
+
+cli_users_add() {
+    local uname="" fchoice="" fmode="global" unote=""
+
+    print_header "$(t users_c_add_title)"
+    echo -ne "  $(t users_c_add_name_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    uname="$GODNS_REPLY"
+    if [ -z "$uname" ]; then
+        log_info "$(t startup_cancelled)"
+        return 1
+    fi
+
+    echo ""
+    echo -e "  ${DIM}$(t users_c_add_fmode_hdr)${NC}"
+    echo -e "    ${CYAN}1)${NC} $(t users_c_add_fm_1)"
+    echo -e "    ${CYAN}2)${NC} $(t users_c_add_fm_2)"
+    echo -e "    ${CYAN}3)${NC} $(t users_c_add_fm_3)"
+    echo -ne "  $(t users_c_add_fmode_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    fchoice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "${fchoice:-1}" in
+        1|global) fmode="global" ;;
+        2|on)     fmode="on" ;;
+        3|off)    fmode="off" ;;
+        0)        log_info "$(t startup_cancelled)"; return 1 ;;
+        *)        log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+
+    echo -ne "  $(t users_c_add_note_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    unote="$GODNS_REPLY"
+
+    users_add "$uname" "$fmode" "$unote" >/dev/null || return 1
+    log_success "$(tf users_c_added_ok "$uname" "$USERS_LAST_ID")"
+    return 0
+}
+
+cli_users_add_flow() {
+    USERS_LAST_ID=""
+    reconfigure cli_users_add || return 1
+    if [ -n "${USERS_LAST_ID:-}" ]; then
+        cli_users_show_card "$USERS_LAST_ID" || true
+    fi
+    return 0
+}
+
+cli_users_toggle() {
+    print_header "$(t users_m_toggle)"
+    _cli_users_pick || return 1
+    if [ "$_PICKED_UENABLED" = "true" ]; then
+        users_set_enabled "$_PICKED_UID" "no" || return 1
+        log_success "$(tf users_c_toggled_off "$_PICKED_UNAME")"
+    else
+        users_set_enabled "$_PICKED_UID" "yes" || return 1
+        log_success "$(tf users_c_toggled_on "$_PICKED_UNAME")"
+    fi
+    return 0
+}
+
+cli_users_filter_mode() {
+    local fchoice="" fmode=""
+    print_header "$(t users_m_fmode)"
+    _cli_users_pick || return 1
+    echo ""
+    echo -e "  ${DIM}$(t users_c_add_fmode_hdr)${NC}"
+    echo -e "    ${CYAN}1)${NC} $(t users_c_add_fm_1)"
+    echo -e "    ${CYAN}2)${NC} $(t users_c_add_fm_2)"
+    echo -e "    ${CYAN}3)${NC} $(t users_c_add_fm_3)"
+    echo -ne "  $(t users_c_add_fmode_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    fchoice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "${fchoice:-1}" in
+        1|global) fmode="global" ;;
+        2|on)     fmode="on" ;;
+        3|off)    fmode="off" ;;
+        0)        log_info "$(t startup_cancelled)"; return 1 ;;
+        *)        log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+    users_set_filter_mode "$_PICKED_UID" "$fmode" || return 1
+    log_success "$(tf users_c_fmode_saved "$_PICKED_UNAME" "$fmode")"
+    return 0
+}
+
+cli_users_rotate() {
+    print_header "$(t users_m_rotate)"
+    _cli_users_pick || return 1
+    if ! typed_confirm "$(t users_c_rotate_word)" "$(tf users_c_rotate_warn "$_PICKED_UNAME")"; then
+        log_info "$(t startup_cancelled)"
+        return 1
+    fi
+    users_rotate_token "$_PICKED_UID" || return 1
+    USERS_LAST_ID="$_PICKED_UID"
+    log_success "$(tf users_c_rotated_ok "$_PICKED_UNAME")"
+    return 0
+}
+
+cli_users_rotate_flow() {
+    USERS_LAST_ID=""
+    reconfigure cli_users_rotate || return 1
+    if [ -n "${USERS_LAST_ID:-}" ]; then
+        cli_users_show_card "$USERS_LAST_ID" || true
+    fi
+    return 0
+}
+
+cli_users_remove() {
+    print_header "$(t users_m_remove)"
+    _cli_users_pick || return 1
+    if ! typed_confirm "$(t users_c_remove_word)" "$(tf users_c_remove_warn "$_PICKED_UNAME")"; then
+        log_info "$(t startup_cancelled)"
+        return 1
+    fi
+    users_remove "$_PICKED_UID" || return 1
+    log_success "$(tf users_c_removed_ok "$_PICKED_UNAME")"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# DNS FILTER LISTS & CUSTOM RULES — CLI MANAGEMENT
+# ═══════════════════════════════════════════════════════════════════════
+cli_filters_toggle() {
+    local cur=""
+    cur=$(config_get filters_enabled "no") || cur="no"
+    if [ "$cur" = "yes" ]; then
+        filters_set_enabled "no" || return 1
+    else
+        filters_set_enabled "yes" || return 1
+    fi
+    filters_status_json >/dev/null 2>&1 || true
+    return 0
+}
+
+cli_filters_presets() {
+    local tsv="" line="" rest="" sid="" sname="" spreset="" sen="" srules=""
+    local k=0 idx=0 mark="" input="" tok="" need_sync="no"
+    local -a ids=() names=() orig_en=() cur_en=() counts=()
+
+    tsv=$(filters_list_tsv) || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        sid="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        sname="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        spreset="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        sen="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        srules="${rest%%$'\t'*}"
+        [ "$spreset" = "yes" ] || continue
+        ids+=("$sid")
+        names+=("$sname")
+        orig_en+=("$sen")
+        cur_en+=("$sen")
+        counts+=("$srules")
+    done <<< "$tsv"
+
+    while true; do
+        print_header "$(t filters_c_presets_title)"
+        for ((k = 0; k < ${#ids[@]}; k++)); do
+            idx=$((k + 1))
+            if [ "${cur_en[$k]}" = "yes" ]; then
+                mark="${GREEN}[✓]${NC}"
+            else
+                mark="${DIM}[ ]${NC}"
+            fi
+            echo -e "  ${CYAN}${idx})${NC} ${mark} ${WHITE}$(pad_label "${names[$k]}" 28 trunc)${NC} ${DIM}($(tf filters_c_rules_fmt "$(fmt_thousands "${counts[$k]}")")) [${ids[$k]}]${NC}"
+        done
+        echo ""
+        echo -ne "  $(t filters_c_presets_hint) " >&2
+        godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+        input="$GODNS_REPLY"
+        if [ "$input" = "0" ]; then
+            log_info "$(t startup_cancelled)"
+            return 1
+        fi
+        if [ -z "$input" ]; then
+            break
+        fi
+        for tok in ${input//,/ }; do
+            case "$tok" in ''|*[!0-9]*) continue ;; esac
+            if [ "$tok" -ge 1 ] && [ "$tok" -le "${#ids[@]}" ]; then
+                k=$((tok - 1))
+                if [ "${cur_en[$k]}" = "yes" ]; then
+                    cur_en[$k]="no"
+                else
+                    cur_en[$k]="yes"
+                fi
+            fi
+        done
+    done
+
+    for ((k = 0; k < ${#ids[@]}; k++)); do
+        if [ "${cur_en[$k]}" != "${orig_en[$k]}" ]; then
+            filters_preset_toggle "${ids[$k]}" "${cur_en[$k]}" || return 1
+            if [ "${cur_en[$k]}" = "yes" ]; then
+                need_sync="yes"
+            fi
+        fi
+    done
+
+    if [ "$need_sync" = "yes" ]; then
+        filters_sync_all || true
+    fi
+    return 0
+}
+
+cli_filters_sources() {
+    local tsv="" line="" rest="" sid="" sname="" spreset="" sen="" srules="" sstat=""
+    local k=0 idx=0 mark="" act="" furl="" def_name="" fname="" pick="" next_en=""
+    local -a ids=() names=() ens=() counts=() stats=()
+
+    print_header "$(t filters_c_sources_title)"
+    tsv=$(filters_list_tsv) || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        sid="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        sname="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        spreset="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        sen="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        srules="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+        sstat="${rest%%$'\t'*}"
+        [ "$spreset" = "no" ] || continue
+        ids+=("$sid")
+        names+=("$sname")
+        ens+=("$sen")
+        counts+=("$srules")
+        stats+=("$sstat")
+    done <<< "$tsv"
+
+    if [ "${#ids[@]}" -eq 0 ]; then
+        log_dim "$(t filters_c_sources_none)"
+    else
+        for ((k = 0; k < ${#ids[@]}; k++)); do
+            idx=$((k + 1))
+            if [ "${ens[$k]}" = "yes" ]; then
+                mark="${GREEN}●${NC}"
+            else
+                mark="${DIM}○${NC}"
+            fi
+            echo -e "  ${CYAN}${idx})${NC} ${mark} ${WHITE}$(pad_label "${names[$k]}" 26 trunc)${NC} ${DIM}$(fmt_thousands "${counts[$k]}") · ${stats[$k]} [${ids[$k]}]${NC}"
+        done
+    fi
+
+    echo ""
+    echo -e "  ${CYAN}1)${NC} $(t filters_c_src_act_1)"
+    echo -e "  ${CYAN}2)${NC} $(t filters_c_src_act_2)"
+    echo -e "  ${CYAN}3)${NC} $(t filters_c_src_act_3)"
+    echo -e "  ${CYAN}0)${NC} $(t back)"
+    echo -ne "  ▸ " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    act=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$act" in
+        ''|0)
+            log_info "$(t startup_cancelled)"
+            return 1
+            ;;
+        1)
+            echo -ne "  $(t filters_c_src_url_ask) " >&2
+            godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+            furl=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+            if [ -z "$furl" ]; then
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
+            def_name="${furl#https://}"
+            def_name="${def_name%%/*}"
+            echo -ne "  $(tf filters_c_src_name_ask "${def_name:-Custom list}") " >&2
+            godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+            fname="$GODNS_REPLY"
+            [ -n "$fname" ] || fname="${def_name:-Custom list}"
+            # CRITICAL: URL passes ONLY via GODNS_FILTER_URL environment variable, NEVER argv!
+            FILTERS_LAST_SOURCE_ID=""
+            GODNS_FILTER_URL="$furl" filters_source_add "$fname" "yes" >/dev/null || return 1
+            if [ -n "$FILTERS_LAST_SOURCE_ID" ]; then
+                filters_sync_all "$FILTERS_LAST_SOURCE_ID" || true
+            fi
+            return 0
+            ;;
+        2)
+            if [ "${#ids[@]}" -eq 0 ]; then
+                log_info "$(t filters_c_sources_none)"
+                return 1
+            fi
+            echo -ne "  $(t filters_c_src_pick_ask) " >&2
+            godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+            pick=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+            case "$pick" in ''|0|*[!0-9]*) log_info "$(t startup_cancelled)"; return 1 ;; esac
+            if [ "$pick" -lt 1 ] || [ "$pick" -gt "${#ids[@]}" ]; then
+                log_warning "$(t invalid_choice)"
+                return 1
+            fi
+            k=$((pick - 1))
+            if [ "${ens[$k]}" = "yes" ]; then next_en="no"; else next_en="yes"; fi
+            filters_source_toggle "${ids[$k]}" "$next_en" || return 1
+            if [ "$next_en" = "yes" ]; then
+                filters_sync_all "${ids[$k]}" || true
+            fi
+            return 0
+            ;;
+        3)
+            if [ "${#ids[@]}" -eq 0 ]; then
+                log_info "$(t filters_c_sources_none)"
+                return 1
+            fi
+            echo -ne "  $(t filters_c_src_pick_ask) " >&2
+            godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+            pick=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+            case "$pick" in ''|0|*[!0-9]*) log_info "$(t startup_cancelled)"; return 1 ;; esac
+            if [ "$pick" -lt 1 ] || [ "$pick" -gt "${#ids[@]}" ]; then
+                log_warning "$(t invalid_choice)"
+                return 1
+            fi
+            k=$((pick - 1))
+            if ! typed_confirm "$(t filters_c_src_rm_word)" "$(tf filters_c_src_rm_warn "${names[$k]}")"; then
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
+            filters_source_remove "${ids[$k]}" || return 1
+            return 0
+            ;;
+        *)
+            log_warning "$(t invalid_choice)"
+            return 1
+            ;;
+    esac
+}
+
+cli_filters_custom_rules() {
+    local cur_rules="" cnt=0 line="" trimmed="" act="" new_rule="" buf="" tmp="" rc=0
+
+    print_header "$(t filters_c_custom_title)"
+    cur_rules=$(filters_custom_get) || cur_rules=""
+    while IFS= read -r line; do
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        case "$trimmed" in ''|'#'*|'!'*) continue ;; esac
+        cnt=$((cnt + 1))
+    done <<< "$cur_rules"
+
+    echo -e "  ${WHITE}$(tf filters_c_custom_count "$cnt")${NC}"
+    echo -e "  ${DIM}$(t filters_c_custom_syntax)${NC}"
+    echo ""
+    echo -e "  ${CYAN}1)${NC} $(t filters_c_custom_act_1)"
+    echo -e "  ${CYAN}2)${NC} $(t filters_c_custom_act_2)"
+    echo -e "  ${CYAN}3)${NC} $(t filters_c_custom_act_3)"
+    echo -e "  ${CYAN}4)${NC} $(t filters_c_custom_act_4)"
+    echo -e "  ${CYAN}0)${NC} $(t back)"
+    echo -ne "  ▸ " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    act=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$act" in
+        ''|0)
+            log_info "$(t startup_cancelled)"
+            return 1
+            ;;
+        1)
+            echo ""
+            if [ -z "$cur_rules" ]; then
+                log_dim "$(t filters_c_custom_empty)"
+            else
+                printf '%s\n' "$cur_rules" | sed 's/^/    /'
+            fi
+            return 0
+            ;;
+        2)
+            echo -ne "  $(t filters_c_custom_add_ask) " >&2
+            godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+            new_rule="$GODNS_REPLY"
+            if [ -z "$new_rule" ]; then
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
+            tmp=$(godns_mktemp) || return 1
+            chmod 0600 "$tmp" 2>/dev/null || true
+            if [ -n "$cur_rules" ]; then
+                printf '%s\n%s\n' "$cur_rules" "$new_rule" > "$tmp"
+            else
+                printf '%s\n' "$new_rule" > "$tmp"
+            fi
+            GODNS_FILTER_RULES_FILE="$tmp" filters_custom_set || rc=$?
+            rm -f "$tmp" 2>/dev/null || true
+            return "$rc"
+            ;;
+        3)
+            log_info "$(t filters_c_custom_multi_hint)"
+            buf=""
+            while true; do
+                godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+                if [ "$GODNS_REPLY" = "END" ]; then
+                    break
+                fi
+                buf="${buf}${GODNS_REPLY}"$'\n'
+            done
+            tmp=$(godns_mktemp) || return 1
+            chmod 0600 "$tmp" 2>/dev/null || true
+            printf '%s' "$buf" > "$tmp"
+            GODNS_FILTER_RULES_FILE="$tmp" filters_custom_set || rc=$?
+            rm -f "$tmp" 2>/dev/null || true
+            return "$rc"
+            ;;
+        4)
+            if ! confirm "$(t filters_c_custom_clear_ask)" n; then
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
+            tmp=$(godns_mktemp) || return 1
+            chmod 0600 "$tmp" 2>/dev/null || true
+            : > "$tmp"
+            GODNS_FILTER_RULES_FILE="$tmp" filters_custom_set || rc=$?
+            rm -f "$tmp" 2>/dev/null || true
+            return "$rc"
+            ;;
+        *)
+            log_warning "$(t invalid_choice)"
+            return 1
+            ;;
+    esac
+}
+
+cli_filters_sync_and_schedule() {
+    local sched="" choice=""
+    print_header "$(t filters_c_sync_title)"
+    sched=$(config_get filters_schedule "off") || sched="off"
+    echo -e "  ${DIM}$(tf filters_c_sync_cur "$sched")${NC}"
+    echo ""
+    echo -e "  ${CYAN}1)${NC} $(t filters_c_sync_now)"
+    echo -e "  ${CYAN}2)${NC} $(t filters_c_sync_24h)"
+    echo -e "  ${CYAN}3)${NC} $(t filters_c_sync_12h)"
+    echo -e "  ${CYAN}4)${NC} $(t filters_c_sync_6h)"
+    echo -e "  ${CYAN}5)${NC} $(t filters_c_sync_off)"
+    echo -e "  ${CYAN}0)${NC} $(t back)"
+    echo -ne "  ▸ " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+    choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$choice" in
+        ''|0) log_info "$(t startup_cancelled)"; return 0 ;;
+        1) filters_sync_all ;;
+        2) filters_schedule_set "24h" ;;
+        3) filters_schedule_set "12h" ;;
+        4) filters_schedule_set "6h" ;;
+        5) filters_schedule_set "off" ;;
+        *) log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+}
+
+cli_filters_action() {
+    local choice="" act=""
+    print_header "$(t filters_c_act_title)"
+    echo -e "  ${CYAN}1)${NC} $(t filters_c_act_nxdomain)"
+    echo -e "  ${CYAN}2)${NC} $(t filters_c_act_zero)"
+    echo -e "  ${CYAN}3)${NC} $(t filters_c_act_refused)"
+    echo -e "  ${CYAN}0)${NC} $(t back)"
+    echo -ne "  ▸ " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$choice" in
+        ''|0)        log_info "$(t startup_cancelled)"; return 1 ;;
+        1|nxdomain)  act="nxdomain" ;;
+        2|zero)      act="zero" ;;
+        3|refused)   act="refused" ;;
+        *)           log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+    filters_set_action "$act" || return 1
+    return 0
+}
+
+cli_filters_test_domain() {
+    local dom="" res_json="" parsed="" line="" tag="" v1="" v2="" v3=""
+    local verdict="" reason="" matched="" src_count=0
+
+    print_header "$(t filters_c_test_title)"
+    echo -ne "  $(t filters_c_test_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+    dom=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    if [ -z "$dom" ]; then
+        log_info "$(t startup_cancelled)"
+        return 0
+    fi
+
+    res_json=$(filters_test_domain --json "$dom") || return 1
+    parsed=$(GODNS_FTEST="$res_json" python3 - <<'FPY' 2>/dev/null
+import json, os, sys
+d = json.loads(os.environ.get("GODNS_FTEST", "{}"))
+sys.stdout.write("V\t%s\t%s\t%s\n" % (
+    d.get("verdict", "pass"),
+    d.get("reason", "none"),
+    d.get("matched_domain", "") or "-",
+))
+for s in d.get("sources") or []:
+    sys.stdout.write("S\t%s\t%s\t%s\n" % (
+        str(s.get("name") or s.get("id") or "").replace("\t", " "),
+        str(s.get("rule") or "").replace("\t", " "),
+        str(s.get("line") or ""),
+    ))
+FPY
+    ) || parsed=""
+
+    echo ""
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        tag="${line%%$'\t'*}"; v1="${line#*$'\t'}"
+        v2="${v1#*$'\t'}"; v1="${v1%%$'\t'*}"
+        v3="${v2#*$'\t'}"; v2="${v2%%$'\t'*}"
+        if [ "$tag" = "V" ]; then
+            verdict="$v1"; reason="$v2"; matched="$v3"
+            case "$verdict" in
+                blocked)
+                    echo -e "  ${RED}✗ $(tf filters_c_test_blocked "$reason" "$matched")${NC}"
+                    ;;
+                allowed)
+                    echo -e "  ${GREEN}✓ $(tf filters_c_test_allowed "$reason" "$matched")${NC}"
+                    ;;
+                *)
+                    echo -e "  ${CYAN}● $(t filters_c_test_pass)${NC}"
+                    ;;
+            esac
+        elif [ "$tag" = "S" ]; then
+            if [ "$src_count" -eq 0 ]; then
+                echo -e "  ${DIM}$(t filters_c_test_src_hdr)${NC}"
+            fi
+            src_count=$((src_count + 1))
+            echo -e "    ${WHITE}${v1}${NC} ${DIM}(line ${v3}):${NC} ${CYAN}${v2}${NC}"
+        fi
+    done <<< "$parsed"
+
+    if [ "$(config_get filters_enabled "no")" != "yes" ]; then
+        echo ""
+        log_dim "$(t filters_c_global_off_note)"
+    fi
     return 0
 }
 
@@ -1955,7 +3415,7 @@ submenu_backup_schedule() {
         # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -2016,6 +3476,10 @@ uninstall_godns() {
              "${GODNS_LOG_UNIT_DIR}/${GODNS_LOG_SWEEP_UNIT}.timer" \
              "${GODNS_STATS_UNIT_DIR}/${GODNS_STATS_UNIT}.timer" \
              "${GODNS_STATS_UNIT_DIR}/${GODNS_STATS_UNIT}.service" \
+             "${GODNS_FILTERS_UNIT_DIR}/${GODNS_FILTERS_UNIT}.timer" \
+             "${GODNS_FILTERS_UNIT_DIR}/${GODNS_FILTERS_UNIT}.service" \
+             /etc/systemd/system/godns-ipcert.timer \
+             /etc/systemd/system/godns-ipcert.service \
              "$GODNS_STATS_TMPFILES" "$GODNS_STATS_DIR" \
              "$GODNS_LOG_DIR"; do
         [ -e "$p" ] && targets+=("$p")
@@ -2051,7 +3515,7 @@ uninstall_godns() {
         # Сообщение о копии — только СНЯВ её. Безусловная печать означала,
         # что при нехватке места оператор читал «копия лежит там-то» и
         # подтверждал снос, не имея отката.
-        if run_action godns_backup_create pre-uninstall >/dev/null; then
+        if godns_backup_create pre-uninstall >/dev/null; then
             log_dim "$(tf bk_kept_after_uninstall "$GODNS_BACKUP_DIR")"
         else
             log_warning "$(t bk_pre_uninstall_failed)"
@@ -2073,6 +3537,14 @@ uninstall_godns() {
     # immutable), молчаливое удаление отрапортует об успехе, а сосед будет
     # вечно исполнять хук, зовущий несуществующую службу.
     certs_remove_renewal_hook || true
+    rm -f "${LE_ROOT}/renewal-hooks/pre/50-godns-fw.sh" \
+          "${LE_ROOT}/renewal-hooks/post/50-godns-fw.sh" 2>/dev/null || true
+    if [ -f /etc/nginx/conf.d/godns-acme.conf ]; then
+        rm -f /etc/nginx/conf.d/godns-acme.conf 2>/dev/null || true
+        if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx >/dev/null 2>&1 || true
+        fi
+    fi
     if systemctl list-unit-files godns-cert-reload.path >/dev/null 2>&1; then
         systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
     fi
@@ -2093,9 +3565,16 @@ uninstall_godns() {
     # трогаем: каталоги аддитивные, соседи там живут своей жизнью.
     godns_logs_remove || true
 
-    # Таймер срезов статистики — наш, снимаем вместе с прочими юнитами.
-    # Сам файл срезов — отдельным вопросом ниже, как и логи.
+    # Таймер срезов статистики и автообновления списков — наши, снимаем.
     godns_stats_remove || true
+    filters_remove_units || true
+    if declare -F ipcert_remove >/dev/null 2>&1; then
+        ipcert_remove || true
+    else
+        systemctl disable --now godns-ipcert.timer >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/godns-ipcert.timer \
+              /etc/systemd/system/godns-ipcert.service 2>/dev/null || true
+    fi
 
     _uninstall_firewall
     _uninstall_cron
@@ -2121,6 +3600,10 @@ uninstall_godns() {
         fi
     fi
 
+    rm -f "${GODNS_ETC}/github.env" "${GODNS_ETC}/setup.json" \
+          "${GODNS_UPDATE_STATUS_FILE:-/run/godns-self-update.json}" \
+          "${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}" \
+          /run/godns-bot-updated.json 2>/dev/null || true
     rm -rf "$GODNS_ETC" "$GODNS_DIR" 2>/dev/null || true
 
     # Временные файлы. Уборка по EXIT их не гарантирует: подстановка $(…)
@@ -2147,7 +3630,6 @@ uninstall_godns() {
     if [ -z "$cleanup" ]; then
         # /tmp недоступен — каталог программы остаётся, но небезопасную
         # запись по предсказуемому имени не делаем ни при каких условиях.
-        log_dim "$(t uninstall_bye)"
         exit 0
     fi
     {
@@ -2158,19 +3640,43 @@ uninstall_godns() {
     } > "$cleanup"
     chmod +x "$cleanup"
     setsid "$cleanup" >/dev/null 2>&1 &
-    log_dim "$(t uninstall_bye)"
     exit 0
 }
 
 # Закрыть порты, которые открывали мы.
 _uninstall_firewall() {
-    local p
-    command -v ufw >/dev/null 2>&1 || return 0
-    [ -r /etc/ufw/ufw.conf ] || return 0
-    grep -qE '^[[:space:]]*ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null || return 0
+    local _fn="" p="" raw_bip="" raw_bip6="" bip="" bip6=""
+    if declare -F godns_fw_remove_all >/dev/null 2>&1; then
+        _fn="godns_fw_remove_all"
+        "$_fn" || true
+        return 0
+    fi
+    raw_bip=$(config_get bind_ip "") || raw_bip=""
+    raw_bip6=$(config_get bind_ip6 "") || raw_bip6=""
+    bip=$(godns_bind_ip) || bip=""
+    bip6=$(godns_bind_ip6) || bip6=""
+    case "$bip" in none|NONE|off|OFF) bip=""; raw_bip="none" ;; esac
+    case "$bip6" in none|NONE|off|OFF|all|ALL|'*'|'::') bip6="" ;; esac
     for p in "$(config_get doh_port "")" "$(config_get dot_port "")"; do
-        [ -n "$p" ] || continue
-        ufw delete allow "${p}/tcp" >/dev/null 2>&1 && log_dim "$(tf fw_closed "$p")"
+        valid_port "$p" || continue
+        if [ -n "$bip" ] || [ "$raw_bip" = "none" ]; then
+            if valid_ip4 "$bip"; then
+                godns_fw_close "$p" "$bip"
+            fi
+            if valid_ip6 "$bip6"; then
+                godns_fw_close "$p" "$bip6"
+            fi
+        else
+            if valid_ip6 "$bip6"; then
+                godns_fw_close "$p" "$bip6"
+            fi
+            if { [ "$p" = "443" ] || [ "$p" = "80" ]; } && godns_neighbour_present >/dev/null 2>&1; then
+                continue
+            fi
+            if ! port_in_use_on_ip "$p" ""; then
+                godns_fw_close "$p"
+            fi
+        fi
     done
     return 0
 }
@@ -2198,15 +3704,23 @@ _uninstall_cron() {
 # больше никому не нужна. Сами сертификаты не трогаем — только режим
 # каталогов, который меняли мы.
 _uninstall_cert_group() {
-    local others
+    local others="0" def_chmod="y"
     getent group ssl-cert >/dev/null 2>&1 || return 0
-    others=$(getent group ssl-cert | cut -d: -f4 | tr ',' '\n' | grep -v '^$' | grep -v '^_dnsdist$' | wc -l)
+    if id -nG _dnsdist 2>/dev/null | tr ' ' '\n' | grep -qx 'ssl-cert'; then
+        if command -v gpasswd >/dev/null 2>&1; then
+            gpasswd -d _dnsdist ssl-cert >/dev/null 2>&1 || true
+        fi
+    fi
+    others=$(getent group ssl-cert | cut -d: -f4 | tr ',' '\n' | grep -v '^$' | grep -v '^_dnsdist$' | wc -l) || others="0"
     others=$(printf '%s' "$others" | tr -d ' ')
     if [ "${others:-0}" -gt 0 ]; then
         log_dim "$(tf uninstall_group_kept "$others")"
         return 0
     fi
-    if confirm "$(t uninstall_group_ask)" y; then
+    if godns_neighbour_present >/dev/null 2>&1; then
+        def_chmod="n"
+    fi
+    if confirm "$(t uninstall_group_ask)" "$def_chmod"; then
         chmod 0700 "${LE_ROOT}/live" "${LE_ROOT}/archive" 2>/dev/null || true
         chgrp root "${LE_ROOT}/live" "${LE_ROOT}/archive" 2>/dev/null || true
         log_dim "$(t uninstall_group_restored)"
@@ -2214,20 +3728,489 @@ _uninstall_cert_group() {
     return 0
 }
 
-# Бот и веб-панель — один пункт на двоих: обе возможности про одно и то же
-# («управлять не из SSH»), и разводить их по верхнему уровню значило бы
-# растить главное меню там, где растёт список, а не набор задач.
+# ═══════════════════════════════════════════════════════════════════════
+# UNIFIED WEB PANEL ACCESS SCREEN & PASSWORD HELPERS (v1.1.0)
+# ═══════════════════════════════════════════════════════════════════════
+_webui_password_file_path() {
+    printf '%s' "${GODNS_WEB_PASSWORD_FILE:-${GODNS_ETC:-/etc/godns}/webui/password.json}"
+}
+
+_webui_password_status_tsv() {
+    local pwf=""
+    pwf=$(_webui_password_file_path)
+    GODNS_PWF="$pwf" python3 - <<'PWST' 2>/dev/null || printf 'no\tadmin\t—\n'
+import json, os, re, sys
+p = os.environ.get("GODNS_PWF", "")
+login_re = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+hex_salt = re.compile(r"^(?:[0-9a-f]{2}){8,64}$")
+hex_hash = re.compile(r"^(?:[0-9a-f]{2}){16,64}$")
+try:
+    with open(p, "r", encoding="utf-8") as fh:
+        rec = json.load(fh)
+    login = str(rec.get("login") or "")
+    algo = str(rec.get("algo") or "")
+    salt = str(rec.get("salt") or "")
+    digest = str(rec.get("hash") or "")
+    upd = str(rec.get("updated") or "")[:10]
+    if login_re.fullmatch(login) and algo in ("scrypt", "pbkdf2") and hex_salt.fullmatch(salt) and hex_hash.fullmatch(digest):
+        sys.stdout.write("yes\t%s\t%s\n" % (login, upd or "—"))
+        raise SystemExit(0)
+except Exception:
+    pass
+sys.stdout.write("no\tadmin\t—\n")
+PWST
+    return 0
+}
+
+_webui_write_password_stdin() {
+    local login="${1:-admin}" pwf="" srv=""
+    pwf=$(_webui_password_file_path)
+    for srv in "${GODNS_WEBUI_DIR:-/opt/godns/web}/server.py" "${GODNS_WEBUI_SRC:-}/server.py"; do
+        if [ -n "$srv" ] && [ -f "$srv" ] && grep -q -- '--set-password' "$srv" 2>/dev/null; then
+            if GODNS_ETC="${GODNS_ETC:-/etc/godns}" \
+               GODNS_CONFIG="$GODNS_CONFIG" \
+               GODNS_WEB_PASSWORD_FILE="$pwf" \
+               python3 "$srv" --set-password "--login=${login}" >/dev/null 2>&1; then
+                config_set webui_login "$login" 2>/dev/null || true
+                config_set webui_password_pending "no" 2>/dev/null || true
+                return 0
+            fi
+        fi
+    done
+
+    GODNS_PWF="$pwf" GODNS_PW_LOGIN="$login" python3 - 3<&0 <<'PWW' || return 1
+import datetime, hashlib, json, os, re, sys, tempfile
+
+pwf = os.environ["GODNS_PWF"]
+login = os.environ.get("GODNS_PW_LOGIN", "admin").strip() or "admin"
+if not re.fullmatch(r"^[A-Za-z0-9_.-]{3,32}$", login):
+    raise SystemExit(2)
+with os.fdopen(3, "r", encoding="utf-8") as pw_fh:
+    password = pw_fh.readline().rstrip("\n").rstrip("\r")
+if not (12 <= len(password) <= 128):
+    raise SystemExit(3)
+
+raw = password.encode("utf-8")
+salt = os.urandom(16)
+now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+if hasattr(hashlib, "scrypt"):
+    dk = hashlib.scrypt(raw, salt=salt, n=16384, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
+    rec = {
+        "login": login,
+        "algo": "scrypt",
+        "salt": salt.hex(),
+        "hash": dk.hex(),
+        "n": 16384,
+        "r": 8,
+        "p": 1,
+        "updated": now_iso,
+    }
+else:
+    dk = hashlib.pbkdf2_hmac("sha256", raw, salt, 600000, dklen=32)
+    rec = {
+        "login": login,
+        "algo": "pbkdf2",
+        "salt": salt.hex(),
+        "hash": dk.hex(),
+        "rounds": 600000,
+        "updated": now_iso,
+    }
+
+parent = os.path.dirname(pwf) or "."
+os.makedirs(parent, mode=0o700, exist_ok=True)
+try:
+    os.chmod(parent, 0o700)
+except OSError:
+    pass
+fd, tmp = tempfile.mkstemp(dir=parent, prefix=".pw.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, pwf)
+    try:
+        dfd = os.open(parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PWW
+    config_set webui_login "$login" 2>/dev/null || true
+    config_set webui_password_pending "no" 2>/dev/null || true
+    return 0
+}
+
+_webui_print_issued_credentials() {
+    local login="$1" pw="$2" pwf=""
+    WEBUI_PASSWORD_JUST_ISSUED="yes"
+    pwf=$(_webui_password_file_path)
+    echo ""
+    print_rule
+    echo -e "  ${GREEN}${BOLD}$(t webui_p_issued_hdr)${NC}"
+    kv_row "$(t webui_p_issued_login)" "${WHITE}${login}${NC}" 16
+    kv_row "$(t webui_p_issued_pass)"  "${CYAN}${BOLD}${pw}${NC}" 16
+    echo -e "  ${DIM}$(tf webui_p_issued_note "$pwf")${NC}"
+    print_rule
+    return 0
+}
+
+cli_webui_ensure_initial_password() {
+    local st_line="" pset="" dom="" cert="" gen_pw="" _fn=""
+    if declare -F webui_issue_pending_password >/dev/null 2>&1; then
+        _fn="webui_issue_pending_password"
+        "$_fn" || true
+    fi
+    st_line=$(_webui_password_status_tsv)
+    pset="${st_line%%$'\t'*}"
+    if [ "$pset" = "yes" ]; then
+        return 0
+    fi
+    dom=$(config_get domain "") || dom=""
+    cert=$(config_get cert_path "") || cert=""
+    if [ -z "$dom" ] || [ -z "$cert" ]; then
+        config_set webui_password_pending "yes" 2>/dev/null || true
+        return 0
+    fi
+    gen_pw=$(random_path 20) || gen_pw=""
+    [ "${#gen_pw}" -ge 12 ] || return 1
+    if printf '%s\n' "$gen_pw" | _webui_write_password_stdin "admin"; then
+        _webui_print_issued_credentials "admin" "$gen_pw"
+    fi
+    return 0
+}
+
+cli_webui_detect_ssh_port() {
+    local p="" cfg="/etc/ssh/sshd_config"
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+        p=$(printf '%s' "$SSH_CONNECTION" | awk '{print $4}')
+    fi
+    if [ -z "$p" ] && [ -r "$cfg" ]; then
+        p=$(awk '/^[[:space:]]*Port[[:space:]]+[0-9]+/{print $2; exit}' "$cfg" 2>/dev/null) || p=""
+    fi
+    case "$p" in ''|*[!0-9]*) p="22" ;; esac
+    printf '%s' "$p"
+    return 0
+}
+
+cli_webui_bot_admins_count() {
+    local envf="" _fnb=""
+    if declare -F _webui_bot_admins_count >/dev/null 2>&1; then
+        _fnb="_webui_bot_admins_count"
+        "$_fnb" 2>/dev/null || true
+        return 0
+    fi
+    envf="${GODNS_BOT_ENV_FILE:-${GODNS_ETC:-/etc/godns}/bot.env}"
+    [ -r "$envf" ] || { printf '0'; return 0; }
+    GODNS_BENV="$envf" python3 - <<'BPY' 2>/dev/null || printf '0'
+import os, re, sys
+p = os.environ.get("GODNS_BENV", "")
+env = {}
+try:
+    for line in open(p, encoding="utf-8", errors="ignore"):
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+except OSError:
+    pass
+if not (env.get("BOT_TOKEN") or env.get("TOKEN")):
+    sys.stdout.write("0")
+    raise SystemExit(0)
+for key in ("ADMIN_IDS", "ALLOWED_IDS", "ADMIN_ID", "CHAT_ID"):
+    raw = env.get(key, "")
+    ids = [x for x in re.split(r"[,\s]+", raw) if x.isdigit()]
+    if ids:
+        sys.stdout.write(str(len(set(ids))))
+        raise SystemExit(0)
+sys.stdout.write("0")
+BPY
+    return 0
+}
+
+cli_webui_access_screen() {
+    local dom="" cert="" url="" local_p="" wbip="" pub_en="" trust_tun=""
+    local svc_txt="" cert_days="" cert_iso="" cert_when="" cert_txt=""
+    local pw_tsv="" pw_set="" pw_rest="" pw_login="" pw_upd="" pw_txt=""
+    local https_badge="" adm_cnt="0" tg_txt="" mini_txt=""
+    local ssh_p="22" ssh_ip="" ssh_flag="" tok="" step2_url="" notok_txt=""
+
+    if [ "$(config_get webui_password_pending "no")" = "yes" ]; then
+        cli_webui_ensure_initial_password || true
+    fi
+
+    # If web-backend's upgraded webui_show_access (with password.json awareness)
+    # is loaded from lib/webui.sh, delegate directly so there is one source of truth.
+    if declare -F webui_show_access >/dev/null 2>&1 \
+       && grep -q 'password\.json' "${SCRIPT_DIR}/lib/webui.sh" 2>/dev/null; then
+        webui_show_access
+        return $?
+    fi
+
+    print_header "$(t webui_p_scr_title)"
+
+    wbip=$(config_get webui_bind_ip "") || wbip=""
+    case "$wbip" in
+        all|ALL|'*'|0.0.0.0|'::') wbip="0.0.0.0" ;;
+        '')
+            wbip=$(godns_bind_ip) || wbip=""
+            [ -n "$wbip" ] || wbip="0.0.0.0"
+            ;;
+    esac
+
+    if webui_installed; then
+        if webui_running; then
+            svc_txt="${GREEN}● $(tf webui_p_svc_active "$wbip")${NC}"
+        else
+            svc_txt="${YELLOW}○ $(t webui_p_svc_stopped)${NC}"
+        fi
+    else
+        svc_txt="${DIM}○ $(t webui_p_svc_absent)${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_service)" "$svc_txt" 20
+
+    dom=$(config_get domain "") || dom=""
+    cert=$(config_get cert_path "") || cert=""
+    if [ -n "$dom" ] && [ -n "$cert" ] && [ -f "$cert" ]; then
+        cert_days=$(certs_days_left "$cert" 2>/dev/null) || cert_days="?"
+        cert_iso=$(certs_expiry_iso "$cert" 2>/dev/null) || cert_iso=""
+        cert_when=$(domain_date_human "$cert_iso")
+        cert_txt="${GREEN}●${NC} ${WHITE}${dom}${NC} ${DIM}($(tf dash_cert_until "${cert_when:-?}" "${cert_days:-?}"))${NC}"
+    else
+        cert_txt="${DIM}○ $(t webui_access_url_none)${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_cert)" "$cert_txt" 20
+
+    pub_en=$(config_get webui_public_enabled "yes") || pub_en="yes"
+    if [ "$pub_en" = "no" ]; then
+        https_badge="${RED}[$(t webui_p_https_off)]${NC}"
+    else
+        https_badge="${GREEN}[$(t webui_p_https_on)]${NC}"
+    fi
+    echo ""
+    echo -e "  ${DIM}── $(t webui_p_sec_https) ──${NC}  ${https_badge}"
+
+    url=$(webui_url) || url=""
+    if [ -n "$url" ] && [ "$pub_en" != "no" ]; then
+        kv_row "$(t webui_p_lbl_url)" "${CYAN}${BOLD}${url}${NC}" 20
+    elif [ -n "$url" ]; then
+        kv_row "$(t webui_p_lbl_url)" "${DIM}${url} ($(t webui_p_pub_off_badge))${NC}" 20
+    else
+        kv_row "$(t webui_p_lbl_url)" "${DIM}$(t webui_access_url_none)${NC}" 20
+    fi
+
+    pw_tsv=$(_webui_password_status_tsv)
+    pw_set="${pw_tsv%%$'\t'*}"; pw_rest="${pw_tsv#*$'\t'}"
+    pw_login="${pw_rest%%$'\t'*}"; pw_upd="${pw_rest#*$'\t'}"
+    if [ "$pw_set" = "yes" ]; then
+        pw_txt="${GREEN}●${NC} $(tf webui_p_pw_active "$pw_login" "$pw_upd")"
+    else
+        pw_txt="${YELLOW}○${NC} ${DIM}$(t webui_p_pw_missing)${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_pw)" "$pw_txt" 20
+
+    if godns_bot_installed 2>/dev/null; then
+        adm_cnt=$(cli_webui_bot_admins_count) || adm_cnt="0"
+        if [ "${adm_cnt:-0}" -gt 0 ] 2>/dev/null; then
+            tg_txt="${GREEN}●${NC} $(tf webui_p_tg_active "$adm_cnt")"
+        else
+            tg_txt="${YELLOW}○${NC} ${DIM}$(t webui_p_tg_unlinked)${NC}"
+        fi
+    else
+        tg_txt="${DIM}○ $(t webui_p_tg_off)${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_tgcode)" "$tg_txt" 20
+
+    if [ -n "$url" ] && [ "$pub_en" != "no" ] && [ "${adm_cnt:-0}" -gt 0 ] 2>/dev/null; then
+        mini_txt="${GREEN}●${NC} $(t webui_p_mini_active)"
+    else
+        mini_txt="${DIM}○ $(t webui_p_mini_wait)${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_miniapp)" "$mini_txt" 20
+
+    echo ""
+    echo -e "  ${DIM}── $(t webui_p_sec_tunnel) ──${NC}"
+    local_p=$(config_get webui_local_port "8642") || local_p="8642"
+    [ -n "$local_p" ] || local_p="8642"
+    if declare -F godns_public_ip >/dev/null 2>&1; then
+        ssh_ip=$(godns_public_ip 2>/dev/null) || ssh_ip=""
+    else
+        ssh_ip=$(godns_effective_server_ip 2>/dev/null) || ssh_ip=""
+    fi
+    if [ -n "$ssh_ip" ] && valid_ip4 "$ssh_ip" && ! godns_ip_is_public "$ssh_ip" && [ -n "$dom" ]; then
+        ssh_ip="$dom"
+    fi
+    [ -n "$ssh_ip" ] || ssh_ip="${dom:-<SERVER_IP>}"
+    ssh_p=$(cli_webui_detect_ssh_port) || ssh_p="22"
+    if [ "$ssh_p" != "22" ]; then
+        ssh_flag="-p ${ssh_p} "
+    fi
+    kv_row "$(t webui_p_lbl_step1)" "${WHITE}ssh ${ssh_flag}-L ${local_p}:127.0.0.1:${local_p} root@${ssh_ip}${NC}" 20
+
+    trust_tun=$(config_get webui_trust_tunnel "no") || trust_tun="no"
+    if [ -r "${GODNS_WEBUI_TOKEN_FILE:-}" ]; then
+        tok=$(cat "$GODNS_WEBUI_TOKEN_FILE" 2>/dev/null) || tok=""
+    fi
+    if [ "$trust_tun" = "yes" ]; then
+        step2_url="http://127.0.0.1:${local_p}/"
+        notok_txt="${GREEN}$(t webui_p_notoken_yes)${NC}"
+    else
+        if [ -n "$tok" ]; then
+            step2_url="http://127.0.0.1:${local_p}/?token=${tok}"
+        else
+            step2_url="http://127.0.0.1:${local_p}/?token=<${GODNS_WEBUI_TOKEN_FILE:-/etc/godns/webui/token}>"
+        fi
+        notok_txt="${DIM}$(tf webui_p_notoken_no "${GODNS_WEBUI_TOKEN_FILE:-/etc/godns/webui/token}")${NC}"
+    fi
+    kv_row "$(t webui_p_lbl_step2)"   "${CYAN}${step2_url}${NC}" 20
+    kv_row "$(t webui_p_lbl_notoken)" "$notok_txt" 20
+    return 0
+}
+
+cli_webui_install() {
+    webui_install || return 1
+    cli_webui_ensure_initial_password || true
+    cli_webui_access_screen
+    return 0
+}
+
+cli_webui_autodeploy() {
+    if ! webui_install; then
+        return 1
+    fi
+    cli_webui_ensure_initial_password || true
+    cli_webui_access_screen || true
+    return 0
+}
+
+cli_webui_reset_password() {
+    local pw_tsv="" pw_rest="" cur_login="admin" login="" new_pw="" _fnl="" _fnr=""
+
+    print_header "$(t webui_p_reset_title)"
+    pw_tsv=$(_webui_password_status_tsv)
+    pw_rest="${pw_tsv#*$'\t'}"
+    cur_login="${pw_rest%%$'\t'*}"
+    [ -n "$cur_login" ] || cur_login="admin"
+
+    echo -ne "  $(tf webui_p_login_ask "$cur_login") " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    login=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    [ -n "$login" ] || login="$cur_login"
+    if [[ ! "$login" =~ ^[A-Za-z0-9_.-]{3,32}$ ]]; then
+        log_error "$(t webui_p_login_bad)"
+        return 1
+    fi
+
+    if [ "$login" != "$cur_login" ] && declare -F webui_set_login >/dev/null 2>&1; then
+        _fnl="webui_set_login"
+        "$_fnl" "$login" || true
+    fi
+
+    echo -ne "  $(t webui_p_pass_ask) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    new_pw="$GODNS_REPLY"
+    if [ -z "$new_pw" ]; then
+        if declare -F webui_reset_password >/dev/null 2>&1; then
+            _fnr="webui_reset_password"
+            "$_fnr" "$login"
+            return $?
+        fi
+        new_pw=$(random_path 20) || new_pw=""
+    fi
+    if [ "${#new_pw}" -lt 12 ] || [ "${#new_pw}" -gt 128 ]; then
+        log_error "$(t webui_p_pass_short)"
+        return 1
+    fi
+    if ! printf '%s\n' "$new_pw" | _webui_write_password_stdin "$login"; then
+        log_error "$(t webui_p_pass_write_err)"
+        return 1
+    fi
+    _webui_print_issued_credentials "$login" "$new_pw"
+    return 0
+}
+
+cli_webui_toggle_public() {
+    local cur="" next="" _fnp=""
+    if declare -F webui_toggle_public >/dev/null 2>&1; then
+        _fnp="webui_toggle_public"
+        "$_fnp"
+        return $?
+    fi
+    cur=$(config_get webui_public_enabled "yes") || cur="yes"
+    if [ "$cur" = "no" ]; then
+        next="yes"
+    else
+        next="no"
+    fi
+    config_set webui_public_enabled "$next" || return 1
+    if webui_installed; then
+        webui_restart >/dev/null 2>&1 || true
+    fi
+    if [ "$next" = "yes" ]; then
+        log_success "$(t webui_p_pub_enabled_msg)"
+    else
+        log_success "$(t webui_p_pub_disabled_msg)"
+    fi
+    return 0
+}
+
+cli_webui_toggle_trust_tunnel() {
+    local cur="" next="" _fnt=""
+    if declare -F webui_toggle_trust_tunnel >/dev/null 2>&1; then
+        _fnt="webui_toggle_trust_tunnel"
+        "$_fnt"
+        return $?
+    fi
+    cur=$(config_get webui_trust_tunnel "no") || cur="no"
+    if [ "$cur" = "yes" ]; then
+        next="no"
+    else
+        next="yes"
+    fi
+    config_set webui_trust_tunnel "$next" || return 1
+    if [ "$next" = "yes" ]; then
+        log_success "$(t webui_p_tun_enabled_msg)"
+    else
+        log_success "$(t webui_p_tun_disabled_msg)"
+    fi
+    return 0
+}
+
+cli_webui_rotate_path_ask() {
+    if typed_confirm "$(t webui_newpath_word)" "$(t webui_newpath_warn)"; then
+        webui_rotate_panel_path
+        return $?
+    fi
+    log_info "$(t startup_cancelled)"
+    return 0
+}
+
+cli_webui_remove_ask() {
+    if confirm "$(t webui_remove_ask)" n; then
+        webui_remove
+        return $?
+    fi
+    log_info "$(t startup_cancelled)"
+    return 0
+}
+
 # ── Раздел 5: удалённое управление ──────────────────────────────────────
-# Бот и панель одним экраном, двумя блоками. Раньше это был третий уровень
-# (8→1→…, 8→2→…): всего два пункта наверху ради семи и шести внутри.
 submenu_remote() {
+    local bot_st="" web_st="" pw_tsv="" pw_set="" pw_rest="" pw_login="" pw_badge=""
+    local pub_en="" pub_port="" pub_badge="" tun_en="" tun_badge="" choice=""
     while true; do
         print_header "$(t menu_remote)"
-        # Состояние берём готовыми помощниками библиотек, а не своим
-        # systemctl: у каждой из них своя правда о том, что значит
-        # «установлен» (у панели — ещё и порт), и дублировать её здесь
-        # значит завести третье зеркало, которое разъедется.
-        local bot_st web_st
         if godns_bot_installed 2>/dev/null; then
             if godns_bot_running; then
                 bot_st="${GREEN}$(t state_running)${NC}"
@@ -2237,7 +4220,32 @@ submenu_remote() {
         else
             bot_st="${DIM}$(t state_not_installed)${NC}"
         fi
-        web_st="${DIM}$(webui_status_line)${NC}"
+        web_st="${DIM}$(webui_status_line 2>/dev/null || t state_not_installed)${NC}"
+
+        pw_tsv=$(_webui_password_status_tsv 2>/dev/null) || pw_tsv="no"$'\t'"admin"$'\t'"—"
+        pw_set="${pw_tsv%%$'\t'*}"; pw_rest="${pw_tsv#*$'\t'}"
+        pw_login="${pw_rest%%$'\t'*}"
+        if [ "$pw_set" = "yes" ]; then
+            pw_badge="${GREEN}$(tf webui_p_pw_set_badge "$pw_login")${NC}"
+        else
+            pw_badge="${DIM}$(t webui_p_pw_unset_badge)${NC}"
+        fi
+
+        pub_en=$(config_get webui_public_enabled "yes") || pub_en="yes"
+        pub_port=$(config_get webui_port "9445") || pub_port="9445"
+        [ -n "$pub_port" ] || pub_port="9445"
+        if [ "$pub_en" = "no" ]; then
+            pub_badge="${DIM}$(t webui_p_pub_off_badge)${NC}"
+        else
+            pub_badge="${GREEN}$(tf webui_p_pub_on_badge "$pub_port")${NC}"
+        fi
+
+        tun_en=$(config_get webui_trust_tunnel "no") || tun_en="no"
+        if [ "$tun_en" = "yes" ]; then
+            tun_badge="${GREEN}$(t webui_p_tun_trust_on)${NC}"
+        else
+            tun_badge="${DIM}$(t webui_p_tun_trust_off)${NC}"
+        fi
 
         echo -e "  ${DIM}── $(t menu_remote_bot) ──${NC}  ${bot_st}"
         echo -e "  ${CYAN} 1)${NC} $(t bot_menu_install)"
@@ -2249,13 +4257,15 @@ submenu_remote() {
         echo -e "  ${CYAN} 7)${NC} ${RED}$(t bot_menu_remove)${NC}"
         echo -e "  ${DIM}── $(t menu_remote_web) ──${NC}  ${web_st}"
         echo -e "  ${CYAN} 8)${NC} $(t webui_menu_install)"
-        echo -e "  ${CYAN} 9)${NC} $(t webui_menu_access)"
-        echo -e "  ${CYAN}10)${NC} $(t webui_menu_restart)"
-        echo -e "  ${CYAN}11)${NC} $(t webui_menu_newpath)"
-        echo -e "  ${CYAN}12)${NC} ${RED}$(t webui_menu_remove)${NC}"
+        echo -e "  ${CYAN} 9)${NC} $(t webui_p_menu_access)"
+        echo -e "  ${CYAN}10)${NC} $(t webui_p_menu_reset_pw)   ${DIM}[${NC}${pw_badge}${DIM}]${NC}"
+        echo -e "  ${CYAN}11)${NC} $(t webui_p_menu_public)   ${DIM}[${NC}${pub_badge}${DIM}]${NC}"
+        echo -e "  ${CYAN}12)${NC} $(t webui_p_menu_trust_tun)   ${DIM}[${NC}${tun_badge}${DIM}]${NC}"
+        echo -e "  ${CYAN}13)${NC} $(t webui_menu_restart)"
+        echo -e "  ${CYAN}14)${NC} $(t webui_menu_newpath)"
+        echo -e "  ${CYAN}15)${NC} ${RED}$(t webui_menu_remove)${NC}"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
-        local choice
         read -rp "  ▸ " choice || { echo ""; _back; return; }
         GODNS_SUBMENU_BACK="no"
         case "$choice" in
@@ -2266,31 +4276,20 @@ submenu_remote() {
             5) run_action godns_bot_restart ;;
             6) run_action godns_bot_logs ;;
             7) run_action godns_bot_remove ;;
-            8) run_action webui_install ;;
-            9) run_action webui_show_access ;;
-            10) run_action webui_restart ;;
-            11) # Та же цена, что у смены пути DoH: адрес панели умирает
-                # у всех, кто им пользуется. Спрашиваем так же — словом.
-                if typed_confirm "$(t webui_newpath_word)" "$(t webui_newpath_warn)"; then
-                    run_action webui_rotate_panel_path
-                else
-                    log_info "$(t startup_cancelled)"
-                fi
-                ;;
-            12)
-                if confirm "$(t webui_remove_ask)" n; then
-                    run_action webui_remove
-                else
-                    log_info "$(t startup_cancelled)"
-                fi
-                ;;
+            8) run_action cli_webui_install ;;
+            9) run_action cli_webui_access_screen ;;
+            10) run_action cli_webui_reset_password ;;
+            11) run_action cli_webui_toggle_public ;;
+            12) run_action cli_webui_toggle_trust_tunnel ;;
+            13) run_action webui_restart ;;
+            14) run_action cli_webui_rotate_path_ask ;;
+            15) run_action cli_webui_remove_ask ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
-        # Вложенный экран вышел по «0) Назад» — читать нечего.
         if [ "$GODNS_SUBMENU_BACK" = "yes" ]; then continue; fi
         echo -ne "  $(t press_enter_return) "
-        read -r
+        read -r || { echo ""; _back; return 0; }
     done
 }
 
@@ -2313,6 +4312,288 @@ submenu_about() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════
+# КВИК-СТАРТ В БРАУЗЕРЕ, САМООБНОВЛЕНИЕ И ХРАНИЛИЩЕ КЛЮЧА GITHUB
+# ═══════════════════════════════════════════════════════════════════════
+cli_setup_link() {
+    local rotate="no" as_json="no" srv_py="" host="" port="" out="" rc=0
+    local url="" self_signed="no" fp="" bip="" bip6="" target_ip=""
+    local cur_dom="" cur_cm=""
+    local -a ipcert_args=() cmd_args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --new)  rotate="yes"; shift ;;
+            --json) as_json="yes"; shift ;;
+            *)      shift ;;
+        esac
+    done
+
+    bip=$(godns_bind_ip 2>/dev/null) || bip=""
+    case "$bip" in none|NONE|off|OFF|all|ALL|'*') bip="" ;; esac
+    bip6=$(godns_bind_ip6 2>/dev/null) || bip6=""
+    case "$bip6" in none|NONE|off|OFF|all|ALL|'*'|'::') bip6="" ;; esac
+    if [ -n "$bip" ] && valid_ip "$bip"; then
+        target_ip="$bip"
+    elif [ -n "$bip6" ] && valid_ip6 "$bip6"; then
+        target_ip="$bip6"
+    fi
+
+    cur_dom=$(config_get domain "") || cur_dom=""
+    cur_cm=$(config_get cert_mode "") || cur_cm=""
+
+    if [ -n "$cur_dom" ] && [ "$cur_cm" != "ip" ]; then
+        if declare -F ipcert_ensure_self >/dev/null 2>&1; then
+            ipcert_args=()
+            [ -n "$target_ip" ] && ipcert_args=(--ip "$target_ip")
+            ipcert_ensure_self "${ipcert_args[@]}" >/dev/null 2>&1 || true
+        fi
+    elif [ "${GODNS_SKIP_ACME:-0}" != "1" ] && declare -F ipcert_issue >/dev/null 2>&1; then
+        ipcert_args=(--self-signed-fallback --json)
+        [ -n "$target_ip" ] && ipcert_args=(--ip "$target_ip" "${ipcert_args[@]}")
+        ipcert_issue "${ipcert_args[@]}" >/dev/null 2>&1 || true
+    elif declare -F ipcert_ensure_self >/dev/null 2>&1; then
+        ipcert_args=()
+        [ -n "$target_ip" ] && ipcert_args=(--ip "$target_ip")
+        ipcert_ensure_self "${ipcert_args[@]}" >/dev/null 2>&1 || true
+    fi
+    if declare -F webui_installed >/dev/null 2>&1 && ! webui_installed 2>/dev/null; then
+        if declare -F webui_install >/dev/null 2>&1; then
+            webui_install >/dev/null 2>&1 || true
+        fi
+    elif declare -F webui_running >/dev/null 2>&1 && ! webui_running 2>/dev/null; then
+        if declare -F webui_restart >/dev/null 2>&1; then
+            webui_restart >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if declare -F _webui_server_py >/dev/null 2>&1; then
+        srv_py=$(_webui_server_py 2>/dev/null) || srv_py=""
+    fi
+    if [ -z "$srv_py" ] && [ -f "${SCRIPT_DIR}/godns-web/server.py" ]; then
+        srv_py="${SCRIPT_DIR}/godns-web/server.py"
+    fi
+    if [ -z "$srv_py" ] || [ ! -f "$srv_py" ]; then
+        if [ "$as_json" = "yes" ]; then
+            printf '{"ok":false,"reason":"webui_missing"}\n'
+        else
+            log_error "$(t setup_link_failed)"
+        fi
+        return 1
+    fi
+
+    if [ -n "$cur_dom" ] && [ "$cur_cm" != "ip" ]; then
+        host="$cur_dom"
+    elif [ -n "$target_ip" ]; then
+        host="$target_ip"
+    else
+        host=$(config_get cert_host "") || host=""
+        if [ -z "$host" ]; then
+            host=$(godns_public_ip 2>/dev/null) || host=""
+        fi
+        if [ -z "$host" ]; then
+            host=$(get_server_ip 2>/dev/null) || host=""
+        fi
+    fi
+    port=$(config_get webui_port "9445") || port="9445"
+    [ -n "$port" ] || port="9445"
+
+    cmd_args=(--setup-issue)
+    [ "$rotate" = "yes" ] && cmd_args+=(--new)
+    [ -n "$host" ] && cmd_args+=("--url-host=${host}")
+    cmd_args+=("--port=${port}")
+
+    out=$(python3 "$srv_py" "${cmd_args[@]}" 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+        if [ "$as_json" = "yes" ]; then
+            printf '{"ok":false,"reason":"issue_failed"}\n'
+        else
+            log_error "$(t setup_link_failed)"
+        fi
+        return 1
+    fi
+
+    if [ "$as_json" = "yes" ]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+
+    url=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))' 2>/dev/null) || url=""
+    self_signed=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if (d.get("self_signed") or d.get("cert_kind")=="self") else "no")' 2>/dev/null) || self_signed="no"
+    fp=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("fingerprint") or d.get("fingerprint_sha256") or "")' 2>/dev/null) || fp=""
+    if [ -z "$url" ]; then
+        log_error "$(t setup_link_failed)"
+        return 1
+    fi
+
+    print_header "$(t setup_link_title)"
+    echo -e "  ${BOLD}$(t setup_link_url):${NC}  ${CYAN}${BOLD}${url}${NC}"
+    echo -e "  ${DIM}$(t setup_link_ttl)${NC}"
+    if [ "$self_signed" = "yes" ]; then
+        echo ""
+        log_warning "$(t setup_link_self_warn)"
+        if [ -n "$fp" ]; then
+            echo -e "  ${DIM}$(t setup_link_fp):${NC} ${WHITE}${fp}${NC}"
+        fi
+    fi
+    if declare -F qr_print >/dev/null 2>&1; then
+        echo ""
+        qr_print "$url" || true
+    fi
+    echo ""
+    echo -e "  ${DIM}$(t setup_link_rotate_hint)${NC}"
+    return 0
+}
+
+wizard_entry() {
+    local choice=""
+    print_header "$(t wiz_entry_title)"
+    echo -e "  ${CYAN} 1)${NC} ${BOLD}$(t wiz_entry_browser)${NC}"
+    echo -e "  ${DIM}     $(t wiz_entry_browser_hint)${NC}"
+    echo -e "  ${CYAN} 2)${NC} $(t wiz_entry_ssh)"
+    echo -e "  ${CYAN} 0)${NC} $(t wiz_entry_menu)"
+    echo ""
+    read -rp "  ▸ " choice || { echo ""; _back; return 0; }
+    case "$choice" in
+        1|"") run_action cli_setup_link ;;
+        2)    run_action wizard_full ;;
+        0)    _back; return 0 ;;
+        *)    log_warning "$(t invalid_choice)"; return 0 ;;
+    esac
+    return 0
+}
+
+cli_update_interactive() {
+    local br="" cur="" chk="" ok_flag="" reason="" remote="" short_sha="" avail="" same_sha=""
+    local wn="" tok=""
+    print_header "$(t upd_check_title)"
+    br=$(godns_update_branch_get)
+    cur="${GODNS_VERSION:-0.0.0}"
+    kv_row "$(t upd_check_current)" "${WHITE}${cur}${NC}" 17
+    kv_row "$(t upd_check_branch)"  "${WHITE}${br}${NC}"  17
+    echo ""
+
+    chk=$(godns_update_check --json --branch "$br") || true
+    ok_flag=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
+    if [ "$ok_flag" != "yes" ]; then
+        reason=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason","network"))' 2>/dev/null) || reason="network"
+        case "$reason" in
+            token_needed)
+                log_warning "$(t upd_err_token_needed)"
+                if confirm "$(t gh_ask_token_now)" y; then
+                    echo -ne "  $(t gh_token_prompt) " >&2
+                    if read -rs tok; then
+                        echo "" >&2
+                        if [ -n "$tok" ] && godns_gh_token_save "$tok"; then
+                            log_success "$(t gh_token_saved)"
+                            chk=$(godns_update_check --json --branch "$br") || true
+                            ok_flag=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
+                        elif [ -n "$tok" ]; then
+                            log_error "$(t gh_token_bad)"
+                        fi
+                    fi
+                fi
+                ;;
+            token_invalid) log_error "$(t upd_err_token_invalid)" ;;
+            rate_limit)    log_warning "$(t upd_err_rate_limit)" ;;
+            *)             log_error "$(t upd_err_network)" ;;
+        esac
+        [ "$ok_flag" = "yes" ] || return 0
+    fi
+
+    remote=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("remote",""))' 2>/dev/null) || remote="$cur"
+    short_sha=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("short_sha",""))' 2>/dev/null) || short_sha=""
+    avail=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("update_available") else "no")' 2>/dev/null) || avail="no"
+    same_sha=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("same_version_new_sha") else "no")' 2>/dev/null) || same_sha="no"
+    kv_row "$(t upd_check_remote)" "${WHITE}${remote}${NC}${short_sha:+ ${DIM}(${short_sha})${NC}}" 17
+
+    if [ "$avail" = "yes" ] || [ "$same_sha" = "yes" ]; then
+        log_success "$(tf upd_check_available "$cur" "$remote" "$br" "$short_sha")"
+        wn=$(printf '%s' "$chk" | python3 -c '
+import json, sys
+for b in json.load(sys.stdin).get("whats_new") or []:
+    hdr = b["version"] + (" — " + b["title"] if b.get("title") else "")
+    print("  " + hdr)
+    for it in b.get("items") or []:
+        print("    • " + it)
+' 2>/dev/null) || wn=""
+        if [ -n "$wn" ]; then
+            echo ""
+            printf '%s\n' "$wn"
+        fi
+        echo ""
+        if confirm "$(tf upd_self_confirm "$cur" "$remote" "$br")" y; then
+            godns_self_update --branch "$br" --yes || true
+        fi
+    else
+        log_info "$(tf upd_check_up_to_date "$cur" "$br")"
+        if confirm "$(tf upd_self_force_confirm "$cur" "$br")" n; then
+            godns_self_update --branch "$br" --yes --force || true
+        fi
+    fi
+    return 0
+}
+
+cli_github_settings() {
+    local choice="" br="" tok_mask="" tok_src="" tok_disp="" new_tok="" new_br=""
+    while true; do
+        print_header "$(t gh_title)"
+        br=$(godns_update_branch_get)
+        tok_src=$(godns_gh_token_source)
+        tok_mask=$(godns_gh_token_masked 2>/dev/null) || tok_mask=""
+        if [ -n "$tok_mask" ]; then
+            tok_disp="${GREEN}${tok_mask}${NC} ${DIM}(${tok_src})${NC}"
+        else
+            tok_disp="${DIM}$(t gh_token_none)${NC}"
+        fi
+        kv_row "$(t gh_token_lbl)"  "$tok_disp"         17
+        kv_row "$(t gh_branch_lbl)" "${WHITE}${br}${NC}" 17
+        print_rule
+        echo -e "  ${CYAN} 1)${NC} $(t gh_m_set_token)"
+        echo -e "  ${CYAN} 2)${NC} $(t gh_m_switch_branch)"
+        echo -e "  ${CYAN} 3)${NC} $(t gh_m_clear_token)"
+        echo -e "  ${CYAN} 0)${NC} $(t back)"
+        echo ""
+        read -rp "  ▸ " choice || { echo ""; _back; return 0; }
+        case "$choice" in
+            1)
+                echo -ne "  $(t gh_token_prompt) " >&2
+                new_tok=""
+                if read -rs new_tok; then
+                    echo "" >&2
+                    if [ -z "$new_tok" ]; then
+                        log_info "$(t startup_cancelled)"
+                    elif godns_gh_token_save "$new_tok"; then
+                        log_success "$(t gh_token_saved)"
+                    else
+                        log_error "$(t gh_token_bad)"
+                    fi
+                fi
+                ;;
+            2)
+                echo -ne "  $(t gh_branch_prompt) " >&2
+                new_br=""
+                if godns_read_line; then
+                    case "$GODNS_REPLY" in
+                        1|main) new_br="main" ;;
+                        2|dev)  new_br="dev" ;;
+                        "")     new_br="" ;;
+                        *)      log_warning "$(t invalid_choice)"; new_br="" ;;
+                    esac
+                    if [ -n "$new_br" ] && godns_update_branch_set "$new_br"; then
+                        log_success "$(tf gh_branch_saved "$new_br")"
+                    fi
+                fi
+                ;;
+            3)
+                godns_gh_token_clear
+                log_success "$(t gh_token_cleared)"
+                ;;
+            0) _back; return 0 ;;
+            *) log_warning "$(t invalid_choice)"; sleep 1 ;;
+        esac
+    done
+}
+
+# ═══════════════════════════════════════════════════════════════════════
 main() {
     # Таблицу строк поднимаем ПЕРВОЙ: её просит и справка ниже, и
     # startup_checks. Только загрузка, без записи на диск — до os_gate мы
@@ -2328,11 +4609,49 @@ main() {
             printf 'goDNS Pro %s\n' "$GODNS_VERSION"
             exit 0
             ;;
+        --ip-map)
+            godns_ip_map_json --pretty
+            exit 0
+            ;;
+        --update-check)
+            shift
+            godns_update_check "$@"
+            exit $?
+            ;;
+        --self-update)
+            shift
+            require_root || exit 1
+            engine_select "$(config_get engine dnsdist)" >/dev/null 2>&1 || true
+            godns_self_update "$@"
+            exit $?
+            ;;
+        --setup-link)
+            shift
+            require_root || exit 1
+            cli_setup_link "$@"
+            exit $?
+            ;;
+        --ipcert-tick)
+            shift
+            require_root || exit 1
+            engine_select "$(config_get engine dnsdist)" >/dev/null 2>&1 || true
+            if declare -F ipcert_tick >/dev/null 2>&1; then
+                ipcert_tick "$@"
+                exit $?
+            fi
+            log_error "$(t ipcert_unavailable)"
+            exit 1
+            ;;
         -h|--help)
             printf 'goDNS Pro %s\n\n' "$GODNS_VERSION"
-            printf '  godns              %s\n' "$(t cli_help_menu)"
-            printf '  godns --version    %s\n' "$(t cli_help_version)"
-            printf '  godns --help       %s\n' "$(t cli_help_help)"
+            printf '  godns                 %s\n' "$(t cli_help_menu)"
+            printf '  godns --setup-link    %s\n' "$(t cli_help_setup_link)"
+            printf '  godns --update-check  %s\n' "$(t cli_help_update_check)"
+            printf '  godns --self-update   %s\n' "$(t cli_help_self_update)"
+            printf '  godns --ipcert-tick   %s\n' "$(t cli_help_ipcert_tick)"
+            printf '  godns --ip-map        %s\n' "$(t cli_help_ipmap)"
+            printf '  godns --version       %s\n' "$(t cli_help_version)"
+            printf '  godns --help          %s\n' "$(t cli_help_help)"
             exit 0
             ;;
     esac
@@ -2390,10 +4709,23 @@ main() {
     run_action webui_sync_app
     # Пауза, а не косметика: следующая же строка — main_menu, а он начинает
     # с show_dashboard, то есть с clear. Без остановки «обновлено с X до Y,
-    # настройки сохранены» стёрлось бы, не успев быть прочитанным.
-    if [ "${GODNS_UPDATE_SHOWN:-no}" = "yes" ]; then
+    # настройки сохранены» или разовый пароль веб-панели стёрлись бы, не
+    # успев быть прочитанными.
+    if [ "${GODNS_UPDATE_SHOWN:-no}" = "yes" ] \
+       || [ "${WEBUI_PASSWORD_JUST_ISSUED:-no}" = "yes" ]; then
         echo -ne "  $(t press_enter_return) "
         read -r || true
+        WEBUI_PASSWORD_JUST_ISSUED="no"
+    fi
+
+    if [ "${GODNS_FRESH_INSTALL:-0}" = "1" ] && ! godns_state_present \
+       && [ -t 0 ] && [ -t 1 ]; then
+        GODNS_FRESH_INSTALL=0
+        run_action wizard_entry
+        if [ "${GODNS_SUBMENU_BACK:-no}" != "yes" ]; then
+            echo -ne "  $(t press_enter_return) "
+            read -r || true
+        fi
     fi
 
     main_menu

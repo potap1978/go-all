@@ -31,6 +31,8 @@
 #     <name>_stats_snapshot     — накопительные счётчики одной строкой:
 #                                 «метка_старта запросы из_кэша servfail»;
 #                                 rc≠0 = служба стоит или консоли нет
+#     <name>_user_stats_snapshot — multi-line "<key> <queries> <blocked>"
+#                                 per-user and _global counters from C++ rules
 #
 # ── Правила проекта, которые здесь соблюдены ────────────────────────────
 #   • все log_* пишут в stderr; на stdout — только полезные значения;
@@ -226,9 +228,30 @@ engine_dispatch() {
 # иначе «по кругу» начнёт крутиться между двумя IP одного и того же
 # Cloudflare вместо чередования провайдеров.
 #
+# True when host is configured for IPv6-only egress (bind_ip=none with no global IPv4).
+_engine_prefer_ipv6() {
+    local bip="" scan="" pub4="" priv4="" _rest=""
+    if [ "${GODNS_PREFER_IPV6:-0}" = "1" ]; then
+        return 0
+    fi
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        bip=$(godns_bind_ip) || bip=""
+        if [ "$bip" = "none" ]; then
+            if declare -F _godns_scan_local_ips >/dev/null 2>&1; then
+                scan=$(_godns_scan_local_ips) || scan="|||"
+                IFS='|' read -r pub4 priv4 _rest <<< "$scan"
+                if [ -z "$pub4" ] && [ -z "$priv4" ]; then
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    return 1
+}
+
 # engine_upstream_record <provider_id> <dot|doh> [4|6]
 engine_upstream_record() {
-    local id="${1:-}" proto="${2:-dot}" ipver="${3:-4}"
+    local id="${1:-}" proto="${2:-dot}" ipver="${3:-}"
     local host="" port="" sni="" path="" url="" addrs=""
 
     if ! declare -F prov_field >/dev/null 2>&1; then
@@ -240,8 +263,15 @@ engine_upstream_record() {
         return 1
     fi
 
+    if [ -z "$ipver" ]; then
+        if _engine_prefer_ipv6; then ipver="6"; else ipver="4"; fi
+    fi
+
     if [ "$ipver" = "6" ]; then
         addrs=$(prov_field "$id" ipv6) || addrs=""
+        if [ -z "$addrs" ] && [ "${3:-}" != "6" ]; then
+            addrs=$(prov_field "$id" ipv4) || addrs=""
+        fi
     else
         addrs=$(prov_field "$id" ipv4) || addrs=""
         # Свой апстрим может быть задан одним лишь IPv6-адресом.
@@ -357,6 +387,7 @@ engine_is_installed()  { engine_dispatch is_installed  "$@"; }
 engine_service_user()  { engine_dispatch service_user  "$@"; }
 engine_ratelimit_qps() { engine_dispatch ratelimit_qps "$@"; }
 engine_config_is_current() { engine_dispatch config_is_current "$@"; }
+engine_sync_aux()      { engine_dispatch sync_aux      "$@"; }
 engine_logs()          { engine_dispatch logs          "$@"; }
 engine_show_config()   { engine_dispatch show_config   "$@"; }
 engine_uninstall()     { engine_dispatch uninstall     "$@"; }
@@ -374,7 +405,8 @@ engine_query_log_enable()  { engine_dispatch query_log_enable  "$@"; }
 engine_query_log_disable() { engine_dispatch query_log_disable "$@"; }
 engine_query_log_state()   { engine_dispatch query_log_state   "$@"; }
 # Срез накопительных счётчиков для lib/stats.sh — один вызов консоли.
-engine_stats_snapshot()    { engine_dispatch stats_snapshot    "$@"; }
+engine_stats_snapshot()      { engine_dispatch stats_snapshot      "$@"; }
+engine_user_stats_snapshot() { engine_dispatch user_stats_snapshot "$@"; }
 
 # Синоним: в меню читается лучше «выбрать движок», в библиотеке — «загрузить».
 engine_select() { engine_load "$@"; }

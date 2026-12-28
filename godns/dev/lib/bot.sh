@@ -73,31 +73,37 @@ godns_bot_env_set() {   # <ключ> <значение>
     GODNS_BOT_SET_KEY="$1" \
     GODNS_BOT_SET_VALUE="$2" \
     python3 - <<'PY' || return 1
-import os, tempfile
+import fcntl, os, tempfile
 path = os.environ["GODNS_BOT_SET_FILE"]
 key = os.environ["GODNS_BOT_SET_KEY"]
 value = os.environ["GODNS_BOT_SET_VALUE"]
-lines = []
+lock_path = path + ".lock"
+lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
 try:
-    with open(path, "r", encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-except FileNotFoundError:
-    pass
-out, seen = [], False
-for line in lines:
-    s = line.strip()
-    if s and not s.startswith("#") and s.split("=", 1)[0].strip() == key:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    lines = []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        pass
+    out, seen = [], False
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and s.split("=", 1)[0].strip() == key:
+            out.append(f"{key}={value}")
+            seen = True
+        else:
+            out.append(line)
+    if not seen:
         out.append(f"{key}={value}")
-        seen = True
-    else:
-        out.append(line)
-if not seen:
-    out.append(f"{key}={value}")
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".bot.env.")
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write("\n".join(out) + "\n")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".bot.env.")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+finally:
+    os.close(lock_fd)
 PY
     chmod 600 "$GODNS_BOT_ENV_FILE" 2>/dev/null || true
     return 0
@@ -576,11 +582,16 @@ godns_bot_setup_wizard() {
     fi
 
     # ── Шаг 2: пользователь, файлы, окружение ───────────────────────────
+    local fp=""
     if ! godns_bot_ensure_user; then
         log_error "$(tf bot_user_failed "$GODNS_BOT_USER")"
         return 1
     fi
     godns_bot_install_files || return 1
+    fp=$(godns_app_fingerprint "$GODNS_BOT_SRC") || fp=""
+    if [ -n "$fp" ]; then
+        config_set bot_app_fingerprint "$fp" || true
+    fi
     godns_bot_setup_venv || { log_error "$(t bot_venv_failed)"; return 1; }
     godns_bot_pip_install || { log_error "$(t bot_pip_failed)"; return 1; }
 

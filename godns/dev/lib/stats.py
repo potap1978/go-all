@@ -105,7 +105,7 @@ def load(path):
 
 def save(path, st):
     d = os.path.dirname(path) or "."
-    os.makedirs(d, mode=0o750, exist_ok=True)
+    os.makedirs(d, mode=0o751, exist_ok=True)
     # Заголовок по-английски: это машинный файл, и его читают рядом с
     # английскими именами полей. Всё, что видит оператор, живёт в меню и
     # панели — они переведены.
@@ -189,17 +189,21 @@ def apply_sample(st, ts, mark, q, h, f):
 
 
 def cmd_ingest(path):
-    st = load(path)
-    changed = False
-    for line in sys.stdin:
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        apply_sample(st, _int(parts[0]), parts[1],
-                     _int(parts[2]), _int(parts[3]), _int(parts[4]))
-        changed = True
-    if changed:
-        save(path, st)
+    lock_fd = _user_lock_open(path)
+    try:
+        st = load(path)
+        changed = False
+        for line in sys.stdin:
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            apply_sample(st, _int(parts[0]), parts[1],
+                         _int(parts[2]), _int(parts[3]), _int(parts[4]))
+            changed = True
+        if changed:
+            save(path, st)
+    finally:
+        os.close(lock_fd)
     return 0
 
 
@@ -366,9 +370,451 @@ def cmd_window(path, name, now):
     return 2
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# Per-user & global-blocked statistics (bounded file size forever)
+# ═══════════════════════════════════════════════════════════════════════
+# Tracks keys: "_global", "_admin", "_dot", and each "u_<8hex>" user.
+# Storage budget per key:
+#   • 1 K header row (raw counter snapshot + cumulative totals + last_seen)
+#   • <= 61 M rows (1-minute non-zero delta buckets for last 1h)
+#   • <= 169 H rows (1-hour non-zero delta buckets for last 7d)
+# Plus <= 230 shared C coverage rows across the entire file (<50 KB for 50 users).
+
+import fcntl
+import json
+
+USER_MIN_HORIZON = 3600
+USER_HOUR_HORIZON = 7 * 24 * 3600
+
+
+class UserKeyState:
+    def __init__(self):
+        self.raw = None          # (ts, svcmark, queries, blocked)
+        self.total_q = 0
+        self.total_b = 0
+        self.last_seen = 0
+        self.mins = {}           # minute_ts -> [dq, db]
+        self.hours = {}          # hour_ts   -> [dq, db]
+
+
+class UserStatsState:
+    def __init__(self):
+        self.keys = {}           # key -> UserKeyState
+        self.cov_mins = {}       # minute_ts -> [slices, gap]
+        self.cov_hours = {}      # hour_ts   -> [slices, gap]
+        self.last_cov_ts = None
+
+
+def _valid_user_stat_key(key):
+    if not key or len(key) > 64:
+        return False
+    for ch in key:
+        o = ord(ch)
+        if o <= 32 or o == 127 or ch == "\t":
+            return False
+    return True
+
+
+def _user_lock_open(path):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, mode=0o751, exist_ok=True)
+    lock_path = path + ".lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o640)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def _parse_packed_buckets(base_slot, step, blob, out_dict):
+    if not blob or blob == "-":
+        return
+    cur_off = 0
+    for item in blob.split(","):
+        if item == "":
+            cur_off += 1
+            continue
+        if item.startswith("+"):
+            cur_off += max(0, _int(item[1:], 0))
+            continue
+        if ":" in item:
+            segs = item.split(":")
+            off = _int(segs[0], -1)
+            dq = max(0, _int(segs[1], 0))
+            db = max(0, _int(segs[2], 0)) if len(segs) >= 3 else 0
+            if off >= 0 and (dq > 0 or db > 0):
+                out_dict[base_slot + off * step] = [dq, db]
+                cur_off = off + 1
+            continue
+        segs = item.split("/")
+        dq = max(0, _int(segs[0], 0))
+        db = max(0, _int(segs[1], 0)) if len(segs) >= 2 else 0
+        if dq > 0 or db > 0:
+            out_dict[base_slot + cur_off * step] = [dq, db]
+        cur_off += 1
+
+
+def _pack_buckets(table, step):
+    pts = [(ts, dq, db) for ts, (dq, db) in sorted(table.items()) if dq > 0 or db > 0]
+    if not pts:
+        return None
+    base = pts[0][0]
+    items = []
+    cur_off = 0
+    for ts, dq, db in pts:
+        off = max(0, (ts - base) // step)
+        gap = off - cur_off
+        if gap == 1:
+            items.append("")
+        elif gap > 1:
+            items.append("+%d" % gap)
+        if db > 0:
+            items.append("%d/%d" % (dq, db))
+        else:
+            items.append("%d" % dq)
+        cur_off = off + 1
+    return base, ",".join(items)
+
+
+def user_load(path):
+    ust = UserStatsState()
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return ust
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        tag = parts[0]
+        if tag == "C" and len(parts) >= 4:
+            layer = parts[1]
+            step = SLICE if layer == "M" else 3600
+            target = ust.cov_mins if layer == "M" else ust.cov_hours
+            if len(parts) == 4 and (":" in parts[3] or parts[3] == "-"):
+                base = _int(parts[2])
+                if parts[3] != "-":
+                    for item in parts[3].split(","):
+                        segs = item.split(":")
+                        if len(segs) >= 2:
+                            off = _int(segs[0], -1)
+                            n = max(0, _int(segs[1], 0))
+                            g = 1 if (len(segs) >= 3 and segs[2] == "1") else 0
+                            if off >= 0 and n > 0:
+                                target[base + off * step] = [n, g]
+            elif len(parts) >= 5:
+                ts = _int(parts[2])
+                row = [_int(parts[3]), 1 if parts[4] == "1" else 0]
+                target[ts] = row
+        elif tag == "K" and len(parts) >= 9:
+            key = parts[1]
+            if not _valid_user_stat_key(key):
+                continue
+            ks = ust.keys.setdefault(key, UserKeyState())
+            rts = _int(parts[2], -1)
+            if rts >= 0:
+                ks.raw = (rts, parts[3], _int(parts[4]), _int(parts[5]))
+            ks.total_q = max(0, _int(parts[6]))
+            ks.total_b = max(0, _int(parts[7]))
+            ks.last_seen = max(0, _int(parts[8]))
+        elif tag in ("P", "Q") and len(parts) >= 4:
+            key = parts[1]
+            if not _valid_user_stat_key(key):
+                continue
+            ks = ust.keys.setdefault(key, UserKeyState())
+            base = _int(parts[2])
+            if tag == "P":
+                _parse_packed_buckets(base, SLICE, parts[3], ks.mins)
+            else:
+                _parse_packed_buckets(base, 3600, parts[3], ks.hours)
+        elif tag in ("M", "H") and len(parts) >= 5:
+            key = parts[1]
+            if not _valid_user_stat_key(key):
+                continue
+            ks = ust.keys.setdefault(key, UserKeyState())
+            ts = _int(parts[2])
+            dq = max(0, _int(parts[3]))
+            db = max(0, _int(parts[4]))
+            if dq > 0 or db > 0:
+                (ks.mins if tag == "M" else ks.hours)[ts] = [dq, db]
+    return ust
+
+
+def user_save(path, ust):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, mode=0o751, exist_ok=True)
+    out = [
+        "# goDNS Pro — per-user query statistics. Machine file, do not edit by hand.",
+        "# K: key  raw_ts  svcmark  raw_q  raw_b  total_q  total_b  last_seen",
+        "# P/Q: packed minute (1h) / hour (7d) delta buckets per key",
+        "V\t1",
+    ]
+    for layer, step, table in (("H", 3600, ust.cov_hours), ("M", SLICE, ust.cov_mins)):
+        pts = [(ts, n, gap) for ts, (n, gap) in sorted(table.items()) if n > 0]
+        if pts:
+            base = pts[0][0]
+            items = []
+            for ts, n, gap in pts:
+                off = max(0, (ts - base) // step)
+                items.append("%d:%d:1" % (off, n) if gap else "%d:%d" % (off, n))
+            out.append("C\t%s\t%d\t%s" % (layer, base, ",".join(items)))
+    for key in sorted(ust.keys):
+        ks = ust.keys[key]
+        if ks.raw is not None:
+            rts, rmark, rq, rb = ks.raw
+        else:
+            rts, rmark, rq, rb = -1, "-", 0, 0
+        out.append("K\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d" % (
+            key, rts, rmark, rq, rb, ks.total_q, ks.total_b, ks.last_seen))
+        ph = _pack_buckets(ks.hours, 3600)
+        if ph is not None:
+            out.append("Q\t%s\t%d\t%s" % (key, ph[0], ph[1]))
+        pm = _pack_buckets(ks.mins, SLICE)
+        if pm is not None:
+            out.append("P\t%s\t%d\t%s" % (key, pm[0], pm[1]))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".ustats.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def user_rollup(ust, now):
+    """Roll 1-minute buckets older than 1h into 1-hour buckets; prune > 7d."""
+    cut_min = now - USER_MIN_HORIZON
+    for ts in [t for t in ust.cov_mins if t < cut_min]:
+        n, gap = ust.cov_mins.pop(ts)
+        hour = ts - (ts % 3600)
+        hb = ust.cov_hours.setdefault(hour, [0, 0])
+        hb[0] += n
+        hb[1] |= gap
+    for ks in ust.keys.values():
+        for ts in [t for t in ks.mins if t < cut_min]:
+            dq, db = ks.mins.pop(ts)
+            if dq > 0 or db > 0:
+                hour = ts - (ts % 3600)
+                hb = ks.hours.setdefault(hour, [0, 0])
+                hb[0] += dq
+                hb[1] += db
+    cut_hour = now - USER_HOUR_HORIZON
+    for ts in [t for t in ust.cov_hours if t + 3600 <= cut_hour]:
+        del ust.cov_hours[ts]
+    for ks in ust.keys.values():
+        for ts in [t for t in ks.hours if t + 3600 <= cut_hour]:
+            del ks.hours[ts]
+
+
+def apply_user_sample(ust, ts, mark, key, q, b):
+    if not _valid_user_stat_key(key) or ts <= 0:
+        return False
+    q = max(0, q)
+    b = max(0, b)
+    ks = ust.keys.setdefault(key, UserKeyState())
+    prev = ks.raw
+    if prev is None:
+        ks.raw = (ts, mark, q, b)
+        return True
+    pts, pmark, pq, pb = prev
+    if ts <= pts:
+        return True
+    gap = 1 if (ts - pts > GAP_SEC) else 0
+    marks_known = (mark != "-" and pmark != "-")
+    if marks_known and mark != pmark:
+        # Trap 1: service restarted (ActiveEnterTimestampMonotonic changed),
+        # so dnsdist counters started over from zero.
+        dq, db = q, b
+    elif q < pq or b < pb:
+        # Counter decreased without a service mark change: take current
+        # value for the reset counter(s) and flag a gap.
+        dq = q if q < pq else (q - pq)
+        db = b if b < pb else (b - pb)
+        gap = 1
+    else:
+        dq = q - pq
+        db = b - pb
+
+    ks.raw = (ts, mark, q, b)
+    ks.total_q += dq
+    ks.total_b += db
+    if dq > 0:
+        ks.last_seen = ts
+
+    minute = ts - (ts % SLICE)
+    cov = ust.cov_mins.setdefault(minute, [0, 0])
+    if ust.last_cov_ts != ts:
+        cov[0] += 1
+        ust.last_cov_ts = ts
+    cov[1] |= gap
+
+    if dq > 0 or db > 0:
+        mb = ks.mins.setdefault(minute, [0, 0])
+        mb[0] += dq
+        mb[1] += db
+    return True
+
+
+def cmd_user_ingest(path):
+    lock_fd = _user_lock_open(path)
+    try:
+        ust = user_load(path)
+        changed = False
+        max_ts = 0
+        for line in sys.stdin:
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            ts = _int(parts[0], -1)
+            mark = parts[1]
+            key = parts[2]
+            q = _int(parts[3], -1)
+            b = _int(parts[4], 0)
+            if ts <= 0 or q < 0:
+                continue
+            if apply_user_sample(ust, ts, mark, key, q, max(0, b)):
+                changed = True
+                if ts > max_ts:
+                    max_ts = ts
+                    user_rollup(ust, max_ts)
+        if changed:
+            if max_ts > 0:
+                user_rollup(ust, max_ts)
+            user_save(path, ust)
+    finally:
+        os.close(lock_fd)
+    return 0
+
+
+def _user_key_metrics(ust, ks, now):
+    cut_1h = now - 3600
+    cut_7d = now - 7 * 86400
+    cur_hour = now - (now % 3600)
+    start_24h = cur_hour - 23 * 3600
+
+    q_1h = b_1h = 0
+    q_7d = b_7d = 0
+
+    for ts, (dq, db) in ks.mins.items():
+        if ts > now:
+            continue
+        if ts >= cut_1h:
+            q_1h += dq
+            b_1h += db
+        if ts >= cut_7d:
+            q_7d += dq
+            b_7d += db
+
+    for ts, (dq, db) in ks.hours.items():
+        if ts > now:
+            continue
+        if ts >= cut_1h:
+            q_1h += dq
+            b_1h += db
+        if ts + 3600 > cut_7d:
+            q_7d += dq
+            b_7d += db
+
+    # Compute 24h totals from the exact same 24 hourly slots as series_24h so
+    # queries_24h == sum(series_24h) with zero 1-hour boundary skew.
+    q_24h = b_24h = 0
+    series_24h = []
+    covered_flags = []
+    for i in range(24):
+        slot_h = start_24h + i * 3600
+        hq, hb = ks.hours.get(slot_h, [0, 0])
+        slot_q = hq
+        slot_b = hb
+        for m_ts, (dq, db) in ks.mins.items():
+            if slot_h <= m_ts < slot_h + 3600 and m_ts <= now:
+                slot_q += dq
+                slot_b += db
+        q_24h += slot_q
+        b_24h += slot_b
+        series_24h.append(slot_q)
+        cov = (slot_h in ust.cov_hours) or any(
+            slot_h <= m_ts < slot_h + 3600 and m_ts <= now for m_ts in ust.cov_mins
+        )
+        covered_flags.append(cov)
+
+    top = max(series_24h) if series_24h else 0
+    chars = []
+    for val, cov in zip(series_24h, covered_flags):
+        if not cov and val == 0:
+            chars.append(GAP_CHAR)
+        elif val == 0 or top == 0:
+            chars.append(BARS[0])
+        else:
+            chars.append(BARS[max(1, int(math.ceil(val * 7.0 / top)))])
+    spark_24h = "".join(chars)
+
+    return {
+        "queries_1h": q_1h,
+        "queries_24h": q_24h,
+        "queries_7d": q_7d,
+        "queries_total": ks.total_q,
+        "blocked_1h": b_1h,
+        "blocked_24h": b_24h,
+        "blocked_7d": b_7d,
+        "blocked_total": ks.total_b,
+        "last_seen": ks.last_seen,
+        "series_24h": series_24h,
+        "spark_24h": spark_24h,
+    }
+
+
+def _ordered_user_keys(keys):
+    special = [k for k in ("_global", "_admin", "_dot") if k in keys]
+    regular = sorted(k for k in keys if k not in ("_global", "_admin", "_dot"))
+    return special + regular
+
+
+def cmd_user_report(path, fmt, now):
+    ust = user_load(path)
+    ordered = _ordered_user_keys(ust.keys)
+    if fmt == "tsv":
+        for key in ordered:
+            m = _user_key_metrics(ust, ust.keys[key], now)
+            series_str = ",".join(str(v) for v in m["series_24h"])
+            print("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s" % (
+                key,
+                m["queries_1h"], m["queries_24h"], m["queries_7d"], m["queries_total"],
+                m["blocked_1h"], m["blocked_24h"], m["blocked_7d"], m["blocked_total"],
+                m["last_seen"], series_str, m["spark_24h"],
+            ))
+        return 0
+
+    report = {}
+    for key in ordered:
+        report[key] = _user_key_metrics(ust, ust.keys[key], now)
+    print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
+def cmd_user_purge(path, key):
+    if not key or not os.path.exists(path):
+        return 0
+    lock_fd = _user_lock_open(path)
+    try:
+        ust = user_load(path)
+        if key in ust.keys:
+            del ust.keys[key]
+            user_save(path, ust)
+    finally:
+        os.close(lock_fd)
+    return 0
+
+
 def main(argv):
     if len(argv) < 3:
-        print("usage: stats.py ingest|report|window|spark <file> …", file=sys.stderr)
+        print(
+            "usage: stats.py ingest|report|window|spark|user-ingest|user-report|user-purge <file> …",
+            file=sys.stderr,
+        )
         return 2
     cmd, path = argv[1], argv[2]
     rest = argv[3:]
@@ -398,6 +844,19 @@ def main(argv):
             return 1
         print(chars)
         return 0
+    if cmd == "user-ingest":
+        return cmd_user_ingest(path)
+    if cmd == "user-report":
+        fmt = "json"
+        if "--tsv" in rest:
+            fmt = "tsv"
+        elif "--json" in rest:
+            fmt = "json"
+        return cmd_user_report(path, fmt, now)
+    if cmd == "user-purge":
+        if not rest:
+            return 2
+        return cmd_user_purge(path, rest[0])
     print("stats.py: unknown subcommand %r" % cmd, file=sys.stderr)
     return 2
 

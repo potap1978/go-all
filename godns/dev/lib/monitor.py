@@ -421,12 +421,17 @@ def main():
 
     # ── апстримы ────────────────────────────────────────────────────────
     emit("  %s%s%s" % (C_BOLD, lbl("sec_upstreams", "upstreams"), C_NC))
-    w_name, w_state, w_q, w_lat, w_out = 12, 6, 8, 9, 8
+    w_state, w_q, w_lat, w_out = 6, 8, 9, 9
+    max_sv_name = max((len(s["name"]) for s in servers), default=12)
+    if width >= 100:
+        w_name = max(18, min(24, max_sv_name))
+    else:
+        w_name = max(16, min(18, max_sv_name))
     fixed = 2 + w_name + w_state + w_q + w_lat + w_out + 5
     # Потолок ровно на «[2606:4700:4700::1111]:853» — самый длинный адрес,
     # который вообще может тут оказаться. Без потолка вся ширина широкого
     # терминала уходит в пустую колонку адреса.
-    w_addr = max(14, min(26, width - fixed))
+    w_addr = max(14, min(28, width - fixed))
     emit("  %s%s %s %s %s %s %s%s" % (
         C_DIM,
         pad(lbl("sv_name", "name"), w_name),
@@ -434,7 +439,7 @@ def main():
         pad(lbl("sv_state", "state"), w_state),
         pad(lbl("sv_queries", "queries"), w_q, True),
         pad(lbl("sv_lat", "latency"), w_lat, True),
-        pad(lbl("sv_out", "in flight"), w_out, True),
+        pad(lbl("sv_out", "pending"), w_out, True),
         C_NC,
     ))
     if not servers:
@@ -459,7 +464,9 @@ def main():
     # Протокол клиента (DoT/DoH/DoUDP) — колонка полезная, но в 80 колонок
     # она отбирает ширину у имени, а имя важнее. Показываем от 88 колонок.
     show_proto = width >= 88
-    w_time, w_client, w_type, w_up, w_ms, w_rc = 8, 15, 5, 10, 6, 8
+    w_client = 24 if width >= 108 else (19 if width >= 92 else 15)
+    w_up = 16 if width >= 100 else (12 if width >= 88 else 10)
+    w_time, w_type, w_ms, w_rc = 8, 5, 6, 8
     w_proto = 6 if show_proto else 0
     # 7 колонок → 6 разделителей; с протоколом 8 колонок → 7.
     used = 2 + w_time + w_client + w_type + w_up + w_ms + w_rc + 6
@@ -487,7 +494,13 @@ def main():
         emit("    %s%s%s" % (C_DIM, lbl("feed_empty", "—"), C_NC))
     for ex in tail:
         stamp = time.strftime("%H:%M:%S", time.localtime(now - ex["ago"]))
-        client = (ex["client"] or "").rsplit(":", 1)[0]
+        raw_c = ex["client"] or ""
+        if raw_c.startswith("[") and "]:" in raw_c:
+            client = raw_c[1:raw_c.index("]:")]
+        elif raw_c.startswith("[") and raw_c.endswith("]"):
+            client = raw_c[1:-1]
+        else:
+            client = raw_c.rsplit(":", 1)[0]
         server = ex["server"] or ""
         low = server.lower()
         if not ex["answered"]:

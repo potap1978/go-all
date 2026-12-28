@@ -41,7 +41,7 @@ trap '_died "$LINENO"' ERR
 # ═══════════════════════════════════════════════════════════════════════
 echo "== 1. server.py: аутентификация и стражи =="
 
-mkdir -p "$WORK/etc/webui" "$WORK/static/sections" "$WORK/opt"
+mkdir -p "$WORK/etc/webui" "$WORK/static/sections" "$WORK/opt" "$WORK/var/lib/godns/filters" "$WORK/etc/dnsdist" "$WORK/systemd-dropin"
 cat > "$WORK/opt/config.json" <<'EOF'
 {"domain": "dns.example.org", "webui_path": "PaNeLsEcReT16ch", "doh_port": "4443", "doh_path": "abc"}
 EOF
@@ -56,6 +56,10 @@ printf '/* css-marker */\n' > "$WORK/static/theme.css"
 export GODNS_ETC="$WORK/etc"
 export GODNS_DIR="$WORK/opt"
 export GODNS_CONFIG="$WORK/opt/config.json"
+export GODNS_STATS_DIR="$WORK/var/lib/godns"
+export GODNS_FILTERS_VAR="$WORK/var/lib/godns/filters"
+export DNSDIST_CONF="$WORK/etc/dnsdist/dnsdist.conf"
+export DNSDIST_DROPIN_DIR="$WORK/systemd-dropin"
 export GODNS_WEB_DIR="$WORK/web"
 export GODNS_WEB_STATIC="$WORK/static"
 # Словарь панели кладём в песочницу: перевод теперь часть поведения, и без
@@ -63,6 +67,7 @@ export GODNS_WEB_STATIC="$WORK/static"
 mkdir -p "$WORK/static/lang"
 cp "$REPO/godns-web/static/lang/"*.json "$WORK/static/lang/" 2>/dev/null || true
 export GODNS_WEB_TOKEN_FILE="$WORK/etc/webui/token"
+export GODNS_WEB_SESSIONS_FILE="$WORK/web-sessions.json"
 export GODNS_WEB_BOT_ENV="$WORK/etc/bot.env"
 export GODNS_PROGRAM_DIR="$REPO"
 
@@ -397,7 +402,7 @@ check("посторонний Host отвергается и на маршрут
 
 st, body, _ = req("/")
 check("без сессии корень отдаёт страницу входа, не панель",
-      st == 200 and "прислать код" in body and "GODNS-PANEL-INDEX-MARKER" not in body, st)
+      st == 200 and "прислать код" in body.lower() and "GODNS-PANEL-INDEX-MARKER" not in body, st)
 st, body, _ = req("/theme.css")
 check("ассет без секретов отдаётся до входа (его тянет страница входа)",
       st == 200 and "css-marker" in body, st)
@@ -424,7 +429,7 @@ st, body, _ = req("/?token=WRONG-TOKEN-1234567890")
 check("неверный токен НЕ пускает", "GODNS-PANEL-INDEX-MARKER" not in body, st)
 st, body, _ = req("/PaNeLsEcReT16ch/")
 check("секретный путь на петле тоже работает (единый адрес)",
-      st == 200 and "прислать код" in body, st)
+      st == 200 and "прислать код" in body.lower(), st)
 
 # полный вход по коду через HTTP: запрос → верификация → cookie → панель
 sent.clear()
@@ -718,6 +723,8 @@ runuser()   { printf 'runuser %s\n'   "$*" >> "$SYS_CALLS"; return 0; }
 ufw()       { printf 'ufw %s\n'       "$*" >> "$SYS_CALLS"; return 0; }
 
 . "$REPO/lib/common.sh"
+apt_q()     { printf 'apt_q %s\n'     "$*" >> "$SYS_CALLS"; return 0; }
+. "$REPO/lib/qr.sh"
 . "$REPO/lib/webui.sh"
 
 # фикстура базы 3X-UI: случайный порт панели соседа
@@ -819,7 +826,14 @@ if bash -n "$REPO/lib/webui.sh" && bash -n "$REPO/godns-web/bridge.sh"; then ok 
 if python3 -m py_compile "$REPO/godns-web/server.py"; then ok "py_compile server.py"; else bad "py_compile server.py"; fi
 # node на цели не обязателен: без него синтаксис JS держит только браузер.
 if command -v node >/dev/null 2>&1; then
-    if node --check "$REPO/godns-web/static/sections/upstreams.js" 2>/dev/null; then ok "node --check upstreams.js"; else bad "node --check upstreams.js"; fi
+    JS_BAD=""
+    for jsf in "$REPO"/godns-web/static/*.js "$REPO"/godns-web/static/pages/*.js "$REPO"/godns-web/static/sections/*.js "$REPO"/godns-web/static/setup/*.js; do
+        [ -f "$jsf" ] || continue
+        if ! node --check "$jsf" 2>/dev/null; then
+            JS_BAD="${JS_BAD}$(basename "$jsf") "
+        fi
+    done
+    if [ -z "$JS_BAD" ]; then ok "node --check all static JS modules"; else bad "node --check failed: $JS_BAD"; fi
 fi
 
 # мост: лёгкий путь (drifted) работает без bash4 и без движка
@@ -1097,6 +1111,3249 @@ case "$FLAG_OUT" in
     MISSING) bad "parse_flag не найдена в server.py" ;;
     *)       bad "разбор булева: ${FLAG_OUT#BAD }" ;;
 esac
+
+# ═══════════════════════════════════════════════════════════════════════
+# PART 4 — v1.1.0 Password Auth (scrypt), Trust Tunnel, PublicTLSServer,
+#          Appearance, Panel Access, Users, Filters, Network & Logs APIs
+# ═══════════════════════════════════════════════════════════════════════
+echo ""
+echo "== 4. v1.1.0: scrypt auth, trust_tunnel, appearance, panel/users/filters/network/logs =="
+
+V11_WORK="$WORK/v11"
+mkdir -p "$V11_WORK/bin" "$V11_WORK/etc/webui" "$V11_WORK/etc/dnsdist" "$V11_WORK/static/lang" "$V11_WORK/opt" "$V11_WORK/var" "$V11_WORK/le/live/dns.example.org"
+cp "$REPO/godns-web/static/lang/"*.json "$V11_WORK/static/lang/" 2>/dev/null || true
+
+# Hermetic system command stubs in PATH so bridge.sh subprocesses never touch
+# real systemd, ufw, or an installed host dnsdist binary on production machines.
+for _cmd in systemctl ufw userdel useradd groupdel; do
+    cat > "$V11_WORK/bin/${_cmd}" <<EOF
+#!/bin/sh
+printf '${_cmd} %s\n' "\$*" >> "$V11_WORK/bridge_syscalls.log"
+exit 0
+EOF
+    chmod +x "$V11_WORK/bin/${_cmd}"
+done
+
+# Generate a CA-signed domain certificate fixture (non-self-signed, issuer != subject)
+# so PublicTLSServer HSTS gating & SNI dual-cert can be tested authentically.
+mkdir -p "$V11_WORK/ca"
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$V11_WORK/ca/ca.key" \
+    -out "$V11_WORK/ca/ca.crt" \
+    -days 365 -subj "/CN=goDNS Test Root CA" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$V11_WORK/le/live/dns.example.org/privkey.pem" \
+    -out "$V11_WORK/ca/dom.csr" \
+    -subj "/CN=dns.example.org" >/dev/null 2>&1
+printf 'subjectAltName=DNS:dns.example.org,DNS:*.dns.example.org\n' > "$V11_WORK/ca/dom.ext"
+openssl x509 -req -in "$V11_WORK/ca/dom.csr" \
+    -CA "$V11_WORK/ca/ca.crt" -CAkey "$V11_WORK/ca/ca.key" -CAcreateserial \
+    -out "$V11_WORK/le/live/dns.example.org/fullchain.pem" \
+    -days 30 -extfile "$V11_WORK/ca/dom.ext" >/dev/null 2>&1
+
+cat > "$V11_WORK/ssh_config_fixture" <<'EOF'
+# Custom SSH port fixture
+Port 2222
+EOF
+
+cat > "$V11_WORK/opt/config.json" <<EOF
+{
+  "domain": "dns.example.org",
+  "cert_path": "$V11_WORK/le/live/dns.example.org/fullchain.pem",
+  "key_path": "$V11_WORK/le/live/dns.example.org/privkey.pem",
+  "webui_path": "SecPathV110AbCdE",
+  "webui_port": "9445",
+  "webui_local_port": "8642",
+  "webui_public_enabled": "yes",
+  "webui_trust_tunnel": "no",
+  "doh_port": "443",
+  "doh_path": "RootDoHSecret12",
+  "dot_enabled": "yes",
+  "dot_port": "853",
+  "engine": "dnsdist",
+  "policy": "roundrobin",
+  "upstream_ids": "cloudflare",
+  "console_key": "SUPER-SECRET-CONSOLE-KEY-XYZ"
+}
+EOF
+
+cat > "$V11_WORK/etc/bot.env" <<'EOF'
+BOT_TOKEN=123456:TEST-FIXTURE-TOKEN-V110
+ALLOWED_IDS=424242
+EOF
+chmod 600 "$V11_WORK/etc/bot.env"
+printf '<!doctype html><html lang="ru"><head><script type="module" src="/app.js"></script></head><body>V110-INDEX</body></html>\n' > "$V11_WORK/static/index.html"
+
+if PATH="$V11_WORK/bin:$PATH" \
+   DNSDIST_BIN="$V11_WORK/no-dnsdist" \
+   DNSDIST_ETC="$V11_WORK/etc/dnsdist" \
+   GODNS_ETC="$V11_WORK/etc" \
+   GODNS_DIR="$V11_WORK/opt" \
+   GODNS_CONFIG="$V11_WORK/opt/config.json" \
+   GODNS_WEB_DIR="$REPO/godns-web" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_STATIC="$V11_WORK/static" \
+   GODNS_WEB_TOKEN_FILE="$V11_WORK/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$V11_WORK/etc/webui/password.json" \
+   GODNS_WEB_SESSIONS_FILE="$V11_WORK/etc/webui/sessions.json" \
+   GODNS_WEB_APPEARANCE_FILE="$V11_WORK/etc/webui/appearance.json" \
+   GODNS_WEB_BOT_ENV="$V11_WORK/etc/bot.env" \
+   GODNS_STATS_DIR="$V11_WORK/var" \
+   GODNS_STATS_FILE="$V11_WORK/var/stats.tsv" \
+   GODNS_USER_STATS_FILE="$V11_WORK/var/user_stats.tsv" \
+   GODNS_USERS_FILE="$V11_WORK/etc/users.json" \
+   GODNS_FILTERS_ETC="$V11_WORK/etc/filters" \
+   GODNS_FILTERS_VAR="$V11_WORK/var/filters" \
+   GODNS_SSHD_CONFIG="$V11_WORK/ssh_config_fixture" \
+   LE_ROOT="$V11_WORK/le" \
+   GODNS_PROGRAM_DIR="$REPO" \
+   GODNS_IPMAP_ADDR_OUT=$'2: eth0    inet 203.0.113.20/24 brd 203.0.113.255 scope global eth0\n2: eth0    inet6 2001:db8::20/64 scope global' \
+   GODNS_IPMAP_ROUTE_OUT="1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.20 uid 0" \
+   GODNS_IPMAP_SS_OUT="" \
+   GODNS_IPMAP_UNITS_OUT="" \
+   python3 - "$REPO" "$V11_WORK" <<'PYV11'
+import http.cookies
+import importlib.util
+import json
+import os
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+repo = sys.argv[1]
+work = Path(sys.argv[2])
+server_py = repo + "/godns-web/server.py"
+
+spec = importlib.util.spec_from_file_location("godns_web_v11", server_py)
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("     ok: " + name)
+    else:
+        failures.append(name)
+        print("     FAIL: " + name + ("  [" + str(detail) + "]" if detail else ""))
+
+
+# ── 1. CLI --set-password / --password-status guards ────────────────────
+pwd_file = Path(os.environ["GODNS_WEB_PASSWORD_FILE"])
+
+p_bad1 = subprocess.run(
+    [sys.executable, server_py, "--set-password=PlaintextInArgv123"],
+    input="ValidStdinPassword123\n",
+    text=True,
+    capture_output=True,
+)
+check("NEGATIVE: --set-password=<secret> in argv rejected with exit 2",
+      p_bad1.returncode == 2 and not pwd_file.exists(), (p_bad1.returncode, p_bad1.stderr))
+
+p_bad2 = subprocess.run(
+    [sys.executable, server_py, "--set-password", "PlaintextInArgv123"],
+    input="ValidStdinPassword123\n",
+    text=True,
+    capture_output=True,
+)
+check("NEGATIVE: positional password in argv rejected with exit 2",
+      p_bad2.returncode == 2 and not pwd_file.exists(), (p_bad2.returncode, p_bad2.stderr))
+
+p_short = subprocess.run(
+    [sys.executable, server_py, "--set-password", "--login=admin"],
+    input="short123\n",
+    text=True,
+    capture_output=True,
+)
+check("NEGATIVE: password < 12 chars rejected with exit 2",
+      p_short.returncode == 2 and not pwd_file.exists(), p_short.returncode)
+
+p_badlogin = subprocess.run(
+    [sys.executable, server_py, "--set-password", "--login=bad login!"],
+    input="StrongPassword123456\n",
+    text=True,
+    capture_output=True,
+)
+check("NEGATIVE: invalid login rejected with exit 2",
+      p_badlogin.returncode == 2 and not pwd_file.exists(), p_badlogin.returncode)
+
+INIT_PWD = "InitAdminPass2026XyZ"
+p_ok = subprocess.run(
+    [sys.executable, server_py, "--set-password", "--login=admin"],
+    input=INIT_PWD + "\n",
+    text=True,
+    capture_output=True,
+)
+check("--set-password reads stdin and succeeds", p_ok.returncode == 0 and pwd_file.is_file(), p_ok.stderr)
+pwd_mode = os.stat(pwd_file).st_mode & 0o777
+check("password.json mode is 0600", pwd_mode == 0o600, oct(pwd_mode))
+pwd_raw_txt = pwd_file.read_text(encoding="utf-8")
+pwd_doc = json.loads(pwd_raw_txt)
+check("password.json stores scrypt hash and never plaintext",
+      INIT_PWD not in pwd_raw_txt
+      and pwd_doc.get("login") == "admin"
+      and pwd_doc.get("algo") in ("scrypt", "pbkdf2")
+      and len(pwd_doc.get("salt", "")) >= 32
+      and len(pwd_doc.get("hash", "")) == 64,
+      pwd_doc.get("algo"))
+
+p_st = subprocess.run([sys.executable, server_py, "--password-status"], text=True, capture_output=True)
+st_doc = json.loads(p_st.stdout)
+check("--password-status prints set/login/updated and leaks zero hash or salt",
+      p_st.returncode == 0
+      and st_doc.get("set") is True
+      and st_doc.get("login") == "admin"
+      and "hash" not in p_st.stdout
+      and "salt" not in p_st.stdout
+      and pwd_doc["hash"] not in p_st.stdout,
+      p_st.stdout)
+
+# ── 2. Spin up BOTH LocalHTTPServer and PublicTLSServer ─────────────────
+local_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+local_port = local_srv.server_address[1]
+threading.Thread(target=local_srv.serve_forever, daemon=True).start()
+local_base = f"http://127.0.0.1:{local_port}"
+
+pub_srv = srv.PublicTLSServer(("127.0.0.1", 0), srv.WebHandler)
+pub_port = pub_srv.server_address[1]
+threading.Thread(target=pub_srv.serve_forever, daemon=True).start()
+pub_base = f"https://127.0.0.1:{pub_port}"
+tls_ctx = ssl._create_unverified_context()
+
+
+def http_req(base_url, path, method="GET", body=None, headers=None, tls=False):
+    r = urllib.request.Request(
+        base_url + path,
+        method=method,
+        data=(json.dumps(body).encode("utf-8") if body is not None else None),
+    )
+    if body is not None:
+        r.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
+    try:
+        with urllib.request.urlopen(r, timeout=15, context=(tls_ctx if tls else None)) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace"), dict(resp.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace"), dict(exc.headers)
+
+
+def extract_cookie(hdrs):
+    raw = hdrs.get("Set-Cookie") or hdrs.get("set-cookie") or ""
+    c = http.cookies.SimpleCookie()
+    c.load(raw)
+    return c["gd_session"].value if "gd_session" in c else ""
+
+
+# ── 3. Adaptive LOGIN_PAGE_HTML & GET /api/auth/methods ─────────────────
+st, body, _ = http_req(local_base, "/api/auth/methods")
+m_data = json.loads(body)["data"]
+check("GET /api/auth/methods is open before login and reports both methods",
+      st == 200 and m_data["password_enabled"] is True and m_data["bot_enabled"] is True
+      and m_data["local_listener"] is True and m_data["trust_tunnel"] is False,
+      m_data)
+
+st, login_both, _ = http_req(local_base, "/")
+check("LOGIN_PAGE_HTML (both configured): renders tabs Пароль / Код в Telegram + #tgWebAppData support",
+      st == 200 and 'id="tab-pwd"' in login_both and 'id="tab-tfa"' in login_both
+      and 'id="pane-pwd"' in login_both and 'id="pane-tfa"' in login_both
+      and "tgWebAppData" in login_both,
+      st)
+check("LOGIN_PAGE_HTML & CSP: zero external telegram.org script dependency + preserves tgWebAppThemeParams",
+      "telegram.org/js/telegram-web-app.js" not in login_both
+      and "https://telegram.org" not in srv.CONTENT_SECURITY_POLICY
+      and "godns-tg-theme-params" in login_both,
+      srv.CONTENT_SECURITY_POLICY)
+
+# Temporarily hide bot.env -> password-only login page (zero Telegram UI)
+bot_env_path = Path(os.environ["GODNS_WEB_BOT_ENV"])
+bot_env_saved = bot_env_path.read_text(encoding="utf-8")
+bot_env_path.write_text("", encoding="utf-8")
+st, login_pwd_only, _ = http_req(local_base, "/")
+check("LOGIN_PAGE_HTML (bot unconfigured): shows ONLY Login + Password, zero Telegram code UI",
+      st == 200 and 'id="pane-pwd"' in login_pwd_only
+      and 'id="pane-tfa"' not in login_pwd_only
+      and 'id="tab-tfa"' not in login_pwd_only
+      and "прислать код" not in login_pwd_only.lower(),
+      st)
+
+# Temporarily move password.json and restore bot.env -> Telegram-only login page
+bot_env_path.write_text(bot_env_saved, encoding="utf-8")
+pwd_saved_bytes = pwd_file.read_bytes()
+pwd_file.unlink()
+st, login_tfa_only, _ = http_req(local_base, "/")
+check("LOGIN_PAGE_HTML (only bot configured): shows ONLY Telegram code, no password form",
+      st == 200 and 'id="pane-tfa"' in login_tfa_only
+      and 'id="pane-pwd"' not in login_tfa_only
+      and 'id="tab-pwd"' not in login_tfa_only
+      and "прислать код" in login_tfa_only.lower(),
+      st)
+pwd_file.write_bytes(pwd_saved_bytes)
+os.chmod(pwd_file, 0o600)
+
+# ── 4. Password auth, rate-limiting (5/15m), logout & session invalidation ─
+srv._PWD_ATTEMPTS.clear()
+st, body, _ = http_req(local_base, "/api/auth/password", method="POST",
+                       body={"login": "wronguser", "password": INIT_PWD})
+check("NEGATIVE: wrong login rejected with 401", st == 401, (st, body))
+
+st, body, _ = http_req(local_base, "/api/auth/password", method="POST",
+                       body={"login": "admin", "password": "WrongPassword12345"})
+check("NEGATIVE: wrong password rejected with 401", st == 401, (st, body))
+
+# Clear rate-limit bucket for loopback and test unit-level 5/15m lockout including IPv6 /64
+srv._PWD_ATTEMPTS.clear()
+t_rl = time.time()
+for idx in range(5):
+    allowed, wait_s = srv.password_attempt_begin("198.51.100.77", now=t_rl + idx)
+    check(f"rate-limit slot {idx + 1}/5 allowed", allowed and wait_s == 0)
+allowed6, wait6 = srv.password_attempt_begin("198.51.100.77", now=t_rl + 6)
+check("NEGATIVE: 6th attempt in 15m locked out", not allowed6 and wait6 > 800, (allowed6, wait6))
+allowed_other, _ = srv.password_attempt_begin("198.51.100.78", now=t_rl + 6)
+check("other IPv4 address is not locked out", allowed_other)
+
+# IPv6 /64 bucket sharing
+srv._PWD_ATTEMPTS.clear()
+for idx in range(5):
+    ok6, _ = srv.password_attempt_begin(f"2001:db8:abcd:1234::{idx + 1}", now=t_rl + idx)
+    assert ok6
+ok6_sixth, _ = srv.password_attempt_begin("2001:db8:abcd:1234::ffff", now=t_rl + 10)
+check("NEGATIVE: IPv6 /64 shares rate-limit bucket across host suffixes", not ok6_sixth)
+
+# Live HTTP 429 on 6th failed attempt — EVEN when 6th sends the CORRECT password!
+srv._PWD_ATTEMPTS.clear()
+for idx in range(5):
+    st_f, _, _ = http_req(local_base, "/api/auth/password", method="POST",
+                          body={"login": "admin", "password": f"WrongAttemptNum{idx}1234"})
+    assert st_f == 401
+st_429, body_429, _ = http_req(local_base, "/api/auth/password", method="POST",
+                               body={"login": "admin", "password": INIT_PWD})
+check("NEGATIVE: HTTP 6th attempt returns 429 even with CORRECT password",
+      st_429 == 429 and not json.loads(body_429).get("ok"), (st_429, body_429))
+
+# Clear lockout and perform valid password login + logout
+srv._PWD_ATTEMPTS.clear()
+st, body, hdrs = http_req(local_base, "/api/auth/password", method="POST",
+                          body={"login": "admin", "password": INIT_PWD})
+sess1 = extract_cookie(hdrs)
+check("valid POST /api/auth/password returns 200 + gd_session cookie",
+      st == 200 and json.loads(body).get("ok") is True and bool(sess1), (st, hdrs))
+
+st, _, _ = http_req(local_base, "/api/ports", headers={"Cookie": f"gd_session={sess1}"})
+check("password session cookie authenticates protected API", st == 200, st)
+
+st, _, l_hdrs = http_req(local_base, "/api/auth/logout", method="POST",
+                         headers={"Cookie": f"gd_session={sess1}"})
+check("POST /api/auth/logout clears cookie with Max-Age=0",
+      st == 200 and "Max-Age=0" in (l_hdrs.get("Set-Cookie") or ""), l_hdrs)
+st, _, _ = http_req(local_base, "/api/ports", headers={"Cookie": f"gd_session={sess1}"})
+check("NEGATIVE: logged-out session cookie immediately rejected (401)", st == 401, st)
+
+# External CLI password reset MUST immediately invalidate active session WITHOUT waiting 5s!
+st, _, hdrs_a = http_req(local_base, "/api/auth/password", method="POST",
+                         body={"login": "admin", "password": INIT_PWD})
+sess_before_cli = extract_cookie(hdrs_a)
+st, _, _ = http_req(local_base, "/api/ports", headers={"Cookie": f"gd_session={sess_before_cli}"})
+assert st == 200
+
+CLI_PWD_2 = "ResetFromCliPass2026AbC"
+subprocess.run(
+    [sys.executable, server_py, "--set-password", "--login=admin"],
+    input=CLI_PWD_2 + "\n",
+    text=True,
+    check=True,
+    capture_output=True,
+)
+st_after_cli, _, _ = http_req(local_base, "/api/ports", headers={"Cookie": f"gd_session={sess_before_cli}"})
+check("NEGATIVE: external CLI --set-password immediately invalidates active session cookie (0ms lag)",
+      st_after_cli == 401, st_after_cli)
+
+# POST /api/panel/password keeps caller's new cookie alive while killing sibling tab sessions!
+st, _, hdrs_tab1 = http_req(pub_base, "/SecPathV110AbCdE/api/auth/password", method="POST",
+                            body={"login": "admin", "password": CLI_PWD_2}, tls=True)
+sess_tab1 = extract_cookie(hdrs_tab1)
+st, _, hdrs_tab2 = http_req(pub_base, "/SecPathV110AbCdE/api/auth/password", method="POST",
+                            body={"login": "admin", "password": CLI_PWD_2}, tls=True)
+sess_tab2 = extract_cookie(hdrs_tab2)
+check("PublicTLSServer password login sets Secure cookie",
+      bool(sess_tab1) and "Secure" in (hdrs_tab1.get("Set-Cookie") or ""), hdrs_tab1)
+
+API_PWD_3 = "ChangedInPanelPass2026!"
+# On PublicTLSServer (non-local listener), current_password is REQUIRED!
+st_nocp, body_nocp, _ = http_req(
+    pub_base,
+    "/SecPathV110AbCdE/api/panel/password",
+    method="POST",
+    headers={"Cookie": f"gd_session={sess_tab1}", "X-GoDNS-Admin": "1"},
+    body={"current_password": "WrongCurrentPassword", "new_password": API_PWD_3, "login": "admin"},
+    tls=True,
+)
+check("NEGATIVE: PublicTLSServer POST /api/panel/password rejects wrong current_password (403)",
+      st_nocp == 403, (st_nocp, body_nocp))
+
+st_chg, body_chg, hdrs_chg = http_req(
+    pub_base,
+    "/SecPathV110AbCdE/api/panel/password",
+    method="POST",
+    headers={"Cookie": f"gd_session={sess_tab1}", "X-GoDNS-Admin": "1"},
+    body={"current_password": CLI_PWD_2, "new_password": API_PWD_3, "login": "sysadmin"},
+    tls=True,
+)
+sess_tab1_new = extract_cookie(hdrs_chg)
+check("POST /api/panel/password updates login+password and issues fresh Set-Cookie",
+      st_chg == 200 and bool(sess_tab1_new) and json.loads(body_chg)["data"]["login"] == "sysadmin",
+      (st_chg, body_chg))
+
+st_old1, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports",
+                         headers={"Cookie": f"gd_session={sess_tab1}"}, tls=True)
+st_old2, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports",
+                         headers={"Cookie": f"gd_session={sess_tab2}"}, tls=True)
+st_new1, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports",
+                         headers={"Cookie": f"gd_session={sess_tab1_new}"}, tls=True)
+check("POST /api/panel/password invalidates old cookies (401) while keeping caller's new cookie alive (200)",
+      st_old1 == 401 and st_old2 == 401 and st_new1 == 200,
+      (st_old1, st_old2, st_new1))
+
+H_PUB = {"Cookie": f"gd_session={sess_tab1_new}", "X-GoDNS-Admin": "1"}
+
+# ── 5. webui_trust_tunnel & webui_public_enabled guards ─────────────────
+st, _, _ = http_req(local_base, "/api/ports")
+check("trust_tunnel=no: unauthenticated loopback request to LocalHTTPServer returns 401", st == 401, st)
+
+st, body, _ = http_req(
+    pub_base,
+    "/SecPathV110AbCdE/api/panel/access",
+    method="POST",
+    headers=H_PUB,
+    body={"public_enabled": True, "trust_tunnel": True},
+    tls=True,
+)
+check("POST /api/panel/access enables trust_tunnel=yes",
+      st == 200 and json.loads(body)["data"]["trust_tunnel"] is True, (st, body))
+
+st_loc_ok, _, _ = http_req(local_base, "/api/ports")
+check("trust_tunnel=yes: LocalHTTPServer allows loopback without token or cookie (200)",
+      st_loc_ok == 200, st_loc_ok)
+
+st_loc_xfwd, _, _ = http_req(local_base, "/api/ports", headers={"X-Forwarded-For": "198.51.100.9"})
+check("NEGATIVE: trust_tunnel=yes rejects LocalHTTPServer request carrying X-Forwarded-For (401)",
+      st_loc_xfwd == 401, st_loc_xfwd)
+
+st_pub_unauth, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports", tls=True)
+check("NEGATIVE: trust_tunnel=yes NEVER trusts PublicTLSServer even from 127.0.0.1 (401)",
+      st_pub_unauth == 401, st_pub_unauth)
+
+st_pub_noprefix, _, _ = http_req(pub_base, "/api/ports", headers=H_PUB, tls=True)
+check("NEGATIVE: PublicTLSServer without secret prefix returns 404", st_pub_noprefix == 404, st_pub_noprefix)
+
+# Disable public panel via LocalHTTPServer and verify PublicTLSServer immediately returns 404
+H_LOC = {"X-GoDNS-Admin": "1"}
+st, _, _ = http_req(local_base, "/api/panel/access", method="POST", headers=H_LOC,
+                    body={"public_enabled": False, "trust_tunnel": True})
+assert st == 200
+st_pub_off, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports", headers=H_PUB, tls=True)
+check("NEGATIVE: public_enabled=no makes PublicTLSServer return silent 404 even with valid session",
+      st_pub_off == 404, st_pub_off)
+
+# Re-enable public_enabled=yes for remaining tests
+st, _, _ = http_req(local_base, "/api/panel/access", method="POST", headers=H_LOC,
+                    body={"public_enabled": True, "trust_tunnel": True})
+assert st == 200
+
+# ── 6. /api/appearance & inject_lang (<script type="module" & <script defer) ─
+st, body, _ = http_req(local_base, "/api/appearance")
+ap0 = json.loads(body)["data"]
+check("GET /api/appearance returns contract defaults",
+      st == 200 and ap0["accent"] == "dns" and ap0["hue"] == 205 and ap0["radius"] == 10, ap0)
+
+for bad_ap in [
+    {"theme": "cyberpunk"},
+    {"accent": "rainbow"},
+    {"hue": 360},
+    {"hue": -1},
+    {"hue": True},
+    {"radius": 99},
+    {"vibrant": "yes"},
+    {"unknown_key": "1"},
+]:
+    st_b, _, _ = http_req(local_base, "/api/appearance", method="POST", headers=H_LOC, body=bad_ap)
+    check(f"NEGATIVE: POST /api/appearance rejects {bad_ap} with 400", st_b == 400, st_b)
+
+st, body, _ = http_req(
+    local_base,
+    "/api/appearance",
+    method="POST",
+    headers=H_LOC,
+    body={"theme": "dark", "accent": "mint", "hue": 160, "radius": 12, "vibrant": True},
+)
+ap1 = json.loads(body)["data"]
+ap_file = Path(os.environ["GODNS_WEB_APPEARANCE_FILE"])
+check("POST /api/appearance persists 0600 appearance.json",
+      st == 200 and ap1["theme"] == "dark" and ap1["accent"] == "mint"
+      and (os.stat(ap_file).st_mode & 0o777) == 0o600,
+      ap1)
+
+inj_mod = srv.inject_lang(b'<html><head><script type="module" src="./app.js"></script></head></html>').decode()
+inj_def = srv.inject_lang(b'<html><head><script defer src="./app.js"></script></head></html>').decode()
+check("inject_lang injects LANG, I18N, APPEARANCE before <script type=\"module\"",
+      "window.__GODNS_LANG__=" in inj_mod
+      and "window.__GODNS_I18N__=" in inj_mod
+      and '"accent": "mint"' in inj_mod
+      and inj_mod.index("window.__GODNS_APPEARANCE__") < inj_mod.index('<script type="module"'),
+      inj_mod[:180])
+check("inject_lang injects LANG, I18N, APPEARANCE before <script defer",
+      "window.__GODNS_APPEARANCE__=" in inj_def
+      and inj_def.index("window.__GODNS_APPEARANCE__") < inj_def.index("<script defer"),
+      inj_def[:180])
+
+real_index_bytes = (Path(repo) / "godns-web" / "static" / "index.html").read_bytes()
+inj_real = srv.inject_lang(real_index_bytes).decode()
+check("UI-BUG-5: inject_lang on real index.html injects __GODNS_APPEARANCE__ inside <head> BEFORE zero-flash bootstrap <script>",
+      "window.__GODNS_APPEARANCE__=" in inj_real
+      and inj_real.index("window.__GODNS_APPEARANCE__=") < inj_real.index("Zero-flash first-frame bootstrap")
+      and inj_real.index("window.__GODNS_APPEARANCE__=") < inj_real.index("</head>"),
+      inj_real[:320])
+check("UI-BUG-4: LOGIN_PAGE_HTML includes ./favicon.svg icon link",
+      '<link rel="icon" type="image/svg+xml" href="./favicon.svg">' in srv.LOGIN_PAGE_HTML)
+
+# ── 7. /api/panel/access & /api/panel/rotate-path (zero secret leak!) ───
+emerg_tok = srv.admin_token()
+pwd_rec_now = json.loads(pwd_file.read_text(encoding="utf-8"))
+st, access_raw, _ = http_req(local_base, "/api/panel/access")
+acc = json.loads(access_raw)["data"]
+check("GET /api/panel/access returns full contract with non-22 SSH port -p 2222",
+      st == 200
+      and acc["public_enabled"] is True
+      and acc["has_cert"] is True
+      and acc["domain"] == "dns.example.org"
+      and acc["public_url"] == "https://dns.example.org:9445/SecPathV110AbCdE/"
+      and "ssh -p 2222 -L 8642:127.0.0.1:8642 root@203.0.113.20" == acc["ssh_tunnel_cmd"]
+      and acc["password"]["set"] is True
+      and acc["password"]["login"] == "sysadmin"
+      and acc["bot"]["configured"] is True
+      and acc["bot"]["admins_count"] == 1
+      and acc["miniapp"]["available"] is True,
+      acc)
+
+for secret_label, secret_val in [
+    ("emergency token value", emerg_tok),
+    ("password hash", pwd_rec_now["hash"]),
+    ("password salt", pwd_rec_now["salt"]),
+    ("password plaintext", API_PWD_3),
+    ("BOT_TOKEN", "123456:TEST-FIXTURE-TOKEN-V110"),
+    ("console_key", "SUPER-SECRET-CONSOLE-KEY-XYZ"),
+]:
+    check(f"SECURITY: /api/panel/access leaks zero {secret_label}",
+          bool(secret_val) and secret_val not in access_raw)
+
+st_rp_bad, _, _ = http_req(local_base, "/api/panel/rotate-path", method="POST", headers=H_LOC, body={"confirm": "NOPE"})
+check("NEGATIVE: POST /api/panel/rotate-path without confirm word rejected (400)", st_rp_bad == 400, st_rp_bad)
+
+st_rp, body_rp, _ = http_req(local_base, "/api/panel/rotate-path", method="POST", headers=H_LOC, body={"confirm": "ROTATE"})
+rp_data = json.loads(body_rp)["data"]
+new_panel_path = rp_data.get("webui_path", "")
+check("POST /api/panel/rotate-path rotates path live without killing server",
+      st_rp == 200 and len(new_panel_path) == 16 and new_panel_path != "SecPathV110AbCdE",
+      rp_data)
+st_old_p, _, _ = http_req(pub_base, "/SecPathV110AbCdE/api/ports", headers=H_PUB, tls=True)
+st_new_p, _, _ = http_req(pub_base, f"/{new_panel_path}/api/ports", headers=H_PUB, tls=True)
+check("PublicTLSServer immediately switches to new rotated path (old -> 404, new -> 200)",
+      st_old_p == 404 and st_new_p == 200, (st_old_p, st_new_p))
+
+# ── 8. /api/users* CRUD, custom token env guard, connect & remove ───────
+st_ubad1, _, _ = http_req(local_base, "/api/users", method="POST", headers=H_LOC, body={"name": ""})
+st_ubad2, _, _ = http_req(local_base, "/api/users", method="POST", headers=H_LOC, body={"name": "Test", "filter_mode": "invalid"})
+st_ubad3, _, _ = http_req(local_base, "/api/users", method="POST", headers=H_LOC, body={"name": "Test", "token": "short"})
+check("NEGATIVE: POST /api/users rejects empty name, invalid filter_mode, short token (400)",
+      st_ubad1 == 400 and st_ubad2 == 400 and st_ubad3 == 400, (st_ubad1, st_ubad2, st_ubad3))
+
+# Spy once on srv.bridge to prove custom user token travels ONLY in env, never argv
+_real_bridge = srv.bridge
+spy_calls = []
+
+
+def spy_bridge(action, *args, **kw):
+    spy_calls.append((action, args, kw))
+    return _real_bridge(action, *args, **kw)
+
+
+srv.bridge = spy_bridge
+CUSTOM_UTOK = "CustomSecretTok2026"
+st_uadd, body_uadd, _ = http_req(
+    local_base,
+    "/api/users",
+    method="POST",
+    headers=H_LOC,
+    body={"name": "iPhone Виталий", "filter_mode": "on", "note": "Personal phone", "token": CUSTOM_UTOK},
+)
+srv.bridge = _real_bridge
+uadd_data = json.loads(body_uadd)["data"]
+u1 = uadd_data.get("user") or {}
+u1_id = u1.get("id", "")
+check("POST /api/users creates user with Cyrillic transliterated slug & omits :443 in doh_url",
+      st_uadd == 200
+      and u1_id.startswith("u_")
+      and u1.get("slug") == "iphone-vitaliy"
+      and u1.get("doh_url") == f"https://dns.example.org/dns/{CUSTOM_UTOK}"
+      and u1.get("dot_host") == "iphone-vitaliy.dns.example.org"
+      and u1.get("filter_mode") == "on",
+      u1)
+check("SECURITY: custom user token passed ONLY in GODNS_USER_TOKEN env, NEVER in bridge argv",
+      bool(spy_calls)
+      and CUSTOM_UTOK not in " ".join(spy_calls[-1][1])
+      and (spy_calls[-1][2].get("env") or {}).get("GODNS_USER_TOKEN") == CUSTOM_UTOK,
+      spy_calls[-1] if spy_calls else None)
+
+st_ul, body_ul, _ = http_req(local_base, "/api/users")
+ul_data = json.loads(body_ul)["data"]
+check("GET /api/users lists admin, wildcard_dot=True, and created user",
+      st_ul == 200
+      and ul_data["wildcard_dot"] is True
+      and ul_data["admin"]["doh_url"] == "https://dns.example.org/RootDoHSecret12"
+      and len(ul_data["users"]) == 1
+      and ul_data["users"][0]["id"] == u1_id,
+      ul_data)
+
+st_uupd, body_uupd, _ = http_req(
+    local_base,
+    "/api/users/update",
+    method="POST",
+    headers=H_LOC,
+    body={"id": u1_id, "name": "iPad Виталий", "filter_mode": "off", "note": "Tablet"},
+)
+check("POST /api/users/update updates name, slug, filter_mode, note",
+      st_uupd == 200 and json.loads(body_uupd)["data"]["user"]["filter_mode"] == "off",
+      body_uupd)
+
+st_utog, body_utog, _ = http_req(
+    local_base,
+    "/api/users/toggle",
+    method="POST",
+    headers=H_LOC,
+    body={"id": u1_id, "enabled": False},
+)
+check("POST /api/users/toggle disables user",
+      st_utog == 200 and json.loads(body_utog)["data"]["user"]["enabled"] is False,
+      body_utog)
+
+st_urot_bad, _, _ = http_req(local_base, "/api/users/rotate", method="POST", headers=H_LOC, body={"id": u1_id})
+check("NEGATIVE: POST /api/users/rotate without confirm word rejected (400)", st_urot_bad == 400, st_urot_bad)
+
+st_urot, body_urot, _ = http_req(
+    local_base,
+    "/api/users/rotate",
+    method="POST",
+    headers=H_LOC,
+    body={"id": u1_id, "confirm": "СМЕНИТЬ"},
+)
+new_udoh = json.loads(body_urot)["data"]["user"]["doh_url"]
+check("POST /api/users/rotate rotates personal DoH token",
+      st_urot == 200 and new_udoh != f"https://dns.example.org/dns/{CUSTOM_UTOK}" and "/dns/" in new_udoh,
+      new_udoh)
+
+st_ucon, body_ucon, _ = http_req(local_base, f"/api/users/connect?id={u1_id}")
+ucon = json.loads(body_ucon)["data"]
+check("GET /api/users/connect returns personal DoH URL, Android DoT host, one-time iOS profile & snippets",
+      st_ucon == 200
+      and ucon["doh_url"] == new_udoh
+      and ucon["android"]["state"] == "ok"
+      and ucon["android"]["host"].endswith(".dns.example.org")
+      and ucon["ios"]["available"] is True
+      and ucon["ios"]["mode"] == "doh"
+      and "/api/phone/profile?t=" in ucon["ios"]["url"]
+      and new_udoh in ucon["snippets"]["browsers"],
+      ucon)
+
+# Verify one-time Apple .mobileconfig download works and carries the user's personal DoH URL
+ios_query = urllib.parse.urlsplit(ucon["ios"]["url"]).query
+st_mc1, mc_body, _ = http_req(local_base, f"/api/phone/profile?{ios_query}")
+st_mc2, _, _ = http_req(local_base, f"/api/phone/profile?{ios_query}")
+check("one-time iOS profile serves personal user ServerURL once and expires on second fetch (404)",
+      st_mc1 == 200 and new_udoh in mc_body and st_mc2 == 404, (st_mc1, st_mc2))
+
+st_acon, body_acon, _ = http_req(local_base, "/api/users/connect?id=_admin")
+check("GET /api/users/connect?id=_admin supports root admin resolver",
+      st_acon == 200 and json.loads(body_acon)["data"]["doh_url"] == "https://dns.example.org/RootDoHSecret12",
+      body_acon[:120])
+
+# UI-BUG-1: single-domain (non-wildcard) cert with dot_enabled=yes & dot_port=853 returns android.state == "shared"
+_orig_fetch_single = srv._fetch_single_user
+try:
+    srv._fetch_single_user = lambda uid: {
+        "id": uid,
+        "name": "SingleCertUser",
+        "doh_url": "https://dns.example.org/dns/SingleCertTok123",
+        "dot_host": "",
+    }
+    ucon_sh = srv.user_connect_payload(u1_id, {"Host": "dns.example.org:9445"})
+    check("UI-BUG-1: personal user on single-domain cert with dot_enabled=yes returns android.state='shared' & host=domain",
+          ucon_sh["android"]["state"] == "shared"
+          and ucon_sh["android"]["host"] == "dns.example.org"
+          and ucon_sh["android"]["doh_app_url"] == "https://dns.example.org/dns/SingleCertTok123",
+          ucon_sh["android"])
+finally:
+    srv._fetch_single_user = _orig_fetch_single
+
+st_urm_bad, _, _ = http_req(local_base, "/api/users/remove", method="POST", headers=H_LOC,
+                            body={"id": u1_id, "confirm": "WrongName"})
+check("NEGATIVE: POST /api/users/remove with wrong confirm rejected (400)", st_urm_bad == 400, st_urm_bad)
+
+st_urm_ok, _, _ = http_req(local_base, "/api/users/remove", method="POST", headers=H_LOC,
+                           body={"id": u1_id, "confirm": "iPad Виталий"})
+check("POST /api/users/remove accepts exact user name and deletes user", st_urm_ok == 200, st_urm_ok)
+
+# ── 9. /api/filters* settings, custom rules env guard, test, add/remove & sync ─
+st_f0, body_f0, _ = http_req(local_base, "/api/filters")
+f0 = json.loads(body_f0)["data"]
+check("GET /api/filters returns 5 built-in presets, meta, custom_rules, stats",
+      st_f0 == 200 and len(f0["sources"]) >= 5 and "meta" in f0 and "stats" in f0, f0.get("meta"))
+
+st_fs_bad, _, _ = http_req(local_base, "/api/filters/settings", method="POST", headers=H_LOC,
+                           body={"action": "drop_all"})
+check("NEGATIVE: POST /api/filters/settings rejects invalid action (400)", st_fs_bad == 400, st_fs_bad)
+
+st_fs_ok, _, _ = http_req(local_base, "/api/filters/settings", method="POST", headers=H_LOC,
+                          body={"enabled": True, "action": "nxdomain", "schedule": "off"})
+check("POST /api/filters/settings enables filtering with nxdomain", st_fs_ok == 200, st_fs_ok)
+
+st_fa_http, _, _ = http_req(local_base, "/api/filters/source/add", method="POST", headers=H_LOC,
+                            body={"name": "Bad HTTP", "url": "http://example.com/list.txt", "enable": False})
+check("NEGATIVE: POST /api/filters/source/add rejects non-HTTPS http:// URL (400)", st_fa_http == 400, st_fa_http)
+
+spy_calls.clear()
+srv.bridge = spy_bridge
+FILTER_SECRET_URL = "https://filters.example.org/secret-token-list.txt"
+st_fa_ok, body_fa, _ = http_req(
+    local_base,
+    "/api/filters/source/add",
+    method="POST",
+    headers=H_LOC,
+    body={"name": "My Blocklist", "url": FILTER_SECRET_URL, "enable": False},
+)
+srv.bridge = _real_bridge
+added_fid = json.loads(body_fa)["data"]["id"]
+check("POST /api/filters/source/add adds custom HTTPS list and passes URL ONLY via GODNS_FILTER_URL env",
+      st_fa_ok == 200
+      and bool(added_fid)
+      and FILTER_SECRET_URL not in " ".join(spy_calls[-1][1])
+      and (spy_calls[-1][2].get("env") or {}).get("GODNS_FILTER_URL") == FILTER_SECRET_URL,
+      (added_fid, spy_calls[-1] if spy_calls else None))
+
+st_frm_preset, _, _ = http_req(local_base, "/api/filters/source/remove", method="POST", headers=H_LOC,
+                               body={"id": "adguard-dns", "confirm": "REMOVE"})
+check("NEGATIVE: POST /api/filters/source/remove refuses to delete built-in preset (400)",
+      st_frm_preset == 400, st_frm_preset)
+
+st_frm_ok, _, _ = http_req(local_base, "/api/filters/source/remove", method="POST", headers=H_LOC,
+                           body={"id": added_fid, "confirm": "REMOVE"})
+check("POST /api/filters/source/remove removes custom list with REMOVE confirmation",
+      st_frm_ok == 200, st_frm_ok)
+
+spy_calls.clear()
+srv.bridge = spy_bridge
+RULES_TEXT = "||ads.example.test^\n@@||allow.ads.example.test^\n"
+st_fc, _, _ = http_req(local_base, "/api/filters/custom", method="POST", headers=H_LOC,
+                       body={"rules": RULES_TEXT})
+srv.bridge = _real_bridge
+rules_tmp_used = (spy_calls[-1][2].get("env") or {}).get("GODNS_FILTER_RULES_FILE", "")
+check("POST /api/filters/custom passes rules via temp 0600 file env (never argv) and unlinks temp file",
+      st_fc == 200
+      and len(spy_calls[-1][1]) == 0
+      and bool(rules_tmp_used)
+      and not os.path.exists(rules_tmp_used),
+      (st_fc, spy_calls[-1][1], rules_tmp_used))
+
+st_ft1, b_ft1, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                            body={"domain": "banner.ads.example.test"})
+st_ft2, b_ft2, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                            body={"domain": "allow.ads.example.test"})
+st_ft3, b_ft3, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                            body={"domain": "clean.example.org"})
+st_ft_bad, _, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                           body={"domain": "not a domain!"})
+st_ft_v6h, b_ft_v6h, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                                  body={"domain": "::1 banner.ads.example.test"})
+st_ft_ui, b_ft_ui, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                                body={"domain": "https://user:pass@banner.ads.example.test:443/px"})
+st_ft_wc, b_ft_wc, _ = http_req(local_base, "/api/filters/test", method="POST", headers=H_LOC,
+                                body={"domain": "*.ads.example.test."})
+check("POST /api/filters/test returns blocked / allowed / pass verdicts and rejects malformed domain (400)",
+      st_ft1 == 200 and json.loads(b_ft1)["data"]["verdict"] == "blocked"
+      and st_ft2 == 200 and json.loads(b_ft2)["data"]["verdict"] == "allowed"
+      and st_ft3 == 200 and json.loads(b_ft3)["data"]["verdict"] == "pass"
+      and st_ft_bad == 400,
+      (b_ft1, b_ft2, b_ft3, st_ft_bad))
+check("Wave5: POST /api/filters/test normalizes ::1 hosts, user:pass@ URLs, and *. wildcards",
+      st_ft_v6h == 200 and json.loads(b_ft_v6h)["data"]["verdict"] == "blocked"
+      and st_ft_ui == 200 and json.loads(b_ft_ui)["data"]["verdict"] == "blocked"
+      and st_ft_wc == 200 and json.loads(b_ft_wc)["data"]["verdict"] == "blocked",
+      (st_ft_v6h, st_ft_ui, st_ft_wc))
+
+st_fsync, b_fsync, _ = http_req(local_base, "/api/filters/sync", method="POST", headers=H_LOC, body={})
+sync_jid = json.loads(b_fsync)["data"]["job"]
+for _ in range(30):
+    st_j, b_j, _ = http_req(local_base, f"/api/jobs/{sync_jid}")
+    j_state = json.loads(b_j)["data"]["state"]
+    if j_state != "running":
+        break
+    time.sleep(0.1)
+check("POST /api/filters/sync starts async job and finishes cleanly",
+      st_fsync == 200 and j_state == "done", (st_fsync, j_state))
+
+# ── 10. /api/network*, /api/logs/* & extended /api/overview ─────────────
+st_net, b_net, _ = http_req(local_base, "/api/network")
+net_d = json.loads(b_net)["data"]
+check("GET /api/network returns host ip_map, ratelimit_qps, and wildcard cert info",
+      st_net == 200
+      and any(x["ip"] == "203.0.113.20" for x in net_d["ip_map"]["ips"])
+      and net_d["cert"]["is_wildcard"] is True,
+      net_d["cert"])
+
+st_nb_foreign, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "198.51.100.99", "doh_port": "443"},
+)
+st_nb_eqport, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "doh_port": "853"},
+)
+check("NEGATIVE: POST /api/network/bind rejects foreign IP not on host (400) and doh_port==dot_port (400)",
+      st_nb_foreign == 400 and st_nb_eqport == 400, (st_nb_foreign, st_nb_eqport))
+
+st_nb_all_wb, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "2001:db8::20", "webui_bind_ip": "all", "doh_port": "443"},
+)
+st_net_all, b_net_all, _ = http_req(local_base, "/api/network")
+net_all_d = json.loads(b_net_all)["data"]
+syscalls_after_all = (work / "bridge_syscalls.log").read_text(encoding="utf-8") if (work / "bridge_syscalls.log").exists() else ""
+check("SERIOUS-2: webui_bind_ip='all' keeps effective_webui_bind_ip='' (0.0.0.0) while bind_ip='203.0.113.20'",
+      st_nb_all_wb == 200
+      and srv.cfg("bind_ip") == "203.0.113.20"
+      and srv.cfg("webui_bind_ip") == "all"
+      and net_all_d["bind_ip"] == "203.0.113.20"
+      and net_all_d["webui_bind_ip"] == "all"
+      and net_all_d["effective_webui_bind_ip"] == ""
+      and "203.0.113.20 port 9445" not in syscalls_after_all,
+      (net_all_d.get("webui_bind_ip"), net_all_d.get("effective_webui_bind_ip"), syscalls_after_all))
+
+st_nb_ok, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "2001:db8::20", "webui_bind_ip": "203.0.113.20", "doh_port": "443"},
+)
+_, b_net_ip, _ = http_req(local_base, "/api/network")
+net_ip_d = json.loads(b_net_ip)["data"]
+check("POST /api/network/bind accepts concrete webui_bind_ip and updates effective_webui_bind_ip",
+      st_nb_ok == 200
+      and srv.cfg("bind_ip") == "203.0.113.20"
+      and srv.cfg("bind_ip6") == "2001:db8::20"
+      and net_ip_d["effective_webui_bind_ip"] == "203.0.113.20",
+      (st_nb_ok, net_ip_d.get("effective_webui_bind_ip")))
+
+st_nb_inh, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "2001:db8::20", "webui_bind_ip": "", "doh_port": "443"},
+)
+_, b_net_inh, _ = http_req(local_base, "/api/network")
+net_inh_d = json.loads(b_net_inh)["data"]
+check("webui_bind_ip='' continues to inherit bind_ip for fresh wizard installs",
+      st_nb_inh == 200
+      and net_inh_d["webui_bind_ip"] == ""
+      and net_inh_d["effective_webui_bind_ip"] == "203.0.113.20",
+      (net_inh_d.get("webui_bind_ip"), net_inh_d.get("effective_webui_bind_ip")))
+
+for bad_qps in (-1, 100001, True, "abc"):
+    st_rl_b, _, _ = http_req(local_base, "/api/network/ratelimit", method="POST", headers=H_LOC, body={"qps": bad_qps})
+    check(f"NEGATIVE: POST /api/network/ratelimit rejects {bad_qps!r} (400)", st_rl_b == 400, st_rl_b)
+
+st_rl_100k, _, _ = http_req(local_base, "/api/network/ratelimit", method="POST", headers=H_LOC, body={"qps": 100000})
+check("POST /api/network/ratelimit accepts ceiling ratelimit_qps=100000",
+      st_rl_100k == 200 and srv.cfg("ratelimit_qps") == "100000", (st_rl_100k, srv.cfg("ratelimit_qps")))
+
+st_rl_ok, _, _ = http_req(local_base, "/api/network/ratelimit", method="POST", headers=H_LOC, body={"qps": 200})
+check("POST /api/network/ratelimit saves ratelimit_qps=200",
+      st_rl_ok == 200 and srv.cfg("ratelimit_qps") == "200", srv.cfg("ratelimit_qps"))
+
+# Regression: S-02 / LIVE-06 — SSH tunnel .mobileconfig download URL vs external public HTTPS QR URL
+st_tun_c, b_tun_c, _ = http_req(local_base, "/api/users/connect?id=_admin", headers={"Host": "127.0.0.1:8642"})
+tun_ios = json.loads(b_tun_c)["data"]["ios"]
+check("S-02/LIVE-06: SSH tunnel /api/users/connect emits relative download_url and public HTTPS qr_url (never https://127.0.0.1)",
+      st_tun_c == 200
+      and tun_ios.get("download_url", "").startswith("./api/phone/profile?t=")
+      and not tun_ios.get("url", "").startswith("https://127.0.0.1")
+      and tun_ios.get("qr_url", "").startswith("https://dns.example.org:")
+      and "127.0.0.1" not in tun_ios.get("qr_url", "")
+      and "<svg" in tun_ios.get("svg", "")
+      and srv._format_hostport("2001:db8::20", "9445") == "[2001:db8::20]:9445",
+      tun_ios)
+
+# Regression: B-02 / COEX-04 — bind_ip='none' & bind_ip6='none' rejected together (400), IPv4-only bind_ip6='none' accepted (200)
+st_both_none, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "none", "bind_ip6": "none", "doh_port": "443"},
+)
+st_v4_only, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "none", "webui_bind_ip": "", "doh_port": "443"},
+)
+check("B-02/COEX-04: POST /api/network/bind rejects bind_ip=none+bind_ip6=none (400) and persists bind_ip6='none' (200)",
+      st_both_none == 400 and st_v4_only == 200 and srv.cfg("bind_ip6") == "none",
+      (st_both_none, st_v4_only, srv.cfg("bind_ip6")))
+# Restore paired IPv6 for subsequent overview assertion
+http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "2001:db8::20", "webui_bind_ip": "", "doh_port": "443"},
+)
+
+# Regression: LIVE-08 / LIVE-14 — GET /api/cert/list & POST /api/cert/select switch discovered cert safely
+import subprocess as _subp
+le_root_dir = Path(os.environ.get("LE_ROOT", str(work / "le")))
+alt_live = le_root_dir / "live" / "alt.example.org"
+alt_live.mkdir(parents=True, exist_ok=True)
+ca_key_p = work / "mini_ca.key"
+ca_crt_p = work / "mini_ca.crt"
+alt_key_p = alt_live / "privkey.pem"
+alt_csr_p = work / "alt.csr"
+alt_crt_p = alt_live / "fullchain.pem"
+alt_ext_p = work / "alt.ext"
+_subp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(ca_key_p), "-out", str(ca_crt_p), "-days", "365", "-subj", "/CN=TestMiniCA"], check=True, stdout=_subp.DEVNULL, stderr=_subp.DEVNULL)
+_subp.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(alt_key_p), "-out", str(alt_csr_p), "-subj", "/CN=alt.example.org"], check=True, stdout=_subp.DEVNULL, stderr=_subp.DEVNULL)
+alt_ext_p.write_text("subjectAltName=DNS:alt.example.org,DNS:*.alt.example.org\n", encoding="utf-8")
+_subp.run(["openssl", "x509", "-req", "-in", str(alt_csr_p), "-CA", str(ca_crt_p), "-CAkey", str(ca_key_p), "-CAcreateserial", "-out", str(alt_crt_p), "-days", "90", "-extfile", str(alt_ext_p)], check=True, stdout=_subp.DEVNULL, stderr=_subp.DEVNULL)
+
+orig_dom_saved = srv.cfg("domain")
+orig_cert_saved = srv.cfg("cert_path")
+orig_key_saved = srv.cfg("key_path")
+st_clist, b_clist, _ = http_req(local_base, "/api/cert/list")
+clist_items = json.loads(b_clist)["data"]["items"]
+check("LIVE-08: GET /api/cert/list discovers usable CA-signed lineages",
+      st_clist == 200 and any(c["domain"] == "alt.example.org" and c["usable"] is True for c in clist_items),
+      clist_items)
+st_csel, _, _ = http_req(local_base, "/api/cert/select", method="POST", headers=H_LOC, body={"domain": "alt.example.org"})
+check("LIVE-08: POST /api/cert/select switches active certificate without overwriting lineage",
+      st_csel == 200 and srv.cfg("domain") == "alt.example.org" and srv.cfg("cert_owned_by_godns") == "no",
+      (st_csel, srv.cfg("domain"), srv.cfg("cert_owned_by_godns")))
+# Restore original test certificate so remaining checks see dns.example.org
+srv._config_set_many({"domain": orig_dom_saved, "cert_path": orig_cert_saved, "key_path": orig_key_saved})
+srv.invalidate_expiry_cache()
+
+st_lg, b_lg, _ = http_req(local_base, "/api/logs/status")
+lg_d = json.loads(b_lg)["data"]
+check("GET /api/logs/status returns query_log, budget_report, recent_queries without console_key leak",
+      st_lg == 200
+      and lg_d["query_log"] in ("on", "off", "unknown")
+      and "SUPER-SECRET-CONSOLE-KEY-XYZ" not in b_lg,
+      lg_d["query_log"])
+st_ql_bad, _, _ = http_req(local_base, "/api/logs/querylog", method="POST", headers=H_LOC, body={"enabled": "maybe"})
+check("NEGATIVE: POST /api/logs/querylog rejects invalid boolean (400)", st_ql_bad == 400, st_ql_bad)
+
+st_ov, b_ov, _ = http_req(local_base, "/api/overview")
+ov_d = json.loads(b_ov)["data"]
+check("GET /api/overview includes v1.1.0 bind_ip, users_summary, filters_summary, neighbours, panel_access",
+      st_ov == 200
+      and ov_d["bind_ip"] == "203.0.113.20"
+      and ov_d["bind_ip6"] == "2001:db8::20"
+      and ov_d["filters_summary"]["enabled"] is True
+      and ov_d["filters_summary"]["total_rules"] >= 1
+      and isinstance(ov_d["users_summary"], dict)
+      and isinstance(ov_d["neighbours"], list)
+      and ov_d["panel_access"]["password_set"] is True
+      and "SUPER-SECRET-CONSOLE-KEY-XYZ" not in b_ov
+      and emerg_tok not in b_ov,
+      ov_d.get("filters_summary"))
+
+# ── 11. SERIOUS-1: Dynamic PublicTLSServer start / rebind / stop ────────
+import socket as _sock
+
+
+def _tcp_open(port_num: int) -> bool:
+    try:
+        with _sock.create_connection(("127.0.0.1", port_num), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as _ep:
+    _ep.bind(("127.0.0.1", 0))
+    dyn_pub_port = _ep.getsockname()[1]
+
+# Prepare bind_host='all' (0.0.0.0) and public_enabled=no before activating manager
+st_prep1, _, _ = http_req(
+    local_base,
+    "/api/network/bind",
+    method="POST",
+    headers=H_LOC,
+    body={"bind_ip": "203.0.113.20", "bind_ip6": "", "webui_bind_ip": "all", "doh_port": "443"},
+)
+st_prep2, _, _ = http_req(
+    local_base,
+    "/api/panel/access",
+    method="POST",
+    headers=H_LOC,
+    body={"public_enabled": False, "trust_tunnel": True},
+)
+assert st_prep1 == 200 and st_prep2 == 200
+
+os.environ["GODNS_WEB_PORT"] = str(dyn_pub_port)
+try:
+    srv.sync_public_listener(enable_manager=True, initial=True)
+    check("SERIOUS-1: startup with public_enabled=no leaves public_port closed",
+          srv._PUBLIC_SRV is None and not _tcp_open(dyn_pub_port),
+          (srv._PUBLIC_SRV, dyn_pub_port))
+
+    # Re-enable public HTTPS over SSH tunnel (LocalHTTPServer) -> starts PublicTLSServer live!
+    st_on, _, _ = http_req(
+        local_base,
+        "/api/panel/access",
+        method="POST",
+        headers=H_LOC,
+        body={"public_enabled": True, "trust_tunnel": True},
+    )
+    for _ in range(25):
+        if _tcp_open(dyn_pub_port):
+            break
+        time.sleep(0.05)
+    dyn_pub_base = f"https://127.0.0.1:{dyn_pub_port}"
+    st_dyn_m, _, _ = http_req(dyn_pub_base, f"/{new_panel_path}/api/auth/methods", tls=True)
+    check("SERIOUS-1: POST /api/panel/access public_enabled=True starts PublicTLSServer live (200)",
+          st_on == 200 and srv._PUBLIC_SRV_SPEC == ("0.0.0.0", dyn_pub_port) and st_dyn_m == 200,
+          (st_on, srv._PUBLIC_SRV_SPEC, st_dyn_m))
+
+    # Live rebind via POST /api/network/bind from 0.0.0.0 -> concrete host IPv4 (or new port in lo-only container)
+    bindable_v4 = ""
+    for _probe in ("192.0.2.1", "8.8.8.8"):
+        try:
+            with _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM) as _us:
+                _us.connect((_probe, 80))
+                _cand = _us.getsockname()[0]
+                if _cand and not _cand.startswith("127.") and _cand != "0.0.0.0":
+                    with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as _ts:
+                        _ts.bind((_cand, 0))
+                    bindable_v4 = _cand
+                    break
+        except OSError:
+            pass
+
+    if bindable_v4:
+        orig_addr_out = os.environ.get("GODNS_IPMAP_ADDR_OUT", "")
+        os.environ["GODNS_IPMAP_ADDR_OUT"] = orig_addr_out + f"\n3: eth1    inet {bindable_v4}/24 scope global eth1"
+        srv.invalidate_ipmap_cache()
+        try:
+            st_reb, _, _ = http_req(
+                local_base,
+                "/api/network/bind",
+                method="POST",
+                headers=H_LOC,
+                body={"bind_ip": "203.0.113.20", "bind_ip6": "", "webui_bind_ip": bindable_v4, "doh_port": "443"},
+            )
+            for _ in range(30):
+                if srv._PUBLIC_SRV_SPEC == (bindable_v4, dyn_pub_port):
+                    break
+                time.sleep(0.05)
+            st_reb_m, _, _ = http_req(
+                f"https://{bindable_v4}:{dyn_pub_port}",
+                f"/{new_panel_path}/api/auth/methods",
+                headers={"Host": f"dns.example.org:{dyn_pub_port}"},
+                tls=True,
+            )
+            check("SERIOUS-1: POST /api/network/bind rebinds PublicTLSServer live to new webui_bind_ip",
+                  st_reb == 200 and srv._PUBLIC_SRV_SPEC == (bindable_v4, dyn_pub_port) and not _tcp_open(dyn_pub_port) and st_reb_m == 200,
+                  (st_reb, srv._PUBLIC_SRV_SPEC, st_reb_m))
+        finally:
+            os.environ["GODNS_IPMAP_ADDR_OUT"] = orig_addr_out
+            srv.invalidate_ipmap_cache()
+    else:
+        with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as _ep2:
+            _ep2.bind(("127.0.0.1", 0))
+            dyn_pub_port2 = _ep2.getsockname()[1]
+        os.environ["GODNS_WEB_PORT"] = str(dyn_pub_port2)
+        st_reb, _, _ = http_req(
+            local_base,
+            "/api/network/bind",
+            method="POST",
+            headers=H_LOC,
+            body={"bind_ip": "203.0.113.20", "bind_ip6": "", "webui_bind_ip": "all", "doh_port": "443"},
+        )
+        for _ in range(30):
+            if srv._PUBLIC_SRV_SPEC == ("0.0.0.0", dyn_pub_port2):
+                break
+            time.sleep(0.05)
+        dyn_pub_port = dyn_pub_port2
+        st_reb_m, _, _ = http_req(f"https://127.0.0.1:{dyn_pub_port}", f"/{new_panel_path}/api/auth/methods", tls=True)
+        check("SERIOUS-1: POST /api/network/bind rebinds PublicTLSServer live",
+              st_reb == 200 and srv._PUBLIC_SRV_SPEC == ("0.0.0.0", dyn_pub_port) and st_reb_m == 200,
+              (st_reb, srv._PUBLIC_SRV_SPEC, st_reb_m))
+
+    # Disable public HTTPS -> closes external TLS socket while keeping LocalHTTPServer alive!
+    st_off, _, _ = http_req(
+        local_base,
+        "/api/panel/access",
+        method="POST",
+        headers=H_LOC,
+        body={"public_enabled": False, "trust_tunnel": True},
+    )
+    for _ in range(25):
+        if srv._PUBLIC_SRV is None and not _tcp_open(dyn_pub_port):
+            break
+        time.sleep(0.05)
+    st_loc_alive, _, _ = http_req(local_base, "/api/ports")
+    check("SERIOUS-1: POST /api/panel/access public_enabled=False closes PublicTLSServer socket while LocalHTTPServer stays up",
+          st_off == 200 and srv._PUBLIC_SRV is None and not _tcp_open(dyn_pub_port) and st_loc_alive == 200,
+          (st_off, srv._PUBLIC_SRV, _tcp_open(dyn_pub_port), st_loc_alive))
+finally:
+    srv.stop_public_listener()
+    os.environ.pop("GODNS_WEB_PORT", None)
+
+# ── 12. R2-03, R2-04 & R2-09 server/API regressions ─────────────────────
+check("R2-09: PROFILE_TOKENS_MAX bumped to 64 for dual ptok+qtok minting",
+      srv.PROFILE_TOKENS_MAX == 64, srv.PROFILE_TOKENS_MAX)
+
+# R2-03: POST /api/network/bind with bind_ip="all", bind_ip6="none" succeeds when ONLY IPv6 [2001:db8::20]:443 is busy!
+prev_ss_env = os.environ.get("GODNS_IPMAP_SS_OUT")
+try:
+    os.environ["GODNS_IPMAP_SS_OUT"] = 'tcp LISTEN 0 511 [2001:db8::20]:443 [::]:* users:(("nginx",pid=9191,fd=6))\n'
+    st_v4o, body_v4o, _ = http_req(
+        local_base,
+        "/api/network/bind",
+        method="POST",
+        headers=H_LOC,
+        body={"bind_ip": "all", "bind_ip6": "none", "webui_bind_ip": "", "doh_port": "443"},
+    )
+    check("R2-03: POST /api/network/bind (bind_ip=all, bind_ip6=none, doh_port=443) succeeds despite IPv6-only :443 listener",
+          st_v4o == 200 and srv.cfg("bind_ip6") == "none" and srv.cfg("bind_ip") == "",
+          (st_v4o, body_v4o[:200]))
+finally:
+    if prev_ss_env is None:
+        os.environ.pop("GODNS_IPMAP_SS_OUT", None)
+    else:
+        os.environ["GODNS_IPMAP_SS_OUT"] = prev_ss_env
+
+# R2-04: _server_ssh_target prefers domain over RFC1918 1:1 NAT private IP (10.10.10.5)
+nat_ssh = srv._server_ssh_target({"ips": [{"ip": "10.10.10.5", "family": 4, "is_primary": True, "is_public": False}]})
+check("R2-04: _server_ssh_target avoids RFC1918 10.10.10.5 when domain is configured",
+      nat_ssh == "dns.example.org" and "10.10.10.5" not in nat_ssh, nat_ssh)
+
+# ── 13. Wave 2 transport, caching, gzip, CSRF Origin & TLS DoS hardening ─
+import gzip as _gzip
+import http.client as _httpclient
+
+check("Wave2: LocalHTTPServer & PublicTLSServer socket backlog >= 128",
+      srv.LocalHTTPServer.request_queue_size >= 128
+      and srv.PublicTLSServer.request_queue_size >= 128,
+      (srv.LocalHTTPServer.request_queue_size, srv.PublicTLSServer.request_queue_size))
+
+# Re-enable public panel for PublicTLSServer checks
+st_repub, _, _ = http_req(
+    local_base,
+    "/api/panel/access",
+    method="POST",
+    headers=H_LOC,
+    body={"public_enabled": True, "trust_tunnel": True},
+)
+assert st_repub == 200
+
+# Drop a >=2 KB CSS fixture into GODNS_WEB_STATIC for ETag/304/gzip/HEAD verification
+w2_css_body = ("/* wave2 static asset cache test */\n.gx-w2 { color: oklch(0.5 0.1 210); }\n" * 40).encode("utf-8")
+(work / "static" / "wave2_test.css").write_bytes(w2_css_body)
+
+# HTTP/1.1 persistent Keep-Alive across two sequential requests on a single TCP connection
+ka_conn = _httpclient.HTTPConnection("127.0.0.1", local_port, timeout=10)
+try:
+    ka_conn.request("GET", "/api/auth/methods")
+    r_ka1 = ka_conn.getresponse()
+    b_ka1 = r_ka1.read()
+    ka_sock_id1 = id(ka_conn.sock)
+    ka_conn.request("GET", "/wave2_test.css", headers={"Accept-Encoding": "gzip"})
+    r_ka2 = ka_conn.getresponse()
+    b_ka2 = r_ka2.read()
+    ka_sock_id2 = id(ka_conn.sock)
+    etag_css = r_ka2.getheader("ETag") or ""
+    cc_css = r_ka2.getheader("Cache-Control") or ""
+    enc_css = r_ka2.getheader("Content-Encoding") or ""
+    check("Wave2: HTTP/1.1 Keep-Alive reuses socket across consecutive requests",
+          r_ka1.version == 11 and r_ka1.status == 200 and r_ka2.status == 200
+          and ka_sock_id1 == ka_sock_id2 and ka_conn.sock is not None,
+          (r_ka1.version, r_ka1.status, r_ka2.status))
+    check("Wave2: static asset returns ETag, Cache-Control: private, no-cache and valid gzip body",
+          bool(etag_css) and "no-cache" in cc_css and enc_css == "gzip"
+          and _gzip.decompress(b_ka2) == w2_css_body,
+          (etag_css, cc_css, enc_css))
+
+    # Conditional GET with If-None-Match -> 304 Not Modified with empty body
+    ka_conn.request("GET", "/wave2_test.css", headers={"If-None-Match": etag_css})
+    r_304 = ka_conn.getresponse()
+    b_304 = r_304.read()
+    check("Wave2: static asset If-None-Match returns 304 Not Modified with empty body",
+          r_304.status == 304 and b_304 == b"", (r_304.status, len(b_304)))
+
+    # HEAD on static asset and root returns 200 with Content-Length > 0 and empty body
+    ka_conn.request("HEAD", "/wave2_test.css")
+    r_h1 = ka_conn.getresponse()
+    b_h1 = r_h1.read()
+    ka_conn.request("HEAD", "/")
+    r_h2 = ka_conn.getresponse()
+    b_h2 = r_h2.read()
+    check("Wave2: HEAD /wave2_test.css and HEAD / return 200 with empty body and Content-Length > 0",
+          r_h1.status == 200 and b_h1 == b"" and int(r_h1.getheader("Content-Length") or "0") > 0
+          and r_h2.status == 200 and b_h2 == b"" and int(r_h2.getheader("Content-Length") or "0") > 0,
+          (r_h1.status, r_h1.getheader("Content-Length"), r_h2.status, r_h2.getheader("Content-Length")))
+
+    # index.html and /api/* retain Cache-Control: no-store
+    check("Wave2: index.html and /api/* keep Cache-Control: no-store and zero HSTS on LocalHTTPServer",
+          "no-store" in (r_h2.getheader("Cache-Control") or "")
+          and "no-store" in (r_ka1.getheader("Cache-Control") or "")
+          and r_ka1.getheader("Strict-Transport-Security") is None,
+          (r_h2.getheader("Cache-Control"), r_ka1.getheader("Cache-Control"), r_ka1.getheader("Strict-Transport-Security")))
+finally:
+    ka_conn.close()
+
+# Origin CSRF check: evil Origin rejected with 403 on POST endpoints
+st_csrf1, _, _ = http_req(
+    local_base,
+    "/api/auth/logout",
+    method="POST",
+    headers={"Origin": "https://evil.example"},
+)
+st_csrf2, _, _ = http_req(
+    local_base,
+    "/api/appearance",
+    method="POST",
+    headers={"X-GoDNS-Admin": "1", "Origin": "https://evil.example"},
+    body={"theme": "dark"},
+)
+check("Wave2: cross-origin POST rejected with 403 by Origin CSRF guard",
+      st_csrf1 == 403 and st_csrf2 == 403, (st_csrf1, st_csrf2))
+
+# PublicTLSServer emits Strict-Transport-Security ONLY on verified non-self-signed domain Host,
+# and NEVER on an IP literal Host (v1.3.0 S2 HSTS Iron Rule).
+st_hsts, _, hdrs_hsts = http_req(
+    pub_base,
+    f"/{new_panel_path}/api/auth/methods",
+    headers={"Host": f"dns.example.org:{pub_port}"},
+    tls=True,
+)
+hsts_val = hdrs_hsts.get("Strict-Transport-Security") or hdrs_hsts.get("strict-transport-security") or ""
+check("Wave2/v1.3.0: PublicTLSServer emits Strict-Transport-Security on verified CA-signed domain Host",
+      st_hsts == 200 and "max-age=" in hsts_val, (st_hsts, hsts_val))
+
+st_hsts_ip, _, hdrs_hsts_ip = http_req(pub_base, f"/{new_panel_path}/api/auth/methods", tls=True)
+hsts_ip_val = hdrs_hsts_ip.get("Strict-Transport-Security") or hdrs_hsts_ip.get("strict-transport-security") or ""
+check("v1.3.0 S2: PublicTLSServer omits Strict-Transport-Security on IP literal Host (127.0.0.1)",
+      st_hsts_ip == 200 and hsts_ip_val == "", (st_hsts_ip, hsts_ip_val))
+
+stalled_sock = _sock.create_connection(("127.0.0.1", pub_port), timeout=5)
+try:
+    t0 = time.monotonic()
+    st_conc, _, _ = http_req(pub_base, f"/{new_panel_path}/api/auth/methods", tls=True)
+    dt_conc = time.monotonic() - t0
+    check("Wave2: stalled raw TCP socket on PublicTLSServer does NOT block concurrent TLS requests",
+          st_conc == 200 and dt_conc < 2.0, (st_conc, round(dt_conc, 3)))
+finally:
+    stalled_sock.close()
+
+# HeroUI Login page exposes theme/lang toggles and Wave 2 i18n strings
+st_lp, body_lp, _ = http_req(pub_base, f"/{new_panel_path}/", tls=True)
+check("Wave2: HeroUI Login page renders goDNS Pro branding, theme & language toggles, and valid HTML",
+      st_lp == 200 and "goDNS Pro" in body_lp and 'id="thBtn"' in body_lp
+      and 'id="lgRu"' in body_lp and 'id="lgEn"' in body_lp and "{{" not in body_lp,
+      st_lp)
+
+# ── 14. Wave 3: X-GoDNS-Lang isolation, importmap + immutable ?v=, warmup & WCAG ─
+check("Wave3: Dark blue accent in _LOGIN_ACCENTS uses dark foreground (WCAG >= 4.6:1)",
+      "0.14" in srv._LOGIN_ACCENTS["dark"]["blue"][1], srv._LOGIN_ACCENTS["dark"]["blue"])
+check("Wave3: Login HTML applies localStorage custom accent/radius and localizes theme aria-label",
+      'data-i18n-aria="theme"' in body_lp and "--accent-dark" in body_lp and "ls.radius" in body_lp,
+      body_lp[:200])
+
+# X-GoDNS-Lang per-request isolation on /api/overview & /api/upstreams (no RU/EN cross-talk!)
+srv._catalog_invalidate()
+st_ov_en, b_ov_en, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "en"})
+st_ov_ru, b_ov_ru, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "ru"})
+ov_en = json.loads(b_ov_en)["data"]
+ov_ru = json.loads(b_ov_ru)["data"]
+check("Wave3: X-GoDNS-Lang switches /api/overview policy_label cleanly between EN and RU",
+      st_ov_en == 200 and st_ov_ru == 200
+      and ov_en["policy_label"] in ("Round-robin", "Fastest")
+      and ov_ru["policy_label"] in ("По кругу", "Самый быстрый")
+      and srv.panel_lang() == srv.server_default_lang(),
+      (ov_en.get("policy_label"), ov_ru.get("policy_label")))
+
+# Per-language catalog caching + GODNS_LANG forwarding to bridge.sh
+st_up_en, b_up_en, _ = http_req(local_base, "/api/upstreams", headers={"X-GoDNS-Lang": "en"})
+st_up_ru, b_up_ru, _ = http_req(local_base, "/api/upstreams", headers={"X-GoDNS-Lang": "ru"})
+cat_en = json.loads(b_up_en)["data"]["catalog"]
+cat_ru = json.loads(b_up_ru)["data"]["catalog"]
+check("Wave3: X-GoDNS-Lang passes GODNS_LANG to bridge.sh and caches EN/RU catalogs separately",
+      st_up_en == 200 and st_up_ru == 200
+      and bool(cat_en) and bool(cat_ru)
+      and "en" in srv._CATALOG_BY_LANG and "ru" in srv._CATALOG_BY_LANG
+      and all("глобальный" not in (item.get("region") or "").lower() for item in cat_en),
+      (cat_en[0] if cat_en else None, cat_ru[0] if cat_ru else None))
+
+# Versioned <script type="importmap"> + <link rel="modulepreload"> + immutable ?v= Cache-Control
+(work / "static" / "styles.css").write_bytes(w2_css_body)
+(work / "static" / "app.js").write_bytes(b"export const appWave3 = 1;\n" * 60)
+(work / "static" / "ui.js").write_bytes(b"export const uiWave4 = 1;\n" * 40)
+inj_w3 = srv.inject_lang(real_index_bytes).decode("utf-8")
+w2_css_ver = srv._static_entry(work / "static" / "wave2_test.css")["ver"]
+check("Wave3/4: inject_lang emits <script type=\"importmap\"> + modulepreload links + versioned styles.css?v= & app.js?v=",
+      '<script type="importmap">' in inj_w3
+      and '"./app.js": "./app.js?v=' in inj_w3
+      and '<link rel="modulepreload" href="./app.js?v=' in inj_w3
+      and '<link rel="modulepreload" href="./ui.js?v=' in inj_w3
+      and 'href="./styles.css?v=' in inj_w3
+      and 'src="./app.js?v=' in inj_w3
+      and inj_w3.index('<script type="importmap">') < inj_w3.index('<script type="module"'),
+      inj_w3[:520])
+
+# Wave 4: /api/logs/status short 2s per-language cache + invalidation
+srv.invalidate_logs_status_cache()
+st_ls1, b_ls1, _ = http_req(local_base, "/api/logs/status", headers={"X-GoDNS-Lang": "en"})
+st_ls2, b_ls2, _ = http_req(local_base, "/api/logs/status", headers={"X-GoDNS-Lang": "en"})
+check("Wave4: GET /api/logs/status populates short language-keyed cache and serves cached payload",
+      st_ls1 == 200 and st_ls2 == 200 and "en" in srv._LOGS_STATUS_CACHE and b_ls1 == b_ls2,
+      (st_ls1, st_ls2, list(srv._LOGS_STATUS_CACHE.keys())))
+srv.invalidate_all_runtime_caches()
+check("Wave4: invalidate_all_runtime_caches clears _LOGS_STATUS_CACHE",
+      len(srv._LOGS_STATUS_CACHE) == 0, len(srv._LOGS_STATUS_CACHE))
+
+st_imm, _, h_imm = http_req(local_base, f"/wave2_test.css?v={w2_css_ver}")
+st_mis, _, h_mis = http_req(local_base, "/wave2_test.css?v=deadbeef0000")
+cc_imm = h_imm.get("Cache-Control") or h_imm.get("cache-control") or ""
+cc_mis = h_mis.get("Cache-Control") or h_mis.get("cache-control") or ""
+check("Wave3: matching ?v= static asset serves immutable max-age=86400; mismatched ?v= falls back to no-cache",
+      st_imm == 200 and "immutable" in cc_imm and "max-age=86400" in cc_imm
+      and st_mis == 200 and "no-cache" in cc_mis and "immutable" not in cc_mis,
+      (cc_imm, cc_mis))
+
+# Startup / post-invalidation warmup helper populates overview & snippets caches
+srv.invalidate_all_runtime_caches()
+srv._catalog_invalidate()
+srv.warm_runtime_caches()
+check("Wave3: warm_runtime_caches() pre-populates catalog and snippets caches cleanly",
+      srv._CATALOG_AT > 0.0 and len(srv._SNIPPETS_CACHE) >= 1,
+      (srv._CATALOG_AT, len(srv._SNIPPETS_CACHE)))
+
+local_srv.shutdown()
+pub_srv.shutdown()
+
+if failures:
+    print("V11 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYV11
+then
+    ok "v1.1.0 server.py + bridge.sh end-to-end contract passed"
+else
+    bad "v1.1.0 server.py + bridge.sh contract failed (see details above)"
+fi
+
+echo ""
+echo "== 5. lib/webui.sh v1.1.0: pending/auto password, reset, login, toggles & access screen =="
+
+B11="$WORK/b11"
+mkdir -p "$B11/etc/webui" "$B11/opt" "$B11/web" "$B11/systemd" "$B11/le/live/panel.example.org"
+cat > "$B11/opt/config.json" <<'EOF'
+{"doh_port": "443", "dot_port": "853", "doh_path": "RootPath1234"}
+EOF
+cat > "$B11/sshd_config" <<'EOF'
+Port 2200
+EOF
+
+GODNS_ETC="$B11/etc"
+GODNS_DIR="$B11/opt"
+GODNS_CONFIG="$B11/opt/config.json"
+GODNS_WEBUI_DIR="$B11/web"
+GODNS_WEBUI_TOKEN_DIR="$B11/etc/webui"
+GODNS_WEBUI_TOKEN_FILE="$B11/etc/webui/token"
+GODNS_WEB_PASSWORD_FILE="$B11/etc/webui/password.json"
+GODNS_WEB_BOT_ENV="$B11/etc/bot.env"
+GODNS_SSHD_CONFIG="$B11/sshd_config"
+GODNS_WEBUI_UNIT_DIR="$B11/systemd"
+LE_ROOT="$B11/le"
+export GODNS_ETC GODNS_DIR GODNS_CONFIG GODNS_WEBUI_DIR GODNS_WEBUI_TOKEN_DIR
+export GODNS_WEBUI_TOKEN_FILE GODNS_WEB_PASSWORD_FILE GODNS_WEB_BOT_ENV
+export GODNS_SSHD_CONFIG GODNS_WEBUI_UNIT_DIR LE_ROOT
+
+godns_fw_open()  { printf 'fw_open %s %s\n' "$1" "${2:-}" >> "$SYS_CALLS"; return 0; }
+godns_fw_close() { printf 'fw_close %s %s\n' "$1" "${2:-}" >> "$SYS_CALLS"; return 0; }
+
+# 1) Install WITHOUT domain/cert -> webui_password_pending=yes, no password.json yet
+: > "$SYS_CALLS"
+if webui_install >/dev/null 2>&1; then ok "webui_install succeeds without domain/cert"; else bad "webui_install without cert"; fi
+if [ "$(config_get webui_password_pending "")" = "yes" ] && [ ! -f "$GODNS_WEB_PASSWORD_FILE" ]; then
+    ok "webui_install without cert marks webui_password_pending=yes"
+else
+    bad "expected webui_password_pending=yes and no password.json yet"
+fi
+if [ "$(config_get webui_trust_tunnel "")" = "yes" ] && [ "$(config_get webui_public_enabled "")" = "yes" ]; then
+    ok "webui_install defaults webui_public_enabled=yes and webui_trust_tunnel=yes"
+else
+    bad "webui_install access defaults"
+fi
+if [ -n "$(config_get webui_app_fingerprint "")" ]; then
+    ok "Wave2: webui_install writes webui_app_fingerprint to config.json"
+else
+    bad "Wave2: webui_install left webui_app_fingerprint empty"
+fi
+mkdir -p "$GODNS_WEBUI_DIR/static"
+printf 'stale\n' > "$GODNS_WEBUI_DIR/static/stale_orphan_wave2.js"
+if webui_sync_app >/dev/null 2>&1 && [ -e "$GODNS_WEBUI_DIR/static/stale_orphan_wave2.js" ]; then
+    ok "Wave2: webui_sync_app is a fast no-op when webui_app_fingerprint already matches"
+else
+    bad "Wave2: webui_sync_app unexpectedly re-synced when fingerprint already matched"
+fi
+config_set webui_app_fingerprint "stale-fingerprint-for-test"
+if webui_sync_app >/dev/null 2>&1 && [ ! -e "$GODNS_WEBUI_DIR/static/stale_orphan_wave2.js" ]; then
+    ok "Wave2: webui_sync_app atomically prunes stale static assets on fingerprint change"
+else
+    bad "Wave2: webui_sync_app left stale_orphan_wave2.js behind"
+fi
+# Wave4 Catch C1: when config.json has NO webui_port and NO webui_local_port, webui_sync_app must NOT restart godns-web
+_w4_saved_pub=$(config_get webui_port "")
+_w4_saved_loc=$(config_get webui_local_port "")
+config_set webui_port ""
+config_set webui_local_port ""
+config_set webui_app_fingerprint "stale-fp-no-ports"
+: > "$SYS_CALLS"
+if webui_sync_app >/dev/null 2>&1 && ! grep -q "restart" "$SYS_CALLS"; then
+    ok "Wave4: webui_sync_app skips systemctl restart when webui_port & webui_local_port are unset"
+else
+    bad "Wave4: webui_sync_app restarted godns-web without configured ports: $(cat "$SYS_CALLS")"
+fi
+config_set webui_port "$_w4_saved_pub"
+config_set webui_local_port "$_w4_saved_loc"
+
+# 2) Add domain + cert and trigger webui_issue_pending_password -> auto-issues admin + 20-char password ONCE
+cp "$V11_WORK/le/live/dns.example.org/fullchain.pem" "$B11/le/live/panel.example.org/fullchain.pem"
+cp "$V11_WORK/le/live/dns.example.org/privkey.pem" "$B11/le/live/panel.example.org/privkey.pem"
+config_set domain "panel.example.org"
+config_set cert_path "$B11/le/live/panel.example.org/fullchain.pem"
+config_set key_path "$B11/le/live/panel.example.org/privkey.pem"
+
+WEBUI_LAST_GENERATED_PASSWORD=""
+if webui_issue_pending_password >/dev/null 2>&1; then ok "webui_issue_pending_password issued pending password"; else bad "webui_issue_pending_password"; fi
+GEN1="$WEBUI_LAST_GENERATED_PASSWORD"
+if [ "${#GEN1}" -eq 20 ] && [ -s "$GODNS_WEB_PASSWORD_FILE" ] && [ "$(config_get webui_password_pending "")" = "no" ]; then
+    ok "issued 20-char password, wrote password.json, cleared webui_password_pending=no"
+else
+    bad "pending password state: len=${#GEN1} pending=$(config_get webui_password_pending "")"
+fi
+HASH1=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["hash"])' "$GODNS_WEB_PASSWORD_FILE")
+
+# 3) Reinstall MUST preserve existing password.json untouched
+if webui_install >/dev/null 2>&1; then ok "reinstall over existing password.json succeeds"; else bad "reinstall webui_install"; fi
+HASH2=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["hash"])' "$GODNS_WEB_PASSWORD_FILE")
+if [ "$HASH1" = "$HASH2" ]; then ok "reinstall preserves existing password.json hash"; else bad "reinstall overwrote password.json!"; fi
+
+# 4) webui_set_login updates login while keeping password hash valid; negative login rejected
+if webui_set_login "bad login!" >/dev/null 2>&1; then bad "webui_set_login accepted invalid login"; else ok "NEGATIVE: webui_set_login rejects invalid login"; fi
+if webui_set_login "ops.admin" >/dev/null 2>&1; then ok "webui_set_login updates login to ops.admin"; else bad "webui_set_login ops.admin"; fi
+VERIFY_LOGIN=$(GODNS_WEB_PASSWORD_FILE="$GODNS_WEB_PASSWORD_FILE" python3 - "$REPO" "$GEN1" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("s", sys.argv[1] + "/godns-web/server.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print("OK" if m.password_verify("ops.admin", sys.argv[2]) and not m.password_verify("admin", sys.argv[2]) else "FAIL")
+PY
+)
+if [ "$VERIFY_LOGIN" = "OK" ]; then ok "password hash still verifies under new login ops.admin"; else bad "password_verify after webui_set_login: $VERIFY_LOGIN"; fi
+
+# 5) webui_reset_password rotates hash and keeps login ops.admin
+if webui_reset_password >/dev/null 2>&1; then ok "webui_reset_password rotates password"; else bad "webui_reset_password"; fi
+HASH3=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["hash"])' "$GODNS_WEB_PASSWORD_FILE")
+if [ "$HASH3" != "$HASH2" ] && [ "${#WEBUI_LAST_GENERATED_PASSWORD}" -eq 20 ]; then
+    ok "webui_reset_password wrote new scrypt hash"
+else
+    bad "webui_reset_password did not rotate hash"
+fi
+
+# 6) webui_toggle_public, webui_toggle_trust_tunnel, and webui_show_access screen
+if webui_toggle_public "no" >/dev/null 2>&1 && [ "$(config_get webui_public_enabled "")" = "no" ]; then
+    ok "webui_toggle_public disables public HTTPS panel"
+else
+    bad "webui_toggle_public no"
+fi
+if webui_toggle_public "yes" >/dev/null 2>&1 && [ "$(config_get webui_public_enabled "")" = "yes" ]; then
+    ok "webui_toggle_public re-enables public HTTPS panel"
+else
+    bad "webui_toggle_public yes"
+fi
+if webui_toggle_trust_tunnel "no" >/dev/null 2>&1 && [ "$(config_get webui_trust_tunnel "")" = "no" ]; then
+    ok "webui_toggle_trust_tunnel disables tokenless tunnel trust"
+else
+    bad "webui_toggle_trust_tunnel no"
+fi
+
+WEBUI_LAST_GENERATED_PASSWORD=""
+ACCESS_OUT=$(webui_show_access 2>&1)
+if printf '%s' "$ACCESS_OUT" | grep -q "https://panel.example.org:" \
+   && printf '%s' "$ACCESS_OUT" | grep -q "ops.admin" \
+   && printf '%s' "$ACCESS_OUT" | grep -q "ssh -p 2200 -L "; then
+    ok "webui_show_access renders HTTPS domain URL, ops.admin login, and ssh -p 2200 tunnel command"
+else
+    bad "webui_show_access output missing expected sections: $ACCESS_OUT"
+fi
+
+# 7) Structural argv guard on bridge.sh for v1.1.0 secrets/URLs/rules
+BRIDGE_ARGV_BAD=""
+if grep -vE '^[[:space:]]*#' "$REPO/godns-web/bridge.sh" | grep -qE 'webui_user_add[[:space:]].*\$\{4'; then
+    BRIDGE_ARGV_BAD="${BRIDGE_ARGV_BAD}user_add_4th_arg; "
+fi
+if grep -vE '^[[:space:]]*#' "$REPO/godns-web/bridge.sh" | grep -qE 'webui_user_rotate[[:space:]].*\$\{2'; then
+    BRIDGE_ARGV_BAD="${BRIDGE_ARGV_BAD}user_rotate_2nd_arg; "
+fi
+if grep -vE '^[[:space:]]*#' "$REPO/godns-web/bridge.sh" | grep -qE 'webui_filters_source_add[[:space:]].*\$\{3'; then
+    BRIDGE_ARGV_BAD="${BRIDGE_ARGV_BAD}filters_source_add_3rd_arg; "
+fi
+if grep -vE '^[[:space:]]*#' "$REPO/godns-web/bridge.sh" | grep -qE 'webui_filters_custom_set[[:space:]]+"\$'; then
+    BRIDGE_ARGV_BAD="${BRIDGE_ARGV_BAD}filters_custom_set_arg; "
+fi
+if [ -z "$BRIDGE_ARGV_BAD" ]; then
+    ok "bridge.sh structural guard: zero secrets/URLs/rules in argv for users & filters"
+else
+    bad "bridge.sh argv guard failed: $BRIDGE_ARGV_BAD"
+fi
+
+# 8) UI-BUG-0: webui_install & webui_sync_app ensure qrencode when missing
+QR_HOOK_LOG="$WORK/qr_hook_calls.log"
+: > "$QR_HOOK_LOG"
+if (
+    GODNS_QR_TEST_ENSURE=1
+    export GODNS_QR_TEST_ENSURE
+    command() {
+        if [ "${1:-}" = "-v" ] && [ "${2:-}" = "qrencode" ]; then
+            return 1
+        fi
+        builtin command "$@"
+    }
+    apt_q() { printf 'apt_q %s\n' "$*" >> "$QR_HOOK_LOG"; return 0; }
+    webui_sync_app >/dev/null 2>&1
+); then
+    if grep -q "apt_q install --no-install-recommends qrencode" "$QR_HOOK_LOG"; then
+        ok "UI-BUG-0: webui_sync_app invokes godns_qr_ensure / apt_q when qrencode is absent"
+    else
+        bad "UI-BUG-0: webui_sync_app did not attempt qrencode install: $(cat "$QR_HOOK_LOG")"
+    fi
+else
+    bad "UI-BUG-0: webui_sync_app subshell failed"
+fi
+
+# 9) UI-BUG-CRITICAL-1: U.btn({ dis: true }) attaches click listener and fires once enabled
+if command -v node >/dev/null 2>&1; then
+    BTN_RES=$(node --input-type=module - "$REPO/godns-web/static/ui.js" <<'NODE'
+import { pathToFileURL } from 'node:url';
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = String(tag || '').toUpperCase();
+    this.attributes = {};
+    this.listeners = {};
+    this.children = [];
+    this.className = '';
+    this.textContent = '';
+    this._innerHTML = '';
+    this.disabled = false;
+    this.style = { setProperty() {} };
+    this.classList = { toggle() {}, add() {}, remove() {} };
+  }
+  set innerHTML(v) { this._innerHTML = v; }
+  get innerHTML() { return this._innerHTML; }
+  get content() { return { firstElementChild: new FakeNode('svg') }; }
+  setAttribute(k, v) {
+    this.attributes[k] = v;
+    if (k === 'disabled') this.disabled = true;
+  }
+  addEventListener(ev, fn) {
+    (this.listeners[ev] ||= []).push(fn);
+  }
+  append(...items) { this.children.push(...items); }
+  click() {
+    if (this.disabled) return;
+    for (const fn of (this.listeners.click || [])) {
+      fn({ stopPropagation() {} });
+    }
+  }
+}
+
+globalThis.document = {
+  documentElement: { dataset: { device: 'desktop', theme: 'light' } },
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (txt) => String(txt),
+  getElementById: () => new FakeNode('div'),
+};
+globalThis.window = { __GODNS_LANG__: 'ru', __GODNS_I18N__: {} };
+
+const uiUrl = pathToFileURL(process.argv[2]).href;
+const { U } = await import(uiUrl);
+
+let clicks = 0;
+const btn = U.btn('Confirm', 'danger', () => { clicks += 1; }, { md: true, dis: true });
+btn.click(); // disabled -> must not fire
+const whileDisabled = clicks;
+btn.disabled = false;
+btn.click(); // enabled -> MUST fire!
+
+// Wave5: U.sw locks disabled while async flip Promise is in flight, preventing duplicate clicks
+let swCalls = 0;
+let releaseSw;
+const sw = U.sw('Toggle', '', false, () => new Promise((r) => { swCalls += 1; releaseSw = r; }));
+sw.click();
+const lockedDuringFlight = sw.disabled === true;
+sw.click(); // must be ignored while in flight
+const singleFlightCalls = swCalls;
+await new Promise((r) => setTimeout(r, 0));
+releaseSw();
+await new Promise((r) => setTimeout(r, 0));
+const unlockedAfterFlight = sw.disabled === false;
+
+console.log(
+  whileDisabled === 0 && clicks === 1 && lockedDuringFlight && singleFlightCalls === 1 && unlockedAfterFlight
+    ? 'OK'
+    : `FAIL:${whileDisabled}:${clicks}:${lockedDuringFlight}:${singleFlightCalls}:${unlockedAfterFlight}`,
+);
+NODE
+    )
+    if [ "$BTN_RES" = "OK" ]; then
+        ok "UI-BUG-CRITICAL-1: U.btn({ dis: true }) blocks disabled click and fires once enabled"
+    else
+        bad "UI-BUG-CRITICAL-1: U.btn click dispatch check failed ($BTN_RES)"
+    fi
+
+    # 10) Frontend regressions: network.js ip_busy/wildcard_busy, overview.js w1d.count, settings.js S.boot.via_tunnel, logs.js lat_ms
+    FE_RES=$(node --input-type=module - "$REPO/godns-web/static" <<'NODE_FE'
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const staticDir = process.argv[2];
+const netSrc = fs.readFileSync(path.join(staticDir, 'pages/network.js'), 'utf8');
+const ovSrc = fs.readFileSync(path.join(staticDir, 'pages/overview.js'), 'utf8');
+const setSrc = fs.readFileSync(path.join(staticDir, 'pages/settings.js'), 'utf8');
+const logSrc = fs.readFileSync(path.join(staticDir, 'pages/logs.js'), 'utf8');
+const upSrc = fs.readFileSync(path.join(staticDir, 'pages/upstreams.js'), 'utf8');
+const usrSrc = fs.readFileSync(path.join(staticDir, 'pages/users.js'), 'utf8');
+const fltSrc = fs.readFileSync(path.join(staticDir, 'pages/filters.js'), 'utf8');
+const apiSrc = fs.readFileSync(path.join(staticDir, 'api.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(staticDir, 'app.js'), 'utf8');
+const lookSrc = fs.readFileSync(path.join(staticDir, 'appearance.js'), 'utf8');
+const cssSrc = fs.readFileSync(path.join(staticDir, 'styles.css'), 'utf8');
+
+const checks = [
+  ['network_isPortBusy', netSrc.includes("p.state !== 'free' && p.state !== 'self' && p.state !== 'ours'") && netSrc.includes("p.state === 'wildcard_busy'")],
+  ['network_qps_100k', netSrc.includes('numVal > 100000') && netSrc.includes(': 200')],
+  ['overview_w1d_count', ovSrc.includes('w1d.count') && !ovSrc.includes('w1d.queries')],
+  ['overview_lazy_users', !ovSrc.includes("import { openConnectDrawer } from './users.js'") && ovSrc.includes("import('./users.js')")],
+  ['overview_mid_1150_stack', ovSrc.includes("min: '440px'")],
+  ['settings_via_tunnel', setSrc.includes('Boolean(S.boot && S.boot.via_tunnel)') && !setSrc.includes('isLoopbackHost')],
+  ['settings_lang_maxw', setSrc.includes('max-width:360px')],
+  ['logs_lat_dash', logSrc.includes("item.lat_ms && item.lat_ms !== '—'") && logSrc.includes("t('ui_ups_ms', item.lat_ms)") && logSrc.includes("formatQueryAge") && logSrc.includes("id: 'logFilterInput'") && !logSrc.includes("U.chip('Auto 5s'")],
+  ['upstreams_measure_del', upSrc.includes('delete measureMap[row.id]') && upSrc.includes("res.state === 'failed'") && upSrc.includes('addBtnLabel.textContent') && !upSrc.includes('addBtnNode.lastChild') && upSrc.includes('dirtyBottomBar')],
+  ['filters_add_failed_guard', fltSrc.includes("if (res && res.state === 'failed')") && fltSrc.includes('normalizeDomainInput') && fltSrc.includes('localizeFilterReason') && fltSrc.includes('ui_flt_unsaved_chip') && fltSrc.includes("class: 'gx-quick'") && fltSrc.includes("s.id === 'custom'") && fltSrc.includes('::1|::0|::')],
+  ['users_cols_rebalanced', usrSrc.includes("minW: '1015px'") && usrSrc.includes('144px 100px 96px 86px 282px') && usrSrc.includes("id: 'usrSearchInput'")],
+  ['network_quick_and_enter', netSrc.includes("class: 'gx-quick'") && netSrc.includes('onEnter: () => applyBind()') && netSrc.includes('onEnter: () => savePorts()') && netSrc.includes('onEnter: () => saveQps()') && netSrc.includes("min: '440px'")],
+  ['api_lang_header', apiSrc.includes("'X-GoDNS-Lang': getLang()")],
+  ['app_lazy_and_focus', appSrc.includes("PAGE_LOADERS") && appSrc.includes("window.addEventListener('load'") && appSrc.includes("captureInputFocus") && appSrc.includes("restoreInputFocus") && appSrc.includes("hasEditingFocus")],
+  ['ui_mid_desktop_680', fs.readFileSync(path.join(staticDir, 'ui.js'), 'utf8').includes('minWNum >= 680')],
+  ['appearance_dark_blue_aa', lookSrc.includes("blue: ['oklch(0.68 0.175 253.83)', FG_INK]") && lookSrc.includes("applyHueLive") && lookSrc.includes("applyRadLive")],
+  ['styles_toolbar_and_tabular', cssSrc.includes('.gx-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }') && cssSrc.includes('.gx-tile__v--big { font-size: 20px; line-height: 26px; }') && cssSrc.includes('.gx-seg > button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-btn); background: transparent; color: var(--muted); font: 500 13px/1.2 var(--font); font-variant-numeric: tabular-nums;')],
+];
+const failed = checks.filter(([, pass]) => !pass).map(([name]) => name);
+console.log(failed.length === 0 ? 'OK' : `FAIL:${failed.join(',')}`);
+NODE_FE
+    )
+    if [ "$FE_RES" = "OK" ]; then
+        ok "Frontend JS regressions: network.js ip_busy/wildcard_busy & 100k QPS, overview.js w1d.count, settings.js S.boot.via_tunnel, logs.js, upstreams.js"
+    else
+        bad "Frontend JS regression check failed ($FE_RES)"
+    fi
+fi
+
+# 11) B-01 / COEX-01 / LIVE-01: webui_remove closes ONLY scoped UFW rule when bind_ip is concrete
+FW_RM_LOG="$WORK/webui_rm_fw.log"
+: > "$FW_RM_LOG"
+if (
+    config_set bind_ip "203.0.113.20"
+    config_set bind_ip6 "none"
+    config_set webui_bind_ip ""
+    config_set webui_port "9445"
+    config_set webui_fw_v4 "203.0.113.20"
+    config_set webui_fw_v6 "none"
+    godns_fw_close() { printf 'fw_close:%s:%s\n' "${1:-}" "${2:-GLOBAL}" >> "$FW_RM_LOG"; return 0; }
+    webui_remove >/dev/null 2>&1
+); then
+    if grep -qx "fw_close:9445:203.0.113.20" "$FW_RM_LOG" && ! grep -qx "fw_close:9445:GLOBAL" "$FW_RM_LOG"; then
+        ok "B-01/LIVE-01: webui_remove closes scoped (203.0.113.20, 9445) rule and never deletes global 9445 rule"
+    else
+        bad "B-01/LIVE-01: webui_remove UFW calls wrong: $(tr '\n' ' ' < "$FW_RM_LOG")"
+    fi
+else
+    bad "B-01/LIVE-01: webui_remove subshell failed"
+fi
+
+# 12) R2-01, R2-03, R2-04 bash regressions in lib/webui.sh
+if (
+    owner_dnat=$(GODNS_IPMAP_SS_OUT="" \
+                 GODNS_IPMAP_IPT_OUT="-A PREROUTING -d 203.0.113.20/32 -p tcp -m tcp --dport 443 -j DNAT --to-destination 172.18.0.5:8443" \
+                 _webui_foreign_port_owner 443 "203.0.113.20" "dnsdist")
+    [ "$owner_dnat" = "iptables-dnat" ]
+); then
+    ok "R2-01: _webui_foreign_port_owner detects iptables DNAT conflict even when ss output is empty"
+else
+    bad "R2-01: _webui_foreign_port_owner missed iptables DNAT conflict"
+fi
+
+if (
+    config_set domain "dns.example.org"
+    config_set bind_ip "10.10.10.5"
+    config_set bind_ip6 "none"
+    config_set webui_bind_ip ""
+    config_set webui_local_port "8642"
+    godns_public_ip() { printf '10.10.10.5'; }
+    out_acc=$(GODNS_OFFLINE_TESTS=1 webui_show_access 2>&1)
+    printf '%s' "$out_acc" | grep -q 'root@dns.example.org' \
+        && ! printf '%s' "$out_acc" | grep -q 'root@10.10.10.5'
+); then
+    ok "R2-04: webui_show_access uses domain instead of private 1:1 NAT bind_ip 10.10.10.5 in SSH tunnel hint"
+else
+    bad "R2-04: webui_show_access leaked private 10.10.10.5 in SSH tunnel hint"
+fi
+
+if (
+    config_set webui_port "9445"
+    config_set webui_public_enabled "yes"
+    GODNS_IPMAP_ADDR_OUT="2: eth0 inet6 2001:db8::20/64 scope global" \
+    GODNS_IPMAP_SS_OUT="" \
+    webui_set_bind "none" "2001:db8::20" "" "9445" >/dev/null 2>&1
+); then
+    bad "R2-03: webui_set_bind allowed IPv6-only doh_port == webui_port self-collision"
+else
+    ok "R2-03: webui_set_bind rejects IPv6-only doh_port == webui_port self-collision"
+fi
+
+# 13) Pre-push v1.0.1 -> v1.2.0 upgrade regression:
+# _webui_server_py prefers GODNS_WEBUI_SRC over stale v1.0.1 GODNS_WEBUI_DIR,
+# godns_migrate_normalize + webui_sync_app creates password.json via new server.py,
+# refreshes godns-web.service with GODNS_WEB_PASSWORD_FILE, calls daemon-reload,
+# and sets WEBUI_PASSWORD_JUST_ISSUED="yes".
+UPG="$WORK/upg_v101"
+mkdir -p "$UPG/etc/webui" "$UPG/opt" "$UPG/web" "$UPG/systemd" \
+         "$UPG/le/live/upg.example.org" "$UPG/var/lib/godns" "$UPG/tmpfiles"
+cp "$V11_WORK/le/live/dns.example.org/fullchain.pem" "$UPG/le/live/upg.example.org/fullchain.pem"
+cp "$V11_WORK/le/live/dns.example.org/privkey.pem" "$UPG/le/live/upg.example.org/privkey.pem"
+cat > "$UPG/opt/config.json" <<EOF
+{
+  "domain": "upg.example.org",
+  "cert_path": "${UPG}/le/live/upg.example.org/fullchain.pem",
+  "key_path": "${UPG}/le/live/upg.example.org/privkey.pem",
+  "doh_port": "443",
+  "dot_port": "853",
+  "doh_path": "LegacyDoHPath123",
+  "webui_port": "9445",
+  "webui_local_port": "8642",
+  "webui_path": "LegacyPanelPath1",
+  "godns_version": "1.0.1"
+}
+EOF
+cat > "$UPG/web/server.py" <<'EOF'
+#!/usr/bin/env python3
+# MOCK_V101_LEGACY_SERVER_MARKER
+import os, sys
+marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "legacy_server_called.log")
+with open(marker, "a", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv) + "\n")
+if "--set-password" in sys.argv:
+    sys.exit(99)
+sys.exit(98)
+EOF
+cat > "$UPG/systemd/godns-web.service" <<EOF
+[Unit]
+Description=goDNS Pro web panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 ${UPG}/web/server.py
+Environment=GODNS_PROGRAM_DIR=${REPO}
+Environment=GODNS_CONFIG=${UPG}/opt/config.json
+Environment=GODNS_ETC=${UPG}/etc
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+UPG_CALLS="$UPG/syscalls.log"
+UPG_STATE="$UPG/state.out"
+: > "$UPG_CALLS"
+: > "$UPG_STATE"
+if (
+    GODNS_ETC="$UPG/etc"
+    GODNS_DIR="$UPG/opt"
+    GODNS_CONFIG="$UPG/opt/config.json"
+    GODNS_WEBUI_DIR="$UPG/web"
+    GODNS_WEBUI_SRC="$REPO/godns-web"
+    GODNS_WEBUI_TOKEN_DIR="$UPG/etc/webui"
+    GODNS_WEBUI_TOKEN_FILE="$UPG/etc/webui/token"
+    GODNS_WEB_PASSWORD_FILE="$UPG/etc/webui/password.json"
+    GODNS_WEBUI_UNIT_DIR="$UPG/systemd"
+    GODNS_STATS_DIR="$UPG/var/lib/godns"
+    GODNS_STATS_TMPFILES="$UPG/tmpfiles/godns-stats.conf"
+    LE_ROOT="$UPG/le"
+    export GODNS_ETC GODNS_DIR GODNS_CONFIG GODNS_WEBUI_DIR GODNS_WEBUI_SRC
+    export GODNS_WEBUI_TOKEN_DIR GODNS_WEBUI_TOKEN_FILE GODNS_WEB_PASSWORD_FILE
+    export GODNS_WEBUI_UNIT_DIR GODNS_STATS_DIR GODNS_STATS_TMPFILES LE_ROOT
+    systemctl() { printf 'systemctl %s\n' "$*" >> "$UPG_CALLS"; return 0; }
+    engine_is_running() { return 1; }
+    . "$REPO/lib/update.sh"
+
+    spy_src=$(_webui_server_py)
+    spy_fb=$(GODNS_WEBUI_SRC="$UPG/missing-src" _webui_server_py)
+    WEBUI_PASSWORD_JUST_ISSUED="no"
+    godns_migrate_normalize >/dev/null 2>&1
+    webui_sync_app >/dev/null 2>&1
+    printf 'spy_src=%s\nspy_fb=%s\njust_issued=%s\npending=%s\n' \
+        "$spy_src" "$spy_fb" "${WEBUI_PASSWORD_JUST_ISSUED:-no}" \
+        "$(config_get webui_password_pending "")" > "$UPG_STATE"
+); then
+    upg_spy_src=$(grep '^spy_src=' "$UPG_STATE" | cut -d= -f2-)
+    upg_spy_fb=$(grep '^spy_fb=' "$UPG_STATE" | cut -d= -f2-)
+    upg_issued=$(grep '^just_issued=' "$UPG_STATE" | cut -d= -f2-)
+    upg_pending=$(grep '^pending=' "$UPG_STATE" | cut -d= -f2-)
+    if [ "$upg_spy_src" = "$REPO/godns-web/server.py" ] \
+       && [ "$upg_spy_fb" = "$UPG/web/server.py" ]; then
+        ok "v1.0.1->v1.2.0: _webui_server_py prefers GODNS_WEBUI_SRC and falls back to GODNS_WEBUI_DIR"
+    else
+        bad "v1.0.1->v1.2.0: _webui_server_py mismatch (src=$upg_spy_src fb=$upg_spy_fb)"
+    fi
+    if [ ! -s "$UPG/legacy_server_called.log" ] \
+       && [ -s "$UPG/etc/webui/password.json" ] \
+       && [ "$upg_issued" = "yes" ] \
+       && [ "$upg_pending" = "no" ]; then
+        ok "v1.0.1->v1.2.0: godns_migrate_normalize + webui_sync_app creates password.json via GODNS_WEBUI_SRC (never invoking mock v1.0.1 server.py) and sets WEBUI_PASSWORD_JUST_ISSUED=yes"
+    else
+        bad "v1.0.1->v1.2.0: password issue failed (legacy=$(cat "$UPG/legacy_server_called.log" 2>/dev/null) issued=$upg_issued pending=$upg_pending pw=$(ls -l "$UPG/etc/webui/password.json" 2>&1))"
+    fi
+    if grep -q "Environment=GODNS_WEB_PASSWORD_FILE=${UPG}/etc/webui/password.json" "$UPG/systemd/godns-web.service" \
+       && grep -qx "systemctl daemon-reload" "$UPG_CALLS" \
+       && grep -qx "systemctl restart godns-web" "$UPG_CALLS" \
+       && ! grep -q "MOCK_V101_LEGACY_SERVER_MARKER" "$UPG/web/server.py"; then
+        ok "v1.0.1->v1.2.0: webui_sync_app updates godns-web.service with GODNS_WEB_PASSWORD_FILE, calls daemon-reload, replaces server.py, and restarts"
+    else
+        bad "v1.0.1->v1.2.0: unit/sync mismatch (calls=$(tr '\n' ';' < "$UPG_CALLS"))"
+    fi
+else
+    bad "v1.0.1->v1.2.0: upgrade regression subshell failed"
+fi
+
+# 13b) webui_sync_app unit-only drift + pending password issuance when fingerprint already matches
+UPG2="$WORK/upg_unit_only"
+mkdir -p "$UPG2/etc/webui" "$UPG2/opt" "$UPG2/web" "$UPG2/systemd" \
+         "$UPG2/le/live/upg2.example.org"
+cp "$V11_WORK/le/live/dns.example.org/fullchain.pem" "$UPG2/le/live/upg2.example.org/fullchain.pem"
+cp "$V11_WORK/le/live/dns.example.org/privkey.pem" "$UPG2/le/live/upg2.example.org/privkey.pem"
+UPG2_FP="${GODNS_VERSION:-}:$(godns_app_fingerprint "$REPO/godns-web")"
+cat > "$UPG2/opt/config.json" <<EOF
+{
+  "domain": "upg2.example.org",
+  "cert_path": "${UPG2}/le/live/upg2.example.org/fullchain.pem",
+  "key_path": "${UPG2}/le/live/upg2.example.org/privkey.pem",
+  "webui_port": "9446",
+  "webui_local_port": "8643",
+  "webui_path": "LegacyPanelPath2",
+  "webui_password_pending": "yes",
+  "webui_app_fingerprint": "${UPG2_FP}"
+}
+EOF
+cat > "$UPG2/systemd/godns-web.service" <<EOF
+[Unit]
+Description=goDNS Pro web panel
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 ${UPG2}/web/server.py
+Environment=GODNS_PROGRAM_DIR=${REPO}
+Environment=GODNS_CONFIG=${UPG2}/opt/config.json
+Environment=GODNS_ETC=${UPG2}/etc
+EOF
+UPG2_CALLS="$UPG2/syscalls.log"
+UPG2_ISSUED="$UPG2/issued.txt"
+: > "$UPG2_CALLS"
+if (
+    GODNS_ETC="$UPG2/etc"
+    GODNS_DIR="$UPG2/opt"
+    GODNS_CONFIG="$UPG2/opt/config.json"
+    GODNS_WEBUI_DIR="$UPG2/web"
+    GODNS_WEBUI_SRC="$REPO/godns-web"
+    GODNS_WEBUI_TOKEN_DIR="$UPG2/etc/webui"
+    GODNS_WEBUI_TOKEN_FILE="$UPG2/etc/webui/token"
+    GODNS_WEB_PASSWORD_FILE="$UPG2/etc/webui/password.json"
+    GODNS_WEBUI_UNIT_DIR="$UPG2/systemd"
+    LE_ROOT="$UPG2/le"
+    export GODNS_ETC GODNS_DIR GODNS_CONFIG GODNS_WEBUI_DIR GODNS_WEBUI_SRC
+    export GODNS_WEBUI_TOKEN_DIR GODNS_WEBUI_TOKEN_FILE GODNS_WEB_PASSWORD_FILE
+    export GODNS_WEBUI_UNIT_DIR LE_ROOT
+    systemctl() { printf 'systemctl %s\n' "$*" >> "$UPG2_CALLS"; return 0; }
+    WEBUI_PASSWORD_JUST_ISSUED="no"
+    webui_sync_app >/dev/null 2>&1
+    printf '%s' "${WEBUI_PASSWORD_JUST_ISSUED:-no}" > "$UPG2_ISSUED"
+); then
+    if [ -s "$UPG2/etc/webui/password.json" ] \
+       && [ "$(cat "$UPG2_ISSUED")" = "yes" ] \
+       && grep -q "Environment=GODNS_WEB_PASSWORD_FILE=${UPG2}/etc/webui/password.json" "$UPG2/systemd/godns-web.service" \
+       && grep -qx "systemctl daemon-reload" "$UPG2_CALLS" \
+       && grep -qx "systemctl restart godns-web" "$UPG2_CALLS"; then
+        ok "v1.0.1->v1.2.0: webui_sync_app updates drifted unit and issues pending password even when app fingerprint matches"
+    else
+        bad "v1.0.1->v1.2.0: unit-only sync failed (issued=$(cat "$UPG2_ISSUED") calls=$(tr '\n' ';' < "$UPG2_CALLS"))"
+    fi
+else
+    bad "v1.0.1->v1.2.0: unit-only sync subshell failed"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+# PART 6 — v1.3.0 Wave 1: SNI Dual-Cert, HSTS Gating, /setup-<secret>/,
+#          GitHub Key Store & Detached Self-Update APIs
+# ═══════════════════════════════════════════════════════════════════════
+echo ""
+echo "== 6. v1.3.0 Wave 1: SNI dual-cert, HSTS, /setup-<secret>/, /api/github & /api/update/* =="
+
+W13="$WORK/w13"
+mkdir -p "$W13/etc/webui" "$W13/etc/tls/ip/stamp1" "$W13/etc/tls/self" \
+         "$W13/opt/web" "$W13/le/live/dom.example.org" "$W13/ca" \
+         "$W13/backups" "$W13/run" "$W13/bin" "$W13/static/setup" "$W13/static/lang"
+cp -R "$REPO/godns-web/static/." "$W13/static/" 2>/dev/null || true
+
+# Build CA + CA-signed domain cert + CA-signed IP cert + self-signed IP cert + self-signed domain cert
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$W13/ca/ca.key" -out "$W13/ca/ca.crt" \
+    -days 365 -subj "/CN=goDNS Wave1 Test CA" >/dev/null 2>&1
+
+openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$W13/le/live/dom.example.org/privkey.pem" -out "$W13/ca/dom.csr" \
+    -subj "/CN=dom.example.org" >/dev/null 2>&1
+printf 'subjectAltName=DNS:dom.example.org\n' > "$W13/ca/dom.ext"
+openssl x509 -req -in "$W13/ca/dom.csr" \
+    -CA "$W13/ca/ca.crt" -CAkey "$W13/ca/ca.key" -CAcreateserial \
+    -out "$W13/le/live/dom.example.org/fullchain.pem" \
+    -days 30 -extfile "$W13/ca/dom.ext" >/dev/null 2>&1
+
+openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$W13/etc/tls/ip/stamp1/privkey.pem" -out "$W13/ca/ip.csr" \
+    -subj "/CN=198.51.100.10" >/dev/null 2>&1
+printf 'subjectAltName=IP:198.51.100.10\n' > "$W13/ca/ip.ext"
+openssl x509 -req -in "$W13/ca/ip.csr" \
+    -CA "$W13/ca/ca.crt" -CAkey "$W13/ca/ca.key" -CAcreateserial \
+    -out "$W13/etc/tls/ip/stamp1/fullchain.pem" \
+    -days 6 -extfile "$W13/ca/ip.ext" >/dev/null 2>&1
+ln -sfn stamp1 "$W13/etc/tls/ip/current"
+printf '{"staging": false, "ip": "198.51.100.10"}\n' > "$W13/etc/tls/ip/meta.json"
+
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$W13/etc/tls/self/privkey.pem" -out "$W13/etc/tls/self/fullchain.pem" \
+    -days 365 -subj "/CN=198.51.100.10" \
+    -addext "subjectAltName=IP:198.51.100.10" >/dev/null 2>&1
+
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$W13/ca/selfdom.key" -out "$W13/ca/selfdom.crt" \
+    -days 30 -subj "/CN=dom.example.org" \
+    -addext "subjectAltName=DNS:dom.example.org" >/dev/null 2>&1
+
+cat > "$W13/opt/config.json" <<EOF
+{
+  "domain": "dom.example.org",
+  "cert_path": "$W13/le/live/dom.example.org/fullchain.pem",
+  "key_path": "$W13/le/live/dom.example.org/privkey.pem",
+  "webui_path": "PanelSecretW13x",
+  "webui_port": "9445",
+  "webui_local_port": "8642",
+  "webui_public_enabled": "yes",
+  "webui_trust_tunnel": "yes",
+  "doh_port": "443",
+  "dot_port": "853",
+  "dot_enabled": "yes",
+  "doh_path": "DoHSecretW13Ab",
+  "godns_version": "1.3.0"
+}
+EOF
+
+# Mock detached updater binary
+cat > "$W13/bin/godns-mock" <<EOF
+#!/usr/bin/env python3
+import json, os, sys, time
+st = os.environ.get("GODNS_UPDATE_STATUS_FILE")
+marker = "$W13/run/mock_update_called.json"
+rec = {"argv": sys.argv[1:], "pid": os.getpid(), "sid": os.getsid(0), "marks": os.environ.get("GODNS_MARKS", "")}
+open(marker, "w", encoding="utf-8").write(json.dumps(rec))
+if st:
+    open(st, "w", encoding="utf-8").write(json.dumps({"state": "done", "step": "finished", "pid": os.getpid(), "to_version": "1.4.0"}))
+EOF
+chmod +x "$W13/bin/godns-mock"
+
+if GODNS_ETC="$W13/etc" \
+   GODNS_DIR="$W13/opt" \
+   GODNS_CONFIG="$W13/opt/config.json" \
+   GODNS_WEB_DIR="$W13/opt/web" \
+   GODNS_WEB_STATIC="$W13/static" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_PROGRAM_DIR="$REPO" \
+   GODNS_WEB_TOKEN_FILE="$W13/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$W13/etc/webui/password.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W13/etc/webui/appearance.json" \
+   GODNS_WEB_BOT_ENV="$W13/etc/bot.env" \
+   GODNS_TLS_IP_DIR="$W13/etc/tls/ip" \
+   GODNS_TLS_SELF_DIR="$W13/etc/tls/self" \
+   GODNS_SETUP_FILE="$W13/etc/setup.json" \
+   GODNS_GITHUB_ENV="$W13/etc/github.env" \
+   GODNS_INSTALL_SOURCE="$W13/opt/.install-source" \
+   GODNS_UPDATE_STATUS_FILE="$W13/run/self-update.json" \
+   GODNS_WEB_SESSIONS_FILE="$W13/run/web-sessions.json" \
+   GODNS_BACKUP_DIR="$W13/backups" \
+   GODNS_BIN="$W13/bin/godns-mock" \
+   GODNS_PUBLIC_IPS="198.51.100.10,2001:db8::10" \
+   LE_ROOT="$W13/le" \
+   python3 - "$REPO" "$W13" <<'PYW13'
+import http.client
+import http.server
+import importlib.util
+import json
+import os
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+repo, w13 = sys.argv[1], sys.argv[2]
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"     ok: {name}")
+    else:
+        print(f"   FAIL: {name} -> {detail}")
+        failures.append(name)
+
+
+# 1) Mock GitHub API + raw server for /api/github & /api/update/check
+mock_gh_hits = []
+
+
+class MockGH(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *a):
+        pass
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization") or ""
+        mock_gh_hits.append((self.path, auth))
+        if self.path.startswith("/repos/potap1978/go-all/commits/"):
+            if self.path.endswith("/commits/main") and auth == "Bearer ghp_testSecretToken1234567890":
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"message":"No commit found for the ref main"}')
+                return
+            if auth != "Bearer ghp_testSecretToken1234567890":
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b'{"message":"Not Found"}')
+                return
+            body = json.dumps({"sha": "abcdef1234567890abcdef1234567890abcdef12", "commit": {"committer": {"date": "2026-12-28T10:00:00Z"}}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.endswith("/lib/common.sh"):
+            body = b'GODNS_VERSION="1.4.0"\n'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.endswith("/README.md"):
+            body = "### Что нового (1.4.0)\n- Автоматический тест обновления\n- Ускорение панели\n".encode("utf-8")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+gh_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockGH)
+gh_port = gh_srv.server_address[1]
+threading.Thread(target=gh_srv.serve_forever, daemon=True).start()
+os.environ["GODNS_GITHUB_API_BASE"] = f"http://127.0.0.1:{gh_port}"
+
+# Load server.py fresh
+spec = importlib.util.spec_from_file_location("godns_web_w13", repo + "/godns-web/server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+pub_srv = srv.PublicTLSServer(("127.0.0.1", 0), srv.WebHandler)
+pub_port = pub_srv.server_address[1]
+threading.Thread(target=pub_srv.serve_forever, daemon=True).start()
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+threading.Thread(target=loc_srv.serve_forever, daemon=True).start()
+
+
+def tls_req(path, *, sni=None, host_hdr=None, method="GET", headers=None, body=None):
+    ctx = ssl._create_unverified_context()
+    raw_sock = socket.create_connection(("127.0.0.1", pub_port), timeout=5)
+    tls_sock = ctx.wrap_socket(raw_sock, server_hostname=sni)
+    der = tls_sock.getpeercert(binary_form=True)
+    # Parse CN/SAN via openssl x509 on DER
+    p = subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-ext", "subjectAltName"],
+                       input=der, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    cert_txt = p.stdout.decode("utf-8", "ignore")
+    conn = http.client.HTTPSConnection("127.0.0.1", pub_port, context=ctx)
+    conn.sock = tls_sock
+    hdrs = dict(headers or {})
+    if host_hdr:
+        hdrs["Host"] = host_hdr
+    if body is not None and isinstance(body, (dict, list)):
+        body = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    conn.request(method, path, body=body, headers=hdrs)
+    resp = conn.getresponse()
+    data = resp.read()
+    r_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+    set_cookies = [v for k, v in resp.getheaders() if k.lower() == "set-cookie"]
+    conn.close()
+    return resp.status, data, r_hdrs, set_cookies, cert_txt
+
+
+def loc_req(path, *, method="GET", headers=None, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+    hdrs = dict(headers or {})
+    if body is not None and isinstance(body, (dict, list)):
+        body = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    conn.request(method, path, body=body, headers=hdrs)
+    resp = conn.getresponse()
+    data = resp.read()
+    r_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+    set_cookies = [v for k, v in resp.getheaders() if k.lower() == "set-cookie"]
+    conn.close()
+    return resp.status, data, r_hdrs, set_cookies
+
+
+# ── A. SNI Dual-Cert TLS & Strict HSTS Gating ───────────────────────────
+st1, _, h1, _, c1 = tls_req("/PanelSecretW13x/api/auth/methods", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}")
+check("SNI domain -> serves domain cert AND emits HSTS on CA-signed domain Host",
+      st1 == 200 and "dom.example.org" in c1 and "max-age=" in h1.get("strict-transport-security", ""),
+      (st1, h1.get("strict-transport-security"), c1[:120]))
+
+st2, _, h2, _, c2 = tls_req("/PanelSecretW13x/api/auth/methods", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("SNI None (https://<IP>/) -> switches to ip_ctx, allows public IP Host, emits ZERO HSTS",
+      st2 == 200 and "198.51.100.10" in c2 and "strict-transport-security" not in h2,
+      (st2, h2.get("strict-transport-security"), c2[:120]))
+
+st2b, _, h2b, _, _ = tls_req("/PanelSecretW13x/api/auth/methods", sni=None, host_hdr=f"[2001:db8::10]:{pub_port}")
+check("Public IPv6 literal Host allowed on PublicTLSServer with ZERO HSTS",
+      st2b == 200 and "strict-transport-security" not in h2b,
+      (st2b, h2b.get("strict-transport-security")))
+
+st_evil, _, _, _, _ = tls_req("/PanelSecretW13x/api/auth/methods", sni=None, host_hdr="evil.example:9445")
+check("Unknown foreign Host still rejected with 403", st_evil == 403, st_evil)
+
+# Self-signed domain cert MUST NOT emit HSTS even when Host matches domain
+srv.save_config_updates({"cert_path": f"{w13}/ca/selfdom.crt", "key_path": f"{w13}/ca/selfdom.key"})
+srv.invalidate_cert_info_cache()
+pub_srv.refresh_tls()
+st_sd, _, h_sd, _, _ = tls_req("/PanelSecretW13x/api/auth/methods", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}")
+check("Self-signed domain cert NEVER emits HSTS even on matching domain Host",
+      st_sd == 200 and "strict-transport-security" not in h_sd,
+      (st_sd, h_sd.get("strict-transport-security")))
+
+# Bare VPS mode (ZERO domain, ONLY self-signed tls/self cert) -> PublicTLSServer starts & serves!
+srv.save_config_updates({"domain": "", "cert_path": "", "key_path": ""})
+os.unlink(f"{w13}/etc/tls/ip/current")
+srv.invalidate_cert_info_cache()
+pub_srv.refresh_tls()
+spec4_bare, _ = srv._desired_public_specs()
+st_bare, _, h_bare, _, c_bare = tls_req("/PanelSecretW13x/api/auth/methods", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("Bare VPS (zero domain, only tls/self cert) -> _desired_public_specs active, serves self-signed cert, ZERO HSTS",
+      spec4_bare is not None and st_bare == 200 and "198.51.100.10" in c_bare and "strict-transport-security" not in h_bare,
+      (spec4_bare, st_bare, h_bare.get("strict-transport-security")))
+
+# Restore CA-signed domain & IP certs for setup tests
+os.symlink("stamp1", f"{w13}/etc/tls/ip/current")
+srv.save_config_updates({
+    "domain": "dom.example.org",
+    "cert_path": f"{w13}/le/live/dom.example.org/fullchain.pem",
+    "key_path": f"{w13}/le/live/dom.example.org/privkey.pem",
+})
+srv.invalidate_cert_info_cache()
+pub_srv.refresh_tls()
+
+# ── B. CLI --setup-issue, /setup-<secret>/ Isolation & Anti-Preview-Bot ─
+p_iss = subprocess.run(
+    ["python3", repo + "/godns-web/server.py", "--setup-issue", "--new", "--bind", "--url-host=198.51.100.10", f"--port={pub_port}"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+)
+check("CLI --setup-issue exits 0 and returns valid JSON with 32-char secret & one-time token",
+      p_iss.returncode == 0, (p_iss.returncode, p_iss.stderr))
+iss = json.loads(p_iss.stdout)
+setup_path = iss["path"].rstrip("/")
+setup_tok = iss["token"]
+setup_raw = open(f"{w13}/etc/setup.json", encoding="utf-8").read()
+setup_mode = oct(os.stat(f"{w13}/etc/setup.json").st_mode & 0o777)
+check("setup.json is 0600 and stores ONLY SHA-256 hash of token (never plaintext token)",
+      setup_mode == "0o600" and bool(setup_tok) and setup_tok not in setup_raw and len(setup_path) == len("/setup-") + 32,
+      (setup_mode, setup_path))
+
+# Wrong secret -> silent 404
+st_w, body_w, _, _, _ = tls_req("/setup-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("Wrong /setup-<secret>/ returns silent 404", st_w == 404, st_w)
+
+# Panel API under /setup-<secret>/ -> isolated silent 404
+st_iso, _, _, _, _ = tls_req(f"{setup_path}/api/overview", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("Isolation: /setup-<secret>/api/overview returns silent 404", st_iso == 404, st_iso)
+
+# Preview-bot UA -> silent 404 identical to wrong secret, token UNSPENT & UNBOUND!
+for bot_ua in ("TelegramBot (like TwitterBot)", "WhatsApp/2.23.20.0", "Slackbot-LinkExpanding 1.0"):
+    st_b, body_b, _, _, _ = tls_req(f"{setup_path}/?t={setup_tok}", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"User-Agent": bot_ua})
+    check(f"Preview-bot ({bot_ua.split('/')[0]}) gets identical silent 404 without spending token",
+          st_b == 404 and body_b == body_w, (st_b, len(body_b), len(body_w)))
+
+# Real browser GET /setup-<secret>/?t=<tok> -> 200 HeroUI page, strict CSP script-src 'self', token STILL unspent!
+st_lp, body_lp, h_lp, _, _ = tls_req(
+    f"{setup_path}/?t={setup_tok}",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/125.0"},
+)
+lp_html = body_lp.decode("utf-8", "ignore")
+csp_lp = h_lp.get("content-security-policy", "")
+check("Browser GET /setup-<secret>/?t= returns 200 HeroUI page with linkin.js, no-store, noindex, CSP script-src 'self'",
+      st_lp == 200 and 'src="linkin.js"' in lp_html and "no-store" in h_lp.get("cache-control", "")
+      and "noindex" in h_lp.get("x-robots-tag", "") and "no-referrer" in h_lp.get("referrer-policy", "")
+      and "script-src 'self'" in csp_lp and "'unsafe-inline'" not in csp_lp.split("script-src", 1)[1],
+      (st_lp, csp_lp, h_lp))
+
+# linkin.js served cleanly under /setup-<secret>/linkin.js
+st_js, body_js, _, _, _ = tls_req(f"{setup_path}/linkin.js", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("/setup-<secret>/linkin.js served with 200 and ev.isTrusted guard",
+      st_js == 200 and b"isTrusted" in body_js, st_js)
+
+# Unauthenticated backup-restore rejected with 401 before body read
+st_bk_unauth, _, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/backup-restore",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"}, body={"name": "test.tar.gz"},
+)
+check("Unauthenticated POST /api/setup/step/backup-restore rejected with 401", st_bk_unauth == 401, st_bk_unauth)
+
+# POST /api/setup/link without CSRF -> 403, token still unspent
+st_nocsrf, _, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/link",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", body={"t": setup_tok},
+)
+check("POST /api/setup/link without X-GoDNS-Admin rejected with 403", st_nocsrf == 403, st_nocsrf)
+
+# POST /api/setup/link with CSRF -> 200, sets gd_setup cookie scoped to Path=/setup-<secret>/
+st_rd, body_rd, _, sc_rd, _ = tls_req(
+    f"{setup_path}/api/setup/link",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Sec-Fetch-Site": "same-origin"},
+    body={"t": setup_tok},
+)
+setup_cookie_hdr = next((c for c in sc_rd if c.startswith("gd_setup=")), "")
+setup_cookie_kv = setup_cookie_hdr.split(";", 1)[0]
+check("POST /api/setup/link redeems token once & sets gd_setup cookie scoped to /setup-<secret>/",
+      st_rd == 200 and json.loads(body_rd).get("ok") is True and f"Path={setup_path}/" in setup_cookie_hdr,
+      (st_rd, body_rd, setup_cookie_hdr))
+
+# Replay same token -> 410 used
+st_rep, body_rep, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/link",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"}, body={"t": setup_tok},
+)
+check("Replaying used setup token returns 410 link=used",
+      st_rep == 410 and json.loads(body_rep).get("link") == "used", (st_rep, body_rep))
+
+# Setup cookie does NOT grant access to main panel API
+st_xpan, _, _, _, _ = tls_req(
+    "/PanelSecretW13x/api/overview",
+    sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}",
+    headers={"Cookie": setup_cookie_kv},
+)
+check("Setup cookie gd_setup cannot authenticate to panel /<webui_path>/api/overview (401)",
+      st_xpan == 401, st_xpan)
+
+# Mint a SECOND unused token before setting password, then verify step/password revokes it & kills old link session!
+p_iss2 = subprocess.run(
+    ["python3", repo + "/godns-web/server.py", "--setup-issue", "--url-host=198.51.100.10", f"--port={pub_port}"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+)
+tok2 = json.loads(p_iss2.stdout)["token"]
+st_pw, body_pw, _, sc_pw, _ = tls_req(
+    f"{setup_path}/api/setup/step/password",
+    sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": setup_cookie_kv},
+    body={"login": "admin", "password": "StrongSetupPass#2026"},
+)
+pw_res = json.loads(body_pw)
+pw_cookie_kv = next((c.split(";", 1)[0] for c in sc_pw if c.startswith("gd_setup=")), "")
+check("POST /api/setup/step/password sets password.json, revokes unused tokens, issues password session",
+      st_pw == 200 and pw_res.get("ok") is True and pw_res.get("revoked_tokens", 0) >= 1 and bool(pw_cookie_kv) and pw_cookie_kv != setup_cookie_kv,
+      (st_pw, pw_res, sc_pw))
+
+# Old link session is dead (401), unused tok2 is revoked (410 link=revoked)
+st_old_s, _, _, _, _ = tls_req(f"{setup_path}/api/setup/state", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": setup_cookie_kv})
+st_rev, body_rev, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/link", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"}, body={"t": tok2},
+)
+check("Old link session invalidated (401) and unused token revoked (410 link=revoked) after password set",
+      st_old_s == 401 and st_rev == 410 and json.loads(body_rev).get("link") == "revoked",
+      (st_old_s, st_rev, body_rev))
+
+# GET /api/setup/state never leaks secret or token hashes
+st_st, body_st, _, _, _ = tls_req(f"{setup_path}/api/setup/state", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
+st_txt = body_st.decode("utf-8", "ignore")
+check("GET /api/setup/state returns sanitized state with zero secret/token leakage",
+      st_st == 200 and setup_path[7:] not in st_txt and '"tokens"' not in st_txt, st_st)
+
+# POST /api/setup/dns-check: Cloudflare orange-cloud + valid A record
+os.environ["GODNS_SETUP_DNS_FIXTURE"] = json.dumps({
+    "cf.example.org": {"a": ["104.16.10.20"], "aaaa": []},
+    "ok.example.org": {"a": ["198.51.100.10"], "aaaa": []},
+})
+st_cf, body_cf, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/dns-check", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"domain": "cf.example.org"},
+)
+st_okd, body_okd, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/dns-check", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"domain": "ok.example.org"},
+)
+check("POST /api/setup/dns-check detects Cloudflare proxy and matching server A record",
+      st_cf == 200 and json.loads(body_cf).get("cloudflare_proxied") is True and json.loads(body_cf).get("status") == "cloudflare"
+      and st_okd == 200 and json.loads(body_okd).get("points_here") is True and json.loads(body_okd).get("status") == "ok",
+      (body_cf, body_okd))
+
+# ── B2. Wave 2 Quick-Setup SPA, Strict CSP, Immutable Assets & New Setup Endpoints ─
+st_spa, body_spa, h_spa, _, _ = tls_req(
+    f"{setup_path}/", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    headers={"Cookie": pw_cookie_kv},
+)
+spa_html = body_spa.decode("utf-8", "ignore")
+csp_spa = h_spa.get("content-security-policy", "")
+m_qsv = re.search(r'href="qs\.css\?v=([0-9a-f]+)"', spa_html)
+m_jsv = re.search(r'src="setup\.js\?v=([0-9a-f]+)"', spa_html)
+check("Wave 2: GET /setup-<secret>/ serves K-3 SPA with strict CSP (script-src 'self' + style-src 'self', zero unsafe-inline) & ?v= hash",
+      st_spa == 200 and "__GODNS_V__" not in spa_html and "__GODNS_LANG__" not in spa_html
+      and bool(m_qsv) and bool(m_jsv) and m_qsv.group(1) == m_jsv.group(1)
+      and "script-src 'self'" in csp_spa and "style-src 'self'" in csp_spa
+      and "'unsafe-inline'" not in csp_spa and "no-store" in h_spa.get("cache-control", ""),
+      (st_spa, csp_spa, bool(m_qsv), bool(m_jsv)))
+
+spa_ver = m_qsv.group(1) if m_qsv else ""
+st_qcss, b_qcss, h_qcss, _, _ = tls_req(f"{setup_path}/qs.css?v={spa_ver}", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+st_qjs, b_qjs, h_qjs, _, _ = tls_req(f"{setup_path}/setup.js?v={spa_ver}", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("Wave 2: /setup-<secret>/qs.css?v= & setup.js?v= serve 200 with immutable cache + ETag",
+      st_qcss == 200 and "immutable" in h_qcss.get("cache-control", "") and bool(h_qcss.get("etag"))
+      and b"--accent:" in b_qcss
+      and st_qjs == 200 and "immutable" in h_qjs.get("cache-control", "") and bool(h_qjs.get("etag"))
+      and b"api/setup/step/finish" in b_qjs,
+      (st_qcss, h_qcss.get("cache-control"), st_qjs, h_qjs.get("cache-control")))
+
+# Strict zero-CDN / zero-inline-style hygiene on static/setup/*
+setup_js_src = open(repo + "/godns-web/static/setup/setup.js", encoding="utf-8").read()
+setup_html_src = open(repo + "/godns-web/static/setup/index.html", encoding="utf-8").read()
+setup_css_src = open(repo + "/godns-web/static/setup/qs.css", encoding="utf-8").read()
+check("Wave 2: static/setup/* has zero inline style/script, zero .style. DOM writes, zero external CDN URLs",
+      "style=" not in setup_html_src and "<style" not in setup_html_src
+      and ".style." not in setup_js_src and "style=" not in setup_js_src
+      and "fonts.googleapis" not in (setup_html_src + setup_css_src)
+      and "cdn.jsdelivr" not in (setup_html_src + setup_css_src + setup_js_src)
+      and "unpkg.com" not in (setup_html_src + setup_css_src + setup_js_src),
+      "hygiene check failed")
+
+# Unauthenticated calls to new Wave 2 setup endpoints -> 401
+st_u_scan, _, _, _, _ = tls_req(f"{setup_path}/api/setup/scan", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+st_u_cert, _, _, _, _ = tls_req(f"{setup_path}/api/setup/certs", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+st_u_ups, _, _, _, _ = tls_req(f"{setup_path}/api/setup/upstreams", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+st_u_prot, _, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/protection", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"}, body={"preset": "recommended"},
+)
+check("Wave 2: unauthenticated /api/setup/{scan,certs,upstreams,step/protection} return 401",
+      (st_u_scan, st_u_cert, st_u_ups, st_u_prot) == (401, 401, 401, 401),
+      (st_u_scan, st_u_cert, st_u_ups, st_u_prot))
+
+# Authenticated Wave 2 setup endpoints
+st_scan, b_scan, _, _, _ = tls_req(f"{setup_path}/api/setup/scan", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
+st_certs, b_certs, _, _, _ = tls_req(f"{setup_path}/api/setup/certs", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
+st_ups, b_ups, _, _, _ = tls_req(f"{setup_path}/api/setup/upstreams", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
+st_prot, b_prot, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/protection", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"preset": "basic", "schedule": "12h", "qps": 45},
+)
+st_stg, b_stg, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/stage", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"stage": "upstreams"},
+)
+st_lng, b_lng, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/lang", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"lang": "en"},
+)
+cfg_after_prot = json.loads(open(f"{w13}/opt/config.json", encoding="utf-8").read())
+check("Wave 2: authenticated /api/setup/{scan,certs,upstreams,step/protection,stage,lang} succeed & persist config",
+      st_scan == 200 and isinstance(json.loads(b_scan).get("ip_map"), dict)
+      and st_certs == 200 and isinstance(json.loads(b_certs).get("certs"), list)
+      and st_ups == 200 and isinstance(json.loads(b_ups).get("catalog"), list)
+      and st_prot == 200 and cfg_after_prot.get("filters_enabled") == "yes" and cfg_after_prot.get("ratelimit_qps") == "45"
+      and st_stg == 200 and json.loads(b_stg).get("current") == "upstreams"
+      and st_lng == 200 and json.loads(b_lng).get("lang") == "en",
+      (st_scan, st_certs, st_ups, st_prot, st_stg, st_lng, cfg_after_prot.get("ratelimit_qps")))
+# Switch language back to ru for subsequent assertions
+tls_req(
+    f"{setup_path}/api/setup/lang", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv}, body={"lang": "ru"},
+)
+
+# v1.3.1 Multi-IP: Stage 1 smart pre-selection hint, 409 port-conflict validation,
+# Stage 2 wrong_bind_ip vs exact-bind_ip DNS check, and ip_cert targeting bind_ip (not v4[0])!
+_orig_cfg_v131 = open(f"{w13}/opt/config.json", encoding="utf-8").read()
+_orig_pub_ips = os.environ.get("GODNS_PUBLIC_IPS", "")
+os.environ["GODNS_PUBLIC_IPS"] = "198.51.100.10,198.51.100.20"
+os.environ["GODNS_SETUP_IPMAP_FIXTURE"] = json.dumps({
+    "all_interfaces": {
+        "recommended_doh_port": 4443,
+        "recommended_doh_port_v4": 4443,
+        "ports": {"443": {"state": "busy", "owner": "goKaskad"}, "853": {"state": "free"}},
+        "ports_v4": {"443": {"state": "busy", "owner": "goKaskad"}, "853": {"state": "free"}},
+    },
+    "ips": [
+        {
+            "ip": "198.51.100.10", "family": 4, "iface": "eth0", "is_primary": True, "is_public": True,
+            "recommended_doh_port": 4443,
+            "ports": {"443": {"state": "busy", "owner": "goKaskad"}, "853": {"state": "free"}, "80": {"state": "busy", "owner": "nginx"}},
+        },
+        {
+            "ip": "198.51.100.20", "family": 4, "iface": "eth0", "is_primary": False, "is_public": True,
+            "recommended_doh_port": 443,
+            "ports": {"443": {"state": "free"}, "853": {"state": "free"}, "80": {"state": "free"}},
+        },
+    ],
+    "components": [{"id": "kaskad", "name": "goKaskad Pro", "active": True}],
+})
+st_sc_mi, b_sc_mi, _, _, _ = tls_req(f"{setup_path}/api/setup/scan", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
+sc_mi = json.loads(b_sc_mi)
+mi_hint = sc_mi.get("multi_ip_hint") or {}
+check("v1.3.1: GET /api/setup/scan returns multi_ip_hint recommending dedicated secondary IP with free :443",
+      st_sc_mi == 200 and mi_hint.get("has_multiple_public_v4") is True
+      and mi_hint.get("primary_443_busy") is True and mi_hint.get("primary_443_owner") == "goKaskad"
+      and mi_hint.get("recommended_dedicated_ip") == "198.51.100.20",
+      (st_sc_mi, mi_hint))
+
+st_n409, b_n409, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/network", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"bind_ip": "198.51.100.10", "doh_port": "443", "dot_enabled": True, "dot_port": "853"},
+)
+n409 = json.loads(b_n409)
+st_n200, b_n200, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/network", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"bind_ip": "198.51.100.20", "webui_bind_ip": "198.51.100.20", "doh_port": "443", "dot_enabled": True, "dot_port": "853"},
+)
+cfg_mi = json.loads(open(f"{w13}/opt/config.json", encoding="utf-8").read())
+check("v1.3.1: POST /api/setup/step/network rejects busy :443 with 409 (owner + suggested_port) and accepts free secondary IP",
+      st_n409 == 409 and n409.get("reason") == "port_conflict" and n409.get("owner") == "goKaskad"
+      and n409.get("suggested_port") == "4443"
+      and st_n200 == 200 and cfg_mi.get("bind_ip") == "198.51.100.20" and cfg_mi.get("webui_bind_ip") == "198.51.100.20",
+      (st_n409, n409, st_n200, cfg_mi.get("bind_ip")))
+
+os.environ["GODNS_SETUP_DNS_FIXTURE"] = json.dumps({
+    "wrong-ip.example.org": {"a": ["198.51.100.10"], "aaaa": []},
+    "right-ip.example.org": {"a": ["198.51.100.20"], "aaaa": []},
+})
+st_wb, b_wb, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/dns-check", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"domain": "wrong-ip.example.org"},
+)
+wb = json.loads(b_wb)
+st_rb, b_rb, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/dns-check", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"domain": "right-ip.example.org"},
+)
+rb = json.loads(b_rb)
+check("v1.3.1: POST /api/setup/dns-check detects wrong_bind_ip (IP1 vs bound IP2) and passes exact bound IP2",
+      st_wb == 200 and wb.get("status") == "wrong_bind_ip" and wb.get("expected_ip") == "198.51.100.20"
+      and wb.get("resolved_ips") == ["198.51.100.10"] and wb.get("points_here") is False
+      and st_rb == 200 and rb.get("status") == "ok" and rb.get("points_here") is True
+      and rb.get("expected_ip") == "198.51.100.20",
+      (wb, rb))
+
+# Stage 2 ip_cert must target cfg("bind_ip") == 198.51.100.20, NOT v4[0] == 198.51.100.10
+_seen_ip_calls = []
+_orig_bd_v131 = srv.bridge_data
+def _stub_bd_ip_v131(action, *args, **kwargs):
+    if action == "setup_issue_ip":
+        _seen_ip_calls.append(args)
+        return 0, json.dumps({"ok": True, "cert": {"ip": args[0], "fullchain": f"{w13}/etc/tls/ip/current/fullchain.pem", "privkey": f"{w13}/etc/tls/ip/current/privkey.pem"}})
+    return _orig_bd_v131(action, *args, **kwargs)
+srv.bridge_data = _stub_bd_ip_v131
+st_ipc_mi, _, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/step/cert", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"mode": "ip_cert"},
+)
+for _ in range(40):
+    if _seen_ip_calls:
+        break
+    time.sleep(0.05)
+time.sleep(0.1)
+srv.bridge_data = _orig_bd_v131
+check("v1.3.1: POST /api/setup/step/cert mode=ip_cert targets cfg('bind_ip') (198.51.100.20) instead of hardcoded v4[0]",
+      st_ipc_mi == 200 and bool(_seen_ip_calls) and _seen_ip_calls[0][0] == "198.51.100.20",
+      (st_ipc_mi, _seen_ip_calls))
+
+os.environ.pop("GODNS_SETUP_IPMAP_FIXTURE", None)
+os.environ["GODNS_PUBLIC_IPS"] = _orig_pub_ips
+open(f"{w13}/opt/config.json", "w", encoding="utf-8").write(_orig_cfg_v131)
+
+# Wave 3 #1: Token-authorized /api/setup/profile & /api/phone/profile serve 200 valid .mobileconfig WITHOUT desktop session cookie
+sample_plist = b'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>PayloadType</key><string>Configuration</string></dict></plist>'
+tok_prof = srv._profile_token_new(sample_plist, uses=3)
+st_pr1, b_pr1, h_pr1, _, _ = tls_req(
+    f"{setup_path}/api/setup/profile?t={tok_prof}", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+)
+st_pr2, b_pr2, h_pr2, _, _ = tls_req(
+    f"{setup_path}/api/phone/profile?t={tok_prof}", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+)
+st_pr_bad, _, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/profile?t=nonexistent-tok-999", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+)
+check("Wave 3 #1: /api/setup/profile & /api/phone/profile serve 200 Apple plist without session cookie and reject invalid token (404)",
+      st_pr1 == 200 and "application/x-apple-aspen-config" in h_pr1.get("content-type", "")
+      and "no-store" in h_pr1.get("cache-control", "") and b"<plist" in b_pr1
+      and st_pr2 == 200 and b"<plist" in b_pr2 and st_pr_bad == 404,
+      (st_pr1, h_pr1, st_pr2, st_pr_bad))
+
+# POST /api/setup/move-token (15-min IP->domain handoff) -> GET has data-auto=""
+st_mv, body_mv, _, _, _ = tls_req(
+    f"{setup_path}/api/setup/move-token", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv},
+    body={"host": "dom.example.org"},
+)
+mv_doc = json.loads(body_mv)
+mv_tok = mv_doc.get("url", "").split("?t=", 1)[-1]
+st_mget, body_mget, _, _, _ = tls_req(
+    f"{setup_path}/?t={mv_tok}", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}",
+    headers={"User-Agent": "Mozilla/5.0 Chrome/125.0"},
+)
+check("POST /api/setup/move-token mints <=900s handoff token with data-auto landing page",
+      st_mv == 200 and 0 < mv_doc.get("expires_in", 0) <= 900 and st_mget == 200 and b'data-auto=""' in body_mget,
+      (st_mv, mv_doc, st_mget))
+
+# POST /api/setup/step/finish -> status="done", burns sessions/tokens, mints panel gd_session AND cross-host ?h= ticket!
+st_fin, body_fin, _, sc_fin, _ = tls_req(
+    f"{setup_path}/api/setup/step/finish", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv}, body={},
+)
+fin_doc = json.loads(body_fin)
+panel_ck = next((c for c in sc_fin if c.startswith("gd_session=")), "")
+clear_setup_ck = next((c for c in sc_fin if c.startswith("gd_setup=")), "")
+st_after_fin, _, _, _, _ = tls_req(f"{setup_path}/", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+check("POST /api/setup/step/finish sets status=done, clears gd_setup, mints gd_session on Path=/PanelSecretW13x/, closes /setup-<secret>/",
+      st_fin == 200 and fin_doc.get("status") == "done" and "PanelSecretW13x" in fin_doc.get("panel_url", "")
+      and "Path=/PanelSecretW13x/" in panel_ck and "Max-Age=0" in clear_setup_ck and st_after_fin == 404,
+      (st_fin, fin_doc, sc_fin, st_after_fin))
+
+# Wave 3 #2: Cross-host IP -> Domain handoff ticket (?h=) sets gd_session on domain & 303-redirects to clean URL once
+fin_url = fin_doc.get("panel_url", "")
+htok = fin_url.split("?h=", 1)[1] if "?h=" in fin_url else ""
+st_ho, _, h_ho, sc_ho, _ = tls_req(
+    f"/PanelSecretW13x/?h={htok}", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}",
+)
+ho_ck = next((c for c in sc_ho if c.startswith("gd_session=")), "")
+ho_ck_kv = ho_ck.split(";", 1)[0]
+st_ho_replay, _, _, sc_ho_replay, _ = tls_req(
+    f"/PanelSecretW13x/?h={htok}", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}",
+)
+st_ho_ov, _, _, _, _ = tls_req(
+    "/PanelSecretW13x/api/overview", sni="dom.example.org", host_hdr=f"dom.example.org:{pub_port}",
+    headers={"Cookie": ho_ck_kv},
+)
+check("Wave 3 #2: Cross-host finish ?h= ticket 303-redirects to clean /PanelSecretW13x/, sets gd_session once, and authenticates domain panel",
+      fin_doc.get("cross_host") is True and bool(htok)
+      and st_ho == 303 and h_ho.get("location") == "/PanelSecretW13x/"
+      and "no-store" in h_ho.get("cache-control", "") and "no-referrer" in h_ho.get("referrer-policy", "")
+      and "Path=/PanelSecretW13x/" in ho_ck and "HttpOnly" in ho_ck and "Secure" in ho_ck
+      and st_ho_replay != 303 and not any(c.startswith("gd_session=") for c in sc_ho_replay)
+      and st_ho_ov == 200,
+      (fin_doc, st_ho, h_ho, sc_ho, st_ho_replay, st_ho_ov))
+
+# ── C. Panel /api/github & Detached /api/update/{status,check,run} ──────
+st_gh0, b_gh0, _, _ = loc_req("/api/github")
+check("GET /api/github unconfigured returns configured=false & default branch=main",
+      st_gh0 == 200 and json.loads(b_gh0)["data"]["configured"] is False and json.loads(b_gh0)["data"]["branch"] == "main",
+      (st_gh0, b_gh0))
+
+st_gh1, b_gh1, _, _ = loc_req(
+    "/api/github", method="POST",
+    headers={"X-GoDNS-Admin": "1"},
+    body={"token": "ghp_testSecretToken1234567890", "branch": "dev", "verify": True},
+)
+gh1 = json.loads(b_gh1)["data"]
+gh_mode = oct(os.stat(f"{w13}/etc/github.env").st_mode & 0o777)
+inst_src = open(f"{w13}/opt/.install-source", encoding="utf-8").read()
+check("POST /api/github writes 0600 github.env + branch=dev, verifies mock API, masks token",
+      st_gh1 == 200 and gh_mode == "0o600" and "branch=dev" in inst_src
+      and gh1["configured"] is True and gh1["masked"] == "ghp_••••7890"
+      and "ghp_testSecretToken1234567890" not in b_gh1.decode("utf-8")
+      and gh1["check"]["ok"] is True and gh1["check"]["short_sha"] == "abcdef1",
+      (st_gh1, gh_mode, gh1))
+
+st_uc, b_uc, _, _ = loc_req("/api/update/check", method="POST", headers={"X-GoDNS-Admin": "1"}, body={})
+uc = json.loads(b_uc)["data"]
+check("POST /api/update/check resolves commit SHA, remote 1.4.0 > 1.3.0, and parses Что нового",
+      st_uc == 200 and uc["ok"] is True and uc["update_available"] is True
+      and uc["remote_version"] == "1.4.0" and len(uc["changelog"]) == 1
+      and "Автоматический тест обновления" in uc["changelog"][0]["items"][0],
+      (st_uc, uc))
+
+# Wave 3 #5: Missing branch 404 ("No commit found for the ref") returns reason=branch_not_found (not token_needed!)
+st_bnf, b_bnf, _, _ = loc_req("/api/update/check", method="POST", headers={"X-GoDNS-Admin": "1"}, body={"branch": "main"})
+bnf = json.loads(b_bnf)["data"]
+check("Wave 3 #5: POST /api/update/check distinguishes missing ref 404 as reason=branch_not_found",
+      st_bnf == 200 and bnf["ok"] is False and bnf["reason"] == "branch_not_found",
+      (st_bnf, bnf))
+
+st_ur, b_ur, _, _ = loc_req("/api/update/run", method="POST", headers={"X-GoDNS-Admin": "1"}, body={"branch": "dev"})
+ur = json.loads(b_ur)["data"]
+marker_p = f"{w13}/run/mock_update_called.json"
+for _ in range(40):
+    if os.path.isfile(marker_p):
+        break
+    time.sleep(0.05)
+mock_rec = json.loads(open(marker_p, encoding="utf-8").read()) if os.path.isfile(marker_p) else {}
+st_us, b_us, _, _ = loc_req("/api/update/status")
+us = json.loads(b_us)["data"]
+check("POST /api/update/run launches detached self-update in new session, returns running=true & GET /api/update/status reads state",
+      st_ur == 200 and ur["started"] is True and ur["detached"] is True and ur["running"] is True
+      and mock_rec.get("argv") == ["--self-update", "--yes", "--branch", "dev"]
+      and mock_rec.get("sid") != os.getsid(0) and mock_rec.get("marks") == "1"
+      and st_us == 200 and us["state"] == "done",
+      (st_ur, ur, mock_rec, us))
+
+# Wave 4 #2: Persistent sha256-keyed GODNS_WEB_SESSIONS_FILE survives simulated restart & revokes on auth_generation change
+sess_path = f"{w13}/run/web-sessions.json"
+persisted_tok = srv.session_create()
+sess_raw = open(sess_path, encoding="utf-8").read() if os.path.isfile(sess_path) else ""
+sess_mode = oct(os.stat(sess_path).st_mode & 0o777) if os.path.isfile(sess_path) else ""
+srv._SESSIONS.clear()
+srv._sessions_load()
+survives_restart = srv.session_valid(persisted_tok)
+# Changing token file bumps auth_generation -> session revoked on load & check
+old_tok_f = open(f"{w13}/etc/webui/token", encoding="utf-8").read() if os.path.isfile(f"{w13}/etc/webui/token") else ""
+open(f"{w13}/etc/webui/token", "w", encoding="utf-8").write("rotated-gen-probe-token-999\n")
+srv._GEN_CACHE["at"] = 0.0
+srv._SESSIONS.clear()
+srv._sessions_load()
+revoked_on_gen = not srv.session_valid(persisted_tok)
+if old_tok_f:
+    open(f"{w13}/etc/webui/token", "w", encoding="utf-8").write(old_tok_f)
+else:
+    try:
+        os.unlink(f"{w13}/etc/webui/token")
+    except OSError:
+        pass
+srv._GEN_CACHE["at"] = 0.0
+# Revoke on logout removes persisted hash
+tok_lo = srv.session_create()
+srv.session_revoke(tok_lo)
+srv._SESSIONS.clear()
+srv._sessions_load()
+revoked_on_logout = not srv.session_valid(tok_lo)
+check("Wave 4 #2: GODNS_WEB_SESSIONS_FILE (0600, sha256-only, zero raw token) survives restart and revokes on auth_generation/logout",
+      sess_mode == "0o600" and persisted_tok not in sess_raw and survives_restart and revoked_on_gen and revoked_on_logout,
+      (sess_mode, survives_restart, revoked_on_gen, revoked_on_logout))
+
+st_gh_clr, b_gh_clr, _, _ = loc_req("/api/github", method="POST", headers={"X-GoDNS-Admin": "1"}, body={"clear": True, "verify": False})
+check("POST /api/github clear=true removes github.env",
+      st_gh_clr == 200 and not os.path.exists(f"{w13}/etc/github.env") and json.loads(b_gh_clr)["data"]["configured"] is False,
+      (st_gh_clr, b_gh_clr))
+
+# v1.3.1: /opt/go-installer/token (GODNS_GOINSTALLER_TOKEN_FILE) & GOINST_TOKEN/GITHUB_PAT/GOTELEGRAM_PAT fallback in server.py
+goinst_tok_p = f"{w13}/etc/go-installer-token"
+open(goinst_tok_p, "w", encoding="utf-8").write("ghp_goInstallerFallback99887766\n")
+os.chmod(goinst_tok_p, 0o600)
+os.environ["GODNS_GOINSTALLER_TOKEN_FILE"] = goinst_tok_p
+tok_gi, src_gi = srv.github_read_token()
+os.environ["GOINST_TOKEN"] = "ghp_envAliasGoinst112233"
+tok_ea, src_ea = srv.github_read_token()
+os.environ.pop("GOINST_TOKEN", None)
+os.environ.pop("GODNS_GOINSTALLER_TOKEN_FILE", None)
+check("v1.3.1: github_read_token reads raw /opt/go-installer/token (source=goinstaller) and GOINST_TOKEN env alias (source=env)",
+      tok_gi == "ghp_goInstallerFallback99887766" and src_gi == "goinstaller"
+      and tok_ea == "ghp_envAliasGoinst112233" and src_ea == "env",
+      ((tok_gi, src_gi), (tok_ea, src_ea)))
+
+# Wave 2: GET /api/overview exposes cert_mode, cert_host & ip_cert when running in IP-cert mode
+orig_cfg_raw = open(f"{w13}/opt/config.json", encoding="utf-8").read()
+cfg_ip = json.loads(orig_cfg_raw)
+cfg_ip["domain"] = ""
+cfg_ip["cert_mode"] = "ip"
+cfg_ip["cert_host"] = "198.51.100.10"
+open(f"{w13}/opt/config.json", "w", encoding="utf-8").write(json.dumps(cfg_ip))
+st_ov_ip, b_ov_ip, _, _ = loc_req("/api/overview")
+ov_ip_data = json.loads(b_ov_ip).get("data", {}) if st_ov_ip == 200 else {}
+open(f"{w13}/opt/config.json", "w", encoding="utf-8").write(orig_cfg_raw)
+check("Wave 2: GET /api/overview returns cert_mode=ip, cert_host & ip_cert metadata for IP-cert banner",
+      st_ov_ip == 200 and ov_ip_data.get("cert_mode") == "ip"
+      and ov_ip_data.get("cert_host") == "198.51.100.10"
+      and isinstance(ov_ip_data.get("ip_cert"), dict)
+      and ov_ip_data["ip_cert"].get("kind") == "le"
+      and ov_ip_data["ip_cert"].get("hours_left") is not None,
+      (st_ov_ip, ov_ip_data.get("cert_mode"), ov_ip_data.get("ip_cert")))
+
+# Wave 2 & 3: Panel + Setup frontend integration & polish checks
+set_src = open(repo + "/godns-web/static/pages/settings.js", encoding="utf-8").read()
+ov_src = open(repo + "/godns-web/static/pages/overview.js", encoding="utf-8").read()
+net_src = open(repo + "/godns-web/static/pages/network.js", encoding="utf-8").read()
+app_src = open(repo + "/godns-web/static/app.js", encoding="utf-8").read()
+css_src = open(repo + "/godns-web/static/styles.css", encoding="utf-8").read()
+check("Wave 2 & 3: Panel JS/CSS & Quick-Setup CSS wire Updates+GitHub, IP-Cert cards, filtered topbar pill, and high-contrast QS rules",
+      "activeTab === 'updates'" in set_src and "/update/check" in set_src and "/update/run" in set_src
+      and "/github" in set_src and "ui_upd_reconnecting" in set_src and "branch_not_found" in set_src
+      and "d.cert_mode === 'ip'" in ov_src and "ui_ipcert_btn_upgrade" in ov_src
+      and "d.cert_mode !== 'ip'" in ov_src
+      and "d.cert_mode === 'ip'" in net_src
+      and "gx-updpill" in app_src and "refreshUpdateBadge" in app_src and ".filter(Boolean)" in app_src
+      and ".gx-updpill" in css_src and ".gx-upd-prog" in css_src
+      and "text-decoration: none;" in setup_css_src
+      and '.qs-ups-row[aria-pressed="true"] .qs-box' in setup_css_src
+      and ".qs-choice > .qs-chip" in setup_css_src,
+      "panel/setup wiring check failed")
+
+# ── D. Wave 1 Critic Fix Pass regressions (#1, #4a ip_cert, #5, #10) ────
+# Finding #1: $GODNS_ETC 0750 MUST NOT be downgraded to 0700 by setup_api.update_state or github_save_token
+os.chmod(f"{w13}/etc", 0o750)
+sa = srv._setup_api()
+sa.update_state(srv._SELF_MOD, lambda d: d["answers"].__setitem__("f1_probe", True))
+srv.github_save_token("ghp_preserveModeTest123456")
+etc_mode = os.stat(f"{w13}/etc").st_mode & 0o777
+lock_mode = os.stat(f"{w13}/etc/setup.lock").st_mode & 0o777
+gh2_mode = os.stat(f"{w13}/etc/github.env").st_mode & 0o777
+check("Critic #1: setup_api.update_state & github_save_token preserve 0750 on GODNS_ETC while keeping files 0600",
+      etc_mode == 0o750 and lock_mode == 0o600 and gh2_mode == 0o600,
+      (oct(etc_mode), oct(lock_mode), oct(gh2_mode)))
+srv.github_clear_token()
+
+# Finding #5: /api/update/status reads from/to/percent/reason/short_sha & terminal states (done, rolled_back)
+with open(f"{w13}/run/self-update.json", "w", encoding="utf-8") as fh:
+    json.dump({
+        "state": "done", "step": "finished", "percent": 100,
+        "from": "1.3.0", "to": "1.4.0", "sha": "abcdef1234567890",
+        "short_sha": "abcdef1", "reason": "",
+        "unit": "godns-self-update-1", "launcher": "setsid", "pid": 999999,
+    }, fh)
+st_u5a, b_u5a, _, _ = loc_req("/api/update/status")
+u5a = json.loads(b_u5a)["data"]
+with open(f"{w13}/run/self-update.json", "w", encoding="utf-8") as fh:
+    json.dump({
+        "state": "rolled_back", "step": "rollback", "percent": 0,
+        "from": "1.3.0", "to": "1.4.0", "reason": "engine_failed",
+    }, fh)
+st_u5b, b_u5b, _, _ = loc_req("/api/update/status")
+u5b = json.loads(b_u5b)["data"]
+check("Critic #5: GET /api/update/status maps from/to/percent/short_sha/reason & terminal rolled_back cleanly",
+      st_u5a == 200 and u5a["running"] is False and u5a["percent"] == 100
+      and u5a["from_version"] == "1.3.0" and u5a["to_version"] == "1.4.0"
+      and u5a["short_sha"] == "abcdef1" and u5a["unit"] == "godns-self-update-1"
+      and st_u5b == 200 and u5b["running"] is False and u5b["state"] == "rolled_back"
+      and u5b["reason"] == "engine_failed",
+      (u5a, u5b))
+
+# Finding #4a: _issue_ip_worker uses bridge setup_issue_ip, reads nested cert{}, and surfaces port80 self-signed fallback
+p_iss3 = subprocess.run(
+    ["python3", repo + "/godns-web/server.py", "--setup-issue", "--new", "--url-host=198.51.100.10", f"--port={pub_port}"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+)
+iss3 = json.loads(p_iss3.stdout)
+sp3 = iss3["path"].rstrip("/")
+# Authenticate via password (password_set=True since password.json exists)
+st_l3, _, _, sc_l3, _ = tls_req(
+    f"{sp3}/api/setup/login", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"},
+    body={"login": "admin", "password": "StrongSetupPass#2026"},
+)
+ck3 = next((c.split(";", 1)[0] for c in sc_l3 if c.startswith("gd_setup=")), "")
+_real_bridge_data = srv.bridge_data
+try:
+    def _mock_bd_ok(action, *args, **kw):
+        if action == "setup_issue_ip":
+            return 0, json.dumps({
+                "ok": True, "issued": True, "via": "standalone",
+                "cert": {
+                    "ip": "198.51.100.10",
+                    "fullchain": f"{w13}/etc/tls/ip/current/fullchain.pem",
+                    "privkey": f"{w13}/etc/tls/ip/current/privkey.pem",
+                    "hours_left": 159.0, "sha256": "11:22:33",
+                },
+                "text": "Issued IP cert",
+            })
+        return _real_bridge_data(action, *args, **kw)
+
+    srv.bridge_data = _mock_bd_ok
+    st_ip1, _, _, _, _ = tls_req(
+        f"{sp3}/api/setup/step/cert", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+        method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": ck3},
+        body={"mode": "ip_cert", "ip": "198.51.100.10"},
+    )
+    job_ok = None
+    for _ in range(40):
+        _, b_j, _, _, _ = tls_req(f"{sp3}/api/setup/job", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": ck3})
+        job_ok = json.loads(b_j).get("job")
+        if job_ok and job_ok.get("state") in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    check("Critic #4a: step/cert ip_cert reads nested cert{} from bridge setup_issue_ip & saves cert_mode=ip",
+          st_ip1 == 200 and job_ok and job_ok["state"] == "done"
+          and srv.cfg("cert_mode") == "ip" and srv.cfg("cert_host") == "198.51.100.10"
+          and srv.cfg("cert_path").endswith("/tls/ip/current/fullchain.pem"),
+          (st_ip1, job_ok, srv.cfg("cert_mode"), srv.cfg("cert_path")))
+
+    def _mock_bd_fb(action, *args, **kw):
+        if action == "setup_issue_ip":
+            return 3, json.dumps({
+                "ok": False, "reason": "port80", "text": "port 80 busy",
+                "fallback": "self_signed",
+                "self_signed": {"sha256": "AA:BB:CC:DD"},
+            })
+        return _real_bridge_data(action, *args, **kw)
+
+    srv.bridge_data = _mock_bd_fb
+    st_ip2, _, _, _, _ = tls_req(
+        f"{sp3}/api/setup/step/cert", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+        method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": ck3},
+        body={"mode": "ip_cert", "ip": "198.51.100.10", "self_signed_fallback": True},
+    )
+    job_fb = None
+    for _ in range(40):
+        _, b_j2, _, _, _ = tls_req(f"{sp3}/api/setup/job", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": ck3})
+        job_fb = json.loads(b_j2).get("job")
+        if job_fb and job_fb.get("state") in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    jres = (job_fb or {}).get("result") or {}
+    check("Critic #4a: step/cert ip_cert refusal surfaces reason=port80, fallback=self_signed & sha256 fingerprint",
+          st_ip2 == 200 and job_fb and job_fb["state"] == "failed"
+          and jres.get("reason") == "port80" and jres.get("fallback") == "self_signed"
+          and jres.get("fingerprint") == "AA:BB:CC:DD",
+          (st_ip2, job_fb))
+finally:
+    srv.bridge_data = _real_bridge_data
+
+# Finding #10: _SetupSessions caps entries at 64, evicting oldest
+sa.SETUP_SESSIONS.clear()
+created_toks = [sa.SETUP_SESSIONS.create("password", "127.0.0.1", now=1000.0 + i) for i in range(80)]
+check("Critic #10: _SetupSessions caps in-memory sessions at 64 and evicts oldest",
+      len(sa.SETUP_SESSIONS._items) == 64
+      and sa.SETUP_SESSIONS.get(created_toks[0], now=1100.0) is None
+      and sa.SETUP_SESSIONS.get(created_toks[-1], now=1100.0) is not None,
+      len(sa.SETUP_SESSIONS._items))
+
+# v1.3.1 Critic [F2]: POST /api/cert/ip calls bridge("apply") and rolls back config on apply failure
+_f2_real_bd = srv.bridge_data
+_f2_real_br = srv.bridge
+_f2_calls = []
+try:
+    def _f2_bd(action, *args, **kw):
+        if action == "setup_issue_ip":
+            tip = args[0] if args else "198.51.100.20"
+            return 0, json.dumps({
+                "ok": True,
+                "cert": {
+                    "ip": tip,
+                    "fullchain": os.path.join(w13, "etc", "tls", "ip", "current", "fullchain.pem"),
+                    "privkey": os.path.join(w13, "etc", "tls", "ip", "current", "privkey.pem"),
+                },
+                "text": f"IP cert ready for {tip}",
+            })
+        return _f2_real_bd(action, *args, **kw)
+
+    def _f2_br_ok(action, *args, **kw):
+        _f2_calls.append(action)
+        return 0, "applied ok"
+
+    srv.bridge_data = _f2_bd
+    srv.bridge = _f2_br_ok
+    srv.save_config_updates({
+        "cert_mode": "domain",
+        "cert_host": "",
+        "domain": "before.example.org",
+        "cert_path": os.path.join(w13, "le", "live", "dns.example.test", "fullchain.pem"),
+        "key_path": os.path.join(w13, "le", "live", "dns.example.test", "privkey.pem"),
+        "cert_source": "Let's Encrypt",
+    })
+    st_f2a, b_f2a, _, _ = loc_req(
+        "/api/cert/ip", method="POST",
+        headers={"X-GoDNS-Admin": "1"},
+        body={"ip": "198.51.100.20"},
+    )
+    jid_f2a = (json.loads(b_f2a).get("data") or {}).get("job") if st_f2a == 200 else None
+    j_f2a = None
+    for _ in range(40):
+        _, bj, _, _ = loc_req(f"/api/jobs/{jid_f2a}")
+        j_f2a = (json.loads(bj).get("data") or {})
+        if j_f2a.get("state") in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    check("v1.3.1 [F2]: POST /api/cert/ip invokes bridge('apply') and switches to cert_mode=ip",
+          st_f2a == 200 and j_f2a and j_f2a.get("state") == "done"
+          and "apply" in _f2_calls and "service_restart" not in _f2_calls
+          and srv.cfg("cert_mode") == "ip" and srv.cfg("cert_host") == "198.51.100.20"
+          and srv.cfg("domain") == "",
+          (st_f2a, j_f2a, _f2_calls, srv.cfg("cert_mode"), srv.cfg("cert_host"), srv.cfg("domain")))
+
+    _f2_calls.clear()
+    srv.save_config_updates({
+        "cert_mode": "domain",
+        "cert_host": "",
+        "domain": "keep.example.org",
+        "cert_path": "/old/keep/fullchain.pem",
+        "key_path": "/old/keep/privkey.pem",
+        "cert_source": "Let's Encrypt",
+    })
+    def _f2_br_fail(action, *args, **kw):
+        _f2_calls.append(action)
+        return 1, "dnsdist apply error"
+    srv.bridge = _f2_br_fail
+    st_f2b, b_f2b, _, _ = loc_req(
+        "/api/cert/ip", method="POST",
+        headers={"X-GoDNS-Admin": "1"},
+        body={"ip": "198.51.100.20"},
+    )
+    jid_f2b = (json.loads(b_f2b).get("data") or {}).get("job") if st_f2b == 200 else None
+    j_f2b = None
+    for _ in range(40):
+        _, bj2, _, _ = loc_req(f"/api/jobs/{jid_f2b}")
+        j_f2b = (json.loads(bj2).get("data") or {})
+        if j_f2b.get("state") in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    check("v1.3.1 [F2]: POST /api/cert/ip rolls back cert_mode/domain/cert_path when bridge('apply') fails",
+          st_f2b == 200 and j_f2b and j_f2b.get("state") == "failed"
+          and _f2_calls == ["apply"]
+          and srv.cfg("cert_mode") == "domain" and srv.cfg("domain") == "keep.example.org"
+          and srv.cfg("cert_path") == "/old/keep/fullchain.pem" and srv.cfg("cert_host") == "",
+          (st_f2b, j_f2b, _f2_calls, srv.cfg("cert_mode"), srv.cfg("domain"), srv.cfg("cert_path")))
+finally:
+    srv.bridge_data = _f2_real_bd
+    srv.bridge = _f2_real_br
+
+pub_srv.shutdown()
+loc_srv.shutdown()
+gh_srv.shutdown()
+
+if failures:
+    print("W13 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW13
+then
+    ok "v1.3.0 Wave 1: SNI dual-cert, HSTS gating, /setup-<secret>/, /api/github & detached /api/update/* passed"
+else
+    bad "v1.3.0 Wave 1 contract failed (see details above)"
+fi
+
+# Bash checks for v1.3.0 Wave 1 + Critic Findings #2, #3, #4a
+if (
+    GODNS_DIR="$W13/bash_opt"
+    GODNS_ETC="$W13/bash_etc"
+    GODNS_CONFIG="$W13/bash_opt/config.json"
+    GODNS_WEBUI_DIR="$W13/bash_web"
+    GODNS_WEBUI_SRC="$REPO/godns-web"
+    GODNS_WEBUI_TOKEN_DIR="$W13/bash_etc/webui"
+    GODNS_WEBUI_TOKEN_FILE="$W13/bash_etc/webui/token"
+    GODNS_WEB_PASSWORD_FILE="$W13/bash_etc/webui/password.json"
+    GODNS_WEBUI_UNIT_DIR="$W13/bash_systemd"
+    mkdir -p "$GODNS_DIR" "$GODNS_ETC" "$GODNS_WEBUI_DIR" "$GODNS_WEBUI_UNIT_DIR"
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","webui_port":"9445","webui_path":"IpModePath123456"}\n' > "$GODNS_CONFIG"
+    u4=$(webui_url)
+    [ "$u4" = "https://198.51.100.10:9445/IpModePath123456/" ] || exit 1
+    config_set cert_host "2001:db8::10"
+    u6=$(webui_url)
+    [ "$u6" = "https://[2001:db8::10]:9445/IpModePath123456/" ] || exit 2
+    webui_install >/dev/null 2>&1 || exit 3
+    [ -f "$GODNS_WEBUI_DIR/setup_api.py" ] && [ -f "$GODNS_WEBUI_DIR/static/setup/linkin.js" ] || exit 4
+); then
+    ok "v1.3.0 Wave 1: webui_url supports IPv4/IPv6 IP-cert mode and webui_install copies setup_api.py & static/setup/*"
+else
+    bad "v1.3.0 Wave 1: bash webui_url/webui_install IP-cert & setup_api copy check failed"
+fi
+
+# Critic #2 regression: webui_setup_probe_doh passes secret doh_path & user token ONLY via stdin (never curl argv),
+# handles IPv6-only bind_ip=none, and passes insecure ONLY for self-signed certs
+if (
+    P2="$W13/probe2"
+    mkdir -p "$P2/bin" "$P2/opt" "$P2/etc"
+    cat > "$P2/bin/curl" <<'CURLEOF'
+#!/usr/bin/env python3
+import os, struct, sys
+log_dir = os.environ["PROBE_LOG_DIR"]
+with open(os.path.join(log_dir, "argv.log"), "w", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv[1:]))
+stdin_data = sys.stdin.read()
+with open(os.path.join(log_dir, "stdin.log"), "w", encoding="utf-8") as fh:
+    fh.write(stdin_data)
+# Valid DNS response wire (QR=1, RCODE=0, QD=1, AN=1) + \n200
+resp = struct.pack(">HHHHHH", 0x4242, 0x8180, 1, 1, 0, 0) + b"\x07example\x03com\x00" + struct.pack(">HH", 1, 1)
+sys.stdout.buffer.write(resp + b"\n200")
+CURLEOF
+    chmod +x "$P2/bin/curl"
+    PATH="$P2/bin:$PATH"
+    PROBE_LOG_DIR="$P2"
+    export PATH PROBE_LOG_DIR
+    GODNS_DIR="$P2/opt"
+    GODNS_ETC="$P2/etc"
+    GODNS_CONFIG="$P2/opt/config.json"
+    printf '{"domain":"dom.example.org","doh_port":"443","doh_path":"SuperSecretDoHPath99","bind_ip":"none","bind_ip6":"2001:db8::5","cert_path":"%s"}\n' \
+        "$W13/le/live/dom.example.org/fullchain.pem" > "$GODNS_CONFIG"
+    out_adm=$(webui_setup_probe_doh "_admin")
+    argv_adm=$(cat "$P2/argv.log")
+    stdin_adm=$(cat "$P2/stdin.log")
+    [ "$argv_adm" = "-q -K -" ] || exit 10
+    printf '%s' "$argv_adm" | grep -q "SuperSecretDoHPath99" && exit 11
+    printf '%s' "$stdin_adm" | grep -q 'SuperSecretDoHPath99' || exit 12
+    printf '%s' "$stdin_adm" | grep -q 'resolve = "dom.example.org:443:\[2001:db8::5\]"' || exit 13
+    printf '%s' "$stdin_adm" | grep -qx 'insecure' && exit 14
+    printf '%s' "$out_adm" | grep -q '"probe_ok": true' || exit 15
+
+    # Personal user token check
+    users_get_json() { printf '{"id":"u_11112222","token":"PersonalTokSecret77"}\n'; }
+    out_usr=$(webui_setup_probe_doh "u_11112222")
+    argv_usr=$(cat "$P2/argv.log")
+    stdin_usr=$(cat "$P2/stdin.log")
+    printf '%s' "$argv_usr" | grep -q "PersonalTokSecret77" && exit 16
+    printf '%s' "$stdin_usr" | grep -q '/dns/PersonalTokSecret77' || exit 17
+
+    # LE IP cert (non-self-signed) must NOT emit insecure; tls/self MUST emit insecure
+    config_set domain ""
+    config_set cert_mode "ip"
+    config_set cert_host "198.51.100.10"
+    config_set cert_path "$W13/etc/tls/ip/current/fullchain.pem"
+    webui_setup_probe_doh "_admin" >/dev/null
+    grep -qx 'insecure' "$P2/stdin.log" && exit 18
+    config_set cert_path "$W13/etc/tls/self/fullchain.pem"
+    webui_setup_probe_doh "_admin" >/dev/null
+    grep -qx 'insecure' "$P2/stdin.log" || exit 19
+); then
+    ok "Critic #2: webui_setup_probe_doh keeps secrets out of curl argv, handles IPv6 bind_ip=none, and gates insecure strictly on self-signed certs"
+else
+    bad "Critic #2: webui_setup_probe_doh regression failed (rc=$?)"
+fi
+
+# Critic #3 & #4a bash regressions: cert_mode=ip -> domain reset + rollback, webui_apply IP grant, Stage 4 pre-deploy skip
+if (
+    . "$REPO/lib/webui.sh"
+    P3="$W13/probe3"
+    mkdir -p "$P3/opt" "$P3/etc"
+    GODNS_DIR="$P3/opt"
+    GODNS_ETC="$P3/etc"
+    GODNS_CONFIG="$P3/opt/config.json"
+    GRANT_LOG="$P3/grant.log"
+    APPLY_LOG="$P3/apply.log"
+    : > "$GRANT_LOG"; : > "$APPLY_LOG"
+    certs_discover() {
+        CERT_CANDIDATES=("dom.example.org|$W13/le/live/dom.example.org/fullchain.pem|$W13/le/live/dom.example.org/privkey.pem|LE|30|dom.example.org|yes|")
+        return 0
+    }
+    certs_field() {
+        local idx="$1" fld="$2"
+        printf '%s' "${CERT_CANDIDATES[$((idx-1))]}" | cut -d'|' -f"$fld"
+    }
+    _certs_render_label() { printf '%s' "$1"; }
+    certs_grant_read_access() { printf 'grant:%s:%s\n' "${1:-EMPTY}" "${2:-}" >> "$GRANT_LOG"; return 0; }
+    certs_setup_renewal_reaction() { return 0; }
+    engine_is_installed() { return 0; }
+    engine_is_running() { return 0; }
+    engine_service_user() { printf '_dnsdist'; }
+    engine_apply() { printf 'apply\n' >> "$APPLY_LOG"; return 0; }
+    godns_fw_apply_ports() { return 0; }
+    godns_mark_applied() { return 0; }
+
+    # 3a) webui_apply in cert_mode=ip grants IP cert access even when domain is empty
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","domain":"","cert_path":"%s","applied_fingerprint":"fp1","upstreams":"cloudflare|dot|1.1.1.1|853|one.one.one.one|"}\n' \
+        "$W13/etc/tls/ip/current/fullchain.pem" > "$GODNS_CONFIG"
+    webui_apply >/dev/null 2>&1 || exit 20
+    grep -qx 'grant:EMPTY:_dnsdist' "$GRANT_LOG" || exit 21
+
+    # 3b) webui_cert_select switches cert_mode=ip -> domain & clears cert_host
+    webui_cert_select "dom.example.org" >/dev/null 2>&1 || exit 22
+    [ "$(config_get cert_mode "")" = "domain" ] || exit 23
+    [ -z "$(config_get cert_host "")" ] || exit 24
+    [ "$(config_get domain "")" = "dom.example.org" ] || exit 25
+
+    # 3c) webui_cert_select rolls back cert_mode & cert_host when webui_apply fails
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","domain":"","applied_fingerprint":"fp1","upstreams":"cloudflare|dot|1.1.1.1|853|one.one.one.one|"}\n' > "$GODNS_CONFIG"
+    engine_apply() { return 1; }
+    if webui_cert_select "dom.example.org" >/dev/null 2>&1; then exit 26; fi
+    [ "$(config_get cert_mode "")" = "ip" ] || exit 27
+    [ "$(config_get cert_host "")" = "198.51.100.10" ] || exit 28
+
+    # 4a) Pre-deploy Stage 4 (applied_fingerprint="" & upstreams="") skips webui_apply even when dnsdist is installed!
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","domain":""}\n' > "$GODNS_CONFIG"
+    webui_cert_select "dom.example.org" >/dev/null 2>&1 || exit 29
+    [ "$(config_get cert_mode "")" = "domain" ] && [ "$(config_get domain "")" = "dom.example.org" ] || exit 30
+
+    # Wave 3 #4: GODNS_SETUP_DEFER_APPLY=1 skips webui_apply on BOTH cert_select & set_upstreams even when already deployed!
+    : > "$APPLY_LOG"
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","domain":"","applied_fingerprint":"fp_live","upstreams":"cloudflare|dot|1.1.1.1|853|one.one.one.one|"}\n' > "$GODNS_CONFIG"
+    engine_apply() { printf 'apply\n' >> "$APPLY_LOG"; return 0; }
+    prov_exists() { return 0; }
+    engine_upstreams_store() { config_set upstream_ids "$1"; return 0; }
+    GODNS_SETUP_DEFER_APPLY=1 webui_cert_select "dom.example.org" >/dev/null 2>&1 || exit 31
+    GODNS_SETUP_DEFER_APPLY=1 webui_set_upstreams "cloudflare,google" "fastest" >/dev/null 2>&1 || exit 32
+    [ ! -s "$APPLY_LOG" ] || exit 33
+    [ "$(config_get domain "")" = "dom.example.org" ] && [ "$(config_get policy "")" = "fastest" ] || exit 34
+
+    # Wave 4 #3: webui_sync_app triggers sync+restart when ONLY GODNS_VERSION changes (same godns-web/* files)
+    mkdir -p "$P3/web" "$P3/systemd"
+    GODNS_WEBUI_DIR="$P3/web"
+    GODNS_WEBUI_SRC="$REPO/godns-web"
+    GODNS_WEBUI_UNIT_DIR="$P3/systemd"
+    _w4_ver_fp="1.2.9:$(godns_app_fingerprint "$REPO/godns-web")"
+    printf '{"webui_port":"9445","webui_local_port":"8642","webui_path":"SyncVerPath","webui_app_fingerprint":"%s"}\n' "$_w4_ver_fp" > "$GODNS_CONFIG"
+    _webui_ensure_qr() { return 0; }
+    webui_installed() { return 0; }
+    webui_issue_pending_password() { return 0; }
+    _w4_sys="$P3/w4_sys.log"; : > "$_w4_sys"
+    systemctl() { printf '%s\n' "$*" >> "$_w4_sys"; return 0; }
+    GODNS_VERSION="1.3.0" webui_sync_app >/dev/null 2>&1 || exit 35
+    grep -q "restart" "$_w4_sys" || exit 36
+    case "$(config_get webui_app_fingerprint "")" in
+        1.3.0:*) : ;;
+        *) exit 37 ;;
+    esac
+
+    # v1.3.1: _webui_port_reserved & webui_pick_port avoid Kaskad K-3 panel port; webui_set_bind syncs cert_host in cert_mode=ip
+    mkdir -p "$P3/kaskad/panel"
+    printf '{"public":{"on":true,"port":9445}}\n' > "$P3/kaskad/panel/config.json"
+    GODNS_KASKAD_PANEL_CONF="$P3/kaskad/panel/config.json" _webui_port_reserved 9445 || exit 38
+    port_in_use_on_ip() { return 1; }
+    _k3_picked=$(GODNS_KASKAD_PANEL_CONF="$P3/kaskad/panel/config.json" webui_pick_port) || exit 39
+    [ "$_k3_picked" != "9445" ] || exit 40
+
+    printf '{"cert_mode":"ip","cert_host":"198.51.100.10","domain":"","bind_ip":"198.51.100.10","cert_path":"%s","key_path":"%s","doh_port":"443","dot_port":"853","dot_enabled":"no","applied_fingerprint":"fp1"}\n' \
+        "$P3/etc/tls/ip/old/fullchain.pem" "$P3/etc/tls/ip/old/privkey.pem" > "$GODNS_CONFIG"
+    _webui_host_has_ip() { return 0; }
+    _webui_foreign_port_owner() { return 1; }
+    _f3_ipc_log="$P3/f3_ipcert.log"; : > "$_f3_ipc_log"
+    ipcert_issue() {
+        printf '%s\n' "$*" >> "$_f3_ipc_log"
+        local _want=""
+        while [ $# -gt 0 ]; do
+            if [ "$1" = "--ip" ]; then _want="${2:-}"; shift 2; continue; fi
+            shift
+        done
+        mkdir -p "$P3/etc/tls/ip/current"
+        printf 'stub-cert-%s\n' "$_want" > "$P3/etc/tls/ip/current/fullchain.pem"
+        printf 'stub-key-%s\n' "$_want" > "$P3/etc/tls/ip/current/privkey.pem"
+        printf '{"ip":"%s"}\n' "$_want" > "$P3/etc/tls/ip/meta.json"
+        return 0
+    }
+    ipcert_ensure_self() { return 0; }
+    webui_apply() { return 0; }
+    webui_sync_after_reconfigure() { return 0; }
+    webui_set_bind "198.51.100.20" "none" "" "443" >/dev/null 2>&1 || exit 41
+    [ "$(config_get bind_ip "")" = "198.51.100.20" ] && [ "$(config_get cert_host "")" = "198.51.100.20" ] || exit 42
+    grep -q -- '--ip 198.51.100.20' "$_f3_ipc_log" || exit 45
+    [ "$(config_get cert_path "")" = "$P3/etc/tls/ip/current/fullchain.pem" ] || exit 46
+    # Rollback check: switching to .30 fails webui_apply -> cert_host & cert_path restore cleanly
+    mkdir -p "$P3/etc/tls/self"
+    printf 'self-cert\n' > "$P3/etc/tls/self/fullchain.pem"
+    printf 'self-key\n' > "$P3/etc/tls/self/privkey.pem"
+    ipcert_issue() {
+        printf '%s\n' "$*" >> "$_f3_ipc_log"
+        # Simulate ACME failure leaving meta.json on .20 -> falls back to tls/self before webui_apply fails
+        return 3
+    }
+    webui_apply() { return 1; }
+    if webui_set_bind "198.51.100.30" "none" "" "443" >/dev/null 2>&1; then exit 43; fi
+    [ "$(config_get cert_host "")" = "198.51.100.20" ] || exit 44
+    [ "$(config_get cert_path "")" = "$P3/etc/tls/ip/current/fullchain.pem" ] || exit 47
+); then
+    ok "Critic #3, #4a, Wave 3 #4, Wave 4 #3 & v1.3.1 [F1]/[F3]: K-3 port avoidance, ipcert sync/rollback, defer-apply, and version sync passed"
+else
+    bad "Critic #3 & #4a: bash cert_mode/pre-deploy regression failed (rc=$?)"
+fi
+
+if command -v node >/dev/null 2>&1; then
+    if node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const mStr = src.match(/var STR = (\{[\s\S]*?\n  \});/);
+const mMsg = src.match(/function msg\(key\) \{[\s\S]*?\n  \}/);
+if (!mStr || !mMsg) { console.error("STR/msg not found"); process.exit(1); }
+const fn = new Function("lang", mStr[0] + "; var state = { lang }; " + mMsg[0] + "; return msg(\"s2_dns_wrong_bind\", \"45.88.183.244\", \"83.141.80.142\");");
+for (const l of ["ru", "en"]) {
+  const rendered = fn(l);
+  if (/\{[0-9]+\}/.test(rendered)) { console.error("unreplaced placeholder in", l, rendered); process.exit(2); }
+  const count = rendered.split("83.141.80.142").length - 1;
+  if (count < 2) { console.error("expected 2 occurrences of IP2 in", l, rendered); process.exit(3); }
+}
+' "$REPO/godns-web/static/setup/setup.js"; then
+        ok "v1.3.1 [F4]: setup.js msg() globally replaces repeated {1} placeholders in RU & EN"
+    else
+        bad "v1.3.1 [F4]: setup.js msg() leaked literal placeholder in s2_dns_wrong_bind"
+    fi
+fi
 
 echo ""
 if [ "$fail" -eq 0 ]; then

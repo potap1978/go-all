@@ -543,6 +543,15 @@ dnsdist 2.x структурированный: `backend.name`, `dns.question.na
 обязан: показывать оценку объёма ДО включения, иметь выключатель рядом с
 включателем и сам гаснуть по транзитному таймеру `systemd-run --on-active`.
 
+**В `dnsdist -c` никогда не передавать полный `dnsdist.conf` со списками фильтрации.**
+При `-C /etc/dnsdist/dnsdist.conf` консольный клиент заново исполняет весь Lua и
+грузит сотни тысяч правил из `/var/lib/godns/filters/*.txt` (~185 МБ ОЗУ и
+1,4–5 с на каждый опрос, перезагрузку сертификатов или таймер). `dnsdist_console`
+и `st_dnsdist_console` вырезают во временный файл `0600` только `controlSocket()`
+и `setKey()`, а `ExecReload` и таймер `setVerbose(false)` используют минимальный
+`/etc/dnsdist/dnsdist-console.conf` (`0640 root:_dnsdist`, синхронизируется без
+перезапуска через `engine_sync_aux`).
+
 **Ловушку EXIT в живом экране не подменять.** На ней висит
 `cleanup_temp_files` из `godns.sh`; `trap … EXIT` внутри функции её затрёт,
 а `trap - EXIT` не вернёт. Ctrl-C ловится своим `trap … INT`, который

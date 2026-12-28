@@ -61,6 +61,16 @@ GODNS_UPDATE_SHOWN="no"
 # перезагрузки.
 _upd_marker_file() { printf '%s' "${GODNS_ETC}/.pre-update-backup"; }
 
+# ── Хранилище ключа GitHub, ветки и статуса самообновления ──────────────
+GODNS_GITHUB_ENV="${GODNS_GITHUB_ENV:-${GODNS_ETC}/github.env}"
+GODNS_GOINSTALLER_ENV="${GODNS_GOINSTALLER_ENV:-/etc/goinstaller/github.env}"
+GODNS_GOINSTALLER_TOK="${GODNS_GOINSTALLER_TOK:-/opt/goinstaller/.gh_token}"
+GODNS_UPDATE_STATUS_FILE="${GODNS_UPDATE_STATUS_FILE:-/run/godns-self-update.json}"
+GODNS_BOT_UPDATED_FILE="${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}"
+GODNS_API_BASE="${GODNS_API_BASE:-https://api.github.com}"
+GODNS_RAW_BASE="${GODNS_RAW_BASE:-https://raw.githubusercontent.com}"
+GODNS_SUBDIR="${GODNS_REPO_DIR:-godns/dev}"
+
 # ═══════════════════════════════════════════════════════════════════════
 # ЧТО ЗНАЧИТ «УЖЕ УСТАНОВЛЕНО»
 # ═══════════════════════════════════════════════════════════════════════
@@ -161,12 +171,16 @@ GODNS_KEPT_DOH_PATH=""
 GODNS_KEPT_DOH_PORT=""
 GODNS_KEPT_DOT_PORT=""
 GODNS_KEPT_DOMAIN=""
+GODNS_KEPT_BIND_IP=""
+GODNS_KEPT_BIND_IP6=""
 
 godns_preserve_existing() {
     GODNS_KEPT_DOH_PATH=$(config_get doh_path "") || GODNS_KEPT_DOH_PATH=""
     GODNS_KEPT_DOH_PORT=$(config_get doh_port "") || GODNS_KEPT_DOH_PORT=""
     GODNS_KEPT_DOT_PORT=$(config_get dot_port "") || GODNS_KEPT_DOT_PORT=""
     GODNS_KEPT_DOMAIN=$(config_get domain "")     || GODNS_KEPT_DOMAIN=""
+    GODNS_KEPT_BIND_IP=$(config_get bind_ip "")   || GODNS_KEPT_BIND_IP=""
+    GODNS_KEPT_BIND_IP6=$(config_get bind_ip6 "") || GODNS_KEPT_BIND_IP6=""
     return 0
 }
 
@@ -174,7 +188,7 @@ godns_preserve_existing() {
 # файл, и ошибка в ней стоила бы всех клиентов сразу. Восстанавливаем и
 # говорим вслух — молчаливое исправление скрыло бы поломку миграции.
 godns_restore_preserved() {
-    local now fixed=0
+    local now="" fixed=0
     now=$(config_get doh_path "") || now=""
     if [ -n "$GODNS_KEPT_DOH_PATH" ] && [ "$now" != "$GODNS_KEPT_DOH_PATH" ]; then
         config_set doh_path "$GODNS_KEPT_DOH_PATH" || true
@@ -193,6 +207,16 @@ godns_restore_preserved() {
     now=$(config_get domain "") || now=""
     if [ -n "$GODNS_KEPT_DOMAIN" ] && [ "$now" != "$GODNS_KEPT_DOMAIN" ]; then
         config_set domain "$GODNS_KEPT_DOMAIN" || true
+        fixed=1
+    fi
+    now=$(config_get bind_ip "") || now=""
+    if [ -n "$GODNS_KEPT_BIND_IP" ] && [ "$now" != "$GODNS_KEPT_BIND_IP" ]; then
+        config_set bind_ip "$GODNS_KEPT_BIND_IP" || true
+        fixed=1
+    fi
+    now=$(config_get bind_ip6 "") || now=""
+    if [ -n "$GODNS_KEPT_BIND_IP6" ] && [ "$now" != "$GODNS_KEPT_BIND_IP6" ]; then
+        config_set bind_ip6 "$GODNS_KEPT_BIND_IP6" || true
         fixed=1
     fi
     if [ "$fixed" -eq 1 ]; then
@@ -241,6 +265,38 @@ godns_migrate_step_0() {
     return 0
 }
 
+# Step 1 -> 2 (v1.1.0): safe defaults for DNS filter lists and per-user resolvers.
+godns_migrate_step_1() {
+    local usha=""
+    if [ -z "$(config_get filters_enabled "")" ]; then
+        config_set filters_enabled "no" || return 1
+    fi
+    if [ -z "$(config_get filters_action "")" ]; then
+        config_set filters_action "nxdomain" || return 1
+    fi
+    if [ -z "$(config_get filters_schedule "")" ]; then
+        config_set filters_schedule "off" || return 1
+    fi
+    if declare -F users_ensure_init >/dev/null 2>&1; then
+        users_ensure_init >/dev/null 2>&1 || true
+        if [ -z "$(config_get users_sha256 "")" ] && declare -F users_sha256 >/dev/null 2>&1; then
+            usha=$(users_sha256 2>/dev/null) || usha=""
+            if [ -n "$usha" ]; then
+                config_set users_sha256 "$usha" || true
+            fi
+        fi
+    fi
+    if declare -F filters_ensure_init >/dev/null 2>&1; then
+        if [ -n "${GODNS_FILTERS_VAR:-}" ] || [ -w "/var/lib" ] 2>/dev/null; then
+            filters_ensure_init >/dev/null 2>&1 || true
+            if [ -z "$(config_get filters_sha256 "")" ] && declare -F filters_compile >/dev/null 2>&1; then
+                filters_compile >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    return 0
+}
+
 # Крутим ступенями до текущей схемы. Ступень n переводит n → n+1.
 godns_config_migrate() {
     local have want="${GODNS_SCHEMA:-1}" step
@@ -281,17 +337,48 @@ godns_config_migrate() {
 # текущей модели надо на КАЖДОМ обновлении; гейт по версии — только для
 # правок, осмысленных ровно для одной старой версии.
 godns_migrate_normalize() {
+    local st_dir="${GODNS_STATS_DIR:-/var/lib/godns}"
+    local st_tmpf="${GODNS_STATS_TMPFILES:-/etc/tmpfiles.d/godns-stats.conf}"
+    local wunit="${GODNS_WEBUI_UNIT_DIR:-/etc/systemd/system}/${GODNS_WEBUI_UNIT:-godns-web}.service"
+    local wpw="${GODNS_WEB_PASSWORD_FILE:-${GODNS_ETC:-/etc/godns}/webui/password.json}"
+    local fp=""
+    # Ensure /var/lib/godns keeps 0751 traversal so _dnsdist can read filters/*.txt
+    # across upgrades and reboots (legacy v1.0.1 tmpfiles wrote 0750).
+    if [ -d "$st_dir" ] && [ -w "$st_dir" ] 2>/dev/null; then
+        chmod 0751 "$st_dir" 2>/dev/null || true
+    fi
+    if [ -f "$st_tmpf" ] && [ -w "$st_tmpf" ] 2>/dev/null; then
+        if grep -q ' 0750 root root ' "$st_tmpf" 2>/dev/null; then
+            python3 -c '
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read().replace(" 0750 root root ", " 0751 root root ")
+open(p, "w", encoding="utf-8").write(txt)
+' "$st_tmpf" 2>/dev/null || true
+            chmod 0644 "$st_tmpf" 2>/dev/null || true
+        fi
+    fi
+    # Pre-v1.1.0 WebUI upgrades may have an active godns-web unit with no
+    # password.json yet; flag pending and issue initial password when ready.
+    if [ -f "$wunit" ] && [ ! -s "$wpw" ]; then
+        config_set webui_password_pending "yes" || true
+        if declare -F webui_issue_pending_password >/dev/null 2>&1; then
+            webui_issue_pending_password || true
+        fi
+    fi
     # Отпечаток применённого хешируется по фиксированному набору полей.
     # Стоит набору поменяться в новой версии — и панель у всех, кто
     # обновился, показывает «есть непринятые изменения», хотя никто ничего
-    # не менял. Пере-штампуем, но ТОЛЬКО если служба реально работает:
-    # иначе мы бы «подтвердили» конфигурацию, которая ни разу не
-    # применялась, и спрятали бы настоящее расхождение.
+    # не менял. Обновляем только applied_fingerprint (не godns_version — её
+    # штампует финал godns_update_finish после reapply и проверки службы).
     if declare -F engine_is_running >/dev/null 2>&1 \
-       && declare -F godns_mark_applied >/dev/null 2>&1; then
+       && declare -F godns_config_fingerprint >/dev/null 2>&1; then
         if engine_is_running && godns_config_drifted; then
-            godns_mark_applied || true
-            log_dim "$(t upd_fingerprint_refreshed)"
+            fp=$(godns_config_fingerprint) || fp=""
+            if [ -n "$fp" ]; then
+                config_set applied_fingerprint "$fp" || true
+                log_dim "$(t upd_fingerprint_refreshed)"
+            fi
         fi
     fi
     return 0
@@ -333,8 +420,7 @@ godns_update_prepare() {
         return 1
     fi
 
-    mkdir -p "$GODNS_ETC" 2>/dev/null || true
-    chmod 0700 "$GODNS_ETC" 2>/dev/null || true
+    _upd_ensure_etc_dir "$GODNS_ETC" || true
     printf '%s\n' "$arc" > "$(_upd_marker_file)" 2>/dev/null || true
     chmod 0600 "$(_upd_marker_file)" 2>/dev/null || true
 
@@ -368,8 +454,11 @@ godns_update_reapply() {
     # должно рвать соединения клиентов (урок «ничего не изменилось — не
     # повод применять»). Сравниваются строки Lua, без заголовка с датой.
     if declare -F engine_config_is_current >/dev/null 2>&1 && engine_config_is_current; then
-        if declare -F godns_mark_applied >/dev/null 2>&1; then
-            godns_mark_applied || true
+        if declare -F engine_sync_aux >/dev/null 2>&1; then
+            engine_sync_aux || true
+        fi
+        if declare -F godns_config_fingerprint >/dev/null 2>&1; then
+            config_set applied_fingerprint "$(godns_config_fingerprint)" || true
         fi
         log_dim "$(t upd_reapply_same)"
         return 0
@@ -377,8 +466,8 @@ godns_update_reapply() {
     GODNS_REAPPLY_DONE="yes"
     log_info "$(t upd_reapply)"
     if engine_apply; then
-        if declare -F godns_mark_applied >/dev/null 2>&1; then
-            godns_mark_applied || true
+        if declare -F godns_config_fingerprint >/dev/null 2>&1; then
+            config_set applied_fingerprint "$(godns_config_fingerprint)" || true
         fi
         log_success "$(t upd_reapply_ok)"
         return 0
@@ -401,8 +490,33 @@ godns_update_finish() {
     # чистая установка той же версии выходила из миграции, не поставив
     # маркер, и человек при каждом заходе видел «Миграция состояния…»,
     # вопрос «продолжить обновление?» и лишний архив на диске.
+    # Единственное исключение для `same`: если служба работает, оператор
+    # НЕ вносил непринятых правок (! godns_config_drifted), но шаблон
+    # движка в дистрибутиве обновился (! engine_config_is_current) —
+    # перерисовываем dnsdist.conf новым шаблоном без лишней копии.
     case "$state" in
-        fresh|same) return 0 ;;
+        fresh) return 0 ;;
+        same)
+            if declare -F engine_is_running >/dev/null 2>&1 \
+               && declare -F engine_config_is_current >/dev/null 2>&1 \
+               && declare -F godns_config_drifted >/dev/null 2>&1 \
+               && [ -n "$(config_get applied_fingerprint "")" ] \
+               && engine_is_running \
+               && ! godns_config_drifted \
+               && ! engine_config_is_current; then
+                GODNS_UPDATE_SHOWN="yes"
+                godns_update_reapply
+            elif declare -F engine_is_installed >/dev/null 2>&1 \
+               && declare -F engine_config_is_current >/dev/null 2>&1 \
+               && [ -n "$(config_get applied_fingerprint "")" ] \
+               && engine_is_installed \
+               && engine_config_is_current; then
+                if declare -F engine_sync_aux >/dev/null 2>&1; then
+                    engine_sync_aux || true
+                fi
+            fi
+            return 0
+            ;;
     esac
 
     old=$(godns_installed_version) || old="0.0.0"
@@ -444,23 +558,18 @@ godns_update_finish() {
     # переменные ДО первой записи.
     godns_preserve_existing
 
+    # Run normalize before config_migrate so /var/lib/godns permissions (0751)
+    # and pre-v1.1.0 WebUI password flags are set before schema steps run.
+    godns_migrate_normalize
+
     if ! godns_config_migrate; then
         log_error "$(t upd_migrate_failed)"
         log_warning "$(tf upd_migrate_hint "$arc")"
         return 1
     fi
-    godns_migrate_normalize
     godns_restore_preserved
 
-    config_set godns_version "$new" || true
-    config_set previous_version "$old" || true
-
     godns_update_reapply
-
-    godns_update_report "$old" "$new"
-    if [ "$state" = "upgrade" ]; then
-        godns_update_changelog
-    fi
 
     # Обновилось ≠ работает. Молчать об упавшей службе нельзя: оператор
     # уйдёт в уверенности, что всё поднялось, а клиенты уже отвалились.
@@ -486,10 +595,21 @@ godns_update_finish() {
                 log_success "$(t upd_service_down_fixed)"
             else
                 log_error "$(t upd_service_down)"
-                godns_rollback_offer "$arc"
+                if [ "${GODNS_SELF_UPDATE:-0}" != "1" ]; then
+                    godns_rollback_offer "$arc"
+                fi
                 return 1
             fi
         fi
+    fi
+
+    # Stamp new version only after migration, reapply, and liveness check pass.
+    config_set godns_version "$new" || true
+    config_set previous_version "$old" || true
+
+    godns_update_report "$old" "$new"
+    if [ "$state" = "upgrade" ]; then
+        godns_update_changelog
     fi
 
     # Маркер снимаем: он выполнил роль (провёл откат, если бы служба не
@@ -525,25 +645,36 @@ _upd_recorded_backup() {
 # Показываем именно то, из-за чего человек волнуется: путь и порты целы.
 godns_update_report() {
     local old="${1:-?}" new="${2:-?}"
-    local dom path doh dot
+    local dom path path_disp doh dot free_443_ip=""
 
     dom=$(config_get domain "")   || dom=""
+    if [ -z "$dom" ]; then
+        dom=$(config_get cert_host "") || dom=""
+    fi
     path=$(config_get doh_path "") || path=""
     doh=$(config_get doh_port "") || doh=""
     dot=$(config_get dot_port "") || dot=""
+    while [ "${path#/}" != "$path" ]; do path="${path#/}"; done
+    if [ -n "$path" ]; then path_disp="/${path}"; else path_disp="—"; fi
 
     echo ""
     echo -e "  ${GREEN}${BOLD}$(tf upd_done "$old" "$new")${NC}"
     print_rule
-    kv_row "$(t upd_kept_domain)" "${WHITE}${dom:-—}${NC}"                      15
-    kv_row "$(t upd_kept_ports)"  "${WHITE}DoH ${doh:-—} · DoT ${dot:-—}${NC}"   15
-    kv_row "$(t upd_kept_path)"   "${WHITE}/${path:-—}${NC}"                     15
+    kv_row "$(t upd_kept_domain)" "${WHITE}${dom:-—}${NC}"                      17
+    kv_row "$(t upd_kept_ports)"  "${WHITE}DoH ${doh:-—} · DoT ${dot:-—}${NC}"   17
+    kv_row "$(t upd_kept_path)"   "${WHITE}${path_disp}${NC}"                    17
     if declare -F godns_doh_url >/dev/null 2>&1; then
         local url; url=$(godns_doh_url) || url=""
-        if [ -n "$url" ]; then kv_row "$(t upd_kept_url)" "${WHITE}${url}${NC}" 15; fi
+        if [ -n "$url" ]; then kv_row "$(t upd_kept_url)" "${WHITE}${url}${NC}" 17; fi
     fi
     print_rule
     echo -e "  ${DIM}$(t upd_clients_note)${NC}"
+    if declare -F godns_multi_ip_free_443 >/dev/null 2>&1; then
+        free_443_ip=$(godns_multi_ip_free_443 2>/dev/null) || free_443_ip=""
+    fi
+    if [ -n "$free_443_ip" ]; then
+        echo -e "  ${CYAN}★ $(tf multi_ip_443_tip "$free_443_ip")${NC}"
+    fi
     echo ""
     return 0
 }
@@ -563,6 +694,34 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.3.1"; then
+        echo -e "  ${DIM}1.3.1${NC}"
+        echo -e "    • $(t upd_ch_131_multiip)"
+        echo -e "    • $(t upd_ch_131_neighbours)"
+        echo -e "    • $(t upd_ch_131_goinstaller)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.0"; then
+        echo -e "  ${DIM}1.3.0${NC}"
+        echo -e "    • $(t upd_ch_130_quicksetup)"
+        echo -e "    • $(t upd_ch_130_ipcert)"
+        echo -e "    • $(t upd_ch_130_selfupdate)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.2.0"; then
+        echo -e "  ${DIM}1.2.0${NC}"
+        echo -e "    • $(t upd_ch_120_engine)"
+        echo -e "    • $(t upd_ch_120_webui)"
+        echo -e "    • $(t upd_ch_120_bot)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.1.0"; then
+        echo -e "  ${DIM}1.1.0${NC}"
+        echo -e "    • $(t upd_ch_110_bindip)"
+        echo -e "    • $(t upd_ch_110_filters)"
+        echo -e "    • $(t upd_ch_110_users)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.0.1"; then
         echo -e "  ${DIM}1.0.1${NC}"
         echo -e "    • $(t upd_ch_101_ratelimit)"
@@ -623,4 +782,1040 @@ godns_rollback_offer() {
     fi
     log_error "$(t upd_rollback_failed)"
     return 1
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# ХРАНИЛИЩЕ КЛЮЧА GITHUB И ВЕТКИ ОБНОВЛЕНИЙ (bash 3.2 compatible)
+# ═══════════════════════════════════════════════════════════════════════
+_upd_clean_token() {
+    local raw="${1:-}" s=""
+    s=$(printf '%s' "$raw" | tr -d '\r')
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    case "$s" in
+        \"*\") s="${s#\"}"; s="${s%\"}" ;;
+        \'*\') s="${s#\'}"; s="${s%\'}" ;;
+        *)     s="${s%%#*}" ;;
+    esac
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    [ -n "$s" ] || return 1
+    [ "${#s}" -le 256 ] || return 1
+    case "$s" in
+        *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+    esac
+    printf '%s' "$s"
+    return 0
+}
+
+# Never `source` credentials or marker files — parse line by line.
+_upd_read_env_key() {
+    local file="${1:-}" want="${2:-}" line="" k="" v="" cleaned=""
+    [ -r "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=$(printf '%s' "$line" | tr -d '\r')
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in ''|'#'*) continue ;; esac
+        case "$line" in export\ *) line="${line#export }" ; line="${line#"${line%%[![:space:]]*}"}" ;; esac
+        if [ -n "$want" ]; then
+            case "$line" in
+                "${want}"=*)
+                    v="${line#*=}"
+                    if cleaned=$(_upd_clean_token "$v"); then
+                        printf '%s' "$cleaned"
+                        return 0
+                    fi
+                    ;;
+            esac
+        else
+            case "$line" in
+                *=*)
+                    k="${line%%=*}"
+                    v="${line#*=}"
+                    case "$k" in
+                        GH_TOKEN|GITHUB_TOKEN|GOINST_TOKEN|GITHUB_PAT|GOTELEGRAM_PAT)
+                            if cleaned=$(_upd_clean_token "$v"); then
+                                printf '%s' "$cleaned"
+                                return 0
+                            fi
+                            ;;
+                    esac
+                    ;;
+                *)
+                    if cleaned=$(_upd_clean_token "$line"); then
+                        printf '%s' "$cleaned"
+                        return 0
+                    fi
+                    ;;
+            esac
+        fi
+    done < "$file"
+    return 1
+}
+
+_upd_install_source_get() {
+    local key="${1:-}" f="${GODNS_DIR}/.install-source"
+    [ -n "$key" ] && [ -r "$f" ] || return 1
+    _upd_read_env_key "$f" "$key"
+}
+
+_upd_env_token() {
+    local cand="" tok=""
+    for cand in "${GH_TOKEN:-}" "${GOINST_TOKEN:-}" "${GITHUB_PAT:-}" "${GOTELEGRAM_PAT:-}"; do
+        if [ -n "$cand" ] && tok=$(_upd_clean_token "$cand"); then
+            printf '%s' "$tok"
+            return 0
+        fi
+    done
+    return 1
+}
+
+godns_gh_token_source() {
+    local tok="" gf="${GODNS_GITHUB_ENV:-${GODNS_ETC}/github.env}"
+    local gi_real="${GODNS_GOINSTALLER_TOKEN_FILE:-/opt/go-installer/token}"
+    local gi_env="${GODNS_GOINSTALLER_ENV:-/etc/goinstaller/github.env}"
+    local gi_tok="${GODNS_GOINSTALLER_TOK:-/opt/goinstaller/.gh_token}"
+    if tok=$(_upd_env_token); then
+        printf 'env'; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gf" ""); then
+        printf 'github.env'; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gi_real" "") || tok=$(_upd_read_env_key "$gi_env" "") || tok=$(_upd_read_env_key "$gi_tok" ""); then
+        printf 'goinstaller'; return 0
+    fi
+    printf 'none'
+    return 0
+}
+
+godns_gh_token_read() {
+    local tok="" gf="${GODNS_GITHUB_ENV:-${GODNS_ETC}/github.env}"
+    local gi_real="${GODNS_GOINSTALLER_TOKEN_FILE:-/opt/go-installer/token}"
+    local gi_env="${GODNS_GOINSTALLER_ENV:-/etc/goinstaller/github.env}"
+    local gi_tok="${GODNS_GOINSTALLER_TOK:-/opt/goinstaller/.gh_token}"
+    if tok=$(_upd_env_token); then
+        printf '%s' "$tok"; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gf" ""); then
+        printf '%s' "$tok"; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gi_real" ""); then
+        printf '%s' "$tok"; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gi_env" ""); then
+        printf '%s' "$tok"; return 0
+    fi
+    if tok=$(_upd_read_env_key "$gi_tok" ""); then
+        printf '%s' "$tok"; return 0
+    fi
+    return 1
+}
+
+# Ensure $GODNS_ETC exists without ever downgrading 0750 root:ssl-cert
+# (required so _dnsdist can traverse $GODNS_ETC/tls/ip/current/privkey.pem).
+_upd_ensure_etc_dir() {
+    local dir="${1:-$GODNS_ETC}" mode=""
+    if [ ! -d "$dir" ]; then
+        mkdir -p "$dir" 2>/dev/null || return 1
+        chmod 0700 "$dir" 2>/dev/null || true
+        return 0
+    fi
+    if [ -d "${dir}/tls/ip" ]; then
+        return 0
+    fi
+    mode=$(stat -c '%a' "$dir" 2>/dev/null || stat -f '%Lp' "$dir" 2>/dev/null || printf '')
+    case "$mode" in
+        *50|*51|*70|*71|*55|*75) return 0 ;;
+    esac
+    chmod 0700 "$dir" 2>/dev/null || true
+    return 0
+}
+
+godns_gh_token_save() {
+    local raw="${1:-}" tok="" gf="${GODNS_GITHUB_ENV:-${GODNS_ETC}/github.env}" dir="" tmp=""
+    tok=$(_upd_clean_token "$raw") || return 1
+    dir=$(dirname "$gf")
+    _upd_ensure_etc_dir "$dir" || return 1
+    tmp=$(mktemp "${dir}/.github.env.XXXXXX" 2>/dev/null) || return 1
+    (
+        umask 077
+        printf 'GH_TOKEN=%s\n' "$tok" > "$tmp"
+    ) || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    chmod 0600 "$tmp" 2>/dev/null || true
+    chown root:root "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$gf" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    return 0
+}
+
+godns_gh_token_clear() {
+    local gf="${GODNS_GITHUB_ENV:-${GODNS_ETC}/github.env}"
+    rm -f "$gf" 2>/dev/null || true
+    return 0
+}
+
+godns_gh_token_masked() {
+    local tok="${1:-}" n=0 head4="" tail4=""
+    if [ -z "$tok" ]; then
+        tok=$(godns_gh_token_read) || return 1
+    fi
+    n="${#tok}"
+    if [ "$n" -ge 10 ]; then
+        head4="${tok:0:4}"
+        tail4="${tok:$((n - 4)):4}"
+        printf '%s…%s' "$head4" "$tail4"
+    else
+        printf '****'
+    fi
+    return 0
+}
+
+godns_update_repo_get() {
+    local r=""
+    r=$(_upd_install_source_get "repo" 2>/dev/null) || r=""
+    case "$r" in
+        [A-Za-z0-9._-]*/[A-Za-z0-9._-]*) printf '%s' "$r"; return 0 ;;
+    esac
+    printf '%s/%s' "${GODNS_REPO_OWNER:-potap1978}" "${GODNS_REPO_NAME:-go-all}"
+    return 0
+}
+
+godns_update_branch_get() {
+    local b="${GODNS_REF:-}"
+    if [ -z "$b" ]; then
+        b=$(_upd_install_source_get "branch" 2>/dev/null) || b=""
+    fi
+    case "$b" in
+        main|dev) printf '%s' "$b"; return 0 ;;
+    esac
+    printf 'main'
+    return 0
+}
+
+godns_update_branch_set() {
+    local b="${1:-}" repo="" f="${GODNS_DIR}/.install-source" dir="" tmp=""
+    case "$b" in
+        main|dev) ;;
+        *) return 1 ;;
+    esac
+    repo=$(godns_update_repo_get) || repo="potap1978/go-all"
+    dir=$(dirname "$f")
+    mkdir -p "$dir" 2>/dev/null || return 1
+    chmod 0700 "$dir" 2>/dev/null || true
+    tmp=$(mktemp "${dir}/.install-source.XXXXXX" 2>/dev/null) || return 1
+    (
+        umask 077
+        printf 'repo=%s\nbranch=%s\n' "$repo" "$b" > "$tmp"
+    ) || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    chmod 0600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$f" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# ПРОВЕРКА ОБНОВЛЕНИЙ И САМООБНОВЛЕНИЕ В 1 КЛИК
+# ═══════════════════════════════════════════════════════════════════════
+# Fetch URL with 0600 temp curl config (GH_TOKEN never enters /proc/*/cmdline).
+# Echoes HTTP status code (or 000 on transport failure); returns curl rc.
+_upd_curl_fetch() {
+    local url="${1:-}" out="${2:-}" accept="${3:-}" max_t="${4:-25}"
+    local tok="" cfg="" code="" rc=0
+    tok=$(godns_gh_token_read 2>/dev/null) || tok=""
+    cfg=$(godns_mktemp) || { printf '000'; return 1; }
+    (
+        umask 077
+        {
+            printf 'silent\n'
+            printf 'show-error\n'
+            printf 'location\n'
+            printf 'max-redirs = 5\n'
+            printf 'connect-timeout = 10\n'
+            printf 'max-time = %s\n' "$max_t"
+            printf 'user-agent = "goDNS-Pro/%s"\n' "${GODNS_VERSION:-1.3.0}"
+            if [ -n "$accept" ]; then
+                printf 'header = "Accept: %s"\n' "$accept"
+            fi
+            if [ -n "$tok" ]; then
+                printf 'header = "Authorization: Bearer %s"\n' "$tok"
+            fi
+        } > "$cfg"
+    )
+    chmod 0600 "$cfg" 2>/dev/null || true
+    code=$(curl -q --config "$cfg" -w '%{http_code}' -o "$out" "$url" 2>/dev/null) || rc=$?
+    rm -f "$cfg" 2>/dev/null || true
+    code="${code%%$'\n'*}"
+    case "$code" in [0-9][0-9][0-9]) ;; *) code="000" ;; esac
+    printf '%s' "$code"
+    return "$rc"
+}
+
+_upd_log_branch_not_found() {
+    local repo="${1:-}" br="${2:-}" lang="${3:-ru}"
+    if [ "$lang" = "en" ]; then
+        log_warning "Branch '${br}' was not found in ${repo} — switch branch in GitHub settings."
+    else
+        log_warning "Ветка «${br}» не найдена в ${repo} — переключите ветку в настройках GitHub."
+    fi
+}
+
+godns_update_check() {
+    local as_json="no" branch="" repo="" cur="" inst="" tok="" tok_src="" tok_mask="" has_tok="no"
+    local tmp="" commit_f="" common_f="" readme_f="" code="" rc=0 reason=""
+    local sha="" c_code="" r_code="" local_sha="" lang="ru" out_py=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json)   as_json="yes"; shift ;;
+            --branch) branch="${2:-}"; shift 2 ;;
+            *)        shift ;;
+        esac
+    done
+    if [ -n "$branch" ]; then
+        case "$branch" in
+            main|dev) ;;
+            *)
+                if [ "$as_json" = "yes" ]; then
+                    printf '{"ok":false,"reason":"bad_branch","message":"invalid branch"}\n'
+                else
+                    log_error "Invalid branch: $branch"
+                fi
+                return 1
+                ;;
+        esac
+    else
+        branch=$(godns_update_branch_get)
+    fi
+    repo=$(godns_update_repo_get)
+    cur="${GODNS_VERSION:-0.0.0}"
+    if godns_state_present; then
+        inst=$(godns_installed_version) || inst="$cur"
+    else
+        inst="$cur"
+    fi
+    tok_src=$(godns_gh_token_source)
+    if tok=$(godns_gh_token_read 2>/dev/null); then
+        has_tok="yes"
+        tok_mask=$(godns_gh_token_masked "$tok" 2>/dev/null) || tok_mask="****"
+    fi
+    local_sha=$(_upd_install_source_get "sha" 2>/dev/null) || local_sha=""
+    if declare -F detect_language >/dev/null 2>&1; then
+        lang=$(detect_language 2>/dev/null) || lang="ru"
+    fi
+
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/godns-uchk.XXXXXX" 2>/dev/null) || return 1
+    chmod 0700 "$tmp" 2>/dev/null || true
+    commit_f="${tmp}/commit.json"
+    common_f="${tmp}/common.sh"
+    readme_f="${tmp}/README.md"
+
+    code=$(_upd_curl_fetch "${GODNS_API_BASE}/repos/${repo}/commits/${branch}" "$commit_f" "application/vnd.github+json" 25) || rc=$?
+    if [ "$code" != "200" ]; then
+        if [ "$code" = "000" ] || [ "$rc" -ne 0 ] && [ "$code" = "000" ]; then
+            reason="network"
+        elif [ "$code" = "401" ]; then
+            reason="token_invalid"
+        elif [ "$code" = "429" ]; then
+            reason="rate_limit"
+        elif [ "$code" = "403" ]; then
+            if grep -qi 'rate limit' "$commit_f" 2>/dev/null; then
+                reason="rate_limit"
+            elif [ "$has_tok" = "yes" ]; then
+                reason="token_invalid"
+            else
+                reason="token_needed"
+            fi
+        elif [ "$code" = "404" ]; then
+            if grep -qiE 'no commit found for|branch not found' "$commit_f" 2>/dev/null; then
+                reason="branch_not_found"
+            elif [ "$has_tok" = "yes" ]; then
+                reason="token_invalid"
+            else
+                reason="token_needed"
+            fi
+        elif [ "$code" = "422" ] && grep -qiE 'no commit found for|branch not found' "$commit_f" 2>/dev/null; then
+            reason="branch_not_found"
+        else
+            reason="network"
+        fi
+        if [ "$as_json" = "yes" ]; then
+            python3 - "$repo" "$branch" "$cur" "$inst" "$reason" "$code" "$has_tok" "$tok_src" "$tok_mask" <<'PY'
+import json, sys
+repo, br, cur, inst, reason, code, has_tok, tok_src, tok_mask = sys.argv[1:10]
+print(json.dumps({
+    "ok": False, "repo": repo, "branch": br, "current": cur, "installed": inst,
+    "reason": reason, "http_code": int(code) if code.isdigit() else 0,
+    "has_token": has_tok == "yes", "token_source": tok_src, "token_masked": tok_mask,
+}, ensure_ascii=False))
+PY
+        else
+            case "$reason" in
+                token_needed)     log_warning "$(t upd_err_token_needed)" ;;
+                token_invalid)    log_error   "$(t upd_err_token_invalid)" ;;
+                rate_limit)       log_warning "$(t upd_err_rate_limit)" ;;
+                branch_not_found) _upd_log_branch_not_found "$repo" "$branch" "$lang" ;;
+                *)                log_error   "$(t upd_err_network)" ;;
+            esac
+        fi
+        rm -rf "$tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    sha=$(python3 - "$commit_f" <<'PY' 2>/dev/null
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8", errors="replace"))
+    s = str(d.get("sha") or "").strip()
+    if re.fullmatch(r"[0-9a-f]{7,40}", s):
+        sys.stdout.write(s)
+except Exception:
+    pass
+PY
+    ) || sha=""
+    if [ -z "$sha" ]; then
+        if [ "$as_json" = "yes" ]; then
+            printf '{"ok":false,"repo":"%s","branch":"%s","current":"%s","reason":"network"}\n' "$repo" "$branch" "$cur"
+        else
+            log_error "$(t upd_err_network)"
+        fi
+        rm -rf "$tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    c_code=$(_upd_curl_fetch "${GODNS_API_BASE}/repos/${repo}/contents/${GODNS_SUBDIR}/lib/common.sh?ref=${sha}" "$common_f" "application/vnd.github.raw+json" 25) || true
+    if [ "$c_code" != "200" ] || [ ! -s "$common_f" ]; then
+        c_code=$(_upd_curl_fetch "${GODNS_RAW_BASE}/${repo}/${sha}/${GODNS_SUBDIR}/lib/common.sh" "$common_f" "text/plain" 25) || true
+    fi
+    r_code=$(_upd_curl_fetch "${GODNS_API_BASE}/repos/${repo}/contents/${GODNS_SUBDIR}/README.md?ref=${sha}" "$readme_f" "application/vnd.github.raw+json" 15) || true
+    if [ "$r_code" != "200" ] || [ ! -s "$readme_f" ]; then
+        _upd_curl_fetch "${GODNS_RAW_BASE}/${repo}/${sha}/${GODNS_SUBDIR}/README.md" "$readme_f" "text/plain" 15 >/dev/null || true
+    fi
+
+    out_py=$(python3 - "$commit_f" "$common_f" "$readme_f" \
+        "$repo" "$branch" "$cur" "$inst" "$sha" "$local_sha" "$has_tok" "$tok_src" "$tok_mask" "$lang" <<'PY'
+import json, os, re, sys
+
+(commit_f, common_f, readme_f,
+ repo, br, cur, inst, sha, local_sha, has_tok, tok_src, tok_mask, lang) = sys.argv[1:14]
+
+def ver_tuple(v):
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) + (0,) * max(0, 4 - len(nums[:4]))
+
+def read_text(p, cap=262144):
+    try:
+        with open(p, "rb") as fh:
+            return fh.read(cap).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+cjson = {}
+try:
+    cjson = json.loads(read_text(commit_f))
+except Exception:
+    pass
+commit_info = cjson.get("commit") if isinstance(cjson.get("commit"), dict) else {}
+committer = commit_info.get("committer") if isinstance(commit_info.get("committer"), dict) else {}
+commit_date = str(committer.get("date") or "")
+commit_msg = str(commit_info.get("message") or "").splitlines()[0][:120] if commit_info.get("message") else ""
+
+common_txt = read_text(common_f, 32768)
+m_ver = re.search(r'^GODNS_VERSION="([^"]+)"', common_txt, re.M)
+remote = m_ver.group(1).strip() if m_ver else ""
+
+def strip_md(s):
+    s = re.sub(r"\x60([^\x60]*)\x60", r"\1", s or "")
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    return " ".join(s.split())
+
+def parse_whats_new(txt, cur_ver, want_lang):
+    lines = txt.splitlines()
+    # Matches BOTH real repo README.md headings ("## Новое в goDNS Pro 1.3.0" /
+    # "### Что нового (1.3.0)") AND classic K-3 "## Что нового" + "**1.4.0 — ...**" blocks.
+    sec_ver_re = re.compile(
+        r"^#{2,4}\s+.*?(?:Новое в goDNS Pro|What['’]s new in goDNS Pro|Что нового|What['’]s new|История версий|Changelog)"
+        r"(?:.*?\(?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)\)?)?\s*$",
+        re.I,
+    )
+    rel_en = re.compile(r"^\*In English\.\*\s+\*\*v?([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?\*\*\s*$")
+    rel_ru = re.compile(r"^(?:#{3,4}\s+v?|\*\*v?)([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?(?:\*\*)?\s*$")
+    blocks = []
+    cur_blk = None
+    in_release_section = False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("## "):
+            ms = sec_ver_re.match(s)
+            if ms:
+                in_release_section = True
+                ver = ms.group(1) or ""
+                if ver:
+                    cur_blk = {"version": ver, "title": "", "items": [], "lang": "ru"}
+                    blocks.append(cur_blk)
+                else:
+                    cur_blk = None
+                continue
+            in_release_section = False
+            cur_blk = None
+            continue
+        if not in_release_section:
+            ms = sec_ver_re.match(s)
+            if ms:
+                in_release_section = True
+                ver = ms.group(1) or ""
+                if ver:
+                    cur_blk = {"version": ver, "title": "", "items": [], "lang": "ru"}
+                    blocks.append(cur_blk)
+                continue
+            continue
+        me = rel_en.match(s)
+        mr = None if me else rel_ru.match(s)
+        if me or mr:
+            m = me or mr
+            ver = m.group(1)
+            title = strip_md(m.group(2) or "")
+            if cur_blk is not None and cur_blk["version"] == ver and cur_blk["lang"] == ("en" if me else "ru"):
+                if title and not cur_blk["title"]:
+                    cur_blk["title"] = title
+            else:
+                cur_blk = {"version": ver, "title": title, "items": [], "lang": "en" if me else "ru"}
+                blocks.append(cur_blk)
+            continue
+        if s.startswith("### "):
+            ms = sec_ver_re.match(s)
+            if ms and ms.group(1):
+                ver = ms.group(1)
+                if cur_blk is None or cur_blk["version"] != ver:
+                    cur_blk = {"version": ver, "title": "", "items": [], "lang": "ru"}
+                    blocks.append(cur_blk)
+            continue
+        if cur_blk is not None and re.match(r"^[-*]\s+", ln):
+            item = strip_md(re.sub(r"^[-*]\s+", "", ln).strip())
+            if item and len(cur_blk["items"]) < 5:
+                if len(item) > 200:
+                    item = item[:199].rsplit(" ", 1)[0] + "…"
+                cur_blk["items"].append(item)
+    cur_t = ver_tuple(cur_ver)
+    newer = [b for b in blocks if b["items"] and ver_tuple(b["version"]) > cur_t]
+    # Deduplicate same version preferring requested language
+    by_ver = {}
+    for b in newer:
+        v = b["version"]
+        if v not in by_ver or b["lang"] == want_lang[:2]:
+            by_ver[v] = {"version": v, "title": b["title"], "items": b["items"]}
+    return list(by_ver.values())[:5]
+
+readme_txt = read_text(readme_f)
+whats_new = parse_whats_new(readme_txt, cur, lang)
+upd_avail = bool(remote and ver_tuple(remote) > ver_tuple(cur))
+same_ver_new_sha = bool(remote and ver_tuple(remote) == ver_tuple(cur) and local_sha and local_sha != sha)
+
+doc = {
+    "ok": True,
+    "repo": repo,
+    "branch": br,
+    "current": cur,
+    "installed": inst,
+    "remote": remote or cur,
+    "sha": sha,
+    "short_sha": sha[:7],
+    "commit_date": commit_date,
+    "commit_message": commit_msg,
+    "update_available": upd_avail,
+    "same_version_new_sha": same_ver_new_sha,
+    "has_token": has_tok == "yes",
+    "token_source": tok_src,
+    "token_masked": tok_mask,
+    "whats_new": whats_new,
+    "reason": "",
+}
+print(json.dumps(doc, ensure_ascii=False))
+PY
+    ) || out_py=""
+    rm -rf "$tmp" 2>/dev/null || true
+
+    if [ -z "$out_py" ]; then
+        if [ "$as_json" = "yes" ]; then
+            printf '{"ok":false,"repo":"%s","branch":"%s","current":"%s","reason":"network"}\n' "$repo" "$branch" "$cur"
+        else
+            log_error "$(t upd_err_network)"
+        fi
+        return 1
+    fi
+
+    if [ "$as_json" = "yes" ]; then
+        printf '%s\n' "$out_py"
+        return 0
+    fi
+
+    # Human output
+    local rem="" short_s="" avail="no" wn_lines=""
+    rem=$(printf '%s' "$out_py" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("remote",""))' 2>/dev/null) || rem=""
+    short_s=$(printf '%s' "$out_py" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("short_sha",""))' 2>/dev/null) || short_s=""
+    avail=$(printf '%s' "$out_py" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("update_available") else "no")' 2>/dev/null) || avail="no"
+    if [ "$avail" = "yes" ]; then
+        log_success "$(tf upd_check_available "$cur" "$rem" "$branch" "$short_s")"
+        wn_lines=$(printf '%s' "$out_py" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for b in d.get("whats_new") or []:
+    hdr = b["version"] + (" — " + b["title"] if b.get("title") else "")
+    print("  " + hdr)
+    for it in b.get("items") or []:
+        print("    • " + it)
+' 2>/dev/null) || wn_lines=""
+        if [ -n "$wn_lines" ]; then
+            printf '%s\n' "$wn_lines"
+        fi
+    else
+        log_info "$(tf upd_check_up_to_date "$cur" "$branch")"
+    fi
+    return 0
+}
+
+_upd_mark() {
+    [ "${GODNS_MARKS:-0}" = "1" ] || return 0
+    local code="${1:-}" out="" arg=""
+    out="@GODNS:${code}"
+    shift || true
+    for arg in "$@"; do
+        out="${out}:${arg}"
+    done
+    printf '%s\n' "$out"
+    return 0
+}
+
+_upd_status_write() {
+    local st="${1:-running}" step="${2:-}" pct="${3:-0}" msg="${4:-}" reason="${5:-}"
+    local from_v="${6:-}" to_v="${7:-}" br="${8:-}" sha="${9:-}" started="${10:-}"
+    local sf="${GODNS_UPDATE_STATUS_FILE:-/run/godns-self-update.json}" dir=""
+    dir=$(dirname "$sf")
+    [ -d "$dir" ] && [ -w "$dir" ] || return 0
+    python3 - "$sf" "$st" "$step" "$pct" "$msg" "$reason" "$from_v" "$to_v" "$br" "$sha" "$started" "$$" <<'PY' 2>/dev/null || true
+import json, os, sys, tempfile, time
+sf, st, step, pct, msg, reason, fv, tv, br, sha, started, sh_pid = sys.argv[1:13]
+now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+prev = {}
+try:
+    with open(sf, "r", encoding="utf-8", errors="replace") as fh:
+        raw = json.load(fh)
+        if isinstance(raw, dict):
+            prev = raw
+except Exception:
+    prev = {}
+doc = {}
+for keep in ("unit", "launcher", "started_epoch"):
+    if keep in prev and prev[keep] not in (None, ""):
+        doc[keep] = prev[keep]
+pid_val = int(sh_pid) if sh_pid.isdigit() else os.getpid()
+doc.update({
+    "pid": pid_val,
+    "state": st,
+    "step": step,
+    "percent": int(pct) if pct.isdigit() else 0,
+    "from": fv or prev.get("from") or prev.get("from_version") or "",
+    "from_version": fv or prev.get("from_version") or prev.get("from") or "",
+    "to": tv,
+    "to_version": tv,
+    "branch": br,
+    "sha": sha,
+    "short_sha": sha[:7] if sha else "",
+    "message": msg,
+    "reason": reason,
+    "started_at": started or prev.get("started_at") or now,
+    "updated_at": now,
+    "finished_at": now if st in ("done", "latest", "rolled_back", "error") else "",
+})
+d = os.path.dirname(sf) or "."
+fd, tmp = tempfile.mkstemp(prefix=".godns-upd-", dir=d)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, ensure_ascii=False, indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, sf)
+PY
+    return 0
+}
+
+_upd_validate_tree() {
+    local src="${1:-}" f=""
+    [ -f "${src}/godns.sh" ] && [ -f "${src}/lib/common.sh" ] || return 1
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        bash -n "$f" >/dev/null 2>&1 || return 1
+    done <<EOF
+$(find "$src" -maxdepth 3 -name '*.sh' -type f 2>/dev/null)
+EOF
+    return 0
+}
+
+_upd_rollback_tree() {
+    local inst_dir="${1:-}" prev_dir="${2:-}" bk_arc="${3:-}"
+    if [ -d "$prev_dir" ]; then
+        rm -rf "${inst_dir}.failed" 2>/dev/null || true
+        [ -d "$inst_dir" ] && mv "$inst_dir" "${inst_dir}.failed" 2>/dev/null || true
+        mv "$prev_dir" "$inst_dir" 2>/dev/null || true
+        rm -rf "${inst_dir}.failed" 2>/dev/null || true
+    fi
+    if [ -n "$bk_arc" ] && [ -f "$bk_arc" ] && declare -F godns_backup_restore >/dev/null 2>&1; then
+        godns_backup_restore "$bk_arc" "" yes >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+godns_self_update() {
+    local branch="" assume_yes="no" force="no"
+    local repo="" cur="" remote="" sha="" chk_json="" ok_flag="" avail="" same_sha="" reason=""
+    local inst_dir="${GODNS_INSTALLER_DIR:-/opt/godns-installer}"
+    local prev_dir="${inst_dir}.prev" new_dir="${inst_dir}.new"
+    local bin_link="${GODNS_BIN_LINK:-/usr/local/bin/godns}"
+    local lock_dir="${GODNS_UPDATE_LOCK:-${GODNS_ETC}/.self-update.lock}"
+    local started_at="" tmp="" src="" tar_f="" dl_code="" bk_arc="" was_running="no"
+    local mig_rc=0 fail_reason="" live_ok="yes" marker_f="" bnotify="" lang="ru"
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --branch) branch="${2:-}"; shift 2 ;;
+            --yes|-y) assume_yes="yes"; shift ;;
+            --force)  force="yes"; shift ;;
+            *)        shift ;;
+        esac
+    done
+
+    if [ -n "$branch" ]; then
+        case "$branch" in
+            main|dev) ;;
+            *) log_error "Invalid branch: $branch"; return 1 ;;
+        esac
+    else
+        branch=$(godns_update_branch_get)
+    fi
+    repo=$(godns_update_repo_get)
+    cur="${GODNS_VERSION:-0.0.0}"
+    started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')
+
+    mkdir -p "$(dirname "$lock_dir")" 2>/dev/null || true
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        local old_pid=""
+        old_pid=$(cat "${lock_dir}/pid" 2>/dev/null) || old_pid=""
+        if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            log_warning "$(t upd_self_busy)"
+            _upd_mark "update_error" "busy" "$branch"
+            return 1
+        fi
+        rm -rf "$lock_dir" 2>/dev/null || true
+        mkdir "$lock_dir" 2>/dev/null || { log_warning "$(t upd_self_busy)"; return 1; }
+    fi
+    printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
+
+    _upd_mark "update_start" "$cur" "$branch"
+    _upd_status_write "running" "check" "10" "Checking for updates" "" "$cur" "" "$branch" "" "$started_at"
+
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/godns-selfupd.XXXXXX" 2>/dev/null) || {
+        rm -rf "$lock_dir" 2>/dev/null || true
+        return 1
+    }
+    chmod 0700 "$tmp" 2>/dev/null || true
+    mkdir -p "${tmp}/x"
+
+    if [ -n "${GODNS_LOCAL_SRC:-}" ]; then
+        sha="local"
+        if [ -d "$GODNS_LOCAL_SRC" ]; then
+            mkdir -p "${tmp}/x/godns-local"
+            ( cd "$GODNS_LOCAL_SRC" && tar cf - . ) \
+                | tar xf - -C "${tmp}/x/godns-local" --no-same-owner --no-same-permissions 2>/dev/null || {
+                _upd_status_write "error" "download" "15" "Local copy failed" "local_src" "$cur" "" "$branch" "local" "$started_at"
+                _upd_mark "update_error" "local_src" "$branch"
+                rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+                return 1
+            }
+        elif [ -f "$GODNS_LOCAL_SRC" ]; then
+            tar xzf "$GODNS_LOCAL_SRC" -C "${tmp}/x" --no-same-owner --no-same-permissions 2>/dev/null || {
+                _upd_status_write "error" "download" "15" "Local archive unpack failed" "local_src" "$cur" "" "$branch" "local" "$started_at"
+                _upd_mark "update_error" "local_src" "$branch"
+                rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+                return 1
+            }
+            if [ -f "${tmp}/x/godns.sh" ]; then
+                mkdir -p "${tmp}/x/godns-local"
+                find "${tmp}/x" -maxdepth 1 -mindepth 1 ! -name godns-local \
+                    -exec mv {} "${tmp}/x/godns-local/" \; 2>/dev/null || true
+            fi
+        else
+            _upd_status_write "error" "download" "15" "GODNS_LOCAL_SRC not found" "local_src" "$cur" "" "$branch" "local" "$started_at"
+            _upd_mark "update_error" "local_src" "$branch"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+        src=$(find "${tmp}/x" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -n1) || src=""
+        if [ -n "$src" ] && [ -f "$src/$GODNS_SUBDIR/godns.sh" ]; then src="$src/$GODNS_SUBDIR"; fi
+        remote=$(sed -n 's/^GODNS_VERSION="\([^"]*\)".*/\1/p' "${src}/lib/common.sh" 2>/dev/null | head -n1) || remote=""
+        [ -n "$remote" ] || remote="$cur"
+    else
+        chk_json=$(godns_update_check --json --branch "$branch") || true
+        ok_flag=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
+        if [ "$ok_flag" != "yes" ]; then
+            reason=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason","network"))' 2>/dev/null) || reason="network"
+            _upd_status_write "error" "check" "10" "Update check failed" "$reason" "$cur" "" "$branch" "" "$started_at"
+            _upd_mark "update_error" "$reason" "$branch"
+            if declare -F detect_language >/dev/null 2>&1; then
+                lang=$(detect_language 2>/dev/null) || lang="ru"
+            fi
+            case "$reason" in
+                token_needed)     log_warning "$(t upd_err_token_needed)" ;;
+                token_invalid)    log_error   "$(t upd_err_token_invalid)" ;;
+                rate_limit)       log_warning "$(t upd_err_rate_limit)" ;;
+                branch_not_found) _upd_log_branch_not_found "$repo" "$branch" "$lang" ;;
+                *)                log_error   "$(t upd_err_network)" ;;
+            esac
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+        remote=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("remote",""))' 2>/dev/null) || remote=""
+        sha=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' 2>/dev/null) || sha=""
+        avail=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("update_available") else "no")' 2>/dev/null) || avail="no"
+        same_sha=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("same_version_new_sha") else "no")' 2>/dev/null) || same_sha="no"
+        _upd_mark "update_checked" "$remote" "$sha"
+        if [ "$avail" != "yes" ] && [ "$same_sha" != "yes" ] && [ "$force" != "yes" ]; then
+            _upd_status_write "latest" "done" "100" "Already up to date" "" "$cur" "$cur" "$branch" "$sha" "$started_at"
+            _upd_mark "update_latest" "$cur" "$branch"
+            log_info "$(tf upd_check_up_to_date "$cur" "$branch")"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 0
+        fi
+    fi
+
+    if [ "$assume_yes" != "yes" ]; then
+        if ! confirm "$(tf upd_self_confirm "$cur" "$remote" "$branch")" y; then
+            _upd_status_write "latest" "done" "100" "Cancelled" "cancelled" "$cur" "$cur" "$branch" "$sha" "$started_at"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 0
+        fi
+    fi
+
+    # Step 2: pre-update backup
+    _upd_status_write "running" "backup" "25" "Creating pre-update backup" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    if godns_state_present; then
+        bk_arc=$(godns_backup_create "pre-update-${cur}") || bk_arc=""
+        if [ -z "$bk_arc" ]; then
+            log_error "$(t upd_backup_failed)"
+            _upd_status_write "error" "backup" "25" "Backup failed" "backup_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_mark "update_error" "backup_failed" "$branch"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+        _upd_ensure_etc_dir "$GODNS_ETC" || true
+        printf '%s\n' "$bk_arc" > "$(_upd_marker_file)" 2>/dev/null || true
+        chmod 0600 "$(_upd_marker_file)" 2>/dev/null || true
+        config_set previous_version "$cur" || true
+        _upd_mark "update_backup" "$bk_arc"
+    fi
+
+    # Step 3: download exact <sha> tarball (when not GODNS_LOCAL_SRC)
+    if [ -z "${GODNS_LOCAL_SRC:-}" ]; then
+        _upd_status_write "running" "download" "45" "Downloading release tarball" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        log_info "$(tf upd_self_downloading "$branch" "${sha:0:7}")"
+        tar_f="${tmp}/src.tar.gz"
+        dl_code=$(_upd_curl_fetch "${GODNS_API_BASE}/repos/${repo}/tarball/${sha}" "$tar_f" "application/vnd.github+json" 180) || true
+        if [ "$dl_code" != "200" ] || [ ! -s "$tar_f" ]; then
+            _upd_status_write "error" "download" "45" "Tarball download failed (HTTP ${dl_code})" "download_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_mark "update_error" "download_failed" "$branch"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+        tar xzf "$tar_f" -C "${tmp}/x" --no-same-owner --no-same-permissions 2>/dev/null || {
+            _upd_status_write "error" "download" "45" "Archive unpack failed" "unpack_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_mark "update_error" "unpack_failed" "$branch"
+            rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+            return 1
+        }
+        src=$(find "${tmp}/x" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -n1) || src=""
+        if [ -n "$src" ] && [ -f "$src/$GODNS_SUBDIR/godns.sh" ]; then src="$src/$GODNS_SUBDIR"; fi
+        _upd_mark "update_downloaded" "$sha"
+    fi
+
+    # Step 4: syntax validation BEFORE touching /opt/godns-installer
+    _upd_status_write "running" "validate" "60" "Validating syntax" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    log_info "$(t upd_self_validating)"
+    if [ -z "$src" ] || ! _upd_validate_tree "$src"; then
+        log_error "$(t upd_self_syntax_fail)"
+        _upd_status_write "error" "validate" "60" "Syntax validation failed" "syntax_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_mark "update_error" "syntax_failed" "$branch"
+        rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+        return 1
+    fi
+    _upd_mark "update_validated" "$remote"
+
+    # Step 5: atomic swap keeping .prev
+    _upd_status_write "running" "swap" "70" "Installing new files" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    rm -rf "$new_dir" 2>/dev/null || true
+    mkdir -p "$new_dir" "$(dirname "$inst_dir")" 2>/dev/null || {
+        _upd_status_write "error" "swap" "70" "Cannot create staging dir" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_mark "update_error" "swap_failed" "$branch"
+        rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+        return 1
+    }
+    cp -R "${src}/." "${new_dir}/" 2>/dev/null || {
+        rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
+        _upd_status_write "error" "swap" "70" "File copy failed" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_mark "update_error" "swap_failed" "$branch"
+        return 1
+    }
+    find "$new_dir" \( -name '._*' -o -name '.DS_Store' \) -delete 2>/dev/null || true
+    find "$new_dir" -type d -exec chmod 0755 {} + 2>/dev/null || true
+    find "$new_dir" -type f -exec chmod 0644 {} + 2>/dev/null || true
+    find "$new_dir" -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
+
+    rm -rf "$prev_dir" 2>/dev/null || true
+    if [ -d "$inst_dir" ]; then
+        mv "$inst_dir" "$prev_dir" 2>/dev/null || {
+            rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
+            _upd_status_write "error" "swap" "70" "Cannot move previous dir" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_mark "update_error" "swap_failed" "$branch"
+            return 1
+        }
+    fi
+    if ! mv "$new_dir" "$inst_dir" 2>/dev/null; then
+        [ -d "$prev_dir" ] && mv "$prev_dir" "$inst_dir" 2>/dev/null || true
+        rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
+        _upd_status_write "error" "swap" "70" "Atomic swap failed" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_mark "update_error" "swap_failed" "$branch"
+        return 1
+    fi
+
+    # Record installed source + commit SHA
+    marker_f="${GODNS_DIR}/.install-source"
+    mkdir -p "$GODNS_DIR" 2>/dev/null || true
+    chmod 0700 "$GODNS_DIR" 2>/dev/null || true
+    (
+        umask 077
+        printf 'repo=%s\nbranch=%s\nsha=%s\n' "$repo" "$branch" "$sha" > "$marker_f"
+    )
+    chmod 0600 "$marker_f" 2>/dev/null || true
+
+    if [ -w "$(dirname "$bin_link")" ] 2>/dev/null; then
+        cat > "$bin_link" <<WRAP
+#!/bin/bash
+exec bash "${inst_dir}/godns.sh" "\$@"
+WRAP
+        chmod 0755 "$bin_link" 2>/dev/null || true
+    fi
+    _upd_mark "update_swapped"
+
+    # Step 6: run new version's migration & verify engine liveness
+    _upd_status_write "running" "migrate" "80" "Migrating state and verifying service" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    if declare -F engine_is_running >/dev/null 2>&1 && engine_is_running; then
+        was_running="yes"
+    fi
+    if [ "${GODNS_SELF_UPDATE_INPROC:-0}" = "1" ]; then
+        GODNS_VERSION="$remote" GODNS_SELF_UPDATE=1 godns_update_finish || mig_rc=$?
+    else
+        (
+            export GODNS_SELF_UPDATE=1
+            # shellcheck source=/dev/null
+            . "${inst_dir}/lib/common.sh" || exit 1
+            if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ -r "${inst_dir}/lib/i18n.sh" ]; then
+                # shellcheck source=/dev/null
+                . "${inst_dir}/lib/i18n.sh" || true
+                load_language "$(detect_language)" >/dev/null 2>&1 || true
+            fi
+            for _mod in certs certs_issue ipcert providers engine logs stats filters users backup update; do
+                if [ -r "${inst_dir}/lib/${_mod}.sh" ]; then
+                    # shellcheck source=/dev/null
+                    . "${inst_dir}/lib/${_mod}.sh" || true
+                fi
+            done
+            if declare -F engine_select >/dev/null 2>&1; then
+                engine_select "$(config_get engine dnsdist)" >/dev/null 2>&1 || true
+            fi
+            godns_update_finish
+        ) || mig_rc=$?
+    fi
+
+    if [ "$mig_rc" -ne 0 ]; then
+        live_ok="no"
+        fail_reason="migrate_failed"
+    elif [ "$was_running" = "yes" ] && declare -F engine_is_running >/dev/null 2>&1; then
+        if ! engine_is_running; then
+            live_ok="no"
+            fail_reason="service_down"
+        fi
+    fi
+
+    if [ "$live_ok" != "yes" ]; then
+        _upd_status_write "running" "rollback" "85" "Rolling back to previous version" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
+        _upd_rollback_tree "$inst_dir" "$prev_dir" "$bk_arc"
+        bnotify="${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}"
+        if [ -f "$bnotify" ] && [ -w "$bnotify" ]; then
+            python3 - "$bnotify" "$cur" "$fail_reason" <<'PY' 2>/dev/null || true
+import json, sys
+p, fv, reason = sys.argv[1:4]
+try:
+    d = json.load(open(p, encoding="utf-8"))
+except Exception:
+    d = {}
+if isinstance(d, dict):
+    d["to"] = fv
+    d["state"] = "rolled_back"
+    d["reason"] = reason
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False)
+PY
+        fi
+        _upd_status_write "rolled_back" "rollback" "100" "Rolled back after verification failure" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
+        _upd_mark "update_rolled_back" "$cur" "$fail_reason"
+        log_error "$(tf upd_self_rolled_back "$cur")"
+        rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+        return 4
+    fi
+    _upd_mark "update_migrated"
+
+    # Step 7: restart godns-bot & godns-web LAST (so detached caller stays alive until here)
+    _upd_status_write "running" "restart_services" "90" "Syncing and restarting bot and web panel" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    log_info "$(t upd_self_restarting)"
+    _upd_mark "update_restarting" "bot,web"
+
+    bnotify="${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}"
+    if [ -f "$bnotify" ] && [ -w "$bnotify" ]; then
+        python3 - "$bnotify" "$cur" "$remote" "$branch" <<'PY' 2>/dev/null || true
+import json, sys
+p, fv, tv, br = sys.argv[1:5]
+try:
+    d = json.load(open(p, encoding="utf-8"))
+except Exception:
+    d = {}
+if isinstance(d, dict):
+    d["from"] = d.get("from") or fv
+    d["to"] = tv
+    d["branch"] = br
+    d["state"] = "done"
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False)
+PY
+    fi
+
+    if [ "${GODNS_SELF_UPDATE_INPROC:-0}" = "1" ]; then
+        if declare -F godns_bot_sync_app >/dev/null 2>&1; then godns_bot_sync_app || true; fi
+        if declare -F webui_sync_app     >/dev/null 2>&1; then webui_sync_app     || true; fi
+    else
+        (
+            # shellcheck source=/dev/null
+            . "${inst_dir}/lib/common.sh" || exit 0
+            if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && [ -r "${inst_dir}/lib/i18n.sh" ]; then
+                # shellcheck source=/dev/null
+                . "${inst_dir}/lib/i18n.sh" || true
+                load_language "$(detect_language)" >/dev/null 2>&1 || true
+            fi
+            for _smod in bot webui; do
+                if [ -r "${inst_dir}/lib/${_smod}.sh" ]; then
+                    # shellcheck source=/dev/null
+                    . "${inst_dir}/lib/${_smod}.sh" || true
+                fi
+            done
+            if declare -F godns_bot_sync_app >/dev/null 2>&1; then godns_bot_sync_app || true; fi
+            if declare -F webui_sync_app     >/dev/null 2>&1; then webui_sync_app     || true; fi
+        ) || true
+    fi
+
+    _upd_status_write "done" "done" "100" "Update complete" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    _upd_mark "update_done" "$remote" "$branch" "$sha"
+    log_success "$(tf upd_self_done "$remote" "$branch")"
+    rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
+    return 0
 }

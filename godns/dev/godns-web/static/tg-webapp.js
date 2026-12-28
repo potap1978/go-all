@@ -1,100 +1,169 @@
-// Мини-приложение Telegram. Вызывать ДО первой отрисовки, один раз.
-//
-// Принцип: вид у нас один на все площадки, поэтому тему клиента мы не
-// подхватываем — светлый Telegram не должен выбеливать тёмную панель. Из
-// клиента берём только то, чего вёрстка знать не может: реальную высоту окна,
-// безопасную зону, родные кнопки и вибрацию. Наружу отдаём заглушки, поэтому
-// один и тот же код работает и в браузере, и внутри Telegram.
-//
-// В <head> страницы:
-//   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-// Это единственный внешний скрипт, который тут допустим.
+// Telegram Mini App integration with ZERO external telegram.org CDN dependency.
+// Reads initData and themeParams parsed from location.hash by index.html into sessionStorage,
+// falls back to window.Telegram.WebApp if injected natively, and communicates with the Telegram
+// host via WebView postEvent / postMessage.
 
-const tok = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const NOOP = { show() {}, hide() {}, set() {}, progress() {} };
+const TG_INIT_KEY = 'godns-tg-init';
+const TG_PARAMS_KEY = 'godns-tg-theme-params';
+const TG_HEX_RE = /^#[0-9a-f]{6}$/i;
+const TG_COLOR_KEYS = ['bg_color', 'secondary_bg_color', 'text_color', 'hint_color', 'button_color', 'button_text_color'];
 
-export function initTelegram(opts = {}) {
-  const tg = window.Telegram && window.Telegram.WebApp;
-  if (!tg || !tg.initData === undefined) { /* не в Telegram — работаем как обычная страница */ }
-  if (!tg) return { tg: null, inside: false, main: NOOP, haptic() {}, close() {} };
+const themeListeners = new Set();
 
-  document.documentElement.dataset.tg = tg.platform || '1';
-  tg.ready();
-  tg.expand();
+function safeSessionGet(key) {
+  try { return sessionStorage.getItem(key) || ''; } catch (e) { return ''; }
+}
 
-  // Высота: viewportStableHeight не скачет при открытой клавиатуре, в отличие
-  // от 100vh и innerHeight. Без этого нижнее меню то уезжает под край, то
-  // прыгает на каждый ввод символа.
-  const setVh = () => {
-    const px = tg.viewportStableHeight || tg.viewportHeight || window.innerHeight;
-    document.documentElement.style.setProperty('--tg-vh', px + 'px');
-  };
-  setVh();
-  tg.onEvent('viewportChanged', setVh);
-  window.addEventListener('resize', setVh);
+function safeSessionSet(key, val) {
+  try { sessionStorage.setItem(key, val); } catch (e) { /* private mode */ }
+}
 
-  // Вертикальный свайп закрывает мини-апп — посреди заполненной формы это
-  // потеря данных. Метод появился в 7.7, на старых клиентах молча пропускаем.
-  if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
+export function sanitizeTgColors(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  let any = false;
+  TG_COLOR_KEYS.forEach((k) => {
+    const v = raw[k];
+    if (typeof v === 'string' && TG_HEX_RE.test(v)) {
+      out[k] = v;
+      any = true;
+    }
+  });
+  return any ? out : null;
+}
 
-  // Шапку и фон красим ИЗ ТОКЕНОВ, а не константой: сменится --bg — сменятся
-  // и они, без правки этого файла.
+export function getTgInitData() {
+  const stored = safeSessionGet(TG_INIT_KEY);
+  if (stored) return stored;
+  const wa = typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp;
+  if (wa && typeof wa.initData === 'string' && wa.initData) {
+    safeSessionSet(TG_INIT_KEY, wa.initData);
+    return wa.initData;
+  }
+  return '';
+}
+
+export function isTelegramWebApp() {
+  return Boolean(getTgInitData());
+}
+
+export function getTgThemeParams() {
   try {
-    tg.setHeaderColor(tok('--bg') || '#080b0a');
-    tg.setBackgroundColor(tok('--bg') || '#080b0a');
-  } catch (e) { /* старый клиент: только hex из фиксированного набора */ }
+    const parsed = JSON.parse(safeSessionGet(TG_PARAMS_KEY) || 'null');
+    const clean = sanitizeTgColors(parsed);
+    if (clean) return clean;
+  } catch (e) { /* ignore malformed json */ }
+  const wa = typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp;
+  if (wa && wa.themeParams) {
+    const clean = sanitizeTgColors(wa.themeParams);
+    if (clean) return clean;
+  }
+  return null;
+}
 
-  // Родная кнопка «назад» вместо своей: в мини-аппе она уже есть в шапке,
-  // вторая стрелка в интерфейсе сбивает.
-  if (tg.BackButton) {
-    tg.BackButton.onClick(() => (opts.onBack ? opts.onBack() : history.back()));
+export function tgPostEvent(eventType, eventData) {
+  const payload = JSON.stringify({ eventType, eventData: eventData || {} });
+  try {
+    if (window.TelegramWebviewProxy && typeof window.TelegramWebviewProxy.postEvent === 'function') {
+      window.TelegramWebviewProxy.postEvent(eventType, JSON.stringify(eventData || {}));
+    } else if (window.external && 'notify' in window.external && typeof window.external.notify === 'function') {
+      window.external.notify(payload);
+    } else if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, 'https://web.telegram.org');
+    }
+  } catch (e) { /* outside Telegram host */ }
+}
+
+export function syncTgChromeColors(hexColor) {
+  if (!isTelegramWebApp() || !TG_HEX_RE.test(hexColor || '')) return;
+  tgPostEvent('web_app_set_header_color', { color: hexColor });
+  tgPostEvent('web_app_set_background_color', { color: hexColor });
+  const wa = window.Telegram && window.Telegram.WebApp;
+  if (wa) {
+    try {
+      if (wa.setHeaderColor) wa.setHeaderColor(hexColor);
+      if (wa.setBackgroundColor) wa.setBackgroundColor(hexColor);
+    } catch (e) { /* legacy client */ }
+  }
+}
+
+export function tgHaptic(kind = 'tap') {
+  if (!isTelegramWebApp()) return;
+  const wa = window.Telegram && window.Telegram.WebApp;
+  if (wa && wa.HapticFeedback) {
+    try {
+      if (kind === 'ok') wa.HapticFeedback.notificationOccurred('success');
+      else if (kind === 'bad') wa.HapticFeedback.notificationOccurred('error');
+      else if (kind === 'warn') wa.HapticFeedback.notificationOccurred('warning');
+      else wa.HapticFeedback.impactOccurred(kind === 'heavy' ? 'medium' : 'light');
+      return;
+    } catch (e) { /* fallback to postEvent */ }
+  }
+  if (kind === 'ok' || kind === 'bad' || kind === 'warn') {
+    const map = { ok: 'success', bad: 'error', warn: 'warning' };
+    tgPostEvent('web_app_trigger_haptic_feedback', { type: 'notification', notification_type: map[kind] });
+  } else {
+    tgPostEvent('web_app_trigger_haptic_feedback', { type: 'impact', impact_style: kind === 'heavy' ? 'medium' : 'light' });
+  }
+}
+
+export function onTgThemeChange(fn) {
+  themeListeners.add(fn);
+  return () => themeListeners.delete(fn);
+}
+
+export function initTelegram() {
+  const inside = isTelegramWebApp();
+  if (!inside) return { inside: false, haptic() {}, close() {} };
+
+  document.documentElement.dataset.tg = '1';
+  tgPostEvent('web_app_ready');
+  tgPostEvent('web_app_expand');
+  tgPostEvent('web_app_setup_swipe_behavior', { allow_vertical_swipe: false });
+
+  const wa = window.Telegram && window.Telegram.WebApp;
+  if (wa) {
+    try {
+      if (wa.ready) wa.ready();
+      if (wa.expand) wa.expand();
+      if (wa.disableVerticalSwipes) wa.disableVerticalSwipes();
+    } catch (e) { /* ignore */ }
   }
 
-  /** Главное действие экрана. Дублировать его в вёрстке нельзя — ui.css
-   *  прячет элементы [data-tg-main] внутри Telegram. */
-  const main = {
-    set({ text, onClick }) {
-      const b = tg.MainButton;
-      if (!b) return;
-      b.setParams({
-        text,
-        color: tok('--accent') || '#3fb950',
-        text_color: tok('--accent-ink') || '#05130a',
-      });
-      if (onClick) { b.offClick(main._h); main._h = onClick; b.onClick(onClick); }
-      b.show();
-    },
-    show() { tg.MainButton && tg.MainButton.show(); },
-    hide() { tg.MainButton && tg.MainButton.hide(); },
-    progress(on) {
-      const b = tg.MainButton; if (!b) return;
-      on ? b.showProgress(true) : b.hideProgress();
-    },
-    _h: null,
+  const handleReceive = (eventType, eventData) => {
+    if (eventType !== 'theme_changed') return;
+    const clean = sanitizeTgColors(eventData && eventData.theme_params);
+    if (!clean) return;
+    safeSessionSet(TG_PARAMS_KEY, JSON.stringify(clean));
+    themeListeners.forEach((fn) => {
+      try { fn(clean); } catch (e) { /* ignore */ }
+    });
   };
 
-  /** Вибрация: 'tap' — обычное нажатие, 'ok' / 'bad' — итог операции.
-   *  Без неё мини-апп ощущается веб-страницей, а не приложением. */
-  const haptic = (kind = 'tap') => {
-    const H = tg.HapticFeedback; if (!H) return;
-    if (kind === 'ok') H.notificationOccurred('success');
-    else if (kind === 'bad') H.notificationOccurred('error');
-    else if (kind === 'warn') H.notificationOccurred('warning');
-    else H.impactOccurred(kind === 'heavy' ? 'medium' : 'light');
-  };
+  try {
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    const prev = window.Telegram.WebView.receiveEvent;
+    window.Telegram.WebView.receiveEvent = (evType, evData) => {
+      if (typeof prev === 'function') { try { prev(evType, evData); } catch (e) { /* ignore */ } }
+      handleReceive(evType, evData);
+    };
+  } catch (e) { /* read-only object */ }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
+    try {
+      const parsed = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+      if (parsed && parsed.eventType) handleReceive(parsed.eventType, parsed.eventData);
+    } catch (e) { /* foreign postMessage */ }
+  });
 
   return {
-    tg,
     inside: true,
-    main,
-    haptic,
-    /** Показывать/прятать родную «назад» на вложенных экранах. */
-    back(on) {
-      if (!tg.BackButton) return;
-      on ? tg.BackButton.show() : tg.BackButton.hide();
+    haptic: tgHaptic,
+    close() {
+      if (wa && wa.close) wa.close();
+      else tgPostEvent('web_app_close');
     },
-    /** Спросить подтверждение перед закрытием, если в форме есть несохранённое. */
-    guardClose(on) { tg.enableClosingConfirmation && (on ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation()); },
-    close() { tg.close(); },
   };
 }

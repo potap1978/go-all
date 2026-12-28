@@ -36,7 +36,13 @@ export GODNS_CONFIG="${TEST_DIR}/opt/config.json"
 export GODNS_INSTALLER_DIR="${SCRIPT_DIR}"
 export GODNS_BOT_UNIT_DIR="${TEST_DIR}/units"
 export GODNS_BOTD_SOCK="${TEST_DIR}/botd.sock"
-mkdir -p "$GODNS_DIR" "$GODNS_ETC" "$GODNS_BOT_UNIT_DIR"
+export GODNS_STATS_DIR="${TEST_DIR}/varlib"
+export GODNS_STATS_FILE="${GODNS_STATS_DIR}/stats.tsv"
+export GODNS_USER_STATS_FILE="${GODNS_STATS_DIR}/user_stats.tsv"
+export GODNS_FILTERS_VAR="${GODNS_STATS_DIR}/filters"
+export DNSDIST_CONF="${TEST_DIR}/etc/dnsdist/dnsdist.conf"
+export DNSDIST_DROPIN_DIR="${TEST_DIR}/etc/systemd/system/dnsdist.service.d"
+mkdir -p "$GODNS_DIR" "$GODNS_ETC" "$GODNS_BOT_UNIT_DIR" "$GODNS_STATS_DIR" "$GODNS_FILTERS_VAR" "$(dirname "$DNSDIST_CONF")"
 
 # ── Заглушки СИСТЕМНЫХ операций ────────────────────────────────────────
 # ГРАБЛИ, стоившие живого бота: песочница выше закрывает ПУТИ, но не
@@ -447,6 +453,10 @@ eq "значение ключа консоли маскируется и вне 
     "$(py_scrub "print(botd.scrub_secrets('err: rRJNkSecretKey0= rejected'))")"
 eq "путь DoH маскируется при mask_path" "GET /*** 404" \
     "$(py_scrub "print(botd.scrub_secrets('GET /AbCdSecret12 404', mask_path=True))")"
+eq "персональный путь /dns/<token> маскируется при mask_path" "HTTPPathRule('/dns/***')" \
+    "$(py_scrub "print(botd.scrub_secrets(\"HTTPPathRule('/dns/k9Xm2pQ7vR4nL8wZ')\", mask_path=True))")"
+eq "без mask_path персональный путь остаётся (ссылка для клиента)" "https://d.test/dns/k9Xm2pQ7vR4nL8wZ" \
+    "$(py_scrub "print(botd.scrub_secrets('https://d.test/dns/k9Xm2pQ7vR4nL8wZ'))")"
 eq "без mask_path путь остаётся (это адрес для клиентов)" "url /AbCdSecret12" \
     "$(py_scrub "print(botd.scrub_secrets('url /AbCdSecret12'))")"
 eq "показ конфига — в списке маскировки пути" "True" \
@@ -460,7 +470,7 @@ STUB_ACTIONS="${TEST_DIR}/stub-actions.sh"
 # argv (см. секцию «свои апстримы») была бы видна, а не спрятана.
 cat > "$STUB_ACTIONS" <<'STUB'
 #!/bin/bash
-echo "stub-ran action=$1 args=$* env=${GODNS_CUSTOM_PATH-unset}"
+echo "stub-ran action=$1 args=$* env=${GODNS_CUSTOM_PATH-unset} utok=${GODNS_USER_TOKEN-unset} furl=${GODNS_FILTER_URL-unset}"
 exit 0
 STUB
 chmod +x "$STUB_ACTIONS"
@@ -661,6 +671,62 @@ if grep -qE 'secret-path|dns-query' "$BOTD_AUDIT" 2>/dev/null; then
         "$(grep -m1 -E 'secret-path|dns-query' "$BOTD_AUDIT")"
 else
     ok "аудит не содержит путь DoH"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "botd.py — персональные пользователи и фильтрация: allowlist argv и окружения"
+# ═══════════════════════════════════════════════════════════════════════
+cu_ran "users_list: без аргументов" \
+    '{"name":"users_list","tg_id":111}' "args=users_list env=unset utok=unset"
+cu_rejected "users_list: лишний аргумент отвергнут" \
+    '{"name":"users_list","args":["x"],"tg_id":111}'
+
+cu_ran "users_add: имя и режим фильтрации, токен через GODNS_USER_TOKEN" \
+    '{"name":"users_add","args":["iPhone Vitaliy","global"],"tg_id":111,"env":{"GODNS_USER_TOKEN":"UserTokSecret123"}}' \
+    "args=users_add iPhone Vitaliy global env=unset utok=UserTokSecret123"
+cu_rejected "users_add: короткий GODNS_USER_TOKEN (<8) отвергнут" \
+    '{"name":"users_add","args":["iPhone","global"],"tg_id":111,"env":{"GODNS_USER_TOKEN":"short"}}'
+cu_rejected "users_add: GODNS_USER_TOKEN со слэшем отвергнут" \
+    '{"name":"users_add","args":["iPhone","global"],"tg_id":111,"env":{"GODNS_USER_TOKEN":"bad/token123"}}'
+cu_rejected "users_add: чужой env GODNS_FILTER_URL отвергнут" \
+    '{"name":"users_add","args":["iPhone","global"],"tg_id":111,"env":{"GODNS_FILTER_URL":"https://example.org/list.txt"}}'
+cu_rejected "users_add: неверный filter_mode отвергнут" \
+    '{"name":"users_add","args":["iPhone","invalid"],"tg_id":111}'
+
+cu_ran "users_toggle: валидный u_a1b2c3d4 + no" \
+    '{"name":"users_toggle","args":["u_a1b2c3d4","no"],"tg_id":111}' \
+    "args=users_toggle u_a1b2c3d4 no"
+cu_rejected "users_toggle: кривой id отвергнут" \
+    '{"name":"users_toggle","args":["u_nothex","no"],"tg_id":111}'
+cu_ran "users_remove: валидный u_a1b2c3d4" \
+    '{"name":"users_remove","args":["u_a1b2c3d4"],"tg_id":111}' \
+    "args=users_remove u_a1b2c3d4"
+cu_rejected "users_remove: обход пути отвергнут" \
+    '{"name":"users_remove","args":["../users"],"tg_id":111}'
+
+cu_ran "filters_status / on / off / sync исполняются" \
+    '{"name":"filters_on","tg_id":111}' "args=filters_on "
+cu_ran "filters_test: проверка домена ads.example.com" \
+    '{"name":"filters_test","args":["ads.example.com"],"tg_id":111}' \
+    "args=filters_test ads.example.com"
+cu_rejected "filters_test: домен со слэшем отвергнут" \
+    '{"name":"filters_test","args":["ads.example.com/path"],"tg_id":111}'
+cu_rejected "filters_test: домен с пробелом отвергнут" \
+    '{"name":"filters_test","args":["ads example.com"],"tg_id":111}'
+
+cu_ran "filters_source_add: URL передаётся только через GODNS_FILTER_URL" \
+    '{"name":"filters_source_add","args":["AdList","yes"],"tg_id":111,"env":{"GODNS_FILTER_URL":"https://raw.example.test/secret-list.txt"}}' \
+    "args=filters_source_add AdList yes env=unset utok=unset furl=https://raw.example.test/secret-list.txt"
+cu_rejected "filters_source_add: http:// без TLS отвергнут" \
+    '{"name":"filters_source_add","args":["AdList","yes"],"tg_id":111,"env":{"GODNS_FILTER_URL":"http://raw.example.test/list.txt"}}'
+cu_rejected "filters_source_add: URL с пробелом отвергнут" \
+    '{"name":"filters_source_add","args":["AdList","yes"],"tg_id":111,"env":{"GODNS_FILTER_URL":"https://raw.example.test/a b.txt"}}'
+
+if grep -qE 'UserTokSecret123|secret-list\.txt' "$BOTD_AUDIT" 2>/dev/null; then
+    bad "аудит не содержит значений GODNS_USER_TOKEN и GODNS_FILTER_URL" "чисто" \
+        "$(grep -m1 -E 'UserTokSecret123|secret-list\.txt' "$BOTD_AUDIT")"
+else
+    ok "аудит не содержит значений GODNS_USER_TOKEN и GODNS_FILTER_URL"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1174,7 +1240,7 @@ def fn(name):
 
 # 1. Задачи потока снимают _INFLIGHT в finally (грабли launch_action:
 #    отметка, застрявшая навсегда, лечилась только перезапуском бота).
-for name in ("cu_run_probe", "cu_run_add", "run_and_show"):
+for name in ("cu_run_probe", "cu_run_add", "run_and_show", "us_run_add", "fl_run_test", "fl_run_addurl", "fl_run_custom_add", "fl_run_custom_rm"):
     f = fn(name)
     if f is None:
         bad.append(name + " не найдена"); continue
@@ -1305,6 +1371,432 @@ case "$LANG_OUT" in
     parity-ok*) ok "ru.json/en.json: одинаковые ключи и подстановки (${LANG_OUT#parity-ok })" ;;
     *) bad "ru.json/en.json в паритете" "parity-ok" "$LANG_OUT" ;;
 esac
+
+# ═══════════════════════════════════════════════════════════════════════
+section "M-03 / M-04 / B-01: пресеты фильтров в боте, локализация, DoH без :443, scoped UFW"
+# ═══════════════════════════════════════════════════════════════════════
+FL_FLOW_OUT=$(python3 - "$PYBOT" "$SCRIPT_DIR" <<'PY'
+import ast, pathlib, re, sys
+
+pybot, root = sys.argv[1], sys.argv[2]
+bot_src = pathlib.Path(pybot, "bot.py").read_text(encoding="utf-8")
+act_src = pathlib.Path(root, "godns-bot", "actions.sh").read_text(encoding="utf-8")
+
+tree = ast.parse(bot_src)
+fl_handler = next(
+    (n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "fl_on_callback"),
+    None,
+)
+if fl_handler is None:
+    print("MISSING fl_on_callback"); sys.exit(0)
+
+handled = {
+    n.value
+    for n in ast.walk(fl_handler)
+    if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("fl:")
+}
+prefixes = [h for h in handled if h.endswith(":")]
+emitted = set(re.findall(r'"(fl:[a-z0-9_:]+)"', bot_src))
+unhandled = sorted(
+    cb for cb in emitted
+    if cb not in handled and not any(cb.startswith(p) for p in prefixes)
+)
+if unhandled:
+    print("UNHANDLED_FL:", ",".join(unhandled)); sys.exit(0)
+for must_cb in ("fl:src", "fl:tg:", "fl:rm", "fl:rm:"):
+    if must_cb not in handled:
+        print("MISSING_CB:", must_cb); sys.exit(0)
+
+# M-04: bot_act_snippets uses $(st_doh_url "$ST_DOH_PATH"), never hardcoded :${ST_DOH_PORT}
+snip_m = re.search(r"bot_act_snippets\(\)\s*\{.*?\n\}", act_src, re.S)
+if not snip_m or "st_doh_url" not in snip_m.group(0) or ":${ST_DOH_PORT}/" in snip_m.group(0):
+    print("BAD_SNIPPETS_URL"); sys.exit(0)
+
+# M-03: bot_act_filters_status localized (no hardcoded "DNS Filtering:" / "Active rules:")
+fstat_m = re.search(r"bot_act_filters_status\(\)\s*\{.*?\n\}", act_src, re.S)
+if not fstat_m or "DNS Filtering:" in fstat_m.group(0) or "filters_bot_hdr_state" not in fstat_m.group(0):
+    print("BAD_FILTERS_I18N"); sys.exit(0)
+
+# B-01: bot_act_uninstall delegates to godns_fw_remove_all / scoped godns_fw_close (never raw ufw delete allow "${p}/tcp")
+un_m = re.search(r"bot_act_uninstall\(\)\s*\{.*?\n\}", act_src, re.S)
+if not un_m or 'ufw delete allow "${p}/tcp"' in un_m.group(0) or "godns_fw_remove_all" not in un_m.group(0):
+    print("BAD_UNINSTALL_FW"); sys.exit(0)
+
+print("OK")
+PY
+) || FL_FLOW_OUT="FAIL"
+eq "fl:* обработчики, пресеты фильтрации, st_doh_url и безопасное снятие UFW" "OK" "$FL_FLOW_OUT"
+
+eq "botd принимает filters_source_toggle adguard-dns yes" "['adguard-dns', 'yes']" \
+    "$(py_claim "$BOTD_ENV" "print(botd.ACTIONS['filters_source_toggle'][2](['adguard-dns', 'yes']))")"
+eq "botd отвергает инъекцию в filters_source_toggle" "ValueError" \
+    "$(py_claim "$BOTD_ENV" "
+try:
+    botd.ACTIONS['filters_source_toggle'][2](['../bad', 'yes'])
+    print('accepted')
+except ValueError:
+    print('ValueError')
+")"
+
+_BASH4=""
+for _b in /opt/homebrew/bin/bash /usr/local/bin/bash bash /bin/bash; do
+    if command -v "$_b" >/dev/null 2>&1; then
+        if "$_b" -c '[ "${BASH_VERSINFO[0]:-0}" -ge 4 ]' 2>/dev/null; then
+            _BASH4="$_b"
+            break
+        fi
+    fi
+done
+if [ -n "$_BASH4" ]; then
+    cat > "${TEST_DIR}/act_e2e.sh" <<'B4EOF'
+set -euo pipefail
+ROOT="$1"
+SB="$2/act_e2e"
+mkdir -p "$SB/opt" "$SB/etc/filters/lists" "$SB/var/filters" "$SB/bin"
+cat > "$SB/bin/systemctl" <<'SH'
+#!/bin/sh
+exit 0
+SH
+cat > "$SB/bin/dnsdist" <<'SH'
+#!/bin/sh
+exit 127
+SH
+chmod +x "$SB/bin/systemctl"
+export PATH="$SB/bin:$PATH"
+export DNSDIST_BIN="$SB/no-dnsdist"
+export GODNS_BOT_LIB="$ROOT/lib"
+export GODNS_LIB_DIR="$ROOT/lib"
+export GODNS_PROGRAM_DIR="$ROOT"
+export GODNS_DIR="$SB/opt"
+export GODNS_ETC="$SB/etc"
+export GODNS_CONFIG="$SB/opt/config.json"
+export GODNS_FILTERS_ETC="$SB/etc/filters"
+export GODNS_FILTERS_LISTS_DIR="$SB/etc/filters/lists"
+export GODNS_FILTERS_VAR="$SB/var/filters"
+cat > "$GODNS_CONFIG" <<'JSON'
+{
+  "language": "ru",
+  "domain": "dns.example.test",
+  "doh_port": "443",
+  "doh_path": "SecPath12345",
+  "dot_enabled": "no",
+  "dot_port": "853"
+}
+JSON
+printf '||ads.example.test^\n' > "$GODNS_FILTERS_LISTS_DIR/adguard-dns.raw"
+
+snip_out=$("$BASH" "$ROOT/godns-bot/actions.sh" snippets browsers 2>&1)
+if printf '%s' "$snip_out" | grep -qF "unbound variable"; then
+    echo "BAD_SNIP_UNBOUND"; exit 0
+fi
+if ! printf '%s' "$snip_out" | grep -qE "DoH URL:[[:space:]]+https://dns\.example\.test/SecPath12345"; then
+    echo "BAD_SNIP_HEADER:$snip_out"; exit 0
+fi
+if printf '%s' "$snip_out" | grep -qF "https://dns.example.test:443/"; then
+    echo "BAD_SNIP_HAS_443"; exit 0
+fi
+
+"$BASH" "$ROOT/godns-bot/actions.sh" filters_source_toggle adguard-dns yes >/dev/null 2>&1
+fl_list=$("$BASH" "$ROOT/godns-bot/actions.sh" filters_list 2>&1)
+if ! printf '%s' "$fl_list" | grep -qE $'source\tadguard-dns\t.*\tyes\tyes\t'; then
+    echo "BAD_TOGGLE_LIST:$fl_list"; exit 0
+fi
+
+fl_stat=$("$BASH" "$ROOT/godns-bot/actions.sh" filters_status 2>&1)
+if ! printf '%s' "$fl_stat" | grep -qF "Фильтрация DNS:"; then
+    echo "BAD_RU_STATUS:$fl_stat"; exit 0
+fi
+if printf '%s' "$fl_stat" | grep -qF "DNS Filtering:"; then
+    echo "BAD_EN_LEAK:$fl_stat"; exit 0
+fi
+echo "OK"
+B4EOF
+    ACT_E2E_OUT=$("$_BASH4" "${TEST_DIR}/act_e2e.sh" "$SCRIPT_DIR" "$TEST_DIR") || ACT_E2E_OUT="FAIL"
+    eq "actions.sh E2E: DoH :443 без порта, toggle пресета adguard-dns и русский статус фильтрации" "OK" "$ACT_E2E_OUT"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "Wave 2: revoked admin, on_text _INFLIGHT guard, new botd validators & dead WebUI URL guard"
+# ═══════════════════════════════════════════════════════════════════════
+W2_BOT_OUT=$(python3 - "$PYBOT" <<'PYEOF'
+import ast, pathlib, re, sys, tempfile, time, typing
+
+src = pathlib.Path(sys.argv[1], "bot.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+bad = []
+
+# 1. Revoking an admin in bot.env immediately revokes is_admin() without restart.
+with tempfile.TemporaryDirectory() as td:
+    env_p = pathlib.Path(td, "bot.env")
+    env_p.write_text("ADMIN_IDS=111,222\n", encoding="utf-8")
+    ns = {
+        "time": time, "re": re, "Path": pathlib.Path, "Optional": typing.Optional,
+        "BOT_ENV": str(env_p),
+        "ADMIN_IDS": {111, 222},
+        "_ADMIN_CACHE": {"ids": None, "at": 0.0},
+    }
+    for n in tree.body:
+        if isinstance(n, ast.FunctionDef) and n.name in ("_admins_now", "is_admin"):
+            exec(compile(ast.Module([n], []), "<b>", "exec"), ns)
+    assert ns["is_admin"](111) and ns["is_admin"](222)
+    env_p.write_text("ADMIN_IDS=111\n", encoding="utf-8")
+    ns["_ADMIN_CACHE"]["at"] = 0.0
+    if ns["is_admin"](222):
+        bad.append("revoked admin 222 still passes is_admin()")
+    if not ns["is_admin"](111):
+        bad.append("active admin 111 lost access")
+    env_p.write_text("ADMIN_IDS=\n", encoding="utf-8")
+    ns["_ADMIN_CACHE"]["at"] = 0.0
+    if ns["is_admin"](111):
+        bad.append("empty ADMIN_IDS still grants access via stale ADMIN_IDS")
+
+# 2. on_text typed-confirm wraps reply_text in try/except discarding _INFLIGHT.
+on_text_fn = next((n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "on_text"), None)
+if on_text_fn is None:
+    bad.append("on_text missing")
+else:
+    has_guard = any(
+        isinstance(n, ast.Try) and any(
+            "_INFLIGHT" in ast.dump(h) and "discard" in ast.dump(h)
+            for h in n.handlers
+        )
+        for n in ast.walk(on_text_fn)
+    )
+    if not has_guard:
+        bad.append("on_text lacks try/except _INFLIGHT.discard guard")
+
+print("OK" if not bad else "BAD " + " | ".join(bad))
+PYEOF
+) || W2_BOT_OUT="FAIL"
+eq "bot.py: instant admin revocation & on_text _INFLIGHT exception guard" "OK" "$W2_BOT_OUT"
+
+cu_ran "users_card / qr / profile / fmode / rotate accepted" \
+    '{"name":"users_fmode","args":["u_a1b2c3d4","on"],"tg_id":111}' "args=users_fmode u_a1b2c3d4 on"
+cu_rejected "users_fmode rejects invalid mode" \
+    '{"name":"users_fmode","args":["u_a1b2c3d4","bogus"],"tg_id":111}'
+cu_ran "filters_action_set accepts zero" \
+    '{"name":"filters_action_set","args":["zero"],"tg_id":111}' "args=filters_action_set zero"
+cu_rejected "filters_action_set rejects evil" \
+    '{"name":"filters_action_set","args":["evil"],"tg_id":111}'
+cu_ran "filters_schedule_set accepts 12h" \
+    '{"name":"filters_schedule_set","args":["12h"],"tg_id":111}' "args=filters_schedule_set 12h"
+cu_ran "filters_custom_add accepts block domain" \
+    '{"name":"filters_custom_add","args":["block","ads.example.test"],"tg_id":111}' "args=filters_custom_add block ads.example.test"
+cu_rejected "filters_custom_add rejects unknown mode" \
+    '{"name":"filters_custom_add","args":["drop","ads.example.test"],"tg_id":111}'
+cu_ran "ratelimit_set accepts 500" \
+    '{"name":"ratelimit_set","args":["500"],"tg_id":111}' "args=ratelimit_set 500"
+cu_rejected "ratelimit_set rejects arbitrary 777" \
+    '{"name":"ratelimit_set","args":["777"],"tg_id":111}'
+cu_ran "webui_public_set accepts no" \
+    '{"name":"webui_public_set","args":["no"],"tg_id":111}' "args=webui_public_set no"
+
+if [ -n "$_BASH4" ]; then
+    PANEL_GUARD_OUT=$("$_BASH4" -c '
+        set -euo pipefail
+        ROOT="$1"; SB="$2/panel_guard"
+        mkdir -p "$SB/opt" "$SB/etc" "$SB/units" "$SB/bin"
+        printf "#!/bin/sh\nexit 3\n" > "$SB/bin/systemctl"; chmod 0755 "$SB/bin/systemctl"
+        export PATH="$SB/bin:$PATH" DNSDIST_BIN="$SB/no-dnsdist"
+        export GODNS_BOT_LIB="$ROOT/lib" GODNS_LIB_DIR="$ROOT/lib" GODNS_PROGRAM_DIR="$ROOT"
+        export GODNS_DIR="$SB/opt" GODNS_ETC="$SB/etc" GODNS_CONFIG="$SB/opt/config.json"
+        export GODNS_WEBUI_UNIT_DIR="$SB/units"
+        cat > "$GODNS_CONFIG" <<JSON
+{"domain":"dns.example.test","doh_port":"443","doh_path":"Sec123456","webui_port":"9445","webui_path":"panelabc","webui_enabled":"yes","webui_public_enabled":"yes"}
+JSON
+        out1=$("$BASH" "$ROOT/godns-bot/actions.sh" panel 2>/dev/null)
+        w1=$(printf "%s\n" "$out1" | awk -F"\t" "\$1==\"webui_url\"{print \$2}")
+        [ -z "$w1" ] || { echo "LEAK_UNINSTALLED:$w1"; exit 0; }
+        : > "$SB/units/godns-web.service"
+        cat > "$GODNS_CONFIG" <<JSON
+{"domain":"dns.example.test","doh_port":"443","doh_path":"Sec123456","webui_port":"9445","webui_path":"panelabc","webui_enabled":"yes","webui_public_enabled":"no"}
+JSON
+        out2=$("$BASH" "$ROOT/godns-bot/actions.sh" panel 2>/dev/null)
+        w2=$(printf "%s\n" "$out2" | awk -F"\t" "\$1==\"webui_url\"{print \$2}")
+        [ -z "$w2" ] || { echo "LEAK_PUBLIC_OFF:$w2"; exit 0; }
+        echo "OK"
+    ' _ "$SCRIPT_DIR" "$TEST_DIR") || PANEL_GUARD_OUT="FAIL"
+    eq "bot_act_panel suppresses webui_url when WebUI absent or public HTTPS disabled" "OK" "$PANEL_GUARD_OUT"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "Wave 4: bot.py filter domain input normalization (URL / hosts / AdGuard)"
+# ═══════════════════════════════════════════════════════════════════════
+W4_NORM_OUT=$(python3 - "$PYBOT" <<'PYEOF'
+import ast, pathlib, re, sys
+
+src = pathlib.Path(sys.argv[1], "bot.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+ns = {"re": re}
+for n in tree.body:
+    if isinstance(n, ast.Assign):
+        names = [t.id for t in n.targets if isinstance(t, ast.Name)]
+        if any(nm in ("_FILTER_DOM_RE", "_HOSTS_PREFIX_RE") for nm in names):
+            exec(compile(ast.Module([n], []), "<b>", "exec"), ns)
+    elif isinstance(n, ast.FunctionDef) and n.name == "_normalize_filter_domain":
+        exec(compile(ast.Module([n], []), "<b>", "exec"), ns)
+
+fn = ns.get("_normalize_filter_domain")
+dom_re = ns.get("_FILTER_DOM_RE")
+bad = []
+if not fn or not dom_re:
+    bad.append("missing _normalize_filter_domain or _FILTER_DOM_RE")
+else:
+    cases = [
+        ("ads.example.com", "ads.example.com"),
+        ("Ads.Example.COM.", "ads.example.com"),
+        ("https://Ads.Example.com:8443/banner?x=1#top", "ads.example.com"),
+        ("http://user:pw@tracker.example.com/pixel.gif", "tracker.example.com"),
+        ("||ads.example.com^", "ads.example.com"),
+        ("@@||ok.example.com^$important", "ok.example.com"),
+        ("|exact.example.com^", "exact.example.com"),
+        ("|https://exact.example.com/ad.js^", "exact.example.com"),
+        ("0.0.0.0 tracker.example.com", "tracker.example.com"),
+        ("127.0.0.1   evil.example.com. # comment", "evil.example.com"),
+        ("::1 ipv6.example.com", "ipv6.example.com"),
+        ("https://", ""),
+        ("||^", ""),
+        ("# comment", ""),
+        ("! comment", ""),
+    ]
+    for raw, exp in cases:
+        got = fn(raw)
+        if got != exp:
+            bad.append(f"{raw!r} -> {got!r} != {exp!r}")
+    # Ensure spaces/double-dot still fail validation after normalization
+    for rej in ("hello world", "bad..example.com", "https://", "||^", "# comment"):
+        g = fn(rej)
+        if dom_re.fullmatch(g) and ".." not in g:
+            bad.append(f"invalid input {rej!r} unexpectedly passed as {g!r}")
+
+print("OK" if not bad else "BAD " + " | ".join(bad))
+PYEOF
+) || W4_NORM_OUT="FAIL"
+eq "bot.py: _normalize_filter_domain cleans URLs, AdGuard rules, and hosts lines" "OK" "$W4_NORM_OUT"
+
+# ═══════════════════════════════════════════════════════════════════════
+section "v1.3.0 Wave 1: bot update check, detached update_run, post-restart notify & cert_mode=ip"
+# ═══════════════════════════════════════════════════════════════════════
+cu_ran "update_check accepted with no args" \
+    '{"name":"update_check","args":[],"tg_id":111}' "args=update_check"
+cu_ran "update_run accepted with valid chat_id and lang" \
+    '{"name":"update_run","args":["111","ru"],"tg_id":111}' "args=update_run 111 ru"
+cu_rejected "update_run rejects non-numeric chat_id" \
+    '{"name":"update_run","args":["abc","ru"],"tg_id":111}'
+cu_rejected "update_run rejects invalid lang" \
+    '{"name":"update_run","args":["111","de"],"tg_id":111}'
+
+V13_BOT_OUT=$(python3 - "$PYBOT" <<'PYEOF'
+import ast, html, json, pathlib, sys, tempfile, typing
+
+sys.path.insert(0, sys.argv[1])
+import i18n as bot_i18n
+
+src = pathlib.Path(sys.argv[1], "bot.py").read_text(encoding="utf-8")
+tree = ast.parse(src)
+
+class _Btn:
+    def __init__(self, text, callback_data=""):
+        self.text = text
+        self.callback_data = callback_data
+
+ns = {
+    "html": html, "json": json, "Path": pathlib.Path,
+    "Dict": typing.Dict, "List": typing.List, "Optional": typing.Optional, "Tuple": typing.Tuple,
+    "InlineKeyboardButton": _Btn,
+    "_t": lambda uid, k: bot_i18n.t("ru", k),
+    "_tf": lambda uid, k, *a: bot_i18n.tf("ru", k, *a),
+}
+for n in tree.body:
+    if isinstance(n, ast.FunctionDef) and n.name in (
+        "_esc", "_human_date", "render_status_text",
+        "_format_update_check", "_consume_bot_updated_marker",
+    ):
+        exec(compile(ast.Module([n], []), "<b>", "exec"), ns)
+
+bad = []
+
+# 1. _format_update_check: update available + whats_new + up:run button
+txt, rows = ns["_format_update_check"](111, {
+    "ok": True, "current": "1.3.0", "remote": "1.4.0", "branch": "main",
+    "short_sha": "deadbee", "update_available": True,
+    "whats_new": [{"version": "1.4.0", "title": "Release", "items": ["Fast IP cert"]}],
+})
+cbs = [b.callback_data for row in rows for b in row]
+if "1.4.0" not in txt or "Fast IP cert" not in txt or "up:run" not in cbs:
+    bad.append(f"update available render mismatch: {cbs}")
+
+# 2. _format_update_check: token_needed error (no up:run button)
+etxt, erows = ns["_format_update_check"](111, {"ok": False, "reason": "token_needed"})
+ecbs = [b.callback_data for row in erows for b in row]
+if "up:run" in ecbs or "up:check" not in ecbs or "GitHub" not in etxt:
+    bad.append(f"token_needed render mismatch: {ecbs}")
+
+# 3. _consume_bot_updated_marker: reads once, removes/consumes on second call
+with tempfile.TemporaryDirectory() as td:
+    mp = pathlib.Path(td, "godns-bot-updated.json")
+    mp.write_text(json.dumps({"chat_id": 111, "from": "1.3.0", "to": "1.4.0", "consumed": False}), encoding="utf-8")
+    d1 = ns["_consume_bot_updated_marker"](str(mp))
+    d2 = ns["_consume_bot_updated_marker"](str(mp))
+    if not d1 or d1.get("to") != "1.4.0" or d2 is not None:
+        bad.append(f"marker consume mismatch: {d1} / {d2}")
+
+# 4. render_status_text with cert_mode=ip (IPv4 + bracketed IPv6 DoT)
+st_txt = ns["render_status_text"](111, {
+    "state": "running", "cert_mode": "ip", "cert_host": "203.0.113.55",
+    "domain": "", "cert_days": "5", "cert_until": "2026-12-31",
+    "doh_url": "https://203.0.113.55/Sec123", "dot_enabled": "no",
+})
+if "203.0.113.55" not in st_txt or "https://203.0.113.55/Sec123" not in st_txt or "IP-сертификат" not in st_txt:
+    bad.append(f"ip cert status text mismatch: {st_txt}")
+
+st_v6 = ns["render_status_text"](111, {
+    "state": "running", "cert_mode": "ip", "cert_host": "2001:db8::55",
+    "domain": "", "cert_days": "5", "cert_until": "2026-12-31",
+    "doh_url": "https://[2001:db8::55]/Sec123", "dot_enabled": "yes", "dot_port": "853",
+})
+if "[2001:db8::55]:853" not in st_v6:
+    bad.append(f"ipv6 dot bracket mismatch: {st_v6}")
+
+# 5. Finding #9: default BOT_UPDATED_FILE lives under bot state dir (not /run/)
+if "/run/godns-bot-updated.json" in src:
+    bad.append("bot.py still defaults BOT_UPDATED_FILE to /run/godns-bot-updated.json")
+
+print("OK" if not bad else "BAD " + " | ".join(bad))
+PYEOF
+) || V13_BOT_OUT="FAIL"
+eq "bot.py: update menu formatting, post-restart marker consume, and cert_mode=ip status" "OK" "$V13_BOT_OUT"
+
+if [ -n "$_BASH4" ]; then
+    BOT_UPD_E2E=$("$_BASH4" -c '
+        set -euo pipefail
+        ROOT="$1"; SB="$2/bot_upd_e2e"
+        mkdir -p "$SB/opt" "$SB/etc" "$SB/run" "$SB/bin" "$SB/varlib/filters" "$SB/dnsdist"
+        printf "#!/bin/sh\nexit 3\n" > "$SB/bin/systemctl"
+        printf "#!/bin/sh\nprintf \"RAN:%%s\\n\" \"\$*\" > \"%s/ran.txt\"\n" "$SB" > "$SB/bin/fake-godns"
+        chmod 0755 "$SB/bin/systemctl" "$SB/bin/fake-godns"
+        export PATH="$SB/bin:$PATH"
+        export GODNS_BOT_LIB="$ROOT/lib" GODNS_LIB_DIR="$ROOT/lib" GODNS_PROGRAM_DIR="$ROOT"
+        export GODNS_DIR="$SB/opt" GODNS_ETC="$SB/etc" GODNS_CONFIG="$SB/opt/config.json"
+        export GODNS_STATS_DIR="$SB/varlib" GODNS_FILTERS_VAR="$SB/varlib/filters"
+        export DNSDIST_CONF="$SB/dnsdist/dnsdist.conf"
+        export GODNS_BOT_UPDATED_FILE="$SB/run/godns-bot-updated.json"
+        export GODNS_SELF_UPDATE_CMD="$SB/bin/fake-godns"
+        export GODNS_BOT_TEST_DETACH=1
+        printf "{}\n" > "$GODNS_CONFIG"
+        out=$("$BASH" "$ROOT/godns-bot/actions.sh" update_run 111 ru 2>/dev/null)
+        printf "%s\n" "$out" | grep -q "launched" || { echo "NO_LAUNCH"; exit 0; }
+        [ -f "$GODNS_BOT_UPDATED_FILE" ] || { echo "NO_MARKER"; exit 0; }
+        mode=$(ls -l "$GODNS_BOT_UPDATED_FILE" | cut -c1-10)
+        [ "$mode" = "-rw-------" ] || { echo "BAD_MODE:$mode"; exit 0; }
+        # Wait briefly for detached child to write ran.txt
+        i=0
+        while [ ! -s "$SB/ran.txt" ] && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+        grep -q -- "--self-update --yes" "$SB/ran.txt" 2>/dev/null || { echo "NO_DETACH_CALL"; exit 0; }
+        echo "OK"
+    ' _ "$SCRIPT_DIR" "$TEST_DIR") || BOT_UPD_E2E="FAIL"
+    eq "actions.sh update_run writes 0600 post-restart marker and spawns detached --self-update --yes" "OK" "$BOT_UPD_E2E"
+fi
 
 # ═══════════════════════════════════════════════════════════════════════
 printf "\n"

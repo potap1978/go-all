@@ -18,32 +18,40 @@ SSH-меню; сюда возвращается их захваченный вы
 
 from __future__ import annotations
 
+import concurrent.futures
+import fcntl
+import gzip
 import hashlib
 import html
 import hmac
+import importlib.util
+import ipaddress
 import json
 import mimetypes
 import os
+import plistlib
 import re
 import secrets
+import shutil
 import signal
 import socket
 import ssl
 import subprocess
 import sys
-import concurrent.futures
+import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-# ── Пути. Всё перекрывается окружением — так же, как ${VAR:-…} в lib/*.sh:
-# иначе тесты молча читали бы настоящий /etc/godns. ────────────────────────
+# ── Paths (all overridable via env vars for sandboxed testing) ──────────
 GODNS_ETC = Path(os.getenv("GODNS_ETC", "/etc/godns"))
 GODNS_DIR = Path(os.getenv("GODNS_DIR", "/opt/godns"))
 GODNS_CONFIG = Path(os.getenv("GODNS_CONFIG", str(GODNS_DIR / "config.json")))
@@ -52,15 +60,60 @@ STATIC_DIR = Path(os.getenv("GODNS_WEB_STATIC", str(WEB_DIR / "static")))
 BRIDGE = Path(os.getenv("GODNS_WEB_BRIDGE", str(WEB_DIR / "bridge.sh")))
 PROGRAM_DIR = Path(os.getenv("GODNS_PROGRAM_DIR", "/opt/godns-installer"))
 STATS_FILE = Path(os.getenv("GODNS_STATS_FILE", "/var/lib/godns/stats.tsv"))
+STATS_DIR = Path(os.getenv("GODNS_STATS_DIR", str(STATS_FILE.parent)))
+USER_STATS_FILE = Path(os.getenv("GODNS_USER_STATS_FILE", str(STATS_DIR / "user_stats.tsv")))
+USERS_FILE = Path(os.getenv("GODNS_USERS_FILE", str(GODNS_ETC / "users.json")))
+FILTERS_ETC = Path(os.getenv("GODNS_FILTERS_ETC", str(GODNS_ETC / "filters")))
+FILTERS_VAR = Path(os.getenv("GODNS_FILTERS_VAR", str(STATS_DIR / "filters")))
 TOKEN_FILE = Path(os.getenv("GODNS_WEB_TOKEN_FILE", str(GODNS_ETC / "webui" / "token")))
+PASSWORD_FILE = Path(os.getenv("GODNS_WEB_PASSWORD_FILE", str(GODNS_ETC / "webui" / "password.json")))
+APPEARANCE_FILE = Path(os.getenv("GODNS_WEB_APPEARANCE_FILE", str(GODNS_ETC / "webui" / "appearance.json")))
 BOT_ENV = Path(os.getenv("GODNS_WEB_BOT_ENV", str(GODNS_ETC / "bot.env")))
 LE_ROOT = Path(os.getenv("LE_ROOT", "/etc/letsencrypt"))
 BACKUP_DIR = Path(os.getenv("GODNS_BACKUP_DIR", "/root/godns-backups"))
+SSHD_CONFIG = Path(os.getenv("GODNS_SSHD_CONFIG", "/etc/ssh/sshd_config"))
+TLS_IP_DIR = Path(os.getenv("GODNS_TLS_IP_DIR", str(GODNS_ETC / "tls" / "ip")))
+TLS_SELF_DIR = Path(os.getenv("GODNS_TLS_SELF_DIR", str(GODNS_ETC / "tls" / "self")))
+SETUP_STATE_FILE = Path(os.getenv("GODNS_SETUP_FILE", str(GODNS_ETC / "setup.json")))
+GITHUB_ENV_FILE = Path(os.getenv("GODNS_GITHUB_ENV", str(GODNS_ETC / "github.env")))
+INSTALL_SOURCE_FILE = Path(os.getenv("GODNS_INSTALL_SOURCE", str(GODNS_DIR / ".install-source")))
+UPDATE_STATUS_FILE = Path(os.getenv("GODNS_UPDATE_STATUS_FILE", "/run/godns-self-update.json"))
+WEB_SESSIONS_FILE = Path(os.getenv("GODNS_WEB_SESSIONS_FILE") or "/run/godns-web-sessions.json")
+GODNS_BIN = os.getenv("GODNS_BIN", "/usr/local/bin/godns")
+
+_SETUP_API_MOD: Any = None
+
+
+class _SelfModuleProxy:
+    """Live view of server.py globals that works even when imported outside sys.modules."""
+
+    def __getattr__(self, name: str) -> Any:
+        g = globals()
+        if name in g:
+            return g[name]
+        raise AttributeError(name)
+
+
+_SELF_MOD = _SelfModuleProxy()
+
+
+def _setup_api() -> Any:
+    global _SETUP_API_MOD
+    if _SETUP_API_MOD is not None:
+        return _SETUP_API_MOD
+    mod_path = Path(__file__).resolve().parent / "setup_api.py"
+    spec = importlib.util.spec_from_file_location("godns_setup_api", str(mod_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load setup_api from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _SETUP_API_MOD = mod
+    return mod
 
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.0.1"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.1"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -113,6 +166,57 @@ def load_config() -> dict[str, Any]:
         return _CFG
 
 
+def invalidate_config_cache() -> None:
+    global _CFG_STAMP
+    with _CFG_LOCK:
+        _CFG_STAMP = None
+
+
+def _config_mtime_ns() -> tuple[int, int] | None:
+    try:
+        st = GODNS_CONFIG.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _config_set_many(updates: dict[str, Any]) -> None:
+    """Atomically update keys in GODNS_CONFIG under the same .lock file as lib/common.sh."""
+    GODNS_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(str(GODNS_CONFIG) + ".lock", os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        data: dict[str, Any] = {}
+        try:
+            with GODNS_CONFIG.open("r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+        data.update(updates)
+        fd, tmp = tempfile.mkstemp(dir=str(GODNS_CONFIG.parent), prefix=".cfg.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, GODNS_CONFIG)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(lock_fd)
+    invalidate_config_cache()
+
+
+save_config_updates = _config_set_many
+
+
 def cfg(key: str, default: str = "") -> str:
     v = load_config().get(key, default)
     if v is None:
@@ -120,6 +224,81 @@ def cfg(key: str, default: str = "") -> str:
     if isinstance(v, bool):
         return "yes" if v else "no"
     return str(v)
+
+
+def _norm_bind_ip(raw: str) -> str:
+    v = (raw or "").strip().strip("[]")
+    if not v or v.lower() in {"all", "*", "0.0.0.0", "::"}:
+        return ""
+    if v.lower() in {"none", "off"}:
+        return "none"
+    try:
+        return str(ipaddress.ip_address(v))
+    except ValueError:
+        return ""
+
+
+def _norm_bind_ip4(raw: str) -> str:
+    v = (raw or "").strip().strip("[]")
+    if not v or v.lower() in {"all", "*", "0.0.0.0"}:
+        return ""
+    if v.lower() in {"none", "off"}:
+        return "none"
+    try:
+        return str(ipaddress.IPv4Address(v))
+    except ValueError:
+        try:
+            ipaddress.IPv6Address(v)
+            return "none"
+        except ValueError:
+            return ""
+
+
+def _norm_bind_ip6(raw: str, fallback_bind_ip: str = "") -> str:
+    v = (raw or "").strip().strip("[]")
+    if v.lower() in {"none", "off"}:
+        return "none"
+    if v.lower() in {"all", "*", "::"}:
+        return "all"
+    if not v:
+        fb = (fallback_bind_ip or "").strip().strip("[]")
+        if fb:
+            try:
+                return str(ipaddress.IPv6Address(fb))
+            except ValueError:
+                pass
+        return ""
+    try:
+        return str(ipaddress.IPv6Address(v))
+    except ValueError:
+        return ""
+
+
+def effective_webui_bind_ip() -> str:
+    raw_wb = cfg("webui_bind_ip", "").strip().strip("[]")
+    if raw_wb.lower() in {"all", "*", "0.0.0.0", "::"}:
+        return ""
+    if raw_wb.lower() in {"none", "off"}:
+        return "none"
+    wb = _norm_bind_ip(raw_wb)
+    if wb:
+        return wb
+    raw_b = cfg("bind_ip", "")
+    b4 = _norm_bind_ip4(raw_b)
+    if b4 == "none":
+        b6 = _norm_bind_ip6(cfg("bind_ip6", ""), raw_b)
+        if b6 and b6 not in {"none", "all"}:
+            return b6
+        return "none"
+    return b4
+
+
+def public_panel_enabled() -> bool:
+    return cfg("webui_public_enabled", "yes") != "no"
+
+
+def trust_tunnel_enabled() -> bool:
+    return cfg("webui_trust_tunnel", "no") == "yes"
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -184,6 +363,19 @@ def bridge_env() -> dict[str, str]:
     env["GODNS_CONFIG"] = str(GODNS_CONFIG)
     env["GODNS_DIR"] = str(GODNS_DIR)
     env["GODNS_ETC"] = str(GODNS_ETC)
+    env["GODNS_STATS_FILE"] = str(STATS_FILE)
+    env["GODNS_STATS_DIR"] = str(STATS_DIR)
+    env["GODNS_USER_STATS_FILE"] = str(USER_STATS_FILE)
+    env["GODNS_USERS_FILE"] = str(USERS_FILE)
+    env["GODNS_FILTERS_ETC"] = str(FILTERS_ETC)
+    env["GODNS_FILTERS_VAR"] = str(FILTERS_VAR)
+    env["GODNS_WEB_TOKEN_FILE"] = str(TOKEN_FILE)
+    env["GODNS_WEB_PASSWORD_FILE"] = str(PASSWORD_FILE)
+    env["GODNS_WEB_BOT_ENV"] = str(BOT_ENV)
+    env["GODNS_SSHD_CONFIG"] = str(SSHD_CONFIG)
+    env["LE_ROOT"] = str(LE_ROOT)
+    env["GODNS_BACKUP_DIR"] = str(BACKUP_DIR)
+    env["GODNS_LANG"] = panel_lang()
     return env
 
 
@@ -225,9 +417,13 @@ def bridge(action: str, *args: str, timeout: int = 60,
     return code, _scrub_console_key(text)
 
 
-def bridge_data(action: str, *args: str, timeout: int = 30) -> tuple[int, str]:
-    """Машинный вывод: stdout как есть (там TSV/JSON), stderr отбрасывается."""
-    code, out, _err = run(["bash", str(BRIDGE), action, *args], timeout=timeout, env=bridge_env())
+def bridge_data(action: str, *args: str, timeout: int = 30,
+                env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Machine-readable stdout (TSV/JSON); stderr is discarded."""
+    full = bridge_env()
+    if env:
+        full.update({k: str(v) for k, v in env.items()})
+    code, out, _err = run(["bash", str(BRIDGE), action, *args], timeout=timeout, env=full)
     return code, out
 
 
@@ -399,29 +595,58 @@ _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, dict] = {}
 _TICKETS: dict[str, float] = {}
 _GEN_LOCK = threading.Lock()
-_GEN_CACHE: dict[str, Any] = {"value": "", "at": 0.0}
+_GEN_CACHE: dict[str, Any] = {"value": "", "at": 0.0, "pwd_stamp": None}
 _GEN_TTL = 5.0
 
 
-def auth_generation(now: float | None = None) -> str:
-    """Отпечаток того, КОМУ сейчас разрешён вход.
+def _password_file_stamp() -> tuple[int, int] | None:
+    try:
+        st = PASSWORD_FILE.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
-    Читается с диска, поэтому кэшируется на несколько секунд: guard_request
-    зовётся на каждый запрос, включая статику.
+
+def _invalidate_auth_gen() -> None:
+    with _GEN_LOCK:
+        _GEN_CACHE["value"] = ""
+        _GEN_CACHE["at"] = 0.0
+        _GEN_CACHE["pwd_stamp"] = None
+
+
+def auth_generation(now: float | None = None) -> str:
+    """Fingerprint of currently authorized credentials (bot admins + emergency token + password hash).
+
+    Cached briefly for static asset requests, while checking PASSWORD_FILE stat
+    stamp on every call so external CLI password resets invalidate active
+    browser sessions immediately without waiting for _GEN_TTL.
     """
     now = now if now is not None else time.time()
+    pstamp = _password_file_stamp()
     with _GEN_LOCK:
-        if _GEN_CACHE["value"] and (now - _GEN_CACHE["at"]) < _GEN_TTL:
+        if (
+            _GEN_CACHE["value"]
+            and (now - _GEN_CACHE["at"]) < _GEN_TTL
+            and _GEN_CACHE.get("pwd_stamp") == pstamp
+        ):
             return str(_GEN_CACHE["value"])
     ids = ",".join(sorted(_bot_admin_ids()))
     try:
         tok = TOKEN_FILE.read_bytes()
     except OSError:
         tok = b""
-    gen = hashlib.sha256(b"gdgen:" + ids.encode() + b"\x00" + tok).hexdigest()[:32]
+    try:
+        pwd = PASSWORD_FILE.read_bytes()
+    except OSError:
+        pwd = b""
+    blob = b"gdgen:" + ids.encode() + b"\x00" + tok
+    if pwd:
+        blob += b"\x00" + pwd
+    gen = hashlib.sha256(blob).hexdigest()[:32]
     with _GEN_LOCK:
         _GEN_CACHE["value"] = gen
         _GEN_CACHE["at"] = now
+        _GEN_CACHE["pwd_stamp"] = pstamp
     return gen
 
 
@@ -429,11 +654,77 @@ def _tfa_hash(code: str) -> str:
     return hashlib.sha256(("gd2fa:" + code).encode()).hexdigest()
 
 
+def _session_key(token: str) -> str:
+    return hashlib.sha256(("gdsess:" + token).encode("utf-8")).hexdigest()
+
+
+def _sessions_save_locked(now: float | None = None) -> None:
+    now = now if now is not None else time.time()
+    for sk in [k for k, rec in _SESSIONS.items() if rec.get("exp", 0.0) <= now]:
+        _SESSIONS.pop(sk, None)
+    while len(_SESSIONS) > 256:
+        oldest = min(_SESSIONS, key=lambda k: _SESSIONS[k].get("exp", 0.0))
+        _SESSIONS.pop(oldest, None)
+    target = Path(os.getenv("GODNS_WEB_SESSIONS_FILE") or str(WEB_SESSIONS_FILE))
+    try:
+        if not target.parent.is_dir():
+            return
+        fd, tmp_str = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name + ".")
+        try:
+            os.chmod(tmp_str, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"v": 1, "sessions": _SESSIONS}, fh, ensure_ascii=False)
+                fh.write("\n")
+                fh.flush()
+            os.chmod(tmp_str, 0o600)
+            os.replace(tmp_str, target)
+        except OSError:
+            try:
+                os.unlink(tmp_str)
+            except OSError:
+                pass
+    except OSError:
+        # Unwritable /run in non-root sandbox tests without override -> keep RAM-only safely.
+        pass
+
+
+def _sessions_load(now: float | None = None) -> None:
+    now = now if now is not None else time.time()
+    target = Path(os.getenv("GODNS_WEB_SESSIONS_FILE") or str(WEB_SESSIONS_FILE))
+    try:
+        if not target.is_file():
+            return
+        raw = json.loads(target.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict) or not isinstance(raw.get("sessions"), dict):
+        return
+    cur_gen = auth_generation(now)
+    loaded: dict[str, dict] = {}
+    for sk, rec in raw["sessions"].items():
+        if not isinstance(sk, str) or len(sk) != 64 or not isinstance(rec, dict):
+            continue
+        try:
+            exp = float(rec.get("exp", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if exp <= now or rec.get("gen") != cur_gen:
+            continue
+        loaded[sk] = {"exp": exp, "gen": str(rec.get("gen") or ""), "tg": str(rec.get("tg") or "")}
+    with _SESSION_LOCK:
+        _SESSIONS.clear()
+        _SESSIONS.update(loaded)
+
+
 def _sessions_gc(now: float | None = None) -> None:
     now = now if now is not None else time.time()
+    changed = False
     with _SESSION_LOCK:
-        for tok in [t for t, rec in _SESSIONS.items() if rec.get("exp", 0.0) <= now]:
-            _SESSIONS.pop(tok, None)
+        for sk in [k for k, rec in _SESSIONS.items() if rec.get("exp", 0.0) <= now]:
+            _SESSIONS.pop(sk, None)
+            changed = True
+        if changed:
+            _sessions_save_locked(now)
 
 
 def session_valid(token: str, now: float | None = None) -> bool:
@@ -441,19 +732,22 @@ def session_valid(token: str, now: float | None = None) -> bool:
         return False
     _sessions_gc(now)
     now = now if now is not None else time.time()
+    sk = _session_key(token)
     with _SESSION_LOCK:
-        rec = _SESSIONS.get(token)
+        rec = _SESSIONS.get(sk)
     if not rec or rec.get("exp", 0.0) <= now:
         return False
     if rec.get("gen") != auth_generation(now):
         # Состав админов или аварийный токен изменились — вкладка гаснет.
         with _SESSION_LOCK:
-            _SESSIONS.pop(token, None)
+            _SESSIONS.pop(sk, None)
+            _sessions_save_locked(now)
         return False
     tg = rec.get("tg") or ""
     if tg and tg not in _bot_admin_ids():
         with _SESSION_LOCK:
-            _SESSIONS.pop(token, None)
+            _SESSIONS.pop(sk, None)
+            _sessions_save_locked(now)
         return False
     return True
 
@@ -461,13 +755,27 @@ def session_valid(token: str, now: float | None = None) -> bool:
 def session_create(now: float | None = None, tg_id: str = "") -> str:
     tok = secrets.token_urlsafe(32)
     now = now if now is not None else time.time()
+    sk = _session_key(tok)
     with _SESSION_LOCK:
-        _SESSIONS[tok] = {
+        _SESSIONS[sk] = {
             "exp": now + SESSION_TTL,
             "gen": auth_generation(now),
             "tg": str(tg_id or ""),
         }
+        _sessions_save_locked(now)
     return tok
+
+
+def session_revoke(token: str) -> None:
+    if not token:
+        return
+    sk = _session_key(token)
+    with _SESSION_LOCK:
+        if _SESSIONS.pop(sk, None) is not None:
+            _sessions_save_locked()
+
+
+_sessions_load()
 
 
 def ticket_create(now: float | None = None) -> str:
@@ -604,6 +912,352 @@ def tfa_verify(code: str, now: float | None = None) -> tuple[bool, str]:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# Password authentication (scrypt with pbkdf2_hmac fallback) + rate limit
+# ═══════════════════════════════════════════════════════════════════════
+PASSWORD_LOGIN_DEFAULT = "admin"
+PASSWORD_LOGIN_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+PASSWORD_MIN_LEN = 12
+PASSWORD_MAX_LEN = 128
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 14, 8, 1
+PASSWORD_DKLEN = 32
+SCRYPT_N_RANGE = (1 << 12, 1 << 17)
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+PBKDF2_ROUNDS = 200_000
+
+PWD_MAX_ATTEMPTS = 5
+PWD_WINDOW = 900.0
+PWD_IPS_MAX = 512
+
+_PWD_LOCK = threading.Lock()
+_PWD_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _password_algo() -> str:
+    return "scrypt" if hasattr(hashlib, "scrypt") else "pbkdf2"
+
+
+def _password_derive(password: str, rec: dict[str, Any]) -> str:
+    salt = bytes.fromhex(str(rec.get("salt") or ""))
+    raw = password.encode("utf-8", "surrogatepass")
+    if rec.get("algo") == "scrypt" and hasattr(hashlib, "scrypt"):
+        return hashlib.scrypt(
+            raw,
+            salt=salt,
+            n=int(rec.get("n") or SCRYPT_N),
+            r=int(rec.get("r") or SCRYPT_R),
+            p=int(rec.get("p") or SCRYPT_P),
+            dklen=PASSWORD_DKLEN,
+            maxmem=SCRYPT_MAXMEM,
+        ).hex()
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        raw,
+        salt,
+        int(rec.get("rounds") or PBKDF2_ROUNDS),
+        dklen=PASSWORD_DKLEN,
+    ).hex()
+
+
+_PWD_DUMMY: dict[str, Any] = {
+    "login": "",
+    "algo": _password_algo(),
+    "salt": secrets.token_bytes(16).hex(),
+    "hash": secrets.token_bytes(PASSWORD_DKLEN).hex(),
+    **(
+        {"n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P}
+        if _password_algo() == "scrypt"
+        else {"rounds": PBKDF2_ROUNDS}
+    ),
+}
+
+
+def password_record() -> dict[str, Any]:
+    """Read and validate password.json record; return {} if unset or malformed."""
+    try:
+        with PASSWORD_FILE.open("r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except Exception:
+        return {}
+    if not isinstance(rec, dict):
+        return {}
+    login = str(rec.get("login") or "")
+    algo = str(rec.get("algo") or "")
+    salt = str(rec.get("salt") or "")
+    digest = str(rec.get("hash") or "")
+    if not PASSWORD_LOGIN_RE.fullmatch(login) or algo not in {"scrypt", "pbkdf2"}:
+        return {}
+    if not re.fullmatch(r"(?:[0-9a-f]{2}){8,64}", salt) or not re.fullmatch(r"(?:[0-9a-f]{2}){16,64}", digest):
+        return {}
+    out: dict[str, Any] = {
+        "login": login,
+        "algo": algo,
+        "salt": salt,
+        "hash": digest,
+        "updated": str(rec.get("updated") or ""),
+    }
+    if algo == "scrypt":
+        try:
+            n = int(rec.get("n") or SCRYPT_N)
+            r = int(rec.get("r") or SCRYPT_R)
+            p = int(rec.get("p") or SCRYPT_P)
+        except (TypeError, ValueError):
+            return {}
+        if not (SCRYPT_N_RANGE[0] <= n <= SCRYPT_N_RANGE[1] and 1 <= r <= 32 and 1 <= p <= 16):
+            return {}
+        out.update({"n": n, "r": r, "p": p})
+    else:
+        try:
+            rounds = int(rec.get("rounds") or PBKDF2_ROUNDS)
+        except (TypeError, ValueError):
+            return {}
+        if not (10_000 <= rounds <= 5_000_000):
+            return {}
+        out["rounds"] = rounds
+    return out
+
+
+def password_configured() -> bool:
+    return bool(password_record())
+
+
+def password_login() -> str:
+    rec = password_record()
+    if rec:
+        return str(rec["login"])
+    cfg_login = cfg("webui_login", PASSWORD_LOGIN_DEFAULT).strip()
+    return cfg_login if PASSWORD_LOGIN_RE.fullmatch(cfg_login) else PASSWORD_LOGIN_DEFAULT
+
+
+def _ensure_private_parent(parent: Path) -> None:
+    """Create parent dir as 0700 only when new; never clobber existing 0750 (/etc/godns) or /run."""
+    existed = parent.exists()
+    parent.mkdir(parents=True, exist_ok=True)
+    if existed:
+        try:
+            st = os.stat(parent)
+            if (st.st_mode & 0o077) != 0 or (parent / "tls" / "ip").exists():
+                return
+        except OSError:
+            return
+    try:
+        os.chmod(parent, 0o700)
+    except OSError:
+        pass
+
+
+def _atomic_write_private_json(target: Path, payload: dict[str, Any]) -> None:
+    """Write JSON atomically via 0600 temp file + fsync(file & parent dir) + os.replace."""
+    _ensure_private_parent(target.parent)
+    fd, tmp_str = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name + ".")
+    try:
+        os.chmod(tmp_str, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_str, 0o600)
+        os.replace(tmp_str, target)
+        try:
+            dir_fd = os.open(str(target.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            os.unlink(tmp_str)
+        except OSError:
+            pass
+        raise
+
+
+def password_set(login: str, password: str) -> dict[str, Any]:
+    """Validate and persist scrypt password hash (0600). Plaintext is never stored."""
+    clean_login = (login or "").strip() or PASSWORD_LOGIN_DEFAULT
+    if not PASSWORD_LOGIN_RE.fullmatch(clean_login):
+        raise BadRequest(wt_fb("web_pwd_bad_login"))
+    pwd = "" if password is None else str(password)
+    if "\x00" in pwd or not (PASSWORD_MIN_LEN <= len(pwd) <= PASSWORD_MAX_LEN):
+        raise BadRequest(wt_fb("web_pwd_len", PASSWORD_MIN_LEN, PASSWORD_MAX_LEN))
+    try:
+        pwd.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise BadRequest(wt_fb("web_pwd_bad_chars")) from exc
+    algo = _password_algo()
+    rec: dict[str, Any] = {
+        "login": clean_login,
+        "algo": algo,
+        "salt": secrets.token_bytes(16).hex(),
+        "updated": utc_now(),
+    }
+    if algo == "scrypt":
+        rec.update({"n": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P})
+    else:
+        rec["rounds"] = PBKDF2_ROUNDS
+    rec["hash"] = _password_derive(pwd, rec)
+    _atomic_write_private_json(PASSWORD_FILE, rec)
+    _invalidate_auth_gen()
+    return {"login": clean_login, "algo": algo, "updated": rec["updated"]}
+
+
+def password_set_login(login: str) -> dict[str, Any]:
+    """Update admin login in password.json while keeping the existing password hash."""
+    clean_login = (login or "").strip()
+    if not PASSWORD_LOGIN_RE.fullmatch(clean_login):
+        raise BadRequest(wt_fb("web_pwd_bad_login"))
+    rec = password_record()
+    if not rec:
+        return {"login": clean_login, "updated": ""}
+    rec["login"] = clean_login
+    rec["updated"] = utc_now()
+    _atomic_write_private_json(PASSWORD_FILE, rec)
+    _invalidate_auth_gen()
+    return {"login": clean_login, "updated": rec["updated"]}
+
+
+def password_verify(login: str, password: str) -> bool:
+    """Verify login + password in constant-ish time (always running scrypt)."""
+    rec = password_record()
+    given = str(login or "").strip().encode("utf-8", "ignore")
+    known = str(rec.get("login") or "").encode("utf-8", "ignore")
+    matched = bool(rec) and hmac.compare_digest(given, known)
+    target = rec if matched else _PWD_DUMMY
+    try:
+        calc = _password_derive(str(password or ""), target)
+    except (ValueError, MemoryError):
+        return False
+    ok = hmac.compare_digest(
+        calc.encode("ascii", "ignore"),
+        str(target.get("hash") or "").encode("ascii", "ignore"),
+    )
+    return bool(ok and matched)
+
+
+def _pwd_bucket(client_ip: str) -> str:
+    raw = (client_ip or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            if ip_obj.ipv4_mapped is not None:
+                return str(ip_obj.ipv4_mapped)
+            net = ipaddress.IPv6Network((ip_obj, 64), strict=False)
+            return f"{net.network_address}/64"
+        return str(ip_obj)
+    except ValueError:
+        return raw or "?"
+
+
+def password_attempt_begin(client_ip: str, now: float | None = None) -> tuple[bool, int]:
+    """Reserve a password attempt slot BEFORE running scrypt (5 per 15 min per IP)."""
+    now = now if now is not None else time.time()
+    bucket = _pwd_bucket(client_ip)
+    with _PWD_LOCK:
+        for b in [
+            k for k, v in _PWD_ATTEMPTS.items()
+            if not v or (now - v[-1]) >= PWD_WINDOW
+        ]:
+            _PWD_ATTEMPTS.pop(b, None)
+        hist = [t for t in _PWD_ATTEMPTS.get(bucket, []) if (now - t) < PWD_WINDOW]
+        if len(hist) >= PWD_MAX_ATTEMPTS:
+            _PWD_ATTEMPTS[bucket] = hist
+            wait = max(1, int(PWD_WINDOW - (now - hist[-PWD_MAX_ATTEMPTS])))
+            return False, wait
+        if bucket not in _PWD_ATTEMPTS and len(_PWD_ATTEMPTS) >= PWD_IPS_MAX:
+            return False, int(PWD_WINDOW)
+        hist.append(now)
+        _PWD_ATTEMPTS[bucket] = hist
+        return True, 0
+
+
+def password_attempts_clear(client_ip: str) -> None:
+    bucket = _pwd_bucket(client_ip)
+    with _PWD_LOCK:
+        _PWD_ATTEMPTS.pop(bucket, None)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Server-persisted UI Appearance (${GODNS_ETC}/webui/appearance.json, 0600)
+# ═══════════════════════════════════════════════════════════════════════
+APPEARANCE_ENUMS: dict[str, tuple[str, ...]] = {
+    "theme": ("system", "light", "dark", "telegram"),
+    "accent": ("dns", "ga", "blue", "sky", "lavender", "mint", "coral", "graphite", "custom"),
+    "tint": ("neutral", "warm", "cool"),
+    "density": ("min", "balanced", "detailed"),
+    "btn": ("pill", "round"),
+    "cards": ("shadow", "border", "flat"),
+    "fs": ("s", "m", "l"),
+    "nav": ("full", "icons", "top"),
+}
+APPEARANCE_INTS: dict[str, tuple[int, int]] = {
+    "hue": (0, 359),
+    "radius": (0, 16),
+}
+APPEARANCE_BOOLS: tuple[str, ...] = ("vibrant", "motion")
+APPEARANCE_DEFAULTS: dict[str, Any] = {
+    "theme": "system",
+    "accent": "dns",
+    "hue": 205,
+    "tint": "neutral",
+    "density": "detailed",
+    "btn": "pill",
+    "cards": "shadow",
+    "fs": "m",
+    "radius": 10,
+    "vibrant": False,
+    "motion": True,
+    "nav": "full",
+}
+
+
+def appearance_clean(raw: Any, base: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict) or len(raw) > 32:
+        return None
+    out = dict(base if base is not None else APPEARANCE_DEFAULTS)
+    for key, value in raw.items():
+        if key in APPEARANCE_ENUMS:
+            if not isinstance(value, str) or value not in APPEARANCE_ENUMS[key]:
+                return None
+        elif key in APPEARANCE_INTS:
+            lo, hi = APPEARANCE_INTS[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not (lo <= value <= hi):
+                return None
+        elif key in APPEARANCE_BOOLS:
+            if not isinstance(value, bool):
+                return None
+        else:
+            return None
+        out[key] = value
+    return out
+
+
+def appearance_get() -> dict[str, Any]:
+    try:
+        raw = json.loads(APPEARANCE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(APPEARANCE_DEFAULTS)
+    if isinstance(raw, dict) and isinstance(raw.get("appearance"), dict):
+        cleaned = appearance_clean(raw["appearance"])
+    else:
+        cleaned = appearance_clean(raw)
+    return cleaned if cleaned is not None else dict(APPEARANCE_DEFAULTS)
+
+
+def appearance_write(patch: Any) -> dict[str, Any]:
+    target = patch.get("appearance") if (isinstance(patch, dict) and "appearance" in patch and len(patch) == 1) else patch
+    cleaned = appearance_clean(target, base=appearance_get())
+    if cleaned is None:
+        raise BadRequest(wt_fb("web_appearance_bad"))
+    _atomic_write_private_json(
+        APPEARANCE_FILE,
+        {"schema": 1, "appearance": cleaned, "updated": utc_now()},
+    )
+    return cleaned
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # Токен аварийного входа (SSH-туннель). Файл 0600, каталог 0700.
 # ═══════════════════════════════════════════════════════════════════════
 _TOKEN_LOCK = threading.Lock()
@@ -662,108 +1316,579 @@ def host_name_only(raw: str) -> str:
     return value
 
 
+def _is_ip_literal(value: str) -> bool:
+    s = (value or "").strip().strip("[]")
+    if not s:
+        return False
+    try:
+        ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
+_HOST_IPS_LOCK = threading.Lock()
+_HOST_IPS_CACHE: tuple[float, dict[str, list[str]]] = (0.0, {"v4": [], "v6": []})
+HOST_IPS_TTL = 30.0
+
+
+def invalidate_host_ips_cache() -> None:
+    global _HOST_IPS_CACHE
+    with _HOST_IPS_LOCK:
+        _HOST_IPS_CACHE = (0.0, {"v4": [], "v6": []})
+
+
+def discover_host_ips() -> dict[str, list[str]]:
+    """Return local/public global IPv4 & IPv6 addresses without external network I/O (cached 30s)."""
+    global _HOST_IPS_CACHE
+    env_override = os.getenv("GODNS_PUBLIC_IPS", "").strip()
+    if env_override:
+        v4_o: list[str] = []
+        v6_o: list[str] = []
+        for tok in re.split(r"[\s,]+", env_override):
+            tok = tok.strip().strip("[]")
+            if not tok:
+                continue
+            try:
+                ip_obj = ipaddress.ip_address(tok)
+                if isinstance(ip_obj, ipaddress.IPv6Address):
+                    if str(ip_obj) not in v6_o:
+                        v6_o.append(str(ip_obj))
+                elif str(ip_obj) not in v4_o:
+                    v4_o.append(str(ip_obj))
+            except ValueError:
+                continue
+        return {"v4": v4_o, "v6": v6_o}
+
+    now = time.monotonic()
+    with _HOST_IPS_LOCK:
+        if _HOST_IPS_CACHE[0] > 0 and (now - _HOST_IPS_CACHE[0]) < HOST_IPS_TTL:
+            return {"v4": list(_HOST_IPS_CACHE[1]["v4"]), "v6": list(_HOST_IPS_CACHE[1]["v6"])}
+
+    v4: list[str] = []
+    v6: list[str] = []
+
+    def _add(raw_ip: str) -> None:
+        s = (raw_ip or "").strip().strip("[]").split("/", 1)[0]
+        if not s or s.lower() in {"all", "none", "off", "*", "0.0.0.0", "::"}:
+            return
+        try:
+            ip_obj = ipaddress.ip_address(s)
+        except ValueError:
+            return
+        if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified:
+            return
+        norm = str(ip_obj)
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            if norm not in v6:
+                v6.append(norm)
+        elif norm not in v4:
+            v4.append(norm)
+
+    for key in ("cert_host", "bind_ip", "bind_ip6", "webui_bind_ip"):
+        _add(cfg(key, ""))
+
+    if shutil.which("ip"):
+        rc, out, _ = run(["ip", "-o", "addr", "show", "scope", "global"], timeout=3)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                m = re.search(r"\binet6?\s+([0-9A-Fa-f:.]+)(?:/\d+)?", line)
+                if m:
+                    _add(m.group(1))
+
+    res = {"v4": v4, "v6": v6}
+    with _HOST_IPS_LOCK:
+        _HOST_IPS_CACHE = (now, {"v4": list(v4), "v6": list(v6)})
+    return res
+
+
 def allowed_hosts() -> set[str]:
     hosts = set(LOOPBACK_HOSTS)
-    dom = cfg("domain").strip().lower()
+    dom = cfg("domain").strip().lower().rstrip(".")
     if dom:
         hosts.add(dom)
+    ch = cfg("cert_host").strip().lower().strip("[]")
+    if ch:
+        hosts.add(ch)
+        if ":" in ch:
+            hosts.add(f"[{ch}]")
+    hips = discover_host_ips()
+    for ip4 in hips["v4"]:
+        hosts.add(ip4.lower())
+    for ip6 in hips["v6"]:
+        low = ip6.lower()
+        hosts.add(low)
+        hosts.add(f"[{low}]")
+    try:
+        sa = _setup_api()
+        doc = sa.load_state(_SELF_MOD)
+        if doc.get("status") == "active":
+            chk = str((doc.get("answers") or {}).get("domain_checked") or "").strip().lower().rstrip(".")
+            if chk:
+                hosts.add(chk)
+    except Exception:
+        pass
     return hosts
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Страница входа. Инлайновая: ей не нужны ассеты панели, а стиль — те же
-# токены «зелёного терминала», что в static/theme.css.
-# raw-строка: в JS-регэкспах есть \/ — в обычной строке это SyntaxWarning.
+# Login page (HeroUI v3 OKLCH design system matching styles.css, saved
+# appearance theme/accent/tint/radius, Light/Dark & RU/EN live toggles,
+# #tgWebAppData auto-login, adaptive Password / Telegram tabs)
 # ═══════════════════════════════════════════════════════════════════════
+_LOGIN_ACCENTS: dict[str, dict[str, tuple[str, str]]] = {
+    "light": {
+        "dns": ("oklch(0.51 0.145 232)", "oklch(0.9911 0 0)"),
+        "ga": ("oklch(0.50 0.13 222)", "oklch(0.9911 0 0)"),
+        "blue": ("oklch(0.52 0.195 253.83)", "oklch(0.9911 0 0)"),
+        "sky": ("oklch(0.72 0.13 228)", "oklch(0.2103 0.0059 285.89)"),
+        "lavender": ("oklch(0.52 0.19 293)", "oklch(0.9911 0 0)"),
+        "mint": ("oklch(0.74 0.15 163)", "oklch(0.2103 0.0059 285.89)"),
+        "coral": ("oklch(0.53 0.19 33)", "oklch(0.9911 0 0)"),
+        "graphite": ("oklch(0.24 0.006 286)", "oklch(0.9911 0 0)"),
+    },
+    "dark": {
+        "dns": ("oklch(0.64 0.145 232)", "oklch(0.14 0.01 232)"),
+        "ga": ("oklch(0.64 0.13 222)", "oklch(0.14 0.01 222)"),
+        "blue": ("oklch(0.68 0.175 253.83)", "oklch(0.14 0.01 253.83)"),
+        "sky": ("oklch(0.72 0.13 228)", "oklch(0.2103 0.0059 285.89)"),
+        "lavender": ("oklch(0.66 0.18 293)", "oklch(0.14 0.01 293)"),
+        "mint": ("oklch(0.74 0.15 163)", "oklch(0.2103 0.0059 285.89)"),
+        "coral": ("oklch(0.68 0.18 33)", "oklch(0.14 0.01 33)"),
+        "graphite": ("oklch(0.95 0 0)", "oklch(0.2103 0.0059 285.89)"),
+    },
+}
+
+_LOGIN_TABS_HTML = r"""<div class="tabs" role="tablist">
+    <button type="button" class="tab is-active" id="tab-pwd" role="tab" aria-selected="true" data-i18n="tab_pwd">{{web_login_tab_pwd}}</button>
+    <button type="button" class="tab" id="tab-tfa" role="tab" aria-selected="false" data-i18n="tab_tfa">{{web_login_tab_tfa}}</button>
+  </div>"""
+
+_LOGIN_PWD_PANE_HTML = r"""<div class="pane" id="pane-pwd"__LG_PWD_HIDDEN__>
+    <label class="field">
+      <span data-i18n="lbl_login">{{web_login_lbl_login}}</span>
+      <input id="login" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" data-i18n-ph="ph_login" placeholder="{{web_login_ph_login}}">
+    </label>
+    <label class="field">
+      <span data-i18n="lbl_pass">{{web_login_lbl_pass}}</span>
+      <input id="pass" type="password" autocomplete="current-password" data-i18n-ph="ph_pass" placeholder="{{web_login_ph_pass}}">
+    </label>
+    <button id="pgo" class="btn-primary" type="button" data-i18n="go">{{web_login_go}}</button>
+  </div>"""
+
+_LOGIN_TFA_PANE_HTML = r"""<div class="pane" id="pane-tfa"__LG_TFA_HIDDEN__>
+    <button id="req" class="btn-secondary" type="button" data-i18n="send">{{web_login_send}}</button>
+    <div style="height:10px"></div>
+    <input id="code" class="otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+    <button id="go" class="btn-primary" type="button" data-i18n="go">{{web_login_go}}</button>
+  </div>"""
+
 LOGIN_PAGE_HTML = r"""<!doctype html>
-<html lang="{{__lang__}}"><head><meta charset="utf-8">
+<html lang="{{__lang__}}" data-theme="__LG_THEME__" data-tint="__LG_TINT__" data-btn="__LG_BTN__" data-cards="__LG_CARDS__" style="--radius:__LG_RADIUS__px;--accent:__LG_ACCENT_L__;--accent-dark:__LG_ACCENT_D__;--accent-fg:__LG_ACCENT_FG_L__;--accent-fg-dark:__LG_ACCENT_FG_D__"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>{{web_login_title}}</title>
 <meta name="robots" content="noindex, nofollow">
-<script>
- // SDK мини-аппа — только внутри Telegram. Безусловная загрузка сообщала
- // сторонней стороне, что страницу входа открыли, и с какого адреса.
- (function(){var inTg=/[?#].*tgWebApp/.test(location.href)
-   ||typeof window.TelegramWebviewProxy!=='undefined'
-   ||(window.top!==window.self&&document.referrer.indexOf('telegram.org')!==-1);
-  if(!inTg)return;var s=document.createElement('script');
-  s.src='https://telegram.org/js/telegram-web-app.js';s.async=false;
-  document.head.appendChild(s);})();
-</script>
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
 <style>
- :root{--bg:#080b0a;--panel:#0e1512;--panel-2:#0a100d;--line:#1c2a24;--line-2:#2a4033;
-   --fg:#c9d6cf;--hi:#eaf3ee;--dim:#8b9f94;--ok:#3fb950;--bad:#ff5f56;--cyan:#56d4dd;
-   --accent-ink:#05130a;--font:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}
- body{background:var(--bg);color:var(--fg);font:400 14px/1.55 var(--font);
-      display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
- .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
-       padding:26px;max-width:380px;width:92%;box-sizing:border-box}
- h1{font-size:15px;margin:0 0 6px;color:var(--hi)}
- h1 b{color:var(--ok)}
- p{color:var(--dim);font-size:12.5px;margin:0 0 16px}
- input{width:100%;box-sizing:border-box;background:var(--panel-2);border:1px solid var(--line-2);
-       color:var(--hi);border-radius:8px;padding:12px;font:700 20px var(--font);
-       letter-spacing:6px;text-align:center;outline:none}
- input:focus{border-color:var(--ok)}
- button{width:100%;margin-top:10px;border-radius:8px;padding:12px;font:700 13px var(--font);
-        cursor:pointer;text-transform:uppercase;letter-spacing:.4px}
- #go{background:var(--ok);color:var(--accent-ink);border:0}
- #req{background:transparent;color:var(--fg);border:1px solid var(--line-2)}
- #req:hover{border-color:var(--ok);color:var(--hi)}
- .msg{margin-top:12px;font-size:12.5px;min-height:18px}
+ :root{
+   --font:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;
+   --snow:oklch(.9911 0 0);--eclipse:oklch(.2103 .0059 285.89);
+   --r-field:calc(var(--radius,10px) * 1.4);--r-card:calc(var(--radius,10px) * 2.4);
+   --r-btn:9999px;
+   --bg:oklch(.9702 0 0);--card:oklch(100% 0 0);--surface:oklch(.9524 .0013 286.37);
+   --default:oklch(94% .001 286.375);--line:oklch(90% .004 286.32);--line-hi:oklch(84% .006 286.32);
+   --fg:var(--eclipse);--hi:var(--eclipse);--dim:oklch(.48 .014 285.94);
+   --act:var(--accent);--act-fg:var(--accent-fg);
+   --ok:oklch(.52 .16 150.81);--bad:oklch(.54 .21 25.74);
+   --shadow:0 2px 6px rgba(0,0,0,.04),0 16px 40px -12px rgba(15,23,42,.12);
+   --field-shadow:0 1px 2px rgba(0,0,0,.05),0 0 0 1px var(--line) inset;
+ }
+ :root[data-btn="round"]{--r-btn:var(--r-field)}
+ :root[data-tint="warm"]{--bg:oklch(.966 .008 80);--surface:oklch(.948 .009 80);--default:oklch(.935 .009 80);--line:oklch(.9 .012 80)}
+ :root[data-tint="cool"]{--bg:oklch(.966 .007 255);--surface:oklch(.948 .008 255);--default:oklch(.935 .008 255);--line:oklch(.9 .011 255)}
+ :root[data-theme="dark"]{
+   color-scheme:dark;
+   --bg:oklch(12% .005 285.823);--card:oklch(.2103 .0059 285.89);--surface:oklch(.257 .0037 286.14);
+   --default:oklch(27.4% .006 286.033);--line:oklch(28% .006 286.033);--line-hi:oklch(35% .008 286.033);
+   --fg:var(--snow);--hi:var(--snow);--dim:oklch(72% .015 286.067);
+   --act:var(--accent-dark);--act-fg:var(--accent-fg-dark);
+   --ok:oklch(.76 .16 150.81);--bad:oklch(.72 .18 24.63);
+   --shadow:0 0 0 1px rgba(255,255,255,.08) inset,0 24px 56px -12px rgba(0,0,0,.6);
+   --field-shadow:0 0 0 1px oklch(32% .006 286) inset;
+ }
+ :root[data-theme="dark"][data-tint="warm"]{--bg:oklch(.135 .006 70);--card:oklch(.212 .008 70);--surface:oklch(.255 .008 70);--default:oklch(.272 .008 70);--line:oklch(.29 .009 70)}
+ :root[data-theme="dark"][data-tint="cool"]{--bg:oklch(.13 .012 255);--card:oklch(.205 .015 255);--surface:oklch(.25 .015 255);--default:oklch(.268 .015 255);--line:oklch(.29 .016 255)}
+ :root[data-cards="border"] .card{box-shadow:none;border-color:var(--line)}
+ :root[data-cards="flat"] .card{box-shadow:none;border-color:transparent;background:var(--surface)}
+ *,*::before,*::after{box-sizing:border-box}
+ body{background:var(--bg);color:var(--fg);font:400 14px/1.5 var(--font);-webkit-font-smoothing:antialiased;
+      display:flex;min-height:100vh;min-height:100dvh;align-items:center;justify-content:center;margin:0;padding:16px}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-card);
+       box-shadow:var(--shadow);padding:26px;max-width:416px;width:100%}
+ .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+ .brand{display:flex;align-items:center;gap:10px;min-width:0}
+ .brand-badge{width:34px;height:34px;flex:none;border-radius:10px;
+              background:linear-gradient(135deg,var(--act),color-mix(in oklab,var(--act) 72%,#000 28%));
+              color:var(--act-fg);display:inline-grid;place-items:center;font:800 11px/1 var(--font);letter-spacing:-.02em}
+ h1{font:600 17px/1.25 var(--font);margin:0;color:var(--hi);letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ h1 span{color:var(--dim);font-weight:500}
+ .ctrls{display:inline-flex;align-items:center;gap:6px;flex:none}
+ .icbtn{width:34px;height:34px;border:0;border-radius:var(--r-btn);background:var(--default);color:var(--fg);
+        display:inline-grid;place-items:center;cursor:pointer;padding:0;transition:background .15s}
+ .icbtn:hover{background:color-mix(in oklab,var(--default) 88%,var(--fg) 12%)}
+ .langseg{display:inline-flex;padding:3px;border-radius:var(--r-btn);background:var(--default)}
+ .langseg>button{min-width:30px;height:28px;padding:0 7px;border:0;border-radius:var(--r-btn);background:transparent;
+                 color:var(--dim);font:600 11.5px/1 var(--font);cursor:pointer;transition:background .15s,color .15s}
+ .langseg>button[aria-pressed="true"]{background:var(--card);color:var(--hi);box-shadow:0 1px 2px rgba(0,0,0,.1)}
+ .sub{color:var(--dim);font-size:13px;line-height:1.45;margin:0 0 18px}
+ .tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--default);
+       border-radius:var(--r-btn);padding:4px;margin-bottom:16px}
+ .tab{border:0;background:transparent;color:var(--dim);font:500 13px/1.2 var(--font);
+      height:34px;padding:0 10px;border-radius:var(--r-btn);cursor:pointer;transition:background .15s,color .15s}
+ .tab.is-active{background:var(--card);color:var(--hi);box-shadow:0 1px 3px rgba(0,0,0,.1)}
+ .field{display:block;margin-bottom:12px}
+ .field span{display:block;font:500 13px/1.3 var(--font);color:var(--dim);margin-bottom:6px}
+ input{width:100%;height:42px;background:var(--card);border:0;box-shadow:var(--field-shadow);
+       color:var(--hi);border-radius:var(--r-field);padding:0 13px;font:400 14px/1.2 var(--font);outline:none;transition:box-shadow .15s}
+ input:focus,input:focus-visible{box-shadow:0 0 0 2px var(--act)}
+ input::placeholder{color:var(--dim);opacity:.78}
+ .otp-input{font:700 20px/1 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:6px;text-indent:6px;text-align:center;height:46px}
+ button.btn-primary,button.btn-secondary{width:100%;height:42px;margin-top:8px;border-radius:var(--r-btn);padding:0 16px;
+       font:500 14px/1.2 var(--font);cursor:pointer;transition:background .15s,transform .12s,opacity .15s}
+ button.btn-primary:active,button.btn-secondary:active{transform:scale(.98)}
+ button[disabled]{opacity:.55;cursor:not-allowed;transform:none}
+ .btn-primary{background:var(--act);color:var(--act-fg);border:0}
+ .btn-primary:hover:not([disabled]){background:color-mix(in oklab,var(--act) 90%,var(--act-fg) 10%)}
+ .btn-secondary{background:var(--default);color:var(--hi);border:0}
+ .btn-secondary:hover:not([disabled]){background:color-mix(in oklab,var(--default) 90%,var(--fg) 10%)}
+ :focus-visible{outline:2px solid var(--act);outline-offset:2px}
+ .msg{margin-top:14px;font-size:13px;min-height:19px;line-height:1.45;font-variant-numeric:tabular-nums}
  .err{color:var(--bad)} .ok{color:var(--ok)}
-</style></head><body>
+ @media (max-width:699.98px){
+   input{font-size:16px;height:44px}
+   button.btn-primary,button.btn-secondary{height:44px}
+ }
+</style>
+<script>
+(function(){
+  var r=document.documentElement;
+  try{
+    var ls=JSON.parse(localStorage.getItem('godns-appearance-v1')||'null');
+    var th=(ls&&ls.theme)||r.getAttribute('data-theme')||'system';
+    if(th==='system'||th==='telegram') th=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
+    r.setAttribute('data-theme',th==='dark'?'dark':'light');
+    if(ls&&ls.tint) r.setAttribute('data-tint',ls.tint);
+    if(ls&&ls.btn) r.setAttribute('data-btn',ls.btn);
+    if(ls&&ls.cards) r.setAttribute('data-cards',ls.cards);
+    if(ls){
+      var rad=parseInt(ls.radius,10);
+      if(!isNaN(rad)&&rad>=0&&rad<=16) r.style.setProperty('--radius',rad+'px');
+      var h=parseInt(ls.hue,10);
+      h=Math.max(0,Math.min(359,isNaN(h)?205:h));
+      var W='oklch(0.9911 0 0)',E='oklch(0.2103 0.0059 285.89)',D='oklch(0.14 0.01 286)';
+      var AL={dns:['oklch(0.51 0.145 232)',W],ga:['oklch(0.50 0.13 222)',W],blue:['oklch(0.52 0.195 253.83)',W],sky:['oklch(0.72 0.13 228)',E],lavender:['oklch(0.52 0.19 293)',W],mint:['oklch(0.74 0.15 163)',E],coral:['oklch(0.53 0.19 33)',W],graphite:['oklch(0.24 0.006 286)',W],custom:['oklch(0.51 0.16 '+h+')',W]};
+      var AD={dns:['oklch(0.64 0.145 232)',D],ga:['oklch(0.64 0.13 222)',D],blue:['oklch(0.68 0.175 253.83)',D],sky:['oklch(0.72 0.13 228)',E],lavender:['oklch(0.66 0.18 293)',D],mint:['oklch(0.74 0.15 163)',E],coral:['oklch(0.68 0.18 33)',D],graphite:['oklch(0.95 0 0)',E],custom:['oklch(0.66 0.16 '+h+')',D]};
+      if(ls.accent&&AL[ls.accent]){
+        r.style.setProperty('--accent',AL[ls.accent][0]);
+        r.style.setProperty('--accent-fg',AL[ls.accent][1]);
+        r.style.setProperty('--accent-dark',AD[ls.accent][0]);
+        r.style.setProperty('--accent-fg-dark',AD[ls.accent][1]);
+      }
+    }
+  }catch(e){
+    if(r.getAttribute('data-theme')==='system')
+      r.setAttribute('data-theme',matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+  }
+}());
+</script>
+</head><body>
 <div class="card">
-  <h1>▸ go<b>DNS</b> · {{ui_title_panel}}</h1>
-  <p>{{web_login_hint}}</p>
-  <button id="req" type="button">{{web_login_send}}</button>
-  <div style="height:10px"></div>
-  <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
-  <button id="go" type="button">{{web_login_go}}</button>
-  <div class="msg" id="msg"></div>
+  <div class="top">
+    <div class="brand">
+      <span class="brand-badge" aria-hidden="true">DNS</span>
+      <h1>goDNS Pro <span>· <em style="font-style:normal" data-i18n="panel">{{ui_title_panel}}</em></span></h1>
+    </div>
+    <div class="ctrls">
+      <button type="button" class="icbtn" id="thBtn" data-i18n-aria="theme" aria-label="{{ui_lk_theme}}" title="{{ui_lk_theme}}">
+        <svg id="thSvg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"></svg>
+      </button>
+      <div class="langseg" role="group" aria-label="Language">
+        <button type="button" id="lgRu" aria-pressed="false">RU</button>
+        <button type="button" id="lgEn" aria-pressed="false">EN</button>
+      </div>
+    </div>
+  </div>
+  <p class="sub" id="sub" data-i18n="sub">__LG_SUB__</p>
+  __LG_TABS__
+  __LG_PANES__
+  <div class="msg" id="msg" role="status" aria-live="polite"></div>
 </div>
 <script>
+const LGD=__LG_DICT__;
+let lgLang=(function(){
+  try{const s=localStorage.getItem('godns-lang');if(s==='ru'||s==='en')return s;}catch(e){}
+  return document.documentElement.lang==='en'?'en':'ru';
+}());
+const tLg=(k)=>((LGD[lgLang]&&LGD[lgLang][k])||(LGD.ru&&LGD.ru[k])||'');
+function paintLang(code,persist){
+  lgLang=code==='en'?'en':'ru';
+  document.documentElement.lang=lgLang;
+  if(persist){try{localStorage.setItem('godns-lang',lgLang);}catch(e){}}
+  document.title=tLg('title')||document.title;
+  document.querySelectorAll('[data-i18n]').forEach(el=>{const v=tLg(el.dataset.i18n);if(v)el.textContent=v;});
+  document.querySelectorAll('[data-i18n-ph]').forEach(el=>{const v=tLg(el.dataset.i18nPh);if(v)el.placeholder=v;});
+  document.querySelectorAll('[data-i18n-aria]').forEach(el=>{const v=tLg(el.dataset.i18nAria);if(v){el.setAttribute('aria-label',v);el.title=v;}});
+  const ruB=document.getElementById('lgRu'),enB=document.getElementById('lgEn');
+  if(ruB)ruB.setAttribute('aria-pressed',String(lgLang==='ru'));
+  if(enB)enB.setAttribute('aria-pressed',String(lgLang==='en'));
+}
+const SUN='<path fill-rule="evenodd" d="M8 3a.75.75 0 0 1-.75-.75V.75a.75.75 0 0 1 1.5 0v1.5A.75.75 0 0 1 8 3m0 7.5a2.5 2.5 0 1 0 0-5a2.5 2.5 0 0 0 0 5M8 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8m-.75 3.25a.75.75 0 0 0 1.5 0v-1.5a.75.75 0 0 0-1.5 0zM13 8a.75.75 0 0 1 .75-.75h1.5a.75.75 0 0 1 0 1.5h-1.5A.75.75 0 0 1 13 8M.75 7.25a.75.75 0 0 0 0 1.5h1.5a.75.75 0 0 0 0-1.5zm10.786-2.786a.75.75 0 0 1 0-1.06l1.06-1.06a.75.75 0 0 1 1.06 1.06l-1.06 1.06a.75.75 0 0 1-1.06 0m-9.193 8.132a.75.75 0 0 0 1.06 1.06l1.062-1.06a.75.75 0 0 0-1.061-1.06zm9.193-1.06a.75.75 0 0 1 1.06 0l1.06 1.06a.75.75 0 0 1-1.06 1.06l-1.06-1.06a.75.75 0 0 1 0-1.06M3.404 2.343a.75.75 0 0 0-1.06 1.06l1.06 1.061a.75.75 0 1 0 1.06-1.06z" clip-rule="evenodd"/>';
+const MOON='<path fill-rule="evenodd" d="M8 13.5a5.5 5.5 0 0 0 2.263-10.514a5.5 5.5 0 0 1-7.278 7.278A5.5 5.5 0 0 0 8 13.5M1.045 8.795a7.001 7.001 0 1 0 7.75-7.75l-.028-.003A7 7 0 0 0 8 1c-.527 0-.59.842-.185 1.18a4 4 0 0 1 .342.322A4 4 0 1 1 2.18 7.814C1.842 7.41 1 7.474 1 8a7 7 0 0 0 .045.794" clip-rule="evenodd"/>';
+function paintTheme(){
+  const dk=document.documentElement.getAttribute('data-theme')==='dark';
+  const s=document.getElementById('thSvg');if(s)s.innerHTML=dk?SUN:MOON;
+}
+paintTheme();
+paintLang(lgLang,false);
+const thBtn=document.getElementById('thBtn');
+if(thBtn)thBtn.onclick=()=>{
+  const next=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';
+  document.documentElement.setAttribute('data-theme',next);
+  try{
+    const cur=JSON.parse(localStorage.getItem('godns-appearance-v1')||'{}')||{};
+    cur.theme=next;
+    localStorage.setItem('godns-appearance-v1',JSON.stringify(cur));
+  }catch(e){}
+  paintTheme();
+};
+const lgRu=document.getElementById('lgRu'),lgEn=document.getElementById('lgEn');
+if(lgRu)lgRu.onclick=()=>paintLang('ru',true);
+if(lgEn)lgEn.onclick=()=>paintLang('en',true);
 const msg=document.getElementById('msg');
-function show(t,cls){msg.textContent=t;msg.className='msg '+(cls||'');}
-// Страница живёт под секретным путём, поэтому абсолютный '/api/…' ушёл бы
-// мимо префикса — на голый 404. Клеим путь текущей страницы.
+function show(t,cls){msg.textContent=t||'';msg.className='msg '+(cls||'');}
 const BASE=location.pathname.replace(/\/[^/]*$/,'').replace(/\/$/,'');
 async function post(url,body){
   const r=await fetch(BASE+url,{method:'POST',headers:{'Content-Type':'application/json',
     'X-GoDNS-Admin':'1'},body:JSON.stringify(body||{})});
-  return r.json().catch(()=>({ok:false,error:'{{web_login_badjson}}'}));
+  return r.json().catch(()=>({ok:false,error:tLg('badjson')}));
 }
-// Открыли из Telegram — подпись уже есть, спрашивать код незачем.
+function extractTgInitData(){
+  try{
+    let foundInit='';
+    const sources=[location.hash.replace(/^#/,''),location.search.replace(/^\?/,'')];
+    for(const src of sources){
+      if(!src)continue;
+      for(const part of src.split('&')){
+        const eq=part.indexOf('=');
+        if(eq<=0)continue;
+        const k=part.slice(0,eq),val=decodeURIComponent(part.slice(eq+1));
+        if(k==='tgWebAppData'&&val&&!foundInit){
+          foundInit=val;
+          try{sessionStorage.setItem('godns-tg-init',val);}catch(e){}
+        }else if(k==='tgWebAppThemeParams'&&val){
+          try{sessionStorage.setItem('godns-tg-theme-params',val);}catch(e){}
+        }
+      }
+    }
+    if(foundInit)return foundInit;
+    const wa=window.Telegram&&window.Telegram.WebApp;
+    if(wa&&wa.initData){
+      try{wa.ready();}catch(e){}
+      try{
+        sessionStorage.setItem('godns-tg-init',wa.initData);
+        if(wa.themeParams&&Object.keys(wa.themeParams).length){
+          sessionStorage.setItem('godns-tg-theme-params',JSON.stringify(wa.themeParams));
+        }
+      }catch(e){}
+      return wa.initData;
+    }
+    return sessionStorage.getItem('godns-tg-init')||'';
+  }catch(e){return '';}
+}
 (async()=>{
   try{
-    const wa=window.Telegram&&window.Telegram.WebApp;
-    if(!wa||!wa.initData) return;
-    wa.ready();
-    show('{{web_login_via_tg}}');
-    const r=await post('/api/auth/miniapp',{init_data:wa.initData});
+    const initData=extractTgInitData();
+    if(!initData)return;
+    show(tLg('via_tg'));
+    const r=await post('/api/auth/miniapp',{init_data:initData});
     if(r.ok){
-      show('{{web_login_ok}}','ok');
+      show(tLg('ok'),'ok');
       location.replace(BASE+'/'+(r.ticket?('?s='+encodeURIComponent(r.ticket)):''));
       return;
     }
-    show(r.error||'{{web_login_sig_fail}}','err');
-  }catch(e){/* обычный браузер: остаётся вход по коду */}
+    show(r.error||tLg('sig_fail'),'err');
+  }catch(e){}
 })();
-document.getElementById('req').onclick=async()=>{
-  show('{{web_login_sending}}');
-  const r=await post('/api/auth/request');
-  show(r.ok?'{{web_2fa_sent}}':(r.error||'{{web_login_failed}}'), r.ok?'ok':'err');
-};
-document.getElementById('go').onclick=async()=>{
-  const code=document.getElementById('code').value.trim();
-  if(!/^[0-9]{6}$/.test(code)){show('{{web_login_six}}','err');return;}
-  show('{{web_login_checking}}');
-  const r=await post('/api/auth/verify',{code});
-  if(r.ok){show('{{web_login_ok}}','ok');location.reload();}
-  else show(r.error||'{{web_login_wrong}}','err');
-};
-document.getElementById('code').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('go').click();});
+const tabPwd=document.getElementById('tab-pwd'),tabTfa=document.getElementById('tab-tfa');
+const panePwd=document.getElementById('pane-pwd'),paneTfa=document.getElementById('pane-tfa');
+function selectTab(which){
+  if(!tabPwd||!tabTfa||!panePwd||!paneTfa)return;
+  show('');
+  const isPwd=which==='pwd';
+  tabPwd.classList.toggle('is-active',isPwd);tabPwd.setAttribute('aria-selected',String(isPwd));
+  tabTfa.classList.toggle('is-active',!isPwd);tabTfa.setAttribute('aria-selected',String(!isPwd));
+  panePwd.hidden=!isPwd;paneTfa.hidden=isPwd;
+}
+if(tabPwd&&tabTfa){tabPwd.onclick=()=>selectTab('pwd');tabTfa.onclick=()=>selectTab('tfa');}
+const pgo=document.getElementById('pgo');
+if(pgo){
+  const loginEl=document.getElementById('login'),passEl=document.getElementById('pass');
+  pgo.onclick=async()=>{
+    if(pgo.disabled)return;
+    const login=(loginEl.value||'').trim(),password=passEl.value||'';
+    if(!login||!password){show(tLg('err_fill_pwd'),'err');return;}
+    pgo.disabled=true;
+    show(tLg('checking'));
+    try{
+      const r=await post('/api/auth/password',{login,password});
+      passEl.value='';
+      if(r.ok){show(tLg('ok'),'ok');location.reload();return;}
+      show(r.error||tLg('failed'),'err');
+    }finally{pgo.disabled=false;}
+  };
+  [loginEl,passEl].forEach(el=>el&&el.addEventListener('keydown',e=>{if(e.key==='Enter')pgo.click();}));
+}
+const reqBtn=document.getElementById('req'),goBtn=document.getElementById('go'),codeEl=document.getElementById('code');
+if(reqBtn){
+  reqBtn.onclick=async()=>{
+    if(reqBtn.disabled)return;
+    reqBtn.disabled=true;
+    show(tLg('sending'));
+    try{
+      const r=await post('/api/auth/request');
+      show(r.ok?tLg('sent'):(r.error||tLg('failed')), r.ok?'ok':'err');
+    }finally{reqBtn.disabled=false;}
+  };
+}
+if(goBtn&&codeEl){
+  goBtn.onclick=async()=>{
+    if(goBtn.disabled)return;
+    const code=codeEl.value.trim();
+    if(!/^[0-9]{6}$/.test(code)){show(tLg('six'),'err');return;}
+    goBtn.disabled=true;
+    show(tLg('checking'));
+    try{
+      const r=await post('/api/auth/verify',{code});
+      if(r.ok){show(tLg('ok'),'ok');location.reload();return;}
+      show(r.error||tLg('wrong'),'err');
+    }finally{goBtn.disabled=false;}
+  };
+  codeEl.addEventListener('keydown',e=>{if(e.key==='Enter')goBtn.click();});
+}
 </script></body></html>"""
+
+
+def _load_lang_file(code: str) -> dict[str, str]:
+    try:
+        raw = json.loads((LANG_DIR / f"{code}.json").read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def render_login_page(code: str, data: dict[str, str]) -> bytes:
+    pwd_on = password_configured()
+    bot_on = bool(_bot_token_from_env() and _bot_admin_ids())
+    ap = appearance_get()
+    theme = ap.get("theme", "system")
+    if theme not in ("light", "dark", "system"):
+        theme = "system"
+    tint = ap.get("tint", "neutral")
+    btn_style = ap.get("btn", "pill")
+    cards_style = ap.get("cards", "shadow")
+    radius = int(ap.get("radius", 10))
+    acc_name = str(ap.get("accent", "dns"))
+    hue = int(ap.get("hue", 205))
+    if acc_name == "custom":
+        acc_l = (f"oklch(0.51 0.16 {hue})", "oklch(0.9911 0 0)")
+        acc_d = (f"oklch(0.66 0.16 {hue})", "oklch(0.14 0.01 286)")
+    else:
+        acc_l = _LOGIN_ACCENTS["light"].get(acc_name, _LOGIN_ACCENTS["light"]["dns"])
+        acc_d = _LOGIN_ACCENTS["dark"].get(acc_name, _LOGIN_ACCENTS["dark"]["dns"])
+
+    if pwd_on and bot_on:
+        tabs_html = _LOGIN_TABS_HTML
+        panes_html = (
+            _LOGIN_PWD_PANE_HTML.replace("__LG_PWD_HIDDEN__", "")
+            + "\n  "
+            + _LOGIN_TFA_PANE_HTML.replace("__LG_TFA_HIDDEN__", " hidden")
+        )
+        sub_key = "web_login_sub_both"
+    elif bot_on:
+        tabs_html = ""
+        panes_html = _LOGIN_TFA_PANE_HTML.replace("__LG_TFA_HIDDEN__", "")
+        sub_key = "web_login_hint"
+    else:
+        tabs_html = ""
+        panes_html = _LOGIN_PWD_PANE_HTML.replace("__LG_PWD_HIDDEN__", "")
+        sub_key = "web_login_sub_pwd" if pwd_on else "web_login_sub_unset"
+
+    ru_d = data if code == "ru" else _load_lang_file("ru")
+    en_d = data if code == "en" else _load_lang_file("en")
+
+    def _pick_lg(d_map: dict[str, str], lang_c: str) -> dict[str, str]:
+        def _g(k: str) -> str:
+            v = d_map.get(k)
+            if v is not None:
+                return v
+            fb = _WEB_FALLBACK.get(k)
+            if fb:
+                return fb[1] if lang_c == "en" else fb[0]
+            return k
+
+        out = {
+            "title": _g("web_login_title"),
+            "panel": _g("ui_title_panel"),
+            "theme": _g("ui_lk_theme"),
+            "sub": _g(sub_key),
+            "go": _g("web_login_go"),
+            "badjson": _g("web_login_badjson"),
+            "via_tg": _g("web_login_via_tg"),
+            "ok": _g("web_login_ok"),
+            "sig_fail": _g("web_login_sig_fail"),
+            "checking": _g("web_login_checking"),
+            "failed": _g("web_login_failed"),
+        }
+        if pwd_on or not bot_on:
+            out.update({
+                "tab_pwd": _g("web_login_tab_pwd"),
+                "lbl_login": _g("web_login_lbl_login"),
+                "lbl_pass": _g("web_login_lbl_pass"),
+                "ph_login": _g("web_login_ph_login"),
+                "ph_pass": _g("web_login_ph_pass"),
+                "err_fill_pwd": _g("web_login_err_fill_pwd"),
+            })
+        if bot_on:
+            out.update({
+                "tab_tfa": _g("web_login_tab_tfa"),
+                "send": _g("web_login_send"),
+                "sending": _g("web_login_sending"),
+                "sent": _g("web_2fa_sent"),
+                "six": _g("web_login_six"),
+                "wrong": _g("web_login_wrong"),
+            })
+        return out
+
+    lg_dict = {"ru": _pick_lg(ru_d, "ru"), "en": _pick_lg(en_d, "en")}
+
+    page = (
+        LOGIN_PAGE_HTML.replace("__LG_THEME__", html.escape(theme, quote=True))
+        .replace("__LG_TINT__", html.escape(tint, quote=True))
+        .replace("__LG_BTN__", html.escape(btn_style, quote=True))
+        .replace("__LG_CARDS__", html.escape(cards_style, quote=True))
+        .replace("__LG_RADIUS__", str(radius))
+        .replace("__LG_ACCENT_L__", acc_l[0])
+        .replace("__LG_ACCENT_D__", acc_d[0])
+        .replace("__LG_ACCENT_FG_L__", acc_l[1])
+        .replace("__LG_ACCENT_FG_D__", acc_d[1])
+        .replace("__LG_SUB__", "{{" + sub_key + "}}")
+        .replace("__LG_TABS__", tabs_html)
+        .replace("__LG_PANES__", panes_html)
+        .replace("__LG_DICT__", _safe_json_for_script(lg_dict))
+    )
+    return apply_lang(page, code, data).encode("utf-8")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -791,11 +1916,34 @@ def policy_label(name: str) -> str:
         wt("web_pol_fastest") if name == "fastest" else name)
 
 
+_STATS_LOCK = threading.Lock()
+_STATS_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "data": None}
+STATS_CACHE_TTL = 5.0
+
+
+def invalidate_stats_cache() -> None:
+    with _STATS_LOCK:
+        _STATS_CACHE.update({"key": None, "at": 0.0, "data": None})
+
+
 def stats_payload() -> dict[str, Any] | None:
     """python3 lib/stats.py report — тот же расчёт, что у SSH-панели."""
     stats_py = PROGRAM_DIR / "lib" / "stats.py"
     if not stats_py.is_file() or not STATS_FILE.is_file():
         return None
+    try:
+        st = STATS_FILE.stat()
+        cache_key = (str(STATS_FILE), st.st_mtime_ns, st.st_size, os.getenv("GODNS_STATS_NOW", ""), panel_lang())
+    except OSError:
+        return None
+    now = time.time()
+    with _STATS_LOCK:
+        if (
+            _STATS_CACHE["key"] == cache_key
+            and _STATS_CACHE["data"] is not None
+            and (now - _STATS_CACHE["at"]) < STATS_CACHE_TTL
+        ):
+            return dict(_STATS_CACHE["data"])
     code, out, _err = run([sys.executable or "python3", str(stats_py), "report", str(STATS_FILE)], timeout=15)
     if code != 0 or not out.strip():
         return None
@@ -841,13 +1989,16 @@ def stats_payload() -> dict[str, Any] | None:
                 }
         elif f[0] == "last" and len(f) >= 2 and f[1] != "-":
             last_ago = int(f[1])
-    return {
+    result = {
         "windows": windows,
         "spark_1h": spark_1h, "peak_1h": peak_1h,
         "spark_24h": spark_24h, "peak_24h": peak_24h,
         "series": series,
         "last_ago": last_ago,
     }
+    with _STATS_LOCK:
+        _STATS_CACHE.update({"key": cache_key, "at": now, "data": result})
+    return dict(result)
 
 
 def _systemctl_show(unit: str, props: list[str]) -> dict[str, str]:
@@ -861,21 +2012,65 @@ def _systemctl_show(unit: str, props: list[str]) -> dict[str, str]:
     return res
 
 
+_SVC_LOCK = threading.Lock()
+_SVC_CACHE: dict[str, Any] = {"at": 0.0, "state": ""}
+_DNSDIST_VER_CACHE: dict[str, Any] = {"at": 0.0, "ver": ""}
+
+
+def invalidate_service_cache() -> None:
+    with _SVC_LOCK:
+        _SVC_CACHE.update({"at": 0.0, "state": ""})
+
+
 def service_state() -> str:
+    now = time.time()
+    with _SVC_LOCK:
+        if _SVC_CACHE["state"] and (now - _SVC_CACHE["at"]) < 3.0:
+            return str(_SVC_CACHE["state"])
     show = _systemctl_show("dnsdist", ["ActiveState", "UnitFileState"])
     if show.get("ActiveState") == "active":
-        return "running"
-    # юнита нет вовсе → not-found / пустой UnitFileState
-    if show.get("UnitFileState") in ("", "not-found", None):
-        # бинарник может быть установлен, но служба не заведена
+        state = "running"
+    elif show.get("UnitFileState") in ("", "not-found", None):
         code, _o, _e = run(["bash", "-lc", "command -v dnsdist"], timeout=5)
-        return "stopped" if code == 0 else "not_installed"
-    return "stopped"
+        state = "stopped" if code == 0 else "not_installed"
+    else:
+        state = "stopped"
+    with _SVC_LOCK:
+        _SVC_CACHE.update({"at": now, "state": state})
+    return state
 
 
-def cert_paths() -> tuple[str, str]:
-    """(fullchain, privkey) — та же логика, что dnsdist_cert_file/key_file."""
-    dom = cfg("domain")
+def dnsdist_version_cached() -> str:
+    now = time.time()
+    with _SVC_LOCK:
+        if _DNSDIST_VER_CACHE["ver"] and (now - _DNSDIST_VER_CACHE["at"]) < 300.0:
+            return str(_DNSDIST_VER_CACHE["ver"])
+    code, out, _err = run(["dnsdist", "--version"], timeout=10)
+    ver = (out or "").splitlines()[0].strip() if code == 0 and out else ""
+    with _SVC_LOCK:
+        _DNSDIST_VER_CACHE.update({"at": now, "ver": ver})
+    return ver
+
+
+def _tls_ip_dir() -> Path:
+    explicit = os.getenv("GODNS_TLS_IP_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    return GODNS_ETC / "tls" / "ip"
+
+
+def _tls_self_dir() -> Path:
+    explicit = os.getenv("GODNS_TLS_SELF_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    return GODNS_ETC / "tls" / "self"
+
+
+def domain_cert_paths() -> tuple[str, str]:
+    """Return configured domain (fullchain, privkey) or ("", "") when in IP-cert mode or absent."""
+    if cfg("cert_mode", "").strip().lower() == "ip":
+        return "", ""
+    dom = cfg("domain").strip()
     cert = cfg("cert_path") or cfg("cert_fullchain")
     key = cfg("key_path") or cfg("cert_key")
     if not (cert and Path(cert).is_file()) and dom:
@@ -886,37 +2081,178 @@ def cert_paths() -> tuple[str, str]:
         cand = LE_ROOT / "live" / dom / "privkey.pem"
         if cand.is_file():
             key = str(cand)
-    return cert or "", key or ""
+    if not (cert and key and Path(cert).is_file() and Path(key).is_file()):
+        return "", ""
+    try:
+        rc = Path(cert).resolve()
+        for ip_root in (_tls_ip_dir(), _tls_self_dir()):
+            try:
+                if rc.is_relative_to(ip_root.resolve()):
+                    return "", ""
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return cert, key
+
+
+def ip_cert_paths() -> tuple[str, str, str]:
+    """Return (fullchain, privkey, kind) for IP TLS: valid non-staging LE IP cert (>1h left) or self-signed fallback."""
+    ip_dir = _tls_ip_dir()
+    ip_crt = ip_dir / "current" / "fullchain.pem"
+    ip_key = ip_dir / "current" / "privkey.pem"
+    if ip_crt.is_file() and ip_key.is_file():
+        staging = False
+        meta_p = ip_dir / "meta.json"
+        if meta_p.is_file():
+            try:
+                meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and meta.get("staging") is True:
+                    staging = True
+            except Exception:
+                pass
+        if not staging:
+            info = _cert_info_cached(str(ip_crt))
+            exp_ep = info.get("expires_epoch")
+            if exp_ep is not None and (float(exp_ep) - time.time()) > 3600.0:
+                return str(ip_crt), str(ip_key), "ip"
+
+    self_dir = _tls_self_dir()
+    s_crt = self_dir / "fullchain.pem"
+    s_key = self_dir / "privkey.pem"
+    if s_crt.is_file() and s_key.is_file():
+        return str(s_crt), str(s_key), "self"
+    return "", "", ""
+
+
+def cert_paths() -> tuple[str, str]:
+    """(fullchain, privkey) — same resolution logic as dnsdist_cert_file/key_file (domain or IP mode)."""
+    if cfg("cert_mode", "").strip().lower() == "ip":
+        c, k, _ = ip_cert_paths()
+        if c and k:
+            return c, k
+        cert = cfg("cert_path") or cfg("cert_fullchain")
+        key = cfg("key_path") or cfg("cert_key")
+        if cert and key and Path(cert).is_file() and Path(key).is_file():
+            return cert, key
+        return "", ""
+    return domain_cert_paths()
+
+
+_CERT_INFO_LOCK = threading.Lock()
+_CERT_INFO_CACHE: dict[str, dict[str, Any]] = {}
+CERT_INFO_TTL = 60.0
+
+
+def invalidate_cert_info_cache() -> None:
+    with _CERT_INFO_LOCK:
+        _CERT_INFO_CACHE.clear()
+
+
+def _cert_info_cached(cert: str) -> dict[str, Any]:
+    """Read enddate, issuer, subject, fingerprint, and SAN in ONE openssl call, cached by (realpath, mtime_ns, size)."""
+    empty: dict[str, Any] = {
+        "days": None,
+        "expires_epoch": None,
+        "san": "",
+        "issuer": "",
+        "subject": "",
+        "self_signed": False,
+        "sha256": "",
+    }
+    if not cert:
+        return empty
+    try:
+        real_p = os.path.realpath(cert)
+        st = os.stat(real_p)
+    except OSError:
+        return empty
+    stamp = (real_p, st.st_mtime_ns, st.st_size)
+    now = time.time()
+    with _CERT_INFO_LOCK:
+        rec = _CERT_INFO_CACHE.get(cert)
+        if rec and rec["stamp"] == stamp and (now - rec["at"]) < CERT_INFO_TTL:
+            return dict(rec["info"])
+    code, out, _err = run(
+        [
+            "openssl", "x509", "-in", real_p, "-noout",
+            "-enddate", "-issuer", "-subject", "-fingerprint", "-sha256",
+            "-ext", "subjectAltName",
+        ],
+        timeout=10,
+    )
+    info = dict(empty)
+    if code == 0:
+        m_end = re.search(r"notAfter=(.+)", out)
+        if m_end:
+            try:
+                exp = datetime.strptime(m_end.group(1).strip(), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                info["expires_epoch"] = exp.timestamp()
+                info["days"] = int((exp - datetime.now(timezone.utc)).total_seconds() // 86400)
+            except ValueError:
+                pass
+        m_iss = re.search(r"^issuer=(.+)$", out, re.M)
+        if m_iss:
+            info["issuer"] = m_iss.group(1).strip()
+        m_sub = re.search(r"^subject=(.+)$", out, re.M)
+        if m_sub:
+            info["subject"] = m_sub.group(1).strip()
+        if info["issuer"] and info["subject"]:
+            norm_iss = re.sub(r"\s+", " ", info["issuer"]).strip().lower()
+            norm_sub = re.sub(r"\s+", " ", info["subject"]).strip().lower()
+            info["self_signed"] = norm_iss == norm_sub
+        m_fp = re.search(r"Fingerprint=([0-9A-Fa-f:]+)", out)
+        if m_fp:
+            info["sha256"] = m_fp.group(1).strip().upper()
+        sans = re.findall(r"(?:DNS|IP Address):([^,\s]+)", out)
+        info["san"] = ", ".join(sans)
+    with _CERT_INFO_LOCK:
+        if len(_CERT_INFO_CACHE) > 32:
+            _CERT_INFO_CACHE.clear()
+        _CERT_INFO_CACHE[cert] = {"stamp": stamp, "at": now, "info": info}
+    return dict(info)
+
+
+def cert_is_self_signed(cert: str) -> bool:
+    if not cert:
+        return True
+    try:
+        if Path(cert).resolve().is_relative_to(_tls_self_dir().resolve()):
+            return True
+    except OSError:
+        pass
+    return bool(_cert_info_cached(cert).get("self_signed"))
+
+
+def cert_sha256_fingerprint(cert: str) -> str:
+    return str(_cert_info_cached(cert).get("sha256") or "")
 
 
 def cert_days_left(cert: str) -> int | None:
-    if not cert or not Path(cert).is_file():
-        return None
-    code, out, _err = run(["openssl", "x509", "-in", cert, "-noout", "-enddate"], timeout=10)
-    if code != 0:
-        return None
-    m = re.search(r"notAfter=(.+)", out)
-    if not m:
-        return None
-    try:
-        exp = datetime.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-    return int((exp - datetime.now(timezone.utc)).total_seconds() // 86400)
+    return _cert_info_cached(cert)["days"]
 
 
 def cert_meta(cert: str) -> dict[str, Any]:
-    meta: dict[str, Any] = {"san": "", "issuer": ""}
-    if not cert or not Path(cert).is_file():
-        return meta
-    code, out, _err = run(["openssl", "x509", "-in", cert, "-noout", "-issuer", "-ext", "subjectAltName"], timeout=10)
-    if code == 0:
-        m = re.search(r"issuer=(.+)", out)
-        if m:
-            meta["issuer"] = m.group(1).strip()
-        sans = re.findall(r"DNS:([^,\s]+)", out)
-        meta["san"] = ", ".join(sans)
-    return meta
+    info = _cert_info_cached(cert)
+    return {"san": info["san"], "issuer": info["issuer"]}
+
+
+def _human_cert_source(raw: str) -> str:
+    """Normalize legacy raw certs_src_*|... keys to readable labels."""
+    s = (raw or "").strip()
+    if not s or not s.startswith("certs_src_"):
+        return s
+    head, _, tail = s.partition("|")
+    labels = {
+        "certs_src_le": "Let's Encrypt",
+        "certs_src_govless": "goVLESS",
+        "certs_src_gotelegram": "goTelegram",
+        "certs_src_xui": "3X-UI",
+        "certs_src_acme": "acme.sh",
+        "certs_src_custom": "Custom",
+    }
+    base = labels.get(head, head.replace("certs_src_", ""))
+    return f"{base} ({tail})" if tail else base
 
 
 def renew_hook_state() -> str:
@@ -930,6 +2266,12 @@ def renew_hook_state() -> str:
 
 _DRIFT_LOCK = threading.Lock()
 _DRIFT: tuple[Any, bool] | None = None  # (штамп config.json, ответ)
+
+
+def invalidate_drift_cache() -> None:
+    global _DRIFT
+    with _DRIFT_LOCK:
+        _DRIFT = None
 
 
 def drift() -> bool:
@@ -954,10 +2296,24 @@ def drift() -> bool:
 
 
 def doh_url() -> str:
-    dom, port, path = cfg("domain"), cfg("doh_port"), cfg("doh_path").lstrip("/")
+    dom = cfg("domain").strip() or cfg("cert_host").strip()
+    port, path = cfg("doh_port").strip(), cfg("doh_path").lstrip("/")
     if not dom or not port:
         return ""
-    return f"https://{dom}:{port}/{path}"
+    host_fmt = f"[{dom.strip('[]')}]" if ":" in dom else dom
+    if port == "443":
+        return f"https://{host_fmt}/{path}"
+    return f"https://{host_fmt}:{port}/{path}"
+
+
+def panel_public_url() -> str:
+    dom = cfg("domain").strip() or cfg("cert_host").strip()
+    port = cfg("webui_port").strip()
+    secret = cfg("webui_path").strip("/")
+    if not dom or not port or not secret:
+        return ""
+    host_fmt = f"[{dom.strip('[]')}]" if ":" in dom else dom
+    return f"https://{host_fmt}:{port}/{secret}/"
 
 
 def upstream_names() -> list[dict[str, str]]:
@@ -976,16 +2332,23 @@ def upstream_names() -> list[dict[str, str]]:
 _CATALOG_LOCK = threading.Lock()
 _CATALOG: list[dict[str, Any]] = []
 _CATALOG_AT = 0.0
+_CATALOG_BY_LANG: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
 def upstream_catalog() -> list[dict[str, Any]]:
-    """Каталог провайдеров из lib/providers.sh (bridge). Кэш на 10 минут:
+    """Каталог провайдеров из lib/providers.sh (bridge). Кэш на 10 минут по языку:
     таблица статична в пределах запуска — пока свой апстрим не добавили
     или не удалили; те пути зовут _catalog_invalidate()."""
     global _CATALOG, _CATALOG_AT
+    lang = panel_lang()
+    now = time.time()
     with _CATALOG_LOCK:
-        if _CATALOG and time.time() - _CATALOG_AT < 600:
-            return _CATALOG
+        if _CATALOG_AT > 0.0:
+            hit = _CATALOG_BY_LANG.get(lang)
+            if hit and hit[1] and (now - hit[0]) < 600:
+                return hit[1]
+            if not _CATALOG_BY_LANG and _CATALOG and (now - _CATALOG_AT) < 600:
+                return _CATALOG
     code, out = bridge_data("catalog", timeout=30)
     items: list[dict[str, Any]] = []
     if code == 0:
@@ -1005,9 +2368,13 @@ def upstream_catalog() -> list[dict[str, Any]]:
                 })
     with _CATALOG_LOCK:
         if items:
+            now_done = time.time()
             _CATALOG = items
-            _CATALOG_AT = time.time()
-        return _CATALOG
+            _CATALOG_AT = now_done
+            _CATALOG_BY_LANG[lang] = (now_done, items)
+            return items
+        hit = _CATALOG_BY_LANG.get(lang)
+        return hit[1] if hit else _CATALOG
 
 
 def _catalog_invalidate() -> None:
@@ -1017,14 +2384,144 @@ def _catalog_invalidate() -> None:
     global _CATALOG_AT
     with _CATALOG_LOCK:
         _CATALOG_AT = 0.0
+        _CATALOG_BY_LANG.clear()
 
 
 
 # Лок обязателен: обработчики ThreadingHTTPServer параллельны, и кэш без
 # лока давал «стадо» при протухании (несколько bridge-подпроцессов разом).
 _EXPIRY_LOCK = threading.Lock()
-_EXPIRY_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
+_EXPIRY_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "value": None}
 EXPIRY_TTL = 6 * 3600
+
+
+def _expiry_cache_key() -> tuple[str, str, int]:
+    dom = cfg("domain").strip()
+    cert, _key = cert_paths()
+    mtime_ns = 0
+    if cert:
+        try:
+            mtime_ns = os.stat(cert).st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+    return (dom, cert or "", mtime_ns)
+
+
+def invalidate_expiry_cache() -> None:
+    with _EXPIRY_LOCK:
+        _EXPIRY_CACHE["at"] = 0.0
+        _EXPIRY_CACHE["key"] = None
+        _EXPIRY_CACHE["value"] = None
+    invalidate_cert_info_cache()
+
+
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_ACTIVE = False
+_WARMUP_PENDING = False
+_WARMUP_ENABLED = False
+
+
+def warm_runtime_caches() -> None:
+    """Pre-warm expensive overview & snippet caches so first-hit API TTFB stays <100ms."""
+    lang = server_default_lang()
+    _set_request_lang(lang)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_ov = pool.submit(overview_payload)
+            f_sn = pool.submit(_base_snippets_cached)
+            for f in (f_ov, f_sn):
+                try:
+                    f.result()
+                except Exception:
+                    pass
+    finally:
+        _clear_request_lang()
+
+
+def _schedule_cache_warmup(delay: float = 0.05) -> None:
+    global _WARMUP_ACTIVE, _WARMUP_PENDING
+    if not _WARMUP_ENABLED or not BRIDGE.is_file():
+        return
+    with _WARMUP_LOCK:
+        if _WARMUP_ACTIVE:
+            _WARMUP_PENDING = True
+            return
+        _WARMUP_ACTIVE = True
+        _WARMUP_PENDING = False
+
+    def _run_warmup() -> None:
+        global _WARMUP_ACTIVE, _WARMUP_PENDING
+        try:
+            if delay > 0:
+                time.sleep(delay)
+            while True:
+                try:
+                    warm_runtime_caches()
+                except Exception:
+                    pass
+                with _WARMUP_LOCK:
+                    if _WARMUP_PENDING:
+                        _WARMUP_PENDING = False
+                        continue
+                    _WARMUP_ACTIVE = False
+                    break
+        except Exception:
+            with _WARMUP_LOCK:
+                _WARMUP_ACTIVE = False
+                _WARMUP_PENDING = False
+
+    threading.Thread(target=_run_warmup, daemon=True).start()
+
+
+_LOGS_STATUS_LOCK = threading.Lock()
+_LOGS_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+LOGS_STATUS_TTL = 2.0
+
+
+def invalidate_logs_status_cache() -> None:
+    with _LOGS_STATUS_LOCK:
+        _LOGS_STATUS_CACHE.clear()
+
+
+def logs_status_payload() -> dict[str, Any]:
+    lang = panel_lang()
+    now = time.time()
+    with _LOGS_STATUS_LOCK:
+        hit = _LOGS_STATUS_CACHE.get(lang)
+        if hit and (now - hit[0]) < LOGS_STATUS_TTL:
+            return dict(hit[1])
+    code, out = bridge_data("logs_status", timeout=25)
+    payload: dict[str, Any] = {"query_log": "unknown", "budget_report": "", "recent_queries": []}
+    if code == 0 and out.strip():
+        try:
+            loaded = json.loads(_scrub_console_key(out))
+            if isinstance(loaded, dict):
+                payload["query_log"] = str(loaded.get("query_log") or "unknown")
+                payload["budget_report"] = str(loaded.get("budget_report") or "")
+                rq = loaded.get("recent_queries")
+                payload["recent_queries"] = rq if isinstance(rq, list) else []
+        except Exception:
+            pass
+    with _LOGS_STATUS_LOCK:
+        _LOGS_STATUS_CACHE[lang] = (time.time(), dict(payload))
+    return payload
+
+
+def invalidate_all_runtime_caches(*, include_expiry: bool = False) -> None:
+    """Clear volatile runtime caches after config/state mutations."""
+    invalidate_config_cache()
+    invalidate_drift_cache()
+    invalidate_ipmap_cache()
+    invalidate_host_ips_cache()
+    invalidate_service_cache()
+    invalidate_stats_cache()
+    invalidate_user_stats_cache()
+    invalidate_snippets_cache()
+    invalidate_logs_status_cache()
+    if include_expiry:
+        invalidate_expiry_cache()
+        invalidate_cert_info_cache()
+    _schedule_cache_warmup(delay=0.1)
 
 
 def expiry_dates() -> dict[str, str]:
@@ -1037,26 +2534,21 @@ def expiry_dates() -> dict[str, str]:
 
     Сети не касаемся: мост читает кэш WHOIS, а протухший обновляет в фоне.
     """
-    # ГРАБЛИ: раздел «Состояние» опрашивается каждые десять секунд, и без
-    # кэша КАЖДЫЙ опрос запускал bash-мост с openssl. Сроки меняются раз в
-    # сутки — держать ради них подпроцесс в горячем пути незачем. Это тот
-    # же класс, что и сотня подпроцессов на нажатие клавиши в списке
-    # провайдеров: поодиночке дёшево, в цикле — заметно.
     now = time.time()
-    # Лок держим и на ПРОМАХЕ целиком: без этого несколько потоков разом
-    # видели протухший кэш и запускали несколько bash-мостов («стадо») —
-    # ровно то, от чего кэш заводили.
+    cache_key = _expiry_cache_key()
     with _EXPIRY_LOCK:
         cached = _EXPIRY_CACHE.get("value")
-        if cached is not None and (now - _EXPIRY_CACHE["at"]) < EXPIRY_TTL:
+        if (
+            cached is not None
+            and _EXPIRY_CACHE.get("key") == cache_key
+            and (now - _EXPIRY_CACHE["at"]) < EXPIRY_TTL
+        ):
             return dict(cached)
 
         out = {"registered": "", "reg_status": "pending", "cert": ""}
         code, text = bridge_data("expiry", timeout=15)
         if code != 0:
-            # Неудачу тоже запоминаем, но ненадолго: иначе отказ моста
-            # означал бы попытку на каждый опрос.
-            _EXPIRY_CACHE.update({"at": now - EXPIRY_TTL + 300, "value": dict(out)})
+            _EXPIRY_CACHE.update({"at": now - EXPIRY_TTL + 300, "key": cache_key, "value": dict(out)})
             return out
         for line in text.splitlines():
             if "\t" not in line:
@@ -1069,10 +2561,8 @@ def expiry_dates() -> dict[str, str]:
                 parts = value.split()
                 out["reg_status"] = parts[0] if parts else "pending"
                 out["registered"] = parts[1] if len(parts) > 1 else ""
-        # «pending» — ответ WHOIS ещё в пути; перечитываем скоро, а не через
-        # шесть часов, иначе дата появится только назавтра.
         ttl_at = now if out["reg_status"] != "pending" else now - EXPIRY_TTL + 60
-        _EXPIRY_CACHE.update({"at": ttl_at, "value": dict(out)})
+        _EXPIRY_CACHE.update({"at": ttl_at, "key": cache_key, "value": dict(out)})
         return out
 
 
@@ -1172,13 +2662,23 @@ def _kv_lines(text: str) -> tuple[dict[str, str], str]:
 # а на секретном пути остаётся лишняя строка в журнале доступа.
 LANG_MARKER = Path(os.getenv("GODNS_LANG_MARKER", str(GODNS_DIR / ".language")))
 LANG_DIR = STATIC_DIR / "lang"
+_REQ_LOCAL = threading.local()
 _LANG_LOCK = threading.Lock()
-_LANG_CACHE: dict[str, Any] = {"code": "", "dict": {}, "at": 0.0}
+_LANG_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 LANG_TTL = 30.0
 
 
-def panel_lang() -> str:
-    """Код языка панели: ru | en. Незнакомое значение — русский."""
+def _set_request_lang(raw: str | None) -> None:
+    code = (raw or "").strip().lower()[:2]
+    _REQ_LOCAL.lang = code if code in ("ru", "en") else ""
+
+
+def _clear_request_lang() -> None:
+    _REQ_LOCAL.lang = ""
+
+
+def server_default_lang() -> str:
+    """Server-configured language (ru | en) ignoring per-request header overrides."""
     try:
         code = LANG_MARKER.read_text(encoding="utf-8").strip().lower()[:2]
     except OSError:
@@ -1188,71 +2688,1282 @@ def panel_lang() -> str:
     return code if code in ("ru", "en") else "ru"
 
 
+def panel_lang() -> str:
+    """Код языка панели: ru | en (с учётом X-GoDNS-Lang текущего запроса)."""
+    override = getattr(_REQ_LOCAL, "lang", "")
+    if override in ("ru", "en"):
+        return override
+    return server_default_lang()
+
+
 def panel_dict() -> tuple[str, dict[str, str]]:
-    """(код языка, словарь). Кэш на TTL: файл читается не на каждый запрос,
-    но смена языка доезжает без перезапуска панели."""
+    """(код языка, словарь). Кэш по коду языка на TTL: параллельные RU и EN
+    вкладки не перезаписывают друг друга, а смена языка доезжает без рестарта."""
+    code = panel_lang()
     now = time.time()
     with _LANG_LOCK:
-        if _LANG_CACHE["dict"] and (now - _LANG_CACHE["at"]) < LANG_TTL:
-            return _LANG_CACHE["code"], _LANG_CACHE["dict"]
-    code = panel_lang()
+        hit = _LANG_CACHE.get(code)
+        if hit and hit[1] and (now - hit[0]) < LANG_TTL:
+            return code, hit[1]
     data: dict[str, str] = {}
     try:
         data = json.loads((LANG_DIR / f"{code}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
     with _LANG_LOCK:
-        _LANG_CACHE.update(code=code, **{"dict": data}, at=now)
+        _LANG_CACHE[code] = (now, data)
     return code, data
 
 
-def wt(key: str, *args: Any) -> str:
-    """Строка панели для сообщений, которые печатает САМ сервер.
+# Built-in bilingual fallback strings for v1.1.0 server messages so wt()
+# never returns raw keys even before static/lang/*.json merges new keys.
+_WEB_FALLBACK: dict[str, tuple[str, str]] = {
+    "web_pwd_bad_login": (
+        "Логин: 3–32 символа (латиница, цифры, точка, дефис, подчёркивание).",
+        "Login must be 3–32 characters (A-Z, a-z, 0-9, ., _, -).",
+    ),
+    "web_pwd_len": (
+        "Пароль должен быть от {0} до {1} символов.",
+        "Password must be between {0} and {1} characters.",
+    ),
+    "web_pwd_bad_chars": (
+        "Пароль содержит недопустимые символы.",
+        "Password contains invalid characters.",
+    ),
+    "web_pwd_wrong": (
+        "Неверный логин или пароль.",
+        "Invalid login or password.",
+    ),
+    "web_pwd_not_set": (
+        "Пароль ещё не задан. Сбросьте его в SSH-меню или войдите по SSH-туннелю.",
+        "Password is not set yet. Reset it in the SSH menu or sign in via SSH tunnel.",
+    ),
+    "web_pwd_locked": (
+        "Слишком много попыток входа. Повторите через {0} мин.",
+        "Too many sign-in attempts. Try again in {0} min.",
+    ),
+    "web_pwd_current_wrong": (
+        "Текущий пароль указан неверно.",
+        "Current password is incorrect.",
+    ),
+    "web_appearance_bad": (
+        "Некорректные параметры оформления панели.",
+        "Invalid appearance settings.",
+    ),
+    "web_user_bad_id": (
+        "Некорректный идентификатор пользователя.",
+        "Invalid user identifier.",
+    ),
+    "web_user_not_found": (
+        "Пользователь не найден.",
+        "User not found.",
+    ),
+    "web_user_bad_name": (
+        "Имя пользователя: от 1 до 64 символов.",
+        "User name must be 1 to 64 characters.",
+    ),
+    "web_user_bad_filter": (
+        "Режим фильтрации: global, on или off.",
+        "Filter mode must be global, on, or off.",
+    ),
+    "web_user_bad_note": (
+        "Заметка не должна превышать 160 символов.",
+        "Note must not exceed 160 characters.",
+    ),
+    "web_user_bad_token": (
+        "Свой токен: 8–48 символов (A-Z, a-z, 0-9, _ и -).",
+        "Custom token must be 8–48 characters (A-Z, a-z, 0-9, _, -).",
+    ),
+    "web_filters_bad_action": (
+        "Действие блокировки: nxdomain, zero или refused.",
+        "Filter action must be nxdomain, zero, or refused.",
+    ),
+    "web_filters_bad_schedule": (
+        "Расписание обновления: off, 6h, 12h или 24h.",
+        "Filter schedule must be off, 6h, 12h, or 24h.",
+    ),
+    "web_filters_bad_id": (
+        "Некорректный идентификатор списка фильтрации.",
+        "Invalid filter list identifier.",
+    ),
+    "web_filters_bad_name": (
+        "Укажите название списка (до 80 символов).",
+        "Enter a filter list name (up to 80 characters).",
+    ),
+    "web_filters_bad_url": (
+        "Разрешены только корректные ссылки https://…",
+        "Only valid https:// filter list URLs are allowed.",
+    ),
+    "web_filters_preset_keep": (
+        "Встроенный список нельзя удалить — его можно выключить.",
+        "Built-in filter presets cannot be removed; disable it instead.",
+    ),
+    "web_filters_bad_rules": (
+        "Поле rules должно быть текстом (не более 5 МБ).",
+        "Custom rules must be plain text (up to 5 MiB).",
+    ),
+    "web_filters_sync_busy": (
+        "Обновление списков фильтрации уже выполняется.",
+        "Filter list synchronization is already running.",
+    ),
+    "web_filters_bad_domain": (
+        "Укажите корректное доменное имя для проверки.",
+        "Enter a valid domain name to test.",
+    ),
+    "web_bind_bad_ip": (
+        "Некорректный IP-адрес привязки: {0}",
+        "Invalid bind IP address: {0}",
+    ),
+    "web_bind_not_host_ip": (
+        "Адрес {0} не назначен этому серверу.",
+        "IP address {0} is not assigned to this server.",
+    ),
+    "web_bind_ports_equal": (
+        "Порты DoH и DoT не могут совпадать.",
+        "DoH and DoT ports must be different.",
+    ),
+    "web_bind_both_none": (
+        "Нельзя одновременно отключить IPv4 и IPv6 — выберите хотя бы один адрес привязки.",
+        "Cannot disable both IPv4 and IPv6 listeners — enable at least one bind address.",
+    ),
+    "web_cert_bad_domain": (
+        "Укажите корректное доменное имя.",
+        "Enter a valid domain name.",
+    ),
+    "web_cert_bad_email": (
+        "Укажите корректный адрес электронной почты или оставьте поле пустым.",
+        "Enter a valid email address or leave it empty.",
+    ),
+    "web_cert_issue_busy": (
+        "Выпуск сертификата или фоновая проверка уже выполняется.",
+        "Certificate issuance or another background job is already running.",
+    ),
+    "web_ratelimit_range": (
+        "Лимит запросов (QPS): целое число от 0 до 100000.",
+        "Rate limit (QPS) must be an integer between 0 and 100000.",
+    ),
+    "web_ios_dot_fallback": (
+        "DoH работает не на 443: профиль Apple переключён на DoT (:853).",
+        "DoH is not on port 443: Apple profile falls back to DoT (:853).",
+    ),
+    "web_ios_need_443": (
+        "Профиль iOS/macOS для DoH требует порт 443 (или включённый DoT :853).",
+        "Apple DoH profile requires port 443 (or enabled DoT :853).",
+    ),
+    "web_public_disabled": (
+        "Публичный слушатель панели отключён в настройках (работает только 127.0.0.1).",
+        "Public TLS panel listener is disabled in config (127.0.0.1 only).",
+    ),
+    "web_login_sub_both": (
+        "Войдите по паролю администратора или одноразовому коду из Telegram-бота.",
+        "Sign in with your administrator password or a one-time Telegram bot code.",
+    ),
+    "web_login_sub_pwd": (
+        "Введите логин и пароль администратора веб-панели.",
+        "Enter the web panel administrator login and password.",
+    ),
+    "web_login_sub_unset": (
+        "Пароль ещё не задан. Сбросьте его в SSH-меню (Веб-панель → Сбросить пароль) или войдите через SSH-туннель с токеном.",
+        "No password is set yet. Issue one in the SSH menu (Web panel → Reset password) or sign in via SSH tunnel token.",
+    ),
+    "web_login_tab_pwd": ("Пароль", "Password"),
+    "web_login_tab_tfa": ("Код в Telegram", "Telegram code"),
+    "web_login_lbl_login": ("Логин", "Login"),
+    "web_login_lbl_pass": ("Пароль", "Password"),
+    "web_login_ph_login": ("admin", "admin"),
+    "web_login_ph_pass": ("Введите пароль", "Enter password"),
+    "web_login_err_fill_pwd": ("Введите логин и пароль.", "Enter login and password."),
+    "web_gh_bad_token": ("Некорректный формат токена GitHub.", "Invalid GitHub token format."),
+    "web_gh_bad_branch": ("Ветка обновлений должна быть main или dev.", "Update branch must be main or dev."),
+}
 
-    Ключа нет — возвращаем ключ: пропущенный перевод видно сразу, а не
-    «пусто вместо фразы». Тот же приём, что в оболочке и в боте.
-    """
+
+def wt(key: str, *args: Any) -> str:
+    """Lookup localized server message from static/lang/*.json or built-in fallback."""
     _code, data = panel_dict()
     out = data.get(key)
+    if out is None and key in _WEB_FALLBACK:
+        ru_txt, en_txt = _WEB_FALLBACK[key]
+        out = en_txt if _code == "en" else ru_txt
     if out is None:
-        # ГРАБЛИ: раньше возвращался просто ключ — и аргументы ПРОПАДАЛИ.
-        # Для подписи это терпимо, а для сообщения с данными смертельно:
-        # «Код входа: 123456» превращался в «web_2fa_msg_head», и человек
-        # получал письмо БЕЗ кода. Потерять перевод можно, потерять данные
-        # нельзя, поэтому в запасном виде дописываем аргументы.
         return " ".join([key] + [str(a) for a in args])
     for i, a in enumerate(args):
         out = out.replace("{%d}" % i, str(a))
     return out
 
 
+def wt_fb(key: str, *args: Any) -> str:
+    return wt(key, *args)
+
+
+# ── v1.1.0 Data Helpers: IP Map, User Stats, Panel Access, Users, Filters ─
+USER_ID_RE = re.compile(r"^u_[0-9a-f]{8}$")
+USER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,48}$")
+FILTER_MODES = ("global", "on", "off")
+FILTER_ACTIONS = ("nxdomain", "zero", "refused")
+FILTER_SCHEDULES = ("off", "6h", "12h", "24h")
+FILTER_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+FILTER_PRESET_IDS = {"adguard-dns", "oisd-small", "oisd-big", "stevenblack", "hagezi-pro"}
+FILTER_TEST_DOMAIN_RE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+_ZERO_USER_STATS: dict[str, Any] = {
+    "queries_1h": 0,
+    "queries_24h": 0,
+    "queries_7d": 0,
+    "queries_total": 0,
+    "blocked_1h": 0,
+    "blocked_24h": 0,
+    "blocked_7d": 0,
+    "blocked_total": 0,
+    "last_seen": 0,
+    "series_24h": [],
+    "spark_24h": "",
+}
+
+_IPMAP_LOCK = threading.Lock()
+_IPMAP_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+def invalidate_ipmap_cache() -> None:
+    with _IPMAP_LOCK:
+        _IPMAP_CACHE["at"] = 0.0
+        _IPMAP_CACHE["data"] = None
+
+
+def ip_map_cached(ttl: float = 15.0, force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    with _IPMAP_LOCK:
+        if not force and _IPMAP_CACHE["data"] is not None and (now - _IPMAP_CACHE["at"]) < ttl:
+            return dict(_IPMAP_CACHE["data"])
+    ipmap_py = PROGRAM_DIR / "lib" / "ipmap.py"
+    fallback = {
+        "components": [],
+        "ips": [],
+        "all_interfaces": {"verdict_443": "free", "ports": {}, "recommended_doh_port": 443},
+    }
+    if not ipmap_py.is_file():
+        return fallback
+    env = bridge_env()
+    env["GODNS_WEB_PID"] = str(os.getpid())
+    code, out, _err = run([sys.executable or "python3", str(ipmap_py), "json"], timeout=10, env=env)
+    if code != 0 or not out.strip():
+        return fallback
+    try:
+        parsed = json.loads(out)
+        if not isinstance(parsed, dict):
+            return fallback
+    except Exception:
+        return fallback
+    with _IPMAP_LOCK:
+        _IPMAP_CACHE["data"] = parsed
+        _IPMAP_CACHE["at"] = now
+    return dict(parsed)
+
+
+def _norm_user_stats(raw: Any) -> dict[str, Any]:
+    out = dict(_ZERO_USER_STATS)
+    if isinstance(raw, dict):
+        for k in _ZERO_USER_STATS:
+            if k in raw:
+                out[k] = raw[k]
+    return out
+
+
+_USTATS_LOCK = threading.Lock()
+_USTATS_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "data": None}
+USTATS_CACHE_TTL = 5.0
+
+
+def invalidate_user_stats_cache() -> None:
+    with _USTATS_LOCK:
+        _USTATS_CACHE.update({"key": None, "at": 0.0, "data": None})
+
+
+def user_stats_map() -> dict[str, dict[str, Any]]:
+    stats_py = PROGRAM_DIR / "lib" / "stats.py"
+    if not stats_py.is_file() or not USER_STATS_FILE.is_file():
+        return {}
+    now_override = os.getenv("GODNS_STATS_NOW", "").strip()
+    try:
+        st = USER_STATS_FILE.stat()
+        cache_key = (str(USER_STATS_FILE), st.st_mtime_ns, st.st_size, now_override)
+    except OSError:
+        return {}
+    now = time.time()
+    with _USTATS_LOCK:
+        if (
+            _USTATS_CACHE["key"] == cache_key
+            and _USTATS_CACHE["data"] is not None
+            and (now - _USTATS_CACHE["at"]) < USTATS_CACHE_TTL
+        ):
+            return dict(_USTATS_CACHE["data"])
+    cmd = [sys.executable or "python3", str(stats_py), "user-report", str(USER_STATS_FILE), "--json"]
+    if now_override.isdigit():
+        cmd.extend(["--now", now_override])
+    code, out, _err = run(cmd, timeout=10)
+    if code != 0 or not out.strip():
+        return {}
+    try:
+        parsed = json.loads(out)
+        if not isinstance(parsed, dict):
+            return {}
+    except Exception:
+        return {}
+    with _USTATS_LOCK:
+        _USTATS_CACHE.update({"key": cache_key, "at": now, "data": parsed})
+    return dict(parsed)
+
+
+def _clean_user_obj(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(raw.get("id") or ""),
+        "name": str(raw.get("name") or ""),
+        "slug": str(raw.get("slug") or ""),
+        "path": str(raw.get("path") or ""),
+        "doh_url": str(raw.get("doh_url") or ""),
+        "dot_host": str(raw.get("dot_host") or ""),
+        "enabled": bool(raw.get("enabled", True)),
+        "filter_mode": str(raw.get("filter_mode") or "global"),
+        "note": str(raw.get("note") or ""),
+        "created_at": str(raw.get("created_at") or ""),
+        "stats": _norm_user_stats(raw.get("stats")),
+    }
+
+
+def _users_summary_fast() -> dict[str, int]:
+    try:
+        raw = json.loads(USERS_FILE.read_text(encoding="utf-8"))
+        users = raw.get("users") if isinstance(raw, dict) else []
+        if not isinstance(users, list):
+            users = []
+    except Exception:
+        users = []
+    total = len(users)
+    active = sum(1 for u in users if isinstance(u, dict) and bool(u.get("enabled", True)))
+    return {"total": total, "active": active}
+
+
+def _filters_summary_fast() -> dict[str, Any]:
+    enabled = cfg("filters_enabled", "no") == "yes"
+    action = cfg("filters_action", "nxdomain") or "nxdomain"
+    total_rules = 0
+    try:
+        meta = json.loads((FILTERS_VAR / "meta.json").read_text(encoding="utf-8"))
+        if isinstance(meta, dict):
+            total_rules = int(meta.get("total_effective") or 0)
+    except Exception:
+        total_rules = 0
+    sources_enabled = 0
+    try:
+        sdoc = json.loads((FILTERS_ETC / "sources.json").read_text(encoding="utf-8"))
+        if isinstance(sdoc, dict) and isinstance(sdoc.get("sources"), list):
+            sources_enabled = sum(
+                1 for s in sdoc["sources"] if isinstance(s, dict) and bool(s.get("enabled", False))
+            )
+    except Exception:
+        sources_enabled = 0
+    ust = _norm_user_stats(user_stats_map().get("_global"))
+    return {
+        "enabled": enabled,
+        "action": action,
+        "total_rules": total_rules,
+        "sources_enabled": sources_enabled,
+        "blocked_24h": int(ust.get("blocked_24h") or 0),
+        "blocked_total": int(ust.get("blocked_total") or 0),
+    }
+
+
+def _ssh_port() -> str:
+    env_p = os.getenv("GODNS_SSH_PORT", "").strip()
+    if env_p.isdigit() and 1 <= int(env_p) <= 65535:
+        return env_p
+    try:
+        for raw_line in SSHD_CONFIG.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].lower() == "port" and parts[1].isdigit():
+                p = int(parts[1])
+                if 1 <= p <= 65535:
+                    return str(p)
+    except OSError:
+        pass
+    return "22"
+
+
+_IPV4_DOC_NETS = (
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
+)
+_IPV6_DOC_NET = ipaddress.IPv6Network("2001:db8::/32")
+
+
+def _is_public_ssh_ip(raw_ip: str) -> str:
+    try:
+        ip_obj = ipaddress.ip_address((raw_ip or "").strip().strip("[]"))
+    except ValueError:
+        return ""
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        if any(ip_obj in net for net in _IPV4_DOC_NETS) or (ip_obj.is_global and not ip_obj.is_private):
+            return str(ip_obj)
+        return ""
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj in _IPV6_DOC_NET or (ip_obj.is_global and not ip_obj.is_private):
+            return str(ip_obj)
+    return ""
+
+
+def _server_ssh_target(ip_map: dict[str, Any] | None = None) -> str:
+    wb = effective_webui_bind_ip()
+    pub_wb = _is_public_ssh_ip(wb) if wb else ""
+    if pub_wb:
+        return pub_wb
+    imap = ip_map if ip_map is not None else ip_map_cached(ttl=30.0)
+    ips = [x for x in (imap.get("ips") or []) if isinstance(x, dict) and x.get("ip")]
+    for fam in (4, 6):
+        for item in ips:
+            if item.get("family") == fam and item.get("is_public", True) and item.get("is_primary"):
+                cand = _is_public_ssh_ip(str(item["ip"]))
+                if cand:
+                    return cand
+        for item in ips:
+            if item.get("family") == fam and item.get("is_public", True):
+                cand = _is_public_ssh_ip(str(item["ip"]))
+                if cand:
+                    return cand
+    dom = cfg("domain").strip()
+    if dom:
+        return dom
+    if wb:
+        try:
+            return str(ipaddress.ip_address(wb))
+        except ValueError:
+            pass
+    for item in ips:
+        if item.get("family") == 4:
+            return str(item["ip"])
+    return "SERVER_IP"
+
+
+def panel_access_payload(include_qr: bool = True) -> dict[str, Any]:
+    dom = cfg("domain").strip()
+    cert, key = cert_paths()
+    has_cert = bool(dom and cert and key and Path(cert).is_file() and Path(key).is_file())
+    pub_en = public_panel_enabled()
+    pub_url = panel_public_url() if pub_en else ""
+    local_port = str(cfg("webui_local_port", "8642") or "8642")
+    ssh_port = _ssh_port()
+    srv_host = _server_ssh_target()
+    if ssh_port != "22":
+        ssh_cmd = f"ssh -p {ssh_port} -L {local_port}:127.0.0.1:{local_port} root@{srv_host}"
+    else:
+        ssh_cmd = f"ssh -L {local_port}:127.0.0.1:{local_port} root@{srv_host}"
+    rec = password_record()
+    admins = _bot_admin_ids()
+    bot_ok = bool(_bot_token_from_env() and admins)
+    return {
+        "public_enabled": pub_en,
+        "has_cert": has_cert,
+        "domain": dom,
+        "cert_until": expiry_dates()["cert"] if (dom and has_cert) else "",
+        "cert_days": cert_days_left(cert) if (dom and has_cert) else None,
+        "public_url": pub_url,
+        "public_qr_svg": (_qr_svg(pub_url) if (include_qr and pub_url and has_cert) else ""),
+        "webui_port": str(cfg("webui_port", "")),
+        "webui_bind_ip": effective_webui_bind_ip(),
+        "local_port": local_port,
+        "local_url": f"http://127.0.0.1:{local_port}/",
+        "ssh_tunnel_cmd": ssh_cmd,
+        "token_file": str(TOKEN_FILE),
+        "trust_tunnel": trust_tunnel_enabled(),
+        "password": {
+            "set": bool(rec),
+            "login": password_login(),
+            "updated": str(rec.get("updated") or ""),
+        },
+        "bot": {
+            "configured": bot_ok,
+            "admins_count": len(admins) if bot_ok else 0,
+        },
+        "miniapp": {
+            "available": bool(bot_ok and pub_en and has_cert and pub_url),
+        },
+    }
+
+
+def compute_multi_ip_hint(imap: dict[str, Any] | None) -> dict[str, Any]:
+    """Return normalized multi_ip_hint (honors ipmap.py's object or derives defensively from ips)."""
+    data = imap if isinstance(imap, dict) else {}
+    existing = data.get("multi_ip_hint")
+    if isinstance(existing, dict) and "recommended_dedicated_ip" in existing:
+        return {
+            "has_multiple_public_v4": bool(existing.get("has_multiple_public_v4")),
+            "free_dedicated_ips": [str(x) for x in (existing.get("free_dedicated_ips") or []) if x],
+            "primary_443_busy": bool(existing.get("primary_443_busy")),
+            "primary_443_owner": str(existing.get("primary_443_owner") or ""),
+            "recommended_dedicated_ip": str(existing.get("recommended_dedicated_ip") or ""),
+        }
+    ips = [x for x in (data.get("ips") or []) if isinstance(x, dict)]
+    pub_v4 = [
+        x for x in ips
+        if (x.get("family") == 4 or (not x.get("family") and ":" not in str(x.get("ip") or "")))
+        and x.get("is_public") is not False
+        and str(x.get("ip") or "").strip()
+    ]
+
+    def _busy443(p: Any) -> bool:
+        return isinstance(p, dict) and str(p.get("state") or "free") not in ("", "free", "self", "ours")
+
+    free_ips = [str(x["ip"]) for x in pub_v4 if not _busy443((x.get("ports") or {}).get("443"))]
+    primary = next((x for x in pub_v4 if x.get("is_primary")), pub_v4[0] if pub_v4 else None)
+    prim_p443 = (primary.get("ports") or {}).get("443") if primary else {}
+    all_if = data.get("all_interfaces") if isinstance(data.get("all_interfaces"), dict) else {}
+    all_p443 = ((all_if.get("ports_v4") or all_if.get("ports") or {}).get("443")) or {}
+    prim_busy = _busy443(prim_p443) or _busy443(all_p443)
+    prim_owner = str(
+        (prim_p443.get("owner") or prim_p443.get("process") or "") if isinstance(prim_p443, dict) and _busy443(prim_p443) else ""
+    ) or str(
+        (all_p443.get("owner") or all_p443.get("process") or "") if isinstance(all_p443, dict) and _busy443(all_p443) else ""
+    )
+    secondary_free = [str(x["ip"]) for x in pub_v4 if x is not primary and str(x["ip"]) in free_ips]
+    rec_ip = secondary_free[0] if (len(pub_v4) > 1 and secondary_free) else ""
+    return {
+        "has_multiple_public_v4": len(pub_v4) > 1,
+        "free_dedicated_ips": free_ips,
+        "primary_443_busy": prim_busy,
+        "primary_443_owner": prim_owner,
+        "recommended_dedicated_ip": rec_ip,
+    }
+
+
+def _ip_cert_info() -> dict[str, Any]:
+    ip_c, _ip_k, ip_kind = ip_cert_paths()
+    info: dict[str, Any] = {"kind": "", "hours_left": None, "expires_at": "", "fingerprint": ""}
+    if ip_c:
+        ci = _cert_info_cached(ip_c)
+        is_self = (ip_kind == "self") or bool(ci.get("self_signed"))
+        info["kind"] = "self" if is_self else ("le" if ip_kind == "ip" else ip_kind)
+        exp_ep = ci.get("expires_epoch")
+        if exp_ep is not None:
+            info["hours_left"] = max(0, int((float(exp_ep) - time.time()) // 3600))
+            info["expires_at"] = datetime.fromtimestamp(float(exp_ep), tz=timezone.utc).strftime("%Y-%m-%d")
+        if is_self:
+            info["fingerprint"] = str(ci.get("sha256") or "")
+    return info
+
+
 def overview_payload() -> dict[str, Any]:
     dom = cfg("domain")
     cert, _key = cert_paths()
     policy = cfg("policy")
+    doh_p = cfg("doh_port")
+    dot_p = cfg("dot_port", "853")
     dot_on = cfg("dot_enabled", "no") == "yes"
-    _exp = expiry_dates() if dom else {"registered": "", "reg_status": "pending", "cert": ""}
+    req_lang = panel_lang()
+
+    def _with_lang(fn, *args, **kwargs):
+        _set_request_lang(req_lang)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _clear_request_lang()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        f_exp = pool.submit(_with_lang, expiry_dates) if dom else None
+        f_imap = pool.submit(_with_lang, ip_map_cached, 15.0)
+        f_svc = pool.submit(_with_lang, service_state)
+        f_days = pool.submit(_with_lang, cert_days_left, cert) if dom else None
+        f_ups = pool.submit(_with_lang, upstream_names)
+        f_drift = pool.submit(_with_lang, drift)
+        f_stats = pool.submit(_with_lang, stats_payload)
+        f_usum = pool.submit(_with_lang, _users_summary_fast)
+        f_fsum = pool.submit(_with_lang, _filters_summary_fast)
+
+        _exp = f_exp.result() if f_exp else {"registered": "", "reg_status": "pending", "cert": ""}
+        imap = f_imap.result()
+        svc = f_svc.result()
+        c_days = f_days.result() if f_days else None
+        ups = f_ups.result()
+        drifted = f_drift.result()
+        st_data = f_stats.result()
+        u_sum = f_usum.result()
+        f_sum = f_fsum.result()
+
+    neighbours = [
+        {
+            "id": str(c.get("id") or ""),
+            "name": str(c.get("name") or ""),
+            "active": bool(c.get("active")),
+            "domain": str(c.get("domain") or ""),
+            "summary": str(c.get("summary") or ""),
+        }
+        for c in (imap.get("components") or [])
+        if isinstance(c, dict) and c.get("active") and c.get("id") != "godns" and not c.get("loopback_only")
+    ]
+    bot_ok = bool(_bot_token_from_env() and _bot_admin_ids())
+    cmode = cfg("cert_mode", "domain" if dom else "").strip().lower()
+    chost = cfg("cert_host", "").strip()
+    ip_cert_info = _ip_cert_info()
     return {
-        "service": service_state(),
+        "service": svc,
         "engine": "dnsdist",
         "version": cfg("godns_version", VERSION_FALLBACK),
         "domain": dom,
-        "cert_days": cert_days_left(cert) if dom else None,
-        # Даты, а не только «сколько осталось»: число без даты не отвечает
-        # на вопрос «а когда именно», и рядом с доменом читается как его срок.
+        "cert_mode": cmode,
+        "cert_host": chost,
+        "ip_cert": ip_cert_info,
+        "cert_days": c_days,
         "cert_until": _exp["cert"],
         "domain_paid_until": _exp["registered"],
         "domain_paid_status": _exp["reg_status"],
+        "doh_port": doh_p,
         "doh_url": doh_url(),
-        # Инвариант проекта: адрес DoT не показывается, пока dot_enabled=no.
         "dot_enabled": dot_on,
-        "dot_addr": (f"{dom}:{cfg('dot_port', '853')}" if (dot_on and dom) else ""),
+        "dot_port": dot_p,
+        "dot_addr": (f"{dom}:{dot_p}" if (dot_on and dom) else ""),
+        "bind_ip": _norm_bind_ip4(cfg("bind_ip", "")),
+        "bind_ip6": _norm_bind_ip6(cfg("bind_ip6", ""), cfg("bind_ip", "")),
         "policy": policy,
         "policy_label": policy_label(policy),
-        "upstreams": upstream_names(),
-        "drift": drift(),
-        "stats": stats_payload(),
+        "upstreams": ups,
+        "drift": drifted,
+        "stats": st_data,
+        "users_summary": u_sum,
+        "filters_summary": f_sum,
+        "neighbours": neighbours,
+        "multi_ip_hint": compute_multi_ip_hint(imap),
+        "panel_access": {
+            "public_url": panel_public_url() if public_panel_enabled() else "",
+            "password_set": password_configured(),
+            "bot_configured": bot_ok,
+            "local_port": str(cfg("webui_local_port", "8642") or "8642"),
+        },
     }
+
+
+def _cert_has_wildcard(cert: str, domain: str) -> bool:
+    if not cert or not domain:
+        return False
+    meta = cert_meta(cert)
+    sans = [s.strip().lower() for s in (meta.get("san") or "").split(",") if s.strip()]
+    return f"*.{domain.lower()}" in sans
+
+
+def _cert_san_set(cert: str) -> set[str]:
+    if not cert:
+        return set()
+    meta = cert_meta(cert)
+    return {s.strip().lower() for s in (meta.get("san") or "").split(",") if s.strip()}
+
+
+def _build_user_doh_url(domain: str, doh_port: str, rel_path: str) -> str:
+    dom = (domain or "").strip()
+    port = (doh_port or "443").strip() or "443"
+    p = (rel_path or "").lstrip("/")
+    if not dom or not p:
+        return ""
+    if port == "443":
+        return f"https://{dom}/{p}"
+    return f"https://{dom}:{port}/{p}"
+
+
+def _enrich_user_direct(raw_u: dict[str, Any], dom: str, doh_p: str,
+                        sans: set[str], smap: dict[str, Any]) -> dict[str, Any]:
+    uid = str(raw_u.get("id") or "")
+    slug = str(raw_u.get("slug") or "")
+    upath = str(raw_u.get("path") or "")
+    dom_lc = dom.lower()
+    cand_dot = f"{slug}.{dom}" if (dom and slug) else ""
+    covered = bool(
+        cand_dot
+        and (f"*.{dom_lc}" in sans or cand_dot.lower() in sans)
+    )
+    return {
+        "id": uid,
+        "name": str(raw_u.get("name") or ""),
+        "slug": slug,
+        "path": upath,
+        "doh_url": _build_user_doh_url(dom, doh_p, upath),
+        "dot_host": cand_dot if covered else "",
+        "enabled": bool(raw_u.get("enabled", True)),
+        "filter_mode": str(raw_u.get("filter_mode") or "global"),
+        "note": str(raw_u.get("note") or ""),
+        "created_at": str(raw_u.get("created_at") or ""),
+        "stats": _norm_user_stats(smap.get(uid)),
+    }
+
+
+def _read_users_store_direct() -> list[dict[str, Any]] | None:
+    """Fast direct read of USERS_FILE; returns None if missing/malformed so caller falls back."""
+    if not USERS_FILE.is_file():
+        return None
+    try:
+        doc = json.loads(USERS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("users"), list):
+        return None
+    return [u for u in doc["users"] if isinstance(u, dict)]
+
+
+def users_payload() -> dict[str, Any]:
+    dom = cfg("domain").strip()
+    doh_p = cfg("doh_port", "443") or "443"
+    dot_on = cfg("dot_enabled", "no") == "yes"
+    dot_p = cfg("dot_port", "853") or "853"
+    cert, _key = cert_paths()
+    smap = user_stats_map()
+    sans = _cert_san_set(cert) if dom else set()
+    direct = _read_users_store_direct()
+    if direct is not None:
+        users_out = [_enrich_user_direct(u, dom, doh_p, sans, smap) for u in direct]
+    else:
+        code, out = bridge_data("users_list", timeout=30)
+        raw_users: list[dict[str, Any]] = []
+        if code == 0 and out.strip():
+            try:
+                loaded = json.loads(out)
+                if isinstance(loaded, list):
+                    raw_users = [u for u in loaded if isinstance(u, dict)]
+            except Exception:
+                raw_users = []
+        users_out = [_clean_user_obj(u) for u in raw_users]
+    return {
+        "domain": dom,
+        "doh_port": doh_p,
+        "dot_enabled": dot_on,
+        "dot_port": dot_p,
+        "wildcard_dot": bool(dom and dot_on and (f"*.{dom.lower()}" in sans)),
+        "admin": {
+            "doh_url": doh_url(),
+            "doh_path": cfg("doh_path").lstrip("/"),
+            "dot_addr": f"{dom}:{dot_p}" if (dot_on and dom) else "",
+            "stats": _norm_user_stats(smap.get("_admin")),
+        },
+        "shared_dot_stats": _norm_user_stats(smap.get("_dot")),
+        "users": users_out,
+    }
+
+
+def _fetch_single_user(uid: str) -> dict[str, Any] | None:
+    if not USER_ID_RE.fullmatch(uid):
+        return None
+    direct = _read_users_store_direct()
+    if direct is not None:
+        dom = cfg("domain").strip()
+        doh_p = cfg("doh_port", "443") or "443"
+        cert, _key = cert_paths()
+        sans = _cert_san_set(cert) if dom else set()
+        smap = user_stats_map()
+        for u in direct:
+            if str(u.get("id") or "") == uid:
+                return _enrich_user_direct(u, dom, doh_p, sans, smap)
+        return None
+    code, out = bridge_data("user_get", uid, timeout=20)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        obj = json.loads(out)
+        return _clean_user_obj(obj) if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+_SNIPPETS_LOCK = threading.Lock()
+_SNIPPETS_CACHE: dict[tuple[Any, ...], dict[str, str]] = {}
+
+
+def invalidate_snippets_cache() -> None:
+    with _SNIPPETS_LOCK:
+        _SNIPPETS_CACHE.clear()
+
+
+def _base_snippets_cached() -> dict[str, str]:
+    """Fetch base client setup snippets once per (domain, ports, path, lang) in parallel."""
+    lang = panel_lang()
+    key = (
+        cfg("domain").strip(),
+        cfg("doh_port", "443"),
+        cfg("doh_path", ""),
+        cfg("dot_enabled", "no"),
+        cfg("dot_port", "853"),
+        lang,
+    )
+    with _SNIPPETS_LOCK:
+        cached = _SNIPPETS_CACHE.get(key)
+        if cached is not None:
+            return dict(cached)
+    out: dict[str, str] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        futs = {
+            kind: pool.submit(bridge, "snip_" + kind, timeout=30, env={"GODNS_LANG": lang})
+            for kind in ("browsers", "os", "routers")
+        }
+        for kind, fut in futs.items():
+            try:
+                _rc, txt = fut.result()
+                out[kind] = txt
+            except Exception:
+                out[kind] = ""
+    with _SNIPPETS_LOCK:
+        if len(_SNIPPETS_CACHE) > 8:
+            _SNIPPETS_CACHE.clear()
+        _SNIPPETS_CACHE[key] = out
+    return dict(out)
+
+
+def _snippet_for_user(kind: str, uid: str) -> str:
+    base = _base_snippets_cached().get(kind, "")
+    if not uid or uid == "_admin":
+        return base
+    user_obj = _fetch_single_user(uid)
+    if not user_obj:
+        return base
+    dom = cfg("domain").strip()
+    dot_p = cfg("dot_port", "853") or "853"
+    dot_on = cfg("dot_enabled", "no") == "yes"
+    root_url = doh_url()
+    u_doh_url = user_obj.get("doh_url") or ""
+    u_dot_host = (user_obj.get("dot_host") or "") if dot_on else ""
+    txt = base
+    if root_url and u_doh_url:
+        txt = txt.replace(root_url, u_doh_url)
+    if dom and u_dot_host:
+        txt = txt.replace(f"{dom}:{dot_p}", f"{u_dot_host}:{dot_p}")
+    return txt
+
+
+def _build_mobileconfig_bytes(uid: str, user_label: str, eff_path: str, dot_host: str) -> bytes | None:
+    """Pure-Python Apple .mobileconfig builder matching lib/selftest.sh:st_apple_profile_write."""
+    dom = cfg("domain").strip()
+    if not dom:
+        return None
+    doh_p = cfg("doh_port", "443") or "443"
+    dot_on = cfg("dot_enabled", "no") == "yes"
+    dot_p = cfg("dot_port", "853") or "853"
+    is_custom = uid != "_admin"
+    clean_path = (eff_path if is_custom else cfg("doh_path")).lstrip("/")
+
+    if doh_p == "443":
+        if not clean_path:
+            return None
+        proto = "HTTPS"
+        url = f"https://{dom}/{clean_path}"
+    elif dot_on and dot_p == "853":
+        proto = "TLS"
+        url = ""
+    else:
+        return None
+
+    addrs: list[str] = []
+    for raw_ip in (_norm_bind_ip4(cfg("bind_ip", "")), _norm_bind_ip6(cfg("bind_ip6", ""), cfg("bind_ip", ""))):
+        if raw_ip and raw_ip not in {"none", "all"}:
+            try:
+                norm_c = str(ipaddress.ip_address(raw_ip))
+                if norm_c not in addrs:
+                    addrs.append(norm_c)
+            except ValueError:
+                pass
+
+    if is_custom and clean_path:
+        seed = f"godns.{dom}/{clean_path}"
+        slug = re.sub(r"[^a-z0-9-]+", "-", (user_label or "").lower()).strip("-")
+        if not slug:
+            slug = "u-" + hashlib.sha256(clean_path.encode("utf-8")).hexdigest()[:8]
+        id_suffix = f"{dom}.{slug}"
+    else:
+        seed = f"godns.{dom}"
+        id_suffix = dom
+
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, seed)
+    if proto == "HTTPS":
+        dns_dict: dict[str, Any] = {"DNSProtocol": "HTTPS", "ServerURL": url}
+        if addrs:
+            dns_dict["ServerAddresses"] = addrs
+        kind = "DoH"
+    else:
+        dns_dict = {"DNSProtocol": "TLS", "ServerName": (dot_host or dom)}
+        if addrs:
+            dns_dict["ServerAddresses"] = addrs
+        kind = "DoT"
+
+    lbl = (user_label or "").strip() if is_custom else ""
+    if lbl:
+        payload_disp = f"goDNS Pro {kind} — {lbl} ({dom})"
+        profile_disp = f"goDNS Pro — {lbl} ({dom})"
+    else:
+        payload_disp = f"goDNS Pro {kind} ({dom})"
+        profile_disp = f"goDNS Pro ({dom})"
+
+    payload = {
+        "DNSSettings": dns_dict,
+        "PayloadDescription": f"Encrypted DNS ({kind}) via {dom}",
+        "PayloadDisplayName": payload_disp,
+        "PayloadIdentifier": "org.godns.dnssettings." + id_suffix,
+        "PayloadType": "com.apple.dnsSettings.managed",
+        "PayloadUUID": str(uuid.uuid5(ns, "payload")).upper(),
+        "PayloadVersion": 1,
+    }
+    profile = {
+        "PayloadContent": [payload],
+        "PayloadDescription": "goDNS Pro encrypted DNS resolver",
+        "PayloadDisplayName": profile_disp,
+        "PayloadIdentifier": "org.godns.profile." + id_suffix,
+        "PayloadRemovalDisallowed": False,
+        "PayloadScope": "System",
+        "PayloadType": "Configuration",
+        "PayloadUUID": str(uuid.uuid5(ns, "profile")).upper(),
+        "PayloadVersion": 1,
+    }
+    return plistlib.dumps(profile)
+
+
+def _format_hostport(host: str, port: str = "") -> str:
+    clean = (host or "").strip().strip("[]")
+    if not clean:
+        return ""
+    host_part = f"[{clean}]" if ":" in clean else clean
+    p = str(port or "").strip()
+    if p and p != "443":
+        return f"{host_part}:{p}"
+    return host_part
+
+
+def _public_profile_qr_url(dom: str, tok: str) -> str:
+    clean_dom = (dom or "").strip()
+    if not clean_dom or not public_panel_enabled():
+        return ""
+    cert, key = cert_paths()
+    if not (cert and key and os.path.isfile(cert) and os.path.isfile(key)):
+        return ""
+    port = str(os.getenv("GODNS_WEB_PORT", "") or cfg("webui_port", "") or "").strip()
+    if not port.isdigit() or int(port) <= 0:
+        return ""
+    secret = cfg("webui_path").strip("/")
+    prefix = ("/" + secret) if secret else ""
+    return f"https://{_format_hostport(clean_dom, port)}{prefix}/api/phone/profile?t={tok}"
+
+
+def _panel_profile_url(headers: Any, dom: str, tok: str) -> str:
+    _ = (headers, dom)
+    return f"./api/phone/profile?t={tok}"
+
+
+def user_connect_payload(uid: str, headers: Any) -> dict[str, Any]:
+    dom = cfg("domain").strip()
+    doh_p = cfg("doh_port", "443") or "443"
+    dot_on = cfg("dot_enabled", "no") == "yes"
+    dot_p = cfg("dot_port", "853") or "853"
+    root_url = doh_url()
+
+    if uid == "_admin":
+        u_name = "Admin"
+        u_doh_url = root_url
+        u_path = cfg("doh_path").lstrip("/")
+        u_dot_host = dom if (dot_on and dom) else ""
+    else:
+        if not USER_ID_RE.fullmatch(uid):
+            raise BadRequest(wt_fb("web_user_bad_id"))
+        user_obj = _fetch_single_user(uid)
+        if not user_obj:
+            raise KeyError(uid)
+        u_name = user_obj["name"]
+        u_doh_url = user_obj["doh_url"]
+        u_path = str(user_obj.get("path") or "").lstrip("/")
+        if not u_path and u_doh_url:
+            u_path = urllib.parse.urlsplit(u_doh_url).path.lstrip("/")
+        u_dot_host = user_obj["dot_host"] if dot_on else ""
+
+    if dot_on and dot_p == "853" and u_dot_host:
+        android = {
+            "state": "ok",
+            "host": u_dot_host,
+            "doh_app_url": u_doh_url,
+            "svg": _qr_svg(u_dot_host),
+        }
+    elif dot_on and dot_p == "853" and dom:
+        android = {
+            "state": "shared",
+            "host": dom,
+            "doh_app_url": u_doh_url,
+            "svg": _qr_svg(dom),
+        }
+    elif dot_on and dot_p != "853":
+        android = {
+            "state": "badport",
+            "port": dot_p,
+            "host": "",
+            "doh_app_url": u_doh_url,
+            "svg": _qr_svg(u_doh_url) if u_doh_url else "",
+        }
+    else:
+        android = {
+            "state": "nodot",
+            "host": "",
+            "doh_app_url": u_doh_url,
+            "svg": _qr_svg(u_doh_url) if u_doh_url else "",
+        }
+
+    ios: dict[str, Any] = {
+        "available": False,
+        "mode": "",
+        "url": "",
+        "svg": "",
+        "warning": "",
+    }
+    if dom and (doh_p == "443" or (dot_on and dot_p == "853" and (uid == "_admin" or bool(u_dot_host)))):
+        ios_mode = "doh" if doh_p == "443" else "dot"
+        ios_warn = "" if ios_mode == "doh" else wt_fb("web_ios_dot_fallback")
+        mc_bytes = _build_mobileconfig_bytes(uid, u_name, u_path, u_dot_host)
+        if mc_bytes:
+            ptok = _profile_token_new(mc_bytes)
+            dl_url = _panel_profile_url(headers, dom, ptok)
+            qr_url = ""
+            if _public_profile_qr_url(dom, "probe"):
+                qtok = _profile_token_new(mc_bytes)
+                qr_url = _public_profile_qr_url(dom, qtok)
+            ios = {
+                "available": True,
+                "mode": ios_mode,
+                "url": dl_url,
+                "download_url": dl_url,
+                "qr_url": qr_url,
+                "svg": _qr_svg(qr_url) if qr_url else "",
+                "qr_hint": "" if qr_url else wt("ui_usr_ios_qr_disabled_hint"),
+                "warning": ios_warn,
+            }
+    else:
+        ios["warning"] = wt_fb("web_ios_need_443") if dom else wt("web_no_domain")
+
+    base_snips = _base_snippets_cached()
+    snippets: dict[str, str] = {}
+    for kind in ("browsers", "os", "routers"):
+        txt = base_snips.get(kind, "")
+        if uid != "_admin":
+            if root_url and u_doh_url:
+                txt = txt.replace(root_url, u_doh_url)
+            if dom and u_dot_host:
+                txt = txt.replace(f"{dom}:{dot_p}", f"{u_dot_host}:{dot_p}")
+        snippets[kind] = txt
+
+    return {
+        "id": uid,
+        "name": u_name,
+        "doh_url": u_doh_url,
+        "doh_qr_svg": _qr_svg(u_doh_url) if u_doh_url else "",
+        "dot_host": u_dot_host,
+        "android": android,
+        "ios": ios,
+        "snippets": snippets,
+    }
+
+
+def _filters_status_direct() -> tuple[dict[str, Any], str] | None:
+    """Fast direct Python read of sources.json, meta.json, and custom.rules (zero bridge forks)."""
+    sources_path = FILTERS_ETC / "sources.json"
+    if not sources_path.is_file():
+        return None
+    try:
+        sdoc = json.loads(sources_path.read_text(encoding="utf-8"))
+        if not isinstance(sdoc, dict) or not isinstance(sdoc.get("sources"), list):
+            return None
+    except Exception:
+        return None
+    lists_dir = FILTERS_ETC / "lists"
+    sources_out = []
+    for src in sdoc["sources"]:
+        if not isinstance(src, dict):
+            continue
+        item = dict(src)
+        sid = str(item.get("id") or "")
+        item["cached"] = bool(sid and (lists_dir / f"{sid}.raw").is_file())
+        sources_out.append(item)
+
+    custom_path = FILTERS_ETC / "custom.rules"
+    custom_rules = ""
+    custom_lines = 0
+    if custom_path.is_file():
+        try:
+            custom_rules = custom_path.read_text(encoding="utf-8", errors="replace")[:5 * 1024 * 1024]
+            for ln in custom_rules.splitlines():
+                st = ln.strip()
+                if st and not st.startswith(("#", "!")):
+                    custom_lines += 1
+        except OSError:
+            custom_rules = ""
+
+    compiled: dict[str, Any] = {
+        "sha256": cfg("filters_sha256", ""),
+        "updated_at": "",
+        "allow_suffix": 0,
+        "allow_exact": 0,
+        "block_suffix": 0,
+        "block_exact": 0,
+        "total_allow": 0,
+        "total_block": 0,
+        "total_effective": 0,
+    }
+    meta_path = FILTERS_VAR / "meta.json"
+    if meta_path.is_file():
+        try:
+            m = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(m, dict):
+                for k in tuple(compiled.keys()):
+                    if k in m:
+                        compiled[k] = m[k]
+        except Exception:
+            pass
+
+    t_unit = Path("/etc/systemd/system/godns-filters-update.timer")
+    t_inst = t_unit.is_file()
+    t_act = False
+    if t_inst:
+        show = _systemctl_show("godns-filters-update.timer", ["ActiveState"])
+        t_act = show.get("ActiveState") == "active"
+
+    doc = {
+        "enabled": cfg("filters_enabled", "no") == "yes",
+        "action": cfg("filters_action", "nxdomain") or "nxdomain",
+        "schedule": cfg("filters_schedule", "off") or "off",
+        "timer_installed": t_inst,
+        "timer_active": t_act,
+        "sources": sources_out,
+        "custom": {"lines_count": custom_lines, "rules_count": custom_lines},
+        "compiled": compiled,
+    }
+    return doc, custom_rules
+
+
+def filters_payload() -> dict[str, Any]:
+    direct = _filters_status_direct()
+    if direct is not None:
+        doc, custom_rules = direct
+    else:
+        code, out = bridge_data("filters_status", timeout=30)
+        doc = {}
+        if code == 0 and out.strip():
+            try:
+                parsed = json.loads(out)
+                if isinstance(parsed, dict):
+                    doc = parsed
+            except Exception:
+                doc = {}
+        custom_path = FILTERS_ETC / "custom.rules"
+        if custom_path.is_file():
+            try:
+                custom_rules = custom_path.read_text(encoding="utf-8", errors="replace")[:5 * 1024 * 1024]
+            except OSError:
+                custom_rules = ""
+        else:
+            _c_rc, custom_rules = bridge_data("filters_custom_get", timeout=15)
+    compiled = doc.get("compiled") if isinstance(doc.get("compiled"), dict) else {}
+    gstats = _norm_user_stats(user_stats_map().get("_global"))
+    return {
+        "enabled": bool(doc.get("enabled", cfg("filters_enabled", "no") == "yes")),
+        "action": str(doc.get("action") or cfg("filters_action", "nxdomain") or "nxdomain"),
+        "schedule": str(doc.get("schedule") or cfg("filters_schedule", "off") or "off"),
+        "timer_installed": bool(doc.get("timer_installed", False)),
+        "timer_active": bool(doc.get("timer_active", False)),
+        "sources": doc.get("sources") if isinstance(doc.get("sources"), list) else [],
+        "meta": {
+            "total_effective": int(compiled.get("total_effective") or 0),
+            "block_suffix": int(compiled.get("block_suffix") or 0),
+            "block_exact": int(compiled.get("block_exact") or 0),
+            "allow_suffix": int(compiled.get("allow_suffix") or 0),
+            "allow_exact": int(compiled.get("allow_exact") or 0),
+            "total_block": int(compiled.get("total_block") or 0),
+            "total_allow": int(compiled.get("total_allow") or 0),
+            "updated_at": str(compiled.get("updated_at") or ""),
+        },
+        "compiled": compiled,
+        "custom": doc.get("custom") if isinstance(doc.get("custom"), dict) else {"lines_count": 0, "rules_count": 0},
+        "custom_rules": custom_rules or "",
+        "stats": {
+            "blocked_1h": int(gstats.get("blocked_1h") or 0),
+            "blocked_24h": int(gstats.get("blocked_24h") or 0),
+            "blocked_7d": int(gstats.get("blocked_7d") or 0),
+            "blocked_total": int(gstats.get("blocked_total") or 0),
+        },
+    }
+
+
+def network_payload() -> dict[str, Any]:
+    dom = cfg("domain").strip()
+    cert, _key = cert_paths()
+    meta = cert_meta(cert)
+    sans = [s.strip() for s in (meta.get("san") or "").split(",") if s.strip()]
+    is_wc = bool(dom and any(s.lower() == f"*.{dom.lower()}" for s in sans))
+    rl_raw = cfg("ratelimit_qps", "200").strip()
+    rl_qps = int(rl_raw) if rl_raw.isdigit() else 200
+    raw_wb_cfg = cfg("webui_bind_ip", "").strip().strip("[]")
+    wb_mode = "all" if raw_wb_cfg.lower() in {"all", "*", "0.0.0.0", "::"} else _norm_bind_ip(raw_wb_cfg)
+    raw_b = cfg("bind_ip", "")
+    cmode = cfg("cert_mode", "domain" if dom else "").strip().lower()
+    chost = cfg("cert_host", "").strip()
+    imap = ip_map_cached(ttl=5.0, force=True)
+    return {
+        "bind_ip": _norm_bind_ip4(raw_b),
+        "bind_ip6": _norm_bind_ip6(cfg("bind_ip6", ""), raw_b),
+        "webui_bind_ip": wb_mode,
+        "webui_port": str(cfg("webui_port", "") or ""),
+        "public_enabled": public_panel_enabled(),
+        "effective_webui_bind_ip": effective_webui_bind_ip(),
+        "doh_port": cfg("doh_port", "443"),
+        "dot_port": cfg("dot_port", "853"),
+        "dot_enabled": cfg("dot_enabled", "no") == "yes",
+        "doh_path": cfg("doh_path"),
+        "doh_url": doh_url(),
+        "ratelimit_qps": rl_qps,
+        "cert_mode": cmode,
+        "cert_host": chost,
+        "ip_cert": _ip_cert_info(),
+        "multi_ip_hint": compute_multi_ip_hint(imap),
+        "ip_map": imap,
+        "cert": {
+            "domain": dom,
+            "cert_path": cert,
+            "days": cert_days_left(cert) if dom else None,
+            "until": expiry_dates()["cert"] if dom else "",
+            "san": sans,
+            "issuer": meta.get("issuer", ""),
+            "renew_hook": renew_hook_state(),
+            "is_wildcard": is_wc,
+        },
+    }
+
+
+def _validate_https_filter_url(raw: str) -> str:
+    url = (raw or "").strip()
+    if not url or len(url) > 1024 or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        raise BadRequest(wt_fb("web_filters_bad_url"))
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise BadRequest(wt_fb("web_filters_bad_url"))
+    return url
+
+
+def _validate_host_bind_ips(ips_to_check: list[str]) -> None:
+    concrete = [ip for ip in ips_to_check if ip]
+    if not concrete:
+        return
+    imap = ip_map_cached(force=True)
+    host_entries = imap.get("ips") or []
+    if not host_entries and "GODNS_IPMAP_ADDR_OUT" not in os.environ:
+        return
+    known: set[Any] = set()
+    for item in host_entries:
+        if isinstance(item, dict) and item.get("ip"):
+            try:
+                known.add(ipaddress.ip_address(str(item["ip"])))
+            except ValueError:
+                continue
+    for cand in concrete:
+        if ipaddress.ip_address(cand) not in known:
+            raise BadRequest(wt_fb("web_bind_not_host_ip", cand))
 
 
 # ── Замер задержек: результат последнего прогона держим в памяти ─────────
@@ -1313,11 +4024,16 @@ def _job_start_locked(kind: str, worker) -> str | None:
         _JOBS[jid] = {"kind": kind, "state": "running",
                       "output": "", "started": time.time()}
 
+    req_lang = panel_lang()
+
     def _run() -> None:
+        _set_request_lang(req_lang)
         try:
             state, output = worker()
         except Exception as exc:
             state, output = "failed", wt("web_job_internal", exc)
+        finally:
+            _clear_request_lang()
         with _JOBS_LOCK:
             j = _JOBS.get(jid)
             if j is not None:
@@ -1341,38 +4057,74 @@ PROFILE_TTL = 600.0
 # Потолок: каждый токен держит целый .mobileconfig в памяти, а истёкшие
 # убирались только при СОЗДАНИИ следующего — всплеск и тишина оставляли
 # мегабайты висеть до TTL.
-PROFILE_TOKENS_MAX = 32
+PROFILE_TOKENS_MAX = 64
+
+
+_QR_ENSURE_LOCK = threading.Lock()
+_QR_ENSURE_LAST_TRY = 0.0
+_QR_CACHE_LOCK = threading.Lock()
+_QR_CACHE: dict[str, str] = {}
+QR_CACHE_MAX = 64
+
+
+def _run_qrencode_svg(text: str) -> str:
+    proc = subprocess.Popen(
+        ["qrencode", "-t", "SVG", "-m", "2", "-o", "-"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, _ = proc.communicate(text, timeout=10)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        return ""
+    return out if proc.returncode == 0 and "<svg" in out else ""
 
 
 def _qr_svg(text: str) -> str:
-    """SVG-код QR через qrencode. Текст — ЧЕРЕЗ stdin, не argv: в нём URL
-    с секретным путём панели, а /proc/<pid>/cmdline читает любой локальный
-    пользователь. Пусто — qrencode не установлен."""
-    try:
-        proc = subprocess.Popen(
-            ["qrencode", "-t", "SVG", "-m", "2", "-o", "-"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, start_new_session=True)
-        try:
-            out, _ = proc.communicate(text, timeout=10)
-        except subprocess.TimeoutExpired:
-            # Зависший qrencode надо ДОБИТЬ: общий except его не реапил, и
-            # процесс с пайпом оставался висеть (в run() группа убивается,
-            # здесь — забыли).
-            _kill_process_tree(proc)
-            try:
-                proc.communicate(timeout=5)
-            except Exception:
-                pass
-            return ""
-        return out if proc.returncode == 0 and "<svg" in out else ""
-    except Exception:
+    """SVG-код QR через qrencode (LRU-кэш 64 шт). Текст — ЧЕРЕЗ stdin, не argv."""
+    global _QR_ENSURE_LAST_TRY
+    if not text:
         return ""
+    cache_key = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
+    with _QR_CACHE_LOCK:
+        hit = _QR_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+    svg = ""
+    try:
+        svg = _run_qrencode_svg(text)
+    except FileNotFoundError:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            now = time.time()
+            with _QR_ENSURE_LOCK:
+                if (now - _QR_ENSURE_LAST_TRY) > 120.0:
+                    _QR_ENSURE_LAST_TRY = now
+                    try:
+                        bridge("qr_ensure", timeout=90)
+                    except Exception:
+                        pass
+            try:
+                svg = _run_qrencode_svg(text)
+            except Exception:
+                svg = ""
+    except Exception:
+        svg = ""
+    if svg:
+        with _QR_CACHE_LOCK:
+            if len(_QR_CACHE) >= QR_CACHE_MAX:
+                _QR_CACHE.pop(next(iter(_QR_CACHE)), None)
+            _QR_CACHE[cache_key] = svg
+    return svg
 
 
-def _profile_token_new(data: bytes, now: float | None = None) -> str:
+def _profile_token_new(data: bytes, now: float | None = None, uses: int = 1) -> str:
     now = now if now is not None else time.time()
     tok = secrets.token_urlsafe(24)
+    max_uses = max(1, int(uses))
     with _PROFILE_LOCK:
         for k in [k for k, v in _PROFILE_TOKENS.items() if v["exp"] <= now]:
             _PROFILE_TOKENS.pop(k, None)
@@ -1380,7 +4132,7 @@ def _profile_token_new(data: bytes, now: float | None = None) -> str:
         while len(_PROFILE_TOKENS) >= PROFILE_TOKENS_MAX:
             oldest = min(_PROFILE_TOKENS, key=lambda k: _PROFILE_TOKENS[k]["exp"])
             _PROFILE_TOKENS.pop(oldest, None)
-        _PROFILE_TOKENS[tok] = {"data": data, "exp": now + PROFILE_TTL}
+        _PROFILE_TOKENS[tok] = {"data": data, "exp": now + PROFILE_TTL, "uses": max_uses}
     return tok
 
 
@@ -1391,8 +4143,13 @@ def _profile_token_take(tok: str, now: float | None = None) -> bytes | None:
         if not rec or rec["exp"] <= now:
             _PROFILE_TOKENS.pop(tok, None)
             return None
-        # Одноразовый: снимаем при первой выдаче. Один скан = одна отдача.
-        return _PROFILE_TOKENS.pop(tok)["data"]
+        rem = int(rec.get("uses", 1)) - 1
+        data = rec["data"]
+        if rem <= 0:
+            _PROFILE_TOKENS.pop(tok, None)
+        else:
+            rec["uses"] = rem
+        return data
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1411,7 +4168,7 @@ CONTENT_SECURITY_POLICY = (
     "font-src 'self'; "
     "connect-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
-    "script-src 'self' 'unsafe-inline' https://telegram.org"
+    "script-src 'self' 'unsafe-inline'"
 )
 
 SECURITY_HEADERS = (
@@ -1425,8 +4182,15 @@ SECURITY_HEADERS = (
 
 # /api/phone/profile открыт для СЕССИИ (телефон её не имеет), но заперт
 # одноразовым токеном из QR — как билет ?s=, только отдаёт файл.
-OPEN_AUTH_PATHS = {"/api/auth/request", "/api/auth/verify", "/api/auth/miniapp",
-                   "/api/phone/profile"}
+OPEN_AUTH_PATHS = {
+    "/api/auth/methods",
+    "/api/auth/password",
+    "/api/auth/logout",
+    "/api/auth/request",
+    "/api/auth/verify",
+    "/api/auth/miniapp",
+    "/api/phone/profile",
+}
 # Ассеты без секретов отдаются до проверки сессии: их тянет и страница
 # входа (favicon), и мини-апп до получения cookie. А вот корень и
 # index.html — под охраной: неавторизованному показывается форма входа.
@@ -1480,25 +4244,154 @@ def apply_lang(text: str, code: str, data: dict) -> str:
                   text)
 
 
+def _safe_json_for_script(obj: Any) -> str:
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _static_manifest() -> tuple[str, str, dict[str, str]]:
+    """Return (styles_css_ver, app_js_ver, js_import_map) for immutable ?v= static URLs."""
+    css_ver = ""
+    app_ver = ""
+    imports: dict[str, str] = {}
+    try:
+        base = STATIC_DIR.resolve()
+    except OSError:
+        return "", "", {}
+    if not base.is_dir():
+        return "", "", {}
+    css_p = base / "styles.css"
+    if css_p.is_file():
+        e = _static_entry(css_p)
+        if e:
+            css_ver = e["ver"]
+    candidates: list[Path] = []
+    for sub in (base, base / "pages", base / "sections"):
+        if sub.is_dir():
+            try:
+                candidates.extend(sorted(sub.glob("*.js")))
+            except OSError:
+                pass
+    for js_p in candidates:
+        if not js_p.is_file():
+            continue
+        e = _static_entry(js_p)
+        if not e:
+            continue
+        rel = "./" + js_p.relative_to(base).as_posix()
+        imports[rel] = f"{rel}?v={e['ver']}"
+        if rel == "./app.js":
+            app_ver = e["ver"]
+    return css_ver, app_ver, imports
+
+
+_PRELOAD_SHELL_MODS = (
+    "./app.js",
+    "./ui.js",
+    "./api.js",
+    "./i18n.js",
+    "./appearance.js",
+    "./tg-webapp.js",
+)
+
+
 def inject_lang(body: bytes) -> bytes:
-    """Впечатать язык и словарь в страницу до первой отрисовки."""
+    """Inject versioned importmap, shell modulepreload hints, language dict, and appearance before first render."""
     code, data = panel_dict()
-    blob = ("<script>window.__GODNS_LANG__=%s;window.__GODNS_I18N__=%s;</script>"
-            % (json.dumps(code), json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")))
+    ap = appearance_get()
+    css_ver, app_ver, imports = _static_manifest()
+    imap_tag = ""
+    preload_tags = ""
+    if imports:
+        imap_tag = '<script type="importmap">%s</script>\n' % _safe_json_for_script({"imports": imports})
+        links = [
+            f'<link rel="modulepreload" href="{html.escape(imports[m], quote=True)}">'
+            for m in _PRELOAD_SHELL_MODS
+            if m in imports
+        ]
+        if links:
+            preload_tags = "\n".join(links) + "\n"
+    blob = (
+        "<script>window.__GODNS_LANG__=%s;window.__GODNS_I18N__=%s;window.__GODNS_APPEARANCE__=%s;</script>"
+        % (_safe_json_for_script(code), _safe_json_for_script(data), _safe_json_for_script(ap))
+    )
+    inject_block = imap_tag + preload_tags + blob
     text = body.decode("utf-8", "replace")
     text = text.replace('<html lang="ru">', '<html lang="%s">' % code, 1)
-    # Строки, которые видны ДО запуска скриптов: заголовок вкладки, «меню»,
-    # «загружаю…» и текст для тех, у кого JavaScript выключен. Их подставляет
-    # сервер, потому что к моменту их показа словаря на странице ещё нет.
     text = apply_lang(text, code, data)
-    # Перед первым модулем: словарь обязан существовать раньше, чем
-    # выполнится любой import, который его читает.
-    text = text.replace('<script type="module"', blob + '\n<script type="module"', 1)
+    if css_ver:
+        text = text.replace('href="./styles.css"', f'href="./styles.css?v={css_ver}"', 1)
+    if app_ver:
+        text = text.replace('src="./app.js"', f'src="./app.js?v={app_ver}"', 1)
+    head_end = text.find("</head>")
+    first_script = text.find("<script")
+    if first_script != -1 and (head_end == -1 or first_script < head_end):
+        text = text[:first_script] + inject_block + "\n" + text[first_script:]
+    elif head_end != -1:
+        text = text[:head_end] + inject_block + "\n" + text[head_end:]
+    elif first_script != -1:
+        text = text[:first_script] + inject_block + "\n" + text[first_script:]
     return text.encode("utf-8")
 
 
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+STATIC_CACHE_MAX = 64
+MAX_KEEPALIVE_REQUESTS = 100
+_GZIP_MIMES = (
+    "text/",
+    "application/json",
+    "image/svg+xml",
+)
+
+
+def _static_entry(target: Path) -> dict[str, Any] | None:
+    try:
+        st = target.stat()
+    except OSError:
+        return None
+    key = (str(target), st.st_mtime_ns, st.st_size)
+    with _STATIC_CACHE_LOCK:
+        hit = _STATIC_CACHE.get(key)
+        if hit is not None:
+            return hit
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    etag = f'"{digest[:16]}"'
+    gz = gzip.compress(raw, compresslevel=6) if len(raw) >= 1024 else None
+    entry = {"raw": raw, "gz": gz, "etag": etag, "ver": digest[:12]}
+    with _STATIC_CACHE_LOCK:
+        if len(_STATIC_CACHE) >= STATIC_CACHE_MAX:
+            _STATIC_CACHE.clear()
+        _STATIC_CACHE[key] = entry
+    return entry
+
+
+def _etag_matches(header_val: str, etag: str) -> bool:
+    raw = (header_val or "").strip()
+    if not raw:
+        return False
+    if raw == "*":
+        return True
+    for part in raw.split(","):
+        tok = part.strip()
+        if tok.startswith("W/"):
+            tok = tok[2:].strip()
+        if tok == etag:
+            return True
+    return False
+
+
 class WebHandler(BaseHTTPRequestHandler):
-    timeout = 20
+    protocol_version = "HTTP/1.1"
+    timeout = 15
     server_version = "goDNSWeb"
     # Версию python в заголовке Server не печатаем: она называет
     # злоумышленнику ровно тот набор известных уязвимостей, который стоит
@@ -1512,28 +4405,67 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self._security_headers_sent = False
+        self._head_only = False
         # Соединение keep-alive обслуживает НЕСКОЛЬКО запросов одним
         # обработчиком — флаг выдачи cookie обязан сбрасываться на каждом.
         self._grant_session = False
+        self._req_count = getattr(self, "_req_count", 0) + 1
         super().handle_one_request()
+        if self._req_count >= MAX_KEEPALIVE_REQUESTS:
+            self.close_connection = True
+
+    def _should_send_hsts(self) -> bool:
+        """HSTS Iron Rule (S2): emit ONLY on HTTPS with verified non-self-signed domain cert matching Host."""
+        if self.is_local_listener():
+            return False
+        raw_host = (self.headers.get("Host") or "").strip()
+        if not raw_host:
+            return False
+        req_host = host_name_only(raw_host).rstrip(".")
+        if not req_host or req_host == "localhost" or _is_ip_literal(req_host):
+            return False
+        conn = getattr(self, "connection", None)
+        if not isinstance(conn, ssl.SSLSocket):
+            return False
+        hsts_host = str(getattr(conn.context, "_godns_hsts_host", "") or "").strip().lower().rstrip(".")
+        return bool(hsts_host) and req_host == hsts_host
 
     def end_headers(self) -> None:
         if not getattr(self, "_security_headers_sent", False):
             self._security_headers_sent = True
             for name, value in SECURITY_HEADERS:
                 self.send_header(name, value)
+            if self._should_send_hsts():
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
         super().end_headers()
 
+    def _accepts_gzip(self) -> bool:
+        ae = (self.headers.get("Accept-Encoding") or "").lower()
+        return "gzip" in ae
+
+    def _write_body(self, body: bytes) -> None:
+        if getattr(self, "_head_only", False) or not body:
+            return
+        self.wfile.write(body)
+
     def send_json(self, payload: Any, status: int = 200, extra_headers: list[tuple[str, str]] | None = None) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        use_gz = self._accepts_gzip() and len(raw) >= 1024
+        body = gzip.compress(raw, compresslevel=5) if use_gz else raw
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Accept-Encoding")
+        if status in (400, 401, 403, 413) and self.command in {"POST", "PUT", "PATCH", "DELETE"}:
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
         for k, v in (extra_headers or []):
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self._write_body(body)
 
     def send_error_json(self, status: int, message: str) -> None:
         self.send_json({"ok": False, "error": message}, status)
@@ -1630,6 +4562,48 @@ class WebHandler(BaseHTTPRequestHandler):
             return False
         return verify_telegram_init_data(raw) is not None
 
+    def tunnel_trusted_ok(self) -> bool:
+        """Grant tokenless access ONLY on LocalHTTPServer from loopback without proxy headers."""
+        if not trust_tunnel_enabled():
+            return False
+        if not self.is_local_listener() or not self.peer_is_loopback():
+            return False
+        for hdr in ("X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "X-Forwarded-Proto"):
+            if (self.headers.get(hdr) or "").strip():
+                return False
+        return True
+
+    def origin_allowed(self, path: str) -> bool:
+        """Enforce same-origin Origin / Referer on POST routes (allowing Telegram only on /api/auth/miniapp)."""
+        if self.command not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return True
+        host_raw = (self.headers.get("Host") or "").strip()
+        expected = host_name_only(host_raw) if host_raw else ""
+        origin_raw = (self.headers.get("Origin") or "").strip()
+        referer_raw = (self.headers.get("Referer") or "").strip()
+        if not origin_raw and not referer_raw:
+            return True
+
+        def _host_ok(url_val: str) -> bool:
+            if not url_val or url_val.lower() == "null":
+                return False
+            try:
+                p = urllib.parse.urlsplit(url_val)
+            except Exception:
+                return False
+            if p.scheme.lower() not in {"http", "https"} or not p.hostname:
+                return False
+            h = p.hostname.lower()
+            if path == "/api/auth/miniapp" and (h == "web.telegram.org" or h.endswith(".telegram.org")):
+                return True
+            if expected and h == expected.strip("[]"):
+                return True
+            return h in {x.strip("[]") for x in allowed_hosts()}
+
+        if origin_raw:
+            return _host_ok(origin_raw)
+        return _host_ok(referer_raw)
+
     def require_write_guard(self) -> bool:
         if self.command in {"POST", "PUT", "PATCH", "DELETE"} and self.headers.get("X-GoDNS-Admin") != "1":
             self.send_error_json(403, "missing write guard")
@@ -1666,12 +4640,16 @@ class WebHandler(BaseHTTPRequestHandler):
         if not self.host_allowed():
             self.send_error_json(403, "host not allowed")
             return False
+        if not self.origin_allowed(path):
+            self.send_error_json(403, "origin not allowed")
+            return False
+        is_read = self.command in {"GET", "HEAD"}
         # Маршруты входа обязаны быть открыты, иначе войти нельзя в принципе.
         if path in OPEN_AUTH_PATHS:
             return True
         # Статика без секретов (css/js/svg) — до проверки: её тянет страница
         # входа и мини-апп до получения cookie. Индекс — под охраной.
-        if self.command == "GET" and not path.startswith("/api/") and path not in GUARDED_STATIC:
+        if is_read and not path.startswith("/api/") and path not in GUARDED_STATIC:
             return True
         # Билет из адреса гасим ДО проверки cookie: он одноразовый и уже
         # засветился в истории браузера. Вместе со страницей уходит
@@ -1679,6 +4657,26 @@ class WebHandler(BaseHTTPRequestHandler):
         # на форму входа: билет-то погашен.
         if self.command == "GET" and not path.startswith("/api/"):
             q = urllib.parse.parse_qs(parsed.query or "")
+            hticket = (q.get("h") or [""])[0].strip()
+            if hticket and path in {"/", "/index.html"} and ticket_redeem(hticket):
+                # Cross-host Quick-Setup -> Panel handoff: mint session cookie on target
+                # host (SameSite=Lax so Chromium sends it across the 303 top-level GET
+                # redirect chain initiated from the IP origin) and 303-redirect to clean URL.
+                wpath = cfg("webui_path", "").strip("/")
+                clean_loc = f"/{wpath}/" if (not self.is_local_listener() and wpath) else "/"
+                ck_path = clean_loc
+                secure = "" if self.is_local_listener() else "Secure; "
+                sess_tok = session_create()
+                ck = (f"{SESSION_COOKIE}={sess_tok}; Path={ck_path}; Max-Age={SESSION_TTL}; "
+                      f"HttpOnly; {secure}SameSite=Lax")
+                self.send_response(303)
+                self.send_header("Location", clean_loc)
+                self.send_header("Set-Cookie", ck)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
             ticket = (q.get("s") or [""])[0].strip()
             if ticket and ticket_redeem(ticket):
                 self._grant_session = True
@@ -1688,15 +4686,12 @@ class WebHandler(BaseHTTPRequestHandler):
         if self.miniapp_ok():
             return True
         if self.token_ok(parsed):
-            # Тот же урок с ?token=…: адресную строку панель тут же чистит
-            # (история браузера — не место для токена), и без cookie
-            # перезагрузка страницы означала бы выход.
             if self.command == "GET" and not path.startswith("/api/"):
                 self._grant_session = True
             return True
-        # Браузеру — страницу входа, а не голый 401: пустой экран без
-        # объяснений выглядит как поломка.
-        if self.command == "GET" and not path.startswith("/api/"):
+        if self.tunnel_trusted_ok():
+            return True
+        if is_read and not path.startswith("/api/"):
             self.send_login_page()
             return False
         self.send_error_json(401, "unauthorized")
@@ -1704,16 +4699,21 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def send_login_page(self) -> None:
         _code, _dict = panel_dict()
-        body = apply_lang(LOGIN_PAGE_HTML, _code, _dict).encode("utf-8")
+        raw = render_login_page(_code, _dict)
+        use_gz = self._accepts_gzip() and len(raw) >= 1024
+        body = gzip.compress(raw, compresslevel=5) if use_gz else raw
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Accept-Encoding")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self._write_body(body)
 
     # ── статика ─────────────────────────────────────────────────────────
-    def send_static(self, path: str) -> None:
+    def send_static(self, path: str, query: str = "") -> None:
         rel = path.lstrip("/") or "index.html"
         if rel.startswith("api/") or ".." in rel.split("/"):
             self.send_error_json(404, "not found")
@@ -1732,27 +4732,77 @@ class WebHandler(BaseHTTPRequestHandler):
         if not target.is_file():
             self.send_error_json(404, "not found")
             return
-        try:
-            body = target.read_bytes()
-        except OSError:
-            self.send_error_json(404, "not found")
-            return
-        if target.name == "index.html":
-            body = inject_lang(body)
         mime = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         if target.suffix == ".js":
-            mime = "text/javascript"
+            mime = "text/javascript; charset=utf-8"
+        elif target.suffix == ".css":
+            mime = "text/css; charset=utf-8"
         elif target.suffix == ".svg":
             mime = "image/svg+xml"
+        elif target.suffix == ".json":
+            mime = "application/json; charset=utf-8"
+        elif target.suffix == ".html":
+            mime = "text/html; charset=utf-8"
+
+        if target.name == "index.html":
+            try:
+                raw = inject_lang(target.read_bytes())
+            except OSError:
+                self.send_error_json(404, "not found")
+                return
+            use_gz = self._accepts_gzip() and len(raw) >= 1024
+            body = gzip.compress(raw, compresslevel=5) if use_gz else raw
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+            if getattr(self, "_grant_session", False):
+                self._grant_session = False
+                self.send_header("Set-Cookie", self.session_cookie(session_create()))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self._write_body(body)
+            return
+
+        entry = _static_entry(target)
+        if entry is None:
+            self.send_error_json(404, "not found")
+            return
+        etag = entry["etag"]
+        q_ver = ""
+        if query:
+            try:
+                q_ver = (urllib.parse.parse_qs(query).get("v") or [""])[0].strip()
+            except Exception:
+                q_ver = ""
+        is_immutable = bool(q_ver and q_ver == entry.get("ver"))
+        cache_ctrl = "private, max-age=86400, immutable" if is_immutable else "private, no-cache"
+        if _etag_matches(self.headers.get("If-None-Match") or "", etag):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            self.send_header("Vary", "Accept-Encoding")
+            self.end_headers()
+            return
+
+        compressible = any(mime.startswith(p) for p in _GZIP_MIMES)
+        use_gz = compressible and self._accepts_gzip() and entry["gz"] is not None
+        body = entry["gz"] if use_gz else entry["raw"]
         self.send_response(200)
         self.send_header("Content-Type", mime)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_ctrl)
+        self.send_header("Vary", "Accept-Encoding")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
         if getattr(self, "_grant_session", False):
             self._grant_session = False
             self.send_header("Set-Cookie", self.session_cookie(session_create()))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self._write_body(body)
 
     # ── API: чтение ─────────────────────────────────────────────────────
     def route_get_api(self, parsed: urllib.parse.ParseResult, path: str) -> None:
@@ -1772,9 +4822,76 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             try:
-                self.wfile.write(data)
+                self._write_body(data)
             except Exception:
                 pass
+            return
+        if path == "/api/auth/methods":
+            rec = password_record()
+            bot_ok = bool(_bot_token_from_env() and _bot_admin_ids())
+            cert, key = cert_paths()
+            has_cert = bool(cfg("domain") and cert and key and Path(cert).is_file() and Path(key).is_file())
+            self.send_ok({
+                "password_enabled": bool(rec),
+                "login": password_login(),
+                "bot_enabled": bot_ok,
+                "miniapp_enabled": bool(bot_ok and public_panel_enabled() and has_cert and panel_public_url()),
+                "local_listener": self.is_local_listener(),
+                "trust_tunnel": trust_tunnel_enabled(),
+            })
+            return
+        if path == "/api/appearance":
+            self.send_ok(appearance_get())
+            return
+        if path == "/api/panel/access":
+            self.send_ok(panel_access_payload(include_qr=True))
+            return
+        if path == "/api/users":
+            self.send_ok(users_payload())
+            return
+        if path == "/api/users/connect":
+            q = urllib.parse.parse_qs(parsed.query)
+            uid = (q.get("id") or ["_admin"])[0].strip() or "_admin"
+            try:
+                self.send_ok(user_connect_payload(uid, self.headers))
+            except KeyError:
+                self.send_error_json(404, wt_fb("web_user_not_found"))
+            return
+        if path == "/api/filters":
+            self.send_ok(filters_payload())
+            return
+        if path == "/api/network":
+            self.send_ok(network_payload())
+            return
+        if path == "/api/cert/list":
+            code, out = bridge_data("cert_list", timeout=25)
+            payload_cl: dict[str, Any] = {
+                "items": [],
+                "current_domain": cfg("domain").strip(),
+                "current_cert_path": cert_paths()[0],
+                "suggested_domain": "",
+            }
+            if code == 0 and out.strip():
+                try:
+                    loaded_cl = json.loads(out)
+                    if isinstance(loaded_cl, dict):
+                        items_cl = loaded_cl.get("items")
+                        if isinstance(items_cl, list):
+                            for it in items_cl:
+                                if isinstance(it, dict) and it.get("source"):
+                                    it["source"] = _human_cert_source(str(it["source"]))
+                            payload_cl["items"] = items_cl
+                        else:
+                            payload_cl["items"] = []
+                        payload_cl["current_domain"] = str(loaded_cl.get("current_domain") or payload_cl["current_domain"])
+                        payload_cl["current_cert_path"] = str(loaded_cl.get("current_cert_path") or payload_cl["current_cert_path"])
+                        payload_cl["suggested_domain"] = str(loaded_cl.get("suggested_domain") or "")
+                except Exception:
+                    pass
+            self.send_ok(payload_cl)
+            return
+        if path == "/api/logs/status":
+            self.send_ok(logs_status_payload())
             return
         if path == "/api/overview":
             self.send_ok(overview_payload())
@@ -1822,8 +4939,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 listen.append(f"DoH :{cfg('doh_port')}")
             if cfg("dot_enabled", "no") == "yes":
                 listen.append(f"DoT :{cfg('dot_port', '853')}")
-            code, out, _err = run(["dnsdist", "--version"], timeout=10)
-            ver = (out or "").splitlines()[0].strip() if code == 0 and out else ""
+            ver = dnsdist_version_cached()
             self.send_ok({
                 "service": state,
                 "engine": "dnsdist",
@@ -1877,11 +4993,12 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/connect/snippets":
             q = urllib.parse.parse_qs(parsed.query)
             which = q.get("which", ["routers"])[0]
+            uid = (q.get("id") or ["_admin"])[0].strip() or "_admin"
             if which not in {"routers", "os", "browsers"}:
                 self.send_error_json(400, "unknown snippet set")
                 return
-            code, text = bridge("snip_" + which, timeout=40)
-            self.send_ok({"text": text, "rc": code})
+            text = _snippet_for_user(which, uid)
+            self.send_ok({"text": text, "rc": 0})
         elif path == "/api/connect/qr":
             dom = cfg("domain")
             if not dom:
@@ -1908,28 +5025,27 @@ class WebHandler(BaseHTTPRequestHandler):
                     data = b""
                 if data:
                     tok = _profile_token_new(data)
-                    # ГРАБЛИ: host_name_only РЕЖЕТ порт, и ссылка выходила
-                    # на :443 — где живёт dnsdist, а не панель. Телефон
-                    # получал 404 всегда: панель на 443 не стоит никогда,
-                    # 443 занят резолвером. Порт берём из заголовка Host,
-                    # а если его там нет — из конфига.
-                    raw_host = (self.headers.get("Host") or "").strip()
-                    host = host_name_only(raw_host) or dom
-                    port = ""
-                    if ":" in raw_host and not raw_host.endswith("]"):
-                        tail = raw_host.rsplit(":", 1)[1]
-                        if tail.isdigit():
-                            port = tail
-                    if not port:
-                        port = str(cfg("webui_port", "") or "")
-                    hostport = "%s:%s" % (host, port) if port and port != "443" else host
-                    secret = cfg("webui_path").strip("/")
-                    prefix = ("/" + secret) if secret else ""
-                    url = "https://%s%s/api/phone/profile?t=%s" % (hostport, prefix, tok)
-                    out["ios"] = {"url": url, "svg": _qr_svg(url)}
+                    dl_url = _panel_profile_url(self.headers, dom, tok)
+                    qr_url = ""
+                    if _public_profile_qr_url(dom, "probe"):
+                        qtok = _profile_token_new(data)
+                        qr_url = _public_profile_qr_url(dom, qtok)
+                    out["ios"] = {
+                        "url": dl_url,
+                        "download_url": dl_url,
+                        "qr_url": qr_url,
+                        "svg": _qr_svg(qr_url) if qr_url else "",
+                        "qr_hint": "" if qr_url else wt("ui_usr_ios_qr_disabled_hint"),
+                    }
             if "ios" not in out:
                 out["ios"] = {"error": wt("web_qr_profile_fail")}
             self.send_ok(out)
+        elif path == "/api/github":
+            q = urllib.parse.parse_qs(parsed.query)
+            verify = (q.get("verify") or ["0"])[0].strip() in ("1", "true", "yes")
+            self.send_ok(github_status_payload(verify=verify))
+        elif path == "/api/update/status":
+            self.send_ok(update_status_payload())
         elif path.startswith("/api/jobs/"):
             jid = path[len("/api/jobs/"):]
             j = job_get(jid)
@@ -1947,6 +5063,39 @@ class WebHandler(BaseHTTPRequestHandler):
         # Нет: страницу входа рисуем мы сами, и она шлёт заголовок. Однако
         # требовать его здесь нельзя — заголовок и так стоит, а ломать вход
         # из-за отсутствия свистка глупо. Поэтому auth-маршруты идут первыми.
+        if path == "/api/auth/password":
+            body = self.read_json_body()
+            login = str(body.get("login") or "").strip()
+            pwd = str(body.get("password") or "")
+            cip = self.client_ip()
+            allowed, wait_sec = password_attempt_begin(cip)
+            if not allowed:
+                mins = max(1, (wait_sec + 59) // 60)
+                self.send_json(
+                    {"ok": False, "error": wt_fb("web_pwd_locked", mins), "retry_after": wait_sec},
+                    status=429,
+                )
+                return
+            ok = password_verify(login, pwd)
+            if not ok:
+                err_msg = wt_fb("web_pwd_wrong") if password_configured() else wt_fb("web_pwd_not_set")
+                self.send_json({"ok": False, "error": err_msg}, status=401)
+                return
+            password_attempts_clear(cip)
+            token = session_create()
+            self.send_json(
+                {"ok": True},
+                extra_headers=[("Set-Cookie", self.session_cookie(token))],
+            )
+            return
+        if path == "/api/auth/logout":
+            cur = self.request_session()
+            if cur:
+                session_revoke(cur)
+            secure = "" if self.is_local_listener() else "Secure; "
+            clear_cookie = f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; {secure}SameSite=Strict"
+            self.send_json({"ok": True}, extra_headers=[("Set-Cookie", clear_cookie)])
+            return
         if path == "/api/auth/request":
             ok, message = tfa_request(self.client_ip())
             self.send_json({"ok": ok, "error": None if ok else message,
@@ -1999,7 +5148,141 @@ class WebHandler(BaseHTTPRequestHandler):
             self._action_result(code, text)
         elif path == "/api/cert/reload":
             code, text = bridge("reload_certs", timeout=60)
+            invalidate_all_runtime_caches(include_expiry=True)
+            if code == 0:
+                schedule_public_listener_sync()
             self._action_result(code, text)
+        elif path == "/api/cert/select":
+            target = str(body.get("cert_path") or body.get("domain") or "").strip()
+            if not target or len(target) > 512 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):
+                self.send_error_json(400, wt("web_cert_bad_domain"))
+                return
+            code, text = bridge("cert_select", target, timeout=180)
+            invalidate_all_runtime_caches(include_expiry=True)
+            if code == 0:
+                schedule_public_listener_sync()
+            self._action_result(code, text)
+        elif path == "/api/cert/issue":
+            raw_dom = str(body.get("domain") or "").strip().lower().rstrip(".")
+            if (
+                not raw_dom
+                or len(raw_dom) > 253
+                or raw_dom.startswith("*.")
+                or not FILTER_TEST_DOMAIN_RE.fullmatch(raw_dom)
+            ):
+                self.send_error_json(400, wt("web_cert_bad_domain"))
+                return
+            raw_email = str(body.get("email") or "").strip()
+            if raw_email and (
+                len(raw_email) > 128
+                or not re.fullmatch(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$", raw_email)
+            ):
+                self.send_error_json(400, wt("web_cert_bad_email"))
+                return
+
+            def issue_worker(dom_val: str = raw_dom, email_val: str = raw_email) -> tuple[str, str]:
+                code, text = bridge(
+                    "cert_issue",
+                    dom_val,
+                    timeout=360,
+                    env={"GODNS_CERT_EMAIL": email_val},
+                )
+                invalidate_all_runtime_caches(include_expiry=True)
+                if code == 0:
+                    schedule_public_listener_sync()
+                return ("done" if code == 0 else "failed"), text
+
+            jid = job_try_start("cert_issue", issue_worker)
+            if jid is None:
+                self.send_error_json(409, wt("web_cert_issue_busy"))
+                return
+            self.send_ok({"job": jid})
+        elif path == "/api/cert/dns-check":
+            raw_dom = str(body.get("domain") or "").strip().lower().rstrip(".")
+            raw_bip = str(body.get("bind_ip") or "").strip().strip("[]")
+            try:
+                res_dns = _setup_api().check_domain_dns(_SELF_MOD, raw_dom, bind_ip=raw_bip)
+            except BadRequest as exc:
+                self.send_error_json(400, str(exc))
+                return
+            self.send_ok(res_dns)
+        elif path == "/api/cert/ip":
+            raw_ip = str(body.get("ip") or "").strip().strip("[]")
+            if raw_ip:
+                try:
+                    raw_ip = str(ipaddress.ip_address(raw_ip))
+                except ValueError:
+                    self.send_error_json(400, "invalid IP address")
+                    return
+            else:
+                cbip = cfg("bind_ip", "").strip().strip("[]")
+                cbip6 = cfg("bind_ip6", "").strip().strip("[]")
+                if cbip and cbip.lower() not in {"all", "*", "0.0.0.0", "none", "off"}:
+                    raw_ip = cbip
+                elif cbip.lower() in {"none", "off"} and cbip6 and cbip6.lower() not in {"all", "*", "::", "none", "off"}:
+                    raw_ip = cbip6
+                else:
+                    hips = discover_host_ips()
+                    raw_ip = (hips.get("v4") or hips.get("v6") or [""])[0]
+            staging_ip = bool(body.get("staging", False))
+            ss_fb_ip = bool(body.get("self_signed_fallback", True))
+
+            def ip_cert_worker(target_ip: str = raw_ip, stg: bool = staging_ip, fb: bool = ss_fb_ip) -> tuple[str, str]:
+                rc_ip, out_ip = bridge_data(
+                    "setup_issue_ip",
+                    target_ip,
+                    "yes" if stg else "no",
+                    "yes" if fb else "no",
+                    timeout=180,
+                )
+                parsed_out: dict[str, Any] = {}
+                if out_ip and out_ip.strip():
+                    for line in reversed(out_ip.strip().splitlines()):
+                        s_l = line.strip()
+                        if s_l.startswith("{") and s_l.endswith("}"):
+                            try:
+                                cand = json.loads(s_l)
+                                if isinstance(cand, dict):
+                                    parsed_out = cand
+                                    break
+                            except ValueError:
+                                pass
+                if rc_ip == 0 and parsed_out.get("ok"):
+                    cert_doc = parsed_out.get("cert") if isinstance(parsed_out.get("cert"), dict) else {}
+                    cert_p = str(cert_doc.get("fullchain") or parsed_out.get("fullchain") or (_tls_ip_dir() / "current" / "fullchain.pem"))
+                    key_p = str(cert_doc.get("privkey") or parsed_out.get("privkey") or (_tls_ip_dir() / "current" / "privkey.pem"))
+                    chosen_ip = str(cert_doc.get("ip") or parsed_out.get("ip") or target_ip)
+                    prev_cfg = {
+                        k: cfg(k, "")
+                        for k in ("cert_mode", "cert_host", "domain", "cert_path", "key_path", "cert_source")
+                    }
+                    save_config_updates({
+                        "cert_mode": "ip",
+                        "cert_host": chosen_ip,
+                        "domain": "",
+                        "cert_path": cert_p,
+                        "key_path": key_p,
+                        "cert_source": "Let's Encrypt IP (shortlived)",
+                    })
+                    rc_rs, out_rs = bridge("apply", timeout=180)
+                    if rc_rs != 0:
+                        save_config_updates(prev_cfg)
+                    invalidate_all_runtime_caches(include_expiry=True)
+                    schedule_public_listener_sync()
+                    refresh_public_tls()
+                    msg_ok = str(parsed_out.get("text") or f"IP certificate active for {chosen_ip}")
+                    if rc_rs != 0 and out_rs:
+                        msg_ok = f"{msg_ok}\n{out_rs}"
+                    return ("done" if rc_rs == 0 else "failed"), msg_ok
+                invalidate_all_runtime_caches(include_expiry=True)
+                refresh_public_tls()
+                return "failed", str(parsed_out.get("text") or parsed_out.get("reason") or out_ip or "ip_cert_failed")
+
+            jid = job_try_start("cert_ip", ip_cert_worker)
+            if jid is None:
+                self.send_error_json(409, wt("web_cert_issue_busy"))
+                return
+            self.send_ok({"job": jid})
         elif path == "/api/upstreams":
             ids = body.get("ids")
             policy = str(body.get("policy") or "roundrobin")
@@ -2020,6 +5303,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 # проходил проверку, а движок его молча отбрасывал —
                 clean.append(i)
             code, text = bridge("set_upstreams", ",".join(clean), policy, timeout=240)
+            invalidate_all_runtime_caches()
             self._action_result(code, text)
         elif path == "/api/upstreams/measure":
 
@@ -2130,6 +5414,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     self.send_error_json(400, wt("web_port_range", name))
                     return
             code, text = bridge("set_ports", doh, dot, timeout=240)
+            invalidate_all_runtime_caches()
             self._action_result(code, text)
         elif path == "/api/ports/dot":
             enabled = parse_flag(body.get("enabled"))
@@ -2140,12 +5425,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, wt("web_need_confirm", confirm_word("dot_off")))
                 return
             code, text = bridge("set_dot", "yes" if enabled else "no", timeout=240)
+            invalidate_all_runtime_caches()
             self._action_result(code, text)
         elif path == "/api/path/rotate":
             if not confirm_ok("rotate", body.get("confirm")):
                 self.send_error_json(400, wt("web_need_confirm", confirm_word("rotate")))
                 return
             code, text = bridge("rotate_path", timeout=240)
+            invalidate_all_runtime_caches()
             self._action_result(code, text)
         elif path in {"/api/check/quick", "/api/check/full", "/api/check/leak", "/api/check/external"}:
             kind = path.rsplit("/", 1)[1]
@@ -2167,6 +5454,7 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_ok({"job": jid})
         elif path == "/api/service/restart":
             code, text = bridge("service_restart", timeout=240)
+            invalidate_all_runtime_caches()
             self._action_result(code, text)
         elif path == "/api/backups/create":
             label = str(body.get("label") or "").strip()
@@ -2189,6 +5477,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, wt("web_backup_name_bad"))
                 return
             code, text = bridge("backup_restore", name, timeout=300)
+            invalidate_all_runtime_caches(include_expiry=True)
+            if code == 0:
+                schedule_public_listener_sync()
             self._action_result(code, text)
         elif path == "/api/backups/prune":
             if not confirm_ok("prune", body.get("confirm")):
@@ -2203,6 +5494,501 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             code, text = bridge("backup_schedule_set", freq, timeout=60)
             self._action_result(code, text)
+        elif path == "/api/appearance":
+            saved = appearance_write(body)
+            self.send_ok(saved)
+        elif path == "/api/panel/password":
+            rec = password_record()
+            raw_login = body.get("login")
+            login = (
+                password_login()
+                if raw_login is None or str(raw_login).strip() == ""
+                else str(raw_login).strip()
+            )
+            if not PASSWORD_LOGIN_RE.fullmatch(login):
+                self.send_error_json(400, wt_fb("web_pwd_bad_login"))
+                return
+            new_pwd_raw = body.get("new_password")
+            if not isinstance(new_pwd_raw, str):
+                self.send_error_json(400, wt_fb("web_pwd_len", PASSWORD_MIN_LEN, PASSWORD_MAX_LEN))
+                return
+            if bool(rec) and not self.is_local_listener():
+                cur_pwd = str(body.get("current_password") or "")
+                if not cur_pwd or not password_verify(rec["login"], cur_pwd):
+                    self.send_error_json(403, wt_fb("web_pwd_current_wrong"))
+                    return
+            saved = password_set(login, new_pwd_raw)
+            try:
+                _config_set_many({"webui_login": saved["login"], "webui_password_pending": "no"})
+            except OSError:
+                pass
+            new_session = session_create()
+            self.send_json(
+                {"ok": True, "data": {"login": saved["login"], "updated": saved["updated"]}},
+                extra_headers=[("Set-Cookie", self.session_cookie(new_session))],
+            )
+        elif path == "/api/panel/access":
+            pub_val = parse_flag(body["public_enabled"]) if "public_enabled" in body else public_panel_enabled()
+            trust_val = parse_flag(body["trust_tunnel"]) if "trust_tunnel" in body else trust_tunnel_enabled()
+            if pub_val is None or trust_val is None:
+                self.send_error_json(400, wt("web_flag_bad"))
+                return
+            code, text = bridge(
+                "panel_set_access",
+                "yes" if pub_val else "no",
+                "yes" if trust_val else "no",
+                timeout=60,
+            )
+            invalidate_config_cache()
+            if code != 0:
+                self._action_result(code, text)
+                return
+            self.send_ok({
+                "public_enabled": public_panel_enabled(),
+                "trust_tunnel": trust_tunnel_enabled(),
+                "output": text,
+            })
+            schedule_public_listener_sync()
+        elif path == "/api/panel/rotate-path":
+            if not confirm_ok("rotate", body.get("confirm")):
+                self.send_error_json(400, wt("web_need_confirm", confirm_word("rotate")))
+                return
+            code, text = bridge("panel_rotate_path", timeout=60)
+            invalidate_config_cache()
+            if code != 0:
+                self._action_result(code, text)
+                return
+            self.send_ok({
+                "webui_path": cfg("webui_path").strip("/"),
+                "public_url": panel_public_url(),
+                "output": text,
+            })
+        elif path == "/api/users":
+            name = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("name") or "")).strip()
+            if not name or len(name) > 64:
+                self.send_error_json(400, wt_fb("web_user_bad_name"))
+                return
+            fmode = str(body.get("filter_mode") or "global").strip()
+            if fmode not in FILTER_MODES:
+                self.send_error_json(400, wt_fb("web_user_bad_filter"))
+                return
+            note = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("note") or "")).strip()
+            if len(note) > 160:
+                self.send_error_json(400, wt_fb("web_user_bad_note"))
+                return
+            tok = str(body.get("token") or "").strip()
+            if tok and not USER_TOKEN_RE.fullmatch(tok):
+                self.send_error_json(400, wt_fb("web_user_bad_token"))
+                return
+            code, text = bridge(
+                "user_add",
+                name,
+                fmode,
+                note,
+                timeout=120,
+                env={"GODNS_USER_TOKEN": tok},
+            )
+            invalidate_config_cache()
+            kv, out = _kv_lines(text)
+            if code != 0:
+                self._action_result(code, out or text)
+                return
+            uid = kv.get("id", "")
+            user_obj = _fetch_single_user(uid) if uid else None
+            self.send_ok({"user": user_obj, "output": out})
+        elif path == "/api/users/update":
+            uid = str(body.get("id") or "").strip()
+            if not USER_ID_RE.fullmatch(uid):
+                self.send_error_json(400, wt_fb("web_user_bad_id"))
+                return
+            name = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("name") or "")).strip()
+            if not name or len(name) > 64:
+                self.send_error_json(400, wt_fb("web_user_bad_name"))
+                return
+            fmode = str(body.get("filter_mode") or "global").strip()
+            if fmode not in FILTER_MODES:
+                self.send_error_json(400, wt_fb("web_user_bad_filter"))
+                return
+            note = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("note") or "")).strip()
+            if len(note) > 160:
+                self.send_error_json(400, wt_fb("web_user_bad_note"))
+                return
+            code, text = bridge("user_update", uid, name, fmode, note, timeout=120)
+            invalidate_config_cache()
+            if code != 0:
+                self._action_result(code, text)
+                return
+            self.send_ok({"user": _fetch_single_user(uid), "output": text})
+        elif path == "/api/users/toggle":
+            uid = str(body.get("id") or "").strip()
+            if not USER_ID_RE.fullmatch(uid):
+                self.send_error_json(400, wt_fb("web_user_bad_id"))
+                return
+            enabled = parse_flag(body.get("enabled"))
+            if enabled is None:
+                self.send_error_json(400, wt("web_flag_bad"))
+                return
+            code, text = bridge("user_toggle", uid, "yes" if enabled else "no", timeout=120)
+            invalidate_config_cache()
+            if code != 0:
+                self._action_result(code, text)
+                return
+            self.send_ok({"user": _fetch_single_user(uid), "output": text})
+        elif path == "/api/users/rotate":
+            if not confirm_ok("rotate", body.get("confirm")):
+                self.send_error_json(400, wt("web_need_confirm", confirm_word("rotate")))
+                return
+            uid = str(body.get("id") or "").strip()
+            if not USER_ID_RE.fullmatch(uid):
+                self.send_error_json(400, wt_fb("web_user_bad_id"))
+                return
+            tok = str(body.get("token") or "").strip()
+            if tok and not USER_TOKEN_RE.fullmatch(tok):
+                self.send_error_json(400, wt_fb("web_user_bad_token"))
+                return
+            code, text = bridge("user_rotate", uid, timeout=120, env={"GODNS_USER_TOKEN": tok})
+            invalidate_config_cache()
+            if code != 0:
+                self._action_result(code, text)
+                return
+            self.send_ok({"user": _fetch_single_user(uid), "output": text})
+        elif path == "/api/users/remove":
+            uid = str(body.get("id") or "").strip()
+            if not USER_ID_RE.fullmatch(uid):
+                self.send_error_json(400, wt_fb("web_user_bad_id"))
+                return
+            existing = _fetch_single_user(uid)
+            expected_name = existing["name"] if existing else ""
+            conf_raw = str(body.get("confirm") or "").strip()
+            if not (confirm_ok("custom_remove", conf_raw) or (expected_name and conf_raw == expected_name)):
+                self.send_error_json(400, wt("web_need_confirm", expected_name or confirm_word("custom_remove")))
+                return
+            code, text = bridge("user_remove", uid, timeout=120)
+            invalidate_config_cache()
+            self._action_result(code, text)
+        elif path == "/api/filters/settings":
+            en_arg = ""
+            if "enabled" in body and body["enabled"] is not None:
+                en_val = parse_flag(body["enabled"])
+                if en_val is None:
+                    self.send_error_json(400, wt("web_flag_bad"))
+                    return
+                en_arg = "yes" if en_val else "no"
+            act_arg = ""
+            if "action" in body and body["action"] is not None:
+                act_arg = str(body["action"]).strip().lower()
+                if act_arg not in FILTER_ACTIONS:
+                    self.send_error_json(400, wt_fb("web_filters_bad_action"))
+                    return
+            sched_arg = ""
+            if "schedule" in body and body["schedule"] is not None:
+                sched_arg = str(body["schedule"]).strip().lower()
+                if sched_arg not in FILTER_SCHEDULES:
+                    self.send_error_json(400, wt_fb("web_filters_bad_schedule"))
+                    return
+            if not en_arg and not act_arg and not sched_arg:
+                self.send_error_json(400, wt("web_flag_bad"))
+                return
+            code, text = bridge("filters_settings", en_arg, act_arg, sched_arg, timeout=120)
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+        elif path == "/api/filters/source/toggle":
+            sid = str(body.get("id") or "").strip()
+            if not FILTER_SOURCE_ID_RE.fullmatch(sid):
+                self.send_error_json(400, wt_fb("web_filters_bad_id"))
+                return
+            enabled = parse_flag(body.get("enabled"))
+            if enabled is None:
+                self.send_error_json(400, wt("web_flag_bad"))
+                return
+            needs_download = bool(enabled and not (FILTERS_ETC / "lists" / f"{sid}.raw").is_file())
+            if needs_download:
+                def toggle_worker(target_sid: str = sid) -> tuple[str, str]:
+                    rc, txt = bridge("filters_source_toggle", target_sid, "yes", timeout=300)
+                    invalidate_all_runtime_caches()
+                    return ("done" if rc == 0 else "failed"), txt
+
+                jid = job_try_start("filters_sync", toggle_worker)
+                if jid is None:
+                    self.send_error_json(409, wt_fb("web_filters_sync_busy"))
+                    return
+                self.send_ok({"job": jid})
+                return
+            code, text = bridge("filters_source_toggle", sid, "yes" if enabled else "no", timeout=120)
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+        elif path == "/api/filters/source/add":
+            name = re.sub(r"[\x00-\x1f\x7f]", "", str(body.get("name") or "")).strip()
+            if not name or len(name) > 80:
+                self.send_error_json(400, wt_fb("web_filters_bad_name"))
+                return
+            url = _validate_https_filter_url(str(body.get("url") or ""))
+            enable = parse_flag(body.get("enable", True))
+            if enable is None:
+                self.send_error_json(400, wt("web_flag_bad_field", "enable"))
+                return
+            if enable:
+                def add_worker(nm: str = name, raw_u: str = url) -> tuple[str, str]:
+                    rc, txt = bridge(
+                        "filters_source_add",
+                        nm,
+                        "yes",
+                        timeout=300,
+                        env={"GODNS_FILTER_URL": raw_u},
+                    )
+                    invalidate_all_runtime_caches()
+                    _kv, out_t = _kv_lines(txt)
+                    return ("done" if rc == 0 else "failed"), (out_t or txt)
+
+                jid = job_try_start("filters_sync", add_worker)
+                if jid is None:
+                    self.send_error_json(409, wt_fb("web_filters_sync_busy"))
+                    return
+                self.send_ok({"job": jid})
+                return
+            code, text = bridge(
+                "filters_source_add",
+                name,
+                "no",
+                timeout=120,
+                env={"GODNS_FILTER_URL": url},
+            )
+            invalidate_all_runtime_caches()
+            kv, out = _kv_lines(text)
+            if code != 0:
+                self._action_result(code, out or text)
+                return
+            self.send_ok({"id": kv.get("id", ""), "output": out})
+        elif path == "/api/filters/source/remove":
+            if not confirm_ok("custom_remove", body.get("confirm")):
+                self.send_error_json(400, wt("web_need_confirm", confirm_word("custom_remove")))
+                return
+            sid = str(body.get("id") or "").strip()
+            if not FILTER_SOURCE_ID_RE.fullmatch(sid):
+                self.send_error_json(400, wt_fb("web_filters_bad_id"))
+                return
+            if sid in FILTER_PRESET_IDS:
+                self.send_error_json(400, wt_fb("web_filters_preset_keep"))
+                return
+            code, text = bridge("filters_source_remove", sid, timeout=120)
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+        elif path == "/api/filters/custom":
+            rules_raw = body.get("rules")
+            if not isinstance(rules_raw, str) or "\x00" in rules_raw or len(rules_raw.encode("utf-8", "replace")) > 5 * 1024 * 1024:
+                self.send_error_json(400, wt_fb("web_filters_bad_rules"))
+                return
+            fd, tmp_rules = tempfile.mkstemp(prefix=".godns-rules.")
+            try:
+                os.chmod(tmp_rules, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(rules_raw)
+                code, text = bridge(
+                    "filters_custom_set",
+                    timeout=120,
+                    env={"GODNS_FILTER_RULES_FILE": tmp_rules},
+                )
+            finally:
+                try:
+                    os.unlink(tmp_rules)
+                except OSError:
+                    pass
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+        elif path == "/api/filters/sync":
+            sid = str(body.get("id") or "").strip()
+            if sid and not FILTER_SOURCE_ID_RE.fullmatch(sid):
+                self.send_error_json(400, wt_fb("web_filters_bad_id"))
+                return
+
+            def sync_worker(target_sid: str = sid) -> tuple[str, str]:
+                args = (target_sid,) if target_sid else ()
+                rc, txt = bridge("filters_sync", *args, timeout=300)
+                invalidate_all_runtime_caches()
+                return ("done" if rc == 0 else "failed"), txt
+
+            jid = job_try_start("filters_sync", sync_worker)
+            if jid is None:
+                self.send_error_json(409, wt_fb("web_filters_sync_busy"))
+                return
+            self.send_ok({"job": jid})
+        elif path == "/api/filters/test":
+            raw_dom = str(body.get("domain") or "").strip()
+            m_hosts = re.match(r"^(?:0\.0\.0\.0|127\.0\.0\.1|::1|::0|::)\s+(\S+)", raw_dom)
+            if m_hosts:
+                raw_dom = m_hosts.group(1)
+            raw_dom = re.sub(r"^@@", "", raw_dom)
+            raw_dom = re.sub(r"^\|\|?", "", raw_dom)
+            raw_dom = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", raw_dom)
+            raw_dom = re.split(r"[/^$?#]", raw_dom, maxsplit=1)[0]
+            if "@" in raw_dom:
+                raw_dom = raw_dom.rsplit("@", 1)[-1]
+            if raw_dom.count(":") == 1:
+                raw_dom = raw_dom.split(":", 1)[0]
+            raw_dom = re.sub(r"^\*\.", "", raw_dom).rstrip(".").lower()
+            if not raw_dom or len(raw_dom) > 253 or not FILTER_TEST_DOMAIN_RE.fullmatch(raw_dom):
+                self.send_error_json(400, wt_fb("web_filters_bad_domain"))
+                return
+            code, out = bridge_data("filters_test", raw_dom, timeout=20)
+            if code != 0 or not out.strip():
+                self.send_error_json(400, wt_fb("web_filters_bad_domain"))
+                return
+            try:
+                res = json.loads(out)
+            except Exception:
+                self.send_error_json(502, wt("web_action_rc", code))
+                return
+            self.send_ok(res)
+        elif path == "/api/network/bind":
+            raw_bip = str(body.get("bind_ip") or "").strip().strip("[]")
+            raw_bip6 = str(body.get("bind_ip6") or "").strip().strip("[]")
+            raw_wbip = str(body.get("webui_bind_ip") or "").strip().strip("[]")
+            raw_doh = str(body.get("doh_port") if body.get("doh_port") is not None else cfg("doh_port", "443")).strip()
+
+            if raw_bip.lower() in {"", "all", "*", "0.0.0.0"}:
+                bip = ""
+            elif raw_bip.lower() in {"none", "off"}:
+                bip = "none"
+            else:
+                try:
+                    bip = str(ipaddress.IPv4Address(raw_bip))
+                except ValueError:
+                    try:
+                        v6_legacy = str(ipaddress.IPv6Address(raw_bip))
+                        if not raw_bip6:
+                            bip = "none"
+                            raw_bip6 = v6_legacy
+                        else:
+                            self.send_error_json(400, wt_fb("web_bind_bad_ip", raw_bip))
+                            return
+                    except ValueError:
+                        self.send_error_json(400, wt_fb("web_bind_bad_ip", raw_bip))
+                        return
+
+            if raw_bip6 == "":
+                bip6 = ""
+            elif raw_bip6.lower() in {"none", "off"}:
+                bip6 = "none"
+            elif raw_bip6.lower() in {"all", "*", "::"}:
+                bip6 = "all"
+            else:
+                try:
+                    bip6 = str(ipaddress.IPv6Address(raw_bip6))
+                except ValueError:
+                    self.send_error_json(400, wt_fb("web_bind_bad_ip", raw_bip6))
+                    return
+
+            if bip == "none" and bip6 in {"", "none"}:
+                self.send_error_json(400, wt("web_bind_both_none"))
+                return
+
+            wbip_check = ""
+            if raw_wbip == "":
+                wbip = ""
+            elif raw_wbip.lower() in {"all", "*", "0.0.0.0", "::"}:
+                wbip = "all"
+            else:
+                try:
+                    wbip = str(ipaddress.ip_address(raw_wbip))
+                    wbip_check = wbip
+                except ValueError:
+                    self.send_error_json(400, wt_fb("web_bind_bad_ip", raw_wbip))
+                    return
+
+            if not raw_doh.isdigit() or not (1 <= int(raw_doh) <= 65535):
+                self.send_error_json(400, wt("web_port_range", "DoH"))
+                return
+            if raw_doh == cfg("dot_port", "853").strip():
+                self.send_error_json(400, wt_fb("web_bind_ports_equal"))
+                return
+
+            _validate_host_bind_ips(
+                [ip for ip in (bip, bip6, wbip_check) if ip and ip not in {"none", "all"}]
+            )
+            code, text = bridge("set_bind", bip if bip else "all", bip6, wbip, raw_doh, timeout=240)
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+            if code == 0:
+                schedule_public_listener_sync()
+        elif path == "/api/network/ratelimit":
+            raw_qps = body.get("qps")
+            if isinstance(raw_qps, bool):
+                self.send_error_json(400, wt_fb("web_ratelimit_range"))
+                return
+            try:
+                qps = int(str(raw_qps).strip()) if isinstance(raw_qps, str) else int(raw_qps)
+            except (TypeError, ValueError):
+                self.send_error_json(400, wt_fb("web_ratelimit_range"))
+                return
+            if not (0 <= qps <= 100000):
+                self.send_error_json(400, wt_fb("web_ratelimit_range"))
+                return
+            code, text = bridge("set_ratelimit", str(qps), timeout=120)
+            invalidate_all_runtime_caches()
+            self._action_result(code, text)
+        elif path == "/api/logs/querylog":
+            enabled = parse_flag(body.get("enabled"))
+            if enabled is None:
+                self.send_error_json(400, wt("web_flag_bad"))
+                return
+            code, text = bridge("set_querylog", "yes" if enabled else "no", timeout=60)
+            invalidate_logs_status_cache()
+            self._action_result(code, text)
+        elif path == "/api/logs/sweep":
+            code, text = bridge("logs_sweep", timeout=120)
+            invalidate_logs_status_cache()
+            self._action_result(code, text)
+        elif path == "/api/github":
+            clear_flag = bool(body.get("clear", False))
+            raw_tok = body.get("token")
+            raw_branch = body.get("branch")
+            verify_flag = body.get("verify", True)
+            if clear_flag:
+                github_clear_token()
+            elif raw_tok is not None:
+                tok_s = str(raw_tok).strip()
+                if not tok_s:
+                    github_clear_token()
+                else:
+                    if len(tok_s) < 10 or len(tok_s) > 256 or any(c.isspace() or ord(c) < 0x20 for c in tok_s):
+                        self.send_error_json(400, wt_fb("web_gh_bad_token"))
+                        return
+                    github_save_token(tok_s)
+            if raw_branch is not None:
+                br = str(raw_branch).strip().lower()
+                if br not in {"main", "dev"}:
+                    self.send_error_json(400, wt_fb("web_gh_bad_branch"))
+                    return
+                repo, _cur_br = github_install_source()
+                github_save_install_source(repo, br)
+            self.send_ok(github_status_payload(verify=bool(verify_flag)))
+        elif path == "/api/update/check":
+            br_raw = body.get("branch")
+            br: str | None = None
+            if br_raw is not None and str(br_raw).strip():
+                br = str(br_raw).strip().lower()
+                if br not in {"main", "dev"}:
+                    self.send_error_json(400, wt_fb("web_gh_bad_branch"))
+                    return
+            res = update_check_now(branch=br)
+            self.send_ok(res)
+        elif path == "/api/update/run":
+            br_raw = body.get("branch")
+            br_run: str | None = None
+            if br_raw is not None and str(br_raw).strip():
+                br_run = str(br_raw).strip().lower()
+                if br_run not in {"main", "dev"}:
+                    self.send_error_json(400, wt_fb("web_gh_bad_branch"))
+                    return
+            try:
+                res_run = update_run_detached(branch=br_run)
+            except RuntimeError as exc:
+                self.send_error_json(409, str(exc))
+                return
+            except OSError as exc:
+                self.send_error_json(500, str(exc))
+                return
+            self.send_ok(res_run)
         else:
             self.send_error_json(404, "not found")
 
@@ -2231,40 +6017,56 @@ class WebHandler(BaseHTTPRequestHandler):
                 pass
 
     def _dispatch(self) -> None:
-        parsed = urllib.parse.urlparse(self.path)
-        path = self.strip_secret_prefix(parsed.path)
-        if path is None:
-            # молчаливый 404: публичный слушатель не выдаёт, что тут панель
-            self.send_error_json(404, "not found")
-            return
+        _set_request_lang(self.headers.get("X-GoDNS-Lang"))
         try:
-            if not self.guard_request(parsed, path):
+            if not self.is_local_listener() and not public_panel_enabled():
+                self.send_error_json(404, "not found")
                 return
-        except BadRequest as exc:
-            self.send_error_json(400, str(exc))
-            return
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception:
-            print(wt("web_guard_failed", self.command, parsed.path) + "\n" + traceback.format_exc(), flush=True)
+            parsed = urllib.parse.urlparse(self.path)
+            # Isolated K-3 Quick-Setup surface: matched BEFORE strip_secret_prefix
+            # and never falls through to panel /api/* or panel static routes.
+            if parsed.path.startswith("/setup-"):
+                self._safe(_setup_api().dispatch, _SELF_MOD, self, parsed)
+                return
+            path = self.strip_secret_prefix(parsed.path)
+            if path is None:
+                # молчаливый 404: публичный слушатель не выдаёт, что тут панель
+                self.send_error_json(404, "not found")
+                return
             try:
-                self.send_error_json(500, "internal error")
+                if not self.guard_request(parsed, path):
+                    return
+            except BadRequest as exc:
+                self.send_error_json(400, str(exc))
+                return
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except Exception:
-                pass
-            return
-        if path.startswith("/api/"):
-            if self.command == "GET":
-                self._safe(self.route_get_api, parsed, path)
-            elif self.command == "POST":
-                self._safe(self.route_post_api, parsed, path)
+                print(wt("web_guard_failed", self.command, parsed.path) + "\n" + traceback.format_exc(), flush=True)
+                try:
+                    self.send_error_json(500, "internal error")
+                except Exception:
+                    pass
+                return
+            if path.startswith("/api/"):
+                if self.command in {"GET", "HEAD"}:
+                    self._safe(self.route_get_api, parsed, path)
+                elif self.command == "POST":
+                    self._safe(self.route_post_api, parsed, path)
+                else:
+                    self.send_error_json(405, "method not allowed")
+            elif self.command in {"GET", "HEAD"}:
+                self._safe(self.send_static, path, parsed.query)
             else:
                 self.send_error_json(405, "method not allowed")
-        elif self.command == "GET":
-            self._safe(self.send_static, path)
-        else:
-            self.send_error_json(405, "method not allowed")
+        finally:
+            _clear_request_lang()
 
     def do_GET(self) -> None:  # noqa: N802
+        self._dispatch()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._head_only = True
         self._dispatch()
 
     def do_POST(self) -> None:  # noqa: N802
@@ -2272,71 +6074,1014 @@ class WebHandler(BaseHTTPRequestHandler):
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Слушатели. Публичный оборачивает КАЖДОЕ принятое соединение в TLS с
-# актуальным сертификатом: контекст пересобирается, когда меняется mtime
-# fullchain.pem — то есть перевыпуск подхватывается сам, без рестарта.
+# Слушатели.
+#   • request_queue_size = 128 + TCP_NODELAY (never default backlog 5)
+#   • BoundedSemaphore(64) caps concurrent worker threads against floods
+#   • PublicTLSServer accepts raw sockets immediately and runs TLS
+#     do_handshake() INSIDE the worker thread (10s timeout), so a slow
+#     TCP client or scanner can NEVER block the main accept() loop.
 # ═══════════════════════════════════════════════════════════════════════
-class LocalHTTPServer(ThreadingHTTPServer):
+class _BoundedThreadedServer(ThreadingHTTPServer):
+    request_queue_size = 128
     daemon_threads = True
     allow_reuse_address = True
+    max_workers = 64
+
+    def __init__(self, addr, handler):
+        self._conn_sem = threading.BoundedSemaphore(self.max_workers)
+        super().__init__(addr, handler)
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return sock, addr
+
+    def process_request(self, request, client_address) -> None:
+        if not self._conn_sem.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            self.shutdown_request(request)
+            raise
+
+    def _prepare_request(self, request) -> bool:
+        return True
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            if not self._prepare_request(request):
+                self.shutdown_request(request)
+                return
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
+
+
+class LocalHTTPServer(_BoundedThreadedServer):
     godns_local = True
 
 
-class PublicTLSServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+# ═══════════════════════════════════════════════════════════════════════
+# GitHub Key Store & Detached Self-Update APIs
+# ═══════════════════════════════════════════════════════════════════════
+_UPDATE_LOCK = threading.RLock()
+_UPDATE_CHECK_CACHE: dict[str, Any] | None = None
+_DEFAULT_GH_REPO = os.getenv("GODNS_GITHUB_REPO", "potap1978/go-all")
+
+
+def _github_env_path() -> Path:
+    explicit = os.getenv("GODNS_GITHUB_ENV", "").strip()
+    if explicit:
+        return Path(explicit)
+    if GITHUB_ENV_FILE != Path("/etc/godns/github.env"):
+        return GITHUB_ENV_FILE
+    return GODNS_ETC / "github.env"
+
+
+def _install_source_path() -> Path:
+    explicit = os.getenv("GODNS_INSTALL_SOURCE", "").strip()
+    if explicit:
+        return Path(explicit)
+    if INSTALL_SOURCE_FILE != Path("/opt/godns/.install-source"):
+        return INSTALL_SOURCE_FILE
+    return GODNS_DIR / ".install-source"
+
+
+def _update_status_path() -> Path:
+    explicit = os.getenv("GODNS_UPDATE_STATUS_FILE", "").strip()
+    if explicit:
+        return Path(explicit)
+    return UPDATE_STATUS_FILE
+
+
+def _parse_token_from_env_file(path: Path, *, allow_raw: bool = False) -> str:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "=" in s:
+            k, v = s.split("=", 1)
+            if k.strip() in ("GH_TOKEN", "GOINST_TOKEN", "GITHUB_PAT", "GOTELEGRAM_PAT", "GITHUB_TOKEN", "TOKEN"):
+                return v.strip().strip('"').strip("'")
+        elif allow_raw or path.name in (".gh_token", "token"):
+            return s.strip('"').strip("'")
+    return ""
+
+
+def github_read_token() -> tuple[str, str]:
+    """Return (token, source) following env -> github.env -> goInstaller fallbacks."""
+    for env_name in ("GH_TOKEN", "GOINST_TOKEN", "GITHUB_PAT", "GOTELEGRAM_PAT"):
+        env_tok = os.getenv(env_name, "").strip()
+        if env_tok:
+            return env_tok, "env"
+    gh_p = _github_env_path()
+    tok = _parse_token_from_env_file(gh_p)
+    if tok:
+        return tok, "github.env"
+    goinst_override = os.getenv("GODNS_GOINSTALLER_TOKEN_FILE", "").strip()
+    if goinst_override:
+        tok_o = _parse_token_from_env_file(Path(goinst_override), allow_raw=True)
+        if tok_o:
+            return tok_o, "goinstaller"
+    elif not os.getenv("GODNS_GITHUB_ENV", "").strip() and GODNS_ETC == Path("/etc/godns"):
+        for cand in (
+            Path("/opt/go-installer/token"),
+            Path("/etc/goinstaller/github.env"),
+            Path("/opt/goinstaller/.gh_token"),
+        ):
+            tok_c = _parse_token_from_env_file(cand, allow_raw=(cand.name in ("token", ".gh_token")))
+            if tok_c:
+                return tok_c, "goinstaller"
+    return "", "none"
+
+
+def github_mask_token(tok: str) -> str:
+    s = (tok or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 10:
+        return f"{s[:4]}••••{s[-4:]}"
+    return "••••"
+
+
+def github_save_token(token: str) -> None:
+    target = _github_env_path()
+    _ensure_private_parent(target.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".gh-env.")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"GH_TOKEN={token.strip()}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def github_clear_token() -> None:
+    target = _github_env_path()
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def github_install_source() -> tuple[str, str]:
+    repo = _DEFAULT_GH_REPO
+    branch = "main"
+    p = _install_source_path()
+    try:
+        raw = p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return repo, branch
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k = k.strip().lower()
+        v = v.strip().strip('"').strip("'")
+        if k == "repo" and re.fullmatch(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", v):
+            repo = v
+        elif k == "branch" and v in ("main", "dev"):
+            branch = v
+    return repo, branch
+
+
+def github_save_install_source(repo: str, branch: str) -> None:
+    if branch not in ("main", "dev"):
+        raise BadRequest("branch must be main or dev")
+    if not re.fullmatch(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", repo or ""):
+        repo = _DEFAULT_GH_REPO
+    target = _install_source_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".inst-src.")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"repo={repo}\nbranch={branch}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _github_api_base() -> str:
+    override = os.getenv("GODNS_GITHUB_API_BASE", "").strip().rstrip("/")
+    if override:
+        p = urllib.parse.urlsplit(override)
+        if p.scheme == "https" or (p.scheme == "http" and (p.hostname or "") in ("127.0.0.1", "::1", "localhost")):
+            return override
+    return "https://api.github.com"
+
+
+def _github_raw_base() -> str:
+    override = os.getenv("GODNS_GITHUB_RAW_BASE", "").strip().rstrip("/")
+    if override:
+        p = urllib.parse.urlsplit(override)
+        if p.scheme == "https" or (p.scheme == "http" and (p.hostname or "") in ("127.0.0.1", "::1", "localhost")):
+            return override
+    api_over = os.getenv("GODNS_GITHUB_API_BASE", "").strip().rstrip("/")
+    if api_over:
+        return api_over + "/raw"
+    return "https://raw.githubusercontent.com"
+
+
+def _github_http_get(url: str, token: str, *, accept: str = "application/vnd.github+json", timeout: float = 8.0) -> tuple[int, bytes, dict[str, str]]:
+    headers = {
+        "Accept": accept,
+        "User-Agent": f"goDNS-Pro/{cfg('godns_version', VERSION_FALLBACK)}",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(2 * 1024 * 1024), {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(64 * 1024)
+        except Exception:
+            body = b""
+        hdrs = {k.lower(): v for k, v in (exc.headers.items() if exc.headers else [])}
+        return exc.code, body, hdrs
+    except Exception:
+        return 0, b"", {}
+
+
+def github_api_check(branch: str | None = None) -> dict[str, Any]:
+    repo, default_br = github_install_source()
+    br = branch if branch in ("main", "dev") else default_br
+    tok, _src = github_read_token()
+    url = f"{_github_api_base()}/repos/{repo}/commits/{urllib.parse.quote(br, safe='')}"
+    status, body, hdrs = _github_http_get(url, tok, timeout=8.0)
+    if status == 200:
+        try:
+            doc = json.loads(body.decode("utf-8", errors="replace"))
+        except ValueError:
+            doc = {}
+        sha = str(doc.get("sha") or "")
+        commit_info = doc.get("commit") if isinstance(doc.get("commit"), dict) else {}
+        committer = commit_info.get("committer") if isinstance(commit_info.get("committer"), dict) else {}
+        return {
+            "ok": True,
+            "reason": "",
+            "repo": repo,
+            "branch": br,
+            "sha": sha,
+            "short_sha": sha[:7] if sha else "",
+            "date": str(committer.get("date") or ""),
+        }
+    if status == 0:
+        return {"ok": False, "reason": "network", "repo": repo, "branch": br}
+    if status == 429 or (status == 403 and hdrs.get("x-ratelimit-remaining") == "0"):
+        return {"ok": False, "reason": "rate_limit", "repo": repo, "branch": br}
+    if status == 404:
+        msg_lc = ""
+        if body:
+            try:
+                err_doc = json.loads(body.decode("utf-8", errors="replace"))
+                if isinstance(err_doc, dict):
+                    msg_lc = str(err_doc.get("message") or "").lower()
+            except ValueError:
+                msg_lc = body.decode("utf-8", errors="replace").lower()
+        if "no commit found for the ref" in msg_lc or "branch not found" in msg_lc:
+            return {"ok": False, "reason": "branch_not_found", "repo": repo, "branch": br}
+        if not tok:
+            return {"ok": False, "reason": "token_needed", "repo": repo, "branch": br}
+        return {"ok": False, "reason": "token_invalid", "repo": repo, "branch": br}
+    if status in (401, 403):
+        return {"ok": False, "reason": "token_invalid" if tok else "token_needed", "repo": repo, "branch": br}
+    return {"ok": False, "reason": "network", "repo": repo, "branch": br}
+
+
+def github_status_payload(*, verify: bool = False) -> dict[str, Any]:
+    tok, src = github_read_token()
+    repo, branch = github_install_source()
+    out: dict[str, Any] = {
+        "configured": bool(tok),
+        "masked": github_mask_token(tok),
+        "source": src,
+        "repo": repo,
+        "branch": branch,
+    }
+    if verify:
+        out["check"] = github_api_check(branch=branch)
+    return out
+
+
+def _ver_tuple(v: str) -> tuple[int, ...]:
+    nums = [int(p) for p in re.findall(r"\d+", str(v or ""))[:4]]
+    return tuple(nums) if nums else (0,)
+
+
+def _parse_readme_changelog(readme: str, current_ver: str) -> list[dict[str, Any]]:
+    cur_t = _ver_tuple(current_ver)
+    sections: list[dict[str, Any]] = []
+    cur_sec: dict[str, Any] | None = None
+    for raw_line in (readme or "").splitlines():
+        m_hdr = re.match(r"^#{2,4}\s+.*?(?:Что нового|What's new|Новое в goDNS Pro).*?\(?(\d+\.\d+(?:\.\d+)?)\)?", raw_line.strip(), re.I)
+        if m_hdr:
+            ver = m_hdr.group(1)
+            if _ver_tuple(ver) > cur_t:
+                cur_sec = {"version": ver, "items": []}
+                sections.append(cur_sec)
+            else:
+                cur_sec = None
+            continue
+        if cur_sec is not None:
+            if raw_line.startswith("#"):
+                cur_sec = None
+                continue
+            s = raw_line.strip()
+            if s.startswith(("- ", "* ", "• ")):
+                cur_sec["items"].append(s[2:].strip())
+    return [sec for sec in sections if sec["items"]]
+
+
+def update_check_now(branch: str | None = None) -> dict[str, Any]:
+    global _UPDATE_CHECK_CACHE
+    repo, default_br = github_install_source()
+    br = branch if branch in ("main", "dev") else default_br
+    cur_ver = cfg("godns_version", VERSION_FALLBACK) or VERSION_FALLBACK
+    tok, _src = github_read_token()
+
+    chk = github_api_check(branch=br)
+    if not chk.get("ok"):
+        res = {
+            "ok": False,
+            "current_version": cur_ver,
+            "remote_version": "",
+            "update_available": False,
+            "repo": repo,
+            "branch": br,
+            "sha": "",
+            "short_sha": "",
+            "changelog": [],
+            "reason": chk.get("reason") or "network",
+            "checked_at": utc_now(),
+        }
+        with _UPDATE_LOCK:
+            _UPDATE_CHECK_CACHE = dict(res)
+        return res
+
+    sha = str(chk.get("sha") or "")
+    raw_base = _github_raw_base()
+    common_url = f"{raw_base}/{repo}/{sha}/lib/common.sh"
+    st_c, body_c, _ = _github_http_get(common_url, tok, accept="text/plain", timeout=8.0)
+    remote_ver = ""
+    if st_c == 200 and body_c:
+        m_ver = re.search(r'^\s*GODNS_VERSION="([^"]+)"', body_c.decode("utf-8", errors="replace"), re.M)
+        if m_ver:
+            remote_ver = m_ver.group(1).strip()
+
+    readme_url = f"{raw_base}/{repo}/{sha}/README.md"
+    st_r, body_r, _ = _github_http_get(readme_url, tok, accept="text/plain", timeout=8.0)
+    changelog = _parse_readme_changelog(body_r.decode("utf-8", errors="replace"), cur_ver) if (st_r == 200 and body_r) else []
+
+    update_avail = bool(remote_ver and _ver_tuple(remote_ver) > _ver_tuple(cur_ver))
+    res = {
+        "ok": True,
+        "current_version": cur_ver,
+        "remote_version": remote_ver or cur_ver,
+        "update_available": update_avail,
+        "repo": repo,
+        "branch": br,
+        "sha": sha,
+        "short_sha": sha[:7] if sha else "",
+        "date": chk.get("date") or "",
+        "changelog": changelog,
+        "reason": "",
+        "checked_at": utc_now(),
+    }
+    with _UPDATE_LOCK:
+        _UPDATE_CHECK_CACHE = dict(res)
+    return res
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    try:
+        p = int(pid)
+        if p <= 0:
+            return False
+        os.kill(p, 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+_UPDATE_TERMINAL_STATES = frozenset({"done", "latest", "rolled_back", "error", "failed", "finished"})
+
+
+def update_status_payload() -> dict[str, Any]:
+    tok, _ = github_read_token()
+    repo, branch = github_install_source()
+    cur_ver = cfg("godns_version", VERSION_FALLBACK) or VERSION_FALLBACK
+    st_file = _update_status_path()
+    doc: dict[str, Any] = {}
+    if st_file.is_file():
+        try:
+            loaded = json.loads(st_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                doc = loaded
+        except Exception:
+            doc = {}
+    state = str(doc.get("state") or "idle")
+    from_ver = str(doc.get("from_version") or doc.get("from") or cur_ver)
+    to_ver = str(doc.get("to_version") or doc.get("to") or "")
+    sha = str(doc.get("sha") or "")
+    short_sha = str(doc.get("short_sha") or (sha[:7] if sha else ""))
+    reason = str(doc.get("reason") or "")
+    raw_pct = doc.get("percent")
+    if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool):
+        percent = max(0, min(100, int(raw_pct)))
+    elif state in ("done", "latest", "finished"):
+        percent = 100
+    else:
+        percent = 0
+    running = state in ("starting", "running") and state not in _UPDATE_TERMINAL_STATES
+    pid = doc.get("pid")
+    if running and pid and not _pid_is_alive(pid):
+        # Child exited without writing final status: avoid stuck UI spinner.
+        started_ep = float(doc.get("started_epoch") or 0)
+        if not started_ep or (time.time() - started_ep) > 5.0:
+            state = "done" if (to_ver and to_ver == cur_ver) else "stale"
+            if state == "done":
+                percent = 100
+            running = False
+    with _UPDATE_LOCK:
+        last_chk = dict(_UPDATE_CHECK_CACHE) if _UPDATE_CHECK_CACHE else None
+    return {
+        "version": cur_ver,
+        "repo": repo,
+        "branch": branch,
+        "github_configured": bool(tok),
+        "running": running,
+        "state": state,
+        "step": str(doc.get("step") or ""),
+        "percent": percent,
+        "from_version": from_ver,
+        "to_version": to_ver,
+        "reason": reason,
+        "sha": sha,
+        "short_sha": short_sha,
+        "message": str(doc.get("message") or ""),
+        "unit": str(doc.get("unit") or ""),
+        "pid": pid,
+        "launcher": str(doc.get("launcher") or ""),
+        "target_branch": str(doc.get("branch") or branch),
+        "started_at": str(doc.get("started_at") or ""),
+        "updated_at": str(doc.get("updated_at") or ""),
+        "finished_at": str(doc.get("finished_at") or ""),
+        "last_check": last_chk,
+    }
+
+
+def update_run_detached(branch: str | None = None) -> dict[str, Any]:
+    """Launch `/usr/local/bin/godns --self-update --yes` detached so godns-web restart NEVER kills it."""
+    _repo, default_br = github_install_source()
+    br = branch if branch in ("main", "dev") else default_br
+    cur_ver = cfg("godns_version", VERSION_FALLBACK) or VERSION_FALLBACK
+    st_file = _update_status_path()
+
+    with _UPDATE_LOCK:
+        cur = update_status_payload()
+        if cur.get("running"):
+            raise RuntimeError("self-update is already running")
+
+        ts = int(time.time())
+        unit_name = f"godns-self-update-{ts}"
+        custom_bin = os.getenv("GODNS_BIN", "").strip() or GODNS_BIN
+        cmd = [custom_bin, "--self-update", "--yes", "--branch", br]
+        env = dict(os.environ)
+        env["GODNS_MARKS"] = "1"
+        env["GODNS_UPDATE_STATUS_FILE"] = str(st_file)
+        env["GODNS_ETC"] = str(GODNS_ETC)
+        env["GODNS_DIR"] = str(GODNS_DIR)
+        env["GODNS_CONFIG"] = str(GODNS_CONFIG)
+
+        status_doc: dict[str, Any] = {
+            "state": "starting",
+            "step": "launch",
+            "percent": 5,
+            "message": f"Starting detached update ({br})",
+            "branch": br,
+            "from": cur_ver,
+            "from_version": cur_ver,
+            "to": "",
+            "to_version": "",
+            "reason": "",
+            "sha": "",
+            "short_sha": "",
+            "unit": unit_name,
+            "pid": None,
+            "launcher": "",
+            "started_at": utc_now(),
+            "started_epoch": time.time(),
+            "updated_at": utc_now(),
+        }
+        st_file.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_private_json(st_file, status_doc)
+
+        use_systemd_run = bool(
+            (os.environ.get("INVOCATION_ID") or os.environ.get("GODNS_USE_SYSTEMD_RUN") == "1")
+            and shutil.which("systemd-run")
+        )
+        launcher = "setsid"
+        pid: int | None = None
+        if use_systemd_run:
+            launcher = "systemd-run"
+            sd_cmd = [
+                "systemd-run",
+                f"--unit={unit_name}",
+                "--collect",
+                "--quiet",
+                f"--setenv=GODNS_MARKS=1",
+                f"--setenv=GODNS_UPDATE_STATUS_FILE={st_file}",
+                f"--setenv=GODNS_ETC={GODNS_ETC}",
+                f"--setenv=GODNS_DIR={GODNS_DIR}",
+                f"--setenv=GODNS_CONFIG={GODNS_CONFIG}",
+            ] + cmd
+            rc, _out, err = run(sd_cmd, timeout=20, env=env)
+            if rc != 0:
+                status_doc.update(state="failed", message=(err or f"systemd-run rc={rc}")[:240], updated_at=utc_now())
+                _atomic_write_private_json(st_file, status_doc)
+                raise OSError(status_doc["message"])
+        else:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+                env=env,
+            )
+            pid = proc.pid
+
+        status_doc.update(launcher=launcher, pid=pid, updated_at=utc_now())
+        _atomic_write_private_json(st_file, status_doc)
+        snap = update_status_payload()
+
+    snap.update(
+        started=True,
+        detached=True,
+        running=True,
+        launcher=launcher,
+        unit=unit_name,
+        pid=pid,
+        branch=br,
+        status_file=str(st_file),
+    )
+    return snap
+
+
+TLS_CHECK_EVERY = 5.0
+
+
+def _build_tls_context(cert: str, key: str, *, kind: str, hsts_host: str = "") -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    if hasattr(ssl, "OP_NO_COMPRESSION"):
+        ctx.options |= ssl.OP_NO_COMPRESSION
+    ctx.load_cert_chain(cert, key)
+    ctx._godns_tls_kind = kind  # type: ignore[attr-defined]
+    ctx._godns_hsts_host = hsts_host  # type: ignore[attr-defined]
+    return ctx
+
+
+def _make_sni_callback(domain_ctx: ssl.SSLContext | None, ip_ctx: ssl.SSLContext | None):
+    """Select domain_ctx for domain SNI; ip_ctx for None (standard https://<IP>/) or IP literal."""
+    def _pick(sock: ssl.SSLSocket, server_name: str | None, _base_ctx: ssl.SSLContext) -> None:
+        try:
+            if not server_name or _is_ip_literal(server_name):
+                if ip_ctx is not None:
+                    sock.context = ip_ctx
+                elif domain_ctx is not None:
+                    sock.context = domain_ctx
+            else:
+                if domain_ctx is not None:
+                    sock.context = domain_ctx
+                elif ip_ctx is not None:
+                    sock.context = ip_ctx
+        except Exception:
+            pass
+        return None
+    return _pick
+
+
+def _file_sig(path: str) -> tuple[str, int] | None:
+    if not path:
+        return None
+    try:
+        real_p = os.path.realpath(path)
+        return (real_p, os.stat(real_p).st_mtime_ns)
+    except OSError:
+        return None
+
+
+class PublicTLSServer(_BoundedThreadedServer):
     godns_local = False
 
     def __init__(self, addr, handler):
+        host = str(addr[0] or "")
+        if ":" in host:
+            self.address_family = socket.AF_INET6
         super().__init__(addr, handler)
         self._tls_lock = threading.Lock()
         self._tls_ctx: ssl.SSLContext | None = None
-        self._tls_stamp: tuple[str, int] | None = None
+        self._tls_domain_ctx: ssl.SSLContext | None = None
+        self._tls_ip_ctx: ssl.SSLContext | None = None
+        self._tls_stamp: Any = None
+        self._tls_checked: float = 0.0
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+    def refresh_tls(self) -> ssl.SSLContext | None:
+        with self._tls_lock:
+            self._tls_checked = 0.0
+            self._tls_stamp = None
+        return self._current_context()
 
     def _current_context(self) -> ssl.SSLContext | None:
-        cert, key = cert_paths()
-        if not cert or not key:
-            return None
-        try:
-            mtime = os.stat(cert).st_mtime_ns
-        except OSError:
-            return None
-        stamp = (cert, mtime)
+        now = time.monotonic()
         with self._tls_lock:
+            if self._tls_ctx is not None and (now - self._tls_checked) < TLS_CHECK_EVERY:
+                return self._tls_ctx
+            self._tls_checked = now
+
+            dom_cert, dom_key = domain_cert_paths()
+            ip_cert, ip_key, ip_kind = ip_cert_paths()
+            dom_name = cfg("domain", "").strip().lower().rstrip(".")
+            stamp = (
+                _file_sig(dom_cert),
+                _file_sig(dom_key),
+                _file_sig(ip_cert),
+                _file_sig(ip_key),
+                ip_kind,
+                dom_name,
+                int(time.time() // 3600),
+            )
             if self._tls_ctx is not None and self._tls_stamp == stamp:
                 return self._tls_ctx
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-            try:
-                ctx.load_cert_chain(cert, key)
-            except (OSError, ssl.SSLError) as exc:
-                print(wt("web_cert_load_failed", exc), flush=True)
-                return self._tls_ctx  # работаем со старым, если был
-            self._tls_ctx = ctx
+
+            domain_ctx: ssl.SSLContext | None = None
+            ip_ctx: ssl.SSLContext | None = None
+
+            if dom_cert and dom_key:
+                hsts_h = ""
+                if dom_name and not _is_ip_literal(dom_name) and not cert_is_self_signed(dom_cert):
+                    hsts_h = dom_name
+                try:
+                    domain_ctx = _build_tls_context(dom_cert, dom_key, kind="domain", hsts_host=hsts_h)
+                except (OSError, ssl.SSLError) as exc:
+                    print(wt("web_cert_load_failed", exc), flush=True)
+                    self._tls_checked = 0.0
+                    domain_ctx = self._tls_domain_ctx
+
+            if ip_cert and ip_key:
+                try:
+                    ip_ctx = _build_tls_context(ip_cert, ip_key, kind=ip_kind, hsts_host="")
+                except (OSError, ssl.SSLError) as exc:
+                    print(wt("web_cert_load_failed", exc), flush=True)
+                    self._tls_checked = 0.0
+                    ip_ctx = self._tls_ip_ctx
+
+            base_ctx = domain_ctx or ip_ctx
+            if base_ctx is None:
+                return self._tls_ctx
+
+            base_ctx.sni_callback = _make_sni_callback(domain_ctx, ip_ctx)
+
+            self._tls_domain_ctx = domain_ctx
+            self._tls_ip_ctx = ip_ctx
+            self._tls_ctx = base_ctx
             self._tls_stamp = stamp
-            return ctx
+            return base_ctx
 
     def get_request(self):
         sock, addr = self.socket.accept()
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         ctx = self._current_context()
         if ctx is None:
             sock.close()
             raise OSError("no certificate for TLS listener")
-        sock.settimeout(15)
         try:
-            tls = ctx.wrap_socket(sock, server_side=True)
-        except (ssl.SSLError, OSError, socket.timeout):
-            # сканер или голый HTTP на TLS-порту: рвём молча.
+            # Non-blocking on accept() loop: handshake runs inside process_request_thread.
+            tls = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        except (ssl.SSLError, OSError):
             try:
                 sock.close()
             except OSError:
                 pass
-            raise OSError("TLS handshake failed")
-        tls.settimeout(None)
+            raise OSError("TLS wrap failed")
         return tls, addr
+
+    def _prepare_request(self, request) -> bool:
+        try:
+            request.settimeout(10.0)
+            request.do_handshake()
+            request.settimeout(20.0)
+            return True
+        except (ssl.SSLError, OSError, TimeoutError):
+            # Scanner or raw HTTP on TLS port: drop silently without blocking accept().
+            return False
+
+
+_PUBLIC_SRV_LOCK = threading.Lock()
+_PUBLIC_SRV: PublicTLSServer | None = None
+_PUBLIC_SRV_SPEC: tuple[str, int] | None = None
+_PUBLIC_SRV6: PublicTLSServer | None = None
+_PUBLIC_SRV6_SPEC: tuple[str, int] | None = None
+_PUBLIC_MANAGED = False
+
+
+def refresh_public_tls() -> None:
+    """Immediately reload domain & IP TLS contexts on all running public listeners."""
+    invalidate_cert_info_cache()
+    with _PUBLIC_SRV_LOCK:
+        for srv_obj in (_PUBLIC_SRV, _PUBLIC_SRV6):
+            if srv_obj is not None:
+                try:
+                    srv_obj.refresh_tls()
+                except Exception:
+                    pass
+    if _PUBLIC_MANAGED:
+        schedule_public_listener_sync(delay=0.05)
+
+
+def _host_has_global_ipv6() -> bool:
+    try:
+        for line in Path("/proc/net/if_inet6").read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and parts[3] == "00" and parts[5] != "lo":
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _has_any_public_tls_cert() -> bool:
+    dom_c, dom_k = domain_cert_paths()
+    if dom_c and dom_k:
+        return True
+    ip_c, ip_k, _ = ip_cert_paths()
+    return bool(ip_c and ip_k)
+
+
+def _desired_public_specs() -> tuple[tuple[str, int] | None, tuple[str, int] | None]:
+    raw_port = os.getenv("GODNS_WEB_PORT", "") or cfg("webui_port", "0") or "0"
+    public_port = int(raw_port) if str(raw_port).strip().isdigit() else 0
+    if public_port <= 0 or not public_panel_enabled():
+        return None, None
+    if not _has_any_public_tls_cert():
+        return None, None
+    bind_override = os.getenv("GODNS_WEB_BIND_HOST", "").strip().strip("[]")
+    if bind_override:
+        if ":" in bind_override:
+            return None, (bind_override, public_port)
+        return (bind_override, public_port), None
+
+    raw_wb = cfg("webui_bind_ip", "").strip().strip("[]")
+    if raw_wb.lower() in {"none", "off"}:
+        return None, None
+    if raw_wb.lower() in {"all", "*", "0.0.0.0", "::"}:
+        v6_spec = ("::", public_port) if _host_has_global_ipv6() else None
+        return ("0.0.0.0", public_port), v6_spec
+    if raw_wb:
+        try:
+            ip_obj = ipaddress.ip_address(raw_wb)
+            if isinstance(ip_obj, ipaddress.IPv6Address):
+                return None, (str(ip_obj), public_port)
+            raw_b = cfg("bind_ip", "")
+            b4 = _norm_bind_ip4(raw_b)
+            b6 = _norm_bind_ip6(cfg("bind_ip6", ""), raw_b)
+            v6_paired = (b6, public_port) if (str(ip_obj) == b4 and b6 and b6 not in {"none", "all"}) else None
+            return (str(ip_obj), public_port), v6_paired
+        except ValueError:
+            pass
+
+    raw_b = cfg("bind_ip", "")
+    b4 = _norm_bind_ip4(raw_b)
+    b6 = _norm_bind_ip6(cfg("bind_ip6", ""), raw_b)
+    spec4 = None if b4 == "none" else (b4 or "0.0.0.0", public_port)
+    if b6 == "none":
+        spec6 = None
+    elif b6 == "all":
+        spec6 = ("::", public_port) if _host_has_global_ipv6() else None
+    elif b6:
+        spec6 = (b6, public_port)
+    else:
+        spec6 = ("::", public_port) if (b4 == "" and _host_has_global_ipv6()) else None
+    return spec4, spec6
+
+
+def _desired_public_spec() -> tuple[str, int] | None:
+    spec4, _spec6 = _desired_public_specs()
+    return spec4
+
+
+def _desired_public_spec6() -> tuple[str, int] | None:
+    _spec4, spec6 = _desired_public_specs()
+    return spec6
+
+
+def _close_public_srv(srv: PublicTLSServer | None) -> None:
+    if srv is None:
+        return
+    try:
+        srv.shutdown()
+    except Exception:
+        pass
+    try:
+        srv.server_close()
+    except Exception:
+        pass
+
+
+def sync_public_listener(*, enable_manager: bool = False, initial: bool = False) -> PublicTLSServer | None:
+    """Start, stop, or rebind IPv4/IPv6 PublicTLSServer dynamically to match live config.json."""
+    global _PUBLIC_SRV, _PUBLIC_SRV_SPEC, _PUBLIC_SRV6, _PUBLIC_SRV6_SPEC, _PUBLIC_MANAGED
+    with _PUBLIC_SRV_LOCK:
+        if enable_manager:
+            _PUBLIC_MANAGED = True
+        invalidate_config_cache()
+        want4, want6 = _desired_public_specs()
+
+        if want4 != _PUBLIC_SRV_SPEC:
+            if _PUBLIC_SRV is not None:
+                old4 = _PUBLIC_SRV
+                _PUBLIC_SRV = None
+                _PUBLIC_SRV_SPEC = None
+                _close_public_srv(old4)
+            if want4 is not None:
+                try:
+                    srv4 = PublicTLSServer(want4, WebHandler)
+                    threading.Thread(target=srv4.serve_forever, daemon=True).start()
+                    _PUBLIC_SRV = srv4
+                    _PUBLIC_SRV_SPEC = want4
+                    dom = cfg("domain") or wt("web_server_placeholder")
+                    secret = cfg("webui_path").strip("/")
+                    print(wt("web_public_entry", dom, want4[1], secret), flush=True)
+                except OSError as exc:
+                    print(f"[web] failed to bind public TLS IPv4 listener on {want4[0]}:{want4[1]}: {exc}", flush=True)
+
+        if want6 != _PUBLIC_SRV6_SPEC:
+            if _PUBLIC_SRV6 is not None:
+                old6 = _PUBLIC_SRV6
+                _PUBLIC_SRV6 = None
+                _PUBLIC_SRV6_SPEC = None
+                _close_public_srv(old6)
+            if want6 is not None:
+                try:
+                    srv6 = PublicTLSServer(want6, WebHandler)
+                    threading.Thread(target=srv6.serve_forever, daemon=True).start()
+                    _PUBLIC_SRV6 = srv6
+                    _PUBLIC_SRV6_SPEC = want6
+                    if _PUBLIC_SRV is None:
+                        dom = cfg("domain") or wt("web_server_placeholder")
+                        secret = cfg("webui_path").strip("/")
+                        print(wt("web_public_entry", dom, want6[1], secret), flush=True)
+                except OSError as exc:
+                    print(f"[web] failed to bind public TLS IPv6 listener on [{want6[0]}]:{want6[1]}: {exc}", flush=True)
+
+        if initial and want4 is None and want6 is None:
+            raw_port = os.getenv("GODNS_WEB_PORT", "") or cfg("webui_port", "0") or "0"
+            if str(raw_port).strip().isdigit() and int(raw_port) > 0:
+                if not public_panel_enabled():
+                    print(wt_fb("web_public_disabled"), flush=True)
+                else:
+                    print(wt("web_no_cert_listener"), flush=True)
+
+        return _PUBLIC_SRV or _PUBLIC_SRV6
+
+
+def stop_public_listener() -> None:
+    global _PUBLIC_SRV, _PUBLIC_SRV_SPEC, _PUBLIC_SRV6, _PUBLIC_SRV6_SPEC, _PUBLIC_MANAGED
+    with _PUBLIC_SRV_LOCK:
+        _PUBLIC_MANAGED = False
+        old4 = _PUBLIC_SRV
+        old6 = _PUBLIC_SRV6
+        _PUBLIC_SRV = None
+        _PUBLIC_SRV_SPEC = None
+        _PUBLIC_SRV6 = None
+        _PUBLIC_SRV6_SPEC = None
+        _close_public_srv(old4)
+        _close_public_srv(old6)
+
+
+def schedule_public_listener_sync(delay: float = 0.15) -> None:
+    if not _PUBLIC_MANAGED:
+        return
+    timer = threading.Timer(delay, sync_public_listener)
+    timer.daemon = True
+    timer.start()
+
+
+def cli_password(argv: list[str]) -> int:
+    """CLI password helper used by lib/webui.sh so shell & server share identical scrypt KDF.
+
+    Supported modes:
+      • `--password-status`
+      • `--set-password [--login=<admin>]` (password strictly from stdin, NEVER argv!)
+      • `--set-login=<login>`
+    """
+    if argv == ["--password-status"]:
+        rec = password_record()
+        print(
+            json.dumps(
+                {
+                    "set": bool(rec),
+                    "login": password_login(),
+                    "file": str(PASSWORD_FILE),
+                    "updated": str(rec.get("updated") or ""),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if len(argv) == 1 and argv[0].startswith("--set-login="):
+        new_login = argv[0].split("=", 1)[1].strip()
+        try:
+            res = password_set_login(new_login)
+        except BadRequest as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+        print(json.dumps({"ok": True, "login": res["login"], "updated": res["updated"]}, ensure_ascii=False))
+        return 0
+
+    if any(a == "--set-password" or a.startswith("--set-password=") for a in argv):
+        login = PASSWORD_LOGIN_DEFAULT
+        for arg in argv:
+            if arg == "--set-password":
+                continue
+            if arg.startswith("--login="):
+                login = arg.split("=", 1)[1].strip()
+                continue
+            sys.stderr.write("error: password must be supplied via stdin, never argv\n")
+            return 2
+        if sys.stdin.isatty():
+            sys.stderr.write("error: --set-password expects password on stdin\n")
+            return 2
+        pwd_line = sys.stdin.readline().rstrip("\n").rstrip("\r")
+        try:
+            rec = password_set(login, pwd_line)
+        except (BadRequest, OSError) as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+        print(
+            json.dumps(
+                {"ok": True, "login": rec["login"], "algo": rec["algo"], "file": str(PASSWORD_FILE)},
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    sys.stderr.write("usage: server.py [--password-status | --set-password [--login=NAME] | --set-login=NAME]\n")
+    return 2
 
 
 def main() -> None:
+    argv = sys.argv[1:]
+    if argv:
+        if "--setup-issue" in argv:
+            raise SystemExit(_setup_api().cli_setup_issue(_SELF_MOD, argv))
+        raise SystemExit(cli_password(argv))
+
     if not STATIC_DIR.is_dir():
         raise SystemExit(wt("web_no_static", STATIC_DIR))
     try:
@@ -2347,40 +7092,41 @@ def main() -> None:
     token = admin_token()
     local_port = int(os.getenv("GODNS_WEB_LOCAL_PORT", "") or cfg("webui_local_port", "0") or 0)
     public_port = int(os.getenv("GODNS_WEB_PORT", "") or cfg("webui_port", "0") or 0)
-    secret = cfg("webui_path").strip("/")
 
-    servers: list[ThreadingHTTPServer] = []
+    if not local_port and not public_port:
+        raise SystemExit(wt("web_no_ports"))
+
+    local_srv: LocalHTTPServer | None = None
     if local_port:
-        srv = LocalHTTPServer(("127.0.0.1", local_port), WebHandler)
-        servers.append(srv)
+        local_srv = LocalHTTPServer(("127.0.0.1", local_port), WebHandler)
+        threading.Thread(target=local_srv.serve_forever, daemon=True).start()
         print(wt("web_local_entry", local_port, TOKEN_FILE), flush=True)
         print(wt("web_ssh_tunnel", local_port), flush=True)
-    if public_port:
-        cert, key = cert_paths()
-        if cert and key:
-            srv = PublicTLSServer(("0.0.0.0", public_port), WebHandler)
-            servers.append(srv)
-            dom = cfg("domain") or wt("web_server_placeholder")
-            print(wt("web_public_entry", dom, public_port, secret), flush=True)
-        else:
-            print(wt("web_no_cert_listener"), flush=True)
-    if not servers:
+
+    pub_srv = sync_public_listener(enable_manager=True, initial=True)
+    active_count = (1 if local_srv is not None else 0) + (1 if pub_srv is not None else 0)
+    if active_count == 0 and not local_port:
         raise SystemExit(wt("web_no_ports"))
 
     # токен в журнал не пишем — только путь к файлу; сам токен печатает
     # lib/webui.sh в защищённой сессии оператора
     _ = token
 
-    threads = []
-    for srv in servers:
-        th = threading.Thread(target=srv.serve_forever, daemon=True)
-        th.start()
-        threads.append(th)
-    print(wt("web_started", cfg("godns_version", VERSION_FALLBACK), len(servers)),
+    global _WARMUP_ENABLED
+    _WARMUP_ENABLED = True
+    _schedule_cache_warmup(delay=0.05)
+
+    print(wt("web_started", cfg("godns_version", VERSION_FALLBACK), active_count),
           flush=True)
+    last_cfg_stamp = _config_mtime_ns()
     try:
         while True:
-            time.sleep(3600)
+            time.sleep(2.0)
+            cur_stamp = _config_mtime_ns()
+            if cur_stamp != last_cfg_stamp:
+                last_cfg_stamp = cur_stamp
+                invalidate_all_runtime_caches(include_expiry=True)
+                sync_public_listener()
     except KeyboardInterrupt:
         pass
 

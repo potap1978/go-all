@@ -35,6 +35,11 @@ fi
 : "${LE_ROOT:=/etc/letsencrypt}"
 : "${GOVLESS_CONFIG_PATH:=/opt/govless/config.json}"
 : "${GOTELEGRAM_CONFIG_PATH:=/opt/gotelegram/config.json}"
+: "${GOAMNEZIA_CONFIG_PATH:=/opt/goamnezia/config.json}"
+: "${GOKASKAD_STATE_PATH:=/etc/kaskad/state.json}"
+: "${GOKASKAD_CONFIG_PATH:=/opt/kaskad/config.env}"
+: "${GODNS_KASKAD_TLS_DIR:=/etc/kaskad/site/tls/current}"
+: "${GODNS_GOAMNEZIA_TLS_DIR:=/opt/goamnezia/tls}"
 : "${TELEMT_CONFIG_PATH:=/etc/telemt/config.toml}"
 : "${XUI_DB_PATH:=/etc/x-ui/x-ui.db}"
 : "${GODNS_SERVICE:=dnsdist}"
@@ -42,6 +47,12 @@ fi
 GOVLESS_IP_CERT_DIR="${GOVLESS_IP_CERT_DIR:-/root/cert/ip}"
 LE_HOOK_DIR="${LE_HOOK_DIR:-${LE_ROOT}/renewal-hooks/deploy}"
 LE_HOOK_FILE="${LE_HOOK_FILE:-${LE_HOOK_DIR}/50-godns.sh}"
+LE_PRE_HOOK_DIR="${LE_PRE_HOOK_DIR:-${LE_ROOT}/renewal-hooks/pre}"
+LE_POST_HOOK_DIR="${LE_POST_HOOK_DIR:-${LE_ROOT}/renewal-hooks/post}"
+LE_PRE_HOOK_FILE="${LE_PRE_HOOK_FILE:-${LE_PRE_HOOK_DIR}/50-godns-fw.sh}"
+LE_POST_HOOK_FILE="${LE_POST_HOOK_FILE:-${LE_POST_HOOK_DIR}/50-godns-fw.sh}"
+GODNS_ACME_UFW_STATE="${GODNS_ACME_UFW_STATE:-/run/godns-acme-ufw.state}"
+GODNS_NGINX_ACME_CONF="${GODNS_NGINX_ACME_CONF:-/etc/nginx/conf.d/godns-acme.conf}"
 CERT_WATCH_UNIT="${CERT_WATCH_UNIT:-godns-cert-reload}"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
@@ -211,7 +222,7 @@ for fmt in ("%b %d %H:%M:%S %Y", "%Y%m%d%H%M%SZ", "%Y-%m-%d %H:%M:%S"):
 if end is None:
     sys.stdout.write("?")
 else:
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     sys.stdout.write(str(int((end - now).total_seconds() // 86400)))
 ' "$end" 2>/dev/null) || days=""
     if [ -z "$days" ] || [ "$days" = "?" ]; then printf '?'; return 1; fi
@@ -228,6 +239,7 @@ certs_covers_name() {
 
     [ -n "$name" ] || return 1
     lname=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+    lname="${lname#[}"; lname="${lname%]}"
     lname="${lname%.}"
 
     sans=$(certs_san_list "$cert") || sans=""
@@ -244,6 +256,7 @@ certs_covers_name() {
         [ -n "$entry" ] || continue
         val="${entry#*:}"
         val=$(printf '%s' "$val" | tr 'A-Z' 'a-z')
+        val="${val#[}"; val="${val%]}"
         val="${val%.}"
         case "$entry" in
             DNS:*|dns:*)
@@ -268,8 +281,21 @@ certs_covers_name() {
                 esac
                 ;;
             IP:*|ip:*)
-                # IP-SAN спасает только клиента, который сам обращается по IP.
+                # IP-SAN: exact match for IPv4, plus canonical IPv6 comparison
+                # (OpenSSL formats IPv6 SANs expanded, e.g. 2001:DB8:0:0:0:0:0:1).
                 if [ "$val" = "$lname" ]; then return 0; fi
+                case "$val" in
+                    *:*)
+                        case "$lname" in
+                            *:*)
+                                if command -v python3 >/dev/null 2>&1 \
+                                   && python3 -c 'import ipaddress,sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) == ipaddress.ip_address(sys.argv[2]) else 1)' "$val" "$lname" 2>/dev/null; then
+                                    return 0
+                                fi
+                                ;;
+                        esac
+                        ;;
+                esac
                 ;;
         esac
     done <<EOF
@@ -536,9 +562,71 @@ EOF
     return 0
 }
 
+_certs_fp() {
+    local cert="${1:-}" out=""
+    [ -r "$cert" ] && certs_have_openssl || { printf ''; return 1; }
+    out=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null </dev/null) || out=""
+    out=$(_certs_first_line "$out")
+    out="${out#*=}"
+    printf '%s' "$out"
+    if [ -n "$out" ]; then return 0; fi
+    return 1
+}
+
+_certs_fp_seen() {
+    local cand_cert="${1:-}" cand_fp="" cand_real="" i=1 n="${#CERT_CANDIDATES[@]}"
+    local ex_cert="" ex_real="" ex_fp=""
+    [ -r "$cand_cert" ] || return 1
+    if _certs_seen "$cand_cert"; then return 0; fi
+    cand_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$cand_cert" 2>/dev/null) || cand_real=""
+    cand_fp=$(_certs_fp "$cand_cert") || cand_fp=""
+    while [ "$i" -le "$n" ]; do
+        ex_cert=$(certs_field "$i" 2) || ex_cert=""
+        if [ -n "$cand_real" ] && [ -n "$ex_cert" ]; then
+            ex_real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ex_cert" 2>/dev/null) || ex_real=""
+            if [ -n "$ex_real" ] && [ "$cand_real" = "$ex_real" ]; then
+                return 0
+            fi
+        fi
+        if [ -n "$cand_fp" ] && [ -r "$ex_cert" ]; then
+            ex_fp=$(_certs_fp "$ex_cert") || ex_fp=""
+            if [ -n "$ex_fp" ] && [ "$cand_fp" = "$ex_fp" ]; then
+                return 0
+            fi
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# Read-only fallback candidate check for neighbour non-LE cert copies
+# (e.g. Kaskad K-3 site/tls/current or goAmnezia Pro site.crt).
+# Strictly accepts ONLY CA-signed, non-self-signed, valid certs with matching
+# key and DNS SAN, deduplicated against /etc/letsencrypt/live/* by path & SHA-256.
+_certs_try_add_fallback() {
+    local cert="${1:-}" key="${2:-}" src_key="${3:-}" hint_dom="${4:-}"
+    local sans="" dom=""
+    [ -r "$cert" ] && [ -r "$key" ] || return 0
+    certs_have_openssl || return 0
+    if _certs_fp_seen "$cert"; then return 0; fi
+    if certs_is_self_signed "$cert"; then return 0; fi
+    if ! certs_validate "$cert" "$key"; then return 0; fi
+    sans=$(certs_san_list "$cert") || sans=""
+    case "$sans" in
+        *DNS:*) : ;;
+        *) return 0 ;;
+    esac
+    dom=$(certs_primary_name "$cert") || dom=""
+    [ -n "$dom" ] || dom="$hint_dom"
+    [ -n "$dom" ] || return 0
+    _certs_add "$dom" "$cert" "$key" "${src_key}|${dom}"
+    return 0
+}
+
 # ── Главный сканер ──────────────────────────────────────────────────────
 certs_discover() {
-    local domain="" mode="" dir="" name="" cert="" key="" ip=""
+    local domain="" sec_domain="" mode="" dir="" name="" cert="" key="" ip=""
+    local k3_tls_dir="" ga_tls_dir="" ga_dom="" gk_dom=""
 
     CERT_CANDIDATES=()
     CERT_SEEN_PATHS=""
@@ -580,6 +668,34 @@ certs_discover() {
         log_dim "$(t certs_lite_no_cert)"
     fi
 
+    # 2b. goAmnezia Pro.
+    ga_dom=$(certs_goamnezia_domain) || ga_dom=""
+    if [ -n "$ga_dom" ]; then
+        cert="${LE_ROOT}/live/${ga_dom}/fullchain.pem"
+        key="${LE_ROOT}/live/${ga_dom}/privkey.pem"
+        if [ -f "$cert" ] && ! _certs_seen "$cert"; then
+            _certs_add "$ga_dom" "$cert" "$key" "certs_src_goamnezia|${ga_dom}"
+        fi
+    fi
+
+    # 2c. goKaskad Pro (2.x & 3.x — primary & secondary_domain).
+    gk_dom=$(certs_gokaskad_domain) || gk_dom=""
+    if [ -n "$gk_dom" ]; then
+        cert="${LE_ROOT}/live/${gk_dom}/fullchain.pem"
+        key="${LE_ROOT}/live/${gk_dom}/privkey.pem"
+        if [ -f "$cert" ] && ! _certs_seen "$cert"; then
+            _certs_add "$gk_dom" "$cert" "$key" "certs_src_gokaskad|${gk_dom}"
+        fi
+    fi
+    sec_domain=$(certs_gokaskad_secondary_domain) || sec_domain=""
+    if [ -n "$sec_domain" ] && [ "$sec_domain" != "$gk_dom" ]; then
+        cert="${LE_ROOT}/live/${sec_domain}/fullchain.pem"
+        key="${LE_ROOT}/live/${sec_domain}/privkey.pem"
+        if [ -f "$cert" ] && ! _certs_seen "$cert"; then
+            _certs_add "$sec_domain" "$cert" "$key" "certs_src_gokaskad|${sec_domain}"
+        fi
+    fi
+
     # 3. Любые прочие линии Let's Encrypt.
     for dir in "${LE_ROOT}"/live/*; do
         [ -d "$dir" ] || continue
@@ -594,6 +710,23 @@ certs_discover() {
         if _certs_seen "$cert"; then continue; fi
         _certs_add "" "$cert" "$key" "certs_src_letsencrypt|${name}"
     done
+
+    # 3b. Read-only fallback copies outside /etc/letsencrypt/live/* (deduplicated
+    #     by realpath & SHA-256 against LE lines above; strictly CA-signed + valid):
+    #     • Kaskad K-3 verified domain cert copy (/etc/kaskad/site/tls/current)
+    #     • goAmnezia Pro site TLS cert (/opt/goamnezia/tls/site.{crt,key})
+    k3_tls_dir="${GODNS_KASKAD_TLS_DIR:-/etc/kaskad/site/tls/current}"
+    if [ -d "$k3_tls_dir" ]; then
+        _certs_try_add_fallback \
+            "${k3_tls_dir}/fullchain.pem" "${k3_tls_dir}/privkey.pem" \
+            "certs_src_gokaskad" "$gk_dom"
+    fi
+    ga_tls_dir="${GODNS_GOAMNEZIA_TLS_DIR:-/opt/goamnezia/tls}"
+    if [ -d "$ga_tls_dir" ]; then
+        _certs_try_add_fallback \
+            "${ga_tls_dir}/site.crt" "${ga_tls_dir}/site.key" \
+            "certs_src_goamnezia" "$ga_dom"
+    fi
 
     # 4. Пути, прописанные в базе 3X-UI.
     _certs_scan_xui || true
@@ -639,13 +772,70 @@ certs_cert_path(){ certs_field "$1" 2; }
 certs_key_path() { certs_field "$1" 3; }
 certs_usable()   { certs_field "$1" 7; }
 
+certs_goamnezia_domain() {
+    local d=""
+    if [ -n "${GOAMNEZIA_CONFIG_PATH:-}" ] && [ -f "$GOAMNEZIA_CONFIG_PATH" ]; then
+        d=$(json_get "$GOAMNEZIA_CONFIG_PATH" domain "") || d=""
+        if [ -z "$d" ] || [ "$d" = "null" ]; then
+            d=$(json_get "$GOAMNEZIA_CONFIG_PATH" site.domain "") || d=""
+        fi
+    fi
+    [ "$d" = "null" ] && d=""
+    printf '%s' "$d"
+    return 0
+}
+
+certs_gokaskad_domain() {
+    local d="" kv_file=""
+    if [ -n "${GOKASKAD_STATE_PATH:-}" ] && [ -f "$GOKASKAD_STATE_PATH" ]; then
+        d=$(json_get "$GOKASKAD_STATE_PATH" site.domain "") || d=""
+        if [ -z "$d" ] || [ "$d" = "null" ]; then
+            d=$(json_get "$GOKASKAD_STATE_PATH" domain "") || d=""
+        fi
+    fi
+    [ "$d" = "null" ] && d=""
+    if [ -z "$d" ]; then
+        for kv_file in "${GOKASKAD_CONFIG_PATH:-}" "${GOKASKAD_V2_CONFIG_PATH:-/etc/kaskad/config}"; do
+            [ -n "$kv_file" ] && [ -r "$kv_file" ] || continue
+            d=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?DOMAIN=["'"'"']?([^"'"'"'#[:space:]]+).*$/\2/p' "$kv_file" 2>/dev/null) || d=""
+            d="${d%%$'\n'*}"
+            [ -n "$d" ] && break
+        done
+    fi
+    [ "$d" = "null" ] && d=""
+    printf '%s' "$d"
+    return 0
+}
+
+certs_gokaskad_secondary_domain() {
+    local d=""
+    if [ -n "${GOKASKAD_STATE_PATH:-}" ] && [ -f "$GOKASKAD_STATE_PATH" ]; then
+        d=$(json_get "$GOKASKAD_STATE_PATH" site.secondary_domain "") || d=""
+    fi
+    [ "$d" = "null" ] && d=""
+    printf '%s' "$d"
+    return 0
+}
+
 # ── Отрисовка метки источника ───────────────────────────────────────────
 _certs_render_label() {
-    local raw="${1:-}" key="" arg=""
+    local raw="${1:-}" key="" arg="" probe=""
     [ -n "$raw" ] || { printf ''; return 0; }
     case "$raw" in
-        *"|"*) key="${raw%%|*}"; arg="${raw#*|}"; printf '%s' "$(tf "$key" "$arg")" ;;
-        *)     printf '%s' "$(t "$raw")" ;;
+        *"|"*)
+            key="${raw%%|*}"; arg="${raw#*|}"
+            probe=$(t "$key") || probe="$key"
+            if [ "$probe" = "$key" ]; then
+                case "$key" in
+                    certs_src_goamnezia) printf 'goAmnezia Pro (%s)' "$arg"; return 0 ;;
+                    certs_src_gokaskad)  printf 'goKaskad Pro (%s)' "$arg"; return 0 ;;
+                esac
+            fi
+            printf '%s' "$(tf "$key" "$arg")"
+            ;;
+        *)
+            printf '%s' "$(t "$raw")"
+            ;;
     esac
     return 0
 }
@@ -723,6 +913,10 @@ certs_select() {
     if [ "$usable" != "yes" ]; then
         if ! confirm "$(t certs_pick_unusable_confirm)" n; then return 1; fi
     fi
+    if declare -F config_set >/dev/null 2>&1; then
+        config_set cert_mode "domain" >/dev/null 2>&1 || true
+        config_set cert_host "" >/dev/null 2>&1 || true
+    fi
     printf '%s' "$choice"
     return 0
 }
@@ -738,9 +932,39 @@ certs_select() {
 # делается один раз и переживает все обновления. Ключ никуда НЕ копируется:
 # вторая копия приватного ключа расходится с оригиналом и удваивает ущерб
 # при компрометации.
+_certs_ensure_ipcert_lib() {
+    local lib_dir=""
+    if declare -F ipcert_grant_dnsdist_access >/dev/null 2>&1; then
+        return 0
+    fi
+    lib_dir="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}"
+    if [ -n "$lib_dir" ] && [ -r "${lib_dir}/ipcert.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${lib_dir}/ipcert.sh" || return 1
+        return 0
+    fi
+    return 1
+}
+
 certs_grant_read_access() {
     local domain="${1:-}" svcuser="${2:-}"
     local le="${LE_ROOT}" live="" arch="" runuser_bin=""
+    local cmode="" cpath="" ip_tls_prefix="${GODNS_ETC:-/etc/godns}/tls/ip/"
+    local _grant_quiet="no"
+
+    if declare -F config_get >/dev/null 2>&1; then
+        cmode=$(config_get cert_mode "") || cmode=""
+        cpath=$(config_get cert_path "") || cpath=""
+    fi
+
+    if [ "$cmode" = "ip" ] || { [ -z "$domain" ] && [ "${cpath#"$ip_tls_prefix"}" != "$cpath" ]; }; then
+        [ -n "$svcuser" ] || { log_error "$(t certs_grant_no_user_arg)"; return 1; }
+        if _certs_ensure_ipcert_lib; then
+            ipcert_grant_dnsdist_access "$svcuser"
+            return $?
+        fi
+        return 1
+    fi
 
     [ -n "$domain" ]  || { log_error "$(t certs_grant_no_domain)"; return 1; }
     [ -n "$svcuser" ] || { log_error "$(t certs_grant_no_user_arg)"; return 1; }
@@ -750,7 +974,6 @@ certs_grant_read_access() {
     # что читается как сбой первой попытки. Повторный вызов для уже
     # ДОКАЗАННОЙ пары домен+пользователь выполняем — права могли смениться
     # снаружи, — но молча: сообщения только при провале.
-    local _grant_quiet="no"
     if [ "${GODNS_GRANT_PROVED:-}" = "${domain}|${svcuser}" ]; then
         _grant_quiet="yes"
     fi
@@ -762,12 +985,9 @@ certs_grant_read_access() {
 
     live="${le}/live/${domain}"
     arch="${le}/archive/${domain}"
-    if [ ! -d "$live" ]; then
-        # Линии certbot нет — сертификат живёт вне /etc/letsencrypt (пути
-        # из панели 3X-UI, acme.sh в /root/cert). Групповой трюк с
-        # каталогами certbot к нему неприменим; выдаём право на САМИ файлы.
-        # Раньше здесь стоял безусловный отказ, и любой не-letsencrypt
-        # сертификат было невозможно развернуть вовсе.
+    if [ ! -d "$live" ] || { [ -n "$cpath" ] && [ "${cpath#"${le}/live/"}" = "$cpath" ]; }; then
+        # Линии certbot нет (или выбран не-LE путь: K-3 site/tls/current,
+        # goAmnezia site.crt, 3X-UI, acme.sh) — выдаём/доказываем право на сами файлы.
         _certs_grant_files_access "$svcuser"
         return $?
     fi
@@ -903,13 +1123,22 @@ _certs_grant_files_access() {
             ;;
     esac
 
-    chgrp ssl-cert "$cert" "$key" 2>/dev/null || true
-    chmod 0640 "$cert" "$key" 2>/dev/null || true
-
     runuser_bin=$(command -v runuser 2>/dev/null) || runuser_bin=""
     if [ -z "$runuser_bin" ] && [ -x /usr/sbin/runuser ]; then
         runuser_bin=/usr/sbin/runuser
     fi
+    # If target service user already has read access (e.g. K-3 / goAmnezia cert
+    # already readable via ssl-cert), avoid mutating neighbour file metadata.
+    if [ -n "$runuser_bin" ] \
+       && "$runuser_bin" -u "$svcuser" -g ssl-cert -- test -r "$key" 2>/dev/null \
+       && "$runuser_bin" -u "$svcuser" -g ssl-cert -- test -r "$cert" 2>/dev/null; then
+        log_success "$(tf certs_grant_proved "$svcuser")"
+        return 0
+    fi
+
+    chgrp ssl-cert "$cert" "$key" 2>/dev/null || true
+    chmod 0640 "$cert" "$key" 2>/dev/null || true
+
     if [ -z "$runuser_bin" ]; then
         log_warning "$(t certs_grant_unproven)"
         return 2
@@ -932,17 +1161,50 @@ _certs_grant_files_access() {
 # только certbot и только для СВОИХ линий — реакция не сработала бы никогда,
 # и после первого же перевыпуска dnsdist продолжал бы отдавать старый
 # (в итоге истёкший) сертификат.
+_certs_remove_watch_path_unit() {
+    local unit="$CERT_WATCH_UNIT"
+    local pfile="${SYSTEMD_UNIT_DIR}/${unit}.path"
+    local sfile="${SYSTEMD_UNIT_DIR}/${unit}.service"
+    if [ -e "$pfile" ] || [ -e "$sfile" ]; then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl disable --now "${unit}.path" >/dev/null 2>&1 || true
+            systemctl stop "${unit}.service" >/dev/null 2>&1 || true
+        fi
+        rm -f "$pfile" "$sfile" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+    fi
+    return 0
+}
+
 certs_setup_renewal_reaction() {
-    local domain="${1:-}" cert="${2:-}"
-    if [ -z "$cert" ] && declare -F config_get >/dev/null 2>&1; then
-        cert=$(config_get cert_path "") || cert=""
+    local domain="${1:-}" cert="${2:-}" cmode="" ip_tls_prefix="${GODNS_ETC:-/etc/godns}/tls/ip/"
+    if declare -F config_get >/dev/null 2>&1; then
+        [ -n "$cert" ] || cert=$(config_get cert_path "") || cert=""
+        cmode=$(config_get cert_mode "") || cmode=""
+    fi
+    if [ "$cmode" = "ip" ] || [ "${cert#"$ip_tls_prefix"}" != "$cert" ]; then
+        _certs_remove_watch_path_unit || true
+        if [ -e "$LE_HOOK_FILE" ]; then
+            rm -f "$LE_HOOK_FILE" 2>/dev/null || true
+        fi
+        if _certs_ensure_ipcert_lib; then
+            ipcert_install_timer
+            return $?
+        fi
+        return 1
     fi
     case "$cert" in
-        ''|"${LE_ROOT}/"*)
+        ''|"${LE_ROOT}/live/"*)
+            _certs_remove_watch_path_unit || true
             certs_install_renewal_hook "$domain"
             return $?
             ;;
     esac
+    if [ -e "$LE_HOOK_FILE" ]; then
+        rm -f "$LE_HOOK_FILE" 2>/dev/null || true
+    fi
     certs_watch_path_unit "$cert"
 }
 
@@ -1008,12 +1270,28 @@ HOOK
 }
 
 certs_remove_renewal_hook() {
+    local hf=""
     if [ -e "$LE_HOOK_FILE" ]; then
         if ! rm -f "$LE_HOOK_FILE" 2>/dev/null; then
             log_error "$(tf certs_hook_fail "$LE_HOOK_FILE")"
             return 1
         fi
         log_success "$(tf certs_hook_removed "$LE_HOOK_FILE")"
+    fi
+    for hf in "${LE_PRE_HOOK_FILE:-}" "${LE_POST_HOOK_FILE:-}" "${GODNS_ACME_UFW_STATE:-}"; do
+        if [ -n "$hf" ] && [ -e "$hf" ]; then
+            rm -f "$hf" 2>/dev/null || true
+        fi
+    done
+    if [ -n "${GODNS_NGINX_ACME_CONF:-}" ] && [ -e "$GODNS_NGINX_ACME_CONF" ]; then
+        rm -f "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
+        if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx >/dev/null 2>&1 || true
+        fi
+    fi
+    _certs_remove_watch_path_unit || true
+    if declare -F ipcert_remove_timer >/dev/null 2>&1; then
+        ipcert_remove_timer || true
     fi
     return 0
 }
@@ -1032,6 +1310,7 @@ certs_watch_path_unit() {
     local cert="${1:-}" unit="$CERT_WATCH_UNIT"
     local pfile="${SYSTEMD_UNIT_DIR}/${unit}.path"
     local sfile="${SYSTEMD_UNIT_DIR}/${unit}.service"
+    local cert_dir="" sym_parent=""
 
     [ -n "$cert" ] || { log_error "$(t certs_watch_no_path)"; return 1; }
 
@@ -1041,6 +1320,10 @@ certs_watch_path_unit() {
     fi
 
     mkdir -p "$SYSTEMD_UNIT_DIR" 2>/dev/null || true
+    cert_dir="$(dirname "$cert")"
+    if [ -L "$cert_dir" ]; then
+        sym_parent="$(dirname "$cert_dir")"
+    fi
 
     if ! {
         printf '%s\n' '[Unit]'
@@ -1061,6 +1344,10 @@ certs_watch_path_unit() {
         printf '%s\n' '[Path]'
         printf 'PathChanged=%s\n'  "$cert"
         printf 'PathModified=%s\n' "$cert"
+        if [ -n "$sym_parent" ]; then
+            printf 'PathChanged=%s\n' "$cert_dir"
+            printf 'PathChanged=%s\n' "$sym_parent"
+        fi
         printf 'Unit=%s.service\n' "$unit"
         printf '%s\n' ''
         printf '%s\n' '[Install]'

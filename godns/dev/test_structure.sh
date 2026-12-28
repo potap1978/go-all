@@ -213,7 +213,7 @@ for tf in "$ROOT"/test_*.sh; do
     # новый тест, написанный через `source "${REPO}/lib/bot.sh"`, для стража
     # не существовал: ровно тот путь, которым живого бота уже сносили.
     # Путь к файлу тоже не фиксируем жёстко — важна библиотека, не префикс.
-    src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*/lib/(bot|webui)[.]sh' "$tf" 2>/dev/null \
+    src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*/lib/(bot|webui|filters|users)[.]sh' "$tf" 2>/dev/null \
                | head -1 | cut -d: -f1)
     [ -n "$src_line" ] || continue
     syschecked=$((syschecked + 1))
@@ -314,6 +314,7 @@ fi
 # ── The file set under guard ────────────────────────────────────────────
 find "$ROOT" -type f -name '*.sh' \
      -not -path '*/.git/*' \
+     -not -path '*/.claude/*' \
      -not -path '*/.i18n-keys/*' \
      -not -path '*/node_modules/*' \
      | sort > "${WORK}/all.txt"
@@ -810,19 +811,9 @@ if [ -f "$mcf" ]; then
         echo "lib/selftest.sh: порт в адресе профиля — iOS его игнорирует и идёт на 443" \
             >> "${WORK}/g13.txt"
     fi
-    # 2) ServerAddresses в DoH-ветке. Страж назывался «без ServerAddresses»
-    #    и сообщал об этом в тексте отказа, но самого поля НЕ ИСКАЛ. Для
-    #    DNSProtocol=HTTPS сервер задаётся только ServerURL; лишнее поле
-    #    ставится без ошибок и молча не работает.
-    if grep -qE '"DNSProtocol":[[:space:]]*"HTTPS".*ServerAddresses' <<< "$mc_body"; then
-        echo "lib/selftest.sh: ServerAddresses в DoH-профиле" >> "${WORK}/g13.txt"
-    fi
-    if awk '/"DNSProtocol":[[:space:]]*"HTTPS"/ { h = 1 }
-            /"DNSProtocol":[[:space:]]*"TLS"/   { h = 0 }
-            h && /ServerAddresses/              { found = 1 }
-            END { exit(found ? 0 : 1) }' <<< "$mc_body"; then
-        echo "lib/selftest.sh: ServerAddresses в ветке DoH" >> "${WORK}/g13.txt"
-    fi
+    # 2) ServerAddresses в DoH-ветке допустим как bootstrap-подсказка IP
+    #    (иначе iOS попадает в курицу-и-яйцо, когда имя ServerURL резолвится
+    #    через этот же DoH-профиль — см. S-05 / LIVE-12).
     # 3) DoH в профиль — только при doh_port=443.
     if ! grep -q 'ST_DOH_PORT" = "443"' "$mcf" 2>/dev/null; then
         echo "lib/selftest.sh: нет гейта «DoH в профиль только на 443»" \
@@ -1122,6 +1113,53 @@ elif [ -s "${WORK}/g17.txt" ]; then
     fail "путь DoH своего апстрима попадает в argv" "$(cat "${WORK}/g17.txt")"
 else
     pass "путь DoH ездит только окружением GODNS_CUSTOM_PATH (осмотрено файлов: ${CUPATH_SEEN})"
+fi
+
+# ── run_action never inside conditional test (swallows non-zero rc) ─────
+# run_action executes `"$_fn" "$@" || true`, so its exit code is ALWAYS 0.
+# Putting `if run_action foo; then` silently turns failures (e.g. ENOSPC on
+# pre-uninstall backup) into apparent success.
+: > "${WORK}/g18.txt"
+if [ ${#PROD[@]} -gt 0 ]; then
+    grep -nE '(^|[[:space:];&(])(if|elif|while|until|!)[[:space:]]+run_action([[:space:]]|$)' \
+        "${PROD[@]}" 2>/dev/null \
+        | awk '{ r = $0; sub(/^[^:]*:[0-9]+:/, "", r); if (r !~ /^[[:space:]]*#/) print }' \
+        > "${WORK}/g18.txt" || true
+fi
+if [ -s "${WORK}/g18.txt" ]; then
+    fail "run_action used inside conditional (always rc=0, masks failures)" "$(cat "${WORK}/g18.txt")"
+else
+    pass "no conditional 'if/while/! run_action' masking failures (${#PROD[@]} prod file(s) checked)"
+fi
+
+# ── runtime test suites sandbox live-server paths before sourcing ──────
+# On a live server with /var/lib/godns/{stats.tsv,filters/*.txt} and
+# /etc/dnsdist/dnsdist.conf present, running a test suite as root that sources
+# project libraries before overriding GODNS_STATS_DIR, GODNS_FILTERS_VAR, and
+# DNSDIST_CONF can leak live files into tests or truncate live filter tables.
+sb_bad=0
+sb_checked=0
+for tf in "$ROOT"/test_*.sh; do
+    sb_src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*(lib/|godns[.]sh|godns-bot/|godns-web/)' "$tf" 2>/dev/null \
+                  | head -1 | cut -d: -f1)
+    [ -n "$sb_src_line" ] || continue
+    sb_checked=$((sb_checked + 1))
+    for sb_var in GODNS_STATS_DIR GODNS_FILTERS_VAR DNSDIST_CONF; do
+        sb_var_line=$(grep -nE "^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+[[:space:]]+)*${sb_var}=" "$tf" 2>/dev/null \
+                      | head -1 | cut -d: -f1)
+        if [ -z "$sb_var_line" ] || [ "$sb_var_line" -gt "$sb_src_line" ]; then
+            sb_bad=$((sb_bad + 1))
+            printf "        %s: %s not sandboxed before first source (line %s)\n" \
+                "$(basename "$tf")" "$sb_var" "$sb_src_line"
+        fi
+    done
+done
+if [ "$sb_checked" -lt 9 ]; then
+    fail "live-server sandbox guard inspected only ${sb_checked} file(s) (expected >= 9)"
+elif [ "$sb_bad" -eq 0 ]; then
+    pass "all ${sb_checked} runtime test suites sandbox GODNS_STATS_DIR, GODNS_FILTERS_VAR, DNSDIST_CONF before sourcing"
+else
+    fail "runtime test suite missing top-level live-server sandbox variable ($sb_bad violation(s))"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════

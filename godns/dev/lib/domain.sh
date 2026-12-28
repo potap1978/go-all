@@ -24,7 +24,7 @@
 # Своего сервера WHOIS у зоны мы не знаем и знать не можем: список TLD
 # меняется. Спрашиваем IANA, она отвечает адресом сервера зоны.
 
-DOMAIN_CACHE="${DOMAIN_CACHE:-/var/lib/godns/domain-expiry.tsv}"
+DOMAIN_CACHE="${DOMAIN_CACHE:-${GODNS_STATS_DIR:-/var/lib/godns}/domain-expiry.tsv}"
 DOMAIN_CACHE_TTL="${DOMAIN_CACHE_TTL:-604800}"   # 7 суток на удачный ответ
 DOMAIN_RETRY_TTL="${DOMAIN_RETRY_TTL:-21600}"    # 6 часов на неудачу
 
@@ -73,35 +73,61 @@ if not m:
     print("fail"); raise SystemExit
 server = m.group(1)
 
-# 2. Сам домен.
-try:
-    body = ask(server, domain)
-except Exception:
-    print("fail"); raise SystemExit
-
-# Тонкий WHOIS (verisign у .com/.net) отдаёт только адрес регистратора,
-# а дату держит уже он. Идём по ссылке один раз.
-m = re.search(r"^\s*Registrar WHOIS Server:\s*(\S+)", body, re.M | re.I)
-if m and m.group(1).lower() not in (server.lower(), ""):
-    try:
-        deep = ask(m.group(1), domain)
-        if len(deep) > 40:
-            body = deep + "\n" + body
-    except Exception:
-        pass
-
-# 3. Дата. Формулировка у каждого регистратора своя.
+# 2. Сам домен (с подъёмом к родительскому домену для поддоменов dns.example.com).
 FIELDS = (
     r"Registry Expiry Date", r"Registrar Registration Expiration Date",
     r"Expiry Date", r"Expiration Date", r"Expiration Time",
     r"expires", r"expire", r"paid-till", r"renewal date", r"valid until",
 )
-raw = None
-for f in FIELDS:
-    m = re.search(r"^\s*" + f + r"\s*:\s*(.+?)\s*$", body, re.M | re.I)
-    if m:
-        raw = m.group(1)
+CC_SLDS = {"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "spb", "msk", "pp"}
+
+def extract_expiry(text):
+    for f in FIELDS:
+        m = re.search(r"^\s*" + f + r"\s*:\s*(.+?)\s*$", text, re.M | re.I)
+        if m:
+            return m.group(1)
+    return None
+
+labels = [p for p in domain.split(".") if p]
+candidates = []
+for i in range(len(labels) - 1):
+    cand_labels = labels[i:]
+    if len(cand_labels) < 2:
         break
+    if len(cand_labels) == 2 and len(cand_labels[1]) == 2 and cand_labels[0] in CC_SLDS and i > 0:
+        break
+    candidates.append(".".join(cand_labels))
+    if len(candidates) >= 4:
+        break
+if not candidates:
+    candidates = [domain]
+
+raw = None
+any_reply = False
+for cand in candidates:
+    try:
+        body = ask(server, cand)
+    except Exception:
+        if not any_reply:
+            print("fail"); raise SystemExit
+        break
+    any_reply = True
+
+    # Тонкий WHOIS (verisign у .com/.net) отдаёт только адрес регистратора,
+    # а дату держит уже он. Идём по ссылке один раз.
+    m = re.search(r"^\s*Registrar WHOIS Server:\s*(\S+)", body, re.M | re.I)
+    if m and m.group(1).lower() not in (server.lower(), ""):
+        try:
+            deep = ask(m.group(1), cand)
+            if len(deep) > 40:
+                body = deep + "\n" + body
+        except Exception:
+            pass
+
+    raw = extract_expiry(body)
+    if raw:
+        break
+
 if not raw:
     print("unknown"); raise SystemExit
 
@@ -140,7 +166,9 @@ _domain_cache_put() {
     # в файле нет: отсутствие даты записывается прочерком.
     [ -n "$dt" ] || dt="-"
     tmp="${DOMAIN_CACHE}.$$"
-    { grep -v -- "^${domain}	" "$DOMAIN_CACHE" 2>/dev/null || true
+    { if [ -r "$DOMAIN_CACHE" ]; then
+          awk -F'\t' -v d="$domain" '$1 != d' "$DOMAIN_CACHE" 2>/dev/null || true
+      fi
       printf '%s\t%s\t%s\t%s\n' "$domain" "$dt" "$(date +%s)" "$st"
     } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
     # ГРАБЛИ проекта: запись при нехватке места завершается успешно и
@@ -158,11 +186,14 @@ domain_expiry_cached() {
     local domain="$1" line="" dt="" ts="" st="" age="" ttl=""
     [ -n "$domain" ] || { printf 'fail\t'; return 1; }
 
-    line=$(grep -m1 -- "^${domain}	" "$DOMAIN_CACHE" 2>/dev/null) || line=""
+    if [ -r "$DOMAIN_CACHE" ]; then
+        line=$(awk -F'\t' -v d="$domain" '$1 == d { print; exit }' "$DOMAIN_CACHE" 2>/dev/null) || line=""
+    fi
     if [ -n "$line" ]; then
         IFS=$'\t' read -r _ dt ts st <<<"$line"
         [ "$dt" = "-" ] && dt=""
     fi
+    case "${ts:-}" in ''|*[!0-9]*) ts="" ;; esac
 
     if [ "${st:-}" = "ok" ]; then ttl="$DOMAIN_CACHE_TTL"; else ttl="$DOMAIN_RETRY_TTL"; fi
     age=$(( $(date +%s) - ${ts:-0} ))

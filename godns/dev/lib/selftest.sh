@@ -22,11 +22,16 @@
 #          lib/i18n.sh  (t / tf).
 
 # ── Контекст ────────────────────────────────────────────────────────────
-ST_DOMAIN=""            # имя, на которое выписан сертификат
+ST_DOMAIN=""            # имя или IP, на который выписан сертификат
+ST_CERT_MODE=""         # "" / "domain" | "ip"
+ST_HOST_IS_IP="no"      # yes when ST_DOMAIN is an IPv4/IPv6 literal
 ST_DOH_PORT=""
 ST_DOT_PORT=""
 ST_DOH_PATH=""          # секретный путь БЕЗ ведущего слэша
 ST_PUBIP=""
+ST_BIND_IP=""
+ST_EFF_IP6=""
+ST_DNS_MISMATCH=""
 ST_CONNECT_HOST=""      # куда реально коннектиться (имя или IP)
 ST_RESOLVE_ARGS=()      # --resolve для curl, если имя локально не резолвится
 ST_DNSDIST_CONF="${ST_DNSDIST_CONF:-/etc/dnsdist/dnsdist.conf}"
@@ -105,6 +110,84 @@ st_listen_lines() {
     '
 }
 
+# Filter ss LISTEN lines for <port> to sockets belonging to our dnsdist / configured bind IP(s)
+# so co-located neighbour sockets (e.g. xray on IP1:443 while goDNS serves IP2:443) neither
+# pollute notes nor cause false PASS when dnsdist failed to bind IP2.
+st_listen_lines_ours() {
+    local _port="$1" raw="" mainpid="" bip="" eff6=""
+    raw=$(st_listen_lines "$_port") || raw=""
+    [ -n "$raw" ] || return 0
+    if st_have systemctl; then
+        mainpid=$(systemctl show -p MainPID --value "${GODNS_SERVICE:-dnsdist}" 2>/dev/null) || mainpid=""
+        mainpid="${mainpid//[[:space:]]/}"
+        case "$mainpid" in ''|0|*[!0-9]*) mainpid="" ;; esac
+    fi
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        bip=$(godns_bind_ip) || bip=""
+    fi
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        eff6=$(godns_effective_bind_ip6 "$ST_DOH_PORT" "$ST_DOT_PORT") || eff6=""
+    fi
+    python3 - "$bip" "$eff6" "$mainpid" "$raw" <<'PY' 2>/dev/null || printf '%s\n' "$raw"
+import ipaddress, sys
+bip, eff6, mainpid, raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+
+for line in raw.splitlines():
+    s = line.strip()
+    if not s:
+        continue
+    parts = s.split()
+    if len(parts) < 4:
+        continue
+    local_col = parts[3]
+    addr_part = local_col.rpartition(":")[0]
+    if "users:" in s:
+        pid_ok = bool(mainpid and (f"pid={mainpid}," in s or f"pid={mainpid})" in s))
+        name_ok = '"dnsdist"' in s
+        if not (pid_ok or name_ok):
+            continue
+    clean = addr_part.strip("[]").split("%", 1)[0]
+    if clean in ("*", "0.0.0.0"):
+        if bip == "none":
+            continue
+        if bip and "users:" not in s:
+            continue
+        print(line)
+        continue
+    if clean in ("::", ""):
+        if bip and bip != "none" and not eff6 and "users:" not in s:
+            continue
+        print(line)
+        continue
+    try:
+        ip_o = ipaddress.ip_address(clean)
+        if isinstance(ip_o, ipaddress.IPv6Address) and ip_o.ipv4_mapped is not None:
+            ip_o = ip_o.ipv4_mapped
+    except ValueError:
+        print(line)
+        continue
+    if ip_o.is_loopback:
+        print(line)
+        continue
+    if ip_o.version == 4:
+        if bip == "none":
+            continue
+        if bip and str(ip_o) != bip:
+            continue
+        print(line)
+    else:
+        if eff6 and eff6 != "::":
+            try:
+                if ip_o != ipaddress.IPv6Address(eff6):
+                    continue
+            except ValueError:
+                pass
+        elif not eff6 and bip and bip != "none":
+            continue
+        print(line)
+PY
+    return 0
+}
 # Локальный адрес из строки ss — всё до последнего двоеточия.
 st_addr_of_line() {
     local _l="$1" _f=""
@@ -222,7 +305,46 @@ selftest_dot_on() {
     [ "$v" = "yes" ]
 }
 
+_st_is_ip() {
+    local v="${1:-}"
+    v="${v#[}"; v="${v%]}"
+    [ -n "$v" ] || return 1
+    case "$v" in
+        *:*)
+            if declare -F valid_ip6 >/dev/null 2>&1; then
+                valid_ip6 "$v"
+                return $?
+            fi
+            return 0
+            ;;
+        *)
+            if declare -F valid_ip4 >/dev/null 2>&1; then
+                valid_ip4 "$v"
+                return $?
+            fi
+            case "$v" in
+                *[!0-9.]*) return 1 ;;
+                *.*.*.*)   return 0 ;;
+                *)         return 1 ;;
+            esac
+            ;;
+    esac
+}
+
+_st_host_url() {
+    local v="${1:-}"
+    v="${v#[}"; v="${v%]}"
+    case "$v" in
+        *:*) printf '[%s]' "$v" ;;
+        *)   printf '%s' "$v" ;;
+    esac
+}
+
 selftest_load_ctx() {
+    local ip_meta=""
+    ST_CERT_MODE="${GODNS_CERT_MODE:-}"
+    [ -n "$ST_CERT_MODE" ] || ST_CERT_MODE=$(config_get cert_mode "") || ST_CERT_MODE=""
+
     ST_DOMAIN="${GODNS_DOMAIN:-}"
     [ -n "$ST_DOMAIN" ] || ST_DOMAIN=$(config_get domain "") || ST_DOMAIN=""
     [ -n "$ST_DOMAIN" ] || ST_DOMAIN=$(config_get doh_domain "") || ST_DOMAIN=""
@@ -237,12 +359,48 @@ selftest_load_ctx() {
     [ -n "$ST_DOH_PATH" ] || ST_DOH_PATH=$(config_get secret_path "") || ST_DOH_PATH=""
     ST_DOH_PATH="${ST_DOH_PATH#/}"
 
-    ST_PUBIP=$(get_server_ip) || ST_PUBIP=""
+    if declare -F godns_public_ip >/dev/null 2>&1; then
+        ST_PUBIP=$(godns_public_ip) || ST_PUBIP=""
+    else
+        ST_PUBIP=$(godns_effective_server_ip) || ST_PUBIP=""
+    fi
+
+    if [ "$ST_CERT_MODE" = "ip" ] || [ -z "$ST_DOMAIN" ]; then
+        if [ -z "$ST_DOMAIN" ] || [ "$ST_CERT_MODE" = "ip" ]; then
+            [ -n "$ST_DOMAIN" ] || ST_DOMAIN=$(config_get cert_host "") || ST_DOMAIN=""
+            if [ -z "$ST_DOMAIN" ]; then
+                ip_meta="${GODNS_ETC:-/etc/godns}/tls/ip/meta.json"
+                if [ -r "$ip_meta" ] && declare -F json_get >/dev/null 2>&1; then
+                    ST_DOMAIN=$(json_get "$ip_meta" ip "") || ST_DOMAIN=""
+                fi
+            fi
+            if [ -z "$ST_DOMAIN" ] && [ "$ST_CERT_MODE" = "ip" ]; then
+                ST_DOMAIN="$ST_PUBIP"
+            fi
+        fi
+    fi
+    ST_DOMAIN="${ST_DOMAIN#[}"; ST_DOMAIN="${ST_DOMAIN%]}"
+    if _st_is_ip "$ST_DOMAIN"; then
+        ST_HOST_IS_IP="yes"
+    else
+        ST_HOST_IS_IP="no"
+    fi
+
+    ST_BIND_IP=""
+    ST_EFF_IP6=""
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        ST_BIND_IP=$(godns_bind_ip) || ST_BIND_IP=""
+    fi
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        ST_EFF_IP6=$(godns_effective_bind_ip6 "$ST_DOH_PORT" "$ST_DOT_PORT") || ST_EFF_IP6=""
+    fi
     return 0
 }
 
 selftest_prepare() {
+    local ip="" pin_target="" pin_lit="" res_check=""
     selftest_load_ctx
+    ST_DNS_MISMATCH=""
 
     if [ -z "$ST_DOMAIN" ]; then
         log_error "$(t test_no_domain)"
@@ -266,20 +424,78 @@ selftest_prepare() {
         return 1
     fi
 
-    # Куда коннектиться. Мы только что переставили резолвер на этой машине,
-    # поэтому имя может локально не резолвиться — тогда идём на публичный IP
-    # и ГОВОРИМ об этом: end-to-end через публичный DNS в этом случае
-    # НЕ проверен.
-    local ip=""
-    ip=$(st_resolve_host "$ST_DOMAIN") || ip=""
-    ST_RESOLVE_ARGS=()
-    if [ -n "$ip" ]; then
+    if [ "$ST_HOST_IS_IP" = "yes" ]; then
         ST_CONNECT_HOST="$ST_DOMAIN"
-    elif [ -n "$ST_PUBIP" ]; then
-        ST_CONNECT_HOST="$ST_PUBIP"
-        ST_RESOLVE_ARGS=(--resolve "${ST_DOMAIN}:${ST_DOH_PORT}:${ST_PUBIP}"
-                         --resolve "${ST_DOMAIN}:${ST_DOT_PORT}:${ST_PUBIP}")
-        log_warning "$(tf test_name_pinned "$ST_DOMAIN" "$ST_PUBIP")"
+        ST_RESOLVE_ARGS=()
+        return 0
+    fi
+
+    # Check ST_DOMAIN A/AAAA resolution against configured bind_ip / bind_ip6 so
+    # selftest never accidentally probes a co-located neighbour on IP1/[IP6] when
+    # ST_DOMAIN resolves to an unbound IP or fails to resolve locally.
+    ip=$(st_resolve_host "$ST_DOMAIN") || ip=""
+    if [ -n "$ST_BIND_IP" ] && [ "$ST_BIND_IP" != "none" ]; then
+        pin_target="$ST_BIND_IP"
+    elif [ "$ST_BIND_IP" = "none" ] && [ -n "$ST_EFF_IP6" ] && [ "$ST_EFF_IP6" != "::" ]; then
+        pin_target="$ST_EFF_IP6"
+    else
+        pin_target="$ST_PUBIP"
+    fi
+
+    if [ -n "$ip" ] && { [ -n "$ST_BIND_IP" ] || [ -n "$ST_EFF_IP6" ]; }; then
+        res_check=$(python3 - "$ST_DOMAIN" "$ST_BIND_IP" "$ST_EFF_IP6" "$ST_PUBIP" <<'PY' 2>/dev/null || true
+import ipaddress, socket, sys
+dom, bip, eff6, pub = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+v4s, v6s = set(), set()
+try:
+    for fam, _t, _p, _c, sa in socket.getaddrinfo(dom, None, 0, socket.SOCK_STREAM):
+        ip_o = ipaddress.ip_address(sa[0].split("%", 1)[0])
+        if isinstance(ip_o, ipaddress.IPv6Address) and ip_o.ipv4_mapped is not None:
+            ip_o = ip_o.ipv4_mapped
+        (v4s if ip_o.version == 4 else v6s).add(str(ip_o))
+except Exception:
+    pass
+bad = []
+if bip == "none":
+    for a in sorted(v4s):
+        bad.append(a)
+elif bip:
+    allowed4 = {bip}
+    if pub and ":" not in pub:
+        allowed4.add(pub)
+    for a in sorted(v4s):
+        if a not in allowed4:
+            bad.append(a)
+if not eff6 and bip and bip != "none":
+    for a6 in sorted(v6s):
+        bad.append(a6)
+elif eff6 and eff6 != "::":
+    try:
+        want6 = str(ipaddress.IPv6Address(eff6))
+        for a6 in sorted(v6s):
+            if a6 != want6:
+                bad.append(a6)
+    except ValueError:
+        pass
+if bad:
+    sys.stdout.write(",".join(bad))
+PY
+        ) || res_check=""
+        ST_DNS_MISMATCH="$res_check"
+    fi
+
+    ST_RESOLVE_ARGS=()
+    if [ -n "$ip" ] && [ -z "$ST_DNS_MISMATCH" ]; then
+        ST_CONNECT_HOST="$ST_DOMAIN"
+    elif [ -n "$pin_target" ]; then
+        ST_CONNECT_HOST="$pin_target"
+        case "$pin_target" in
+            *:*:*) pin_lit="[${pin_target}]" ;;
+            *)     pin_lit="$pin_target" ;;
+        esac
+        ST_RESOLVE_ARGS=(--resolve "${ST_DOMAIN}:${ST_DOH_PORT}:${pin_lit}"
+                         --resolve "${ST_DOMAIN}:${ST_DOT_PORT}:${pin_lit}")
+        log_warning "$(tf test_name_pinned "$ST_DOMAIN" "$pin_target")"
     else
         ST_CONNECT_HOST="$ST_DOMAIN"
     fi
@@ -399,7 +615,7 @@ st_chk_listen_generic() {
     if [ -z "$port" ]; then
         st_skip "$(t test_reason_no_port)"; return $?
     fi
-    lines=$(st_listen_lines "$port") || lines=""
+    lines=$(st_listen_lines_ours "$port") || lines=""
     if [ -z "$lines" ]; then
         st_note "$(tf test_listen_none "$what" "$port")"
         return 1
@@ -462,7 +678,7 @@ st_chk_not_loopback() {
 
     for port in "$ST_DOH_PORT" "$(selftest_dot_on && printf %s "$ST_DOT_PORT")"; do
         [ -n "$port" ] || continue
-        lines=$(st_listen_lines "$port") || lines=""
+        lines=$(st_listen_lines_ours "$port") || lines=""
         [ -n "$lines" ] || continue
         anyport=1
         public=0
@@ -511,28 +727,107 @@ st_chk_resolved_stub() {
     return 3
 }
 
+# True (rc 0) if `ufw status` output ($1) allows inbound TCP <port> ($2) for
+# configured bind_ip ($3) and effective bind_ip6 ($4), rejecting UDP-only rules,
+# ALLOW OUT rules, and IP-scoped rules belonging solely to a different neighbour IP.
+_st_ufw_allows_port() {
+    local ufw_out="$1" port="$2" bip="${3:-}" eff6="${4:-}"
+    python3 - "$port" "$bip" "$eff6" "$ufw_out" <<'PY' >/dev/null 2>&1
+import ipaddress, re, sys
+want_port = int(sys.argv[1])
+bip = (sys.argv[2] or "").strip()
+eff6 = (sys.argv[3] or "").strip()
+raw = sys.argv[4]
+
+need_v4 = bip != "none"
+need_v6 = bool(eff6 and eff6 != "none")
+ok_v4 = not need_v4
+ok_v6 = not need_v6
+
+def port_matches(tok: str, p: int) -> bool:
+    t = tok.strip().lower()
+    if "/udp" in t:
+        return False
+    if t.endswith("/tcp"):
+        t = t[:-4]
+    if t.isdigit():
+        return int(t) == p
+    if ":" in t or "_" in t:
+        sep = ":" if ":" in t else "_"
+        a, _, b = t.partition(sep)
+        if a.isdigit() and b.isdigit():
+            return int(a) <= p <= int(b)
+    return False
+
+for line in raw.splitlines():
+    s = line.strip()
+    if not s or s.startswith(("Status:", "To", "--")):
+        continue
+    if "ALLOW" not in s and "LIMIT" not in s:
+        continue
+    if re.search(r"\b(ALLOW|LIMIT)\s+OUT\b", s):
+        continue
+    left = re.split(r"\b(?:ALLOW|LIMIT)\b", s, maxsplit=1)[0].strip()
+    if "/udp" in left.lower():
+        continue
+    is_v6 = "(v6)" in left.lower()
+    clean = re.sub(r"\(v6\)", "", left, flags=re.I).strip()
+    tokens = clean.split()
+    if not tokens:
+        continue
+    if len(tokens) >= 2 and tokens[-1].lower() == "tcp" and port_matches(tokens[-2], want_port):
+        dest_tokens = tokens[:-2]
+    elif port_matches(tokens[-1], want_port):
+        dest_tokens = tokens[:-1]
+    else:
+        continue
+    dest = dest_tokens[0].strip("[]") if dest_tokens else "Anywhere"
+    if dest.lower() in ("anywhere", "0.0.0.0/0", "::/0"):
+        if dest == "::/0" or is_v6:
+            ok_v6 = True
+        elif dest == "0.0.0.0/0":
+            ok_v4 = True
+        else:
+            ok_v4 = True
+    else:
+        try:
+            d_ip = ipaddress.ip_address(dest.split("/", 1)[0])
+        except ValueError:
+            continue
+        if d_ip.version == 4 and need_v4 and bip and str(d_ip) == bip:
+            ok_v4 = True
+        elif d_ip.version == 6 and need_v6 and eff6 and eff6 != "::":
+            try:
+                if d_ip == ipaddress.IPv6Address(eff6):
+                    ok_v6 = True
+            except ValueError:
+                pass
+
+sys.exit(0 if (ok_v4 and ok_v6) else 1)
+PY
+}
+
 # Локальный межсетевой экран. Доказывает ТОЛЬКО локальное правило: облачная
 # security group живёт вне этой машины и отсюда не видна.
 st_chk_firewall_local() {
-    local ufw_out="" nft_out="" active=0 missing="" port ports_seen=""
+    local ufw_out="" nft_out="" active=0 missing="" port="" bip="" eff6=""
     st_note "$(t test_fw_local_only)"
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        bip=$(godns_bind_ip) || bip=""
+    fi
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        eff6=$(godns_effective_bind_ip6 "$ST_DOH_PORT" "$ST_DOT_PORT") || eff6=""
+    fi
 
-    # Разбор БЕЗ ранневыходных каналов: `... | grep -q` убивает producer
-    # сигналом SIGPIPE, и под pipefail «нашлось» читается как «не нашлось».
     if st_have ufw; then
-        # LC_ALL=C обязателен: «Status: active» переведён gettext'ом, и на
-        # русской локали активный ufw читался бы как «inactive» — ложный
-        # отказ ровно того класса, из-за которого _fw_open читает конфиг.
         ufw_out=$(LC_ALL=C ufw status 2>/dev/null) || ufw_out=""
         if grep -qi 'Status: active' <<< "$ufw_out"; then
             active=1
-            ports_seen=" $(grep -E 'ALLOW|LIMIT' <<< "$ufw_out" | tr -c '0-9' ' ') "
             for port in "$ST_DOH_PORT" "$(selftest_dot_on && printf %s "$ST_DOT_PORT")"; do
                 [ -n "$port" ] || continue
-                case "$ports_seen" in
-                    *" ${port} "*) : ;;
-                    *) missing="${missing} ${port}" ;;
-                esac
+                if ! _st_ufw_allows_port "$ufw_out" "$port" "$bip" "$eff6"; then
+                    missing="${missing} ${port}"
+                fi
             done
             st_note "ufw: active"
         else
@@ -546,13 +841,23 @@ st_chk_firewall_local() {
             st_note "$(t test_fw_nft_unreadable)"
         elif grep -qE 'policy[[:space:]]+drop' <<< "$nft_out"; then
             active=1
-            ports_seen=" $(grep -E 'dport' <<< "$nft_out" | tr -c '0-9' ' ') "
             for port in "$ST_DOH_PORT" "$(selftest_dot_on && printf %s "$ST_DOT_PORT")"; do
                 [ -n "$port" ] || continue
-                case "$ports_seen" in
-                    *" ${port} "*) : ;;
-                    *) missing="${missing} ${port}" ;;
-                esac
+                if ! python3 - "$port" "$nft_out" <<'PY' >/dev/null 2>&1
+import re, sys
+p = sys.argv[1]
+txt = sys.argv[2]
+for line in txt.splitlines():
+    s = line.strip()
+    if "drop" in s or "reject" in s or "udp dport" in s:
+        continue
+    if re.search(r"\b(?:tcp|th)\s+dport\b.*\b" + re.escape(p) + r"\b", s):
+        sys.exit(0)
+sys.exit(1)
+PY
+                then
+                    missing="${missing} ${port}"
+                fi
             done
             st_note "nftables: policy drop"
         else
@@ -654,12 +959,19 @@ st_chk_external_reach() {
     # закрыт» и шёл искать несуществующую поломку. Главное здесь — DoH:
     # это тот адрес, которым пользуются клиенты. DoT добавляем к проверке
     # лишь когда он включён.
-    local doh_rc=0 dot_rc=0 dot_out=""
-    out=$(st_check_host_net "$ST_DOMAIN" "$ST_DOH_PORT") || doh_rc=$?
+    local doh_rc=0 dot_rc=0 dot_out="" ext_host="$ST_DOMAIN"
+    if [ -n "${ST_DNS_MISMATCH:-}" ] && [ -n "$ST_PUBIP" ]; then
+        case "$ST_PUBIP" in
+            *:*:*) ext_host="[${ST_PUBIP}]" ;;
+            *)     ext_host="$ST_PUBIP" ;;
+        esac
+        st_note "DNS ${ST_DOMAIN} -> ${ST_DNS_MISMATCH}; probing ${ext_host}"
+    fi
+    out=$(st_check_host_net "$ext_host" "$ST_DOH_PORT") || doh_rc=$?
     [ -n "$out" ] && st_note "DoH :${ST_DOH_PORT} — $(st_trim "$out" 150)"
 
     if selftest_dot_on; then
-        dot_out=$(st_check_host_net "$ST_DOMAIN" "$ST_DOT_PORT") || dot_rc=$?
+        dot_out=$(st_check_host_net "$ext_host" "$ST_DOT_PORT") || dot_rc=$?
         [ -n "$dot_out" ] && st_note "DoT :${ST_DOT_PORT} — $(st_trim "$dot_out" 150)"
     else
         st_note "$(t test_reason_dot_off)"
@@ -685,8 +997,13 @@ st_chk_external_reach() {
 # ═══════════════════════════════════════════════════════════════════════
 
 st_doh_url() {
-    local path="$1"
-    printf 'https://%s:%s/%s' "$ST_DOMAIN" "$ST_DOH_PORT" "$path"
+    local path="${1#/}" host_u=""
+    host_u=$(_st_host_url "$ST_DOMAIN")
+    if [ "$ST_DOH_PORT" = "443" ]; then
+        printf 'https://%s/%s' "$host_u" "$path"
+    else
+        printf 'https://%s:%s/%s' "$host_u" "$ST_DOH_PORT" "$path"
+    fi
 }
 
 # Одна curl-проба. Заполняет ST_CODE/ST_VER/ST_CT/ST_TLSV, тело кладёт в
@@ -694,25 +1011,36 @@ st_doh_url() {
 # поднимает ST_PINNED (об этом потом пишем в отчёт, а не молчим).
 st_curl_probe() {
     local url="$1"; shift
-    local out="" rc=0 k v
+    local out="" rc=0 k="" v="" cfg="" url_q="" out_q="" pub_lit=""
+    local -a base=() args=()
     ST_CODE=""; ST_VER=""; ST_CT=""; ST_TLSV=""; ST_PINNED=0
     st_have curl || return 127
 
+    # Pass URL via stdin (`curl -q -K -`) so ST_DOH_PATH never leaks into /proc/<pid>/cmdline.
+    url_q="${url//\\/\\\\}"; url_q="${url_q//\"/\\\"}"
+    out_q="${ST_R_BIN//\\/\\\\}"; out_q="${out_q//\"/\\\"}"
+    cfg=$(printf 'url = "%s"\noutput = "%s"\n' "$url_q" "$out_q")
+
     # ВАЖНО: "${arr[@]:-}" на ПУСТОМ массиве даёт один ПУСТОЙ аргумент,
     # и curl принимает его за второй URL. Собираем argv вручную.
-    local base=(-sS --http2 -m 12 -o "$ST_R_BIN"
+    base=(-q -sS --http2 -m 12
         -w 'code=%{http_code}\nver=%{http_version}\nct=%{content_type}\ntls=%{ssl_verify_result}\n')
-    local args=("${base[@]}")
+    args=("${base[@]}")
     if [ ${#ST_RESOLVE_ARGS[@]} -gt 0 ]; then args+=("${ST_RESOLVE_ARGS[@]}"); fi
-    args+=("$@" "$url")
+    args+=("$@" -K -)
 
-    out=$(st_timeout 25 curl "${args[@]}" 2>/dev/null) || rc=$?
+    out=$(printf '%s\n' "$cfg" | st_timeout 25 curl "${args[@]}" 2>/dev/null) || rc=$?
 
     if { [ "$rc" -ne 0 ] || [ -z "$out" ]; } \
+       && [ "$ST_HOST_IS_IP" != "yes" ] \
        && [ ${#ST_RESOLVE_ARGS[@]} -eq 0 ] && [ -n "$ST_PUBIP" ]; then
         rc=0
-        args=("${base[@]}" --resolve "${ST_DOMAIN}:${ST_DOH_PORT}:${ST_PUBIP}" "$@" "$url")
-        out=$(st_timeout 25 curl "${args[@]}" 2>/dev/null) || rc=$?
+        case "$ST_PUBIP" in
+            *:*:*) pub_lit="[${ST_PUBIP}]" ;;
+            *)     pub_lit="$ST_PUBIP" ;;
+        esac
+        args=("${base[@]}" --resolve "${ST_DOMAIN}:${ST_DOH_PORT}:${pub_lit}" "$@" -K -)
+        out=$(printf '%s\n' "$cfg" | st_timeout 25 curl "${args[@]}" 2>/dev/null) || rc=$?
         ST_PINNED=1
     fi
 
@@ -871,10 +1199,20 @@ st_chk_doh_malformed() {
 # ═══════════════════════════════════════════════════════════════════════
 
 st_s_client() {
-    local port="$1"; shift
+    local port="$1" host_lit="$ST_CONNECT_HOST"; shift
+    case "$host_lit" in
+        \[*\]) : ;;
+        *:*)   host_lit="[${host_lit}]" ;;
+    esac
     : > "$ST_TLS_OUT"
-    st_timeout 20 openssl s_client -connect "${ST_CONNECT_HOST}:${port}" \
-        -servername "$ST_DOMAIN" "$@" </dev/null >"$ST_TLS_OUT" 2>&1
+    if [ "$ST_HOST_IS_IP" = "yes" ]; then
+        # RFC 6066 §3 forbids IP literals in TLS SNI.
+        st_timeout 20 openssl s_client -connect "${host_lit}:${port}" \
+            "$@" </dev/null >"$ST_TLS_OUT" 2>&1
+    else
+        st_timeout 20 openssl s_client -connect "${host_lit}:${port}" \
+            -servername "$ST_DOMAIN" "$@" </dev/null >"$ST_TLS_OUT" 2>&1
+    fi
 }
 
 st_chk_tls_generic() {
@@ -882,7 +1220,11 @@ st_chk_tls_generic() {
     st_have openssl || { st_skip "$(t test_reason_no_openssl)"; return $?; }
     [ -n "$port" ] || { st_skip "$(t test_reason_no_port)"; return $?; }
 
-    st_s_client "$port" -verify_hostname "$ST_DOMAIN" -brief || rc=$?
+    if [ "$ST_HOST_IS_IP" = "yes" ]; then
+        st_s_client "$port" -verify_ip "$ST_DOMAIN" -brief || rc=$?
+    else
+        st_s_client "$port" -verify_hostname "$ST_DOMAIN" -brief || rc=$?
+    fi
     proto=$(awk '/^Protocol version:/{print $3; exit}' "$ST_TLS_OUT" 2>/dev/null) || proto=""
     st_note "${what}:${port}  ${proto:-?}"
 
@@ -891,7 +1233,7 @@ st_chk_tls_generic() {
         st_note "$(t test_tls_verify_fail)"
         return 1
     fi
-    if ! grep -q 'Verified peername' "$ST_TLS_OUT" 2>/dev/null; then
+    if ! grep -qE 'Verified peername|Verified IP' "$ST_TLS_OUT" 2>/dev/null; then
         st_note "$(tf test_tls_peername_fail "$ST_DOMAIN")"
         return 1
     fi
@@ -952,7 +1294,7 @@ st_chk_tls_public_ca() {
 
 # notAfter — по КОДУ ВОЗВРАТА openssl x509 -checkend, а не разбором строки.
 st_chk_tls_expiry() {
-    local rc=0 end="" days=""
+    local rc=0 end="" days="" min_sec=604800 warn_days=30
     st_have openssl || { st_skip "$(t test_reason_no_openssl)"; return $?; }
     if ! st_fetch_cert "$ST_DOH_PORT"; then
         st_note "$(t test_tls_no_cert)"
@@ -973,20 +1315,26 @@ for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y"):
 if d is None:
     sys.stdout.write("?")
 else:
-    sys.stdout.write(str(int((d - datetime.datetime.utcnow()).total_seconds() // 86400)))
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    sys.stdout.write(str(int((d - now).total_seconds() // 86400)))
 PY
         ) || days=""
     fi
     st_note "${end:-notAfter=?}  ($(tf test_tls_days_left "${days:-?}"))"
 
-    openssl x509 -in "$ST_CERT_PEM" -noout -checkend 604800 >/dev/null 2>&1 || rc=$?
+    if [ "$ST_CERT_MODE" = "ip" ] || [ "$ST_HOST_IS_IP" = "yes" ]; then
+        # Let's Encrypt shortlived IP certs live ~160h (~6.6d) and auto-renew at <72h.
+        min_sec=86400
+        warn_days=2
+    fi
+    openssl x509 -in "$ST_CERT_PEM" -noout -checkend "$min_sec" >/dev/null 2>&1 || rc=$?
     if [ "$rc" -ne 0 ]; then
         st_note "$(t test_tls_expiring)"
         return 1
     fi
     case "$days" in
         ''|*[!0-9-]*) : ;;
-        *) if [ "$days" -lt 30 ]; then st_note "$(t test_tls_renew_soon)"; fi ;;
+        *) if [ "$days" -lt "$warn_days" ]; then st_note "$(t test_tls_renew_soon)"; fi ;;
     esac
     return 0
 }
@@ -994,7 +1342,7 @@ PY
 # Android Private DNS шлёт ТОЛЬКО имя хоста. Нет этого имени в SAN — на
 # телефоне будет немое «Couldn't connect» без единой подсказки.
 st_chk_tls_san_android() {
-    local san="" names="" n rc=1 suffix=""
+    local san="" names="" n="" ln="" ldom="" rc=1 suffix="" ip_sans=""
     # Проверка про Android «Частный DNS», а он работает только по DoT.
     selftest_dot_on || { st_skip "$(t test_reason_dot_off)"; return $?; }
     st_have openssl || { st_skip "$(t test_reason_no_openssl)"; return $?; }
@@ -1004,20 +1352,57 @@ st_chk_tls_san_android() {
     fi
     san=$(openssl x509 -in "$ST_CERT_PEM" -noout -ext subjectAltName 2>/dev/null) || san=""
     if [ -z "$san" ]; then
+        san=$(openssl x509 -in "$ST_CERT_PEM" -noout -text 2>/dev/null \
+            | awk 'take && out == "" { out = $0 } /X509v3 Subject Alternative Name/ { take = 1 } END { print out }') || san=""
+    fi
+    if [ -z "$san" ]; then
         st_note "$(t test_san_absent)"
         return 1
     fi
+
+    if [ "$ST_CERT_MODE" = "ip" ] || [ "$ST_HOST_IS_IP" = "yes" ]; then
+        ip_sans=$(printf '%s\n' "$san" | tr ',' '\n' \
+            | sed -n -E 's/^[[:space:]]*(IP Address|IP):[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\2/p') || ip_sans=""
+        if [ -n "$ip_sans" ] && python3 - "$ST_DOMAIN" "$ip_sans" <<'PY' 2>/dev/null
+import ipaddress, sys
+want = ipaddress.ip_address(sys.argv[1].strip().strip("[]"))
+for ln in sys.argv[2].splitlines():
+    s = ln.strip().strip("[]")
+    if not s:
+        continue
+    try:
+        if ipaddress.ip_address(s) == want:
+            sys.exit(0)
+    except ValueError:
+        pass
+sys.exit(1)
+PY
+        then
+            rc=0
+        fi
+        st_note "SAN IP: $(st_trim "$(printf '%s' "$ip_sans" | tr '\n' ' ')" 150)"
+        if [ "$rc" -ne 0 ]; then
+            st_note "$(tf test_san_missing "$ST_DOMAIN")"
+            return 1
+        fi
+        st_note "$(t test_san_android_ok)"
+        return 0
+    fi
     names=$(printf '%s\n' "$san" | tr ',' '\n' | sed -n 's/^[[:space:]]*DNS://p' | tr -d ' ') || names=""
+    ldom=$(printf '%s' "$ST_DOMAIN" | tr 'A-Z' 'a-z')
+    ldom="${ldom%.}"
 
     while IFS= read -r n; do
         [ -n "$n" ] || continue
-        if [ "$n" = "$ST_DOMAIN" ]; then rc=0; break; fi
-        case "$n" in
+        ln=$(printf '%s' "$n" | tr 'A-Z' 'a-z')
+        ln="${ln%.}"
+        if [ "$ln" = "$ldom" ]; then rc=0; break; fi
+        case "$ln" in
             '*.'*)
                 # *.example.com покрывает РОВНО один уровень слева:
                 # dns.example.com — да, a.b.example.com — нет.
-                suffix="${n#\*.}"
-                if [ "${ST_DOMAIN#*.}" = "$suffix" ] && [ "$ST_DOMAIN" != "$suffix" ]; then
+                suffix="${ln#\*.}"
+                if [ "${ldom#*.}" = "$suffix" ] && [ "$ldom" != "$suffix" ]; then
                     rc=0; break
                 fi
                 ;;
@@ -1080,14 +1465,26 @@ st_query() {
     : > "$ST_DIG_OUT"
     case "$ST_QTRANSPORT" in
         dot)
-            st_timeout 25 kdig +tls-ca "+tls-hostname=${ST_DOMAIN}" \
-                "@${ST_CONNECT_HOST}" -p "$ST_DOT_PORT" \
-                +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            if [ "$ST_HOST_IS_IP" = "yes" ]; then
+                st_timeout 25 kdig +tls-ca \
+                    "@${ST_CONNECT_HOST}" -p "$ST_DOT_PORT" \
+                    +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            else
+                st_timeout 25 kdig +tls-ca "+tls-hostname=${ST_DOMAIN}" \
+                    "@${ST_CONNECT_HOST}" -p "$ST_DOT_PORT" \
+                    +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            fi
             ;;
         doh)
-            st_timeout 25 kdig +tls-ca "+https=/${ST_DOH_PATH}" "+tls-hostname=${ST_DOMAIN}" \
-                "@${ST_CONNECT_HOST}" -p "$ST_DOH_PORT" \
-                +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            if [ "$ST_HOST_IS_IP" = "yes" ]; then
+                st_timeout 25 kdig +tls-ca "+https=/${ST_DOH_PATH}" \
+                    "@${ST_CONNECT_HOST}" -p "$ST_DOH_PORT" \
+                    +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            else
+                st_timeout 25 kdig +tls-ca "+https=/${ST_DOH_PATH}" "+tls-hostname=${ST_DOMAIN}" \
+                    "@${ST_CONNECT_HOST}" -p "$ST_DOH_PORT" \
+                    +timeout=6 +retry=1 "$@" >"$ST_DIG_OUT" 2>&1
+            fi
             ;;
         *) return 1 ;;
     esac
@@ -1187,7 +1584,7 @@ st_chk_dnssec_failed_org() {
         # выглядит дырявым (проверено на живом сервере — 5 из 5 «провалов»
         # оказались одним кэшированным ответом).
         if declare -F engine_cache_flush >/dev/null 2>&1; then
-            engine_cache_flush >/dev/null 2>&1 && flushed="yes"
+            engine_cache_flush "www.dnssec-failed.org" A >/dev/null 2>&1 && flushed="yes"
         fi
         st_query "www.dnssec-failed.org" A || true
         st=$(st_dns_status "$ST_DIG_OUT") || st=""
@@ -1353,8 +1750,8 @@ st_chk_leak_sockets() {
     local pip="" excl=""
     while IFS= read -r pip; do
         [ -n "$pip" ] || continue
-        tcp=$(printf '%s\n' "$tcp" | grep -vF "${pip}:53" || true)
-        udp=$(printf '%s\n' "$udp" | grep -vF "${pip}:53" || true)
+        tcp=$(printf '%s\n' "$tcp" | grep -vF "${pip}:53" | grep -vF "[${pip}]:53" || true)
+        udp=$(printf '%s\n' "$udp" | grep -vF "${pip}:53" | grep -vF "[${pip}]:53" || true)
         excl="${excl}${excl:+ }${pip}"
     done <<< "$(st_plain_upstream_ips)"
     [ -n "$excl" ] && st_note "$(tf test_leak_plain_excluded "$excl")"
@@ -1503,12 +1900,26 @@ st_chk_leak_tcpdump() {
 # ═══════════════════════════════════════════════════════════════════════
 
 st_dnsdist_console() {
-    local args=()
+    local lua="$1" ctmp="" rc=0
     st_have dnsdist || return 1
     [ "$(id -u)" -eq 0 ] || return 1
-    if [ -r "$ST_DNSDIST_CONF" ]; then args=(-C "$ST_DNSDIST_CONF"); fi
-    args+=(-e "$1")
-    st_timeout 10 dnsdist "${args[@]}" 2>/dev/null
+    if [ -r "$ST_DNSDIST_CONF" ]; then
+        ctmp=$(godns_mktemp) || ctmp=""
+        if [ -n "$ctmp" ]; then
+            chmod 0600 "$ctmp" 2>/dev/null || true
+            awk '/^[[:space:]]*(controlSocket|setKey)\(/' "$ST_DNSDIST_CONF" > "$ctmp" 2>/dev/null || true
+            if grep -q '^[[:space:]]*controlSocket(' "$ctmp" 2>/dev/null \
+               && grep -q '^[[:space:]]*setKey(' "$ctmp" 2>/dev/null; then
+                st_timeout 10 dnsdist -c -C "$ctmp" -e "$lua" 2>/dev/null || rc=$?
+                rm -f "$ctmp" 2>/dev/null || true
+                return "$rc"
+            fi
+            rm -f "$ctmp" 2>/dev/null || true
+        fi
+        st_timeout 10 dnsdist -c -C "$ST_DNSDIST_CONF" -e "$lua" 2>/dev/null
+        return $?
+    fi
+    st_timeout 10 dnsdist -c -e "$lua" 2>/dev/null
 }
 
 # Веб-API dnsdist как запасной путь. Ключ — через файл конфигурации curl с
@@ -1573,12 +1984,27 @@ st_upstream_policy() {
     printf '%s' "$p"
 }
 
+st_engine_tuning_summary() {
+    local conf="${1:-$ST_DNSDIST_CONF}" inflight="" stale="" tcp_recv="" min_tls=""
+    [ -r "$conf" ] || return 1
+    inflight=$(awk '/^[[:space:]]*--/{next} match($0, /maxInFlight=[0-9]+/) { s=substr($0, RSTART+12, RLENGTH-12); print s; exit }' "$conf" 2>/dev/null) || inflight=""
+    stale=$(awk '/^[[:space:]]*--/{next} match($0, /setStaleCacheEntriesTTL\([0-9]+\)/) { s=substr($0, RSTART+24, RLENGTH-25); print s; exit }' "$conf" 2>/dev/null) || stale=""
+    tcp_recv=$(awk '/^[[:space:]]*--/{next} match($0, /setTCPRecvTimeout\([0-9]+\)/) { s=substr($0, RSTART+18, RLENGTH-19); print s; exit }' "$conf" 2>/dev/null) || tcp_recv=""
+    min_tls=$(awk '/^[[:space:]]*--/{next} match($0, /minTLSVersion='\''[^'\'']+'\''/) { s=substr($0, RSTART+15, RLENGTH-16); print s; exit }' "$conf" 2>/dev/null) || min_tls=""
+    printf 'engine: maxInFlight=%s | serve-stale=%s | tcpRecvTimeout=%s | minTLS=%s' \
+        "${inflight:-default}" \
+        "${stale:+${stale}s}" \
+        "${tcp_recv:+${tcp_recv}s}" \
+        "${min_tls:-default}" | sed -e 's/serve-stale= /serve-stale=off /' -e 's/tcpRecvTimeout= /tcpRecvTimeout=default /'
+    return 0
+}
+
 # Ключевой момент: КАЖДЫЙ запрос — со СВОЕЙ случайной меткой. С постоянным
 # именем пакетный кэш замкнёт всё после первого запроса, и тест «пройдёт»
 # по одной-единственной строке.
 st_chk_upstream_rotation() {
     local before="" after="" policy="" used=0 total=0 i=1 rnd=""
-    local dist="" unused=""
+    local dist="" unused="" tuning=""
 
     if ! st_ensure_kdig; then st_skip "$(t test_reason_no_kdig)"; return $?; fi
     st_pick_transport || { st_skip "$(t test_reason_no_transport)"; return $?; }
@@ -1634,6 +2060,8 @@ PY
     total=$(printf '%s' "${dist#* }" | cut -d' ' -f1)
     st_note "$(st_trim "${dist#* * }" 170)"
     st_note "$(tf test_rot_policy "${policy:-?}")"
+    tuning=$(st_engine_tuning_summary "$ST_DNSDIST_CONF" 2>/dev/null) || tuning=""
+    [ -n "$tuning" ] && st_note "$tuning"
 
     case "$total" in ''|*[!0-9]*) total=0 ;; esac
     case "$used"  in ''|*[!0-9]*) used=0 ;; esac
@@ -1692,7 +2120,8 @@ selftest_snip_routers() {
         return 1
     fi
     local d="$ST_DOMAIN" hp="$ST_DOH_PORT" tp="$ST_DOT_PORT"
-    local url="https://${d}:${hp}/${ST_DOH_PATH}"
+    local url
+    url=$(st_doh_url "$ST_DOH_PATH")
     local ip="${ST_PUBIP:-<IP>}"
 
     print_header "$(t test_snip_sec_routers)"
@@ -1765,7 +2194,8 @@ selftest_snip_os() {
         return 1
     fi
     local d="$ST_DOMAIN" hp="$ST_DOH_PORT" tp="$ST_DOT_PORT"
-    local url="https://${d}:${hp}/${ST_DOH_PATH}"
+    local url
+    url=$(st_doh_url "$ST_DOH_PATH")
     local ip="${ST_PUBIP:-<IP>}"
 
     print_header "$(t test_snip_sec_os)"
@@ -1828,7 +2258,8 @@ selftest_snip_browsers() {
         log_error "$(t test_no_domain)"
         return 1
     fi
-    local url="https://${ST_DOMAIN}:${ST_DOH_PORT}/${ST_DOH_PATH}"
+    local url
+    url=$(st_doh_url "$ST_DOH_PATH")
 
     print_header "$(t test_snip_sec_browsers)"
     echo -e "  ${DIM}$(t test_snip_browsers_note)${NC}"
@@ -1868,17 +2299,32 @@ selftest_snip_all() {
 # Записать .mobileconfig на диск. Печатает путь к файлу; rc 1 — не вышло.
 # Вынесено из selftest_snip_apple_profile: файл нужен и экрану с QR, и
 # боту — а генератор должен быть один, иначе профили разъедутся.
+# st_apple_profile_write [out_file] [custom_doh_path] [profile_label]
 st_apple_profile_write() {
+    local custom_out="${1:-}" custom_path="${2:-}" custom_label="${3:-}"
+    local out="" eff_path="" proto="" url="" dot_port="" bip="" bip6="" is_custom="0" rc=0
     selftest_load_ctx
     [ -n "$ST_DOMAIN" ] || return 1
-    local out="${GODNS_DIR}/godns-doh.mobileconfig"
-    local proto="" url="" dot_port=""
+
+    if [ -n "$custom_out" ]; then
+        out="$custom_out"
+    else
+        out="${GODNS_DIR}/godns-doh.mobileconfig"
+    fi
+    if [ -n "$custom_path" ]; then
+        eff_path="${custom_path#/}"
+        is_custom="1"
+    else
+        eff_path="${ST_DOH_PATH#/}"
+    fi
     dot_port=$(config_get dot_port "853") || dot_port="853"
+    bip=$(godns_bind_ip) || bip=""
+    bip6=$(godns_bind_ip6) || bip6=""
 
     # ЧТО КЛАДЁМ В ПРОФИЛЬ — и почему не всегда DoH.
     #
     # ГРАБЛИ, стоившие пользователю нерабочего iPhone: iOS и macOS
-    # ИГНОРИРУЮТ порт в ServerURL и всегда идут на <хост>:443. Профиль с
+    # ИГНОРИРУЮЮТ порт в ServerURL и всегда идут на <хост>:443. Профиль с
     # https://домен:4443/путь ставится без единой ошибки, а система стучит
     # на 443 — где у нас сосед (SNI-диспетчер goTelegram). Резолвер для
     # телефона мёртв, диагностики никакой. Подтверждено независимыми
@@ -1890,8 +2336,9 @@ st_apple_profile_write() {
     # всегда 853 (в пейлоаде TLS поля порта нет вовсе). DoT у нас на 853 и
     # закрыт тем же сертификатом Let's Encrypt.
     if [ "$ST_DOH_PORT" = "443" ]; then
+        [ -n "$eff_path" ] || return 1
         proto="HTTPS"
-        url="https://${ST_DOMAIN}/${ST_DOH_PATH}"
+        url="https://$(_st_host_url "$ST_DOMAIN")/${eff_path}"
     elif selftest_dot_on && [ "$dot_port" = "853" ]; then
         proto="TLS"
     else
@@ -1899,36 +2346,85 @@ st_apple_profile_write() {
         return 2
     fi
 
-    mkdir -p "$GODNS_DIR" 2>/dev/null || true
-    local rc=0
+    mkdir -p "$(dirname "$out")" 2>/dev/null || true
     GODNS_MC_PROTO="$proto" GODNS_MC_URL="$url" GODNS_MC_DOMAIN="$ST_DOMAIN" \
-    GODNS_MC_OUT="$out" \
+    GODNS_MC_OUT="$out" GODNS_MC_CUSTOM="$is_custom" GODNS_MC_PATH="$eff_path" \
+    GODNS_MC_LABEL="$custom_label" GODNS_MC_BIND_IP="$bip" GODNS_MC_BIND_IP6="$bip6" \
+    GODNS_MC_PUBIP="${ST_PUBIP:-}" \
     python3 - <<'MCPY' 2>/dev/null || rc=1
-import os, plistlib, uuid
+import hashlib, ipaddress, os, plistlib, re, uuid
 
-proto  = os.environ["GODNS_MC_PROTO"]
-url    = os.environ.get("GODNS_MC_URL", "")
-domain = os.environ["GODNS_MC_DOMAIN"]
-out    = os.environ["GODNS_MC_OUT"]
+proto      = os.environ["GODNS_MC_PROTO"]
+url        = os.environ.get("GODNS_MC_URL", "")
+domain     = os.environ["GODNS_MC_DOMAIN"]
+out        = os.environ["GODNS_MC_OUT"]
+is_custom  = os.environ.get("GODNS_MC_CUSTOM", "0") == "1"
+eff_path   = os.environ.get("GODNS_MC_PATH", "")
+user_label = os.environ.get("GODNS_MC_LABEL", "").strip()
+dot_host   = os.environ.get("GODNS_MC_DOT_HOST", "").strip() or domain
+bind_ip    = os.environ.get("GODNS_MC_BIND_IP", "").strip()
+bind_ip6   = os.environ.get("GODNS_MC_BIND_IP6", "").strip()
+pub_ip     = os.environ.get("GODNS_MC_PUBIP", "").strip()
 
-# UUID детерминированные (uuid5 от домена): повторная генерация даёт тот
-# же идентификатор, и устройство ЗАМЕНЯЕТ профиль, а не копит дубликаты.
-ns = uuid.uuid5(uuid.NAMESPACE_DNS, "godns." + domain)
+def _valid_concrete_ip(val: str) -> str:
+    v = (val or "").strip().strip("[]")
+    if not v or v.lower() in ("none", "off", "all", "*", "0.0.0.0", "::"):
+        return ""
+    try:
+        return str(ipaddress.ip_address(v))
+    except ValueError:
+        return ""
+
+addrs = []
+for candidate in (bind_ip, bind_ip6):
+    norm_c = _valid_concrete_ip(candidate)
+    if norm_c and norm_c not in addrs:
+        addrs.append(norm_c)
+
+if proto == "TLS" and not addrs:
+    norm_pub = _valid_concrete_ip(pub_ip)
+    if norm_pub:
+        addrs.append(norm_pub)
+
+# Deterministic UUIDv5: regenerating the same profile updates it in-place on
+# iOS/macOS, while distinct personal user profiles get distinct identifiers.
+if is_custom and eff_path:
+    seed = "godns." + domain + "/" + eff_path
+    slug = re.sub(r"[^a-z0-9-]+", "-", user_label.lower()).strip("-")
+    if not slug:
+        slug = "u-" + hashlib.sha256(eff_path.encode("utf-8")).hexdigest()[:8]
+    id_suffix = domain + "." + slug
+else:
+    seed = "godns." + domain
+    id_suffix = domain
+
+ns = uuid.uuid5(uuid.NAMESPACE_DNS, seed)
 
 if proto == "HTTPS":
     dns = {"DNSProtocol": "HTTPS", "ServerURL": url}
-    label = "DoH"
+    if addrs:
+        dns["ServerAddresses"] = addrs
+    kind = "DoH"
 else:
     # У DoT в пейлоаде Apple нет поля порта: всегда 853 по RFC 7858.
-    # ServerName — имя для проверки сертификата и для поиска адресов.
-    dns = {"DNSProtocol": "TLS", "ServerName": domain}
-    label = "DoT"
+    # ServerName — имя для проверки сертификата, ServerAddresses — привязанные IP.
+    dns = {"DNSProtocol": "TLS", "ServerName": dot_host}
+    if addrs:
+        dns["ServerAddresses"] = addrs
+    kind = "DoT"
+
+if user_label:
+    payload_disp = "goDNS Pro %s — %s (%s)" % (kind, user_label, domain)
+    profile_disp = "goDNS Pro — %s (%s)" % (user_label, domain)
+else:
+    payload_disp = "goDNS Pro %s (%s)" % (kind, domain)
+    profile_disp = "goDNS Pro (" + domain + ")"
 
 payload = {
     "DNSSettings": dns,
-    "PayloadDescription": "Encrypted DNS (%s) via %s" % (label, domain),
-    "PayloadDisplayName": "goDNS Pro %s (%s)" % (label, domain),
-    "PayloadIdentifier": "org.godns.dnssettings." + domain,
+    "PayloadDescription": "Encrypted DNS (%s) via %s" % (kind, domain),
+    "PayloadDisplayName": payload_disp,
+    "PayloadIdentifier": "org.godns.dnssettings." + id_suffix,
     "PayloadType": "com.apple.dnsSettings.managed",
     "PayloadUUID": str(uuid.uuid5(ns, "payload")).upper(),
     "PayloadVersion": 1,
@@ -1936,8 +2432,8 @@ payload = {
 profile = {
     "PayloadContent": [payload],
     "PayloadDescription": "goDNS Pro encrypted DNS resolver",
-    "PayloadDisplayName": "goDNS Pro (" + domain + ")",
-    "PayloadIdentifier": "org.godns.profile." + domain,
+    "PayloadDisplayName": profile_disp,
+    "PayloadIdentifier": "org.godns.profile." + id_suffix,
     "PayloadRemovalDisallowed": False,
     # System: без него macOS ставит профиль пользовательским.
     "PayloadScope": "System",
@@ -1988,7 +2484,10 @@ selftest_snip_apple_profile() {
     fi
     echo ""
     echo -e "  ${DIM}$(t test_snip_prof_send)${NC}"
-    echo "     scp root@${ST_PUBIP:-<IP>}:${out} ."
+    case "${ST_PUBIP:-}" in
+        *:*:*) echo "     scp \"root@[${ST_PUBIP}]:${out}\" ." ;;
+        *)     echo "     scp root@${ST_PUBIP:-<IP>}:${out} ." ;;
+    esac
     echo ""
     echo -e "  ${DIM}$(t test_snip_prof_next)${NC}"
     echo -e "  ${BOLD}iPhone / iPad${NC}"
@@ -2022,7 +2521,8 @@ selftest_snip_apple_profile() {
 # и убить его будет некому, он умрёт сам — оставлять слушатель с чужим
 # по сути файлом навсегда нельзя.
 st_profile_qr_serve() {
-    local profile="$1" port="" token="" url="" pid=""
+    local profile="$1" port="" token="" url="" pid="" _cert="" _key=""
+    local qr_bip="" qr_eff6="" srv_host="0.0.0.0" srv_v6="0" fw_target=""
     port=$(godns_first_free_port 18443 18444 18445 19443 20443) || port=""
     if [ -z "$port" ]; then
         log_error "$(t qr_ios_port_fail)"
@@ -2031,11 +2531,23 @@ st_profile_qr_serve() {
     token=$(random_path 24) || token=""
     [ -n "$token" ] || return 1
 
-    # Сертификат тот же, которым живёт dnsdist; root его читает. Пути —
-    # из config.json: переменных ST_CERT/ST_KEY в контексте самопроверки
-    # НЕТ, и первый вариант передавал пустоту — python молча умирал, а
-    # оператор видел «не удалось поднять раздачу» на исправной машине.
-    local _cert="" _key=""
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        qr_bip=$(godns_bind_ip) || qr_bip=""
+    fi
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        qr_eff6=$(godns_effective_bind_ip6) || qr_eff6=""
+    fi
+    if [ -n "$qr_bip" ] && [ "$qr_bip" != "none" ]; then
+        srv_host="$qr_bip"
+        fw_target="$qr_bip"
+    elif [ "$qr_bip" = "none" ]; then
+        srv_host="${qr_eff6:-::}"
+        srv_v6="1"
+        if [ -n "$qr_eff6" ] && [ "$qr_eff6" != "::" ]; then
+            fw_target="$qr_eff6"
+        fi
+    fi
+
     _cert=$(config_get cert_path "") || _cert=""
     _key=$(config_get key_path "") || _key=""
     if [ ! -r "$_cert" ] || [ ! -r "$_key" ]; then
@@ -2043,18 +2555,22 @@ st_profile_qr_serve() {
         return 1
     fi
     GODNS_QRS_CERT="$_cert" GODNS_QRS_KEY="$_key" \
+    GODNS_QRS_HOST="$srv_host" GODNS_QRS_V6="$srv_v6" \
     GODNS_QRS_PORT="$port" GODNS_QRS_TOKEN="$token" \
     GODNS_QRS_FILE="$profile" \
     python3 - <<'PYSRV' >/dev/null 2>&1 &
-import http.server, os, ssl, threading
+import http.server, os, socket, ssl, threading
 
 cert, key = os.environ["GODNS_QRS_CERT"], os.environ["GODNS_QRS_KEY"]
+host = os.environ.get("GODNS_QRS_HOST", "0.0.0.0")
+is_v6 = os.environ.get("GODNS_QRS_V6", "0") == "1"
 port, token = int(os.environ["GODNS_QRS_PORT"]), os.environ["GODNS_QRS_TOKEN"]
 path = os.environ["GODNS_QRS_FILE"]
 data = open(path, "rb").read()
 want = "/" + token + ".mobileconfig"
 
 class H(http.server.BaseHTTPRequestHandler):
+    timeout = 10
     def do_GET(self):
         if self.path != want:
             self.send_error(404)
@@ -2069,8 +2585,13 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-srv = http.server.ThreadingHTTPServer(("0.0.0.0", port), H)
+class Srv6(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+srv_cls = Srv6 if is_v6 else http.server.ThreadingHTTPServer
+srv = srv_cls((host, port), H)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 ctx.load_cert_chain(cert, key)
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
 threading.Timer(600, srv.shutdown).start()
@@ -2083,24 +2604,21 @@ PYSRV
         log_error "$(t qr_ios_serve_fail)"
         return 1
     fi
-    godns_fw_open "$port" || true
-    # Сторож на случай обрыва SSH. Сервер раздачи гаснет сам через 600 с,
-    # а правило в ufw без уборки осталось бы НАВСЕГДА: порт с профилем
-    # открыт наружу, и никто об этом уже не помнит. Ловушку EXIT здесь
-    # ставить нельзя — на ней висит cleanup_temp_files из godns.sh, и
-    # своя её затрёт (`trap - EXIT` не вернёт чужую). Поэтому отдельный
-    # отвязанный процесс: setsid переживает SIGHUP умирающей сессии.
+    godns_fw_open "$port" "$fw_target" || true
     if command -v setsid >/dev/null 2>&1 && command -v ufw >/dev/null 2>&1; then
-        setsid bash -c "
-            while kill -0 $pid 2>/dev/null; do sleep 5; done
-            ufw delete allow ${port}/tcp >/dev/null 2>&1 || true
-        " </dev/null >/dev/null 2>&1 &
+        if [ -n "$fw_target" ]; then
+            setsid bash -c "
+                while kill -0 $pid 2>/dev/null; do sleep 5; done
+                ufw delete allow to '$fw_target' port ${port} proto tcp >/dev/null 2>&1 || true
+            " </dev/null >/dev/null 2>&1 &
+        else
+            setsid bash -c "
+                while kill -0 $pid 2>/dev/null; do sleep 5; done
+                ufw delete allow ${port}/tcp >/dev/null 2>&1 || true
+            " </dev/null >/dev/null 2>&1 &
+        fi
         disown 2>/dev/null || true
     fi
-    # На nftables мы чужой ruleset не трогаем (соседи!), поэтому порт
-    # раздачи оператор открывает сам. Даём точную команду и — на всякий
-    # случай — говорим, что через панель того же делать не нужно вовсе:
-    # там профиль идёт через уже открытый порт панели.
     if command -v nft >/dev/null 2>&1 && ! { command -v ufw >/dev/null 2>&1 \
          && grep -qE '^[[:space:]]*ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; }; then
         log_dim "$(tf qr_ios_nft_hint "$port")"
@@ -2117,12 +2635,11 @@ PYSRV
     echo -e "  ${DIM}$(t qr_ios_after)${NC}"
     echo -e "  ${YELLOW}$(t test_snip_unsigned)${NC}"
     echo ""
-    # Ctrl-C здесь не должен убивать всё меню — как в хвосте лога.
     trap ':' INT
     read -rp "  $(t qr_ios_stop) " _ || true
     trap - INT
     kill "$pid" 2>/dev/null || true
-    godns_fw_close "$port" || true
+    godns_fw_close "$port" "$fw_target" || true
     log_dim "$(t qr_ios_stopped)"
     return 0
 }

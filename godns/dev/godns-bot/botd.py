@@ -116,6 +116,15 @@ CU_NAME_RE = re.compile(r"^[^\x00-\x1f\x7f|;]{0,40}$")     # пусто = имя
 CU_YESNO_RE = re.compile(r"^(yes|no)$")
 CU_ID_RE = re.compile(r"^custom-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")
 
+# Personal users & filter lists boundary validators (secrets/URLs travel via ACTION_ENV only).
+USER_ID_RE = re.compile(r"^u_[0-9a-f]{8}$")
+USER_NAME_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,64}$")
+USER_FMODE_RE = re.compile(r"^(global|on|off)$")
+USER_TOKEN_RE = re.compile(r"^([A-Za-z0-9_-]{8,48})?$")
+FILTER_DOMAIN_RE = re.compile(r"^[^\x00-\x20\x7f/]{1,253}$")
+FILTER_URL_RE = re.compile(r"^https://[^\x00-\x20\x7f]{4,500}$")
+FILTER_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+
 
 def _match(*patterns):
     """Ровно len(patterns) аргументов, каждый — fullmatch своего регэкспа;
@@ -150,6 +159,8 @@ ACTIONS = {
     "measure":                (False, 300, _no_args),
     "policy_set":             (True,  180, _one_of("fastest", "roundrobin")),
     "ports_info":             (False,  20, _no_args),
+    "ip_map_info":            (False,  30, _no_args),
+    "ratelimit_set":          (True,  180, _one_of("0", "100", "200", "500", "1000")),
     "rotate_path":            (True,  180, _no_args),
     "dot_on":                 (True,  180, _no_args),
     "dot_off":                (True,  180, _no_args),
@@ -185,6 +196,34 @@ ACTIONS = {
     "custom_add":             (True,  180, _match(
         CU_PROTO_RE, CU_HOST_RE, CU_PORT_RE, CU_NAME_RE, CU_YESNO_RE, CU_YESNO_RE)),
     "custom_remove":          (True,  180, _match(CU_ID_RE)),
+    "users_list":             (False,  30, _no_args),
+    "users_card":             (False,  45, _match(USER_ID_RE)),
+    "users_qr":               (False,  60, _match(USER_ID_RE)),
+    "users_profile":          (False,  60, _match(USER_ID_RE)),
+    "users_add":              (True,  180, _match(USER_NAME_RE, USER_FMODE_RE)),
+    "users_toggle":           (True,  180, _match(USER_ID_RE, CU_YESNO_RE)),
+    "users_fmode":            (True,  180, _match(USER_ID_RE, USER_FMODE_RE)),
+    "users_rotate":           (True,  180, _match(USER_ID_RE)),
+    "users_remove":           (True,  180, _match(USER_ID_RE)),
+    "filters_status":         (False,  30, _no_args),
+    "filters_list":           (False,  30, _no_args),
+    "filters_on":             (True,  180, _no_args),
+    "filters_off":            (True,  180, _no_args),
+    "filters_action_set":     (True,  180, _one_of("nxdomain", "zero", "refused")),
+    "filters_schedule_set":   (True,   60, _one_of("off", "6h", "12h", "24h")),
+    "filters_custom_list":    (False,  30, _no_args),
+    "filters_custom_add":     (True,  180, _match(re.compile(r"^(block|allow)$"), FILTER_DOMAIN_RE)),
+    "filters_custom_remove":  (True,  180, _match(FILTER_DOMAIN_RE)),
+    "filters_sync":           (True,  300, _no_args),
+    "filters_test":           (False,  30, _match(FILTER_DOMAIN_RE)),
+    "filters_source_add":     (True,  240, _match(CU_NAME_RE, CU_YESNO_RE)),
+    "filters_source_toggle":  (True,  240, _match(FILTER_SOURCE_ID_RE, CU_YESNO_RE)),
+    "filters_source_remove":  (True,  180, _match(FILTER_SOURCE_ID_RE)),
+    "webui_status":           (False,  30, _no_args),
+    "webui_public_set":       (True,   60, _one_of("yes", "no")),
+    "webui_reset_pw":         (True,   60, _no_args),
+    "update_check":           (False,  45, _no_args),
+    "update_run":             (True,   30, _match(re.compile(r"^[1-9][0-9]{0,18}$"), re.compile(r"^(ru|en)$"))),
     "uninstall":              (True,  600, _no_args),
 }
 
@@ -193,8 +232,10 @@ ACTIONS = {
 # окружение actions.sh — это PATH, HOME и пути библиотеки, и подменить их
 # из бота не должно быть возможно даже теоретически.
 ACTION_ENV = {
-    "custom_probe": {"GODNS_CUSTOM_PATH": CU_PATH_RE},
-    "custom_add":   {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "custom_probe":       {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "custom_add":         {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "users_add":          {"GODNS_USER_TOKEN": USER_TOKEN_RE},
+    "filters_source_add": {"GODNS_FILTER_URL": FILTER_URL_RE},
 }
 
 
@@ -257,6 +298,7 @@ def scrub_secrets(text: str, mask_path: bool = False) -> str:
         if doh_path:
             text = text.replace("/" + doh_path, "/***")
             text = text.replace(doh_path, "***")
+        text = re.sub(r"/dns/[A-Za-z0-9_-]{8,48}", "/dns/***", text)
     return text
 
 

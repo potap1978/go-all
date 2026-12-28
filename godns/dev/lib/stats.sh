@@ -76,6 +76,7 @@ fi
 # ── Пути. Всё наше, чужого здесь нет ────────────────────────────────────
 GODNS_STATS_DIR="${GODNS_STATS_DIR:-/var/lib/godns}"
 GODNS_STATS_FILE="${GODNS_STATS_FILE:-${GODNS_STATS_DIR}/stats.tsv}"
+GODNS_USER_STATS_FILE="${GODNS_USER_STATS_FILE:-${GODNS_STATS_DIR}/user_stats.tsv}"
 GODNS_STATS_UNIT="${GODNS_STATS_UNIT:-godns-stats}"
 GODNS_STATS_UNIT_DIR="${GODNS_STATS_UNIT_DIR:-/etc/systemd/system}"
 GODNS_STATS_TMPFILES="${GODNS_STATS_TMPFILES:-/etc/tmpfiles.d/godns-stats.conf}"
@@ -133,6 +134,39 @@ godns_stats_ingest() {
     return 0
 }
 
+# Ingest multi-line "ts svcmark key queries blocked" records on stdin (or 5 positional args).
+godns_user_stats_ingest() {
+    mkdir -p "$(dirname "$GODNS_USER_STATS_FILE")" 2>/dev/null || true
+    if [ "$#" -ge 4 ]; then
+        printf '%s %s %s %s %s\n' "${1:-}" "${2:--}" "${3:-}" "${4:-0}" "${5:-0}" \
+            | python3 "$GODNS_STATS_PY" user-ingest "$GODNS_USER_STATS_FILE" || return 1
+        return 0
+    fi
+    python3 "$GODNS_STATS_PY" user-ingest "$GODNS_USER_STATS_FILE" || return 1
+    return 0
+}
+
+# Per-user and global-blocked stats report as JSON.
+godns_user_stats_json() {
+    if [ ! -f "$GODNS_USER_STATS_FILE" ]; then
+        printf '{}\n'
+        return 0
+    fi
+    # shellcheck disable=SC2046
+    python3 "$GODNS_STATS_PY" user-report "$GODNS_USER_STATS_FILE" --json $(_stats_now_arg) \
+        2>/dev/null || return 1
+    return 0
+}
+
+# Per-user and global-blocked stats report as TSV.
+godns_user_stats_tsv() {
+    [ -f "$GODNS_USER_STATS_FILE" ] || return 0
+    # shellcheck disable=SC2046
+    python3 "$GODNS_STATS_PY" user-report "$GODNS_USER_STATS_FILE" --tsv $(_stats_now_arg) \
+        2>/dev/null || return 1
+    return 0
+}
+
 # Снять срез с работающего движка. Идемпотентно: повторный вызов в ту же
 # минуту сливается с уже записанным срезом, а не плодит строки.
 #
@@ -142,7 +176,8 @@ godns_stats_ingest() {
 # выйти нулём, иначе systemd копил бы failed-юниты на каждой минуте
 # простоя.
 godns_stats_sample() {
-    local here=""
+    local here="" eng="" snap="" ts="" mark="" usnap="" _ufn="engine_user_stats_snapshot"
+    local ukey="" uq="" ub="" _urest="" ubatch=""
     if ! declare -F engine_dispatch >/dev/null 2>&1; then
         here=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || return 1
         # shellcheck source=/dev/null
@@ -151,22 +186,45 @@ godns_stats_sample() {
         . "${here}/engine.sh" || return 1
     fi
     if ! engine_loaded; then
-        local eng=""; eng=$(config_get engine dnsdist) || eng="dnsdist"
+        eng=$(config_get engine dnsdist) || eng="dnsdist"
         engine_load "$eng" 2>/dev/null || return 1
     fi
 
-    local snap=""
     snap=$(engine_stats_snapshot 2>/dev/null) || return 0
     [ -n "$snap" ] || return 0
 
-    local ts=""; ts=$(date +%s) || return 1
+    ts="${GODNS_STATS_NOW:-}"
+    if [ -z "$ts" ]; then
+        ts=$(date +%s) || return 1
+    fi
     # snap: «метка_старта запросы из_кэша servfail» одной строкой.
     # shellcheck disable=SC2086
     set -- $snap
     [ "$#" -ge 4 ] || return 0
-    if ! godns_stats_ingest "$ts" "$1" "$2" "$3" "$4"; then
+    mark="$1"
+    if ! godns_stats_ingest "$ts" "$mark" "$2" "$3" "$4"; then
         log_warning "$(tf stats_write_failed "$GODNS_STATS_FILE")"
         return 1
+    fi
+
+    # Optional per-user and global-blocked counters from the engine.
+    if declare -F engine_user_stats_snapshot >/dev/null 2>&1; then
+        usnap=$("$_ufn" 2>/dev/null) || usnap=""
+    elif [ -n "${GODNS_ENGINE:-}" ] && declare -F "${GODNS_ENGINE}_user_stats_snapshot" >/dev/null 2>&1; then
+        usnap=$(engine_dispatch user_stats_snapshot 2>/dev/null) || usnap=""
+    fi
+    if [ -n "$usnap" ]; then
+        while read -r ukey uq ub _urest; do
+            [ -n "$ukey" ] || continue
+            case "$uq" in ''|*[!0-9]*) continue ;; esac
+            case "$ub" in ''|*[!0-9]*) ub=0 ;; esac
+            ubatch="${ubatch}${ts} ${mark} ${ukey} ${uq} ${ub}"$'\n'
+        done <<EOF
+$usnap
+EOF
+        if [ -n "$ubatch" ]; then
+            printf '%s' "$ubatch" | godns_user_stats_ingest || true
+        fi
     fi
     return 0
 }
@@ -248,14 +306,18 @@ godns_stats_line() {
 $rep
 EOF
 
-    local w="${GODNS_LBL_W:-12}" l2=""
-    l1="  $(pad_label "$(t stats_dash_label):" "$w")${l1}"
+    local w="${GODNS_LBL_W:-14}" l2="" peak_fmt=""
+    l1="  $(pad_label "$(t stats_dash_label):" "$w") ${l1}"
     if [ -z "$spark" ] || [ "$spark" = "-" ]; then
-        l2="  $(pad_label "$(t stats_dash_hour):" "$w")${DIM}$(t stats_dash_waiting)${NC}"
+        l2="  $(pad_label "$(t stats_dash_hour):" "$w") ${DIM}$(t stats_dash_waiting)${NC}"
     else
-        l2="  $(pad_label "$(t stats_dash_hour):" "$w")${CYAN}${spark}${NC}"
+        l2="  $(pad_label "$(t stats_dash_hour):" "$w") ${CYAN}${spark}${NC}"
         if [ -n "$peak" ] && [ "$peak" != "-" ]; then
-            l2="${l2}  ${DIM}$(tf stats_dash_peak "$peak")${NC}"
+            peak_fmt="$peak"
+            if declare -F fmt_thousands >/dev/null 2>&1; then
+                peak_fmt=$(fmt_thousands "$peak")
+            fi
+            l2="${l2}  ${DIM}$(tf stats_dash_peak "$peak_fmt")${NC}"
         fi
     fi
     printf '%b\n%b\n' "$l1" "$l2"
@@ -415,13 +477,14 @@ godns_stats_install() {
         return 1
     fi
 
-    # Каталог состояния: и сразу, и через tmpfiles — так он переживает
-    # и «прямо сейчас», и любую будущую чистку /var systemd-tmpfiles'ом.
+    # 0751 allows unprivileged _dnsdist to traverse /var/lib/godns into
+    # /var/lib/godns/filters (0750 root:_dnsdist) without listing /var/lib/godns
+    # or reading stats.tsv / user_stats.tsv (0640 root:root).
     mkdir -p "$GODNS_STATS_DIR" 2>/dev/null || true
-    chmod 0750 "$GODNS_STATS_DIR" 2>/dev/null || true
+    chmod 0751 "$GODNS_STATS_DIR" 2>/dev/null || true
     local want rc=0 changed=0 f=""
     want="# goDNS Pro — статистика запросов. Файл принадлежит goDNS Pro.
-d ${GODNS_STATS_DIR} 0750 root root -"
+d ${GODNS_STATS_DIR} 0751 root root -"
     rc=0; _stats_put "$GODNS_STATS_TMPFILES" "$want" || rc=$?
     if [ "$rc" -eq 0 ]; then
         systemd-tmpfiles --create "$GODNS_STATS_TMPFILES" >/dev/null 2>&1 || true

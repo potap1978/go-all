@@ -112,6 +112,22 @@ VERSION_ORDER = [
     ("0.23.0", "0.1.0",  False),  # ровно та мутация из аудита
     ("1.0.0",  "1.0.0",  False),  # равенство — не подъём
     ("0.9.9",  "1.0.0",  True),
+    ("1.1.0",  "1.2.0",  True),
+]
+
+VERSION_CODE_PATHS = [
+    ("godns.sh",                    True),
+    ("install.sh",                  True),
+    ("lib/common.sh",               True),
+    ("godns-web/server.py",         True),
+    ("godns-web/static/styles.css", True),
+    ("godns-bot/bot.py",            True),
+    ("godns-bot/lang/ru.json",      True),
+    (".i18n-keys/main.tsv",         True),
+    ("tools/check-callgraph.py",    True),
+    ("test_bot.sh",                 True),
+    ("README.md",                   False),
+    ("CLAUDE.md",                   False),
 ]
 
 
@@ -130,12 +146,18 @@ def check_mutations() -> int:
         if cv._newer(was, now) != want:
             bad += 1
             print(f"  ✗ порядок версий {was} → {now}: ожидалось {want}")
-    total = len(MUTATIONS) + len(VERSION_ORDER)
+    for rel, want in VERSION_CODE_PATHS:
+        got = bool(cv.CODE.match(rel))
+        if got != want:
+            bad += 1
+            print(f"  ✗ CODE.match({rel!r}): ожидалось {want}, вышло {got}")
+    total = len(MUTATIONS) + len(VERSION_ORDER) + len(VERSION_CODE_PATHS)
     if bad:
         print(f"✗ {bad} из {total} проверок не заметили поломку")
         return 1
     print(f"✓ проверяльщики кусаются — {len(MUTATIONS)} мутаций(я) поймано, "
-          f"{len(VERSION_ORDER)} сравнений(я) версий")
+          f"{len(VERSION_ORDER)} сравнений(я) версий, "
+          f"{len(VERSION_CODE_PATHS)} путей CODE")
     return 0
 
 

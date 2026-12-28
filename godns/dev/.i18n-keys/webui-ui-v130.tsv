@@ -1,0 +1,77 @@
+# ── web panel v1.3.0 UI keys (Easy-Update, GitHub token, IP-cert banner) ───
+ui_set_tab_updates	Обновление и GitHub	Updates & GitHub
+ui_upd_pill	v{0} ↑	v{0} ↑
+ui_upd_pill_running	Обновление…	Updating…
+ui_upd_pill_tip	Доступно обновление goDNS Pro v{0}	goDNS Pro v{0} update available
+ui_upd_card_title	Обновление goDNS Pro	goDNS Pro Updates
+ui_upd_card_desc	Проверка новых версий на GitHub и обновление сервера в один клик с автоперезапуском.	Check GitHub for new releases and update the server in one click with auto-restart.
+ui_upd_cur_ver	Текущая версия	Current version
+ui_upd_branch_lbl	Ветка обновлений	Update channel
+ui_upd_branch_main	main (стабильная)	main (stable)
+ui_upd_branch_dev	dev (тестовая)	dev (preview)
+ui_upd_branch_saved	Ветка обновлений: {0}	Update branch: {0}
+ui_upd_btn_check	Проверить обновления	Check for updates
+ui_upd_checking	Проверяем GitHub…	Checking GitHub…
+ui_upd_btn_install	Обновить до v{0}	Update to v{0}
+ui_upd_btn_reinstall	Обновить из {0}	Update from {0}
+ui_upd_avail_title	Доступна версия v{0}	Version v{0} available
+ui_upd_avail_meta	Ветка {0} · коммит {1}	Branch {0} · commit {1}
+ui_upd_uptodate_title	Установлена актуальная версия v{0}	Already up to date (v{0})
+ui_upd_changelog_title	Что нового	What's new
+ui_upd_started	Обновление запущено в фоне	Update started in background
+ui_upd_running_title	Идёт обновление goDNS Pro	Updating goDNS Pro
+ui_upd_reconnecting	Веб-панель перезапускается… переподключаемся ({0})	Web panel restarting… reconnecting ({0})
+ui_upd_done_title	Обновление до v{0} завершено	Updated to v{0}
+ui_upd_done_desc	Службы перезапущены, обновляем страницу…	Services restarted, reloading interface…
+ui_upd_rolled_back	Обновление отменено, выполнен безопасный откат	Update failed and rolled back safely
+ui_upd_failed_title	Обновление не завершено	Update did not complete
+ui_upd_btn_reload	Обновить страницу	Reload page
+ui_gh_card_title	Ключ доступа GitHub	GitHub Access Token
+ui_gh_card_desc	Нужен для приватного репозитория и снятия лимитов GitHub API (хранится с правами 0600).	Required for private repository access and higher GitHub API rate limits (stored 0600).
+ui_gh_status_set	Ключ сохранён	Token saved
+ui_gh_status_unset	Ключ не задан	No token
+ui_gh_token_lbl	Токен GitHub (PAT)	GitHub Token (PAT)
+ui_gh_token_ph	ghp_… или github_pat_…	ghp_… or github_pat_…
+ui_gh_token_hint	Оставьте пустым, чтобы сохранить текущий ключ.	Leave empty to keep the current token.
+ui_gh_btn_save	Сохранить и проверить	Save & verify
+ui_gh_btn_verify	Проверить связь	Test connection
+ui_gh_btn_clear	Удалить ключ	Clear token
+ui_gh_saved_toast	Ключ GitHub сохранён	GitHub token saved
+ui_gh_cleared_toast	Ключ GitHub удалён	GitHub token cleared
+ui_gh_err_empty	Введите токен GitHub	Enter a GitHub token
+ui_gh_check_ok	Доступ к {0} ({1}) подтверждён · {2}	Access to {0} ({1}) verified · {2}
+ui_gh_err_token_needed	Репозиторий приватный — добавьте токен GitHub.	Repository is private — add a GitHub token.
+ui_gh_err_token_invalid	Токен GitHub отклонён (401/403). Проверьте права Contents: Read.	GitHub token rejected (401/403). Check Contents: Read scope.
+ui_gh_err_branch_not_found	Ветка «{0}» не найдена на GitHub. Переключите ветку обновлений.	Branch "{0}" was not found on GitHub. Switch the update channel.
+ui_gh_err_rate_limit	Превышен лимит GitHub API. Добавьте токен или повторите позже.	GitHub API rate limit exceeded. Add a token or retry later.
+ui_gh_err_network	Не удалось связаться с GitHub. Проверьте сеть сервера.	Could not reach GitHub. Check server connectivity.
+ui_gh_src_file	Файл github.env	github.env file
+ui_gh_src_env	Переменная окружения	Environment variable
+ui_gh_src_goinstaller	Ключ goInstaller	goInstaller token
+ui_ipcert_le_title	Работает по IP-сертификату Let's Encrypt	Running on Let's Encrypt IP certificate
+ui_ipcert_le_desc	Доверенный HTTPS на {0} (осталось ≈ {1} ч, автопродление каждые 12 ч). Подключите домен для Android DoT и красивого адреса.	Trusted HTTPS on {0} (≈ {1} h left, auto-renews every 12 h). Attach a domain for Android DoT and a custom address.
+ui_ipcert_self_title	Временный самоподписанный сертификат на IP	Temporary self-signed IP certificate
+ui_ipcert_self_desc	Подключение по IP {0} использует самоподписанный TLS. Подключите домен или выпустите доверенный IP-сертификат.	Connection to {0} uses self-signed TLS. Attach a domain or issue a trusted IP certificate.
+ui_ipcert_btn_upgrade	Подключить домен	Connect domain
+ui_ipcert_mode_lbl	Режим TLS	TLS mode
+ui_ipcert_kind_le	Let's Encrypt IP · ≈ {0} ч	Let's Encrypt IP · ≈ {0} h
+ui_ipcert_kind_self	Самоподписанный IP	Self-signed IP
+ui_ipcert_renew_hint	Автопродление каждые 12 ч	Auto-renews every 12 h
+ui_ipcert_acc_note	Панель сейчас работает на IP-сертификате ({0}). Подключите домен в разделе «Сеть» — настройки и пользователи сохранятся.	Panel currently runs on an IP certificate ({0}). Attach a domain in Network anytime — settings and users are preserved.
+ui_multiip_banner_title	Свободен чистый порт 443 на втором IP ({0})	Clean port 443 is free on secondary IP ({0})
+ui_multiip_banner_desc	Основной порт 443 занят ({0}). Переведите goDNS Pro на выделенный IP {1}, чтобы получить DoH на порту 443 без номера порта в адресе.	Primary port 443 is busy ({0}). Move goDNS Pro to dedicated IP {1} for portless DoH on port 443.
+ui_multiip_banner_desc_wild	На сервере есть выделенный второй IP {0} со свободным портом 443. Привяжите goDNS Pro к нему для чистого DoH на порту 443.	Dedicated secondary IP {0} has port 443 free. Bind goDNS Pro to it for clean portless DoH on port 443.
+ui_multiip_banner_btn	Настроить в Сеть и TLS	Configure in Network
+ui_multiip_banner_hide	Скрыть	Dismiss
+ui_net_dedic_443_badge	Второй IP · :443 ★	2nd IP · :443 ★
+ui_net_cert_bind_hint	Направьте A/AAAA-запись домена именно на привязанный IP:	Point your domain A/AAAA record to this bound IP:
+ui_net_cert_dns_check_btn	Проверить DNS	Check DNS
+ui_net_cert_dns_ok	DNS настроен верно: {0} → {1}	DNS verified: {0} → {1}
+ui_net_cert_dns_cf	Обнаружен прокси Cloudflare (оранжевое облако). Отключите прокси (DNS only) на время выпуска.	Cloudflare proxy (orange cloud) detected. Switch to DNS-only during issuance.
+ui_net_cert_dns_wrong_bind	Домен указывает на другой IP этого сервера ({0}) вместо привязанного {1}! Обновите A-запись на {1}.	Domain points to another IP on this server ({0}) instead of bound IP {1}! Update the A record to {1}.
+ui_net_cert_dns_mis	Записи DNS ({0}) не совпадают с IP сервера ({1}).	DNS records ({0}) do not match server IP ({1}).
+ui_net_cert_dns_nx	A/AAAA-записи для {0} пока не найдены.	No A/AAAA records found for {0} yet.
+ui_net_cert_switch_ip_btn	Переключить на IP-сертификат	Switch to IP cert
+ui_net_cert_renew_ip_btn	Обновить IP-сертификат	Refresh IP cert
+ui_net_cert_ip_issuing	Выпуск IP-сертификата Let's Encrypt для {0}…	Issuing Let's Encrypt IP certificate for {0}…
+ui_net_cert_ip_ok	IP-сертификат активен для {0}	IP certificate active for {0}

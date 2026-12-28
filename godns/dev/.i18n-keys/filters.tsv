@@ -1,0 +1,96 @@
+# goDNS Pro — DNS filter lists and custom rules. key<TAB>russian<TAB>english
+filters_init_failed	Ошибка создания каталога списков.	Filter directory init failed.
+filters_compile_failed	Ошибка компиляции правил.	Rule compilation failed.
+filters_curl_missing	Нет curl — загрузка невозможна.	curl missing — cannot download.
+filters_apply_failed	Правила обновлены, но служба не применила конфиг.	Rules compiled, but service apply failed.
+filters_enabled_on	Фильтрация DNS включена.	DNS filtering enabled.
+filters_enabled_off	Фильтрация DNS выключена.	DNS filtering disabled.
+filters_url_in_argv	Передавайте URL через GODNS_FILTER_URL, не аргументом.	Pass URL via GODNS_FILTER_URL, not argv.
+filters_name_missing	Укажите название списка.	List name missing.
+filters_url_missing	Не задан GODNS_FILTER_URL.	GODNS_FILTER_URL missing.
+filters_rules_in_argv	Передавайте правила через stdin или GODNS_FILTER_RULES_FILE.	Pass rules via stdin or GODNS_FILTER_RULES_FILE.
+filters_sched_no_systemd	Нет systemd — автообновление недоступно.	No systemd — auto-update unavailable.
+filters_sched_off	Автообновление выключено.	Auto-update disabled.
+filters_sched_write_failed	Ошибка записи юнитов автообновления.	Failed to write auto-update units.
+filters_bad_bool	Неверное значение «%s» (нужно yes/no).	Invalid value '%s' (yes/no expected).
+filters_bad_action	Неверный ответ «%s» (nxdomain/zero/refused).	Invalid action '%s' (nxdomain/zero/refused).
+filters_action_saved	Ответ блокировки: %s.	Block action: %s.
+filters_preset_unknown	Пресет «%s» не найден.	Preset '%s' not found.
+filters_source_unknown	Список «%s» не найден.	List '%s' not found.
+filters_source_is_preset	Пресет «%s» нельзя удалить — выключите его.	Preset '%s' cannot be deleted — disable it.
+filters_source_removed	Список удалён: %s.	List removed: %s.
+filters_url_bad	Неверный или дублирующийся URL (код %s).	Invalid or duplicate URL (code %s).
+filters_rules_file_unreadable	Не читается файл правил: %s	Cannot read rules file: %s
+filters_custom_saved	Правила сохранены (всего активных: %s).	Custom rules saved (total active: %s).
+filters_sync_fetching	Загрузка «%s»…	Fetching '%s'…
+filters_sync_done	Скомпилировано правил: %s	Compiled rules: %s
+filters_domain_bad	Неверный домен: «%s»	Invalid domain: '%s'
+filters_sched_bad	Неверный интервал «%s» (off/6h/12h/24h).	Invalid schedule '%s' (off/6h/12h/24h).
+filters_sched_enable_failed	Ошибка включения таймера: %s	Failed to enable timer: %s
+filters_source_toggled	«%s»: вкл = %s.	'%s': enabled = %s.
+filters_source_added	Добавлен «%s» (%s).	Added '%s' (%s).
+filters_sync_ok	«%s» обновлён (%s правил).	'%s' synced (%s rules).
+filters_sync_cached_fallback	Сбой «%s» (%s) — оставлена прошлая копия.	Sync failed for '%s' (%s) — kept cached copy.
+filters_sync_failed_nocache	Сбой загрузки «%s» (%s), кэша нет.	Download failed for '%s' (%s), no cache.
+filters_sched_on	Автообновление: каждые %s (%s).	Auto-update: every %s (%s).
+filters_m_toggle	Фильтрация (вкл/выкл)	Filtering (on/off)
+filters_m_presets	Готовые списки (AdGuard / OISD / HaGeZi)	Blocklist presets (AdGuard / OISD / HaGeZi)
+filters_m_sources	Свои списки (HTTPS)	Custom lists (HTTPS)
+filters_m_custom	Свои правила и исключения	Custom rules & allowlist
+filters_m_sync	Обновить списки и расписание	Sync now & schedule
+filters_m_action	Ответ при блокировке	Block response
+filters_m_test	Проверить домен	Test domain
+filters_c_state_on	вкл · %s правил	on · %s rules
+filters_c_state_off	выкл	off
+filters_c_rules_fmt	%s правил	%s rules
+filters_c_presets_title	Готовые списки	Blocklist presets
+filters_c_presets_hint	Номера через пробел · Enter сохранить и загрузить (0 — отмена):	Numbers to toggle · Enter to save & sync (0 = cancel):
+filters_c_sources_title	Свои списки (HTTPS)	Custom lists (HTTPS)
+filters_c_sources_none	Своих списков пока нет.	No custom lists yet.
+filters_c_src_act_1	Добавить по HTTPS-ссылке	Add HTTPS URL
+filters_c_src_act_2	Включить / выключить	Enable / disable
+filters_c_src_act_3	Удалить список	Remove list
+filters_c_src_url_ask	HTTPS-ссылка (https://…):	HTTPS URL (https://…):
+filters_c_src_name_ask	Название [%s]:	Name [%s]:
+filters_c_src_pick_ask	Номер (0 — отмена):	Number (0 = cancel):
+filters_c_src_rm_word	УБРАТЬ	REMOVE
+filters_c_src_rm_warn	Удалить «%s»? Введите	Remove '%s'? Type
+filters_c_custom_title	Свои правила (AdGuard / hosts)	Custom rules (AdGuard / hosts)
+filters_c_custom_count	Строк в custom.rules: %s	Lines in custom.rules: %s
+filters_c_custom_syntax	||ads.com^ блок · @@||ok.com^ исключение · 0.0.0.0 host	||ads.com^ block · @@||ok.com^ allow · 0.0.0.0 host
+filters_c_custom_act_1	Показать правила	Show rules
+filters_c_custom_act_2	Добавить правило	Add rule
+filters_c_custom_act_3	Заменить все (ввод до END)	Replace all (until END)
+filters_c_custom_act_4	Очистить правила	Clear all rules
+filters_c_custom_empty	Правил нет.	No custom rules.
+filters_c_custom_add_ask	Правило (||ads.com^ или @@||ok.com^):	Rule (||ads.com^ or @@||ok.com^):
+filters_c_custom_multi_hint	По одному на строку. END — сохранить, Ctrl-D — отмена:	One per line. END to save, Ctrl-D to cancel:
+filters_c_custom_clear_ask	Очистить все свои правила?	Clear all custom rules?
+filters_c_sync_title	Обновление и расписание	Sync & schedule
+filters_c_sync_cur	Автообновление: %s	Auto-update: %s
+filters_c_sync_now	Обновить сейчас	Update now
+filters_c_sync_24h	Раз в сутки (24h)	Daily (24h)
+filters_c_sync_12h	Каждые 12 часов (12h)	Every 12h
+filters_c_sync_6h	Каждые 6 часов (6h)	Every 6h
+filters_c_sync_off	Выключить (off)	Off
+filters_c_act_title	Ответ при блокировке	Block response
+filters_c_act_nxdomain	NXDOMAIN (рекомендуется)	NXDOMAIN (recommended)
+filters_c_act_zero	0.0.0.0 / ::	0.0.0.0 / ::
+filters_c_act_refused	REFUSED	REFUSED
+filters_c_test_title	Проверка домена	Test domain
+filters_c_test_ask	Домен (напр. ads.example.com):	Domain (e.g. ads.example.com):
+filters_c_test_blocked	БЛОК (%s · %s)	BLOCKED (%s · %s)
+filters_c_test_allowed	РАЗРЕШЁН (%s · %s)	ALLOWED (%s · %s)
+filters_c_test_pass	ПРОПУЩЕН (нет в списках)	PASSED (not listed)
+filters_c_test_src_hdr	Совпадения:	Matches:
+filters_c_global_off_note	Глобальная фильтрация выкл (действует только режим «всегда вкл» у пользователей).	Global filter is off (applies only to 'always on' users).
+filters_bot_hdr_state	Фильтрация DNS	DNS filtering
+filters_bot_state_on	включена	enabled
+filters_bot_state_off	выключена	disabled
+filters_bot_hdr_action	Ответ блока	Block action
+filters_bot_hdr_sched	Автообновление	Auto-update
+filters_bot_hdr_rules	Правил	Rules
+filters_bot_rules_fmt	%s блок. / %s исключ. (свои: %s)	%s block / %s allow (custom: %s)
+filters_bot_kind_preset	пресет	preset
+filters_bot_kind_custom	свой	custom
+filters_bot_rules_unit	правил	rules

@@ -22,9 +22,9 @@ fi
 GODNS_BENCH_PY="${GODNS_BENCH_PY:-${GODNS_BENCH_LIB_DIR}/bench.py}"
 
 # Параметры замера. Читаются bench.py из окружения.
-GODNS_PROBES="${GODNS_PROBES:-5}"
-GODNS_TIMEOUT="${GODNS_TIMEOUT:-4}"
-GODNS_PARALLEL="${GODNS_PARALLEL:-16}"
+GODNS_PROBES="${GODNS_PROBES:-4}"
+GODNS_TIMEOUT="${GODNS_TIMEOUT:-2}"
+GODNS_PARALLEL="${GODNS_PARALLEL:-32}"
 GODNS_QNAME="${GODNS_QNAME:-example.com}"
 
 # Аварийная заглушка i18n. В бою lib/i18n.sh уже подгружен и определил t/tf;
@@ -42,7 +42,7 @@ fi
 # bench_run <candidates_json_file>  ->  печатает путь к файлу с результатом.
 # Возврат: 0 — есть разобранный JSON; 1 — нет.
 bench_run() {
-    local cands="${1:-}" out="" log="" rc=0
+    local cands="${1:-}" out="" log="" rc=0 first_line="" extra_line="" json_ok="no"
 
     if [ -z "$cands" ] || [ ! -s "$cands" ]; then
         log_error "$(t bench_err_no_candidates)"
@@ -76,6 +76,7 @@ bench_run() {
     GODNS_PROBES="$GODNS_PROBES" \
     GODNS_TIMEOUT="$GODNS_TIMEOUT" \
     GODNS_PARALLEL="$GODNS_PARALLEL" \
+    GODNS_CAND_BUDGET="${GODNS_CAND_BUDGET:-}" \
     GODNS_QNAME="$GODNS_QNAME" \
     python3 "$GODNS_BENCH_PY" "$cands" >"$out" 2>"$log" || rc=$?
 
@@ -90,13 +91,23 @@ bench_run() {
     if [ "$log" != "/dev/null" ] && [ -s "$log" ]; then
         # Прогон удался, но движку было что сказать (перепробы, отсутствие
         # HTTP/2). Оператору это не нужно — кладём в журнал.
-        cat "$log" >> "${GODNS_LOG:-/dev/null}" 2>/dev/null || true
+        { cat "$log" >> "${GODNS_LOG:-/dev/null}"; } 2>/dev/null || true
     fi
     [ "$log" = "/dev/null" ] || rm -f "$log" 2>/dev/null || true
 
-    if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$out" >/dev/null 2>&1; then
-        log_error "$(t bench_err_bad_output)"
-        return 1
+    # Fast-path sanity check for bench.py's single-line JSON output avoids
+    # spawning an extra Python process on the happy path; anything else
+    # (multi-line --pretty or corrupt output) falls back to full json.load.
+    if { IFS= read -r first_line && ! IFS= read -r extra_line; } < "$out"; then
+        case "$first_line" in
+            '{"elapsed_s":'*'"results":'*'}') json_ok="yes" ;;
+        esac
+    fi
+    if [ "$json_ok" != "yes" ]; then
+        if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$out" >/dev/null 2>&1; then
+            log_error "$(t bench_err_bad_output)"
+            return 1
+        fi
     fi
 
     printf '%s' "$out"
@@ -382,13 +393,24 @@ PY
 # запросы). Свой апстрим меряется СВОИМ протоколом — иначе человек увидел
 # бы у своего DoH-резолвера таймаут на 853, где ничего и не слушает.
 bench_candidate_line() {  # <id> → «id|proto|host|port|url|ip» на stdout
-    local id="${1:-}" proto="" host="" port="" ip="" url=""
+    local id="${1:-}" proto="" host="" port="" ip="" url="" prefer_v6="no"
     [ -n "$id" ] || return 1
     proto=$(prov_field "$id" proto 2>/dev/null) || proto=""
     [ -n "$proto" ] || proto="dot"
     host=$(prov_field "$id" dot_host 2>/dev/null) || host=""
     port=$(prov_field "$id" dot_port 2>/dev/null) || port=""
-    ip=$(prov_bootstrap_ips "$id" all 2>/dev/null) || ip=""
+    if [ "${GODNS_PREFER_IPV6:-}" = "1" ]; then
+        prefer_v6="yes"
+    elif [ "${GODNS_PREFER_IPV6:-}" != "0" ] \
+         && declare -F _engine_prefer_ipv6 >/dev/null 2>&1 && _engine_prefer_ipv6; then
+        prefer_v6="yes"
+    fi
+    if [ "$prefer_v6" = "yes" ]; then
+        ip=$(prov_bootstrap_ips "$id" v6 2>/dev/null) || ip=""
+    fi
+    if [ -z "$ip" ]; then
+        ip=$(prov_bootstrap_ips "$id" all 2>/dev/null) || ip=""
+    fi
     ip="${ip%%,*}"
     case "$proto" in
         doh)
@@ -431,23 +453,35 @@ bench_probe_line() {
 # которым пойдут настоящие запросы. Адрес берём литеральным IP — так замер
 # не зависит от системного DNS, который мы как раз собираемся заменить.
 bench_run_all() {
-    local ids id host port ip line=""
+    local ids="" id="" cand="" res="" rc=0 prefer_v6=""
     if ! declare -F prov_list_ids >/dev/null 2>&1; then
         log_error "$(t bench_err_no_providers)"
         return 1
     fi
     ids=$(prov_list_ids) || return 1
 
-    local cand=""
+    if [ -n "${GODNS_PREFER_IPV6+x}" ]; then
+        prefer_v6="$GODNS_PREFER_IPV6"
+    elif declare -F _engine_prefer_ipv6 >/dev/null 2>&1 && _engine_prefer_ipv6; then
+        prefer_v6="1"
+    else
+        prefer_v6="0"
+    fi
+
     cand=$(
         for id in $ids; do
-            bench_candidate_line "$id" || true
+            GODNS_PREFER_IPV6="$prefer_v6" bench_candidate_line "$id" || true
         done | bench_candidates_json
     ) || cand=""
 
     if [ -z "$cand" ] || [ ! -s "$cand" ]; then
+        rm -f "$cand" 2>/dev/null || true
         log_error "$(t bench_err_no_candidates)"
         return 1
     fi
-    bench_run "$cand"
+    res=$(bench_run "$cand") || rc=$?
+    rm -f "$cand" 2>/dev/null || true
+    [ "$rc" -eq 0 ] || return "$rc"
+    printf '%s' "$res"
+    return 0
 }
