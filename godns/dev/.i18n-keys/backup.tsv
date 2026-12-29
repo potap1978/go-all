@@ -139,7 +139,7 @@ upd_reapply_failed	Сбой нового конфига — оставлен п�
 upd_reapply_same	Конфиг не изменился	Config unchanged
 upd_ch_110_bindip	Привязка к выбранному IP и карта соседей (чистый DoH :443).	Bind IP selection & neighbour map (clean DoH :443).
 upd_ch_110_filters	Списки фильтрации DNS и свои правила AdGuard/hosts.	DNS blocklists and custom AdGuard/hosts rules.
-upd_ch_110_users	Персональные пользователи (/dns/<токен>) со статистикой.	Personal DNS users (/dns/<token>) with stats.
+upd_ch_110_users	Персональные профили устройств со статистикой.	Personal device profiles with stats.
 upd_ch_120_engine	Стабильность dnsdist, DoQ/IPv6 и живая перезагрузка фильтров.	Hardened dnsdist, DoQ/IPv6 and live filter reload.
 upd_ch_120_webui	Веб-панель: профили Apple/QR, живые логи и проверка фильтров.	Web panel: Apple/QR profiles, live logs and filter tester.
 upd_ch_120_bot	Полный Telegram-бот (пользователи, фильтры) и надёжные копии.	Full Telegram bot (users, filters) and safer backups/upgrades.
@@ -149,6 +149,9 @@ upd_ch_130_selfupdate	Обновление в 1 клик (веб, SSH, бот) �
 upd_ch_131_multiip	Мульти-IP: умный выбор свободного IP для :443, проверка A/AAAA и переключение портов.	Multi-IP: smart free-:443 IP selection, bind-IP DNS check, and port switching.
 upd_ch_131_neighbours	Соседи goKaskad K-3 и goAmnezia Pro: карта портов, чтение сертификатов и изоляция :80.	goKaskad K-3 & goAmnezia Pro neighbours: port map, read-only cert reuse, and per-IP :80 ACME.
 upd_ch_131_goinstaller	Интеграция goInstaller: общий ключ GitHub (/opt/go-installer/token) и наследование языка.	goInstaller integration: shared GitHub token (/opt/go-installer/token) and language inheritance.
+upd_ch_132_ui	Веб-панель: ровные сетки карточек, чистые метки соседей и компактная таблица пользователей.	Web panel: equal-height cards, clean neighbour labels, and compact users table.
+upd_ch_132_setup	Квик-старт: компактный шаг сети без обрыва связи при смене IP панели и аккуратная SVG-схема.	Quick-Setup: compact network step with deferred panel IP bind and clean SVG diagram.
+upd_ch_132_ssh	SSH-интерфейс: 80-колоночное выравнивание карты IP, чистый список сертификатов и блок ссылки.	SSH TUI: 80-column IP map alignment, clean certificate list, and compact setup link box.
 upd_check_title	Проверка обновлений	Update check
 upd_check_current	Установлено	Installed
 upd_check_remote	Доступно	Available

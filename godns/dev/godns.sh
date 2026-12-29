@@ -314,21 +314,56 @@ _wiz_header() {
     fi
 }
 
+# Truncate a string to max visible columns using pad_label ... trunc only when
+# it exceeds the limit (avoiding trailing spaces or 80-col terminal wrapping).
+_tui_trunc() {
+    local s="${1:-}" w="${2:-70}" sw=0
+    sw=$(str_width "$s")
+    if [ "$sw" -gt "$w" ]; then
+        pad_label "$s" "$w" trunc
+    else
+        printf '%s' "$s"
+    fi
+}
+
+# Strip raw "(pid=...)", leading wildcard prefixes, and redundant process noise
+# from ipmap owner strings for crisp human-readable SSH display rows.
+_ipmap_clean_owner() {
+    local s="${1:-}"
+    [ -n "$s" ] && [ "$s" != "-" ] || { printf '%s' "$s"; return 0; }
+    s="${s#0.0.0.0 · }"
+    s="${s#\[::\] · }"
+    case "$s" in
+        *" (pid="*")") s="${s% (pid=*)}" ;;
+    esac
+    case "$s" in
+        goVLESS*|goTelegram*|goKaskad*|goAmnezia*|goDNS*|goWARP*)
+            s="${s% (*)}"
+            ;;
+    esac
+    case "$s" in
+        xray-linux-*) s="Xray" ;;
+    esac
+    while [ "${s% }" != "$s" ]; do s="${s% }"; done
+    printf '%s' "$s"
+}
+
 # ═══════════════════════════════════════════════════════════════════════
 # STEP 1 — BIND IP SELECTION & NEIGHBOUR MAP
 # ═══════════════════════════════════════════════════════════════════════
 wizard_bind_ip() {
-    local tsv="" line="" rest="" kind="" cid="" cname="" cact="" cdom="" csum=""
+    local tsv="" line="" rest="" kind="" cid="" cname="" cact="" cdom="" csum="" cinfo=""
     local ip="" fam="" is_prim="" v443="" o443="" o853="" o80="" recp=""
+    local o443_c="" o853_c="" o80_c="" all_o443_c=""
     local all_v443="free" all_o443="-" all_o853="-" all_o80="-" all_recp="443"
     local raw_cur_bip="" raw_cur_bip6="" cur_bip="" cur_bip6="" prev_bip="" prev_bip6="" new_bip="" new_bip6=""
-    local comp_count=0 cdot="" cstate="" cextra="" idx=0 total_choices=0 all_idx=0
-    local def_idx=0 first_free_pub_idx=0 first_free_idx=0 prim_idx=0 k=0 badge="" cur_tag=""
-    local p443_txt="" p853_txt="" p80_txt="" rec_line="" choice="" srv_fb=""
+    local comp_count=0 cdot="" cstate="" idx=0 total_choices=0 all_idx=0
+    local def_idx=0 first_free_pub_idx=0 first_free_idx=0 prim_idx=0 k=0 badge="" badge_raw="" badge_col="" cur_tag="" cur_tag_w=0 max_b=36
+    local p443_txt="" p853_txt="" p80_txt="" ports_line="" rec_raw="" rec_col="" rec_line="" all_rec_raw="" choice="" srv_fb=""
     local cur_doh="" conflict_who="" only_v6="" v6_chk_port="443" v6_busy_who="" v6_def="n"
     local sel_v443="" sel_o443="" sel_recp="" sel_target_ip="" alt_port="" can_use_443="no"
-    local cur_cmode="" cur_chost="" target_ip="" busy_owner=""
-    local ip_col_w=18 sub_pad="" _sw=0
+    local cur_cmode="" cur_chost="" target_ip="" busy_owner="" busy_owner_c=""
+    local ip_col_w=16 sub_pad="       " _sw=0
     local -a ip_choices=() ip_fams=() ip_prim=() ip_v443=() ip_o443=() ip_o853=() ip_o80=() ip_rec=()
     local -a v6_pool=()
 
@@ -362,14 +397,17 @@ wizard_bind_ip() {
                     cdot="${YELLOW}○${NC}"
                     cstate="$(t ipmap_comp_inactive)"
                 fi
-                cextra=""
+                cinfo="$cstate"
                 if [ -n "$cdom" ] && [ "$cdom" != "-" ]; then
-                    cextra="${cextra} · ${WHITE}${cdom}${NC}"
+                    cinfo="${cinfo} · ${cdom}"
                 fi
                 if [ -n "$csum" ] && [ "$csum" != "-" ]; then
-                    cextra="${cextra} · ${DIM}${csum}${NC}"
+                    case "$csum" in
+                        *"(pid="*) csum=$(printf '%s' "$csum" | sed -E 's/ \(pid=[0-9]+\)//g') ;;
+                    esac
+                    cinfo="${cinfo} · ${csum}"
                 fi
-                echo -e "    ${cdot} $(pad_label "$cname" 18) ${DIM}${cstate}${NC}${cextra}"
+                echo -e "    ${cdot} $(pad_label "$cname" 14 trunc) ${DIM}$(_tui_trunc "$cinfo" 55)${NC}"
                 ;;
             I)
                 ip="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
@@ -431,8 +469,7 @@ wizard_bind_ip() {
         _sw=$(str_width "${ip_choices[$k]}")
         if [ "$_sw" -gt "$ip_col_w" ]; then ip_col_w="$_sw"; fi
     done
-    if [ "$ip_col_w" -gt 26 ]; then ip_col_w=26; fi
-    sub_pad=$(printf '%*s' "$((ip_col_w + 8))" "")
+    if [ "$ip_col_w" -gt 22 ]; then ip_col_w=22; fi
 
     for ((k = 0; k < ${#ip_choices[@]}; k++)); do
         idx=$((k + 1))
@@ -442,6 +479,9 @@ wizard_bind_ip() {
         o853="${ip_o853[$k]}"
         o80="${ip_o80[$k]}"
         recp="${ip_rec[$k]}"
+        o443_c=$(_ipmap_clean_owner "$o443")
+        o853_c=$(_ipmap_clean_owner "$o853")
+        o80_c=$(_ipmap_clean_owner "$o80")
 
         if { [ "$v443" = "free" ] || [ "$v443" = "ours" ]; } && [ "${ip_fams[$k]}" = "4" ]; then
             if [ "$first_free_idx" -eq 0 ]; then
@@ -460,41 +500,58 @@ wizard_bind_ip() {
             def_idx="$idx"
         fi
 
-        case "$v443" in
-            free)
-                badge="${GREEN}[$(t ipmap_badge_free)]${NC}"
-                rec_line="${GREEN}└ $(t ipmap_rec_free)${NC}"
-                ;;
-            ours)
-                badge="${CYAN}[$(t ipmap_badge_ours)]${NC}"
-                rec_line="${CYAN}└ $(t ipmap_rec_ours)${NC}"
-                ;;
-            wildcard_busy)
-                badge="${YELLOW}[$(t ipmap_badge_wild) — ${o443}]${NC}"
-                rec_line="${YELLOW}└ $(tf ipmap_rec_wild "$o443" "$recp")${NC}"
-                ;;
-            *)
-                badge="${YELLOW}[$(t ipmap_badge_busy) — ${o443}]${NC}"
-                rec_line="${DIM}└ $(tf ipmap_rec_coloc "$recp")${NC}"
-                ;;
-        esac
-
         cur_tag=""
+        cur_tag_w=0
         if [ -n "$cur_bip" ] && [ "$ip" = "$cur_bip" ]; then
             cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
+            cur_tag_w=$(( $(str_width "$(t ipmap_badge_cur)") + 3 ))
         elif { [ "$raw_cur_bip" = "none" ] || [ -z "$cur_bip" ]; } && [ -n "$cur_bip6" ] && [ "$ip" = "$cur_bip6" ]; then
             cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
+            cur_tag_w=$(( $(str_width "$(t ipmap_badge_cur)") + 3 ))
         fi
 
-        if [ "$o443" = "-" ] || [ "$v443" = "free" ]; then
+        case "$v443" in
+            free)
+                badge_col="$GREEN"
+                badge_raw="$(t ipmap_badge_free)"
+                rec_col="$GREEN"
+                rec_raw="$(t ipmap_rec_free)"
+                ;;
+            ours)
+                badge_col="$CYAN"
+                badge_raw="$(t ipmap_badge_ours)"
+                rec_col="$CYAN"
+                rec_raw="$(t ipmap_rec_ours)"
+                ;;
+            wildcard_busy)
+                badge_col="$YELLOW"
+                badge_raw="$(t ipmap_badge_wild) — ${o443_c}"
+                rec_col="$YELLOW"
+                rec_raw="$(tf ipmap_rec_wild "$o443_c" "$recp")"
+                ;;
+            *)
+                badge_col="$YELLOW"
+                badge_raw="$(t ipmap_badge_busy) — ${o443_c}"
+                rec_col="$DIM"
+                rec_raw="$(tf ipmap_rec_coloc "$recp")"
+                ;;
+        esac
+        max_b=$(( 74 - 7 - ip_col_w - 3 - cur_tag_w ))
+        if [ "$max_b" -lt 16 ]; then max_b=16; fi
+        badge="${badge_col}[$(_tui_trunc "$badge_raw" "$max_b")]${NC}"
+        rec_line="${rec_col}└ $(_tui_trunc "$rec_raw" 67)${NC}"
+
+        if [ "$o443_c" = "-" ] || [ "$v443" = "free" ]; then
             p443_txt=":443 $(t ipmap_port_free)"
         else
-            p443_txt=":443 ${o443}"
+            p443_txt=":443 ${o443_c}"
         fi
-        if [ "$o853" = "-" ]; then p853_txt=":853 $(t ipmap_port_free)"; else p853_txt=":853 ${o853}"; fi
-        if [ "$o80" = "-" ];  then p80_txt=":80 $(t ipmap_port_free)";   else p80_txt=":80 ${o80}";   fi
+        if [ "$o853_c" = "-" ]; then p853_txt=":853 $(t ipmap_port_free)"; else p853_txt=":853 ${o853_c}"; fi
+        if [ "$o80_c" = "-" ];  then p80_txt=":80 $(t ipmap_port_free)";   else p80_txt=":80 ${o80_c}";   fi
+        ports_line=$(_tui_trunc "${p443_txt} · ${p853_txt} · ${p80_txt}" 69)
 
-        echo -e "    ${CYAN}${idx})${NC} $(pad_label "$ip" "$ip_col_w" trunc) ${badge}${cur_tag}  ${DIM}${p443_txt} · ${p853_txt} · ${p80_txt}${NC}"
+        echo -e "    ${CYAN}${idx})${NC} $(pad_label "$ip" "$ip_col_w" trunc) ${badge}${cur_tag}"
+        echo -e "${sub_pad}${DIM}${ports_line}${NC}"
         echo -e "${sub_pad}${rec_line}"
     done
 
@@ -508,11 +565,13 @@ wizard_bind_ip() {
     if [ "$raw_cur_bip" != "none" ] && [ -z "$cur_bip" ] && [ -z "$cur_bip6" ] && godns_state_present; then
         cur_tag=" ${CYAN}[$(t ipmap_badge_cur)]${NC}"
     fi
+    all_o443_c=$(_ipmap_clean_owner "$all_o443")
     echo -e "    ${CYAN}${all_idx})${NC} $(t ipmap_all_label)${cur_tag}"
     if [ "$all_v443" = "free" ] || [ "$all_v443" = "ours" ]; then
-        echo -e "${sub_pad}${GREEN}└ $(t ipmap_all_free)${NC}"
+        echo -e "${sub_pad}${GREEN}└ $(_tui_trunc "$(t ipmap_all_free)" 67)${NC}"
     else
-        echo -e "${sub_pad}${DIM}└ $(tf ipmap_all_busy "$all_o443" "$all_recp")${NC}"
+        all_rec_raw="$(tf ipmap_all_busy "$all_o443_c" "$all_recp")"
+        echo -e "${sub_pad}${DIM}└ $(_tui_trunc "$all_rec_raw" 67)${NC}"
     fi
 
     if [ "$def_idx" -eq 0 ]; then
@@ -689,12 +748,13 @@ wizard_bind_ip() {
                 fi
             fi
             if [ -n "$busy_owner" ]; then
+                busy_owner_c=$(_ipmap_clean_owner "$busy_owner")
                 alt_port="$sel_recp"
                 if [ -z "$alt_port" ] || [ "$alt_port" = "443" ] || ! valid_port "$alt_port"; then
                     alt_port=$(first_free_port_on_ip "${new_bip:-0.0.0.0}" 4443 8453 8443 9443 2>/dev/null) || alt_port="4443"
                 fi
                 echo ""
-                log_warning "$(tf ipmap_443_busy_downgrade_warn "$busy_owner" "$alt_port")"
+                log_warning "$(tf ipmap_443_busy_downgrade_warn "$busy_owner_c" "$alt_port")"
                 if confirm "$(tf ipmap_443_busy_downgrade_ask "$alt_port")" y; then
                     config_set doh_port "$alt_port" || return 1
                     cur_doh="$alt_port"
@@ -820,6 +880,49 @@ print("%s\t%s\t%s\t%s\t%s" % (ok, ip, fc, pk, txt))
     return 0
 }
 
+# Render crisp single-line certificate choices (domain · source · N days)
+# without dumping raw /etc/letsencrypt/live/.../fullchain.pem paths.
+_wizard_render_cert_choices() {
+    local n="${#CERT_CANDIDATES[@]}" i=0 rec="" dom="" dom_show="" lbl="" days="" usable="" why=""
+    local src_txt="" meta="" meta_w=24 any=0
+    while [ "$i" -lt "$n" ]; do
+        rec="${CERT_CANDIDATES[$i]}"
+        dom=$(printf '%s' "$rec" | cut -f1)
+        lbl=$(printf '%s' "$rec" | cut -f4)
+        days=$(printf '%s' "$rec" | cut -f5)
+        usable=$(printf '%s' "$rec" | cut -f7)
+        why=$(printf '%s' "$rec" | cut -f8)
+        if declare -F _certs_render_label >/dev/null 2>&1; then
+            src_txt=$(_certs_render_label "$lbl") || src_txt="$lbl"
+        else
+            src_txt="$lbl"
+        fi
+        src_txt="${src_txt%, линия ${dom}}"
+        src_txt="${src_txt%, lineage ${dom}}"
+        src_txt="${src_txt%, line ${dom}}"
+        src_txt="${src_txt%, домен ${dom}}"
+        src_txt="${src_txt%, domain ${dom}}"
+        src_txt="${src_txt% (${dom})}"
+        dom_show=$(_tui_trunc "$dom" 42)
+        meta_w=$(( 71 - $(str_width "$dom_show") - 3 ))
+        if [ "$meta_w" -lt 14 ]; then meta_w=14; fi
+        if [ "$usable" = "yes" ]; then
+            any=1
+            meta="${src_txt} · $(tf certs_days_short "${days:-?}")"
+            echo -e "  ${CYAN}$((i + 1)))${NC} ${BOLD}${dom_show}${NC} ${DIM}· $(_tui_trunc "$meta" "$meta_w")${NC}"
+        else
+            meta="${src_txt} · $(t "${why:-certs_why_no_files}")"
+            echo -e "  ${DIM}$((i + 1))) $(_tui_trunc "${dom_show} · ${meta}" 71)${NC}"
+        fi
+        i=$((i + 1))
+    done
+    echo ""
+    if [ "$any" -eq 0 ]; then
+        log_warning "$(t certs_none_usable)"
+    fi
+    return 0
+}
+
 # ═══════════════════════════════════════════════════════════════════════
 # ШАГ 2 — СЕРТИФИКАТ
 # ═══════════════════════════════════════════════════════════════════════
@@ -835,6 +938,8 @@ wizard_cert() {
     if [ "$total" -eq 0 ]; then
         log_dim "$(t certs_none_hint)"
         echo ""
+    elif declare -F _wizard_render_cert_choices >/dev/null 2>&1; then
+        _wizard_render_cert_choices
     else
         certs_render_menu
     fi
@@ -4425,21 +4530,19 @@ cli_setup_link() {
     fi
 
     print_header "$(t setup_link_title)"
-    echo -e "  ${BOLD}$(t setup_link_url):${NC}  ${CYAN}${BOLD}${url}${NC}"
-    echo -e "  ${DIM}$(t setup_link_ttl)${NC}"
+    echo -e "  ${DIM}$(t setup_link_url) · $(t setup_link_ttl)${NC}"
+    echo -e "  ${CYAN}${BOLD}${url}${NC}"
     if [ "$self_signed" = "yes" ]; then
-        echo ""
         log_warning "$(t setup_link_self_warn)"
         if [ -n "$fp" ]; then
             echo -e "  ${DIM}$(t setup_link_fp):${NC} ${WHITE}${fp}${NC}"
         fi
     fi
     if declare -F qr_print >/dev/null 2>&1; then
-        echo ""
         qr_print "$url" || true
     fi
-    echo ""
     echo -e "  ${DIM}$(t setup_link_rotate_hint)${NC}"
+    print_rule
     return 0
 }
 

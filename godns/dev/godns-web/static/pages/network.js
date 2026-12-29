@@ -5,7 +5,8 @@
 
 import { t } from '../i18n.js';
 import {
-  el, U, toast, openSheet, typedConfirm, humanDate, certBadge,
+  el, icon, U, toast, openSheet, typedConfirm, humanDate, certBadge,
+  cleanOwnerLabel, formatCertIssuer,
 } from '../ui.js';
 
 let bindDirty = false;
@@ -42,6 +43,18 @@ function normBindIp6(val, bindIpVal) {
   return s;
 }
 
+function cleanCertSource(rawSource, domain) {
+  let s = String(rawSource || '').trim();
+  if (!s) return '';
+  const dom = String(domain || '').trim();
+  if (dom) {
+    const escDom = dom.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(`\\s*\\(${escDom}\\)`, 'gi'), '').trim();
+    if (s.toLowerCase() === dom.toLowerCase()) s = '';
+  }
+  return s;
+}
+
 function portPillFor443(p) {
   if (!p || p.state === 'free') {
     return U.chip(`:443 ${t('ui_net_port_free')} ★`, 'success', { tiny: true, mono: true, nodot: true });
@@ -49,16 +62,22 @@ function portPillFor443(p) {
   if (isPortOurs(p)) {
     return U.chip(':443 goDNS Pro', 'accent', { tiny: true, mono: true, nodot: true });
   }
-  const owner = p.owner || p.process || t('ui_net_port_busy');
+  const rawOwner = p.owner || p.process || t('ui_net_port_busy');
+  const owner = cleanOwnerLabel(rawOwner) || t('ui_net_port_busy');
   if (isWildcardConflict(p)) {
-    return U.chip(`:443 0.0.0.0 · ${owner}`, 'warning', {
+    return U.chip(`:443 ${owner}`, 'warning', {
       tiny: true,
       mono: true,
       nodot: true,
-      tip: t('ui_net_wildcard_tip', owner),
+      tip: t('ui_net_wildcard_tip', rawOwner),
     });
   }
-  return U.chip(`:443 ${owner}`, 'danger', { tiny: true, mono: true, nodot: true });
+  return U.chip(`:443 ${owner}`, 'danger', {
+    tiny: true,
+    mono: true,
+    nodot: true,
+    tip: rawOwner,
+  });
 }
 
 function portPillGeneric(portNum, p) {
@@ -68,8 +87,14 @@ function portPillGeneric(portNum, p) {
   if (isPortOurs(p)) {
     return U.chip(`:${portNum} goDNS`, 'accent', { tiny: true, mono: true, nodot: true });
   }
-  const owner = p.owner || p.process || t('ui_net_port_busy');
-  return U.chip(`:${portNum} ${owner}`, 'warning', { tiny: true, mono: true, nodot: true });
+  const rawOwner = p.owner || p.process || t('ui_net_port_busy');
+  const owner = cleanOwnerLabel(rawOwner) || t('ui_net_port_busy');
+  return U.chip(`:${portNum} ${owner}`, 'warning', {
+    tiny: true,
+    mono: true,
+    nodot: true,
+    tip: isWildcardConflict(p) ? t('ui_net_wildcard_tip', rawOwner) : rawOwner,
+  });
 }
 
 function buildPortPills(portsObj) {
@@ -92,7 +117,7 @@ function openIssueCertDrawer(ctx, suggestedDomain = '', targetBindIp = '') {
   });
   const emailInp = U.input({
     mono: true,
-    ph: t('ui_net_cert_email_ph'),
+    ph: 'admin@example.com',
     max: 128,
   });
 
@@ -207,7 +232,7 @@ function openIssueCertDrawer(ctx, suggestedDomain = '', targetBindIp = '') {
       btns: [U.btn(t('ui_net_cert_dns_check_btn'), 'tertiary', checkDns, { icon: 'magnifier', md: true })],
     }),
     dnsSlot,
-    U.field(t('ui_net_cert_email_lbl'), emailInp),
+    U.field(t('ui_net_cert_email_short'), emailInp, { opt: t('ui_field_optional') }),
     termSlot));
 
   sh.setFoot([
@@ -463,7 +488,7 @@ export default {
         const p443 = x.ports && x.ports['443'];
         let suffix = '';
         if (isPortBusy(p443)) {
-          const owner = p443.owner || p443.process || t('ui_net_port_busy');
+          const owner = cleanOwnerLabel(p443.owner || p443.process) || t('ui_net_port_busy');
           suffix = ` · ⚠ :443 ${owner}`;
         } else if (!p443 || p443.state === 'free') {
           suffix = ' · :443 ★';
@@ -582,7 +607,7 @@ export default {
           if (wantPort === '443') {
             if (isPortBusy(pDoh)) {
               hasConflict = true;
-              const owner = pDoh.owner || pDoh.process || 'service';
+              const owner = cleanOwnerLabel(pDoh.owner || pDoh.process) || 'service';
               if (isWildcardConflict(pDoh)) {
                 notes.push(t('ui_net_impact_wildcard_conflict', owner));
               } else {
@@ -593,14 +618,14 @@ export default {
             }
           } else if (isPortBusy(pDoh)) {
             hasConflict = true;
-            notes.push(`${t('ui_net_port_busy')} :${wantPort} (${pDoh.owner || pDoh.process || 'service'}).`);
+            notes.push(`${t('ui_net_port_busy')} :${wantPort} (${cleanOwnerLabel(pDoh.owner || pDoh.process) || 'service'}).`);
           }
 
           if (d.dot_enabled) {
             const pDot = targetPorts4 && targetPorts4[dotPort];
             if (isPortBusy(pDot)) {
               hasConflict = true;
-              notes.push(t('ui_net_impact_853_busy', pDot.owner || pDot.process || 'service'));
+              notes.push(t('ui_net_impact_853_busy', cleanOwnerLabel(pDot.owner || pDot.process) || 'service'));
             }
           }
         }
@@ -614,7 +639,7 @@ export default {
           const p6Doh = v6Ports && v6Ports[wantPort];
           if (isPortBusy(p6Doh)) {
             hasConflict = true;
-            notes.push(t('ui_net_impact_v6_busy', wantPort, v6Label, p6Doh.owner || p6Doh.process || 'service'));
+            notes.push(t('ui_net_impact_v6_busy', wantPort, v6Label, cleanOwnerLabel(p6Doh.owner || p6Doh.process) || 'service'));
           } else if (pickedBindIp === 'none' && wantPort === '443') {
             notes.push(t('ui_net_impact_443_clean'));
           }
@@ -622,7 +647,7 @@ export default {
             const p6Dot = v6Ports && v6Ports[dotPort];
             if (isPortBusy(p6Dot)) {
               hasConflict = true;
-              notes.push(t('ui_net_impact_v6_busy', dotPort, v6Label, p6Dot.owner || p6Dot.process || 'service'));
+              notes.push(t('ui_net_impact_v6_busy', dotPort, v6Label, cleanOwnerLabel(p6Dot.owner || p6Dot.process) || 'service'));
             }
           }
         }
@@ -899,7 +924,11 @@ export default {
 
     // 4. TLS Certificate Card (Read-Only Neighbour-Safe + Select Discovered + Issue Let's Encrypt)
     const cb = certBadge(cert.days);
-    const sanStr = Array.isArray(cert.san) ? cert.san.join(', ') : (cert.san || '—');
+    const sanList = Array.isArray(cert.san)
+      ? cert.san.map((x) => String(x || '').trim()).filter(Boolean)
+      : String(cert.san || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const domLower = String(cert.domain || '').trim().toLowerCase();
+    const showSanRow = sanList.length > 0 && !(sanList.length === 1 && sanList[0].toLowerCase() === domLower);
     const hookChip = cert.renew_hook === 'certbot'
       ? U.chip(t('ui_cert_hook_certbot'), 'success')
       : (cert.renew_hook === 'acme_path_unit'
@@ -940,7 +969,8 @@ export default {
 
     const certBlocks = [];
     if (cert.domain) {
-      certBlocks.push(U.kv([
+      const cleanIssuer = formatCertIssuer(cert.issuer);
+      const certKvRows = [
         {
           k: t('ui_cert_row_domain'),
           v: cert.domain,
@@ -952,11 +982,33 @@ export default {
           v: cert.until ? humanDate(cert.until) : '',
           chip: U.chip(cb[0], cb[1], { tiny: true }),
         },
-        { k: t('ui_cert_row_issuer'), v: cert.issuer || '—' },
-        { k: 'SAN', v: sanStr, mono: true },
-        { k: t('ui_cert_row_file'), v: cert.cert_path || '—', mono: true },
-        { k: t('ui_cert_sec_renew'), chip: hookChip, s: t('ui_cert_renew_hint') },
-      ]));
+        {
+          k: t('ui_cert_row_issuer'),
+          v: cleanIssuer,
+          tip: cert.issuer && cert.issuer !== cleanIssuer ? cert.issuer : '',
+        },
+        showSanRow ? { k: 'SAN', v: sanList.join(', '), mono: true } : null,
+        {
+          k: t('ui_cert_sec_renew'),
+          chip: hookChip,
+          s: t('ui_cert_renew_hint'),
+          btns: [U.btn(t('ui_cert_btn_rehook'), 'tertiary', reinstallHook, { icon: 'link' })],
+        },
+      ].filter(Boolean);
+      certBlocks.push(U.kv(certKvRows));
+      if (cert.cert_path || cert.issuer) {
+        const techRows = [
+          cert.cert_path ? { k: t('ui_cert_row_file'), v: cert.cert_path, mono: true, tip: cert.cert_path } : null,
+          cert.issuer ? { k: t('ui_cert_row_issuer'), v: cert.issuer, mono: true } : null,
+        ].filter(Boolean);
+        if (techRows.length) {
+          certBlocks.push(el('details', { class: 'gx-details' },
+            el('summary', { class: 'gx-details__sum' },
+              icon('chevron-right', 13, 'gx-details__chev'),
+              el('span', { text: t('ui_net_cert_tech_details') })),
+            el('div', { class: 'gx-details__body' }, U.kv(techRows))));
+        }
+      }
     } else if (d.cert_mode === 'ip' || (ctx.overview && ctx.overview.cert_mode === 'ip')) {
       const ipc = d.ip_cert || (ctx.overview && ctx.overview.ip_cert) || {};
       const isLe = ipc.kind === 'le' || ipc.kind === 'ip';
@@ -986,11 +1038,16 @@ export default {
     if (canSwitchCert) {
       const initialCertVal = (usableCerts.find((c) => !c.current) || usableCerts[0]).cert_path;
       let selectedCertPath = initialCertVal;
+      const formatCertOption = (c) => {
+        const parts = [c.domain];
+        const src = cleanCertSource(c.source, c.domain);
+        if (src) parts.push(src);
+        if (c.days != null && c.days !== '') parts.push(`${c.days} ${t('ui_unit_day')}`);
+        if (c.current) parts.push(t('ui_net_cert_current_tag'));
+        return parts.join(' · ');
+      };
       const certSel = U.select(
-        usableCerts.map((c) => ({
-          v: c.cert_path,
-          l: `${c.domain}${c.source ? ` — ${c.source}` : ''}${c.days != null ? ` (${c.days}d)` : ''}${c.current ? ` [${t('ui_net_cert_current_tag')}]` : ''}`,
-        })),
+        usableCerts.map((c) => ({ v: c.cert_path, l: formatCertOption(c) })),
         selectedCertPath,
         (val) => { selectedCertPath = val; },
       );
@@ -1054,10 +1111,10 @@ export default {
         icon: 'lock',
         acts: [
           U.btn(
-            t('ui_net_cert_issue_btn'),
+            t('ui_net_cert_issue_short'),
             cert.domain ? 'tertiary' : 'primary',
             () => openIssueCertDrawer(ctx, certList.suggested_domain || '', activeTargetIp),
-            { icon: 'plus' },
+            { icon: 'plus', tip: t('ui_net_cert_issue_btn') },
           ),
           U.btn(
             d.cert_mode === 'ip' ? t('ui_net_cert_renew_ip_btn') : t('ui_net_cert_switch_ip_btn'),
@@ -1066,8 +1123,7 @@ export default {
             { icon: 'shield-check' },
           ),
           ...(cert.domain ? [
-            U.btn(t('ui_cert_btn_reload'), 'tertiary', reloadCert, { icon: 'arrow-rotate-right' }),
-            U.btn(t('ui_cert_btn_rehook'), 'tertiary', reinstallHook, { icon: 'link' }),
+            U.btn(t('ui_btn_refresh'), 'tertiary', reloadCert, { icon: 'arrow-rotate-right', tip: t('ui_cert_btn_reload') }),
           ] : []),
         ],
       },

@@ -72,6 +72,7 @@ eval "$(sed -n '/^_port_is_ours()/,/^}/p' "${SCRIPT_DIR}/godns.sh")"
 eval "$(sed -n '/^_port_warn_if_busy()/,/^}/p' "${SCRIPT_DIR}/godns.sh")"
 eval "$(sed -n '/^_ask_port()/,/^}/p' "${SCRIPT_DIR}/godns.sh")"
 for fn in main_menu submenu_connect submenu_observe submenu_dns submenu_godns \
+          _tui_trunc _ipmap_clean_owner _wizard_render_cert_choices \
           wizard_entry wizard_ratelimit wizard_bind_ip wizard_ports \
           _wizard_resolve_ipcert_target _wizard_issue_ip_cert wizard_cert cli_setup_link \
           _dash_pad _dash_row show_dashboard \
@@ -928,6 +929,141 @@ if printf '%s' "$_dash_mip" | grep -q "203.0.113.88"; then
 else
     bad "v1.3.1: show_dashboard missed multi-IP :443 tip" "$_dash_mip"
 fi
+
+# ═══════════════════════════════════════════════════════════════════════
+head_ "v1.3.2: 80-col SSH alignment, pid/raw-path stripping, compact setup box & <=76-col hints"
+(
+    _BIP="" _BIP6="" _DOH="4443"
+    godns_ip_map_tsv() {
+        cat <<'TSV'
+C	govless	goVLESS Pro	yes	godns-1222.lol123.uk	45.88.183.244 (:443 xray-linux-amd6 (pid=1783012), :80 nginx (pid=991), :46148 x-ui, :39547 x-ui)
+I	83.141.80.142	4	no	free	-	-	-	443
+I	45.88.183.244	4	yes	wildcard_busy	0.0.0.0 · xray-linux-amd6 (pid=1783012)	-	nginx (pid=991)	4443
+A	all	0	no	wildcard_busy	goVLESS Pro (xray-linux-amd6)	-	nginx (pid=991)	4443
+TSV
+    }
+    config_get() {
+        case "$1" in
+            bind_ip)  echo "$_BIP" ;;
+            bind_ip6) echo "$_BIP6" ;;
+            doh_port) echo "$_DOH" ;;
+            *) echo "${2:-}" ;;
+        esac
+    }
+    config_set() { return 0; }
+    port_in_use_on_ip() { return 1; }
+    port_owner_on_ip() { return 0; }
+    GODNS_IN_WIZARD="yes"
+    wizard_bind_ip < <(printf '1\n') > "${SB}/v132_bip.raw" 2>&1
+    sed 's/\x1b\[[0-9;]*m//g' "${SB}/v132_bip.raw" > "${SB}/v132_bip.txt"
+
+    if ! grep -q '(pid=' "${SB}/v132_bip.txt" \
+       && ! grep -q 'xray-linux-amd6' "${SB}/v132_bip.txt" \
+       && grep -q 'Xray' "${SB}/v132_bip.txt" \
+       && grep -q 'goVLESS Pro' "${SB}/v132_bip.txt"; then
+        echo "OK_BIP_CLEAN_OWNERS"
+    else
+        echo "BAD_BIP_CLEAN_OWNERS"
+    fi
+
+    _max_w=$(python3 - "${SB}/v132_bip.txt" <<'PY'
+import sys
+lines = [ln.rstrip("\r\n") for ln in open(sys.argv[1], encoding="utf-8", errors="replace")]
+print(max((len(ln) for ln in lines), default=0))
+PY
+    )
+    if [ "${_max_w:-999}" -le 78 ]; then
+        echo "OK_BIP_80COL"
+    else
+        echo "BAD_BIP_80COL:max=${_max_w}"
+    fi
+
+    # wizard_cert must show "domain · source · N days" without raw PEM path or repeated domain ([n2])
+    certs_discover() {
+        CERT_CANDIDATES=(
+            $'godns-ip2-1222.lol123.uk\t/etc/letsencrypt/live/godns-ip2-1222.lol123.uk/fullchain.pem\t/etc/letsencrypt/live/godns-ip2-1222.lol123.uk/privkey.pem\tcerts_src_letsencrypt|godns-ip2-1222.lol123.uk\t83\tgodns-ip2-1222.lol123.uk\tyes\t'
+            $'godns-ip2-1222.lol123.uk\t/etc/kaskad/site/tls/current/fullchain.pem\t/etc/kaskad/site/tls/current/privkey.pem\tcerts_src_gokaskad|godns-ip2-1222.lol123.uk\t83\tgodns-ip2-1222.lol123.uk\tyes\t'
+        )
+    }
+    _certs_render_label() {
+        case "$1" in
+            certs_src_letsencrypt\|*) printf "Let's Encrypt, линия %s" "${1#*|}" ;;
+            certs_src_gokaskad\|*)    printf "goKaskad Pro (%s)" "${1#*|}" ;;
+            *)                        printf '%s' "$1" ;;
+        esac
+    }
+    wizard_cert < <(printf '0\n') > "${SB}/v132_cert.raw" 2>&1 || true
+    sed 's/\x1b\[[0-9;]*m//g' "${SB}/v132_cert.raw" > "${SB}/v132_cert.txt"
+    _cert_dup=$(python3 - "${SB}/v132_cert.txt" <<'PY'
+import sys
+for ln in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if ln.count("godns-ip2-1222.lol123.uk") > 1:
+        print("DUP:" + ln.strip())
+        break
+else:
+    print("OK")
+PY
+    )
+    if ! grep -q '/etc/letsencrypt/live/' "${SB}/v132_cert.txt" \
+       && ! grep -q 'fullchain.pem' "${SB}/v132_cert.txt" \
+       && [ "$_cert_dup" = "OK" ] \
+       && grep -q "godns-ip2-1222.lol123.uk · Let's Encrypt · 83" "${SB}/v132_cert.txt" \
+       && grep -q "godns-ip2-1222.lol123.uk · goKaskad Pro · 83" "${SB}/v132_cert.txt"; then
+        echo "OK_WCERT_CLEAN_ROW"
+    else
+        echo "BAD_WCERT_CLEAN_ROW:${_cert_dup}"
+    fi
+
+    # cli_setup_link human box: URL on its own line, expiry & sudo godns hint, non-URL lines <= 76 cols
+    _FAKE_SRV2="${SB}/fake_setup_srv_v132.py"
+    cat > "$_FAKE_SRV2" <<'PY'
+import json
+print(json.dumps({"ok": True, "url": "https://83.141.80.142:9445/setup-abc123/?t=tok999", "self_signed": False}))
+PY
+    _webui_server_py() { printf '%s' "$_FAKE_SRV2"; }
+    webui_installed() { return 0; }
+    webui_running() { return 0; }
+    ipcert_ensure_self() { return 0; }
+    ipcert_issue() { return 0; }
+    qr_print() { return 0; }
+    GODNS_SKIP_ACME=1 cli_setup_link > "${SB}/v132_slink.raw" 2>&1
+    sed 's/\x1b\[[0-9;]*m//g' "${SB}/v132_slink.raw" > "${SB}/v132_slink.txt"
+    _sl_max=$(python3 - "${SB}/v132_slink.txt" <<'PY'
+import sys
+lines = [ln.rstrip("\r\n") for ln in open(sys.argv[1], encoding="utf-8", errors="replace")]
+non_url = [ln for ln in lines if "https://" not in ln]
+print(max((len(ln) for ln in non_url), default=0))
+PY
+    )
+    if grep -qx '  https://83.141.80.142:9445/setup-abc123/?t=tok999' "${SB}/v132_slink.txt" \
+       && grep -q 'sudo godns' "${SB}/v132_slink.txt" \
+       && [ "${_sl_max:-999}" -le 76 ]; then
+        echo "OK_SETUP_LINK_BOX"
+    else
+        echo "BAD_SETUP_LINK_BOX:max=${_sl_max}"
+    fi
+
+    # RU & EN width audit for multi_ip_443_tip and ipmap_rec_wild (<= 76 visible cols)
+    _w_ok="yes"
+    for _lc in ru en; do
+        load_language "$_lc" >/dev/null 2>&1
+        _t1="  ★ $(tf multi_ip_443_tip "255.255.255.255")"
+        _t2="       └ $(tf ipmap_rec_wild "goVLESS Pro" "4443")"
+        [ "$(str_width "$_t1")" -le 76 ] || _w_ok="no:${_lc}:tip:$(str_width "$_t1")"
+        [ "$(str_width "$_t2")" -le 76 ] || _w_ok="no:${_lc}:wild:$(str_width "$_t2")"
+    done
+    [ "$_w_ok" = "yes" ] && echo "OK_HINTS_76COL" || echo "BAD_HINTS_76COL:${_w_ok}"
+) > "${SB}/v132_menu.out"
+
+for _tp in \
+    "OK_BIP_CLEAN_OWNERS|v1.3.2: wizard_bind_ip strips (pid=...) & maps xray-linux-amd6 -> Xray" \
+    "OK_BIP_80COL|v1.3.2: wizard_bind_ip keeps every rendered row <= 78 visible cols" \
+    "OK_WCERT_CLEAN_ROW|v1.3.2: wizard_cert shows crisp domain · source · N days without raw PEM path" \
+    "OK_SETUP_LINK_BOX|v1.3.2: cli_setup_link renders compact box with standalone URL & sudo godns fallback" \
+    "OK_HINTS_76COL|v1.3.2: multi_ip_443_tip and ipmap_rec_wild fit <= 76 visible cols in RU & EN"; do
+    _tg="${_tp%%|*}"; _lb="${_tp#*|}"
+    grep -q "^${_tg}$" "${SB}/v132_menu.out" && ok "$_lb" || bad "$_lb" "$(cat "${SB}/v132_menu.out")"
+done
 
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then

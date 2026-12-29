@@ -694,6 +694,13 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.3.2"; then
+        echo -e "  ${DIM}1.3.2${NC}"
+        echo -e "    • $(t upd_ch_132_ui)"
+        echo -e "    • $(t upd_ch_132_setup)"
+        echo -e "    • $(t upd_ch_132_ssh)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.3.1"; then
         echo -e "  ${DIM}1.3.1${NC}"
         echo -e "    • $(t upd_ch_131_multiip)"

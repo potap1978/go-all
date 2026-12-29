@@ -1858,12 +1858,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 "commit": {"message": "Release 1.4.0", "committer": {"date": "2026-12-28T10:00:00Z"}},
             }).encode())
             return
-        if self.path == f"/repos/potap1978/go-all/contents/lib/common.sh?ref={SHA}":
+        if self.path == f"/repos/potap1978/go-all/contents/godns/dev/lib/common.sh?ref={SHA}":
             self.send_response(200)
             self.end_headers()
             self.wfile.write(COMMON_SH)
             return
-        if self.path == f"/repos/potap1978/go-all/contents/README.md?ref={SHA}":
+        if self.path == f"/repos/potap1978/go-all/contents/godns/dev/README.md?ref={SHA}":
             self.send_response(200)
             self.end_headers()
             self.wfile.write(README_MD)
@@ -2095,10 +2095,10 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/repos/potap1978/go-all/commits/main":
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps({"sha": SHA, "commit": {"message": "1.3.0", "committer": {"date": "2026-12-28T00:00:00Z"}}}).encode())
-        elif self.path == f"/repos/potap1978/go-all/contents/lib/common.sh?ref={SHA}":
+        elif self.path == f"/repos/potap1978/go-all/contents/godns/dev/lib/common.sh?ref={SHA}":
             self.send_response(200); self.end_headers()
             self.wfile.write(b'GODNS_VERSION="1.3.0"\n')
-        elif self.path == f"/repos/potap1978/go-all/contents/README.md?ref={SHA}":
+        elif self.path == f"/repos/potap1978/go-all/contents/godns/dev/README.md?ref={SHA}":
             self.send_response(200); self.end_headers()
             self.wfile.write(readme_bytes)
         else:
@@ -2479,6 +2479,20 @@ case "$_w131_ch" in
         ok "v1.3.1: godns_update_changelog prints 1.3.1 highlights when upgrading from 1.3.0" ;;
     *)  bad "v1.3.1: godns_update_changelog missed 1.3.1 highlights" "$_w131_ch" ;;
 esac
+
+# 1.3.2 changelog highlights & compact install.sh sudo godns summary
+_w132_ch=$(GODNS_MIGRATED_FROM="1.3.1"; godns_update_changelog 2>&1)
+case "$_w132_ch" in
+    *"1.3.2"*"upd_ch_132_ui"*"upd_ch_132_setup"*"upd_ch_132_ssh"*)
+        ok "v1.3.2: godns_update_changelog prints 1.3.2 highlights when upgrading from 1.3.1" ;;
+    *)  bad "v1.3.2: godns_update_changelog missed 1.3.2 highlights" "$_w132_ch" ;;
+esac
+if [ -n "${_B4:-}" ]; then
+    case "${_gi_out1:-}" in
+        *"sudo godns"*) ok "v1.3.2: install.sh finish summary includes compact sudo godns command" ;;
+        *)              bad "v1.3.2: install.sh finish summary missing sudo godns" "${_gi_out1:-}" ;;
+    esac
+fi
 
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then

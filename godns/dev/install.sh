@@ -82,7 +82,7 @@ warn() { echo -e "  ${YELLOW}!${NC}  $*" >&2; }
 die()  { echo -e "  ${RED}✗${NC}  $*" >&2; exit 1; }
 
 echo ""
-echo -e "  ${CYAN}${BOLD}goDNS Pro${NC} ${DIM}$(bi "— шифрованный DNS на сертификате goVLESS / goTelegram" "— encrypted DNS on the goVLESS / goTelegram certificate")${NC}"
+echo -e "  ${CYAN}${BOLD}goDNS Pro${NC} ${DIM}$(bi "— шифрованный DoH/DoT-резолвер" "— encrypted DoH/DoT resolver")${NC}"
 echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"
 
 # ── root ────────────────────────────────────────────────────────────────
@@ -461,13 +461,10 @@ exec bash "${INSTALL_DIR}/godns.sh" "\$@"
 WRAP
 chmod 0755 "$GODNS_BIN_LINK"
 
-ok "$(bi "Установлено в ${INSTALL_DIR}" "Installed to ${INSTALL_DIR}")"
-ok "$(bi "Команда: ${BOLD}godns${NC}" "Command: ${BOLD}godns${NC}")"
+ok "$(bi "Установлено в ${INSTALL_DIR} · команда: ${BOLD}sudo godns${NC}" "Installed to ${INSTALL_DIR} · command: ${BOLD}sudo godns${NC}")"
 if [ "$UPDATE_SNAPSHOT" = "yes" ]; then
-    ok "$(bi "Настройки прежней установки на месте — перенос доделается при первом запуске." "The previous settings are in place — the migration finishes on the first run.")"
-    say "$(bi "Порты и секретный путь DoH останутся прежними: клиентам менять нечего." "Ports and the secret DoH path stay the same: clients need no changes.")"
+    ok "$(bi "Настройки, порты и путь DoH сохранены — миграция завершится при запуске." "Settings, ports, and DoH path preserved — migration finishes on launch.")"
 fi
-echo ""
 
 # ГРАБЛИ: exec ЗАМЕНЯЕТ процесс, и trap EXIT не срабатывает — каждый запуск
 # установщика оставлял бы в /tmp распакованное дерево исходников целиком.

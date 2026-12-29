@@ -309,6 +309,7 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
         endpointsBlocks.push(U.code(dohUrl, {
           label: 'DNS-over-HTTPS (DoH)',
           hint: t('ui_usr_doh_hint'),
+          url: true,
         }));
       } else {
         endpointsBlocks.push(U.al('warning', t('ui_cn_not_configured'), ''));
@@ -337,7 +338,7 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
         endpointsBlocks.push(U.qrBox(connData.doh_qr_svg, t('ui_usr_doh_qr_cap')));
       }
 
-      wrap.append(U.sec(t('ui_usr_sec_endpoints'), t('ui_usr_sec_endpoints_d'), endpointsBlocks, { icon: 'link' }));
+      wrap.append(U.sec(t('ui_usr_sec_endpoints'), '', endpointsBlocks, { icon: 'link' }));
 
       // Apple iOS / macOS .mobileconfig card with honest non-443 warning
       const ios = (connData && connData.ios) || {};
@@ -719,29 +720,22 @@ export default {
           },
     ];
 
-    if (d.dot_enabled && d.shared_dot_stats && Number(d.shared_dot_stats.queries_24h) > 0) {
-      adminKvRows.push({
-        k: t('ui_usr_shared_dot_24h'),
-        v: fmtNum(d.shared_dot_stats.queries_24h),
-      });
-    }
-
-    const adminStatsStrip = el('div', { class: 'gx-split' },
-      el('div', { class: 'gx-btns__row', style: 'gap:14px' },
-        el('span', { class: 'gx-small' }, `${t('ui_usr_win_24h')}: `, el('b', { text: fmtNum(adminStats.queries_24h ?? 0) })),
-        el('span', { class: 'gx-small' }, `${t('ui_usr_stat_blocked')}: `, el('b', { text: blockedPctText(adminStats.queries_24h, adminStats.blocked_24h) })),
-        adminStats.last_seen ? el('span', { class: 'gx-small' }, `${t('ui_usr_last_seen')}: `, el('b', { text: fmtAgo(adminStats.last_seen) })) : null),
-      U.sparkline(adminStats.series_24h || []));
+    const adminQ24 = Number(adminStats.queries_24h) || 0;
+    const adminB24 = Number(adminStats.blocked_24h) || 0;
+    const adminStatLabel = adminB24 > 0
+      ? `${t('ui_usr_win_24h')}: ${fmtNum(adminQ24)} · ${t('ui_usr_stat_blocked')} ${fmtNum(adminB24)}`
+      : `${t('ui_usr_win_24h')}: ${fmtNum(adminQ24)}`;
 
     const adminSec = U.sec(
       t('ui_usr_admin_title'),
-      t('ui_usr_admin_card_desc'),
-      [U.kv(adminKvRows), adminStatsStrip],
+      '',
+      [U.kv(adminKvRows)],
       {
         icon: 'shield-check',
         chips: [
           U.chip(t('ui_usr_admin_badge'), 'accent'),
-          d.wildcard_dot ? U.chip('Wildcard DoT ★', 'success') : null,
+          U.chip(adminStatLabel, 'default', { tiny: true, nodot: true }),
+          d.wildcard_dot ? U.chip('Wildcard DoT ★', 'success', { tiny: true }) : null,
         ],
         acts: [
           U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, '_admin', { isAdmin: true, listData: d }), { icon: 'qr-code' }),
@@ -837,7 +831,7 @@ export default {
             {
               al: 'right',
               btns: [
-                u.doh_url ? U.copyBtn(u.doh_url, t('ui_ov_copy')) : null,
+                u.doh_url ? U.copyBtn(u.doh_url, t('ui_ov_copy'), { iconOnly: true }) : null,
                 U.btn(
                   '',
                   'tertiary',
@@ -845,7 +839,7 @@ export default {
                   { icon: enabled ? 'pause' : 'play', tip: enabled ? t('ui_usr_tip_pause') : t('ui_usr_tip_resume') },
                 ),
                 U.btn(
-                  t('ui_usr_btn_qr_short'),
+                  t('ui_usr_btn_connect_qr'),
                   'tertiary',
                   () => openConnectDrawer(ctx, u.id, { listData: d, userObj: u }),
                   { icon: 'qr-code' },
@@ -868,8 +862,9 @@ export default {
         ],
         rows,
         {
-          cols: 'minmax(165px, 1.5fr) 88px 144px 100px 96px 86px 282px',
-          minW: '1015px',
+          cols: 'minmax(144px, 1.5fr) 74px 122px 72px 104px 86px 194px',
+          minW: '858px',
+          compact: true,
         },
       ));
     };

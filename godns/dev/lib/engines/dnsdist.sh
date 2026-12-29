@@ -227,7 +227,8 @@ dnsdist_name() {
 # три неудачи подряд на «down», два успеха на «up», таймаут 2 с — DoT к
 # далёкому резолверу в секунду укладывается не всегда.
 dnsdist_healthcheck_opts() {
-    if [ "$DNSDIST_HAS_LAZY_HC" = "yes" ]; then
+    local want_extras="${1:-yes}"
+    if [ "$DNSDIST_HAS_LAZY_HC" = "yes" ] && [ "$want_extras" = "yes" ]; then
         printf "%s" \
             "healthCheckMode='lazy', lazyHealthCheckSampleSize=100, " \
             "lazyHealthCheckMinSampleCount=10, lazyHealthCheckThreshold=30, " \
@@ -399,7 +400,7 @@ dnsdist_probe_capabilities() {
 
             {
                 printf "%s\n" \
-                    "newServer({address='127.0.0.1:8539', tls='openssl', subjectName='probe.invalid', validateCertificates=true, maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, healthCheckMode='lazy', lazyHealthCheckSampleSize=100, lazyHealthCheckMinSampleCount=10, lazyHealthCheckThreshold=30, lazyHealthCheckFailedInterval=15, lazyHealthCheckUseExponentialBackOff=true, lazyHealthCheckMaxBackOff=300, checkInterval=15, checkTimeout=2000, maxCheckFailures=3, rise=2, name='probe', useClientSubnet=false})" \
+                    "newServer({address='127.0.0.1:8539', tls='openssl', subjectName='probe.invalid', validateCertificates=true, sockets=4, maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, healthCheckMode='lazy', lazyHealthCheckSampleSize=100, lazyHealthCheckMinSampleCount=10, lazyHealthCheckThreshold=30, lazyHealthCheckFailedInterval=15, lazyHealthCheckUseExponentialBackOff=true, lazyHealthCheckMaxBackOff=300, checkInterval=15, checkTimeout=2000, maxCheckFailures=3, rise=2, name='probe', useClientSubnet=false})" \
                     "setStaleCacheEntriesTTL(3600)" \
                     "local pc = newPacketCache(1000, {maxTTL=86400, minTTL=0, temporaryFailureTTL=15, maxNegativeTTL=300, staleTTL=60, dontAge=false, keepStaleData=true, parseECS=false, numberOfShards=20, deferrableInsertLock=true})" \
                     "setMaxTCPQueuedConnections(1000)" \
@@ -442,7 +443,7 @@ dnsdist_probe_capabilities() {
 
                 # 2) Upstream DoT/DoH concurrency & timeout keys
                 printf "%s\n" \
-                    "newServer({address='127.0.0.1:8539', tls='openssl', subjectName='probe.invalid', validateCertificates=true, maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, name='probe', useClientSubnet=false})" \
+                    "newServer({address='127.0.0.1:8539', tls='openssl', subjectName='probe.invalid', validateCertificates=true, sockets=4, maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, name='probe', useClientSubnet=false})" \
                     > "$probe" 2>/dev/null
                 if ! probe_out=$("$DNSDIST_BIN" --check-config -C "$probe" 2>&1) \
                    || printf '%s' "$probe_out" | grep -q 'Unknown key'; then
@@ -1266,6 +1267,7 @@ dnsdist_render_config() {
     local dot_enabled="" rl_qps="" bind_ip="" bind_ip6="" eff_ip6="" bip=""
     local filters_enabled="" filters_action="" filters_active="no" has_user_filter_on="no"
     local filters_var_dir="" subject_sel="" cert_sans="" srv_opts="" doh_opts="" dot_opts=""
+    local qlog_enabled="" qlog_sock=""
     local parsed="" ln="" acl_lua="" a="" cert_q="" key_q="" path_q="" doh_urls_lua=""
     local utsv="" urow="" _r="" uid="" uslug="" upath="" uen="" ufmode="" seen_paths="" upath_q=""
     local cert_is_wildcard="no" ui=0 sni_host="" bkey=""
@@ -1337,6 +1339,13 @@ dnsdist_render_config() {
         *) filters_action="nxdomain" ;;
     esac
     filters_var_dir="${GODNS_FILTERS_VAR:-${GODNS_STATS_DIR:-/var/lib/godns}/filters}"
+    qlog_enabled=$(dnsdist_cfg_bool qlog_enabled yes)
+    if [ -n "${GODNS_QLOG_SOCK:-}" ]; then
+        qlog_sock="$GODNS_QLOG_SOCK"
+    else
+        qlog_sock=$(dnsdist_cfg qlog_sock "/run/godns/qlog.sock")
+    fi
+    [ -n "$qlog_sock" ] || qlog_sock="/run/godns/qlog.sock"
 
     # ── валидация до единого байта записи ───────────────────────────────
     if ! valid_port "$doh_port"; then log_error "$(tf eng_bad_doh_port "$doh_port")"; return 1; fi
@@ -1528,6 +1537,7 @@ ACLC
 
     if [ "$want_extras" = "yes" ]; then
         printf -- '-- Drop what the resolver must not answer: ANY queries are the classic amplification vector.\n'
+        printf "addAction(QTypeRule(DNSQType.ANY), SetTagAction('godns_frule', 'any'), {name='godns-any-tag'})\n"
         printf 'addAction(QTypeRule(DNSQType.ANY), RCodeAction(DNSRCode.REFUSED))\n\n'
     fi
 
@@ -1563,6 +1573,8 @@ ACLC
         uen="${u_enabled[$ui]}"
         ufmode="${u_fmodes[$ui]}"
         if [ "$uen" = "false" ]; then
+            printf "addAction(TagRule('godns_user', '%s'), SetTagAction('godns_frule', 'paused'), {name='godns-u-pause-tag-%s'})\n" \
+                "$uid" "$uid"
             printf "addAction(TagRule('godns_user', '%s'), RCodeAction(DNSRCode.REFUSED), {name='godns-u-pause-%s'})\n" \
                 "$uid" "$uid"
         fi
@@ -1660,9 +1672,14 @@ FLTH
 
         # 4-tier AdGuard precedence: @@$important > ||$important > @@allow > ||block.
         printf "addAction(OrRule({SuffixMatchNodeRule(godns_imp_allow_smn, true), QNameSetRule(godns_imp_allow_set)}), SetTagAction('godns_allowed', '1'), {name='godns-filter-allow-imp'})\n"
+        printf "addAction(AndRule({%s, TagRule('godns_allowed', '1')}), SetTagAction('godns_frule', 'allow_imp'), {name='godns-filter-frule-allow-imp'})\n" \
+            "$subject_sel"
         printf "addAction(AndRule({NotRule(OrRule({SuffixMatchNodeRule(godns_imp_block_smn, true), QNameSetRule(godns_imp_block_set)})), OrRule({SuffixMatchNodeRule(godns_allow_smn, true), QNameSetRule(godns_allow_set)})}), SetTagAction('godns_allowed', '1'), {name='godns-filter-allow'})\n"
+        printf "addAction(AndRule({%s, TagRule('godns_allowed', '1'), NotRule(TagRule('godns_frule'))}), SetTagAction('godns_frule', 'allow'), {name='godns-filter-frule-allow'})\n" \
+            "$subject_sel"
         printf "addAction(AndRule({%s, NotRule(TagRule('godns_allowed')), OrRule({SuffixMatchNodeRule(godns_block_smn, true), QNameSetRule(godns_block_set)})}), SetTagAction('godns_blocked', '1'), {name='godns-filter-block'})\n" \
             "$subject_sel"
+        printf "addAction(TagRule('godns_blocked', '1'), SetTagAction('godns_frule', 'block'), {name='godns-filter-frule-block'})\n"
 
         for bkey in "_admin" "${u_ids[@]}" "_dot"; do
             [ -n "$bkey" ] || continue
@@ -1684,6 +1701,108 @@ FLTH
         esac
     fi
 
+    if [ "$want_extras" = "yes" ] && [ "$qlog_enabled" = "yes" ]; then
+        cat <<'QLOGH'
+-- ───────────────────────────────────────────────────────────────────
+-- Zero-blocking LuaJIT FFI UNIX datagram query tap (v1 TSV, <=512 B).
+-- Placed AFTER ratelimit, ANY, pause, and filter-block rules so
+-- dropped/blocked queries incur zero request-side Lua cost, and uses
+-- ONE non-blocking AF_UNIX SOCK_DGRAM socket so sendto never blocks
+-- dnsdist even when godns-web is stopped or restarting.
+-- ───────────────────────────────────────────────────────────────────
+pcall(function()
+  local ok_ffi, ffi = pcall(require, 'ffi')
+  if not ok_ffi or ffi.os ~= 'Linux' then return end
+QLOGH
+        printf '  local sock_path = %s\n' "$(dnsdist_lua_q "$qlog_sock")"
+        cat <<'QLOGB'
+  if #sock_path == 0 or #sock_path > 107 then return end
+  pcall(ffi.cdef, 'typedef struct { long tv_sec; long tv_nsec; } qlog_timespec_t;')
+  pcall(ffi.cdef, 'typedef struct { unsigned short sun_family; char sun_path[108]; } qlog_sockaddr_un_t;')
+  pcall(ffi.cdef, 'int socket(int domain, int type, int protocol);')
+  pcall(ffi.cdef, 'ssize_t sendto(int sockfd, const void *buf, size_t len, int flags, const void *dest_addr, unsigned int addrlen);')
+  pcall(ffi.cdef, 'int clock_gettime(int clk_id, qlog_timespec_t *tp);')
+  local fd = ffi.C.socket(1, 526338, 0)
+  if fd < 0 then return end
+  local sa = ffi.new('qlog_sockaddr_un_t')
+  sa.sun_family = 1
+  ffi.copy(sa.sun_path, sock_path, #sock_path)
+  local sa_len = 2 + #sock_path + 1
+  local ts = ffi.new('qlog_timespec_t[1]')
+  local C, tonumber, tostring, floor, gsub, sub, concat = ffi.C, tonumber, tostring, math.floor, string.gsub, string.sub, table.concat
+  local function now_us()
+    if C.clock_gettime(1, ts) == 0 then
+      return floor(tonumber(ts[0].tv_sec) * 1000000 + tonumber(ts[0].tv_nsec) / 1000)
+    end
+    return 0
+  end
+  local function sanitize(s, max_len)
+    if not s or s == '' then return '' end
+    s = gsub(s, '[\t\r\n]', '')
+    if max_len and #s > max_len then s = sub(s, 1, max_len) end
+    return s
+  end
+  local function godns_qlog_stamp_t0(dq)
+    dq:setTag('godns_t0', tostring(now_us()))
+    return DNSAction.None
+  end
+  local function godns_qlog_make_cb(kind)
+    return function(dr)
+      pcall(function()
+        local uid = sanitize(dr:getTag('godns_user') or '', 32)
+        local cip = ''
+        if dr.remoteaddr then cip = sanitize(dr.remoteaddr:toString(), 48) end
+        local ok_p, proto = pcall(function() return tostring(dr:getProtocol()) end)
+        proto = ok_p and sanitize(proto, 16) or ''
+        local qn = ''
+        if dr.qname then qn = sanitize(dr.qname:toStringNoDot(), 253) end
+        local qt = tostring(dr.qtype or 0)
+        local rc = tostring(dr.rcode or 0)
+        local min_ttl = -1
+        pcall(function()
+          dr:editTTLs(function(sec, cls, typ, ttl)
+            if sec == 1 and (min_ttl < 0 or ttl < min_ttl) then min_ttl = ttl end
+            return ttl
+          end)
+        end)
+        local lat_us = 0
+        if kind ~= 'self' then
+          local t0s = dr:getTag('godns_t0')
+          if t0s and t0s ~= '' then
+            local t0 = tonumber(t0s)
+            if t0 and t0 > 0 then
+              local d = now_us() - t0
+              if d > 0 then lat_us = floor(d) end
+            end
+          end
+        end
+        local bk = ''
+        if kind == 'ups' then
+          local ok_b, bname = pcall(function()
+            local b = dr:getSelectedBackend()
+            return b and b:getName() or ''
+          end)
+          if ok_b and bname then bk = sanitize(tostring(bname), 48) end
+        end
+        local blk = (dr:getTag('godns_blocked') == '1') and '1' or '0'
+        local fr = sanitize(dr:getTag('godns_frule') or '', 16)
+        local alw = (fr == 'allow' or fr == 'allow_imp') and '1' or '0'
+        local line = concat({'v1', kind, uid, cip, proto, qn, qt, rc, tostring(min_ttl), tostring(lat_us), bk, blk, alw, fr}, '\t')
+        if #line > 512 then line = sub(line, 1, 512) end
+        C.sendto(fd, line, #line, 16448, sa, sa_len)
+      end)
+      return DNSResponseAction.None
+    end
+  end
+  addAction(AllRule(), LuaAction(godns_qlog_stamp_t0), {name='godns-qlog-t0'})
+  addResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('ups')), {name='godns-qlog-ups'})
+  addCacheHitResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('cache')), {name='godns-qlog-cache'})
+  addSelfAnsweredResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('self')), {name='godns-qlog-self'})
+end)
+
+QLOGB
+    fi
+
     cat <<'UPH'
 -- ───────────────────────────────────────────────────────────────────
 -- Upstreams. The catalogue is encrypted ONLY (DoT/DoH); a plaintext :53
@@ -1699,7 +1818,7 @@ UPH
 
     srv_opts=""
     if [ "${DNSDIST_HAS_TUNED_SRV:-yes}" = "yes" ] && [ "$want_extras" = "yes" ]; then
-        srv_opts="maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, "
+        srv_opts="sockets=4, maxInFlight=64, tcpConnectTimeout=3, tcpRecvTimeout=5, tcpSendTimeout=5, reconnectOnUp=true, "
     fi
 
     for rec in "${recs[@]}"; do
@@ -1707,21 +1826,21 @@ UPH
         if [ "$proto" = "plain" ]; then
             printf -- '-- %s — plain DNS, operator-added: NOT encrypted\n' "$id"
             printf 'newServer({address=%s, sockets=4, %sname=%s, useClientSubnet=false})\n' \
-                "$(dnsdist_lua_q "$address")" "$(dnsdist_healthcheck_opts)" \
+                "$(dnsdist_lua_q "$address")" "$(dnsdist_healthcheck_opts "$want_extras")" \
                 "$(dnsdist_lua_q "$id")"
         elif [ "$proto" = "doh" ]; then
             printf -- '-- %s — DoH\n' "$id"
             printf 'newServer({address=%s, tls=%s, subjectName=%s, dohPath=%s, validateCertificates=true, %s%sname=%s, useClientSubnet=false})\n' \
                 "$(dnsdist_lua_q "$address")" "'openssl'" \
                 "$(dnsdist_lua_q "$sni")" "$(dnsdist_lua_q "$path")" \
-                "$srv_opts" "$(dnsdist_healthcheck_opts)" \
+                "$srv_opts" "$(dnsdist_healthcheck_opts "$want_extras")" \
                 "$(dnsdist_lua_q "$id")"
         else
             printf -- '-- %s — DoT\n' "$id"
             printf 'newServer({address=%s, tls=%s, subjectName=%s, validateCertificates=true, %s%sname=%s, useClientSubnet=false})\n' \
                 "$(dnsdist_lua_q "$address")" "'openssl'" \
                 "$(dnsdist_lua_q "$sni")" \
-                "$srv_opts" "$(dnsdist_healthcheck_opts)" \
+                "$srv_opts" "$(dnsdist_healthcheck_opts "$want_extras")" \
                 "$(dnsdist_lua_q "$id")"
         fi
     done

@@ -2464,6 +2464,325 @@ else
 fi
 
 echo
+echo "== 23. Wave 2 (v1.4.0): LuaJIT FFI UNIX datagram query tap & godns_frule tags =="
+W2_QLOG_DIR="$WORK/w2_qlog"
+mkdir -p "$W2_QLOG_DIR/certs"
+cp "$WORK/certs_wc/fullchain.pem" "$W2_QLOG_DIR/certs/fullchain.pem" 2>/dev/null || : > "$W2_QLOG_DIR/certs/fullchain.pem"
+cp "$WORK/certs_wc/privkey.pem" "$W2_QLOG_DIR/certs/privkey.pem" 2>/dev/null || : > "$W2_QLOG_DIR/certs/privkey.pem"
+
+cat > "$W2_QLOG_DIR/users.json" <<'EOF'
+{
+  "version": 1,
+  "users": [
+    {"id": "u_aabbccdd", "name": "Paused", "slug": "paused", "token": "PausedTok1234", "path": "dns/PausedTok1234", "enabled": false, "filter_mode": "global"}
+  ]
+}
+EOF
+cat > "$W2_QLOG_DIR/config.json" <<EOF
+{
+  "domain": "qlog.example.invalid",
+  "cert_path": "${W2_QLOG_DIR}/certs/fullchain.pem",
+  "key_path": "${W2_QLOG_DIR}/certs/privkey.pem",
+  "doh_port": "8443",
+  "dot_port": "8853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-qlog-path",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "filters_enabled": "yes",
+  "filters_action": "nxdomain",
+  "console": "no"
+}
+EOF
+
+# 23.1 Default (want_extras=yes, qlog_enabled unset -> yes) emits FFI query tap,
+#      escapes hostile GODNS_QLOG_SOCK safely, sets all godns_frule tags,
+#      and places godns-qlog-t0 AFTER filter-respond and BEFORE newServer.
+(
+    GODNS_CONFIG="$W2_QLOG_DIR/config.json"
+    GODNS_USERS_FILE="$W2_QLOG_DIR/users.json"
+    GODNS_FILTERS_VAR="$W2_QLOG_DIR/filters"
+    GODNS_QLOG_SOCK="/run/godns/it's\\qlog.sock"
+    dnsdist_render_config "$W2_QLOG_DIR/qlog_on.conf" >/dev/null
+    dnsdist_render_config "$W2_QLOG_DIR/qlog_noextras.conf" "no" "no" >/dev/null
+)
+_ql_f="$W2_QLOG_DIR/qlog_on.conf"
+_ln_q_fr=$(grep -n "godns-filter-respond" "$_ql_f" | head -1 | cut -d: -f1)
+_ln_q_t0=$(grep -n "godns-qlog-t0" "$_ql_f" | head -1 | cut -d: -f1)
+_ln_q_ns=$(grep -n "^newServer(" "$_ql_f" | head -1 | cut -d: -f1)
+if grep -q "local ok_ffi, ffi = pcall(require, 'ffi')" "$_ql_f" \
+   && grep -q "ffi.os ~= 'Linux'" "$_ql_f" \
+   && grep -q "ffi.C.socket(1, 526338, 0)" "$_ql_f" \
+   && grep -qF "local sock_path = '/run/godns/it\\'s\\\\qlog.sock'" "$_ql_f" \
+   && grep -q "addAction(AllRule(), LuaAction(godns_qlog_stamp_t0), {name='godns-qlog-t0'})" "$_ql_f" \
+   && grep -q "addResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('ups')), {name='godns-qlog-ups'})" "$_ql_f" \
+   && grep -q "addCacheHitResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('cache')), {name='godns-qlog-cache'})" "$_ql_f" \
+   && grep -q "addSelfAnsweredResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('self')), {name='godns-qlog-self'})" "$_ql_f" \
+   && grep -q "SetTagAction('godns_frule', 'any')" "$_ql_f" \
+   && grep -q "SetTagAction('godns_frule', 'paused')" "$_ql_f" \
+   && grep -qF "AndRule({NotRule(TagRule('godns_fmode', 'off')), TagRule('godns_allowed', '1')}), SetTagAction('godns_frule', 'allow_imp')" "$_ql_f" \
+   && grep -qF "AndRule({NotRule(TagRule('godns_fmode', 'off')), TagRule('godns_allowed', '1'), NotRule(TagRule('godns_frule'))}), SetTagAction('godns_frule', 'allow')" "$_ql_f" \
+   && grep -q "SetTagAction('godns_frule', 'block')" "$_ql_f" \
+   && grep -qF "local alw = (fr == 'allow' or fr == 'allow_imp') and '1' or '0'" "$_ql_f" \
+   && [ -n "$_ln_q_fr" ] && [ -n "$_ln_q_t0" ] && [ -n "$_ln_q_ns" ] \
+   && [ "$_ln_q_fr" -lt "$_ln_q_t0" ] && [ "$_ln_q_t0" -lt "$_ln_q_ns" ] \
+   && python3 "$WORK/luacheck.py" "$_ql_f" >/dev/null; then
+    ok "Wave 2: FFI query tap emitted with SOCK_CLOEXEC, escaped GODNS_QLOG_SOCK, subject-gated godns_frule tags, and post-filter/pre-upstream order"
+else
+    bad "Wave 2: FFI query tap assertions failed (fr=$_ln_q_fr t0=$_ln_q_t0 ns=$_ln_q_ns)"
+fi
+
+# Real dnsdist --check-config validation on qlog_on.conf when dnsdist is installed locally
+if dnsdist_probe_capabilities >/dev/null 2>&1 && [ -s "$W2_QLOG_DIR/certs/fullchain.pem" ]; then
+    if dnsdist_check_config "$_ql_f"; then
+        ok "Wave 2: real dnsdist --check-config OK on FFI query tap config"
+    else
+        bad "Wave 2: real dnsdist --check-config failed on qlog_on.conf: $DNSDIST_CHECK_OUTPUT"
+    fi
+fi
+
+# 23.2 want_extras=no omits query tap; qlog_enabled=no omits query tap; config qlog_sock works when env unset
+cat > "$W2_QLOG_DIR/config_off.json" <<EOF
+{
+  "domain": "qlog.example.invalid",
+  "cert_path": "${W2_QLOG_DIR}/certs/fullchain.pem",
+  "key_path": "${W2_QLOG_DIR}/certs/privkey.pem",
+  "doh_port": "8443",
+  "dot_port": "8853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-qlog-path",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "qlog_enabled": "no",
+  "console": "no"
+}
+EOF
+cat > "$W2_QLOG_DIR/config_cfg_sock.json" <<EOF
+{
+  "domain": "qlog.example.invalid",
+  "cert_path": "${W2_QLOG_DIR}/certs/fullchain.pem",
+  "key_path": "${W2_QLOG_DIR}/certs/privkey.pem",
+  "doh_port": "8443",
+  "dot_port": "8853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-qlog-path",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "qlog_sock": "/var/run/custom-qlog.sock",
+  "console": "no"
+}
+EOF
+(
+    GODNS_CONFIG="$W2_QLOG_DIR/config_off.json"
+    GODNS_USERS_FILE="$W2_QLOG_DIR/no_users.json"
+    unset GODNS_QLOG_SOCK
+    dnsdist_render_config "$W2_QLOG_DIR/qlog_off.conf" >/dev/null
+    GODNS_CONFIG="$W2_QLOG_DIR/config_cfg_sock.json"
+    dnsdist_render_config "$W2_QLOG_DIR/qlog_cfg_sock.conf" >/dev/null
+)
+if ! grep -q "godns-qlog-" "$W2_QLOG_DIR/qlog_noextras.conf" \
+   && ! grep -q "godns-qlog-" "$W2_QLOG_DIR/qlog_off.conf" \
+   && grep -q "local sock_path = '/var/run/custom-qlog.sock'" "$W2_QLOG_DIR/qlog_cfg_sock.conf" \
+   && python3 "$WORK/luacheck.py" "$W2_QLOG_DIR/qlog_off.conf" >/dev/null \
+   && python3 "$WORK/luacheck.py" "$W2_QLOG_DIR/qlog_cfg_sock.conf" >/dev/null; then
+    ok "Wave 2: query tap omitted on want_extras=no and qlog_enabled=no; qlog_sock config key honored"
+else
+    bad "Wave 2: query tap toggle or qlog_sock config key check failed"
+fi
+
+echo
+echo "== 24. Wave 4 (v1.3.3): upstream sockets=4, lazyHealthCheck gating & bench.py CONNECT_TIMEOUT =="
+W4_DIR="$WORK/w4_opt"
+mkdir -p "$W4_DIR/certs" "$W4_DIR/caps"
+cp "$WORK/certs_wc/fullchain.pem" "$W4_DIR/certs/fullchain.pem" 2>/dev/null || : > "$W4_DIR/certs/fullchain.pem"
+cp "$WORK/certs_wc/privkey.pem" "$W4_DIR/certs/privkey.pem" 2>/dev/null || : > "$W4_DIR/certs/privkey.pem"
+
+cat > "$W4_DIR/config.json" <<EOF
+{
+  "domain": "w4.example.invalid",
+  "cert_path": "${W4_DIR}/certs/fullchain.pem",
+  "key_path": "${W4_DIR}/certs/privkey.pem",
+  "doh_port": "8443",
+  "dot_port": "8853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-w4-path",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|;google|doh|8.8.8.8|443|dns.google|/dns-query",
+  "policy": "fastest",
+  "console": "no"
+}
+EOF
+
+# 24.1 sockets=4 + maxInFlight=64 emitted on BOTH DoT and DoH when tuned+extras=yes,
+#      and omitted on both when want_extras=no or DNSDIST_HAS_TUNED_SRV=no.
+#      lazyHealthCheck gated by both DNSDIST_HAS_LAZY_HC and want_extras.
+(
+    GODNS_CONFIG="$W4_DIR/config.json"
+    GODNS_USERS_FILE="$W4_DIR/no_users.json"
+    DNSDIST_HAS_TUNED_SRV="yes"
+    DNSDIST_HAS_LAZY_HC="yes"
+    DNSDIST_HAS_LAZY_BACKOFF="yes"
+    dnsdist_render_config "$W4_DIR/tuned_lazy.conf" "yes" "yes" >/dev/null
+    dnsdist_render_config "$W4_DIR/no_extras.conf" "no" "no" >/dev/null
+    DNSDIST_HAS_TUNED_SRV="no"
+    dnsdist_render_config "$W4_DIR/no_tuned_srv.conf" "yes" "yes" >/dev/null
+    DNSDIST_HAS_TUNED_SRV="yes"
+    DNSDIST_HAS_LAZY_HC="no"
+    dnsdist_render_config "$W4_DIR/no_lazy_hc.conf" "yes" "yes" >/dev/null
+)
+_w4_dot_line=$(grep "name='cloudflare'" "$W4_DIR/tuned_lazy.conf" | head -n1)
+_w4_doh_line=$(grep "name='google'" "$W4_DIR/tuned_lazy.conf" | head -n1)
+if printf '%s\n' "$_w4_dot_line" | grep -q "sockets=4, maxInFlight=64," \
+   && printf '%s\n' "$_w4_doh_line" | grep -q "sockets=4, maxInFlight=64," \
+   && printf '%s\n' "$_w4_dot_line" | grep -q "healthCheckMode='lazy'" \
+   && printf '%s\n' "$_w4_doh_line" | grep -q "healthCheckMode='lazy'" \
+   && ! grep -q "sockets=4" "$W4_DIR/no_extras.conf" \
+   && ! grep -q "healthCheckMode='lazy'" "$W4_DIR/no_extras.conf" \
+   && grep -q "checkInterval=15, checkTimeout=2000" "$W4_DIR/no_extras.conf" \
+   && ! grep -q "sockets=4" "$W4_DIR/no_tuned_srv.conf" \
+   && grep -q "healthCheckMode='lazy'" "$W4_DIR/no_tuned_srv.conf" \
+   && grep -q "sockets=4, maxInFlight=64," "$W4_DIR/no_lazy_hc.conf" \
+   && ! grep -q "healthCheckMode='lazy'" "$W4_DIR/no_lazy_hc.conf" \
+   && grep -q "checkInterval=15, checkTimeout=2000" "$W4_DIR/no_lazy_hc.conf" \
+   && python3 "$WORK/luacheck.py" "$W4_DIR/tuned_lazy.conf" >/dev/null \
+   && python3 "$WORK/luacheck.py" "$W4_DIR/no_extras.conf" >/dev/null \
+   && python3 "$WORK/luacheck.py" "$W4_DIR/no_tuned_srv.conf" >/dev/null \
+   && python3 "$WORK/luacheck.py" "$W4_DIR/no_lazy_hc.conf" >/dev/null; then
+    ok "Wave 4: DoT+DoH emit sockets=4 + maxInFlight=64 and gate lazyHealthCheck cleanly on caps and want_extras"
+else
+    bad "Wave 4: sockets=4 / lazyHealthCheck rendering check failed"
+fi
+
+# 24.2 Capability probe rejects sockets=4 cleanly -> DNSDIST_HAS_TUNED_SRV=no while keeping lazy HC
+cat > "$W4_DIR/fake-no-sockets" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "dnsdist 1.9.10 (Lua 5.4)"
+    echo "Enabled features: dns-over-https(nghttp2) dns-over-tls(openssl) libsodium"
+    exit 0
+fi
+if [ "$1" = "--check-config" ] && [ "$2" = "-C" ] && [ -r "$3" ]; then
+    if grep -q 'sockets=4' "$3"; then
+        echo "newServer: Unknown key 'sockets' given - ignored"
+        echo "Configuration OK!"
+        exit 0
+    fi
+    echo "Configuration OK!"
+    exit 0
+fi
+exit 0
+EOF
+chmod +x "$W4_DIR/fake-no-sockets"
+_w4_probe=$(
+    GODNS_STATS_DIR="$W4_DIR/caps"
+    DNSDIST_BIN="$W4_DIR/fake-no-sockets"
+    dnsdist_probe_capabilities >/dev/null 2>&1 || exit 1
+    printf '%s|%s' "$DNSDIST_HAS_TUNED_SRV" "$DNSDIST_HAS_LAZY_HC"
+) || _w4_probe="ERR"
+if [ "$_w4_probe" = "no|yes" ]; then
+    ok "Wave 4: capability probe detects sockets=4 rejection and falls back DNSDIST_HAS_TUNED_SRV=no"
+else
+    bad "Wave 4: sockets=4 capability probe isolation failed: [$_w4_probe]"
+fi
+
+# Real dnsdist --check-config validation on DoT+DoH sockets=4 + lazyHealthCheck config
+if dnsdist_probe_capabilities >/dev/null 2>&1 && [ -s "$W4_DIR/certs/fullchain.pem" ]; then
+    if dnsdist_check_config "$W4_DIR/tuned_lazy.conf" \
+       && ! printf '%s' "$DNSDIST_CHECK_OUTPUT" | grep -q 'Unknown key'; then
+        ok "Wave 4: real dnsdist --check-config OK (zero Unknown key) on DoT+DoH sockets=4 + lazyHealthCheck"
+    else
+        bad "Wave 4: real dnsdist --check-config failed on tuned_lazy.conf: $DNSDIST_CHECK_OUTPUT"
+    fi
+fi
+
+# 24.3 bench.py Wave 4: CONNECT_TIMEOUT default (1.0s), env override, DoT connect bound,
+#      DoH --connect-timeout=1.00 + single curl HTTP/2 + zero URL in argv, JSON config field
+_w4_py=$(python3 - "$REPO/lib/bench.py" "$W4_DIR" <<'PY'
+import importlib.util, json, os, stat, subprocess, sys
+
+bench_path = sys.argv[1]
+w4 = sys.argv[2]
+
+spec = importlib.util.spec_from_file_location("bench_w4", bench_path)
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+
+# (a) Default CONNECT_TIMEOUT is 1.0 (min(1.0, TIMEOUT * 0.5))
+assert b.CONNECT_TIMEOUT == 1.0, f"expected CONNECT_TIMEOUT=1.0, got {b.CONNECT_TIMEOUT}"
+
+# (b) GODNS_CONNECT_TIMEOUT env override + clamping
+env_ov = dict(os.environ)
+env_ov["GODNS_CONNECT_TIMEOUT"] = "0.65"
+p_ov = subprocess.run(
+    [sys.executable, bench_path, "-"],
+    input="[]\n", text=True, capture_output=True, env=env_ov, check=True,
+)
+cfg_ov = json.loads(p_ov.stdout)["config"]
+assert cfg_ov["connect_timeout_s"] == 0.65, f"expected connect_timeout_s=0.65, got {cfg_ov}"
+
+# (c) probe_dot passes min(CONNECT_TIMEOUT, TIMEOUT, rem) to _connect_tcp
+seen_to = []
+orig_conn = b._connect_tcp
+orig_to = b.TIMEOUT
+orig_ct = b.CONNECT_TIMEOUT
+try:
+    def _rec_conn(ip_clean, port, timeout):
+        seen_to.append(round(timeout, 3))
+        raise TimeoutError("simulated connect timeout")
+    b._connect_tcp = _rec_conn
+    b.TIMEOUT = 2.0
+    b.CONNECT_TIMEOUT = 1.0
+    r1 = b.probe_dot({"id": "bh1", "proto": "dot", "host": "bh.invalid", "ip": "192.0.2.1", "port": 853})
+    assert r1["error_class"] == "timeout"
+    assert seen_to[-1] <= 1.001 and seen_to[-1] >= 0.99, f"expected ~1.0s connect timeout, got {seen_to[-1]}"
+
+    # Monkey-patched small TIMEOUT still takes precedence over CONNECT_TIMEOUT
+    b.TIMEOUT = 0.4
+    r2 = b.probe_dot({"id": "bh2", "proto": "dot", "host": "bh.invalid", "ip": "192.0.2.1", "port": 853})
+    assert r2["error_class"] == "timeout"
+    assert seen_to[-1] <= 0.401 and seen_to[-1] >= 0.39, f"expected ~0.4s connect timeout, got {seen_to[-1]}"
+finally:
+    b._connect_tcp = orig_conn
+    b.TIMEOUT = orig_to
+    b.CONNECT_TIMEOUT = orig_ct
+
+# (d) probe_doh passes --connect-timeout 1.00, runs 1 curl --http2 invocation for all 4 probes,
+#     and NEVER puts the URL in argv
+fk_curl = os.path.join(w4, "fakecurl_w4")
+fk_argv = os.path.join(w4, "curl_w4.argv")
+fk_cfg = os.path.join(w4, "curl_w4.cfg")
+fk_cnt = os.path.join(w4, "curl_w4.cnt")
+with open(fk_curl, "w", encoding="utf-8") as fh:
+    fh.write(f"""#!/bin/sh
+case " $* " in *" -V "*) echo "curl 8.5.0"; echo "Features: HTTP2 SSL"; exit 0 ;; esac
+echo x >> "{fk_cnt}"
+printf '%s\\n' "$@" > "{fk_argv}"
+cat > "{fk_cfg}"
+exit 28
+""")
+os.chmod(fk_curl, os.stat(fk_curl).st_mode | stat.S_IXUSR)
+b.CURL = fk_curl
+b._CURL_STATE.update({"checked": False, "path": None, "http2": False, "fail_early": False, "reason": None})
+rd = b.probe_doh({"id": "doh-w4", "proto": "doh", "url": "https://dns.example/secret-w4-tok", "ip": "192.0.2.1"})
+assert rd["error_class"] == "timeout"
+argv_lines = open(fk_argv, encoding="utf-8").read().splitlines()
+cfg_txt = open(fk_cfg, encoding="utf-8").read()
+cnt_lines = open(fk_cnt, encoding="utf-8").read().splitlines()
+assert len(cnt_lines) == 1, f"expected single curl invocation, got {len(cnt_lines)}"
+assert "--http2" in argv_lines, f"missing --http2: {argv_lines}"
+idx_ct = argv_lines.index("--connect-timeout")
+assert argv_lines[idx_ct + 1] == "1.00", f"expected --connect-timeout 1.00, got {argv_lines[idx_ct + 1]}"
+assert "secret-w4-tok" not in "\n".join(argv_lines) and "https://" not in "\n".join(argv_lines)
+assert cfg_txt.count('url = "https://dns.example/secret-w4-tok') == 4
+print("OK")
+PY
+) || _w4_py="ERR:$?"
+if [ "$_w4_py" = "OK" ]; then
+    ok "Wave 4: bench.py CONNECT_TIMEOUT=1.0, env override, DoT connect cap, and DoH single-curl --connect-timeout 1.00 verified"
+else
+    bad "Wave 4: bench.py Wave 4 checks failed: $_w4_py"
+fi
+
+echo
 echo "================= ИТОГОВЫЙ КОНФИГ (политика «по кругу») ================="
 cat "$WORK/b.conf"
 echo "======================================================================="

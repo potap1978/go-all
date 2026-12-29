@@ -2168,6 +2168,58 @@ section "v1.3.1: godns_multi_ip_free_443() hint & defensive fallback"
   || bad "godns_multi_ip_free_443 check failed" "pass" "fail"
 
 # ═══════════════════════════════════════════════════════════════════════
+section "v1.3.3: querylog.db quota reporting & sweep preservation in lib/logs.sh"
+# ═══════════════════════════════════════════════════════════════════════
+(
+    _qdb_dir="${TEST_DIR}/v133_qdb"
+    _qlog_dir="${TEST_DIR}/v133_logs"
+    _qcfg="${TEST_DIR}/v133_qdb_cfg.json"
+    mkdir -p "$_qdb_dir" "$_qlog_dir"
+    printf '{}\n' > "$_qcfg"
+    export GODNS_CONFIG="$_qcfg"
+    export GODNS_LOG_DIR="$_qlog_dir"
+    export GODNS_QUERYLOG_DB="${_qdb_dir}/querylog.db"
+    export GODNS_LOG_CAP_MB="1"
+
+    # Seed querylog.db (+ -wal / -shm) and over-budget .gz text logs
+    dd if=/dev/zero of="${GODNS_QUERYLOG_DB}" bs=1024 count=512 >/dev/null 2>&1
+    dd if=/dev/zero of="${GODNS_QUERYLOG_DB}-wal" bs=1024 count=256 >/dev/null 2>&1
+    printf 'shm-marker' > "${GODNS_QUERYLOG_DB}-shm"
+    dd if=/dev/zero of="${_qlog_dir}/dnsdist.log" bs=1024 count=64 >/dev/null 2>&1
+    dd if=/dev/zero of="${_qlog_dir}/dnsdist.log.2.gz" bs=1024 count=1200 >/dev/null 2>&1
+    # Even a stray querylog.db placed inside GODNS_LOG_DIR must survive godns_logs_trim
+    printf 'keep-me' > "${_qlog_dir}/querylog.db"
+
+    godns_logs_enforce >/dev/null 2>&1
+    [ ! -e "${_qlog_dir}/dnsdist.log.2.gz" ] || exit 1
+    [ "$(wc -c < "${GODNS_QUERYLOG_DB}" | tr -d ' ')" = "524288" ] || exit 2
+    [ "$(wc -c < "${GODNS_QUERYLOG_DB}-wal" | tr -d ' ')" = "262144" ] || exit 3
+    [ "$(cat "${GODNS_QUERYLOG_DB}-shm")" = "shm-marker" ] || exit 4
+    [ "$(cat "${_qlog_dir}/querylog.db")" = "keep-me" ] || exit 5
+
+    # Explicit 5120 MB quota report
+    config_set querylog_max_mb "5120" >/dev/null 2>&1
+    _rep5g=$(godns_logs_report 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+    printf '%s' "$_rep5g" | grep -qF "${GODNS_QUERYLOG_DB}" || exit 6
+    printf '%s' "$_rep5g" | grep -qF "5120" || exit 7
+    printf '%s' "$_rep5g" | grep -qF "768.0" || exit 8
+    printf '%s' "$_rep5g" | grep -qF "256.0" || exit 9
+
+    # RAM-only (0 MB) report
+    config_set querylog_max_mb "0" >/dev/null 2>&1
+    _repram=$(godns_logs_report 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+    printf '%s' "$_repram" | grep -qiE 'RAM|logs_qdb_ram_only' || exit 10
+
+    # Auto quota (unset) report even when text log dir is empty
+    rm -f "${_qlog_dir}"/*
+    config_set querylog_max_mb "" >/dev/null 2>&1
+    _repauto=$(godns_logs_report 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+    printf '%s' "$_repauto" | grep -qF "${GODNS_QUERYLOG_DB}" || exit 11
+    printf '%s' "$_repauto" | grep -qE '1024|256' || exit 12
+) && ok "v1.3.3: godns_logs_enforce preserves querylog.db/-wal/-shm and godns_logs_report displays DB+WAL usage & quota/RAM-only/auto" \
+  || bad "v1.3.3: querylog.db quota report / sweep preservation check failed" "pass" "fail"
+
+# ═══════════════════════════════════════════════════════════════════════
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ all %d checks passed\033[0m\n\n" "$PASS"

@@ -2311,12 +2311,13 @@ try:
           and _gzip.decompress(b_ka2) == w2_css_body,
           (etag_css, cc_css, enc_css))
 
-    # Conditional GET with If-None-Match -> 304 Not Modified with empty body
+    # Conditional GET with If-None-Match -> 304 Not Modified with empty body & Content-Length: 0
     ka_conn.request("GET", "/wave2_test.css", headers={"If-None-Match": etag_css})
     r_304 = ka_conn.getresponse()
     b_304 = r_304.read()
-    check("Wave2: static asset If-None-Match returns 304 Not Modified with empty body",
-          r_304.status == 304 and b_304 == b"", (r_304.status, len(b_304)))
+    check("Wave2: static asset If-None-Match returns 304 Not Modified with empty body and Content-Length: 0",
+          r_304.status == 304 and b_304 == b"" and r_304.getheader("Content-Length") == "0",
+          (r_304.status, len(b_304), r_304.getheader("Content-Length")))
 
     # HEAD on static asset and root returns 200 with Content-Length > 0 and empty body
     ka_conn.request("HEAD", "/wave2_test.css")
@@ -2336,8 +2337,121 @@ try:
           and "no-store" in (r_ka1.getheader("Cache-Control") or "")
           and r_ka1.getheader("Strict-Transport-Security") is None,
           (r_h2.getheader("Cache-Control"), r_ka1.getheader("Cache-Control"), r_ka1.getheader("Strict-Transport-Security")))
+
+    # v1.3.3 Wave 1: 404/4xx error responses emit Connection: close on HTTP/1.1
+    ka_conn.request("GET", "/api/nonexistent-endpoint-w1")
+    r_err404 = ka_conn.getresponse()
+    _ = r_err404.read()
+    check("v1.3.3 W1: HTTP/1.1 error responses emit Connection: close and max_workers >= 128",
+          r_err404.status == 404
+          and (r_err404.getheader("Connection") or "").lower() == "close"
+          and srv._BoundedThreadedServer.max_workers >= 128
+          and srv.KEEPALIVE_IDLE_TIMEOUT == 4.0,
+          (r_err404.status, r_err404.getheader("Connection"), srv._BoundedThreadedServer.max_workers))
 finally:
     ka_conn.close()
+
+# v1.3.3 Wave 1: rendered index.html pre-gzipped cache hit avoids re-running inject_lang
+srv.invalidate_html_cache()
+_orig_inject_lang = srv.inject_lang
+_inject_calls = [0]
+def _count_inject_lang(body):
+    _inject_calls[0] += 1
+    return _orig_inject_lang(body)
+srv.inject_lang = _count_inject_lang
+try:
+    c_idx = _httpclient.HTTPConnection("127.0.0.1", local_port, timeout=10)
+    try:
+        c_idx.request("GET", "/", headers={"Accept-Encoding": "gzip"})
+        ri1 = c_idx.getresponse(); bi1 = ri1.read()
+        c_idx.request("GET", "/", headers={"Accept-Encoding": "gzip"})
+        ri2 = c_idx.getresponse(); bi2 = ri2.read()
+    finally:
+        c_idx.close()
+    check("v1.3.3 W1: rendered index.html pre-gzipped cache serves 2nd GET without re-running inject_lang",
+          ri1.status == 200 and ri2.status == 200 and _inject_calls[0] == 1
+          and ri2.getheader("Content-Encoding") == "gzip"
+          and _gzip.decompress(bi1) == _gzip.decompress(bi2),
+          (ri1.status, ri2.status, _inject_calls[0], ri2.getheader("Content-Encoding")))
+finally:
+    srv.inject_lang = _orig_inject_lang
+
+# v1.3.3 Wave 1: zero-subprocess hot GET path on /api/network & /api/overview (both RU & EN) + cache invalidation
+srv.invalidate_all_runtime_caches(include_expiry=True)
+st_n_warm, _, _ = http_req(local_base, "/api/network")
+st_o_warm_ru, _, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "ru"})
+st_o_warm_en, _, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "en"})
+_orig_run = srv.run
+_orig_bd = srv.bridge_data
+_subproc_hits = []
+def _spy_run(cmd, *a, **kw):
+    _subproc_hits.append(("run", cmd[:2]))
+    return _orig_run(cmd, *a, **kw)
+def _spy_bd(action, *a, **kw):
+    _subproc_hits.append(("bridge_data", action))
+    return _orig_bd(action, *a, **kw)
+srv.run = _spy_run
+srv.bridge_data = _spy_bd
+try:
+    st_n_hot, b_n_hot, _ = http_req(local_base, "/api/network")
+    st_o_hot_ru, b_o_hot_ru, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "ru"})
+    st_o_hot_en, b_o_hot_en, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "en"})
+    st_o_hot_ru2, _, _ = http_req(local_base, "/api/overview", headers={"X-GoDNS-Lang": "ru"})
+    hot_subprocs = list(_subproc_hits)
+    # Trigger mutation -> must invalidate caches so next /api/overview observes fresh state
+    srv.invalidate_all_runtime_caches()
+    st_o_post, _, _ = http_req(local_base, "/api/overview")
+    post_subprocs = list(_subproc_hits)
+finally:
+    srv.run = _orig_run
+    srv.bridge_data = _orig_bd
+check("v1.3.3 W1/[S2]: warm GET /api/network & interleaved RU/EN GET /api/overview spawn ZERO subprocesses and re-fetch after invalidation",
+      st_n_warm == 200 and st_o_warm_ru == 200 and st_o_warm_en == 200
+      and st_n_hot == 200 and st_o_hot_ru == 200 and st_o_hot_en == 200 and st_o_hot_ru2 == 200
+      and st_o_post == 200 and len(hot_subprocs) == 0 and len(post_subprocs) > 0,
+      (st_n_hot, st_o_hot_ru, st_o_hot_en, hot_subprocs, len(post_subprocs)))
+
+# v1.3.3 Critic [N1]: panel_dict() keys _LANG_CACHE by file stat signature (immediate pickup on locale file update)
+_lang_ru_p = srv.LANG_DIR / "ru.json"
+if _lang_ru_p.is_file():
+    _orig_ru_bytes = _lang_ru_p.read_bytes()
+    try:
+        srv._set_request_lang("ru")
+        _c1, _d1 = srv.panel_dict()
+        _patched = json.loads(_orig_ru_bytes.decode("utf-8"))
+        _patched["__w1_n1_probe"] = "fresh_n1"
+        _lang_ru_p.write_text(json.dumps(_patched, ensure_ascii=False), encoding="utf-8")
+        _c2, _d2 = srv.panel_dict()
+        check("v1.3.3 [N1]: panel_dict() reloads locale immediately when ru.json stat_sig changes",
+              _c1 == "ru" and _c2 == "ru" and _d2.get("__w1_n1_probe") == "fresh_n1",
+              (_c1, _c2, _d2.get("__w1_n1_probe")))
+    finally:
+        _lang_ru_p.write_bytes(_orig_ru_bytes)
+        srv._clear_request_lang()
+        srv.invalidate_html_cache()
+
+# v1.3.3 Wave 1: idle HTTP/1.1 keep-alive connection closes cleanly after KEEPALIVE_IDLE_TIMEOUT
+_orig_ka_idle = srv.KEEPALIVE_IDLE_TIMEOUT
+srv.KEEPALIVE_IDLE_TIMEOUT = 0.25
+try:
+    c_idle = _httpclient.HTTPConnection("127.0.0.1", local_port, timeout=5)
+    c_idle.request("GET", "/api/auth/methods")
+    r_id1 = c_idle.getresponse(); _ = r_id1.read()
+    time.sleep(0.45)
+    idle_closed = False
+    try:
+        # Server should have closed the idle socket cleanly
+        c_idle.sock.settimeout(1.0)
+        peek = c_idle.sock.recv(1)
+        idle_closed = (peek == b"")
+    except OSError:
+        idle_closed = True
+    finally:
+        c_idle.close()
+    check("v1.3.3 W1: idle HTTP/1.1 keep-alive socket closes cleanly after KEEPALIVE_IDLE_TIMEOUT",
+          r_id1.status == 200 and idle_closed, (r_id1.status, idle_closed))
+finally:
+    srv.KEEPALIVE_IDLE_TIMEOUT = _orig_ka_idle
 
 # Origin CSRF check: evil Origin rejected with 403 on POST endpoints
 st_csrf1, _, _ = http_req(
@@ -2781,7 +2895,7 @@ const checks = [
   ['logs_lat_dash', logSrc.includes("item.lat_ms && item.lat_ms !== '—'") && logSrc.includes("t('ui_ups_ms', item.lat_ms)") && logSrc.includes("formatQueryAge") && logSrc.includes("id: 'logFilterInput'") && !logSrc.includes("U.chip('Auto 5s'")],
   ['upstreams_measure_del', upSrc.includes('delete measureMap[row.id]') && upSrc.includes("res.state === 'failed'") && upSrc.includes('addBtnLabel.textContent') && !upSrc.includes('addBtnNode.lastChild') && upSrc.includes('dirtyBottomBar')],
   ['filters_add_failed_guard', fltSrc.includes("if (res && res.state === 'failed')") && fltSrc.includes('normalizeDomainInput') && fltSrc.includes('localizeFilterReason') && fltSrc.includes('ui_flt_unsaved_chip') && fltSrc.includes("class: 'gx-quick'") && fltSrc.includes("s.id === 'custom'") && fltSrc.includes('::1|::0|::')],
-  ['users_cols_rebalanced', usrSrc.includes("minW: '1015px'") && usrSrc.includes('144px 100px 96px 86px 282px') && usrSrc.includes("id: 'usrSearchInput'")],
+  ['users_cols_rebalanced', usrSrc.includes("minW: '858px'") && usrSrc.includes('104px 86px 194px') && usrSrc.includes('compact: true') && usrSrc.includes('ui_usr_btn_connect_qr') && !usrSrc.includes('ui_usr_btn_qr_short') && usrSrc.includes("id: 'usrSearchInput'")],
   ['network_quick_and_enter', netSrc.includes("class: 'gx-quick'") && netSrc.includes('onEnter: () => applyBind()') && netSrc.includes('onEnter: () => savePorts()') && netSrc.includes('onEnter: () => saveQps()') && netSrc.includes("min: '440px'")],
   ['api_lang_header', apiSrc.includes("'X-GoDNS-Lang': getLang()")],
   ['app_lazy_and_focus', appSrc.includes("PAGE_LOADERS") && appSrc.includes("window.addEventListener('load'") && appSrc.includes("captureInputFocus") && appSrc.includes("restoreInputFocus") && appSrc.includes("hasEditingFocus")],
@@ -3503,6 +3617,20 @@ check("Wave 2: /setup-<secret>/qs.css?v= & setup.js?v= serve 200 with immutable 
       and b"api/setup/step/finish" in b_qjs,
       (st_qcss, h_qcss.get("cache-control"), st_qjs, h_qjs.get("cache-control")))
 
+# v1.3.3 Critic [S1]: _serve_setup_static 304 returns Content-Length: 0, and _send_silent_404 returns Connection: close
+st_qs304, b_qs304, h_qs304, _, _ = tls_req(
+    f"{setup_path}/qs.css?v={spa_ver}", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    headers={"If-None-Match": h_qcss.get("etag", "")},
+)
+st_s404, _, h_s404, _, _ = tls_req(
+    "/setup-WrongSecret123456/api/setup/link", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
+    method="POST", headers={"X-GoDNS-Admin": "1"}, body={"t": "invalid"},
+)
+check("v1.3.3 [S1]: setup static 304 emits Content-Length: 0 and silent 404 on POST emits Connection: close",
+      st_qs304 == 304 and b_qs304 == b"" and h_qs304.get("content-length") == "0"
+      and st_s404 == 404 and h_s404.get("connection", "").lower() == "close",
+      (st_qs304, h_qs304.get("content-length"), st_s404, h_s404.get("connection")))
+
 # Strict zero-CDN / zero-inline-style hygiene on static/setup/*
 setup_js_src = open(repo + "/godns-web/static/setup/setup.js", encoding="utf-8").read()
 setup_html_src = open(repo + "/godns-web/static/setup/index.html", encoding="utf-8").read()
@@ -3608,11 +3736,41 @@ st_n200, b_n200, _, _, _ = tls_req(
     body={"bind_ip": "198.51.100.20", "webui_bind_ip": "198.51.100.20", "doh_port": "443", "dot_enabled": True, "dot_port": "853"},
 )
 cfg_mi = json.loads(open(f"{w13}/opt/config.json", encoding="utf-8").read())
-check("v1.3.1: POST /api/setup/step/network rejects busy :443 with 409 (owner + suggested_port) and accepts free secondary IP",
+_sa_src_v132 = open(repo + "/godns-web/setup_api.py", encoding="utf-8").read()
+_has_deferred_wbip = "setup_pending_webui_bind_ip" in _sa_src_v132
+_wbip_step_ok = (
+    (cfg_mi.get("setup_pending_webui_bind_ip") == "198.51.100.20" and cfg_mi.get("webui_bind_ip") == "all")
+    if _has_deferred_wbip
+    else (cfg_mi.get("webui_bind_ip") == "198.51.100.20")
+)
+check("v1.3.2: POST /api/setup/step/network rejects busy :443 with 409 (owner + suggested_port) and defers webui_bind_ip while setup is active",
       st_n409 == 409 and n409.get("reason") == "port_conflict" and n409.get("owner") == "goKaskad"
       and n409.get("suggested_port") == "4443"
-      and st_n200 == 200 and cfg_mi.get("bind_ip") == "198.51.100.20" and cfg_mi.get("webui_bind_ip") == "198.51.100.20",
-      (st_n409, n409, st_n200, cfg_mi.get("bind_ip")))
+      and st_n200 == 200 and cfg_mi.get("bind_ip") == "198.51.100.20" and _wbip_step_ok,
+      (st_n409, n409, st_n200, cfg_mi.get("bind_ip"), cfg_mi.get("webui_bind_ip"), cfg_mi.get("setup_pending_webui_bind_ip")))
+
+# v1.3.2: server.py keeps :9445 bound on 0.0.0.0 while setup.json is active even if bind_ip/webui_bind_ip is narrowed,
+# and narrows strictly after setup finishes (status=done).
+_saved_bind_ovr = os.environ.pop("GODNS_WEB_BIND_HOST", None)
+_saved_cfg_for_spec = open(f"{w13}/opt/config.json", encoding="utf-8").read()
+_saved_setup_for_spec = open(f"{w13}/etc/setup.json", encoding="utf-8").read()
+try:
+    srv.save_config_updates({"bind_ip": "198.51.100.20", "webui_bind_ip": "198.51.100.20"})
+    spec4_active, _ = srv._desired_public_specs()
+    _st_done = json.loads(_saved_setup_for_spec)
+    _st_done["status"] = "done"
+    open(f"{w13}/etc/setup.json", "w", encoding="utf-8").write(json.dumps(_st_done))
+    spec4_done, _ = srv._desired_public_specs()
+finally:
+    open(f"{w13}/etc/setup.json", "w", encoding="utf-8").write(_saved_setup_for_spec)
+    open(f"{w13}/opt/config.json", "w", encoding="utf-8").write(_saved_cfg_for_spec)
+    srv.invalidate_config_cache()
+    if _saved_bind_ovr is not None:
+        os.environ["GODNS_WEB_BIND_HOST"] = _saved_bind_ovr
+_cfg_wport = int(srv.cfg("webui_port", "9445") or 9445)
+check("v1.3.2: server.py _desired_public_specs keeps 0.0.0.0 while setup.json is active and narrows to webui_bind_ip after setup finishes",
+      spec4_active == ("0.0.0.0", _cfg_wport) and spec4_done == ("198.51.100.20", _cfg_wport),
+      (spec4_active, spec4_done, _cfg_wport))
 
 os.environ["GODNS_SETUP_DNS_FIXTURE"] = json.dumps({
     "wrong-ip.example.org": {"a": ["198.51.100.10"], "aaaa": []},
@@ -3700,6 +3858,8 @@ check("POST /api/setup/move-token mints <=900s handoff token with data-auto land
       (st_mv, mv_doc, st_mget))
 
 # POST /api/setup/step/finish -> status="done", burns sessions/tokens, mints panel gd_session AND cross-host ?h= ticket!
+if _has_deferred_wbip:
+    srv.save_config_updates({"webui_bind_ip": "all", "setup_pending_webui_bind_ip": "198.51.100.20"})
 st_fin, body_fin, _, sc_fin, _ = tls_req(
     f"{setup_path}/api/setup/step/finish", sni=None, host_hdr=f"198.51.100.10:{pub_port}",
     method="POST", headers={"X-GoDNS-Admin": "1", "Cookie": pw_cookie_kv}, body={},
@@ -3708,10 +3868,18 @@ fin_doc = json.loads(body_fin)
 panel_ck = next((c for c in sc_fin if c.startswith("gd_session=")), "")
 clear_setup_ck = next((c for c in sc_fin if c.startswith("gd_setup=")), "")
 st_after_fin, _, _, _, _ = tls_req(f"{setup_path}/", sni=None, host_hdr=f"198.51.100.10:{pub_port}")
+_cfg_after_fin = json.loads(open(f"{w13}/opt/config.json", encoding="utf-8").read())
+_fin_wbip_ok = (
+    (_cfg_after_fin.get("webui_bind_ip") == "198.51.100.20" and not _cfg_after_fin.get("setup_pending_webui_bind_ip"))
+    if _has_deferred_wbip else True
+)
+if _has_deferred_wbip:
+    srv.save_config_updates({"webui_bind_ip": "", "setup_pending_webui_bind_ip": ""})
 check("POST /api/setup/step/finish sets status=done, clears gd_setup, mints gd_session on Path=/PanelSecretW13x/, closes /setup-<secret>/",
       st_fin == 200 and fin_doc.get("status") == "done" and "PanelSecretW13x" in fin_doc.get("panel_url", "")
-      and "Path=/PanelSecretW13x/" in panel_ck and "Max-Age=0" in clear_setup_ck and st_after_fin == 404,
-      (st_fin, fin_doc, sc_fin, st_after_fin))
+      and "Path=/PanelSecretW13x/" in panel_ck and "Max-Age=0" in clear_setup_ck and st_after_fin == 404
+      and _fin_wbip_ok,
+      (st_fin, fin_doc, sc_fin, st_after_fin, _cfg_after_fin.get("webui_bind_ip"), _cfg_after_fin.get("setup_pending_webui_bind_ip")))
 
 # Wave 3 #2: Cross-host IP -> Domain handoff ticket (?h=) sets gd_session on domain & 303-redirects to clean URL once
 fin_url = fin_doc.get("panel_url", "")
@@ -3865,6 +4033,10 @@ check("Wave 2: GET /api/overview returns cert_mode=ip, cert_host & ip_cert metad
 set_src = open(repo + "/godns-web/static/pages/settings.js", encoding="utf-8").read()
 ov_src = open(repo + "/godns-web/static/pages/overview.js", encoding="utf-8").read()
 net_src = open(repo + "/godns-web/static/pages/network.js", encoding="utf-8").read()
+usr_src = open(repo + "/godns-web/static/pages/users.js", encoding="utf-8").read()
+flt_src = open(repo + "/godns-web/static/pages/filters.js", encoding="utf-8").read()
+ups_src = open(repo + "/godns-web/static/pages/upstreams.js", encoding="utf-8").read()
+ui_src = open(repo + "/godns-web/static/ui.js", encoding="utf-8").read()
 app_src = open(repo + "/godns-web/static/app.js", encoding="utf-8").read()
 css_src = open(repo + "/godns-web/static/styles.css", encoding="utf-8").read()
 check("Wave 2 & 3: Panel JS/CSS & Quick-Setup CSS wire Updates+GitHub, IP-Cert cards, filtered topbar pill, and high-contrast QS rules",
@@ -3879,6 +4051,32 @@ check("Wave 2 & 3: Panel JS/CSS & Quick-Setup CSS wire Updates+GitHub, IP-Cert c
       and '.qs-ups-row[aria-pressed="true"] .qs-box' in setup_css_src
       and ".qs-choice > .qs-chip" in setup_css_src,
       "panel/setup wiring check failed")
+
+# v1.3.2 Panel UI UX/Layout overhaul assertions
+_usr_minw_m = re.search(r"minW:\s*'(\d+)px'", usr_src)
+_usr_minw_val = int(_usr_minw_m.group(1)) if _usr_minw_m else 9999
+check("v1.3.2 Panel UI: equal-height grids, overflow armor, concise users CTA (<=860px), clean cert/owner/neighbours/GitHub cards",
+      "align-items: stretch;" in css_src
+      and ".gx-al__title--block" in css_src
+      and ".gx-code__text--url" in css_src
+      and "width: min(180px, 100%)" in css_src
+      and "export function cleanOwnerLabel" in ui_src
+      and "export function formatCertIssuer" in ui_src
+      and "export function extractNeighbourPorts" in ui_src
+      and "gx-al__title--block" in ui_src
+      and "gx-nbr__ports" in ui_src
+      and _usr_minw_val <= 860
+      and "ui_usr_btn_qr_short" not in usr_src
+      and "ui_usr_shared_dot_24h" not in usr_src
+      and "ui_usr_btn_connect_qr" in usr_src
+      and "cleanOwnerLabel" in ov_src and "extNeighbours.length > 0" in ov_src
+      and "cleanOwnerLabel" in net_src and "formatCertIssuer" in net_src
+      and "gx-details" in net_src and "ui_net_cert_issue_short" in net_src
+      and "admin@example.com" in net_src and "ui_net_cert_email_ph" not in net_src
+      and "hasCountChip" in flt_src
+      and "ui_ups_not_measured" not in ups_src
+      and "if (gh.configured)" in set_src and "ui_gh_current_lbl" in set_src,
+      (_usr_minw_val,))
 
 # ── D. Wave 1 Critic Fix Pass regressions (#1, #4a ip_cert, #5, #10) ────
 # Finding #1: $GODNS_ETC 0750 MUST NOT be downgraded to 0700 by setup_api.update_state or github_save_token
@@ -4353,6 +4551,629 @@ for (const l of ["ru", "en"]) {
     else
         bad "v1.3.1 [F4]: setup.js msg() leaked literal placeholder in s2_dns_wrong_bind"
     fi
+
+    if node -e '
+const fs = require("fs");
+const uiSrc = fs.readFileSync(process.argv[1], "utf8");
+function grab(name) {
+  const re = new RegExp("export function " + name + "\\([\\s\\S]*?\\n\\}");
+  const m = uiSrc.match(re);
+  if (!m) throw new Error("missing " + name);
+  return m[0].replace(/^export /, "");
+}
+const helpers = new Function(
+  grab("cleanOwnerLabel") + "\n" +
+  grab("formatCertIssuer") + "\n" +
+  grab("extractNeighbourPorts") + "\n" +
+  "return { cleanOwnerLabel, formatCertIssuer, extractNeighbourPorts };"
+)();
+const eq = (got, want, label) => {
+  const a = JSON.stringify(got), b = JSON.stringify(want);
+  if (a !== b) { console.error("FAIL", label, "got:", a, "want:", b); process.exit(1); }
+};
+eq(helpers.cleanOwnerLabel("xray-linux-amd6 (pid=1783012)"), "Xray", "xray pid");
+eq(helpers.cleanOwnerLabel("goVLESS Pro (xray-linux-amd6)"), "goVLESS Pro", "govless xray suffix");
+eq(helpers.cleanOwnerLabel("0.0.0.0 · goVLESS Pro (nginx)"), "goVLESS Pro", "wildcard prefix + nginx suffix");
+eq(helpers.cleanOwnerLabel("[::] · xray-linux-arm64 (pid=44)"), "Xray", "v6 wildcard xray");
+eq(helpers.cleanOwnerLabel("nginx (pid=900)"), "nginx", "nginx pid");
+eq(helpers.formatCertIssuer("C = US, O = Let\x27s Encrypt, CN = YE2"), "Let\x27s Encrypt (YE2)", "LE X509");
+eq(helpers.formatCertIssuer("/C=US/O=Let\x27s Encrypt/CN=E6"), "Let\x27s Encrypt (E6)", "slash X509");
+eq(helpers.formatCertIssuer("issuer=C=AT, O=ZeroSSL, CN=ZeroSSL ECC"), "ZeroSSL (ZeroSSL ECC)", "ZeroSSL");
+eq(helpers.formatCertIssuer(""), "—", "empty issuer");
+eq(
+  helpers.extractNeighbourPorts({
+    summary: "* (:46148 x-ui, :39547 x-ui); 0.0.0.0 (:80 nginx); [::] (:80 nginx); 127.0.0.1 (:5353 local)",
+  }),
+  [":80", ":46148", ":39547"],
+  "summary dedupe + loopback filter"
+);
+eq(
+  helpers.extractNeighbourPorts({
+    ports: [
+      { ip: "0.0.0.0", port: 80, proto: "tcp" },
+      { ip: "::", port: 80, proto: "tcp" },
+      { ip: "0.0.0.0", port: 443, proto: "tcp" },
+      { ip: "127.0.0.1", port: 9000, proto: "tcp" },
+    ],
+  }),
+  [":443", ":80"],
+  "structured ports dedupe + 443 first"
+);
+' "$REPO/godns-web/static/ui.js"; then
+        ok "v1.3.2: ui.js cleanOwnerLabel, formatCertIssuer & extractNeighbourPorts unit assertions passed"
+    else
+        bad "v1.3.2: ui.js helper unit assertions failed"
+    fi
+fi
+
+echo ""
+echo "== 7. v1.3.3 Wave 2: querydb.py SQLite WAL engine & SSE live logs APIs =="
+
+W14="$WORK/w14"
+mkdir -p "$W14/opt" "$W14/etc/webui" "$W14/var" "$W14/run" "$W14/static/lang"
+printf '{"godns_version":"1.3.3","domain":"dns.example.org","doh_port":"443","dot_port":"853","dot_enabled":"yes","doh_path":"dns-query","webui_port":"9445","webui_local_port":"8642","webui_path":"W14SecretPath","webui_trust_tunnel":"no","webui_public_enabled":"yes","query_log":"on"}\n' > "$W14/opt/config.json"
+printf '{"users":[{"id":"u_00000001","name":"Alice","slug":"alice"},{"id":"u_00000002","name":"Bob","slug":"bob"},{"id":"u_00000003","name":"Carol","slug":"carol"},{"id":"u_00000004","name":"Dave","slug":"dave"},{"id":"u_00000005","name":"Eve","slug":"eve"}]}\n' > "$W14/etc/users.json"
+printf '{}\n' > "$W14/static/lang/ru.json"
+printf '{}\n' > "$W14/static/lang/en.json"
+printf '<!doctype html><html><head></head><body>ok</body></html>\n' > "$W14/static/index.html"
+printf 'W14TestEmergToken1234567890abcd\n' > "$W14/etc/webui/token"
+chmod 600 "$W14/etc/webui/token"
+
+if GODNS_DIR="$W14/opt" \
+   GODNS_ETC="$W14/etc" \
+   GODNS_CONFIG="$W14/opt/config.json" \
+   GODNS_STATS_DIR="$W14/var" \
+   GODNS_STATS_FILE="$W14/var/stats.tsv" \
+   GODNS_USERS_FILE="$W14/etc/users.json" \
+   GODNS_WEB_STATIC="$W14/static" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_TOKEN_FILE="$W14/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$W14/etc/webui/password.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W14/etc/webui/appearance.json" \
+   GODNS_WEB_SESSIONS_FILE="$W14/run/sessions.json" \
+   GODNS_QUERYLOG_DB="$W14/var/querylog.db" \
+   GODNS_QLOG_SOCK="$W14/run/godns/q.sock" \
+   REPO_PATH="$REPO" \
+   W14_DIR="$W14" \
+   python3 - <<'PYW14'
+import http.client
+import importlib.util
+import json
+import os
+import random
+import socket
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+repo = Path(os.environ["REPO_PATH"])
+w14 = Path(os.environ["W14_DIR"])
+failures = []
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  [ok] {name}")
+    else:
+        print(f"  [FAIL] {name} :: {detail}")
+        failures.append(name)
+
+# 1. Load querydb.py directly (must NOT auto-start collector on import)
+q_spec = importlib.util.spec_from_file_location("godns_querydb_w14", str(repo / "godns-web" / "querydb.py"))
+qmod = importlib.util.module_from_spec(q_spec)
+q_spec.loader.exec_module(qmod)
+
+sock_p = Path(os.environ["GODNS_QLOG_SOCK"])
+db_p = Path(os.environ["GODNS_QUERYLOG_DB"])
+    # Guard macOS 104-byte sun_path limit if TMPDIR is unusually long
+if len(str(sock_p).encode("utf-8")) > 95:
+    short_dir = Path(tempfile.mkdtemp(prefix="gdq_", dir="/tmp"))
+    sock_p = short_dir / "godns" / "q.sock"
+    os.environ["GODNS_QLOG_SOCK"] = str(sock_p)
+else:
+    short_dir = None
+
+check("W2-01: importing querydb.py does NOT create socket or DB automatically",
+      not sock_p.exists() and not db_p.exists(), (sock_p.exists(), db_p.exists()))
+
+def send_dgram(tx_sock, path_str, payload: bytes) -> None:
+    while True:
+        try:
+            tx_sock.sendto(payload, path_str)
+            return
+        except OSError as exc:
+            if exc.errno in (11, 35, 55, 105):
+                time.sleep(0.002)
+            else:
+                raise
+
+# 2. Direct QueryDB: 10,000 queries over AF_UNIX SOCK_DGRAM (500 domains, 5 users)
+qdb = qmod.QueryDB(
+    db_path=db_p,
+    sock_path=sock_p,
+    users_file=Path(os.environ["GODNS_USERS_FILE"]),
+    max_mb=1024,
+)
+qdb.start()
+try:
+    check("W2-02: DB mode=0600, sock mode=0660, sock dir mode=0750",
+          (os.stat(db_p).st_mode & 0o777) == 0o600
+          and (os.stat(sock_p).st_mode & 0o777) == 0o660
+          and (os.stat(sock_p.parent).st_mode & 0o777) == 0o750,
+          (oct(os.stat(db_p).st_mode), oct(os.stat(sock_p).st_mode), oct(os.stat(sock_p.parent).st_mode)))
+
+    domains = [f"sub{i}.service{i%50}.example{i%10}.com" for i in range(500)]
+    domains[0] = "r1.sn-abc.googlevideo.com"
+    domains[1] = "www.youtube.com"
+    uids = [f"u_0000000{i}" for i in range(1, 6)]
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    rng = random.Random(17)
+    try:
+        for idx in range(10000):
+            uid = uids[idx % 5]
+            ip = f"10.10.0.{(idx % 5) + 1}:53123" if idx % 2 == 0 else f"[2a12:5940:a0::{(idx % 5) + 1}]:44321"
+            proto = "DoH" if idx % 2 == 0 else "DoT"
+            dom = domains[rng.randrange(500)]
+            qtype = 65 if idx % 10 == 0 else (28 if idx % 3 == 0 else 1)
+            rcode = 3 if idx % 10 == 7 else 0
+            r = idx % 20
+            if r < 11:
+                kind, backend, blk, alw, frule = "ups", "cloudflare-dot", "0", "0", ""
+            elif r < 16:
+                kind, backend, blk, alw, frule = "cache", "", "0", "0", ""
+            elif r < 18:
+                kind, backend, blk, alw, frule = "self", "", "1", "0", "oisd-big"
+            elif r == 18:
+                kind, backend, blk, alw, frule = "self", "", "1", "0", "custom"
+            else:
+                kind, backend, blk, alw, frule = "ups", "quad9-dot", "0", "1", "custom"
+            msg = f"v1\t{kind}\t{uid}\t{ip}\t{proto}\t{dom}\t{qtype}\t{rcode}\t300\t{rng.randint(100, 25000)}\t{backend}\t{blk}\t{alw}\t{frule}".encode()
+            send_dgram(tx, str(sock_p), msg)
+            if idx % 200 == 199:
+                time.sleep(0.002)
+        # Also send malformed datagrams (must be ignored safely without crashing collector)
+        for bad_dg in (b"v2\tbad", b"v1\tonly\tfew", b"v1\tups\t_admin\t1.2.3.4\tDoH\t\t1\t0\t0\t0\tcf\t0\t0\t", b"v1\tups\t_admin\t1.2.3.4\tDoH\tbad\x01dom\t1\t0\t0\t0\tcf\t0\t0\t"):
+            send_dgram(tx, str(sock_p), bad_dg)
+    finally:
+        tx.close()
+
+    deadline = time.monotonic() + 8.0
+    while qdb.bus.seq < 10000 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    qdb.flush(checkpoint=True)
+    st = qdb.storage_status()
+    check("W2-03: 10,000 AF_UNIX datagrams ingested cleanly with bytes_per_row < 90",
+          st["rows_count"] == 10000 and st["unique_domains"] == 500
+          and 0 < st["bytes_per_row"] < 90.0 and st["total_1m"] == 10000
+          and st["blocked_1m"] == 1500 and st["cached_1m"] == 2500,
+          (st["rows_count"], st["unique_domains"], st["bytes_per_row"], st["total_1m"]))
+
+    # Filtered search latency < 15 ms & accuracy
+    for label, kw, pred in [
+        ("user", {"user": "u_00000002"}, lambda it: it["user_id"] == "u_00000002" and it["user_name"] == "Bob"),
+        ("substr", {"q": "youtube"}, lambda it: "youtube" in it["domain"]),
+        ("wildcard", {"q": "*.googlevideo.com"}, lambda it: it["domain"].endswith(".googlevideo.com") or it["domain"] == "googlevideo.com"),
+        ("outcome_blk", {"outcome": "blocked"}, lambda it: it["outcome"] in ("blocked_list", "blocked_custom")),
+        ("qtype_https", {"qtype": "HTTPS"}, lambda it: it["qtype"] == "HTTPS"),
+        ("ip_v6", {"ip": "2a12:5940:a0::3"}, lambda it: it["ip"] == "2a12:5940:a0::3"),
+        ("q_ip", {"q": "10.10.0.4"}, lambda it: it["ip"] == "10.10.0.4"),
+    ]:
+        t0 = time.perf_counter()
+        res = qdb.query_logs(**kw, limit=150)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        check(f"W2-04: query_logs({label}) < 15 ms and accurate",
+              dt_ms < 15.0 and len(res["items"]) > 0 and all(pred(x) for x in res["items"]),
+              (round(dt_ms, 2), len(res["items"]), res["items"][0] if res["items"] else None))
+
+    # Cursor pagination & SQL injection resistance
+    p1 = qdb.query_logs(limit=40)
+    p2 = qdb.query_logs(before_id=p1["next_before_id"], limit=40)
+    sqli = qdb.query_logs(q="'; DROP TABLE queries; --", user="u_1' OR '1'='1")
+    check("W2-05: before_id pagination is disjoint/descending and SQLi payload is harmless",
+          p1["has_more"] is True and len(p1["items"]) == 40 and len(p2["items"]) == 40
+          and p1["items"][-1]["id"] > p2["items"][0]["id"]
+          and not (set(i["id"] for i in p1["items"]) & set(i["id"] for i in p2["items"]))
+          and sqli["items"] == [] and qdb.storage_status()["rows_count"] == 10000,
+          (p1["next_before_id"], len(p2["items"]), sqli["items"]))
+
+    # top_domains analytics
+    t0 = time.perf_counter()
+    top = qdb.top_domains(window="24h", limit=50)
+    dt_top = (time.perf_counter() - t0) * 1000.0
+    check("W2-06: top_domains returns top domains, blocked_domains, and clients with user_name",
+          dt_top < 50.0 and len(top["domains"]) == 50 and len(top["blocked_domains"]) > 0
+          and len(top["clients"]) == 5
+          and all(c["user_name"] in ("Alice", "Bob", "Carol", "Dave", "Eve") for c in top["clients"]),
+          (round(dt_top, 2), len(top["domains"]), len(top["blocked_domains"]), top["clients"][:2]))
+
+    # [S2] Verify EXPLAIN QUERY PLAN on outcome="blocked" & windowed top_domains
+    _rconn = qdb._get_reader_conn()
+    _blk_sql, _blk_prm, _, _ = qdb._build_query_ids_sql(
+        min_id=0, before_id=0, cids=None, q_dids=None, q_d_sql="", q_d_params=[], q_cids=None,
+        outcomes=(qmod.OUTCOME_BLOCKED_LIST, qmod.OUTCOME_BLOCKED_CUSTOM), qtype_num=None, fetch_limit=151,
+    )
+    _blk_plan = " | ".join(r[3] for r in _rconn.execute("EXPLAIN QUERY PLAN " + _blk_sql, _blk_prm).fetchall())
+    _top_sql, _top_prm = qdb._build_top_domains_sql(min_id=5000, cids=None, outcomes=None, limit=50)
+    _top_plan = " | ".join(r[3] for r in _rconn.execute("EXPLAIN QUERY PLAN " + _top_sql, _top_prm).fetchall())
+    check("W2-S2: EXPLAIN QUERY PLAN uses COVERING INDEX idx_q_outcome (UNION ALL) & PK tail scan (never idx_q_domain)",
+          "COVERING INDEX idx_q_outcome" in _blk_plan and "UNION ALL" in _blk_plan
+          and "INTEGER PRIMARY KEY (rowid>?)" in _top_plan and "idx_q_domain" not in _top_plan,
+          (_blk_plan, _top_plan))
+
+    # Quota ring pruning + disk safety reserve
+    qdb.set_config(max_bytes_override=550 * 1024)
+    qdb.flush(checkpoint=True)
+    st_pr = qdb.storage_status()
+    check("W2-07: incremental ring pruning shrinks DB below cap without dropping newest rows",
+          1000 < st_pr["rows_count"] < 10000 and st_pr["total_bytes"] <= 550 * 1024,
+          (st_pr["rows_count"], st_pr["total_bytes"]))
+
+    qdb._safety_reserve_override = st_pr["disk_free_bytes"] + 10 * 1024 * 1024
+    st_sr = qdb.storage_status()
+    check("W2-08: disk-full safety reserve clamps effective_max_bytes to 0",
+          st_sr["effective_max_bytes"] == 0, st_sr["effective_max_bytes"])
+    qdb._safety_reserve_override = None
+
+    # [S4] Wire & attribution regressions: _dot user, dnsdist 2.x protos, ttl=-1, allowed_flag source preservation
+    p_dot = qmod.parse_datagram("v1\tups\t_dot\t2001:db8::9\tDoTCP\tdot.example.org\t1\t3\t-1\t900\tquad9-dot\t0\t1\tallow")
+    p_cache_alw = qmod.parse_datagram("v1\tcache\t_dot\t10.0.0.9:53\tDNS over HTTPS\tcached.example.org\t1\t0\t60\t80\t\t0\t1\tallow_imp")
+    check("W2-S4: _norm_proto handles dnsdist 2.x strings, ttl=-1 preserved, allowed_flag keeps upstream/cache source",
+          p_dot is not None and p_dot["proto"] == "Do53" and p_dot["ttl"] == -1
+          and p_dot["outcome"] == qmod.OUTCOME_ALLOWED_RULE and p_dot["source"] == "quad9-dot"
+          and p_cache_alw is not None and p_cache_alw["proto"] == "DoH" and p_cache_alw["source"] == "cache"
+          and qmod._norm_proto("DoUDP") == "Do53" and qmod._norm_proto("DoH3") == "DoH"
+          and qmod._norm_proto("DNS over TLS") == "DoT" and qmod._norm_proto("DNS over QUIC") == "DoQ",
+          (p_dot, p_cache_alw))
+    ev_dot = qdb.ingest_datagram("v1\tups\t_dot\t2001:db8::9\tDNS over TLS\tdot-user.example.org\t1\t3\t-1\t400\tcf-dot\t0\t0\t")
+    qdb.flush(checkpoint=True)
+    res_dot = qdb.query_logs(user="dot", limit=10)
+    check("W2-S4: _dot resolves to ('DoT', 'dot') and user='dot' filter matches _dot rows",
+          ev_dot is not None and ev_dot["user_name"] == "DoT" and ev_dot["user_slug"] == "dot"
+          and ev_dot["ttl"] == -1 and len(res_dot["items"]) == 1
+          and res_dot["items"][0]["user_name"] == "DoT",
+          (ev_dot, res_dot["items"]))
+
+    # clear() truncates tables cleanly
+    qdb.clear()
+    st_cl = qdb.storage_status()
+    check("W2-09: clear() empties queries and unique_domains cleanly",
+          st_cl["rows_count"] == 0 and st_cl["unique_domains"] == 0 and st_cl["ram_rows"] == 0,
+          (st_cl["rows_count"], st_cl["unique_domains"], st_cl["ram_rows"]))
+finally:
+    qdb.stop()
+
+# 3. max_mb=0 RAM-only mode (no SQLite DB file created)
+ram_db_p = w14 / "var" / "ram_only.db"
+ram_qdb = qmod.QueryDB(db_path=ram_db_p, users_file=Path(os.environ["GODNS_USERS_FILE"]), max_mb=0)
+for i in range(15):
+    ram_qdb.ingest_datagram(f"v1\tups\tu_00000001\t10.0.0.1:5000\tDoH\tram{i}.example.net\t1\t0\t60\t800\tcf\t0\t0\t")
+ram_res = ram_qdb.query_logs(q="ram", limit=50)
+ram_top = ram_qdb.top_domains(window="24h", limit=10)
+ram_st = ram_qdb.storage_status()
+check("W2-10: max_mb=0 RAM-only mode creates no DB file and serves query_logs/top_domains from RAM",
+      not ram_db_p.exists() and ram_res["source"] == "ram" and len(ram_res["items"]) == 15
+      and ram_top["source"] == "ram" and len(ram_top["domains"]) == 10
+      and ram_st["max_mb"] == 0 and ram_st["effective_max_bytes"] == 0,
+      (ram_db_p.exists(), ram_res["source"], len(ram_res["items"]), ram_st["effective_max_bytes"]))
+ram_qdb.stop()
+
+# [B1] Safe parent dir chmod/chown guard + stale symlink sock + refused symlink db_path
+b1_dir = Path(tempfile.mkdtemp(prefix="gdb1_", dir="/tmp"))
+try:
+    os.chmod(b1_dir, 0o755)
+    b1_sock = b1_dir / "custom.sock"
+    b1_sock.symlink_to("/tmp/nonexistent-stale-target")
+    b1_db = b1_dir / "b1.db"
+    b1_qdb = qmod.QueryDB(db_path=b1_db, sock_path=b1_sock, users_file=Path(os.environ["GODNS_USERS_FILE"]), max_mb=128)
+    b1_qdb.start()
+    try:
+        check("W2-B1: custom sock_path keeps pre-existing 0755 parent untouched and unlinks stale symlink",
+              (os.stat(b1_dir).st_mode & 0o777) == 0o755
+              and (os.stat(b1_sock).st_mode & 0o777) == 0o660,
+              (oct(os.stat(b1_dir).st_mode), oct(os.stat(b1_sock).st_mode)))
+    finally:
+        b1_qdb.stop()
+
+    sym_db = b1_dir / "sym.db"
+    sym_db.symlink_to(b1_dir / "target.db")
+    sym_refused = False
+    try:
+        qmod.QueryDB(db_path=sym_db, max_mb=128)
+    except OSError:
+        sym_refused = True
+    check("W2-B1: symlinked db_path is refused with OSError", sym_refused, sym_refused)
+finally:
+    import shutil as _shutil_b1
+    _shutil_b1.rmtree(b1_dir, ignore_errors=True)
+
+# 4. Server HTTP + SSE endpoint tests
+s_spec = importlib.util.spec_from_file_location("godns_server_w14", str(repo / "godns-web" / "server.py"))
+srv = importlib.util.module_from_spec(s_spec)
+s_spec.loader.exec_module(srv)
+
+srv_qdb = srv.reset_query_db(db_path=db_p, sock_path=sock_p, users_file=Path(os.environ["GODNS_USERS_FILE"]), max_mb=1024)
+srv_qdb.start()
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+threading.Thread(target=loc_srv.serve_forever, daemon=True).start()
+
+tok = srv.admin_token()
+H_AUTH = {"X-GoDNS-Token": tok}
+H_WRITE = {"X-GoDNS-Token": tok, "X-GoDNS-Admin": "1"}
+
+def req(path, method="GET", headers=None, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        hdrs = dict(headers or {})
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        conn.request(method, path, body=raw, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read().decode("utf-8", "replace")
+        return resp.status, data, dict(resp.getheaders())
+    finally:
+        conn.close()
+
+try:
+    # Unauthenticated 401 on ALL new endpoints (and zero SSE semaphore leak!)
+    for ep, meth in [
+        ("/api/logs/stream", "GET"),
+        ("/api/logs/queries", "GET"),
+        ("/api/logs/top", "GET"),
+        ("/api/logs/storage", "GET"),
+        ("/api/logs/storage", "POST"),
+        ("/api/logs/clear", "POST"),
+    ]:
+        st_u, _, _ = req(ep, method=meth, body=({"max_mb": 512} if meth == "POST" else None))
+        check(f"W2-11: unauthenticated {meth} {ep} returns 401", st_u == 401, st_u)
+
+    # Authenticated POST without X-GoDNS-Admin write guard -> 403
+    st_wg1, _, _ = req("/api/logs/storage", method="POST", headers=H_AUTH, body={"max_mb": 512})
+    st_wg2, _, _ = req("/api/logs/clear", method="POST", headers=H_AUTH, body={})
+    check("W2-12: authenticated POST /api/logs/storage & /api/logs/clear without X-GoDNS-Admin return 403",
+          st_wg1 == 403 and st_wg2 == 403, (st_wg1, st_wg2))
+
+    # Helper to read one SSE event from an open HTTPResponse
+    def read_sse_event(fp):
+        ev_name = ""
+        ev_id = ""
+        data_lines = []
+        while True:
+            raw_line = fp.readline()
+            if not raw_line:
+                return None
+            line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+            if line == "":
+                if ev_name or data_lines:
+                    return ev_name, ev_id, "\n".join(data_lines)
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                ev_name = line[6:].strip()
+            elif line.startswith("id:"):
+                ev_id = line[3:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+
+    # Live SSE test: hello + live datagram pushed in < 100 ms + since_seq replay + Last-Event-ID replay
+    c_sse = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+    c_sse.request("GET", "/api/logs/stream", headers=H_AUTH)
+    r_sse = c_sse.getresponse()
+    ct_sse = r_sse.getheader("Content-Type") or ""
+    ev_h = read_sse_event(r_sse.fp)
+    h_data = json.loads(ev_h[2]) if ev_h else {}
+
+    tx_live = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    t_push0 = time.perf_counter()
+    tx_live.sendto(b"v1\tups\tu_00000001\t198.51.100.7:54321\tDoH\tlive-stream.example.com\t1\t0\t120\t4200\tcloudflare-dot\t0\t0\t", str(sock_p))
+    ev_q = read_sse_event(r_sse.fp)
+    dt_sse_ms = (time.perf_counter() - t_push0) * 1000.0
+    q_data = json.loads(ev_q[2]) if ev_q else {}
+    r_sse.close()
+    c_sse.close()
+
+    check("W2-13: GET /api/logs/stream emits hello and pushes live datagram in < 100 ms",
+          r_sse.status == 200 and "text/event-stream" in ct_sse
+          and ev_h is not None and ev_h[0] == "hello" and h_data.get("resync") is False
+          and ev_q is not None and ev_q[0] == "queries" and dt_sse_ms < 100.0
+          and len(q_data.get("items") or []) == 1
+          and q_data["items"][0]["domain"] == "live-stream.example.com"
+          and q_data["items"][0]["user_name"] == "Alice"
+          and q_data["items"][0]["ip"] == "198.51.100.7",
+          (r_sse.status, ct_sse, round(dt_sse_ms, 2), ev_h, q_data))
+
+    last_seq = int(q_data["seq"])
+    # Send 3 datagrams while client is disconnected, then reconnect with since_seq
+    for k in range(3):
+        tx_live.sendto(f"v1\tself\tu_00000002\t198.51.100.8:5555\tDoT\tmissed-{k}.ads.test\t1\t3\t0\t120\t\t1\t0\toisd-big".encode(), str(sock_p))
+    deadline = time.monotonic() + 2.0
+    while srv_qdb.bus.seq < last_seq + 3 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    tx_live.close()
+
+    c_rep = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+    c_rep.request("GET", f"/api/logs/stream?since_seq={last_seq}", headers=H_AUTH)
+    r_rep = c_rep.getresponse()
+    rep_h = read_sse_event(r_rep.fp)
+    rep_q = read_sse_event(r_rep.fp)
+    rep_items = json.loads(rep_q[2])["items"] if rep_q else []
+    r_rep.close()
+    c_rep.close()
+    check("W2-14: GET /api/logs/stream?since_seq= replays all 3 missed queries atomically",
+          r_rep.status == 200 and rep_h is not None and rep_h[0] == "hello"
+          and json.loads(rep_h[2]).get("resync") is False
+          and rep_q is not None and rep_q[0] == "queries"
+          and [x["domain"] for x in rep_items] == ["missed-0.ads.test", "missed-1.ads.test", "missed-2.ads.test"],
+          (rep_h, [x["domain"] for x in rep_items]))
+
+    # Allow prior 2 closed test SSE sockets to release slots automatically via TCP EOF detection
+    time.sleep(0.3)
+
+    # 16-client SSE cap -> 17th receives 503 with Connection: close, then slots release cleanly without events
+    held_conns = []
+    try:
+        for _ in range(16):
+            cc = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+            cc.request("GET", "/api/logs/stream", headers=H_AUTH)
+            rr = cc.getresponse()
+            assert rr.status == 200, rr.status
+            _ = read_sse_event(rr.fp)  # consume hello so slot is definitely held
+            held_conns.append((cc, rr))
+        st_17, _, hdrs_17 = req("/api/logs/stream", headers=H_AUTH)
+        check("W2-15: 17th concurrent SSE client rejected with 503 and Connection: close",
+              st_17 == 503 and (hdrs_17.get("Connection") or hdrs_17.get("connection") or "").lower() == "close",
+              (st_17, hdrs_17))
+    finally:
+        for cc, rr in held_conns:
+            try:
+                rr.close()
+            except Exception:
+                pass
+            try:
+                cc.close()
+            except Exception:
+                pass
+    # Disconnected idle clients MUST release their semaphore slots automatically via peer EOF probe
+    reacquired = False
+    for _ in range(30):
+        c_ok = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=3)
+        r_ok = None
+        try:
+            c_ok.request("GET", "/api/logs/stream", headers=H_AUTH)
+            r_ok = c_ok.getresponse()
+            if r_ok.status == 200:
+                _ = read_sse_event(r_ok.fp)
+                reacquired = True
+                break
+        finally:
+            if r_ok is not None:
+                try:
+                    r_ok.close()
+                except Exception:
+                    pass
+            c_ok.close()
+        time.sleep(0.05)
+    check("W2-16: idle SSE semaphore slots release cleanly after clients disconnect (no synthetic wakeup needed)",
+          reacquired, reacquired)
+    # Ingest 1 cache event to cover cache outcome + verify flush
+    srv_qdb.ingest_datagram("v1\tcache\t_admin\t127.0.0.1:53\tDo53\twake-sse.test\t1\t0\t60\t50\t\t0\t0\t")
+
+    srv_qdb.flush(checkpoint=True)
+
+    # HTTP GET /api/logs/queries, /api/logs/top, /api/logs/storage
+    st_q, b_q, _ = req("/api/logs/queries?user=u_00000002&outcome=blocked", headers=H_AUTH)
+    d_q = json.loads(b_q)["data"]
+    st_t, b_t, _ = req("/api/logs/top?window=24h&limit=10", headers=H_AUTH)
+    d_t = json.loads(b_t)["data"]
+    st_s, b_s, _ = req("/api/logs/storage", headers=H_AUTH)
+    d_s = json.loads(b_s)["data"]
+    st_qbad, _, _ = req("/api/logs/queries?limit=999", headers=H_AUTH)
+    check("W2-17: GET /api/logs/queries, /api/logs/top, /api/logs/storage return 200 and validate limit",
+          st_q == 200 and len(d_q["items"]) == 3
+          and st_t == 200 and len(d_t["domains"]) >= 4 and len(d_t["blocked_domains"]) == 3
+          and st_s == 200 and d_s["rows_count"] >= 5 and st_qbad == 400,
+          (st_q, len(d_q.get("items") or []), st_t, st_s, st_qbad))
+
+    # POST /api/logs/storage valid (5120 MB, 0 MB) + invalid -> 400
+    st_set5g, b_set5g, _ = req("/api/logs/storage", method="POST", headers=H_WRITE, body={"max_mb": 5120, "live_enabled": True})
+    d_set5g = json.loads(b_set5g)["data"]
+    raw_cfg_5g = json.loads(Path(os.environ["GODNS_CONFIG"]).read_text(encoding="utf-8"))
+    check("W2-18/N2: POST /api/logs/storage persists string querylog_max_mb='5120' in config.json and updates live QueryDB",
+          st_set5g == 200 and d_set5g["max_mb"] == 5120 and raw_cfg_5g.get("querylog_max_mb") == "5120",
+          (st_set5g, d_set5g.get("max_mb"), repr(raw_cfg_5g.get("querylog_max_mb"))))
+
+    for bad_mb in (-1, 10, 63, 102401, True, "abc"):
+        st_bm, _, _ = req("/api/logs/storage", method="POST", headers=H_WRITE, body={"max_mb": bad_mb})
+        check(f"W2-19: POST /api/logs/storage rejects invalid max_mb={bad_mb!r} (400)", st_bm == 400, st_bm)
+
+    # GET /api/logs/status < 10 ms and ZERO bridge.sh fork on hot path + legacy keys intact
+    _orig_bd = srv.bridge_data
+    _bd_calls = []
+    def _spy_bd(action, *a, **kw):
+        _bd_calls.append(action)
+        return _orig_bd(action, *a, **kw)
+    srv.bridge_data = _spy_bd
+    try:
+        t0 = time.perf_counter()
+        st_ls, b_ls, _ = req("/api/logs/status", headers=H_AUTH)
+        dt_ls_ms = (time.perf_counter() - t0) * 1000.0
+    finally:
+        srv.bridge_data = _orig_bd
+    d_ls = json.loads(b_ls)["data"]
+    rq0 = (d_ls.get("recent_queries") or [{}])[0]
+    legacy_keys = {"age", "client", "name", "type", "rcode", "server", "lat_ms"}
+    check("W2-20: GET /api/logs/status responds in < 10 ms with ZERO bridge.sh forks and preserves legacy recent_queries keys",
+          st_ls == 200 and dt_ls_ms < 10.0 and len(_bd_calls) == 0
+          and legacy_keys.issubset(set(rq0.keys()))
+          and isinstance(d_ls.get("storage"), dict) and d_ls["storage"]["max_mb"] == 5120,
+          (st_ls, round(dt_ls_ms, 2), _bd_calls, set(rq0.keys())))
+
+    # [S1] Cross-thread keep-alive reader safety across POST /api/logs/clear (zero HTTP 500 ProgrammingError)
+    ka_a = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+    try:
+        ka_a.request("GET", "/api/logs/queries?limit=10", headers=H_AUTH)
+        ra1 = ka_a.getresponse()
+        _ = ra1.read()
+        ka_sock1 = id(ka_a.sock)
+
+        # POST /api/logs/clear on separate connection B
+        st_clr, b_clr, _ = req("/api/logs/clear", method="POST", headers=H_WRITE, body={})
+        d_clr = json.loads(b_clr)["data"]
+        check("W2-21: POST /api/logs/clear empties history cleanly",
+              st_clr == 200 and d_clr["rows_count"] == 0 and d_clr["ram_rows"] == 0,
+              (st_clr, d_clr.get("rows_count"), d_clr.get("ram_rows")))
+
+        # Reuse keep-alive connection A (same worker thread!) -> MUST return 200 OK
+        ka_a.request("GET", "/api/logs/queries?limit=10", headers=H_AUTH)
+        ra2 = ka_a.getresponse()
+        ba2 = ra2.read().decode("utf-8", "replace")
+        check("W2-S1: keep-alive worker thread survives cross-thread POST /api/logs/clear with 200 OK",
+              ra1.status == 200 and ra2.status == 200 and ka_sock1 == id(ka_a.sock)
+              and json.loads(ba2)["data"]["items"] == [],
+              (ra1.status, ra2.status, ba2[:160]))
+    finally:
+        ka_a.close()
+
+    # [S3] Switching persisted DB -> max_mb=0 unlinks querylog.db/-wal/-shm while preserving live RAM ring
+    srv_qdb.ingest_datagram("v1\tups\tu_00000001\t198.51.100.9:5555\tDoH\tpersist-then-ram.test\t1\t0\t60\t400\tcf\t0\t0\t")
+    srv_qdb.flush(checkpoint=True)
+    assert db_p.exists()
+    st_to0, b_to0, _ = req("/api/logs/storage", method="POST", headers=H_WRITE, body={"max_mb": 0})
+    d_to0 = json.loads(b_to0)["data"]
+    st_qram, b_qram, _ = req("/api/logs/queries?q=persist-then-ram", headers=H_AUTH)
+    d_qram = json.loads(b_qram)["data"]
+    check("W2-S3: POST /api/logs/storage max_mb=0 unlinks querylog.db, reports total_bytes==0, and preserves RAM ring",
+          st_to0 == 200 and not db_p.exists() and d_to0["total_bytes"] == 0 and d_to0["max_mb"] == 0
+          and st_qram == 200 and d_qram["source"] == "ram" and len(d_qram["items"]) == 1,
+          (st_to0, db_p.exists(), d_to0.get("total_bytes"), d_qram))
+
+    # [N1] Confirm _sse_peer_closed uses select.poll() (no FD_SETSIZE=1024 crash)
+    import inspect as _insp
+    sse_probe_src = _insp.getsource(srv.WebHandler._sse_peer_closed)
+    check("W2-N1: _sse_peer_closed uses select.poll() when available",
+          "select.poll()" in sse_probe_src, sse_probe_src[:120])
+finally:
+    srv.stop_query_db()
+    loc_srv.shutdown()
+    loc_srv.server_close()
+    if short_dir is not None:
+        import shutil
+        shutil.rmtree(short_dir, ignore_errors=True)
+
+if failures:
+    print("W14 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW14
+then
+    ok "v1.3.3 Wave 2: querydb.py WAL engine, SSE stream, 16-slot cap & fast logs APIs passed"
+else
+    bad "v1.3.3 Wave 2: querydb/SSE verification failed (see details above)"
 fi
 
 echo ""

@@ -74,6 +74,11 @@ def _env_float(name, default, lo, hi):
 
 PROBES = _env_int("GODNS_PROBES", 4, 2, 25)
 TIMEOUT = _env_float("GODNS_TIMEOUT", 2.0, 0.5, 60.0)
+# Separate fast TCP connect timeout: healthy resolvers connect in 5–250 ms,
+# while firewalled/blackholed providers silently drop SYNs. Failing connect in
+# <=1.0 s (instead of waiting full TIMEOUT=2.0 s) cuts the 19-provider sweep
+# wall time nearly in half without risking false negatives on healthy peers.
+CONNECT_TIMEOUT = _env_float("GODNS_CONNECT_TIMEOUT", min(1.0, TIMEOUT * 0.5), 0.3, 15.0)
 PARALLEL = _env_int("GODNS_PARALLEL", 32, 1, 64)
 
 # Потолок на ОДНОГО кандидата по стенным часам (включая connect, TLS,
@@ -324,7 +329,7 @@ def probe_dot(cand):
         rem = cand_dl - t0
         if rem <= 0:
             raise socket.timeout("candidate budget exhausted")
-        raw = _connect_tcp(ip_clean, port, min(TIMEOUT, rem))
+        raw = _connect_tcp(ip_clean, port, min(CONNECT_TIMEOUT, TIMEOUT, rem))
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # иначе Nagle +40 мс
         r["connect_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
         rem = cand_dl - time.monotonic()
@@ -586,7 +591,7 @@ def probe_doh(cand):
     t0 = time.monotonic()
     cand_dl = _cand_deadline(t0)
     budget = max(0.2, cand_dl - t0)
-    conn_to = min(TIMEOUT, budget)
+    conn_to = min(CONNECT_TIMEOUT, TIMEOUT, budget)
     argv = [cap["path"], "-q", "-sS", "--http2",
             "--max-time", "%.2f" % budget,
             "--connect-timeout", "%.2f" % conn_to,
@@ -904,7 +909,8 @@ def main():
     elapsed = round(time.monotonic() - t0, 2)     # …и только потом часы
     payload = {
         "elapsed_s": elapsed,
-        "config": {"probes": PROBES, "timeout_s": TIMEOUT, "qname": QNAME,
+        "config": {"probes": PROBES, "timeout_s": TIMEOUT,
+                   "connect_timeout_s": CONNECT_TIMEOUT, "qname": QNAME,
                    "parallel": 1 if SERIAL else PARALLEL,
                    "python": "%d.%d" % sys.version_info[:2],
                    "tls_backend": _tls_backend()["lib"],

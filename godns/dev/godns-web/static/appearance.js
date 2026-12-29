@@ -1,6 +1,6 @@
-// Appearance engine & "Вид" (Appearance) customizer for goDNS Pro v1.1.0.
-// Supports light/dark/system/Telegram themes, crisp DNS cyan-blue default accent ('dns') plus
-// all goAmnezia Pro presets ('ga', 'blue', 'sky', 'lavender', 'mint', 'coral', 'graphite', 'custom' hue),
+// Appearance engine & "Вид" (Appearance) customizer for goDNS Pro.
+// Supports light/dark/system/Telegram themes, Ocean cyan-blue default accent ('dns') plus
+// curated presets ('ga', 'blue', 'sky', 'lavender', 'mint', 'coral', 'graphite', 'custom' hue),
 // density, card styles, button radius, font scale, and persists to /api/appearance + localStorage.
 
 import { t } from './i18n.js';
@@ -73,9 +73,9 @@ export function accentsFor(th, hue) {
 }
 
 const PRESETS = [
-  { id: 'dns', label: () => 'goDNS Pro', accent: 'dns', tint: 'neutral', radius: 10, btn: 'pill', cards: 'shadow' },
-  { id: 'ga', label: () => 'goAmnezia', accent: 'ga', tint: 'neutral', radius: 8, btn: 'pill', cards: 'shadow' },
-  { id: 'hero', label: () => 'HeroUI', accent: 'blue', tint: 'neutral', radius: 8, btn: 'pill', cards: 'border' },
+  { id: 'dns', label: () => t('ui_lk_preset_ocean'), accent: 'dns', tint: 'neutral', radius: 10, btn: 'pill', cards: 'shadow' },
+  { id: 'ga', label: () => t('ui_lk_preset_lagoon'), accent: 'ga', tint: 'neutral', radius: 8, btn: 'pill', cards: 'shadow' },
+  { id: 'hero', label: () => t('ui_lk_preset_indigo'), accent: 'blue', tint: 'neutral', radius: 8, btn: 'pill', cards: 'border' },
   { id: 'sky', label: () => t('ui_lk_acc_sky'), accent: 'sky', tint: 'cool', radius: 10, btn: 'pill', cards: 'shadow' },
   { id: 'lavender', label: () => t('ui_lk_acc_lavender'), accent: 'lavender', tint: 'cool', radius: 10, btn: 'pill', cards: 'shadow' },
   { id: 'mint', label: () => t('ui_lk_acc_mint'), accent: 'mint', tint: 'neutral', radius: 12, btn: 'round', cards: 'flat' },
@@ -85,8 +85,8 @@ const PRESETS = [
 
 function accentLabel(key) {
   const map = {
-    dns: () => 'goDNS Cyan',
-    ga: () => 'goAmnezia',
+    dns: () => t('ui_lk_acc_ocean'),
+    ga: () => t('ui_lk_acc_lagoon'),
     blue: () => t('ui_lk_acc_blue'),
     sky: () => t('ui_lk_acc_sky'),
     lavender: () => t('ui_lk_acc_lavender'),

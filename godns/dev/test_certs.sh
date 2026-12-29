@@ -721,6 +721,53 @@ print("OK")
 ) || _v131_f5="ERR:$?"
 is "[F5] ipmap.py attributes K-3 IP1 :443/:80/:41234 to goKaskad without claiming unrelated IP2:80" "$_v131_f5" "OK"
 
+# v1.3.2: 15-char Linux comm xray-linux-amd6 attribution, clean human owner labels
+# (no redundant (xray-linux-amd6)/(nginx) suffix), and deduplicated dual-stack summary
+mkdir -p "$V131/v132_root/opt/govless"
+cat > "$V131/v132_root/opt/govless/config.json" <<'EOF'
+{"domain": "vless132.example.com", "mode": "pro"}
+EOF
+_v132_ipm=$(
+    GODNS_IPMAP_ROOT="$V131/v132_root" \
+    GODNS_KASKAD_DIR="$V131/v132_root/etc/kaskad" \
+    GOKASKAD_STATE_PATH="" \
+    GODNS_KASKAD_PANEL_CONF="" \
+    GOVLESS_CONFIG_PATH="$V131/v132_root/opt/govless/config.json" \
+    XUI_DB_PATH="$V131/v132_root/absent.db" \
+    GOTELEGRAM_CONFIG_PATH="" \
+    TELEMT_CONFIG_PATH="" \
+    GOAMNEZIA_CONFIG_PATH="" \
+    GODNS_CONFIG="$V131/no_godns_cfg.json" \
+    GODNS_IPMAP_ADDR_OUT=$'2: eth0 inet 203.0.113.10/24 scope global eth0\n2: eth0 inet 203.0.113.20/24 scope global secondary eth0' \
+    GODNS_IPMAP_ROUTE_OUT='1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.10 uid 0' \
+    GODNS_IPMAP_SS_OUT=$'tcp LISTEN 0 4096 203.0.113.10:443 0.0.0.0:* users:(("xray-linux-amd6",pid=1783012,fd=7))\ntcp LISTEN 0 4096 *:46148 *:* users:(("x-ui",pid=1783001,fd=8))\ntcp LISTEN 0 4096 *:39547 *:* users:(("x-ui",pid=1783001,fd=9))\ntcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1783020,fd=6))\ntcp LISTEN 0 511 [::]:80 [::]:* users:(("nginx",pid=1783020,fd=7))\ntcp LISTEN 0 128 127.0.0.1:10085 0.0.0.0:* users:(("xray-linux-amd6",pid=1783012,fd=11))\ntcp LISTEN 0 128 203.0.113.20:853 0.0.0.0:* users:(("custom-daemon",pid=9999,fd=4))' \
+    python3 "$SCRIPT_DIR/lib/ipmap.py" json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+comps = {c["id"]: c for c in d["components"]}
+ips = {i["ip"]: i for i in d["ips"]}
+gv = comps["govless"]
+ip1 = ips["203.0.113.10"]
+ip2 = ips["203.0.113.20"]
+# 1) xray-linux-amd6 attributed cleanly to govless ("goVLESS Pro") without (xray-linux-amd6) suffix
+assert ip1["ports"]["443"]["component_id"] == "govless", ip1["ports"]["443"]
+assert ip1["ports"]["443"]["owner"] == "goVLESS Pro", ip1["ports"]["443"]
+assert "(" not in ip1["ports"]["443"]["owner"], ip1["ports"]["443"]
+assert d["multi_ip_hint"]["primary_443_owner"] == "goVLESS Pro", d["multi_ip_hint"]
+assert ip1["ports"]["80"]["owner"] == "goVLESS Pro", ip1["ports"]["80"]
+# 2) Unattributed foreign process keeps proc (pid=...)
+assert ip2["ports"]["853"]["component_id"] == "" and ip2["ports"]["853"]["owner"] == "custom-daemon (pid=9999)", ip2["ports"]["853"]
+# 3) Clean deduplicated summary: single :80 (collapsed 0.0.0.0 + [::]), no loopback, no raw proc/wildcard clutter
+s = gv["summary"]
+assert s.count(":80") == 1, f"duplicate :80 in summary: {s}"
+assert ":443" in s and ":46148" in s and ":39547" in s, f"missing ports in summary: {s}"
+assert "127.0.0.1" not in s and "10085" not in s, f"loopback leaked in summary: {s}"
+assert "0.0.0.0" not in s and "[::]" not in s and "x-ui" not in s and "xray" not in s, f"raw noise in summary: {s}"
+print("OK")
+'
+) || _v132_ipm="ERR:$?"
+is "v1.3.2: ipmap.py maps xray-linux-amd6 -> goVLESS Pro, clean owner labels & deduplicated dual-stack summary" "$_v132_ipm" "OK"
+
 # 2) certs.sh read-only discovery: K-3 site/tls/current + secondary_domain + goAmnezia site.crt
 #    (CA-signed accepted, self-signed rejected, SHA-256 deduplicated against LE live, .path watcher)
 issue_to_dir() {  # issue_to_dir <domain> <cert_file> <key_file>

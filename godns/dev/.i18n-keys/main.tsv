@@ -295,7 +295,7 @@ dash_filters_on	вкл (%s правил)	on (%s rules)
 plan_bind_ip	Привязка IP	Bind IP
 cli_help_ipmap	карта IP и портов в JSON	IP & port map as JSON
 cn_grp_general	Основной резолвер	Primary resolver
-cn_grp_users	Пользователи (/dns/…)	Users (/dns/…)
+cn_grp_users	Пользователи и устройства	Users & devices
 dns_grp_filters	Фильтрация DNS	DNS filtering
 ports_bind_menu	Привязка IP и соседи	Bind IP & neighbours
 ports_bind_all_short	все интерфейсы	all interfaces
@@ -311,10 +311,10 @@ ipmap_badge_busy	ЗАНЯТ :443	BUSY :443
 ipmap_badge_wild	WILDCARD :443	WILDCARD :443
 ipmap_badge_cur	ТЕКУЩИЙ	CURRENT
 ipmap_port_free	свободен	free
-ipmap_rec_free	Рекомендуется: чистый DoH на :443 без порта	Recommended: clean portless DoH (:443)
+ipmap_rec_free	Чистый DoH на :443 без порта	Clean portless DoH on :443
 ipmap_rec_ours	Занят этим goDNS Pro (:443)	Used by goDNS Pro (:443)
-ipmap_rec_coloc	Рядом с соседом: общий TLS, DoH на :%s	Co-located: shared TLS, DoH on :%s
-ipmap_rec_wild	:443 перехвачен (%s на 0.0.0.0) → привяжите соседа к его IP или порт :%s	:443 taken (%s on 0.0.0.0) → bind neighbour to its IP or use :%s
+ipmap_rec_coloc	Рядом с соседом: общий TLS, DoH :%s	Co-located: shared TLS, DoH :%s
+ipmap_rec_wild	:443 на 0.0.0.0 (%s) → отвяжите соседа или :%s	:443 on 0.0.0.0 (%s) → pin neighbour or use :%s
 ipmap_all_label	Все интерфейсы (0.0.0.0 / ::)	All interfaces (0.0.0.0 / ::)
 ipmap_all_free	:443 свободен везде → чистый DoH (:443)	:443 free everywhere → clean DoH (:443)
 ipmap_all_busy	:443 занят (%s) → порт DoH :%s	:443 busy (%s) → DoH port :%s
@@ -342,10 +342,10 @@ wiz_entry_ssh	Классическая установка в SSH	Classic SSH ins
 wiz_entry_menu	Главное меню	Main menu
 setup_link_title	Квик-старт в браузере	Browser Quick-Setup
 setup_link_url	Ссылка	Link
-setup_link_ttl	Одноразовая ссылка, действует 24 часа (защищена от превью-ботов).	One-time link, valid for 24 hours (protected against preview bots).
-setup_link_self_warn	Используется самоподписанный сертификат — подтвердите предупреждение браузера.	Self-signed certificate active — accept the browser warning to continue.
+setup_link_ttl	одноразовая · 24 ч	one-time · 24h
+setup_link_self_warn	Самоподписанный TLS — подтвердите предупреждение браузера.	Self-signed TLS — accept the browser warning to continue.
 setup_link_fp	Отпечаток SHA-256	SHA-256 fingerprint
-setup_link_rotate_hint	Новая ссылка: godns --setup-link --new	Rotate link: godns --setup-link --new
+setup_link_rotate_hint	Новая: sudo godns --setup-link --new · меню: sudo godns	New: sudo godns --setup-link --new · menu: sudo godns
 setup_link_failed	Не удалось выдать ссылку Квик-старта (убедитесь, что веб-панель обновлена).	Failed to issue Quick-Setup link (ensure web panel is up to date).
 dash_ip_cert	IP-сертификат	IP certificate
 ipcert_unavailable	Модуль IP-сертификата недоступен.	IP certificate module is unavailable.
@@ -367,4 +367,5 @@ certs_ip_no_ip	Не удалось определить публичный IP с
 certs_ip_issuing	Выпускаю IP-сертификат Let's Encrypt (shortlived) для %s…	Issuing Let's Encrypt shortlived IP certificate for %s…
 certs_ip_issued	IP-сертификат Let's Encrypt готов для %s (автопродление каждые 12 ч).	Let's Encrypt IP certificate ready for %s (auto-renews every 12h).
 certs_ip_issue_failed	Не удалось выпустить IP-сертификат: %s	Failed to issue IP certificate: %s
-multi_ip_443_tip	Свободный IP %s (:443 свободен) — чистый DoH без порта: «3) Настройки DNS → 6) IP-адрес привязки» или Панель → «Сеть и TLS».	Free IP %s (:443 free) — clean portless DoH: “3) DNS settings → 6) Bind IP” or Panel → “Network & TLS”.
+certs_days_short	%s дн.	%s days
+multi_ip_443_tip	IP %s (:443 свободен) → 3) Настройки DNS → 6) Привязка IP	IP %s (:443 free) → 3) DNS settings → 6) Bind IP

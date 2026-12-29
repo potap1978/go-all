@@ -92,14 +92,14 @@ export const icon = (name, size = 16, cls = '') => frag(ic(name, size, cls));
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   Object.entries(attrs || {}).forEach(([k, v]) => {
-    if (k === 'class') node.className = v;
-    else if (k === 'text') node.textContent = v;
-    else if (k === 'html') node.innerHTML = v;
+    if (k === 'class') node.className = (v === null || v === undefined) ? '' : String(v);
+    else if (k === 'text') node.textContent = (v === null || v === undefined) ? '' : String(v);
+    else if (k === 'html') node.innerHTML = (v === null || v === undefined) ? '' : String(v);
     else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? '' : String(v));
   });
   children.flat().forEach((c) => {
-    if (c !== null && c !== undefined && c !== false) {
+    if (c !== null && c !== undefined && typeof c !== 'boolean') {
       node.append(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
     }
   });
@@ -156,6 +156,87 @@ export function certBadge(days) {
   if (n <= 0) return [t('ui_lib_cert_expired'), 'danger'];
   if (n <= 14) return [t('ui_lib_cert_expiring', n), 'warning'];
   return [t('ui_lib_cert_days', n), 'success'];
+}
+
+export function cleanOwnerLabel(raw) {
+  if (raw === null || raw === undefined) return '';
+  let s = String(raw).trim();
+  if (!s) return '';
+  s = s.replace(/^(?:0\.0\.0\.0|\[::\]|::|\*)\s*[·•\-:]\s*/i, '').trim();
+  s = s.replace(/\s*\(pid=\d+\)/gi, '').trim();
+  s = s.replace(
+    /^((?:go[A-Za-z0-9]+|3X-UI|X-UI|AmneziaWG|Kaskad|AdGuard|Pi-hole|Caddy|Traefik|HAProxy|Nginx|Apache|systemd-resolved)[^()]*?)\s*\((?:nginx|xray[^)]*|x-ui|telemt[^)]*|dnsdist|amneziawg[^)]*|wireproxy[^)]*|caddy|haproxy|apache2?|httpd|node|python3?)\)\s*$/i,
+    '$1',
+  ).trim();
+  s = s.replace(/\s*\((?:nginx|xray[^)]*)\)\s*$/i, '').trim();
+  if (/^xray(?:[-_][a-z0-9._-]+)*$/i.test(s)) return 'Xray';
+  s = s.replace(/\bxray-linux-[a-z0-9._-]+\b/gi, 'Xray');
+  return s;
+}
+
+export function formatCertIssuer(raw) {
+  if (raw === null || raw === undefined) return '—';
+  const s = String(raw).trim();
+  if (!s || s === '—') return '—';
+  const body = s.replace(/^issuer\s*=\s*/i, '').trim();
+  const fields = {};
+  const re = /(?:^|[,/])\s*([A-Za-z]+)\s*=\s*("([^"]*)"|[^,/]+)/g;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    const k = m[1].toUpperCase();
+    const v = (m[3] !== undefined ? m[3] : m[2]).trim();
+    if (v && !fields[k]) fields[k] = v;
+  }
+  const org = fields.O || '';
+  const cn = fields.CN || '';
+  if (org && cn) {
+    if (cn.toLowerCase() === org.toLowerCase()) return org;
+    return `${org} (${cn})`;
+  }
+  if (org) return org;
+  if (cn) return cn;
+  return body;
+}
+
+export function extractNeighbourPorts(comp) {
+  const seen = new Set();
+  const out = [];
+  const addPort = (portNum, proto = 'tcp') => {
+    const p = Number(portNum);
+    if (!Number.isFinite(p) || p < 1 || p > 65535) return;
+    const tag = `:${p}${String(proto || '').toLowerCase() === 'udp' ? '/udp' : ''}`;
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      out.push(tag);
+    }
+  };
+  if (comp && Array.isArray(comp.ports) && comp.ports.length) {
+    comp.ports.forEach((p) => {
+      if (!p) return;
+      const ip = String(p.ip || '').trim().toLowerCase();
+      if (ip === '127.0.0.1' || ip === '::1' || ip === '[::1]' || ip === 'localhost') return;
+      addPort(p.port, p.proto);
+    });
+  }
+  if (!out.length && comp && comp.summary && comp.summary !== '-') {
+    const chunks = String(comp.summary).split(';');
+    chunks.forEach((chunk) => {
+      const ch = chunk.trim();
+      if (/^(?:127\.0\.0\.1|\[?::1\]?|localhost)\b/i.test(ch)) return;
+      const re = /:(\d{1,5})(\/udp)?\b/gi;
+      let m;
+      while ((m = re.exec(ch)) !== null) {
+        addPort(m[1], m[2] ? 'udp' : 'tcp');
+      }
+    });
+  }
+  const rank = (tag) => {
+    if (tag === ':443') return 0;
+    if (tag === ':80') return 1;
+    if (tag === ':853') return 2;
+    return 3;
+  };
+  return out.sort((a, b) => rank(a) - rank(b));
 }
 
 export function hueOf(str) {
@@ -301,24 +382,25 @@ export const U = {
   },
 
   copyBtn(text, label, o = {}) {
-    const base = label || t('ui_ov_copy');
+    const iconOnly = Boolean(o.iconOnly);
+    const base = iconOnly ? '' : (label || t('ui_ov_copy'));
     const sz = o.kind ? 16 : 14;
     const b = U.btn(base, o.kind || 'copy', async () => {
       const val = typeof text === 'function' ? await text() : text;
-      const ok = await copyText(val, { quiet: true });
+      const ok = await copyText(val, { quiet: !iconOnly });
       if (!ok) return;
-      if (!b.style.minWidth && b.offsetWidth > 0) {
+      if (!iconOnly && !b.style.minWidth && b.offsetWidth > 0) {
         b.style.minWidth = `${b.offsetWidth}px`;
       }
       b.classList.add('is-done');
-      b.innerHTML = `${ic('check', sz)}${esc(t('ui_ov_copied'))}`;
+      b.innerHTML = iconOnly ? ic('check', sz) : `${ic('check', sz)}${esc(t('ui_ov_copied'))}`;
       clearTimeout(b._timer);
       b._timer = setTimeout(() => {
         b.classList.remove('is-done');
-        b.innerHTML = `${ic('copy', sz)}${esc(base)}`;
+        b.innerHTML = iconOnly ? ic('copy', sz) : `${ic('copy', sz)}${esc(base)}`;
         b.style.minWidth = '';
       }, 1600);
-    }, { icon: 'copy', md: Boolean(o.kind), ...o });
+    }, { icon: 'copy', md: Boolean(o.kind), tip: iconOnly ? (o.tip || label || t('ui_ov_copy')) : o.tip, ...o });
     return b;
   },
 
@@ -327,15 +409,15 @@ export const U = {
     const c = el('span', { class: cls, title: o.tip || null });
     if (o.icon) c.append(icon(o.icon, 12));
     else if (!o.nodot) c.append(el('span', { class: 'gx-chip__dot' }));
-    c.append(document.createTextNode(String(label ?? '')));
+    c.append(el('span', { class: 'gx-chip__t', text: String(label ?? '') }));
     return c;
   },
 
   p(text, o = {}) {
     const n = el('p', { class: `gx-p${o.fg ? ' gx-p--fg' : ''}${o.lg ? ' gx-p--lg' : ''}${o.center ? ' gx-p--center' : ''}` });
-    if (o.lead) n.append(el('b', { text: o.lead }), ' ');
-    if (text) n.append(document.createTextNode(text));
-    if (o.mono) n.append(' ', el('span', { class: 'gx-mono', text: o.mono }));
+    if (o.lead !== undefined && o.lead !== null && o.lead !== '') n.append(el('b', { text: String(o.lead) }), ' ');
+    if (text !== undefined && text !== null && text !== '') n.append(document.createTextNode(String(text)));
+    if (o.mono !== undefined && o.mono !== null && o.mono !== '') n.append(' ', el('span', { class: 'gx-mono', text: String(o.mono) }));
     return n;
   },
 
@@ -347,11 +429,20 @@ export const U = {
     if (card) n.append(el('span', { class: `gx-al__ic gx-al__ic--${tone || 'default'}`, html: ic(ico, 17) }));
     else n.append(icon(ico, 17));
     const body = el('div', { class: 'gx-al__body' });
-    const txt = el('span', { class: 'gx-al__text' });
-    if (title) txt.append(el('b', { text: title }), text ? ' ' : '');
-    if (text) txt.append(document.createTextNode(text));
+    const hasTitle = title !== null && title !== undefined && String(title) !== '';
+    const hasText = text !== null && text !== undefined && String(text) !== '';
+    const txt = el('div', { class: 'gx-al__text' });
+    if (hasTitle) {
+      txt.append(el('b', {
+        class: hasText ? 'gx-al__title gx-al__title--block' : 'gx-al__title',
+        text: String(title),
+      }));
+    }
+    if (hasText) {
+      txt.append(el('span', { class: 'gx-al__desc', text: String(text) }));
+    }
     body.append(txt);
-    if (o.code) body.append(el('code', { class: 'gx-al__code', text: o.code }));
+    if (o.code) body.append(el('code', { class: 'gx-al__code', text: String(o.code) }));
     const btns = (o.btns || []).filter(Boolean);
     if (btns.length) body.append(el('div', { class: 'gx-al__btns' }, btns));
     if (o.extra) body.append(o.extra);
@@ -367,14 +458,15 @@ export const U = {
         const val = el('span', {
           class: `gx-kv__val${r.mono ? ' gx-kv__val--mono' : ''}${r.muted ? ' gx-kv__val--muted' : ''}`,
           text: String(r.v),
+          title: r.tip || null,
         });
         if (r.c) val.style.color = r.c;
         v.append(val);
       }
       (r.chips || (r.chip ? [r.chip] : [])).filter(Boolean).forEach((c) => v.append(c));
       if (r.node) v.append(r.node);
-      if (r.s) v.append(el('span', { class: 'gx-kv__s', text: r.s }));
-      const row = el('div', { class: 'gx-kv__row' }, el('span', { class: 'gx-kv__k', text: r.k }), v);
+      if (r.s !== undefined && r.s !== null && r.s !== '') v.append(el('span', { class: 'gx-kv__s', text: String(r.s) }));
+      const row = el('div', { class: 'gx-kv__row' }, el('span', { class: 'gx-kv__k', text: String(r.k ?? '') }), v);
       const btns = (r.btns || []).filter(Boolean);
       if (btns.length) row.append(el('span', { class: 'gx-kv__btns' }, btns));
       n.append(row);
@@ -408,15 +500,17 @@ export const U = {
 
   code(text, o = {}) {
     const n = el('div', { class: 'gx-code' });
-    if (o.label) n.append(el('span', { class: 'gx-code__label', text: o.label }));
+    if (o.label) n.append(el('span', { class: 'gx-code__label', text: String(o.label) }));
+    const rawStr = String(text ?? '');
+    const isUrl = Boolean(o.url || (/^https?:\/\/\S+$/i.test(rawStr.trim()) && !rawStr.includes('\n')));
     const acts = [];
-    if (!o.nocopy) acts.push(U.copyBtn(text, o.cpLabel));
+    if (!o.nocopy) acts.push(U.copyBtn(rawStr, o.cpLabel));
     (o.btns || []).filter(Boolean).forEach((b) => acts.push(b));
     const box = el('div', { class: 'gx-code__box' },
-      el('code', { class: 'gx-code__text', text: String(text ?? '') }),
+      el('code', { class: `gx-code__text${isUrl ? ' gx-code__text--url' : ''}`, text: rawStr }),
       acts.length ? el('div', { class: 'gx-code__btns' }, acts) : null);
     n.append(box);
-    if (o.hint) n.append(el('span', { class: 'gx-code__hint', text: o.hint }));
+    if (o.hint) n.append(el('span', { class: 'gx-code__hint', text: String(o.hint) }));
     return n;
   },
 
@@ -729,7 +823,7 @@ export const U = {
       return n;
     }
 
-    const n = el('div', { class: 'gx-tbl' });
+    const n = el('div', { class: `gx-tbl${o.compact ? ' gx-tbl--compact' : ''}` });
     n.style.setProperty('--cols', o.cols || `repeat(${H.length}, minmax(0, 1fr))`);
     if (o.minW) n.style.setProperty('--minw', o.minW);
     n.append(el('div', { class: 'gx-tbl__h' }, H.map((hCol) => {
@@ -962,26 +1056,38 @@ export const U = {
       const card = el('div', { class: 'gx-nbr' },
         el('div', { class: 'gx-nbr__top' },
           el('span', { class: `gx-nbr__dot${active ? ' is-on' : ''}` }),
-          el('span', { class: 'gx-nbr__name', text: comp.name || comp.id }),
+          el('span', { class: 'gx-nbr__name', text: comp.name || comp.id || '—' }),
           U.chip(
             active ? t('ui_nbr_active') : t('ui_nbr_inactive'),
             active ? 'success' : 'default',
             { tiny: true, nodot: true },
           )));
       if (comp.domain && comp.domain !== '-') {
-        card.append(el('div', { class: 'gx-nbr__meta', text: comp.domain }));
+        card.append(el('div', { class: 'gx-nbr__meta', text: String(comp.domain) }));
       }
-      const summary = (comp.summary && comp.summary !== '-') ? comp.summary : '';
-      if (summary) {
-        card.append(el('div', { class: 'gx-nbr__meta', text: summary }));
-      } else if (Array.isArray(comp.ports) && comp.ports.length) {
-        const extPorts = comp.ports.filter((p) => p && !['127.0.0.1', '::1', 'localhost'].includes(String(p.ip || '')));
-        if (extPorts.length) {
-          const pText = extPorts.map((p) => `${p.ip}:${p.port}${p.proto === 'udp' ? '/udp' : ''}${p.process ? ` (${p.process})` : ''}`).join(', ');
-          card.append(el('div', { class: 'gx-nbr__meta', text: pText }));
-        } else {
-          card.append(el('div', { class: 'gx-nbr__meta', text: t('ui_nbr_no_ext_ports') }));
-        }
+      const rawSummary = (comp.summary && comp.summary !== '-') ? String(comp.summary) : '';
+      const extPorts = Array.isArray(comp.ports)
+        ? comp.ports.filter((p) => p && !['127.0.0.1', '::1', '[::1]', 'localhost'].includes(String(p.ip || '').trim().toLowerCase()))
+        : [];
+      const fullTip = rawSummary || (
+        extPorts.length
+          ? extPorts.map((p) => `${p.ip}:${p.port}${p.proto === 'udp' ? '/udp' : ''}${p.process ? ` (${p.process})` : ''}`).join(', ')
+          : ''
+      );
+      const portLabels = extractNeighbourPorts(comp);
+      if (portLabels.length) {
+        const MAX_CHIPS = 8;
+        const shown = portLabels.slice(0, MAX_CHIPS);
+        const extraN = portLabels.length - shown.length;
+        const chipsRow = el('div', { class: 'gx-nbr__ports', title: fullTip || null },
+          ...shown.map((pTag) => U.chip(pTag, pTag === ':443' ? 'warning' : 'default', {
+            tiny: true,
+            mono: true,
+            nodot: true,
+            tip: fullTip || pTag,
+          })),
+          extraN > 0 ? U.chip(`+${extraN}`, 'default', { tiny: true, mono: true, nodot: true, tip: fullTip }) : null);
+        card.append(chipsRow);
       } else {
         card.append(el('div', { class: 'gx-nbr__meta', text: t('ui_nbr_no_ext_ports') }));
       }

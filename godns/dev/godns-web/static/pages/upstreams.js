@@ -75,7 +75,7 @@ function protoLabel(proto) {
 }
 
 function latencyCell(measureObj) {
-  if (!measureObj) return { text: t('ui_ups_not_measured'), al: 'right' };
+  if (!measureObj) return { text: '—', al: 'right', col: 'var(--muted)' };
   if (measureObj.error) return { chip: U.chip(measureObj.error, 'danger', { tiny: true }), al: 'right' };
   const warm = measureObj.warm != null ? t('ui_ups_ms', measureObj.warm) : '—';
   const cold = measureObj.cold != null ? t('ui_ups_cold_paren', measureObj.cold) : '';

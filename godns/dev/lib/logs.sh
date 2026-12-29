@@ -879,6 +879,112 @@ _logs_bar() {
     return 0
 }
 
+_logs_querydb_path() {
+    local sdir=""
+    if [ -n "${GODNS_QUERYLOG_DB:-}" ]; then
+        printf '%s' "$GODNS_QUERYLOG_DB"
+        return 0
+    fi
+    sdir="${GODNS_STATS_DIR:-}"
+    if [ -z "$sdir" ] && [ -n "${GODNS_STATS_FILE:-}" ]; then
+        sdir=$(dirname "$GODNS_STATS_FILE")
+    fi
+    [ -n "$sdir" ] || sdir="/var/lib/godns"
+    printf '%s/querylog.db' "$sdir"
+    return 0
+}
+
+_logs_file_bytes() {
+    local f="${1:-}" sz=0
+    [ -f "$f" ] || { printf '0'; return 0; }
+    sz=$(wc -c < "$f" 2>/dev/null) || sz=0
+    sz="${sz// /}"
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    printf '%s' "$sz"
+    return 0
+}
+
+_logs_querydb_quota_mb() {
+    local val="" cfg="${GODNS_CONFIG:-${GODNS_DIR:-/opt/godns}/config.json}"
+    if declare -F config_get >/dev/null 2>&1; then
+        val=$(config_get querylog_max_mb "" 2>/dev/null) || val=""
+    elif [ -r "$cfg" ] && command -v python3 >/dev/null 2>&1; then
+        val=$(python3 -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    v = d.get("querylog_max_mb", "") if isinstance(d, dict) else ""
+    sys.stdout.write("" if v is None else str(v).strip())
+except Exception:
+    pass' "$cfg" 2>/dev/null) || val=""
+    fi
+    case "$val" in
+        ''|*[!0-9]*) printf '' ;;
+        *)           printf '%s' "$val" ;;
+    esac
+    return 0
+}
+
+# Report SQLite WAL query history DB usage & configured quota separately from
+# /var/log/godns text logs (godns_logs_enforce/trim never touches querylog.db*).
+_logs_querydb_report_block() {
+    local db_p="" db_dir="" db_b=0 wal_b=0 tot_b=0
+    local qmax="" auto_mb=256 free_db="" pct=0 pct_txt="" qcap_b=0 quota_lbl=""
+    db_p=$(_logs_querydb_path)
+    db_dir=$(dirname "$db_p")
+    db_b=$(_logs_file_bytes "$db_p")
+    wal_b=$(_logs_file_bytes "${db_p}-wal")
+    tot_b=$(( db_b + wal_b ))
+    qmax=$(_logs_querydb_quota_mb)
+
+    echo ""
+    echo -e "  ${BOLD}${WHITE}$(t logs_qdb_title)${NC}"
+    _logs_row "$(t logs_qdb_file)" "${DIM}${db_p}${NC}"
+
+    if [ "$qmax" = "0" ]; then
+        _logs_row "$(t logs_qdb_quota)" "${DIM}$(t logs_qdb_ram_only)${NC}"
+        if [ "$tot_b" -gt 0 ]; then
+            _logs_row "$(t logs_qdb_used)" "${WHITE}$(godns_logs_human "$tot_b")${NC} ${DIM}(WAL: $(godns_logs_human "$wal_b"))${NC}"
+        else
+            _logs_row "$(t logs_qdb_used)" "${DIM}$(t logs_qdb_none)${NC}"
+        fi
+        return 0
+    fi
+
+    if [ -z "$qmax" ]; then
+        if [ ! -d "$db_dir" ]; then db_dir="/var/lib"; fi
+        if [ ! -d "$db_dir" ]; then db_dir="/"; fi
+        free_db=$(df -Pm "$db_dir" 2>/dev/null | awk 'NR==2 {print $4+0}') || free_db=""
+        free_db="${free_db// /}"
+        case "$free_db" in ''|*[!0-9]*) free_db=0 ;; esac
+        if [ "$free_db" -ge 10240 ]; then auto_mb=1024; else auto_mb=256; fi
+        qmax="$auto_mb"
+        quota_lbl="$(tf logs_qdb_quota_auto "${qmax} $(t logs_unit_mb)")"
+    else
+        quota_lbl="${qmax} $(t logs_unit_mb)"
+    fi
+
+    qcap_b=$(( qmax * 1048576 ))
+    if [ "$qcap_b" -gt 0 ]; then
+        pct=$(( (tot_b * 100 + qcap_b / 2) / qcap_b ))
+    fi
+    if [ "$tot_b" -gt 0 ] && [ "$pct" -eq 0 ]; then
+        pct_txt="<1%"
+    else
+        pct_txt="${pct}%"
+    fi
+
+    if [ "$tot_b" -gt 0 ]; then
+        _logs_row "$(t logs_qdb_used)" \
+            "${WHITE}$(godns_logs_human "$tot_b")${NC} ${DIM}$(t logs_rep_of) ${quota_lbl}  $(_logs_bar "$pct") ${pct_txt}${NC}"
+        if [ "$wal_b" -gt 0 ]; then
+            _logs_row "$(t logs_qdb_wal)" "${DIM}$(godns_logs_human "$wal_b")${NC}"
+        fi
+    else
+        _logs_row "$(t logs_qdb_used)" "${DIM}$(t logs_qdb_none) (${quota_lbl})${NC}"
+    fi
+    return 0
+}
+
 godns_logs_report() {
     local dir="${GODNS_LOG_DIR:-/var/log/godns}"
     local cap="${GODNS_LOG_CAP_MB:-200}" live="${GODNS_LOG_LIVE_MB:-150}"
@@ -889,6 +995,7 @@ godns_logs_report() {
 
     if [ ! -d "$dir" ]; then
         echo -e "  ${DIM}$(t logs_rep_empty)${NC}"
+        _logs_querydb_report_block
         print_rule
         return 0
     fi
@@ -901,6 +1008,7 @@ godns_logs_report() {
 
     if [ "$n" -eq 0 ]; then
         echo -e "  ${DIM}$(t logs_rep_empty)${NC}"
+        _logs_querydb_report_block
         print_rule
         return 0
     fi
@@ -964,6 +1072,7 @@ godns_logs_report() {
     echo -e "  ${DIM}$(t logs_rep_why_file)${NC}"
     echo -e "  ${DIM}$(t logs_rep_why_file2)${NC}"
     echo -e "  ${DIM}$(t logs_rep_why_file3)${NC}"
+    _logs_querydb_report_block
     print_rule
     return 0
 }

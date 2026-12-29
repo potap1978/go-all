@@ -32,6 +32,13 @@ let busyTimer = null;
 let busyDelay = null;
 let busyTitleText = '';
 let busyHintText = '';
+const mutationListeners = new Set();
+
+export function onMutation(fn) {
+  if (typeof fn !== 'function') return () => {};
+  mutationListeners.add(fn);
+  return () => { mutationListeners.delete(fn); };
+}
 
 function fmtClock(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -177,6 +184,11 @@ async function req(method, path, body, opts = {}) {
 
   if (data === null && txt) {
     throw new Error(t('ui_err_notjson'));
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    Array.from(mutationListeners).forEach((fn) => {
+      try { fn(path, method); } catch (e) { /* ignore listener errors */ }
+    });
   }
   return data || { ok: true, data: {} };
 }

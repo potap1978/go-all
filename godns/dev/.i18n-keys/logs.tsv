@@ -71,3 +71,11 @@ logs_cut_noconf	Конфиг ещё не создан.	Config not installed yet.
 logs_deploy_failed	Сбой настройки ротации — логи в journald.	Log budget failed — using journald.
 logs_install_rotate_fail	Ошибка записи %s — ротация не активна.	Failed to write %s — no rotation.
 qlog_confirm	Включить подробный лог?	Enable verbose query log?
+logs_qdb_title	История запросов (SQLite)	Query history (SQLite)
+logs_qdb_file	База данных	Database
+logs_qdb_used	Занято	Used
+logs_qdb_wal	Журнал WAL	WAL journal
+logs_qdb_quota	Квота	Quota
+logs_qdb_ram_only	только в RAM (0 МБ на диске)	RAM only (0 MB on disk)
+logs_qdb_quota_auto	авто (%s)	auto (%s)
+logs_qdb_none	файла пока нет	no file yet

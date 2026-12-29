@@ -30,8 +30,10 @@ import json
 import mimetypes
 import os
 import plistlib
+import queue
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -82,6 +84,16 @@ WEB_SESSIONS_FILE = Path(os.getenv("GODNS_WEB_SESSIONS_FILE") or "/run/godns-web
 GODNS_BIN = os.getenv("GODNS_BIN", "/usr/local/bin/godns")
 
 _SETUP_API_MOD: Any = None
+_QUERYDB_MOD: Any = None
+_QUERY_DB_LOCK = threading.Lock()
+_QUERY_DB_INST: Any = None
+_SSE_SEM = threading.BoundedSemaphore(16)
+SSE_MAX_CLIENTS = 16
+SSE_PING_INTERVAL = 15.0
+SSE_POLL_INTERVAL = 0.15
+SSE_COALESCE_QUIET_S = 0.008
+SSE_COALESCE_BURST_S = 0.080
+SSE_BATCH_MAX = 50
 
 
 class _SelfModuleProxy:
@@ -110,10 +122,103 @@ def _setup_api() -> Any:
     _SETUP_API_MOD = mod
     return mod
 
+
+def _querydb_mod() -> Any:
+    global _QUERYDB_MOD
+    if _QUERYDB_MOD is not None:
+        return _QUERYDB_MOD
+    mod_path = Path(__file__).resolve().parent / "querydb.py"
+    spec = importlib.util.spec_from_file_location("godns_querydb", str(mod_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load querydb from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _QUERYDB_MOD = mod
+    return mod
+
+
+def _configured_querylog_max_mb() -> int | None:
+    raw = cfg("querylog_max_mb", "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        return None
+    if val == 0 or (64 <= val <= 102400):
+        return val
+    return None
+
+
+def _configured_querylog_live() -> bool:
+    return cfg("querylog_live", "yes").strip().lower() not in ("no", "off", "false", "0")
+
+
+def query_db() -> Any:
+    """Return the lazy QueryDB singleton (collector is started ONLY from main())."""
+    global _QUERY_DB_INST
+    with _QUERY_DB_LOCK:
+        if _QUERY_DB_INST is not None:
+            return _QUERY_DB_INST
+        qmod = _querydb_mod()
+        db_p = os.getenv("GODNS_QUERYLOG_DB", "").strip() or str(STATS_DIR / "querylog.db")
+        sock_p = os.getenv("GODNS_QLOG_SOCK", "").strip() or cfg("qlog_sock", "").strip() or "/run/godns/qlog.sock"
+        _QUERY_DB_INST = qmod.QueryDB(
+            db_path=db_p,
+            sock_path=sock_p,
+            users_file=str(USERS_FILE),
+            max_mb=_configured_querylog_max_mb(),
+            live_enabled=_configured_querylog_live(),
+        )
+        return _QUERY_DB_INST
+
+
+def stop_query_db() -> None:
+    """Stop and release the QueryDB singleton cleanly."""
+    global _QUERY_DB_INST
+    with _QUERY_DB_LOCK:
+        inst = _QUERY_DB_INST
+        _QUERY_DB_INST = None
+    if inst is not None:
+        try:
+            inst.stop()
+        except Exception:
+            pass
+
+
+def _invalidate_querydb_users() -> None:
+    if _QUERY_DB_INST is not None:
+        try:
+            _QUERY_DB_INST.invalidate_users_cache()
+        except Exception:
+            pass
+
+
+def reset_query_db(**kwargs: Any) -> Any:
+    """Stop existing QueryDB and create a fresh instance (for sandboxed tests)."""
+    global _QUERY_DB_INST
+    stop_query_db()
+    with _QUERY_DB_LOCK:
+        qmod = _querydb_mod()
+        db_p = kwargs.pop("db_path", None) or os.getenv("GODNS_QUERYLOG_DB", "").strip() or str(STATS_DIR / "querylog.db")
+        sock_p = kwargs.pop("sock_path", None) or os.getenv("GODNS_QLOG_SOCK", "").strip() or cfg("qlog_sock", "").strip() or "/run/godns/qlog.sock"
+        users_p = kwargs.pop("users_file", None) or str(USERS_FILE)
+        max_mb = kwargs.pop("max_mb", _configured_querylog_max_mb())
+        live_en = kwargs.pop("live_enabled", _configured_querylog_live())
+        _QUERY_DB_INST = qmod.QueryDB(
+            db_path=db_p,
+            sock_path=sock_p,
+            users_file=users_p,
+            max_mb=max_mb,
+            live_enabled=live_en,
+            **kwargs,
+        )
+        return _QUERY_DB_INST
+
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.3.1"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.3"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -1254,6 +1359,7 @@ def appearance_write(patch: Any) -> dict[str, Any]:
         APPEARANCE_FILE,
         {"schema": 1, "appearance": cleaned, "updated": utc_now()},
     )
+    invalidate_html_cache()
     return cleaned
 
 
@@ -1916,34 +2022,63 @@ def policy_label(name: str) -> str:
         wt("web_pol_fastest") if name == "fastest" else name)
 
 
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+# Shared leaf worker pool for background SWR refreshes and cold-cache fan-out.
+# Never submit parent functions that themselves submit to _BG_POOL (deadlock-free by design).
+_BG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="godns-bg")
+_LAST_PANEL_REQ_AT = 0.0
+_LAST_PANEL_LANG = ""
+_BG_REFRESHER_LOCK = threading.Lock()
+_BG_REFRESHER_STARTED = False
+BG_ACTIVE_WINDOW = 60.0
+BG_REFRESH_INTERVAL = 4.0
+
+
+def _mark_panel_activity(lang: str = "") -> None:
+    global _LAST_PANEL_REQ_AT, _LAST_PANEL_LANG
+    _LAST_PANEL_REQ_AT = time.monotonic()
+    if lang in ("ru", "en"):
+        _LAST_PANEL_LANG = lang
+
+
 _STATS_LOCK = threading.Lock()
-_STATS_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "data": None}
+_STATS_BY_LANG: dict[str, dict[str, Any]] = {}
 STATS_CACHE_TTL = 5.0
 
 
 def invalidate_stats_cache() -> None:
     with _STATS_LOCK:
-        _STATS_CACHE.update({"key": None, "at": 0.0, "data": None})
+        _STATS_BY_LANG.clear()
 
 
 def stats_payload() -> dict[str, Any] | None:
-    """python3 lib/stats.py report — тот же расчёт, что у SSH-панели."""
+    """python3 lib/stats.py report — тот же расчёт, что у SSH-панели.
+    Cached per-language strictly by (mtime_ns, size) of STATS_FILE so unchanged stats never re-fork."""
     stats_py = PROGRAM_DIR / "lib" / "stats.py"
     if not stats_py.is_file() or not STATS_FILE.is_file():
         return None
+    now_override = os.getenv("GODNS_STATS_NOW", "")
+    lang = panel_lang()
     try:
         st = STATS_FILE.stat()
-        cache_key = (str(STATS_FILE), st.st_mtime_ns, st.st_size, os.getenv("GODNS_STATS_NOW", ""), panel_lang())
+        cache_key = (str(STATS_FILE), st.st_mtime_ns, st.st_size, now_override)
     except OSError:
         return None
     now = time.time()
     with _STATS_LOCK:
-        if (
-            _STATS_CACHE["key"] == cache_key
-            and _STATS_CACHE["data"] is not None
-            and (now - _STATS_CACHE["at"]) < STATS_CACHE_TTL
-        ):
-            return dict(_STATS_CACHE["data"])
+        slot = _STATS_BY_LANG.get(lang)
+        if slot and slot["key"] == cache_key and slot["data"] is not None:
+            res = dict(slot["data"])
+            if not now_override and res.get("last_ago") is not None:
+                res["last_ago"] = int(res["last_ago"]) + int(max(0.0, now - slot["at"]))
+            return res
     code, out, _err = run([sys.executable or "python3", str(stats_py), "report", str(STATS_FILE)], timeout=15)
     if code != 0 or not out.strip():
         return None
@@ -1997,7 +2132,7 @@ def stats_payload() -> dict[str, Any] | None:
         "last_ago": last_ago,
     }
     with _STATS_LOCK:
-        _STATS_CACHE.update({"key": cache_key, "at": now, "data": result})
+        _STATS_BY_LANG[lang] = {"key": cache_key, "at": time.time(), "data": result}
     return dict(result)
 
 
@@ -2013,31 +2148,65 @@ def _systemctl_show(unit: str, props: list[str]) -> dict[str, str]:
 
 
 _SVC_LOCK = threading.Lock()
-_SVC_CACHE: dict[str, Any] = {"at": 0.0, "state": ""}
+_SVC_CACHE: dict[str, Any] = {"at": 0.0, "state": "", "refreshing": False}
+SVC_FRESH_TTL = 5.0
+SVC_STALE_TTL = 30.0
+_UNIT_ACTIVE_CACHE: dict[str, tuple[float, bool]] = {}
+UNIT_ACTIVE_TTL = 30.0
 _DNSDIST_VER_CACHE: dict[str, Any] = {"at": 0.0, "ver": ""}
 
 
 def invalidate_service_cache() -> None:
     with _SVC_LOCK:
-        _SVC_CACHE.update({"at": 0.0, "state": ""})
+        _SVC_CACHE.update({"at": 0.0, "state": "", "refreshing": False})
+        _UNIT_ACTIVE_CACHE.clear()
+
+
+def _unit_active_cached(unit: str, ttl: float = UNIT_ACTIVE_TTL) -> bool:
+    now = time.time()
+    with _SVC_LOCK:
+        hit = _UNIT_ACTIVE_CACHE.get(unit)
+        if hit is not None and (now - hit[0]) < ttl:
+            return hit[1]
+    show = _systemctl_show(unit, ["ActiveState"])
+    active = show.get("ActiveState") == "active"
+    with _SVC_LOCK:
+        _UNIT_ACTIVE_CACHE[unit] = (time.time(), active)
+    return active
+
+
+def _service_state_fetch() -> str:
+    try:
+        show = _systemctl_show("dnsdist", ["ActiveState", "UnitFileState"])
+        if show.get("ActiveState") == "active":
+            state = "running"
+        elif show.get("UnitFileState") in ("", "not-found", None):
+            code, _o, _e = run(["bash", "-lc", "command -v dnsdist"], timeout=5)
+            state = "stopped" if code == 0 else "not_installed"
+        else:
+            state = "stopped"
+        with _SVC_LOCK:
+            _SVC_CACHE.update({"at": time.time(), "state": state, "refreshing": False})
+        return state
+    except Exception:
+        with _SVC_LOCK:
+            _SVC_CACHE["refreshing"] = False
+            return str(_SVC_CACHE.get("state") or "stopped")
 
 
 def service_state() -> str:
     now = time.time()
     with _SVC_LOCK:
-        if _SVC_CACHE["state"] and (now - _SVC_CACHE["at"]) < 3.0:
-            return str(_SVC_CACHE["state"])
-    show = _systemctl_show("dnsdist", ["ActiveState", "UnitFileState"])
-    if show.get("ActiveState") == "active":
-        state = "running"
-    elif show.get("UnitFileState") in ("", "not-found", None):
-        code, _o, _e = run(["bash", "-lc", "command -v dnsdist"], timeout=5)
-        state = "stopped" if code == 0 else "not_installed"
-    else:
-        state = "stopped"
-    with _SVC_LOCK:
-        _SVC_CACHE.update({"at": now, "state": state})
-    return state
+        st = str(_SVC_CACHE.get("state") or "")
+        age = now - float(_SVC_CACHE.get("at") or 0.0)
+        if st and age < SVC_FRESH_TTL:
+            return st
+        if st and age < SVC_STALE_TTL:
+            if not _SVC_CACHE.get("refreshing"):
+                _SVC_CACHE["refreshing"] = True
+                _BG_POOL.submit(_service_state_fetch)
+            return st
+    return _service_state_fetch()
 
 
 def dnsdist_version_cached() -> str:
@@ -2171,8 +2340,12 @@ def _cert_info_cached(cert: str) -> dict[str, Any]:
     now = time.time()
     with _CERT_INFO_LOCK:
         rec = _CERT_INFO_CACHE.get(cert)
-        if rec and rec["stamp"] == stamp and (now - rec["at"]) < CERT_INFO_TTL:
-            return dict(rec["info"])
+        if rec and rec["stamp"] == stamp:
+            out_info = dict(rec["info"])
+            exp_ep = out_info.get("expires_epoch")
+            if exp_ep is not None:
+                out_info["days"] = int((float(exp_ep) - now) // 86400)
+            return out_info
     code, out, _err = run(
         [
             "openssl", "x509", "-in", real_p, "-noout",
@@ -2258,14 +2431,13 @@ def _human_cert_source(raw: str) -> str:
 def renew_hook_state() -> str:
     if (LE_ROOT / "renewal-hooks" / "deploy" / "50-godns.sh").is_file():
         return "certbot"
-    show = _systemctl_show("godns-cert-reload.path", ["ActiveState"])
-    if show.get("ActiveState") == "active":
+    if _unit_active_cached("godns-cert-reload.path"):
         return "acme_path_unit"
     return "none"
 
 
 _DRIFT_LOCK = threading.Lock()
-_DRIFT: tuple[Any, bool] | None = None  # (штамп config.json, ответ)
+_DRIFT: tuple[Any, bool] | None = None  # (штамп config/users/filters, ответ)
 
 
 def invalidate_drift_cache() -> None:
@@ -2274,17 +2446,23 @@ def invalidate_drift_cache() -> None:
         _DRIFT = None
 
 
+def _drift_stamp() -> tuple[Any, ...]:
+    return (
+        _stat_sig(GODNS_CONFIG),
+        _stat_sig(USERS_FILE),
+        _stat_sig(FILTERS_ETC / "sources.json"),
+        _stat_sig(FILTERS_VAR / "meta.json"),
+        _stat_sig(FILTERS_ETC / "custom.rules"),
+    )
+
+
 def drift() -> bool:
     """Есть ли непринятые изменения. Считает bash (godns_config_fingerprint) —
     в питоне дублировать формулу нельзя: разъедутся молча. Кэш по mtime
-    конфига: панель опрашивается каждые 10 секунд, а ответ меняется только
-    когда меняется config.json."""
+    config.json + users.json + filters: bridge_data('drifted') не запускается,
+    пока файлы на диске не менялись."""
     global _DRIFT
-    try:
-        st = GODNS_CONFIG.stat()
-        stamp: Any = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        stamp = None
+    stamp = _drift_stamp()
     with _DRIFT_LOCK:
         if _DRIFT is not None and _DRIFT[0] == stamp:
             return _DRIFT[1]
@@ -2333,48 +2511,68 @@ _CATALOG_LOCK = threading.Lock()
 _CATALOG: list[dict[str, Any]] = []
 _CATALOG_AT = 0.0
 _CATALOG_BY_LANG: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_CATALOG_REFRESHING: set[str] = set()
+
+
+def _catalog_fetch(lang: str) -> list[dict[str, Any]]:
+    global _CATALOG, _CATALOG_AT
+    prev_lang = getattr(_REQ_LOCAL, "lang", "")
+    _set_request_lang(lang)
+    try:
+        code, out = bridge_data("catalog", timeout=30)
+        items: list[dict[str, Any]] = []
+        if code == 0:
+            for line in out.splitlines():
+                f = line.split("\t")
+                if len(f) >= 5:
+                    items.append({
+                        "id": f[0], "name": f[1], "filter": f[2],
+                        "filter_label": f[3], "region": f[4],
+                        "custom": len(f) > 5 and f[5] == "yes",
+                        "proto": (f[6] if len(f) > 6 and f[6] else "dot"),
+                        "addr": f[7] if len(f) > 7 else "",
+                        "sni": f[8] if len(f) > 8 else "",
+                    })
+        with _CATALOG_LOCK:
+            _CATALOG_REFRESHING.discard(lang)
+            if items:
+                now_done = time.time()
+                _CATALOG = items
+                _CATALOG_AT = now_done
+                _CATALOG_BY_LANG[lang] = (now_done, items)
+                return items
+            hit = _CATALOG_BY_LANG.get(lang)
+            return hit[1] if hit else _CATALOG
+    except Exception:
+        with _CATALOG_LOCK:
+            _CATALOG_REFRESHING.discard(lang)
+            hit = _CATALOG_BY_LANG.get(lang)
+            return hit[1] if hit else _CATALOG
+    finally:
+        if prev_lang:
+            _set_request_lang(prev_lang)
+        else:
+            _clear_request_lang()
 
 
 def upstream_catalog() -> list[dict[str, Any]]:
-    """Каталог провайдеров из lib/providers.sh (bridge). Кэш на 10 минут по языку:
-    таблица статична в пределах запуска — пока свой апстрим не добавили
-    или не удалили; те пути зовут _catalog_invalidate()."""
-    global _CATALOG, _CATALOG_AT
+    """Каталог провайдеров из lib/providers.sh (bridge). Кэш на 10 минут по языку
+    с фоновым stale-while-revalidate; _catalog_invalidate() сбрасывает сразу."""
     lang = panel_lang()
     now = time.time()
     with _CATALOG_LOCK:
         if _CATALOG_AT > 0.0:
             hit = _CATALOG_BY_LANG.get(lang)
-            if hit and hit[1] and (now - hit[0]) < 600:
+            if hit and hit[1]:
+                if (now - hit[0]) < 600:
+                    return hit[1]
+                if lang not in _CATALOG_REFRESHING:
+                    _CATALOG_REFRESHING.add(lang)
+                    _BG_POOL.submit(_catalog_fetch, lang)
                 return hit[1]
             if not _CATALOG_BY_LANG and _CATALOG and (now - _CATALOG_AT) < 600:
                 return _CATALOG
-    code, out = bridge_data("catalog", timeout=30)
-    items: list[dict[str, Any]] = []
-    if code == 0:
-        for line in out.splitlines():
-            f = line.split("\t")
-            if len(f) >= 5:
-                # Поля 5–8 (custom, proto, addr, sni) — необязательные:
-                # старый мост печатает пять, и запись каталога без них —
-                # обычный DoT-провайдер. Путь DoH сюда не приходит никогда.
-                items.append({
-                    "id": f[0], "name": f[1], "filter": f[2],
-                    "filter_label": f[3], "region": f[4],
-                    "custom": len(f) > 5 and f[5] == "yes",
-                    "proto": (f[6] if len(f) > 6 and f[6] else "dot"),
-                    "addr": f[7] if len(f) > 7 else "",
-                    "sni": f[8] if len(f) > 8 else "",
-                })
-    with _CATALOG_LOCK:
-        if items:
-            now_done = time.time()
-            _CATALOG = items
-            _CATALOG_AT = now_done
-            _CATALOG_BY_LANG[lang] = (now_done, items)
-            return items
-        hit = _CATALOG_BY_LANG.get(lang)
-        return hit[1] if hit else _CATALOG
+    return _catalog_fetch(lang)
 
 
 def _catalog_invalidate() -> None:
@@ -2385,13 +2583,14 @@ def _catalog_invalidate() -> None:
     with _CATALOG_LOCK:
         _CATALOG_AT = 0.0
         _CATALOG_BY_LANG.clear()
+        _CATALOG_REFRESHING.clear()
 
 
 
 # Лок обязателен: обработчики ThreadingHTTPServer параллельны, и кэш без
 # лока давал «стадо» при протухании (несколько bridge-подпроцессов разом).
 _EXPIRY_LOCK = threading.Lock()
-_EXPIRY_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "value": None}
+_EXPIRY_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "value": None, "refreshing": False}
 EXPIRY_TTL = 6 * 3600
 
 
@@ -2412,6 +2611,7 @@ def invalidate_expiry_cache() -> None:
         _EXPIRY_CACHE["at"] = 0.0
         _EXPIRY_CACHE["key"] = None
         _EXPIRY_CACHE["value"] = None
+        _EXPIRY_CACHE["refreshing"] = False
     invalidate_cert_info_cache()
 
 
@@ -2422,20 +2622,70 @@ _WARMUP_ENABLED = False
 
 
 def warm_runtime_caches() -> None:
-    """Pre-warm expensive overview & snippet caches so first-hit API TTFB stays <100ms."""
+    """Pre-warm expensive overview & snippet caches on a dedicated daemon thread."""
     lang = server_default_lang()
     _set_request_lang(lang)
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            f_ov = pool.submit(overview_payload)
-            f_sn = pool.submit(_base_snippets_cached)
-            for f in (f_ov, f_sn):
-                try:
-                    f.result()
-                except Exception:
-                    pass
+        try:
+            overview_payload()
+        except Exception:
+            pass
+        try:
+            _base_snippets_cached()
+        except Exception:
+            pass
     finally:
         _clear_request_lang()
+
+
+def start_bg_refresher() -> None:
+    """Start demand-driven SWR background refresher (only from main(); 0% idle CPU)."""
+    global _BG_REFRESHER_STARTED
+    if not _WARMUP_ENABLED or not BRIDGE.is_file():
+        return
+    with _BG_REFRESHER_LOCK:
+        if _BG_REFRESHER_STARTED:
+            return
+        _BG_REFRESHER_STARTED = True
+
+    def _refresher_loop() -> None:
+        while True:
+            time.sleep(BG_REFRESH_INTERVAL)
+            if not _WARMUP_ENABLED:
+                continue
+            last_at = _LAST_PANEL_REQ_AT
+            if last_at <= 0.0 or (time.monotonic() - last_at) > BG_ACTIVE_WINDOW:
+                continue
+            try:
+                now = time.time()
+                # Refresh service_state if approaching stale
+                with _SVC_LOCK:
+                    svc_due = bool(_SVC_CACHE.get("state")) and (now - float(_SVC_CACHE.get("at") or 0.0)) >= (SVC_FRESH_TTL - 0.5)
+                    svc_busy = bool(_SVC_CACHE.get("refreshing"))
+                    if svc_due and not svc_busy:
+                        _SVC_CACHE["refreshing"] = True
+                        _BG_POOL.submit(_service_state_fetch)
+                # Refresh ip_map if approaching stale
+                cur_env = _ipmap_env_sig()
+                with _IPMAP_LOCK:
+                    ip_due = (_IPMAP_CACHE.get("data") is not None) and (now - float(_IPMAP_CACHE.get("at") or 0.0)) >= 9.0
+                    ip_busy = bool(_IPMAP_CACHE.get("refreshing"))
+                    if ip_due and not ip_busy:
+                        _IPMAP_CACHE["refreshing"] = True
+                        _BG_POOL.submit(_ip_map_fetch, cur_env)
+                # Re-parse stats/user_stats/drift only when underlying files actually changed
+                active_lang = _LAST_PANEL_LANG if _LAST_PANEL_LANG in ("ru", "en") else server_default_lang()
+                _set_request_lang(active_lang)
+                try:
+                    stats_payload()
+                    user_stats_map()
+                    drift()
+                finally:
+                    _clear_request_lang()
+            except Exception:
+                pass
+
+    threading.Thread(target=_refresher_loop, name="godns-bg-refresher", daemon=True).start()
 
 
 def _schedule_cache_warmup(delay: float = 0.05) -> None:
@@ -2475,36 +2725,87 @@ def _schedule_cache_warmup(delay: float = 0.05) -> None:
 
 _LOGS_STATUS_LOCK = threading.Lock()
 _LOGS_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-LOGS_STATUS_TTL = 2.0
+_LOGS_STATUS_REFRESHING: set[str] = set()
+_LOGS_STATUS_GEN = 0
+LOGS_STATUS_TTL = 30.0
+LOGS_STATUS_STALE_TTL = 120.0
 
 
 def invalidate_logs_status_cache() -> None:
+    global _LOGS_STATUS_GEN
     with _LOGS_STATUS_LOCK:
+        _LOGS_STATUS_GEN += 1
         _LOGS_STATUS_CACHE.clear()
+        _LOGS_STATUS_REFRESHING.clear()
+
+
+def _default_query_log_state() -> str:
+    raw = cfg("query_log", "").strip().lower()
+    if raw in ("yes", "on", "1", "true"):
+        return "on"
+    if raw in ("no", "off", "0", "false"):
+        return "off"
+    return "unknown"
+
+
+def _logs_status_fetch(lang: str, gen: int) -> dict[str, Any]:
+    prev_lang = getattr(_REQ_LOCAL, "lang", "")
+    _set_request_lang(lang)
+    try:
+        code, out = bridge_data("logs_status", timeout=25)
+        payload: dict[str, Any] = {"query_log": _default_query_log_state(), "budget_report": ""}
+        if code == 0 and out.strip():
+            try:
+                loaded = json.loads(_scrub_console_key(out))
+                if isinstance(loaded, dict):
+                    payload["query_log"] = str(loaded.get("query_log") or payload["query_log"])
+                    payload["budget_report"] = str(loaded.get("budget_report") or "")
+            except Exception:
+                pass
+        with _LOGS_STATUS_LOCK:
+            _LOGS_STATUS_REFRESHING.discard(lang)
+            if gen == _LOGS_STATUS_GEN:
+                _LOGS_STATUS_CACHE[lang] = (time.time(), dict(payload))
+        return payload
+    except Exception:
+        with _LOGS_STATUS_LOCK:
+            _LOGS_STATUS_REFRESHING.discard(lang)
+            hit = _LOGS_STATUS_CACHE.get(lang)
+            return dict(hit[1]) if hit else {"query_log": _default_query_log_state(), "budget_report": ""}
+    finally:
+        if prev_lang:
+            _set_request_lang(prev_lang)
+        else:
+            _clear_request_lang()
 
 
 def logs_status_payload() -> dict[str, Any]:
+    """Return query_log + budget_report (30s SWR) plus sub-ms live recent_queries & storage from QueryDB."""
     lang = panel_lang()
     now = time.time()
+    meta: dict[str, Any] | None = None
     with _LOGS_STATUS_LOCK:
         hit = _LOGS_STATUS_CACHE.get(lang)
-        if hit and (now - hit[0]) < LOGS_STATUS_TTL:
-            return dict(hit[1])
-    code, out = bridge_data("logs_status", timeout=25)
-    payload: dict[str, Any] = {"query_log": "unknown", "budget_report": "", "recent_queries": []}
-    if code == 0 and out.strip():
-        try:
-            loaded = json.loads(_scrub_console_key(out))
-            if isinstance(loaded, dict):
-                payload["query_log"] = str(loaded.get("query_log") or "unknown")
-                payload["budget_report"] = str(loaded.get("budget_report") or "")
-                rq = loaded.get("recent_queries")
-                payload["recent_queries"] = rq if isinstance(rq, list) else []
-        except Exception:
-            pass
-    with _LOGS_STATUS_LOCK:
-        _LOGS_STATUS_CACHE[lang] = (time.time(), dict(payload))
-    return payload
+        if hit is not None:
+            age = now - hit[0]
+            meta = dict(hit[1])
+            if age >= LOGS_STATUS_TTL and lang not in _LOGS_STATUS_REFRESHING and BRIDGE.is_file():
+                _LOGS_STATUS_REFRESHING.add(lang)
+                _BG_POOL.submit(_logs_status_fetch, lang, _LOGS_STATUS_GEN)
+        else:
+            meta = {"query_log": _default_query_log_state(), "budget_report": ""}
+            _LOGS_STATUS_CACHE[lang] = (now, dict(meta))
+            if _WARMUP_ENABLED and lang not in _LOGS_STATUS_REFRESHING and BRIDGE.is_file():
+                _LOGS_STATUS_REFRESHING.add(lang)
+                _BG_POOL.submit(_logs_status_fetch, lang, _LOGS_STATUS_GEN)
+
+    qdb = query_db()
+    return {
+        "query_log": meta["query_log"],
+        "budget_report": meta["budget_report"],
+        "recent_queries": qdb.recent_legacy_rows(limit=80),
+        "storage": qdb.storage_status(),
+    }
 
 
 def invalidate_all_runtime_caches(*, include_expiry: bool = False) -> None:
@@ -2518,10 +2819,52 @@ def invalidate_all_runtime_caches(*, include_expiry: bool = False) -> None:
     invalidate_user_stats_cache()
     invalidate_snippets_cache()
     invalidate_logs_status_cache()
+    invalidate_html_cache()
+    if _QUERY_DB_INST is not None:
+        try:
+            _QUERY_DB_INST.invalidate_users_cache()
+        except Exception:
+            pass
     if include_expiry:
         invalidate_expiry_cache()
         invalidate_cert_info_cache()
     _schedule_cache_warmup(delay=0.1)
+
+
+def _expiry_fetch(cache_key: tuple[str, str, int]) -> dict[str, str]:
+    now = time.time()
+    out = {"registered": "", "reg_status": "pending", "cert": ""}
+    try:
+        code, text = bridge_data("expiry", timeout=15)
+        if code != 0:
+            with _EXPIRY_LOCK:
+                _EXPIRY_CACHE.update({
+                    "at": now - EXPIRY_TTL + 300,
+                    "key": cache_key,
+                    "value": dict(out),
+                    "refreshing": False,
+                })
+            return out
+        for line in text.splitlines():
+            if "\t" not in line:
+                continue
+            key, _, value = line.partition("\t")
+            value = value.strip()
+            if key == "cert":
+                out["cert"] = value
+            elif key == "registered":
+                parts = value.split()
+                out["reg_status"] = parts[0] if parts else "pending"
+                out["registered"] = parts[1] if len(parts) > 1 else ""
+        ttl_at = now if out["reg_status"] != "pending" else now - EXPIRY_TTL + 60
+        with _EXPIRY_LOCK:
+            _EXPIRY_CACHE.update({"at": ttl_at, "key": cache_key, "value": dict(out), "refreshing": False})
+        return out
+    except Exception:
+        with _EXPIRY_LOCK:
+            _EXPIRY_CACHE["refreshing"] = False
+            cached = _EXPIRY_CACHE.get("value")
+            return dict(cached) if cached is not None else out
 
 
 def expiry_dates() -> dict[str, str]:
@@ -2538,32 +2881,14 @@ def expiry_dates() -> dict[str, str]:
     cache_key = _expiry_cache_key()
     with _EXPIRY_LOCK:
         cached = _EXPIRY_CACHE.get("value")
-        if (
-            cached is not None
-            and _EXPIRY_CACHE.get("key") == cache_key
-            and (now - _EXPIRY_CACHE["at"]) < EXPIRY_TTL
-        ):
+        if cached is not None and _EXPIRY_CACHE.get("key") == cache_key:
+            if (now - float(_EXPIRY_CACHE["at"])) < EXPIRY_TTL:
+                return dict(cached)
+            if not _EXPIRY_CACHE.get("refreshing"):
+                _EXPIRY_CACHE["refreshing"] = True
+                _BG_POOL.submit(_expiry_fetch, cache_key)
             return dict(cached)
-
-        out = {"registered": "", "reg_status": "pending", "cert": ""}
-        code, text = bridge_data("expiry", timeout=15)
-        if code != 0:
-            _EXPIRY_CACHE.update({"at": now - EXPIRY_TTL + 300, "key": cache_key, "value": dict(out)})
-            return out
-        for line in text.splitlines():
-            if "\t" not in line:
-                continue
-            key, _, value = line.partition("\t")
-            value = value.strip()
-            if key == "cert":
-                out["cert"] = value
-            elif key == "registered":
-                parts = value.split()
-                out["reg_status"] = parts[0] if parts else "pending"
-                out["registered"] = parts[1] if len(parts) > 1 else ""
-        ttl_at = now if out["reg_status"] != "pending" else now - EXPIRY_TTL + 60
-        _EXPIRY_CACHE.update({"at": ttl_at, "key": cache_key, "value": dict(out)})
-        return out
+    return _expiry_fetch(cache_key)
 
 
 def parse_flag(value: Any) -> bool | None:
@@ -2697,21 +3022,22 @@ def panel_lang() -> str:
 
 
 def panel_dict() -> tuple[str, dict[str, str]]:
-    """(код языка, словарь). Кэш по коду языка на TTL: параллельные RU и EN
-    вкладки не перезаписывают друг друга, а смена языка доезжает без рестарта."""
+    """(код языка, словарь). Кэш по (коду языка, stat_sig файла): параллельные RU и EN
+    вкладки не перезаписывают друг друга, а обновление файла словаря подхватывается мгновенно."""
     code = panel_lang()
-    now = time.time()
+    lang_file = LANG_DIR / f"{code}.json"
+    sig = _stat_sig(lang_file)
     with _LANG_LOCK:
         hit = _LANG_CACHE.get(code)
-        if hit and hit[1] and (now - hit[0]) < LANG_TTL:
+        if hit and hit[0] == sig and hit[1]:
             return code, hit[1]
     data: dict[str, str] = {}
     try:
-        data = json.loads((LANG_DIR / f"{code}.json").read_text(encoding="utf-8"))
+        data = json.loads(lang_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
     with _LANG_LOCK:
-        _LANG_CACHE[code] = (now, data)
+        _LANG_CACHE[code] = (sig, data)
     return code, data
 
 
@@ -2923,43 +3249,79 @@ _ZERO_USER_STATS: dict[str, Any] = {
 }
 
 _IPMAP_LOCK = threading.Lock()
-_IPMAP_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+_IPMAP_CACHE: dict[str, Any] = {"at": 0.0, "data": None, "refreshing": False, "env_sig": None}
+IPMAP_STALE_TTL = 60.0
+
+
+def _ipmap_env_sig() -> tuple[str, str, str]:
+    return (
+        os.getenv("GODNS_IPMAP_SS_OUT", ""),
+        os.getenv("GODNS_IPMAP_ADDR_OUT", ""),
+        os.getenv("GODNS_IPMAP_FIXTURE", ""),
+    )
 
 
 def invalidate_ipmap_cache() -> None:
     with _IPMAP_LOCK:
-        _IPMAP_CACHE["at"] = 0.0
-        _IPMAP_CACHE["data"] = None
+        _IPMAP_CACHE.update({"at": 0.0, "data": None, "refreshing": False, "env_sig": None})
 
 
-def ip_map_cached(ttl: float = 15.0, force: bool = False) -> dict[str, Any]:
-    now = time.time()
-    with _IPMAP_LOCK:
-        if not force and _IPMAP_CACHE["data"] is not None and (now - _IPMAP_CACHE["at"]) < ttl:
-            return dict(_IPMAP_CACHE["data"])
-    ipmap_py = PROGRAM_DIR / "lib" / "ipmap.py"
+def _ip_map_fetch(env_sig: tuple[str, str, str]) -> dict[str, Any]:
     fallback = {
         "components": [],
         "ips": [],
         "all_interfaces": {"verdict_443": "free", "ports": {}, "recommended_doh_port": 443},
     }
-    if not ipmap_py.is_file():
-        return fallback
-    env = bridge_env()
-    env["GODNS_WEB_PID"] = str(os.getpid())
-    code, out, _err = run([sys.executable or "python3", str(ipmap_py), "json"], timeout=10, env=env)
-    if code != 0 or not out.strip():
-        return fallback
     try:
+        ipmap_py = PROGRAM_DIR / "lib" / "ipmap.py"
+        if not ipmap_py.is_file():
+            with _IPMAP_LOCK:
+                _IPMAP_CACHE["refreshing"] = False
+            return fallback
+        env = bridge_env()
+        env["GODNS_WEB_PID"] = str(os.getpid())
+        code, out, _err = run([sys.executable or "python3", str(ipmap_py), "json"], timeout=10, env=env)
+        if code != 0 or not out.strip():
+            with _IPMAP_LOCK:
+                _IPMAP_CACHE["refreshing"] = False
+                cached = _IPMAP_CACHE.get("data")
+                return dict(cached) if (cached is not None and _IPMAP_CACHE.get("env_sig") == env_sig) else fallback
         parsed = json.loads(out)
         if not isinstance(parsed, dict):
+            with _IPMAP_LOCK:
+                _IPMAP_CACHE["refreshing"] = False
             return fallback
+        with _IPMAP_LOCK:
+            _IPMAP_CACHE.update({
+                "data": parsed,
+                "at": time.time(),
+                "refreshing": False,
+                "env_sig": env_sig,
+            })
+        return dict(parsed)
     except Exception:
-        return fallback
-    with _IPMAP_LOCK:
-        _IPMAP_CACHE["data"] = parsed
-        _IPMAP_CACHE["at"] = now
-    return dict(parsed)
+        with _IPMAP_LOCK:
+            _IPMAP_CACHE["refreshing"] = False
+            cached = _IPMAP_CACHE.get("data")
+            return dict(cached) if (cached is not None and _IPMAP_CACHE.get("env_sig") == env_sig) else fallback
+
+
+def ip_map_cached(ttl: float = 10.0, force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    env_sig = _ipmap_env_sig()
+    if not force:
+        with _IPMAP_LOCK:
+            data = _IPMAP_CACHE.get("data")
+            if data is not None and _IPMAP_CACHE.get("env_sig") == env_sig:
+                age = now - float(_IPMAP_CACHE.get("at") or 0.0)
+                if age < ttl:
+                    return dict(data)
+                if age < max(ttl, IPMAP_STALE_TTL):
+                    if not _IPMAP_CACHE.get("refreshing"):
+                        _IPMAP_CACHE["refreshing"] = True
+                        _BG_POOL.submit(_ip_map_fetch, env_sig)
+                    return dict(data)
+    return _ip_map_fetch(env_sig)
 
 
 def _norm_user_stats(raw: Any) -> dict[str, Any]:
@@ -2991,13 +3353,8 @@ def user_stats_map() -> dict[str, dict[str, Any]]:
         cache_key = (str(USER_STATS_FILE), st.st_mtime_ns, st.st_size, now_override)
     except OSError:
         return {}
-    now = time.time()
     with _USTATS_LOCK:
-        if (
-            _USTATS_CACHE["key"] == cache_key
-            and _USTATS_CACHE["data"] is not None
-            and (now - _USTATS_CACHE["at"]) < USTATS_CACHE_TTL
-        ):
+        if _USTATS_CACHE["key"] == cache_key and _USTATS_CACHE["data"] is not None:
             return dict(_USTATS_CACHE["data"])
     cmd = [sys.executable or "python3", str(stats_py), "user-report", str(USER_STATS_FILE), "--json"]
     if now_override.isdigit():
@@ -3012,7 +3369,7 @@ def user_stats_map() -> dict[str, dict[str, Any]]:
     except Exception:
         return {}
     with _USTATS_LOCK:
-        _USTATS_CACHE.update({"key": cache_key, "at": now, "data": parsed})
+        _USTATS_CACHE.update({"key": cache_key, "at": time.time(), "data": parsed})
     return dict(parsed)
 
 
@@ -3256,6 +3613,39 @@ def _ip_cert_info() -> dict[str, Any]:
     return info
 
 
+def _overview_caches_warm(dom: str) -> bool:
+    now = time.time()
+    env_sig = _ipmap_env_sig()
+    with _IPMAP_LOCK:
+        if _IPMAP_CACHE.get("data") is None or _IPMAP_CACHE.get("env_sig") != env_sig:
+            return False
+        if (now - float(_IPMAP_CACHE.get("at") or 0.0)) >= IPMAP_STALE_TTL:
+            return False
+    with _SVC_LOCK:
+        if not _SVC_CACHE.get("state") or (now - float(_SVC_CACHE.get("at") or 0.0)) >= SVC_STALE_TTL:
+            return False
+    d_stamp = _drift_stamp()
+    with _DRIFT_LOCK:
+        if _DRIFT is None or _DRIFT[0] != d_stamp:
+            return False
+    if dom:
+        ekey = _expiry_cache_key()
+        with _EXPIRY_LOCK:
+            if _EXPIRY_CACHE.get("value") is None or _EXPIRY_CACHE.get("key") != ekey:
+                return False
+    if STATS_FILE.is_file():
+        st_sig = _stat_sig(STATS_FILE)
+        if st_sig is None:
+            return False
+        skey = (str(STATS_FILE), st_sig[0], st_sig[1], os.getenv("GODNS_STATS_NOW", ""))
+        lang = panel_lang()
+        with _STATS_LOCK:
+            slot = _STATS_BY_LANG.get(lang)
+            if not slot or slot.get("key") != skey or slot.get("data") is None:
+                return False
+    return True
+
+
 def overview_payload() -> dict[str, Any]:
     dom = cfg("domain")
     cert, _key = cert_paths()
@@ -3265,23 +3655,34 @@ def overview_payload() -> dict[str, Any]:
     dot_on = cfg("dot_enabled", "no") == "yes"
     req_lang = panel_lang()
 
-    def _with_lang(fn, *args, **kwargs):
-        _set_request_lang(req_lang)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _clear_request_lang()
+    if _overview_caches_warm(dom):
+        # Zero-subprocess, zero-thread-switch hot path (<0.5ms)
+        _exp = expiry_dates() if dom else {"registered": "", "reg_status": "pending", "cert": ""}
+        imap = ip_map_cached(ttl=10.0)
+        svc = service_state()
+        c_days = cert_days_left(cert) if dom else None
+        ups = upstream_names()
+        drifted = drift()
+        st_data = stats_payload()
+        u_sum = _users_summary_fast()
+        f_sum = _filters_summary_fast()
+    else:
+        def _with_lang(fn, *args, **kwargs):
+            _set_request_lang(req_lang)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                _clear_request_lang()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        f_exp = pool.submit(_with_lang, expiry_dates) if dom else None
-        f_imap = pool.submit(_with_lang, ip_map_cached, 15.0)
-        f_svc = pool.submit(_with_lang, service_state)
-        f_days = pool.submit(_with_lang, cert_days_left, cert) if dom else None
-        f_ups = pool.submit(_with_lang, upstream_names)
-        f_drift = pool.submit(_with_lang, drift)
-        f_stats = pool.submit(_with_lang, stats_payload)
-        f_usum = pool.submit(_with_lang, _users_summary_fast)
-        f_fsum = pool.submit(_with_lang, _filters_summary_fast)
+        f_exp = _BG_POOL.submit(_with_lang, expiry_dates) if dom else None
+        f_imap = _BG_POOL.submit(_with_lang, ip_map_cached, 10.0)
+        f_svc = _BG_POOL.submit(_with_lang, service_state)
+        f_days = _BG_POOL.submit(_with_lang, cert_days_left, cert) if dom else None
+        f_ups = _BG_POOL.submit(_with_lang, upstream_names)
+        f_drift = _BG_POOL.submit(_with_lang, drift)
+        f_stats = _BG_POOL.submit(_with_lang, stats_payload)
+        f_usum = _BG_POOL.submit(_with_lang, _users_summary_fast)
+        f_fsum = _BG_POOL.submit(_with_lang, _filters_summary_fast)
 
         _exp = f_exp.result() if f_exp else {"registered": "", "reg_status": "pending", "cert": ""}
         imap = f_imap.result()
@@ -3498,17 +3899,16 @@ def _base_snippets_cached() -> dict[str, str]:
         if cached is not None:
             return dict(cached)
     out: dict[str, str] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        futs = {
-            kind: pool.submit(bridge, "snip_" + kind, timeout=30, env={"GODNS_LANG": lang})
-            for kind in ("browsers", "os", "routers")
-        }
-        for kind, fut in futs.items():
-            try:
-                _rc, txt = fut.result()
-                out[kind] = txt
-            except Exception:
-                out[kind] = ""
+    futs = {
+        kind: _BG_POOL.submit(bridge, "snip_" + kind, timeout=30, env={"GODNS_LANG": lang})
+        for kind in ("browsers", "os", "routers")
+    }
+    for kind, fut in futs.items():
+        try:
+            _rc, txt = fut.result()
+            out[kind] = txt
+        except Exception:
+            out[kind] = ""
     with _SNIPPETS_LOCK:
         if len(_SNIPPETS_CACHE) > 8:
             _SNIPPETS_CACHE.clear()
@@ -3820,10 +4220,7 @@ def _filters_status_direct() -> tuple[dict[str, Any], str] | None:
 
     t_unit = Path("/etc/systemd/system/godns-filters-update.timer")
     t_inst = t_unit.is_file()
-    t_act = False
-    if t_inst:
-        show = _systemctl_show("godns-filters-update.timer", ["ActiveState"])
-        t_act = show.get("ActiveState") == "active"
+    t_act = _unit_active_cached("godns-filters-update.timer") if t_inst else False
 
     doc = {
         "enabled": cfg("filters_enabled", "no") == "yes",
@@ -3904,7 +4301,7 @@ def network_payload() -> dict[str, Any]:
     raw_b = cfg("bind_ip", "")
     cmode = cfg("cert_mode", "domain" if dom else "").strip().lower()
     chost = cfg("cert_host", "").strip()
-    imap = ip_map_cached(ttl=5.0, force=True)
+    imap = ip_map_cached(ttl=10.0)
     return {
         "bind_ip": _norm_bind_ip4(raw_b),
         "bind_ip6": _norm_bind_ip6(cfg("bind_ip6", ""), raw_b),
@@ -4255,15 +4652,24 @@ def _safe_json_for_script(obj: Any) -> str:
 
 def _static_manifest() -> tuple[str, str, dict[str, str]]:
     """Return (styles_css_ver, app_js_ver, js_import_map) for immutable ?v= static URLs."""
-    css_ver = ""
-    app_ver = ""
-    imports: dict[str, str] = {}
     try:
         base = STATIC_DIR.resolve()
     except OSError:
         return "", "", {}
     if not base.is_dir():
         return "", "", {}
+    now_m = time.monotonic()
+    dir_sig = (str(base), _stat_sig(base), _stat_sig(base / "pages"), _stat_sig(base / "sections"))
+    with _STATIC_CACHE_LOCK:
+        if (
+            _MANIFEST_CACHE.get("sig") == dir_sig
+            and (now_m - float(_MANIFEST_CACHE.get("at") or 0.0)) < 2.0
+        ):
+            c_css, c_app, c_imp = _MANIFEST_CACHE["val"]
+            return c_css, c_app, dict(c_imp)
+    css_ver = ""
+    app_ver = ""
+    imports: dict[str, str] = {}
     css_p = base / "styles.css"
     if css_p.is_file():
         e = _static_entry(css_p)
@@ -4286,6 +4692,8 @@ def _static_manifest() -> tuple[str, str, dict[str, str]]:
         imports[rel] = f"{rel}?v={e['ver']}"
         if rel == "./app.js":
             app_ver = e["ver"]
+    with _STATIC_CACHE_LOCK:
+        _MANIFEST_CACHE.update({"sig": dir_sig, "at": now_m, "val": (css_ver, app_ver, dict(imports))})
     return css_ver, app_ver, imports
 
 
@@ -4340,8 +4748,13 @@ def inject_lang(body: bytes) -> bytes:
 
 _STATIC_CACHE_LOCK = threading.Lock()
 _STATIC_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
-STATIC_CACHE_MAX = 64
+_INDEX_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
+_LOGIN_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
+_MANIFEST_CACHE: dict[str, Any] = {"sig": None, "val": ("", "", {})}
+STATIC_CACHE_MAX = 128
 MAX_KEEPALIVE_REQUESTS = 100
+REQUEST_TIMEOUT = 30.0
+KEEPALIVE_IDLE_TIMEOUT = 4.0
 _GZIP_MIMES = (
     "text/",
     "application/json",
@@ -4349,12 +4762,40 @@ _GZIP_MIMES = (
 )
 
 
+def invalidate_html_cache() -> None:
+    with _STATIC_CACHE_LOCK:
+        _INDEX_CACHE.clear()
+        _LOGIN_CACHE.clear()
+        _MANIFEST_CACHE.update({"sig": None, "at": 0.0, "val": ("", "", {})})
+    with _LANG_LOCK:
+        _LANG_CACHE.clear()
+
+
+def _static_mime(target: Path) -> str:
+    suf = target.suffix.lower()
+    if suf == ".js":
+        return "text/javascript; charset=utf-8"
+    if suf == ".css":
+        return "text/css; charset=utf-8"
+    if suf == ".svg":
+        return "image/svg+xml"
+    if suf == ".json":
+        return "application/json; charset=utf-8"
+    if suf == ".html":
+        return "text/html; charset=utf-8"
+    return mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+
+
 def _static_entry(target: Path) -> dict[str, Any] | None:
     try:
         st = target.stat()
     except OSError:
         return None
-    key = (str(target), st.st_mtime_ns, st.st_size)
+    try:
+        rel_key = target.relative_to(STATIC_DIR.resolve()).as_posix()
+    except Exception:
+        rel_key = str(target)
+    key = (rel_key, st.st_mtime_ns, st.st_size)
     with _STATIC_CACHE_LOCK:
         hit = _STATIC_CACHE.get(key)
         if hit is not None:
@@ -4363,15 +4804,66 @@ def _static_entry(target: Path) -> dict[str, Any] | None:
         raw = target.read_bytes()
     except OSError:
         return None
+    mime = _static_mime(target)
     digest = hashlib.sha256(raw).hexdigest()
     etag = f'"{digest[:16]}"'
-    gz = gzip.compress(raw, compresslevel=6) if len(raw) >= 1024 else None
-    entry = {"raw": raw, "gz": gz, "etag": etag, "ver": digest[:12]}
+    compressible = any(mime.startswith(p) for p in _GZIP_MIMES)
+    gz = gzip.compress(raw, compresslevel=6) if (compressible and len(raw) >= 256) else None
+    entry = {"raw": raw, "gz": gz, "mime": mime, "etag": etag, "ver": digest[:12]}
     with _STATIC_CACHE_LOCK:
         if len(_STATIC_CACHE) >= STATIC_CACHE_MAX:
             _STATIC_CACHE.clear()
         _STATIC_CACHE[key] = entry
     return entry
+
+
+def _rendered_index_cached(target: Path) -> tuple[bytes, bytes | None] | None:
+    st_sig = _stat_sig(target)
+    if st_sig is None:
+        return None
+    lang_code = panel_lang()
+    lang_sig = _stat_sig(LANG_DIR / f"{lang_code}.json")
+    ap_sig = _stat_sig(APPEARANCE_FILE)
+    css_ver, app_ver, imports = _static_manifest()
+    man_sig = (css_ver, app_ver, len(imports), tuple(sorted(imports.items())))
+    cache_key = (str(target), st_sig, lang_code, lang_sig, ap_sig, man_sig)
+    with _STATIC_CACHE_LOCK:
+        hit = _INDEX_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+    try:
+        raw = inject_lang(target.read_bytes())
+    except OSError:
+        return None
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 256 else None
+    val = (raw, gz)
+    with _STATIC_CACHE_LOCK:
+        if len(_INDEX_CACHE) >= 16:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[cache_key] = val
+    return val
+
+
+def _rendered_login_cached() -> tuple[bytes, bytes | None]:
+    lang_code = panel_lang()
+    lang_sig = _stat_sig(LANG_DIR / f"{lang_code}.json")
+    ap_sig = _stat_sig(APPEARANCE_FILE)
+    pwd_on = password_configured()
+    bot_on = bool(_bot_token_from_env() and _bot_admin_ids())
+    cache_key = (lang_code, lang_sig, ap_sig, pwd_on, bot_on)
+    with _STATIC_CACHE_LOCK:
+        hit = _LOGIN_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+    _code, _dict = panel_dict()
+    raw = render_login_page(_code, _dict)
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 256 else None
+    val = (raw, gz)
+    with _STATIC_CACHE_LOCK:
+        if len(_LOGIN_CACHE) >= 16:
+            _LOGIN_CACHE.clear()
+        _LOGIN_CACHE[cache_key] = val
+    return val
 
 
 def _etag_matches(header_val: str, etag: str) -> bool:
@@ -4391,7 +4883,7 @@ def _etag_matches(header_val: str, etag: str) -> bool:
 
 class WebHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = 15
+    timeout = REQUEST_TIMEOUT
     server_version = "goDNSWeb"
     # Версию python в заголовке Server не печатаем: она называет
     # злоумышленнику ровно тот набор известных уязвимостей, который стоит
@@ -4403,16 +4895,47 @@ class WebHandler(BaseHTTPRequestHandler):
         if ACCESS_LOG:
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
 
+    def log_error(self, fmt: str, *args: Any) -> None:
+        # Idle HTTP/1.1 keep-alive expiry between reused requests is normal; close quietly.
+        if getattr(self, "_req_count", 0) > 1 and "Request timed out" in str(fmt):
+            return
+        super().log_error(fmt, *args)
+
+    def parse_request(self) -> bool:
+        # Request line arrived on a kept-alive socket: restore active request timeout.
+        try:
+            conn = getattr(self, "connection", None)
+            if conn is not None:
+                conn.settimeout(REQUEST_TIMEOUT)
+        except OSError:
+            pass
+        return super().parse_request()
+
     def handle_one_request(self) -> None:
         self._security_headers_sent = False
         self._head_only = False
+        self._conn_close_sent = False
         # Соединение keep-alive обслуживает НЕСКОЛЬКО запросов одним
         # обработчиком — флаг выдачи cookie обязан сбрасываться на каждом.
         self._grant_session = False
         self._req_count = getattr(self, "_req_count", 0) + 1
-        super().handle_one_request()
+        try:
+            conn = getattr(self, "connection", None)
+            if conn is not None:
+                conn.settimeout(KEEPALIVE_IDLE_TIMEOUT if self._req_count > 1 else REQUEST_TIMEOUT)
+        except OSError:
+            pass
+        try:
+            super().handle_one_request()
+        except (TimeoutError, socket.timeout, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLError, OSError):
+            self.close_connection = True
+            return
         if self._req_count >= MAX_KEEPALIVE_REQUESTS:
             self.close_connection = True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        self.close_connection = True
+        super().send_error(code, message, explain)
 
     def _should_send_hsts(self) -> bool:
         """HSTS Iron Rule (S2): emit ONLY on HTTPS with verified non-self-signed domain cert matching Host."""
@@ -4437,6 +4960,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
             if self._should_send_hsts():
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
+            if getattr(self, "_req_count", 0) >= MAX_KEEPALIVE_REQUESTS and not getattr(self, "_conn_close_sent", False):
+                self.close_connection = True
+                self._conn_close_sent = True
+                self.send_header("Connection", "close")
         super().end_headers()
 
     def _accepts_gzip(self) -> bool:
@@ -4456,8 +4983,9 @@ class WebHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Vary", "Accept-Encoding")
-        if status in (400, 401, 403, 413) and self.command in {"POST", "PUT", "PATCH", "DELETE"}:
+        if status >= 400:
             self.close_connection = True
+            self._conn_close_sent = True
             self.send_header("Connection", "close")
         if use_gz:
             self.send_header("Content-Encoding", "gzip")
@@ -4698,10 +5226,9 @@ class WebHandler(BaseHTTPRequestHandler):
         return False
 
     def send_login_page(self) -> None:
-        _code, _dict = panel_dict()
-        raw = render_login_page(_code, _dict)
-        use_gz = self._accepts_gzip() and len(raw) >= 1024
-        body = gzip.compress(raw, compresslevel=5) if use_gz else raw
+        raw, gz = _rendered_login_cached()
+        use_gz = self._accepts_gzip() and gz is not None
+        body = gz if use_gz else raw
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -4732,28 +5259,17 @@ class WebHandler(BaseHTTPRequestHandler):
         if not target.is_file():
             self.send_error_json(404, "not found")
             return
-        mime = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        if target.suffix == ".js":
-            mime = "text/javascript; charset=utf-8"
-        elif target.suffix == ".css":
-            mime = "text/css; charset=utf-8"
-        elif target.suffix == ".svg":
-            mime = "image/svg+xml"
-        elif target.suffix == ".json":
-            mime = "application/json; charset=utf-8"
-        elif target.suffix == ".html":
-            mime = "text/html; charset=utf-8"
 
         if target.name == "index.html":
-            try:
-                raw = inject_lang(target.read_bytes())
-            except OSError:
+            rendered = _rendered_index_cached(target)
+            if rendered is None:
                 self.send_error_json(404, "not found")
                 return
-            use_gz = self._accepts_gzip() and len(raw) >= 1024
-            body = gzip.compress(raw, compresslevel=5) if use_gz else raw
+            raw, gz = rendered
+            use_gz = self._accepts_gzip() and gz is not None
+            body = gz if use_gz else raw
             self.send_response(200)
-            self.send_header("Content-Type", mime)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Vary", "Accept-Encoding")
             if use_gz:
@@ -4770,6 +5286,7 @@ class WebHandler(BaseHTTPRequestHandler):
         if entry is None:
             self.send_error_json(404, "not found")
             return
+        mime = entry["mime"]
         etag = entry["etag"]
         q_ver = ""
         if query:
@@ -4784,11 +5301,11 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache_ctrl)
             self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
 
-        compressible = any(mime.startswith(p) for p in _GZIP_MIMES)
-        use_gz = compressible and self._accepts_gzip() and entry["gz"] is not None
+        use_gz = self._accepts_gzip() and entry["gz"] is not None
         body = entry["gz"] if use_gz else entry["raw"]
         self.send_response(200)
         self.send_header("Content-Type", mime)
@@ -4892,6 +5409,58 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/logs/status":
             self.send_ok(logs_status_payload())
+            return
+        if path == "/api/logs/stream":
+            self._handle_logs_stream(parsed)
+            return
+        if path == "/api/logs/queries":
+            q = urllib.parse.parse_qs(parsed.query)
+            raw_bid = (q.get("before_id") or ["0"])[0].strip()
+            raw_lim = (q.get("limit") or ["150"])[0].strip()
+            try:
+                before_id = int(raw_bid) if raw_bid else 0
+                limit = int(raw_lim) if raw_lim else 150
+            except ValueError:
+                self.send_error_json(400, "invalid pagination parameters")
+                return
+            if before_id < 0 or not (1 <= limit <= 500):
+                self.send_error_json(400, "before_id must be >= 0 and limit in 1..500")
+                return
+            self.send_ok(
+                query_db().query_logs(
+                    user=(q.get("user") or [""])[0],
+                    ip=(q.get("ip") or [""])[0],
+                    q=(q.get("q") or [""])[0],
+                    outcome=(q.get("outcome") or [""])[0],
+                    qtype=(q.get("qtype") or [""])[0],
+                    window=(q.get("window") or ["live"])[0],
+                    before_id=before_id,
+                    limit=limit,
+                )
+            )
+            return
+        if path == "/api/logs/top":
+            q = urllib.parse.parse_qs(parsed.query)
+            raw_lim = (q.get("limit") or ["50"])[0].strip()
+            try:
+                limit = int(raw_lim) if raw_lim else 50
+            except ValueError:
+                self.send_error_json(400, "invalid limit")
+                return
+            if not (1 <= limit <= 200):
+                self.send_error_json(400, "limit must be in 1..200")
+                return
+            self.send_ok(
+                query_db().top_domains(
+                    user=(q.get("user") or [""])[0],
+                    window=(q.get("window") or ["24h"])[0],
+                    outcome=(q.get("outcome") or [""])[0],
+                    limit=limit,
+                )
+            )
+            return
+        if path == "/api/logs/storage":
+            self.send_ok(query_db().storage_status())
             return
         if path == "/api/overview":
             self.send_ok(overview_payload())
@@ -5145,6 +5714,7 @@ class WebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/cert/rehook":
             code, text = bridge("cert_rehook", timeout=60)
+            invalidate_service_cache()
             self._action_result(code, text)
         elif path == "/api/cert/reload":
             code, text = bridge("reload_certs", timeout=60)
@@ -5380,6 +5950,7 @@ class WebHandler(BaseHTTPRequestHandler):
             finally:
                 # После ЛЮБОГО исхода: даже отказ мог случиться после записи.
                 _catalog_invalidate()
+                invalidate_all_runtime_caches()
             kv, out = _kv_lines(text)
             if code != 0:
                 self._action_result(code, out)
@@ -5400,6 +5971,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 code, text = bridge("custom_remove", cid, timeout=240)
             finally:
                 _catalog_invalidate()
+                invalidate_all_runtime_caches()
             if code == 0:
                 # Замер удалённой записи забываем; при отказе (единственный
                 # в наборе) запись остаётся, и её задержка — тоже.
@@ -5493,6 +6065,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, "freq: daily|weekly|monthly|off")
                 return
             code, text = bridge("backup_schedule_set", freq, timeout=60)
+            invalidate_config_cache()
             self._action_result(code, text)
         elif path == "/api/appearance":
             saved = appearance_write(body)
@@ -5589,6 +6162,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 env={"GODNS_USER_TOKEN": tok},
             )
             invalidate_config_cache()
+            invalidate_drift_cache()
+            invalidate_snippets_cache()
+            _invalidate_querydb_users()
             kv, out = _kv_lines(text)
             if code != 0:
                 self._action_result(code, out or text)
@@ -5615,6 +6191,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             code, text = bridge("user_update", uid, name, fmode, note, timeout=120)
             invalidate_config_cache()
+            invalidate_drift_cache()
+            invalidate_snippets_cache()
+            _invalidate_querydb_users()
             if code != 0:
                 self._action_result(code, text)
                 return
@@ -5630,6 +6209,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             code, text = bridge("user_toggle", uid, "yes" if enabled else "no", timeout=120)
             invalidate_config_cache()
+            invalidate_drift_cache()
+            invalidate_snippets_cache()
+            _invalidate_querydb_users()
             if code != 0:
                 self._action_result(code, text)
                 return
@@ -5648,6 +6230,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             code, text = bridge("user_rotate", uid, timeout=120, env={"GODNS_USER_TOKEN": tok})
             invalidate_config_cache()
+            invalidate_drift_cache()
+            invalidate_snippets_cache()
+            _invalidate_querydb_users()
             if code != 0:
                 self._action_result(code, text)
                 return
@@ -5665,6 +6250,9 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
             code, text = bridge("user_remove", uid, timeout=120)
             invalidate_config_cache()
+            invalidate_drift_cache()
+            invalidate_snippets_cache()
+            _invalidate_querydb_users()
             self._action_result(code, text)
         elif path == "/api/filters/settings":
             en_arg = ""
@@ -5938,6 +6526,46 @@ class WebHandler(BaseHTTPRequestHandler):
             code, text = bridge("logs_sweep", timeout=120)
             invalidate_logs_status_cache()
             self._action_result(code, text)
+        elif path == "/api/logs/storage":
+            has_mb = "max_mb" in body and body["max_mb"] is not None
+            has_live = "live_enabled" in body and body["live_enabled"] is not None
+            if not has_mb and not has_live:
+                self.send_error_json(400, "max_mb or live_enabled is required")
+                return
+            updates: dict[str, Any] = {}
+            new_mb: int | None = None
+            new_live: bool | None = None
+            if has_mb:
+                raw_mb = body["max_mb"]
+                if isinstance(raw_mb, bool):
+                    self.send_error_json(400, "max_mb must be 0 or 64..102400")
+                    return
+                try:
+                    new_mb = int(str(raw_mb).strip()) if isinstance(raw_mb, str) else int(raw_mb)
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "max_mb must be 0 or 64..102400")
+                    return
+                if not (new_mb == 0 or (64 <= new_mb <= 102400)):
+                    self.send_error_json(400, "max_mb must be 0 or 64..102400")
+                    return
+                updates["querylog_max_mb"] = str(new_mb)
+            if has_live:
+                parsed_live = parse_flag(body["live_enabled"])
+                if parsed_live is None:
+                    self.send_error_json(400, wt("web_flag_bad"))
+                    return
+                new_live = parsed_live
+                updates["querylog_live"] = "yes" if parsed_live else "no"
+            _config_set_many(updates)
+            qdb = query_db()
+            qdb.set_config(max_mb=new_mb, live_enabled=new_live)
+            invalidate_logs_status_cache()
+            self.send_ok(qdb.storage_status())
+        elif path == "/api/logs/clear":
+            qdb = query_db()
+            qdb.clear()
+            invalidate_logs_status_cache()
+            self.send_ok(qdb.storage_status())
         elif path == "/api/github":
             clear_flag = bool(body.get("clear", False))
             raw_tok = body.get("token")
@@ -5992,6 +6620,209 @@ class WebHandler(BaseHTTPRequestHandler):
         else:
             self.send_error_json(404, "not found")
 
+    def _sse_peer_closed(self) -> bool:
+        """Non-blocking peer disconnect probe using poll() (no FD_SETSIZE=1024 limit)."""
+        conn = getattr(self, "connection", None)
+        if conn is None:
+            return True
+        try:
+            if hasattr(select, "poll"):
+                p = select.poll()
+                p.register(conn.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL)
+                events = p.poll(0)
+                if not events:
+                    return False
+                if events[0][1] & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                    return True
+            else:
+                rlist, _, _ = select.select([conn], [], [], 0.0)
+                if not rlist:
+                    return False
+            if isinstance(conn, ssl.SSLSocket):
+                prev_t = conn.gettimeout()
+                try:
+                    conn.settimeout(0.0)
+                    return conn.recv(1) == b""
+                except (ssl.SSLWantReadError, BlockingIOError):
+                    return False
+                except (ssl.SSLError, OSError):
+                    return True
+                finally:
+                    try:
+                        conn.settimeout(prev_t)
+                    except OSError:
+                        pass
+            return conn.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def _sse_write(self, chunk: bytes) -> bool:
+        try:
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout, ssl.SSLError, OSError):
+            return False
+
+    def _sse_frame(self, event: str, payload: dict[str, Any], event_id: int | None = None) -> bytes:
+        lines = [f"event: {event}"]
+        if event_id is not None:
+            lines.append(f"id: {int(event_id)}")
+        lines.append("data: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+    def _handle_logs_stream(self, parsed: urllib.parse.ParseResult) -> None:
+        """iwtsy.com-style SSE live DNS query feed (capped at 16 concurrent clients)."""
+        if getattr(self, "_head_only", False):
+            self.close_connection = True
+            self._conn_close_sent = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+
+        if not _SSE_SEM.acquire(blocking=False):
+            self.send_error_json(503, "too many live stream clients")
+            return
+
+        qdb = query_db()
+        slot = None
+        try:
+            q = urllib.parse.parse_qs(parsed.query)
+            raw_since = (q.get("since_seq") or [""])[0].strip()
+            if not raw_since:
+                raw_since = (self.headers.get("Last-Event-ID") or "").strip()
+            since_seq = 0
+            if raw_since:
+                try:
+                    since_seq = max(0, int(raw_since))
+                except ValueError:
+                    since_seq = 0
+
+            slot, cur_seq, resync, missed = qdb.bus.subscribe(since_seq)
+
+            self.close_connection = True
+            self._conn_close_sent = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            try:
+                conn = getattr(self, "connection", None)
+                if conn is not None:
+                    conn.settimeout(10.0)
+            except OSError:
+                pass
+
+            hello_data = {
+                "seq": cur_seq,
+                "resync": bool(resync),
+                "stats": qdb.bus.stats(),
+                "live_enabled": bool(getattr(qdb, "_live_enabled", True)),
+            }
+            if not self._sse_write(self._sse_frame("hello", hello_data, cur_seq)):
+                return
+
+            if missed:
+                for off in range(0, len(missed), SSE_BATCH_MAX):
+                    chunk = missed[off : off + SSE_BATCH_MAX]
+                    max_id = int(chunk[-1]["id"])
+                    frame = self._sse_frame(
+                        "queries",
+                        {"seq": max_id, "items": chunk, "stats": qdb.bus.stats()},
+                        max_id,
+                    )
+                    if not self._sse_write(frame):
+                        return
+
+            last_tx = time.monotonic()
+            while not slot.closed:
+                try:
+                    first = slot.queue.get(timeout=SSE_POLL_INTERVAL)
+                except queue.Empty:
+                    if slot.closed or self._sse_peer_closed():
+                        break
+                    now_m = time.monotonic()
+                    if (now_m - last_tx) >= SSE_PING_INTERVAL:
+                        if not self._sse_write(b": ping\n\n"):
+                            break
+                        last_tx = now_m
+                    continue
+
+                if first is None:
+                    break
+
+                batch = [first]
+                got_eof = False
+                t_first = time.monotonic()
+
+                # Immediate drain of already-queued burst items
+                while len(batch) < SSE_BATCH_MAX:
+                    try:
+                        nxt = slot.queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if nxt is None:
+                        got_eof = True
+                        break
+                    batch.append(nxt)
+
+                # Adaptive micro-batching: <10 ms flush when quiet, up to 80 ms / 50 items under burst
+                if not got_eof and len(batch) < SSE_BATCH_MAX:
+                    if len(batch) == 1:
+                        try:
+                            second = slot.queue.get(timeout=SSE_COALESCE_QUIET_S)
+                            if second is None:
+                                got_eof = True
+                            else:
+                                batch.append(second)
+                        except queue.Empty:
+                            pass
+                    if not got_eof and len(batch) >= 2:
+                        deadline = t_first + SSE_COALESCE_BURST_S
+                        while len(batch) < SSE_BATCH_MAX:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                break
+                            try:
+                                nxt = slot.queue.get(timeout=rem)
+                            except queue.Empty:
+                                break
+                            if nxt is None:
+                                got_eof = True
+                                break
+                            batch.append(nxt)
+
+                if slot.needs_resync:
+                    slot.needs_resync = False
+                    rseq = qdb.bus.seq
+                    if not self._sse_write(
+                        self._sse_frame("resync", {"seq": rseq, "resync": True, "stats": qdb.bus.stats()}, rseq)
+                    ):
+                        break
+
+                max_id = int(batch[-1]["id"])
+                frame = self._sse_frame(
+                    "queries",
+                    {"seq": max_id, "items": batch, "stats": qdb.bus.stats()},
+                    max_id,
+                )
+                if not self._sse_write(frame):
+                    break
+                last_tx = time.monotonic()
+                if got_eof:
+                    break
+        finally:
+            if slot is not None:
+                qdb.bus.unsubscribe(slot)
+            _SSE_SEM.release()
+
     def _action_result(self, code: int, text: str) -> None:
         if code == 0:
             self.send_ok({"output": text})
@@ -6018,6 +6849,7 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         _set_request_lang(self.headers.get("X-GoDNS-Lang"))
+        _mark_panel_activity(panel_lang())
         try:
             if not self.is_local_listener() and not public_panel_enabled():
                 self.send_error_json(404, "not found")
@@ -6076,7 +6908,7 @@ class WebHandler(BaseHTTPRequestHandler):
 # ═══════════════════════════════════════════════════════════════════════
 # Слушатели.
 #   • request_queue_size = 128 + TCP_NODELAY (never default backlog 5)
-#   • BoundedSemaphore(64) caps concurrent worker threads against floods
+#   • BoundedSemaphore(128) caps concurrent worker threads against floods
 #   • PublicTLSServer accepts raw sockets immediately and runs TLS
 #     do_handshake() INSIDE the worker thread (10s timeout), so a slow
 #     TCP client or scanner can NEVER block the main accept() loop.
@@ -6085,7 +6917,7 @@ class _BoundedThreadedServer(ThreadingHTTPServer):
     request_queue_size = 128
     daemon_threads = True
     allow_reuse_address = True
-    max_workers = 64
+    max_workers = 128
 
     def __init__(self, addr, handler):
         self._conn_sem = threading.BoundedSemaphore(self.max_workers)
@@ -6814,7 +7646,7 @@ class PublicTLSServer(_BoundedThreadedServer):
         try:
             request.settimeout(10.0)
             request.do_handshake()
-            request.settimeout(20.0)
+            request.settimeout(REQUEST_TIMEOUT)
             return True
         except (ssl.SSLError, OSError, TimeoutError):
             # Scanner or raw HTTP on TLS port: drop silently without blocking accept().
@@ -6862,6 +7694,23 @@ def _has_any_public_tls_cert() -> bool:
     return bool(ip_c and ip_k)
 
 
+def _setup_session_active() -> bool:
+    """Return True when a Quick-Setup session in setup.json is active and unexpired."""
+    try:
+        sa = _setup_api()
+        return bool(sa.state_active(sa.load_state(_SELF_MOD)))
+    except Exception:
+        return False
+
+
+def _setup_mtime_ns() -> tuple[int, int] | None:
+    try:
+        st = _setup_api().state_path(_SELF_MOD).stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _desired_public_specs() -> tuple[tuple[str, int] | None, tuple[str, int] | None]:
     raw_port = os.getenv("GODNS_WEB_PORT", "") or cfg("webui_port", "0") or "0"
     public_port = int(raw_port) if str(raw_port).strip().isdigit() else 0
@@ -6878,6 +7727,12 @@ def _desired_public_specs() -> tuple[tuple[str, int] | None, tuple[str, int] | N
     raw_wb = cfg("webui_bind_ip", "").strip().strip("[]")
     if raw_wb.lower() in {"none", "off"}:
         return None, None
+
+    # Keep :9445 reachable on 0.0.0.0 (and :: if IPv6 is present) while Quick-Setup is active
+    # so deferred webui_bind_ip / secondary bind_ip selection never drops an active wizard tab.
+    if _setup_session_active():
+        v6_spec = ("::", public_port) if _host_has_global_ipv6() else None
+        return ("0.0.0.0", public_port), v6_spec
     if raw_wb.lower() in {"all", "*", "0.0.0.0", "::"}:
         v6_spec = ("::", public_port) if _host_has_global_ipv6() else None
         return ("0.0.0.0", public_port), v6_spec
@@ -7114,21 +7969,41 @@ def main() -> None:
 
     global _WARMUP_ENABLED
     _WARMUP_ENABLED = True
+    try:
+        query_db().start()
+    except Exception as exc:
+        print(f"[web] querydb collector start failed: {exc}", flush=True)
     _schedule_cache_warmup(delay=0.05)
+    start_bg_refresher()
 
     print(wt("web_started", cfg("godns_version", VERSION_FALLBACK), active_count),
           flush=True)
     last_cfg_stamp = _config_mtime_ns()
+    last_setup_stamp = _setup_mtime_ns()
     try:
         while True:
             time.sleep(2.0)
             cur_stamp = _config_mtime_ns()
-            if cur_stamp != last_cfg_stamp:
+            cur_setup_stamp = _setup_mtime_ns()
+            if cur_stamp != last_cfg_stamp or cur_setup_stamp != last_setup_stamp:
+                cfg_changed = cur_stamp != last_cfg_stamp
                 last_cfg_stamp = cur_stamp
-                invalidate_all_runtime_caches(include_expiry=True)
+                last_setup_stamp = cur_setup_stamp
+                if cfg_changed:
+                    invalidate_all_runtime_caches(include_expiry=True)
+                    if _QUERY_DB_INST is not None:
+                        try:
+                            _QUERY_DB_INST.set_config(
+                                max_mb=_configured_querylog_max_mb(),
+                                live_enabled=_configured_querylog_live(),
+                            )
+                        except Exception:
+                            pass
                 sync_public_listener()
     except KeyboardInterrupt:
         pass
+    finally:
+        stop_query_db()
 
 
 if __name__ == "__main__":

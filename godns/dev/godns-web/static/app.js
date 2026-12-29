@@ -24,7 +24,11 @@ const PAGE_LOADERS = {
 };
 const LOADED_PAGES = {};
 const PAGE_PROMISES = {};
+const PREWARM_PROMISES = {};
+const PREWARM_ORDER = ['overview', 'users', 'filters', 'upstreams', 'network', 'logs', 'settings'];
+const SWR_FRESH_MS = 4000;
 let prefetchScheduled = false;
+let prewarmStarted = false;
 
 function ensurePage(pageId) {
   if (LOADED_PAGES[pageId]) return Promise.resolve(LOADED_PAGES[pageId]);
@@ -43,6 +47,52 @@ function ensurePage(pageId) {
   return PAGE_PROMISES[pageId];
 }
 
+function stableSig(val) {
+  try {
+    return JSON.stringify(val);
+  } catch (err) {
+    return '';
+  }
+}
+
+function scheduleDataPrewarm() {
+  if (prewarmStarted) return;
+  prewarmStarted = true;
+  setTimeout(() => {
+    if (document.hidden) return;
+    const queue = PREWARM_ORDER.filter((id) => id !== appState.page && !appState.pageData[id]);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const id = queue[cursor];
+        cursor += 1;
+        if (document.hidden || appState.pageData[id] || PREWARM_PROMISES[id]) continue;
+        try {
+          const mod = await ensurePage(id);
+          if (!mod || appState.pageData[id] || typeof mod.load !== 'function') continue;
+          const req = mod.load(makeCtx(new URLSearchParams()), { manual: false, prewarm: true });
+          PREWARM_PROMISES[id] = req;
+          const data = await req;
+          delete PREWARM_PROMISES[id];
+          if (data && !appState.pageData[id]) {
+            appState.pageData[id] = data;
+            appState.pageDataAt[id] = Date.now();
+            appState.pageDataSig[id] = stableSig(data);
+            if (id === 'users' && Array.isArray(data.users)) {
+              appState.usersSnap = data.users;
+            }
+          }
+        } catch (err) {
+          delete PREWARM_PROMISES[id];
+          // Ignore background prewarm failures; live route open will fetch normally
+        }
+      }
+    };
+    worker();
+    worker();
+  }, 250);
+}
+
 function schedulePagePrefetch() {
   if (prefetchScheduled) return;
   prefetchScheduled = true;
@@ -54,13 +104,14 @@ function schedulePagePrefetch() {
             ensurePage(id).catch(() => {});
           }
         });
+        scheduleDataPrewarm();
       };
       if (typeof requestIdleCallback === 'function') {
-        requestIdleCallback(run, { timeout: 2500 });
+        requestIdleCallback(run, { timeout: 600 });
       } else {
         run();
       }
-    }, 1800);
+    }, 120);
   };
   if (document.readyState === 'complete') kick();
   else window.addEventListener('load', kick, { once: true });
@@ -90,6 +141,8 @@ const appState = {
   page: 'overview',
   params: new URLSearchParams(),
   pageData: {},
+  pageDataAt: {},
+  pageDataSig: {},
   overviewSnap: null,
   usersSnap: null,
   authMethods: null,
@@ -212,7 +265,7 @@ async function handleApplyDrift(btn) {
     await refreshOverviewSnap();
     await loadCurrentPage(true);
   } catch (err) {
-    toast(err.message, '', 'danger');
+    toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -305,7 +358,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.1';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.3';
 
   if (mode === 'icons') {
     side.append(
@@ -558,12 +611,15 @@ export function renderShell() {
   renderDriftAndStale();
 }
 
-function makeCtx() {
+function makeCtx(paramsOverride = null) {
   return {
     api,
     go: navigate,
-    params: appState.params,
+    params: paramsOverride || appState.params,
     overview: appState.overviewSnap,
+    get users() {
+      return appState.usersSnap;
+    },
     boot: {
       get via_tunnel() {
         return isTunnelSession();
@@ -635,7 +691,7 @@ function renderActivePage() {
     restoreInputFocus(host, focusSnap);
   } catch (err) {
     host.innerHTML = '';
-    host.append(U.al('danger', t('ui_render_failed', err.message), ''));
+    host.append(U.al('danger', t('ui_render_failed', (err && err.message) || t('ui_err_http', 500)), ''));
   }
 }
 
@@ -647,9 +703,10 @@ async function refreshOverviewSnap() {
   }
 }
 
-async function loadCurrentPage(manual = false) {
+async function loadCurrentPage(manual = false, opts = {}) {
   const pageId = appState.page;
   if (!PAGE_LOADERS[pageId]) return;
+  const silent = Boolean(opts && opts.silent);
   const mySeq = ++appState.loadSeq;
   const host = document.querySelector(`section[data-page="${pageId}"]`);
   const loader = document.getElementById('pageLoader');
@@ -660,9 +717,15 @@ async function loadCurrentPage(manual = false) {
   try {
     const mod = await ensurePage(pageId);
     if (!mod || mySeq !== appState.loadSeq || pageId !== appState.page) return;
-    const data = await mod.load(makeCtx(), { manual });
+    const hasParams = Boolean(appState.params && appState.params.toString());
+    const inflight = (!hasCached && !hasParams && PREWARM_PROMISES[pageId]) || null;
+    const data = inflight ? await inflight : await mod.load(makeCtx(), { manual });
     if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
+    const prevSig = appState.pageDataSig[pageId] || '';
+    const nextSig = stableSig(data);
     appState.pageData[pageId] = data;
+    appState.pageDataAt[pageId] = Date.now();
+    appState.pageDataSig[pageId] = nextSig;
     if (pageId === 'overview' && data && data.overview) {
       appState.overviewSnap = data.overview;
     } else if (pageId === 'overview' && data && data.service) {
@@ -673,18 +736,29 @@ async function loadCurrentPage(manual = false) {
     }
     appState.staleError = '';
     if (loader) loader.hidden = true;
-    renderShell();
-    renderActivePage();
+    const liveSelfManaged = !manual && typeof mod.isLiveManaged === 'function' && mod.isLiveManaged();
+    const shouldRender = manual || !hasRenderedDom || (!liveSelfManaged && (!silent || nextSig !== prevSig));
+    if (shouldRender) {
+      renderShell();
+      renderActivePage();
+    } else {
+      if (liveSelfManaged && typeof mod.onSilentData === 'function') {
+        try { mod.onSilentData(data, makeCtx()); } catch (err) { /* ignore */ }
+      }
+      if (pageId === 'overview') {
+        renderShell();
+      }
+    }
     schedulePagePrefetch();
   } catch (err) {
     if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
     if (loader) loader.hidden = true;
     if (hasCached) {
-      appState.staleError = err.message;
+      appState.staleError = (err && err.message) || t('ui_err_offline');
       renderDriftAndStale();
     } else if (host) {
       host.innerHTML = '';
-      host.append(U.al('danger', err.message, '', {
+      host.append(U.al('danger', (err && err.message) || t('ui_err_offline'), '', {
         card: true,
         btns: [U.btn(t('ui_btn_retry'), 'primary', () => loadCurrentPage(true), { icon: 'arrow-rotate-right' })],
       }));
@@ -711,7 +785,17 @@ function scheduleNextPoll() {
 
 function syncRouteFromHash() {
   const { id, params } = parseLocationHash();
-  const changed = id !== appState.page;
+  const prevPage = appState.page;
+  const prevParamsStr = appState.params ? appState.params.toString() : '';
+  const nextParamsStr = params.toString();
+  const changed = id !== prevPage;
+  const paramsChanged = nextParamsStr !== prevParamsStr;
+  if (changed) {
+    const prevMod = LOADED_PAGES[prevPage];
+    if (prevMod && typeof prevMod.unmount === 'function') {
+      try { prevMod.unmount(); } catch (err) { /* ignore unmount error */ }
+    }
+  }
   appState.page = id;
   appState.params = params;
   document.querySelectorAll('section[data-page]').forEach((sec) => {
@@ -724,7 +808,17 @@ function syncRouteFromHash() {
     if (main) main.scrollTop = 0;
   }
   renderShell();
-  if (appState.pageData[id]) renderActivePage();
+  const hasCached = Boolean(appState.pageData[id] && LOADED_PAGES[id]);
+  if (hasCached && !(paramsChanged && nextParamsStr !== '')) {
+    renderActivePage();
+    const age = Date.now() - (appState.pageDataAt[id] || 0);
+    if (!paramsChanged && age < SWR_FRESH_MS) {
+      scheduleNextPoll();
+      return;
+    }
+    loadCurrentPage(paramsChanged, { silent: !paramsChanged }).then(() => scheduleNextPoll());
+    return;
+  }
   loadCurrentPage(true).then(() => scheduleNextPoll());
 }
 
@@ -757,12 +851,13 @@ function buildCommandItems() {
   );
 
   (appState.usersSnap || []).forEach((u) => {
+    if (!u) return;
     items.push({
       group: grpUsr,
       icon: 'person',
-      label: u.name,
-      hint: u.slug ? `/dns/… (${u.slug})` : '',
-      keys: `${u.name} ${u.slug || ''} ${u.note || ''}`,
+      label: String(u.name || u.slug || u.id || ''),
+      hint: u.slug ? u.slug : '',
+      keys: `${u.name || ''} ${u.slug || ''} ${u.note || ''}`,
       go: () => navigate('users', { user: u.id }),
     });
   });
@@ -774,6 +869,9 @@ function buildCommandItems() {
 async function start() {
   applyLookToDom();
   await initI18n();
+  api.onMutation(() => {
+    appState.pageDataAt = {};
+  });
 
   const loaderText = document.getElementById('pageLoaderText');
   if (loaderText) loaderText.textContent = t('ui_loading');
@@ -783,6 +881,8 @@ async function start() {
     if (lt) lt.textContent = t('ui_loading');
     const curData = appState.pageData[appState.page];
     appState.pageData = curData ? { [appState.page]: curData } : {};
+    appState.pageDataAt = {};
+    appState.pageDataSig = {};
     if (LOADED_PAGES.overview && typeof LOADED_PAGES.overview.invalidateCache === 'function') {
       LOADED_PAGES.overview.invalidateCache();
     }

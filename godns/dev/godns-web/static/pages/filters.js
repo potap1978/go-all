@@ -424,31 +424,37 @@ function localizeFilterReason(reason) {
 
     // 4. 1-Click Curated Presets Grid
     if (presets.length) {
-      const presetCards = U.cards(presets.map((s) => ({
-        cur: Boolean(s.enabled),
-        danger: Boolean(s.enabled && s.last_error),
-        icon: s.enabled ? 'shield-check' : 'shield',
-        iconTone: s.enabled ? (s.last_error ? 'danger' : 'success') : '',
-        title: s.name || s.id,
-        sub: hostFromUrl(s.url),
-        subTip: s.url || '',
-        mono: true,
-        chipsR: [sourceStatusChip(s)],
-        rows: [
-          { k: t('ui_flt_th_rules'), v: fmtNum(s.rules_count || 0), mono: true },
+      const presetCards = U.cards(presets.map((s) => {
+        const hasCountChip = Boolean(s.enabled && s.last_status === 'ok' && !s.last_error);
+        const cardRows = [
+          (!hasCountChip && Number(s.rules_count) > 0)
+            ? { k: t('ui_flt_th_rules'), v: fmtNum(s.rules_count), mono: true }
+            : null,
           { k: t('ui_flt_th_synced'), v: s.last_sync ? humanDate(s.last_sync) : t('ui_flt_never') },
-        ],
-        extra: s.last_error ? U.al('danger', '', s.last_error) : null,
-        btns: [
-          U.btn(
-            s.enabled ? t('ui_flt_btn_disable') : t('ui_flt_btn_enable'),
-            'tertiary',
-            () => toggleSource(s),
-            { icon: s.enabled ? 'xmark' : 'check' },
-          ),
-          s.enabled ? U.btn('', 'ghost', () => runSyncAll(s.id), { icon: 'arrow-rotate-right', tip: t('ui_flt_btn_sync_one') }) : null,
-        ],
-      })));
+        ].filter(Boolean);
+        return {
+          cur: Boolean(s.enabled),
+          danger: Boolean(s.enabled && s.last_error),
+          icon: s.enabled ? 'shield-check' : 'shield',
+          iconTone: s.enabled ? (s.last_error ? 'danger' : 'success') : '',
+          title: s.name || s.id,
+          sub: hostFromUrl(s.url),
+          subTip: s.url || '',
+          mono: true,
+          chipsR: [sourceStatusChip(s)],
+          rows: cardRows,
+          extra: s.last_error ? U.al('danger', '', s.last_error) : null,
+          btns: [
+            U.btn(
+              s.enabled ? t('ui_flt_btn_disable') : t('ui_flt_btn_enable'),
+              'tertiary',
+              () => toggleSource(s),
+              { icon: s.enabled ? 'xmark' : 'check' },
+            ),
+            s.enabled ? U.btn('', 'ghost', () => runSyncAll(s.id), { icon: 'arrow-rotate-right', tip: t('ui_flt_btn_sync_one') }) : null,
+          ],
+        };
+      }));
 
       host.append(U.sec(
         t('ui_flt_presets_title'),

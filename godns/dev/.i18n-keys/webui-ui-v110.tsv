@@ -165,8 +165,10 @@ ui_lk_acc_blue	Синий	Blue
 ui_lk_acc_coral	Коралл	Coral
 ui_lk_acc_custom	Свой оттенок	Custom hue
 ui_lk_acc_graphite	Графит	Graphite
+ui_lk_acc_lagoon	Лагуна	Lagoon
 ui_lk_acc_lavender	Лаванда	Lavender
 ui_lk_acc_mint	Мята	Mint
+ui_lk_acc_ocean	Океан	Ocean
 ui_lk_acc_sky	Небесный	Sky
 ui_lk_accent	Акцент	Accent
 ui_lk_border	Контур	Border
@@ -197,6 +199,9 @@ ui_lk_motion	Анимации	Animations
 ui_lk_motion_d	Плавные переходы окон и вкладок	Smooth UI transitions
 ui_lk_neutral	Нейтральный	Neutral
 ui_lk_pills	Капсулы	Pills
+ui_lk_preset_indigo	Индиго	Indigo
+ui_lk_preset_lagoon	Лагуна	Lagoon
+ui_lk_preset_ocean	Океан	Ocean
 ui_lk_preset_paper	Бумага	Paper
 ui_lk_presets	Пресеты	Presets
 ui_lk_radius	Скругление	Corners
@@ -214,6 +219,7 @@ ui_lk_title	Оформление	Appearance
 ui_lk_vivid	Яркая шапка	Vibrant header
 ui_lk_vivid_d	Акцентный оттенок шапки и карточек	Subtle accent tint on cards
 ui_lk_warm	Тёплый	Warm
+ui_log_age_now	только что	just now
 ui_log_autopoll_start	Авто 5 с	Auto 5s
 ui_log_autopoll_stop	Пауза	Pause
 ui_log_btn_run	Запустить	Run check
@@ -225,28 +231,133 @@ ui_log_check_done	Проверка завершена	Check complete
 ui_log_check_failed	Есть замечания — см. отчёт	Issues found — see output
 ui_log_chk_leak_d	Проверка отсутствия открытого :53 наружу.	Verifies no plaintext :53 leaks out.
 ui_log_chk_quick_d	Служба, TLS, DoH/DoT и апстримы.	Service, TLS, DoH/DoT, and upstreams.
+ui_log_det_act_allow	В белый список	Allow domain
+ui_log_det_act_block	Заблокировать домен	Block domain
+ui_log_det_act_client	Фильтр по клиенту	Filter by client
+ui_log_det_act_domain	Фильтр по домену	Filter by domain
+ui_log_det_act_ip	Фильтр по IP	Filter by IP
+ui_log_det_client	Клиент	Client
+ui_log_det_domain	Домен	Domain
+ui_log_det_ip_proto	IP и протокол	IP & Protocol
+ui_log_det_lat	Задержка	Latency
+ui_log_det_outcome	Обработка	Outcome
+ui_log_det_qtype	Тип записи	Record type
+ui_log_det_rcode	Код ответа	Response code
+ui_log_det_source	Источник / апстрим	Source / Upstream
+ui_log_det_time	Время	Timestamp
+ui_log_det_title	Детали запроса	Query Details
+ui_log_det_ttl	Срок кэша (TTL)	Cache TTL
 ui_log_feed_count	В буфере: {0}	Buffered: {0}
-ui_log_feed_desc	Кольцевой буфер в памяти dnsdist (на диск не пишется).	In-memory dnsdist ring buffer (not written to disk).
+ui_log_feed_desc	Поток DNS-запросов в реальном времени и история с поиском по клиентам и доменам.	Real-time DNS query stream and searchable history by client and domain.
 ui_log_feed_empty	Буфер пуст	Buffer empty
 ui_log_feed_empty_d	Сделайте запрос через DoH/DoT и нажмите «Обновить».	Send a DoH/DoT query and click Refresh.
+ui_log_feed_empty_new	Запросов пока нет	No queries yet
+ui_log_feed_empty_new_d	Как только устройства отправят DNS-запрос, он мгновенно появится здесь.	DNS queries from your devices will stream in here in real time.
 ui_log_feed_title	Лента запросов	Live Queries
-ui_log_filter_ph	Домен, IP, тип, ответ…	Domain, IP, type, RCODE…
+ui_log_filter_ph	Домен, IP, клиент, ответ…	Domain, IP, client, RCODE…
+ui_log_ip_chip	IP: {0}	IP: {0}
+ui_log_live_btn_pause	Пауза	Pause
+ui_log_live_btn_resume	Продолжить	Resume
+ui_log_live_off	Поток выключен	Stream off
+ui_log_live_on	В эфире	Live
+ui_log_live_paused	На паузе	Paused
+ui_log_live_pending	+{0} новых	+{0} new
+ui_log_live_reconn	Переподключение…	Reconnecting…
+ui_log_load_more	Загрузить ещё	Load more
+ui_log_loading_more	Загрузка…	Loading…
+ui_log_no_more	Конец истории	End of history
+ui_log_out_all	Все	All
+ui_log_out_allowed	Белый список	Allowed
+ui_log_out_badge_allowed	Белый список	Allowlisted
+ui_log_out_badge_blocked_custom	Блок (правило)	Blocked (rule)
+ui_log_out_badge_blocked_list	Блок (список)	Blocked (list)
+ui_log_out_badge_cache	Из кэша	Cached
+ui_log_out_badge_error	Ошибка	Error
+ui_log_out_badge_paused	На паузе	Paused
+ui_log_out_badge_upstream	Апстрим	Upstream
+ui_log_out_blocked	Заблокировано	Blocked
+ui_log_out_cache	Из кэша	Cached
+ui_log_out_error	Ошибки	Errors
+ui_log_out_paused	На паузе	Paused
+ui_log_out_upstream	Апстрим	Upstream
 ui_log_qlog_active_chip	Лог 15 мин	Log 15m
 ui_log_qlog_off_toast	Подробный лог выключен	Verbose log off
 ui_log_qlog_on_toast	Подробный лог включён на 15 мин	Verbose log on for 15m
 ui_log_qlog_sw	Подробный лог (15 мин)	Verbose log (15m)
 ui_log_qlog_sw_d	Детальная запись для отладки, автоотключение через 15 мин.	Detailed debug log; auto-disables in 15m.
+ui_log_qtype_all	Все типы	All types
+ui_log_qtype_other	Другие	Other
+ui_log_reset_filters	Сбросить фильтры	Reset filters
+ui_log_rule_added_allow	Домен {0} добавлен в белый список	Added {0} to allowlist
+ui_log_rule_added_block	Домен {0} заблокирован	Blocked {0}
+ui_log_rule_exists	Правило для {0} уже есть	Rule for {0} already exists
+ui_log_search_clear	Очистить поиск	Clear search
+ui_log_shown_count	Показано: {0}	Shown: {0}
 ui_log_src_cache	Кэш	Cache
 ui_log_src_timeout	Таймаут	Timeout
+ui_log_stat_1m	{0} за 1 мин	{0} / 1m
+ui_log_stat_blk	блок {0}	{0} blocked
+ui_log_stat_cache	кэш {0}	{0} cached
+ui_log_stat_qps	{0} зап/с	{0} QPS
+ui_log_stor_apply	Применить	Apply
+ui_log_stor_bad_mb	Укажите 0 (только RAM) или от 64 до 102400 МБ	Enter 0 (RAM only) or 64 to 102400 MB
+ui_log_stor_clear_btn	Очистить историю	Clear history
+ui_log_stor_clear_desc	Все сохранённые DNS-запросы в базе и буфере памяти будут удалены без возможности восстановления.	All stored DNS queries in the database and live memory ring will be permanently deleted.
+ui_log_stor_clear_title	Очистить историю запросов?	Clear query history?
+ui_log_stor_cleared	История запросов очищена	Query history cleared
+ui_log_stor_custom_ph	МБ (64–102400)	MB (64–102400)
+ui_log_stor_desc	Локальная база SQLite WAL с автоматической ротацией по квоте и запасом места на диске.	Local SQLite WAL database with automatic quota pruning and disk safety reserve.
+ui_log_stor_disk	Свободно на диске	Free disk
+ui_log_stor_domains	Уник. доменов	Unique domains
+ui_log_stor_est	Ёмкость квоты	Est. capacity
+ui_log_stor_oldest	Самая старая	Oldest entry
+ui_log_stor_preset_custom	Свой…	Custom…
+ui_log_stor_preset_ram	Только RAM (0)	RAM only (0)
+ui_log_stor_quota_lbl	Лимит хранения	Storage quota
+ui_log_stor_ram_only	Только в памяти (RAM)	RAM only (0 MB)
+ui_log_stor_rows	Записей	Rows
+ui_log_stor_saved	Лимит хранилища обновлён	Storage quota updated
+ui_log_stor_title	Хранилище истории запросов	Query History Storage
+ui_log_stor_used	{0} из {1}	{0} of {1}
 ui_log_sweeping_busy	Очищаю старые логи…	Sweeping old logs…
 ui_log_swept_toast	Логи очищены	Logs swept
+ui_log_tab_diag	Диагностика и служба	Diagnostics & Service
+ui_log_tab_feed	Лента запросов	Live Queries
+ui_log_tab_sites	Куда заходили	Visited Sites
 ui_log_th_age	Когда	Age
 ui_log_th_client	Клиент	Client
 ui_log_th_domain	Домен	Domain
 ui_log_th_lat	Время	Latency
 ui_log_th_rcode	Ответ	RCODE
+ui_log_th_result	Обработка и статус	Outcome & Status
+ui_log_th_ttl	Срок (TTL)	TTL
 ui_log_th_type	Тип	Type
 ui_log_th_upstream	Апстрим	Upstream
+ui_log_th_when	Когда	When
+ui_log_th_who	От кого	Client
+ui_log_th_where	Куда	Domain
+ui_log_top_blocked	Топ заблокированных	Top Blocked
+ui_log_top_btn_show	Запросы	Queries
+ui_log_top_clients	Активность по клиентам	Client Activity
+ui_log_top_desc	Популярные домены, блокировки и активность клиентов за выбранный период.	Top domains, blocked destinations, and client activity for the selected window.
+ui_log_top_domains	Популярные домены	Top Domains
+ui_log_top_empty	Нет данных за период	No data for this period
+ui_log_top_empty_d	Расширьте временной интервал или сбросьте фильтр клиента.	Try a wider time window or clear the client filter.
+ui_log_top_th_avg	Ср. мс	Avg ms
+ui_log_top_th_blocked	Блок	Blocked
+ui_log_top_th_cache	Кэш	Cache
+ui_log_top_th_hits	Запросы	Hits
+ui_log_top_th_last	Последний	Last seen
+ui_log_top_title	Куда заходили	Visited Sites
+ui_log_user_admin	Основной (Admin)	Primary (Admin)
+ui_log_user_all	Все клиенты	All clients
+ui_log_user_dot	Общий DoT	Shared DoT
+ui_log_win_15m	15 мин	15m
+ui_log_win_1h	1 ч	1h
+ui_log_win_24h	24 ч	24h
+ui_log_win_7d	7 дн	7d
+ui_log_win_all	Вся история	All history
+ui_log_win_live	Live	Live
 ui_logout	Выйти	Log out
 ui_nav_filters	Фильтрация	Filtering
 ui_nav_group_resolver	Резолвер	Resolver
@@ -330,7 +441,7 @@ ui_ov_kpi_cache	Кэш (24 ч)	Cache (24h)
 ui_ov_kpi_flt_off_sub	Фильтрация выключена	Filtering off
 ui_ov_kpi_rules_sub	Правил: {0} · списков: {1}	Rules: {0} · lists: {1}
 ui_ov_kpi_users	Пользователи	Users
-ui_ov_kpi_users_sub	Ссылки /dns/<секрет> и учёт	/dns/<secret> links & stats
+ui_ov_kpi_users_sub	Устройства и статистика	Devices & traffic stats
 ui_ov_nbr_desc	Сервисы на сервере и их порты.	Active VPS services and ports.
 ui_ov_nbr_title	Соседи на VPS	VPS Neighbours
 ui_ov_panel_card_desc	Адреса панели и активные способы входа.	Panel URLs and enabled login methods.
@@ -349,7 +460,7 @@ ui_set_feat_1_d	Без открытого :53 наружу; апстримы т�
 ui_set_feat_1_t	Сквозное шифрование	Encrypted end-to-end
 ui_set_feat_2_d	Никогда не перезаписывает конфиги certbot и acme.sh.	Never overwrites certbot or acme.sh configs.
 ui_set_feat_2_t	Защита чужих сертификатов	Neighbour cert safety
-ui_set_feat_3_d	Ссылки /dns/<токен>, .mobileconfig, QR, пауза и свой фильтр.	/dns/<token> links, .mobileconfig, QR, pause & filter mode.
+ui_set_feat_3_d	Отдельные профили устройств, QR-коды, пауза и свой фильтр.	Per-device profiles, QR codes, pause & filter mode.
 ui_set_feat_3_t	Личный DNS на устройство	Per-device DNS
 ui_set_feat_4_d	Правила компилируются прямо в память dnsdist.	Rules compile directly into dnsdist memory.
 ui_set_feat_4_t	Быстрая фильтрация	Native dnsdist filtering
@@ -361,7 +472,7 @@ ui_set_tab_backups	Копии	Backups
 ui_type_case_hint	С учётом регистра	Case-sensitive
 ui_ups_cat_filtering	Фильтрующие	Filtering
 ui_ups_dirty_banner	Набор изменён (выбрано: {0}) — нажмите «Применить»	Selection changed ({0} selected) — click Apply
-ui_usr_add_sub	Создаёт ссылку /dns/<секрет>, QR и профиль Apple	Creates a /dns/<secret> URL, QR, and Apple profile
+ui_usr_add_sub	Создаёт персональную ссылку DoH, QR-код и профиль Apple	Creates a personal DoH link, QR code, and Apple profile
 ui_usr_add_title	Новый пользователь	New DNS User
 ui_usr_admin_badge	Главный	Primary
 ui_usr_admin_card_desc	Корневой адрес администратора.	Root admin endpoint.
@@ -390,7 +501,7 @@ ui_usr_created_toast	Пользователь «{0}» создан	User “{0}�
 ui_usr_creating_busy	Создаю и обновляю маршруты…	Creating user & updating routes…
 ui_usr_doh_hint	Браузеры, роутеры, Windows 11, Apple	Browsers, routers, Windows 11, Apple
 ui_usr_doh_qr_cap	QR персонального DoH	Personal DoH QR
-ui_usr_empty_desc	Ссылки /dns/<токен> со своей статистикой и фильтром на каждое устройство.	Per-device /dns/<token> links with dedicated stats and filtering.
+ui_usr_empty_desc	Персональный профиль со своей статистикой и фильтром для каждого устройства.	Dedicated profile with separate stats and filtering for each device.
 ui_usr_empty_title	Пользователей пока нет	No personal users yet
 ui_usr_err_name	Введите имя	Enter a name
 ui_usr_field_filter	Фильтрация	Filtering
@@ -426,7 +537,7 @@ ui_usr_remove_title	Удалить пользователя	Delete User
 ui_usr_remove_warn	Введите имя пользователя (или УБРАТЬ / REMOVE).	Type user name (or REMOVE) to confirm.
 ui_usr_removed_toast	Пользователь «{0}» удалён	User “{0}” deleted
 ui_usr_resumed_toast	Возобновлён	User resumed
-ui_usr_rotate_desc	Сменить путь /dns/<токен> для «{0}»?	Rotate /dns/<token> path for “{0}”?
+ui_usr_rotate_desc	Выпустить новую персональную ссылку для «{0}»? Прежняя перестанет работать.	Issue a new personal link for “{0}”? The previous link will stop working.
 ui_usr_rotate_title	Новый токен	Rotate Token
 ui_usr_rotate_warn	Старая ссылка и профиль .mobileconfig перестанут работать.	Old DoH link and .mobileconfig profile will stop working.
 ui_usr_rotated_toast	Токен обновлён	Token rotated
@@ -436,7 +547,7 @@ ui_usr_sec_danger	Токен и удаление	Rotate & Delete
 ui_usr_sec_danger_d	Ротация отзывает старый адрес; удаление стирает маршрут и счётчики.	Rotation revokes old URL; deletion removes route and stats.
 ui_usr_sec_endpoints	Подключение	Endpoints
 ui_usr_sec_endpoints_d	Скопируйте ссылку или сканируйте QR.	Copy URL or scan QR.
-ui_usr_sec_personal	Пользователи (/dns/<секрет>)	Personal Users (/dns/<secret>)
+ui_usr_sec_personal	Пользователи и устройства	Users & Devices
 ui_usr_sec_personal_d	Нажмите на строку для QR, профиля Apple, статистики и настроек.	Click a row for QR, Apple profile, stats, and settings.
 ui_usr_sec_profile	Параметры	Settings
 ui_usr_shared_dot_24h	Общий DoT (24 ч)	Shared DoT (24h)

@@ -1020,26 +1020,63 @@ def _any_glob_exists(pattern: str) -> List[str]:
     return sorted(p for p in glob.glob(pattern) if os.path.exists(p))
 
 
+_SUMMARY_PORT_PRIORITY = {443: 0, 80: 1, 853: 2, 53: 3}
+
+
+def _is_loopback_addr(ent: Dict[str, Any]) -> bool:
+    if ent.get("is_loopback") is True:
+        return True
+    d = str(ent.get("display_addr") or ent.get("ip") or "").strip("[]").split("%", 1)[0]
+    if not d or d in ("*", "0.0.0.0", "::"):
+        return False
+    try:
+        return ipaddress.ip_address(d).is_loopback
+    except ValueError:
+        return False
+
+
 def _format_ports_summary(port_entries: List[Dict[str, Any]]) -> str:
     if not port_entries:
         return ""
-    by_addr: Dict[str, List[str]] = {}
-    addr_order: List[str] = []
-    seen_pairs: Set[Tuple[str, int, str, str]] = set()
-    for ent in port_entries:
-        d_addr = ent["display_addr"]
-        key = (d_addr, ent["port"], ent["proto"], ent["process"])
-        if key in seen_pairs:
-            continue
-        seen_pairs.add(key)
-        if d_addr not in by_addr:
-            by_addr[d_addr] = []
-            addr_order.append(d_addr)
-        proto_tag = "/udp" if ent["proto"] == "udp" else ""
-        proc_tag = f" {ent['process']}" if ent["process"] else ""
-        by_addr[d_addr].append(f":{ent['port']}{proto_tag}{proc_tag}")
-    chunks = [f"{addr} ({', '.join(by_addr[addr])})" for addr in addr_order]
-    return "; ".join(chunks)
+    ext = [e for e in port_entries if not _is_loopback_addr(e)]
+    src = ext if ext else port_entries
+
+    by_ip: Dict[str, Set[Tuple[int, str]]] = {}
+    ip_order: List[str] = []
+    wild_ports: Set[Tuple[int, str]] = set()
+
+    for ent in src:
+        d_addr = str(ent.get("display_addr") or ent.get("ip") or "").strip()
+        port = int(ent["port"])
+        proto = str(ent.get("proto") or "tcp").lower()
+        pair = (port, proto)
+        if d_addr in ("", "*", "0.0.0.0", "::", "[::]"):
+            wild_ports.add(pair)
+        else:
+            if d_addr not in by_ip:
+                by_ip[d_addr] = set()
+                ip_order.append(d_addr)
+            by_ip[d_addr].add(pair)
+
+    def _fmt_pairs(pairs: Set[Tuple[int, str]]) -> str:
+        ordered = sorted(
+            pairs,
+            key=lambda pp: (
+                _SUMMARY_PORT_PRIORITY.get(pp[0], 100),
+                pp[0],
+                0 if pp[1] == "tcp" else 1,
+            ),
+        )
+        return ", ".join(
+            f":{p}/udp" if pr == "udp" else f":{p}" for p, pr in ordered
+        )
+
+    chunks: List[str] = []
+    for addr in ip_order:
+        chunks.append(f"{addr} {_fmt_pairs(by_ip[addr])}")
+    if wild_ports:
+        chunks.append(_fmt_pairs(wild_ports))
+    return " · ".join(chunks)
 
 
 def detect_components(
@@ -1074,6 +1111,9 @@ def detect_components(
             return True
         return False
 
+    def _is_xray_or_xui(p_low: str) -> bool:
+        return p_low == "xray" or p_low.startswith("xray-") or p_low == "x-ui"
+
     # 1. goVLESS
     gv_cfg_path = _env_path("GOVLESS_CONFIG_PATH", "/opt/govless/config.json")
     gv_dir = _env_path("GOVLESS_DIR", "/opt/govless")
@@ -1087,6 +1127,7 @@ def detect_components(
         or os.path.isdir(gv_inst_dir)
         or os.path.isfile(xui_db)
         or ("x-ui" in units)
+        or any(_is_xray_or_xui(p) for p in procs_active)
     )
     if gv_installed:
         gv_domain = str(gv_cfg.get("domain") or "").strip()
@@ -1099,11 +1140,11 @@ def detect_components(
             if _is_self_listener(l):
                 continue
             p_low = l["process"].lower()
-            if p_low in ("xray", "x-ui") or (l["port"] in xui_ports and l["proto"] == "tcp"):
+            if _is_xray_or_xui(p_low) or (l["port"] in xui_ports and l["proto"] == "tcp"):
                 attrib[idx] = ("govless", gv_name)
                 gv_ports.append(l)
         gv_active = ("x-ui" in units) or any(
-            l["process"].lower() in ("xray", "x-ui") for l in gv_ports
+            _is_xray_or_xui(l["process"].lower()) for l in gv_ports
         )
         components.append(
             {
@@ -1149,7 +1190,7 @@ def detect_components(
         or os.path.isfile(gt_web_front)
         or gt_unit_active
         or gt_docker_active
-        or ("telemt" in procs_active)
+        or any(p.startswith("telemt") for p in procs_active)
     )
     if gt_installed:
         # Never treat mask_host (foreign Reality/fake-TLS target) as our domain.
@@ -1182,7 +1223,7 @@ def detect_components(
                 continue
             p_low = l["process"].lower()
             is_gt_proc = (
-                p_low == "telemt"
+                p_low.startswith("telemt")
                 or p_low.startswith("gotelegram")
                 or p_low.startswith("docker:mtproto")
                 or p_low.startswith("docker:telemt")
@@ -1339,7 +1380,12 @@ def detect_components(
         or os.path.isfile(gw_mgr_cfg_path)
         or gw_unit_active
         or bool(warp_ifaces)
-        or bool({"warp-svc", "warp-bot", "wireproxy"} & procs_active)
+        or any(
+            p in ("warp-svc", "warp-bot")
+            or p.startswith("wireproxy")
+            or p.startswith("gowarp")
+            for p in procs_active
+        )
     )
     if gw_installed:
         gw_domain = str(gw_mgr_cfg.get("DOMAIN") or "").strip()
@@ -1358,7 +1404,8 @@ def detect_components(
                 continue
             p_low = l["process"].lower()
             if (
-                p_low in ("warp-svc", "warp-bot", "wireproxy")
+                p_low in ("warp-svc", "warp-bot")
+                or p_low.startswith("wireproxy")
                 or p_low.startswith("gowarp")
                 or (l["port"] == gw_socks_port and idx not in attrib)
             ):
@@ -1783,8 +1830,6 @@ def _listener_owner_label(
         proc = "systemd-resolved"
     comp_id, comp_name = attrib.get(idx, ("", ""))
     if comp_id and comp_name:
-        if proc and proc.lower() != comp_name.lower():
-            return comp_id, f"{comp_name} ({proc})"
         return comp_id, comp_name
     if proc:
         if listener["pid"] is not None:

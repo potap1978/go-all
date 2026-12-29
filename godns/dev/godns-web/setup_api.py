@@ -1172,6 +1172,11 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
         exp_ep = ci.get("expires_epoch")
         if exp_ep is not None:
             ip_hours = max(0, int((float(exp_ep) - now) // 3600))
+    pending_wb = str(
+        (doc.get("answers") or {}).get("setup_pending_webui_bind_ip")
+        if isinstance(doc.get("answers"), dict) and "setup_pending_webui_bind_ip" in (doc.get("answers") or {})
+        else srv.cfg("setup_pending_webui_bind_ip", "")
+    ).strip()
     return {
         "status": doc["status"],
         "active": state_active(doc, now),
@@ -1206,7 +1211,8 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
             "webui_local_port": srv.cfg("webui_local_port", ""),
             "bind_ip": srv.cfg("bind_ip", ""),
             "bind_ip6": srv.cfg("bind_ip6", ""),
-            "webui_bind_ip": srv.cfg("webui_bind_ip", ""),
+            "webui_bind_ip": pending_wb or srv.cfg("webui_bind_ip", ""),
+            "setup_pending_webui_bind_ip": pending_wb,
             "target_ip": _effective_target_ip(srv),
             "upstream_ids": [i for i in srv.cfg("upstream_ids", "").split(",") if i.strip()],
             "policy": srv.cfg("policy", "fastest"),
@@ -1255,9 +1261,12 @@ def _validate_backup_tarball(raw: bytes) -> None:
 
 # ── HTTP dispatch inside server.py WebHandler ───────────────────────────
 def _send_silent_404(handler: Any) -> None:
+    handler.close_connection = True
+    handler._conn_close_sent = True
     handler.send_response(404)
     handler.send_header("Content-Type", "text/html; charset=utf-8")
     handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Connection", "close")
     handler.send_header("Content-Length", str(len(SILENT_404_BODY)))
     handler.end_headers()
     handler._write_body(SILENT_404_BODY)
@@ -1400,6 +1409,7 @@ def _serve_setup_static(srv: Any, handler: Any, rel_path: str, query: str) -> No
         handler.send_header("ETag", etag)
         handler.send_header("Cache-Control", cache_ctrl)
         handler.send_header("Vary", "Accept-Encoding")
+        handler.send_header("Content-Length", "0")
         handler.end_headers()
         return
     use_gz = handler._accepts_gzip() and entry["gz"] is not None
@@ -2096,7 +2106,10 @@ def _handle_post_api(
     if path == "/api/setup/step/network":
         raw_bip = str(body.get("bind_ip") if body.get("bind_ip") is not None else srv.cfg("bind_ip", "")).strip().strip("[]")
         raw_bip6 = str(body.get("bind_ip6") if body.get("bind_ip6") is not None else srv.cfg("bind_ip6", "")).strip().strip("[]")
-        raw_wbip = str(body.get("webui_bind_ip") if body.get("webui_bind_ip") is not None else srv.cfg("webui_bind_ip", "")).strip().strip("[]")
+        if body.get("webui_bind_ip") is not None:
+            raw_wbip = str(body.get("webui_bind_ip") or "").strip().strip("[]")
+        else:
+            raw_wbip = str(srv.cfg("setup_pending_webui_bind_ip", "") or srv.cfg("webui_bind_ip", "")).strip().strip("[]")
         raw_doh = str(body.get("doh_port") if body.get("doh_port") is not None else (srv.cfg("doh_port") or "443")).strip()
         raw_dot = str(body.get("dot_port") if body.get("dot_port") is not None else (srv.cfg("dot_port") or "853")).strip()
         dot_en_raw = body.get("dot_enabled", srv.cfg("dot_enabled", "yes") == "yes")
@@ -2157,21 +2170,38 @@ def _handle_post_api(
             handler.send_error_json(400, "invalid doh_path")
             return
 
+        # Defer narrowing live webui_bind_ip until Stage 6 (step/finish) so the
+        # active browser tab on IP1:9445 never gets ERR_CONNECTION_REFUSED mid-wizard.
         updates = {
             "bind_ip": bip,
             "bind_ip6": bip6,
-            "webui_bind_ip": wbip,
+            "webui_bind_ip": "all",
+            "setup_pending_webui_bind_ip": wbip,
             "doh_port": raw_doh,
             "dot_port": raw_dot,
             "dot_enabled": "yes" if dot_en else "no",
             "doh_path": doh_path,
         }
         srv.save_config_updates(updates)
+        net_view = {
+            "bind_ip": bip,
+            "bind_ip6": bip6,
+            "webui_bind_ip": wbip,
+            "setup_pending_webui_bind_ip": wbip,
+            "doh_port": raw_doh,
+            "dot_port": raw_dot,
+            "dot_enabled": "yes" if dot_en else "no",
+        }
         update_state(
             srv,
-            lambda d: _mark_stage_done(d, "network", "cert", {"network": {k: v for k, v in updates.items() if k != "doh_path"}}),
+            lambda d: _mark_stage_done(
+                d,
+                "network",
+                "cert",
+                {"network": net_view, "setup_pending_webui_bind_ip": wbip},
+            ),
         )
-        handler.send_json({"ok": True, "network": {k: v for k, v in updates.items() if k != "doh_path"}})
+        handler.send_json({"ok": True, "network": net_view})
         return
 
     # 7) POST /api/setup/dns-check
@@ -2634,6 +2664,22 @@ def _handle_post_api(
             webui_path = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:16]
             srv.save_config_updates({"webui_path": webui_path})
 
+        doc_fin = load_state(srv)
+        ans_fin = doc_fin.get("answers") if isinstance(doc_fin.get("answers"), dict) else {}
+        has_pending_wbip = ("setup_pending_webui_bind_ip" in ans_fin) or bool(srv.cfg("setup_pending_webui_bind_ip", ""))
+        pending_wbip = str(
+            ans_fin.get("setup_pending_webui_bind_ip")
+            if "setup_pending_webui_bind_ip" in ans_fin
+            else srv.cfg("setup_pending_webui_bind_ip", "")
+        ).strip().strip("[]")
+        if has_pending_wbip:
+            srv.save_config_updates({
+                "webui_bind_ip": pending_wbip,
+                "setup_pending_webui_bind_ip": "",
+            })
+            if hasattr(srv, "invalidate_all_runtime_caches"):
+                srv.invalidate_all_runtime_caches()
+
         def _finish_mut(d: dict[str, Any]) -> None:
             d["status"] = "done"
             d["finished_at"] = srv.utc_now()
@@ -2666,6 +2712,8 @@ def _handle_post_api(
                 ("Set-Cookie", panel_cookie),
             ],
         )
+        if has_pending_wbip and hasattr(srv, "schedule_public_listener_sync"):
+            srv.schedule_public_listener_sync(delay=1.5)
         return
 
     _send_silent_404(handler)

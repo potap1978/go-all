@@ -5,7 +5,7 @@
 
 import { t } from '../i18n.js';
 import {
-  el, U, toast, fmtNum, fmtShort, fmtAgo, humanDate, daysUntil, certBadge,
+  el, U, toast, fmtNum, fmtShort, fmtAgo, humanDate, daysUntil, certBadge, cleanOwnerLabel,
 } from '../ui.js';
 
 let chartWindow = '24h'; // '24h' | '1h'
@@ -40,7 +40,7 @@ function formatBindLabel(bindIp, bindIp6) {
 }
 
 function latencyCell(measureObj) {
-  if (!measureObj) return { text: t('ui_ups_not_measured'), al: 'right' };
+  if (!measureObj) return { text: '—', al: 'right', col: 'var(--muted)' };
   if (measureObj.error) return { chip: U.chip(measureObj.error, 'danger', { tiny: true }), al: 'right' };
   const warm = measureObj.warm != null ? t('ui_ups_ms', measureObj.warm) : '—';
   const cold = measureObj.cold != null ? t('ui_ups_cold_paren', measureObj.cold) : '';
@@ -148,8 +148,10 @@ export default {
     try { multiDismissed = sessionStorage.getItem('godns-multiip-dismissed') === recDedIp; } catch (e) { /* ignore */ }
     if (recDedIp && onWildcardOrNon443 && !multiDismissed && bindRaw !== recDedIp.toLowerCase()) {
       const mSlot = el('div');
-      const mDesc = (mhint.primary_443_busy && mhint.primary_443_owner)
-        ? t('ui_multiip_banner_desc', mhint.primary_443_owner, recDedIp)
+      const rawOwner = mhint.primary_443_owner || '';
+      const cleanOwner = cleanOwnerLabel(rawOwner) || rawOwner;
+      const mDesc = (mhint.primary_443_busy && cleanOwner)
+        ? t('ui_multiip_banner_desc', cleanOwner, recDedIp)
         : t('ui_multiip_banner_desc_wild', recDedIp);
       mSlot.append(U.al('accent', t('ui_multiip_banner_title', recDedIp), mDesc, {
         card: true,
@@ -228,7 +230,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.1'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.2'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive
@@ -260,7 +262,7 @@ export default {
 
     host.append(U.sec(
       t('ui_ov_resolver_title'),
-      t('ui_ov_sec_addr_note'),
+      '',
       [
         el('div', { class: 'gx-btns__row' }, resolverChips),
         U.kv(addrRows),
@@ -276,18 +278,19 @@ export default {
               toast(err.message, '', 'danger');
             }
           }, { icon: 'qr-code' }),
-          U.btn(t('ui_nav_users'), 'tertiary', () => ctx.go('users'), { icon: 'persons' }),
-          U.btn(t('ui_ov_btn_bind'), 'tertiary', () => ctx.go('network'), { icon: 'globe' }),
+          U.btn(t('ui_nav_network'), 'tertiary', () => ctx.go('network'), { icon: 'globe' }),
         ],
       },
     ));
 
-    // 4. Detected VPS Neighbours Strip
-    if (Array.isArray(d.neighbours)) {
+    // 4. Detected VPS Neighbours Strip (hidden on overview when 0 external neighbours)
+    const extNeighbours = (Array.isArray(d.neighbours) ? d.neighbours : [])
+      .filter((c) => c && !c.loopback_only && c.id !== 'godns' && c.kind !== 'self');
+    if (extNeighbours.length > 0) {
       host.append(U.sec(
         t('ui_ov_nbr_title'),
-        t('ui_ov_nbr_desc'),
-        [U.neighboursStrip(d.neighbours)],
+        '',
+        [U.neighboursStrip(extNeighbours)],
         {
           icon: 'plug-connection',
           acts: [

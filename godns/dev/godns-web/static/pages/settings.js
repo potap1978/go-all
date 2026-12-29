@@ -42,8 +42,8 @@ function ghReasonText(reason, branch = '') {
 }
 
 function ghSourceLabel(src) {
-  const s = String(src || '').trim().toLowerCase();
-  if (!s || s === 'none') return '';
+  const s = String(src ?? '').trim().toLowerCase();
+  if (!s || s === 'none' || s === 'null' || s === 'undefined' || s === '-') return '';
   if (s === 'env') return t('ui_gh_src_env');
   if (s === 'goinstaller') return t('ui_gh_src_goinstaller');
   if (s === 'file' || s === 'github.env' || s.endsWith('github.env')) return t('ui_gh_src_file');
@@ -348,7 +348,7 @@ export default {
 
       const httpsCard = U.sec(
         t('ui_acc_https_card_title'),
-        t('ui_acc_https_card_desc'),
+        '',
         httpsBlocks,
         {
           icon: 'lock',
@@ -366,7 +366,7 @@ export default {
 
       const tunnelCard = U.sec(
         t('ui_acc_tunnel_card_title'),
-        t('ui_acc_tunnel_card_desc'),
+        '',
         [
           U.code(sshCmd, { label: t('ui_acc_ssh_cmd_lbl') }),
           U.code(localUrl, { label: t('ui_acc_local_url_lbl') }),
@@ -446,7 +446,7 @@ export default {
 
       host.append(U.sec(
         t('ui_acc_methods_title'),
-        t('ui_acc_methods_desc'),
+        '',
         [methodTiles],
         { icon: 'shield-check' },
       ));
@@ -455,7 +455,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.1';
+      const curVer = upd.version || ov.version || '1.3.2';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -775,19 +775,20 @@ export default {
       };
 
       const ghSrcHint = gh.configured ? ghSourceLabel(gh.source) : '';
-      const ghBlocks = [
-        U.kv([
+      const ghBlocks = [];
+      if (gh.configured) {
+        ghBlocks.push(U.kv([
           {
-            k: t('ui_gh_token_lbl'),
-            v: gh.configured ? (gh.masked || '••••') : t('ui_gh_status_unset'),
-            mono: Boolean(gh.configured),
-            s: ghSrcHint,
+            k: t('ui_gh_current_lbl'),
+            v: gh.masked || '••••',
+            mono: true,
+            chip: ghSrcHint ? U.chip(ghSrcHint, 'default', { tiny: true, nodot: true }) : null,
           },
-        ]),
-        U.field(t('ui_gh_token_lbl'), tokInp, {
-          hint: gh.configured ? t('ui_gh_token_hint') : '',
-        }),
-      ];
+        ]));
+      }
+      ghBlocks.push(U.field(t('ui_gh_token_lbl'), tokInp, {
+        hint: gh.configured ? t('ui_gh_token_hint') : '',
+      }));
 
       if (ghLastCheck) {
         if (ghLastCheck.ok) {
@@ -905,7 +906,7 @@ export default {
 
       host.append(
         U.row([
-          U.sec(t('ui_bk_create_title'), t('ui_bk_create_hint'), [
+          U.sec(t('ui_bk_create_title'), '', [
             U.field(t('ui_bk_label_field'), labelInp, {
               btns: [U.btn(t('ui_bk_btn_create'), 'primary', createBackup, { icon: 'plus', md: true })],
             }),
@@ -987,12 +988,12 @@ export default {
 
     // ── SUB-TAB 4: LANGUAGE & ABOUT ("О программе") ─────────────────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.1';
+    const ver = ov.version || '1.3.2';
 
     host.append(
       U.sec(
         t('ui_set_lang_title'),
-        t('ui_set_lang_desc'),
+        '',
         [
           el('div', { style: 'max-width:360px' }, U.slide([
             { label: 'Русский (RU)', icon: 'globe', on: curLang === 'ru', pick: () => setLang('ru') },
@@ -1012,12 +1013,11 @@ export default {
             { k: t('ui_set_about_certs'), v: t('ui_set_about_certs_v') },
             { k: 'SSH CLI', v: 'sudo godns', mono: true, btns: [U.copyBtn('sudo godns')] },
           ]),
-          U.stat([
-            { m: 'ok', title: t('ui_set_feat_1_t'), desc: t('ui_set_feat_1_d') },
-            { m: 'ok', title: t('ui_set_feat_2_t'), desc: t('ui_set_feat_2_d') },
-            { m: 'ok', title: t('ui_set_feat_3_t'), desc: t('ui_set_feat_3_d') },
-            { m: 'ok', title: t('ui_set_feat_4_t'), desc: t('ui_set_feat_4_d') },
-          ]),
+          el('div', { class: 'gx-btns__row' },
+            U.chip(t('ui_set_feat_1_t'), 'success', { tiny: true }),
+            U.chip(t('ui_set_feat_2_t'), 'success', { tiny: true }),
+            U.chip(t('ui_set_feat_3_t'), 'accent', { tiny: true }),
+            U.chip(t('ui_set_feat_4_t'), 'accent', { tiny: true })),
         ],
         { icon: 'shield-check' },
       ),

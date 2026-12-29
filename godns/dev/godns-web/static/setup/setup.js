@@ -59,6 +59,7 @@
       gate_used: "Эта одноразовая ссылка уже была использована.",
       gate_revoked: "Ссылка отозвана после установки пароля.",
       gate_limit: "Слишком много попыток входа. Подождите немного.",
+      gate_bad_creds: "Неверный логин или пароль.",
       gate_link_hint: "Запросите новую одноразовую ссылку в SSH на сервере:",
       gate_pwd_desc: "Пароль администратора уже задан. Войдите, чтобы продолжить настройку.",
       login_lbl: "Логин",
@@ -95,38 +96,48 @@
       s1_h1: "Сеть, соседи и порты",
       s1_why: "Мы просканировали интерфейсы сервера и соседние сервисы, чтобы занять чистый порт 443 без конфликтов.",
       s1_ifaces: "Интерфейсы сервера",
-      s1_all_ip: "Все интерфейсы (0.0.0.0 / ::)",
-      s1_all_ip_d: "Принимать подключения на всех адресах сервера.",
+      s1_all_ip: "Все интерфейсы",
+      s1_all_ip_d: "Все адреса сервера (0.0.0.0 / ::)",
       s1_free_443: "Свободен :443",
       s1_busy_443: ":443 занят ({0})",
       s1_nbrs: "Найденные соседи на VPS",
+      s1_nbrs_short: "Соседи:",
       s1_nbrs_none: "Конфликтующих соседей на портах DNS не найдено.",
       s1_doh_port: "Порт DNS-over-HTTPS (DoH)",
       s1_dot_on: "Включить DNS-over-TLS (DoT) для Android / роутеров",
       s1_dot_port: "Порт DoT",
       s1_all_busy_443: "Порт 443 занят ({0}). Выберите свободный IP или порт {1}.",
       s1_wild_conflict: "Внимание: {0} слушает 0.0.0.0:443 на всех IP сразу — используйте порт {1} или переведите соседа на конкретный IP.",
-      s1_multiip_rec: "На основном IP порт 443 занят ({0}), а на втором IP ({1}) порт 443 свободен — выбран автоматически для чистого DoH без номера порта.",
+      s1_wild_short: "все IP",
+      s1_multiip_rec: "На основном IP порт 443 занят ({0}) — выбран свободный второй IP {1}:443.",
       s1_role_primary: "Основной IP",
-      s1_role_dedic443: "Выделенный второй IP · :443 свободен ★",
-      s1_role_extra: "Дополнительный IP",
+      s1_role_dedic443: "Второй IP · :443 ★",
+      s1_role_extra: "Второй IP",
       s1_port_free: "свободен",
-      s1_webui_same_ip: "Привязать веб-панель к этому же IP ({0})",
+      s1_adv_lbl: "Порты и IPv6",
+      s1_adv_open: "Настроить",
+      s1_adv_close: "Свернуть",
+      s1_webui_same_ip: "Привязать панель к этому IP ({0})",
+      s1_webui_defer_hint: "Применится на финальном шаге, чтобы текущая вкладка не оборвалась.",
+      s1_webui_sum: "Панель: {0}",
       s1_apply_sug_port: "Подставить порт {0}",
-      s1_v6_lbl: "IPv6-адреса сервера",
-      s1_v6_all: "Все IPv6 (::)",
-      s1_v6_off: "Не использовать IPv6",
+      s1_v6_lbl: "IPv6",
+      s1_v6_all: "Авто",
+      s1_v6_off: "Выкл",
+      s1_v6_auto_s: "IPv6 авто",
+      s1_v6_off_s: "IPv6 выкл",
+      s1_dot_off_s: "DoT выкл",
       s1_helper_t: "Почему важен чистый порт 443",
       s1_helper_p: "DoH на порту 443 без указания номера порта в адресе проходит через строгие корпоративные сети и поддерживается системными профилями Apple.",
 
       s2_h1: "Выберите TLS-сертификат",
       s2_why: "DoH и DoT требуют валидный HTTPS-сертификат. Можно использовать домен соседа, выпустить новый или стартовать сразу по IP.",
-      s2_c_exist: "Готовый сертификат соседа",
-      s2_c_exist_d: "Подключим существующий сертификат только на чтение, не трогая его продление.",
-      s2_c_dom: "Выпустить сертификат на свой домен",
-      s2_c_dom_d: "Проверим A/AAAA-записи (и прокси Cloudflare) и выпустим Let's Encrypt.",
-      s2_c_ip: "Старт сразу по IP-сертификату",
-      s2_c_ip_d: "Доверенный Let's Encrypt shortlived (≈ 6 дней, автопродление каждые 12 ч) вообще без домена.",
+      s2_c_exist: "Готовый сертификат",
+      s2_c_exist_d: "Подключить сертификат соседа только на чтение.",
+      s2_c_dom: "Свой домен (LE)",
+      s2_c_dom_d: "Проверка DNS и автовыпуск Let's Encrypt.",
+      s2_c_ip: "По IP без домена",
+      s2_c_ip_d: "Let's Encrypt на IP (6 дн., автопродление).",
       s2_found_n: "Найдено: {0}",
       s2_ip_badge: "≈ 6 дн. LE",
       s2_ro_badge: "Только чтение · обновление соседа не трогается",
@@ -188,7 +199,7 @@
       s4_helper_p: "dnsdist проверяет конфигурацию до перезапуска, открывает только нужные порты и оставляет порт 53 закрытым снаружи.",
 
       s5_h1: "Подключите первое устройство",
-      s5_why: "Создайте персональный резолвер (/dns/токен) или используйте основной, отсканируйте QR и проверьте живое подключение.",
+      s5_why: "Создайте персональный профиль устройства или используйте основной, отсканируйте QR и проверьте живое подключение.",
       s5_usr_name: "Имя первого устройства / пользователя",
       s5_usr_ph: "Например: Мой iPhone",
       s5_usr_create: "Создать персональный профиль",
@@ -208,7 +219,7 @@
       s5_probe_ok: "Живая DoH-проба пройдена ({0} мс, RCODE=0)",
       s5_probe_fail: "Проба не прошла: {0}",
       s5_helper_t: "Персональные профили",
-      s5_helper_p: "У каждого устройства свой секретный URL /dns/токен, отдельная статистика и свой режим фильтрации рекламы.",
+      s5_helper_p: "У каждого устройства своя персональная ссылка DoH, отдельная статистика и свой режим фильтрации рекламы.",
 
       s6_h1: "goDNS Pro готов к работе!",
       s6_why: "Сервер настроен, защищён и принимает зашифрованные DNS-запросы. Можно переходить в панель управления.",
@@ -220,6 +231,7 @@
       s6_move_btn: "Перейти на {0}",
       s6_open_panel: "Открыть панель управления →",
       s6_t_endpoint: "Адрес DoH",
+      s6_t_ports: "Порты",
       s6_t_tls: "Сертификат TLS",
       s6_t_ups: "Апстримы",
       s6_t_flt: "Фильтрация",
@@ -238,7 +250,15 @@
       job_t_engine: "Движок dnsdist",
       job_t_apply: "Применение конфигурации",
       job_t_selftest: "Быстрая самопроверка",
-      job_bench_done: "Проверено резолверов: {0}; лучшие: {1}"
+      job_bench_wait: "Замеряем задержки DoT/DoH…",
+      job_bench_done: "Проверено {0} резолверов · быстрейшие: {1}",
+      job_bench_err: "Не удалось завершить замер апстримов",
+      job_d_deploy_wait: "Настройка и запуск dnsdist…",
+      job_d_deploy_ok: "dnsdist запущен и работает",
+      job_d_filters_wait: "Синхронизация списков фильтрации…",
+      job_d_filters_ok: "Списки фильтрации обновлены",
+      job_d_issue_wait: "Выпуск сертификата Let's Encrypt…",
+      job_d_ipcert_wait: "Запрос IP-сертификата Let's Encrypt…"
     },
     en: {
       brand_sub: "Quick Setup",
@@ -280,6 +300,7 @@
       gate_used: "This one-time setup link has already been used.",
       gate_revoked: "This setup link was revoked after setting the admin password.",
       gate_limit: "Too many sign-in attempts. Please wait a moment.",
+      gate_bad_creds: "Wrong login or password.",
       gate_link_hint: "Issue a fresh one-time link over SSH on the server:",
       gate_pwd_desc: "Admin password is already configured. Sign in to resume setup.",
       login_lbl: "Login",
@@ -316,38 +337,48 @@
       s1_h1: "Network, neighbours & ports",
       s1_why: "We scanned your VPS interfaces and neighbouring services so goDNS can use clean port 443 without conflicts.",
       s1_ifaces: "Server interfaces",
-      s1_all_ip: "All interfaces (0.0.0.0 / ::)",
-      s1_all_ip_d: "Listen on all available server addresses.",
+      s1_all_ip: "All interfaces",
+      s1_all_ip_d: "All server addresses (0.0.0.0 / ::)",
       s1_free_443: "Free :443",
       s1_busy_443: ":443 busy ({0})",
       s1_nbrs: "Detected VPS neighbours",
+      s1_nbrs_short: "Neighbours:",
       s1_nbrs_none: "No conflicting neighbours detected on DNS ports.",
       s1_doh_port: "DNS-over-HTTPS (DoH) port",
       s1_dot_on: "Enable DNS-over-TLS (DoT) for Android / routers",
       s1_dot_port: "DoT port",
       s1_all_busy_443: "Port 443 is busy ({0}). Pick a free IP or use port {1}.",
       s1_wild_conflict: "Notice: {0} listens on wildcard 0.0.0.0:443 across all IPs — use port {1} or bind the neighbour to a dedicated IP.",
-      s1_multiip_rec: "Primary :443 is busy ({0}), while dedicated secondary IP ({1}) has :443 free — auto-selected for clean portless DoH.",
+      s1_wild_short: "all IPs",
+      s1_multiip_rec: "Primary :443 is busy ({0}) — auto-selected free 2nd IP {1}:443.",
       s1_role_primary: "Primary IP",
-      s1_role_dedic443: "Dedicated 2nd IP · :443 free ★",
+      s1_role_dedic443: "2nd IP · :443 ★",
       s1_role_extra: "Secondary IP",
       s1_port_free: "free",
-      s1_webui_same_ip: "Bind web panel to this same IP ({0})",
+      s1_adv_lbl: "Ports & IPv6",
+      s1_adv_open: "Customize",
+      s1_adv_close: "Hide",
+      s1_webui_same_ip: "Bind panel to this IP ({0})",
+      s1_webui_defer_hint: "Applies on the final step so this setup tab stays connected.",
+      s1_webui_sum: "Panel: {0}",
       s1_apply_sug_port: "Use port {0}",
-      s1_v6_lbl: "Server IPv6 interfaces",
-      s1_v6_all: "All IPv6 (::)",
-      s1_v6_off: "Disable IPv6",
+      s1_v6_lbl: "IPv6",
+      s1_v6_all: "Auto",
+      s1_v6_off: "Off",
+      s1_v6_auto_s: "IPv6 auto",
+      s1_v6_off_s: "IPv6 off",
+      s1_dot_off_s: "DoT off",
       s1_helper_t: "Why clean port 443 matters",
       s1_helper_p: "DoH on port 443 avoids port numbers in URLs, passes strict corporate firewalls, and works seamlessly with Apple profiles.",
 
       s2_h1: "Choose TLS certificate mode",
       s2_why: "DoH and DoT require valid HTTPS. Attach a neighbour cert, issue a new domain cert, or start immediately on an IP cert.",
-      s2_c_exist: "Existing neighbour certificate",
-      s2_c_exist_d: "Read-only attach without touching neighbour renewal configs.",
-      s2_c_dom: "Issue Let's Encrypt domain cert",
-      s2_c_dom_d: "Live A/AAAA & Cloudflare orange-cloud proxy check + automated issuance.",
-      s2_c_ip: "Start immediately on IP certificate",
-      s2_c_ip_d: "Trusted Let's Encrypt shortlived IP cert (≈ 6 days, auto-renews every 12 h) with zero domain required.",
+      s2_c_exist: "Neighbour certificate",
+      s2_c_exist_d: "Read-only attach without touching renewal.",
+      s2_c_dom: "New domain cert",
+      s2_c_dom_d: "Live DNS check + automated Let's Encrypt.",
+      s2_c_ip: "Instant IP cert",
+      s2_c_ip_d: "Trusted LE IP cert (6d, auto-renews).",
       s2_found_n: "{0} found",
       s2_ip_badge: "≈ 6d LE",
       s2_ro_badge: "Read-only · neighbour renewal untouched",
@@ -409,7 +440,7 @@
       s4_helper_p: "dnsdist validates syntax before restarting, opens only configured encrypted ports, and keeps port 53 closed externally.",
 
       s5_h1: "Connect your first device",
-      s5_why: "Create a personal resolver (/dns/token) or use Admin, scan the QR code, and verify the live handshake.",
+      s5_why: "Create a personal device profile or use Admin, scan the QR code, and verify the live handshake.",
       s5_usr_name: "First device / user name",
       s5_usr_ph: "e.g. My iPhone",
       s5_usr_create: "Create personal profile",
@@ -429,7 +460,7 @@
       s5_probe_ok: "Live DoH probe passed ({0} ms, RCODE=0)",
       s5_probe_fail: "Probe failed: {0}",
       s5_helper_t: "Personal profiles",
-      s5_helper_p: "Each device gets its own secret /dns/token endpoint, separate stats, and independent ad-filter toggle.",
+      s5_helper_p: "Each device gets its own personal DoH link, separate stats, and independent ad-filter toggle.",
 
       s6_h1: "goDNS Pro is ready!",
       s6_why: "Your private encrypted DNS server is live and verified. Open the full control panel anytime.",
@@ -441,6 +472,7 @@
       s6_move_btn: "Open on {0}",
       s6_open_panel: "Open Control Panel →",
       s6_t_endpoint: "DoH endpoint",
+      s6_t_ports: "Ports",
       s6_t_tls: "TLS certificate",
       s6_t_ups: "Upstreams",
       s6_t_flt: "Ad filter",
@@ -459,7 +491,15 @@
       job_t_engine: "dnsdist Engine",
       job_t_apply: "Apply Configuration",
       job_t_selftest: "Quick Self-Test",
-      job_bench_done: "Measured {0} resolvers; top: {1}"
+      job_bench_wait: "Measuring DoT/DoH latencies…",
+      job_bench_done: "Measured {0} resolvers · fastest: {1}",
+      job_bench_err: "Upstream benchmark failed",
+      job_d_deploy_wait: "Configuring and starting dnsdist…",
+      job_d_deploy_ok: "dnsdist deployed and running",
+      job_d_filters_wait: "Syncing ad & malware filter lists…",
+      job_d_filters_ok: "Filter lists synced",
+      job_d_issue_wait: "Issuing Let's Encrypt certificate…",
+      job_d_ipcert_wait: "Requesting Let's Encrypt IP certificate…"
     }
   };
 
@@ -655,19 +695,27 @@
     }
   }
 
-  function middleTruncate(val, maxLen) {
+  function truncateEnd(val, maxLen) {
     var s = String(val || "");
     if (s.length <= maxLen) return s;
-    var keep = Math.max(4, maxLen - 1);
-    var head = Math.ceil(keep * 0.55);
-    var tail = keep - head;
-    return s.slice(0, head) + "…" + s.slice(s.length - tail);
+    return s.slice(0, Math.max(3, maxLen - 1)) + "…";
+  }
+
+  function cleanOwner(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    s = s.replace(/^(?:0\.0\.0\.0|\[::\]|::|\*)\s*[·•:\-]\s*/i, "");
+    s = s.replace(/\s*\(pid=\d+[^)]*\)/gi, "");
+    s = s.replace(/\b(goVLESS(?:\s+Pro)?|goKaskad(?:\s+Pro)?|goAmnezia(?:\s+Pro)?|goTelegram(?:\s+Pro)?|goDNS(?:\s+Pro)?|3X-UI)\s*\([^)]*\)/gi, "$1");
+    s = s.replace(/\bxray-linux-[a-z0-9_-]*/gi, "Xray");
+    s = s.replace(/\bxray-core\b/gi, "Xray");
+    return s.replace(/\s+/g, " ").trim();
   }
 
   function buildArchSvg(activeId) {
     var ns = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 284 116");
+    svg.setAttribute("viewBox", "0 0 300 116");
     svg.setAttribute("class", "qs-arch");
     svg.setAttribute("aria-hidden", "true");
 
@@ -678,12 +726,17 @@
       r.setAttribute("rx", "10"); r.setAttribute("class", cls);
       svg.appendChild(r);
     }
-    function txt(x, y, val, cls) {
+    function txt(x, y, val, cls, tip) {
       var elT = document.createElementNS(ns, "text");
       elT.setAttribute("x", x); elT.setAttribute("y", y);
       elT.setAttribute("text-anchor", "middle");
       elT.setAttribute("class", cls);
       elT.textContent = val;
+      if (tip && tip !== val) {
+        var elTip = document.createElementNS(ns, "title");
+        elTip.textContent = tip;
+        elT.appendChild(elTip);
+      }
       svg.appendChild(elT);
     }
     function path(d) {
@@ -696,20 +749,20 @@
     var srvCls = ["password", "network", "cert", "deploy"].indexOf(activeId) >= 0 ? "qs-arch__box qs-arch__box--on" : (activeId === "finish" ? "qs-arch__box qs-arch__box--ok" : "qs-arch__box");
     var upsCls = activeId === "upstreams" ? "qs-arch__box qs-arch__box--on" : "qs-arch__box";
 
-    path("M 74 58 L 94 58");
-    path("M 190 58 L 210 58");
-    rect(4, 32, 70, 52, devCls);
-    txt(39, 55, msg("arch_dev"), "qs-arch__txt");
-    txt(39, 71, msg("arch_proto"), "qs-arch__sub");
+    path("M 74 58 L 90 58");
+    path("M 210 58 L 226 58");
+    rect(2, 32, 72, 52, devCls);
+    txt(38, 55, msg("arch_dev"), "qs-arch__txt");
+    txt(38, 71, msg("arch_proto"), "qs-arch__sub");
 
-    rect(94, 22, 96, 72, srvCls);
-    txt(142, 53, msg("arch_srv"), "qs-arch__txt");
+    rect(90, 22, 120, 72, srvCls);
+    txt(150, 52, msg("arch_srv"), "qs-arch__txt");
     var srvSub = (state.doc && state.doc.server && (state.doc.server.domain || state.doc.server.cert_host || "dnsdist")) || "dnsdist";
-    txt(142, 70, middleTruncate(srvSub, 13), "qs-arch__sub");
+    txt(150, 70, truncateEnd(srvSub, 14), "qs-arch__sub", srvSub);
 
-    rect(210, 32, 70, 52, upsCls);
-    txt(245, 55, msg("arch_ups"), "qs-arch__txt");
-    txt(245, 71, "DoT / DoH", "qs-arch__sub");
+    rect(226, 32, 72, 52, upsCls);
+    txt(262, 55, msg("arch_ups"), "qs-arch__txt");
+    txt(262, 71, "DoT / DoH", "qs-arch__sub");
     return svg;
   }
 
@@ -937,8 +990,23 @@
           var mark = it.state === "ok" ? "✓" : (it.state === "err" ? "✕" : (it.state === "wait" ? "…" : "·"));
           var locTitle = itemTitleMap[it.item] ? msg(itemTitleMap[it.item]) : (it.title || it.item);
           var locDetail = it.detail || "";
-          if (it.item === "bench" && job.state === "done" && job.result && Array.isArray(job.result.ranked)) {
-            locDetail = msg("job_bench_done", job.result.ranked.length, (job.result.recommended || []).join(", ") || "—");
+          if (it.item === "bench") {
+            if (it.state === "wait") locDetail = msg("job_bench_wait");
+            else if (job.state === "done" && job.result && Array.isArray(job.result.ranked)) {
+              locDetail = msg("job_bench_done", job.result.ranked.length, (job.result.recommended || []).join(", ") || "—");
+            } else if (it.state === "err") locDetail = msg("job_bench_err");
+          } else if (it.item === "deploy" && it.state === "wait") {
+            locDetail = msg("job_d_deploy_wait");
+          } else if (it.item === "deploy" && it.state === "ok") {
+            locDetail = msg("job_d_deploy_ok");
+          } else if (it.item === "filters" && it.state === "wait") {
+            locDetail = msg("job_d_filters_wait");
+          } else if (it.item === "filters" && it.state === "ok") {
+            locDetail = msg("job_d_filters_ok");
+          } else if (it.item === "issue" && it.state === "wait") {
+            locDetail = msg("job_d_issue_wait");
+          } else if (it.item === "ipcert" && it.state === "wait") {
+            locDetail = msg("job_d_ipcert_wait");
           }
           return h("li", { class: "qs-job-row", "data-state": it.state || "idle" },
             h("span", { class: "qs-job-ic", text: mark }),
@@ -982,9 +1050,10 @@
             await apiPost("api/setup/login", { login: loginInp.value.trim(), password: pwdInp.value });
             await loadAll();
           } catch (err) {
+            var errTxt = (err && err.status === 401) ? msg("gate_bad_creds") : err.message;
             errSlot.appendChild(h("div", { class: "qs-note", "data-tone": "danger" },
               h("span", { class: "qs-note__dot", text: "!" }),
-              h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: err.message }))
+              h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: errTxt }))
             ));
             submitBtn.disabled = false;
           }
@@ -1250,8 +1319,11 @@
       var ours = Boolean(p && (p.state === "ours" || p.state === "self"));
       var wild = Boolean(p && (p.state === "wildcard_busy" || p.scope === "wildcard" || p.bind_addr === "0.0.0.0" || p.bind_addr === "::"));
       var tone = ours ? "accent" : (busy ? (pn === "443" && !wild ? "danger" : "warning") : (pn === "443" ? "success" : "default"));
-      var lbl = ":" + pn + " " + (ours ? "goDNS" : (busy ? (wild ? "0.0.0.0 · " : "") + (p.owner || p.process || "busy") : msg("s1_port_free") + (pn === "443" ? " ★" : "")));
-      out.push(h("span", { class: "qs-port-pill", "data-tone": tone, text: lbl }));
+      var rawOwner = busy ? String(p.owner || p.process || "busy") : "";
+      var prettyOwner = busy ? (cleanOwner(rawOwner) || "busy") : "";
+      var lbl = ":" + pn + " " + (ours ? "goDNS" : (busy ? prettyOwner + (wild ? " · " + msg("s1_wild_short") : "") : msg("s1_port_free") + (pn === "443" ? " ★" : "")));
+      var tip = busy ? (":" + pn + " " + (wild ? "0.0.0.0 · " : "") + rawOwner) : null;
+      out.push(h("span", { class: "qs-port-pill", "data-tone": tone, text: lbl, title: tip }));
     });
     return h("div", { class: "qs-port-pills" }, out);
   }
@@ -1266,7 +1338,6 @@
     var allPorts4 = (imap.all_interfaces && (imap.all_interfaces.ports_v4 || imap.all_interfaces.ports)) || {};
     var allP443 = allPorts4["443"] || {};
     var all443Busy = Boolean(allP443.state && allP443.state !== "free" && allP443.state !== "self" && allP443.state !== "ours");
-    var all443Wild = Boolean(allP443.state === "wildcard_busy" || allP443.scope === "wildcard" || allP443.bind_addr === "0.0.0.0");
     var recDohPort = String((imap.all_interfaces && (imap.all_interfaces.recommended_doh_port_v4 || imap.all_interfaces.recommended_doh_port)) || imap.recommended_doh_port || "4443");
 
     if (!state.netDraft) {
@@ -1274,16 +1345,18 @@
       var autoDed = (!netDone && !srv.bind_ip && hint.primary_443_busy && hint.recommended_dedicated_ip) ? hint.recommended_dedicated_ip : "";
       var initBind = autoDed || srv.bind_ip || "";
       var initPort = autoDed ? "443" : ((!netDone && all443Busy && !initBind) ? recDohPort : (srv.doh_port || "443"));
+      var savedWb = srv.setup_pending_webui_bind_ip || srv.webui_bind_ip || "";
       state.netDraft = {
         bind_ip: initBind,
         bind_ip6: autoDed ? "none" : (srv.bind_ip6 || ""),
-        webui_bind_ip: srv.webui_bind_ip || "",
-        sync_webui: Boolean(initBind && srv.webui_bind_ip && srv.webui_bind_ip === initBind),
+        webui_bind_ip: savedWb === "all" ? "" : savedWb,
+        sync_webui: Boolean(initBind && savedWb && savedWb === initBind),
         doh_port: initPort,
         dot_enabled: srv.dot_enabled !== false,
         dot_port: srv.dot_port || "853",
         manualPort: false,
         autoSelectedIp: autoDed,
+        advOpen: false,
         conflictErr: null
       };
     }
@@ -1305,34 +1378,19 @@
       render();
     };
 
-    var ifaceCards = [
-      h("button", {
-        type: "button",
-        class: "qs-choice",
-        "aria-checked": String(!draft.bind_ip),
-        onclick: function () { pickIp("", all443Busy ? recDohPort : "443"); }
-      },
-        h("div", { class: "qs-choice__head" },
-          h("span", { class: "qs-choice__t", text: msg("s1_all_ip") }),
-          h("span", { class: "qs-radio" })
-        ),
-        h("span", { class: "qs-choice__d", text: msg("s1_all_ip_d") }),
-        portPillList(allPorts4)
-      )
-    ];
-
+    var ifaceCards = [];
     v4List.forEach(function (item, idx) {
       var p443 = (item.ports && item.ports["443"]) || {};
       var free443 = !p443.state || p443.state === "free" || p443.state === "self" || p443.state === "ours";
       var isPrimary = Boolean(item.is_primary || (idx === 0 && !v4List.some(function (x) { return x.is_primary; })));
       var isRecDedicated = Boolean(!isPrimary && free443 && (hint.recommended_dedicated_ip === item.ip || v4List.length > 1));
       var roleText = isRecDedicated ? msg("s1_role_dedic443") : (isPrimary ? msg("s1_role_primary") : msg("s1_role_extra"));
-      var roleTone = isRecDedicated ? "success" : "default";
       var ipRecPort = free443 ? "443" : String(item.recommended_doh_port || recDohPort);
       ifaceCards.push(
         h("button", {
           type: "button",
           class: "qs-choice",
+          title: item.iface ? (item.ip + " · " + item.iface) : item.ip,
           "aria-checked": String(draft.bind_ip === item.ip),
           onclick: function () { pickIp(item.ip, ipRecPort); }
         },
@@ -1340,42 +1398,28 @@
             h("span", { class: "qs-choice__t qs-mono", text: item.ip }),
             h("span", { class: "qs-radio" })
           ),
-          h("div", { class: "qs-chips" },
-            h("span", { class: "qs-chip", "data-tone": roleTone, text: roleText }),
-            item.iface ? h("span", { class: "qs-chip qs-chip--mono", text: item.iface }) : null
-          ),
+          h("span", { class: isRecDedicated ? "qs-choice__sub qs-choice__sub--ok" : "qs-choice__sub", text: roleText }),
           portPillList(item.ports)
         )
       );
     });
 
-    var v6Card = null;
-    if (v6Ips.length) {
-      var v6Btns = [
-        h("button", {
-          type: "button", class: "qs-choice", "aria-checked": String(!draft.bind_ip6 || draft.bind_ip6 === "all"),
-          onclick: function () { draft.bind_ip6 = ""; draft.conflictErr = null; render(); }
-        }, h("div", { class: "qs-choice__head" }, h("span", { class: "qs-choice__t", text: msg("s1_v6_all") }), h("span", { class: "qs-radio" }))),
-        h("button", {
-          type: "button", class: "qs-choice", "aria-checked": String(draft.bind_ip6 === "none"),
-          onclick: function () { draft.bind_ip6 = "none"; draft.conflictErr = null; render(); }
-        }, h("div", { class: "qs-choice__head" }, h("span", { class: "qs-choice__t", text: msg("s1_v6_off") }), h("span", { class: "qs-radio" })))
-      ];
-      v6Ips.forEach(function (item) {
-        v6Btns.push(h("button", {
-          type: "button", class: "qs-choice", "aria-checked": String(draft.bind_ip6 === item.ip),
-          onclick: function () { draft.bind_ip6 = item.ip; draft.conflictErr = null; render(); }
-        },
-          h("div", { class: "qs-choice__head" }, h("span", { class: "qs-choice__t qs-mono", text: item.ip }), h("span", { class: "qs-radio" })),
-          item.iface ? h("span", { class: "qs-chip qs-chip--mono", text: item.iface }) : null,
-          portPillList(item.ports)
-        ));
-      });
-      v6Card = h("div", { class: "qs-card qs-card--soft" },
-        h("strong", { text: msg("s1_v6_lbl") }),
-        h("div", { class: "qs-grid-2" }, v6Btns)
-      );
-    }
+    var allCardSpan = (v4List.length >= 2 && (v4List.length + 1) % 2 === 1);
+    ifaceCards.push(
+      h("button", {
+        type: "button",
+        class: allCardSpan ? "qs-choice qs-choice--span2" : "qs-choice",
+        "aria-checked": String(!draft.bind_ip),
+        onclick: function () { pickIp("", all443Busy ? recDohPort : "443"); }
+      },
+        h("div", { class: "qs-choice__head" },
+          h("span", { class: "qs-choice__t", text: msg("s1_all_ip") }),
+          h("span", { class: "qs-radio" })
+        ),
+        h("span", { class: "qs-choice__sub", text: msg("s1_all_ip_d") }),
+        portPillList(allPorts4)
+      )
+    );
 
     var submitNet = async function () {
       saveBtn.disabled = true;
@@ -1385,7 +1429,7 @@
         await apiPost("api/setup/step/network", {
           bind_ip: draft.bind_ip,
           bind_ip6: draft.bind_ip6,
-          webui_bind_ip: (draft.bind_ip && draft.sync_webui) ? draft.bind_ip : "",
+          webui_bind_ip: (draft.bind_ip && draft.sync_webui) ? draft.bind_ip : (draft.bind_ip ? "all" : ""),
           doh_port: draft.doh_port,
           dot_enabled: draft.dot_enabled,
           dot_port: draft.dot_port
@@ -1397,6 +1441,7 @@
       } catch (err) {
         if (err && err.status === 409 && err.data && err.data.reason === "port_conflict") {
           draft.conflictErr = err.data;
+          draft.advOpen = true;
           render();
         } else {
           showToast(err.message, "danger");
@@ -1429,11 +1474,12 @@
       onclick: submitNet
     });
 
+    var primOwnerClean = cleanOwner(hint.primary_443_owner) || "neighbour";
     var multiRecBanner = (draft.autoSelectedIp && draft.bind_ip === draft.autoSelectedIp)
       ? h("div", { class: "qs-note", "data-tone": "success" },
           h("span", { class: "qs-note__dot", text: "★" }),
           h("div", { class: "qs-note__body" },
-            h("span", { class: "qs-note__t", text: msg("s1_multiip_rec", hint.primary_443_owner || "neighbour", draft.autoSelectedIp) })
+            h("span", { class: "qs-note__t", text: msg("s1_multiip_rec", primOwnerClean, draft.autoSelectedIp) })
           )
         )
       : null;
@@ -1445,10 +1491,11 @@
     var portWarn = null;
     if (draft.conflictErr) {
       var ce = draft.conflictErr;
+      var ceOwner = cleanOwner(ce.owner) || "busy";
       portWarn = h("div", { class: "qs-note", "data-tone": "danger" },
         h("span", { class: "qs-note__dot", text: "!" }),
         h("div", { class: "qs-note__body" },
-          h("span", { class: "qs-note__t", text: ce.error || msg("s1_all_busy_443", ce.owner || "busy", ce.suggested_port || recDohPort) }),
+          h("span", { class: "qs-note__t", text: msg("s1_all_busy_443", ceOwner, ce.suggested_port || recDohPort) }),
           ce.suggested_port ? h("div", { class: "qs-btn-row" },
             h("button", {
               type: "button", class: "qs-btn qs-btn--secondary qs-btn--sm",
@@ -1467,34 +1514,85 @@
       portWarn = h("div", { class: "qs-note", "data-tone": "warning" },
         h("span", { class: "qs-note__dot", text: "!" }),
         h("div", { class: "qs-note__body" },
-          h("span", { class: "qs-note__t", text: msg("s1_wild_conflict", selP443.owner || allP443.owner || "service", recDohPort) })
+          h("span", { class: "qs-note__t", text: msg("s1_wild_conflict", cleanOwner(selP443.owner || allP443.owner) || "service", recDohPort) })
         )
       );
     } else if (!draft.bind_ip && all443Busy && draft.doh_port === "443") {
       portWarn = h("div", { class: "qs-note", "data-tone": "warning" },
         h("span", { class: "qs-note__dot", text: "!" }),
         h("div", { class: "qs-note__body" },
-          h("span", { class: "qs-note__t", text: msg("s1_all_busy_443", allP443.owner || "busy", recDohPort) })
+          h("span", { class: "qs-note__t", text: msg("s1_all_busy_443", cleanOwner(allP443.owner) || "busy", recDohPort) })
         )
       );
     }
 
-    return [
-      multiRecBanner,
-      h("div", { class: "qs-card" },
-        h("strong", { text: msg("s1_ifaces") }),
-        h("div", { class: "qs-grid-2" }, ifaceCards)
+    var nbrInline = comps.length
+      ? h("div", { class: "qs-nbr-inline" },
+          h("span", { class: "qs-nbr-inline__lbl", text: msg("s1_nbrs_short") }),
+          comps.map(function (c) {
+            var nm = cleanOwner(c.name || c.id);
+            var tip = (c.name || c.id) + (c.domain ? " · " + c.domain : "") + (c.summary ? " (" + c.summary + ")" : "");
+            return h("span", { class: "qs-chip", "data-tone": "accent", text: nm, title: tip });
+          })
+        )
+      : null;
+
+    var sumParts = [
+      "DoH :" + draft.doh_port,
+      draft.dot_enabled ? ("DoT :" + draft.dot_port) : msg("s1_dot_off_s")
+    ];
+    if (v6Ips.length) {
+      sumParts.push(
+        draft.bind_ip6 === "none" ? msg("s1_v6_off_s")
+          : (!draft.bind_ip6 || draft.bind_ip6 === "all" ? msg("s1_v6_auto_s") : ("IPv6 " + truncateEnd(draft.bind_ip6, 16)))
+      );
+    }
+    if (draft.bind_ip && draft.sync_webui) {
+      sumParts.push(msg("s1_webui_sum", draft.bind_ip));
+    }
+
+    var advExpanded = Boolean(draft.advOpen || portWarn);
+    var v6PillBar = v6Ips.length ? h("div", { class: "qs-field" },
+      h("span", { class: "qs-field__lbl", text: msg("s1_v6_lbl") }),
+      h("div", { class: "qs-tabs", role: "group", "aria-label": msg("s1_v6_lbl") },
+        h("button", {
+          type: "button", class: "qs-tab",
+          "aria-selected": String(!draft.bind_ip6 || draft.bind_ip6 === "all"),
+          text: msg("s1_v6_all"),
+          onclick: function () { draft.bind_ip6 = ""; draft.conflictErr = null; render(); }
+        }),
+        h("button", {
+          type: "button", class: "qs-tab",
+          "aria-selected": String(draft.bind_ip6 === "none"),
+          text: msg("s1_v6_off"),
+          onclick: function () { draft.bind_ip6 = "none"; draft.conflictErr = null; render(); }
+        }),
+        v6Ips.map(function (item) {
+          return h("button", {
+            type: "button", class: "qs-tab qs-mono",
+            title: item.ip + (item.iface ? " · " + item.iface : ""),
+            "aria-selected": String(draft.bind_ip6 === item.ip),
+            text: truncateEnd(item.ip, 20),
+            onclick: function () { draft.bind_ip6 = item.ip; draft.conflictErr = null; render(); }
+          });
+        })
+      )
+    ) : null;
+
+    var advCard = h("div", { class: "qs-adv" },
+      h("div", { class: "qs-adv__head" },
+        h("div", { class: "qs-adv__meta" },
+          h("span", { class: "qs-adv__lbl", text: msg("s1_adv_lbl") }),
+          h("span", { class: "qs-adv__sum", text: sumParts.join(" · ") })
+        ),
+        h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--secondary qs-btn--sm",
+          text: advExpanded ? msg("s1_adv_close") : msg("s1_adv_open"),
+          onclick: function () { draft.advOpen = !advExpanded; render(); }
+        })
       ),
-      v6Card,
-      h("div", { class: "qs-card qs-card--soft" },
-        h("strong", { text: msg("s1_nbrs") }),
-        comps.length
-          ? h("div", { class: "qs-chips" }, comps.map(function (c) {
-              return h("span", { class: "qs-chip", "data-tone": "accent", text: (c.name || c.id) + (c.domain ? " · " + c.domain : "") });
-            }))
-          : h("span", { class: "qs-field__hint", text: msg("s1_nbrs_none") })
-      ),
-      h("div", { class: "qs-card" },
+      advExpanded ? h("div", { class: "qs-adv__body" },
         portWarn,
         h("div", { class: "qs-grid-2" },
           h("label", { class: "qs-field" }, h("span", { class: "qs-field__lbl", text: msg("s1_doh_port") }), dohInp),
@@ -1508,19 +1606,35 @@
           }),
           h("span", { text: msg("s1_dot_on") })
         ),
-        draft.bind_ip ? h("label", { class: "qs-check" },
-          h("input", {
-            type: "checkbox",
-            checked: Boolean(draft.sync_webui),
-            onchange: function (ev) {
-              draft.sync_webui = ev.target.checked;
-              draft.webui_bind_ip = draft.sync_webui ? draft.bind_ip : "";
-              render();
-            }
-          }),
-          h("span", { text: msg("s1_webui_same_ip", draft.bind_ip) })
+        v6PillBar,
+        draft.bind_ip ? h("div", { class: "qs-field" },
+          h("label", { class: "qs-check" },
+            h("input", {
+              type: "checkbox",
+              checked: Boolean(draft.sync_webui),
+              onchange: function (ev) {
+                draft.sync_webui = ev.target.checked;
+                draft.webui_bind_ip = draft.sync_webui ? draft.bind_ip : "";
+                render();
+              }
+            }),
+            h("span", { text: msg("s1_webui_same_ip", draft.bind_ip) })
+          ),
+          draft.sync_webui ? h("span", { class: "qs-field__hint", text: msg("s1_webui_defer_hint") }) : null
         ) : null
+      ) : null
+    );
+
+    return [
+      multiRecBanner,
+      h("div", { class: "qs-card" },
+        h("div", { class: "qs-card__top" },
+          h("strong", { text: msg("s1_ifaces") }),
+          nbrInline
+        ),
+        h("div", { class: "qs-grid-2" }, ifaceCards)
       ),
+      advCard,
       h("div", { class: "qs-foot" },
         h("button", { type: "button", class: "qs-btn qs-btn--ghost", text: msg("back"), onclick: function () { goStage("password"); } }),
         h("div", { class: "qs-foot__end" }, saveBtn)
@@ -1597,6 +1711,7 @@
             return h("button", {
               type: "button",
               class: "qs-choice",
+              title: c.cert_path || c.source || "",
               "aria-checked": String(draft.existing === c.cert_path),
               onclick: function () { draft.existing = c.cert_path; render(); }
             },
@@ -1606,8 +1721,7 @@
               ),
               c.product ? h("div", { class: "qs-chips" },
                 h("span", { class: "qs-chip", "data-tone": "accent", text: c.product })
-              ) : null,
-              h("span", { class: "qs-choice__d qs-mono", text: c.cert_path || c.source || "" })
+              ) : null
             );
           })
         );
@@ -1989,13 +2103,38 @@
       }
     });
 
+    var catById = {};
+    cat.forEach(function (c) { catById[c.id] = c.name || c.id; });
+    var benchNote = null;
+    if (activeBench) {
+      if (activeBench.state === "running") {
+        benchNote = h("div", { class: "qs-note", "data-tone": "accent" },
+          h("span", { class: "qs-note__dot", text: "…" }),
+          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("job_bench_wait") }))
+        );
+      } else if (activeBench.state === "done" && activeBench.result && Array.isArray(activeBench.result.ranked)) {
+        var topNames = (activeBench.result.recommended || []).map(function (rid) { return catById[rid] || rid; }).join(", ") || "—";
+        benchNote = h("div", { class: "qs-note", "data-tone": "success" },
+          h("span", { class: "qs-note__dot", text: "✓" }),
+          h("div", { class: "qs-note__body" },
+            h("span", { class: "qs-note__t", text: msg("job_bench_done", activeBench.result.ranked.length, topNames) })
+          )
+        );
+      } else if (activeBench.state === "failed") {
+        benchNote = h("div", { class: "qs-note", "data-tone": "danger" },
+          h("span", { class: "qs-note__dot", text: "!" }),
+          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("job_bench_err") }))
+        );
+      }
+    }
+
     return [
       h("div", { class: "qs-card" },
         h("div", { class: "qs-card__top" },
           h("strong", { text: msg("st_upstreams") }),
           benchBtn
         ),
-        renderJobCard(activeBench),
+        benchNote,
         h("div", { class: "qs-ups-list" }, rows)
       ),
       h("div", { class: "qs-card" },
@@ -2340,9 +2479,14 @@
     if (state.upstreams && Array.isArray(state.upstreams.catalog)) {
       state.upstreams.catalog.forEach(function (c) { catById[c.id] = c.name || c.id; });
     }
-    var upsNames = (srv.upstream_ids || []).map(function (id) { return catById[id] || id; }).join(", ") || "Fastest";
+    var upsNames = (srv.upstream_ids || []).map(function (id) { return catById[id] || id; }).join(", ")
+      || (srv.policy === "roundrobin" ? msg("s3_pol_rr") : msg("s3_pol_fast"));
     var tlsLabel = srv.cert_mode === "ip" ? ("Let's Encrypt IP · " + (srv.cert_host || "")) : (srv.domain || "TLS");
-    var fltLabel = srv.filters_enabled ? msg("s6_flt_on", srv.filters_schedule || "12h") : msg("s6_flt_off");
+    var fltSched = String(srv.filters_schedule || "").trim().toLowerCase();
+    var fltLabel = !srv.filters_enabled
+      ? msg("s6_flt_off")
+      : ((!fltSched || fltSched === "off") ? (state.lang === "en" ? "ON" : "Вкл") : msg("s6_flt_on", fltSched));
+    var portsLabel = "DoH :" + (srv.doh_port || "443") + (srv.dot_enabled !== false ? (" · DoT :" + (srv.dot_port || "853")) : "");
 
     return [
       h("div", { class: "qs-card" },
@@ -2353,13 +2497,13 @@
             h("span", { class: "qs-ready-head__s", text: tlsLabel })
           )
         ),
-        h("div", { class: "qs-stage-arch-mobile" }, buildArchSvg("finish")),
         h("div", { class: "qs-tiles" },
-          h("div", { class: "qs-tile" }, h("span", { class: "qs-tile__k", text: msg("s6_t_endpoint") }), h("span", { class: "qs-tile__v", text: srv.doh_url || "—" })),
           h("div", { class: "qs-tile" }, h("span", { class: "qs-tile__k", text: msg("s6_t_tls") }), h("span", { class: "qs-tile__v", text: tlsLabel })),
+          h("div", { class: "qs-tile" }, h("span", { class: "qs-tile__k", text: msg("s6_t_ports") }), h("span", { class: "qs-tile__v", text: portsLabel })),
           h("div", { class: "qs-tile" }, h("span", { class: "qs-tile__k", text: msg("s6_t_ups") }), h("span", { class: "qs-tile__v", text: upsNames })),
           h("div", { class: "qs-tile" }, h("span", { class: "qs-tile__k", text: msg("s6_t_flt") }), h("span", { class: "qs-tile__v", text: fltLabel }))
-        )
+        ),
+        srv.doh_url ? renderCodeBox(msg("s6_t_endpoint"), srv.doh_url) : null
       ),
       moveCard,
       h("div", { class: "qs-foot" },
