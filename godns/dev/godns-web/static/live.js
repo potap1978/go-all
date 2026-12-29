@@ -9,13 +9,16 @@ const BACKOFF = [1000, 2000, 5000, 10000];
 
 let es = null;
 let retryTimer = null;
+let releaseTimer = null;
 let retryIdx = 0;
 let wanted = false;
 let connected = false;
 let lastSeq = 0;
 let liveEnabled = true;
 let stats = { seq: 0, qps: 0, total_1m: 0, blocked_1m: 0, cached_1m: 0 };
+let lastPulse = null;
 
+const owners = new Set();
 const listeners = new Set();
 
 function emit(ev) {
@@ -166,6 +169,28 @@ function connect() {
     });
   });
 
+  src.addEventListener('pulse', (ev) => {
+    if (es !== src) return;
+    const d = parseJson(ev.data) || {};
+    retryIdx = 0;
+    connected = true;
+    const st = (d.stats && typeof d.stats === 'object') ? d.stats : null;
+    updateStats(st, st ? st.seq : null);
+    lastPulse = {
+      ts_ms: Number(d.ts_ms) || Date.now(),
+      stats: { ...stats },
+      users_live: (d.users_live && typeof d.users_live === 'object') ? d.users_live : {},
+      sni_live: (d.sni_live && typeof d.sni_live === 'object') ? d.sni_live : null,
+    };
+    emit({
+      type: 'pulse',
+      ts_ms: lastPulse.ts_ms,
+      stats: lastPulse.stats,
+      users_live: lastPulse.users_live,
+      sni_live: lastPulse.sni_live,
+    });
+  });
+
   src.addEventListener('resync', (ev) => {
     if (es !== src) return;
     const d = parseJson(ev.data) || {};
@@ -212,7 +237,13 @@ if (typeof document !== 'undefined') {
   });
 }
 
-export function start() {
+export function acquire(ownerId = 'default') {
+  const key = String(ownerId || 'default');
+  if (releaseTimer) {
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
+  }
+  owners.add(key);
   wanted = true;
   retryIdx = 0;
   if (!es && !(typeof document !== 'undefined' && document.hidden)) {
@@ -220,16 +251,45 @@ export function start() {
   }
 }
 
-export function stop() {
+export function release(ownerId = 'default', opts = {}) {
+  const key = String(ownerId || 'default');
+  owners.delete(key);
+  if (owners.size > 0) return;
   wanted = false;
-  closeStream();
-  emit({
-    type: 'status',
-    connected: false,
-    seq: lastSeq,
-    stats: { ...stats },
-    live_enabled: liveEnabled,
-  });
+  if (releaseTimer) {
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
+  }
+  const doClose = () => {
+    releaseTimer = null;
+    if (owners.size > 0) return;
+    closeStream();
+    emit({
+      type: 'status',
+      connected: false,
+      seq: lastSeq,
+      stats: { ...stats },
+      live_enabled: liveEnabled,
+    });
+  };
+  if (opts && opts.immediate) {
+    doClose();
+  } else {
+    // Brief grace window keeps ONE shared EventSource alive across route transitions
+    releaseTimer = setTimeout(doClose, 350);
+  }
+}
+
+export function start() {
+  acquire('logs');
+}
+
+export function stop() {
+  release('logs');
+}
+
+export function getLastPulse() {
+  return lastPulse;
 }
 
 export function subscribe(fn) {
@@ -260,6 +320,7 @@ export function noteSeq(seq) {
 
 export function resetSeq() {
   lastSeq = 0;
+  lastPulse = null;
   stats = { seq: 0, qps: 0, total_1m: 0, blocked_1m: 0, cached_1m: 0 };
 }
 

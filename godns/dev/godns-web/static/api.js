@@ -25,14 +25,21 @@ try {
 export const hasTunnelToken = () => Boolean(tunnelToken);
 export const isLoopbackHost = () => ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname);
 
-// Live #progress banner state for long mutations and /api/jobs/<jid> background jobs
+// Live #progress HUD state for long mutations and /api/jobs/<jid> background jobs
 let busyDepth = 0;
+let inFlightCount = 0;
 let busyStarted = 0;
 let busyTimer = null;
 let busyDelay = null;
 let busyTitleText = '';
 let busyHintText = '';
 const mutationListeners = new Set();
+
+function syncApiBusy() {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.apiBusy = (inFlightCount > 0 || busyDepth > 0) ? '1' : '0';
+  }
+}
 
 export function onMutation(fn) {
   if (typeof fn !== 'function') return () => {};
@@ -77,10 +84,11 @@ function tickProgressClock() {
   if (clockEl) clockEl.textContent = fmtClock((Date.now() - busyStarted) / 1000);
 }
 
-export function beginBusy(label, hint = '', immediate = false) {
+export function beginBusy(label, hint = '', immediate = false, delayMs = null) {
   busyDepth += 1;
   busyTitleText = label || t('ui_lib_job_running');
   busyHintText = hint || t('ui_busy_wait_hint');
+  syncApiBusy();
   if (busyDepth === 1) {
     busyStarted = Date.now();
     clearTimeout(busyDelay);
@@ -89,11 +97,14 @@ export function beginBusy(label, hint = '', immediate = false) {
       clearInterval(busyTimer);
       busyTimer = setInterval(tickProgressClock, 1000);
     } else {
+      const waitMs = (typeof delayMs === 'number' && Number.isFinite(delayMs))
+        ? Math.max(0, delayMs)
+        : (label ? 120 : 300);
       busyDelay = setTimeout(() => {
         paintProgress();
         clearInterval(busyTimer);
         busyTimer = setInterval(tickProgressClock, 1000);
-      }, 350);
+      }, waitMs);
     }
   } else {
     const box = document.getElementById('progress');
@@ -112,6 +123,7 @@ export function updateBusy(hint) {
 
 export function endBusy() {
   busyDepth = Math.max(0, busyDepth - 1);
+  syncApiBusy();
   if (busyDepth > 0) return;
   clearTimeout(busyDelay);
   clearInterval(busyTimer);
@@ -134,63 +146,77 @@ async function req(method, path, body, opts = {}) {
   };
 
   const showBusy = Boolean(opts.busy);
-  if (showBusy) beginBusy(typeof opts.busy === 'string' ? opts.busy : t('ui_lib_job_running'), opts.busyHint || '');
+  const explicitLabel = typeof opts.busy === 'string' ? opts.busy.trim() : '';
+  inFlightCount += 1;
+  if (showBusy) {
+    beginBusy(
+      explicitLabel || t('ui_lib_job_running'),
+      opts.busyHint || '',
+      false,
+      explicitLabel ? 120 : 300,
+    );
+  } else {
+    syncApiBusy();
+  }
 
   let r;
   try {
-    r = await fetch(BASE + path, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      credentials: 'same-origin',
-    });
-  } catch (e) {
+    try {
+      r = await fetch(BASE + path, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        credentials: 'same-origin',
+      });
+    } catch (e) {
+      const err = new Error(t('ui_err_offline'));
+      err.offline = true;
+      throw err;
+    }
+
+    if (r.status === 401 && !opts.noReloadOn401) {
+      setTimeout(() => location.reload(), 700);
+      const err = new Error(t('ui_err_relogin'));
+      err.status = 401;
+      throw err;
+    }
+
+    const txt = await r.text();
+    let data = null;
+    try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+
+    if (r.status === 403) {
+      const err = new Error((data && data.error) || t('ui_err_forbidden'));
+      err.status = 403;
+      throw err;
+    }
+
+    if (!r.ok || (data && data.ok === false)) {
+      let msg = (data && (data.detail || data.error)) || t('ui_err_http', r.status);
+      const out = data && data.data && typeof data.data.output === 'string' ? data.data.output : '';
+      const why = out.split('\n').map((s) => s.trim()).filter(Boolean).pop();
+      if (why && !msg.includes(why)) msg = `${msg} — ${why}`;
+      const err = new Error(msg);
+      err.status = r.status;
+      err.output = out;
+      if (data) err.data = data;
+      throw err;
+    }
+
+    if (data === null && txt) {
+      throw new Error(t('ui_err_notjson'));
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      Array.from(mutationListeners).forEach((fn) => {
+        try { fn(path, method); } catch (e) { /* ignore listener errors */ }
+      });
+    }
+    return data || { ok: true, data: {} };
+  } finally {
+    inFlightCount = Math.max(0, inFlightCount - 1);
     if (showBusy) endBusy();
-    const err = new Error(t('ui_err_offline'));
-    err.offline = true;
-    throw err;
+    else syncApiBusy();
   }
-
-  if (showBusy) endBusy();
-
-  if (r.status === 401 && !opts.noReloadOn401) {
-    setTimeout(() => location.reload(), 700);
-    const err = new Error(t('ui_err_relogin'));
-    err.status = 401;
-    throw err;
-  }
-
-  const txt = await r.text();
-  let data = null;
-  try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
-
-  if (r.status === 403) {
-    const err = new Error((data && data.error) || t('ui_err_forbidden'));
-    err.status = 403;
-    throw err;
-  }
-
-  if (!r.ok || (data && data.ok === false)) {
-    let msg = (data && (data.detail || data.error)) || t('ui_err_http', r.status);
-    const out = data && data.data && typeof data.data.output === 'string' ? data.data.output : '';
-    const why = out.split('\n').map((s) => s.trim()).filter(Boolean).pop();
-    if (why && !msg.includes(why)) msg = `${msg} — ${why}`;
-    const err = new Error(msg);
-    err.status = r.status;
-    err.output = out;
-    if (data) err.data = data;
-    throw err;
-  }
-
-  if (data === null && txt) {
-    throw new Error(t('ui_err_notjson'));
-  }
-  if (method !== 'GET' && method !== 'HEAD') {
-    Array.from(mutationListeners).forEach((fn) => {
-      try { fn(path, method); } catch (e) { /* ignore listener errors */ }
-    });
-  }
-  return data || { ok: true, data: {} };
 }
 
 export const get = (path, opts) => req('GET', path, undefined, opts);

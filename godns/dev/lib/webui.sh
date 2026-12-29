@@ -461,16 +461,34 @@ webui_pick_local_port() {
 }
 
 _webui_foreign_port_owner() {
-    local port="${1:-}" ip="${2:-}" unit="${3:-dnsdist}" main_pid="" owner=""
+    local port="${1:-}" ip="${2:-}" unit="${3:-dnsdist}" main_pid="" sni_pid="" ignore_pids="" owner=""
     valid_port "$port" || return 1
     if command -v systemctl >/dev/null 2>&1; then
         main_pid=$(systemctl show -p MainPID --value "$unit" 2>/dev/null) || main_pid=""
     fi
+    main_pid="${main_pid//[[:space:]]/}"
     case "$main_pid" in ''|0|*[!0-9]*) main_pid="" ;; esac
-    if ! port_in_use_on_ip "$port" "$ip" "$main_pid"; then
+    ignore_pids="$main_pid"
+    if [ "$unit" = "dnsdist" ] || [ "$unit" = "${GODNS_SERVICE:-dnsdist}" ]; then
+        if [ -n "${GODNS_SNI_PID:-}" ]; then
+            sni_pid="$GODNS_SNI_PID"
+        elif command -v systemctl >/dev/null 2>&1; then
+            sni_pid=$(systemctl show -p MainPID --value "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null) || sni_pid=""
+        fi
+        sni_pid="${sni_pid//[[:space:]]/}"
+        case "$sni_pid" in
+            ''|0|*[!0-9]*) sni_pid="" ;;
+            *)
+                if [ -n "$sni_pid" ] && [ "$sni_pid" != "$ignore_pids" ]; then
+                    ignore_pids="${ignore_pids:+${ignore_pids},}${sni_pid}"
+                fi
+                ;;
+        esac
+    fi
+    if ! port_in_use_on_ip "$port" "$ip" "$ignore_pids"; then
         return 1
     fi
-    owner=$(port_owner_on_ip "$port" "$ip" "$main_pid") || owner=""
+    owner=$(port_owner_on_ip "$port" "$ip" "$ignore_pids") || owner=""
     if _webui_port_is_ours "$owner" "$unit"; then
         return 1
     fi
@@ -906,6 +924,17 @@ webui_sync_app() {
             mkdir -p "${GODNS_WEBUI_DIR}/static/setup" 2>/dev/null || true
             cp -R "${GODNS_WEBUI_SRC}/static/setup/." "${GODNS_WEBUI_DIR}/static/setup/" 2>/dev/null || true
         fi
+        if [ -d "${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}" ] \
+           || [ "$(config_get sni_proxy_enabled no 2>/dev/null || printf 'no')" = "yes" ]; then
+            local _sni_sync_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+            if ! declare -F sni_sync_app >/dev/null 2>&1 && [ -r "$_sni_sync_lib" ]; then
+                # shellcheck source=/dev/null
+                . "$_sni_sync_lib" || true
+            fi
+            if declare -F sni_sync_app >/dev/null 2>&1; then
+                sni_sync_app || true
+            fi
+        fi
         config_set webui_app_fingerprint "$now" || true
     fi
 
@@ -1283,7 +1312,7 @@ webui_apply() {
         log_dim "$(t reconf_not_installed)"
         return 0
     fi
-    local dom="" cm="" rc=0
+    local dom="" cm="" rc=0 sni_en="" sni_active_svc="no" apply_ok="no" _sni_lib=""
     dom=$(config_get domain "") || dom=""
     cm=$(config_get cert_mode "") || cm=""
     if [ "$cm" = "ip" ]; then
@@ -1305,7 +1334,29 @@ webui_apply() {
         certs_setup_renewal_reaction "$dom" "$(config_get cert_path "")" \
             || log_warning "$(t deploy_hook_failed)"
     fi
-    if engine_apply; then
+    sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || sni_en="no"
+    if command -v systemctl >/dev/null 2>&1 \
+       && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        sni_active_svc="yes"
+    fi
+    if [ "$sni_en" = "yes" ] || [ "$sni_active_svc" = "yes" ]; then
+        if ! declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+            _sni_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+            if [ -r "$_sni_lib" ]; then
+                # shellcheck source=/dev/null
+                . "$_sni_lib" || true
+            fi
+        fi
+    fi
+    if { [ "$sni_en" = "yes" ] || [ "$sni_active_svc" = "yes" ]; } \
+       && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        if sni_sync_after_reconfigure; then
+            apply_ok="yes"
+        fi
+    elif engine_apply; then
+        apply_ok="yes"
+    fi
+    if [ "$apply_ok" = "yes" ]; then
         # Общая логика — та же, что у SSH и бота (см. godns_fw_apply_ports).
         godns_fw_apply_ports || true
         godns_mark_applied
@@ -1320,14 +1371,35 @@ webui_apply() {
     return 1
 }
 
-# Порт занят, но НАШИМ же dnsdist — это не «занят»: при повторном
-# применении порты держит наша работающая служба.
+# Порт занят, но НАШИМ же dnsdist (или godns-sni на :443) — это не «занят»:
+# при повторном применении порты держит наша работающая служба.
 _webui_port_is_ours() {
-    local owner="$1" unit="${2:-dnsdist}" main_pid=""
+    local owner="$1" unit="${2:-dnsdist}" main_pid="" sni_pid=""
     [ -n "$owner" ] || return 1
-    main_pid=$(systemctl show -p MainPID --value "$unit" 2>/dev/null) || main_pid=""
-    [ -n "$main_pid" ] && [ "$main_pid" != "0" ] || return 1
-    case "$owner" in *"pid=${main_pid}"*) return 0 ;; esac
+    if command -v systemctl >/dev/null 2>&1; then
+        main_pid=$(systemctl show -p MainPID --value "$unit" 2>/dev/null) || main_pid=""
+    fi
+    main_pid="${main_pid//[[:space:]]/}"
+    case "$main_pid" in
+        ''|0|*[!0-9]*) ;;
+        *)
+            case "$owner" in *"pid=${main_pid}"*) return 0 ;; esac
+            ;;
+    esac
+    if [ "$unit" = "dnsdist" ] || [ "$unit" = "${GODNS_SERVICE:-dnsdist}" ]; then
+        if [ -n "${GODNS_SNI_PID:-}" ]; then
+            sni_pid="$GODNS_SNI_PID"
+        elif command -v systemctl >/dev/null 2>&1; then
+            sni_pid=$(systemctl show -p MainPID --value "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null) || sni_pid=""
+        fi
+        sni_pid="${sni_pid//[[:space:]]/}"
+        case "$sni_pid" in
+            ''|0|*[!0-9]*) ;;
+            *)
+                case "$owner" in *"pid=${sni_pid}"*) return 0 ;; esac
+                ;;
+        esac
+    fi
     return 1
 }
 

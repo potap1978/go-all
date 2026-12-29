@@ -1079,6 +1079,53 @@ def _format_ports_summary(port_entries: List[Dict[str, Any]]) -> str:
     return " · ".join(chunks)
 
 
+def _sni_proxy_pids(listeners: List[Dict[str, Any]]) -> Set[int]:
+    """Identify PIDs belonging to goDNS Pro's SNI Proxy (`godns-sni.service` / `sni_proxy.py`)."""
+    pids: Set[int] = set()
+    env_pids = os.environ.get("GODNS_IPMAP_SNI_PIDS", "").strip()
+    if env_pids:
+        for tok in re.split(r"[\s,]+", env_pids):
+            if tok.isdigit() and int(tok) > 0:
+                pids.add(int(tok))
+
+    fixture_cmds: Dict[str, str] = {}
+    env_cmds = os.environ.get("GODNS_IPMAP_PROC_CMDLINE", "").strip()
+    if env_cmds:
+        try:
+            loaded = json.loads(env_cmds)
+            if isinstance(loaded, dict):
+                fixture_cmds = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            fixture_cmds = {}
+
+    if not _is_fixture_mode() and not env_pids:
+        main_pid = _run_cmd(["systemctl", "show", "-p", "MainPID", "--value", "godns-sni.service"], timeout=1.5).strip()
+        if main_pid.isdigit() and int(main_pid) > 0:
+            pids.add(int(main_pid))
+
+    for lst in listeners:
+        p_low = lst["process"].lower()
+        if p_low == "godns-sni":
+            for pid in lst["pids"]:
+                pids.add(pid)
+            continue
+        if not (p_low.startswith("python") or p_low == "sni_proxy.py"):
+            continue
+        for pid in lst["pids"]:
+            if pid in pids:
+                continue
+            cmd = fixture_cmds.get(str(pid), "")
+            if not cmd and not _is_fixture_mode():
+                try:
+                    raw = open(f"/proc/{pid}/cmdline", "rb").read(4096)
+                    cmd = raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+                except OSError:
+                    cmd = ""
+            if re.search(r"(?:^|[\s/])sni_proxy\.py(?:\s|$)", cmd):
+                pids.add(pid)
+    return pids
+
+
 def detect_components(
     listeners: List[Dict[str, Any]],
     all_ifaces: Set[str],
@@ -1089,6 +1136,7 @@ def detect_components(
     Returns (components_list, listener_index_to_(component_id, component_name)).
     """
     units = _active_units()
+    sni_pids = _sni_proxy_pids(listeners)
     procs_active = {l["process"].lower() for l in listeners if l["process"]}
     attrib: Dict[int, Tuple[str, str]] = {}
     components: List[Dict[str, Any]] = []
@@ -1101,8 +1149,17 @@ def detect_components(
         if v.isdigit():
             godns_webui_ports.add(int(v))
 
+    def _is_sni_listener(lst: Dict[str, Any]) -> bool:
+        if lst["process"].lower() == "godns-sni":
+            return True
+        if lst["pids"] and (set(lst["pids"]) & sni_pids):
+            return True
+        return False
+
     def _is_self_listener(lst: Dict[str, Any]) -> bool:
         p_low = lst["process"].lower()
+        if _is_sni_listener(lst):
+            return True
         if lst["pids"] and (set(lst["pids"]) & ignore_pids):
             return True
         if p_low in ("dnsdist", "godns-web"):
@@ -1737,13 +1794,16 @@ def detect_components(
             if merged_ls:
                 target_comp["summary"] = _format_ports_summary(merged_ls)
 
-    # 7. Our own goDNS Pro (dnsdist / godns-web)
+    # 7. Our own goDNS Pro (dnsdist / godns-web / godns-sni)
     gd_ports: List[Dict[str, Any]] = []
     for idx, l in enumerate(listeners):
         if _is_self_listener(l):
-            attrib[idx] = ("godns", "goDNS Pro")
+            if _is_sni_listener(l):
+                attrib[idx] = ("godns", "goDNS Pro (SNI Proxy)")
+            else:
+                attrib[idx] = ("godns", "goDNS Pro")
             gd_ports.append(l)
-    gd_unit_active = ("dnsdist" in units) or ("godns-web" in units)
+    gd_unit_active = ("dnsdist" in units) or ("godns-web" in units) or ("godns-sni" in units)
     gd_configured = bool(
         godns_cfg.get("applied_fingerprint") or godns_cfg.get("domain")
     )

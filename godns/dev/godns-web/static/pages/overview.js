@@ -5,19 +5,141 @@
 
 import { t } from '../i18n.js';
 import {
-  el, U, toast, fmtNum, fmtShort, fmtAgo, humanDate, daysUntil, certBadge, cleanOwnerLabel,
+  el, icon, U, toast, fmtNum, fmtShort, fmtBytes, fmtAgo, humanDate, daysUntil, certBadge, cleanOwnerLabel,
 } from '../ui.js';
+import * as live from '../live.js';
 
-let chartWindow = '24h'; // '24h' | '1h'
+let analyticsWindow = '24h'; // '1h' | '24h' | '7d' | '30d'
+let destTab = 'top'; // 'top' | 'sni' | 'categories' | 'blocked'
+let analyticsReqSeq = 0;
 let cachedUpstreams = null;
+let cachedAnalytics = {};
+let unsubLive = null;
+let activeHost = null;
+let liveCtx = null;
+let livePaused = false;
+let resyncTimer = null;
+let lastResyncAt = 0;
+let lastSyncedSeq = 0;
+let lastSyncedSniBytes = 0;
+let pendingResync = false;
 
-const WIN_LABEL = {
-  '1m': () => t('web_win_1m'),
-  '15m': () => t('web_win_15m'),
-  '1h': () => t('web_win_1h'),
-  '1d': () => t('web_win_1d'),
-  '7d': () => t('web_win_7d'),
+function cleanupLive() {
+  if (unsubLive) {
+    unsubLive();
+    unsubLive = null;
+  }
+  if (resyncTimer) {
+    clearTimeout(resyncTimer);
+    resyncTimer = null;
+  }
+  pendingResync = false;
+  liveCtx = null;
+}
+
+const CAT_LABEL_KEY = {
+  ai: 'ui_ov_cat_ai',
+  messaging: 'ui_ov_cat_messaging',
+  media: 'ui_ov_cat_media',
+  cloud_os: 'ui_ov_cat_cloud_os',
+  dev: 'ui_ov_cat_dev',
+  ads: 'ui_ov_cat_ads',
+  other: 'ui_ov_cat_other',
 };
+
+const SNI_PRESET_SHORT_KEY = {
+  gemini: 'ui_ov_sni_pr_gemini',
+  openai: 'ui_ov_sni_pr_openai',
+  claude: 'ui_ov_sni_pr_claude',
+  dev_ai: 'ui_ov_sni_pr_dev_ai',
+  media_work: 'ui_ov_sni_pr_media_work',
+};
+
+function fmtQpm(v) {
+  const n = Number(v) || 0;
+  if (n >= 100) return String(Math.round(n));
+  return n.toFixed(1).replace(/\.0$/, '');
+}
+
+function fmtPct1(v) {
+  const n = Math.max(0, Math.min(100, Number(v) || 0));
+  if (n > 0 && n < 1) return n.toFixed(1);
+  return String(Math.round(n));
+}
+
+function userDotIdx(seed) {
+  let h = 0;
+  const s = String(seed || 'u');
+  for (let i = 0; i < s.length; i += 1) {
+    h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return h % 8;
+}
+
+function buildProportionalBarSvg(segments) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'gx-distbar__svg');
+  svg.setAttribute('viewBox', '0 0 1000 10');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('x', '0');
+  bg.setAttribute('y', '0');
+  bg.setAttribute('width', '1000');
+  bg.setAttribute('height', '10');
+  bg.setAttribute('class', 'gx-distseg--empty');
+  svg.append(bg);
+
+  let curX = 0;
+  const total = segments.reduce((acc, s) => acc + Math.max(0, Number(s.value) || 0), 0);
+  if (total > 0) {
+    segments.forEach((seg) => {
+      const val = Math.max(0, Number(seg.value) || 0);
+      if (val <= 0) return;
+      const w = Math.max(4, Math.round((val / total) * 1000));
+      const drawW = Math.min(w, Math.max(0, 1000 - curX));
+      if (drawW <= 0) return;
+      const r = document.createElementNS(SVG_NS, 'rect');
+      r.setAttribute('x', String(curX));
+      r.setAttribute('y', '0');
+      r.setAttribute('width', String(drawW));
+      r.setAttribute('height', '10');
+      r.setAttribute('class', seg.cls);
+      svg.append(r);
+      curX += drawW;
+    });
+  }
+  return svg;
+}
+
+function buildRankFillSvg(pctVal, toneCls) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'gx-rank__svg');
+  svg.setAttribute('viewBox', '0 0 100 4');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const track = document.createElementNS(SVG_NS, 'rect');
+  track.setAttribute('x', '0');
+  track.setAttribute('y', '0');
+  track.setAttribute('width', '100');
+  track.setAttribute('height', '4');
+  track.setAttribute('class', 'gx-rank__trackbg');
+  svg.append(track);
+
+  const w = Math.max(2, Math.min(100, Number(pctVal) || 0));
+  const fill = document.createElementNS(SVG_NS, 'rect');
+  fill.setAttribute('x', '0');
+  fill.setAttribute('y', '0');
+  fill.setAttribute('width', w.toFixed(1));
+  fill.setAttribute('height', '4');
+  fill.setAttribute('class', toneCls || 'gx-rank__fill');
+  svg.append(fill);
+  return svg;
+}
 
 function winValue(w) {
   if (!w || w.mark === 'none') return '—';
@@ -33,7 +155,7 @@ function formatBindLabel(bindIp, bindIp6) {
   const v4 = (!raw4 || raw4 === 'all' || raw4 === '0.0.0.0' || v4Off) ? '' : raw4;
   const v6 = (!raw6 || raw6 === 'all' || raw6 === '::' || v6Off) ? '' : raw6;
   if (v4Off) {
-    return t('ui_net_v6_only_short', v6 || '::');
+    return t('ui_net_v6_only_short', v6 || t('ui_net_all_ifaces_short'));
   }
   if (!v4 && !v6) return t('ui_net_all_ifaces_short');
   return [v4, v6].filter(Boolean).join(' / ');
@@ -57,27 +179,77 @@ export default {
 
   invalidateCache() {
     cachedUpstreams = null;
+    cachedAnalytics = {};
+  },
+
+  unmount() {
+    cleanupLive();
+    live.release('overview');
+    activeHost = null;
+  },
+
+  isLiveManaged() {
+    return Boolean(liveCtx && activeHost && activeHost.childElementCount > 0);
+  },
+
+  onSilentData(payload, ctx) {
+    if (!liveCtx || !activeHost) return;
+    const nextOv = (payload && payload.overview) || payload || {};
+    const prevOv = liveCtx.getOverview() || {};
+    const infraChanged = nextOv.service !== prevOv.service
+      || nextOv.cert_days !== prevOv.cert_days
+      || nextOv.cert_mode !== prevOv.cert_mode
+      || nextOv.doh_port !== prevOv.doh_port
+      || nextOv.dot_enabled !== prevOv.dot_enabled
+      || nextOv.bind_ip !== prevOv.bind_ip
+      || nextOv.domain !== prevOv.domain;
+    if (infraChanged) {
+      this.render(activeHost, payload, ctx);
+      return;
+    }
+    liveCtx.setOverview(nextOv);
+    const nextAn = (payload && payload.analytics && (!payload.analytics.window || payload.analytics.window === analyticsWindow))
+      ? payload.analytics
+      : null;
+    if (nextAn) {
+      cachedAnalytics[analyticsWindow] = nextAn;
+      liveCtx.setAnalytics(nextAn);
+    } else {
+      liveCtx.repaint();
+    }
   },
 
   async load(ctx, opts = {}) {
     const manual = Boolean(opts && opts.manual);
     const needUps = manual || !cachedUpstreams;
-    const [ovRes, upsRes] = await Promise.all([
+    const win = analyticsWindow;
+    const [ovRes, anRes, upsRes] = await Promise.all([
       ctx.api.get('/overview'),
+      ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(win)}`),
       needUps ? ctx.api.getQuiet('/upstreams') : Promise.resolve(null),
     ]);
     if (upsRes && upsRes.data) {
       cachedUpstreams = upsRes.data;
     }
+    if (anRes && anRes.data) {
+      cachedAnalytics[win] = anRes.data;
+    }
     return {
       overview: (ovRes && ovRes.data) || {},
+      analytics: (anRes && anRes.data) || cachedAnalytics[win] || null,
       upstreams: (upsRes && upsRes.data) || cachedUpstreams || null,
     };
   },
 
   render(host, payload, ctx) {
+    cleanupLive();
+    activeHost = host;
     host.innerHTML = '';
-    const d = (payload && payload.overview) || payload || {};
+    let d = (payload && payload.overview) || payload || {};
+    const payloadAn = (payload && payload.analytics && (!payload.analytics.window || payload.analytics.window === analyticsWindow))
+      ? payload.analytics
+      : null;
+    let analytics = payloadAn || cachedAnalytics[analyticsWindow] || null;
     const upsExtra = (payload && payload.upstreams) || {};
     const measureMap = upsExtra.measure || {};
 
@@ -166,7 +338,7 @@ export default {
       host.append(mSlot);
     }
 
-    // 2. 4 Primary KPI Cards
+    // 2. Upgraded 4-KPI Strip (synced live with active analytics window)
     const wins = (d.stats && Array.isArray(d.stats.windows)) ? d.stats.windows : [];
     const winMap = Object.fromEntries(wins.map((w) => [w.name, w]));
     const w1d = winMap['1d'];
@@ -174,54 +346,740 @@ export default {
 
     const fs = d.filters_summary || {};
     const us = d.users_summary || {};
+    const winLabelFor = (w) => {
+      if (w === '1h') return t('ui_ov_an_win_1h');
+      if (w === '7d') return t('ui_ov_an_win_7d');
+      if (w === '30d') return t('ui_ov_an_win_30d');
+      return t('ui_ov_an_win_24h');
+    };
 
-    const q24Raw = w1d && typeof w1d.count === 'number' ? w1d.count : null;
-    const blocked24 = Number(fs.blocked_24h) || 0;
-    const blockedPct = (q24Raw && q24Raw > 0 && blocked24 > 0)
-      ? ` (${Math.min(100, Math.round((blocked24 / q24Raw) * 100))}%)`
-      : '';
+    const kpiSlot = el('div');
+    host.append(kpiSlot);
 
-    const kpiGrid = U.tiles([
+    let kpiNodes = null;
+    let sniStripRefs = null;
+    let chartSlotRef = null;
+    let distBarSlotRef = null;
+    let renderDestListFn = null;
+    let renderClientsListFn = null;
+    let liveState = live.getState();
+
+    const liveChipDot = el('span', { class: `gx-snidot${(!livePaused && liveState.connected) ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
+    const liveChipLbl = el('span', { text: livePaused ? t('ui_live_paused_badge') : (liveState.connected ? t('ui_live_badge') : t('ui_live_reconn')) });
+    const liveChip = el('button', {
+      type: 'button',
+      class: `gx-livechip gx-livechip--btn${livePaused ? ' is-paused' : (liveState.connected ? '' : ' is-off')}`,
+      'aria-pressed': String(!livePaused),
+      title: livePaused ? t('ui_ov_live_resume_tip') : t('ui_ov_live_pause_tip'),
+    }, liveChipDot, liveChipLbl);
+
+    const syncLiveChip = (isConn) => {
+      liveChip.classList.toggle('is-paused', livePaused);
+      liveChip.classList.toggle('is-off', !livePaused && !isConn);
+      liveChip.setAttribute('aria-pressed', String(!livePaused));
+      liveChip.title = livePaused ? t('ui_ov_live_resume_tip') : t('ui_ov_live_pause_tip');
+      liveChipDot.classList.toggle('gx-snidot--pulse', !livePaused && Boolean(isConn));
+      liveChipDot.classList.toggle('gx-snidot--paused', livePaused);
+      liveChipDot.classList.toggle('gx-snidot--idle', !livePaused && !isConn);
+      liveChipLbl.textContent = livePaused
+        ? t('ui_live_paused_badge')
+        : (isConn ? t('ui_live_badge') : t('ui_live_reconn'));
+    };
+
+    const scheduleSilentResync = (immediate = false) => {
+      if (livePaused || !activeHost || !activeHost.isConnected) return;
+      if (resyncTimer) return;
+      const elapsed = Date.now() - lastResyncAt;
+      const waitMs = immediate ? 0 : Math.max(0, 6000 - elapsed);
+      resyncTimer = setTimeout(async () => {
+        resyncTimer = null;
+        if (livePaused || !pendingResync || !activeHost || !activeHost.isConnected) return;
+        pendingResync = false;
+        lastResyncAt = Date.now();
+        const myWin = analyticsWindow;
+        const mySeq = analyticsReqSeq;
+        try {
+          const res = await ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(myWin)}`);
+          if (!activeHost || !activeHost.isConnected || myWin !== analyticsWindow || mySeq !== analyticsReqSeq) return;
+          if (res && res.data) {
+            cachedAnalytics[myWin] = res.data;
+            analytics = res.data;
+            paintAnalytics(false);
+          }
+        } catch (err) {
+          // Ignore transient resync errors; next pulse retries cleanly
+        }
+      }, waitMs);
+    };
+
+    liveChip.addEventListener('click', () => {
+      livePaused = !livePaused;
+      liveState = live.getState();
+      syncLiveChip(Boolean(liveState.connected));
+      if (!livePaused && pendingResync) {
+        scheduleSilentResync(true);
+      }
+    });
+
+    const bumpNode = (node) => {
+      if (!node || !node.classList) return;
+      node.classList.remove('gx-live-bump');
+      if (typeof node.offsetWidth === 'number') { void node.offsetWidth; }
+      node.classList.add('gx-live-bump');
+    };
+
+    const paintKpis = () => {
+      kpiSlot.innerHTML = '';
+      const anSum = (analytics && analytics.summary) || {};
+      const anHasData = Number(anSum.total) > 0;
+      const sniSum = (analytics && analytics.sni) || d.sni_summary || {};
+      const sniWin = (sniSum.windows && sniSum.windows[analyticsWindow]) || null;
+      const sniDown = sniWin ? (Number(sniWin.bytes_down) || 0) : (Number(sniSum.window_bytes_down ?? sniSum.bytes_down) || 0);
+      const sniUp = sniWin ? (Number(sniWin.bytes_up) || 0) : (Number(sniSum.window_bytes_up ?? sniSum.bytes_up) || 0);
+
+      const q24Raw = w1d && typeof w1d.count === 'number' ? w1d.count : null;
+      const blocked24 = anHasData ? (Number(anSum.blocked) || 0) : (Number(fs.blocked_24h) || 0);
+      const blockedPctNum = anHasData
+        ? Number(anSum.blocked_pct || 0)
+        : ((q24Raw && q24Raw > 0 && blocked24 > 0) ? Math.min(100, Math.round((blocked24 / q24Raw) * 100)) : 0);
+      const blockedPct = blockedPctNum > 0 ? ` (${fmtPct1(blockedPctNum)}%)` : '';
+
+      const kpiQueriesVal = anHasData ? fmtShort(anSum.total) : winValue(w1d);
+      const liveQpm = Number(anSum.qpm_now) || (liveState.stats && liveState.stats.qps > 0 ? liveState.stats.qps * 60 : 0);
+      const kpiQueriesSub = (anHasData && liveQpm > 0)
+        ? t('ui_ov_kpi_qpm', fmtQpm(liveQpm))
+        : (w1h ? `${t('ui_usr_win_1h')}: ${winValue(w1h)}` : (
+            d.stats && d.stats.last_ago != null
+              ? t('ui_ov_slice_ago', fmtAgo(Date.now() / 1000 - d.stats.last_ago))
+              : t('ui_ov_slices_pending')
+          ));
+
+      const kpiCacheVal = anHasData
+        ? `${fmtPct1(anSum.cache_hit_pct)}%`
+        : (w1d && w1d.cache != null ? `${w1d.cache}%` : '—');
+      const medLat = Number(anSum.p50_latency_ms || anSum.avg_latency_ms || 0);
+      const kpiCacheSub = (anHasData && medLat > 0)
+        ? t('ui_ov_kpi_lat_sub', Math.round(medLat))
+        : (w1d && w1d.fails != null ? `SERVFAIL: ${fmtNum(w1d.fails)}` : t('ui_ov_slices_pending'));
+
+      const sniTotalBytes = sniDown + sniUp;
+      const kpiSniSub = (sniSum.enabled || sniTotalBytes > 0)
+        ? `SNI: ↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}${Number(sniSum.active_conns) > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(sniSum.active_conns))}` : ''}`
+        : t('ui_ov_kpi_sni_off');
+
+      const tilesGrid = U.tiles([
+        {
+          k: analyticsWindow === '24h' ? t('ui_ov_kpi_day') : `${t('ui_ov_kpi_day').replace(/\s*\([^)]*\)\s*$/, '')} (${winLabelFor(analyticsWindow)})`,
+          v: kpiQueriesVal,
+          big: true,
+          tone: 'accent',
+          icon: 'chart-column',
+          s: kpiQueriesSub,
+        },
+        {
+          k: t('ui_ov_kpi_blocked'),
+          v: (fs.enabled || blocked24 > 0) ? `${fmtShort(blocked24)}${blockedPct}` : t('ui_flt_off_short'),
+          big: true,
+          tone: fs.enabled ? 'success' : '',
+          icon: 'shield-check',
+          s: fs.enabled
+            ? t('ui_ov_kpi_rules_sub', fmtShort(fs.total_rules || 0), fs.sources_enabled || 0)
+            : t('ui_ov_kpi_flt_off_sub'),
+        },
+        {
+          k: t('ui_ov_kpi_speed_cache'),
+          v: kpiCacheVal,
+          big: true,
+          icon: 'database',
+          s: kpiCacheSub,
+        },
+        {
+          k: t('ui_ov_kpi_users_sni'),
+          v: `${fmtNum(us.active ?? 0)} / ${fmtNum(us.total ?? 0)}`,
+          big: true,
+          icon: 'persons',
+          s: kpiSniSub,
+        },
+      ], { min: '190px', kpi4: true });
+      kpiSlot.append(tilesGrid);
+
+      const tileCards = tilesGrid.querySelectorAll('.gx-tile');
+      kpiNodes = tileCards.length >= 4 ? {
+        qVal: tileCards[0].querySelector('.gx-tile__v'),
+        qSub: tileCards[0].querySelector('.gx-tile__s'),
+        blkVal: tileCards[1].querySelector('.gx-tile__v'),
+        sniSub: tileCards[3].querySelector('.gx-tile__s'),
+      } : null;
+    };
+
+    // 3. Unified Executive Analytics Cockpit (Traffic, Destinations & SNI Proxy)
+    const anBody = el('div', { class: 'gx-ov-an' });
+    const winSegSlot = el('div');
+    const serFallback = (d.stats && d.stats.series) || {};
+
+    const paintAnalytics = (isLoading = false) => {
+      paintKpis();
+      sniStripRefs = null;
+      anBody.classList.toggle('is-loading', Boolean(isLoading));
+      winSegSlot.innerHTML = '';
+      winSegSlot.append(U.seg([
+        { label: t('ui_win_1h_s'), on: analyticsWindow === '1h', pick: () => switchWindow('1h') },
+        { label: t('ui_win_24h_s'), on: analyticsWindow === '24h', pick: () => switchWindow('24h') },
+        { label: t('ui_win_7d_s'), on: analyticsWindow === '7d', pick: () => switchWindow('7d') },
+        { label: t('ui_win_30d_s'), on: analyticsWindow === '30d', pick: () => switchWindow('30d') },
+      ], { wrap: true }));
+
+      anBody.innerHTML = '';
+      const an = analytics || {};
+      const sum = an.summary || {};
+      const ser = an.series || null;
+      const dest = an.destinations || {};
+      const clients = Array.isArray(an.clients) ? an.clients : [];
+      const sni = an.sni || d.sni_summary || {};
+      const tot = Number(sum.total) || 0;
+
+      // 3a. Multi-Layer SVG Activity Chart (replaceable in place for live SSE updates)
+      const chartSlot = el('div');
+      const paintChartOnly = () => {
+        chartSlot.innerHTML = '';
+        const curSum = (analytics && analytics.summary) || {};
+        const curSer = (analytics && analytics.series) || null;
+        const curTot = Number(curSum.total) || 0;
+        if (curSer && Array.isArray(curSer.total) && curSer.total.length) {
+          chartSlot.append(U.analyticsChart(curSer, {
+            title: winLabelFor(analyticsWindow),
+            meta: curTot > 0 ? t('ui_ov_tt_total', fmtNum(curTot)) : '',
+            window: analyticsWindow,
+          }));
+        } else {
+          const legacySer = serFallback[analyticsWindow === '1h' ? '1h' : '24h'] || serFallback['24h'] || serFallback['1h'];
+          if (legacySer) {
+            chartSlot.append(U.trafficChart(legacySer, {
+              title: winLabelFor(analyticsWindow),
+              height: 108,
+            }));
+          } else {
+            chartSlot.append(el('div', { class: 'gx-small', text: t('ui_ov_an_empty') }));
+          }
+        }
+      };
+      paintChartOnly();
+      chartSlotRef = paintChartOnly;
+      anBody.append(chartSlot);
+
+      // 3b. Proportional Outcome Distribution Bar + Clickable Legend
+      const distBarSlot = el('div');
+      const paintDistBarOnly = () => {
+        distBarSlot.innerHTML = '';
+        const curSum = (analytics && analytics.summary) || {};
+        const curTot = Number(curSum.total) || 0;
+        const cachedCnt = Number(curSum.cached) || 0;
+        const upsCnt = Number(curSum.upstream) || 0;
+        const sniCnt = Number(curSum.sni_proxy) || 0;
+        const blkCnt = Number(curSum.blocked) || 0;
+        const pctOf = (v) => (curTot > 0 ? (v / curTot) * 100 : 0);
+
+        distBarSlot.append(el('div', { class: 'gx-distbar' },
+          buildProportionalBarSvg([
+            { value: cachedCnt, cls: 'gx-distseg--cache' },
+            { value: upsCnt, cls: 'gx-distseg--ups' },
+            { value: sniCnt, cls: 'gx-distseg--sni' },
+            { value: blkCnt, cls: 'gx-distseg--blk' },
+          ]),
+          el('div', { class: 'gx-distbar__leg' },
+            el('button', {
+              type: 'button',
+              class: 'gx-legpill',
+              onclick: () => ctx.go('logs', { outcome: 'cache' }),
+            }, el('span', { class: 'gx-legdot gx-legdot--cache' }), el('span', { text: t('ui_ov_leg_cache', fmtPct1(curSum.cache_hit_pct ?? pctOf(cachedCnt))) })),
+            el('button', {
+              type: 'button',
+              class: 'gx-legpill',
+              onclick: () => ctx.go('logs', { outcome: 'upstream' }),
+            }, el('span', { class: 'gx-legdot gx-legdot--ups' }), el('span', { text: t('ui_ov_leg_upstream', fmtPct1(pctOf(upsCnt))) })),
+            el('button', {
+              type: 'button',
+              class: 'gx-legpill',
+              onclick: () => ctx.go('logs', { outcome: 'sni_proxy' }),
+            }, el('span', { class: 'gx-legdot gx-legdot--sni' }), el('span', { text: t('ui_ov_leg_sni', fmtPct1(curSum.sni_pct ?? pctOf(sniCnt))) })),
+            el('button', {
+              type: 'button',
+              class: 'gx-legpill',
+              onclick: () => ctx.go('logs', { outcome: 'blocked' }),
+            }, el('span', { class: 'gx-legdot gx-legdot--blk' }), el('span', { text: t('ui_ov_leg_blocked', fmtPct1(curSum.blocked_pct ?? pctOf(blkCnt))) })))));
+      };
+      paintDistBarOnly();
+      distBarSlotRef = paintDistBarOnly;
+      anBody.append(distBarSlot);
+
+      // 3c. 2-Column Explorer: Top Destinations (Left) + Devices & SNI Proxy Traffic (Right)
+      const destPanel = el('div', { class: 'gx-ov-panel' });
+      const destListSlot = el('div', { class: 'gx-rank' });
+      const destPillBtns = {};
+
+      const renderDestList = () => {
+        destListSlot.innerHTML = '';
+        Object.entries(destPillBtns).forEach(([id, b]) => {
+          b.setAttribute('aria-pressed', String(id === destTab));
+        });
+
+        let rows = [];
+        let emptyKey = 'ui_ov_dest_empty_top';
+        let toneCls = 'gx-rank__fill';
+        if (destTab === 'sni') {
+          rows = Array.isArray(dest.top_sni) ? dest.top_sni : [];
+          emptyKey = 'ui_ov_dest_empty_sni';
+          toneCls = 'gx-rank__fill gx-rank__fill--sni';
+        } else if (destTab === 'categories') {
+          rows = Array.isArray(dest.categories) ? dest.categories : [];
+          emptyKey = 'ui_ov_dest_empty_cat';
+        } else if (destTab === 'blocked') {
+          rows = Array.isArray(dest.top_blocked) ? dest.top_blocked : [];
+          emptyKey = 'ui_ov_dest_empty_blk';
+          toneCls = 'gx-rank__fill gx-rank__fill--blk';
+        } else {
+          rows = Array.isArray(dest.top_allowed) ? dest.top_allowed : [];
+          emptyKey = 'ui_ov_dest_empty_top';
+        }
+
+        const visible = rows.slice(0, 8);
+        if (!visible.length) {
+          destListSlot.append(el('div', { class: 'gx-ov-empty', text: t(emptyKey) }));
+          return;
+        }
+        const maxCnt = Math.max(...visible.map((r) => Number(r.count) || 0), 1);
+
+        visible.forEach((row) => {
+          const isCat = destTab === 'categories';
+          const cnt = Number(row.count) || 0;
+          const pct = Number(row.pct) || 0;
+          const fillPct = Math.max(3, (cnt / maxCnt) * 100);
+          const label = isCat
+            ? (CAT_LABEL_KEY[row.id] ? t(CAT_LABEL_KEY[row.id]) : String(row.id || 'other'))
+            : String(row.domain || '—');
+          const rowBytes = (Number(row.bytes_down) || 0) + (Number(row.bytes_up) || 0);
+          const showSniTag = !isCat && (destTab === 'sni' || Boolean(row.is_sni));
+          const rowTone = isCat && row.id === 'ads'
+            ? 'gx-rank__fill gx-rank__fill--blk'
+            : (isCat && row.id === 'ai' ? 'gx-rank__fill gx-rank__fill--sni' : toneCls);
+
+          const onDrill = () => {
+            if (isCat) {
+              if (row.id === 'ads') ctx.go('logs', { outcome: 'blocked' });
+              else if (row.id === 'ai' && sni.enabled) ctx.go('logs', { outcome: 'sni_proxy' });
+              else ctx.go('logs');
+            } else if (destTab === 'blocked') {
+              ctx.go('logs', { q: row.domain, outcome: 'blocked' });
+            } else if (destTab === 'sni') {
+              ctx.go('logs', { q: row.domain, outcome: 'sni_proxy' });
+            } else {
+              ctx.go('logs', { q: row.domain });
+            }
+          };
+
+          const btn = el('button', {
+            type: 'button',
+            class: 'gx-rank__row',
+            title: label,
+            onclick: onDrill,
+          },
+          el('div', { class: 'gx-rank__top' },
+            el('span', { class: 'gx-rank__name' },
+              el('span', { class: `gx-rank__dom${isCat ? '' : ' gx-mono'}`, text: label }),
+              showSniTag ? U.chip('SNI', 'accent', { tiny: true, nodot: true }) : null,
+              rowBytes > 0 ? el('span', { class: 'gx-rank__bytes', text: `↓ ${fmtBytes(row.bytes_down || 0)}` }) : null),
+            el('span', { class: 'gx-rank__val' },
+              el('b', { text: fmtShort(cnt) }),
+              el('span', { text: `${fmtPct1(pct)}%` }))),
+          buildRankFillSvg(fillPct, rowTone));
+
+          destListSlot.append(btn);
+        });
+      };
+
+      const destPills = el('div', { class: 'gx-ov-pills', role: 'group', 'aria-label': t('ui_ov_dest_title') });
+      [
+        { id: 'top', label: t('ui_ov_dest_top') },
+        { id: 'sni', label: t('ui_ov_dest_sni') },
+        { id: 'categories', label: t('ui_ov_dest_cat') },
+        { id: 'blocked', label: t('ui_ov_dest_blk') },
+      ].forEach((tab) => {
+        const b = el('button', {
+          type: 'button',
+          class: 'gx-ov-pill',
+          'aria-pressed': String(destTab === tab.id),
+          text: tab.label,
+          onclick: () => {
+            if (destTab === tab.id) return;
+            destTab = tab.id;
+            renderDestList();
+          },
+        });
+        destPillBtns[tab.id] = b;
+        destPills.append(b);
+      });
+      renderDestList();
+      renderDestListFn = renderDestList;
+
+      destPanel.append(
+        el('div', { class: 'gx-ov-panel__head' },
+          el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_dest_title') }),
+          destPills),
+        destListSlot);
+
+      // Right Column: Devices + SNI Proxy Services Strip
+      const rightPanel = el('div', { class: 'gx-ov-panel' });
+      const clientsSlot = el('div', { class: 'gx-ov-clients' });
+      const renderClientsList = () => {
+        clientsSlot.innerHTML = '';
+        const curClients = (analytics && Array.isArray(analytics.clients)) ? analytics.clients : clients;
+        const visClients = curClients.slice(0, 6);
+        if (!visClients.length) {
+          clientsSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_ov_clients_empty') }));
+          return;
+        }
+        visClients.forEach((c) => {
+          const uname = String(c.user_name || c.user_id || 'Admin');
+          const cBlk = Number(c.blocked) || 0;
+          const cDown = Number(c.bytes_down) || 0;
+          const dotIdx = userDotIdx(c.user_id || uname);
+          clientsSlot.append(el('button', {
+            type: 'button',
+            class: 'gx-ov-client',
+            title: uname,
+            onclick: () => ctx.go('logs', { user: c.user_id }),
+          },
+          el('span', { class: 'gx-ov-client__who' },
+            el('span', { class: `gx-udot gx-udot--${dotIdx}`, 'aria-hidden': 'true' }),
+            el('span', { class: 'gx-ov-client__name', text: uname }),
+            cBlk > 0 ? U.chip(t('ui_ov_client_blk', fmtShort(cBlk)), 'danger', { tiny: true, nodot: true }) : null,
+            cDown > 0 ? el('span', { class: 'gx-rank__bytes', text: `↓ ${fmtBytes(cDown)}` }) : null),
+          el('span', { class: 'gx-rank__val' },
+            el('b', { text: fmtShort(c.count || 0) }),
+            el('span', { text: `${fmtPct1(c.pct || 0)}%` }))));
+        });
+      };
+      renderClientsList();
+      renderClientsListFn = renderClientsList;
+
+      // SNI Proxy Services Strip
+      const sniWinObj = (sni.windows && sni.windows[analyticsWindow]) || null;
+      const sniDispDown = sniWinObj ? (Number(sniWinObj.bytes_down) || 0) : (Number(sni.window_bytes_down ?? sni.bytes_down) || 0);
+      const sniDispUp = sniWinObj ? (Number(sniWinObj.bytes_up) || 0) : (Number(sni.window_bytes_up ?? sni.bytes_up) || 0);
+      const sniBytes = sniDispDown + sniDispUp + (Number(sni.bytes_down) || 0) + (Number(sni.bytes_up) || 0);
+      const sniOn = Boolean(sni.enabled || sni.running);
+      let sniStrip = null;
+      if (sniOn || sniBytes > 0) {
+        const presetChips = el('div', { class: 'gx-ov-sni__chips' });
+        const paintPresetChips = (byPresetArr) => {
+          presetChips.innerHTML = '';
+          const rows = (Array.isArray(byPresetArr) ? byPresetArr : [])
+            .filter((pr) => pr && (pr.enabled || (Number(pr.bytes_down) || 0) + (Number(pr.bytes_up) || 0) > 0 || Number(pr.conns) > 0));
+          rows.forEach((pr) => {
+            const pLbl = SNI_PRESET_SHORT_KEY[pr.id] ? t(SNI_PRESET_SHORT_KEY[pr.id]) : String(pr.id || '');
+            const pDown = Number(pr.bytes_down) || 0;
+            const txt = pDown > 0 ? `${pLbl} ↓ ${fmtBytes(pDown)}` : pLbl;
+            presetChips.append(U.chip(txt, pDown > 0 ? 'accent' : 'default', { tiny: true, nodot: true }));
+          });
+          presetChips.hidden = !presetChips.childElementCount;
+        };
+        paintPresetChips(sni.by_preset);
+        const sniConnsChip = U.chip(
+          t('ui_ov_sni_active_conns', fmtNum(sni.active_conns || 0)),
+          'success',
+          { tiny: true, nodot: true },
+        );
+        sniConnsChip.hidden = !(Number(sni.active_conns) > 0);
+        const sniBwEl = el('span', { class: 'gx-ov-sni__bw', text: `↓ ${fmtBytes(sniDispDown)} / ↑ ${fmtBytes(sniDispUp)}` });
+        sniStripRefs = { sniConnsChip, sniBwEl, paintPresetChips };
+        sniStrip = el('div', { class: 'gx-ov-sni' },
+          el('div', { class: 'gx-ov-sni__top' },
+            el('span', { class: 'gx-ov-sni__id' },
+              sni.running ? el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' }) : icon('globe', 14),
+              el('b', { text: 'SNI Proxy' }),
+              sniConnsChip),
+            sniBwEl),
+          presetChips,
+          el('div', { class: 'gx-ov-sni__act' },
+            U.btn(t('ui_ov_sni_cfg_btn'), 'link', () => ctx.go('sni'), { icon: 'chevron-right' })));
+      } else {
+        sniStrip = el('div', { class: 'gx-ov-sni gx-ov-sni--off' },
+          el('span', { class: 'gx-ov-sni__offtxt' },
+            icon('globe', 14),
+            el('span', { text: t('ui_ov_sni_off_callout') })),
+          U.btn(t('ui_ov_sni_enable_cta'), 'link', () => ctx.go('sni'), { icon: 'chevron-right' }));
+      }
+
+      rightPanel.append(
+        el('div', { class: 'gx-ov-panel__head' },
+          el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_clients_title') })),
+        clientsSlot,
+        sniStrip);
+
+      anBody.append(el('div', { class: 'gx-ov-split' }, destPanel, rightPanel));
+    };
+
+    const switchWindow = async (nextWin) => {
+      if (analyticsWindow === nextWin) return;
+      analyticsWindow = nextWin;
+      const mySeq = ++analyticsReqSeq;
+      if (cachedAnalytics[nextWin]) {
+        analytics = cachedAnalytics[nextWin];
+        paintAnalytics(false);
+      } else {
+        paintAnalytics(true);
+      }
+      try {
+        const res = await ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(nextWin)}`);
+        if (mySeq !== analyticsReqSeq) return;
+        if (res && res.data) {
+          cachedAnalytics[nextWin] = res.data;
+          analytics = res.data;
+        }
+      } catch (err) {
+        // Keep fallback silently on transient fetch errors
+      }
+      if (mySeq === analyticsReqSeq) {
+        paintAnalytics(false);
+      }
+    };
+
+    paintAnalytics(false);
+
+    host.append(U.sec(
+      t('ui_ov_an_title'),
+      t('ui_ov_an_sub'),
+      [anBody],
       {
-        k: t('ui_ov_kpi_day'),
-        v: winValue(w1d),
-        big: true,
-        tone: 'accent',
         icon: 'chart-column',
-        s: w1h ? `${t('ui_usr_win_1h')}: ${winValue(w1h)}` : (
-          d.stats && d.stats.last_ago != null
-            ? t('ui_ov_slice_ago', fmtAgo(Date.now() / 1000 - d.stats.last_ago))
-            : t('ui_ov_slices_pending')
-        ),
+        chips: [liveChip],
+        acts: [winSegSlot],
       },
-      {
-        k: t('ui_ov_kpi_blocked'),
-        v: fs.enabled ? `${fmtShort(blocked24)}${blockedPct}` : t('ui_flt_off_short'),
-        big: true,
-        tone: fs.enabled ? 'success' : '',
-        icon: 'shield-check',
-        s: fs.enabled
-          ? t('ui_ov_kpi_rules_sub', fmtShort(fs.total_rules || 0), fs.sources_enabled || 0)
-          : t('ui_ov_kpi_flt_off_sub'),
-      },
-      {
-        k: t('ui_ov_kpi_cache'),
-        v: w1d && w1d.cache != null ? `${w1d.cache}%` : '—',
-        big: true,
-        icon: 'database',
-        s: w1d && w1d.fails != null ? `SERVFAIL: ${fmtNum(w1d.fails)}` : t('ui_ov_slices_pending'),
-      },
-      {
-        k: t('ui_ov_kpi_users'),
-        v: `${fmtNum(us.active ?? 0)} / ${fmtNum(us.total ?? 0)}`,
-        big: true,
-        icon: 'persons',
-        s: t('ui_ov_kpi_users_sub'),
-      },
-    ], { min: '190px', kpi4: true });
-    host.append(kpiGrid);
+    ));
 
-    // 3. Resolver Health, Active Bind IP & Root Admin Endpoints Card
+    // Wire shared live SSE bus for full in-place chart, destination, client, KPI & SNI updates
+    const applyLiveTelemetry = (ev) => {
+      if (!ev) return;
+      if (ev.type === 'status' || ev.type === 'hello') {
+        liveState = live.getState();
+        syncLiveChip(Boolean(ev.connected !== false && liveState.connected));
+      }
+      if (ev.type === 'queries' && Array.isArray(ev.items) && ev.items.length) {
+        liveState = live.getState();
+        syncLiveChip(true);
+        const nextSeq = Number(ev.stats && ev.stats.seq) || 0;
+        if (nextSeq > lastSyncedSeq) lastSyncedSeq = nextSeq;
+        pendingResync = true;
+        if (livePaused) return;
+
+        if (!analytics) {
+          analytics = {
+            window: analyticsWindow,
+            summary: { total: 0, blocked: 0, cached: 0, upstream: 0, sni_proxy: 0 },
+            destinations: { top_allowed: [], top_sni: [], top_blocked: [], categories: [] },
+            clients: [],
+          };
+        }
+        if (!analytics.summary) analytics.summary = { total: 0, blocked: 0, cached: 0, upstream: 0, sni_proxy: 0 };
+        if (!analytics.destinations) analytics.destinations = { top_allowed: [], top_sni: [], top_blocked: [], categories: [] };
+        if (!Array.isArray(analytics.clients)) analytics.clients = [];
+
+        const sum = analytics.summary;
+        const ser = analytics.series;
+        const lastIdx = (ser && Array.isArray(ser.total) && ser.total.length) ? (ser.total.length - 1) : -1;
+        let addBlk = 0;
+        let servedCount = 0;
+
+        const bumpDestRow = (arr, dom, isSniFlag) => {
+          if (!Array.isArray(arr) || !dom) return;
+          const clean = String(dom).replace(/\.$/, '').toLowerCase();
+          if (!clean) return;
+          let row = arr.find((r) => r && String(r.domain || '').toLowerCase() === clean);
+          if (!row) {
+            row = { domain: clean, count: 0, pct: 0, is_sni: Boolean(isSniFlag) };
+            arr.push(row);
+          }
+          row.count = (Number(row.count) || 0) + 1;
+          if (isSniFlag) row.is_sni = true;
+        };
+
+        for (let i = 0; i < ev.items.length; i += 1) {
+          const it = ev.items[i] || {};
+          const oc = String(it.outcome || '');
+          const ocCode = Number(it.outcome_code);
+          if (oc === 'paused' || ocCode === 5) continue;
+          servedCount += 1;
+          sum.total = (Number(sum.total) || 0) + 1;
+          const isBlk = oc === 'blocked_list' || oc === 'blocked_custom';
+          const isCache = oc === 'cache';
+          const isSni = oc === 'sni_proxy' || oc === '7';
+          if (isBlk) {
+            sum.blocked = (Number(sum.blocked) || 0) + 1;
+            addBlk += 1;
+          } else if (isCache) {
+            sum.cached = (Number(sum.cached) || 0) + 1;
+          } else if (isSni) {
+            sum.sni_proxy = (Number(sum.sni_proxy) || 0) + 1;
+          } else {
+            sum.upstream = (Number(sum.upstream) || 0) + 1;
+          }
+          if (lastIdx >= 0) {
+            ser.total[lastIdx] = (Number(ser.total[lastIdx]) || 0) + 1;
+            if (Array.isArray(ser.cached) && isCache) ser.cached[lastIdx] = (Number(ser.cached[lastIdx]) || 0) + 1;
+            if (Array.isArray(ser.sni) && isSni) ser.sni[lastIdx] = (Number(ser.sni[lastIdx]) || 0) + 1;
+            if (Array.isArray(ser.blocked) && isBlk) ser.blocked[lastIdx] = (Number(ser.blocked[lastIdx]) || 0) + 1;
+            if (ser.total[lastIdx] > (Number(ser.peak) || 0)) ser.peak = ser.total[lastIdx];
+          }
+          if (it.domain) {
+            if (isBlk) bumpDestRow(analytics.destinations.top_blocked, it.domain, false);
+            else {
+              bumpDestRow(analytics.destinations.top_allowed, it.domain, isSni);
+              if (isSni) bumpDestRow(analytics.destinations.top_sni, it.domain, true);
+            }
+          }
+          const uid = String(it.user_id || '_admin');
+          let clRow = analytics.clients.find((c) => c && c.user_id === uid);
+          if (!clRow) {
+            clRow = {
+              user_id: uid,
+              user_name: String(it.user_name || (uid === '_admin' ? 'Admin' : (uid === '_dot' ? 'DoT' : uid))),
+              count: 0,
+              blocked: 0,
+              pct: 0,
+              bytes_down: 0,
+            };
+            analytics.clients.push(clRow);
+          }
+          clRow.count = (Number(clRow.count) || 0) + 1;
+          if (isBlk) clRow.blocked = (Number(clRow.blocked) || 0) + 1;
+        }
+
+        if (servedCount > 0) {
+          const totNow = Math.max(1, Number(sum.total) || 1);
+          sum.cache_hit_pct = Math.round(((Number(sum.cached) || 0) / totNow) * 1000) / 10;
+          sum.blocked_pct = Math.round(((Number(sum.blocked) || 0) / totNow) * 1000) / 10;
+          sum.sni_pct = Math.round(((Number(sum.sni_proxy) || 0) / totNow) * 1000) / 10;
+          ['top_allowed', 'top_sni', 'top_blocked'].forEach((k) => {
+            const arr = analytics.destinations[k];
+            if (!Array.isArray(arr)) return;
+            arr.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+            arr.forEach((r) => { r.pct = Math.round(((Number(r.count) || 0) / totNow) * 1000) / 10; });
+          });
+          analytics.clients.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+          analytics.clients.forEach((c) => { c.pct = Math.round(((Number(c.count) || 0) / totNow) * 1000) / 10; });
+          if (ev.stats && Number(ev.stats.qps) > 0) {
+            sum.qpm_now = Number(ev.stats.qps) * 60;
+          }
+          if (kpiNodes && kpiNodes.qVal) {
+            kpiNodes.qVal.textContent = fmtShort(sum.total);
+            bumpNode(kpiNodes.qVal);
+          }
+          if (kpiNodes && kpiNodes.qSub && Number(sum.qpm_now) > 0) {
+            kpiNodes.qSub.textContent = t('ui_ov_kpi_qpm', fmtQpm(sum.qpm_now));
+          }
+          if (addBlk > 0 && kpiNodes && kpiNodes.blkVal && (fs.enabled || sum.blocked > 0)) {
+            const pct = sum.total > 0 ? Math.min(100, (sum.blocked / sum.total) * 100) : 0;
+            kpiNodes.blkVal.textContent = `${fmtShort(sum.blocked)}${pct > 0 ? ` (${fmtPct1(pct)}%)` : ''}`;
+            bumpNode(kpiNodes.blkVal);
+          }
+          if (chartSlotRef) chartSlotRef();
+          if (distBarSlotRef) distBarSlotRef();
+          if (renderDestListFn) renderDestListFn();
+          if (renderClientsListFn) renderClientsListFn();
+          scheduleSilentResync(false);
+        }
+      }
+      if (ev.type === 'pulse') {
+        liveState = live.getState();
+        syncLiveChip(true);
+        const pSeq = Number(ev.stats && ev.stats.seq) || 0;
+        const sl = ev.sni_live;
+        const totalSniNow = sl ? ((Number(sl.bytes_down) || 0) + (Number(sl.bytes_up) || 0)) : lastSyncedSniBytes;
+        const deltaChanged = (pSeq > 0 && pSeq !== lastSyncedSeq) || (totalSniNow !== lastSyncedSniBytes);
+        if (deltaChanged) {
+          if (pSeq > 0) lastSyncedSeq = pSeq;
+          lastSyncedSniBytes = totalSniNow;
+          pendingResync = true;
+        }
+        if (livePaused) return;
+
+        if (ev.stats && Number(ev.stats.qps) > 0 && kpiNodes && kpiNodes.qSub) {
+          kpiNodes.qSub.textContent = t('ui_ov_kpi_qpm', fmtQpm(Number(ev.stats.qps) * 60));
+        }
+        if (sl && typeof sl === 'object') {
+          if (analytics && analytics.sni) {
+            analytics.sni.enabled = Boolean(sl.enabled);
+            analytics.sni.running = Boolean(sl.running);
+            analytics.sni.active_conns = Number(sl.active_conns) || 0;
+            analytics.sni.bytes_down = Number(sl.bytes_down) || 0;
+            analytics.sni.bytes_up = Number(sl.bytes_up) || 0;
+            if (sl.windows) analytics.sni.windows = sl.windows;
+            if (sl.presets && typeof sl.presets === 'object') {
+              analytics.sni.by_preset = Object.entries(sl.presets).map(([pid, pObj]) => {
+                const pw = (pObj && pObj.windows && pObj.windows[analyticsWindow]) || pObj || {};
+                return {
+                  id: pid,
+                  enabled: true,
+                  bytes_down: Number(pw.bytes_down) || 0,
+                  bytes_up: Number(pw.bytes_up) || 0,
+                  conns: Number(pw.conns) || 0,
+                };
+              });
+            }
+          }
+          const wObj = (sl.windows && sl.windows[analyticsWindow]) || null;
+          const downB = wObj ? (Number(wObj.bytes_down) || 0) : (Number(sl.bytes_down) || 0);
+          const upB = wObj ? (Number(wObj.bytes_up) || 0) : (Number(sl.bytes_up) || 0);
+          const actC = Number(sl.active_conns) || 0;
+          if (kpiNodes && kpiNodes.sniSub) {
+            kpiNodes.sniSub.textContent = (sl.enabled || (downB + upB) > 0)
+              ? `SNI: ↓ ${fmtBytes(downB)} · ↑ ${fmtBytes(upB)}${actC > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(actC))}` : ''}`
+              : t('ui_ov_kpi_sni_off');
+          }
+          if (sniStripRefs) {
+            const nextBw = `↓ ${fmtBytes(downB)} / ↑ ${fmtBytes(upB)}`;
+            if (sniStripRefs.sniBwEl.textContent !== nextBw) {
+              sniStripRefs.sniBwEl.textContent = nextBw;
+              bumpNode(sniStripRefs.sniBwEl);
+            }
+            const tNode = sniStripRefs.sniConnsChip.querySelector('.gx-chip__t') || sniStripRefs.sniConnsChip;
+            tNode.textContent = t('ui_ov_sni_active_conns', fmtNum(actC));
+            sniStripRefs.sniConnsChip.hidden = !(actC > 0);
+            if (sniStripRefs.paintPresetChips && analytics && analytics.sni && Array.isArray(analytics.sni.by_preset)) {
+              sniStripRefs.paintPresetChips(analytics.sni.by_preset);
+            }
+          }
+        }
+        if (ev.users_live && typeof ev.users_live === 'object' && analytics && Array.isArray(analytics.clients) && renderClientsListFn) {
+          let clientsDirty = false;
+          analytics.clients.forEach((c) => {
+            const p = ev.users_live[c.user_id];
+            const pw = p && p.windows && p.windows[analyticsWindow];
+            if (!pw) return;
+            const nextDown = Number(pw.sni_bytes_down) || 0;
+            if (Number(c.bytes_down) !== nextDown) {
+              c.bytes_down = nextDown;
+              clientsDirty = true;
+            }
+          });
+          if (clientsDirty) renderClientsListFn();
+        }
+        if (deltaChanged) scheduleSilentResync(false);
+      }
+    };
+
+    liveCtx = {
+      getOverview: () => d,
+      setOverview: (nextOv) => { d = nextOv; },
+      setAnalytics: (nextAn) => { analytics = nextAn; paintAnalytics(false); },
+      repaint: () => paintAnalytics(false),
+    };
+    live.acquire('overview');
+    unsubLive = live.subscribe(applyLiveTelemetry);
+    const cachedPulse = live.getLastPulse();
+    if (cachedPulse) applyLiveTelemetry({ type: 'pulse', ...cachedPulse });
+
+    // 4. Resolver Health, Active Bind IP & Root Admin Endpoints Card
     const svcTone = d.service === 'running' ? 'success' : (d.service === 'stopped' ? 'warning' : 'default');
     const svcLabel = d.service === 'running'
       ? t('ui_lib_svc_running')
@@ -230,7 +1088,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.2'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.5'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive
@@ -261,7 +1119,7 @@ export default {
     ];
 
     host.append(U.sec(
-      t('ui_ov_resolver_title'),
+      t('ui_ov_resolver_admin_title'),
       '',
       [
         el('div', { class: 'gx-btns__row' }, resolverChips),
@@ -283,7 +1141,7 @@ export default {
       },
     ));
 
-    // 4. Detected VPS Neighbours Strip (hidden on overview when 0 external neighbours)
+    // 5. Detected VPS Neighbours Strip (hidden on overview when 0 external neighbours)
     const extNeighbours = (Array.isArray(d.neighbours) ? d.neighbours : [])
       .filter((c) => c && !c.loopback_only && c.id !== 'godns' && c.kind !== 'self');
     if (extNeighbours.length > 0) {
@@ -299,57 +1157,6 @@ export default {
         },
       ));
     }
-
-    // 5. SVG Traffic & Queries Chart Card
-    const ser = (d.stats && d.stats.series) || {};
-    const chartBox = el('div', { class: 'gx-plain' });
-    const segSlot = el('div');
-
-    const paintChart = () => {
-      segSlot.innerHTML = '';
-      segSlot.append(U.seg([
-        { label: t('ui_ov_chart_24h'), on: chartWindow === '24h', pick: () => { chartWindow = '24h'; paintChart(); } },
-        { label: t('ui_ov_chart_1h'), on: chartWindow === '1h', pick: () => { chartWindow = '1h'; paintChart(); } },
-      ], { wrap: true }));
-
-      chartBox.innerHTML = '';
-      const activeSer = ser[chartWindow] || ser['24h'] || ser['1h'];
-      const peakVal = chartWindow === '1h'
-        ? (d.stats && d.stats.peak_1h)
-        : (d.stats && d.stats.peak_24h);
-      if (activeSer) {
-        chartBox.append(U.trafficChart(activeSer, {
-          title: chartWindow === '1h' ? t('ui_ov_chart_1h') : t('ui_ov_chart_24h'),
-          meta: peakVal ? t('ui_ov_peak', fmtNum(peakVal)) : '',
-          height: 108,
-        }));
-        const hasGaps = Array.isArray(activeSer.values) && activeSer.values.some((v) => v === null);
-        if (hasGaps) {
-          chartBox.append(el('div', { class: 'gx-small', text: t('ui_ov_gap_legend') }));
-        }
-      } else {
-        chartBox.append(el('div', { class: 'gx-small', text: t('ui_ov_slices_empty') }));
-      }
-    };
-    paintChart();
-
-    const winStrip = wins.length
-      ? U.tiles(wins.map((w) => ({
-          k: WIN_LABEL[w.name] ? WIN_LABEL[w.name]() : w.label,
-          v: winValue(w),
-          s: w.cache != null ? `${t('ui_ov_from_cache', w.cache)}${w.fails ? ` · FAIL ${w.fails}` : ''}` : '',
-        })), { min: '125px' })
-      : null;
-
-    host.append(U.sec(
-      t('ui_ov_sec_queries'),
-      t('ui_ov_sec_queries_note'),
-      [winStrip, chartBox],
-      {
-        icon: 'chart-column',
-        acts: [segSlot],
-      },
-    ));
 
     // 6. Upstream Warm-RTT Table & Domain/TLS Certificate Card
     const upsList = Array.isArray(d.upstreams) ? d.upstreams : [];

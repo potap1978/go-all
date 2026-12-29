@@ -375,10 +375,10 @@ ui_nbr_inactive	Остановлен	Stopped
 ui_nbr_no_ext_ports	Без внешних портов	No external ports
 ui_nbr_self	Этот резолвер	This resolver
 ui_net_all_ifaces_lbl	Все интерфейсы	All interfaces
-ui_net_all_ifaces_short	Все IP (0.0.0.0 / ::)	All IPs (0.0.0.0 / ::)
+ui_net_all_ifaces_short	Все адреса сервера	All server addresses
 ui_net_bind_applied	IP и порт применены	Bind IP & port applied
 ui_net_bind_current	Текущий	Active
-ui_net_bind_desc	Выберите отдельный IP (например, со свободным :443) или все интерфейсы.	Bind to a dedicated IP (e.g. with free :443) or all interfaces.
+ui_net_bind_desc	Выберите конкретный IPv4/IPv6 сервера или откройте стандартные режимы привязки.	Pick a concrete server IPv4/IPv6 address or expand standard bind modes.
 ui_net_bind_title	Привязка IP и порты	Bind IP & Ports
 ui_net_btn_apply_bind	Применить	Apply
 ui_net_clean_443	Чистый :443 ★	Clean :443 ★
@@ -386,8 +386,8 @@ ui_net_doh_port_hint	На :443 адрес DoH работает без указа
 ui_net_extra_ip	Доп. IP	Secondary IP
 ui_net_impact_443_busy	Порт :443 на этом IP занят ({0}).	Port :443 on this IP is busy ({0}).
 ui_net_impact_443_clean	Порт :443 свободен — DoH без номера порта.	Port :443 is free — clean portless DoH.
-ui_net_impact_all	Слушает все интерфейсы (0.0.0.0 / ::), DoH :{0}.	Listens on all interfaces (0.0.0.0 / ::), DoH :{0}.
-ui_net_impact_all_v4only	Слушает все IPv4 (0.0.0.0, без IPv6), DoH :{0}.	Listens on all IPv4 (0.0.0.0, no IPv6), DoH :{0}.
+ui_net_impact_all	Слушает все адреса сервера (IPv4 + IPv6), DoH :{0}.	Listens on all server addresses (IPv4 + IPv6), DoH :{0}.
+ui_net_impact_all_v4only	Слушает все IPv4-адреса сервера (без IPv6), DoH :{0}.	Listens on all server IPv4 addresses (no IPv6), DoH :{0}.
 ui_net_impact_853_busy	Порт DoT :853 занят ({0}).	DoT port :853 is busy ({0}).
 ui_net_impact_dns_a	Проверьте A-запись: {0} → {1}.	Ensure A-record {0} → {1}.
 ui_net_impact_ip	Привязка только к {0} (DoH :{1}), соседи не затронуты.	Binds only to {0} (DoH :{1}), neighbours untouched.
@@ -395,7 +395,7 @@ ui_net_impact_title	Предпросмотр	Impact preview
 ui_net_impact_v6_busy	Порт :{0} на [{1}] занят ({2}).	Port :{0} on [{1}] is busy ({2}).
 ui_net_impact_v6only	Только IPv6 [{0}] (DoH :{1}), без IPv4.	IPv6 [{0}] only (DoH :{1}), no IPv4.
 ui_net_impact_webui_move	HTTPS веб-панели тоже переедет на {0}.	Panel HTTPS also moves to {0}.
-ui_net_impact_wildcard_conflict	:443 занят на 0.0.0.0 службой {0} — привяжите соседа к его IP или смените порт.	:443 is bound on 0.0.0.0 by {0} — bind neighbour to its IP or change port.
+ui_net_impact_wildcard_conflict	:443 занят на всех IP службой {0} — привяжите соседа к его IP или смените порт.	:443 is bound on all IPs by {0} — bind neighbour to its IP or change port.
 ui_net_nbr_coexist_note	Если :443 занят, привяжите соседа к основному IP, а goDNS — ко второму IP.	If :443 is busy, bind neighbour to primary IP and goDNS to a secondary IP.
 ui_net_nbr_desc	Сервисы go* на сервере и их порты.	Detected go* services and bound ports.
 ui_net_nbr_title	Соседи	Neighbours
@@ -410,9 +410,9 @@ ui_net_qps_hint	Запросов/с с IP (200 для дома/офиса, 0 —
 ui_net_qps_lbl	Лимит с одного IP	Per-IP QPS limit
 ui_net_qps_saved	Лимит применён	Rate limit applied
 ui_net_sync_webui_chk	Перенести HTTPS панели на {0}	Also move panel HTTPS to {0}
-ui_net_v6_all_dual	Авто (0.0.0.0 + ::)	Auto (0.0.0.0 + ::)
-ui_net_v6_all_v4only	Только IPv4 (0.0.0.0)	IPv4 only (0.0.0.0)
-ui_net_v6_auto_all	Все IPv6 (::)	All IPv6 (::)
+ui_net_v6_all_dual	Авто (все IPv4 + IPv6)	Auto (all IPv4 + IPv6)
+ui_net_v6_all_v4only	Только IPv4 (без IPv6)	IPv4 only (no IPv6)
+ui_net_v6_auto_all	Все IPv6-адреса сервера	All server IPv6 addresses
 ui_net_v6_field	Парный IPv6	Paired IPv6
 ui_net_v6_hint	Для dual-stack оставьте «Авто»	Keep “Auto” for dual-stack
 ui_net_v6_none	Без IPv6	No IPv6
@@ -432,7 +432,7 @@ ui_net_cert_issuing	Выпускаю сертификат…	Issuing certificate
 ui_net_cert_switch_btn	Выбрать	Select
 ui_net_cert_switch_lbl	Существующий сертификат	Existing certificate
 ui_net_cert_switched	Сертификат применён	Certificate applied
-ui_net_wildcard_tip	Слушает на 0.0.0.0 ({0})	Listening on 0.0.0.0 ({0})
+ui_net_wildcard_tip	Слушает на всех IP ({0})	Listening on all IPs ({0})
 ui_ov_btn_bind	IP и порты	Bind IP & ports
 ui_ov_btn_ipmap	Карта IP	IP map
 ui_ov_btn_panel_access	Вход в панель	Panel access

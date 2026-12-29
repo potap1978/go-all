@@ -401,10 +401,10 @@ function buildPresetsGrid(wide) {
   return grid;
 }
 
-function buildSwatches() {
+function buildSwatches(compact = false) {
   const th = getResolvedTheme();
   const AC = accentsFor(th, look.hue);
-  const box = el('div', { class: 'gx-swatches', role: 'radiogroup', 'aria-label': t('ui_lk_accent') });
+  const box = el('div', { class: `gx-swatches${compact ? ' gx-swatches--compact' : ''}`, role: 'radiogroup', 'aria-label': t('ui_lk_accent') });
   LOOK_ENUM.accent.forEach((k) => {
     const on = look.accent === k;
     const [c, fg] = AC[k];
@@ -447,7 +447,7 @@ export function renderAppearanceControls({ wide = false } = {}) {
       pick: () => setLook({ [key]: v }),
     })), { aria: title }));
 
-  const swatchBox = buildSwatches();
+  const swatchBox = buildSwatches(wide);
   const syncSwatchesInPlace = (accKey, hVal) => {
     const AC = accentsFor(getResolvedTheme(), hVal);
     swatchBox.querySelectorAll('.gx-swatch').forEach((btn) => {
@@ -529,34 +529,59 @@ export function renderAppearanceControls({ wide = false } = {}) {
     wide ? el('span', { class: 'gx-dens__d', text: desc }) : null));
   });
 
+  const presetsSec = el('div', { class: 'gx-look__sec' },
+    el('div', { class: 'gx-look__cap' }, el('span', { text: t('ui_lk_presets') }), buildDiceButton()),
+    buildPresetsGrid(wide));
+  const accentSec = el('div', { class: 'gx-look__sec' },
+    el('span', { class: 'gx-look__lbl', text: t('ui_lk_accent') }),
+    swatchBox,
+    el('div', { class: 'gx-hue' },
+      el('div', { class: 'gx-hue__l' }, el('span', { text: t('ui_lk_hue') }), hueVal),
+      el('div', { class: 'gx-range' }, el('span', { class: 'gx-range__track' }), hueRange)));
+  const radiusSec = el('div', { class: 'gx-look__sec' },
+    el('div', { class: 'gx-hue__l' }, el('span', { class: 'gx-look__lbl', text: t('ui_lk_radius') }), radVal),
+    el('div', { class: 'gx-range' },
+      el('span', { class: 'gx-range__track gx-range__track--plain' }),
+      radFill,
+      radRange));
+  const themeSeg = mkSeg(t('ui_lk_theme'), 'theme', themeOpts);
+  const tintSeg = mkSeg(t('ui_lk_tint'), 'tint', [['neutral', t('ui_lk_neutral')], ['warm', t('ui_lk_warm')], ['cool', t('ui_lk_cool')]]);
+  const cardsSeg = mkSeg(t('ui_lk_cards'), 'cards', [['shadow', t('ui_lk_shadow')], ['border', t('ui_lk_border')], ['flat', t('ui_lk_flat')]]);
+  const btnSeg = mkSeg(t('ui_lk_buttons'), 'btn', [['pill', t('ui_lk_pills')], ['round', t('ui_lk_rounded')]]);
+  const navSeg = mq(PHONE_MQ) ? null : mkSeg(t('ui_lk_menu'), 'nav', [['full', t('ui_lk_menu_full')], ['icons', t('ui_lk_menu_icons')], ['top', t('ui_lk_menu_top')]]);
+  const fsSeg = mkSeg(t('ui_lk_fs'), 'fs', [['s', t('ui_lk_fs_s')], ['m', t('ui_lk_fs_m')], ['l', t('ui_lk_fs_l')]]);
+  const densSec = el('div', { class: 'gx-look__sec' },
+    el('span', { class: 'gx-look__lbl', text: t('ui_lk_density') }),
+    densGrid);
+  const effectsSec = el('div', { class: 'gx-look__sec' },
+    U.sw(t('ui_lk_vivid'), t('ui_lk_vivid_d'), look.vibrant, (v) => setLook({ vibrant: v }), { top: true }),
+    U.sw(t('ui_lk_motion'), t('ui_lk_motion_d'), look.motion, (v) => setLook({ motion: v }), { last: true }));
+
+  if (wide) {
+    const mkCard = (title, children, full = false) => el('div', { class: `gx-look-card${full ? ' gx-look-card--full' : ''}` },
+      title ? el('div', { class: 'gx-look-card__head' }, el('span', { class: 'gx-look-card__t', text: title })) : null,
+      ...children.filter(Boolean));
+    return el('div', { class: 'gx-look-wide' },
+      el('div', { class: 'gx-look-card gx-look-card--full' }, presetsSec),
+      el('div', { class: 'gx-look-grid' },
+        mkCard(t('ui_lk_grp_color'), [accentSec]),
+        mkCard(t('ui_lk_grp_surface'), [themeSeg, tintSeg, cardsSeg]),
+        mkCard(t('ui_lk_grp_shape'), [btnSeg, radiusSec, navSeg]),
+        mkCard(t('ui_lk_grp_text'), [fsSeg, densSec, effectsSec])));
+  }
+
   return el('div', { class: 'gx-plain gx-look__body' },
-    el('div', { class: 'gx-look__sec' },
-      el('div', { class: 'gx-look__cap' }, el('span', { text: t('ui_lk_presets') }), buildDiceButton()),
-      buildPresetsGrid(wide)),
-    el('div', { class: 'gx-look__sec' },
-      el('span', { class: 'gx-look__lbl', text: t('ui_lk_accent') }),
-      swatchBox,
-      el('div', { class: 'gx-hue' },
-        el('div', { class: 'gx-hue__l' }, el('span', { text: t('ui_lk_hue') }), hueVal),
-        el('div', { class: 'gx-range' }, el('span', { class: 'gx-range__track' }), hueRange))),
-    mkSeg(t('ui_lk_theme'), 'theme', themeOpts),
-    mkSeg(t('ui_lk_tint'), 'tint', [['neutral', t('ui_lk_neutral')], ['warm', t('ui_lk_warm')], ['cool', t('ui_lk_cool')]]),
-    mkSeg(t('ui_lk_cards'), 'cards', [['shadow', t('ui_lk_shadow')], ['border', t('ui_lk_border')], ['flat', t('ui_lk_flat')]]),
-    mkSeg(t('ui_lk_buttons'), 'btn', [['pill', t('ui_lk_pills')], ['round', t('ui_lk_rounded')]]),
-    el('div', { class: 'gx-look__sec' },
-      el('div', { class: 'gx-hue__l' }, el('span', { class: 'gx-look__lbl', text: t('ui_lk_radius') }), radVal),
-      el('div', { class: 'gx-range' },
-        el('span', { class: 'gx-range__track gx-range__track--plain' }),
-        radFill,
-        radRange)),
-    mq(PHONE_MQ) ? null : mkSeg(t('ui_lk_menu'), 'nav', [['full', t('ui_lk_menu_full')], ['icons', t('ui_lk_menu_icons')], ['top', t('ui_lk_menu_top')]]),
-    mkSeg(t('ui_lk_fs'), 'fs', [['s', t('ui_lk_fs_s')], ['m', t('ui_lk_fs_m')], ['l', t('ui_lk_fs_l')]]),
-    el('div', { class: 'gx-look__sec' },
-      el('span', { class: 'gx-look__lbl', text: t('ui_lk_density') }),
-      densGrid),
-    el('div', { class: 'gx-look__sec' },
-      U.sw(t('ui_lk_vivid'), t('ui_lk_vivid_d'), look.vibrant, (v) => setLook({ vibrant: v }), { top: true }),
-      U.sw(t('ui_lk_motion'), t('ui_lk_motion_d'), look.motion, (v) => setLook({ motion: v }), { last: true })));
+    presetsSec,
+    accentSec,
+    themeSeg,
+    tintSeg,
+    cardsSeg,
+    btnSeg,
+    radiusSec,
+    navSeg,
+    fsSeg,
+    densSec,
+    effectsSec);
 }
 
 export function resetAppearance() {

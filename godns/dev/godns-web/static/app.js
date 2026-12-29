@@ -127,7 +127,7 @@ const NAV_ITEMS = [
   { id: 'settings', icon: 'gear', label: () => t('ui_nav_settings') },
 ];
 
-// Backward-compatible aliases for legacy bookmarks
+// Backward-compatible aliases for legacy bookmarks & deep links
 const ROUTE_ALIAS = {
   cert: { id: 'network' },
   ports: { id: 'network' },
@@ -135,6 +135,7 @@ const ROUTE_ALIAS = {
   service: { id: 'logs' },
   backups: { id: 'settings', params: { tab: 'backups' } },
   connect: { id: 'users' },
+  sni: { id: 'filters', params: { tab: 'sni' } },
 };
 
 const appState = {
@@ -174,11 +175,25 @@ function parseLocationHash() {
 }
 
 export function navigate(pageId, paramsObj = null) {
-  const target = PAGE_LOADERS[pageId] ? pageId : 'overview';
-  const qs = paramsObj ? new URLSearchParams(paramsObj).toString() : '';
+  let target = String(pageId || '').toLowerCase();
+  const merged = new URLSearchParams();
+  if (ROUTE_ALIAS[target]) {
+    const alias = ROUTE_ALIAS[target];
+    target = alias.id;
+    if (alias.params) {
+      Object.entries(alias.params).forEach(([k, v]) => merged.set(k, v));
+    }
+  }
+  if (paramsObj) {
+    Object.entries(paramsObj).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') merged.set(k, String(v));
+    });
+  }
+  if (!PAGE_LOADERS[target]) target = 'overview';
+  const qs = merged.toString();
   const nextHash = `#${target}${qs ? `?${qs}` : ''}`;
   if (location.hash === nextHash) {
-    appState.params = new URLSearchParams(qs);
+    appState.params = merged;
     loadCurrentPage(true);
   } else {
     location.hash = nextHash;
@@ -358,7 +373,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.3';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.5';
 
   if (mode === 'icons') {
     side.append(
@@ -790,7 +805,7 @@ function syncRouteFromHash() {
   const nextParamsStr = params.toString();
   const changed = id !== prevPage;
   const paramsChanged = nextParamsStr !== prevParamsStr;
-  if (changed) {
+  if (changed || (paramsChanged && id === 'users')) {
     const prevMod = LOADED_PAGES[prevPage];
     if (prevMod && typeof prevMod.unmount === 'function') {
       try { prevMod.unmount(); } catch (err) { /* ignore unmount error */ }
@@ -824,31 +839,41 @@ function syncRouteFromHash() {
 
 function buildCommandItems() {
   const grpSec = t('ui_cmd_grp_sections');
-  const grpAct = t('ui_cmd_grp_actions');
+  const grpSni = t('ui_cmd_grp_sni');
   const grpUsr = t('ui_cmd_grp_users');
+  const grpAct = t('ui_cmd_grp_actions');
   const dark = getResolvedTheme() === 'dark';
 
   const items = NAV_ITEMS.map((n) => ({
     group: grpSec,
     icon: n.icon,
     label: n.label(),
-    keys: n.id,
+    keys: `${n.id} ${n.id === 'network' ? 'tls cert ip ports dot doh' : ''} ${n.id === 'logs' ? 'queries live feed selftest diagnostics' : ''}`,
     go: () => navigate(n.id),
   }));
 
   items.push(
-    { group: grpSec, icon: 'key', label: t('ui_set_tab_access'), keys: 'access password tunnel ssh 2fa login', go: () => navigate('settings', { tab: 'access' }) },
-    { group: grpSec, icon: 'arrow-down-to-line', label: t('ui_set_tab_updates'), keys: 'update github version branch pat token upgrade', go: () => navigate('settings', { tab: 'updates' }) },
-    { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'backup restore archive', go: () => navigate('settings', { tab: 'backups' }) },
-    { group: grpSec, icon: 'palette', label: t('ui_lk_title'), keys: 'theme dark light accent appearance', go: () => openAppearanceDrawer() },
-    { group: grpAct, icon: 'plus', label: t('ui_usr_btn_add'), keys: 'add create user dns', go: () => navigate('users', { action: 'add' }) },
-    { group: grpAct, icon: 'arrow-rotate-right', label: t('ui_flt_btn_sync_now'), keys: 'sync update filter blocklist adguard', go: () => navigate('filters', { action: 'sync' }) },
-    { group: grpAct, icon: 'magnifier', label: t('ui_flt_test_title'), keys: 'test check domain filter', go: () => navigate('filters', { action: 'test' }) },
-    { group: grpAct, icon: 'clock', label: t('ui_ups_btn_measure'), keys: 'benchmark latency rtt upstream', go: () => navigate('upstreams') },
-    { group: grpAct, icon: 'stethoscope', label: t('ui_chk_quick'), keys: 'selftest check diagnostic', go: () => navigate('logs') },
-    { group: grpAct, icon: dark ? 'sun' : 'moon', label: dark ? t('ui_lk_light') : t('ui_lk_dark'), keys: 'theme dark light', go: () => setLook({ theme: dark ? 'light' : 'dark' }) },
-    { group: grpAct, icon: 'globe', label: getLang() === 'ru' ? 'Switch to English' : 'Переключить на русский', keys: 'lang language ru en', go: () => setLang(getLang() === 'ru' ? 'en' : 'ru') },
+    { group: grpSec, icon: 'key', label: t('ui_set_tab_access'), keys: 'settings access password tunnel ssh 2fa login', go: () => navigate('settings', { tab: 'access' }) },
+    { group: grpSec, icon: 'arrow-down-to-line', label: t('ui_set_tab_updates'), keys: 'settings update github version branch pat token upgrade', go: () => navigate('settings', { tab: 'updates' }) },
+    { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'settings backup restore archive', go: () => navigate('settings', { tab: 'backups' }) },
+    { group: grpSec, icon: 'palette', label: t('ui_cmd_set_look'), keys: 'settings theme dark light accent appearance look', go: () => navigate('settings', { tab: 'look' }) },
+    { group: grpSec, icon: 'circle-info', label: t('ui_cmd_set_about'), keys: 'settings about version language ru en', go: () => navigate('settings', { tab: 'about' }) },
+    { group: grpSni, icon: 'globe', label: t('ui_sni_cmd_label'), keys: 'sni proxy services bypass ai', go: () => navigate('filters', { tab: 'sni' }) },
+    { group: grpSni, icon: 'globe', label: 'Google Gemini', hint: 'SNI Proxy', keys: 'sni proxy gemini google aistudio ai', go: () => navigate('filters', { tab: 'sni', preset: 'gemini' }) },
+    { group: grpSni, icon: 'globe', label: 'ChatGPT / OpenAI', hint: 'SNI Proxy', keys: 'sni proxy chatgpt openai gpt sora ai', go: () => navigate('filters', { tab: 'sni', preset: 'openai' }) },
+    { group: grpSni, icon: 'globe', label: 'Claude (Anthropic)', hint: 'SNI Proxy', keys: 'sni proxy claude anthropic ai', go: () => navigate('filters', { tab: 'sni', preset: 'claude' }) },
+    { group: grpSni, icon: 'globe', label: 'Cursor / AI IDE', hint: 'SNI Proxy', keys: 'sni proxy cursor copilot perplexity dev ai ide', go: () => navigate('filters', { tab: 'sni', preset: 'dev_ai' }) },
+    { group: grpSni, icon: 'globe', label: 'Spotify / Notion', hint: 'SNI Proxy', keys: 'sni proxy spotify notion figma deepl media', go: () => navigate('filters', { tab: 'sni', preset: 'media_work' }) },
   );
+
+  items.push({
+    group: grpUsr,
+    icon: 'shield-check',
+    label: t('ui_cmd_admin_cockpit'),
+    hint: 'Admin · DoT',
+    keys: 'admin administrator root dot doh stats cockpit',
+    go: () => navigate('users', { user: '_admin_all' }),
+  });
 
   (appState.usersSnap || []).forEach((u) => {
     if (!u) return;
@@ -856,11 +881,22 @@ function buildCommandItems() {
       group: grpUsr,
       icon: 'person',
       label: String(u.name || u.slug || u.id || ''),
-      hint: u.slug ? u.slug : '',
-      keys: `${u.name || ''} ${u.slug || ''} ${u.note || ''}`,
+      hint: u.enabled === false ? t('ui_usr_state_paused') : (u.slug || ''),
+      keys: `${u.name || ''} ${u.slug || ''} ${u.note || ''} ${u.id || ''} user stats cockpit`,
       go: () => navigate('users', { user: u.id }),
     });
   });
+
+  items.push(
+    { group: grpAct, icon: 'plus', label: t('ui_usr_btn_add'), keys: 'add create user dns', go: () => navigate('users', { action: 'add' }) },
+    { group: grpAct, icon: 'arrow-rotate-right', label: t('ui_flt_btn_sync_now'), keys: 'sync update filter blocklist adguard', go: () => navigate('filters', { action: 'sync' }) },
+    { group: grpAct, icon: 'magnifier', label: t('ui_flt_test_title'), keys: 'test check domain filter', go: () => navigate('filters', { action: 'test' }) },
+    { group: grpAct, icon: 'clock', label: t('ui_ups_btn_measure'), keys: 'benchmark latency rtt upstream', go: () => navigate('upstreams') },
+    { group: grpAct, icon: 'stethoscope', label: t('ui_chk_quick'), keys: 'selftest check diagnostic', go: () => navigate('logs') },
+    { group: grpAct, icon: 'palette', label: t('ui_lk_title'), keys: 'theme dark light accent appearance drawer', go: () => openAppearanceDrawer() },
+    { group: grpAct, icon: dark ? 'sun' : 'moon', label: dark ? t('ui_lk_light') : t('ui_lk_dark'), keys: 'theme dark light', go: () => setLook({ theme: dark ? 'light' : 'dark' }) },
+    { group: grpAct, icon: 'globe', label: getLang() === 'ru' ? 'Switch to English' : 'Переключить на русский', keys: 'lang language ru en', go: () => setLang(getLang() === 'ru' ? 'en' : 'ru') },
+  );
 
   return items;
 }

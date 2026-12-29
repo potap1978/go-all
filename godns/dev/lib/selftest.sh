@@ -110,11 +110,37 @@ st_listen_lines() {
     '
 }
 
-# Filter ss LISTEN lines for <port> to sockets belonging to our dnsdist / configured bind IP(s)
+# Active MainPID of godns-sni.service when SNI Proxy is enabled on DoH :443.
+_st_sni_active_pid() {
+    local en="" spid=""
+    if [ "${ST_DOH_PORT:-}" != "443" ]; then
+        return 0
+    fi
+    if declare -F config_get >/dev/null 2>&1; then
+        en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || en="no"
+    fi
+    case "$en" in
+        yes|true|1|YES|TRUE) ;;
+        *) return 0 ;;
+    esac
+    if [ -n "${GODNS_SNI_PID:-}" ]; then
+        spid="$GODNS_SNI_PID"
+    elif st_have systemctl; then
+        spid=$(systemctl show -p MainPID --value "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null) || spid=""
+    fi
+    spid="${spid//[[:space:]]/}"
+    case "$spid" in
+        ''|0|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s' "$spid"
+    return 0
+}
+
+# Filter ss LISTEN lines for <port> to sockets belonging to our dnsdist / godns-sni / configured bind IP(s)
 # so co-located neighbour sockets (e.g. xray on IP1:443 while goDNS serves IP2:443) neither
 # pollute notes nor cause false PASS when dnsdist failed to bind IP2.
 st_listen_lines_ours() {
-    local _port="$1" raw="" mainpid="" bip="" eff6=""
+    local _port="$1" raw="" mainpid="" sni_pid="" bip="" eff6=""
     raw=$(st_listen_lines "$_port") || raw=""
     [ -n "$raw" ] || return 0
     if st_have systemctl; then
@@ -122,15 +148,18 @@ st_listen_lines_ours() {
         mainpid="${mainpid//[[:space:]]/}"
         case "$mainpid" in ''|0|*[!0-9]*) mainpid="" ;; esac
     fi
+    if [ "$_port" = "${ST_DOH_PORT:-}" ]; then
+        sni_pid=$(_st_sni_active_pid) || sni_pid=""
+    fi
     if declare -F godns_bind_ip >/dev/null 2>&1; then
         bip=$(godns_bind_ip) || bip=""
     fi
     if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
         eff6=$(godns_effective_bind_ip6 "$ST_DOH_PORT" "$ST_DOT_PORT") || eff6=""
     fi
-    python3 - "$bip" "$eff6" "$mainpid" "$raw" <<'PY' 2>/dev/null || printf '%s\n' "$raw"
+    python3 - "$bip" "$eff6" "$mainpid" "$raw" "$sni_pid" <<'PY' 2>/dev/null || printf '%s\n' "$raw"
 import ipaddress, sys
-bip, eff6, mainpid, raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+bip, eff6, mainpid, raw, spid = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 
 for line in raw.splitlines():
     s = line.strip()
@@ -143,8 +172,9 @@ for line in raw.splitlines():
     addr_part = local_col.rpartition(":")[0]
     if "users:" in s:
         pid_ok = bool(mainpid and (f"pid={mainpid}," in s or f"pid={mainpid})" in s))
-        name_ok = '"dnsdist"' in s
-        if not (pid_ok or name_ok):
+        spid_ok = bool(spid and (f"pid={spid}," in s or f"pid={spid})" in s))
+        name_ok = '"dnsdist"' in s or (bool(spid) and '"godns-sni"' in s)
+        if not (pid_ok or spid_ok or name_ok):
             continue
     clean = addr_part.strip("[]").split("%", 1)[0]
     if clean in ("*", "0.0.0.0"):
@@ -633,7 +663,7 @@ st_chk_listen_dot() {
 # Сокет принадлежит именно нашему юниту, а не случайному nginx на том же
 # порту, оставшемуся от прошлой жизни сервера.
 st_chk_socket_owner() {
-    local mainpid="" port lines="" bad="" seen=0
+    local mainpid="" sni_pid="" port lines="" bad="" seen=0
     st_have ss || { st_skip "$(t test_reason_no_ss)"; return $?; }
     st_have systemctl || { st_skip "$(t test_reason_no_systemctl)"; return $?; }
 
@@ -641,6 +671,7 @@ st_chk_socket_owner() {
     case "$mainpid" in
         ''|0|*[!0-9]*) st_skip "$(tf test_reason_no_mainpid "$GODNS_SERVICE")"; return $? ;;
     esac
+    sni_pid=$(_st_sni_active_pid) || sni_pid=""
 
     for port in "$ST_DOH_PORT" "$(selftest_dot_on && printf %s "$ST_DOT_PORT")"; do
         [ -n "$port" ] || continue
@@ -652,17 +683,30 @@ st_chk_socket_owner() {
             st_skip "$(t test_reason_ss_noproc)"; return $?
         fi
         seen=$((seen + 1))
-        case "$lines" in
-            *"pid=${mainpid},"*|*"pid=${mainpid})"*) : ;;
-            *) bad="${bad} ${port}" ;;
-        esac
+        if [ "$port" = "$ST_DOH_PORT" ] && [ -n "$sni_pid" ]; then
+            case "$lines" in
+                *"pid=${mainpid},"*|*"pid=${mainpid})"*) : ;;
+                *"pid=${sni_pid},"*|*"pid=${sni_pid})"*) : ;;
+                *'"godns-sni"'*) : ;;
+                *) bad="${bad} ${port}" ;;
+            esac
+        else
+            case "$lines" in
+                *"pid=${mainpid},"*|*"pid=${mainpid})"*) : ;;
+                *) bad="${bad} ${port}" ;;
+            esac
+        fi
     done
 
     if [ "$seen" -eq 0 ]; then
         st_note "$(t test_owner_no_sockets)"
         return 1
     fi
-    st_note "$(tf test_owner_mainpid "$GODNS_SERVICE" "$mainpid")"
+    if [ -n "$sni_pid" ]; then
+        st_note "$(tf test_owner_mainpid "$GODNS_SERVICE" "$mainpid") + ${GODNS_SNI_UNIT:-godns-sni} (pid=${sni_pid})"
+    else
+        st_note "$(tf test_owner_mainpid "$GODNS_SERVICE" "$mainpid")"
+    fi
     if [ -n "$bad" ]; then
         st_note "$(tf test_owner_foreign "${bad# }")"
         return 1

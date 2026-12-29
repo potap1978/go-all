@@ -143,6 +143,7 @@ _users_py() {
     GODNS_USERS_FILE="$GODNS_USERS_FILE" \
     GODNS_CONFIG="${GODNS_CONFIG:-/opt/godns/config.json}" \
     GODNS_USER_TOKEN="${GODNS_USER_TOKEN:-}" \
+    GODNS_USER_SNI_ENABLED="${GODNS_USER_SNI_ENABLED:-}" \
     GODNS_USERS_STATS_JSON="${GODNS_USERS_STATS_JSON:-}" \
     python3 - "$@" <<'USERS_PY'
 import datetime
@@ -160,6 +161,7 @@ import unicodedata
 USERS_PATH = os.environ["GODNS_USERS_FILE"]
 CONFIG_PATH = os.environ.get("GODNS_CONFIG", "")
 ENV_TOKEN = os.environ.get("GODNS_USER_TOKEN", "")
+ENV_SNI_ENABLED = os.environ.get("GODNS_USER_SNI_ENABLED", "")
 
 ID_RE = re.compile(r"^u_[0-9a-f]{8}$")
 SLUG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
@@ -232,6 +234,23 @@ def clean_filter_mode(raw):
     return s
 
 
+def parse_bool_flag(raw, default=None):
+    s = (raw or "").strip().lower()
+    if s == "":
+        return default
+    if s in ("yes", "true", "1"):
+        return True
+    if s in ("no", "false", "0"):
+        return False
+    fail("bad_enabled", raw)
+
+
+def normalize_user_record(u):
+    if isinstance(u, dict):
+        u["sni_enabled"] = bool(u.get("sni_enabled", True))
+    return u
+
+
 def transliterate_slug(name, uid, taken_slugs):
     lowered = name.lower()
     buf = []
@@ -284,6 +303,7 @@ def compute_sha256(users):
             str(u.get("token", "")),
             bool(u.get("enabled", True)),
             str(u.get("filter_mode", "global")),
+            bool(u.get("sni_enabled", True)),
         ])
     payload = json.dumps(rows, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -308,6 +328,8 @@ def read_store_unlocked():
         data = json.loads(raw)
         if isinstance(data, dict) and isinstance(data.get("users"), list):
             data["version"] = 1
+            for u in data["users"]:
+                normalize_user_record(u)
             return data, True
     except Exception:
         pass
@@ -445,6 +467,7 @@ def enrich_user(u, domain, doh_port, covered_slugs, stats_map, doh_host=None):
         ("token", u["token"]),
         ("path", u["path"]),
         ("enabled", bool(u.get("enabled", True))),
+        ("sni_enabled", bool(u.get("sni_enabled", True))),
         ("filter_mode", u.get("filter_mode", "global")),
         ("note", u.get("note", "")),
         ("created_at", u.get("created_at", "")),
@@ -504,6 +527,7 @@ elif cmd == "add":
     name = clean_name(raw_name)
     fmode = clean_filter_mode(raw_fmode)
     note = clean_note(raw_note)
+    val_sni = parse_bool_flag(ENV_SNI_ENABLED, default=True)
 
     lfd = open_lock(USERS_PATH)
     try:
@@ -529,6 +553,7 @@ elif cmd == "add":
             ("token", token),
             ("path", "dns/" + token),
             ("enabled", True),
+            ("sni_enabled", val_sni),
             ("filter_mode", fmode),
             ("note", note),
             ("created_at", now_iso),
@@ -555,6 +580,7 @@ elif cmd == "update":
     name = clean_name(raw_name)
     fmode = clean_filter_mode(raw_fmode) if (has_fmode and raw_fmode != "") else None
     note = clean_note(raw_note) if has_note else None
+    opt_sni = parse_bool_flag(ENV_SNI_ENABLED, default=None)
 
     lfd = open_lock(USERS_PATH)
     try:
@@ -579,6 +605,10 @@ elif cmd == "update":
             target["filter_mode"] = fmode
         if note is not None:
             target["note"] = note
+        if opt_sni is not None:
+            target["sni_enabled"] = opt_sni
+        else:
+            target["sni_enabled"] = bool(target.get("sni_enabled", True))
 
         write_store_unlocked(data)
         sha_val = compute_sha256(users)
@@ -617,6 +647,42 @@ elif cmd == "set_enabled":
     finally:
         os.close(lfd)
     sys.stdout.write("OK\t%s\n" % sha_val)
+
+elif cmd == "set_sni":
+    uid = sys.argv[2] if len(sys.argv) > 2 else ""
+    raw_en = sys.argv[3] if len(sys.argv) > 3 else ""
+    if not ID_RE.fullmatch(uid):
+        fail("bad_id", uid)
+    en_val = parse_bool_flag(raw_en, default=None)
+    if en_val is None:
+        fail("bad_enabled", raw_en)
+
+    lfd = open_lock(USERS_PATH)
+    try:
+        data, _ = read_store_unlocked()
+        users = data.get("users", [])
+        target = None
+        for u in users:
+            if u.get("id") == uid:
+                target = u
+                break
+        if target is None:
+            fail("not_found", uid)
+        target["sni_enabled"] = en_val
+        write_store_unlocked(data)
+        sha_val = compute_sha256(users)
+        save_config_users_sha_unlocked(sha_val)
+    finally:
+        os.close(lfd)
+    sys.stdout.write("OK\t%s\n" % sha_val)
+
+elif cmd == "sni_disabled_ids":
+    data, _ = read_store_unlocked()
+    for u in data.get("users", []):
+        if not bool(u.get("sni_enabled", True)):
+            uid = u.get("id", "")
+            if uid:
+                sys.stdout.write("%s\n" % uid)
 
 elif cmd == "set_filter_mode":
     uid = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -954,6 +1020,23 @@ users_set_enabled() {
         _users_handle_mutation "$out" "$rc"
         return 1
     fi
+    return 0
+}
+
+# users_set_sni <id> <yes|no>
+users_set_sni() {
+    local uid="${1:-}" flag="${2:-}" out="" rc=0
+    out=$(_users_py set_sni "$uid" "$flag") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        _users_handle_mutation "$out" "$rc"
+        return 1
+    fi
+    return 0
+}
+
+# users_sni_disabled_ids — prints one user ID per line for users with sni_enabled=false.
+users_sni_disabled_ids() {
+    _users_py sni_disabled_ids || return 1
     return 0
 }
 

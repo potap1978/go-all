@@ -97,7 +97,7 @@
       s1_why: "Мы просканировали интерфейсы сервера и соседние сервисы, чтобы занять чистый порт 443 без конфликтов.",
       s1_ifaces: "Интерфейсы сервера",
       s1_all_ip: "Все интерфейсы",
-      s1_all_ip_d: "Все адреса сервера (0.0.0.0 / ::)",
+      s1_all_ip_d: "Все адреса сервера",
       s1_free_443: "Свободен :443",
       s1_busy_443: ":443 занят ({0})",
       s1_nbrs: "Найденные соседи на VPS",
@@ -107,24 +107,32 @@
       s1_dot_on: "Включить DNS-over-TLS (DoT) для Android / роутеров",
       s1_dot_port: "Порт DoT",
       s1_all_busy_443: "Порт 443 занят ({0}). Выберите свободный IP или порт {1}.",
-      s1_wild_conflict: "Внимание: {0} слушает 0.0.0.0:443 на всех IP сразу — используйте порт {1} или переведите соседа на конкретный IP.",
+      s1_wild_conflict: "Внимание: {0} слушает :443 на всех адресах сервера — используйте порт {1} или переведите соседа на конкретный IP.",
       s1_wild_short: "все IP",
       s1_multiip_rec: "На основном IP порт 443 занят ({0}) — выбран свободный второй IP {1}:443.",
       s1_role_primary: "Основной IP",
-      s1_role_dedic443: "Второй IP · :443 ★",
-      s1_role_extra: "Второй IP",
+      s1_role_dedic443: "2-й IP · :443 ★",
+      s1_role_extra: "Дополнительный IP",
       s1_port_free: "свободен",
-      s1_adv_lbl: "Порты и IPv6",
+      s1_adv_lbl: "Порты и панель",
       s1_adv_open: "Настроить",
       s1_adv_close: "Свернуть",
+      s1_std_modes: "Стандартные режимы",
+      s1_std_active: "Сейчас: {0}",
+      s1_v6_on: "Подключён",
+      s1_v6_avail: "Доступен",
+      s1_v6_all_lbl: "Все IPv6",
+      s1_v6_only: "Только IPv6 (без IPv4)",
+      s1_v6_only_d: "Отключить IPv4 и слушать только IPv6",
+      s1_v6_only_short: "Только IPv6",
       s1_webui_same_ip: "Привязать панель к этому IP ({0})",
       s1_webui_defer_hint: "Применится на финальном шаге, чтобы текущая вкладка не оборвалась.",
       s1_webui_sum: "Панель: {0}",
       s1_apply_sug_port: "Подставить порт {0}",
       s1_v6_lbl: "IPv6",
-      s1_v6_all: "Авто",
-      s1_v6_off: "Выкл",
-      s1_v6_auto_s: "IPv6 авто",
+      s1_v6_all: "Все IPv6",
+      s1_v6_off: "Выключить IPv6",
+      s1_v6_auto_s: "Все IPv6",
       s1_v6_off_s: "IPv6 выкл",
       s1_dot_off_s: "DoT выкл",
       s1_helper_t: "Почему важен чистый порт 443",
@@ -192,6 +200,13 @@
       s4_p_strict_d: "AdGuard + OISD Big + HaGeZi Pro — максимальная очистка телеметрии.",
       s4_sched_lbl: "Автообновление списков",
       s4_qps_lbl: "Лимит QPS на клиента (0 — без лимита)",
+      s4_sni_title: "Доступ к сервисам без VPN (SNI Proxy)",
+      s4_sni_toggle: "Включить SNI Proxy (Gemini, ChatGPT, Claude…)",
+      s4_sni_desc: "Прямой TLS-проброс на порту 443 без подмены сертификатов — авто-доступ только для ваших DNS-клиентов.",
+      s4_sni_presets_lbl: "Наборы сервисов",
+      s4_sni_doms: "{0} дом.",
+      s4_sni_inelig_443: "SNI Proxy станет доступен, когда DoH работает на порту :443.",
+      s4_sni_inelig_ip: "SNI Proxy требует публичный IPv4-адрес сервера.",
       s4_deploy_btn: "Применить и запустить goDNS",
       s4_deploying: "Развёртывание goDNS Pro…",
       s4_deployed: "dnsdist развёрнут и работает!",
@@ -211,8 +226,70 @@
       s5_tab_router: "Роутер",
       s5_tab_browser: "Браузер",
       s5_android_ip: "Системный Private DNS (DoT :853) на Android требует доменное имя. В IP-режиме используйте DoH в Chrome/Intra или подключите домен позже.",
+      s5_android_badport: "Системный Private DNS на Android работает только на порту DoT 853 (сейчас :{0}). Используйте DoH в Chrome, Intra, Nebulo или AdGuard.",
+      s5_android_nodot: "DoT выключен — системный Private DNS на Android недоступен. Используйте DoH в Chrome, Intra, Nebulo или AdGuard.",
       s5_dl_profile: "Скачать .mobileconfig",
-      s5_undo_title: "Как откатить на устройстве (Undo)",
+      s5_copy_doh: "Скопировать DoH",
+      s5_copy_dot: "Скопировать DoT",
+      s5_profile_active: "Профиль: {0}",
+      s5_qr_apple: "Камера iPhone установит профиль DNS",
+      s5_qr_dot: "Хост Private DNS (DoT :853)",
+      s5_qr_doh: "Ссылка DoH для устройства или роутера",
+      s5_undo_title: "Как отключить (Undo)",
+      s5_lbl_doh: "Адрес DoH",
+      s5_lbl_dot: "Хост DoT",
+      s5_lbl_dot_port: "Порт DoT",
+      s5_lbl_ip: "IP-адрес сервера",
+      s5_lbl_cmd_ps: "PowerShell / Терминал (администратор)",
+      s5_lbl_cmd_ros: "Терминал RouterOS",
+      s5_lbl_cmd_ssh: "SSH на роутере",
+      s5_lbl_cmd_undo: "Команда отката",
+      s5_apple_unsigned: "Профиль не подписан Apple — предупреждение «Не проверено» нормально, это ваш личный сервер.",
+      s5_apple_no_prof: "Профиль .mobileconfig требует DoH на порту 443 (или домен с DoT :853). Используйте ссылку DoH в приложении или переведите DoH на порт 443.",
+      s5_apple_s1: "Наведите камеру iPhone/iPad на QR-код или нажмите «Скачать .mobileconfig» и разрешите загрузку профиля.",
+      s5_apple_s2: "На iPhone / iPad откройте раздел и выберите goDNS Pro → Установить:",
+      s5_apple_s3: "На Mac откройте раздел и установите загруженный профиль goDNS Pro:",
+      s5_apple_undo: "Удалите профиль goDNS Pro в системных настройках:",
+      s5_and_s1: "Откройте раздел настроек частного DNS (на Samsung: Подключения › Другие настройки › Персональный DNS-сервер):",
+      s5_and_s2: "Выберите «Имя хоста поставщика частного DNS», вставьте адрес ниже и нажмите «Сохранить»:",
+      s5_and_s3: "Для браузера Chrome или приложения Intra / AdGuard можно также использовать DoH:",
+      s5_and_undo_dot: "Переключите Частный DNS обратно в режим «Автоматически»:",
+      s5_and_doh_s1: "Откройте безопасный DNS в Chrome, выберите «С пользовательским поставщиком» и вставьте адрес DoH:",
+      s5_and_doh_s2: "Чтобы защитить весь Android целиком, установите Intra, Nebulo или AdGuard и укажите ту же ссылку DoH.",
+      s5_and_undo_doh: "Верните системный DNS провайдера в Chrome:",
+      s5_win_note: "Windows 11 принимает свой DoH только после регистрации через netsh (udpfallback=no закрывает утечку в открытый DNS).",
+      s5_win_s1: "Запустите Терминал / PowerShell от имени администратора и зарегистрируйте DoH-шаблон:",
+      s5_win_s2: "Откройте параметры сети и нажмите «Изменить» напротив «Назначение DNS-сервера»:",
+      s5_win_s3: "Выберите «Вручную» → включите IPv4 → введите IP ниже и режим «Только зашифрованный (DNS через HTTPS)»:",
+      s5_win_undo: "Удалите запись DoH в PowerShell и верните «Автоматически (DHCP)» в параметрах сети:",
+      s5_br_s1: "Chrome / Edge / Brave — откройте настройки безопасного DNS:",
+      s5_br_s2: "Выберите «С пользовательским поставщиком» и вставьте ссылку DoH:",
+      s5_br_s3: "Firefox — включите «Максимальная защита» → «Другой» и вставьте ту же ссылку DoH:",
+      s5_br_undo: "Верните «Безопасный DNS» в режим «Использовать текущего провайдера» / «По умолчанию».",
+      s5_rt_keen_443: "Часть прошивок Keenetic отправляет DoH только на порт 443 (сейчас :{0}). Если запросы не идут, используйте DoT ниже или порт 443.",
+      s5_rt_keen_s1: "Убедитесь, что установлен компонент «DNS-over-HTTPS» (и «DNS-over-TLS»):",
+      s5_rt_keen_s2: "Добавьте сервер DNS-over-HTTPS и вставьте вашу ссылку DoH:",
+      s5_rt_keen_s3: "Опционально добавьте DoT-сервер и отметьте «Игнорировать DNS провайдера»:",
+      s5_rt_keen_s3_nodot: "Отметьте «Игнорировать DNS провайдера» и сохраните настройки.",
+      s5_rt_keen_undo: "Удалите сервер goDNS и снимите галочку «Игнорировать DNS провайдера»:",
+      s5_rt_mikro_note: "RouterOS 7+ поддерживает DoH и на нестандартных портах (:{0}). Нужна поддержка HTTP/2 (RouterOS 7.23+ ARM64/x86/CHR) и корневой сертификат ISRG Root X1.",
+      s5_rt_mikro_s1: "Импортируйте корневой сертификат Let's Encrypt в терминале RouterOS:",
+      s5_rt_mikro_s2: "Включите DoH с проверкой сертификата:",
+      s5_rt_mikro_s3: "Проверьте в разделе ниже, что DoH активен и запросы доходят до goDNS:",
+      s5_rt_mikro_undo: "Отключите DoH и очистите кэш DNS в терминале RouterOS:",
+      s5_rt_owrt_s1: "Установите пакеты https-dns-proxy по SSH:",
+      s5_rt_owrt_s2: "Откройте LuCI, добавьте провайдер и вставьте ссылку DoH:",
+      s5_rt_owrt_s3: "Нажмите «Save & Apply» — dnsmasq переключится на локальный DoH-прокси автоматически.",
+      s5_rt_owrt_undo: "Остановите и удалите https-dns-proxy по SSH:",
+      s5_rt_asus_warn: "Штатный DNS Privacy (DoT) на ASUS / Asuswrt-Merlin требует доменное имя и включённый DoT. В IP-режиме или без DoT подключите домен позже либо настройте устройства напрямую.",
+      s5_rt_asus_s1: "Откройте настройки WAN и выберите «DNS-over-TLS (DoT)»:",
+      s5_rt_asus_s2: "Нажмите «+» в списке DoT-серверов и заполните поля:",
+      s5_rt_asus_s3: "Установите режим «Strict» («Строгий») и нажмите «Применить».",
+      s5_rt_asus_undo: "Переключите DNS Privacy Protocol обратно в «None» («Нет») и сохраните:",
+      s5_rt_tpl_warn: "Штатная прошивка TP-Link не принимает свой DoH/DoT-сервер — только встроенный список Google/Cloudflare/Quad9.",
+      s5_rt_tpl_s1: "Настройте goDNS напрямую на телефонах, компьютерах и в браузерах (вкладки выше).",
+      s5_rt_tpl_s2: "Для защиты всей домашней сети перепрошейте роутер на OpenWrt (если поддерживается модель) или поднимите локальный DoH-пересыльщик в сети и укажите его IP в DHCP TP-Link.",
+      s5_rt_tpl_undo: "Оставьте в настройках TP-Link получение DNS автоматически от провайдера:",
       s5_hs_wait: "Ожидаем первый DNS-запрос… Подключите устройство или нажмите «Проверить сейчас».",
       s5_hs_ok: "Подключено! Запросы успешно проходят через goDNS Pro.",
       s5_probe_btn: "Проверить сейчас",
@@ -245,6 +322,7 @@
       job_t_bench: "Замер апстримов",
       job_t_deploy: "Развёртывание dnsdist",
       job_t_filters: "Списки фильтрации",
+      job_t_sni: "SNI Proxy (:443)",
       job_t_issue: "Сертификат домена",
       job_t_ipcert: "IP-сертификат Let's Encrypt",
       job_t_engine: "Движок dnsdist",
@@ -257,6 +335,9 @@
       job_d_deploy_ok: "dnsdist запущен и работает",
       job_d_filters_wait: "Синхронизация списков фильтрации…",
       job_d_filters_ok: "Списки фильтрации обновлены",
+      job_d_sni_wait: "Активация SNI Proxy на порту 443…",
+      job_d_sni_ok: "SNI Proxy активен на :443",
+      job_d_sni_warn: "DNS активен; SNI Proxy можно включить позже в панели",
       job_d_issue_wait: "Выпуск сертификата Let's Encrypt…",
       job_d_ipcert_wait: "Запрос IP-сертификата Let's Encrypt…"
     },
@@ -338,7 +419,7 @@
       s1_why: "We scanned your VPS interfaces and neighbouring services so goDNS can use clean port 443 without conflicts.",
       s1_ifaces: "Server interfaces",
       s1_all_ip: "All interfaces",
-      s1_all_ip_d: "All server addresses (0.0.0.0 / ::)",
+      s1_all_ip_d: "All server addresses",
       s1_free_443: "Free :443",
       s1_busy_443: ":443 busy ({0})",
       s1_nbrs: "Detected VPS neighbours",
@@ -348,24 +429,32 @@
       s1_dot_on: "Enable DNS-over-TLS (DoT) for Android / routers",
       s1_dot_port: "DoT port",
       s1_all_busy_443: "Port 443 is busy ({0}). Pick a free IP or use port {1}.",
-      s1_wild_conflict: "Notice: {0} listens on wildcard 0.0.0.0:443 across all IPs — use port {1} or bind the neighbour to a dedicated IP.",
+      s1_wild_conflict: "Notice: {0} listens on :443 across all server addresses — use port {1} or bind the neighbour to a dedicated IP.",
       s1_wild_short: "all IPs",
       s1_multiip_rec: "Primary :443 is busy ({0}) — auto-selected free 2nd IP {1}:443.",
       s1_role_primary: "Primary IP",
       s1_role_dedic443: "2nd IP · :443 ★",
       s1_role_extra: "Secondary IP",
       s1_port_free: "free",
-      s1_adv_lbl: "Ports & IPv6",
+      s1_adv_lbl: "Ports & panel",
       s1_adv_open: "Customize",
       s1_adv_close: "Hide",
+      s1_std_modes: "Standard modes",
+      s1_std_active: "Active: {0}",
+      s1_v6_on: "Paired",
+      s1_v6_avail: "Available",
+      s1_v6_all_lbl: "All IPv6",
+      s1_v6_only: "IPv6 only (no IPv4)",
+      s1_v6_only_d: "Disable IPv4 and listen only on IPv6",
+      s1_v6_only_short: "IPv6 only",
       s1_webui_same_ip: "Bind panel to this IP ({0})",
       s1_webui_defer_hint: "Applies on the final step so this setup tab stays connected.",
       s1_webui_sum: "Panel: {0}",
       s1_apply_sug_port: "Use port {0}",
       s1_v6_lbl: "IPv6",
-      s1_v6_all: "Auto",
-      s1_v6_off: "Off",
-      s1_v6_auto_s: "IPv6 auto",
+      s1_v6_all: "All IPv6",
+      s1_v6_off: "Disable IPv6",
+      s1_v6_auto_s: "All IPv6",
       s1_v6_off_s: "IPv6 off",
       s1_dot_off_s: "DoT off",
       s1_helper_t: "Why clean port 443 matters",
@@ -433,6 +522,13 @@
       s4_p_strict_d: "AdGuard + OISD Big + HaGeZi Pro — maximum telemetry blocking.",
       s4_sched_lbl: "List auto-update schedule",
       s4_qps_lbl: "Per-client QPS limit (0 = unlimited)",
+      s4_sni_title: "Service Access without VPN (SNI Proxy)",
+      s4_sni_toggle: "Enable SNI Proxy (Gemini, ChatGPT, Claude…)",
+      s4_sni_desc: "Zero-MITM TLS passthrough on port 443 — auto-authorized strictly for your DNS clients.",
+      s4_sni_presets_lbl: "Service presets",
+      s4_sni_doms: "{0} dom.",
+      s4_sni_inelig_443: "SNI Proxy becomes available when DoH runs on port :443.",
+      s4_sni_inelig_ip: "SNI Proxy requires a public IPv4 server address.",
       s4_deploy_btn: "Apply & launch goDNS",
       s4_deploying: "Deploying goDNS Pro…",
       s4_deployed: "dnsdist deployed and running!",
@@ -452,8 +548,70 @@
       s5_tab_router: "Router",
       s5_tab_browser: "Browser",
       s5_android_ip: "Android Private DNS (DoT :853) requires a domain name. In IP mode, use DoH in Chrome/Intra or attach a domain later.",
+      s5_android_badport: "Android System Private DNS works only on DoT port 853 (currently :{0}). Use DoH in Chrome, Intra, Nebulo, or AdGuard.",
+      s5_android_nodot: "DoT is disabled — Android System Private DNS is unavailable. Use DoH in Chrome, Intra, Nebulo, or AdGuard.",
       s5_dl_profile: "Download .mobileconfig",
-      s5_undo_title: "How to revert on device (Undo)",
+      s5_copy_doh: "Copy DoH URL",
+      s5_copy_dot: "Copy DoT host",
+      s5_profile_active: "Profile: {0}",
+      s5_qr_apple: "Scan with iPhone camera to install profile",
+      s5_qr_dot: "Private DNS hostname (DoT :853)",
+      s5_qr_doh: "DoH URL for device or router",
+      s5_undo_title: "How to revert (Undo)",
+      s5_lbl_doh: "DoH URL",
+      s5_lbl_dot: "DoT hostname",
+      s5_lbl_dot_port: "DoT port",
+      s5_lbl_ip: "Server IP",
+      s5_lbl_cmd_ps: "PowerShell / Terminal (Admin)",
+      s5_lbl_cmd_ros: "RouterOS Terminal",
+      s5_lbl_cmd_ssh: "Router SSH",
+      s5_lbl_cmd_undo: "Revert command",
+      s5_apple_unsigned: "The profile is self-generated — Apple's «Not Verified» label is normal for your private server.",
+      s5_apple_no_prof: "Apple .mobileconfig requires DoH on port 443 (or a domain with DoT :853). Use the DoH URL in an app or switch DoH to port 443.",
+      s5_apple_s1: "Point your iPhone/iPad camera at the QR code (or tap «Download .mobileconfig») and allow the profile download.",
+      s5_apple_s2: "On iPhone / iPad, open the menu below and tap goDNS Pro → Install:",
+      s5_apple_s3: "On Mac, open the menu below and install the downloaded goDNS Pro profile:",
+      s5_apple_undo: "Remove the goDNS Pro profile in system settings:",
+      s5_and_s1: "Open Private DNS settings (on Samsung: Connections › More connection settings › Private DNS):",
+      s5_and_s2: "Select «Private DNS provider hostname», paste the hostname below, and tap Save:",
+      s5_and_s3: "For Chrome or Intra / AdGuard, you can also use your DoH URL:",
+      s5_and_undo_dot: "Switch Private DNS back to Automatic:",
+      s5_and_doh_s1: "Open Chrome Secure DNS, choose «With Custom», and paste the DoH URL:",
+      s5_and_doh_s2: "For system-wide protection on Android, install Intra, Nebulo, or AdGuard and paste the same DoH URL.",
+      s5_and_undo_doh: "Restore default ISP DNS in Chrome:",
+      s5_win_note: "Windows 11 accepts a custom DoH server only after registering it via netsh (udpfallback=no prevents plaintext DNS leaks).",
+      s5_win_s1: "Open Terminal / PowerShell as Administrator and register the DoH template:",
+      s5_win_s2: "Open Network settings and click Edit next to DNS server assignment:",
+      s5_win_s3: "Choose Manual → enable IPv4 → enter the IP below and set «Encrypted only (DNS over HTTPS)»:",
+      s5_win_undo: "Delete the DoH rule in PowerShell and switch DNS assignment back to Automatic (DHCP):",
+      s5_br_s1: "Chrome / Edge / Brave — open Secure DNS settings:",
+      s5_br_s2: "Choose «With Custom» and paste the DoH URL:",
+      s5_br_s3: "Firefox — pick «Max Protection» → «Custom» and paste the same DoH URL:",
+      s5_br_undo: "Switch «Use secure DNS» back to «With your current service provider» / Default Protection.",
+      s5_rt_keen_443: "Some KeeneticOS builds only send DoH to port 443 (currently :{0}). If queries fail, use DoT below or switch DoH to :443.",
+      s5_rt_keen_s1: "Ensure the «DNS-over-HTTPS» (and «DNS-over-TLS») component is installed:",
+      s5_rt_keen_s2: "Add a DNS-over-HTTPS server and paste your DoH URL:",
+      s5_rt_keen_s3: "Optionally add the DoT server and check «Ignore ISP DNS»:",
+      s5_rt_keen_s3_nodot: "Check «Ignore ISP DNS» and save settings.",
+      s5_rt_keen_undo: "Remove the goDNS server and uncheck «Ignore ISP DNS»:",
+      s5_rt_mikro_note: "RouterOS 7+ supports DoH on custom ports too (:{0}). Requires HTTP/2 support (RouterOS 7.23+ ARM64/x86/CHR) and ISRG Root X1 imported.",
+      s5_rt_mikro_s1: "Import the Let's Encrypt root certificate in RouterOS Terminal:",
+      s5_rt_mikro_s2: "Enable DoH with certificate verification:",
+      s5_rt_mikro_s3: "Check in the menu below that Use DoH Server is active:",
+      s5_rt_mikro_undo: "Disable DoH and flush the DNS cache in RouterOS Terminal:",
+      s5_rt_owrt_s1: "Install https-dns-proxy packages over SSH:",
+      s5_rt_owrt_s2: "Open LuCI, add a resolver entry, and paste the DoH URL:",
+      s5_rt_owrt_s3: "Click Save & Apply — dnsmasq switches to the local encrypted proxy automatically.",
+      s5_rt_owrt_undo: "Stop and remove https-dns-proxy over SSH:",
+      s5_rt_asus_warn: "Stock ASUS / Asuswrt-Merlin DNS Privacy (DoT) requires a domain name and DoT enabled. In IP mode or with DoT off, attach a domain later or configure devices directly.",
+      s5_rt_asus_s1: "Open WAN settings and choose «DNS-over-TLS (DoT)»:",
+      s5_rt_asus_s2: "Click «+» in the DoT Server List and fill in the fields:",
+      s5_rt_asus_s3: "Set mode to Strict and click Apply.",
+      s5_rt_asus_undo: "Set DNS Privacy Protocol back to None and click Apply:",
+      s5_rt_tpl_warn: "Stock TP-Link firmware does not accept custom DoH/DoT URLs — only built-in Google/Cloudflare/Quad9.",
+      s5_rt_tpl_s1: "Configure goDNS directly on your phones, laptops, and browsers (tabs above).",
+      s5_rt_tpl_s2: "For whole-home router protection, flash OpenWrt (if supported) or run a local DoH forwarder on your LAN and point TP-Link DHCP DNS to it.",
+      s5_rt_tpl_undo: "Leave TP-Link DNS on «Get Dynamically from ISP»:",
       s5_hs_wait: "Waiting for first DNS query… Connect a device or click «Test now».",
       s5_hs_ok: "Connected! Encrypted DNS queries are flowing through goDNS Pro.",
       s5_probe_btn: "Test now",
@@ -486,6 +644,7 @@
       job_t_bench: "Upstream Benchmark",
       job_t_deploy: "Deploy DNS Engine",
       job_t_filters: "Ad & Malware Filters",
+      job_t_sni: "SNI Proxy (:443)",
       job_t_issue: "Domain Certificate",
       job_t_ipcert: "Let's Encrypt IP Certificate",
       job_t_engine: "dnsdist Engine",
@@ -498,6 +657,9 @@
       job_d_deploy_ok: "dnsdist deployed and running",
       job_d_filters_wait: "Syncing ad & malware filter lists…",
       job_d_filters_ok: "Filter lists synced",
+      job_d_sni_wait: "Activating SNI Proxy on port 443…",
+      job_d_sni_ok: "SNI Proxy active on :443",
+      job_d_sni_warn: "DNS active; SNI Proxy can be enabled later in panel",
       job_d_issue_wait: "Issuing Let's Encrypt certificate…",
       job_d_ipcert_wait: "Requesting Let's Encrypt IP certificate…"
     }
@@ -517,9 +679,17 @@
     upstreams: null,
     selectedUps: [],
     selectedPolicy: "fastest",
-    protection: { preset: "basic", schedule: "12h", qps: 200 },
+    protection: {
+      preset: "basic",
+      schedule: "12h",
+      qps: 200,
+      sni_enabled: false,
+      sni_presets: ["gemini", "openai", "claude", "dev_ai"],
+      sniInit: false
+    },
     deviceData: null,
     deviceTab: "apple",
+    routerTab: "keenetic",
     handshake: null,
     job: null,
     jobTimer: null,
@@ -672,6 +842,60 @@
       }
     }
     return node;
+  }
+
+  function setBtnBusy(btn, busy, busyText) {
+    if (!btn) return;
+    if (busy) {
+      if (btn.dataset.qsBusy !== "1") {
+        btn.dataset.qsOrigLabel = btn.textContent || "";
+        btn.dataset.qsHadAria = btn.hasAttribute("aria-label") ? "1" : "0";
+        btn.dataset.qsPrevAria = btn.hasAttribute("aria-label") ? (btn.getAttribute("aria-label") || "") : "";
+      }
+      var origLabel = btn.dataset.qsOrigLabel || "";
+      var showLabel = (busyText !== undefined && busyText !== null && String(busyText) !== "") ? String(busyText) : "";
+      btn.dataset.qsBusy = "1";
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      btn.setAttribute("aria-busy", "true");
+      if (!showLabel && origLabel) {
+        btn.setAttribute("aria-label", origLabel);
+      } else if (btn.dataset.qsHadAria === "1") {
+        btn.setAttribute("aria-label", btn.dataset.qsPrevAria || "");
+      } else {
+        btn.removeAttribute("aria-label");
+      }
+      btn.textContent = "";
+      if (origLabel) {
+        btn.appendChild(h("span", { class: "qs-btn__ghost", "aria-hidden": "true", text: origLabel }));
+      }
+      var busyWrap = h("span", { class: "qs-btn__busy" },
+        h("span", { class: "qs-btn__spin", "aria-hidden": "true" })
+      );
+      if (showLabel) {
+        busyWrap.appendChild(h("span", { class: "qs-btn__busy-t", text: showLabel }));
+      }
+      btn.appendChild(busyWrap);
+      return;
+    }
+    var restore = btn.dataset.qsOrigLabel;
+    var hadAria = btn.dataset.qsHadAria === "1";
+    var prevAria = btn.dataset.qsPrevAria || "";
+    delete btn.dataset.qsBusy;
+    delete btn.dataset.qsOrigLabel;
+    delete btn.dataset.qsHadAria;
+    delete btn.dataset.qsPrevAria;
+    btn.disabled = false;
+    btn.classList.remove("is-loading");
+    btn.removeAttribute("aria-busy");
+    if (hadAria) {
+      btn.setAttribute("aria-label", prevAria);
+    } else {
+      btn.removeAttribute("aria-label");
+    }
+    if (restore !== undefined) {
+      btn.textContent = restore;
+    }
   }
 
   function safeSvgNode(rawSvg) {
@@ -974,6 +1198,7 @@
       bench: "job_t_bench",
       deploy: "job_t_deploy",
       filters: "job_t_filters",
+      sni: "job_t_sni",
       issue: "job_t_issue",
       ipcert: "job_t_ipcert",
       engine: "job_t_engine",
@@ -1003,6 +1228,12 @@
             locDetail = msg("job_d_filters_wait");
           } else if (it.item === "filters" && it.state === "ok") {
             locDetail = msg("job_d_filters_ok");
+          } else if (it.item === "sni" && it.state === "wait") {
+            locDetail = msg("job_d_sni_wait");
+          } else if (it.item === "sni" && it.state === "ok") {
+            locDetail = msg("job_d_sni_ok");
+          } else if (it.item === "sni" && it.state === "warn") {
+            locDetail = msg("job_d_sni_warn");
           } else if (it.item === "issue" && it.state === "wait") {
             locDetail = msg("job_d_issue_wait");
           } else if (it.item === "ipcert" && it.state === "wait") {
@@ -1044,7 +1275,8 @@
         class: "qs-card qs-gate__card",
         onsubmit: async function (ev) {
           ev.preventDefault();
-          submitBtn.disabled = true;
+          if (submitBtn.dataset.qsBusy === "1") return;
+          setBtnBusy(submitBtn, true);
           errSlot.textContent = "";
           try {
             await apiPost("api/setup/login", { login: loginInp.value.trim(), password: pwdInp.value });
@@ -1055,7 +1287,7 @@
               h("span", { class: "qs-note__dot", text: "!" }),
               h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: errTxt }))
             ));
-            submitBtn.disabled = false;
+            setBtnBusy(submitBtn, false);
           }
         }
       },
@@ -1123,6 +1355,7 @@
     }
 
     var submitPwd = async function () {
+      if (saveBtn.dataset.qsBusy === "1") return;
       errSlot.textContent = "";
       if ((state.pwdDraft.password || "").length < 12) {
         showToast(msg("s0_err_short"), "danger");
@@ -1133,8 +1366,7 @@
         showToast(msg("s0_err_chk"), "danger");
         return;
       }
-      saveBtn.disabled = true;
-      saveBtn.textContent = msg("saving");
+      setBtnBusy(saveBtn, true, msg("saving"));
       try {
         await apiPost("api/setup/step/password", {
           login: state.pwdDraft.login.trim() || "admin",
@@ -1144,8 +1376,7 @@
         await goStage("network");
       } catch (err) {
         showToast(err.message, "danger");
-        saveBtn.disabled = false;
-        saveBtn.textContent = msg("save_next");
+        setBtnBusy(saveBtn, false);
       }
     };
 
@@ -1199,6 +1430,7 @@
     });
 
     // Secondary backup restore uploader (20 MB cap)
+    var bkPickBtn = null;
     var fileInp = h("input", {
       type: "file",
       accept: ".tar.gz,.tgz,application/gzip",
@@ -1206,6 +1438,7 @@
       onchange: async function (ev) {
         var f = ev.target.files && ev.target.files[0];
         if (!f) return;
+        setBtnBusy(bkPickBtn, true);
         showToast(msg("s0_bk_restoring"));
         try {
           var resp = await fetch("api/setup/step/backup-restore", {
@@ -1221,9 +1454,13 @@
           render();
         } catch (err) {
           showToast(err.message, "danger");
+          setBtnBusy(bkPickBtn, false);
+        } finally {
+          fileInp.value = "";
         }
       }
     });
+    bkPickBtn = h("button", { type: "button", class: "qs-btn qs-btn--secondary", text: msg("s0_bk_pick"), onclick: function () { fileInp.click(); } });
 
     var bkDetails = h("details", { class: "qs-details" },
       h("summary", { text: msg("s0_bk_summary") }),
@@ -1231,7 +1468,7 @@
         h("p", { class: "qs-field__hint", text: msg("s0_bk_desc") }),
         h("div", { class: "qs-drop" },
           fileInp,
-          h("button", { type: "button", class: "qs-btn qs-btn--secondary", text: msg("s0_bk_pick"), onclick: function () { fileInp.click(); } })
+          bkPickBtn
         )
       )
     );
@@ -1322,7 +1559,7 @@
       var rawOwner = busy ? String(p.owner || p.process || "busy") : "";
       var prettyOwner = busy ? (cleanOwner(rawOwner) || "busy") : "";
       var lbl = ":" + pn + " " + (ours ? "goDNS" : (busy ? prettyOwner + (wild ? " · " + msg("s1_wild_short") : "") : msg("s1_port_free") + (pn === "443" ? " ★" : "")));
-      var tip = busy ? (":" + pn + " " + (wild ? "0.0.0.0 · " : "") + rawOwner) : null;
+      var tip = busy ? (":" + pn + " " + (wild ? msg("s1_wild_short") + " · " : "") + prettyOwner) : null;
       out.push(h("span", { class: "qs-port-pill", "data-tone": tone, text: lbl, title: tip }));
     });
     return h("div", { class: "qs-port-pills" }, out);
@@ -1356,6 +1593,7 @@
         dot_port: srv.dot_port || "853",
         manualPort: false,
         autoSelectedIp: autoDed,
+        stdModesOpen: false,
         advOpen: false,
         conflictErr: null
       };
@@ -1365,20 +1603,24 @@
     var v6Ips = ips.filter(function (item) { return item && (item.family === 6 || String(item.ip || "").indexOf(":") >= 0); });
 
     var pickIp = function (ipVal, recPort) {
+      var prevBind = draft.bind_ip;
       draft.bind_ip = ipVal;
       draft.conflictErr = null;
       if (!draft.manualPort && recPort) draft.doh_port = String(recPort);
-      if (!ipVal) {
+      if (!ipVal || ipVal === "none") {
         draft.sync_webui = false;
         draft.webui_bind_ip = "";
       } else {
-        if (!draft.bind_ip6 || draft.bind_ip6 === "all") draft.bind_ip6 = "none";
+        if ((!prevBind || prevBind === "none") && (!draft.bind_ip6 || draft.bind_ip6 === "all")) {
+          draft.bind_ip6 = "none";
+        }
         if (draft.sync_webui) draft.webui_bind_ip = ipVal;
       }
       render();
     };
 
     var ifaceCards = [];
+    var totalConcrete = v4List.length + v6Ips.length;
     v4List.forEach(function (item, idx) {
       var p443 = (item.ports && item.ports["443"]) || {};
       var free443 = !p443.state || p443.state === "free" || p443.state === "self" || p443.state === "ours";
@@ -1386,50 +1628,173 @@
       var isRecDedicated = Boolean(!isPrimary && free443 && (hint.recommended_dedicated_ip === item.ip || v4List.length > 1));
       var roleText = isRecDedicated ? msg("s1_role_dedic443") : (isPrimary ? msg("s1_role_primary") : msg("s1_role_extra"));
       var ipRecPort = free443 ? "443" : String(item.recommended_doh_port || recDohPort);
+      var v4Span = (totalConcrete === 1 || (v6Ips.length === 0 && totalConcrete > 2 && totalConcrete % 2 === 1 && idx === v4List.length - 1));
       ifaceCards.push(
         h("button", {
           type: "button",
-          class: "qs-choice",
+          class: v4Span ? "qs-choice qs-choice--span2" : "qs-choice",
           title: item.iface ? (item.ip + " · " + item.iface) : item.ip,
           "aria-checked": String(draft.bind_ip === item.ip),
           onclick: function () { pickIp(item.ip, ipRecPort); }
         },
           h("div", { class: "qs-choice__head" },
-            h("span", { class: "qs-choice__t qs-mono", text: item.ip }),
+            h("div", { class: "qs-ip-head" },
+              h("span", { class: "qs-ip-fam", text: "IPv4" }),
+              h("span", { class: "qs-choice__t qs-choice__t--ip qs-mono", text: item.ip })
+            ),
             h("span", { class: "qs-radio" })
           ),
-          h("span", { class: isRecDedicated ? "qs-choice__sub qs-choice__sub--ok" : "qs-choice__sub", text: roleText }),
+          h("div", { class: "qs-choice__meta" },
+            h("span", { class: isRecDedicated ? "qs-choice__sub qs-choice__sub--ok" : "qs-choice__sub", text: roleText }),
+            item.iface ? h("span", { class: "qs-choice__iface", text: item.iface }) : null
+          ),
           portPillList(item.ports)
         )
       );
     });
 
-    var allCardSpan = (v4List.length >= 2 && (v4List.length + 1) % 2 === 1);
-    ifaceCards.push(
-      h("button", {
-        type: "button",
-        class: allCardSpan ? "qs-choice qs-choice--span2" : "qs-choice",
-        "aria-checked": String(!draft.bind_ip),
-        onclick: function () { pickIp("", all443Busy ? recDohPort : "443"); }
-      },
-        h("div", { class: "qs-choice__head" },
-          h("span", { class: "qs-choice__t", text: msg("s1_all_ip") }),
-          h("span", { class: "qs-radio" })
+    v6Ips.forEach(function (item) {
+      var v6Paired = draft.bind_ip6 === item.ip;
+      var v6Span = (totalConcrete > 2 && totalConcrete % 2 === 1 && item === v6Ips[v6Ips.length - 1]);
+      ifaceCards.push(
+        h("button", {
+          type: "button",
+          class: (totalConcrete === 1 || v6Span) ? "qs-choice qs-choice--span2" : "qs-choice",
+          title: item.iface ? (item.ip + " · " + item.iface) : item.ip,
+          "aria-pressed": String(v6Paired),
+          onclick: function () {
+            if (draft.bind_ip === "none" && v6Paired) return;
+            draft.bind_ip6 = v6Paired ? "none" : item.ip;
+            draft.conflictErr = null;
+            render();
+          }
+        },
+          h("div", { class: "qs-choice__head" },
+            h("div", { class: "qs-ip-head" },
+              h("span", { class: "qs-ip-fam qs-ip-fam--v6", text: "IPv6" }),
+              h("span", { class: "qs-choice__t qs-choice__t--ip qs-mono", text: item.ip, title: item.ip })
+            ),
+            h("span", { class: "qs-box", text: v6Paired ? "✓" : "" })
+          ),
+          h("div", { class: "qs-choice__meta" },
+            h("span", { class: v6Paired ? "qs-choice__sub qs-choice__sub--ok" : "qs-choice__sub", text: v6Paired ? msg("s1_v6_on") : msg("s1_v6_avail") }),
+            item.iface ? h("span", { class: "qs-choice__iface", text: item.iface }) : null
+          ),
+          portPillList(item.ports)
+        )
+      );
+    });
+
+    var hasConcreteV4 = Boolean(draft.bind_ip && draft.bind_ip !== "none");
+    var stdStatusParts = [];
+    if (draft.bind_ip === "") stdStatusParts.push(msg("s1_all_ip"));
+    else if (draft.bind_ip === "none") stdStatusParts.push(msg("s1_v6_only_short"));
+    if (v6Ips.length && (!draft.bind_ip6 || draft.bind_ip6 === "all") && draft.bind_ip !== "") {
+      stdStatusParts.push(msg("s1_v6_all_lbl"));
+    }
+    var stdExpanded = Boolean(draft.stdModesOpen || totalConcrete === 0);
+
+    var stdModesBlock = h("div", { class: "qs-stdmodes" },
+      h("div", { class: "qs-stdmodes__bar" },
+        h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--ghost qs-btn--sm",
+          "aria-expanded": String(stdExpanded),
+          text: msg("s1_std_modes") + (stdExpanded ? " ▴" : " ▾"),
+          onclick: function () { draft.stdModesOpen = !stdExpanded; render(); }
+        }),
+        stdStatusParts.length ? h("span", {
+          class: "qs-chip",
+          "data-tone": "accent",
+          text: msg("s1_std_active", stdStatusParts.join(" · "))
+        }) : null
+      ),
+      stdExpanded ? h("div", { class: "qs-stdmodes__panel" },
+        h("div", { class: "qs-grid-2" },
+          h("button", {
+            type: "button",
+            class: v6Ips.length ? "qs-choice" : "qs-choice qs-choice--span2",
+            "aria-checked": String(draft.bind_ip === ""),
+            onclick: function () { pickIp("", all443Busy ? recDohPort : "443"); }
+          },
+            h("div", { class: "qs-choice__head" },
+              h("span", { class: "qs-choice__t", text: msg("s1_all_ip") }),
+              h("span", { class: "qs-radio" })
+            ),
+            h("span", { class: "qs-choice__sub", text: msg("s1_all_ip_d") }),
+            portPillList(allPorts4)
+          ),
+          v6Ips.length ? h("button", {
+            type: "button",
+            class: "qs-choice",
+            "aria-checked": String(draft.bind_ip === "none"),
+            onclick: function () {
+              draft.bind_ip = "none";
+              var pickV6 = null;
+              if (!draft.bind_ip6 || draft.bind_ip6 === "none") {
+                pickV6 = v6Ips.find(function (x) {
+                  var p = x.ports && x.ports["443"];
+                  return !p || !p.state || p.state === "free" || p.state === "self" || p.state === "ours";
+                }) || v6Ips[0];
+                draft.bind_ip6 = pickV6.ip;
+              } else if (draft.bind_ip6 !== "all") {
+                pickV6 = v6Ips.find(function (x) { return x.ip === draft.bind_ip6; }) || null;
+              }
+              if (!draft.manualPort && pickV6) {
+                var p4 = pickV6.ports && pickV6.ports["443"];
+                var freeV6 = !p4 || !p4.state || p4.state === "free" || p4.state === "self" || p4.state === "ours";
+                draft.doh_port = freeV6 ? "443" : String(pickV6.recommended_doh_port || recDohPort);
+              }
+              draft.sync_webui = false;
+              draft.webui_bind_ip = "";
+              draft.conflictErr = null;
+              render();
+            }
+          },
+            h("div", { class: "qs-choice__head" },
+              h("span", { class: "qs-choice__t", text: msg("s1_v6_only") }),
+              h("span", { class: "qs-radio" })
+            ),
+            h("span", { class: "qs-choice__sub", text: msg("s1_v6_only_d") })
+          ) : null
         ),
-        h("span", { class: "qs-choice__sub", text: msg("s1_all_ip_d") }),
-        portPillList(allPorts4)
-      )
+        v6Ips.length ? h("div", { class: "qs-stdmodes__v6" },
+          h("span", { class: "qs-field__lbl", text: msg("s1_v6_lbl") }),
+          h("div", { class: "qs-tabs", role: "group", "aria-label": msg("s1_v6_lbl") },
+            h("button", {
+              type: "button",
+              class: "qs-tab",
+              "aria-selected": String(!draft.bind_ip6 || draft.bind_ip6 === "all"),
+              text: msg("s1_v6_all"),
+              onclick: function () { draft.bind_ip6 = "all"; draft.conflictErr = null; render(); }
+            }),
+            h("button", {
+              type: "button",
+              class: "qs-tab",
+              disabled: draft.bind_ip === "none",
+              "aria-selected": String(draft.bind_ip6 === "none"),
+              text: msg("s1_v6_off"),
+              onclick: function () {
+                if (draft.bind_ip === "none") return;
+                draft.bind_ip6 = "none";
+                draft.conflictErr = null;
+                render();
+              }
+            })
+          )
+        ) : null
+      ) : null
     );
 
     var submitNet = async function () {
-      saveBtn.disabled = true;
-      saveBtn.textContent = msg("saving");
+      if (saveBtn.dataset.qsBusy === "1") return;
+      setBtnBusy(saveBtn, true, msg("saving"));
       draft.conflictErr = null;
       try {
         await apiPost("api/setup/step/network", {
           bind_ip: draft.bind_ip,
           bind_ip6: draft.bind_ip6,
-          webui_bind_ip: (draft.bind_ip && draft.sync_webui) ? draft.bind_ip : (draft.bind_ip ? "all" : ""),
+          webui_bind_ip: (hasConcreteV4 && draft.sync_webui) ? draft.bind_ip : (hasConcreteV4 ? "all" : ""),
           doh_port: draft.doh_port,
           dot_enabled: draft.dot_enabled,
           dot_port: draft.dot_port
@@ -1445,8 +1810,7 @@
           render();
         } else {
           showToast(err.message, "danger");
-          saveBtn.disabled = false;
-          saveBtn.textContent = msg("save_next");
+          setBtnBusy(saveBtn, false);
         }
       }
     };
@@ -1484,9 +1848,15 @@
         )
       : null;
 
-    var selEntry = draft.bind_ip ? v4List.find(function (x) { return x.ip === draft.bind_ip; }) : null;
-    var selP443 = selEntry && selEntry.ports ? selEntry.ports["443"] : allP443;
-    var selWild443 = Boolean(selP443 && (selP443.state === "wildcard_busy" || selP443.scope === "wildcard" || selP443.bind_addr === "0.0.0.0"));
+    var selEntry = hasConcreteV4 ? v4List.find(function (x) { return x.ip === draft.bind_ip; }) : null;
+    var selV6Entry = (draft.bind_ip === "none" && draft.bind_ip6 && draft.bind_ip6 !== "all" && draft.bind_ip6 !== "none")
+      ? v6Ips.find(function (x) { return x.ip === draft.bind_ip6; })
+      : null;
+    var allPorts6 = (imap.all_interfaces && imap.all_interfaces.ports_v6) || {};
+    var selP443 = draft.bind_ip === "none"
+      ? ((selV6Entry && selV6Entry.ports) ? selV6Entry.ports["443"] : allPorts6["443"])
+      : ((selEntry && selEntry.ports) ? selEntry.ports["443"] : allP443);
+    var selWild443 = Boolean(selP443 && (selP443.state === "wildcard_busy" || selP443.scope === "wildcard" || selP443.bind_addr === "0.0.0.0" || selP443.bind_addr === "::"));
 
     var portWarn = null;
     if (draft.conflictErr) {
@@ -1547,38 +1917,11 @@
           : (!draft.bind_ip6 || draft.bind_ip6 === "all" ? msg("s1_v6_auto_s") : ("IPv6 " + truncateEnd(draft.bind_ip6, 16)))
       );
     }
-    if (draft.bind_ip && draft.sync_webui) {
+    if (hasConcreteV4 && draft.sync_webui) {
       sumParts.push(msg("s1_webui_sum", draft.bind_ip));
     }
 
     var advExpanded = Boolean(draft.advOpen || portWarn);
-    var v6PillBar = v6Ips.length ? h("div", { class: "qs-field" },
-      h("span", { class: "qs-field__lbl", text: msg("s1_v6_lbl") }),
-      h("div", { class: "qs-tabs", role: "group", "aria-label": msg("s1_v6_lbl") },
-        h("button", {
-          type: "button", class: "qs-tab",
-          "aria-selected": String(!draft.bind_ip6 || draft.bind_ip6 === "all"),
-          text: msg("s1_v6_all"),
-          onclick: function () { draft.bind_ip6 = ""; draft.conflictErr = null; render(); }
-        }),
-        h("button", {
-          type: "button", class: "qs-tab",
-          "aria-selected": String(draft.bind_ip6 === "none"),
-          text: msg("s1_v6_off"),
-          onclick: function () { draft.bind_ip6 = "none"; draft.conflictErr = null; render(); }
-        }),
-        v6Ips.map(function (item) {
-          return h("button", {
-            type: "button", class: "qs-tab qs-mono",
-            title: item.ip + (item.iface ? " · " + item.iface : ""),
-            "aria-selected": String(draft.bind_ip6 === item.ip),
-            text: truncateEnd(item.ip, 20),
-            onclick: function () { draft.bind_ip6 = item.ip; draft.conflictErr = null; render(); }
-          });
-        })
-      )
-    ) : null;
-
     var advCard = h("div", { class: "qs-adv" },
       h("div", { class: "qs-adv__head" },
         h("div", { class: "qs-adv__meta" },
@@ -1606,8 +1949,7 @@
           }),
           h("span", { text: msg("s1_dot_on") })
         ),
-        v6PillBar,
-        draft.bind_ip ? h("div", { class: "qs-field" },
+        hasConcreteV4 ? h("div", { class: "qs-field" },
           h("label", { class: "qs-check" },
             h("input", {
               type: "checkbox",
@@ -1632,7 +1974,8 @@
           h("strong", { text: msg("s1_ifaces") }),
           nbrInline
         ),
-        h("div", { class: "qs-grid-2" }, ifaceCards)
+        ifaceCards.length ? h("div", { class: "qs-grid-2" }, ifaceCards) : null,
+        stdModesBlock
       ),
       advCard,
       h("div", { class: "qs-foot" },
@@ -1731,35 +2074,37 @@
           text: msg("s2_attach"),
           onclick: async function (ev) {
             var btn = ev.currentTarget;
-            btn.disabled = true;
-            btn.textContent = msg("saving");
+            setBtnBusy(btn, true, msg("saving"));
             try {
               await apiPost("api/setup/step/cert", { mode: "existing", cert_path: draft.existing });
               await refreshState();
               await goStage("upstreams");
             } catch (err) {
               showToast(err.message, "danger");
-              btn.disabled = false;
-              btn.textContent = msg("s2_attach");
+              setBtnBusy(btn, false);
             }
           }
         });
       }
     } else if (state.certModePick === "issue_domain") {
+      var dnsCheckBtn = null;
       var runDnsCheck = async function () {
+        if (dnsCheckBtn && dnsCheckBtn.dataset.qsBusy === "1") return;
         var dm = (draft.domain || "").trim();
         if (!dm || dm.indexOf(".") < 1) return;
+        setBtnBusy(dnsCheckBtn, true);
         try {
           state.dnsResult = await apiPost("api/setup/dns-check", { domain: dm, bind_ip: boundBindIp });
           render();
         } catch (err) {
           showToast(err.message, "danger");
+          setBtnBusy(dnsCheckBtn, false);
         }
       };
 
       var submitIssueDom = async function (btn) {
-        if (isRunning) return;
-        if (btn) { btn.disabled = true; btn.textContent = msg("s2_issuing"); }
+        if (isRunning || (btn && btn.dataset.qsBusy === "1")) return;
+        setBtnBusy(btn, true, msg("s2_issuing"));
         try {
           var res = await apiPost("api/setup/step/cert", { mode: "issue_domain", domain: draft.domain, email: draft.email });
           state.job = res.job;
@@ -1769,7 +2114,7 @@
           });
         } catch (err) {
           showToast(err.message, "danger");
-          if (btn) { btn.disabled = false; btn.textContent = msg("s2_issue_dom"); }
+          setBtnBusy(btn, false);
         }
       };
 
@@ -1852,13 +2197,14 @@
         h("button", { type: "button", class: "qs-btn qs-btn--secondary qs-btn--sm", text: msg("copy"), onclick: function () { copyStr(targetIp); } })
       ) : null;
 
+      dnsCheckBtn = h("button", { type: "button", class: "qs-btn qs-btn--secondary", text: msg("s2_dns_check"), onclick: runDnsCheck });
       detailCard = h("div", { class: "qs-card" },
         targetIpBar,
         h("div", { class: "qs-field" },
           h("span", { class: "qs-field__lbl", text: msg("s2_dom_lbl") }),
           h("div", { class: "qs-field__row" },
             domInp,
-            h("button", { type: "button", class: "qs-btn qs-btn--secondary", text: msg("s2_dns_check"), onclick: runDnsCheck })
+            dnsCheckBtn
           )
         ),
         dnsBanner,
@@ -1867,10 +2213,10 @@
       primaryFootBtn = h("button", {
         type: "button",
         class: "qs-btn qs-btn--primary",
-        disabled: isRunning,
-        text: isRunning ? msg("s2_issuing") : msg("s2_issue_dom"),
+        text: msg("s2_issue_dom"),
         onclick: function (ev) { submitIssueDom(ev.currentTarget); }
       });
+      if (isRunning) setBtnBusy(primaryFootBtn, true, msg("s2_issuing"));
     } else {
       var fbBanner = null;
       if (activeJob && activeJob.state === "failed" && activeJob.result && activeJob.result.fallback === "self_signed") {
@@ -1897,12 +2243,10 @@
       primaryFootBtn = h("button", {
         type: "button",
         class: "qs-btn qs-btn--primary",
-        disabled: isRunning,
-        text: isRunning ? msg("s2_issuing") : msg("s2_ip_btn"),
+        text: msg("s2_ip_btn"),
         onclick: async function (ev) {
           var btn = ev.currentTarget;
-          btn.disabled = true;
-          btn.textContent = msg("s2_issuing");
+          setBtnBusy(btn, true, msg("s2_issuing"));
           try {
             var res = await apiPost("api/setup/step/cert", { mode: "ip_cert", ip: targetIp, self_signed_fallback: true });
             state.job = res.job;
@@ -1912,11 +2256,11 @@
             });
           } catch (err) {
             showToast(err.message, "danger");
-            btn.disabled = false;
-            btn.textContent = msg("s2_ip_btn");
+            setBtnBusy(btn, false);
           }
         }
       });
+      if (isRunning) setBtnBusy(primaryFootBtn, true, msg("s2_issuing"));
     }
 
     return [
@@ -1953,12 +2297,13 @@
       if (w != null && Number(w) > maxWarm) maxWarm = Number(w);
     });
 
+    var benchRunning = Boolean(activeBench && activeBench.state === "running");
     var benchBtn = h("button", {
       type: "button",
       class: "qs-btn qs-btn--secondary",
-      disabled: Boolean(activeBench && activeBench.state === "running"),
-      text: activeBench && activeBench.state === "running" ? msg("s3_benching") : msg("s3_bench_btn"),
+      text: msg("s3_bench_btn"),
       onclick: async function () {
+        setBtnBusy(benchBtn, true);
         try {
           var res = await apiPost("api/setup/bench", {});
           state.job = res.job;
@@ -1970,9 +2315,11 @@
           });
         } catch (err) {
           showToast(err.message, "danger");
+          setBtnBusy(benchBtn, false);
         }
       }
     });
+    if (benchRunning) setBtnBusy(benchBtn, true);
 
     var rows = cat.map(function (c) {
       var picked = state.selectedUps.indexOf(c.id) >= 0;
@@ -2063,7 +2410,7 @@
           text: msg("s3_custom_add"),
           onclick: async function (ev) {
             var btn = ev.currentTarget;
-            btn.disabled = true;
+            setBtnBusy(btn, true);
             try {
               var added = await apiPost("api/setup/custom-upstream", {
                 proto: cu.proto, host: cu.host.trim(), port: cu.port.trim(),
@@ -2076,7 +2423,7 @@
               render();
             } catch (err) {
               showToast(err.message, "danger");
-              btn.disabled = false;
+              setBtnBusy(btn, false);
             }
           }
         })
@@ -2089,16 +2436,14 @@
       text: msg("save_next"),
       onclick: async function () {
         if (!state.selectedUps.length) { showToast(msg("s3_err_pick"), "danger"); return; }
-        saveBtn.disabled = true;
-        saveBtn.textContent = msg("saving");
+        setBtnBusy(saveBtn, true, msg("saving"));
         try {
           await apiPost("api/setup/step/upstreams", { ids: state.selectedUps, policy: state.selectedPolicy });
           await refreshState();
           await goStage("deploy");
         } catch (err) {
           showToast(err.message, "danger");
-          saveBtn.disabled = false;
-          saveBtn.textContent = msg("save_next");
+          setBtnBusy(saveBtn, false);
         }
       }
     });
@@ -2164,9 +2509,28 @@
     ];
   }
 
-  // ── Stage 4: Ad Filtering, Protection & Live Deploy ──────────────────
+  // ── Stage 4: Ad Filtering, Protection, SNI Proxy & Live Deploy ───────
   function renderStageDeploy() {
     var pr = state.protection;
+    var doc = state.doc || {};
+    var sniEligible = Boolean(doc.sni_eligible);
+    var sniReason = String(doc.sni_ineligible_reason || "");
+    var sniCatalog = Array.isArray(doc.sni_presets_catalog) && doc.sni_presets_catalog.length
+      ? doc.sni_presets_catalog
+      : [
+          { id: "gemini", name: "Google Gemini", domain_count: 14 },
+          { id: "openai", name: "ChatGPT & OpenAI", domain_count: 7 },
+          { id: "claude", name: "Claude", domain_count: 5 },
+          { id: "dev_ai", name: "Cursor & AI IDE", domain_count: 15 },
+          { id: "media_work", name: "Spotify / Notion", domain_count: 12 }
+        ];
+    if (!pr.sniInit && state.doc) {
+      pr.sniInit = true;
+      pr.sni_enabled = Boolean(doc.sni_enabled && sniEligible);
+      if (Array.isArray(doc.sni_presets) && doc.sni_presets.length) {
+        pr.sni_presets = doc.sni_presets.slice();
+      }
+    }
     var activeDeploy = state.job && state.job.step === "deploy" ? state.job : null;
     var presets = [
       { id: "off", t: msg("s4_p_off"), d: msg("s4_p_off_d") },
@@ -2183,15 +2547,78 @@
       oninput: function (ev) { pr.qps = Number(ev.target.value || 0); }
     });
 
+    var sniCard = h("div", { class: "qs-card qs-sni-card" },
+      h("div", { class: "qs-card__top" },
+        h("strong", { text: msg("s4_sni_title") }),
+        sniEligible ? h("span", { class: "qs-chip", "data-tone": pr.sni_enabled ? "success" : "accent", text: "Zero-MITM :443" }) : null
+      ),
+      sniEligible
+        ? [
+            h("label", { class: "qs-switch" },
+              h("input", {
+                type: "checkbox",
+                class: "qs-switch__input",
+                checked: Boolean(pr.sni_enabled),
+                onchange: function (ev) {
+                  pr.sni_enabled = Boolean(ev.target.checked);
+                  if (pr.sni_enabled && (!pr.sni_presets || !pr.sni_presets.length)) {
+                    pr.sni_presets = ["gemini", "openai", "claude", "dev_ai"];
+                  }
+                  render();
+                }
+              }),
+              h("span", { class: "qs-switch__track", "aria-hidden": "true" }),
+              h("span", { class: "qs-switch__tx" },
+                h("span", { class: "qs-switch__t", text: msg("s4_sni_toggle") }),
+                h("span", { class: "qs-switch__d", text: msg("s4_sni_desc") })
+              )
+            ),
+            pr.sni_enabled ? h("div", { class: "qs-field" },
+              h("span", { class: "qs-field__lbl", text: msg("s4_sni_presets_lbl") }),
+              h("div", { class: "qs-sni-presets", role: "group", "aria-label": msg("s4_sni_presets_lbl") },
+                sniCatalog.map(function (sp) {
+                  var isOn = pr.sni_presets.indexOf(sp.id) >= 0;
+                  return h("button", {
+                    type: "button",
+                    class: "qs-sni-pill",
+                    "aria-pressed": String(isOn),
+                    onclick: function () {
+                      if (isOn) {
+                        pr.sni_presets = pr.sni_presets.filter(function (x) { return x !== sp.id; });
+                      } else {
+                        pr.sni_presets = pr.sni_presets.concat([sp.id]);
+                      }
+                      render();
+                    }
+                  },
+                    h("span", { text: (isOn ? "✓ " : "") + sp.name }),
+                    sp.domain_count ? h("span", { class: "qs-sni-pill__cnt", text: msg("s4_sni_doms", sp.domain_count) }) : null
+                  );
+                })
+              )
+            ) : null
+          ]
+        : h("p", {
+            class: "qs-sni-note",
+            text: sniReason === "no_public_ipv4" ? msg("s4_sni_inelig_ip") : msg("s4_sni_inelig_443")
+          })
+    );
+
+    var deployRunning = Boolean(activeDeploy && activeDeploy.state === "running");
     var deployBtn = h("button", {
       type: "button",
       class: "qs-btn qs-btn--primary",
-      disabled: Boolean(activeDeploy && activeDeploy.state === "running"),
-      text: activeDeploy && activeDeploy.state === "running" ? msg("s4_deploying") : msg("s4_deploy_btn"),
+      text: msg("s4_deploy_btn"),
       onclick: async function () {
-        deployBtn.disabled = true;
+        setBtnBusy(deployBtn, true);
         try {
-          await apiPost("api/setup/step/protection", pr);
+          await apiPost("api/setup/step/protection", {
+            preset: pr.preset,
+            schedule: pr.schedule,
+            qps: pr.qps,
+            sni_enabled: Boolean(sniEligible && pr.sni_enabled),
+            sni_presets: (pr.sni_presets || []).slice()
+          });
           var res = await apiPost("api/setup/step/deploy", {});
           state.job = res.job;
           render();
@@ -2203,10 +2630,11 @@
           });
         } catch (err) {
           showToast(err.message, "danger");
-          deployBtn.disabled = false;
+          setBtnBusy(deployBtn, false);
         }
       }
     });
+    if (deployRunning) setBtnBusy(deployBtn, true);
 
     return [
       h("div", { class: "qs-grid-3" },
@@ -2236,6 +2664,7 @@
           h("label", { class: "qs-field" }, h("span", { class: "qs-field__lbl", text: msg("s4_qps_lbl") }), qpsInp)
         )
       ),
+      sniCard,
       renderJobCard(activeDeploy),
       h("div", { class: "qs-foot" },
         h("button", { type: "button", class: "qs-btn qs-btn--ghost", text: msg("back"), onclick: function () { goStage("upstreams"); } }),
@@ -2244,23 +2673,117 @@
     ];
   }
 
-  // ── Stage 5: First Device, QR, Snippets + Undo & Live Handshake ──────
+  // ── Stage 5: Formatted K-3 Device & Router Guides + Live Handshake ───
+  function escRouterOs(val) {
+    return String(val || "").replace(/[\r\n]/g, "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
+  }
+
+  function escNetsh(val) {
+    return String(val || "").replace(/[\r\n\t "'\\`$;|&<>^]/g, "");
+  }
+
+  function renderGuidePath(crumbs) {
+    if (!crumbs || !crumbs.length) return null;
+    var nodes = [];
+    crumbs.forEach(function (label, idx) {
+      if (idx > 0) nodes.push(h("span", { class: "qs-path__sep", "aria-hidden": "true", text: "›" }));
+      nodes.push(h("span", { class: "qs-pill", text: label }));
+    });
+    return h("div", { class: "qs-path" }, nodes);
+  }
+
+  function renderGuideField(label, value) {
+    if (!value) return null;
+    return h("div", { class: "qs-gfield" },
+      h("div", { class: "qs-gfield__tx" },
+        h("span", { class: "qs-gfield__k", text: label }),
+        h("code", { class: "qs-gfield__v", text: value })
+      ),
+      h("button", {
+        type: "button",
+        class: "qs-btn qs-btn--secondary qs-btn--sm qs-gfield__btn",
+        text: msg("copy"),
+        onclick: function () { copyStr(value); }
+      })
+    );
+  }
+
+  function renderGuideCmd(label, cmd) {
+    if (!cmd) return null;
+    return h("div", { class: "qs-gcmd" },
+      h("div", { class: "qs-gcmd__head" },
+        h("span", { class: "qs-gcmd__lbl", text: label }),
+        h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--secondary qs-btn--sm",
+          text: msg("copy"),
+          onclick: function () { copyStr(cmd); }
+        })
+      ),
+      h("pre", { class: "qs-gcmd__pre", text: cmd })
+    );
+  }
+
+  function renderGuideSteps(steps) {
+    return h("ol", { class: "qs-gsteps" },
+      steps.filter(Boolean).map(function (st, idx) {
+        return h("li", { class: "qs-gstep" },
+          h("span", { class: "qs-gstep__n", text: String(idx + 1) }),
+          h("div", { class: "qs-gstep__b" },
+            st.text ? h("p", { class: "qs-gstep__t", text: st.text }) : null,
+            st.sub ? h("p", { class: "qs-gstep__d", text: st.sub }) : null,
+            st.path ? renderGuidePath(st.path) : null,
+            st.fields ? st.fields.map(function (f) { return f ? renderGuideField(f.label, f.value) : null; }) : null,
+            st.cmd ? renderGuideCmd(st.cmd.label, st.cmd.text) : null
+          )
+        );
+      })
+    );
+  }
+
+  function renderGuideUndo(spec) {
+    if (!spec) return null;
+    return h("details", { class: "qs-undo" },
+      h("summary", { class: "qs-undo__sum", text: msg("s5_undo_title") }),
+      h("div", { class: "qs-undo__body" },
+        spec.text ? h("p", { class: "qs-gstep__d", text: spec.text }) : null,
+        spec.path ? renderGuidePath(spec.path) : null,
+        spec.cmd ? renderGuideCmd(spec.cmd.label, spec.cmd.text) : null
+      )
+    );
+  }
+
   function renderStageDevice() {
     var d = state.deviceData || {};
-    var dohUrl = d.doh_url || (state.doc && state.doc.server && state.doc.server.doh_url) || "";
+    var srv = (state.doc && state.doc.server) || {};
+    var dohUrl = d.doh_url || srv.doh_url || "";
+    var dom = String(srv.domain || "").trim();
+    var certMode = String(d.cert_mode || srv.cert_mode || (dom ? "domain" : "ip"));
+    var isIpMode = certMode === "ip" || !dom;
+    var dohPort = String(srv.doh_port || "443");
+    var dotOn = d.dot_enabled !== undefined ? Boolean(d.dot_enabled) : Boolean(srv.dot_enabled);
+    var dotPort = String(srv.dot_port || "853");
+    var dotHost = isIpMode ? "" : String(d.dot_host || dom || "").trim();
+    var serverIpRaw = (srv.bind_ip && srv.bind_ip !== "none" && srv.bind_ip !== "all")
+      ? srv.bind_ip
+      : (srv.target_ip || srv.cert_host || location.hostname || "");
+    var serverIp = String(serverIpRaw || "").trim().replace(/^\[|\]$/g, "");
+    var activeProfileName = (d.user && d.user.name) ? String(d.user.name) : "Admin";
+    var isEn = state.lang === "en";
     var hs = state.handshake || {};
     var connected = Boolean(hs.connected);
 
     var createDeviceBtn = null;
     var submitCreateDevice = async function () {
+      if (createDeviceBtn && createDeviceBtn.dataset.qsBusy === "1") return;
       var nm = (state.devNameDraft || "").trim() || "My Phone";
-      if (createDeviceBtn) { createDeviceBtn.disabled = true; createDeviceBtn.textContent = msg("saving"); }
+      setBtnBusy(createDeviceBtn, true, msg("saving"));
       try {
         state.deviceData = await apiPost("api/setup/step/device", { action: "create", name: nm, filter_mode: "global" });
         render();
       } catch (err) {
         showToast(err.message, "danger");
-        if (createDeviceBtn) { createDeviceBtn.disabled = false; createDeviceBtn.textContent = msg("s5_usr_create"); }
+        setBtnBusy(createDeviceBtn, false);
       }
     };
 
@@ -2291,16 +2814,30 @@
       h("div", { class: "qs-btn-row" },
         h("button", {
           type: "button", class: "qs-btn qs-btn--secondary qs-btn--sm", text: msg("s5_usr_main"),
-          onclick: async function () {
-            state.deviceData = await apiPost("api/setup/step/device", { action: "select", user_id: "_admin" });
-            render();
+          onclick: async function (ev) {
+            var btn = ev.currentTarget;
+            setBtnBusy(btn, true);
+            try {
+              state.deviceData = await apiPost("api/setup/step/device", { action: "select", user_id: "_admin" });
+              render();
+            } catch (err) {
+              showToast(err.message, "danger");
+              setBtnBusy(btn, false);
+            }
           }
         }),
         d.can_undo ? h("button", {
           type: "button", class: "qs-btn qs-btn--danger qs-btn--sm", text: msg("s5_usr_undo"),
-          onclick: async function () {
-            state.deviceData = await apiPost("api/setup/step/device", { action: "undo" });
-            render();
+          onclick: async function (ev) {
+            var btn = ev.currentTarget;
+            setBtnBusy(btn, true);
+            try {
+              state.deviceData = await apiPost("api/setup/step/device", { action: "undo" });
+              render();
+            } catch (err) {
+              showToast(err.message, "danger");
+              setBtnBusy(btn, false);
+            }
           }
         }) : null
       )
@@ -2314,68 +2851,414 @@
       { id: "browser", lbl: msg("s5_tab_browser") }
     ];
 
-    var tabBody = null;
-    var undoCmd = "";
+    var routerChips = [
+      { id: "keenetic", lbl: "Keenetic" },
+      { id: "mikrotik", lbl: "MikroTik" },
+      { id: "openwrt", lbl: "OpenWrt" },
+      { id: "asus", lbl: "ASUS" },
+      { id: "tplink", lbl: "TP-Link" }
+    ];
+
+    var noteNode = null;
+    var subBarNode = null;
+    var steps = [];
+    var undoSpec = null;
+    var qrSvgRaw = d.qr_doh_svg || "";
+    var qrCaption = msg("s5_qr_doh");
+    var qrActions = [];
+
     if (state.deviceTab === "apple") {
-      var iosQr = (d.ios && d.ios.svg) ? safeSvgNode(d.ios.svg) : safeSvgNode(d.qr_doh_svg);
-      undoCmd = state.lang === "en"
-        ? "Settings -> General -> VPN & Device Management -> goDNS Pro -> Remove Profile"
-        : "Настройки → Основные → VPN и управление устройством → goDNS Pro → Удалить профиль";
-      tabBody = h("div", { class: "qs-card qs-card--soft" },
-        h("div", { class: "qs-qr-zone" },
-          iosQr ? h("div", { class: "qs-qr-paper" }, iosQr) : null,
-          h("div", { class: "qs-field" },
-            d.ios && d.ios.download_url ? h("a", { class: "qs-btn qs-btn--primary", href: d.ios.download_url, text: msg("s5_dl_profile") }) : null,
-            dohUrl ? renderCodeBox("DoH URL", dohUrl) : null
+      var hasProfile = Boolean(d.ios && d.ios.download_url);
+      if (hasProfile && d.ios.svg) {
+        qrSvgRaw = d.ios.svg;
+        qrCaption = msg("s5_qr_apple");
+      }
+      noteNode = hasProfile
+        ? h("div", { class: "qs-note", "data-tone": "accent" },
+            h("span", { class: "qs-note__dot", text: "i" }),
+            h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_apple_unsigned") }))
           )
-        )
-      );
+        : h("div", { class: "qs-note", "data-tone": "warning" },
+            h("span", { class: "qs-note__dot", text: "!" }),
+            h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_apple_no_prof") }))
+          );
+      steps = [
+        {
+          text: msg("s5_apple_s1"),
+          fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+        },
+        {
+          text: msg("s5_apple_s2"),
+          path: isEn
+            ? ["Settings", "General", "VPN & Device Management", "goDNS Pro", "Install"]
+            : ["Настройки", "Основные", "VPN и управление устройством", "goDNS Pro", "Установить"]
+        },
+        {
+          text: msg("s5_apple_s3"),
+          path: isEn
+            ? ["System Settings", "General", "Device Management", "goDNS Pro"]
+            : ["Системные настройки", "Основные", "Управление устройством", "goDNS Pro"]
+        }
+      ];
+      undoSpec = {
+        text: msg("s5_apple_undo"),
+        path: isEn
+          ? ["Settings", "General", "VPN & Device Management", "goDNS Pro", "Remove Profile"]
+          : ["Настройки", "Основные", "VPN и управление устройством", "goDNS Pro", "Удалить профиль"]
+      };
+      if (hasProfile) {
+        qrActions.push(h("a", {
+          class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          href: d.ios.download_url,
+          text: msg("s5_dl_profile")
+        }));
+      }
+      if (dohUrl) {
+        qrActions.push(h("button", {
+          type: "button",
+          class: hasProfile ? "qs-btn qs-btn--secondary qs-btn--sm qs-btn--full" : "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_doh"),
+          onclick: function () { copyStr(dohUrl); }
+        }));
+      }
     } else if (state.deviceTab === "android") {
       var and = d.android || {};
-      var isIpMode = and.state === "ip_mode";
-      var andQr = and.svg ? safeSvgNode(and.svg) : safeSvgNode(d.qr_doh_svg);
-      undoCmd = isIpMode
-        ? (state.lang === "en"
-          ? "Chrome -> Settings -> Privacy & Security -> Use secure DNS -> With your current service provider"
-          : "Chrome → Настройки → Конфиденциальность и безопасность → Безопасный DNS → Использовать текущего провайдера")
-        : (state.lang === "en"
-          ? "Settings -> Network & Internet -> Private DNS -> Automatic"
-          : "Настройки → Сеть и интернет → Частный DNS → Автоматически");
-      tabBody = h("div", { class: "qs-card qs-card--soft" },
-        isIpMode ? h("div", { class: "qs-note", "data-tone": "warning" },
+      var andOk = and.state === "ok" && Boolean(and.host);
+      if (andOk) {
+        if (and.svg) {
+          qrSvgRaw = and.svg;
+          qrCaption = msg("s5_qr_dot");
+        }
+        steps = [
+          {
+            text: msg("s5_and_s1"),
+            path: isEn
+              ? ["Settings", "Network & Internet", "Private DNS"]
+              : ["Настройки", "Сеть и интернет", "Частный DNS"]
+          },
+          {
+            text: msg("s5_and_s2"),
+            fields: [{ label: msg("s5_lbl_dot"), value: and.host }]
+          },
+          dohUrl ? {
+            text: msg("s5_and_s3"),
+            fields: [{ label: msg("s5_lbl_doh"), value: dohUrl }]
+          } : null
+        ];
+        undoSpec = {
+          text: msg("s5_and_undo_dot"),
+          path: isEn
+            ? ["Settings", "Network & Internet", "Private DNS", "Automatic"]
+            : ["Настройки", "Сеть и интернет", "Частный DNS", "Автоматически"]
+        };
+        qrActions.push(h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_dot"),
+          onclick: function () { copyStr(and.host); }
+        }));
+        if (dohUrl) {
+          qrActions.push(h("button", {
+            type: "button",
+            class: "qs-btn qs-btn--secondary qs-btn--sm qs-btn--full",
+            text: msg("s5_copy_doh"),
+            onclick: function () { copyStr(dohUrl); }
+          }));
+        }
+      } else {
+        var andWarnTxt = (and.state === "ip_mode" || isIpMode)
+          ? msg("s5_android_ip")
+          : (and.state === "badport" ? msg("s5_android_badport", and.port || dotPort) : msg("s5_android_nodot"));
+        noteNode = h("div", { class: "qs-note", "data-tone": "warning" },
           h("span", { class: "qs-note__dot", text: "!" }),
-          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_android_ip") }))
-        ) : null,
-        h("div", { class: "qs-qr-zone" },
-          andQr ? h("div", { class: "qs-qr-paper" }, andQr) : null,
-          h("div", { class: "qs-field" },
-            and.host ? renderCodeBox("Private DNS (DoT :853)", and.host) : renderCodeBox("DoH (Chrome / Intra)", dohUrl)
-          )
-        )
-      );
+          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: andWarnTxt }))
+        );
+        steps = [
+          {
+            text: msg("s5_and_doh_s1"),
+            path: isEn
+              ? ["Chrome", "Settings", "Privacy & Security", "Use secure DNS", "With Custom"]
+              : ["Chrome", "Настройки", "Конфиденциальность и безопасность", "Безопасный DNS", "С пользовательским поставщиком"],
+            fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+          },
+          { text: msg("s5_and_doh_s2") }
+        ];
+        undoSpec = {
+          text: msg("s5_and_undo_doh"),
+          path: isEn
+            ? ["Chrome", "Settings", "Privacy & Security", "Use secure DNS", "Current provider"]
+            : ["Chrome", "Настройки", "Конфиденциальность и безопасность", "Безопасный DNS", "Текущий провайдер"]
+        };
+        if (dohUrl) {
+          qrActions.push(h("button", {
+            type: "button",
+            class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+            text: msg("s5_copy_doh"),
+            onclick: function () { copyStr(dohUrl); }
+          }));
+        }
+      }
     } else if (state.deviceTab === "win") {
-      undoCmd = "netsh dns delete encryption server=all";
-      tabBody = h("div", { class: "qs-card qs-card--soft" },
-        renderCodeBox("Windows 11 DoH", (d.snippets && d.snippets.os) || dohUrl)
+      var safeIpWin = escNetsh(serverIp) || "<SERVER_IP>";
+      var safeUrlWin = escNetsh(dohUrl) || "<DOH_URL>";
+      var winAddCmd = "netsh dns add encryption server=" + safeIpWin + " dohtemplate=" + safeUrlWin + " autoupgrade=yes udpfallback=no";
+      var winDelCmd = "netsh dns delete encryption server=" + safeIpWin;
+      noteNode = h("div", { class: "qs-note", "data-tone": "accent" },
+        h("span", { class: "qs-note__dot", text: "i" }),
+        h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_win_note") }))
       );
+      steps = [
+        {
+          text: msg("s5_win_s1"),
+          cmd: { label: msg("s5_lbl_cmd_ps"), text: winAddCmd }
+        },
+        {
+          text: msg("s5_win_s2"),
+          path: isEn
+            ? ["Settings", "Network & Internet", "Wi-Fi / Ethernet", "DNS server assignment", "Edit"]
+            : ["Параметры", "Сеть и Интернет", "Wi-Fi / Ethernet", "Назначение DNS-сервера", "Изменить"]
+        },
+        {
+          text: msg("s5_win_s3"),
+          fields: [
+            serverIp ? { label: msg("s5_lbl_ip"), value: serverIp } : null,
+            dohUrl ? { label: msg("s5_lbl_doh"), value: dohUrl } : null
+          ]
+        }
+      ];
+      undoSpec = {
+        text: msg("s5_win_undo"),
+        cmd: { label: msg("s5_lbl_cmd_undo"), text: winDelCmd }
+      };
+      if (dohUrl) {
+        qrActions.push(h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_doh"),
+          onclick: function () { copyStr(dohUrl); }
+        }));
+      }
     } else if (state.deviceTab === "router") {
-      undoCmd = state.lang === "en" ? "Disable DoH in router DNS settings and revert to ISP DNS." : "Отключите DoH в настройках DNS роутера и верните DNS провайдера.";
-      tabBody = h("div", { class: "qs-card qs-card--soft" },
-        renderCodeBox("Keenetic / MikroTik / OpenWrt", (d.snippets && d.snippets.routers) || dohUrl)
+      var rId = state.routerTab || "keenetic";
+      subBarNode = h("div", { class: "qs-rchips", role: "tablist", "aria-label": msg("s5_tab_router") },
+        routerChips.map(function (rc) {
+          return h("button", {
+            type: "button",
+            role: "tab",
+            class: "qs-rchip",
+            "aria-selected": String(rId === rc.id),
+            text: rc.lbl,
+            onclick: function () { state.routerTab = rc.id; render(); }
+          });
+        })
       );
+
+      if (rId === "keenetic") {
+        if (dohPort !== "443") {
+          noteNode = h("div", { class: "qs-note", "data-tone": "warning" },
+            h("span", { class: "qs-note__dot", text: "!" }),
+            h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_rt_keen_443", dohPort) }))
+          );
+        }
+        var keenDotVal = (dotOn && dotHost) ? (dotPort === "853" ? dotHost : (dotHost + ":" + dotPort)) : "";
+        steps = [
+          {
+            text: msg("s5_rt_keen_s1"),
+            path: isEn
+              ? ["Management", "System settings", "Component options", "DNS-over-HTTPS"]
+              : ["Управление", "Параметры системы", "Изменить набор компонентов", "DNS-over-HTTPS"]
+          },
+          {
+            text: msg("s5_rt_keen_s2"),
+            path: isEn
+              ? ["Internet safety", "DNS configuration", "Add DNS-over-HTTPS server"]
+              : ["Интернет-фильтры", "Настройка DNS", "Добавить сервер DNS-over-HTTPS"],
+            fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+          },
+          keenDotVal
+            ? {
+                text: msg("s5_rt_keen_s3"),
+                fields: [{ label: msg("s5_lbl_dot"), value: keenDotVal }]
+              }
+            : { text: msg("s5_rt_keen_s3_nodot") }
+        ];
+        undoSpec = {
+          text: msg("s5_rt_keen_undo"),
+          path: isEn
+            ? ["Internet safety", "DNS configuration"]
+            : ["Интернет-фильтры", "Настройка DNS"]
+        };
+      } else if (rId === "mikrotik") {
+        var rosUrl = escRouterOs(dohUrl);
+        var rosDom = escRouterOs(dom);
+        var rosIp = escRouterOs(serverIp) || "<SERVER_IP>";
+        var rosStaticType = serverIp.indexOf(":") >= 0 ? " type=AAAA" : "";
+        var mikroCertCmd = '/tool fetch url="https://letsencrypt.org/certs/isrgrootx1.pem"\n/certificate import file-name=isrgrootx1.pem passphrase=""';
+        var mikroSetCmd = (!isIpMode && rosDom)
+          ? ('/ip dns static add name="' + rosDom + '"' + rosStaticType + ' address="' + rosIp + '"\n/ip dns set use-doh-server="' + rosUrl + '" verify-doh-cert=yes')
+          : ('/ip dns set use-doh-server="' + rosUrl + '" verify-doh-cert=yes');
+        var mikroUndoCmd = (!isIpMode && rosDom)
+          ? ('/ip dns set use-doh-server="" verify-doh-cert=no\n/ip dns static remove [find name="' + rosDom + '"]\n/ip dns cache flush')
+          : '/ip dns set use-doh-server="" verify-doh-cert=no\n/ip dns cache flush';
+        noteNode = h("div", { class: "qs-note", "data-tone": "accent" },
+          h("span", { class: "qs-note__dot", text: "i" }),
+          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_rt_mikro_note", dohPort) }))
+        );
+        steps = [
+          {
+            text: msg("s5_rt_mikro_s1"),
+            cmd: { label: msg("s5_lbl_cmd_ros"), text: mikroCertCmd }
+          },
+          {
+            text: msg("s5_rt_mikro_s2"),
+            cmd: { label: msg("s5_lbl_cmd_ros"), text: mikroSetCmd }
+          },
+          {
+            text: msg("s5_rt_mikro_s3"),
+            path: ["IP", "DNS", "Use DoH Server"]
+          }
+        ];
+        undoSpec = {
+          text: msg("s5_rt_mikro_undo"),
+          cmd: { label: msg("s5_lbl_cmd_undo"), text: mikroUndoCmd }
+        };
+      } else if (rId === "openwrt") {
+        var owrtInst = "opkg update && opkg install https-dns-proxy luci-app-https-dns-proxy";
+        var owrtUndo = "/etc/init.d/https-dns-proxy stop && /etc/init.d/https-dns-proxy disable\nopkg remove luci-app-https-dns-proxy https-dns-proxy";
+        steps = [
+          {
+            text: msg("s5_rt_owrt_s1"),
+            cmd: { label: msg("s5_lbl_cmd_ssh"), text: owrtInst }
+          },
+          {
+            text: msg("s5_rt_owrt_s2"),
+            path: isEn ? ["LuCI", "Services", "HTTPS DNS Proxy"] : ["LuCI", "Службы", "HTTPS DNS Proxy"],
+            fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+          },
+          { text: msg("s5_rt_owrt_s3") }
+        ];
+        undoSpec = {
+          text: msg("s5_rt_owrt_undo"),
+          cmd: { label: msg("s5_lbl_cmd_undo"), text: owrtUndo }
+        };
+      } else if (rId === "asus") {
+        var asusReady = Boolean(!isIpMode && dotOn && dotHost);
+        if (!asusReady) {
+          noteNode = h("div", { class: "qs-note", "data-tone": "warning" },
+            h("span", { class: "qs-note__dot", text: "!" }),
+            h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_rt_asus_warn") }))
+          );
+        }
+        steps = [
+          {
+            text: msg("s5_rt_asus_s1"),
+            path: isEn
+              ? ["WAN", "Internet Connection", "DNS Privacy Protocol", "DNS-over-TLS (DoT)"]
+              : ["WAN", "Интернет-подключение", "DNS Privacy Protocol", "DNS-over-TLS (DoT)"]
+          },
+          {
+            text: msg("s5_rt_asus_s2"),
+            fields: [
+              serverIp ? { label: msg("s5_lbl_ip"), value: serverIp } : null,
+              dotHost ? { label: msg("s5_lbl_dot"), value: dotHost } : null,
+              { label: msg("s5_lbl_dot_port"), value: dotPort }
+            ]
+          },
+          { text: msg("s5_rt_asus_s3") }
+        ];
+        undoSpec = {
+          text: msg("s5_rt_asus_undo"),
+          path: isEn
+            ? ["WAN", "Internet Connection", "DNS Privacy Protocol", "None"]
+            : ["WAN", "Интернет-подключение", "DNS Privacy Protocol", "Нет"]
+        };
+      } else {
+        noteNode = h("div", { class: "qs-note", "data-tone": "warning" },
+          h("span", { class: "qs-note__dot", text: "!" }),
+          h("div", { class: "qs-note__body" }, h("span", { class: "qs-note__t", text: msg("s5_rt_tpl_warn") }))
+        );
+        steps = [
+          { text: msg("s5_rt_tpl_s1") },
+          {
+            text: msg("s5_rt_tpl_s2"),
+            fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+          }
+        ];
+        undoSpec = {
+          text: msg("s5_rt_tpl_undo"),
+          path: isEn
+            ? ["Network", "Internet", "DNS", "Get Dynamically from ISP"]
+            : ["Сеть", "Интернет", "DNS", "Получать автоматически"]
+        };
+      }
+
+      if (dohUrl) {
+        qrActions.push(h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_doh"),
+          onclick: function () { copyStr(dohUrl); }
+        }));
+      }
+      if (dotOn && dotHost && !isIpMode) {
+        qrActions.push(h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--secondary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_dot"),
+          onclick: function () { copyStr(dotHost); }
+        }));
+      }
     } else {
-      undoCmd = state.lang === "en" ? "Browser Settings -> Security -> Use secure DNS -> OS default" : "Настройки браузера → Безопасность → Безопасный DNS → По умолчанию";
-      tabBody = h("div", { class: "qs-card qs-card--soft" },
-        renderCodeBox("Chrome / Firefox / Edge", (d.snippets && d.snippets.browsers) || dohUrl)
-      );
+      steps = [
+        {
+          text: msg("s5_br_s1"),
+          path: isEn
+            ? ["Settings", "Privacy and security", "Security", "Use secure DNS"]
+            : ["Настройки", "Конфиденциальность и безопасность", "Безопасность", "Безопасный DNS"]
+        },
+        {
+          text: msg("s5_br_s2"),
+          fields: dohUrl ? [{ label: msg("s5_lbl_doh"), value: dohUrl }] : null
+        },
+        {
+          text: msg("s5_br_s3"),
+          path: isEn
+            ? ["Firefox", "Settings", "Privacy & Security", "DNS over HTTPS", "Max Protection", "Custom"]
+            : ["Firefox", "Настройки", "Приватность и защита", "DNS через HTTPS", "Максимальная защита", "Другой"]
+        }
+      ];
+      undoSpec = { text: msg("s5_br_undo") };
+      if (dohUrl) {
+        qrActions.push(h("button", {
+          type: "button",
+          class: "qs-btn qs-btn--primary qs-btn--sm qs-btn--full",
+          text: msg("s5_copy_doh"),
+          onclick: function () { copyStr(dohUrl); }
+        }));
+      }
     }
+
+    var qrNode = safeSvgNode(qrSvgRaw);
+    var tabBody = h("div", { class: "qs-s5-grid" },
+      h("div", { class: "qs-s5-main" },
+        subBarNode,
+        noteNode,
+        renderGuideSteps(steps),
+        renderGuideUndo(undoSpec)
+      ),
+      h("aside", { class: "qs-s5-qr" },
+        h("div", { class: "qs-qr-paper qs-qr-paper--s5" }, qrNode),
+        h("p", { class: "qs-s5-qr__cap", text: qrCaption }),
+        qrActions.length ? h("div", { class: "qs-s5-qr__acts" }, qrActions) : null
+      )
+    );
 
     var probeBtn = h("button", {
       type: "button",
       class: "qs-btn qs-btn--secondary qs-btn--sm",
       text: msg("s5_probe_btn"),
       onclick: async function () {
-        probeBtn.disabled = true;
+        setBtnBusy(probeBtn, true);
         try {
           var pr = await apiPost("api/setup/handshake/probe", {});
           if (pr.probe_ok) {
@@ -2387,7 +3270,8 @@
           render();
         } catch (err) {
           showToast(err.message, "danger");
-        } finally { probeBtn.disabled = false; }
+          setBtnBusy(probeBtn, false);
+        }
       }
     });
 
@@ -2405,26 +3289,39 @@
     return [
       createCard,
       h("div", { class: "qs-card" },
-        h("div", { class: "qs-tabs", role: "tablist" },
-          devTabs.map(function (tb) {
-            return h("button", {
-              type: "button", role: "tab", class: "qs-tab",
-              "aria-selected": String(state.deviceTab === tb.id), text: tb.lbl,
-              onclick: function () { state.deviceTab = tb.id; render(); }
-            });
-          })
+        h("div", { class: "qs-s5-head" },
+          h("div", { class: "qs-tabs", role: "tablist" },
+            devTabs.map(function (tb) {
+              return h("button", {
+                type: "button", role: "tab", class: "qs-tab",
+                "aria-selected": String(state.deviceTab === tb.id), text: tb.lbl,
+                onclick: function () { state.deviceTab = tb.id; render(); }
+              });
+            })
+          ),
+          h("span", { class: "qs-chip", "data-tone": "accent", text: msg("s5_profile_active", activeProfileName) })
         ),
-        tabBody,
-        h("details", { class: "qs-details" },
-          h("summary", { text: msg("s5_undo_title") }),
-          h("div", { class: "qs-details__body" }, h("pre", { class: "qs-code", text: undoCmd }))
-        )
+        tabBody
       ),
       hsCard,
       h("div", { class: "qs-foot" },
         h("button", { type: "button", class: "qs-btn qs-btn--ghost", text: msg("back"), onclick: function () { goStage("deploy"); } }),
         h("div", { class: "qs-foot__end" },
-          h("button", { type: "button", class: "qs-btn qs-btn--primary", text: msg("next"), onclick: function () { goStage("finish"); } })
+          h("button", {
+            type: "button",
+            class: "qs-btn qs-btn--primary",
+            text: msg("next"),
+            onclick: async function (ev) {
+              var btn = ev.currentTarget;
+              setBtnBusy(btn, true);
+              try {
+                await goStage("finish");
+              } catch (err) {
+                showToast(err.message, "danger");
+                setBtnBusy(btn, false);
+              }
+            }
+          })
         )
       )
     ];
@@ -2445,13 +3342,15 @@
           h("button", {
             type: "button", class: "qs-btn qs-btn--secondary qs-btn--sm", text: msg("s6_move_btn", dom),
             onclick: async function (ev) {
-              ev.currentTarget.disabled = true;
+              var btn = ev.currentTarget;
+              setBtnBusy(btn, true);
               try {
                 var mv = await apiPost("api/setup/move-token", { host: dom });
                 if (mv.url) location.href = mv.url;
+                else setBtnBusy(btn, false);
               } catch (err) {
                 showToast(err.message, "danger");
-                ev.currentTarget.disabled = false;
+                setBtnBusy(btn, false);
               }
             }
           })
@@ -2464,13 +3363,14 @@
       class: "qs-btn qs-btn--primary",
       text: msg("s6_open_panel"),
       onclick: async function () {
-        finishBtn.disabled = true;
+        setBtnBusy(finishBtn, true);
         try {
           var fin = await apiPost("api/setup/step/finish", {});
           if (fin.panel_url) location.replace(fin.panel_url);
+          else setBtnBusy(finishBtn, false);
         } catch (err) {
           showToast(err.message, "danger");
-          finishBtn.disabled = false;
+          setBtnBusy(finishBtn, false);
         }
       }
     });

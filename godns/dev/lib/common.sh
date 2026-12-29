@@ -12,7 +12,7 @@
 #   • Every menu action goes through run_action.
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GODNS_VERSION="1.3.3"
+GODNS_VERSION="1.3.5"
 GODNS_SCHEMA="2"
 GODNS_DIR="${GODNS_DIR:-/opt/godns}"
 GODNS_ETC="${GODNS_ETC:-/etc/godns}"
@@ -615,9 +615,9 @@ godns_bind_ip6() {
     _godns_norm_bind_ip6 "$v"
 }
 
-# Active PIDs of our own dnsdist (and godns-web only when GODNS_CHECK_PORT_INCL_WEBUI=1).
+# Active PIDs of our own dnsdist and godns-sni (plus godns-web when GODNS_CHECK_PORT_INCL_WEBUI=1).
 _godns_own_pids() {
-    local p="" wp="" out=""
+    local p="" sp="" wp="" out=""
     if [ -n "${GODNS_MAIN_PID:-}" ]; then
         case "$GODNS_MAIN_PID" in ''|0|*[!0-9]*) ;; *) out="$GODNS_MAIN_PID" ;; esac
     elif command -v systemctl >/dev/null 2>&1; then
@@ -625,6 +625,21 @@ _godns_own_pids() {
         p="${p//[[:space:]]/}"
         case "$p" in ''|0|*[!0-9]*) ;; *) out="$p" ;; esac
     fi
+    if [ -n "${GODNS_SNI_PID:-}" ]; then
+        sp="$GODNS_SNI_PID"
+    elif [ -z "${GODNS_MAIN_PID:-}" ] && command -v systemctl >/dev/null 2>&1; then
+        sp=$(systemctl show -p MainPID --value "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null || true)
+    fi
+    sp="${sp//[[:space:]]/}"
+    case "$sp" in
+        ''|0|*[!0-9]*) ;;
+        *)
+            case ",${out}," in
+                *",${sp},"*) ;;
+                *) out="${out:+${out},}${sp}" ;;
+            esac
+            ;;
+    esac
     if [ "${GODNS_CHECK_PORT_INCL_WEBUI:-0}" = "1" ]; then
         if [ -n "${GODNS_WEB_PID:-}" ]; then
             wp="$GODNS_WEB_PID"
@@ -634,7 +649,12 @@ _godns_own_pids() {
         wp="${wp//[[:space:]]/}"
         case "$wp" in
             ''|0|*[!0-9]*) ;;
-            *) out="${out:+${out},}${wp}" ;;
+            *)
+                case ",${out}," in
+                    *",${wp},"*) ;;
+                    *) out="${out:+${out},}${wp}" ;;
+                esac
+                ;;
         esac
     fi
     printf '%s' "$out"

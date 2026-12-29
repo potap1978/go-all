@@ -455,7 +455,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.2';
+      const curVer = upd.version || ov.version || '1.3.5';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -988,7 +988,7 @@ export default {
 
     // ── SUB-TAB 4: LANGUAGE & ABOUT ("О программе") ─────────────────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.2';
+    const ver = ov.version || '1.3.5';
 
     host.append(
       U.sec(

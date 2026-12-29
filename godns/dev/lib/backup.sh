@@ -1100,6 +1100,21 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         log_success "$(t bk_restore_done_noapply)"
         return 0
     fi
+    # If restored config has SNI proxy disabled while godns-sni is currently
+    # holding external :443, stop/disable godns-sni BEFORE engine_apply so
+    # dnsdist can reclaim :443 without a bind collision.
+    local _bk_sni_en=""
+    _bk_sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || _bk_sni_en="no"
+    if [ -n "$_bk_lib" ] && [ -r "${_bk_lib}/sni.sh" ] \
+       && ! declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        . "${_bk_lib}/sni.sh" || true
+    fi
+    if [ "$_bk_sni_en" != "yes" ] && command -v systemctl >/dev/null 2>&1 \
+       && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        systemctl disable --now "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 \
+            || systemctl stop "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 || true
+    fi
     if engine_apply; then
         declare -F godns_mark_applied >/dev/null 2>&1 && godns_mark_applied
         # Хук/страж перевыпуска сертификата из архива НЕ восстанавливается
@@ -1112,9 +1127,12 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         fi
 
         # Re-apply firewall ports, auxiliary systemd timers (filters, backup,
-        # logbudget/logrotate, stats), and WebUI listener sync from restored config.
+        # logbudget/logrotate, stats), SNI proxy, and WebUI listener sync from restored config.
         if [ "${GODNS_DIR:-/opt/godns}" = "/opt/godns" ] \
            || [ "${GODNS_RESTORE_APPLY_UNITS:-0}" = "1" ]; then
+            if [ "$_bk_sni_en" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+                sni_sync_after_reconfigure || true
+            fi
             if declare -F godns_fw_apply_ports >/dev/null 2>&1; then
                 godns_fw_apply_ports || true
             fi

@@ -13,8 +13,20 @@ let bindDirty = false;
 let pickedBindIp = 'all';
 let pickedBindIp6 = 'all';
 let pickedDohPort = '443';
+let pickedDotEnabled = false;
+let pickedDotPort = '853';
+let pickedQps = '200';
 let syncWebuiBind = false;
+let stdModesOpen = false;
 let lastNetOutput = '';
+let activeSavebarEl = null;
+
+function removeSavebar() {
+  if (activeSavebarEl && activeSavebarEl.isConnected) {
+    activeSavebarEl.remove();
+  }
+  activeSavebarEl = null;
+}
 
 const isPortBusy = (p) => Boolean(p && p.state !== 'free' && p.state !== 'self' && p.state !== 'ours');
 const isPortOurs = (p) => Boolean(p && (p.state === 'ours' || p.state === 'self'));
@@ -60,23 +72,30 @@ function portPillFor443(p) {
     return U.chip(`:443 ${t('ui_net_port_free')} ★`, 'success', { tiny: true, mono: true, nodot: true });
   }
   if (isPortOurs(p)) {
-    return U.chip(':443 goDNS Pro', 'accent', { tiny: true, mono: true, nodot: true });
+    const rawOwn = String(p.owner || '');
+    const isSni = /sni\s*proxy/i.test(rawOwn);
+    return U.chip(isSni ? ':443 goDNS · SNI' : ':443 goDNS Pro', 'accent', {
+      tiny: true,
+      mono: true,
+      nodot: true,
+      tip: rawOwn || 'goDNS Pro',
+    });
   }
   const rawOwner = p.owner || p.process || t('ui_net_port_busy');
   const owner = cleanOwnerLabel(rawOwner) || t('ui_net_port_busy');
   if (isWildcardConflict(p)) {
-    return U.chip(`:443 ${owner}`, 'warning', {
+    return U.chip(`:443 ${owner} · ${t('ui_net_all_ips_tag')}`, 'warning', {
       tiny: true,
       mono: true,
       nodot: true,
-      tip: t('ui_net_wildcard_tip', rawOwner),
+      tip: t('ui_net_wildcard_tip', owner),
     });
   }
   return U.chip(`:443 ${owner}`, 'danger', {
     tiny: true,
     mono: true,
     nodot: true,
-    tip: rawOwner,
+    tip: owner,
   });
 }
 
@@ -89,11 +108,19 @@ function portPillGeneric(portNum, p) {
   }
   const rawOwner = p.owner || p.process || t('ui_net_port_busy');
   const owner = cleanOwnerLabel(rawOwner) || t('ui_net_port_busy');
+  if (isWildcardConflict(p)) {
+    return U.chip(`:${portNum} ${owner} · ${t('ui_net_all_ips_tag')}`, 'warning', {
+      tiny: true,
+      mono: true,
+      nodot: true,
+      tip: t('ui_net_wildcard_tip', owner),
+    });
+  }
   return U.chip(`:${portNum} ${owner}`, 'warning', {
     tiny: true,
     mono: true,
     nodot: true,
-    tip: isWildcardConflict(p) ? t('ui_net_wildcard_tip', rawOwner) : rawOwner,
+    tip: owner,
   });
 }
 
@@ -243,23 +270,32 @@ function openIssueCertDrawer(ctx, suggestedDomain = '', targetBindIp = '') {
 }
 
 export default {
+  unmount() {
+    removeSavebar();
+  },
+
   async load(ctx) {
-    const [netRes, clRes, authRes] = await Promise.all([
+    const [netRes, clRes, authRes, sniRes] = await Promise.all([
       ctx.api.getQuiet('/network'),
       ctx.api.getQuiet('/cert/list'),
       ctx.api.getQuiet('/auth/methods'),
+      ctx.api.getQuiet('/sni/status'),
     ]);
     const viaTunnel = (authRes && authRes.data && typeof authRes.data.local_listener === 'boolean')
       ? authRes.data.local_listener
       : Boolean(ctx && ctx.boot && ctx.boot.via_tunnel);
     const certList = (clRes && clRes.data) || { items: [], suggested_domain: '' };
+    const sniStatus = (sniRes && sniRes.data) || null;
 
     if (netRes && netRes.data) {
-      const d = { ...netRes.data, cert_list: certList, via_tunnel: viaTunnel };
+      const d = { ...netRes.data, cert_list: certList, via_tunnel: viaTunnel, sni_status: sniStatus };
       if (!bindDirty) {
         pickedBindIp = normBindIp(d.bind_ip);
         pickedBindIp6 = normBindIp6(d.bind_ip6, pickedBindIp);
         pickedDohPort = String(d.doh_port || '443');
+        pickedDotEnabled = Boolean(d.dot_enabled);
+        pickedDotPort = String(d.dot_port || '853');
+        pickedQps = String(d.ratelimit_qps !== undefined && d.ratelimit_qps !== null ? Number(d.ratelimit_qps) : 200);
         syncWebuiBind = Boolean(
           d.bind_ip
           && d.bind_ip !== 'none'
@@ -279,6 +315,9 @@ export default {
       pickedBindIp = 'all';
       pickedBindIp6 = 'all';
       pickedDohPort = String(pd.doh_port || '443');
+      pickedDotEnabled = Boolean(pd.dot_enabled);
+      pickedDotPort = String(pd.dot_port || '853');
+      pickedQps = '200';
       syncWebuiBind = false;
     }
     return {
@@ -296,10 +335,12 @@ export default {
       cert: cd,
       cert_list: certList,
       via_tunnel: viaTunnel,
+      sni_status: sniStatus,
     };
   },
 
   render(host, d, ctx) {
+    removeSavebar();
     host.innerHTML = '';
 
     const ipMap = d.ip_map || {};
@@ -313,8 +354,48 @@ export default {
     const certList = d.cert_list || { items: [], suggested_domain: '' };
     const activeBind = normBindIp(d.bind_ip);
     const activeBind6 = normBindIp6(d.bind_ip6, activeBind);
+    const initSyncWebui = Boolean(
+      d.bind_ip
+      && d.bind_ip !== 'none'
+      && d.effective_webui_bind_ip === d.bind_ip,
+    );
+    const curDohPort = String(d.doh_port || '443');
+    const curDotEnabled = Boolean(d.dot_enabled);
+    const curDotPort = String(d.dot_port || '853');
+    const curQps = d.ratelimit_qps !== undefined && d.ratelimit_qps !== null ? Number(d.ratelimit_qps) : 200;
     const viaTunnel = Boolean(d.via_tunnel || (ctx && ctx.boot && ctx.boot.via_tunnel));
     const hasActiveNeighbours = visibleComps.some((c) => c.id !== 'godns' && c.kind !== 'self' && c.active !== false);
+
+    if (!bindDirty) {
+      pickedBindIp = activeBind;
+      pickedBindIp6 = activeBind6;
+      pickedDohPort = curDohPort;
+      pickedDotEnabled = curDotEnabled;
+      pickedDotPort = curDotPort;
+      pickedQps = String(curQps);
+      syncWebuiBind = initSyncWebui;
+    }
+
+    let syncSavebar = () => {};
+    let repaintImpact = () => {};
+    let dohPortInpRef = null;
+    let bindDohInpRef = null;
+
+    const isNetworkDirty = () => {
+      if (pickedBindIp !== activeBind) return true;
+      if (pickedBindIp6 !== activeBind6) return true;
+      if (pickedBindIp !== 'all' && pickedBindIp !== 'none' && syncWebuiBind !== initSyncWebui) return true;
+      if (String(pickedDohPort || '').trim() !== curDohPort) return true;
+      if (Boolean(pickedDotEnabled) !== curDotEnabled) return true;
+      if (String(pickedDotPort || '').trim() !== curDotPort) return true;
+      if (String(pickedQps || '').trim() !== String(curQps)) return true;
+      return false;
+    };
+
+    const syncDraftDirty = () => {
+      bindDirty = isNetworkDirty();
+      syncSavebar();
+    };
 
     // 1. Detected VPS Neighbours Strip
     const nbrBlocks = [U.neighboursStrip(visibleComps)];
@@ -339,8 +420,8 @@ export default {
       if (!ports6) return false;
       const pDoh = ports6[String(wantDohPort || '443')];
       if (isPortBusy(pDoh)) return true;
-      if (d.dot_enabled) {
-        const pDot = ports6[String(d.dot_port || '853')];
+      if (pickedDotEnabled) {
+        const pDot = ports6[String(pickedDotPort || '853')];
         if (isPortBusy(pDot)) return true;
       }
       return false;
@@ -362,192 +443,259 @@ export default {
 
     const paintBindSection = () => {
       bindHolder.innerHTML = '';
-      const showV6Card = ipv6List.length > 0 || activeBind === 'none' || pickedBindIp === 'none';
-      const totalBindCards = 1 + ipv4List.length + (showV6Card ? 1 : 0);
-      const cardsGrid = el('div', {
-        class: `gx-ipgrid${(totalBindCards === 2 || totalBindCards === 4) ? ' gx-ipgrid--quad' : ''}`,
-      });
+      const totalConcrete = ipv4List.length + ipv6List.length;
+      const effectiveStdOpen = stdModesOpen || totalConcrete === 0;
+      const multiHint = d.multi_ip_hint || ipMap.multi_ip_hint || {};
 
-      const selectCard = (ipVal, recPort) => {
+      const selectConcreteV4 = (entry) => {
         const prevBind = pickedBindIp;
-        pickedBindIp = ipVal;
-        if (recPort) pickedDohPort = String(recPort);
-        if (ipVal === 'all') {
-          if (pickedBindIp6 !== 'none') pickedBindIp6 = 'all';
-          syncWebuiBind = false;
-        } else if (ipVal === 'none') {
-          const cleanV6 = ipv6List.find((x) => !isPortBusy(x.ports && x.ports['443'])) || ipv6List[0];
-          if (!pickedBindIp6 || pickedBindIp6 === 'none' || pickedBindIp6 === 'all') {
-            pickedBindIp6 = cleanV6 ? cleanV6.ip : 'all';
-          }
-          syncWebuiBind = false;
-        } else {
-          if (!pickedBindIp6 || pickedBindIp6 === 'all' || v6HasPortConflict(pickedBindIp6, pickedDohPort)) {
-            pickedBindIp6 = 'none';
-          }
-          if (ipVal !== activeBind && ipVal !== prevBind && !viaTunnel) {
-            syncWebuiBind = false;
-          } else if (ipVal === activeBind) {
-            syncWebuiBind = Boolean(d.bind_ip && d.bind_ip !== 'none' && d.effective_webui_bind_ip === d.bind_ip);
-          }
+        pickedBindIp = entry.ip;
+        const recPort = entry.recommended_doh_port || d.doh_port || '443';
+        if (recPort) {
+          pickedDohPort = String(recPort);
+          if (dohPortInpRef) dohPortInpRef.value = pickedDohPort;
         }
-        bindDirty = true;
+        // Narrow wildcard IPv6 or conflicting paired IPv6 so dedicated IPv4 never collides unexpectedly
+        if (!pickedBindIp6 || pickedBindIp6 === 'all' || v6HasPortConflict(pickedBindIp6, pickedDohPort)) {
+          pickedBindIp6 = 'none';
+        }
+        if (entry.ip !== activeBind && entry.ip !== prevBind && !viaTunnel) {
+          syncWebuiBind = false;
+        } else if (entry.ip === activeBind) {
+          syncWebuiBind = Boolean(d.bind_ip && d.bind_ip !== 'none' && d.effective_webui_bind_ip === d.bind_ip);
+        }
         paintBindSection();
+        syncDraftDirty();
       };
 
-      // Card 0: All interfaces (0.0.0.0 / ::)
-      const isAllPicked = pickedBindIp === 'all';
-      const isAllActive = activeBind === 'all';
-      const isAllV4Only = isAllPicked ? pickedBindIp6 === 'none' : (isAllActive && activeBind6 === 'none');
-      const allCardPorts = (isAllV4Only && allIfaces.ports_v4) ? allIfaces.ports_v4 : allIfaces.ports;
-      const allRecPort = (pickedBindIp6 === 'none' && allIfaces.recommended_doh_port_v4)
-        ? allIfaces.recommended_doh_port_v4
-        : (allIfaces.recommended_doh_port || d.doh_port || '443');
-      const allCard = el('button', {
-        type: 'button',
-        class: `gx-ipcard${isAllPicked ? ' is-selected' : ''}`,
-        onclick: () => selectCard('all', allRecPort),
-      },
-      el('div', { class: 'gx-ipcard__top' },
-        el('div', {},
-          el('div', { class: 'gx-ipcard__addr', text: isAllV4Only ? '0.0.0.0' : '0.0.0.0 / ::' }),
-          el('div', { class: 'gx-ipcard__sub', text: t('ui_net_all_ifaces_lbl') })),
-        isAllActive
-          ? U.chip(t('ui_net_bind_current'), 'accent', { tiny: true })
-          : (!isPortBusy(allCardPorts && allCardPorts['443']) ? U.chip(':443 ★', 'success', { tiny: true, nodot: true }) : null)),
-      el('div', { class: 'gx-portpills' }, buildPortPills(allCardPorts)));
-      cardsGrid.append(allCard);
-
-      // Host IPv4 cards
-      const multiHint = d.multi_ip_hint || ipMap.multi_ip_hint || {};
-      ipv4List.forEach((entry) => {
-        const isPicked = pickedBindIp === entry.ip;
-        const isCurrent = activeBind === entry.ip;
-        const isPrivate = entry.is_public === false;
-        const isRecDed = Boolean(multiHint.recommended_dedicated_ip && multiHint.recommended_dedicated_ip === entry.ip);
-        const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
-        if (isPrivate) {
-          topChips.append(U.chip(t('ui_net_private_nat'), 'warning', { tiny: true, nodot: true }));
+      const toggleConcreteV6 = (entry) => {
+        if (pickedBindIp === 'none') {
+          // IPv6-only mode: switch concrete IPv6 without allowing both IPv4 & IPv6 to be 'none'
+          pickedBindIp6 = entry.ip;
+          if (entry.recommended_doh_port) {
+            pickedDohPort = String(entry.recommended_doh_port);
+            if (dohPortInpRef) dohPortInpRef.value = pickedDohPort;
+          }
+        } else {
+          pickedBindIp6 = (pickedBindIp6 === entry.ip) ? 'none' : entry.ip;
         }
-        if (isCurrent) {
-          topChips.append(U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }));
-        } else if (isRecDed) {
-          topChips.append(U.chip(t('ui_net_dedic_443_badge'), 'success', { tiny: true }));
-        } else if (!isPrivate && !isPortBusy(entry.ports && entry.ports['443'])) {
-          topChips.append(U.chip(t('ui_net_clean_443'), 'success', { tiny: true }));
-        }
-        const card = el('button', {
-          type: 'button',
-          class: `gx-ipcard${isPicked ? ' is-selected' : ''}`,
-          onclick: () => selectCard(entry.ip, entry.recommended_doh_port || d.doh_port || '443'),
-        },
-        el('div', { class: 'gx-ipcard__top' },
-          el('div', {},
-            el('div', { class: 'gx-ipcard__addr', text: entry.ip }),
-            el('div', { class: 'gx-ipcard__sub', text: `${entry.iface || 'eth0'}${entry.is_primary ? ` · ${t('ui_net_primary_ip')}` : ` · ${t('ui_net_extra_ip')}`}` })),
-          topChips),
-        el('div', { class: 'gx-portpills' }, buildPortPills(entry.ports)));
-        cardsGrid.append(card);
-      });
+        paintBindSection();
+        syncDraftDirty();
+      };
 
-      // IPv6-only card (shown whenever host has IPv6 or config is currently IPv6-only)
-      if (showV6Card) {
-        const isV6OnlyPicked = pickedBindIp === 'none';
-        const isV6OnlyCurrent = activeBind === 'none';
-        const previewV6Entry = ipv6List.find((x) => x.ip === pickedBindIp6) || ipv6List[0] || {};
-        const v6Card = el('button', {
-          type: 'button',
-          class: `gx-ipcard${isV6OnlyPicked ? ' is-selected' : ''}`,
-          onclick: () => selectCard('none', previewV6Entry.recommended_doh_port || d.doh_port || '443'),
-        },
-        el('div', { class: 'gx-ipcard__top' },
-          el('div', {},
-            el('div', { class: 'gx-ipcard__addr', text: previewV6Entry.ip || '::' }),
-            el('div', { class: 'gx-ipcard__sub', text: t('ui_net_v6_only_lbl') })),
-          isV6OnlyCurrent ? U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }) : null),
-        el('div', { class: 'gx-portpills' }, buildPortPills(previewV6Entry.ports)));
-        cardsGrid.append(v6Card);
+      // Primary grid: ONLY concrete server IPv4 and concrete IPv6 cards
+      if (totalConcrete > 0) {
+        const cardsGrid = el('div', {
+          class: `gx-ipgrid${(totalConcrete === 2 || totalConcrete === 4) ? ' gx-ipgrid--quad' : ''}`,
+        });
+
+        // Concrete IPv4 cards
+        ipv4List.forEach((entry) => {
+          const isPicked = pickedBindIp === entry.ip;
+          const isCurrent = activeBind === entry.ip;
+          const isPrivate = entry.is_public === false;
+          const isRecDed = Boolean(multiHint.recommended_dedicated_ip && multiHint.recommended_dedicated_ip === entry.ip);
+          const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
+          if (isPrivate) {
+            topChips.append(U.chip(t('ui_net_private_nat'), 'warning', { tiny: true, nodot: true }));
+          }
+          if (isCurrent) {
+            topChips.append(U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }));
+          } else if (isRecDed) {
+            topChips.append(U.chip(t('ui_net_dedic_443_badge'), 'success', { tiny: true }));
+          } else if (!isPrivate && !isPortBusy(entry.ports && entry.ports['443'])) {
+            topChips.append(U.chip(t('ui_net_clean_443'), 'success', { tiny: true }));
+          }
+          const card = el('button', {
+            type: 'button',
+            class: `gx-ipcard${isPicked ? ' is-selected' : ''}`,
+            'aria-pressed': String(isPicked),
+            onclick: () => selectConcreteV4(entry),
+          },
+          el('div', { class: 'gx-ipcard__top' },
+            el('div', {},
+              el('div', { class: 'gx-ipcard__headrow' },
+                el('span', { class: 'gx-ipfam gx-ipfam--v4', text: 'IPv4' }),
+                el('span', { class: 'gx-ipcard__iface', text: entry.iface || 'eth0' })),
+              el('div', { class: 'gx-ipcard__addr', text: entry.ip, title: entry.ip }),
+              el('div', { class: 'gx-ipcard__sub', text: entry.is_primary ? t('ui_net_primary_ip') : t('ui_net_extra_ip') })),
+            topChips),
+          el('div', { class: 'gx-portpills' }, buildPortPills(entry.ports)));
+          cardsGrid.append(card);
+        });
+
+        // Concrete IPv6 cards
+        ipv6List.forEach((entry) => {
+          const isPaired = pickedBindIp6 === entry.ip;
+          const isCurrent = activeBind6 === entry.ip;
+          const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
+          if (isCurrent && isPaired) {
+            topChips.append(U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }));
+          } else if (isPaired) {
+            topChips.append(U.chip(t('ui_net_v6_paired'), 'success', { tiny: true }));
+          } else if (isCurrent) {
+            topChips.append(U.chip(t('ui_net_bind_current'), 'default', { tiny: true }));
+          } else {
+            topChips.append(U.chip(t('ui_net_v6_avail'), 'default', { tiny: true, nodot: true }));
+          }
+          const card = el('button', {
+            type: 'button',
+            class: `gx-ipcard${isPaired ? ' is-selected' : ''}`,
+            'aria-pressed': String(isPaired),
+            onclick: () => toggleConcreteV6(entry),
+          },
+          el('div', { class: 'gx-ipcard__top' },
+            el('div', {},
+              el('div', { class: 'gx-ipcard__headrow' },
+                el('span', { class: 'gx-ipfam gx-ipfam--v6', text: 'IPv6' }),
+                el('span', { class: 'gx-ipcard__iface', text: entry.iface || 'eth0' })),
+              el('div', { class: 'gx-ipcard__addr gx-ipcard__addr--v6', text: entry.ip, title: entry.ip })),
+            topChips),
+          el('div', { class: 'gx-portpills' }, buildPortPills(entry.ports)));
+          cardsGrid.append(card);
+        });
+
+        bindHolder.append(cardsGrid);
       }
 
-      bindHolder.append(cardsGrid);
+      // Standard / Wildcard Bind Modes disclosure button + status chip + collapsible panel
+      const hasV6Option = ipv6List.length > 0 || pickedBindIp === 'none' || activeBind === 'none' || pickedBindIp6 === 'all' || activeBind6 === 'all';
+      const isWildcardDraft = (pickedBindIp === 'all' || pickedBindIp === 'none' || pickedBindIp6 === 'all');
+      let stdStatusText = '';
+      if (pickedBindIp === 'all' && pickedBindIp6 === 'none') {
+        stdStatusText = t('ui_net_std_sel_all_v4');
+      } else if (pickedBindIp === 'all' && pickedBindIp6 === 'all') {
+        stdStatusText = t('ui_net_std_sel_all');
+      } else if (pickedBindIp === 'all') {
+        stdStatusText = t('ui_net_std_sel_all_v4');
+      } else if (pickedBindIp === 'none') {
+        stdStatusText = t('ui_net_std_sel_v6only');
+      } else if (pickedBindIp6 === 'all') {
+        stdStatusText = t('ui_net_std_sel_all_v6');
+      }
 
-      // Companion controls: DoH port on target IP, paired IPv6, and WebUI sync checkbox
+      const stdBar = el('div', { class: 'gx-stdmodes-bar' },
+        el('button', {
+          type: 'button',
+          class: 'gx-stdmodes-btn',
+          'aria-expanded': String(effectiveStdOpen),
+          onclick: () => {
+            stdModesOpen = !effectiveStdOpen;
+            paintBindSection();
+          },
+        },
+        icon('chevron-right', 13, `gx-stdmodes-chev${effectiveStdOpen ? ' is-open' : ''}`),
+        el('span', { text: t('ui_net_std_modes_btn') })),
+        isWildcardDraft && stdStatusText ? U.chip(stdStatusText, 'accent', { tiny: true }) : null);
+      bindHolder.append(stdBar);
+
+      if (effectiveStdOpen) {
+        const allCardPorts = (pickedBindIp6 === 'none' && allIfaces.ports_v4) ? allIfaces.ports_v4 : allIfaces.ports;
+        const allRecPort = (pickedBindIp6 === 'none' && allIfaces.recommended_doh_port_v4)
+          ? allIfaces.recommended_doh_port_v4
+          : (allIfaces.recommended_doh_port || d.doh_port || '443');
+        const stdGrid = el('div', { class: 'gx-stdmodes-grid' });
+
+        // Standard option 1: All server IPv4 addresses
+        stdGrid.append(el('button', {
+          type: 'button',
+          class: `gx-stdmode${pickedBindIp === 'all' ? ' is-selected' : ''}`,
+          'aria-pressed': String(pickedBindIp === 'all'),
+          onclick: () => {
+            pickedBindIp = 'all';
+            if (allRecPort) {
+              pickedDohPort = String(allRecPort);
+              if (dohPortInpRef) dohPortInpRef.value = pickedDohPort;
+            }
+            syncWebuiBind = false;
+            paintBindSection();
+            syncDraftDirty();
+          },
+        },
+        el('div', { class: 'gx-stdmode__t', text: t('ui_net_std_all_v4_title') }),
+        el('div', { class: 'gx-stdmode__d', text: t('ui_net_std_all_v4_desc') }),
+        el('div', { class: 'gx-portpills' }, buildPortPills(allCardPorts))));
+
+        if (hasV6Option) {
+          // Standard option 2: All server IPv6 addresses
+          stdGrid.append(el('button', {
+            type: 'button',
+            class: `gx-stdmode${pickedBindIp6 === 'all' ? ' is-selected' : ''}`,
+            'aria-pressed': String(pickedBindIp6 === 'all'),
+            onclick: () => {
+              pickedBindIp6 = 'all';
+              paintBindSection();
+              syncDraftDirty();
+            },
+          },
+          el('div', { class: 'gx-stdmode__t', text: t('ui_net_std_all_v6_title') }),
+          el('div', { class: 'gx-stdmode__d', text: t('ui_net_std_all_v6_desc') })));
+
+          // Standard option 3: Disable IPv6
+          const noV6Selected = pickedBindIp !== 'none' && pickedBindIp6 === 'none';
+          stdGrid.append(el('button', {
+            type: 'button',
+            class: `gx-stdmode${noV6Selected ? ' is-selected' : ''}`,
+            'aria-pressed': String(noV6Selected),
+            disabled: pickedBindIp === 'none' ? true : null,
+            onclick: () => {
+              if (pickedBindIp === 'none') return;
+              pickedBindIp6 = 'none';
+              if (pickedBindIp === 'all' && allIfaces.recommended_doh_port_v4) {
+                pickedDohPort = String(allIfaces.recommended_doh_port_v4);
+                if (dohPortInpRef) dohPortInpRef.value = pickedDohPort;
+              }
+              paintBindSection();
+              syncDraftDirty();
+            },
+          },
+          el('div', { class: 'gx-stdmode__t', text: t('ui_net_std_no_v6_title') }),
+          el('div', { class: 'gx-stdmode__d', text: t('ui_net_std_no_v6_desc') })));
+
+          // Standard option 4: IPv6-only (no IPv4)
+          stdGrid.append(el('button', {
+            type: 'button',
+            class: `gx-stdmode${pickedBindIp === 'none' ? ' is-selected' : ''}`,
+            'aria-pressed': String(pickedBindIp === 'none'),
+            onclick: () => {
+              pickedBindIp = 'none';
+              const cleanV6 = ipv6List.find((x) => !isPortBusy(x.ports && x.ports['443'])) || ipv6List[0];
+              if (!pickedBindIp6 || pickedBindIp6 === 'none') {
+                pickedBindIp6 = cleanV6 ? cleanV6.ip : 'all';
+              }
+              if (cleanV6 && cleanV6.recommended_doh_port) {
+                pickedDohPort = String(cleanV6.recommended_doh_port);
+                if (dohPortInpRef) dohPortInpRef.value = pickedDohPort;
+              }
+              syncWebuiBind = false;
+              paintBindSection();
+              syncDraftDirty();
+            },
+          },
+          el('div', { class: 'gx-stdmode__t', text: t('ui_net_std_v6only_title') }),
+          el('div', { class: 'gx-stdmode__d', text: t('ui_net_std_v6only_desc') })));
+        }
+
+        bindHolder.append(el('div', { class: 'gx-stdmodes-panel' }, stdGrid));
+      }
+
+      // Companion controls: DoH port on target IP and WebUI sync checkbox
       const bindDohInp = U.input({
         num: true,
         im: 'numeric',
         value: pickedDohPort,
         onInput: (val) => {
           pickedDohPort = val.trim();
-          bindDirty = true;
+          if (dohPortInpRef && dohPortInpRef.value !== pickedDohPort) dohPortInpRef.value = pickedDohPort;
           paintImpact();
+          syncDraftDirty();
         },
         onEnter: () => applyBind(),
       });
-
-      const formatV6OptionLabel = (x) => {
-        const p443 = x.ports && x.ports['443'];
-        let suffix = '';
-        if (isPortBusy(p443)) {
-          const owner = cleanOwnerLabel(p443.owner || p443.process) || t('ui_net_port_busy');
-          suffix = ` · ⚠ :443 ${owner}`;
-        } else if (!p443 || p443.state === 'free') {
-          suffix = ' · :443 ★';
-        } else if (isPortOurs(p443)) {
-          suffix = ' · :443 goDNS';
-        }
-        return `${x.ip} (${x.iface || 'v6'}${suffix})`;
-      };
-
-      let v6Options = [];
-      if (pickedBindIp === 'all') {
-        v6Options = [
-          { v: 'all', l: t('ui_net_v6_all_dual') },
-          { v: 'none', l: t('ui_net_v6_all_v4only') },
-        ];
-        if (pickedBindIp6 !== 'none' && pickedBindIp6 !== 'all') {
-          pickedBindIp6 = 'all';
-        }
-      } else if (pickedBindIp === 'none') {
-        v6Options = [
-          ...ipv6List.map((x) => ({ v: x.ip, l: formatV6OptionLabel(x) })),
-          { v: 'all', l: t('ui_net_v6_auto_all') },
-        ];
-        if (!pickedBindIp6 || pickedBindIp6 === 'none') {
-          pickedBindIp6 = (ipv6List[0] && ipv6List[0].ip) || 'all';
-        }
-      } else if (ipv6List.length > 0 || (pickedBindIp6 && pickedBindIp6 !== 'none')) {
-        v6Options = [
-          { v: 'none', l: t('ui_net_v6_none') },
-          ...ipv6List.map((x) => ({ v: x.ip, l: formatV6OptionLabel(x) })),
-        ];
-        if (!pickedBindIp6 || pickedBindIp6 === 'all') {
-          pickedBindIp6 = 'none';
-        }
-      }
-
-      const v6Select = v6Options.length
-        ? U.select(v6Options, pickedBindIp6, (val) => {
-            pickedBindIp6 = val;
-            if (pickedBindIp === 'all') {
-              const rec4 = String(allIfaces.recommended_doh_port_v4 || '443');
-              const recAll = String(allIfaces.recommended_doh_port || '443');
-              if (val === 'none' && pickedDohPort === recAll && rec4 !== recAll) {
-                pickedDohPort = rec4;
-              } else if (val === 'all' && pickedDohPort === rec4 && recAll !== rec4) {
-                pickedDohPort = recAll;
-              }
-            }
-            bindDirty = true;
-            paintBindSection();
-          })
-        : null;
+      bindDohInpRef = bindDohInp;
 
       bindHolder.append(U.row([
         U.field(t('ui_ports_doh_port'), bindDohInp, { hint: t('ui_net_doh_port_hint') }),
-        v6Select ? U.field(t('ui_net_v6_field'), v6Select, {
-          opt: pickedBindIp === 'none' ? null : t('ui_field_optional'),
-          hint: t('ui_net_v6_hint'),
-        }) : null,
       ], { min: '220px' }));
 
       if (pickedBindIp !== 'all' && pickedBindIp !== 'none') {
@@ -556,8 +704,8 @@ export default {
           syncWebuiBind,
           (v) => {
             syncWebuiBind = v;
-            bindDirty = true;
             paintBindSection();
+            syncDraftDirty();
           },
         ));
         const prevEff = String(d.effective_webui_bind_ip || '');
@@ -570,12 +718,12 @@ export default {
         }
       }
 
-      // Live Impact Preview Banner before clicking Apply
+      // Live Impact Preview Banner before applying via unified floating save bar
       const impactSlot = el('div');
       const paintImpact = () => {
         impactSlot.innerHTML = '';
         const wantPort = String(pickedDohPort || '443').trim();
-        const dotPort = String(d.dot_port || '853').trim();
+        const dotPort = String(pickedDotPort || '853').trim();
         const targetEntry = pickedBindIp === 'all'
           ? allIfaces
           : (pickedBindIp === 'none' ? {} : (ipv4List.find((x) => x.ip === pickedBindIp) || {}));
@@ -590,9 +738,17 @@ export default {
               : t('ui_net_impact_all', wantPort),
           );
         } else if (pickedBindIp === 'none') {
-          notes.push(t('ui_net_impact_v6only', pickedBindIp6 || '::', wantPort));
+          notes.push(
+            (!pickedBindIp6 || pickedBindIp6 === 'all')
+              ? t('ui_net_impact_v6only_all', wantPort)
+              : t('ui_net_impact_v6only', pickedBindIp6, wantPort),
+          );
         } else {
-          notes.push(t('ui_net_impact_ip', pickedBindIp, wantPort));
+          if (pickedBindIp6 && pickedBindIp6 !== 'none' && pickedBindIp6 !== 'all') {
+            notes.push(t('ui_net_impact_ip_dual', pickedBindIp, pickedBindIp6, wantPort));
+          } else {
+            notes.push(t('ui_net_impact_ip', pickedBindIp, wantPort));
+          }
           if (cert.domain) {
             notes.push(t('ui_net_impact_dns_a', cert.domain, pickedBindIp));
           }
@@ -621,7 +777,7 @@ export default {
             notes.push(`${t('ui_net_port_busy')} :${wantPort} (${cleanOwnerLabel(pDoh.owner || pDoh.process) || 'service'}).`);
           }
 
-          if (d.dot_enabled) {
+          if (pickedDotEnabled) {
             const pDot = targetPorts4 && targetPorts4[dotPort];
             if (isPortBusy(pDot)) {
               hasConflict = true;
@@ -635,7 +791,7 @@ export default {
           const v6Ports = pickedBindIp6 === 'all'
             ? (allIfaces.ports_v6 || allIfaces.ports)
             : (ipv6List.find((x) => x.ip === pickedBindIp6) || {}).ports;
-          const v6Label = pickedBindIp6 === 'all' ? '::' : pickedBindIp6;
+          const v6Label = pickedBindIp6 === 'all' ? t('ui_net_all_v6_tag') : pickedBindIp6;
           const p6Doh = v6Ports && v6Ports[wantPort];
           if (isPortBusy(p6Doh)) {
             hasConflict = true;
@@ -643,7 +799,7 @@ export default {
           } else if (pickedBindIp === 'none' && wantPort === '443') {
             notes.push(t('ui_net_impact_443_clean'));
           }
-          if (d.dot_enabled) {
+          if (pickedDotEnabled) {
             const p6Dot = v6Ports && v6Ports[dotPort];
             if (isPortBusy(p6Dot)) {
               hasConflict = true;
@@ -664,65 +820,117 @@ export default {
         ));
       };
       paintImpact();
+      repaintImpact = paintImpact;
       bindHolder.append(impactSlot);
-
-      const applyBind = async (_ev, btn) => {
-        if (btn) btn.disabled = true;
-        try {
-          const webuiTarget = computeNextWebuiTarget();
-          const prevEffWebui = String(d.effective_webui_bind_ip || '');
-          const nextEffWebui = webuiTarget === 'all'
-            ? ''
-            : (webuiTarget || (pickedBindIp === 'all' ? '' : (pickedBindIp === 'none' ? pickedBindIp6 : pickedBindIp)));
-          const sendBindIp6 = pickedBindIp === 'all'
-            ? (pickedBindIp6 === 'none' ? 'none' : '')
-            : (pickedBindIp6 || 'none');
-          const res = await ctx.api.post('/network/bind', {
-            bind_ip: pickedBindIp,
-            bind_ip6: sendBindIp6,
-            webui_bind_ip: webuiTarget,
-            doh_port: pickedDohPort || String(d.doh_port || '443'),
-          }, { busy: t('ui_svc_applying') });
-          lastNetOutput = (res && res.data && res.data.output) || '';
-          bindDirty = false;
-          toast(t('ui_net_bind_applied'));
-          if (nextEffWebui !== prevEffWebui) {
-            // Wait past server.py's 150ms PublicTLSServer socket rebind so refresh hits the new listener cleanly.
-            await new Promise((r) => setTimeout(r, 340));
-          }
-          await ctx.refresh();
-          if (ctx.refreshShell) ctx.refreshShell();
-        } catch (err) {
-          toast(err.message, '', 'danger');
-        } finally {
-          if (btn) btn.disabled = false;
-        }
-      };
-
-      bindHolder.append(U.btns([
-        bindDirty ? U.btn(t('ui_lib_arm_cancel'), 'tertiary', () => {
-          bindDirty = false;
-          pickedBindIp = normBindIp(d.bind_ip);
-          pickedBindIp6 = normBindIp6(d.bind_ip6, pickedBindIp);
-          pickedDohPort = String(d.doh_port || '443');
-          syncWebuiBind = Boolean(
-            d.bind_ip
-            && d.bind_ip !== 'none'
-            && d.effective_webui_bind_ip === d.bind_ip,
-          );
-          paintBindSection();
-        }, { md: true }) : null,
-        U.btn(t('ui_net_btn_apply_bind'), 'primary', applyBind, { icon: 'check', md: true }),
-      ], { end: true }));
     };
+
+    const applyNetworkSave = async (btn = null) => {
+      const numVal = Number(String(pickedQps || '').trim());
+      if (!Number.isFinite(numVal) || numVal < 0 || numVal > 100000) {
+        toast(t('ui_net_qps_err_range'), '', 'danger');
+        return;
+      }
+      const wantDoh = String(pickedDohPort || curDohPort || '443').trim();
+      const wantDot = String(pickedDotPort || curDotPort || '853').trim();
+      let confirmDotOff = '';
+      if (curDotEnabled && !pickedDotEnabled) {
+        const word = t('ui_ports_word_dotoff');
+        const confirmed = await typedConfirm({
+          title: t('ui_ports_btn_dotoff'),
+          text: t('ui_ports_dotoff_warn'),
+          word,
+          altWords: ['ВЫКЛЮЧИТЬ', 'DISABLE'],
+          okLabel: t('ui_ports_btn_dotoff'),
+        });
+        if (!confirmed) return;
+        confirmDotOff = confirmed;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const webuiTarget = computeNextWebuiTarget();
+        const prevEffWebui = String(d.effective_webui_bind_ip || '');
+        const nextEffWebui = webuiTarget === 'all'
+          ? ''
+          : (webuiTarget || (pickedBindIp === 'all' ? '' : (pickedBindIp === 'none' ? pickedBindIp6 : pickedBindIp)));
+        const sendBindIp6 = pickedBindIp6 === 'all'
+          ? (pickedBindIp === 'all' ? '' : 'all')
+          : (pickedBindIp6 || 'none');
+
+        const payload = {
+          bind_ip: pickedBindIp,
+          bind_ip6: sendBindIp6,
+          doh_port: wantDoh,
+          dot_enabled: Boolean(pickedDotEnabled),
+          dot_port: wantDot,
+          ratelimit_qps: Math.round(numVal),
+        };
+        if (pickedBindIp !== activeBind || pickedBindIp6 !== activeBind6 || syncWebuiBind !== initSyncWebui) {
+          payload.webui_bind_ip = webuiTarget;
+        }
+        if (confirmDotOff) {
+          payload.confirm_dot_off = confirmDotOff;
+        }
+
+        const res = await ctx.api.post('/network/save', payload, { busy: t('ui_svc_applying') });
+        lastNetOutput = (res && res.data && res.data.output) || '';
+        bindDirty = false;
+        removeSavebar();
+        toast(t('ui_net_saved_toast'));
+        if (payload.webui_bind_ip !== undefined && nextEffWebui !== prevEffWebui) {
+          await new Promise((r) => setTimeout(r, 340));
+        }
+        await ctx.refresh();
+        if (ctx.refreshShell) ctx.refreshShell();
+      } catch (err) {
+        toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    const applyBind = (_ev, btn) => applyNetworkSave(btn);
+    const savePorts = (_ev, btn) => applyNetworkSave(btn);
+    const saveQps = (_ev, btn) => applyNetworkSave(btn);
 
     paintBindSection();
 
-    let headerBindText = activeBind;
+    const headerChips = [];
     if (activeBind === 'all') {
-      headerBindText = activeBind6 === 'none' ? '0.0.0.0' : t('ui_net_all_ifaces_short');
+      const lbl = activeBind6 === 'none' ? t('ui_net_all_v4_short') : t('ui_net_all_ifaces_short');
+      headerChips.push(U.chip(lbl, activeBind6 === 'none' ? 'accent' : 'default'));
+      if (activeBind6 && activeBind6 !== 'all' && activeBind6 !== 'none') {
+        headerChips.push(U.chip(activeBind6, 'accent', { mono: true }));
+      }
     } else if (activeBind === 'none') {
-      headerBindText = t('ui_net_v6_only_short', activeBind6 === 'all' ? '::' : activeBind6);
+      const lbl = activeBind6 === 'all'
+        ? t('ui_net_v6_only_all_short')
+        : t('ui_net_v6_only_short', activeBind6);
+      headerChips.push(U.chip(lbl, 'accent', { mono: activeBind6 !== 'all' }));
+    } else {
+      headerChips.push(U.chip(activeBind, 'accent', { mono: true }));
+      if (activeBind6 && activeBind6 !== 'none') {
+        headerChips.push(U.chip(
+          activeBind6 === 'all' ? t('ui_net_all_v6_tag') : activeBind6,
+          'default',
+          { mono: activeBind6 !== 'all' },
+        ));
+      }
+    }
+
+    const sni = d.sni_status || null;
+    const sniActive = Boolean(d.sni_proxy_enabled || (sni && sni.enabled && sni.running));
+    const sniReady = Boolean(!sniActive && sni && sni.eligible && String(d.doh_port || '443') === '443');
+    const bindActs = [];
+    if (sniActive || sniReady) {
+      bindActs.push(el('button', {
+        type: 'button',
+        class: `gx-snishort${sniActive ? ' gx-snishort--on' : ''}`,
+        title: t('ui_sni_net_chip_tip'),
+        onclick: () => ctx.go('sni'),
+      },
+      sniActive ? el('span', { class: 'gx-snidot', 'aria-hidden': 'true' }) : icon('globe', 13),
+      el('span', { text: sniActive ? t('ui_sni_net_chip_on') : t('ui_sni_net_chip_ready') }),
+      icon('chevron-right', 12)));
     }
 
     host.append(U.sec(
@@ -731,74 +939,57 @@ export default {
       [bindHolder],
       {
         icon: 'globe',
-        chips: [
-          U.chip(
-            headerBindText,
-            activeBind === 'all' && activeBind6 !== 'none' ? 'default' : 'accent',
-            { mono: activeBind !== 'all' || activeBind6 === 'none' },
-          ),
-        ],
+        chips: headerChips,
+        acts: bindActs,
       },
     ));
 
-    // 3. Ports / DoT Toggle & Rate-Limit / Root Secret Path Row
-    const dohPortInp = U.input({ num: true, im: 'numeric', value: d.doh_port || '443', onEnter: () => savePorts() });
-    const dotPortInp = U.input({ num: true, im: 'numeric', value: d.dot_port || '853', onEnter: () => savePorts() });
+    // 3. Ports / Integrated DoT Switch & Rate-Limit / Root Secret Path Row
+    const dohPortInp = U.input({
+      num: true,
+      im: 'numeric',
+      value: pickedDohPort,
+      onInput: (val) => {
+        pickedDohPort = val.trim();
+        if (bindDohInpRef && bindDohInpRef.value !== pickedDohPort) bindDohInpRef.value = pickedDohPort;
+        repaintImpact();
+        syncDraftDirty();
+      },
+      onEnter: () => savePorts(),
+    });
+    dohPortInpRef = dohPortInp;
 
-    const savePorts = async (_ev, btn) => {
-      if (btn) btn.disabled = true;
-      try {
-        const res = await ctx.api.post('/ports', {
-          doh_port: dohPortInp.value.trim(),
-          dot_port: dotPortInp.value.trim(),
-        }, { busy: t('ui_svc_applying') });
-        lastNetOutput = (res && res.data && res.data.output) || '';
-        bindDirty = false;
-        toast(t('ui_ports_applied_toast'));
-        await ctx.refresh();
-        if (ctx.refreshShell) ctx.refreshShell();
-      } catch (err) {
-        toast(err.message, '', 'danger');
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    };
+    const dotPortInp = U.input({
+      num: true,
+      im: 'numeric',
+      value: pickedDotPort,
+      dis: !pickedDotEnabled,
+      onInput: (val) => {
+        pickedDotPort = val.trim();
+        repaintImpact();
+        syncDraftDirty();
+      },
+      onEnter: () => savePorts(),
+    });
 
-    const toggleDot = async () => {
-      if (!d.dot_enabled) {
-        try {
-          const res = await ctx.api.post('/ports/dot', { enabled: true }, { busy: t('ui_svc_applying') });
-          lastNetOutput = (res && res.data && res.data.output) || '';
-          toast(t('ui_ports_doton_toast'));
-          await ctx.refresh();
-          if (ctx.refreshShell) ctx.refreshShell();
-        } catch (err) {
-          toast(err.message, '', 'danger');
-        }
-        return;
-      }
-      const word = t('ui_ports_word_dotoff');
-      const confirmed = await typedConfirm({
-        title: t('ui_ports_btn_dotoff'),
-        text: t('ui_ports_dotoff_warn'),
-        word,
-        altWords: ['ВЫКЛЮЧИТЬ', 'DISABLE'],
-        okLabel: t('ui_ports_btn_dotoff'),
-      });
-      if (!confirmed) return;
-      try {
-        const res = await ctx.api.post('/ports/dot', {
-          enabled: false,
-          confirm: confirmed,
-        }, { busy: t('ui_svc_applying') });
-        lastNetOutput = (res && res.data && res.data.output) || '';
-        toast(t('ui_ports_dotoff_toast'));
-        await ctx.refresh();
-        if (ctx.refreshShell) ctx.refreshShell();
-      } catch (err) {
-        toast(err.message, '', 'danger');
-      }
+    const dotSwSlot = el('div');
+    const paintDotSwitch = () => {
+      dotSwSlot.innerHTML = '';
+      dotPortInp.disabled = !pickedDotEnabled;
+      dotSwSlot.append(U.sw(
+        t('ui_net_dot_sw_title'),
+        pickedDotEnabled ? t('ui_ports_dot_open_note') : t('ui_ports_dot_need_note'),
+        pickedDotEnabled,
+        (nextOn) => {
+          pickedDotEnabled = Boolean(nextOn);
+          paintDotSwitch();
+          repaintImpact();
+          syncDraftDirty();
+        },
+        { top: true, last: true },
+      ));
     };
+    paintDotSwitch();
 
     const portsSec = U.sec(
       t('ui_ports_sec_ports'),
@@ -809,29 +1000,12 @@ export default {
           U.field(t('ui_ports_dot_port'), dotPortInp),
         ], { min: '130px' }),
         el('div', { class: 'gx-small', text: t('ui_ports_hint_busy') }),
-        U.btns([
-          U.btn(t('ui_ports_btn_apply'), 'primary', savePorts, { icon: 'check', md: true }),
-        ]),
-        U.kv([{
-          k: 'DNS-over-TLS (DoT)',
-          chip: d.dot_enabled
-            ? U.chip(t('ui_ports_dot_on', d.dot_port || '853'), 'success')
-            : U.chip(t('ui_ports_dot_off_badge'), 'default'),
-          s: d.dot_enabled ? t('ui_ports_dot_open_note') : t('ui_ports_dot_need_note'),
-          btns: [
-            U.btn(
-              d.dot_enabled ? t('ui_ports_btn_dotoff') : t('ui_ports_btn_doton'),
-              d.dot_enabled ? 'dsoft' : 'tertiary',
-              toggleDot,
-            ),
-          ],
-        }]),
+        dotSwSlot,
       ],
       { icon: 'sliders' },
     );
 
     // Rate limit (MaxQPSIPRule) + Root DoH Path Rotation Card
-    const curQps = d.ratelimit_qps !== undefined && d.ratelimit_qps !== null ? Number(d.ratelimit_qps) : 200;
     const qpsPresetBtns = [];
     const syncQpsPressed = (rawVal) => {
       const s = String(rawVal ?? '').trim();
@@ -842,39 +1016,26 @@ export default {
     const qpsInp = U.input({
       num: true,
       im: 'numeric',
-      value: String(curQps),
-      onInput: (val) => syncQpsPressed(val),
+      value: pickedQps,
+      onInput: (val) => {
+        pickedQps = val.trim();
+        syncQpsPressed(val);
+        syncDraftDirty();
+      },
       onEnter: () => saveQps(),
     });
-
-    const saveQps = async (_ev, btn) => {
-      const numVal = Number(qpsInp.value.trim());
-      if (!Number.isFinite(numVal) || numVal < 0 || numVal > 100000) {
-        toast(t('ui_net_qps_err_range'), '', 'danger');
-        return;
-      }
-      if (btn) btn.disabled = true;
-      try {
-        const res = await ctx.api.post('/network/ratelimit', { qps: Math.round(numVal) }, { busy: t('ui_svc_applying') });
-        lastNetOutput = (res && res.data && res.data.output) || '';
-        toast(t('ui_net_qps_saved'));
-        await ctx.refresh();
-      } catch (err) {
-        toast(err.message, '', 'danger');
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    };
 
     const qpsPresets = el('div', { class: 'gx-quick', role: 'group', 'aria-label': t('ui_net_qps_lbl') },
       [0, 100, 200, 500, 1000].map((val) => {
         const btn = el('button', {
           type: 'button',
-          'aria-pressed': String(curQps === val),
+          'aria-pressed': String(String(pickedQps) === String(val)),
           text: val === 0 ? `0 (${t('ui_flt_off_short')})` : `${val} qps`,
           onclick: () => {
-            qpsInp.value = String(val);
+            pickedQps = String(val);
+            qpsInp.value = pickedQps;
             syncQpsPressed(val);
+            syncDraftDirty();
           },
         });
         qpsPresetBtns.push([val, btn]);
@@ -908,7 +1069,6 @@ export default {
       [
         U.field(t('ui_net_qps_lbl'), qpsInp, {
           hint: t('ui_net_qps_hint'),
-          btns: [U.btn(t('ui_btn_save'), 'primary', saveQps, { icon: 'check', md: true })],
         }),
         qpsPresets,
         U.code(`/${d.doh_path || '—'}`, {
@@ -919,6 +1079,44 @@ export default {
       ],
       { icon: 'shield' },
     );
+
+    const resetAllNetworkDraft = () => {
+      bindDirty = false;
+      pickedBindIp = activeBind;
+      pickedBindIp6 = activeBind6;
+      pickedDohPort = curDohPort;
+      pickedDotEnabled = curDotEnabled;
+      pickedDotPort = curDotPort;
+      pickedQps = String(curQps);
+      syncWebuiBind = initSyncWebui;
+      dohPortInp.value = pickedDohPort;
+      dotPortInp.value = pickedDotPort;
+      qpsInp.value = pickedQps;
+      syncQpsPressed(pickedQps);
+      paintDotSwitch();
+      paintBindSection();
+      syncSavebar();
+    };
+
+    syncSavebar = () => {
+      const dirtyNow = isNetworkDirty();
+      if (!dirtyNow) {
+        removeSavebar();
+        return;
+      }
+      if (activeSavebarEl && activeSavebarEl.isConnected) return;
+      const bar = el('div', { class: 'gx-savebar', role: 'region', 'aria-label': t('ui_net_savebar_dirty') },
+        el('div', { class: 'gx-savebar__msg' },
+          el('span', { class: 'gx-savebar__dot', 'aria-hidden': 'true' }),
+          el('span', { text: t('ui_net_savebar_dirty') })),
+        el('div', { class: 'gx-savebar__acts' },
+          U.btn(t('ui_net_savebar_reset'), 'tertiary', resetAllNetworkDraft, { md: true }),
+          U.btn(t('ui_net_savebar_apply'), 'primary', (_ev, btn) => applyNetworkSave(btn), { icon: 'check', md: true })));
+      const layers = document.getElementById('layers') || document.body;
+      if (layers) layers.append(bar);
+      activeSavebarEl = bar;
+    };
+    syncSavebar();
 
     host.append(U.row([portsSec, secProtect], { stretch: true, min: '440px' }));
 

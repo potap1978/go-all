@@ -4960,32 +4960,36 @@ try:
             elif line.startswith("data:"):
                 data_lines.append(line[5:].strip())
 
-    # Live SSE test: hello + live datagram pushed in < 100 ms + since_seq replay + Last-Event-ID replay
+    # Live SSE test: hello + initial pulse + live datagram pushed in < 100 ms + since_seq replay
     c_sse = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
     c_sse.request("GET", "/api/logs/stream", headers=H_AUTH)
     r_sse = c_sse.getresponse()
     ct_sse = r_sse.getheader("Content-Type") or ""
     ev_h = read_sse_event(r_sse.fp)
     h_data = json.loads(ev_h[2]) if ev_h else {}
+    ev_p = read_sse_event(r_sse.fp)
 
     tx_live = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     t_push0 = time.perf_counter()
     tx_live.sendto(b"v1\tups\tu_00000001\t198.51.100.7:54321\tDoH\tlive-stream.example.com\t1\t0\t120\t4200\tcloudflare-dot\t0\t0\t", str(sock_p))
     ev_q = read_sse_event(r_sse.fp)
+    while ev_q is not None and ev_q[0] == "pulse":
+        ev_q = read_sse_event(r_sse.fp)
     dt_sse_ms = (time.perf_counter() - t_push0) * 1000.0
     q_data = json.loads(ev_q[2]) if ev_q else {}
     r_sse.close()
     c_sse.close()
 
-    check("W2-13: GET /api/logs/stream emits hello and pushes live datagram in < 100 ms",
+    check("W2-13: GET /api/logs/stream emits hello + pulse and pushes live datagram in < 100 ms",
           r_sse.status == 200 and "text/event-stream" in ct_sse
           and ev_h is not None and ev_h[0] == "hello" and h_data.get("resync") is False
+          and ev_p is not None and ev_p[0] == "pulse"
           and ev_q is not None and ev_q[0] == "queries" and dt_sse_ms < 100.0
           and len(q_data.get("items") or []) == 1
           and q_data["items"][0]["domain"] == "live-stream.example.com"
           and q_data["items"][0]["user_name"] == "Alice"
           and q_data["items"][0]["ip"] == "198.51.100.7",
-          (r_sse.status, ct_sse, round(dt_sse_ms, 2), ev_h, q_data))
+          (r_sse.status, ct_sse, round(dt_sse_ms, 2), ev_h, ev_p and ev_p[0], q_data))
 
     last_seq = int(q_data["seq"])
     # Send 3 datagrams while client is disconnected, then reconnect with since_seq
@@ -5000,6 +5004,7 @@ try:
     c_rep.request("GET", f"/api/logs/stream?since_seq={last_seq}", headers=H_AUTH)
     r_rep = c_rep.getresponse()
     rep_h = read_sse_event(r_rep.fp)
+    rep_p = read_sse_event(r_rep.fp)
     rep_q = read_sse_event(r_rep.fp)
     rep_items = json.loads(rep_q[2])["items"] if rep_q else []
     r_rep.close()
@@ -5007,9 +5012,10 @@ try:
     check("W2-14: GET /api/logs/stream?since_seq= replays all 3 missed queries atomically",
           r_rep.status == 200 and rep_h is not None and rep_h[0] == "hello"
           and json.loads(rep_h[2]).get("resync") is False
+          and rep_p is not None and rep_p[0] == "pulse"
           and rep_q is not None and rep_q[0] == "queries"
           and [x["domain"] for x in rep_items] == ["missed-0.ads.test", "missed-1.ads.test", "missed-2.ads.test"],
-          (rep_h, [x["domain"] for x in rep_items]))
+          (rep_h, rep_p and rep_p[0], [x["domain"] for x in rep_items]))
 
     # Allow prior 2 closed test SSE sockets to release slots automatically via TCP EOF detection
     time.sleep(0.3)
@@ -5174,6 +5180,1393 @@ then
     ok "v1.3.3 Wave 2: querydb.py WAL engine, SSE stream, 16-slot cap & fast logs APIs passed"
 else
     bad "v1.3.3 Wave 2: querydb/SSE verification failed (see details above)"
+fi
+
+echo ""
+echo "== v1.3.4 Wave 3 Backend: Camera-ready .mobileconfig route & instant connect QR payloads =="
+W3_PROF="$WORK/v134_w3_prof"
+mkdir -p "$W3_PROF/etc/webui" "$W3_PROF/etc/tls/ip/current" "$W3_PROF/etc/certs" "$W3_PROF/opt" "$W3_PROF/var" "$W3_PROF/run"
+chmod 0750 "$W3_PROF/etc"
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$W3_PROF/etc/certs/privkey.pem" \
+    -out "$W3_PROF/etc/certs/fullchain.pem" \
+    -subj "/CN=dns.example.org" \
+    -addext "subjectAltName=DNS:dns.example.org,DNS:*.dns.example.org,IP:198.51.100.10" \
+    -days 30 >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$W3_PROF/etc/certs/single_privkey.pem" \
+    -out "$W3_PROF/etc/certs/single_fullchain.pem" \
+    -subj "/CN=dns.example.org" \
+    -addext "subjectAltName=DNS:dns.example.org" \
+    -days 30 >/dev/null 2>&1
+cp "$W3_PROF/etc/certs/fullchain.pem" "$W3_PROF/etc/tls/ip/current/fullchain.pem"
+cp "$W3_PROF/etc/certs/privkey.pem" "$W3_PROF/etc/tls/ip/current/privkey.pem"
+
+if GODNS_ETC="$W3_PROF/etc" \
+   GODNS_DIR="$W3_PROF/opt" \
+   GODNS_CONFIG="$W3_PROF/opt/config.json" \
+   GODNS_STATS_DIR="$W3_PROF/var" \
+   GODNS_STATS_FILE="$W3_PROF/var/stats.tsv" \
+   GODNS_USER_STATS_FILE="$W3_PROF/var/user_stats.tsv" \
+   GODNS_USERS_FILE="$W3_PROF/etc/users.json" \
+   GODNS_FILTERS_ETC="$W3_PROF/etc/filters" \
+   GODNS_FILTERS_VAR="$W3_PROF/var/filters" \
+   GODNS_WEB_DIR="$REPO/godns-web" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_STATIC="$REPO/godns-web/static" \
+   GODNS_WEB_TOKEN_FILE="$W3_PROF/etc/webui/token" \
+   GODNS_WEB_PROFILE_SECRET_FILE="$W3_PROF/etc/webui/profile.key" \
+   GODNS_WEB_PASSWORD_FILE="$W3_PROF/etc/webui/password.json" \
+   GODNS_WEB_SESSIONS_FILE="$W3_PROF/run/web-sessions.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W3_PROF/etc/webui/appearance.json" \
+   GODNS_WEB_BOT_ENV="$W3_PROF/etc/bot.env" \
+   GODNS_TLS_IP_DIR="$W3_PROF/etc/tls/ip" \
+   GODNS_PUBLIC_IPS="203.0.113.20,198.51.100.10,2001:db8::20" \
+   python3 - "$REPO" "$W3_PROF" <<'PYW3P'
+import http.client, importlib.util, json, os, plistlib, re, ssl, sys, threading, urllib.parse
+from pathlib import Path
+
+repo, w3 = sys.argv[1], sys.argv[2]
+failures = []
+def check(label, cond, detail=""):
+    if cond:
+        print(f"  ✓ {label}")
+    else:
+        print(f"  ✗ {label}: {detail}")
+        failures.append(label)
+
+cfg_path = Path(w3) / "opt" / "config.json"
+users_path = Path(w3) / "etc" / "users.json"
+cert_p = str(Path(w3) / "etc" / "certs" / "fullchain.pem")
+key_p = str(Path(w3) / "etc" / "certs" / "privkey.pem")
+WPATH = "CamProfPath98765"
+
+# Bind ephemeral TLS port first by writing initial config after server starts
+cfg_base = {
+    "domain": "dns.example.org",
+    "cert_mode": "domain",
+    "cert_path": cert_p,
+    "key_path": key_p,
+    "doh_port": "443",
+    "doh_path": "/AdminRootPath01",
+    "dot_enabled": "yes",
+    "dot_port": "853",
+    "bind_ip": "203.0.113.20",
+    "bind_ip6": "2001:db8::20",
+    "webui_public_enabled": "yes",
+    "webui_trust_tunnel": "no",
+    "webui_path": WPATH,
+    "webui_port": "9445",
+}
+cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+
+users_doc = {
+    "version": 1,
+    "users": [
+        {
+            "id": "u_11223344",
+            "name": "iPhone Vitaly",
+            "slug": "iphone-vitaly",
+            "token": "UserTokInitial11",
+            "path": "dns/UserTokInitial11",
+            "enabled": True,
+            "filter_mode": "global",
+            "note": "",
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+        {
+            "id": "u_55667788",
+            "name": "Paused Pad",
+            "slug": "paused-pad",
+            "token": "PausedUserTok222",
+            "path": "dns/PausedUserTok222",
+            "enabled": False,
+            "filter_mode": "global",
+            "note": "",
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+    ],
+}
+users_path.write_text(json.dumps(users_doc), encoding="utf-8")
+
+spec = importlib.util.spec_from_file_location("srv_w3p", repo + "/godns-web/server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+srv._base_snippets_cached = lambda: {"browsers": "https://dns.example.org/AdminRootPath01", "os": "os-snip", "routers": "rtr-snip"}
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+pub_srv = srv.PublicTLSServer(("127.0.0.1", 0), srv.WebHandler)
+pub_port = pub_srv.server_address[1]
+os.environ["GODNS_WEB_PORT"] = str(pub_port)
+cfg_base["webui_port"] = str(pub_port)
+cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+
+t_loc = threading.Thread(target=loc_srv.serve_forever, daemon=True)
+t_pub = threading.Thread(target=pub_srv.serve_forever, daemon=True)
+t_loc.start()
+t_pub.start()
+
+admin_tok = srv.admin_token()
+H_LOC = {"X-GoDNS-Token": admin_tok, "Host": f"127.0.0.1:{loc_port}"}
+cli_ssl = ssl._create_unverified_context()
+
+def loc_req(path, method="GET", headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        c.request(method, path, headers=headers or {})
+        r = c.getresponse()
+        body = r.read()
+        hdrs = {k.lower(): v for k, v in r.getheaders()}
+        set_cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
+        return r.status, body, hdrs, set_cookies
+    finally:
+        c.close()
+
+def pub_req(path, method="GET", headers=None, host_hdr=None):
+    c = http.client.HTTPSConnection("127.0.0.1", pub_port, context=cli_ssl, timeout=10)
+    try:
+        h = dict(headers or {})
+        h.setdefault("Host", host_hdr or f"dns.example.org:{pub_port}")
+        c.request(method, path, headers=h)
+        r = c.getresponse()
+        body = r.read()
+        hdrs = {k.lower(): v for k, v in r.getheaders()}
+        set_cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
+        return r.status, body, hdrs, set_cookies
+    finally:
+        c.close()
+
+try:
+    # 1. Connect payload exposes profile_url, profile_public_url, profile_qr_svg, doh_qr_svg, dot_qr_svg, server_ip, server_ip6
+    st_c, b_c, _, _ = loc_req("/api/users/connect?id=u_11223344", headers=H_LOC)
+    cd = json.loads(b_c)["data"]
+    pub_url = cd.get("profile_public_url", "")
+    m_tok = re.fullmatch(
+        rf"https://dns\.example\.org:{pub_port}/{WPATH}/profile/([0-9a-f]{{32}})/apple\.mobileconfig",
+        pub_url,
+    )
+    key_mode = oct(os.stat(Path(w3) / "etc" / "webui" / "profile.key").st_mode & 0o777)
+    etc_mode = oct(os.stat(Path(w3) / "etc").st_mode & 0o777)
+    check("W3-01: /api/users/connect exposes profile_url, config-derived profile_public_url, QR SVGs & server IPs (profile.key 0600, etc 0750)",
+          st_c == 200
+          and cd.get("profile_url", "").startswith("./api/phone/profile?t=")
+          and bool(m_tok)
+          and "127.0.0.1" not in pub_url
+          and "<svg" in cd.get("profile_qr_svg", "")
+          and "<svg" in cd.get("doh_qr_svg", "")
+          and "<svg" in cd.get("dot_qr_svg", "")
+          and cd.get("dot_host") == "iphone-vitaly.dns.example.org"
+          and cd.get("server_ip") == "203.0.113.20"
+          and cd.get("server_ip6") == "2001:db8::20"
+          and cd["ios"]["qr_url"] == pub_url
+          and cd["ios"]["svg"] == cd["profile_qr_svg"]
+          and key_mode == "0o600"
+          and etc_mode == "0o750",
+          (st_c, pub_url, cd.get("server_ip"), cd.get("server_ip6"), key_mode, etc_mode))
+    user_dl_tok = m_tok.group(1) if m_tok else ""
+    pub_path = urllib.parse.urlsplit(pub_url).path
+
+    # dot_qr_svg is empty when dot_enabled=no
+    cfg_nodot = dict(cfg_base, dot_enabled="no")
+    cfg_path.write_text(json.dumps(cfg_nodot), encoding="utf-8")
+    _, b_nd, _, _ = loc_req("/api/users/connect?id=u_11223344", headers=H_LOC)
+    cd_nd = json.loads(b_nd)["data"]
+    cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+    check("W3-02: dot_qr_svg is empty string when dot_enabled=no",
+          cd_nd.get("dot_host") == "" and cd_nd.get("dot_qr_svg") == "",
+          (cd_nd.get("dot_host"), bool(cd_nd.get("dot_qr_svg"))))
+
+    # 2. Public HTTPS camera-ready route: HEAD + repeated GET -> 200, Apple plist XML, strict headers, ZERO Set-Cookie
+    st_hd, b_hd, h_hd, sc_hd = pub_req(pub_path, method="HEAD")
+    st_g1, b_g1, h_g1, sc_g1 = pub_req(pub_path, method="GET")
+    st_g2, b_g2, _, sc_g2 = pub_req(pub_path, method="GET")
+    pl1 = plistlib.loads(b_g1) if st_g1 == 200 else {}
+    dns_s = (pl1.get("PayloadContent") or [{}])[0].get("DNSSettings", {})
+    check("W3-03: GET & HEAD /<webui_path>/profile/<dl_token>/apple.mobileconfig serve 200 reusable plist with strict headers & zero Set-Cookie",
+          st_hd == 200 and len(b_hd) == 0 and len(sc_hd) == 0
+          and st_g1 == 200 and st_g2 == 200 and b_g1 == b_g2
+          and h_g1.get("content-type") == "application/x-apple-aspen-config"
+          and h_g1.get("content-disposition") == 'attachment; filename="godns-iphone-vitaly.mobileconfig"'
+          and "no-store" in h_g1.get("cache-control", "")
+          and h_g1.get("x-content-type-options") == "nosniff"
+          and h_g1.get("referrer-policy") == "no-referrer"
+          and len(sc_g1) == 0 and len(sc_g2) == 0
+          and dns_s.get("DNSProtocol") == "HTTPS"
+          and dns_s.get("ServerURL") == "https://dns.example.org/dns/UserTokInitial11",
+          (st_hd, st_g1, st_g2, h_g1, sc_g1, dns_s))
+
+    # 3. Missing webui_path, wrong webui_path, forged/malformed dl_token -> 404; POST -> 401
+    st_nopref, _, _, _ = pub_req(f"/profile/{user_dl_tok}/apple.mobileconfig")
+    st_badpref, _, _, _ = pub_req(f"/WrongPrefix99/profile/{user_dl_tok}/apple.mobileconfig")
+    st_forged, _, _, _ = pub_req(f"/{WPATH}/profile/{'0'*32}/apple.mobileconfig")
+    st_badhex, _, _, _ = pub_req(f"/{WPATH}/profile/not-valid-hex/apple.mobileconfig")
+    st_post, _, _, _ = pub_req(pub_path, method="POST")
+    check("W3-04: missing/wrong webui_path and forged/malformed dl_token return 404; POST rejected (401)",
+          st_nopref == 404 and st_badpref == 404 and st_forged == 404 and st_badhex == 404 and st_post == 401,
+          (st_nopref, st_badpref, st_forged, st_badhex, st_post))
+
+    # 4. Paused/disabled user -> 404 (both initially paused user and dynamically toggled user)
+    paused_tok = srv._profile_dl_token("u_55667788", "PausedUserTok222")
+    st_paused0, _, _, _ = pub_req(f"/{WPATH}/profile/{paused_tok}/apple.mobileconfig")
+    # Toggle active user -> paused -> 404, then re-enable -> 200
+    users_doc["users"][0]["enabled"] = False
+    users_path.write_text(json.dumps(users_doc), encoding="utf-8")
+    st_paused1, _, _, _ = pub_req(pub_path)
+    _, b_pcon, _, _ = loc_req("/api/users/connect?id=u_11223344", headers=H_LOC)
+    pcon_pub = json.loads(b_pcon)["data"].get("profile_public_url", "X")
+    users_doc["users"][0]["enabled"] = True
+    users_path.write_text(json.dumps(users_doc), encoding="utf-8")
+    st_reen, _, _, _ = pub_req(pub_path)
+    check("W3-05: paused/disabled users return 404 on public profile route (and empty profile_public_url) until re-enabled",
+          st_paused0 == 404 and st_paused1 == 404 and pcon_pub == "" and st_reen == 200,
+          (st_paused0, st_paused1, pcon_pub, st_reen))
+
+    # 5. User token rotation invalidates old dl_token (404) and activates new dl_token (200 with new ServerURL)
+    users_doc["users"][0]["token"] = "UserTokRotated99"
+    users_doc["users"][0]["path"] = "dns/UserTokRotated99"
+    users_path.write_text(json.dumps(users_doc), encoding="utf-8")
+    st_old_rot, _, _, _ = pub_req(pub_path)
+    _, b_c2, _, _ = loc_req("/api/users/connect?id=u_11223344", headers=H_LOC)
+    pub_url2 = json.loads(b_c2)["data"]["profile_public_url"]
+    st_new_rot, b_new_rot, _, _ = pub_req(urllib.parse.urlsplit(pub_url2).path)
+    pl2 = plistlib.loads(b_new_rot) if st_new_rot == 200 else {}
+    surl2 = (pl2.get("PayloadContent") or [{}])[0].get("DNSSettings", {}).get("ServerURL")
+    check("W3-06: user token rotation invalidates old dl_token (404) and serves new dl_token (200) with updated ServerURL",
+          st_old_rot == 404 and pub_url2 != pub_url and st_new_rot == 200
+          and surl2 == "https://dns.example.org/dns/UserTokRotated99",
+          (st_old_rot, st_new_rot, surl2))
+
+    # 6. Admin profile token rotates with doh_path + filename="godns-admin.mobileconfig"
+    _, b_ac1, _, _ = loc_req("/api/users/connect?id=_admin", headers=H_LOC)
+    adm_url1 = json.loads(b_ac1)["data"]["profile_public_url"]
+    adm_path1 = urllib.parse.urlsplit(adm_url1).path
+    st_adm1, b_adm1, h_adm1, sc_adm1 = pub_req(adm_path1)
+    pl_adm1 = plistlib.loads(b_adm1) if st_adm1 == 200 else {}
+    adm_surl1 = (pl_adm1.get("PayloadContent") or [{}])[0].get("DNSSettings", {}).get("ServerURL")
+    cfg_rot = dict(cfg_base, doh_path="/AdminRotatedPath02")
+    cfg_path.write_text(json.dumps(cfg_rot), encoding="utf-8")
+    st_adm_old, _, _, _ = pub_req(adm_path1)
+    _, b_ac2, _, _ = loc_req("/api/users/connect?id=_admin", headers=H_LOC)
+    adm_url2 = json.loads(b_ac2)["data"]["profile_public_url"]
+    st_adm_new, b_adm_new, _, _ = pub_req(urllib.parse.urlsplit(adm_url2).path)
+    pl_adm2 = plistlib.loads(b_adm_new) if st_adm_new == 200 else {}
+    adm_surl2 = (pl_adm2.get("PayloadContent") or [{}])[0].get("DNSSettings", {}).get("ServerURL")
+    cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+    check("W3-07: _admin dl_token serves godns-admin.mobileconfig and rotates cleanly when doh_path changes",
+          st_adm1 == 200 and len(sc_adm1) == 0
+          and h_adm1.get("content-disposition") == 'attachment; filename="godns-admin.mobileconfig"'
+          and adm_surl1 == "https://dns.example.org/AdminRootPath01"
+          and st_adm_old == 404 and adm_url2 != adm_url1 and st_adm_new == 200
+          and adm_surl2 == "https://dns.example.org/AdminRotatedPath02",
+          (st_adm1, h_adm1.get("content-disposition"), st_adm_old, st_adm_new, adm_surl2))
+
+    # 7. IP-cert mode builds profile_public_url from concrete cert_host (never Host header)
+    cfg_ip = dict(cfg_base, domain="", cert_mode="ip", cert_host="198.51.100.10", dot_enabled="no")
+    cfg_path.write_text(json.dumps(cfg_ip), encoding="utf-8")
+    _, b_ipc, _, _ = loc_req("/api/users/connect?id=_admin", headers=H_LOC)
+    ipc_url = json.loads(b_ipc)["data"]["profile_public_url"]
+    st_ipc, b_ipc_mc, _, _ = pub_req(urllib.parse.urlsplit(ipc_url).path, host_hdr=f"198.51.100.10:{pub_port}")
+    pl_ipc = plistlib.loads(b_ipc_mc) if st_ipc == 200 else {}
+    ipc_surl = (pl_ipc.get("PayloadContent") or [{}])[0].get("DNSSettings", {}).get("ServerURL")
+    cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+    check("W3-08: IP-cert mode builds profile_public_url with concrete IP host and serves valid IP-DoH plist",
+          ipc_url.startswith(f"https://198.51.100.10:{pub_port}/{WPATH}/profile/")
+          and st_ipc == 200 and ipc_surl == "https://198.51.100.10/AdminRootPath01",
+          (ipc_url, st_ipc, ipc_surl))
+
+    # 8. Privilege isolation: dl_token CANNOT authenticate any /api/* or admin route
+    new_dl_tok = re.search(r"/profile/([0-9a-f]{32})/apple\.mobileconfig$", pub_url2).group(1)
+    st_api_ck, _, _, _ = pub_req(f"/{WPATH}/api/overview", headers={"Cookie": f"gd_session={new_dl_tok}"})
+    st_api_hd, _, _, _ = pub_req(f"/{WPATH}/api/users", headers={"X-GoDNS-Token": new_dl_tok})
+    st_api_qs, _, _, _ = pub_req(f"/{WPATH}/api/overview?token={new_dl_tok}")
+    st_loc_tk, _, _, _ = loc_req("/api/overview", headers={"X-GoDNS-Token": new_dl_tok, "Host": f"127.0.0.1:{loc_port}"})
+    st_tkt, _, _, sc_tkt = pub_req(f"/{WPATH}/?s={new_dl_tok}")
+    check("W3-09: dl_token cannot authenticate /api/overview, /api/users, local token auth, or ?s= ticket",
+          st_api_ck == 401 and st_api_hd == 401 and st_api_qs == 401 and st_loc_tk == 401
+          and st_tkt == 200 and len(sc_tkt) == 0,
+          (st_api_ck, st_api_hd, st_api_qs, st_loc_tk, st_tkt, sc_tkt))
+
+    # 9. Per-IP rate limiting (20 req/min -> 21st returns 429 + Retry-After)
+    with srv._PROFILE_RL_LOCK:
+        srv._PROFILE_RL_HITS.clear()
+    statuses = []
+    rl_hdrs = {}
+    new_pub_path = urllib.parse.urlsplit(pub_url2).path
+    for _ in range(21):
+        st_r, _, h_r, _ = pub_req(new_pub_path)
+        statuses.append(st_r)
+        rl_hdrs = h_r
+    check("W3-10: per-IP rate limiter allows 20 req/min and rejects 21st with 429 + Retry-After",
+          all(s == 200 for s in statuses[:20]) and statuses[20] == 429 and rl_hdrs.get("retry-after") == "60",
+          (statuses[:5], statuses[18:], rl_hdrs.get("retry-after")))
+
+    # 10. [S1] No invalid DNSProtocol=TLS fallback on IP-cert non-443 OR non-wildcard personal user non-443
+    with srv._PROFILE_RL_LOCK:
+        srv._PROFILE_RL_HITS.clear()
+    # (a) IP-cert + doh_port=4443 + dot_enabled=yes -> ios.available=False, profile_public_url='', route -> 404
+    cfg_ip_4443 = dict(cfg_base, domain="", cert_mode="ip", cert_host="198.51.100.10", doh_port="4443", dot_enabled="yes", dot_port="853")
+    cfg_path.write_text(json.dumps(cfg_ip_4443), encoding="utf-8")
+    _, b_ip4443, _, _ = loc_req("/api/users/connect?id=_admin", headers=H_LOC)
+    d_ip4443 = json.loads(b_ip4443)["data"]
+    adm_tok_cur = srv._profile_dl_token("_admin", srv._extract_user_secret("_admin", None))
+    st_ip4443_dl, _, _, _ = pub_req(f"/{WPATH}/profile/{adm_tok_cur}/apple.mobileconfig", host_hdr=f"198.51.100.10:{pub_port}")
+
+    # (b) Non-wildcard domain cert + doh_port=4443 + dot_enabled=yes -> personal user dl_token -> 404, _admin -> 200 (TLS)
+    single_cert_p = str(Path(w3) / "etc" / "certs" / "single_fullchain.pem")
+    single_key_p = str(Path(w3) / "etc" / "certs" / "single_privkey.pem")
+    cfg_nw_4443 = dict(cfg_base, cert_path=single_cert_p, key_path=single_key_p, doh_port="4443", dot_enabled="yes", dot_port="853")
+    cfg_path.write_text(json.dumps(cfg_nw_4443), encoding="utf-8")
+    srv.invalidate_cert_info_cache()
+    _, b_u_nw, _, _ = loc_req("/api/users/connect?id=u_11223344", headers=H_LOC)
+    d_u_nw = json.loads(b_u_nw)["data"]
+    st_u_nw_dl, _, _, _ = pub_req(new_pub_path)
+    st_a_nw_dl, b_a_nw_dl, _, _ = pub_req(f"/{WPATH}/profile/{adm_tok_cur}/apple.mobileconfig")
+    pl_a_nw = plistlib.loads(b_a_nw_dl) if st_a_nw_dl == 200 else {}
+    dns_a_nw = (pl_a_nw.get("PayloadContent") or [{}])[0].get("DNSSettings", {})
+    cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+    srv.invalidate_cert_info_cache()
+    check("W3-11: [S1] non-443 IP-cert & non-wildcard personal user refuse TLS fallback (404), while _admin non-443 serves TLS plist",
+          d_ip4443["ios"]["available"] is False and d_ip4443["profile_public_url"] == "" and st_ip4443_dl == 404
+          and d_u_nw["ios"]["available"] is False and d_u_nw["profile_public_url"] == "" and st_u_nw_dl == 404
+          and st_a_nw_dl == 200 and dns_a_nw.get("DNSProtocol") == "TLS" and dns_a_nw.get("ServerName") == "dns.example.org",
+          (d_ip4443["ios"]["available"], st_ip4443_dl, d_u_nw["ios"]["available"], st_u_nw_dl, st_a_nw_dl, dns_a_nw))
+
+    # 11. [N1] empty webui_path returns empty profile_public_url; allowed_hosts includes configured concrete bind IPs (incl. [ipv6])
+    cfg_nopath = dict(cfg_base, webui_path="", bind_ip="192.0.2.55", bind_ip6="2001:db8::55")
+    cfg_path.write_text(json.dumps(cfg_nopath), encoding="utf-8")
+    nopath_url = srv._public_profile_download_url(adm_tok_cur)
+    ah = srv.allowed_hosts()
+    cfg_path.write_text(json.dumps(cfg_base), encoding="utf-8")
+    check("W3-12: [N1] empty webui_path suppresses public profile URL; allowed_hosts includes concrete bind_ip & bracketed [bind_ip6]",
+          nopath_url == "" and "192.0.2.55" in ah and "2001:db8::55" in ah and "[2001:db8::55]" in ah,
+          (nopath_url, sorted(x for x in ah if "55" in x)))
+finally:
+    os.environ.pop("GODNS_WEB_PORT", None)
+    loc_srv.shutdown()
+    loc_srv.server_close()
+    pub_srv.shutdown()
+    pub_srv.server_close()
+
+if failures:
+    print("W3P SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW3P
+then
+    ok "v1.3.4 Wave 3: camera-ready .mobileconfig route, HMAC rotation/pause, privilege isolation & rate limiting passed"
+else
+    bad "v1.3.4 Wave 3: camera-ready .mobileconfig backend checks failed (see details above)"
+fi
+
+echo "== v1.3.4 Overview Analytics Wave 1: /api/overview/analytics, categorizer, RAM-only & sni_summary =="
+OA_DIR="$WORK/v134_oa"
+mkdir -p "$OA_DIR/etc/webui" "$OA_DIR/etc/filters" "$OA_DIR/opt" "$OA_DIR/var/filters" "$OA_DIR/run/sni"
+
+if GODNS_ETC="$OA_DIR/etc" \
+   GODNS_DIR="$OA_DIR/opt" \
+   GODNS_CONFIG="$OA_DIR/opt/config.json" \
+   GODNS_STATS_DIR="$OA_DIR/var" \
+   GODNS_STATS_FILE="$OA_DIR/var/stats.tsv" \
+   GODNS_USER_STATS_FILE="$OA_DIR/var/user_stats.tsv" \
+   GODNS_USERS_FILE="$OA_DIR/etc/users.json" \
+   GODNS_FILTERS_ETC="$OA_DIR/etc/filters" \
+   GODNS_FILTERS_VAR="$OA_DIR/var/filters" \
+   GODNS_QUERYLOG_DB="$OA_DIR/var/querylog.db" \
+   GODNS_QLOG_SOCK="$OA_DIR/run/qlog.sock" \
+   GODNS_SNI_CONFIG="$OA_DIR/etc/sni-config.json" \
+   GODNS_SNI_DOMAINS="$OA_DIR/etc/sni-domains.list" \
+   GODNS_SNI_STATS_FILE="$OA_DIR/run/sni/stats.json" \
+   GODNS_SNI_PERSIST_STATS_FILE="$OA_DIR/var/sni-stats.json" \
+   GODNS_SNI_AUTH_FILE="$OA_DIR/run/sni/authorized_clients.json" \
+   GODNS_WEB_DIR="$REPO/godns-web" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_STATIC="$REPO/godns-web/static" \
+   GODNS_WEB_TOKEN_FILE="$OA_DIR/etc/webui/token" \
+   GODNS_WEB_PROFILE_SECRET_FILE="$OA_DIR/etc/webui/profile.key" \
+   GODNS_WEB_PASSWORD_FILE="$OA_DIR/etc/webui/password.json" \
+   GODNS_WEB_SESSIONS_FILE="$OA_DIR/run/web-sessions.json" \
+   GODNS_WEB_APPEARANCE_FILE="$OA_DIR/etc/webui/appearance.json" \
+   GODNS_WEB_BOT_ENV="$OA_DIR/etc/bot.env" \
+   GODNS_PUBLIC_IPS="203.0.113.20,2001:db8::20" \
+   python3 - "$REPO" "$OA_DIR" <<'PYOA'
+import http.client, importlib.util, json, os, sys, threading, time
+from pathlib import Path
+
+repo, oa = sys.argv[1], sys.argv[2]
+oa_p = Path(oa)
+failures = []
+def check(label, cond, detail=""):
+    if cond:
+        print(f"  ✓ {label}")
+    else:
+        print(f"  ✗ {label}: {detail}")
+        failures.append(label)
+
+(oa_p / "opt" / "config.json").write_text(json.dumps({
+    "domain": "dns.example.org",
+    "cert_mode": "domain",
+    "doh_port": "443",
+    "doh_path": "/AdminRootPath01",
+    "dot_enabled": "no",
+    "bind_ip": "203.0.113.20",
+    "bind_ip6": "2001:db8::20",
+    "webui_public_enabled": "no",
+    "webui_trust_tunnel": "no",
+    "querylog_max_mb": "64",
+    "querylog_live": "yes",
+    "sni_proxy_enabled": "yes",
+}), encoding="utf-8")
+
+(oa_p / "etc" / "users.json").write_text(json.dumps({
+    "version": 1,
+    "users": [
+        {"id": "alex", "name": "Alex iPhone", "slug": "alex", "token": "AlexTok12345678", "path": "dns/AlexTok12345678", "enabled": True},
+        {"id": "kate", "name": "Kate MacBook", "slug": "kate", "token": "KateTok12345678", "path": "dns/KateTok12345678", "enabled": True},
+    ],
+}), encoding="utf-8")
+
+(oa_p / "etc" / "sni-config.json").write_text(json.dumps({
+    "presets": ["gemini", "openai", "claude"],
+    "custom_domains": [],
+    "exclude_domains": [],
+    "acl_mode": "authorized",
+    "auth_ttl_hours": 24,
+    "exit_mode": "direct",
+}), encoding="utf-8")
+
+(oa_p / "run" / "sni" / "stats.json").write_text(json.dumps({
+    "updated_at": int(time.time()),
+    "active_conns": 3,
+    "conns_total": 48,
+    "bytes_down": 2_500_000,
+    "bytes_up": 150_000,
+    "by_preset": {
+        "gemini": {"conns": 30, "bytes_down": 1_800_000, "bytes_up": 90_000},
+        "openai": {"conns": 18, "bytes_down": 700_000, "bytes_up": 60_000},
+    },
+    "top_hosts": [
+        {"host": "gemini.google.com", "preset": "gemini", "conns": 30, "bytes_down": 1_800_000, "bytes_up": 90_000},
+        {"host": "chatgpt.com", "preset": "openai", "conns": 18, "bytes_down": 700_000, "bytes_up": 60_000},
+    ],
+    "by_client": [
+        {"user_id": "alex", "user_name": "Alex iPhone", "conns": 35, "bytes_down": 2_000_000, "bytes_up": 120_000},
+        {"user_id": "kate", "user_name": "Kate MacBook", "conns": 13, "bytes_down": 500_000, "bytes_up": 30_000},
+    ],
+}), encoding="utf-8")
+
+spec = importlib.util.spec_from_file_location("srv_oa", repo + "/godns-web/server.py")
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+qdb_mod = srv._querydb_mod()
+qdb = srv.query_db()
+
+# Deterministic categorizer checks across all 7 categories
+check("OA-CAT: categorize_domain maps all 7 categories accurately (incl. sni_catalog AI & blocked->ads)",
+      qdb_mod.categorize_domain("gemini.google.com") == "ai"
+      and qdb_mod.categorize_domain("chatgpt.com") == "ai"
+      and qdb_mod.categorize_domain("api.anthropic.com") == "ai"
+      and qdb_mod.categorize_domain("api.cursor.sh") == "ai"
+      and qdb_mod.categorize_domain("api.github.com", sni_preset="dev_ai") == "ai"
+      and qdb_mod.categorize_domain("web.telegram.org") == "messaging"
+      and qdb_mod.categorize_domain("rr1.googlevideo.com") == "media"
+      and qdb_mod.categorize_domain("p12-caldav.icloud.com") == "cloud_os"
+      and qdb_mod.categorize_domain("registry.npmjs.org") == "dev"
+      and qdb_mod.categorize_domain("doubleclick.net") == "ads"
+      and qdb_mod.categorize_domain("example.org", outcome=qdb_mod.OUTCOME_BLOCKED_LIST) == "ads"
+      and qdb_mod.categorize_domain("telemetry.custom-app.io") == "ads"
+      and qdb_mod.categorize_domain("obscure-bakery.example") == "other",
+      [qdb_mod.categorize_domain(d) for d in ("gemini.google.com", "web.telegram.org", "rr1.googlevideo.com", "p12-caldav.icloud.com", "registry.npmjs.org", "doubleclick.net", "obscure-bakery.example")])
+
+# Seed realistic multi-window SQLite WAL queries (including 2,000 rows for speed test)
+now_ms = int(time.time() * 1000)
+def _dg(kind, uid, ip, qname, rcode, lat_us, blk, allow, frule):
+    return f"v1\t{kind}\t{uid}\t{ip}\tDoH\t{qname}\t1\t{rcode}\t60\t{lat_us}\tcf-dot\t{blk}\t{allow}\t{frule}"
+
+# 1) Exact recent rows inside 1h (also inside 24h and 7d): 20 queries total
+#    - 4 SNI (3 gemini.google.com alex, 1 chatgpt.com kate) -> lat 10ms, 12ms, 14ms, 16ms
+#    - 6 cached (3 web.telegram.org alex, 2 youtube.com kate, 1 github.com alex) -> lat 1ms
+#    - 5 upstream (2 icloud.com alex, 2 github.com kate, 1 obscure.example alex) -> lat 20ms
+#    - 4 blocked (3 doubleclick.net alex, 1 mc.yandex.ru kate) -> lat 0.5ms
+#    - 1 error (servfail.example alex, SERVFAIL rcode=2) -> lat 50ms
+recent_specs = [
+    ("ups",   "alex", "198.51.100.1", "gemini.google.com", 0, 10000, 0, 0, "sni",    now_ms - 30_000),
+    ("ups",   "alex", "198.51.100.1", "gemini.google.com", 0, 12000, 0, 0, "sni",    now_ms - 60_000),
+    ("ups",   "alex", "198.51.100.1", "gemini.google.com", 0, 14000, 0, 0, "sni",    now_ms - 90_000),
+    ("ups",   "kate", "198.51.100.2", "chatgpt.com",       0, 16000, 0, 0, "sni",    now_ms - 120_000),
+    ("cache", "alex", "198.51.100.1", "web.telegram.org",  0,  1000, 0, 0, "",       now_ms - 150_000),
+    ("cache", "alex", "198.51.100.1", "web.telegram.org",  0,  1000, 0, 0, "",       now_ms - 180_000),
+    ("cache", "alex", "198.51.100.1", "web.telegram.org",  0,  1000, 0, 0, "",       now_ms - 210_000),
+    ("cache", "kate", "198.51.100.2", "youtube.com",       0,  1000, 0, 0, "",       now_ms - 240_000),
+    ("cache", "kate", "198.51.100.2", "youtube.com",       0,  1000, 0, 0, "",       now_ms - 270_000),
+    ("cache", "alex", "198.51.100.1", "github.com",        0,  1000, 0, 0, "",       now_ms - 400_000),
+    ("ups",   "alex", "198.51.100.1", "icloud.com",        0, 20000, 0, 0, "",       now_ms - 500_000),
+    ("ups",   "alex", "198.51.100.1", "icloud.com",        0, 20000, 0, 0, "",       now_ms - 600_000),
+    ("ups",   "kate", "198.51.100.2", "github.com",        0, 20000, 0, 0, "",       now_ms - 700_000),
+    ("ups",   "kate", "198.51.100.2", "github.com",        0, 20000, 0, 0, "",       now_ms - 800_000),
+    ("ups",   "alex", "198.51.100.1", "obscure.example",   0, 20000, 0, 0, "",       now_ms - 900_000),
+    ("self",  "alex", "198.51.100.1", "doubleclick.net",   3,   500, 1, 0, "oisd",   now_ms - 1_000_000),
+    ("self",  "alex", "198.51.100.1", "doubleclick.net",   3,   500, 1, 0, "oisd",   now_ms - 1_100_000),
+    ("self",  "alex", "198.51.100.1", "doubleclick.net",   3,   500, 1, 0, "oisd",   now_ms - 1_200_000),
+    ("self",  "kate", "198.51.100.2", "mc.yandex.ru",      3,   500, 1, 0, "custom", now_ms - 1_300_000),
+    ("ups",   "alex", "198.51.100.1", "servfail.example",  2, 50000, 0, 0, "",       now_ms - 1_400_000),
+]
+# 2) Older rows in 24h (outside 1h): 1,500 realistic queries across 2h..20h ago
+# 3) Even older rows in 7d (outside 24h): 500 realistic queries across 2d..5d ago
+bulk_doms = ("google.com", "github.com", "youtube.com", "telegram.org", "doubleclick.net", "gemini.google.com")
+for i in range(500):
+    ts = now_ms - (2 * 86400_000) - i * 3600_00
+    d = bulk_doms[i % len(bulk_doms)]
+    blk = 1 if d == "doubleclick.net" else 0
+    frule = "oisd" if blk else ("sni" if d == "gemini.google.com" else "")
+    kind = "self" if blk else ("cache" if i % 2 == 0 and not frule else "ups")
+    qdb.ingest_datagram(_dg(kind, "alex" if i % 2 == 0 else "kate", "198.51.100.1", d, 3 if blk else 0, 12000, blk, 0, frule), ts_ms=ts)
+for i in range(1500):
+    ts = now_ms - (2 * 3600_000) - i * 40_000
+    d = bulk_doms[i % len(bulk_doms)]
+    blk = 1 if d == "doubleclick.net" else 0
+    frule = "oisd" if blk else ("sni" if d == "gemini.google.com" else "")
+    kind = "self" if blk else ("cache" if i % 2 == 0 and not frule else "ups")
+    qdb.ingest_datagram(_dg(kind, "alex" if i % 3 else "kate", "198.51.100.1", d, 3 if blk else 0, 15000, blk, 0, frule), ts_ms=ts)
+for kind, uid, ip, dom, rc, lat, blk, alw, frule, ts in recent_specs:
+    qdb.ingest_datagram(_dg(kind, uid, ip, dom, rc, lat, blk, alw, frule), ts_ms=ts)
+qdb.flush(checkpoint=True)
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+t_loc = threading.Thread(target=loc_srv.serve_forever, daemon=True)
+t_loc.start()
+
+admin_tok = srv.admin_token()
+H_READ = {"X-GoDNS-Token": admin_tok, "Host": f"127.0.0.1:{loc_port}"}
+H_WRITE = {"X-GoDNS-Token": admin_tok, "X-GoDNS-Admin": "1", "Host": f"127.0.0.1:{loc_port}", "Content-Type": "application/json"}
+
+def req(path, method="GET", headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        c.request(method, path, body=raw, headers=headers or {"Host": f"127.0.0.1:{loc_port}"})
+        r = c.getresponse()
+        return r.status, r.read().decode("utf-8", "replace")
+    finally:
+        c.close()
+
+try:
+    # OA-01: Unauthenticated GET /api/overview/analytics -> 401
+    st_unauth, _ = req("/api/overview/analytics")
+    check("OA-01: unauthenticated GET /api/overview/analytics returns 401", st_unauth == 401, st_unauth)
+
+    # OA-02: Invalid window -> 400 (30d is valid since v1.3.5)
+    st_bad1, _ = req("/api/overview/analytics?window=999d", headers=H_READ)
+    st_bad2, _ = req("/api/overview/analytics?window=90d", headers=H_READ)
+    check("OA-02: invalid window params (999d, 90d) return 400", st_bad1 == 400 and st_bad2 == 400, (st_bad1, st_bad2))
+
+    # OA-03: Authenticated 1h / 24h / 7d exact contract, bucket geometry, SNI joins & <15ms cold speed
+    srv.invalidate_overview_analytics_cache()
+    t0 = time.perf_counter()
+    st_1h, b_1h = req("/api/overview/analytics?window=1h", headers=H_READ)
+    dt_1h_ms = (time.perf_counter() - t0) * 1000.0
+    d1 = json.loads(b_1h)["data"]
+
+    t1 = time.perf_counter()
+    st_24h, b_24h = req("/api/overview/analytics?window=24h", headers=H_READ)
+    dt_24h_ms = (time.perf_counter() - t1) * 1000.0
+    d24 = json.loads(b_24h)["data"]
+
+    t2 = time.perf_counter()
+    st_7d, b_7d = req("/api/overview/analytics?window=7d", headers=H_READ)
+    dt_7d_ms = (time.perf_counter() - t2) * 1000.0
+    d7 = json.loads(b_7d)["data"]
+
+    # Default omitted window -> 24h
+    st_def, b_def = req("/api/overview/analytics", headers=H_READ)
+    ddef = json.loads(b_def)["data"]
+
+    s1 = d1["summary"]
+    dest1 = d1["destinations"]
+    gem_all = next((x for x in dest1["top_allowed"] if x["domain"] == "gemini.google.com"), None)
+    gem_sni = next((x for x in dest1["top_sni"] if x["domain"] == "gemini.google.com"), None)
+    dbl_blk = next((x for x in dest1["top_blocked"] if x["domain"] == "doubleclick.net"), None)
+    alex_c = next((x for x in d1["clients"] if x["user_id"] == "alex"), None)
+    kate_c = next((x for x in d1["clients"] if x["user_id"] == "kate"), None)
+    sni_blk = d1["sni"]
+    cat_sum = sum(c["count"] for c in dest1["categories"])
+
+    # In 1h: 20 queries total -> upstream=5, cached=6, sni_proxy=4, blocked=4, errors=1
+    # Sorted latencies (us): 4x500, 6x1000, 10000, 12000, 14000, 16000, 5x20000, 50000
+    # 10th=1000 (1.0ms), 11th=10000 (10.0ms) -> p50 = 5.5ms; qpm_now: 9 queries in last 5m -> 1.8 qpm
+    check("OA-03a: 1h/24h/7d bucket geometry (60/48/56), steps (60/1800/10800), defaults & <15ms latency",
+          st_1h == 200 and st_24h == 200 and st_7d == 200 and st_def == 200
+          and ddef["window"] == "24h"
+          and len(d1["series"]["total"]) == 60 and d1["series"]["step"] == 60 and d1["window_s"] == 3600
+          and len(d24["series"]["total"]) == 48 and d24["series"]["step"] == 1800 and d24["window_s"] == 86400
+          and len(d7["series"]["total"]) == 56 and d7["series"]["step"] == 10800 and d7["window_s"] == 604800
+          and sum(d1["series"]["total"]) == 20 and d1["series"]["peak"] == max(d1["series"]["total"])
+          and d24["summary"]["total"] == 1520 and d7["summary"]["total"] == 2020
+          and dt_1h_ms < 15.0 and dt_24h_ms < 15.0 and dt_7d_ms < 15.0,
+          (dt_1h_ms, dt_24h_ms, dt_7d_ms, d1["summary"]["total"], d24["summary"]["total"], d7["summary"]["total"]))
+
+    check("OA-03b: exact 1h outcome summary, pcts, p50_latency_ms, qpm_now, destinations, clients & SNI joins",
+          s1["total"] == 20 and s1["upstream"] == 5 and s1["cached"] == 6 and s1["sni_proxy"] == 4
+          and s1["blocked"] == 4 and s1["errors"] == 1
+          and s1["cache_hit_pct"] == 30.0 and s1["blocked_pct"] == 20.0 and s1["sni_pct"] == 20.0
+          and s1["p50_latency_ms"] == 5.5 and s1["qpm_now"] == 1.8 and s1["active_clients"] == 2
+          and cat_sum == 20
+          and gem_all is not None and gem_all["is_sni"] is True and gem_all["preset"] == "gemini"
+          and gem_all["category"] == "ai" and gem_all["bytes_down"] == 1_800_000 and gem_all["bytes_up"] == 90_000
+          and gem_sni is not None and gem_sni["count"] == 3 and gem_sni["pct"] == 75.0
+          and gem_sni["conns"] == 30 and gem_sni["bytes_down"] == 1_800_000
+          and dbl_blk is not None and dbl_blk["count"] == 3 and dbl_blk["pct"] == 75.0 and dbl_blk["category"] == "ads"
+          and alex_c is not None and alex_c["user_name"] == "Alex iPhone" and alex_c["count"] == 14
+          and alex_c["blocked"] == 3 and alex_c["sni_queries"] == 3 and alex_c["bytes_down"] == 2_000_000
+          and kate_c is not None and kate_c["user_name"] == "Kate MacBook" and kate_c["count"] == 6
+          and kate_c["bytes_down"] == 500_000
+          and sni_blk["enabled"] is True and sni_blk["running"] is True and sni_blk["eligible"] is True
+          and sni_blk["active_conns"] == 3 and sni_blk["conns_total"] == 48 and sni_blk["bytes_down"] == 2_500_000
+          and len(sni_blk["by_preset"]) == 5
+          and any(p["id"] == "gemini" and p["enabled"] is True and p["conns"] == 30 for p in sni_blk["by_preset"]),
+          (s1, gem_all, gem_sni, alex_c, sni_blk))
+
+    # OA-05: POST /api/logs/clear immediately invalidates the 2.0s analytics cache -> total == 0
+    # Warm 24h cache first (total == 1520), then clear immediately and verify total == 0
+    _, b_pre = req("/api/overview/analytics?window=24h", headers=H_READ)
+    pre_tot = json.loads(b_pre)["data"]["summary"]["total"]
+    st_clr, _ = req("/api/logs/clear", method="POST", headers=H_WRITE, body={})
+    st_post, b_post = req("/api/overview/analytics?window=24h", headers=H_READ)
+    d_post = json.loads(b_post)["data"]
+    check("OA-05: POST /api/logs/clear immediately invalidates 2s analytics cache (total -> 0)",
+          pre_tot == 1520 and st_clr == 200 and st_post == 200
+          and d_post["summary"]["total"] == 0 and d_post["series"]["peak"] == 0
+          and d_post["clients"] == [] and d_post["destinations"]["categories"] == [],
+          (pre_tot, st_clr, d_post["summary"]["total"], d_post["clients"]))
+
+    # OA-04: RAM-only (max_mb=0) mode produces identical contract with zero on-disk SQLite DB
+    st_ram_cfg, _ = req("/api/logs/storage", method="POST", headers=H_WRITE, body={"max_mb": 0, "live_enabled": True})
+    qdb.ingest_datagram(_dg("ups", "alex", "198.51.100.1", "gemini.google.com", 0, 12000, 0, 0, "sni"), ts_ms=int(time.time() * 1000))
+    qdb.ingest_datagram(_dg("cache", "alex", "198.51.100.1", "github.com", 0, 1000, 0, 0, ""), ts_ms=int(time.time() * 1000))
+    qdb.ingest_datagram(_dg("self", "kate", "198.51.100.2", "doubleclick.net", 3, 500, 1, 0, "oisd"), ts_ms=int(time.time() * 1000))
+    srv.invalidate_overview_analytics_cache()
+    st_ram, b_ram = req("/api/overview/analytics?window=1h", headers=H_READ)
+    d_ram = json.loads(b_ram)["data"]
+    check("OA-04: RAM-only (max_mb=0) mode returns exact analytics contract with zero on-disk querylog.db",
+          st_ram_cfg == 200 and st_ram == 200
+          and not (oa_p / "var" / "querylog.db").exists()
+          and len(d_ram["series"]["total"]) == 60
+          and d_ram["summary"]["total"] == 3 and d_ram["summary"]["sni_proxy"] == 1
+          and d_ram["summary"]["cached"] == 1 and d_ram["summary"]["blocked"] == 1
+          and d_ram["summary"]["active_clients"] == 2
+          and any(x["domain"] == "gemini.google.com" and x["bytes_down"] == 1_800_000 for x in d_ram["destinations"]["top_sni"])
+          and any(x["user_id"] == "alex" and x["bytes_down"] == 2_000_000 for x in d_ram["clients"]),
+          (st_ram_cfg, st_ram, d_ram["summary"], (oa_p / "var" / "querylog.db").exists()))
+
+    # OA-06: GET /api/overview includes sni_summary and preserves all existing keys
+    srv.service_state = lambda: "active"
+    srv.upstream_names = lambda: ["Cloudflare DoT"]
+    srv.drift = lambda: False
+    srv.ip_map_cached = lambda ttl=10.0: {"ips": [], "components": [], "multi_ip_hint": {}}
+    srv.expiry_dates = lambda: {"registered": "", "reg_status": "ok", "cert": "2027-01-01"}
+    srv.cert_days_left = lambda _c: 60
+    st_ov, b_ov = req("/api/overview", headers=H_READ)
+    ov = json.loads(b_ov)["data"]
+    ss = ov.get("sni_summary") or {}
+    check("OA-06: GET /api/overview includes sni_summary and preserves all existing overview keys",
+          st_ov == 200
+          and ss.get("enabled") is True and ss.get("running") is True and ss.get("eligible") is True
+          and ss.get("bytes_down") == 2_500_000 and ss.get("bytes_up") == 150_000
+          and ss.get("active_conns") == 3 and ss.get("presets_enabled") == 3
+          and all(k in ov for k in ("service", "engine", "domain", "doh_port", "users_summary", "filters_summary", "panel_access")),
+          (st_ov, ss))
+finally:
+    qdb.stop()
+    loc_srv.shutdown()
+    loc_srv.server_close()
+
+if failures:
+    print("OA SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYOA
+then
+    ok "v1.3.4 Overview Analytics Wave 1: /api/overview/analytics, categorizer, RAM-only, cache clear & sni_summary passed"
+else
+    bad "v1.3.4 Overview Analytics Wave 1 checks failed (see details above)"
+fi
+
+echo ""
+echo "== v1.3.5 Wave 2: Live Users Telemetry, 30d Analytics, Per-User/Device SNI Toggles & SSE Pulse =="
+
+W135="$WORK/w135"
+mkdir -p "$W135/opt" "$W135/etc/webui" "$W135/var" "$W135/run/sni" "$W135/static/lang"
+printf '{"godns_version":"1.3.4","domain":"dns.example.org","doh_port":"443","dot_port":"853","dot_enabled":"yes","doh_path":"dns-query","bind_ip":"203.0.113.10","webui_port":"9445","webui_local_port":"8642","webui_path":"W135SecretPath","webui_trust_tunnel":"no","webui_public_enabled":"yes","sni_proxy_enabled":"yes","sni_spoof_ipv4":"203.0.113.10","sni_admin_enabled":"yes","sni_dot_enabled":"yes","query_log":"on"}\n' > "$W135/opt/config.json"
+printf '{"users":[{"id":"u_5a4d78a0","name":"Elena iPhone","slug":"elena","path":"dns-query-elena","enabled":true,"sni_enabled":true,"filter_mode":"global"},{"id":"u_9b1c2d3e","name":"Paused Tablet","slug":"paused","path":"dns-query-paused","enabled":false,"sni_enabled":true,"filter_mode":"global"}]}\n' > "$W135/etc/users.json"
+printf '{"presets":["gemini","openai","claude"],"custom_domains":[],"exclude_domains":[],"acl_mode":"authorized","auth_ttl_hours":24,"allow_cidrs":[],"blocked_devices":[],"exit_mode":"direct"}\n' > "$W135/etc/sni-config.json"
+printf '{}\n' > "$W135/static/lang/ru.json"
+printf '{}\n' > "$W135/static/lang/en.json"
+printf '<!doctype html><html><head></head><body>ok</body></html>\n' > "$W135/static/index.html"
+printf 'W135TestEmergToken1234567890abcd\n' > "$W135/etc/webui/token"
+chmod 600 "$W135/etc/webui/token"
+
+if GODNS_DIR="$W135/opt" \
+   GODNS_ETC="$W135/etc" \
+   GODNS_CONFIG="$W135/opt/config.json" \
+   GODNS_STATS_DIR="$W135/var" \
+   GODNS_STATS_FILE="$W135/var/stats.tsv" \
+   GODNS_USERS_FILE="$W135/etc/users.json" \
+   GODNS_WEB_STATIC="$W135/static" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_TOKEN_FILE="$W135/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$W135/etc/webui/password.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W135/etc/webui/appearance.json" \
+   GODNS_WEB_SESSIONS_FILE="$W135/run/sessions.json" \
+   GODNS_SETUP_FILE="$W135/etc/setup.json" \
+   GODNS_QUERYLOG_DB="$W135/var/querylog.db" \
+   GODNS_QLOG_SOCK="$W135/run/q.sock" \
+   GODNS_SNI_CONF="$W135/etc/sni-config.json" \
+   GODNS_SNI_DOMAINS="$W135/etc/sni-domains.list" \
+   GODNS_SNI_RUN_DIR="$W135/run/sni" \
+   GODNS_SNI_STATS_FILE="$W135/run/sni/stats.json" \
+   GODNS_SNI_PERSIST_STATS_FILE="$W135/var/sni-stats.json" \
+   GODNS_SNI_AUTH_FILE="$W135/run/sni/authorized_clients.json" \
+   REPO_PATH="$REPO" \
+   W135_DIR="$W135" \
+   python3 - <<'PYW135'
+import http.client
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+repo = Path(os.environ["REPO_PATH"])
+wdir = Path(os.environ["W135_DIR"])
+failures = []
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ✓ {name}")
+    else:
+        print(f"  ✗ {name} :: {detail}")
+        failures.append(name)
+
+spec = importlib.util.spec_from_file_location("godns_server_w135", str(repo / "godns-web" / "server.py"))
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+now_s = int(time.time())
+now_ms = now_s * 1000
+cur_m = (now_s // 60) * 60
+cur_h = (now_s // 3600) * 3600
+
+# Write fresh SNI stats.json with dim_1m, dim_1h, buckets_1h, active_by_*, by_device, by_client, by_preset
+sni_stats_doc = {
+    "updated_at": now_s,
+    "updated_at_ms": now_ms,
+    "active_conns": 2,
+    "conns_total": 15,
+    "bytes_up": 120_000,
+    "bytes_down": 1_800_000,
+    "active_by_user": {"_admin": 1, "u_5a4d78a0": 1},
+    "active_by_preset": {"gemini": 1, "openai": 1},
+    "active_by_device": {"198.51.100.11/32": 1, "198.51.100.22/32": 1},
+    "by_preset": {
+        "gemini": {"conns": 6, "bytes_up": 50_000, "bytes_down": 900_000},
+        "openai": {"conns": 9, "bytes_up": 70_000, "bytes_down": 900_000},
+    },
+    "by_client": [
+        {"user_id": "_admin", "user_name": "Admin", "conns": 6, "bytes_up": 50_000, "bytes_down": 900_000, "last_seen": now_s},
+        {"user_id": "u_5a4d78a0", "user_name": "Elena iPhone", "conns": 9, "bytes_up": 70_000, "bytes_down": 900_000, "last_seen": now_s},
+    ],
+    "by_device": [
+        {"prefix": "198.51.100.11/32", "ip": "198.51.100.11", "user_id": "_admin", "user_name": "Admin", "conns": 6, "bytes_up": 50_000, "bytes_down": 900_000, "last_seen": now_s, "last_host": "gemini.google.com"},
+        {"prefix": "198.51.100.22/32", "ip": "198.51.100.22", "user_id": "u_5a4d78a0", "user_name": "Elena iPhone", "conns": 9, "bytes_up": 70_000, "bytes_down": 900_000, "last_seen": now_s, "last_host": "chatgpt.com"},
+    ],
+    "dim_1m": {
+        str(cur_m): {
+            "_admin\tgemini": [2, 10_000, 200_000],
+            "u_5a4d78a0\topenai": [3, 20_000, 300_000],
+        }
+    },
+    "dim_1h": {
+        str(cur_h): {
+            "_admin\tgemini": [4, 30_000, 600_000],
+            "u_5a4d78a0\topenai": [5, 40_000, 600_000],
+        },
+        str(cur_h - 3600 * 24 * 12): {
+            "_admin\tgemini": [2, 20_000, 300_000],
+            "u_5a4d78a0\topenai": [4, 30_000, 300_000],
+        },
+    },
+    "buckets_1h": [
+        {"ts": cur_h, "conns": 9, "bytes_up": 70_000, "bytes_down": 1_200_000},
+        {"ts": cur_h - 3600 * 24 * 12, "conns": 6, "bytes_up": 50_000, "bytes_down": 600_000},
+    ],
+}
+(wdir / "run" / "sni" / "stats.json").write_text(json.dumps(sni_stats_doc), encoding="utf-8")
+
+# Short unix socket path if TMPDIR is long (macOS 104B limit)
+sock_p = wdir / "run" / "q.sock"
+short_dir = None
+if len(str(sock_p).encode("utf-8")) > 95:
+    short_dir = Path(tempfile.mkdtemp(prefix="g135_", dir="/tmp"))
+    sock_p = short_dir / "q.sock"
+
+qdb = srv.reset_query_db(
+    db_path=wdir / "var" / "querylog.db",
+    sock_path=sock_p,
+    users_file=wdir / "etc" / "users.json",
+    config_file=wdir / "opt" / "config.json",
+    sni_config_file=wdir / "etc" / "sni-config.json",
+    sni_auth_file=wdir / "run" / "sni" / "authorized_clients.json",
+    sni_auth_explicit=True,
+    max_mb=64,
+    live_enabled=True,
+)
+qdb.start()
+
+# Stub bridge calls so toggle/apply/rollback tests run hermetically in <1s without systemd
+bridge_calls = []
+bridge_sni_flags = []
+bridge_fail_action = {"name": None}
+
+def fake_bridge(action, *args, timeout=60, env=None):
+    bridge_calls.append((action, list(args), dict(env or {})))
+    bridge_sni_flags.append((action, srv.cfg("sni_proxy_enabled", "no"), srv.cfg("sni_spoof_ipv4", "")))
+    if bridge_fail_action["name"] == action:
+        return 1, f"simulated {action} failure"
+    if action == "users_set_sni":
+        uid, flag = args[0], args[1]
+        udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
+        for u in udoc["users"]:
+            if u["id"] == uid:
+                u["sni_enabled"] = (flag == "yes")
+        (wdir / "etc" / "users.json").write_text(json.dumps(udoc), encoding="utf-8")
+        return 0, "ok"
+    if action == "user_add":
+        udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
+        sni_env = (env or {}).get("GODNS_USER_SNI_ENABLED", "yes")
+        new_id = "u_deadbeef"
+        udoc["users"].append({
+            "id": new_id, "name": args[0], "slug": "newdev", "path": "dns-query-newdev",
+            "enabled": True, "sni_enabled": (sni_env != "no"), "filter_mode": args[1], "note": args[2],
+        })
+        (wdir / "etc" / "users.json").write_text(json.dumps(udoc), encoding="utf-8")
+        return 0, f"id\t{new_id}\n"
+    if action == "user_update":
+        udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
+        sni_env = (env or {}).get("GODNS_USER_SNI_ENABLED", "")
+        for u in udoc["users"]:
+            if u["id"] == args[0]:
+                u["name"] = args[1]
+                u["filter_mode"] = args[2]
+                u["note"] = args[3]
+                if sni_env in ("yes", "no"):
+                    u["sni_enabled"] = (sni_env == "yes")
+        (wdir / "etc" / "users.json").write_text(json.dumps(udoc), encoding="utf-8")
+        return 0, "ok"
+    if action == "user_toggle":
+        udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
+        for u in udoc["users"]:
+            if u["id"] == args[0]:
+                u["enabled"] = (args[1] == "yes")
+        (wdir / "etc" / "users.json").write_text(json.dumps(udoc), encoding="utf-8")
+        return 0, "ok"
+    if action == "user_rotate":
+        return 0, "ok"
+    if action == "user_remove":
+        udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
+        udoc["users"] = [u for u in udoc["users"] if u["id"] != args[0]]
+        (wdir / "etc" / "users.json").write_text(json.dumps(udoc), encoding="utf-8")
+        return 0, "ok"
+    return 0, json.dumps({"ok": True, "status": "running"})
+
+srv.bridge = fake_bridge
+srv.user_stats_map = lambda: {
+    "_admin": {"queries_1h": 0, "queries_24h": 0, "queries_7d": 50, "queries_total": 100, "blocked_7d": 5, "blocked_total": 10, "last_seen": now_s - 3600},
+}
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+threading.Thread(target=loc_srv.serve_forever, daemon=True).start()
+
+admin_tok = srv.admin_token()
+H_READ = {"X-GoDNS-Token": admin_tok, "Host": f"127.0.0.1:{loc_port}"}
+H_WRITE = {"X-GoDNS-Token": admin_tok, "X-GoDNS-Admin": "1", "Host": f"127.0.0.1:{loc_port}", "Content-Type": "application/json"}
+
+def req(path, method="GET", headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        c.request(method, path, body=raw, headers=headers or {"Host": f"127.0.0.1:{loc_port}"})
+        r = c.getresponse()
+        return r.status, r.read().decode("utf-8", "replace")
+    finally:
+        c.close()
+
+def dg(src, uid, ip, dom, rcode=0, lat_us=2000, blk=0, proto="DoH", reason=""):
+    ip_port = f"[{ip}]:51234" if ":" in ip else f"{ip}:51234"
+    return f"v1\t{src}\t{uid}\t{ip_port}\t{proto}\t{dom}\t1\t{rcode}\t60\t{lat_us}\t\t{blk}\t0\t{reason}".encode("utf-8")
+
+def read_sse_event(fp):
+    ev_name = ""
+    ev_id = ""
+    data_lines = []
+    while True:
+        raw = fp.readline()
+        if not raw:
+            return None
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if line == "":
+            if ev_name or data_lines:
+                return ev_name, ev_id, "\n".join(data_lines)
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            ev_name = line[6:].strip()
+        elif line.startswith("id:"):
+            ev_id = line[3:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].strip())
+
+try:
+    # Ingest live queries in chronological order (including a 15-day-old query for 30d window verification)
+    qdb.ingest_datagram(dg("ups", "u_5a4d78a0", "198.51.100.22", "old-15d.example.com", 0, 2200, 0, "DoH", ""), ts_ms=now_ms - 15 * 86400 * 1000)
+    qdb.ingest_datagram(dg("ups", "_admin", "198.51.100.11", "gemini.google.com", 0, 3100, 0, "DoH", "sni"), ts_ms=now_ms - 5000)
+    qdb.ingest_datagram(dg("ups", "u_5a4d78a0", "198.51.100.22", "chatgpt.com", 0, 4200, 0, "DoH", "sni"), ts_ms=now_ms - 3000)
+    qdb.ingest_datagram(dg("self", "u_5a4d78a0", "198.51.100.22", "ads.tracker.test", 3, 250, 1, "DoH", "oisd"), ts_ms=now_ms - 2000)
+    qdb.ingest_datagram(dg("ups", "_dot", "2001:db8:42:1::9", "android.googleapis.com", 0, 1800, 0, "DoT", ""), ts_ms=now_ms - 1000)
+    qdb.flush(checkpoint=False)
+
+    # W2V-01: GET /api/users merges live QueryDB + SNI windows + legacy max + devices
+    st_u, b_u = req("/api/users", headers=H_READ)
+    ud = json.loads(b_u)["data"]
+    adm = ud["admin"]
+    elena = next(u for u in ud["users"] if u["id"] == "u_5a4d78a0")
+    dot_sh = ud["dot_shared"]
+    check("W2V-01: GET /api/users merges live QueryDB, legacy max, SNI 1h-30d windows & devices",
+          st_u == 200 and ud["sni_proxy_enabled"] is True and ud["sni_running"] is True
+          and adm["sni_enabled"] is True and adm["stats"]["queries_1h"] == 1
+          and adm["stats"]["queries_7d"] == 50 and adm["stats"]["queries_total"] == 100
+          and adm["stats"]["last_domain"] == "gemini.google.com"
+          and adm["stats"]["active_conns"] == 1
+          and adm["stats"]["sni"]["windows"]["30d"]["bytes_down"] == 900_000
+          and adm["stats"]["windows"]["1h"]["sni_bytes_down"] == 200_000
+          and elena["sni_enabled"] is True
+          and elena["stats"]["queries_1h"] == 2 and elena["stats"]["blocked_1h"] == 1
+          and elena["stats"]["queries_30d"] == 3 and elena["stats"]["windows"]["30d"]["queries"] == 3
+          and elena["stats"]["windows"]["1h"]["sni_queries"] == 1
+          and elena["stats"]["windows"]["30d"]["sni_bytes_down"] == 900_000
+          and any(d["prefix"] == "198.51.100.22/32" and d["authorized"] is True and d["sni_bytes_down"] == 900_000 and d["active_conns"] == 1 for d in elena["devices"])
+          and dot_sh["sni_enabled"] is True and dot_sh["stats"]["queries_1h"] == 1,
+          (st_u, adm["stats"], elena["stats"], elena["devices"]))
+
+    # W2V-02: GET /api/overview/analytics?window=30d
+    st_30, b_30 = req("/api/overview/analytics?window=30d", headers=H_READ)
+    d30 = json.loads(b_30)["data"]
+    st_inv, _ = req("/api/overview/analytics?window=90d", headers=H_READ)
+    check("W2V-02: GET /api/overview/analytics?window=30d returns 60 buckets + buckets_1h SNI traffic; 90d -> 400",
+          st_30 == 200 and st_inv == 400
+          and d30["window"] == "30d" and d30["series"]["step"] == 43200
+          and len(d30["series"]["total"]) == 60
+          and d30["summary"]["total"] == 5
+          and d30["sni"]["window_bytes_down"] == 1_800_000
+          and sum(d30["series"]["sni_conns"]) == 15,
+          (st_30, st_inv, d30["summary"], d30["sni"]))
+
+    # W2V-03: GET /api/sni/status materializes auth, exposes windows, presets[].users/windows, users_access, authorized_devices
+    (wdir / "run" / "sni" / "authorized_clients.json").unlink(missing_ok=True)
+    st_ss, b_ss = req("/api/sni/status", headers=H_READ)
+    sd = json.loads(b_ss)["data"]
+    gem_p = next(p for p in sd["presets"] if p["id"] == "gemini")
+    oai_p = next(p for p in sd["presets"] if p["id"] == "openai")
+    check("W2V-03: GET /api/sni/status materializes auth, presets windows/users, users_access & authorized_devices",
+          st_ss == 200 and (wdir / "run" / "sni" / "authorized_clients.json").is_file()
+          and sd["authorized_clients_count"] == 3
+          and sd["stats"]["windows"]["30d"]["bytes_down"] == 1_800_000
+          and gem_p["active_conns"] == 1 and gem_p["windows"]["1h"]["bytes_down"] == 200_000
+          and any(u["user_id"] == "_admin" and u["active"] is True for u in gem_p["users"])
+          and any(u["user_id"] == "u_5a4d78a0" and u["user_name"] == "Elena iPhone" and u["active"] is True for u in oai_p["users"])
+          and any(ua["id"] == "_admin" and ua["kind"] == "admin" and ua["sni_enabled"] is True for ua in sd["users_access"])
+          and any(ua["id"] == "_dot" and ua["kind"] == "dot" for ua in sd["users_access"])
+          and any(dv["prefix"] == "198.51.100.22/32" and dv["effective_allowed"] is True and dv["last_host"] == "chatgpt.com" for dv in sd["authorized_devices"]),
+          (st_ss, sd["authorized_clients_count"], gem_p["windows"]["1h"], sd["users_access"], sd["authorized_devices"]))
+
+    # W2V-04: POST /api/users/sni guards, validation, _admin & u_* toggle, auth flush & rollback on apply error
+    st_noauth, _ = req("/api/users/sni", method="POST", body={"id": "_admin", "sni_enabled": False})
+    st_nocsrf, _ = req("/api/users/sni", method="POST", headers={**H_READ, "Content-Type": "application/json"}, body={"id": "_admin", "sni_enabled": False})
+    st_badid, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "../root", "sni_enabled": False})
+    st_badbool, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": "no"})
+    st_nf, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "u_ffffffff", "sni_enabled": False})
+    bridge_calls.clear()
+    st_off_u, b_off_u = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "u_5a4d78a0", "sni_enabled": False})
+    d_off_u = json.loads(b_off_u)["data"]
+    auth_after_off = json.loads((wdir / "run" / "sni" / "authorized_clients.json").read_text(encoding="utf-8"))["clients"]
+
+    # Rollback test when apply fails
+    bridge_fail_action["name"] = "apply"
+    st_rb_u, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": False})
+    bridge_fail_action["name"] = None
+    cfg_after_rb = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+
+    # Re-enable u_5a4d78a0 and toggle _admin cleanly
+    st_on_u, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "u_5a4d78a0", "sni_enabled": True})
+    st_off_adm, b_off_adm = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": False})
+    d_off_adm = json.loads(b_off_adm)["data"]
+    check("W2V-04: POST /api/users/sni auth/CSRF/validation, u_* & _admin toggle, auth flush & apply rollback",
+          st_noauth == 401 and st_nocsrf == 403 and st_badid == 400 and st_badbool == 400 and st_nf == 404
+          and st_off_u == 200 and d_off_u["sni_enabled"] is False
+          and "198.51.100.22/32" not in auth_after_off and "198.51.100.11/32" in auth_after_off
+          and any(c[0] == "users_set_sni" and c[1] == ["u_5a4d78a0", "no"] for c in bridge_calls)
+          and any(c[0] == "apply" for c in bridge_calls)
+          and st_rb_u == 502 and cfg_after_rb.get("sni_admin_enabled") == "yes"
+          and st_on_u == 200 and st_off_adm == 200
+          and d_off_adm["users_data"]["admin"]["sni_enabled"] is False
+          and any(ua["id"] == "_admin" and ua["sni_enabled"] is False for ua in d_off_adm["sni"]["users_access"]),
+          (st_noauth, st_nocsrf, st_badid, st_badbool, st_nf, st_off_u, st_rb_u, st_off_adm, auth_after_off))
+    # Restore _admin sni_enabled=True for subsequent checks
+    req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": True})
+
+    # W2V-05: POST /api/users & /api/users/update optional sni_enabled
+    bridge_calls.clear()
+    st_bad_add, _ = req("/api/users", method="POST", headers=H_WRITE, body={"name": "BadBool", "sni_enabled": "yes"})
+    st_add, b_add = req("/api/users", method="POST", headers=H_WRITE, body={"name": "New Dev", "filter_mode": "global", "sni_enabled": False})
+    st_upd, b_upd = req("/api/users/update", method="POST", headers=H_WRITE, body={"id": "u_deadbeef", "name": "New Dev", "filter_mode": "global", "sni_enabled": True})
+    check("W2V-05: POST /api/users & /api/users/update validate & forward GODNS_USER_SNI_ENABLED",
+          st_bad_add == 400 and st_add == 200 and st_upd == 200
+          and json.loads(b_add)["data"]["user"]["sni_enabled"] is False
+          and json.loads(b_upd)["data"]["user"]["sni_enabled"] is True
+          and any(c[0] == "user_add" and c[2].get("GODNS_USER_SNI_ENABLED") == "no" for c in bridge_calls)
+          and any(c[0] == "user_update" and c[2].get("GODNS_USER_SNI_ENABLED") == "yes" for c in bridge_calls),
+          (st_bad_add, st_add, st_upd, bridge_calls))
+
+    # W2V-06: POST /api/sni/devices/toggle validation, normalization, rollback, blocked_devices preservation
+    bad_prefixes = ["0.0.0.0/0", "::/0", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "::ffff:127.0.0.1", "not-an-ip", ""]
+    bad_statuses = [req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": bp, "enabled": False})[0] for bp in bad_prefixes]
+    st_dt_noauth, _ = req("/api/sni/devices/toggle", method="POST", body={"prefix": "198.51.100.22", "enabled": False})
+    st_dt_nocsrf, _ = req("/api/sni/devices/toggle", method="POST", headers={**H_READ, "Content-Type": "application/json"}, body={"prefix": "198.51.100.22", "enabled": False})
+    st_dt_badb, _ = req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": "198.51.100.22", "enabled": "false"})
+
+    st_blk_v4, b_blk_v4 = req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": "::ffff:198.51.100.22", "enabled": False})
+    st_blk_v6, b_blk_v6 = req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": "2001:db8:42:1::9", "enabled": False})
+    d_blk = json.loads(b_blk_v6)["data"]
+    auth_after_dblk = json.loads((wdir / "run" / "sni" / "authorized_clients.json").read_text(encoding="utf-8"))["clients"]
+
+    # Saving /api/sni/config must preserve blocked_devices!
+    st_cfg_save, b_cfg_save = req("/api/sni/config", method="POST", headers=H_WRITE, body={"presets": ["gemini", "openai"]})
+    d_cfg_save = json.loads(b_cfg_save)["data"]
+
+    # Rollback test when sni-apply fails
+    bridge_fail_action["name"] = "sni-apply"
+    st_dt_rb, _ = req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": "198.51.100.11", "enabled": False})
+    bridge_fail_action["name"] = None
+    cfg_after_dt_rb = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+
+    # Unblock v4 device
+    st_unblk, b_unblk = req("/api/sni/devices/toggle", method="POST", headers=H_WRITE, body={"prefix": "198.51.100.22", "enabled": True})
+    d_unblk = json.loads(b_unblk)["data"]
+    check("W2V-06: POST /api/sni/devices/toggle validation, ::ffff:/IPv6 norm, preserve on /api/sni/config & rollback",
+          all(s == 400 for s in bad_statuses) and st_dt_noauth == 401 and st_dt_nocsrf == 403 and st_dt_badb == 400
+          and st_blk_v4 == 200 and st_blk_v6 == 200
+          and "198.51.100.22/32" in d_blk["blocked_devices"] and "2001:db8:42:1::/64" in d_blk["blocked_devices"]
+          and "198.51.100.22/32" not in auth_after_dblk and "2001:db8:42:1::/64" not in auth_after_dblk
+          and any(dv["prefix"] == "198.51.100.22/32" and dv["device_sni_enabled"] is False and dv["effective_allowed"] is False for dv in d_blk["authorized_devices"])
+          and st_cfg_save == 200 and "198.51.100.22/32" in d_cfg_save["blocked_devices"]
+          and st_dt_rb == 502 and "198.51.100.11/32" not in cfg_after_dt_rb.get("blocked_devices", [])
+          and st_unblk == 200 and "198.51.100.22/32" not in d_unblk["blocked_devices"],
+          (bad_statuses, st_blk_v4, st_blk_v6, d_blk["blocked_devices"], st_cfg_save, st_dt_rb, st_unblk))
+
+    # W2V-07: GET /api/logs/stream emits initial event: pulse (<4 KB) with users_live & sni_live, and updates on change
+    c_sse = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=5)
+    c_sse.request("GET", "/api/logs/stream", headers=H_READ)
+    r_sse = c_sse.getresponse()
+    ev1 = read_sse_event(r_sse.fp)
+    ev2 = read_sse_event(r_sse.fp)
+    p1 = json.loads(ev2[2]) if ev2 else {}
+    p1_bytes = len(ev2[2].encode("utf-8")) if ev2 else 99999
+
+    # Trigger live query -> expect queries immediately AND updated pulse within ~1.2s
+    qdb.ingest_datagram(dg("ups", "_admin", "198.51.100.11", "pulse-check.example.com", 0, 1500, 0, "DoH", ""), ts_ms=int(time.time() * 1000))
+    got_q = False
+    got_p2 = None
+    for _ in range(5):
+        evx = read_sse_event(r_sse.fp)
+        if not evx:
+            break
+        if evx[0] == "queries":
+            got_q = True
+        elif evx[0] == "pulse":
+            got_p2 = json.loads(evx[2])
+            if got_q:
+                break
+    r_sse.close()
+    c_sse.close()
+    gem_pulse = (p1.get("sni_live") or {}).get("presets", {}).get("gemini") or {}
+    gem_pwins = gem_pulse.get("windows") or {}
+    check("W2V-07: /api/logs/stream emits compact event: pulse with per-window users [N2] and updates on change",
+          r_sse.status == 200 and ev1 is not None and ev1[0] == "hello"
+          and ev2 is not None and ev2[0] == "pulse" and p1_bytes < 8192
+          and "ts_ms" in p1 and "stats" in p1 and "_admin" in (p1.get("users_live") or {})
+          and "u_9b1c2d3e" not in (p1.get("users_live") or {})
+          and "sni_live" in p1 and "gemini" in (p1["sni_live"].get("presets") or {})
+          and all(isinstance((gem_pwins.get(wk) or {}).get("users"), list) for wk in ("1h", "24h", "7d", "30d"))
+          and any(u["user_id"] == "_admin" for u in gem_pwins["1h"]["users"])
+          and isinstance(p1["sni_live"].get("devices"), list) and len(p1["sni_live"]["devices"]) >= 2
+          and got_q and got_p2 is not None
+          and (got_p2["users_live"]["_admin"]["last_domain"] == "pulse-check.example.com"),
+          (ev1 and ev1[0], ev2 and ev2[0], p1_bytes, gem_pwins, got_q, got_p2 and got_p2["users_live"]["_admin"]))
+
+    # W2V-08: [N2] quiet 1h window with 6h-old traffic reports empty 1h users and populated 24h users on pulse,
+    # and [S2] /api/users/toggle, /api/users/rotate, and /api/users/remove all call flush_sni_auth()
+    quiet_stats = dict(sni_stats_doc)
+    quiet_stats["dim_1m"] = {}
+    quiet_stats["dim_1h"] = {str(cur_h - 3600 * 6): {"_admin\tgemini": [4, 30_000, 600_000]}}
+    quiet_stats["updated_at"] = int(time.time()) + 1
+    (wdir / "run" / "sni" / "stats.json").write_text(json.dumps(quiet_stats), encoding="utf-8")
+    p_quiet = srv._build_live_pulse_payload(qdb)
+    gem_q_wins = (p_quiet["sni_live"]["presets"].get("gemini") or {}).get("windows") or {}
+
+    flush_calls = [0]
+    orig_flush_sni = qdb.flush_sni_auth
+    def _counted_flush():
+        flush_calls[0] += 1
+        return orig_flush_sni()
+    qdb.flush_sni_auth = _counted_flush
+    st_tg, _ = req("/api/users/toggle", method="POST", headers=H_WRITE, body={"id": "u_deadbeef", "enabled": False})
+    f_after_tg = flush_calls[0]
+    st_rot, _ = req("/api/users/rotate", method="POST", headers=H_WRITE, body={"id": "u_deadbeef", "confirm": srv.confirm_word("rotate")})
+    f_after_rot = flush_calls[0]
+    st_rm, _ = req("/api/users/remove", method="POST", headers=H_WRITE, body={"id": "u_deadbeef", "confirm": "New Dev"})
+    f_after_rm = flush_calls[0]
+    qdb.flush_sni_auth = orig_flush_sni
+    check("W2V-08: [N2] quiet 1h vs 24h pulse per-window users & [S2] flush_sni=True on toggle/rotate/remove",
+          gem_q_wins.get("1h", {}).get("users") == []
+          and any(u["user_id"] == "_admin" for u in gem_q_wins.get("24h", {}).get("users", []))
+          and st_tg == 200 and f_after_tg == 1
+          and st_rot == 200 and f_after_rot == 2
+          and st_rm == 200 and f_after_rm == 3,
+          (gem_q_wins.get("1h"), gem_q_wins.get("24h"), st_tg, f_after_tg, st_rot, f_after_rot, st_rm, f_after_rm))
+
+    # VR-01: GET /api/overview/analytics?user=... validation + dim_1m/dim_1h/by_user in _sni_analytics_snapshot
+    st_ua1, _ = req("/api/overview/analytics?window=24h&user=_admin", headers=H_READ)
+    st_ua2, _ = req("/api/overview/analytics?window=24h&user=_admin_all", headers=H_READ)
+    st_ua3, _ = req("/api/overview/analytics?window=24h&user=u_5a4d78a0", headers=H_READ)
+    st_ubad1, _ = req("/api/overview/analytics?window=24h&user=../root", headers=H_READ)
+    st_ubad2, _ = req("/api/overview/analytics?window=24h&user=admin", headers=H_READ)
+    snap_oa = srv._sni_analytics_snapshot()
+    check("VR-01: GET /api/overview/analytics?user=... validates filters and exposes dim_1m/dim_1h/by_user",
+          st_ua1 == 200 and st_ua2 == 200 and st_ua3 == 200 and st_ubad1 == 400 and st_ubad2 == 400
+          and isinstance(snap_oa.get("dim_1m"), dict) and isinstance(snap_oa.get("dim_1h"), dict)
+          and isinstance(snap_oa.get("by_user"), dict),
+          (st_ua1, st_ua2, st_ua3, st_ubad1, st_ubad2, sorted(snap_oa.keys())))
+
+    # VR-02: POST /api/users/sni unified _admin + sync_dot (atomic update, sync_dot=False isolation, rollback of both keys)
+    st_sd_bad, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": False, "sync_dot": "yes"})
+    st_sd_off, b_sd_off = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": False})
+    cfg_sd_off = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    st_sd_only, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": True, "sync_dot": False})
+    cfg_sd_only = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    bridge_fail_action["name"] = "apply"
+    st_sd_rb, _ = req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": False, "sync_dot": True})
+    bridge_fail_action["name"] = None
+    cfg_sd_rb = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    req("/api/users/sni", method="POST", headers=H_WRITE, body={"id": "_admin", "sni_enabled": True, "sync_dot": True})
+    check("VR-02: POST /api/users/sni sync_dot=True updates & rolls back both sni_admin_enabled & sni_dot_enabled",
+          st_sd_bad == 400 and st_sd_off == 200 and json.loads(b_sd_off)["data"].get("sync_dot") is True
+          and cfg_sd_off.get("sni_admin_enabled") == "no" and cfg_sd_off.get("sni_dot_enabled") == "no"
+          and st_sd_only == 200 and cfg_sd_only.get("sni_admin_enabled") == "yes" and cfg_sd_only.get("sni_dot_enabled") == "no"
+          and st_sd_rb == 502 and cfg_sd_rb.get("sni_admin_enabled") == "yes" and cfg_sd_rb.get("sni_dot_enabled") == "no",
+          (st_sd_bad, st_sd_off, cfg_sd_off, cfg_sd_only, st_sd_rb, cfg_sd_rb))
+
+    # VR-03: POST /api/network/save atomic multi-field apply, confirm_dot_off gate & full rollback
+    srv.ip_map_cached = lambda ttl=10.0, force=False: {
+        "ips": [
+            {"ip": "203.0.113.10", "family": 4},
+            {"ip": "2001:db8:42::10", "family": 6},
+        ],
+        "components": [],
+        "multi_ip_hint": {},
+    }
+    st_ns_noauth, _ = req("/api/network/save", method="POST", body={"ratelimit_qps": 150})
+    st_ns_nocsrf, _ = req("/api/network/save", method="POST", headers={**H_READ, "Content-Type": "application/json"}, body={"ratelimit_qps": 150})
+    st_ns_bothnone, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"bind_ip": "none", "bind_ip6": "none"})
+    st_ns_eqports, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"doh_port": "853", "dot_port": "853", "dot_enabled": True})
+    st_ns_dot_noconf, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"dot_enabled": False})
+    st_ns_badqps, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"ratelimit_qps": 200000})
+
+    bridge_calls.clear()
+    st_ns_ok, b_ns_ok = req("/api/network/save", method="POST", headers=H_WRITE, body={
+        "bind_ip": "203.0.113.10",
+        "bind_ip6": "2001:db8:42::10",
+        "doh_port": "443",
+        "dot_port": "853",
+        "dot_enabled": False,
+        "confirm_dot_off": srv.confirm_word("dot_off"),
+        "ratelimit_qps": 350,
+    })
+    d_ns_ok = json.loads(b_ns_ok)["data"]
+    apply_cnt_1 = sum(1 for c in bridge_calls if c[0] == "apply")
+    # Already False -> False must NOT require confirm_dot_off
+    st_ns_noop_dot, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"dot_enabled": False, "ratelimit_qps": 360})
+
+    # Rollback test when apply fails
+    bridge_fail_action["name"] = "apply"
+    st_ns_rb, _ = req("/api/network/save", method="POST", headers=H_WRITE, body={"doh_port": "4443", "ratelimit_qps": 999})
+    bridge_fail_action["name"] = None
+    cfg_ns_rb = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    check("VR-03: POST /api/network/save atomic multi-field apply, confirm_dot_off gate & full rollback",
+          st_ns_noauth == 401 and st_ns_nocsrf == 403 and st_ns_bothnone == 400
+          and st_ns_eqports == 400 and st_ns_dot_noconf == 400 and st_ns_badqps == 400
+          and st_ns_ok == 200 and apply_cnt_1 == 1 and d_ns_ok["ratelimit_qps"] == 350
+          and d_ns_ok["dot_enabled"] is False and d_ns_ok["bind_ip6"] == "2001:db8:42::10"
+          and st_ns_noop_dot == 200
+          and st_ns_rb == 502 and cfg_ns_rb.get("doh_port") == "443" and cfg_ns_rb.get("ratelimit_qps") == "360",
+          (st_ns_noauth, st_ns_nocsrf, st_ns_bothnone, st_ns_eqports, st_ns_dot_noconf, st_ns_badqps, st_ns_ok, apply_cnt_1, st_ns_noop_dot, st_ns_rb, cfg_ns_rb))
+
+    # VR-04: Quick-Setup Stage 4 SNI Proxy (/api/setup/state, /api/setup/step/protection & /api/setup/step/deploy rollback)
+    sapi = srv._setup_api()
+    srv.discover_host_ips = lambda: {"v4": ["203.0.113.10"], "v6": []}
+    srv._config_set_many({"sni_proxy_enabled": "no", "doh_port": "443"})
+    (wdir / "etc" / "sni-domains.list").unlink(missing_ok=True)
+    setup_secret = "W135SetupSecretPath0001234567890"
+    sapi.save_state(srv, {
+        "status": "active",
+        "password_set": True,
+        "current": "deploy",
+        "stages": {"password": "done", "network": "done", "cert": "done", "upstreams": "done"},
+        "answers": {},
+        "steps": {},
+        "link": {"secret": setup_secret, "expires": int(time.time()) + 3600, "bind": False, "ip": ""},
+    })
+    st_view = sapi.public_state_view(srv, sapi.load_state(srv))
+
+    # Create authenticated setup session cookie via _SetupSessions
+    sess_tok = sapi.SETUP_SESSIONS.create("password", "127.0.0.1")
+    H_SETUP = {
+        "Host": f"127.0.0.1:{loc_port}",
+        "Cookie": f"gd_setup={sess_tok}",
+        "X-GoDNS-Admin": "1",
+        "Content-Type": "application/json",
+    }
+    st_sp_bad, _ = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": True, "sni_presets": ["nonexistent_preset"]
+    })
+    st_sp_ok, b_sp_ok = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": True, "sni_presets": ["gemini", "openai", "claude"]
+    })
+    d_sp_ok = json.loads(b_sp_ok)
+    sni_cfg_written = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    cfg_before_deploy = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    sni_doms_premature = (wdir / "etc" / "sni-domains.list").exists()
+    st_view_after_prot = sapi.public_state_view(srv, sapi.load_state(srv))
+
+    # S1 regression: deploy runs setup_deploy with sni_proxy_enabled=="no", then enables SNI & calls sni-apply;
+    # when sni-apply fails (rc=1), sni_proxy_enabled is rolled back to "no" and bridge("apply") is invoked.
+    def _wait_setup_job(timeout_s=5.0):
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            jst = sapi.SETUP_JOBS.status()
+            if jst and jst.get("state") in ("done", "failed"):
+                return jst
+            time.sleep(0.02)
+        return sapi.SETUP_JOBS.status()
+
+    bridge_calls.clear()
+    bridge_sni_flags.clear()
+    bridge_fail_action["name"] = "sni-apply"
+    st_dep_rb, _ = req(f"/setup-{setup_secret}/api/setup/step/deploy", method="POST", headers=H_SETUP, body={})
+    job_rb = _wait_setup_job()
+    bridge_fail_action["name"] = None
+    cfg_after_sni_fail = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    rb_actions = [c[0] for c in bridge_calls]
+    rb_setup_flag = next((f[1] for f in bridge_sni_flags if f[0] == "setup_deploy"), None)
+    rb_sni_flag = next((f[1] for f in bridge_sni_flags if f[0] == "sni-apply"), None)
+    rb_sni_item = next((it for it in (job_rb or {}).get("items", []) if it.get("item") == "sni"), {})
+
+    # Happy-path deploy when sni-apply succeeds: sni_proxy_enabled=="yes" & sni item "ok", no fallback apply
+    bridge_calls.clear()
+    bridge_sni_flags.clear()
+    st_dep_ok, _ = req(f"/setup-{setup_secret}/api/setup/step/deploy", method="POST", headers=H_SETUP, body={})
+    job_ok = _wait_setup_job()
+    cfg_after_sni_ok = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    ok_actions = [c[0] for c in bridge_calls]
+    ok_sni_item = next((it for it in (job_ok or {}).get("items", []) if it.get("item") == "sni"), {})
+
+    st_sp_off, b_sp_off = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": False
+    })
+    cfg_after_off = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    st_view_after_off = sapi.public_state_view(srv, sapi.load_state(srv))
+    # When DoH port != 443 -> sni_eligible=False and sni_enabled=True returns 409
+    srv._config_set_many({"doh_port": "4443"})
+    st_view_inelig = sapi.public_state_view(srv, sapi.load_state(srv))
+    st_sp_409, _ = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": True, "sni_presets": ["gemini"]
+    })
+    check("VR-04: Quick-Setup Stage 4 SNI deferred activation, sni-apply failure rollback & 409 non-443 gate",
+          st_view["sni_eligible"] is True and st_view["sni_enabled"] is False
+          and st_view["sni_spoof_ipv4"] == "203.0.113.10"
+          and len(st_view["sni_presets_catalog"]) == 5
+          and st_sp_bad == 400 and st_sp_ok == 200 and d_sp_ok.get("sni_enabled") is True
+          and sni_cfg_written.get("presets") == ["gemini", "openai", "claude"]
+          and cfg_before_deploy.get("sni_proxy_enabled") == "no"
+          and not sni_doms_premature
+          and st_view_after_prot["sni_enabled"] is True
+          and st_view_after_prot["sni_presets"] == ["gemini", "openai", "claude"]
+          and st_dep_rb == 200 and (job_rb or {}).get("state") == "done"
+          and rb_setup_flag == "no" and rb_sni_flag == "yes"
+          and "setup_deploy" in rb_actions and "sni-apply" in rb_actions and "apply" in rb_actions
+          and rb_actions.index("setup_deploy") < rb_actions.index("sni-apply") < rb_actions.index("apply")
+          and cfg_after_sni_fail.get("sni_proxy_enabled") == "no"
+          and rb_sni_item.get("state") == "warn"
+          and st_dep_ok == 200 and (job_ok or {}).get("state") == "done"
+          and "apply" not in ok_actions
+          and cfg_after_sni_ok.get("sni_proxy_enabled") == "yes"
+          and cfg_after_sni_ok.get("sni_spoof_ipv4") == "203.0.113.10"
+          and ok_sni_item.get("state") == "ok"
+          and st_sp_off == 200 and json.loads(b_sp_off).get("sni_enabled") is False
+          and cfg_after_off.get("sni_proxy_enabled") == "no"
+          and st_view_after_off["sni_enabled"] is False
+          and st_view_inelig["sni_eligible"] is False and st_view_inelig["sni_ineligible_reason"] == "port_not_443"
+          and st_sp_409 == 409,
+          (st_view.get("sni_eligible"), cfg_before_deploy.get("sni_proxy_enabled"), sni_doms_premature,
+           st_view_after_prot.get("sni_enabled"), st_dep_rb, (job_rb or {}).get("state"), rb_setup_flag, rb_sni_flag,
+           rb_actions, cfg_after_sni_fail.get("sni_proxy_enabled"), rb_sni_item,
+           st_dep_ok, (job_ok or {}).get("state"), ok_actions, cfg_after_sni_ok.get("sni_proxy_enabled"), ok_sni_item,
+           st_sp_off, cfg_after_off.get("sni_proxy_enabled"), st_sp_409))
+
+    # VR-05: SETUP_SPA_CSP compliance & RU/EN STR parity on static/setup/setup.js
+    import re as _re
+    sjs_src = (repo / "godns-web" / "static" / "setup" / "setup.js").read_text(encoding="utf-8")
+    shtml_src = (repo / "godns-web" / "static" / "setup" / "index.html").read_text(encoding="utf-8")
+    m_str = _re.search(r"var STR = \{\s*ru:\s*\{(.*?)\n    \},\s*en:\s*\{(.*?)\n    \}\s*\};", sjs_src, _re.S)
+    ru_k = set(_re.findall(r"^\s{6}([a-zA-Z0-9_]+):", m_str.group(1), _re.M)) if m_str else set()
+    en_k = set(_re.findall(r"^\s{6}([a-zA-Z0-9_]+):", m_str.group(2), _re.M)) if m_str else set()
+    check("VR-05: static/setup/* obeys SETUP_SPA_CSP (0 style=, 0 .style., 0 innerHTML) & RU/EN STR parity",
+          ".style." not in sjs_src and "style=" not in sjs_src and "innerHTML" not in sjs_src
+          and "style=" not in shtml_src and "<style" not in shtml_src
+          and len(ru_k) > 300 and ru_k == en_k,
+          (len(ru_k), len(en_k), ru_k ^ en_k))
+finally:
+    qdb.stop()
+    loc_srv.shutdown()
+    loc_srv.server_close()
+    if short_dir is not None:
+        import shutil
+        shutil.rmtree(short_dir, ignore_errors=True)
+
+if failures:
+    print("W135 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW135
+then
+    ok "v1.3.5 Wave 2: live /api/users, 30d analytics, /api/sni/status, /api/users/sni, /api/sni/devices/toggle & SSE pulse passed"
+else
+    bad "v1.3.5 Wave 2 checks failed (see details above)"
 fi
 
 echo ""

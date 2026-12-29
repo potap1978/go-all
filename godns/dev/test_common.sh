@@ -2220,6 +2220,69 @@ section "v1.3.3: querylog.db quota reporting & sweep preservation in lib/logs.sh
   || bad "v1.3.3: querylog.db quota report / sweep preservation check failed" "pass" "fail"
 
 # ═══════════════════════════════════════════════════════════════════════
+section "v1.3.5: lib/users.sh per-user sni_enabled default & users_set_sni"
+# ═══════════════════════════════════════════════════════════════════════
+(
+    _u135_dir="${TEST_DIR}/v135_users"
+    mkdir -p "$_u135_dir"
+    export GODNS_ETC="$_u135_dir"
+    export GODNS_USERS_FILE="${_u135_dir}/users.json"
+    export GODNS_CONFIG="${_u135_dir}/config.json"
+    printf '{"domain":"dns.example.com","doh_port":"443"}\n' > "$GODNS_CONFIG"
+
+    # Legacy users.json without sni_enabled key -> normalized to true
+    cat > "$GODNS_USERS_FILE" <<'JSON'
+{
+  "version": 1,
+  "users": [
+    {
+      "id": "u_aabbccdd",
+      "name": "Legacy Phone",
+      "slug": "legacy-phone",
+      "token": "LegTok1234567890",
+      "path": "dns/LegTok1234567890",
+      "enabled": true,
+      "filter_mode": "global",
+      "note": "",
+      "created_at": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
+JSON
+
+    # shellcheck source=lib/users.sh
+    . "${SCRIPT_DIR}/lib/users.sh"
+
+    _j_leg=$(users_get_json "u_aabbccdd") || exit 1
+    python3 -c 'import json, sys; u = json.loads(sys.argv[1]); assert u["sni_enabled"] is True, u' "$_j_leg" || exit 2
+    [ -z "$(users_sni_disabled_ids)" ] || exit 3
+
+    # Toggle sni_enabled off via users_set_sni -> reflected in JSON, disabled IDs, and users_sha256
+    _sha_before=$(users_sha256) || exit 4
+    users_set_sni "u_aabbccdd" "no" || exit 5
+    _sha_off=$(users_sha256) || exit 6
+    [ "$_sha_off" != "$_sha_before" ] || exit 7
+    _j_off=$(users_get_json "u_aabbccdd") || exit 8
+    python3 -c 'import json, sys; u = json.loads(sys.argv[1]); assert u["sni_enabled"] is False, u' "$_j_off" || exit 9
+    [ "$(users_sni_disabled_ids)" = "u_aabbccdd" ] || exit 10
+
+    # Toggle back on
+    users_set_sni "u_aabbccdd" "yes" || exit 11
+    [ "$(users_sha256)" = "$_sha_before" ] || exit 12
+    [ -z "$(users_sni_disabled_ids)" ] || exit 13
+
+    # Reject invalid flag
+    if users_set_sni "u_aabbccdd" "maybe" 2>/dev/null; then exit 14; fi
+
+    # Create with GODNS_USER_SNI_ENABLED=no and update with GODNS_USER_SNI_ENABLED=yes
+    _u_new=$(GODNS_USER_SNI_ENABLED="no" users_add "Work Laptop" "global" "") || exit 15
+    [ "$(users_sni_disabled_ids)" = "$_u_new" ] || exit 16
+    GODNS_USER_SNI_ENABLED="yes" users_update "$_u_new" "Work Laptop" "global" "updated" || exit 17
+    [ -z "$(users_sni_disabled_ids)" ] || exit 18
+) && ok "v1.3.5: lib/users.sh defaults legacy sni_enabled=true, supports GODNS_USER_SNI_ENABLED & atomic users_set_sni" \
+  || bad "v1.3.5: lib/users.sh sni_enabled check failed" "pass" "fail"
+
+# ═══════════════════════════════════════════════════════════════════════
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ all %d checks passed\033[0m\n\n" "$PASS"

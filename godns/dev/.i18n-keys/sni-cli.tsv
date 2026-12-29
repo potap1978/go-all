@@ -1,0 +1,74 @@
+# SNI Proxy (Zero-MITM :443) — SSH Wizard & SSH CLI Menu strings
+# Format: key<TAB>russian<TAB>english
+
+# Wizard & plan
+sni_wiz_title	Дополнительно — SNI Proxy (Zero-MITM)	Optional — SNI Proxy (Zero-MITM)
+sni_wiz_desc_1	Пропускает AI-сервисы (Gemini, ChatGPT, Claude) через этот сервер на :443 без VPN и без MITM.	Routes AI services (Gemini, ChatGPT, Claude) through this server on :443 without VPN or MITM.
+sni_wiz_desc_2	Доступ открывается автоматически клиентам вашего DNS — посторонние не пройдут.	Access opens automatically for your DNS clients — strangers are blocked.
+sni_wiz_ask	Включить встроенный SNI Proxy на :443?	Enable built-in SNI Proxy on :443?
+sni_wiz_presets_ask	Использовать рекомендуемый AI-набор (Gemini, ChatGPT, Claude, AI IDE)?	Use the recommended AI preset bundle (Gemini, ChatGPT, Claude, AI IDEs)?
+sni_wiz_presets_saved	SNI Proxy: выбрано наборов — %s	SNI Proxy: %s preset(s) selected
+sni_wiz_disabled	SNI Proxy оставлен выключенным (включить можно позже в «Настройках DNS»).	SNI Proxy left disabled (you can enable it later under DNS settings).
+sni_deploy_warn	SNI Proxy не запустился — DNS работает напрямую на :443.	SNI Proxy did not start — DNS remains active directly on :443.
+plan_sni	SNI Proxy	SNI Proxy
+plan_sni_on	вкл · наборов: %s	on · %s preset(s)
+plan_sni_off	выкл	off
+
+# DNS submenu (Section 3)
+dns_grp_sni	SNI Proxy (Zero-MITM :443)	SNI Proxy (Zero-MITM :443)
+sni_m_toggle	Включить / выключить SNI Proxy	Enable / disable SNI Proxy
+sni_m_presets	Выбор наборов сервисов	Select service presets
+sni_m_status	Состояние, трафик и устройства	Status, traffic & devices
+sni_state_running	работает	running
+sni_state_stopped	остановлен	stopped
+sni_state_off	выкл	off
+sni_presets_badge_n	наборов: %s	%s presets
+sni_presets_badge_none	не выбраны	none
+
+# CLI SNI toggle & presets
+sni_c_toggle_title	SNI Proxy (Zero-MITM :443)	SNI Proxy (Zero-MITM :443)
+sni_c_inelig_port	SNI Proxy работает только при порте DoH = 443 (сейчас %s). Сначала переведите DoH на порт 443.	SNI Proxy requires DoH port 443 (currently %s). Switch DoH to port 443 first.
+sni_c_inelig_ip	SNI Proxy требует публичный IPv4-адрес сервера (не определён). Проверьте привязку IP.	SNI Proxy requires a public IPv4 address (none detected). Check IP binding.
+sni_c_disable_ask	Выключить SNI Proxy и вернуть dnsdist напрямую на :443?	Disable SNI Proxy and restore dnsdist directly on :443?
+sni_c_enable_ask	Включить SNI Proxy на :443 (авто-доступ для клиентов DNS)?	Enable SNI Proxy on :443 (auto-access for DNS clients)?
+sni_c_enabled_ok	SNI Proxy включён и запущен на :443.	SNI Proxy enabled and running on :443.
+sni_c_disabled_ok	SNI Proxy выключен, dnsdist работает напрямую на :443.	SNI Proxy disabled; dnsdist is back directly on :443.
+sni_c_enable_fail	Не удалось запустить SNI Proxy (выполнен откат на прямой dnsdist).	Failed to start SNI Proxy (rolled back to direct dnsdist).
+sni_c_disable_fail	Не удалось выключить SNI Proxy.	Failed to disable SNI Proxy.
+sni_c_presets_title	Наборы сервисов SNI Proxy	SNI Proxy service presets
+sni_c_presets_hint	Номера для переключения через пробел/запятую, Enter — сохранить, 0 — отмена:	Numbers to toggle (space/comma), Enter to save, 0 to cancel:
+sni_c_presets_saved	Наборы SNI Proxy сохранены (%s).	SNI Proxy presets saved (%s).
+sni_c_presets_reloaded	SNI Proxy обновлён и перезагружен.	SNI Proxy updated and reloaded.
+sni_c_presets_none	ни одного	none
+sni_preset_gemini	Google Gemini и AI Studio	Google Gemini & AI Studio
+sni_preset_openai	ChatGPT и OpenAI	ChatGPT & OpenAI
+sni_preset_claude	Claude и Anthropic	Claude & Anthropic
+sni_preset_dev_ai	Cursor, Copilot, Perplexity и AI IDE	Cursor, Copilot, Perplexity & AI IDEs
+sni_preset_media_work	Spotify, Notion, Figma, Canva и DeepL	Spotify, Notion, Figma, Canva & DeepL
+
+# CLI SNI status & traffic
+sni_c_status_title	SNI Proxy — состояние и трафик	SNI Proxy — status & traffic
+sni_c_st_state	Состояние	State
+sni_c_st_spoof	IP подмены	Spoof IPs
+sni_c_st_exit	Выход трафика	Exit mode
+sni_c_st_conns	Соединения	Connections
+sni_c_st_conns_fmt	активн.: %s · всего: %s · отказов: %s	active: %s · total: %s · denied: %s
+sni_c_st_traffic	Трафик	Traffic
+sni_c_st_presets	Активные наборы	Active presets
+sni_c_st_preset_hdr	Статистика по наборам	Traffic by preset
+sni_c_st_devices	Авторизованные устройства	Authorized devices
+sni_c_st_no_devices	Пока нет авторизованных устройств.	No authorized devices yet.
+sni_c_st_not_active	SNI Proxy выключен. Включите его в разделе «Настройки DNS».	SNI Proxy is disabled. Enable it under DNS settings.
+
+# Per-user SNI access (Section 1: Connect)
+users_m_sni	Доступ к SNI Proxy по пользователям	Per-user SNI Proxy access
+users_c_sni_title	SNI Proxy — доступ по пользователям	SNI Proxy — per-user access
+users_c_sni_admin	Основной DoH (админ)	Primary DoH (admin)
+users_c_sni_dot	Общий DoT (:853)	Shared DoT (:853)
+users_c_sni_on	SNI: вкл	SNI: on
+users_c_sni_off	SNI: выкл	SNI: off
+users_c_sni_pick	Номер для переключения SNI (0 — отмена):	Number to toggle SNI (0 to cancel):
+users_c_sni_toggled_on	SNI Proxy включён для «%s».	SNI Proxy enabled for "%s".
+users_c_sni_toggled_off	SNI Proxy выключен для «%s».	SNI Proxy disabled for "%s".
+users_c_sni_badge_on	SNI	SNI
+users_c_sni_badge_off	SNI выкл	SNI off

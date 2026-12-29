@@ -2121,11 +2121,12 @@ PY
         ) || _real_wn=""
         _real_res=$(printf '%s' "$_real_wn" | python3 -c '
 import json, sys
+cur_ver = sys.argv[1]
 d = json.load(sys.stdin)
 wn = {b["version"]: b["items"] for b in (d.get("whats_new") or [])}
-print("OK" if ("1.3.0" in wn and wn["1.3.0"] and "1.2.0" in wn and wn["1.2.0"]) else f"BAD:{list(wn.keys())}")
-' 2>/dev/null || echo "PARSE_FAIL")
-        is "Finding #6: godns_update_check parses real repo README.md (1.3.0 & 1.2.0 blocks)" "$_real_res" "OK"
+print("OK" if (cur_ver in wn and wn[cur_ver] and len(wn) >= 2 and all(bool(v) for v in wn.values())) else f"BAD:{list(wn.keys())}")
+' "$GODNS_VERSION" 2>/dev/null || echo "PARSE_FAIL")
+        is "Finding #6: godns_update_check parses real repo README.md (${GODNS_VERSION} & recent blocks)" "$_real_res" "OK"
     else
         bad "mock real-README server failed to start"
     fi

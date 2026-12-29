@@ -131,7 +131,6 @@
         <main class="gx-main" id="main">
           <div id="driftBar" class="gx-topslot" hidden></div>
           <div id="staleBar" class="gx-topslot" hidden></div>
-          <div id="progress" class="gx-busy" role="status" aria-live="polite" hidden></div>
           <div id="pageLoader" class="gx-loader" role="status" aria-live="polite" hidden>
             <span class="gx-spin" aria-hidden="true"></span>
             <span id="pageLoaderText">{{ui_loading}}</span>
@@ -149,6 +148,7 @@
     </div>
   </div>
   <div id="layers"></div>
+  <div id="progress" class="gx-busy" role="status" aria-live="polite" hidden></div>
   <div id="toastHost"></div>
   <noscript><div class="gx-noscript">{{ui_noscript}}</div></noscript>
   <script type="module" src="./app.js"></script>

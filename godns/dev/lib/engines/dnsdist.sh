@@ -93,6 +93,7 @@ DNSDIST_HAS_TUNED_SRV="yes"
 DNSDIST_HAS_TUNED_LISTEN="yes"
 DNSDIST_HAS_TUNED_TCP="yes"
 DNSDIST_HAS_GNUTLS="yes"
+DNSDIST_HAS_PROXY_PROTO="yes"
 
 # ═══════════════════════════════════════════════════════════════════════
 # ВОЗМОЖНОСТИ
@@ -247,7 +248,7 @@ dnsdist_probe_capabilities() {
     local pcert="" pkey="" pcert_q="" pkey_q="" have_listen_probe="no" fast_ok="no"
     local bin_path="" bin_stat="" cache_file="" cache_dir="" cache_key="" cache_tmp="" cache_hit="no"
     local ck="" cv="" c_key="" c_ver="" c_maj="" c_min="" c_feat=""
-    local c_doh="" c_dot="" c_doq="" c_con="" c_lhc="" c_lbo="" c_tc="" c_ts="" c_tl="" c_tt="" c_gnu=""
+    local c_doh="" c_dot="" c_doq="" c_con="" c_lhc="" c_lbo="" c_tc="" c_ts="" c_tl="" c_tt="" c_gnu="" c_pp="" c_pp_tls=""
 
     DNSDIST_VERSION=""; DNSDIST_VER_MAJOR="0"; DNSDIST_VER_MINOR="0"
     DNSDIST_FEATURES=""
@@ -257,6 +258,7 @@ dnsdist_probe_capabilities() {
     DNSDIST_HAS_TUNED_CACHE="yes"; DNSDIST_HAS_TUNED_SRV="yes"
     DNSDIST_HAS_TUNED_LISTEN="yes"; DNSDIST_HAS_TUNED_TCP="yes"
     DNSDIST_HAS_GNUTLS="yes"
+    DNSDIST_HAS_PROXY_PROTO="yes"
 
     bin_path=$(command -v "$DNSDIST_BIN" 2>/dev/null) || return 1
 
@@ -291,6 +293,8 @@ dnsdist_probe_capabilities() {
                     HAS_TUNED_LISTEN) c_tl="$cv" ;;
                     HAS_TUNED_TCP)   c_tt="$cv" ;;
                     HAS_GNUTLS)      c_gnu="$cv" ;;
+                    HAS_PROXY_PROTO) c_pp="$cv" ;;
+                    HAS_PROXY_OUTSIDE_TLS) c_pp_tls="$cv" ;;
                 esac
             done < "$cache_file"
             if [ "$c_key" = "$cache_key" ] && [ -n "$c_ver" ]; then
@@ -307,7 +311,9 @@ dnsdist_probe_capabilities() {
                    && { [ "$c_ts" = "yes" ] || [ "$c_ts" = "no" ]; } \
                    && { [ "$c_tl" = "yes" ] || [ "$c_tl" = "no" ]; } \
                    && { [ "$c_tt" = "yes" ] || [ "$c_tt" = "no" ]; } \
-                   && { [ "$c_gnu" = "yes" ] || [ "$c_gnu" = "no" ]; }; then
+                   && { [ "$c_gnu" = "yes" ] || [ "$c_gnu" = "no" ]; } \
+                   && { [ "$c_pp" = "yes" ] || [ "$c_pp" = "no" ]; } \
+                   && { [ "$c_pp_tls" = "yes" ] || [ "$c_pp_tls" = "no" ]; }; then
                     DNSDIST_VERSION="$c_ver"
                     DNSDIST_VER_MAJOR=$((10#$c_maj))
                     DNSDIST_VER_MINOR=$((10#$c_min))
@@ -323,6 +329,7 @@ dnsdist_probe_capabilities() {
                     DNSDIST_HAS_TUNED_LISTEN="$c_tl"
                     DNSDIST_HAS_TUNED_TCP="$c_tt"
                     DNSDIST_HAS_GNUTLS="$c_gnu"
+                    DNSDIST_HAS_PROXY_PROTO="$c_pp"
                     cache_hit="yes"
                 fi
             fi
@@ -406,9 +413,12 @@ dnsdist_probe_capabilities() {
                     "setMaxTCPQueuedConnections(1000)" \
                     "setTCPRecvTimeout(15)" \
                     "setTCPSendTimeout(5)" \
-                    "setTCPDownstreamCleanupInterval(60)"
+                    "setTCPDownstreamCleanupInterval(60)" \
+                    "setProxyProtocolACL({'127.83.78.73/32'})"
                 if [ "$have_listen_probe" = "yes" ]; then
                     printf "addDOHLocal('127.0.0.1:18443', %s, %s, { '/probe' }, { reusePort=true, minTLSVersion='tls1.2', idleTimeout=30, numberOfTicketsKeys=5, maxConcurrentTCPConnections=2000, sendCacheControlHeaders=true, trustForwardedForHeader=false })\n" \
+                        "$pcert_q" "$pkey_q"
+                    printf "addDOHLocal('127.0.0.1:18444', %s, %s, { '/probe' }, { reusePort=true, proxyProtocolOutsideTLS=true })\n" \
                         "$pcert_q" "$pkey_q"
                     printf "addTLSLocal('127.0.0.1:18853', %s, %s, { reusePort=true, minTLSVersion='tls1.2', maxInFlight=64, numberOfTicketsKeys=5, maxConcurrentTCPConnections=2000 })\n" \
                         "$pcert_q" "$pkey_q"
@@ -485,6 +495,19 @@ dnsdist_probe_capabilities() {
                    || printf '%s' "$probe_out" | grep -q 'Unknown key'; then
                     DNSDIST_HAS_TUNED_TCP="no"
                 fi
+
+                # 6) PROXY Protocol v2 ACL + outside-TLS DoH option (for SNI proxy multiplexer)
+                {
+                    printf "%s\n" "setProxyProtocolACL({'127.83.78.73/32'})"
+                    if [ "$have_listen_probe" = "yes" ]; then
+                        printf "addDOHLocal('127.0.0.1:18444', %s, %s, { '/probe' }, { reusePort=true, proxyProtocolOutsideTLS=true })\n" \
+                            "$pcert_q" "$pkey_q"
+                    fi
+                } > "$probe" 2>/dev/null
+                if ! probe_out=$("$DNSDIST_BIN" --check-config -C "$probe" 2>&1) \
+                   || printf '%s' "$probe_out" | grep -q 'Unknown key'; then
+                    DNSDIST_HAS_PROXY_PROTO="no"
+                fi
             fi
 
             rm -f "$probe" ${pcert:+"$pcert"} ${pkey:+"$pkey"} 2>/dev/null || true
@@ -494,13 +517,13 @@ dnsdist_probe_capabilities() {
             cache_dir=$(dirname "$cache_file")
             if [ -d "$cache_dir" ] && [ -w "$cache_dir" ]; then
                 cache_tmp="${cache_file}.tmp.$$"
-                if printf 'KEY=%s\nVERSION=%s\nVER_MAJOR=%s\nVER_MINOR=%s\nFEATURES=%s\nHAS_DOH=%s\nHAS_DOT=%s\nHAS_DOQ=%s\nHAS_CONSOLE=%s\nHAS_LAZY_HC=%s\nHAS_LAZY_BACKOFF=%s\nHAS_TUNED_CACHE=%s\nHAS_TUNED_SRV=%s\nHAS_TUNED_LISTEN=%s\nHAS_TUNED_TCP=%s\nHAS_GNUTLS=%s\n' \
+                if printf 'KEY=%s\nVERSION=%s\nVER_MAJOR=%s\nVER_MINOR=%s\nFEATURES=%s\nHAS_DOH=%s\nHAS_DOT=%s\nHAS_DOQ=%s\nHAS_CONSOLE=%s\nHAS_LAZY_HC=%s\nHAS_LAZY_BACKOFF=%s\nHAS_TUNED_CACHE=%s\nHAS_TUNED_SRV=%s\nHAS_TUNED_LISTEN=%s\nHAS_TUNED_TCP=%s\nHAS_GNUTLS=%s\nHAS_PROXY_PROTO=%s\nHAS_PROXY_OUTSIDE_TLS=%s\n' \
                     "$cache_key" "$DNSDIST_VERSION" "$DNSDIST_VER_MAJOR" "$DNSDIST_VER_MINOR" \
                     "$DNSDIST_FEATURES" "$DNSDIST_HAS_DOH" "$DNSDIST_HAS_DOT" "$DNSDIST_HAS_DOQ" \
                     "$DNSDIST_HAS_CONSOLE" "$DNSDIST_HAS_LAZY_HC" "$DNSDIST_HAS_LAZY_BACKOFF" \
                     "$DNSDIST_HAS_TUNED_CACHE" "$DNSDIST_HAS_TUNED_SRV" \
                     "$DNSDIST_HAS_TUNED_LISTEN" "$DNSDIST_HAS_TUNED_TCP" \
-                    "$DNSDIST_HAS_GNUTLS" \
+                    "$DNSDIST_HAS_GNUTLS" "$DNSDIST_HAS_PROXY_PROTO" "$DNSDIST_HAS_PROXY_PROTO" \
                     > "$cache_tmp" 2>/dev/null; then
                     chmod 0644 "$cache_tmp" 2>/dev/null || true
                     mv -f "$cache_tmp" "$cache_file" 2>/dev/null || rm -f "$cache_tmp" 2>/dev/null || true
@@ -1247,6 +1270,83 @@ dnsdist_lua_q() {
     return 0
 }
 
+# Parse and strictly validate blocked_devices from sni-config.json.
+# Prints one normalized IPv4/IPv6 CIDR per line (rejecting symlinks, /0,
+# control chars, and invalid entries); prints nothing if file is absent/empty.
+_dnsdist_sni_blocked_devices() {
+    local cfg_path="${1:-}"
+    [ -n "$cfg_path" ] && [ -f "$cfg_path" ] && [ ! -L "$cfg_path" ] || return 0
+    python3 - "$cfg_path" <<'PY' 2>/dev/null || true
+import ipaddress
+import json
+import os
+import sys
+
+path = sys.argv[1]
+if os.path.islink(path):
+    sys.exit(0)
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception:
+    sys.exit(0)
+if not isinstance(doc, dict):
+    sys.exit(0)
+raw_list = doc.get("blocked_devices")
+if not isinstance(raw_list, list):
+    sys.exit(0)
+
+seen = set()
+out = []
+for item in raw_list:
+    if not isinstance(item, str):
+        continue
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
+        continue
+    s = item.strip()
+    if not s:
+        continue
+    try:
+        if "/" in s:
+            host_s = s.split("/", 1)[0].strip("[]")
+            net = ipaddress.ip_network(s, strict=False)
+            if net.prefixlen == 0:
+                continue
+            if isinstance(net, ipaddress.IPv6Network):
+                host_ip = ipaddress.ip_address(host_s)
+                is_mapped = (
+                    net.network_address.ipv4_mapped is not None
+                    or (isinstance(host_ip, ipaddress.IPv6Address) and host_ip.ipv4_mapped is not None)
+                )
+                if is_mapped:
+                    if net.prefixlen <= 96:
+                        continue
+                    v4_plen = net.prefixlen - 96
+                    net = ipaddress.IPv4Network((net.network_address.ipv4_mapped, v4_plen), strict=False)
+                elif net.prefixlen > 64:
+                    net = ipaddress.IPv6Network((net.network_address, 64), strict=False)
+            norm = str(net)
+        else:
+            ip = ipaddress.ip_address(s.strip("[]"))
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if isinstance(ip, ipaddress.IPv4Address):
+                norm = "%s/32" % ip
+            else:
+                norm = str(ipaddress.IPv6Network((ip, 64), strict=False))
+    except ValueError:
+        continue
+    if norm not in seen:
+        seen.add(norm)
+        out.append(norm)
+        if len(out) >= 512:
+            break
+for cidr in out:
+    sys.stdout.write(cidr + "\n")
+PY
+    return 0
+}
+
 # dnsdist_render_config <outfile> [with_console: yes|no] [with_extras: yes|no]
 # Необязательные аргументы нужны лестнице в dnsdist_apply. Смысл лестницы:
 # резолвер не должен оставаться неустановленным из-за одной директивы,
@@ -1268,11 +1368,15 @@ dnsdist_render_config() {
     local filters_enabled="" filters_action="" filters_active="no" has_user_filter_on="no"
     local filters_var_dir="" subject_sel="" cert_sans="" srv_opts="" doh_opts="" dot_opts=""
     local qlog_enabled="" qlog_sock=""
+    local sni_proxy_enabled="" sni_internal_doh_port="" sni_spoof_ipv4="" sni_spoof_ipv6=""
+    local sni_domains_file="" sni_active="no" sni_doh_addr=""
+    local sni_admin_enabled="yes" sni_dot_enabled="yes" sni_conf_file="" sni_off_uids=""
+    local sni_blocked_raw="" bdev="" usni=""
     local parsed="" ln="" acl_lua="" a="" cert_q="" key_q="" path_q="" doh_urls_lua=""
     local utsv="" urow="" _r="" uid="" uslug="" upath="" uen="" ufmode="" seen_paths="" upath_q=""
     local cert_is_wildcard="no" ui=0 sni_host="" bkey=""
     local own="" rec="" id="" proto="" address="" sni="" path="" ws_addr="" ws_pass="" ckey=""
-    local -a recs=() bind_ips=() u_ids=() u_slugs=() u_paths=() u_enabled=() u_fmodes=() u_dot_sni=()
+    local -a recs=() bind_ips=() u_ids=() u_slugs=() u_paths=() u_enabled=() u_fmodes=() u_dot_sni=() u_sni_enabled=() sni_blocked_devs=()
 
     if [ -z "$out" ]; then
         log_error "$(t eng_render_no_out)"
@@ -1347,6 +1451,35 @@ dnsdist_render_config() {
     fi
     [ -n "$qlog_sock" ] || qlog_sock="/run/godns/qlog.sock"
 
+    sni_proxy_enabled=$(dnsdist_cfg sni_proxy_enabled "no")
+    case "$sni_proxy_enabled" in
+        yes|true|1|YES|TRUE) sni_proxy_enabled="yes" ;;
+        *)                   sni_proxy_enabled="no" ;;
+    esac
+    if [ "$sni_proxy_enabled" = "yes" ]; then
+        sni_internal_doh_port=$(dnsdist_cfg sni_internal_doh_port "10443")
+        sni_spoof_ipv4=$(dnsdist_cfg sni_spoof_ipv4 "")
+        sni_spoof_ipv6=$(dnsdist_cfg sni_spoof_ipv6 "")
+        sni_domains_file="${GODNS_SNI_DOMAINS:-/etc/godns/sni-domains.list}"
+        if [ "$doh_port" = "443" ] && [ -n "$sni_spoof_ipv4" ] \
+           && valid_port "$sni_internal_doh_port" && valid_ip4 "$sni_spoof_ipv4"; then
+            sni_active="yes"
+            sni_doh_addr="127.0.0.1:${sni_internal_doh_port}"
+            if [ -n "$sni_spoof_ipv6" ] && ! valid_ip6 "$sni_spoof_ipv6"; then
+                sni_spoof_ipv6=""
+            fi
+            sni_admin_enabled=$(dnsdist_cfg_bool sni_admin_enabled yes)
+            sni_dot_enabled=$(dnsdist_cfg_bool sni_dot_enabled yes)
+            sni_conf_file="${GODNS_SNI_CONFIG:-${GODNS_SNI_CONF:-${GODNS_ETC:-/etc/godns}/sni-config.json}}"
+            sni_blocked_raw=$(_dnsdist_sni_blocked_devices "$sni_conf_file") || sni_blocked_raw=""
+            if [ -n "$sni_blocked_raw" ]; then
+                while IFS= read -r bdev; do
+                    [ -n "$bdev" ] && sni_blocked_devs+=("$bdev")
+                done <<< "$sni_blocked_raw"
+            fi
+        fi
+    fi
+
     # ── валидация до единого байта записи ───────────────────────────────
     if ! valid_port "$doh_port"; then log_error "$(tf eng_bad_doh_port "$doh_port")"; return 1; fi
     if ! valid_port "$dot_port"; then log_error "$(tf eng_bad_dot_port "$dot_port")"; return 1; fi
@@ -1396,6 +1529,9 @@ dnsdist_render_config() {
     # Collect and validate per-user DoH paths and DoT SNI names before writing Lua.
     if declare -F users_list_tsv >/dev/null 2>&1; then
         utsv=$(users_list_tsv 2>/dev/null) || utsv=""
+    fi
+    if [ "$sni_active" = "yes" ] && declare -F users_sni_disabled_ids >/dev/null 2>&1; then
+        sni_off_uids=" $(users_sni_disabled_ids 2>/dev/null | tr '\n' ' ') "
     fi
     if [ -n "$utsv" ]; then
         if [ "$dot_enabled" = "yes" ] && [ "$cert_mode" != "ip" ] && [ -n "$domain" ]; then
@@ -1473,12 +1609,19 @@ dnsdist_render_config() {
 
             upath_q=$(dnsdist_lua_q "$upath")
             doh_urls_lua="${doh_urls_lua}, ${upath_q}"
+            usni="true"
+            if [ "$sni_active" = "yes" ]; then
+                case "$sni_off_uids" in
+                    *" ${uid} "*) usni="false" ;;
+                esac
+            fi
             u_ids+=("$uid")
             u_slugs+=("$uslug")
             u_paths+=("$upath")
             u_enabled+=("$uen")
             u_fmodes+=("$ufmode")
             u_dot_sni+=("$sni_host")
+            u_sni_enabled+=("$usni")
         done <<< "$utsv"
     fi
 
@@ -1587,7 +1730,32 @@ ACLC
         fi
         ui=$((ui + 1))
     done
-    printf "addAction(NotRule(TagRule('godns_user')), SetTagAction('godns_user', '_dot'), {name='godns-u-q-_dot'})\n\n"
+    if [ "$sni_active" = "yes" ]; then
+        printf "local godns_sni_internal = newNMG()\n"
+        printf "godns_sni_internal:addMask('127.83.78.74/32')\n"
+        printf "addAction(NetmaskGroupRule(godns_sni_internal), SetTagAction('godns_user', '_sni'), {name='godns-u-sni-internal'})\n"
+        printf "addAction(NetmaskGroupRule(godns_sni_internal), SetTagAction('godns_fmode', 'off'), {name='godns-f-sni-internal'})\n"
+    fi
+    printf "addAction(NotRule(TagRule('godns_user')), SetTagAction('godns_user', '_dot'), {name='godns-u-q-_dot'})\n"
+    if [ "$sni_active" = "yes" ]; then
+        if [ "$sni_admin_enabled" = "no" ]; then
+            printf "addAction(TagRule('godns_user', '_admin'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-_admin'})\n"
+        fi
+        if [ "$sni_dot_enabled" = "no" ]; then
+            printf "addAction(TagRule('godns_user', '_dot'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-_dot'})\n"
+        fi
+        ui=0
+        while [ "$ui" -lt "${#u_ids[@]}" ]; do
+            uid="${u_ids[$ui]}"
+            usni="${u_sni_enabled[$ui]}"
+            if [ "$usni" = "false" ]; then
+                printf "addAction(TagRule('godns_user', '%s'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-%s'})\n" \
+                    "$uid" "$uid"
+            fi
+            ui=$((ui + 1))
+        done
+    fi
+    printf '\n'
 
     # Pure C++ DNS filter lists & per-user block counters when active.
     if [ "$filters_active" = "yes" ]; then
@@ -1701,6 +1869,77 @@ FLTH
         esac
     fi
 
+    if [ "$sni_active" = "yes" ]; then
+        cat <<'SNIH'
+-- ───────────────────────────────────────────────────────────────────
+-- SNI Proxy DNS spoofing (Zero-MITM :443 multiplexer).
+-- Only domains listed in sni-domains.list are spoofed to this server's
+-- concrete IP; sni_proxy.py's own upstream DNS lookups from
+-- 127.83.78.74/32 bypass spoofing to prevent loops, and blocked
+-- domains stay blocked by filter rules above.
+-- ───────────────────────────────────────────────────────────────────
+pcall(function()
+SNIH
+        printf '  local sni_path = %s\n' "$(dnsdist_lua_q "$sni_domains_file")"
+        cat <<'SNIL'
+  local f, err = io.open(sni_path, 'r')
+  if not f then
+    if err and not tostring(err):find('No such file', 1, true) then
+      warnlog('goDNS SNI list load failed: ' .. tostring(err))
+    end
+    return
+  end
+  local godns_sni_smn = newSuffixMatchNode()
+  local godns_sni_set = newDNSNameSet()
+  local n_loaded = 0
+  for raw in f:lines() do
+    local line = raw:gsub('#.*$', ''):match('^%s*(.-)%s*$')
+    if line and line ~= '' then
+      if line:sub(1, 5) == 'full:' then
+        local name = line:sub(6):match('^%s*(.-)%s*$')
+        if name and name ~= '' then
+          local ok, dn = pcall(newDNSName, name)
+          if ok and dn then
+            godns_sni_set:add(dn)
+            n_loaded = n_loaded + 1
+          end
+        end
+      else
+        local ok, dn = pcall(newDNSName, line)
+        if ok and dn then
+          godns_sni_smn:add(dn)
+          n_loaded = n_loaded + 1
+        end
+      end
+    end
+  end
+  f:close()
+  if n_loaded == 0 then return end
+  local godns_sni_bypass = newNMG()
+  godns_sni_bypass:addMask('127.83.78.74/32')
+SNIL
+        if [ "${#sni_blocked_devs[@]}" -gt 0 ]; then
+            for bdev in "${sni_blocked_devs[@]}"; do
+                [ -n "$bdev" ] || continue
+                printf '  godns_sni_bypass:addMask(%s)\n' "$(dnsdist_lua_q "$bdev")"
+            done
+        fi
+        cat <<'SNIM'
+  local godns_sni_match = AndRule({NotRule(NetmaskGroupRule(godns_sni_bypass)), NotRule(TagRule('godns_sni_off', '1')), NotRule(TagRule('godns_blocked', '1')), OrRule({SuffixMatchNodeRule(godns_sni_smn, true), QNameSetRule(godns_sni_set)})})
+  addAction(godns_sni_match, SetTagAction('godns_frule', 'sni'), {name='godns-sni-tag'})
+SNIM
+        printf "  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.A)}), SpoofAction({%s}, {ttl=60}), {name='godns-sni-spoof-a'})\n" \
+            "$(dnsdist_lua_q "$sni_spoof_ipv4")"
+        if [ -n "$sni_spoof_ipv6" ]; then
+            printf "  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.AAAA)}), SpoofAction({%s}, {ttl=60}), {name='godns-sni-spoof-aaaa'})\n" \
+                "$(dnsdist_lua_q "$sni_spoof_ipv6")"
+        else
+            printf "  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.AAAA)}), RCodeAction(DNSRCode.NOERROR), {name='godns-sni-spoof-aaaa'})\n"
+        fi
+        printf "  addAction(AndRule({godns_sni_match, OrRule({QTypeRule(65), QTypeRule(64)})}), RCodeAction(DNSRCode.NOERROR), {name='godns-sni-nodata-svcb'})\n"
+        printf 'end)\n\n'
+    fi
+
     if [ "$want_extras" = "yes" ] && [ "$qlog_enabled" = "yes" ]; then
         cat <<'QLOGH'
 -- ───────────────────────────────────────────────────────────────────
@@ -1715,7 +1954,7 @@ pcall(function()
   if not ok_ffi or ffi.os ~= 'Linux' then return end
 QLOGH
         printf '  local sock_path = %s\n' "$(dnsdist_lua_q "$qlog_sock")"
-        cat <<'QLOGB'
+        cat <<'QLOGB1'
   if #sock_path == 0 or #sock_path > 107 then return end
   pcall(ffi.cdef, 'typedef struct { long tv_sec; long tv_nsec; } qlog_timespec_t;')
   pcall(ffi.cdef, 'typedef struct { unsigned short sun_family; char sun_path[108]; } qlog_sockaddr_un_t;')
@@ -1750,6 +1989,11 @@ QLOGH
     return function(dr)
       pcall(function()
         local uid = sanitize(dr:getTag('godns_user') or '', 32)
+QLOGB1
+        if [ "$sni_active" = "yes" ]; then
+            printf "        if uid == '_sni' then return DNSResponseAction.None end\n"
+        fi
+        cat <<'QLOGB2'
         local cip = ''
         if dr.remoteaddr then cip = sanitize(dr.remoteaddr:toString(), 48) end
         local ok_p, proto = pcall(function() return tostring(dr:getProtocol()) end)
@@ -1800,7 +2044,7 @@ QLOGH
   addSelfAnsweredResponseAction(AllRule(), LuaResponseAction(godns_qlog_make_cb('self')), {name='godns-qlog-self'})
 end)
 
-QLOGB
+QLOGB2
     fi
 
     cat <<'UPH'
@@ -1911,11 +2155,21 @@ LSTH
         doh_opts="provider='gnutls', ${doh_opts}"
         dot_opts="provider='gnutls', ${dot_opts}"
     fi
-    for bip in "${bind_ips[@]}"; do
+    if [ "$sni_active" = "yes" ]; then
+        if [ "${DNSDIST_HAS_PROXY_PROTO:-yes}" = "yes" ]; then
+            printf "setProxyProtocolACL({'127.83.78.73/32'})\n"
+            doh_opts="${doh_opts}, proxyProtocolOutsideTLS=true"
+        fi
         printf "addDOHLocal(%s, %s, %s, { %s }, { %s })\n" \
-            "$(dnsdist_lua_q "$(dnsdist_addr "$bip" "$doh_port")")" \
+            "$(dnsdist_lua_q "$sni_doh_addr")" \
             "$cert_q" "$key_q" "$doh_urls_lua" "$doh_opts"
-    done
+    else
+        for bip in "${bind_ips[@]}"; do
+            printf "addDOHLocal(%s, %s, %s, { %s }, { %s })\n" \
+                "$(dnsdist_lua_q "$(dnsdist_addr "$bip" "$doh_port")")" \
+                "$cert_q" "$key_q" "$doh_urls_lua" "$doh_opts"
+        done
+    fi
     if [ "$dot_enabled" = "yes" ]; then
         for bip in "${bind_ips[@]}"; do
             printf "addTLSLocal(%s, %s, %s, { %s })\n" \
@@ -2403,6 +2657,44 @@ _dnsdist_rollback_conf() {
     return 0
 }
 
+# Ensure _dnsdist can traverse the parent directory and read sni-domains.list
+# even when $GODNS_ETC is 0700 (fresh install or after backup_restore).
+_dnsdist_ensure_sni_domains_perms() {
+    local domains_file="${1:-${GODNS_SNI_DOMAINS:-${GODNS_ETC:-/etc/godns}/sni-domains.list}}"
+    local svc_group="${2:-}" parent_dir=""
+    [ -n "$domains_file" ] || return 0
+    if [ -L "$domains_file" ]; then
+        log_warning "SNI domains list is a symlink, refusing permission change: ${domains_file}"
+        return 1
+    fi
+    parent_dir=$(dirname "$domains_file")
+    if [ -n "$parent_dir" ] && [ -d "$parent_dir" ] && [ ! -L "$parent_dir" ]; then
+        # Execute-only traversal bit (0700 -> 0711, 0750 -> 0751): zero
+        # directory-listing read bit for non-root while allowing _dnsdist to
+        # open the known sni-domains.list path inside $GODNS_ETC.
+        chmod a+x "$parent_dir" 2>/dev/null || true
+    fi
+    if [ -f "$domains_file" ]; then
+        if [ -z "$svc_group" ]; then
+            svc_group="${DNSDIST_GROUP:-}"
+            if [ -z "$svc_group" ] && command -v systemctl >/dev/null 2>&1; then
+                svc_group=$(systemctl show -p Group --value "$DNSDIST_UNIT" 2>/dev/null) || svc_group=""
+            fi
+            if [ -z "$svc_group" ] && declare -F dnsdist_service_user >/dev/null 2>&1; then
+                svc_group=$(dnsdist_service_user) || svc_group=""
+            fi
+            [ -n "$svc_group" ] || svc_group="_dnsdist"
+        fi
+        if command -v getent >/dev/null 2>&1 && getent group "$svc_group" >/dev/null 2>&1; then
+            chown "root:${svc_group}" "$domains_file" 2>/dev/null || true
+            chmod 0640 "$domains_file" 2>/dev/null || true
+        else
+            chmod 0644 "$domains_file" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
 # ДО --check-config: dnsdist в режиме проверки реально открывает cert/key,
 # создавая TLS-фронтенды, и на отсутствующем файле честно падает.
 dnsdist_apply() {
@@ -2454,6 +2746,11 @@ dnsdist_apply() {
                 filters_compile || true
             fi
         fi
+    fi
+
+    # Ensure _dnsdist can traverse $GODNS_ETC and read sni-domains.list when SNI proxy is enabled.
+    if [ "$(dnsdist_cfg_bool sni_proxy_enabled no)" = "yes" ]; then
+        _dnsdist_ensure_sni_domains_perms "${GODNS_SNI_DOMAINS:-${GODNS_ETC:-/etc/godns}/sni-domains.list}" || true
     fi
 
     # До рендера: рендер читает plain_listen из config.json, и решение о
@@ -2559,7 +2856,13 @@ dnsdist_apply() {
     ourpid=$(systemctl show -p MainPID --value "$DNSDIST_UNIT" 2>/dev/null) || ourpid=""
     doh_port_val="$(dnsdist_cfg doh_port 8443)"
     dot_port_val="$(dnsdist_cfg dot_port 8853)"
-    active_ports=("$doh_port_val")
+    if [ "$(dnsdist_cfg_bool sni_proxy_enabled no)" = "yes" ] \
+       && [ "$doh_port_val" = "443" ] \
+       && [ -n "$(dnsdist_cfg sni_spoof_ipv4 "")" ]; then
+        active_ports=()
+    else
+        active_ports=("$doh_port_val")
+    fi
     if [ "$(dnsdist_cfg dot_enabled no)" = "yes" ]; then
         active_ports+=("$dot_port_val")
     fi
@@ -2581,19 +2884,21 @@ dnsdist_apply() {
         check_ips=("")
     fi
 
-    for p in "${active_ports[@]}"; do
-        for check_ip in "${check_ips[@]}"; do
-            port_in_use_on_ip "$p" "$check_ip" || continue
-            owner=$(port_owner_on_ip "$p" "$check_ip") || owner=""
-            if dnsdist_port_is_ours "$owner" "$ourpid"; then continue; fi
-            if [ -n "$check_ip" ] && [ "$check_ip" != "0.0.0.0" ]; then
-                port_lbl=$(dnsdist_addr "$check_ip" "$p")
-            else
-                port_lbl="$p"
-            fi
-            log_warning "$(tf eng_port_busy "$port_lbl" "${owner:-?}")"
+    if [ "${#active_ports[@]}" -gt 0 ]; then
+        for p in "${active_ports[@]}"; do
+            for check_ip in "${check_ips[@]}"; do
+                port_in_use_on_ip "$p" "$check_ip" || continue
+                owner=$(port_owner_on_ip "$p" "$check_ip") || owner=""
+                if dnsdist_port_is_ours "$owner" "$ourpid"; then continue; fi
+                if [ -n "$check_ip" ] && [ "$check_ip" != "0.0.0.0" ]; then
+                    port_lbl=$(dnsdist_addr "$check_ip" "$p")
+                else
+                    port_lbl="$p"
+                fi
+                log_warning "$(tf eng_port_busy "$port_lbl" "${owner:-?}")"
+            done
         done
-    done
+    fi
 
     systemctl enable "$DNSDIST_UNIT" >/dev/null 2>&1 || true
     if ! systemctl restart "$DNSDIST_UNIT" >/dev/null 2>&1; then

@@ -64,6 +64,9 @@ fi
 if [ -r "${LIB}/ipcert.sh" ]; then
     . "${LIB}/ipcert.sh"
 fi
+if [ -r "${LIB}/sni.sh" ]; then
+    . "${LIB}/sni.sh"
+fi
 . "${LIB}/providers.sh"
 . "${LIB}/bench.sh"
 . "${LIB}/engine.sh"
@@ -138,6 +141,7 @@ case "$ACTION" in
     upstream_report)  engine_upstream_report || rc=$? ;;
     reload_certs)     engine_reload_certs || rc=$? ;;
     service_restart)  webui_service_restart || rc=$? ;;
+    apply)            webui_apply || rc=$? ;;
     cert_rehook)      webui_cert_rehook || rc=$? ;;
     cert_select)      webui_cert_select "${1:-}" || rc=$? ;;
     cert_issue)       webui_cert_issue "${1:-}" || rc=$? ;;
@@ -164,6 +168,7 @@ case "$ACTION" in
     user_add)         webui_user_add "${1:-}" "${2:-global}" "${3:-}" || rc=$? ;;
     user_update)      webui_user_update "${1:-}" "${2:-}" "${3:-global}" "${4:-}" || rc=$? ;;
     user_toggle)      webui_user_toggle "${1:-}" "${2:-}" || rc=$? ;;
+    users_set_sni)    users_ensure_init && users_set_sni "${1:-}" "${2:-}" || rc=$? ;;
     user_rotate)      webui_user_rotate "${1:-}" || rc=$? ;;
     user_remove)      webui_user_remove "${1:-}" || rc=$? ;;
     user_profile)     webui_user_profile_write "${1:-}" "${2:-_admin}" || rc=$? ;;
@@ -190,6 +195,40 @@ case "$ACTION" in
     snip_os)          selftest_snip_os || rc=$? ;;
     snip_browsers)    selftest_snip_browsers || rc=$? ;;
     phone_profile)    st_apple_profile_write || rc=$? ;;
+    # ── SNI proxy lifecycle (soft opt-in, returns JSON) ─────────────────
+    sni-apply|sni_apply)
+        if declare -F sni_apply >/dev/null 2>&1; then
+            _sni_out=""
+            if _sni_out=$(sni_apply 2>&1); then
+                _sni_st="disabled"
+                if declare -F sni_status >/dev/null 2>&1; then
+                    _sni_st=$(sni_status 2>/dev/null) || _sni_st="disabled"
+                fi
+                python3 -c 'import json,sys; print(json.dumps({"ok":True,"status":sys.argv[1],"output":sys.argv[2]},ensure_ascii=False))' "$_sni_st" "$_sni_out"
+            else
+                rc=$?
+                python3 -c 'import json,sys; print(json.dumps({"ok":False,"error":sys.argv[1] or "sni_apply failed","output":sys.argv[1]},ensure_ascii=False))' "$_sni_out"
+            fi
+        else
+            printf '{"ok":false,"error":"sni_module_missing"}\n'
+            rc=1
+        fi
+        ;;
+    sni-status|sni_status)
+        if declare -F sni_status >/dev/null 2>&1; then
+            _sni_st=$(sni_status 2>/dev/null) || _sni_st="disabled"
+            _sni_el="true"; _sni_er=""
+            if declare -F sni_check_eligible >/dev/null 2>&1; then
+                if ! _sni_er=$(sni_check_eligible 2>/dev/null); then
+                    _sni_el="false"
+                fi
+            fi
+            python3 -c 'import json,sys; print(json.dumps({"ok":True,"status":sys.argv[1],"eligible":sys.argv[2]=="true","ineligible_reason":sys.argv[3]},ensure_ascii=False))' "$_sni_st" "$_sni_el" "$_sni_er"
+        else
+            printf '{"ok":false,"status":"disabled","error":"sni_module_missing"}\n'
+            rc=1
+        fi
+        ;;
     backup_create)    godns_backup_create "${1:-}" || rc=$? ;;
     backup_prune)     godns_backup_prune || rc=$? ;;
     backup_schedule_set) godns_backup_schedule_set "${1:-off}" || rc=$? ;;

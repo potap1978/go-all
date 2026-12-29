@@ -64,6 +64,10 @@ source "${GODNS_BOT_LIB}/qr.sh"
 source "${GODNS_BOT_LIB}/selftest.sh"
 # shellcheck source=lib/webui.sh
 source "${GODNS_BOT_LIB}/webui.sh"
+if [ -r "${GODNS_BOT_LIB}/sni.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${GODNS_BOT_LIB}/sni.sh"
+fi
 # shellcheck source=/dev/null
 source "${GODNS_BOT_LIB}/backup.sh"
 # update.sh — ради godns_config_migrate: восстановление копии
@@ -1147,6 +1151,12 @@ bot_act_uninstall() {
     # Получался вечно падающий юнит, и порт панели оставался открытым в
     # межсетевом экране. Оператор при этом видел «удалено».
     webui_remove || true
+    if declare -F sni_remove >/dev/null 2>&1; then
+        sni_remove || true
+    else
+        systemctl disable --now godns-sni >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/godns-sni.service 2>/dev/null || true
+    fi
 
     # ГРАБЛИ, ломавшие снятие целиком: здесь стоял `godns_bot_remove`, а он
     # делает `systemctl disable --now godns-botd`. Но actions.sh исполняется

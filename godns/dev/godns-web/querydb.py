@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections
 import grp
+import importlib.util
 import ipaddress
 import json
 import os
@@ -23,10 +24,11 @@ import queue
 import socket
 import sqlite3
 import stat
+import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 # ── Outcome enum (integer stored in SQLite queries.outcome) ──────────────
 OUTCOME_UPSTREAM = 0
@@ -36,6 +38,7 @@ OUTCOME_BLOCKED_CUSTOM = 3
 OUTCOME_ALLOWED_RULE = 4
 OUTCOME_PAUSED = 5
 OUTCOME_ERROR = 6
+OUTCOME_SNI_PROXY = 7
 
 OUTCOME_NAMES: dict[int, str] = {
     OUTCOME_UPSTREAM: "upstream",
@@ -45,6 +48,7 @@ OUTCOME_NAMES: dict[int, str] = {
     OUTCOME_ALLOWED_RULE: "allowed_rule",
     OUTCOME_PAUSED: "paused",
     OUTCOME_ERROR: "error",
+    OUTCOME_SNI_PROXY: "sni_proxy",
 }
 
 OUTCOME_FILTER_ALIASES: dict[str, tuple[int, ...]] = {
@@ -66,6 +70,9 @@ OUTCOME_FILTER_ALIASES: dict[str, tuple[int, ...]] = {
     "6": (OUTCOME_ERROR,),
     "error": (OUTCOME_ERROR,),
     "errors": (OUTCOME_ERROR,),
+    "7": (OUTCOME_SNI_PROXY,),
+    "sni": (OUTCOME_SNI_PROXY,),
+    "sni_proxy": (OUTCOME_SNI_PROXY,),
 }
 
 QTYPE_MAP: dict[int, str] = {
@@ -305,6 +312,9 @@ def parse_datagram(raw: bytes | str) -> dict[str, Any] | None:
             source = "cache"
         else:
             source = frule or "allow"
+    elif frule_lc == "sni" and rcode_num not in (1, 2, 4, 5):
+        outcome = OUTCOME_SNI_PROXY
+        source = "sni_proxy"
     elif kind == "cache":
         outcome = OUTCOME_CACHE
         source = "cache"
@@ -529,6 +539,842 @@ def default_max_mb_for_path(db_path: Path) -> int:
     return 1024 if fs_free >= 10 * 1024 * 1024 * 1024 else 256
 
 
+SNI_AUTH_MAX_PREFIXES = 8192
+SNI_AUTH_REFRESH_DEBOUNCE_S = 60.0
+SNI_AUTH_DEFAULT_TTL_S = 86400.0
+
+# ── Overview Analytics (v1.3.4): Window Geometry & Root-Domain Categorizer ──
+ANALYTICS_WINDOWS: dict[str, tuple[int, int, int]] = {
+    # key: (window_s, num_buckets, step_s)
+    "1h": (3600, 60, 60),
+    "24h": (86400, 48, 1800),
+    "7d": (604800, 56, 10800),
+    "30d": (2592000, 60, 43200),
+}
+
+ANALYTICS_CATEGORIES: tuple[str, ...] = (
+    "ai",
+    "messaging",
+    "media",
+    "cloud_os",
+    "dev",
+    "ads",
+    "other",
+)
+
+_AI_PRESETS: frozenset[str] = frozenset({"gemini", "openai", "claude", "dev_ai"})
+_SNI_PRESET_DEFAULT_ORDER: tuple[str, ...] = (
+    "gemini",
+    "openai",
+    "claude",
+    "dev_ai",
+    "media_work",
+)
+
+_AD_SUBDOMAIN_LABELS: frozenset[str] = frozenset({
+    "ad",
+    "ads",
+    "adserver",
+    "adservice",
+    "analytics",
+    "telemetry",
+    "metrics",
+    "tracking",
+    "tracker",
+    "pixel",
+    "beacon",
+    "doubleclick",
+})
+
+# Most-specific suffix wins during O(labels) walk from full hostname down to eTLD+1.
+_DOMAIN_CATEGORY_BASE: dict[str, str] = {
+    # ── AI & LLMs ────────────────────────────────────────────────────────
+    "openai.com": "ai",
+    "chatgpt.com": "ai",
+    "sora.com": "ai",
+    "oaistatic.com": "ai",
+    "oaiusercontent.com": "ai",
+    "chatgpt.livekit.cloud": "ai",
+    "ai.com": "ai",
+    "chat.com": "ai",
+    "gemini.google.com": "ai",
+    "gemini.google": "ai",
+    "geminiweb-pa.clients6.google.com": "ai",
+    "aistudio.google.com": "ai",
+    "ai.google.dev": "ai",
+    "makersuite.google.com": "ai",
+    "generativelanguage.googleapis.com": "ai",
+    "alkalimakersuite-pa.clients6.google.com": "ai",
+    "webchannel-alkalimakersuite-pa.clients6.google.com": "ai",
+    "notebooklm.google.com": "ai",
+    "notebooklm.google": "ai",
+    "labs.google": "ai",
+    "jules.google.com": "ai",
+    "jules.google": "ai",
+    "antigravity.google": "ai",
+    "antigravity-unleash.goog": "ai",
+    "cloudcode-pa.googleapis.com": "ai",
+    "daily-cloudcode-pa.googleapis.com": "ai",
+    "aisandbox-pa.googleapis.com": "ai",
+    "idx.google.com": "ai",
+    "studio.firebase.google.com": "ai",
+    "anthropic.com": "ai",
+    "claude.ai": "ai",
+    "claude.com": "ai",
+    "clau.de": "ai",
+    "claudeusercontent.com": "ai",
+    "cursor.com": "ai",
+    "cursor.sh": "ai",
+    "cursorapi.com": "ai",
+    "windsurf.com": "ai",
+    "codeium.com": "ai",
+    "perplexity.ai": "ai",
+    "pplx.ai": "ai",
+    "openrouter.ai": "ai",
+    "githubcopilot.com": "ai",
+    "copilot-proxy.githubusercontent.com": "ai",
+    "copilot.microsoft.com": "ai",
+    "copilot.cloud.microsoft": "ai",
+    "x.ai": "ai",
+    "grok.com": "ai",
+    "midjourney.com": "ai",
+    "elevenlabs.io": "ai",
+    "v0.dev": "ai",
+    "lovable.dev": "ai",
+    "replit.com": "ai",
+    "huggingface.co": "ai",
+    "hf.co": "ai",
+    "deepseek.com": "ai",
+    "mistral.ai": "ai",
+    "cohere.com": "ai",
+    "cohere.ai": "ai",
+    "poe.com": "ai",
+    "character.ai": "ai",
+    "civitai.com": "ai",
+    "runwayml.com": "ai",
+    "suno.com": "ai",
+    "suno.ai": "ai",
+    "udio.com": "ai",
+    "replicate.com": "ai",
+    "together.ai": "ai",
+    "groq.com": "ai",
+    "fireworks.ai": "ai",
+    "cerebras.ai": "ai",
+    "deepl.com": "ai",
+    # ── Messaging & Social ───────────────────────────────────────────────
+    "telegram.org": "messaging",
+    "t.me": "messaging",
+    "telegram.me": "messaging",
+    "telesco.pe": "messaging",
+    "tdesktop.com": "messaging",
+    "telegra.ph": "messaging",
+    "cdn-telegram.org": "messaging",
+    "fragment.com": "messaging",
+    "whatsapp.com": "messaging",
+    "whatsapp.net": "messaging",
+    "wa.me": "messaging",
+    "discord.com": "messaging",
+    "discord.gg": "messaging",
+    "discordapp.com": "messaging",
+    "discordapp.net": "messaging",
+    "discord.media": "messaging",
+    "discordstatus.com": "messaging",
+    "signal.org": "messaging",
+    "whispersystems.org": "messaging",
+    "vk.com": "messaging",
+    "vk.ru": "messaging",
+    "vk.me": "messaging",
+    "userapi.com": "messaging",
+    "vkuservideo.net": "messaging",
+    "vkuseraudio.net": "messaging",
+    "vk-cdn.net": "messaging",
+    "mycdn.me": "messaging",
+    "ok.ru": "messaging",
+    "instagram.com": "messaging",
+    "cdninstagram.com": "messaging",
+    "ig.me": "messaging",
+    "x.com": "messaging",
+    "twitter.com": "messaging",
+    "twimg.com": "messaging",
+    "t.co": "messaging",
+    "tweetdeck.com": "messaging",
+    "reddit.com": "messaging",
+    "redd.it": "messaging",
+    "redditmedia.com": "messaging",
+    "redditstatic.com": "messaging",
+    "redditinc.com": "messaging",
+    "facebook.com": "messaging",
+    "fb.com": "messaging",
+    "fbcdn.net": "messaging",
+    "messenger.com": "messaging",
+    "threads.net": "messaging",
+    "threads.com": "messaging",
+    "meta.com": "messaging",
+    "linkedin.com": "messaging",
+    "licdn.com": "messaging",
+    "slack.com": "messaging",
+    "slack-edge.com": "messaging",
+    "slack-msgs.com": "messaging",
+    "slack-imgs.com": "messaging",
+    "zoom.us": "messaging",
+    "zoom.com": "messaging",
+    "zoomgov.com": "messaging",
+    "viber.com": "messaging",
+    "snapchat.com": "messaging",
+    "sc-cdn.net": "messaging",
+    "pinterest.com": "messaging",
+    "pinimg.com": "messaging",
+    "teams.microsoft.com": "messaging",
+    "teams.live.com": "messaging",
+    "skype.com": "messaging",
+    "matrix.org": "messaging",
+    "element.io": "messaging",
+    "bsky.app": "messaging",
+    "bsky.social": "messaging",
+    # ── Media, Streaming & Gaming ────────────────────────────────────────
+    "youtube.com": "media",
+    "youtu.be": "media",
+    "ytimg.com": "media",
+    "googlevideo.com": "media",
+    "youtube-nocookie.com": "media",
+    "yt3.ggpht.com": "media",
+    "ggpht.com": "media",
+    "netflix.com": "media",
+    "nflxvideo.net": "media",
+    "nflximg.net": "media",
+    "nflxext.com": "media",
+    "nflxso.net": "media",
+    "spotify.com": "media",
+    "scdn.co": "media",
+    "spotifycdn.com": "media",
+    "spoti.fi": "media",
+    "twitch.tv": "media",
+    "ttvnw.net": "media",
+    "jtvnw.net": "media",
+    "ext-twitch.tv": "media",
+    "tiktok.com": "media",
+    "tiktokcdn.com": "media",
+    "tiktokv.com": "media",
+    "musical.ly": "media",
+    "byteoversea.com": "media",
+    "ibytedtos.com": "media",
+    "music.apple.com": "media",
+    "tv.apple.com": "media",
+    "podcasts.apple.com": "media",
+    "mzstatic.com": "media",
+    "itunes.apple.com": "media",
+    "kinopoisk.ru": "media",
+    "ivi.ru": "media",
+    "okko.tv": "media",
+    "wink.ru": "media",
+    "rutube.ru": "media",
+    "kion.ru": "media",
+    "start.ru": "media",
+    "music.yandex.ru": "media",
+    "music.yandex.net": "media",
+    "soundcloud.com": "media",
+    "sndcdn.com": "media",
+    "tidal.com": "media",
+    "vimeo.com": "media",
+    "vimeocdn.com": "media",
+    "disneyplus.com": "media",
+    "bamgrid.com": "media",
+    "hbomax.com": "media",
+    "max.com": "media",
+    "primevideo.com": "media",
+    "crunchyroll.com": "media",
+    "deezer.com": "media",
+    "bandcamp.com": "media",
+    "plex.tv": "media",
+    "plex.direct": "media",
+    "steampowered.com": "media",
+    "steamcommunity.com": "media",
+    "steamstatic.com": "media",
+    "steamcontent.com": "media",
+    "steamserver.net": "media",
+    "valvesoftware.com": "media",
+    "supercell.com": "media",
+    "supercellid.com": "media",
+    "clashroyaleapp.com": "media",
+    "brawlstarsgame.com": "media",
+    "clashofclans.com": "media",
+    "epicgames.com": "media",
+    "unrealengine.com": "media",
+    "riotgames.com": "media",
+    "leagueoflegends.com": "media",
+    "playstation.com": "media",
+    "playstation.net": "media",
+    "xbox.com": "media",
+    "xboxlive.com": "media",
+    "nintendo.com": "media",
+    "nintendo.net": "media",
+    "battle.net": "media",
+    "blizzard.com": "media",
+    "ea.com": "media",
+    "ubisoft.com": "media",
+    "roblox.com": "media",
+    "rbxcdn.com": "media",
+    "minecraft.net": "media",
+    "mojang.com": "media",
+    # ── Dev, Code & Productivity ─────────────────────────────────────────
+    "github.com": "dev",
+    "githubusercontent.com": "dev",
+    "githubassets.com": "dev",
+    "github.io": "dev",
+    "ghcr.io": "dev",
+    "gitlab.com": "dev",
+    "gitlab.io": "dev",
+    "bitbucket.org": "dev",
+    "codeberg.org": "dev",
+    "npmjs.org": "dev",
+    "npmjs.com": "dev",
+    "yarnpkg.com": "dev",
+    "pypi.org": "dev",
+    "pythonhosted.org": "dev",
+    "python.org": "dev",
+    "docker.com": "dev",
+    "docker.io": "dev",
+    "gcr.io": "dev",
+    "quay.io": "dev",
+    "brew.sh": "dev",
+    "homebrew.bintray.com": "dev",
+    "crates.io": "dev",
+    "rust-lang.org": "dev",
+    "golang.org": "dev",
+    "go.dev": "dev",
+    "pkg.go.dev": "dev",
+    "rubygems.org": "dev",
+    "packagist.org": "dev",
+    "nuget.org": "dev",
+    "maven.org": "dev",
+    "debian.org": "dev",
+    "ubuntu.com": "dev",
+    "canonical.com": "dev",
+    "archlinux.org": "dev",
+    "fedoraproject.org": "dev",
+    "alpinelinux.org": "dev",
+    "nixos.org": "dev",
+    "freebsd.org": "dev",
+    "stackoverflow.com": "dev",
+    "stackexchange.com": "dev",
+    "sstatic.net": "dev",
+    "superuser.com": "dev",
+    "serverfault.com": "dev",
+    "jetbrains.com": "dev",
+    "jetbrains.net": "dev",
+    "visualstudio.com": "dev",
+    "vscode-cdn.net": "dev",
+    "vercel.com": "dev",
+    "vercel.app": "dev",
+    "netlify.com": "dev",
+    "netlify.app": "dev",
+    "render.com": "dev",
+    "fly.io": "dev",
+    "railway.app": "dev",
+    "supabase.co": "dev",
+    "supabase.com": "dev",
+    "heroku.com": "dev",
+    "digitalocean.com": "dev",
+    "hetzner.com": "dev",
+    "hetzner.cloud": "dev",
+    "linode.com": "dev",
+    "vultr.com": "dev",
+    "notion.so": "dev",
+    "notion.site": "dev",
+    "notion.com": "dev",
+    "figma.com": "dev",
+    "linear.app": "dev",
+    "atlassian.com": "dev",
+    "atlassian.net": "dev",
+    "jira.com": "dev",
+    "trello.com": "dev",
+    "confluence.com": "dev",
+    "canva.com": "dev",
+    "miro.com": "dev",
+    "postman.com": "dev",
+    "sentry.io": "dev",
+    "datadoghq.com": "dev",
+    "grafana.com": "dev",
+    "hashicorp.com": "dev",
+    "terraform.io": "dev",
+    "mozilla.org": "dev",
+    "mdn.mozilla.net": "dev",
+    "w3.org": "dev",
+    "ietf.org": "dev",
+    "kernel.org": "dev",
+    "gnu.org": "dev",
+    "apache.org": "dev",
+    "nginx.org": "dev",
+    "letsencrypt.org": "dev",
+    "tailscale.com": "dev",
+    "tailscale.io": "dev",
+    "wireguard.com": "dev",
+    # ── Cloud, OS & Core Infrastructure ──────────────────────────────────
+    "apple.com": "cloud_os",
+    "icloud.com": "cloud_os",
+    "icloud-content.com": "cloud_os",
+    "cdn-apple.com": "cloud_os",
+    "apple-dns.net": "cloud_os",
+    "apple-cloudkit.com": "cloud_os",
+    "me.com": "cloud_os",
+    "aaplimg.com": "cloud_os",
+    "google.com": "cloud_os",
+    "google.ru": "cloud_os",
+    "googleapis.com": "cloud_os",
+    "gstatic.com": "cloud_os",
+    "googleusercontent.com": "cloud_os",
+    "gvt1.com": "cloud_os",
+    "gvt2.com": "cloud_os",
+    "gvt3.com": "cloud_os",
+    "1e100.net": "cloud_os",
+    "android.com": "cloud_os",
+    "chrome.com": "cloud_os",
+    "chromium.org": "cloud_os",
+    "firebaseio.com": "cloud_os",
+    "firebaseapp.com": "cloud_os",
+    "appspot.com": "cloud_os",
+    "gmail.com": "cloud_os",
+    "withgoogle.com": "cloud_os",
+    "pki.goog": "cloud_os",
+    "recaptcha.net": "cloud_os",
+    "microsoft.com": "cloud_os",
+    "microsoftonline.com": "cloud_os",
+    "msftncsi.com": "cloud_os",
+    "msftconnecttest.com": "cloud_os",
+    "windows.com": "cloud_os",
+    "windows.net": "cloud_os",
+    "windowsupdate.com": "cloud_os",
+    "azure.com": "cloud_os",
+    "azureedge.net": "cloud_os",
+    "azurewebsites.net": "cloud_os",
+    "office.com": "cloud_os",
+    "office365.com": "cloud_os",
+    "office.net": "cloud_os",
+    "live.com": "cloud_os",
+    "outlook.com": "cloud_os",
+    "onedrive.com": "cloud_os",
+    "sharepoint.com": "cloud_os",
+    "bing.com": "cloud_os",
+    "msn.com": "cloud_os",
+    "msecnd.net": "cloud_os",
+    "msedge.net": "cloud_os",
+    "aka.ms": "cloud_os",
+    "sfx.ms": "cloud_os",
+    "digicert.com": "cloud_os",
+    "sectigo.com": "cloud_os",
+    "globalsign.com": "cloud_os",
+    "lencr.org": "cloud_os",
+    "amazonaws.com": "cloud_os",
+    "awsstatic.com": "cloud_os",
+    "cloudfront.net": "cloud_os",
+    "amazon.com": "cloud_os",
+    "cloudflare.com": "cloud_os",
+    "cloudflare.net": "cloud_os",
+    "cloudflareclient.com": "cloud_os",
+    "cloudflare-dns.com": "cloud_os",
+    "workers.dev": "cloud_os",
+    "pages.dev": "cloud_os",
+    "r2.dev": "cloud_os",
+    "akamai.net": "cloud_os",
+    "akamaized.net": "cloud_os",
+    "akamaihd.net": "cloud_os",
+    "akamaiedge.net": "cloud_os",
+    "edgesuite.net": "cloud_os",
+    "edgekey.net": "cloud_os",
+    "fastly.net": "cloud_os",
+    "fastlylb.net": "cloud_os",
+    "jsdelivr.net": "cloud_os",
+    "unpkg.com": "cloud_os",
+    "bunnycdn.com": "cloud_os",
+    "b-cdn.net": "cloud_os",
+    "oraclecloud.com": "cloud_os",
+    "ovh.net": "cloud_os",
+    "gcore.com": "cloud_os",
+    "gcdn.co": "cloud_os",
+    "yandex.ru": "cloud_os",
+    "yandex.net": "cloud_os",
+    "yandex.com": "cloud_os",
+    "ya.ru": "cloud_os",
+    "yastatic.net": "cloud_os",
+    "yandexcloud.net": "cloud_os",
+    "mail.ru": "cloud_os",
+    "imgsmail.ru": "cloud_os",
+    "mradx.net": "cloud_os",
+    # ── Ads, Trackers & Telemetry ────────────────────────────────────────
+    "doubleclick.net": "ads",
+    "googlesyndication.com": "ads",
+    "googleadservices.com": "ads",
+    "google-analytics.com": "ads",
+    "googletagmanager.com": "ads",
+    "googletagservices.com": "ads",
+    "adservice.google.com": "ads",
+    "analytics.google.com": "ads",
+    "ads.google.com": "ads",
+    "admob.com": "ads",
+    "app-measurement.com": "ads",
+    "crashlytics.com": "ads",
+    "firebaselogging.googleapis.com": "ads",
+    "fundingchoicesmessages.google.com": "ads",
+    "adnxs.com": "ads",
+    "adsrvr.org": "ads",
+    "adsystem.com": "ads",
+    "amazon-adsystem.com": "ads",
+    "criteo.com": "ads",
+    "criteo.net": "ads",
+    "outbrain.com": "ads",
+    "taboola.com": "ads",
+    "pubmatic.com": "ads",
+    "rubiconproject.com": "ads",
+    "openx.net": "ads",
+    "casalemedia.com": "ads",
+    "smartadserver.com": "ads",
+    "scorecardresearch.com": "ads",
+    "quantserve.com": "ads",
+    "hotjar.com": "ads",
+    "hotjar.io": "ads",
+    "mixpanel.com": "ads",
+    "amplitude.com": "ads",
+    "segment.io": "ads",
+    "segment.com": "ads",
+    "appsflyer.com": "ads",
+    "appsflyersdk.com": "ads",
+    "adjust.com": "ads",
+    "branch.io": "ads",
+    "kochava.com": "ads",
+    "braze.com": "ads",
+    "onesignal.com": "ads",
+    "bugsnag.com": "ads",
+    "newrelic.com": "ads",
+    "nr-data.net": "ads",
+    "mc.yandex.ru": "ads",
+    "an.yandex.ru": "ads",
+    "adfox.ru": "ads",
+    "yandexadexchange.net": "ads",
+    "appmetrica.yandex.net": "ads",
+    "startup.mobile.yandex.net": "ads",
+    "report.appmetrica.yandex.net": "ads",
+    "top-fwz1.mail.ru": "ads",
+    "ad.mail.ru": "ads",
+    "ads.vk.com": "ads",
+    "mytracker.com": "ads",
+    "tracker.my.com": "ads",
+    "pixel.facebook.com": "ads",
+    "analytics.tiktok.com": "ads",
+    "ads.tiktok.com": "ads",
+    "log-ingestion.tiktokv.com": "ads",
+    "mon.byteoversea.com": "ads",
+    "ads-twitter.com": "ads",
+    "analytics.twitter.com": "ads",
+    "telemetry.microsoft.com": "ads",
+    "vortex.data.microsoft.com": "ads",
+    "watson.telemetry.microsoft.com": "ads",
+    "events.data.microsoft.com": "ads",
+    "clarity.ms": "ads",
+    "clarity.microsoft.com": "ads",
+    "metrics.icloud.com": "ads",
+    "xp.apple.com": "ads",
+    "iad.apple.com": "ads",
+    "iadsdk.apple.com": "ads",
+    "app-analytics-services.com": "ads",
+    "cloudflareinsights.com": "ads",
+    "omtrdc.net": "ads",
+    "demdex.net": "ads",
+    "2mdn.net": "ads",
+    "moatads.com": "ads",
+    "chartbeat.com": "ads",
+    "chartbeat.net": "ads",
+    "fullstory.com": "ads",
+    "logrocket.io": "ads",
+    "flurry.com": "ads",
+    "unityads.unity3d.com": "ads",
+    "applovin.com": "ads",
+    "vungle.com": "ads",
+    "ironsrc.com": "ads",
+    "inmobi.com": "ads",
+    "smaato.net": "ads",
+    "bluekai.com": "ads",
+    "krxd.net": "ads",
+    "rlcdn.com": "ads",
+    "tapad.com": "ads",
+    "crwdcntrl.net": "ads",
+    "mathtag.com": "ads",
+    "media.net": "ads",
+    "mgid.com": "ads",
+    "revcontent.com": "ads",
+    "sharethrough.com": "ads",
+    "teads.tv": "ads",
+    "triplelift.com": "ads",
+    "yieldmo.com": "ads",
+    "adform.net": "ads",
+    "adcolony.com": "ads",
+    "chartboost.com": "ads",
+    "liftoff.io": "ads",
+    "moloco.com": "ads",
+    "pangle-global.com": "ads",
+}
+
+_SNI_CAT_LOCK = threading.Lock()
+_SNI_CAT_INIT = False
+_SNI_CAT_MOD: Any = None
+_SNI_PRESET_MATCHER: Any = None
+_DOMAIN_CATEGORY_MAP: dict[str, str] = dict(_DOMAIN_CATEGORY_BASE)
+
+
+def _ensure_sni_catalog_loaded() -> None:
+    """Lazily load sibling sni_catalog.py once to sync AI presets and domain->preset matching."""
+    global _SNI_CAT_INIT, _SNI_CAT_MOD, _SNI_PRESET_MATCHER
+    if _SNI_CAT_INIT:
+        return
+    with _SNI_CAT_LOCK:
+        if _SNI_CAT_INIT:
+            return
+        cat_path = Path(__file__).resolve().parent / "sni_catalog.py"
+        if cat_path.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location("godns_sni_catalog_qdb", str(cat_path))
+                if spec is not None and spec.loader is not None:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _SNI_CAT_MOD = mod
+                    all_presets = tuple(getattr(mod, "PRESET_ORDER", _SNI_PRESET_DEFAULT_ORDER))
+                    _SNI_PRESET_MATCHER = mod.DomainMatcher(presets=all_presets)
+                    # Seed AI catalog domains so any future catalog additions auto-classify as "ai"
+                    # (skip shared non-AI utility hosts unless explicitly routed via sni_preset).
+                    skip_auto_ai = {"api.github.com", "o.pki.goog", "intercom.io", "intercomcdn.com", "statsig.com", "statsigapi.net", "featuregates.org", "prodregistryv2.org"}
+                    presets_dict = getattr(mod, "PRESETS", {})
+                    for pid in _AI_PRESETS:
+                        pmeta = presets_dict.get(pid)
+                        if not isinstance(pmeta, dict):
+                            continue
+                        for rule in pmeta.get("domains", ()):
+                            if not isinstance(rule, str):
+                                continue
+                            host = rule[5:] if rule.startswith("full:") else rule
+                            host = host.strip().lower().rstrip(".")
+                            if host and host not in skip_auto_ai and host not in _DOMAIN_CATEGORY_MAP:
+                                _DOMAIN_CATEGORY_MAP[host] = "ai"
+            except Exception:
+                _SNI_CAT_MOD = None
+                _SNI_PRESET_MATCHER = None
+        _SNI_CAT_INIT = True
+
+
+def _match_sni_preset(domain: str) -> str:
+    """Return matching sni_catalog preset id for domain, or '' if none."""
+    _ensure_sni_catalog_loaded()
+    matcher = _SNI_PRESET_MATCHER
+    if matcher is None or not domain:
+        return ""
+    try:
+        matched, preset = matcher.match(domain)
+        return str(preset or "") if matched else ""
+    except Exception:
+        return ""
+
+
+def categorize_domain(domain: str, outcome: int = OUTCOME_UPSTREAM, sni_preset: str = "") -> str:
+    """Classify a DNS domain into one of the 7 overview analytics categories (stdlib-only, O(labels))."""
+    if outcome in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+        return "ads"
+    preset_lc = (sni_preset or "").strip().lower()
+    if preset_lc in _AI_PRESETS:
+        return "ai"
+
+    dom = (domain or "").strip().lower().rstrip(".")
+    if not dom:
+        return "other"
+
+    _ensure_sni_catalog_loaded()
+    cmap = _DOMAIN_CATEGORY_MAP
+    cur = dom
+    while True:
+        hit = cmap.get(cur)
+        if hit is not None:
+            return hit
+        dot = cur.find(".")
+        if dot < 0:
+            break
+        cur = cur[dot + 1:]
+        if "." not in cur:
+            break
+
+    first_label = dom.split(".", 1)[0]
+    if first_label in _AD_SUBDOMAIN_LABELS:
+        return "ads"
+    return "other"
+
+
+def _lat_to_bin(lat_us: int) -> int:
+    """Map latency in microseconds to a compact monotonic histogram bin (0.1ms <100ms, 1ms >=100ms)."""
+    if lat_us <= 0:
+        return 0
+    if lat_us < 100_000:
+        return lat_us // 100
+    return 1000 + (lat_us - 100_000) // 1000
+
+
+def _bin_to_ms(b: int) -> float:
+    if b <= 0:
+        return 0.0
+    if b < 1000:
+        return b * 0.1
+    return 100.0 + (b - 1000) * 1.0
+
+
+def _compute_p50_ms(lat_bins: dict[int, int], total: int) -> float:
+    if total <= 0 or not lat_bins:
+        return 0.0
+    lo_rank = (total + 1) // 2
+    hi_rank = (total + 2) // 2
+    lo_ms: float | None = None
+    hi_ms: float | None = None
+    acc = 0
+    for b in sorted(lat_bins.keys()):
+        cnt = lat_bins[b]
+        if cnt <= 0:
+            continue
+        acc += cnt
+        if lo_ms is None and acc >= lo_rank:
+            lo_ms = _bin_to_ms(b)
+        if acc >= hi_rank:
+            hi_ms = _bin_to_ms(b)
+            break
+    if lo_ms is None:
+        return 0.0
+    if hi_ms is None:
+        return round(lo_ms, 1)
+    return round((lo_ms + hi_ms) / 2.0, 1)
+
+
+def _default_config_path() -> Path:
+    explicit = os.getenv("GODNS_CONFIG", "").strip()
+    if explicit:
+        return Path(explicit)
+    gdir = os.getenv("GODNS_DIR", "/opt/godns").strip() or "/opt/godns"
+    return Path(gdir) / "config.json"
+
+
+def _default_sni_config_path() -> Path:
+    explicit = os.getenv("GODNS_SNI_CONFIG", "").strip()
+    if explicit:
+        return Path(explicit)
+    etc = os.getenv("GODNS_ETC", "/etc/godns").strip() or "/etc/godns"
+    return Path(etc) / "sni-config.json"
+
+
+def _parse_blocked_device_nets(entries: Iterable[Any]) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Normalize blocked_devices strings to IPv4 /32 (or CIDR) / IPv6 /64 (or CIDR); reject /0 & invalid."""
+    out: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    seen: set[str] = set()
+    for raw in entries or ():
+        if not isinstance(raw, str):
+            continue
+        s = raw.strip()
+        if not s:
+            continue
+        try:
+            if "/" in s:
+                net = ipaddress.ip_network(s, strict=False)
+                if net.prefixlen == 0:
+                    continue
+                if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None:
+                    v4 = net.network_address.ipv4_mapped
+                    plen = max(1, min(32, net.prefixlen - 96)) if net.prefixlen >= 96 else 32
+                    net = ipaddress.IPv4Network((v4, plen), strict=False)
+                elif isinstance(net, ipaddress.IPv6Network) and net.prefixlen > 64:
+                    net = ipaddress.IPv6Network((net.network_address, 64), strict=False)
+            else:
+                ip_obj = ipaddress.ip_address(s.strip("[]"))
+                if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                    ip_obj = ip_obj.ipv4_mapped
+                if isinstance(ip_obj, ipaddress.IPv4Address):
+                    net = ipaddress.IPv4Network((ip_obj, 32), strict=False)
+                else:
+                    net = ipaddress.IPv6Network((ip_obj, 64), strict=False)
+        except ValueError:
+            continue
+        k = str(net)
+        if k not in seen:
+            seen.add(k)
+            out.append(net)
+    return out
+
+
+def _device_matches_blocked(
+    prefix: str,
+    raw_ip: str,
+    blocked_nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    if not blocked_nets:
+        return False
+    probe_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    for cand in (raw_ip, prefix.split("/", 1)[0] if prefix else ""):
+        s = (cand or "").strip().strip("[]")
+        if not s:
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(s)
+            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                ip_obj = ip_obj.ipv4_mapped
+            probe_ip = ip_obj
+            break
+        except ValueError:
+            continue
+    if probe_ip is None:
+        return False
+    return any(probe_ip.version == bnet.version and probe_ip in bnet for bnet in blocked_nets)
+
+
+def _read_json_nosymlink(path: Path) -> dict[str, Any]:
+    try:
+        if path.parent.is_symlink():
+            return {}
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return {}
+        doc = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def _stat_file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        if path.parent.is_symlink():
+            return None
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _default_sni_auth_path() -> tuple[Path, bool]:
+    explicit = os.getenv("GODNS_SNI_AUTH_FILE", "").strip()
+    if explicit:
+        return Path(explicit), True
+    return Path("/run/godns-sni/authorized_clients.json"), False
+
+
+def _sni_client_prefix(raw_ip: str) -> str:
+    """Normalize client IP to /32 (IPv4) or /64 (IPv6); skip loopback/unspecified/invalid."""
+    s = (raw_ip or "").strip().strip("[]")
+    if not s:
+        return ""
+    try:
+        ip = ipaddress.ip_address(s)
+    except ValueError:
+        return ""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+        return ""
+    if isinstance(ip, ipaddress.IPv4Address):
+        return f"{ip}/32"
+    return str(ipaddress.IPv6Network((ip, 64), strict=False))
+
+
 class QueryDB:
     """Compact SQLite WAL query log collector, storage manager, and query engine."""
 
@@ -538,6 +1384,8 @@ class QueryDB:
         db_path: str | Path | None = None,
         sock_path: str | Path | None = None,
         users_file: str | Path | None = None,
+        config_file: str | Path | None = None,
+        sni_config_file: str | Path | None = None,
         max_mb: int | None = None,
         live_enabled: bool = True,
         safety_reserve_bytes: int | None = None,
@@ -546,10 +1394,42 @@ class QueryDB:
         flush_batch_size: int = DEFAULT_FLUSH_BATCH_SIZE,
         prune_chunk_rows: int = DEFAULT_PRUNE_CHUNK_ROWS,
         ring_size: int = DEFAULT_RING_SIZE,
+        sni_auth_file: str | Path | None = None,
+        sni_auth_explicit: bool | None = None,
+        sni_auth_ttl_s: float = SNI_AUTH_DEFAULT_TTL_S,
     ) -> None:
         self.db_path = Path(db_path) if db_path is not None else _default_db_path()
         self.sock_path = Path(sock_path) if sock_path is not None else _default_sock_path()
         self.users_file = Path(users_file) if users_file is not None else _default_users_path()
+        self.config_file = Path(config_file) if config_file is not None else _default_config_path()
+        self.sni_config_file = Path(sni_config_file) if sni_config_file is not None else _default_sni_config_path()
+
+        if sni_auth_file is not None:
+            self._sni_auth_file: Path | None = Path(sni_auth_file) if str(sni_auth_file).strip() else None
+            self._sni_auth_explicit: bool = True if sni_auth_explicit is None else bool(sni_auth_explicit)
+        else:
+            def_p, def_exp = _default_sni_auth_path()
+            self._sni_auth_file = def_p
+            self._sni_auth_explicit = def_exp if sni_auth_explicit is None else bool(sni_auth_explicit)
+        self._sni_auth_ttl_s: float = max(60.0, float(sni_auth_ttl_s))
+        self._auth_lock = threading.Lock()
+        self._auth_clients: collections.OrderedDict[str, dict[str, Any]] = collections.OrderedDict()
+        self._auth_seeded_from_db = False
+
+        # mtime-cached SNI policy state (users.json, config.json, sni-config.json) + optional overrides
+        self._policy_lock = threading.Lock()
+        self._policy_stamp: tuple[Any, Any, Any] | None = None
+        self._policy_disabled_users: set[str] = set()
+        self._policy_users_file_present: bool = False
+        self._policy_active_personal_uids: set[str] = set()
+        self._policy_blocked_nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        self._policy_override_disabled: set[str] | None = None
+        self._policy_override_blocked: list[ipaddress.IPv4Network | ipaddress.IPv6Network] | None = None
+        self._last_flushed_policy_sig: Any = None
+
+        # 0.5s micro-cache for user_telemetry() keyed by (bus.seq, clear_gen)
+        self._telem_lock = threading.Lock()
+        self._telem_cache: tuple[float, int, int, dict[str, dict[str, Any]]] | None = None
 
         self.bus = QueryBus(ring_size=ring_size)
         self._live_enabled = bool(live_enabled)
@@ -605,10 +1485,15 @@ class QueryDB:
         self._sock: socket.socket | None = None
         self._collector_thread: threading.Thread | None = None
         self._writer_thread: threading.Thread | None = None
+        self._clear_gen = 0
 
         # Seed seq / row counts if DB already exists on disk (never creates socket)
         if self._max_mb > 0 or self.db_path.is_file():
             self._init_db_if_needed()
+
+    @property
+    def clear_generation(self) -> int:
+        return self._clear_gen
 
     # ── Users.json mtime-cached lookup ───────────────────────────────────
     def invalidate_users_cache(self) -> None:
@@ -953,6 +1838,11 @@ class QueryDB:
             )
             self._writer_thread.start()
             self._collector_thread.start()
+        # Seed Auto-ACL from persisted query history so restarts preserve authorized devices
+        try:
+            self.seed_sni_auth_from_db()
+        except Exception:
+            pass
 
     def stop(self) -> None:
         """Cleanly flush pending writes, close SSE subscribers, socket, and DB connections."""
@@ -1040,17 +1930,424 @@ class QueryDB:
             else:
                 self.ingest_datagram(raw)
 
+    # ── Zero-race SNI Auto-ACL table & Per-User/Device SNI Policy ────────
+    def set_sni_auth_ttl(self, ttl_s: float) -> None:
+        with self._auth_lock:
+            self._sni_auth_ttl_s = max(60.0, float(ttl_s))
+
+    def invalidate_sni_policy_cache(self) -> None:
+        with self._policy_lock:
+            self._policy_stamp = None
+
+    def set_sni_policy(
+        self,
+        *,
+        disabled_users: Iterable[str] | None = None,
+        blocked_devices: Iterable[str] | None = None,
+    ) -> None:
+        """Override SNI policy in memory (used by tests or live panel updates) and re-flush ACL immediately."""
+        with self._policy_lock:
+            if disabled_users is not None:
+                self._policy_override_disabled = {str(u).strip() for u in disabled_users if str(u).strip()}
+            if blocked_devices is not None:
+                self._policy_override_blocked = _parse_blocked_device_nets(blocked_devices)
+        with self._auth_lock:
+            if self._auth_clients:
+                self._flush_sni_auth_locked(time.time())
+
+    @staticmethod
+    def _is_falsy_flag(val: Any) -> bool:
+        return val is False or str(val).strip().lower() in ("no", "false", "0")
+
+    @staticmethod
+    def _uid_is_sni_disabled(
+        uid: str,
+        disabled_users: set[str],
+        active_personal_uids: set[str] | None,
+    ) -> bool:
+        if not uid or uid in disabled_users:
+            return True
+        if active_personal_uids is not None:
+            if uid not in ("_admin", "_dot", "_sni", "_local") and not uid.startswith("cidr:"):
+                if uid not in active_personal_uids:
+                    return True
+        return False
+
+    def _load_sni_policy(
+        self,
+    ) -> tuple[set[str], set[str] | None, list[ipaddress.IPv4Network | ipaddress.IPv6Network], Any]:
+        """Return (disabled_users, active_personal_uids_or_None, blocked_device_nets, policy_signature)."""
+        st_u = _stat_file_stamp(self.users_file)
+        st_c = _stat_file_stamp(self.config_file)
+        st_s = _stat_file_stamp(self.sni_config_file)
+        cur_stamp = (st_u, st_c, st_s)
+        with self._policy_lock:
+            if cur_stamp != self._policy_stamp:
+                disabled: set[str] = set()
+                active_personal: set[str] = set()
+                users_present = st_u is not None
+                if users_present:
+                    udoc = _read_json_nosymlink(self.users_file)
+                    users = udoc.get("users") if isinstance(udoc, dict) else []
+                    if isinstance(users, list):
+                        for u in users:
+                            if not isinstance(u, dict):
+                                continue
+                            uid = str(u.get("id") or "").strip()
+                            if not uid:
+                                continue
+                            is_paused = self._is_falsy_flag(u.get("enabled", True))
+                            is_sni_off = self._is_falsy_flag(u.get("sni_enabled", True))
+                            if is_paused or is_sni_off:
+                                disabled.add(uid)
+                            if not is_paused:
+                                active_personal.add(uid)
+                if st_c is not None:
+                    cdoc = _read_json_nosymlink(self.config_file)
+                    if self._is_falsy_flag(cdoc.get("sni_admin_enabled", "yes")):
+                        disabled.add("_admin")
+                    if self._is_falsy_flag(cdoc.get("sni_dot_enabled", "yes")):
+                        disabled.add("_dot")
+                    if "dot_enabled" in cdoc and self._is_falsy_flag(cdoc.get("dot_enabled")):
+                        disabled.add("_dot")
+                blocked: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+                if st_s is not None:
+                    sdoc = _read_json_nosymlink(self.sni_config_file)
+                    raw_blk = sdoc.get("blocked_devices")
+                    if isinstance(raw_blk, list):
+                        blocked = _parse_blocked_device_nets(raw_blk)
+                self._policy_disabled_users = disabled
+                self._policy_users_file_present = users_present
+                self._policy_active_personal_uids = active_personal
+                self._policy_blocked_nets = blocked
+                self._policy_stamp = cur_stamp
+
+            if self._policy_override_disabled is not None:
+                eff_disabled = set(self._policy_override_disabled)
+                eff_active_personal: set[str] | None = None
+            else:
+                eff_disabled = set(self._policy_disabled_users)
+                eff_active_personal = (
+                    set(self._policy_active_personal_uids) if self._policy_users_file_present else None
+                )
+            eff_blocked = (
+                list(self._policy_override_blocked)
+                if self._policy_override_blocked is not None
+                else list(self._policy_blocked_nets)
+            )
+        sig = (
+            tuple(sorted(eff_disabled)),
+            tuple(sorted(eff_active_personal)) if eff_active_personal is not None else None,
+            tuple(str(n) for n in eff_blocked),
+        )
+        return eff_disabled, eff_active_personal, eff_blocked, sig
+
+    def sni_authorized_count(self, now_s: float | None = None) -> int:
+        ts = now_s if now_s is not None else time.time()
+        disabled_users, active_personal, blocked_nets, _sig = self._load_sni_policy()
+        with self._auth_lock:
+            cnt = 0
+            for pref, v in self._auth_clients.items():
+                if float(v.get("expires_at", 0.0)) < ts:
+                    continue
+                if self._uid_is_sni_disabled(str(v.get("user_id") or ""), disabled_users, active_personal):
+                    continue
+                if _device_matches_blocked(pref, str(v.get("ip") or ""), blocked_nets):
+                    continue
+                cnt += 1
+            return cnt
+
+    def _flush_sni_auth_locked(self, now_s: float) -> bool:
+        """Atomically write policy-filtered authorized_clients.json (0640, symlink-safe, zero files when dir absent)."""
+        auth_p = self._sni_auth_file
+        if auth_p is None:
+            return False
+        if auth_p.is_symlink() or auth_p.parent.is_symlink():
+            return False
+        if not auth_p.parent.exists():
+            if not self._sni_auth_explicit:
+                return False
+            try:
+                auth_p.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(auth_p.parent, 0o750)
+            except OSError:
+                return False
+
+        # Prune expired entries before writing
+        for old_k in [k for k, v in self._auth_clients.items() if float(v.get("expires_at", 0.0)) < now_s]:
+            self._auth_clients.pop(old_k, None)
+
+        disabled_users, active_personal, blocked_nets, policy_sig = self._load_sni_policy()
+        clients_out: dict[str, dict[str, Any]] = {}
+        for pref, rec in self._auth_clients.items():
+            rec["last_flushed"] = now_s
+            uid = str(rec.get("user_id") or "")
+            ip_s = str(rec.get("ip") or pref.split("/", 1)[0])
+            if self._uid_is_sni_disabled(uid, disabled_users, active_personal) or _device_matches_blocked(pref, ip_s, blocked_nets):
+                continue
+            clients_out[pref] = {
+                "user_id": uid,
+                "user_name": str(rec.get("user_name") or uid),
+                "ip": ip_s,
+                "proto": str(rec.get("proto") or "DoH"),
+                "last_seen": int(rec["last_seen"]),
+                "expires_at": int(rec["expires_at"]),
+            }
+
+        payload = {
+            "version": 1,
+            "updated_at": int(now_s),
+            "auth_ttl_s": int(self._sni_auth_ttl_s),
+            "clients": clients_out,
+        }
+        try:
+            fd, tmp_str = tempfile.mkstemp(dir=str(auth_p.parent), prefix="." + auth_p.name + ".")
+            try:
+                os.chmod(tmp_str, 0o640)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
+                    fh.write("\n")
+                    fh.flush()
+                os.chmod(tmp_str, 0o640)
+                os.replace(tmp_str, auth_p)
+                self._last_flushed_policy_sig = policy_sig
+                return True
+            except Exception:
+                try:
+                    os.unlink(tmp_str)
+                except OSError:
+                    pass
+                return False
+        except OSError:
+            return False
+
+    def flush_sni_auth(self) -> bool:
+        with self._auth_lock:
+            return self._flush_sni_auth_locked(time.time())
+
+    def seed_sni_auth_from_db(self, now_s: float | None = None) -> int:
+        """Seed _auth_clients from persisted query history over the last auth TTL and flush authorized_clients.json."""
+        ts = float(now_s) if now_s is not None else time.time()
+        cutoff_s = ts - self._sni_auth_ttl_s
+        cutoff_ms = int(cutoff_s * 1000)
+        _dis_seed, active_personal_seed, _blk_seed, _sig_seed = self._load_sni_policy()
+
+        # Collect latest (uid, ip, proto, last_seen_s) per normalized prefix
+        found: dict[str, dict[str, Any]] = {}
+
+        def _consider(uid: str, raw_ip: str, proto: str, last_s: float) -> None:
+            if not uid or uid == "_sni" or last_s < cutoff_s:
+                return
+            # Never re-seed deleted personal users that no longer exist in users.json
+            if (
+                active_personal_seed is not None
+                and uid not in ("_admin", "_dot", "_sni", "_local")
+                and not uid.startswith("cidr:")
+                and uid not in active_personal_seed
+                and uid not in _dis_seed
+            ):
+                return
+            pref = _sni_client_prefix(raw_ip)
+            if not pref:
+                return
+            prev = found.get(pref)
+            if prev is not None and float(prev["last_seen"]) >= last_s:
+                return
+            uname, _uslug = self._resolve_user(uid)
+            found[pref] = {
+                "user_id": uid,
+                "user_name": uname,
+                "ip": _strip_ip_port(raw_ip),
+                "proto": _norm_proto(proto),
+                "last_seen": last_s,
+                "expires_at": last_s + self._sni_auth_ttl_s,
+                "last_flushed": 0.0,
+            }
+
+        if self._persistence_enabled():
+            conn = self._get_reader_conn()
+            if conn is not None:
+                try:
+                    min_id = self._resolve_min_id(conn, cutoff_ms)
+                    if min_id != -1:
+                        rows = conn.execute(
+                            "SELECT c.user_id, c.ip, c.proto, MAX(t.last_ts) "
+                            "FROM ("
+                            "  SELECT client_id, MAX(ts_ms) AS last_ts "
+                            "  FROM queries "
+                            "  WHERE id >= ? AND ts_ms >= ? AND outcome != ? "
+                            "  GROUP BY +client_id"
+                            ") t "
+                            "JOIN q_clients c ON c.id = t.client_id "
+                            "WHERE c.user_id != '_sni' "
+                            "GROUP BY c.user_id, c.ip, c.proto",
+                            (min_id, cutoff_ms, OUTCOME_PAUSED),
+                        ).fetchall()
+                        for uid_r, ip_r, proto_r, lts_r in rows:
+                            _consider(str(uid_r or ""), str(ip_r or ""), str(proto_r or "DoH"), float(lts_r or 0) / 1000.0)
+                except sqlite3.Error:
+                    pass
+
+        for ev in self.bus.snapshot():
+            if int(ev.get("outcome_code", OUTCOME_UPSTREAM)) == OUTCOME_PAUSED:
+                continue
+            _consider(
+                str(ev.get("user_id") or ""),
+                str(ev.get("ip") or ""),
+                str(ev.get("proto") or "DoH"),
+                float(ev.get("ts_ms") or 0) / 1000.0,
+            )
+
+        seeded = 0
+        with self._auth_lock:
+            self._auth_seeded_from_db = True
+            for pref, rec in sorted(found.items(), key=lambda kv: float(kv[1]["last_seen"])):
+                cur = self._auth_clients.get(pref)
+                if cur is None or float(rec["last_seen"]) > float(cur.get("last_seen", 0.0)):
+                    if cur is None:
+                        while len(self._auth_clients) >= SNI_AUTH_MAX_PREFIXES:
+                            self._auth_clients.popitem(last=False)
+                    self._auth_clients[pref] = rec
+                    self._auth_clients.move_to_end(pref)
+                    seeded += 1
+            if self._auth_clients or (self._sni_auth_file is not None and self._sni_auth_file.parent.exists()):
+                self._flush_sni_auth_locked(ts)
+        return seeded
+
+    def ensure_sni_auth_materialized(self, now_s: float | None = None) -> bool:
+        """Ensure authorized_clients.json exists and reflects current policy (re-seeding if empty)."""
+        ts = float(now_s) if now_s is not None else time.time()
+        need_seed = False
+        with self._auth_lock:
+            if not self._auth_clients and not self._auth_seeded_from_db:
+                need_seed = True
+        if need_seed:
+            self.seed_sni_auth_from_db(now_s=ts)
+        _dis, _act, _blk, cur_sig = self._load_sni_policy()
+        with self._auth_lock:
+            auth_p = self._sni_auth_file
+            if auth_p is None:
+                return False
+            if (not auth_p.exists()) or (cur_sig != self._last_flushed_policy_sig):
+                return self._flush_sni_auth_locked(ts)
+            return True
+
+    def list_detected_devices(self, now_s: float | None = None) -> list[dict[str, Any]]:
+        """Return all non-expired detected DNS client devices annotated with user & device SNI policy flags."""
+        ts = float(now_s) if now_s is not None else time.time()
+        need_seed = False
+        with self._auth_lock:
+            if not self._auth_clients and not self._auth_seeded_from_db:
+                need_seed = True
+        if need_seed:
+            self.seed_sni_auth_from_db(now_s=ts)
+        disabled_users, active_personal, blocked_nets, _sig = self._load_sni_policy()
+        out: list[dict[str, Any]] = []
+        with self._auth_lock:
+            items = list(self._auth_clients.items())
+        for pref, rec in items:
+            exp = float(rec.get("expires_at", 0.0))
+            if exp < ts:
+                continue
+            uid = str(rec.get("user_id") or "")
+            ip_s = str(rec.get("ip") or pref.split("/", 1)[0])
+            uname, _uslug = self._resolve_user(uid)
+            if not uname or uname == uid:
+                uname = str(rec.get("user_name") or uid)
+            user_ok = not self._uid_is_sni_disabled(uid, disabled_users, active_personal)
+            dev_ok = not _device_matches_blocked(pref, ip_s, blocked_nets)
+            out.append({
+                "prefix": pref,
+                "ip": ip_s,
+                "proto": str(rec.get("proto") or "DoH"),
+                "user_id": uid,
+                "user_name": uname,
+                "last_seen": int(rec.get("last_seen") or 0),
+                "expires_at": int(exp),
+                "user_sni_enabled": user_ok,
+                "device_sni_enabled": dev_ok,
+                "authorized": bool(user_ok and dev_ok),
+            })
+        out.sort(key=lambda x: (-x["last_seen"], x["prefix"]))
+        return out
+
+    def _record_sni_auth_client(
+        self,
+        uid: str,
+        uname: str,
+        raw_ip: str,
+        outcome: int,
+        now_ms: int,
+        proto: str = "DoH",
+    ) -> None:
+        if not uid or uid == "_sni" or outcome == OUTCOME_PAUSED:
+            return
+        pref = _sni_client_prefix(raw_ip)
+        if not pref:
+            return
+        norm_ip = _strip_ip_port(raw_ip)
+        norm_proto = _norm_proto(proto)
+        now_s = now_ms / 1000.0
+        _dis, _act, _blk, cur_sig = self._load_sni_policy()
+        with self._auth_lock:
+            exp_s = now_s + self._sni_auth_ttl_s
+            prev = self._auth_clients.get(pref)
+            is_new = prev is None
+            user_changed = (
+                prev is not None
+                and (
+                    prev.get("user_id") != uid
+                    or prev.get("user_name") != uname
+                    or prev.get("ip") != norm_ip
+                    or prev.get("proto") != norm_proto
+                )
+            )
+            need_debounce_flush = (
+                prev is not None
+                and (
+                    (now_s - float(prev.get("last_flushed", 0.0))) >= SNI_AUTH_REFRESH_DEBOUNCE_S
+                    or (exp_s - float(prev.get("expires_at", 0.0))) >= SNI_AUTH_REFRESH_DEBOUNCE_S
+                )
+            )
+            auth_p = self._sni_auth_file
+            file_missing = auth_p is not None and (not auth_p.exists())
+            policy_changed = (self._last_flushed_policy_sig is not None) and (cur_sig != self._last_flushed_policy_sig)
+            if prev is None:
+                while len(self._auth_clients) >= SNI_AUTH_MAX_PREFIXES:
+                    self._auth_clients.popitem(last=False)
+                self._auth_clients[pref] = {
+                    "user_id": uid,
+                    "user_name": uname,
+                    "ip": norm_ip,
+                    "proto": norm_proto,
+                    "last_seen": now_s,
+                    "expires_at": exp_s,
+                    "last_flushed": 0.0,
+                }
+            else:
+                prev["user_id"] = uid
+                prev["user_name"] = uname
+                prev["ip"] = norm_ip
+                prev["proto"] = norm_proto
+                prev["last_seen"] = now_s
+                prev["expires_at"] = exp_s
+                self._auth_clients.move_to_end(pref)
+            if is_new or user_changed or need_debounce_flush or file_missing or policy_changed:
+                self._flush_sni_auth_locked(now_s)
+
     # ── Ingestion ────────────────────────────────────────────────────────
     def ingest_datagram(self, raw: bytes | str, ts_ms: int | None = None) -> dict[str, Any] | None:
-        """Parse one v1 TSV datagram, push to live QueryBus, and enqueue for SQLite."""
-        if not self._live_enabled:
-            return None
+        """Parse one v1 TSV datagram, update zero-race SNI Auto-ACL, push to QueryBus & SQLite."""
         parsed = parse_datagram(raw)
         if parsed is None:
             return None
         now_ms = int(ts_ms) if ts_ms is not None else int(time.time() * 1000)
         uname, uslug = self._resolve_user(parsed["user_id"])
         oc = parsed["outcome"]
+        # Update SNI Auto-ACL immediately even when live log feed is paused
+        self._record_sni_auth_client(parsed["user_id"], uname, parsed["ip"], oc, now_ms, proto=parsed["proto"])
+        if not self._live_enabled:
+            return None
         ev_body = {
             "user_id": parsed["user_id"],
             "user_name": uname,
@@ -1455,6 +2752,7 @@ class QueryDB:
 
         if not self._persistence_enabled():
             # RAM-only mode: close and unlink on-disk SQLite files while preserving live RAM ring
+            self._clear_gen += 1
             self._drop_disk_db()
             return
 
@@ -1471,6 +2769,7 @@ class QueryDB:
 
     def clear(self) -> None:
         """Truncate all query history & dictionaries cleanly and reclaim disk space."""
+        self._clear_gen += 1
         with self._pending_lock:
             self._pending_rows.clear()
             self._unflushed_events.clear()
@@ -1552,14 +2851,14 @@ class QueryDB:
         return True
 
     def _resolve_min_id(self, conn: sqlite3.Connection, since_ms: int) -> int:
-        """Resolve since_ms to monotonic PK lower bound via O(log N) idx_q_ts lookup (-1 if none)."""
+        """Resolve since_ms to exact PK lower bound via COVERING INDEX idx_q_ts (NTP-step-safe, -1 if none)."""
         if since_ms <= 0:
             return 0
         row = conn.execute(
-            "SELECT id FROM queries WHERE ts_ms >= ? ORDER BY ts_ms ASC LIMIT 1",
+            "SELECT MIN(id) FROM queries INDEXED BY idx_q_ts WHERE ts_ms >= ?",
             (since_ms,),
         ).fetchone()
-        return int(row[0]) if row else -1
+        return int(row[0]) if (row and row[0] is not None) else -1
 
     def _build_query_ids_sql(
         self,
@@ -2417,3 +3716,1047 @@ class QueryDB:
                 "ttl": int(ev.get("ttl") or 0),
             })
         return out
+
+    # ── Overview Analytics Engine (v1.3.4) ───────────────────────────────
+    def _resolve_analytics_user_name(
+        self,
+        uid: str,
+        user_map: dict[str, Any] | None,
+        sni_client_map: dict[str, dict[str, Any]],
+    ) -> str:
+        if user_map and uid in user_map:
+            ent = user_map[uid]
+            if isinstance(ent, dict):
+                nm = str(ent.get("name") or "").strip()
+                if nm:
+                    return nm
+            elif isinstance(ent, str) and ent.strip():
+                return ent.strip()
+        uname, _uslug = self._resolve_user(uid)
+        if uname and uname != uid:
+            return uname
+        sc = sni_client_map.get(uid)
+        if sc and sc.get("user_name"):
+            return str(sc["user_name"])
+        return uname or uid
+
+    def overview_analytics(
+        self,
+        window: str = "24h",
+        sni_stats: dict[str, Any] | None = None,
+        user_map: dict[str, Any] | None = None,
+        *,
+        user: str = "",
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Compute Overview traffic, destination, category, client & SNI analytics (global or per-user)."""
+        win = (window or "24h").strip().lower()
+        if win not in ANALYTICS_WINDOWS:
+            raise ValueError(f"invalid analytics window: {window!r}")
+        window_s, num_buckets, step_s = ANALYTICS_WINDOWS[win]
+
+        raw_user = (user or "").strip()
+        target_uids: set[str] | None = None
+        user_echo = ""
+        if raw_user:
+            if raw_user.lower() == "_admin_all":
+                target_uids = {"_admin", "_dot"}
+                user_echo = "_admin_all"
+            else:
+                u_norm = self._normalize_user_filter(raw_user)
+                target_uids = {u_norm}
+                user_echo = u_norm
+
+        now_ts = float(now_s) if now_s is not None else time.time()
+        end_s = int(now_ts)
+        now_ms = int(now_ts * 1000)
+        start_ms = now_ms - window_s * 1000
+        step_ms = step_s * 1000
+        end_excl_ms = start_ms + num_buckets * step_ms
+        qpm_span_s = min(window_s, 300)
+        qpm_start_ms = now_ms - qpm_span_s * 1000
+
+        bkt_total = [0] * num_buckets
+        bkt_cached = [0] * num_buckets
+        bkt_sni = [0] * num_buckets
+        bkt_blocked = [0] * num_buckets
+
+        outcome_counts: dict[int, int] = {}
+        lat_sum_us = 0
+        lat_bins: dict[int, int] = {}
+        # dom_agg[domain] = [tot, blk, sni, psd]
+        dom_agg: dict[str, list[int]] = {}
+        # cli_agg[user_id] = [tot, blk, sni, last_ts_ms]
+        cli_agg: dict[str, list[int]] = {}
+        cnt_qpm = 0
+
+        def _ingest_py_events(events: list[dict[str, Any]], min_ev_id: int = 0) -> None:
+            nonlocal lat_sum_us, cnt_qpm
+            for ev in events:
+                if min_ev_id > 0 and int(ev.get("id") or 0) <= min_ev_id:
+                    continue
+                ts = int(ev.get("ts_ms") or 0)
+                if ts < start_ms:
+                    continue
+                uid = str(ev.get("user_id") or "_admin")
+                if target_uids is not None and uid not in target_uids:
+                    continue
+                idx = (ts - start_ms) // step_ms
+                if idx < 0:
+                    continue
+                if idx >= num_buckets:
+                    idx = num_buckets - 1
+                oc = int(ev.get("outcome_code", OUTCOME_UPSTREAM))
+                outcome_counts[oc] = outcome_counts.get(oc, 0) + 1
+                if oc == OUTCOME_PAUSED:
+                    continue
+
+                lat_us = max(0, int(ev.get("lat_us") or 0))
+                dom = str(ev.get("domain") or "").strip().lower().rstrip(".")
+
+                bkt_total[idx] += 1
+                if oc == OUTCOME_CACHE:
+                    bkt_cached[idx] += 1
+                elif oc == OUTCOME_SNI_PROXY:
+                    bkt_sni[idx] += 1
+                elif oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+                    bkt_blocked[idx] += 1
+
+                lat_sum_us += lat_us
+                lb = _lat_to_bin(lat_us)
+                lat_bins[lb] = lat_bins.get(lb, 0) + 1
+
+                if ts >= qpm_start_ms:
+                    cnt_qpm += 1
+
+                is_blk = 1 if oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM) else 0
+                is_sni = 1 if oc == OUTCOME_SNI_PROXY else 0
+
+                if dom:
+                    drec = dom_agg.get(dom)
+                    if drec is None:
+                        dom_agg[dom] = [1, is_blk, is_sni, 0]
+                    else:
+                        drec[0] += 1
+                        drec[1] += is_blk
+                        drec[2] += is_sni
+
+                crec = cli_agg.get(uid)
+                if crec is None:
+                    cli_agg[uid] = [1, is_blk, is_sni, ts]
+                else:
+                    crec[0] += 1
+                    crec[1] += is_blk
+                    crec[2] += is_sni
+                    if ts > crec[3]:
+                        crec[3] = ts
+
+        if not self._persistence_enabled():
+            _ingest_py_events(self.bus.snapshot(), min_ev_id=0)
+        else:
+            with self._pending_lock:
+                unflushed = list(self._unflushed_events)
+            conn = self._get_reader_conn()
+            if conn is None:
+                _ingest_py_events(self.bus.snapshot(), min_ev_id=0)
+            else:
+                sql_max_id = 0
+                cid_sql = ""
+                cid_params: list[int] = []
+                skip_sql = False
+                try:
+                    row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
+                    if row_hi:
+                        sql_max_id = int(row_hi[0] or 0)
+                    if target_uids is not None and sql_max_id > 0:
+                        u_list = sorted(target_uids)
+                        ph_u = ",".join("?" for _ in u_list)
+                        cids = [
+                            int(r[0])
+                            for r in conn.execute(
+                                f"SELECT id FROM q_clients WHERE user_id IN ({ph_u})",
+                                u_list,
+                            ).fetchall()
+                        ]
+                        if not cids:
+                            skip_sql = True
+                        elif len(cids) == 1:
+                            cid_sql = " AND client_id = ?"
+                            cid_params = [cids[0]]
+                        else:
+                            ph_c = ",".join("?" for _ in cids)
+                            cid_sql = f" AND client_id IN ({ph_c})"
+                            cid_params = cids
+                    min_id = -1 if (skip_sql or sql_max_id <= 0) else self._resolve_min_id(conn, start_ms)
+                except sqlite3.Error:
+                    min_id = -1
+
+                if min_id != -1:
+                    # 1) Time-series buckets + outcome totals + latency sum (single PK tail scan)
+                    rows_bkt = conn.execute(
+                        "SELECT CASE WHEN ts_ms >= ? THEN ? ELSE (ts_ms - ?) / ? END AS bkt, "
+                        "       outcome, COUNT(*), COALESCE(SUM(lat_us), 0) "
+                        "FROM queries "
+                        f"WHERE id >= ? AND ts_ms >= ?{cid_sql} "
+                        "GROUP BY bkt, outcome",
+                        [end_excl_ms, num_buckets - 1, start_ms, step_ms, min_id, start_ms] + cid_params,
+                    ).fetchall()
+                    for bkt_raw, oc_raw, c_raw, lsum_raw in rows_bkt:
+                        idx = int(bkt_raw or 0)
+                        if idx < 0:
+                            idx = 0
+                        elif idx >= num_buckets:
+                            idx = num_buckets - 1
+                        oc = int(oc_raw or 0)
+                        c = int(c_raw or 0)
+                        outcome_counts[oc] = outcome_counts.get(oc, 0) + c
+                        if oc == OUTCOME_PAUSED:
+                            continue
+                        bkt_total[idx] += c
+                        if oc == OUTCOME_CACHE:
+                            bkt_cached[idx] += c
+                        elif oc == OUTCOME_SNI_PROXY:
+                            bkt_sni[idx] += c
+                        elif oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+                            bkt_blocked[idx] += c
+                        lat_sum_us += int(lsum_raw or 0)
+
+                    # 2) Per-domain totals + blocked/SNI split excluding OUTCOME_PAUSED (PK tail scan + bounded top-5000 post-agg PK join)
+                    rows_dom = conn.execute(
+                        "SELECT d.name, t.tot, t.blk, t.sni "
+                        "FROM ("
+                        "  SELECT domain_id, "
+                        "         COUNT(*) AS tot, "
+                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
+                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni "
+                        "  FROM queries "
+                        f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                        "  GROUP BY +domain_id "
+                        "  ORDER BY tot DESC, sni DESC, blk DESC "
+                        "  LIMIT 5000"
+                        ") t "
+                        "JOIN q_domains d ON d.id = t.domain_id",
+                        [min_id, start_ms] + cid_params,
+                    ).fetchall()
+                    for dname, tot_d, blk_d, sni_d in rows_dom:
+                        dom = str(dname or "").strip().lower().rstrip(".")
+                        if not dom:
+                            continue
+                        dom_agg[dom] = [
+                            int(tot_d or 0),
+                            int(blk_d or 0),
+                            int(sni_d or 0),
+                            0,
+                        ]
+
+                    # 3) Per-client totals excluding OUTCOME_PAUSED (PK tail scan + small q_clients join)
+                    rows_cli = conn.execute(
+                        "SELECT c.user_id, SUM(t.tot), SUM(t.blk), SUM(t.sni), MAX(t.last_ts) "
+                        "FROM ("
+                        "  SELECT client_id, "
+                        "         COUNT(*) AS tot, "
+                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
+                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni, "
+                        "         MAX(ts_ms) AS last_ts "
+                        "  FROM queries "
+                        f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                        "  GROUP BY +client_id"
+                        ") t "
+                        "JOIN q_clients c ON c.id = t.client_id "
+                        "GROUP BY c.user_id",
+                        [min_id, start_ms] + cid_params,
+                    ).fetchall()
+                    for uid_r, tot_c, blk_c, sni_c, last_c in rows_cli:
+                        uid = str(uid_r or "_admin")
+                        cli_agg[uid] = [
+                            int(tot_c or 0),
+                            int(blk_c or 0),
+                            int(sni_c or 0),
+                            int(last_c or 0),
+                        ]
+
+                    # 4) Compact latency histogram excluding OUTCOME_PAUSED for exact-to-0.1ms p50_latency_ms
+                    rows_lat = conn.execute(
+                        "SELECT CASE "
+                        "         WHEN lat_us <= 0 THEN 0 "
+                        "         WHEN lat_us < 100000 THEN lat_us / 100 "
+                        "         ELSE 1000 + (lat_us - 100000) / 1000 "
+                        "       END AS b, COUNT(*) "
+                        "FROM queries "
+                        f"WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                        "GROUP BY b",
+                        [min_id, start_ms] + cid_params,
+                    ).fetchall()
+                    for b_raw, c_raw in rows_lat:
+                        b_int = int(b_raw or 0)
+                        lat_bins[b_int] = lat_bins.get(b_int, 0) + int(c_raw or 0)
+
+                    # 5) Live 5-minute served query count (excluding OUTCOME_PAUSED) for qpm_now
+                    min_id_5m = self._resolve_min_id(conn, qpm_start_ms)
+                    if min_id_5m != -1:
+                        r5 = conn.execute(
+                            f"SELECT COUNT(*) FROM queries WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql}",
+                            [min_id_5m, qpm_start_ms] + cid_params,
+                        ).fetchone()
+                        cnt_qpm += int(r5[0] or 0) if r5 else 0
+
+                # Merge any newly ingested rows not yet flushed to SQLite (instant read-your-writes)
+                if unflushed:
+                    _ingest_py_events(unflushed, min_ev_id=sql_max_id)
+
+        # ── Summary counters & percentages (excluding OUTCOME_PAUSED from served totals) ─
+        paused = outcome_counts.get(OUTCOME_PAUSED, 0)
+        total = sum(cnt for oc, cnt in outcome_counts.items() if oc != OUTCOME_PAUSED)
+        upstream = outcome_counts.get(OUTCOME_UPSTREAM, 0) + outcome_counts.get(OUTCOME_ALLOWED_RULE, 0)
+        cached = outcome_counts.get(OUTCOME_CACHE, 0)
+        sni_proxy = outcome_counts.get(OUTCOME_SNI_PROXY, 0)
+        blocked = outcome_counts.get(OUTCOME_BLOCKED_LIST, 0) + outcome_counts.get(OUTCOME_BLOCKED_CUSTOM, 0)
+        errors = outcome_counts.get(OUTCOME_ERROR, 0)
+
+        cache_hit_pct = round(cached * 100.0 / total, 1) if total > 0 else 0.0
+        blocked_pct = round(blocked * 100.0 / total, 1) if total > 0 else 0.0
+        sni_pct = round(sni_proxy * 100.0 / total, 1) if total > 0 else 0.0
+        avg_latency_ms = round((lat_sum_us / total) / 1000.0, 1) if total > 0 else 0.0
+        p50_latency_ms = _compute_p50_ms(lat_bins, total)
+        qpm_now = round(cnt_qpm / (qpm_span_s / 60.0), 1) if cnt_qpm > 0 else 0.0
+
+        # ── Normalize SNI proxy stats snapshot for joins ─────────────────
+        sni_doc = sni_stats if isinstance(sni_stats, dict) else {}
+        sni_host_map: dict[str, dict[str, Any]] = {}
+        raw_top_hosts = sni_doc.get("top_hosts")
+        if isinstance(raw_top_hosts, list):
+            for h in raw_top_hosts:
+                if not isinstance(h, dict):
+                    continue
+                hname = str(h.get("host") or h.get("domain") or "").strip().lower().rstrip(".")
+                if not hname:
+                    continue
+                cur_h = sni_host_map.get(hname)
+                if cur_h is None:
+                    sni_host_map[hname] = {
+                        "preset": str(h.get("preset") or "").strip(),
+                        "conns": int(h.get("conns") or 0),
+                        "bytes_down": int(h.get("bytes_down") or 0),
+                        "bytes_up": int(h.get("bytes_up") or 0),
+                    }
+                else:
+                    if not cur_h["preset"] and h.get("preset"):
+                        cur_h["preset"] = str(h.get("preset") or "").strip()
+                    cur_h["conns"] += int(h.get("conns") or 0)
+                    cur_h["bytes_down"] += int(h.get("bytes_down") or 0)
+                    cur_h["bytes_up"] += int(h.get("bytes_up") or 0)
+
+        sni_client_map: dict[str, dict[str, Any]] = {}
+        raw_by_client = sni_doc.get("by_client")
+        if isinstance(raw_by_client, list):
+            for cl in raw_by_client:
+                if not isinstance(cl, dict):
+                    continue
+                cuid = str(cl.get("user_id") or "").strip()
+                if not cuid:
+                    continue
+                cur_c = sni_client_map.get(cuid)
+                if cur_c is None:
+                    sni_client_map[cuid] = {
+                        "user_name": str(cl.get("user_name") or "").strip(),
+                        "conns": int(cl.get("conns") or 0),
+                        "bytes_down": int(cl.get("bytes_down") or 0),
+                        "bytes_up": int(cl.get("bytes_up") or 0),
+                    }
+                else:
+                    cur_c["conns"] += int(cl.get("conns") or 0)
+                    cur_c["bytes_down"] += int(cl.get("bytes_down") or 0)
+                    cur_c["bytes_up"] += int(cl.get("bytes_up") or 0)
+
+        # ── Destinations (top_allowed, top_sni, top_blocked) & Categories ─
+        cat_counts: dict[str, int] = {}
+        allowed_rows: list[tuple[int, str, int, int]] = []
+        sni_rows_cand: dict[str, tuple[int, dict[str, Any], str]] = {}
+        blocked_rows: list[tuple[int, str]] = []
+
+        sum_dom_tot = 0
+        sum_dom_blk = 0
+        for dom, rec in dom_agg.items():
+            tot_d, blk_d, sni_d, psd_d = rec
+            served_d = tot_d - psd_d
+            sum_dom_tot += served_d
+            sum_dom_blk += blk_d
+            if blk_d > 0:
+                cat_counts["ads"] = cat_counts.get("ads", 0) + blk_d
+                blocked_rows.append((blk_d, dom))
+            preset_for_sni = ""
+            if sni_d > 0:
+                sh_hit = sni_host_map.get(dom)
+                preset_for_sni = (sh_hit["preset"] if sh_hit and sh_hit["preset"] else _match_sni_preset(dom))
+                sni_cat = categorize_domain(dom, OUTCOME_SNI_PROXY, preset_for_sni)
+                cat_counts[sni_cat] = cat_counts.get(sni_cat, 0) + sni_d
+                sni_rows_cand[dom] = (sni_d, sh_hit or {}, preset_for_sni)
+            rem_d = served_d - blk_d - sni_d
+            if rem_d > 0:
+                rem_cat = categorize_domain(dom, OUTCOME_UPSTREAM, "")
+                cat_counts[rem_cat] = cat_counts.get(rem_cat, 0) + rem_d
+            allowed_d = served_d - blk_d
+            if allowed_d > 0:
+                allowed_rows.append((allowed_d, dom, sni_d, served_d))
+
+        # Account for long-tail domains beyond top-5000 cap so category sums remain 100% exact
+        tail_tot = max(0, total - sum_dom_tot)
+        if tail_tot > 0:
+            tail_blk = min(tail_tot, max(0, blocked - sum_dom_blk))
+            if tail_blk > 0:
+                cat_counts["ads"] = cat_counts.get("ads", 0) + tail_blk
+            tail_other = tail_tot - tail_blk
+            if tail_other > 0:
+                cat_counts["other"] = cat_counts.get("other", 0) + tail_other
+
+        # Compute user-scoped SNI preset & time-series rollups BEFORE building top_allowed/top_sni
+        start_s = end_s - window_s
+        sni_bkt_conns = [0] * num_buckets
+        sni_bkt_up = [0] * num_buckets
+        sni_bkt_dn = [0] * num_buckets
+        user_preset_win: dict[str, list[int]] = {}
+        has_user_dim = False
+        has_sni_bkts = False
+
+        if target_uids is not None:
+            raw_dim: Any = None
+            if win == "1h":
+                raw_dim = sni_doc.get("dim_1m") if "dim_1m" in sni_doc else sni_doc.get("dim_1h")
+            else:
+                raw_dim = sni_doc.get("dim_1h")
+            if isinstance(raw_dim, dict):
+                has_user_dim = True
+                has_sni_bkts = True
+                for slot_k, smap in raw_dim.items():
+                    try:
+                        slot_s = int(slot_k)
+                    except (TypeError, ValueError):
+                        continue
+                    if slot_s < start_s or slot_s > end_s + step_s or not isinstance(smap, dict):
+                        continue
+                    idx = (slot_s - start_s) // step_s
+                    if idx < 0:
+                        continue
+                    if idx >= num_buckets:
+                        idx = num_buckets - 1
+                    for dk, vals in smap.items():
+                        if not isinstance(dk, str) or "\t" not in dk or not isinstance(vals, (list, tuple)) or len(vals) < 3:
+                            continue
+                        uid_k, pid_k = dk.split("\t", 1)
+                        if uid_k not in target_uids:
+                            continue
+                        bc, bu, bd = int(vals[0] or 0), int(vals[1] or 0), int(vals[2] or 0)
+                        if bc > 0 or bu > 0 or bd > 0:
+                            sni_bkt_conns[idx] += bc
+                            sni_bkt_up[idx] += bu
+                            sni_bkt_dn[idx] += bd
+                            up_acc = user_preset_win.get(pid_k)
+                            if up_acc is None:
+                                user_preset_win[pid_k] = [bc, bu, bd]
+                            else:
+                                up_acc[0] += bc
+                                up_acc[1] += bu
+                                up_acc[2] += bd
+            else:
+                # Fallback when dim_1m/dim_1h absent: scope per-preset totals to target_uids via by_preset_users
+                raw_bpu = sni_doc.get("by_preset_users")
+                if isinstance(raw_bpu, dict):
+                    for pid_k, umap in raw_bpu.items():
+                        if not isinstance(pid_k, str) or not isinstance(umap, dict):
+                            continue
+                        for uid_k in target_uids:
+                            urec = umap.get(uid_k)
+                            if isinstance(urec, dict):
+                                bc, bu, bd = int(urec.get("conns") or 0), int(urec.get("bytes_up") or 0), int(urec.get("bytes_down") or 0)
+                                if bc > 0 or bu > 0 or bd > 0:
+                                    up_acc = user_preset_win.get(pid_k)
+                                    if up_acc is None:
+                                        user_preset_win[pid_k] = [bc, bu, bd]
+                                    else:
+                                        up_acc[0] += bc
+                                        up_acc[1] += bu
+                                        up_acc[2] += bd
+
+        # Include active SNI-proxied hosts from stats.json on global view only (never leak other users' hosts)
+        if target_uids is None:
+            for hname, sh_rec in sni_host_map.items():
+                if hname not in sni_rows_cand and (sh_rec["conns"] > 0 or sh_rec["bytes_down"] > 0 or sh_rec["bytes_up"] > 0):
+                    preset_h = sh_rec["preset"] or _match_sni_preset(hname)
+                    sni_rows_cand[hname] = (0, sh_rec, preset_h)
+
+        def _scoped_host_metrics(sh_raw: dict[str, Any] | None, preset_id: str) -> tuple[int, int, int]:
+            if not sh_raw:
+                return 0, 0, 0
+            bd = int(sh_raw.get("bytes_down", 0))
+            bu = int(sh_raw.get("bytes_up", 0))
+            cn = int(sh_raw.get("conns", 0))
+            if target_uids is None:
+                return bd, bu, cn
+            up_acc = user_preset_win.get(preset_id)
+            if up_acc is None:
+                return (0, 0, 0) if has_user_dim else (0, 0, 0)
+            return min(bd, up_acc[2]), min(bu, up_acc[1]), min(cn, up_acc[0])
+
+        allowed_rows.sort(key=lambda x: (-x[0], x[1]))
+        top_allowed: list[dict[str, Any]] = []
+        for cnt_a, dom, sni_d, _tot_d in allowed_rows[:12]:
+            sh = sni_host_map.get(dom)
+            is_sni = bool(sni_d > 0 or (target_uids is None and sh is not None))
+            preset_id = ""
+            if is_sni:
+                preset_id = (sh["preset"] if sh and sh["preset"] else _match_sni_preset(dom))
+            h_dn, h_up, _h_cn = _scoped_host_metrics(sh, preset_id) if is_sni else (0, 0, 0)
+            top_allowed.append({
+                "domain": dom,
+                "count": cnt_a,
+                "pct": round(cnt_a * 100.0 / total, 1) if total > 0 else 0.0,
+                "is_sni": is_sni,
+                "preset": preset_id,
+                "category": categorize_domain(dom, OUTCOME_SNI_PROXY if is_sni else OUTCOME_UPSTREAM, preset_id),
+                "bytes_down": h_dn,
+                "bytes_up": h_up,
+            })
+
+        sni_sorted = sorted(
+            sni_rows_cand.items(),
+            key=lambda kv: (
+                -kv[1][0],
+                -(sum(_scoped_host_metrics(kv[1][1], kv[1][2])[:2])),
+                -_scoped_host_metrics(kv[1][1], kv[1][2])[2],
+                kv[0],
+            ),
+        )
+        top_sni: list[dict[str, Any]] = []
+        for dom, (sni_cnt, sh, preset_id) in sni_sorted[:12]:
+            h_dn, h_up, h_cn = _scoped_host_metrics(sh, preset_id)
+            top_sni.append({
+                "domain": dom,
+                "count": sni_cnt,
+                "pct": round(sni_cnt * 100.0 / sni_proxy, 1) if (sni_proxy > 0 and sni_cnt > 0) else 0.0,
+                "preset": preset_id,
+                "bytes_down": h_dn,
+                "bytes_up": h_up,
+                "conns": h_cn,
+            })
+
+        blocked_rows.sort(key=lambda x: (-x[0], x[1]))
+        top_blocked: list[dict[str, Any]] = [
+            {
+                "domain": dom,
+                "count": cnt_b,
+                "pct": round(cnt_b * 100.0 / blocked, 1) if blocked > 0 else 0.0,
+                "category": "ads",
+            }
+            for cnt_b, dom in blocked_rows[:12]
+        ]
+
+        categories: list[dict[str, Any]] = [
+            {
+                "id": cid,
+                "count": cval,
+                "pct": round(cval * 100.0 / total, 1) if total > 0 else 0.0,
+            }
+            for cid, cval in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            if cval > 0
+        ]
+
+        # ── Per-Client Breakdown (omit orphaned deleted personal users on global overview) ─
+        known_personal_uids: set[str] | None = None
+        if target_uids is None and _stat_file_stamp(self.users_file) is not None:
+            now_m = time.monotonic()
+            with self._users_lock:
+                self._refresh_users_locked(now_m)
+                known_personal_uids = set(self._users_by_id.keys())
+
+        visible_cli_items = [
+            (uid, crec)
+            for uid, crec in cli_agg.items()
+            if not (
+                known_personal_uids is not None
+                and uid not in ("_admin", "_dot", "_sni", "_local")
+                and uid not in known_personal_uids
+            )
+        ]
+        clients_out: list[dict[str, Any]] = []
+        for uid, crec in sorted(
+            visible_cli_items,
+            key=lambda kv: (-kv[1][0], -int(sni_client_map.get(kv[0], {}).get("bytes_down", 0)), kv[0]),
+        )[:20]:
+            sc = sni_client_map.get(uid)
+            clients_out.append({
+                "user_id": uid,
+                "user_name": self._resolve_analytics_user_name(uid, user_map, sni_client_map),
+                "count": crec[0],
+                "blocked": crec[1],
+                "sni_queries": crec[2],
+                "pct": round(crec[0] * 100.0 / total, 1) if total > 0 else 0.0,
+                "last_ts": int(crec[3] // 1000),
+                "bytes_down": int(sc["bytes_down"]) if sc else 0,
+                "bytes_up": int(sc["bytes_up"]) if sc else 0,
+            })
+
+        # ── SNI Overview Summary & Per-Preset Traffic ────────────────────
+        _ensure_sni_catalog_loaded()
+        preset_order = tuple(getattr(_SNI_CAT_MOD, "PRESET_ORDER", _SNI_PRESET_DEFAULT_ORDER))
+        default_presets = tuple(getattr(_SNI_CAT_MOD, "DEFAULT_PRESETS", ("gemini", "openai", "claude", "dev_ai")))
+
+        raw_active = sni_doc.get("active_presets")
+        if isinstance(raw_active, (list, tuple, set)):
+            active_presets_set = {str(p) for p in raw_active if isinstance(p, str)}
+        else:
+            active_presets_set = set(default_presets)
+
+        raw_by_preset = sni_doc.get("by_preset")
+        by_preset_dict: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_by_preset, dict):
+            for k, v in raw_by_preset.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    by_preset_dict[k] = v
+        elif isinstance(raw_by_preset, list):
+            for item in raw_by_preset:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    by_preset_dict[item["id"]] = item
+
+        sni_enabled = bool(sni_doc.get("enabled", False))
+        sni_running = bool(sni_doc.get("running", False))
+        sni_eligible = bool(sni_doc.get("eligible", False))
+        by_preset_out: list[dict[str, Any]] = []
+        for pid in preset_order:
+            if target_uids is not None:
+                up_acc = user_preset_win.get(pid)
+                by_preset_out.append({
+                    "id": pid,
+                    "enabled": pid in active_presets_set,
+                    "conns": int(up_acc[0]) if up_acc else 0,
+                    "bytes_down": int(up_acc[2]) if up_acc else 0,
+                    "bytes_up": int(up_acc[1]) if up_acc else 0,
+                })
+            else:
+                pst = by_preset_dict.get(pid) or {}
+                by_preset_out.append({
+                    "id": pid,
+                    "enabled": pid in active_presets_set,
+                    "conns": int(pst.get("conns") or 0),
+                    "bytes_down": int(pst.get("bytes_down") or 0),
+                    "bytes_up": int(pst.get("bytes_up") or 0),
+                })
+
+        # Map global SNI proxy bucketed traffic into the active window grid (uses buckets_1h for 7d/30d)
+        if target_uids is None:
+            raw_sni_bkts: Any = None
+            if win in ("7d", "30d"):
+                raw_sni_bkts = sni_doc.get("buckets_1h") if "buckets_1h" in sni_doc else sni_doc.get("buckets_30m")
+            elif win == "24h":
+                raw_sni_bkts = sni_doc.get("buckets_30m") if "buckets_30m" in sni_doc else sni_doc.get("buckets_1h")
+            else:
+                raw_sni_bkts = sni_doc.get("buckets_1m") if "buckets_1m" in sni_doc else sni_doc.get("buckets_1h")
+            # [N1] Presence of a bucket list is authoritative so quiet windows report 0 instead of cumulative all-time totals
+            has_sni_bkts = isinstance(raw_sni_bkts, list) and (
+                len(raw_sni_bkts) > 0
+                or ("buckets_1h" in sni_doc and isinstance(sni_doc.get("buckets_1h"), list))
+            )
+            if isinstance(raw_sni_bkts, list):
+                for b in raw_sni_bkts:
+                    if not isinstance(b, dict):
+                        continue
+                    bts = int(b.get("ts") or 0)
+                    if bts < start_s or bts > end_s + step_s:
+                        continue
+                    idx = (bts - start_s) // step_s
+                    if idx < 0:
+                        continue
+                    if idx >= num_buckets:
+                        idx = num_buckets - 1
+                    bc = int(b.get("conns") or 0)
+                    bu = int(b.get("bytes_up") or 0)
+                    bd = int(b.get("bytes_down") or 0)
+                    if bc > 0 or bu > 0 or bd > 0:
+                        sni_bkt_conns[idx] += bc
+                        sni_bkt_up[idx] += bu
+                        sni_bkt_dn[idx] += bd
+
+        sni_series_bytes = [sni_bkt_up[i] + sni_bkt_dn[i] for i in range(num_buckets)]
+        if target_uids is not None:
+            usr_cli_conns = sum(int(sni_client_map.get(u, {}).get("conns", 0)) for u in target_uids)
+            usr_cli_up = sum(int(sni_client_map.get(u, {}).get("bytes_up", 0)) for u in target_uids)
+            usr_cli_dn = sum(int(sni_client_map.get(u, {}).get("bytes_down", 0)) for u in target_uids)
+            win_sni_conns = sum(sni_bkt_conns) if has_sni_bkts else usr_cli_conns
+            win_sni_up = sum(sni_bkt_up) if has_sni_bkts else usr_cli_up
+            win_sni_dn = sum(sni_bkt_dn) if has_sni_bkts else usr_cli_dn
+            raw_act_u = sni_doc.get("active_by_user") if isinstance(sni_doc.get("active_by_user"), dict) else {}
+            sni_active_conns_out = sum(int(raw_act_u.get(u) or 0) for u in target_uids) if sni_running else 0
+            sni_tot_conns_out = usr_cli_conns or win_sni_conns
+            sni_tot_dn_out = usr_cli_dn or win_sni_dn
+            sni_tot_up_out = usr_cli_up or win_sni_up
+        else:
+            win_sni_conns = sum(sni_bkt_conns) if has_sni_bkts else int(sni_doc.get("conns_total") or 0)
+            win_sni_up = sum(sni_bkt_up) if has_sni_bkts else int(sni_doc.get("bytes_up") or 0)
+            win_sni_dn = sum(sni_bkt_dn) if has_sni_bkts else int(sni_doc.get("bytes_down") or 0)
+            sni_active_conns_out = int(sni_doc.get("active_conns") or 0) if sni_running else 0
+            sni_tot_conns_out = int(sni_doc.get("conns_total") or 0)
+            sni_tot_dn_out = int(sni_doc.get("bytes_down") or 0)
+            sni_tot_up_out = int(sni_doc.get("bytes_up") or 0)
+
+        return {
+            "window": win,
+            "window_s": window_s,
+            "user": user_echo,
+            "series": {
+                "step": step_s,
+                "end": end_s,
+                "total": bkt_total,
+                "cached": bkt_cached,
+                "sni": bkt_sni,
+                "blocked": bkt_blocked,
+                "sni_bytes": sni_series_bytes,
+                "sni_conns": sni_bkt_conns,
+                "peak": max(bkt_total) if bkt_total else 0,
+            },
+            "summary": {
+                "total": total,
+                "upstream": upstream,
+                "cached": cached,
+                "sni_proxy": sni_proxy,
+                "blocked": blocked,
+                "paused": paused,
+                "errors": errors,
+                "cache_hit_pct": cache_hit_pct,
+                "blocked_pct": blocked_pct,
+                "sni_pct": sni_pct,
+                "avg_latency_ms": avg_latency_ms,
+                "p50_latency_ms": p50_latency_ms,
+                "qpm_now": qpm_now,
+                "active_clients": len(visible_cli_items),
+            },
+            "destinations": {
+                "top_allowed": top_allowed,
+                "top_sni": top_sni,
+                "top_blocked": top_blocked,
+                "categories": categories,
+            },
+            "clients": clients_out,
+            "sni": {
+                "enabled": sni_enabled,
+                "running": sni_running,
+                "eligible": sni_eligible,
+                "active_conns": sni_active_conns_out,
+                "conns_total": sni_tot_conns_out,
+                "bytes_down": sni_tot_dn_out,
+                "bytes_up": sni_tot_up_out,
+                "window_conns": win_sni_conns,
+                "window_bytes_down": win_sni_dn,
+                "window_bytes_up": win_sni_up,
+                "by_preset": by_preset_out,
+            },
+        }
+
+    # ── Per-User & Per-Device Telemetry (1h/24h/7d/30d, 0.5s micro-cache) ─
+    def user_telemetry(self, now_ms: int | None = None) -> dict[str, dict[str, Any]]:
+        """Return per-user 1h/24h/7d/30d DNS query telemetry (excluding OUTCOME_PAUSED from active counts) & devices."""
+        use_cache = now_ms is None
+        cur_seq = self.bus.seq
+        cur_cgen = self._clear_gen
+        if use_cache:
+            mono_now = time.monotonic()
+            with self._telem_lock:
+                hit = self._telem_cache
+                if hit is not None and hit[1] == cur_seq and hit[2] == cur_cgen and (mono_now - hit[0]) < 0.5:
+                    return hit[3]
+
+        ref_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
+        c1h = ref_ms - 3600_000
+        c24h = ref_ms - 86400_000
+        c7d = ref_ms - 604800_000
+        c30d = ref_ms - 2592000_000
+
+        user_acc: dict[str, dict[str, Any]] = {}
+
+        def _ensure_u(uid: str) -> dict[str, Any]:
+            rec = user_acc.get(uid)
+            if rec is None:
+                rec = {
+                    "windows": {
+                        "1h": {"queries": 0, "blocked": 0, "sni_queries": 0, "paused": 0},
+                        "24h": {"queries": 0, "blocked": 0, "sni_queries": 0, "paused": 0},
+                        "7d": {"queries": 0, "blocked": 0, "sni_queries": 0, "paused": 0},
+                        "30d": {"queries": 0, "blocked": 0, "sni_queries": 0, "paused": 0},
+                    },
+                    "last_seen_ms": 0,
+                    "last_id": 0,
+                    "last_domain": "",
+                    "last_ip": "",
+                    "last_proto": "",
+                    "last_outcome": "",
+                    "last_active_seen_ms": 0,
+                    "last_active_id": 0,
+                    "last_active_domain": "",
+                    "paused_seen_ms": 0,
+                    "devices": {},
+                }
+                user_acc[uid] = rec
+            return rec
+
+        def _merge_device(
+            u_rec: dict[str, Any],
+            ip_s: str,
+            proto_s: str,
+            q24: int,
+            last_ts: int,
+            last_id: int,
+            last_dom: str,
+        ) -> None:
+            pref = _sni_client_prefix(ip_s)
+            dev_key = pref if pref else f"ip:{ip_s}:{proto_s}"
+            d_map = u_rec["devices"]
+            d_rec = d_map.get(dev_key)
+            if d_rec is None:
+                d_map[dev_key] = {
+                    "ip": ip_s,
+                    "prefix": pref,
+                    "proto": proto_s,
+                    "queries_24h": q24,
+                    "last_seen_ms": last_ts,
+                    "last_id": last_id,
+                    "last_domain": last_dom,
+                }
+            else:
+                d_rec["queries_24h"] += q24
+                if (last_ts, last_id) >= (d_rec["last_seen_ms"], d_rec["last_id"]):
+                    d_rec["ip"] = ip_s
+                    d_rec["proto"] = proto_s
+                    d_rec["last_seen_ms"] = last_ts
+                    d_rec["last_id"] = last_id
+                    if last_dom:
+                        d_rec["last_domain"] = last_dom
+
+        def _ingest_events(events: list[dict[str, Any]], min_ev_id: int = 0) -> None:
+            for ev in events:
+                eid = int(ev.get("id") or 0)
+                if min_ev_id > 0 and eid <= min_ev_id:
+                    continue
+                ts = int(ev.get("ts_ms") or 0)
+                if ts < c30d:
+                    continue
+                uid = str(ev.get("user_id") or "_admin")
+                ip_s = str(ev.get("ip") or "")
+                proto_s = str(ev.get("proto") or "DoH")
+                dom = str(ev.get("domain") or "")
+                oc = int(ev.get("outcome_code", OUTCOME_UPSTREAM))
+                oc_name = str(ev.get("outcome") or OUTCOME_NAMES.get(oc, "upstream"))
+                is_paused = 1 if oc == OUTCOME_PAUSED else 0
+                is_active = 0 if is_paused else 1
+                is_blk = 1 if oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM) else 0
+                is_sni = 1 if oc == OUTCOME_SNI_PROXY else 0
+
+                u_rec = _ensure_u(uid)
+                wins = u_rec["windows"]
+                wins["30d"]["queries"] += is_active
+                wins["30d"]["blocked"] += is_blk
+                wins["30d"]["sni_queries"] += is_sni
+                wins["30d"]["paused"] += is_paused
+                if ts >= c7d:
+                    wins["7d"]["queries"] += is_active
+                    wins["7d"]["blocked"] += is_blk
+                    wins["7d"]["sni_queries"] += is_sni
+                    wins["7d"]["paused"] += is_paused
+                q24 = 0
+                if ts >= c24h:
+                    q24 = is_active
+                    wins["24h"]["queries"] += is_active
+                    wins["24h"]["blocked"] += is_blk
+                    wins["24h"]["sni_queries"] += is_sni
+                    wins["24h"]["paused"] += is_paused
+                if ts >= c1h:
+                    wins["1h"]["queries"] += is_active
+                    wins["1h"]["blocked"] += is_blk
+                    wins["1h"]["sni_queries"] += is_sni
+                    wins["1h"]["paused"] += is_paused
+
+                if (ts, eid) >= (u_rec["last_seen_ms"], u_rec["last_id"]):
+                    u_rec["last_seen_ms"] = ts
+                    u_rec["last_id"] = eid
+                    u_rec["last_domain"] = dom
+                    u_rec["last_ip"] = ip_s
+                    u_rec["last_proto"] = proto_s
+                    u_rec["last_outcome"] = oc_name
+                if is_paused:
+                    if ts > u_rec["paused_seen_ms"]:
+                        u_rec["paused_seen_ms"] = ts
+                else:
+                    if (ts, eid) >= (u_rec["last_active_seen_ms"], u_rec["last_active_id"]):
+                        u_rec["last_active_seen_ms"] = ts
+                        u_rec["last_active_id"] = eid
+                        u_rec["last_active_domain"] = dom
+
+                _merge_device(u_rec, ip_s, proto_s, q24, ts, eid, dom)
+
+        if not self._persistence_enabled():
+            _ingest_events(self.bus.snapshot(), min_ev_id=0)
+        else:
+            with self._pending_lock:
+                unflushed = list(self._unflushed_events)
+            conn = self._get_reader_conn()
+            if conn is None:
+                _ingest_events(self.bus.snapshot(), min_ev_id=0)
+            else:
+                sql_max_id = 0
+                try:
+                    row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
+                    if row_hi:
+                        sql_max_id = int(row_hi[0] or 0)
+                    min_id = self._resolve_min_id(conn, c30d) if sql_max_id > 0 else -1
+                except sqlite3.Error:
+                    min_id = -1
+
+                if min_id != -1:
+                    rows = conn.execute(
+                        "SELECT c.user_id, c.ip, c.proto, "
+                        "       t.q1h, t.b1h, t.s1h, t.p1h, "
+                        "       t.q24h, t.b24h, t.s24h, t.p24h, "
+                        "       t.q7d, t.b7d, t.s7d, t.p7d, "
+                        "       t.q30d, t.b30d, t.s30d, t.p30d, "
+                        "       t.max_id, t.last_ts_ms, "
+                        "       t.max_act_id, t.last_act_ts_ms, t.last_psd_ts_ms "
+                        "FROM ("
+                        "  SELECT client_id, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q1h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b1h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s1h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p1h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q24h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b24h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s24h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p24h, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q7d, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b7d, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s7d, "
+                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p7d, "
+                        "         SUM(CASE WHEN outcome != 5 THEN 1 ELSE 0 END) AS q30d, "
+                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS b30d, "
+                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS s30d, "
+                        "         SUM(CASE WHEN outcome = 5 THEN 1 ELSE 0 END) AS p30d, "
+                        "         MAX(id) AS max_id, "
+                        "         MAX(ts_ms) AS last_ts_ms, "
+                        "         MAX(CASE WHEN outcome != 5 THEN id ELSE 0 END) AS max_act_id, "
+                        "         MAX(CASE WHEN outcome != 5 THEN ts_ms ELSE 0 END) AS last_act_ts_ms, "
+                        "         MAX(CASE WHEN outcome = 5 THEN ts_ms ELSE 0 END) AS last_psd_ts_ms "
+                        "  FROM queries "
+                        "  WHERE id >= ? AND ts_ms >= ? "
+                        "  GROUP BY +client_id"
+                        ") t "
+                        "JOIN q_clients c ON c.id = t.client_id",
+                        (c1h, c1h, c1h, c1h, c24h, c24h, c24h, c24h, c7d, c7d, c7d, c7d, min_id, c30d),
+                    ).fetchall()
+
+                    # Batch PK lookup for latest overall & latest non-paused query per client_id
+                    lookup_ids_set: set[int] = set()
+                    for r in rows:
+                        if r[19]:
+                            lookup_ids_set.add(int(r[19]))
+                        if r[21]:
+                            lookup_ids_set.add(int(r[21]))
+                    max_ids = sorted(lookup_ids_set)
+                    latest_by_id: dict[int, tuple[str, str, int]] = {}
+                    for off in range(0, len(max_ids), 500):
+                        chunk = max_ids[off : off + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        for qid_r, dname_r, oc_r, ts_r in conn.execute(
+                            "SELECT q.id, d.name, q.outcome, q.ts_ms "
+                            "FROM queries q JOIN q_domains d ON d.id = q.domain_id "
+                            f"WHERE q.id IN ({ph})",
+                            chunk,
+                        ).fetchall():
+                            latest_by_id[int(qid_r)] = (
+                                str(dname_r or ""),
+                                OUTCOME_NAMES.get(int(oc_r or 0), "upstream"),
+                                int(ts_r or 0),
+                            )
+
+                    for r in rows:
+                        uid = str(r[0] or "_admin")
+                        ip_s = str(r[1] or "")
+                        proto_s = str(r[2] or "DoH")
+                        q1, b1, s1, p1 = int(r[3] or 0), int(r[4] or 0), int(r[5] or 0), int(r[6] or 0)
+                        q24, b24, s24, p24 = int(r[7] or 0), int(r[8] or 0), int(r[9] or 0), int(r[10] or 0)
+                        q7, b7, s7, p7 = int(r[11] or 0), int(r[12] or 0), int(r[13] or 0), int(r[14] or 0)
+                        q30, b30, s30, p30 = int(r[15] or 0), int(r[16] or 0), int(r[17] or 0), int(r[18] or 0)
+                        mid = int(r[19] or 0)
+                        lts = int(r[20] or 0)
+                        act_mid = int(r[21] or 0)
+                        act_lts = int(r[22] or 0)
+                        psd_lts = int(r[23] or 0)
+                        ldom, loc, _ = latest_by_id.get(mid, ("", "upstream", lts))
+                        act_dom = latest_by_id.get(act_mid, ("", "", 0))[0] if act_mid > 0 else ""
+
+                        u_rec = _ensure_u(uid)
+                        wins = u_rec["windows"]
+                        wins["1h"]["queries"] += q1
+                        wins["1h"]["blocked"] += b1
+                        wins["1h"]["sni_queries"] += s1
+                        wins["1h"]["paused"] += p1
+                        wins["24h"]["queries"] += q24
+                        wins["24h"]["blocked"] += b24
+                        wins["24h"]["sni_queries"] += s24
+                        wins["24h"]["paused"] += p24
+                        wins["7d"]["queries"] += q7
+                        wins["7d"]["blocked"] += b7
+                        wins["7d"]["sni_queries"] += s7
+                        wins["7d"]["paused"] += p7
+                        wins["30d"]["queries"] += q30
+                        wins["30d"]["blocked"] += b30
+                        wins["30d"]["sni_queries"] += s30
+                        wins["30d"]["paused"] += p30
+
+                        if (lts, mid) >= (u_rec["last_seen_ms"], u_rec["last_id"]):
+                            u_rec["last_seen_ms"] = lts
+                            u_rec["last_id"] = mid
+                            u_rec["last_domain"] = ldom
+                            u_rec["last_ip"] = ip_s
+                            u_rec["last_proto"] = proto_s
+                            u_rec["last_outcome"] = loc
+                        if act_mid > 0 and (act_lts, act_mid) >= (u_rec["last_active_seen_ms"], u_rec["last_active_id"]):
+                            u_rec["last_active_seen_ms"] = act_lts
+                            u_rec["last_active_id"] = act_mid
+                            u_rec["last_active_domain"] = act_dom
+                        if psd_lts > u_rec["paused_seen_ms"]:
+                            u_rec["paused_seen_ms"] = psd_lts
+
+                        _merge_device(u_rec, ip_s, proto_s, q24, lts, mid, ldom)
+
+                if unflushed:
+                    _ingest_events(unflushed, min_ev_id=sql_max_id)
+
+        result: dict[str, dict[str, Any]] = {}
+        for uid, u_rec in user_acc.items():
+            devs_sorted = sorted(
+                u_rec["devices"].values(),
+                key=lambda d: (-int(d["last_seen_ms"]), -int(d["queries_24h"]), d["ip"]),
+            )[:32]
+            result[uid] = {
+                "windows": u_rec["windows"],
+                "last_seen_ms": int(u_rec["last_seen_ms"]),
+                "last_domain": str(u_rec["last_domain"]),
+                "last_ip": str(u_rec["last_ip"]),
+                "last_proto": str(u_rec["last_proto"]),
+                "last_outcome": str(u_rec["last_outcome"]),
+                "last_active_seen_ms": int(u_rec["last_active_seen_ms"]),
+                "last_active_domain": str(u_rec["last_active_domain"]),
+                "paused_seen_ms": int(u_rec["paused_seen_ms"]),
+                "devices": [
+                    {
+                        "ip": str(d["ip"]),
+                        "prefix": str(d["prefix"]),
+                        "proto": str(d["proto"]),
+                        "queries_24h": int(d["queries_24h"]),
+                        "last_seen_ms": int(d["last_seen_ms"]),
+                        "last_domain": str(d["last_domain"]),
+                    }
+                    for d in devs_sorted
+                ],
+            }
+
+        if use_cache:
+            with self._telem_lock:
+                if self._clear_gen == cur_cgen:
+                    self._telem_cache = (time.monotonic(), cur_seq, cur_cgen, result)
+        return result

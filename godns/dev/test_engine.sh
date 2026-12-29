@@ -2783,6 +2783,99 @@ else
 fi
 
 echo
+echo "== 25. v1.3.5 Wave 1B: per-user/admin/dot SNI DNS gating & blocked_devices bypass =="
+_w135_res=$(
+    W135="$WORK/v135_sni_gate"
+    mkdir -p "$W135/etc" "$W135/certs"
+    touch "$W135/certs/fullchain.pem" "$W135/certs/privkey.pem"
+    export GODNS_ETC="$W135/etc"
+    export GODNS_CONFIG="$W135/etc/config.json"
+    export GODNS_USERS_FILE="$W135/etc/users.json"
+    export GODNS_SNI_CONFIG="$W135/etc/sni-config.json"
+    export GODNS_SNI_DOMAINS="$W135/etc/sni-domains.list"
+    export GODNS_UPSTREAMS="cloudflare|dot|1.1.1.1|853|one.one.one.one|"
+    printf 'openai.com\n' > "$GODNS_SNI_DOMAINS"
+    cat > "$GODNS_SNI_CONFIG" <<'JSON'
+{
+  "presets": ["openai"],
+  "blocked_devices": [
+    "203.0.113.55",
+    "198.51.100.0/24",
+    "2001:db8:abcd::42",
+    "2001:db8:ef01::5/128",
+    "::ffff:192.0.2.1/96",
+    "::ffff:192.0.2.9/128",
+    "0.0.0.0/0",
+    "::/0",
+    "not-an-ip",
+    "203.0.113.99\n'); os.execute('bad')--"
+  ]
+}
+JSON
+    . "$REPO/lib/users.sh"
+    config_set domain "dns.example.com"
+    config_set doh_port "443"
+    config_set dot_port "853"
+    config_set dot_enabled "yes"
+    config_set doh_path "/secretroot1234"
+    config_set cert_file "$W135/certs/fullchain.pem"
+    config_set key_file "$W135/certs/privkey.pem"
+    config_set console_key "ZmFrZWtleWZha2VrZXlmYWtla2V5ZmFrZWtleTEyMzQ="
+
+    _u_on=$(users_add "Phone On" "global" "") || exit 1
+    _u_off=$(GODNS_USER_SNI_ENABLED="no" users_add "Tablet Off" "global" "") || exit 2
+
+    DNSDIST_HAS_PROXY_PROTO="yes"
+    # Baseline: sni_proxy_enabled=no -> zero SNI rules or bypass masks
+    config_set sni_proxy_enabled "no"
+    config_set sni_admin_enabled "no"
+    config_set sni_dot_enabled "no"
+    dnsdist_render_config "$W135/off.conf" >/dev/null 2>&1 || exit 3
+    ! grep -q "godns_sni_off" "$W135/off.conf" || exit 4
+    ! grep -q "godns-u-snioff-" "$W135/off.conf" || exit 5
+    ! grep -q "203.0.113.55" "$W135/off.conf" || exit 6
+    ! grep -q "proxyProtocolOutsideTLS" "$W135/off.conf" || exit 7
+
+    # Active: sni_proxy_enabled=yes with _admin=no, _dot=no, _u_off=false, _u_on=true + blocked_devices
+    config_set sni_proxy_enabled "yes"
+    config_set sni_internal_doh_port "10443"
+    config_set sni_spoof_ipv4 "203.0.113.10"
+    config_set sni_spoof_ipv6 ""
+    dnsdist_render_config "$W135/on.conf" >/dev/null 2>&1 || exit 8
+
+    grep -qF "setProxyProtocolACL({'127.83.78.73/32'})" "$W135/on.conf" || exit 9
+    grep -qE "addDOHLocal\('127\.0\.0\.1:10443'.*proxyProtocolOutsideTLS=true" "$W135/on.conf" || exit 10
+    grep -qF "addAction(TagRule('godns_user', '_admin'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-_admin'})" "$W135/on.conf" || exit 11
+    grep -qF "addAction(TagRule('godns_user', '_dot'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-_dot'})" "$W135/on.conf" || exit 12
+    grep -qF "addAction(TagRule('godns_user', '${_u_off}'), SetTagAction('godns_sni_off', '1'), {name='godns-u-snioff-${_u_off}'})" "$W135/on.conf" || exit 13
+    ! grep -qF "godns-u-snioff-${_u_on}" "$W135/on.conf" || exit 14
+    grep -qF "NotRule(TagRule('godns_sni_off', '1'))" "$W135/on.conf" || exit 15
+    grep -qF "godns_sni_bypass:addMask('127.83.78.74/32')" "$W135/on.conf" || exit 16
+    grep -qF "godns_sni_bypass:addMask('203.0.113.55/32')" "$W135/on.conf" || exit 17
+    grep -qF "godns_sni_bypass:addMask('198.51.100.0/24')" "$W135/on.conf" || exit 18
+    grep -qF "godns_sni_bypass:addMask('2001:db8:abcd::/64')" "$W135/on.conf" || exit 19
+    grep -qF "godns_sni_bypass:addMask('2001:db8:ef01::/64')" "$W135/on.conf" || exit 25
+    ! grep -qF "2001:db8:ef01::5/128" "$W135/on.conf" || exit 26
+    grep -qF "godns_sni_bypass:addMask('192.0.2.9/32')" "$W135/on.conf" || exit 27
+    ! grep -qF "192.0.2.1" "$W135/on.conf" || exit 28
+    ! grep -qF "::ffff:" "$W135/on.conf" || exit 29
+    ! grep -qF "0.0.0.0/0" "$W135/on.conf" || grep -q "setACL" "$W135/on.conf" || exit 20
+    ! grep -q "godns_sni_bypass:addMask('0.0.0.0/0')" "$W135/on.conf" || exit 21
+    ! grep -q "godns_sni_bypass:addMask('::/0')" "$W135/on.conf" || exit 22
+    ! grep -q "os.execute" "$W135/on.conf" || exit 23
+    # Verify godns-u-snioff-_dot runs strictly AFTER godns-u-q-_dot
+    _l_dot=$(grep -n "godns-u-q-_dot" "$W135/on.conf" | head -1 | cut -d: -f1)
+    _l_off=$(grep -n "godns-u-snioff-_dot" "$W135/on.conf" | head -1 | cut -d: -f1)
+    [ "$_l_dot" -lt "$_l_off" ] || exit 24
+    echo "OK"
+) || _w135_res="ERR:$?"
+if [ "$_w135_res" = "OK" ]; then
+    ok "v1.3.5 Wave 1B: per-user/admin/dot godns-u-snioff-*, godns_sni_off rule, blocked_devices bypass validation & proxyProtocolOutsideTLS=true verified"
+else
+    bad "v1.3.5 Wave 1B dnsdist SNI gating checks failed: $_w135_res"
+fi
+
+echo
 echo "================= ИТОГОВЫЙ КОНФИГ (политика «по кругу») ================="
 cat "$WORK/b.conf"
 echo "======================================================================="

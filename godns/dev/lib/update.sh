@@ -446,16 +446,27 @@ godns_update_reapply() {
     GODNS_REAPPLY_DONE="no"
     declare -F engine_is_installed >/dev/null 2>&1 || return 0
     declare -F engine_apply        >/dev/null 2>&1 || return 0
-    local fp=""
+    local fp="" sni_en="" _upd_sni_lib=""
     fp=$(config_get applied_fingerprint "") || fp=""
     [ -n "$fp" ] || return 0
     engine_is_installed || return 0
+    sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || sni_en="no"
+    if [ "$sni_en" = "yes" ]; then
+        _upd_sni_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+        if ! declare -F sni_sync_after_reconfigure >/dev/null 2>&1 && [ -r "$_upd_sni_lib" ]; then
+            # shellcheck source=/dev/null
+            . "$_upd_sni_lib" || true
+        fi
+    fi
     # Нечего перерисовывать — не перезапускаем: обновление ради README не
     # должно рвать соединения клиентов (урок «ничего не изменилось — не
     # повод применять»). Сравниваются строки Lua, без заголовка с датой.
     if declare -F engine_config_is_current >/dev/null 2>&1 && engine_config_is_current; then
         if declare -F engine_sync_aux >/dev/null 2>&1; then
             engine_sync_aux || true
+        fi
+        if [ "$sni_en" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+            sni_sync_after_reconfigure || true
         fi
         if declare -F godns_config_fingerprint >/dev/null 2>&1; then
             config_set applied_fingerprint "$(godns_config_fingerprint)" || true
@@ -465,7 +476,15 @@ godns_update_reapply() {
     fi
     GODNS_REAPPLY_DONE="yes"
     log_info "$(t upd_reapply)"
-    if engine_apply; then
+    if [ "$sni_en" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        if sni_sync_after_reconfigure; then
+            if declare -F godns_config_fingerprint >/dev/null 2>&1; then
+                config_set applied_fingerprint "$(godns_config_fingerprint)" || true
+            fi
+            log_success "$(t upd_reapply_ok)"
+            return 0
+        fi
+    elif engine_apply; then
         if declare -F godns_config_fingerprint >/dev/null 2>&1; then
             config_set applied_fingerprint "$(godns_config_fingerprint)" || true
         fi
@@ -568,6 +587,18 @@ godns_update_finish() {
         return 1
     fi
     godns_restore_preserved
+
+    if [ -d "${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}" ] \
+       || [ "$(config_get sni_proxy_enabled no 2>/dev/null || printf 'no')" = "yes" ]; then
+        local _upd_sni_app_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+        if ! declare -F sni_sync_app >/dev/null 2>&1 && [ -r "$_upd_sni_app_lib" ]; then
+            # shellcheck source=/dev/null
+            . "$_upd_sni_app_lib" || true
+        fi
+        if declare -F sni_sync_app >/dev/null 2>&1; then
+            sni_sync_app || true
+        fi
+    fi
 
     godns_update_reapply
 

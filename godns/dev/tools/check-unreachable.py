@@ -48,6 +48,11 @@ LIBRARY_API = {
     # ДО подмены программы. Сам install.sh этот инструмент не сканирует
     # (только godns.sh и lib/), поэтому вызывающего здесь не видно.
     "godns_update_prepare",
+    # Public SNI proxy lifecycle API (lib/sni.sh), wired in WebUI/CLI/Bot waves.
+    "sni_spoof_ips", "sni_check_eligible", "sni_write_unit",
+    "sni_apply", "sni_status", "sni_sync_app", "sni_sync_after_reconfigure",
+    # Per-user SNI toggle API (lib/users.sh), wired in v1.3.5 WebUI/Bot waves.
+    "users_set_sni",
 }
 
 

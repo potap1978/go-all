@@ -1,19 +1,362 @@
-// Personal DNS Users (/dns/<secret>) & Root Admin connection page for goDNS Pro v1.1.0.
-// Implements the pinned Primary Admin Resolver card, searchable/sortable personal users list
-// with 24h SVG sparklines, Add User drawer with 🎲 generator, and full User Detail / Connect
-// drawer (DoH URL + QR, iOS/macOS .mobileconfig with honest non-443 port warning, wildcard DoT,
-// Router/OS/Browser/Android setup tabs, 1h/24h/7d/total stats, pause/resume, rotate, and delete).
+// Personal DNS Users (/dns/<secret>), Unified Admin Card & Full-Screen Per-User Live Cockpit.
+// Supports live SSE telemetry, clickable 1h/24h/7d/30d windows, per-user & per-device SNI Proxy
+// toggles, zero-scroll stacked device cards, accurate paused-user visual state, and full-screen
+// per-user analytics + live query feed (#users?user=<uid>).
 
 import { t } from '../i18n.js';
-import { ROOT_PATH } from '../api.js';
 import {
   el, ic, icon, U, toast, openSheet, typedConfirm,
-  fmtNum, fmtAgo, humanDate, avatarStyle, initials, randomSecret,
+  fmtNum, fmtShort, fmtBytes, fmtAgo, humanDate, avatarStyle, initials, randomSecret,
 } from '../ui.js';
+import { openConnectModal } from '../connect-modal.js';
+import * as live from '../live.js';
+
+const USR_WIN_KEY = 'godns-users-win';
+const WIN_ORDER = ['1h', '24h', '7d', '30d'];
+const COCKPIT_MAX_FEED_ROWS = 120;
+
+let activeWin = (() => {
+  try {
+    const saved = sessionStorage.getItem(USR_WIN_KEY);
+    return WIN_ORDER.includes(saved) ? saved : '24h';
+  } catch (e) {
+    return '24h';
+  }
+})();
 
 let searchQuery = '';
 let statusFilter = 'all'; // 'all' | 'active' | 'paused'
-let sortBy = 'queries_24h'; // 'queries_24h' | 'blocked_24h' | 'last_seen' | 'name'
+let sortBy = 'queries'; // 'queries' | 'sni_bytes' | 'blocked' | 'last_seen' | 'name'
+let cockpitDestTab = 'top'; // 'top' | 'sni' | 'categories' | 'blocked'
+
+let unsubUsersLive = null;
+let usersClockTimer = null;
+let cockpitResyncTimer = null;
+let activeUsersHost = null;
+let usersLiveCtrl = null;
+
+const CAT_LABEL_KEY = {
+  ai: 'ui_ov_cat_ai',
+  messaging: 'ui_ov_cat_messaging',
+  media: 'ui_ov_cat_media',
+  cloud_os: 'ui_ov_cat_cloud_os',
+  dev: 'ui_ov_cat_dev',
+  ads: 'ui_ov_cat_ads',
+  other: 'ui_ov_cat_other',
+};
+
+function cleanupUsersLive(releaseBus = false) {
+  if (unsubUsersLive) {
+    unsubUsersLive();
+    unsubUsersLive = null;
+  }
+  if (usersClockTimer) {
+    clearInterval(usersClockTimer);
+    usersClockTimer = null;
+  }
+  if (cockpitResyncTimer) {
+    clearTimeout(cockpitResyncTimer);
+    cockpitResyncTimer = null;
+  }
+  usersLiveCtrl = null;
+  if (releaseBus) {
+    live.release('users');
+  }
+}
+
+function winShortLabel(win) {
+  if (win === '1h') return t('ui_win_1h_s');
+  if (win === '7d') return t('ui_win_7d_s');
+  if (win === '30d') return t('ui_win_30d_s');
+  return t('ui_win_24h_s');
+}
+
+function winLongLabel(win) {
+  if (win === '1h') return t('ui_ov_an_win_1h');
+  if (win === '7d') return t('ui_ov_an_win_7d');
+  if (win === '30d') return t('ui_ov_an_win_30d');
+  return t('ui_ov_an_win_24h');
+}
+
+function nextWinOf(cur) {
+  const idx = WIN_ORDER.indexOf(cur);
+  return WIN_ORDER[(idx + 1) % WIN_ORDER.length];
+}
+
+function fmtPct1(v) {
+  const n = Math.max(0, Math.min(100, Number(v) || 0));
+  if (n > 0 && n < 1) return n.toFixed(1);
+  return String(Math.round(n));
+}
+
+function fmtClockHms(tsMs) {
+  const ts = Number(tsMs);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`;
+}
+
+function isUserPaused(uObj) {
+  if (!uObj) return false;
+  if (uObj.id === '_admin' || uObj.id === '_dot' || uObj.id === '_admin_all') return false;
+  return uObj.enabled === false;
+}
+
+function userWinStats(uObj, win) {
+  const st = (uObj && uObj.stats) || {};
+  const wMap = st.windows || {};
+  const w = wMap[win];
+  if (w) {
+    return {
+      queries: Number(w.queries) || 0,
+      blocked: Number(w.blocked) || 0,
+      paused: Number(w.paused) || 0,
+      sni_queries: Number(w.sni_queries) || 0,
+      sni_bytes_down: Number(w.sni_bytes_down) || 0,
+      sni_bytes_up: Number(w.sni_bytes_up) || 0,
+      sni_conns: Number(w.sni_conns) || 0,
+    };
+  }
+  const sniWin = st.sni && st.sni.windows && st.sni.windows[win];
+  const qMap = { '1h': st.queries_1h, '24h': st.queries_24h, '7d': st.queries_7d, '30d': st.queries_30d ?? st.queries_total };
+  const bMap = { '1h': st.blocked_1h, '24h': st.blocked_24h, '7d': st.blocked_7d, '30d': st.blocked_30d ?? st.blocked_total };
+  return {
+    queries: Number(qMap[win]) || 0,
+    blocked: Number(bMap[win]) || 0,
+    paused: 0,
+    sni_queries: 0,
+    sni_bytes_down: Number((sniWin && sniWin.bytes_down) ?? (st.sni && st.sni.bytes_down)) || 0,
+    sni_bytes_up: Number((sniWin && sniWin.bytes_up) ?? (st.sni && st.sni.bytes_up)) || 0,
+    sni_conns: Number((sniWin && sniWin.conns) ?? (st.sni && st.sni.conns_total)) || 0,
+  };
+}
+
+function userLastSeenMs(uObj) {
+  const st = (uObj && uObj.stats) || {};
+  if (isUserPaused(uObj)) {
+    const actMs = Number(st.last_active_seen_ms) || 0;
+    if (actMs > 0) return actMs;
+    const pMs = Number(st.paused_seen_ms) || 0;
+    if (pMs > 0) return pMs;
+  }
+  const actMs = Number(st.last_active_seen_ms) || 0;
+  if (actMs > 0) return actMs;
+  const ms = Number(st.last_seen_ms) || 0;
+  if (ms > 0) return ms;
+  const sec = Number(st.last_seen) || 0;
+  return sec > 0 ? sec * 1000 : 0;
+}
+
+function userLastDomain(uObj) {
+  const st = (uObj && uObj.stats) || {};
+  if (isUserPaused(uObj)) return String(st.last_active_domain || '').trim();
+  return String(st.last_active_domain || st.last_domain || '').trim();
+}
+
+function isUserActiveNow(uObj, nowMs = Date.now()) {
+  if (isUserPaused(uObj)) return false;
+  const st = (uObj && uObj.stats) || {};
+  if ((Number(st.active_conns) || 0) > 0) return true;
+  if (st.sni && (Number(st.sni.active_conns) || 0) > 0) return true;
+  const lastMs = userLastSeenMs(uObj);
+  return lastMs > 0 && (nowMs - lastMs) < 60000;
+}
+
+function mergeAdminDevices(dataDoc) {
+  const admDevs = (dataDoc && dataDoc.admin && Array.isArray(dataDoc.admin.devices)) ? dataDoc.admin.devices : [];
+  const dotDevs = (dataDoc && dataDoc.dot_shared && Array.isArray(dataDoc.dot_shared.devices)) ? dataDoc.dot_shared.devices : [];
+  const byKey = new Map();
+  const addDev = (raw, fallbackProto) => {
+    if (!raw || typeof raw !== 'object') return;
+    const key = String(raw.prefix || raw.ip || '').trim();
+    if (!key) return;
+    const lastMs = Number(raw.last_seen_ms) || (Number(raw.last_seen) ? Number(raw.last_seen) * 1000 : 0);
+    const protoStr = String(raw.proto || fallbackProto || '').trim();
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        ...raw,
+        prefix: raw.prefix || key,
+        ip: raw.ip || key.replace(/\/\d+$/, ''),
+        proto: protoStr,
+        last_seen_ms: lastMs,
+        queries_24h: Number(raw.queries_24h) || 0,
+        sni_bytes_down: Number(raw.sni_bytes_down) || 0,
+        sni_bytes_up: Number(raw.sni_bytes_up) || 0,
+        sni_conns: Number(raw.sni_conns) || 0,
+        active_conns: Number(raw.active_conns) || 0,
+        device_sni_enabled: raw.device_sni_enabled !== false,
+      });
+      return;
+    }
+    const protos = new Set(String(prev.proto || '').split(/\s*·\s*/).filter(Boolean));
+    if (protoStr) protos.add(protoStr);
+    prev.proto = Array.from(protos).join(' · ');
+    prev.queries_24h = (Number(prev.queries_24h) || 0) + (Number(raw.queries_24h) || 0);
+    prev.sni_bytes_down = Math.max(Number(prev.sni_bytes_down) || 0, Number(raw.sni_bytes_down) || 0);
+    prev.sni_bytes_up = Math.max(Number(prev.sni_bytes_up) || 0, Number(raw.sni_bytes_up) || 0);
+    prev.sni_conns = Math.max(Number(prev.sni_conns) || 0, Number(raw.sni_conns) || 0);
+    prev.active_conns = Math.max(Number(prev.active_conns) || 0, Number(raw.active_conns) || 0);
+    prev.device_sni_enabled = prev.device_sni_enabled !== false && raw.device_sni_enabled !== false;
+    if (lastMs >= (Number(prev.last_seen_ms) || 0)) {
+      prev.last_seen_ms = lastMs;
+      if (raw.last_domain) prev.last_domain = raw.last_domain;
+      if (raw.last_host) prev.last_host = raw.last_host;
+    }
+  };
+  admDevs.forEach((dev) => addDev(dev, 'DoH'));
+  dotDevs.forEach((dev) => addDev(dev, 'DoT'));
+  return Array.from(byKey.values()).sort((a, b) => (Number(b.last_seen_ms) || 0) - (Number(a.last_seen_ms) || 0));
+}
+
+function adminCombinedWinStats(dataDoc, win) {
+  const wa = userWinStats(dataDoc && dataDoc.admin, win);
+  const wd = dataDoc && dataDoc.dot_shared ? userWinStats(dataDoc.dot_shared, win) : null;
+  if (!wd) return wa;
+  return {
+    queries: wa.queries + wd.queries,
+    blocked: wa.blocked + wd.blocked,
+    paused: wa.paused + wd.paused,
+    sni_queries: wa.sni_queries + wd.sni_queries,
+    sni_bytes_down: wa.sni_bytes_down + wd.sni_bytes_down,
+    sni_bytes_up: wa.sni_bytes_up + wd.sni_bytes_up,
+    sni_conns: wa.sni_conns + wd.sni_conns,
+  };
+}
+
+function adminCombinedActivity(dataDoc, nowMs = Date.now()) {
+  const adm = (dataDoc && dataDoc.admin) || {};
+  const dot = (dataDoc && dataDoc.dot_shared) || null;
+  const aMs = userLastSeenMs(adm);
+  const dMs = dot ? userLastSeenMs(dot) : 0;
+  const pick = dMs > aMs ? dot : adm;
+  const st = (pick && pick.stats) || {};
+  const aConns = ((adm.stats && Number(adm.stats.active_conns)) || 0)
+    + ((dot && dot.stats && Number(dot.stats.active_conns)) || 0);
+  const lastMs = Math.max(aMs, dMs);
+  return {
+    lastMs,
+    activeNow: aConns > 0 || (lastMs > 0 && (nowMs - lastMs) < 60000),
+    activeConns: aConns,
+    domain: String(st.last_active_domain || st.last_domain || '').trim(),
+    ip: String(st.last_ip || '').trim(),
+    proto: String(st.last_proto || (pick === dot ? 'DoT' : '')).trim(),
+  };
+}
+
+function buildSniBarSvg(pctVal) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'gx-usr-snibar');
+  svg.setAttribute('viewBox', '0 0 100 3');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('x', '0');
+  bg.setAttribute('y', '0');
+  bg.setAttribute('width', '100');
+  bg.setAttribute('height', '3');
+  bg.setAttribute('class', 'gx-rank__trackbg');
+  const fill = document.createElementNS(SVG_NS, 'rect');
+  fill.setAttribute('x', '0');
+  fill.setAttribute('y', '0');
+  fill.setAttribute('width', String(Math.max(0, Math.min(100, Number(pctVal) || 0)).toFixed(1)));
+  fill.setAttribute('height', '3');
+  fill.setAttribute('class', 'gx-rank__fill gx-rank__fill--sni');
+  svg.append(bg, fill);
+  return { svg, fill };
+}
+
+function buildProportionalBarSvg(segments) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'gx-distbar__svg');
+  svg.setAttribute('viewBox', '0 0 1000 10');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('x', '0');
+  bg.setAttribute('y', '0');
+  bg.setAttribute('width', '1000');
+  bg.setAttribute('height', '10');
+  bg.setAttribute('class', 'gx-distseg--empty');
+  svg.append(bg);
+
+  let curX = 0;
+  const total = segments.reduce((acc, s) => acc + Math.max(0, Number(s.value) || 0), 0);
+  if (total > 0) {
+    segments.forEach((seg) => {
+      const val = Math.max(0, Number(seg.value) || 0);
+      if (val <= 0) return;
+      const w = Math.max(4, Math.round((val / total) * 1000));
+      const drawW = Math.min(w, Math.max(0, 1000 - curX));
+      if (drawW <= 0) return;
+      const r = document.createElementNS(SVG_NS, 'rect');
+      r.setAttribute('x', String(curX));
+      r.setAttribute('y', '0');
+      r.setAttribute('width', String(drawW));
+      r.setAttribute('height', '10');
+      r.setAttribute('class', seg.cls);
+      svg.append(r);
+      curX += drawW;
+    });
+  }
+  return svg;
+}
+
+function buildRankFillSvg(pctVal, toneCls) {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'gx-rank__svg');
+  svg.setAttribute('viewBox', '0 0 100 4');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const track = document.createElementNS(SVG_NS, 'rect');
+  track.setAttribute('x', '0');
+  track.setAttribute('y', '0');
+  track.setAttribute('width', '100');
+  track.setAttribute('height', '4');
+  track.setAttribute('class', 'gx-rank__trackbg');
+  svg.append(track);
+
+  const w = Math.max(2, Math.min(100, Number(pctVal) || 0));
+  const fill = document.createElementNS(SVG_NS, 'rect');
+  fill.setAttribute('x', '0');
+  fill.setAttribute('y', '0');
+  fill.setAttribute('width', w.toFixed(1));
+  fill.setAttribute('height', '4');
+  fill.setAttribute('class', toneCls || 'gx-rank__fill');
+  svg.append(fill);
+  return svg;
+}
+
+function buildInlineSniSwitch(checked, ariaLabel, onToggle, disabled = false, tip = '') {
+  const btn = el('button', {
+    type: 'button',
+    role: 'switch',
+    class: 'gx-usr-sw',
+    'aria-checked': String(Boolean(checked)),
+    'aria-label': ariaLabel || 'SNI Proxy',
+    title: tip || ariaLabel || null,
+    disabled: disabled ? true : null,
+    onclick: (ev) => {
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      onToggle(btn);
+    },
+  }, el('span', { class: 'gx-usr-sw__track', 'aria-hidden': 'true' }));
+  return btn;
+}
+
+function bumpEl(node) {
+  if (!node || !node.classList) return;
+  node.classList.remove('gx-live-bump');
+  if (typeof node.offsetWidth === 'number') { void node.offsetWidth; }
+  node.classList.add('gx-live-bump');
+}
 
 function filterModeChip(mode) {
   if (mode === 'on') return U.chip(t('ui_usr_flt_on'), 'success', { tiny: true });
@@ -29,17 +372,6 @@ function blockedPctText(queries, blocked) {
   return `${fmtNum(b)} (${pct}%)`;
 }
 
-function resolveDownloadUrl(rawUrl) {
-  const u = String(rawUrl || '').trim().replace(/^\.\//, '');
-  if (!u) return '';
-  if (/^https?:\/\//i.test(u)) return u;
-  if (u.startsWith('/')) {
-    if (ROOT_PATH && !u.startsWith(ROOT_PATH + '/')) return ROOT_PATH + u;
-    return u;
-  }
-  return `${ROOT_PATH}/${u}`;
-}
-
 function scrubHashParams(ctx) {
   if (!location.hash.includes('?')) return;
   const base = location.hash.split('?')[0];
@@ -49,9 +381,70 @@ function scrubHashParams(ctx) {
   }
 }
 
+// ── Stacked Zero-Scroll Device Card (.gx-udev-card) ─────────────────────
+function buildDeviceCard(dev, opts = {}) {
+  const userPaused = Boolean(opts.userPaused);
+  const userSniOn = !userPaused && opts.userSniOn !== false;
+  const inFlight = Boolean(opts.inFlight);
+  const lastMs = Number(dev.last_seen_ms) || (Number(dev.last_seen) ? Number(dev.last_seen) * 1000 : 0);
+  const activeNow = !userPaused && ((Number(dev.active_conns) || 0) > 0 || (lastMs > 0 && (Date.now() - lastMs) < 60000));
+  const lastTarget = String(dev.last_host || dev.last_domain || '').trim();
+  const sniDown = Number(dev.sni_bytes_down) || 0;
+  const sniUp = Number(dev.sni_bytes_up) || 0;
+  const sniTot = sniDown + sniUp;
+  const devSniOn = dev.device_sni_enabled !== false;
+  const effectiveOn = userSniOn && devSniOn;
+  const ipLabel = String(dev.ip || dev.prefix || '—');
+
+  const dotEl = el('span', {
+    class: `gx-snidot${userPaused ? ' gx-snidot--paused' : (activeNow ? ' gx-snidot--pulse' : ' gx-snidot--idle')}`,
+    'aria-hidden': 'true',
+  });
+  const agoEl = el('span', {
+    class: 'gx-udev-card__ago',
+    text: lastMs > 0 ? live.formatAgeMs(lastMs) : '—',
+  });
+  if (lastMs > 0) agoEl.dataset.agoTs = String(lastMs);
+
+  const swTip = userPaused
+    ? t('ui_usr_paused_sni_tip')
+    : (!userSniOn ? t('ui_usr_dev_user_off') : `${ipLabel} — SNI Proxy`);
+  const sw = buildInlineSniSwitch(
+    effectiveOn,
+    `${ipLabel} — SNI Proxy`,
+    (btn) => opts.onToggle && opts.onToggle(dev, !devSniOn, btn),
+    !userSniOn || inFlight,
+    swTip,
+  );
+
+  const protos = String(dev.proto || '').split(/\s*·\s*/).filter(Boolean);
+  const card = el('div', { class: `gx-udev-card${!effectiveOn ? ' is-dim' : ''}` },
+    el('div', { class: 'gx-udev-card__top' },
+      el('div', { class: 'gx-udev-card__id' },
+        dotEl,
+        el('span', { class: 'gx-udev-card__ip gx-mono', text: ipLabel, title: dev.prefix || ipLabel }),
+        ...protos.map((pr) => U.chip(pr, 'default', { tiny: true, nodot: true }))),
+      el('div', { class: 'gx-udev-card__sw' },
+        el('span', { class: 'gx-udev-card__swlbl', text: t('ui_usr_dev_sni_lbl') }),
+        sw)),
+    el('div', { class: 'gx-udev-card__bot' },
+      el('div', { class: 'gx-udev-card__act' },
+        agoEl,
+        lastTarget ? el('span', { class: 'gx-udev-card__dom gx-mono', text: `· ${lastTarget}`, title: lastTarget }) : null),
+      el('div', { class: 'gx-udev-card__pills' },
+        U.chip(t('ui_usr_dev_dns_24h', fmtShort(dev.queries_24h || 0)), 'default', { tiny: true, nodot: true }),
+        U.chip(
+          sniTot > 0 ? `↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}` : `${t('ui_usr_dev_sni_lbl')}: ${fmtBytes(0)}`,
+          sniTot > 0 ? 'accent' : 'default',
+          { tiny: true, nodot: true },
+        ))));
+  return card;
+}
+
 // ── Add User Drawer ─────────────────────────────────────────────────────
 export function openAddUserDrawer(ctx, onCreated = null) {
   let filterMode = 'global';
+  let sniEnabled = true;
   const nameInp = U.input({ ph: t('ui_usr_name_ph'), max: 48, lg: true });
   const noteInp = U.input({ ph: t('ui_usr_note_ph'), max: 120 });
   const tokenInp = U.input({ mono: true, ph: t('ui_usr_token_auto_ph'), max: 48 });
@@ -88,6 +481,19 @@ export function openAddUserDrawer(ctx, onCreated = null) {
   };
   drawMode();
 
+  const sniWrap = el('div');
+  const drawSniSw = () => {
+    sniWrap.innerHTML = '';
+    sniWrap.append(U.sw(
+      t('ui_usr_sw_sni'),
+      t('ui_usr_sw_sni_d'),
+      sniEnabled,
+      (v) => { sniEnabled = Boolean(v); drawSniSw(); },
+      { top: true, last: true },
+    ));
+  };
+  drawSniSw();
+
   const diceBtn = U.btn(t('ui_usr_btn_dice'), 'tertiary', () => {
     tokenInp.value = randomSecret(16);
   }, { icon: 'dice', md: true });
@@ -111,6 +517,7 @@ export function openAddUserDrawer(ctx, onCreated = null) {
       const res = await ctx.api.post('/users', {
         name: nm,
         filter_mode: filterMode,
+        sni_enabled: sniEnabled,
         note: noteInp.value.trim(),
         token: tokenInp.value.trim(),
       }, { busy: t('ui_usr_creating_busy') });
@@ -130,10 +537,12 @@ export function openAddUserDrawer(ctx, onCreated = null) {
     }
   };
 
+  const createBtn = U.btn(t('ui_usr_btn_create'), 'primary', submit, { icon: 'check', md: true, ml: true });
+
   nameInp.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
-      submit();
+      createBtn.click();
     }
   });
 
@@ -144,6 +553,7 @@ export function openAddUserDrawer(ctx, onCreated = null) {
       el('div', { class: 'gx-field' },
         el('span', { class: 'gx-field__l', text: t('ui_usr_field_filter') }),
         modeWrap),
+      sniWrap,
       U.field(t('ui_usr_field_note'), noteInp, { opt: t('ui_field_optional') }),
       U.field(t('ui_usr_field_token'), tokenInp, {
         opt: t('ui_field_optional'),
@@ -154,20 +564,158 @@ export function openAddUserDrawer(ctx, onCreated = null) {
 
   sh.setFoot([
     U.btn(t('ui_lib_arm_cancel'), 'tertiary', () => sh.close(), { md: true }),
-    U.btn(t('ui_usr_btn_create'), 'primary', submit, { icon: 'check', md: true, ml: true }),
+    createBtn,
   ]);
   setTimeout(() => nameInp.focus(), 40);
 }
 
-// ── User Detail & Connect Drawer (Personal User or Root _admin) ─────────
-export async function openConnectDrawer(ctx, userId, meta = {}) {
-  const isAdmin = userId === '_admin' || Boolean(meta.isAdmin);
-  let activeTab = meta.tab || 'connect'; // 'connect' | 'stats' | 'manage'
-  let instrTab = 'routers'; // 'routers' | 'os' | 'browsers' | 'android'
+// ── Zero-Scroll User Devices Sheet (Stacked .gx-udev-card Cards) ────────
+export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
+  const isAdmin = userId === '_admin' || userId === '_admin_all';
+  const isDot = userId === '_dot';
   let listData = meta.listData || null;
   let userObj = meta.userObj || null;
-  let connData = null;
-  const snippetCache = {};
+  const inFlightDev = new Set();
+
+  const resolveEntity = () => {
+    if (isAdmin) {
+      const adm = (listData && listData.admin) || userObj || { id: '_admin', name: t('ui_usr_admin_title'), sni_enabled: true, devices: [] };
+      return {
+        ...adm,
+        id: '_admin',
+        devices: listData ? mergeAdminDevices(listData) : (Array.isArray(adm.devices) ? adm.devices : []),
+      };
+    }
+    if (isDot) return (listData && listData.dot_shared) || userObj || { id: '_dot', name: t('ui_usr_dot_shared_title'), sni_enabled: true, devices: [] };
+    if (listData && Array.isArray(listData.users)) {
+      const found = listData.users.find((u) => u.id === userId);
+      if (found) return found;
+    }
+    return userObj || { id: userId, name: userId, sni_enabled: true, devices: [] };
+  };
+
+  const initEnt = resolveEntity();
+  const displayName = isAdmin
+    ? t('ui_usr_admin_title')
+    : (isDot ? t('ui_usr_dot_shared_title') : (initEnt.name || userId));
+
+  let sheetClock = null;
+  const sh = openSheet({
+    wide: true,
+    title: t('ui_usr_dev_title', displayName),
+    sub: t('ui_usr_dev_sub'),
+    icon: 'smartphone',
+    onClose: () => {
+      if (sheetClock) {
+        clearInterval(sheetClock);
+        sheetClock = null;
+      }
+    },
+  });
+
+  const draw = () => {
+    if (!sh.el.isConnected) return;
+    const ent = resolveEntity();
+    const devices = Array.isArray(ent.devices) ? ent.devices : [];
+    const userPaused = isUserPaused(ent);
+    const userSniOn = !userPaused && ent.sni_enabled !== false;
+
+    sh.body.innerHTML = '';
+    const wrap = el('div', { class: 'gx-plain' });
+
+    if (userPaused) {
+      wrap.append(U.al('warning', t('ui_usr_paused_sni_tip'), t('ui_usr_paused_live')));
+    } else if (!userSniOn) {
+      wrap.append(U.al('warning', t('ui_usr_dev_user_off'), t('ui_usr_sw_sni_d'), {
+        btns: [U.btn(t('ui_sni_btn_enable'), 'primary', async () => {
+          try {
+            const payload = isAdmin
+              ? { id: '_admin', sni_enabled: true, sync_dot: true }
+              : { id: userId, sni_enabled: true };
+            const res = await ctx.api.post('/users/sni', payload, { busy: t('ui_svc_applying') });
+            if (res && res.data && res.data.users_data) {
+              listData = res.data.users_data;
+              if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
+            } else {
+              ent.sni_enabled = true;
+            }
+            toast(t('ui_usr_sni_on_toast', displayName));
+            draw();
+          } catch (err) {
+            toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+          }
+        }, { icon: 'play' })],
+      }));
+    }
+
+    if (!devices.length) {
+      wrap.append(U.empty('smartphone', t('ui_usr_dev_empty'), t('ui_usr_dev_empty_d')));
+    } else {
+      const list = el('div', { class: 'gx-udev-list' });
+      devices.forEach((dev) => {
+        list.append(buildDeviceCard(dev, {
+          userPaused,
+          userSniOn,
+          inFlight: inFlightDev.has(dev.prefix),
+          onToggle: async (dObj, nextOn, btn) => {
+            if (!dObj.prefix || inFlightDev.has(dObj.prefix)) return;
+            inFlightDev.add(dObj.prefix);
+            btn.disabled = true;
+            try {
+              await ctx.api.post('/sni/devices/toggle', { prefix: dObj.prefix, enabled: nextOn }, { busy: t('ui_svc_applying') });
+              toast(nextOn ? t('ui_usr_dev_toggled_on', dObj.ip || dObj.prefix) : t('ui_usr_dev_toggled_off', dObj.ip || dObj.prefix));
+              const uRes = await ctx.api.getQuiet('/users');
+              if (uRes && uRes.data) {
+                listData = uRes.data;
+                if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
+              } else {
+                dObj.device_sni_enabled = nextOn;
+              }
+              draw();
+            } catch (err) {
+              toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+            } finally {
+              inFlightDev.delete(dObj.prefix);
+              btn.disabled = false;
+            }
+          },
+        }));
+      });
+      wrap.append(list);
+    }
+
+    sh.body.append(wrap);
+    sh.setFoot([
+      U.btn(t('ui_lk_done'), 'tertiary', () => sh.close(), { md: true, ml: true }),
+    ]);
+  };
+
+  draw();
+  sheetClock = setInterval(() => {
+    if (!sh.el.isConnected) {
+      clearInterval(sheetClock);
+      sheetClock = null;
+      return;
+    }
+    live.tickClocks(sh.body);
+  }, 1000);
+  if (!listData && ctx && ctx.api) {
+    try {
+      const r = await ctx.api.getQuiet('/users');
+      if (r && r.data) {
+        listData = r.data;
+        draw();
+      }
+    } catch (e) { /* keep initial render */ }
+  }
+}
+
+// ── User Stats & Settings Management Drawer ─────────────────────────────
+export async function openManageDrawer(ctx, userId, meta = {}) {
+  const isAdmin = userId === '_admin' || userId === '_admin_all' || Boolean(meta.isAdmin);
+  let activeTab = meta.tab === 'manage' && !isAdmin ? 'manage' : 'stats';
+  let listData = meta.listData || null;
+  let userObj = meta.userObj || null;
 
   const sh = openSheet({
     wide: true,
@@ -195,54 +743,11 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
     if (!isAdmin && listData && Array.isArray(listData.users)) {
       userObj = listData.users.find((u) => u.id === userId) || userObj;
     }
-    try {
-      const cRes = await ctx.api.get(`/users/connect?id=${encodeURIComponent(userId)}`);
-      connData = cRes.data || {};
-    } catch (err) {
-      if (isAdmin) {
-        // Fallback to legacy /connect + /connect/qr endpoints if needed
-        const [c0, qr0] = await Promise.all([
-          ctx.api.getQuiet('/connect'),
-          ctx.api.getQuiet('/connect/qr'),
-        ]);
-        const cd = (c0 && c0.data) || {};
-        const qd = (qr0 && qr0.data) || {};
-        connData = {
-          id: '_admin',
-          name: t('ui_usr_admin_title'),
-          doh_url: cd.doh_url || (listData && listData.admin && listData.admin.doh_url) || '',
-          doh_qr_svg: qd.doh_qr_svg || (qd.ios && qd.ios.svg) || '',
-          dot_host: cd.dot_enabled ? (cd.dot_addr || '') : '',
-          android: qd.android || {},
-          ios: qd.ios || {},
-          snippets: {},
-        };
-      } else {
-        throw err;
-      }
-    }
-    if (connData && connData.snippets) {
-      Object.assign(snippetCache, connData.snippets);
-    }
-  };
-
-  const ensureSnippet = async (which) => {
-    if (snippetCache[which]) return snippetCache[which];
-    const qs = `which=${encodeURIComponent(which)}${!isAdmin && userId ? `&id=${encodeURIComponent(userId)}` : ''}`;
-    const r = await ctx.api.getQuiet(`/connect/snippets?${qs}`);
-    if (r && r.data && r.data.text) {
-      snippetCache[which] = r.data.text;
-      return r.data.text;
-    }
-    return '';
   };
 
   const draw = () => {
     if (!sh.el.isConnected) return;
     const ov = ctx.overview || {};
-    const dohPort = String((listData && listData.doh_port) || ov.doh_port || '443');
-    const dotEnabled = Boolean(listData ? listData.dot_enabled : ov.dot_enabled);
-    const dotPort = String((listData && listData.dot_port) || ov.dot_port || '853');
     const adminInfo = (listData && listData.admin) || {};
     const statsObj = isAdmin
       ? (adminInfo.stats || null)
@@ -250,7 +755,7 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
 
     const displayName = isAdmin
       ? t('ui_usr_admin_title')
-      : ((userObj && userObj.name) || (connData && connData.name) || userId);
+      : ((userObj && userObj.name) || userId);
 
     const subText = isAdmin
       ? ((listData && listData.domain) || ov.domain || t('ui_usr_admin_sub'))
@@ -267,197 +772,33 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
             ? U.chip(userObj.enabled !== false ? t('ui_usr_state_active') : t('ui_usr_state_paused'), userObj.enabled !== false ? 'success' : 'warning', { tiny: true })
             : U.chip(t('ui_usr_admin_badge'), 'accent', { tiny: true })),
         el('div', { class: 'gx-sheet__sub gx-mono', text: subText })),
+      U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => {
+        sh.close();
+        openConnectDrawer(ctx, isAdmin ? '_admin' : userId, { isAdmin, listData, userObj });
+      }, { icon: 'qr-code' }),
       sh.closeBtn(),
     ]);
 
     sh.body.innerHTML = '';
 
     const tabItems = [
-      { id: 'connect', icon: 'qr-code', label: t('ui_usr_tab_connect') },
       { id: 'stats', icon: 'chart-column', label: t('ui_usr_tab_stats') },
     ];
     if (!isAdmin && userObj) {
       tabItems.push({ id: 'manage', icon: 'sliders', label: t('ui_usr_tab_manage') });
     }
-    if (!tabItems.some((x) => x.id === activeTab)) activeTab = 'connect';
+    if (!tabItems.some((x) => x.id === activeTab)) activeTab = 'stats';
 
-    const topNav = U.seg(tabItems.map((it) => ({
-      icon: it.icon,
-      label: it.label,
-      on: activeTab === it.id,
-      pick: () => { activeTab = it.id; draw(); },
-    })), { tabs: true, full: true });
-
-    const wrap = el('div', { class: 'gx-plain' }, topNav);
-
-    // ── TAB 1: CONNECT & QR ─────────────────────────────────────────────
-    if (activeTab === 'connect') {
-      const dohUrl = (connData && connData.doh_url)
-        || (isAdmin ? adminInfo.doh_url : (userObj && userObj.doh_url))
-        || '';
-
-      // DoT display invariant: NEVER show DoT address when dot_enabled is false!
-      const rawDotHost = isAdmin
-        ? (adminInfo.dot_addr || (ov.dot_enabled ? ov.dot_addr : ''))
-        : ((connData && connData.dot_host) || (userObj && userObj.dot_host) || '');
-      const dotAddr = dotEnabled && rawDotHost
-        ? (rawDotHost.includes(':') || dotPort === '853' ? rawDotHost : `${rawDotHost}:${dotPort}`)
-        : '';
-
-      const endpointsBlocks = [];
-      if (dohUrl) {
-        endpointsBlocks.push(U.code(dohUrl, {
-          label: 'DNS-over-HTTPS (DoH)',
-          hint: t('ui_usr_doh_hint'),
-          url: true,
-        }));
-      } else {
-        endpointsBlocks.push(U.al('warning', t('ui_cn_not_configured'), ''));
-      }
-
-      if (dotEnabled && dotAddr) {
-        endpointsBlocks.push(U.code(dotAddr, {
-          label: isAdmin ? 'DNS-over-TLS (DoT)' : t('ui_usr_wildcard_dot_lbl'),
-          hint: isAdmin ? t('ui_usr_admin_dot_hint') : t('ui_usr_wildcard_dot_hint'),
-        }));
-      } else if (!dotEnabled) {
-        endpointsBlocks.push(U.kv([{
-          k: 'DNS-over-TLS (DoT)',
-          chip: U.chip(t('ui_ov_dot_off'), 'default'),
-          s: t('ui_ov_dot_off_hint'),
-        }]));
-      } else if (!isAdmin) {
-        endpointsBlocks.push(U.kv([{
-          k: 'DNS-over-TLS (DoT)',
-          chip: U.chip(t('ui_usr_no_wildcard_chip'), 'default'),
-          s: t('ui_usr_no_wildcard_hint'),
-        }]));
-      }
-
-      if (connData && connData.doh_qr_svg) {
-        endpointsBlocks.push(U.qrBox(connData.doh_qr_svg, t('ui_usr_doh_qr_cap')));
-      }
-
-      wrap.append(U.sec(t('ui_usr_sec_endpoints'), '', endpointsBlocks, { icon: 'link' }));
-
-      // Apple iOS / macOS .mobileconfig card with honest non-443 warning
-      const ios = (connData && connData.ios) || {};
-      const non443 = dohPort !== '443';
-      const iosBlocks = [];
-      if (non443 || ios.warning) {
-        iosBlocks.push(U.al(
-          'warning',
-          t('ui_usr_ios_non443_title', dohPort),
-          ios.warning || t('ui_usr_ios_non443_desc', dohPort),
-        ));
-      }
-      if (ios.error) {
-        iosBlocks.push(U.al('danger', ios.error, ''));
-      } else if (ios.available !== false && (ios.download_url || ios.url || ios.svg)) {
-        const dlUrl = resolveDownloadUrl(ios.download_url || ios.url);
-        const shareUrl = ios.qr_url || (dlUrl ? new URL(dlUrl, location.href).href : '');
-        if (dlUrl) {
-          const dlLink = el('a', {
-            class: 'ga-btn ga-btn--primary ga-btn--sm ga-btn--wi',
-            href: dlUrl,
-            target: '_blank',
-            rel: 'noopener',
-          }, icon('arrow-down-to-line', 14), t('ui_usr_ios_download'));
-          iosBlocks.push(U.btns([
-            dlLink,
-            shareUrl ? U.copyBtn(() => shareUrl, t('ui_usr_ios_copy_link')) : null,
-          ]));
-        }
-        if (ios.svg) {
-          iosBlocks.push(U.qrBox(ios.svg, t('ui_cn_qr_ios_after')));
-        } else if (ios.qr_hint) {
-          iosBlocks.push(U.al('accent', '', ios.qr_hint));
-        }
-      } else {
-        iosBlocks.push(U.p(t('ui_usr_ios_manual_hint')));
-      }
-      iosBlocks.push(el('div', {
-        class: 'gx-small',
-        style: 'display:grid;gap:3px;padding-top:8px;border-top:1px solid var(--separator)',
-      },
-      el('b', { style: 'color:var(--foreground)', text: `${t('ui_usr_undo_title')}:` }),
-      el('span', { text: t('ui_usr_undo_apple_ios') }),
-      el('span', { text: t('ui_usr_undo_apple_mac') })));
-      wrap.append(U.sec('Apple iOS / iPadOS / macOS (.mobileconfig)', t('ui_cn_qr_ios_scan'), iosBlocks, { icon: 'smartphone' }));
-
-      // Client Instructions Tabs: Routers / OS / Browsers / Android
-      const instrBody = el('div', { class: 'gx-plain' });
-      const paintInstr = async () => {
-        instrBody.innerHTML = '';
-        if (instrTab === 'android') {
-          const andr = (connData && connData.android) || {};
-          const andrBlocks = [];
-          if (dotEnabled && andr.state === 'ok' && andr.host) {
-            andrBlocks.push(
-              U.code(andr.host, { label: t('ui_usr_android_dot_lbl'), hint: t('ui_cn_qr_android_warn') }),
-              andr.svg ? U.qrBox(andr.svg, t('ui_cn_qr_android_scan')) : null,
-            );
-          } else if (dotEnabled && andr.state === 'shared' && andr.host) {
-            andrBlocks.push(
-              U.al('accent', t('ui_usr_android_shared_title'), t('ui_usr_android_shared_desc')),
-              U.code(andr.host, { label: t('ui_usr_android_shared_lbl'), hint: t('ui_cn_qr_android_warn') }),
-              andr.svg ? U.qrBox(andr.svg, t('ui_cn_qr_android_scan')) : null,
-            );
-          } else if (andr.state === 'badport') {
-            andrBlocks.push(U.al('warning', t('ui_cn_qr_android_badport', andr.port || dotPort), t('ui_usr_android_doh_fallback')));
-          } else {
-            andrBlocks.push(U.al('accent', t('ui_cn_qr_android_nodot'), t('ui_usr_android_doh_fallback')));
-          }
-          const appDoh = andr.doh_app_url || dohUrl;
-          if (appDoh) {
-            andrBlocks.push(U.code(appDoh, {
-              label: t('ui_usr_android_doh_lbl'),
-              hint: t('ui_usr_android_apps_hint'),
-            }));
-          }
-          andrBlocks.push(el('div', {
-            class: 'gx-small',
-            style: 'display:grid;gap:3px;padding-top:8px;border-top:1px solid var(--separator)',
-          },
-          el('b', { style: 'color:var(--foreground)', text: `${t('ui_usr_undo_title')}:` }),
-          el('span', { text: t('ui_usr_undo_android') })));
-          instrBody.append(...andrBlocks.filter(Boolean));
-          return;
-        }
-
-        const cached = snippetCache[instrTab];
-        if (cached) {
-          instrBody.append(U.term(cached, { title: instrTab.toUpperCase(), tall: true }));
-          return;
-        }
-        instrBody.append(el('div', { class: 'gx-small', text: t('ui_loading') }));
-        const fetched = await ensureSnippet(instrTab);
-        if (!instrBody.isConnected) return;
-        instrBody.innerHTML = '';
-        let txt = fetched || '—';
-        if (!isAdmin && dohUrl && adminInfo.doh_url && txt.includes(adminInfo.doh_url)) {
-          txt = txt.split(adminInfo.doh_url).join(dohUrl);
-        }
-        instrBody.append(U.term(txt, { title: instrTab.toUpperCase(), tall: true }));
-      };
-
-      const instrTabsWrap = el('div');
-      const drawInstrTabs = () => {
-        instrTabsWrap.innerHTML = '';
-        instrTabsWrap.append(U.seg([
-          { label: t('ui_cn_tab_routers'), on: instrTab === 'routers', pick: () => { instrTab = 'routers'; drawInstrTabs(); paintInstr(); } },
-          { label: t('ui_cn_tab_os'), on: instrTab === 'os', pick: () => { instrTab = 'os'; drawInstrTabs(); paintInstr(); } },
-          { label: t('ui_cn_tab_browsers'), on: instrTab === 'browsers', pick: () => { instrTab = 'browsers'; drawInstrTabs(); paintInstr(); } },
-          { label: 'Android', on: instrTab === 'android', pick: () => { instrTab = 'android'; drawInstrTabs(); paintInstr(); } },
-        ], { wrap: true }));
-      };
-      drawInstrTabs();
-      paintInstr();
-
-      wrap.append(U.sec(t('ui_cn_instructions'), t('ui_cn_instr_note'), [instrTabsWrap, instrBody], { icon: 'terminal' }));
+    const wrap = el('div', { class: 'gx-plain' });
+    if (tabItems.length > 1) {
+      wrap.append(U.seg(tabItems.map((it) => ({
+        icon: it.icon,
+        label: it.label,
+        on: activeTab === it.id,
+        pick: () => { activeTab = it.id; draw(); },
+      })), { tabs: true, full: true }));
     }
 
-    // ── TAB 2: STATS ────────────────────────────────────────────────────
     if (activeTab === 'stats') {
       const st = statsObj || {};
       wrap.append(
@@ -501,7 +842,6 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
       );
     }
 
-    // ── TAB 3: MANAGE (Personal Users) ──────────────────────────────────
     if (activeTab === 'manage' && !isAdmin && userObj) {
       let editMode = userObj.filter_mode || 'global';
       const editName = U.input({ value: userObj.name || '', max: 48 });
@@ -587,14 +927,11 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
             token: customTokenInp.value.trim(),
           }, { busy: t('ui_svc_applying') });
           if (res && res.data && res.data.user) userObj = res.data.user;
-          listData = null;
-          Object.keys(snippetCache).forEach((k) => delete snippetCache[k]);
           toast(t('ui_usr_rotated_toast'));
-          await fetchAll();
+          sh.close();
           await ctx.refresh();
           if (ctx.refreshShell) ctx.refreshShell();
-          activeTab = 'connect';
-          draw();
+          openConnectDrawer(ctx, userObj.id, { userObj });
         } catch (err) {
           toast(err.message, '', 'danger');
         }
@@ -618,7 +955,11 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
           }, { busy: t('ui_svc_applying') });
           toast(t('ui_usr_removed_toast', userObj.name));
           sh.close();
-          await ctx.refresh();
+          if (ctx.params && ctx.params.get('user') === userObj.id) {
+            ctx.go('users');
+          } else {
+            await ctx.refresh();
+          }
           if (ctx.refreshShell) ctx.refreshShell();
         } catch (err) {
           toast(err.message, '', 'danger');
@@ -667,38 +1008,1291 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
   }
 }
 
+// ── Connect Entry Point (Opens K-3 Centered 1040px Connect Modal) ───────
+export async function openConnectDrawer(ctx, userId, meta = {}) {
+  if (meta.tab === 'stats' || meta.tab === 'manage') {
+    return openManageDrawer(ctx, userId, meta);
+  }
+  const isAdmin = userId === '_admin' || userId === '_admin_all' || Boolean(meta.isAdmin);
+  const targetId = isAdmin ? '_admin' : userId;
+  return openConnectModal(targetId, null, ctx, {
+    ...meta,
+    isAdmin,
+    onManage: isAdmin
+      ? () => ctx.go('users', { user: '_admin_all' })
+      : () => openManageDrawer(ctx, targetId, { ...meta, isAdmin: false, tab: 'manage' }),
+  });
+}
+
+// ── Cockpit Query Feed Normalization & Compact Row Builder ──────────────
+function normalizeCockpitQuery(raw, idx = 0) {
+  const r = raw || {};
+  let tsMs = Number(r.ts_ms);
+  if (!Number.isFinite(tsMs) || tsMs <= 0) {
+    const tsSec = Number(r.ts);
+    tsMs = (Number.isFinite(tsSec) && tsSec > 0) ? Math.round(tsSec * 1000) : 0;
+  }
+  const domain = String(r.domain || r.qname || '—').replace(/\.$/, '') || '—';
+  const qtype = String(r.qtype || r.type || 'A').toUpperCase();
+  const rcode = String(r.rcode || 'NOERROR').toUpperCase();
+  const ip = String(r.ip || r.client || '—');
+  const proto = String(r.proto || (r.user_id === '_dot' ? 'DoT' : 'DoH'));
+  const userId = String(r.user_id || '_admin');
+  let outcome = String(r.outcome ?? '');
+  if (outcome === '7' || outcome === 'sni') outcome = 'sni_proxy';
+  if (outcome === '5') outcome = 'paused';
+  if (!outcome) outcome = 'upstream';
+  const source = String(r.source || r.upstream || '');
+  let latMs = '—';
+  if (r.lat_ms !== undefined && r.lat_ms !== null && r.lat_ms !== '' && r.lat_ms !== '—') {
+    const n = Number(r.lat_ms);
+    latMs = Number.isFinite(n)
+      ? (n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n * 10) / 10))
+      : String(r.lat_ms);
+  } else if (r.lat_us !== undefined && r.lat_us !== null && Number(r.lat_us) > 0) {
+    const n = Number(r.lat_us) / 1000;
+    latMs = n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n));
+  }
+  const id = Number.isFinite(Number(r.id)) ? Number(r.id) : -(idx + 1);
+  return { id, ts_ms: tsMs, domain, qtype, rcode, ip, proto, user_id: userId, outcome, source, lat_ms: latMs };
+}
+
+function cockpitOutcomeMeta(item) {
+  const out = String(item.outcome || 'upstream');
+  const src = String(item.source || '').trim();
+  const lowSrc = src.toLowerCase();
+  if (out === 'blocked_custom') return { cls: 'blocked', label: t('ui_log_out_badge_blocked_custom') };
+  if (out === 'blocked_list') return { cls: 'blocked', label: t('ui_log_out_badge_blocked_list') };
+  if (out === 'allowed_rule') return { cls: 'allowed', label: t('ui_log_out_badge_allowed') };
+  if (out === 'sni_proxy') return { cls: 'sni', label: t('ui_log_out_badge_sni') };
+  if (out === 'cache') return { cls: 'cache', label: t('ui_log_out_badge_cache') };
+  if (out === 'paused') return { cls: 'paused', label: t('ui_log_out_badge_paused') };
+  if (out === 'error') return { cls: 'error', label: t('ui_log_out_badge_error') };
+  const lbl = src && lowSrc !== 'upstream' && lowSrc !== 'cache'
+    ? `${t('ui_log_out_badge_upstream')} · ${src}`
+    : t('ui_log_out_badge_upstream');
+  return { cls: 'upstream', label: lbl };
+}
+
+function buildCockpitQueryRow(item, flash = false) {
+  const isBlk = item.outcome === 'blocked_list' || item.outcome === 'blocked_custom';
+  const isErr = item.outcome === 'error';
+  const tr = document.createElement('tr');
+  tr.className = `gx-qrow gx-qrow--dense${flash ? ' gx-qrow--flash' : ''}${isBlk ? ' gx-qrow--blk' : ''}${isErr ? ' gx-qrow--err' : ''}`;
+  tr.dataset.qid = String(item.id);
+
+  // 1. When
+  const tdWhen = document.createElement('td');
+  const whenWrap = el('div', { class: 'gx-qcell-when' });
+  const agoSpan = el('span', { class: 'gx-q-ago', text: item.ts_ms > 0 ? live.formatAgeMs(item.ts_ms) : '—' });
+  if (item.ts_ms > 0) agoSpan.dataset.agoTs = String(item.ts_ms);
+  whenWrap.append(agoSpan);
+  const clk = fmtClockHms(item.ts_ms);
+  if (clk) whenWrap.append(el('span', { class: 'gx-q-clock', text: clk }));
+  tdWhen.append(whenWrap);
+
+  // 2. IP & Proto
+  const tdIp = document.createElement('td');
+  tdIp.append(el('div', { class: 'gx-q-sub' },
+    el('span', { class: 'gx-q-ip', text: item.ip, title: item.ip }),
+    item.proto ? el('span', { class: 'gx-q-proto', text: item.proto }) : null));
+
+  // 3. Domain & QType
+  const tdDom = document.createElement('td');
+  tdDom.append(el('div', { class: 'gx-qcell-where' },
+    el('span', { class: 'gx-q-dom', text: item.domain, title: item.domain }),
+    el('span', { class: 'gx-q-type', text: item.qtype })));
+
+  // 4. Outcome & RCode
+  const tdRes = document.createElement('td');
+  const om = cockpitOutcomeMeta(item);
+  const rcLow = item.rcode.toLowerCase();
+  const rcCls = rcLow === 'noerror' ? 'ok' : ((rcLow === 'nxdomain' || rcLow === 'refused') ? 'warn' : (rcLow.includes('fail') || rcLow.includes('err') ? 'bad' : ''));
+  tdRes.append(el('div', { class: 'gx-qcell-res', title: om.label },
+    el('span', { class: `gx-q-out gx-q-out--${om.cls}`, text: om.label }),
+    el('span', { class: `gx-q-rc${rcCls ? ` gx-q-rc--${rcCls}` : ''}`, text: item.rcode })));
+
+  // 5. Latency
+  const tdLat = document.createElement('td');
+  const latNum = Number(item.lat_ms);
+  const latCls = Number.isFinite(latNum) && latNum >= 400 ? ' gx-qcell-lat--bad' : (Number.isFinite(latNum) && latNum >= 120 ? ' gx-qcell-lat--slow' : '');
+  tdLat.className = `gx-qcell-lat${latCls}`;
+  tdLat.textContent = item.lat_ms === '0' || item.lat_ms === 0
+    ? t('ui_ups_ms', '0')
+    : (item.lat_ms && item.lat_ms !== '—' ? t('ui_ups_ms', item.lat_ms) : '—');
+
+  tr.append(tdWhen, tdIp, tdDom, tdRes, tdLat);
+  return tr;
+}
+
+async function fetchCockpitQueries(ctx, analyticsUser, dotEnabled) {
+  try {
+    if (analyticsUser === '_admin_all') {
+      const reqs = [ctx.api.getQuiet('/logs/queries?user=_admin&window=live&limit=60')];
+      if (dotEnabled) reqs.push(ctx.api.getQuiet('/logs/queries?user=_dot&window=live&limit=40'));
+      const results = await Promise.all(reqs);
+      const merged = [];
+      const seenIds = new Set();
+      results.forEach((res) => {
+        const items = (res && res.data && Array.isArray(res.data.items)) ? res.data.items : [];
+        items.forEach((it) => {
+          const id = Number(it && it.id);
+          if (Number.isFinite(id) && id > 0) {
+            if (seenIds.has(id)) return;
+            seenIds.add(id);
+          }
+          merged.push(it);
+        });
+      });
+      merged.sort((a, b) => (Number(b.ts_ms || 0) - Number(a.ts_ms || 0)) || (Number(b.id || 0) - Number(a.id || 0)));
+      return merged.slice(0, 80);
+    }
+    const res = await ctx.api.getQuiet(`/logs/queries?user=${encodeURIComponent(analyticsUser)}&window=live&limit=80`);
+    return (res && res.data && Array.isArray(res.data.items)) ? res.data.items : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+// ── Full-Screen Per-User Live Cockpit (#users?user=<uid>) ───────────────
+function renderUserCockpit(host, initialData, ctx, rawUserId) {
+  let d = initialData || {};
+  const isAdminCockpit = rawUserId === '_admin' || rawUserId === '_admin_all';
+  const isDotCockpit = rawUserId === '_dot';
+  const analyticsUser = isAdminCockpit ? '_admin_all' : rawUserId;
+
+  const resolveCockpitEntity = () => {
+    if (isAdminCockpit) {
+      const adm = d.admin || { id: '_admin', sni_enabled: true, stats: {}, devices: [] };
+      return {
+        ...adm,
+        id: '_admin',
+        name: t('ui_usr_admin_title'),
+        enabled: true,
+        devices: mergeAdminDevices(d),
+      };
+    }
+    if (isDotCockpit) {
+      const dot = d.dot_shared || { id: '_dot', sni_enabled: true, stats: {}, devices: [] };
+      return { ...dot, id: '_dot', name: t('ui_usr_dot_shared_title'), enabled: true };
+    }
+    return (Array.isArray(d.users) ? d.users : []).find((u) => u && u.id === rawUserId) || null;
+  };
+
+  let ent = resolveCockpitEntity();
+  if (!ent) {
+    host.append(
+      el('div', { class: 'gx-ucock-head' },
+        U.btn(t('ui_usr_back_all'), 'tertiary', () => ctx.go('users'), { icon: 'chevron-left' })),
+      U.empty('person', t('ui_usr_cockpit_not_found'), '', {
+        btns: [U.btn(t('ui_usr_back_all'), 'primary', () => ctx.go('users'), { icon: 'chevron-left', md: true })],
+      }),
+    );
+    return;
+  }
+
+  const preCockpit = (d._cockpit && d._cockpit.analyticsUser === analyticsUser) ? d._cockpit : null;
+  let analytics = (preCockpit && preCockpit.window === activeWin && preCockpit.analytics) ? preCockpit.analytics : null;
+  let feedItems = (preCockpit && Array.isArray(preCockpit.queries))
+    ? preCockpit.queries.map((q, i) => normalizeCockpitQuery(q, i))
+    : [];
+  let feedSearch = '';
+  let reqSeq = 0;
+  let lastResyncAt = 0;
+  let pendingResync = false;
+  let lastSeqSeen = 0;
+  const inFlightDev = new Set();
+  let sniToggleBusy = false;
+
+  const matchesCockpitUser = (uidRaw) => {
+    let uid = String(uidRaw || '_admin');
+    if (uid === 'admin') uid = '_admin';
+    if (uid === 'dot') uid = '_dot';
+    if (isAdminCockpit) return uid === '_admin' || uid === '_dot';
+    return uid === rawUserId;
+  };
+
+  // Slots for zero-flicker live updates
+  const headSlot = el('div');
+  const kpiSlot = el('div');
+  const chartSlot = el('div');
+  const distSlot = el('div');
+  const destListSlot = el('div', { class: 'gx-rank' });
+  const devsSlot = el('div', { class: 'gx-udev-list' });
+  const feedBody = document.createElement('tbody');
+  const feedEmpty = el('div', { class: 'gx-ov-empty', text: t('ui_usr_cockpit_feed_empty') });
+  const feedWrap = el('div', { class: 'gx-qwrap gx-qwrap--cockpit' });
+  const renderedFeedIds = new Set();
+
+  const initLive = live.getState();
+  const liveDot = el('span', { class: `gx-snidot${initLive.connected ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
+  const liveLbl = el('span', { text: initLive.connected ? t('ui_live_badge') : t('ui_live_reconn') });
+  const liveChip = el('span', { class: `gx-livechip${initLive.connected ? '' : ' is-off'}` }, liveDot, liveLbl);
+  const feedLiveDot = el('span', { class: `gx-snidot${initLive.connected ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
+  const feedLiveLbl = el('span', { text: initLive.connected ? t('ui_live_badge') : t('ui_live_reconn') });
+  const feedLiveChip = el('span', { class: `gx-livechip${initLive.connected ? '' : ' is-off'}` }, feedLiveDot, feedLiveLbl);
+
+  const syncLiveChips = (isConn) => {
+    [liveChip, feedLiveChip].forEach((ch) => ch.classList.toggle('is-off', !isConn));
+    [liveDot, feedLiveDot].forEach((dt) => {
+      dt.classList.toggle('gx-snidot--pulse', Boolean(isConn));
+      dt.classList.toggle('gx-snidot--idle', !isConn);
+    });
+    const txt = isConn ? t('ui_live_badge') : t('ui_live_reconn');
+    liveLbl.textContent = txt;
+    feedLiveLbl.textContent = txt;
+  };
+
+  const paintHeader = () => {
+    headSlot.innerHTML = '';
+    ent = resolveCockpitEntity() || ent;
+    const paused = isUserPaused(ent);
+    const displayName = isAdminCockpit ? t('ui_usr_admin_title') : (isDotCockpit ? t('ui_usr_dot_shared_title') : (ent.name || rawUserId));
+    const sniChecked = !paused && ent.sni_enabled !== false;
+
+    const sniSw = buildInlineSniSwitch(
+      sniChecked,
+      `${displayName} — SNI Proxy`,
+      async (btn) => {
+        if (sniToggleBusy || paused) return;
+        const nextOn = !sniChecked;
+        sniToggleBusy = true;
+        btn.disabled = true;
+        try {
+          const payload = isAdminCockpit
+            ? { id: '_admin', sni_enabled: nextOn, sync_dot: true }
+            : { id: rawUserId, sni_enabled: nextOn };
+          const res = await ctx.api.post('/users/sni', payload, { busy: t('ui_svc_applying') });
+          toast(nextOn ? t('ui_usr_sni_on_toast', displayName) : t('ui_usr_sni_off_toast', displayName));
+          if (res && res.data && res.data.users_data) {
+            d = res.data.users_data;
+            ent = resolveCockpitEntity() || ent;
+          } else {
+            ent.sni_enabled = nextOn;
+          }
+          paintHeader();
+          paintDevices();
+        } catch (err) {
+          toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+        } finally {
+          sniToggleBusy = false;
+          btn.disabled = paused;
+        }
+      },
+      paused || sniToggleBusy,
+      paused ? t('ui_usr_paused_sni_tip') : `${displayName} — SNI Proxy`,
+    );
+
+    const winSeg = U.seg(
+      WIN_ORDER.map((w) => ({
+        label: winShortLabel(w),
+        on: activeWin === w,
+        pick: () => switchCockpitWin(w),
+      })),
+      { aria: t('ui_usr_win_cycle_tip') },
+    );
+
+    const statusChip = isAdminCockpit
+      ? U.chip(t('ui_usr_admin_badge'), 'accent', { tiny: true })
+      : (paused
+          ? U.chip(t('ui_usr_state_paused'), 'warning', { tiny: true })
+          : U.chip(t('ui_usr_state_active'), 'success', { tiny: true }));
+
+    headSlot.append(el('div', { class: 'gx-ucock-head' },
+      el('div', { class: 'gx-ucock-head__l' },
+        U.btn(t('ui_usr_back_all'), 'tertiary', () => ctx.go('users'), { icon: 'chevron-left' }),
+        el('div', { class: 'gx-ucock-id' },
+          isAdminCockpit
+            ? el('span', { class: 'gx-sheet__ic', html: ic('shield-check', 18) })
+            : el('span', { class: 'gx-uav', style: avatarStyle(displayName), text: initials(displayName) }),
+          el('div', { class: 'gx-ucock-id__t' },
+            el('div', { class: 'gx-ucock-id__row' },
+              el('h2', { class: 'gx-ucock-title', text: displayName }),
+              statusChip,
+              liveChip),
+            !isAdminCockpit && ent.path ? el('div', { class: 'gx-small gx-mono', text: `/${ent.path}` }) : null))),
+      el('div', { class: 'gx-ucock-head__r' },
+        el('span', { class: 'gx-ucock-sni' },
+          sniSw,
+          el('span', { class: 'gx-small', text: t('ui_usr_th_sni') })),
+        winSeg,
+        U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, isAdminCockpit ? '_admin' : rawUserId, { isAdmin: isAdminCockpit, listData: d, userObj: ent }), { icon: 'qr-code' }),
+        U.btn(
+          t('ui_usr_cockpit_settings'),
+          'tertiary',
+          () => (isAdminCockpit
+            ? ctx.go('network')
+            : openManageDrawer(ctx, rawUserId, { listData: d, userObj: ent, tab: 'manage' })),
+          { icon: 'sliders' },
+        ))));
+  };
+
+  const paintKpis = () => {
+    kpiSlot.innerHTML = '';
+    ent = resolveCockpitEntity() || ent;
+    const paused = isUserPaused(ent);
+    const ws = isAdminCockpit ? adminCombinedWinStats(d, activeWin) : userWinStats(ent, activeWin);
+    const sum = (analytics && analytics.summary) || {};
+    const anSni = (analytics && analytics.sni) || {};
+    const totalQ = sum.total !== undefined ? Number(sum.total) || 0 : ws.queries;
+    const blockedQ = sum.blocked !== undefined ? Number(sum.blocked) || 0 : ws.blocked;
+    const cachePct = sum.cache_hit_pct !== undefined
+      ? `${fmtPct1(sum.cache_hit_pct)}%`
+      : (totalQ > 0 ? `${fmtPct1(((Number(sum.cached) || 0) / totalQ) * 100)}%` : '—');
+    const blkPct = totalQ > 0 && blockedQ > 0 ? ` (${fmtPct1((blockedQ / totalQ) * 100)}%)` : '';
+    const sniDown = anSni.window_bytes_down !== undefined ? Number(anSni.window_bytes_down) || 0 : ws.sni_bytes_down;
+    const sniUp = anSni.window_bytes_up !== undefined ? Number(anSni.window_bytes_up) || 0 : ws.sni_bytes_up;
+    const sniConns = anSni.window_conns !== undefined ? Number(anSni.window_conns) || 0 : ws.sni_conns;
+    const actConns = Number(anSni.active_conns) || 0;
+    const devs = Array.isArray(ent.devices) ? ent.devices : [];
+    const latestDev = devs[0] || null;
+    const qSub = paused
+      ? (ws.paused > 0 ? t('ui_usr_paused_refused', fmtNum(ws.paused)) : t('ui_usr_paused_live'))
+      : (Number(sum.qpm_now) > 0
+          ? t('ui_ov_kpi_qpm', Number(sum.qpm_now) >= 100 ? String(Math.round(sum.qpm_now)) : Number(sum.qpm_now).toFixed(1).replace(/\.0$/, ''))
+          : winLongLabel(activeWin));
+
+    kpiSlot.append(U.tiles([
+      {
+        k: `${t('ui_usr_cockpit_kpi_dns')} (${winShortLabel(activeWin)})`,
+        v: fmtShort(totalQ),
+        big: true,
+        tone: paused ? 'warning' : 'accent',
+        icon: 'chart-column',
+        s: qSub,
+      },
+      {
+        k: t('ui_usr_cockpit_kpi_cache'),
+        v: cachePct,
+        big: true,
+        tone: 'success',
+        icon: 'shield-check',
+        s: `${t('ui_usr_stat_blocked')}: ${fmtShort(blockedQ)}${blkPct}`,
+      },
+      {
+        k: `${t('ui_usr_cockpit_kpi_sni')} (${winShortLabel(activeWin)})`,
+        v: (sniDown + sniUp) > 0 ? `↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}` : fmtBytes(0),
+        big: true,
+        icon: 'globe',
+        s: paused
+          ? t('ui_usr_paused_sni_tip')
+          : (ent.sni_enabled === false
+              ? t('ui_ov_kpi_sni_off')
+              : `${t('ui_sni_conns_short', fmtNum(sniConns))}${actConns > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(actConns))}` : ''}`),
+      },
+      {
+        k: t('ui_usr_cockpit_kpi_devs'),
+        v: fmtNum(devs.length),
+        big: true,
+        icon: 'smartphone',
+        s: latestDev ? `${latestDev.ip || latestDev.prefix}${latestDev.proto ? ` · ${latestDev.proto}` : ''}` : t('ui_usr_idle_live'),
+      },
+    ], { min: '190px', kpi4: true }));
+  };
+
+  const paintChart = () => {
+    chartSlot.innerHTML = '';
+    distSlot.innerHTML = '';
+    const sum = (analytics && analytics.summary) || {};
+    const ser = (analytics && analytics.series) || null;
+    const tot = Number(sum.total) || 0;
+    if (ser && Array.isArray(ser.total) && ser.total.length) {
+      chartSlot.append(U.analyticsChart(ser, {
+        title: winLongLabel(activeWin),
+        meta: tot > 0 ? t('ui_ov_tt_total', fmtNum(tot)) : '',
+        window: activeWin,
+      }));
+    } else {
+      chartSlot.append(el('div', { class: 'gx-small', text: t('ui_ov_an_empty') }));
+    }
+
+    const cachedCnt = Number(sum.cached) || 0;
+    const upsCnt = Number(sum.upstream) || 0;
+    const sniCnt = Number(sum.sni_proxy) || 0;
+    const blkCnt = Number(sum.blocked) || 0;
+    const pctOf = (v) => (tot > 0 ? (v / tot) * 100 : 0);
+    const logsUser = isAdminCockpit ? '_admin' : rawUserId;
+
+    distSlot.append(el('div', { class: 'gx-distbar' },
+      buildProportionalBarSvg([
+        { value: cachedCnt, cls: 'gx-distseg--cache' },
+        { value: upsCnt, cls: 'gx-distseg--ups' },
+        { value: sniCnt, cls: 'gx-distseg--sni' },
+        { value: blkCnt, cls: 'gx-distseg--blk' },
+      ]),
+      el('div', { class: 'gx-distbar__leg' },
+        el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { user: logsUser, outcome: 'cache' }) },
+          el('span', { class: 'gx-legdot gx-legdot--cache' }),
+          el('span', { text: t('ui_ov_leg_cache', fmtPct1(sum.cache_hit_pct ?? pctOf(cachedCnt))) })),
+        el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { user: logsUser, outcome: 'upstream' }) },
+          el('span', { class: 'gx-legdot gx-legdot--ups' }),
+          el('span', { text: t('ui_ov_leg_upstream', fmtPct1(pctOf(upsCnt))) })),
+        el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { user: logsUser, outcome: 'sni_proxy' }) },
+          el('span', { class: 'gx-legdot gx-legdot--sni' }),
+          el('span', { text: t('ui_ov_leg_sni', fmtPct1(sum.sni_pct ?? pctOf(sniCnt))) })),
+        el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { user: logsUser, outcome: 'blocked' }) },
+          el('span', { class: 'gx-legdot gx-legdot--blk' }),
+          el('span', { text: t('ui_ov_leg_blocked', fmtPct1(sum.blocked_pct ?? pctOf(blkCnt))) })))));
+  };
+
+  const destPillBtns = {};
+  const paintDestinations = () => {
+    destListSlot.innerHTML = '';
+    Object.entries(destPillBtns).forEach(([id, b]) => b.setAttribute('aria-pressed', String(id === cockpitDestTab)));
+    const dest = (analytics && analytics.destinations) || {};
+    let rows = [];
+    let emptyKey = 'ui_ov_dest_empty_top';
+    let toneCls = 'gx-rank__fill';
+    if (cockpitDestTab === 'sni') {
+      rows = Array.isArray(dest.top_sni) ? dest.top_sni : [];
+      emptyKey = 'ui_ov_dest_empty_sni';
+      toneCls = 'gx-rank__fill gx-rank__fill--sni';
+    } else if (cockpitDestTab === 'categories') {
+      rows = Array.isArray(dest.categories) ? dest.categories : [];
+      emptyKey = 'ui_ov_dest_empty_cat';
+    } else if (cockpitDestTab === 'blocked') {
+      rows = Array.isArray(dest.top_blocked) ? dest.top_blocked : [];
+      emptyKey = 'ui_ov_dest_empty_blk';
+      toneCls = 'gx-rank__fill gx-rank__fill--blk';
+    } else {
+      rows = Array.isArray(dest.top_allowed) ? dest.top_allowed : [];
+      emptyKey = 'ui_ov_dest_empty_top';
+    }
+
+    const visible = rows.slice(0, 8);
+    if (!visible.length) {
+      destListSlot.append(el('div', { class: 'gx-ov-empty', text: t(emptyKey) }));
+      return;
+    }
+    const maxCnt = Math.max(...visible.map((r) => Number(r.count) || 0), 1);
+    const logsUser = isAdminCockpit ? '_admin' : rawUserId;
+
+    visible.forEach((row) => {
+      const isCat = cockpitDestTab === 'categories';
+      const cnt = Number(row.count) || 0;
+      const pct = Number(row.pct) || 0;
+      const fillPct = Math.max(3, (cnt / maxCnt) * 100);
+      const label = isCat
+        ? (CAT_LABEL_KEY[row.id] ? t(CAT_LABEL_KEY[row.id]) : String(row.id || 'other'))
+        : String(row.domain || '—');
+      const rowBytes = (Number(row.bytes_down) || 0) + (Number(row.bytes_up) || 0);
+      const showSniTag = !isCat && (cockpitDestTab === 'sni' || Boolean(row.is_sni));
+      const rowTone = isCat && row.id === 'ads'
+        ? 'gx-rank__fill gx-rank__fill--blk'
+        : (isCat && row.id === 'ai' ? 'gx-rank__fill gx-rank__fill--sni' : toneCls);
+
+      destListSlot.append(el('button', {
+        type: 'button',
+        class: 'gx-rank__row',
+        title: label,
+        onclick: () => {
+          if (isCat) {
+            if (row.id === 'ads') ctx.go('logs', { user: logsUser, outcome: 'blocked' });
+            else if (row.id === 'ai') ctx.go('logs', { user: logsUser, outcome: 'sni_proxy' });
+            else ctx.go('logs', { user: logsUser });
+          } else {
+            ctx.go('logs', { user: logsUser, q: row.domain });
+          }
+        },
+      },
+      el('div', { class: 'gx-rank__top' },
+        el('span', { class: 'gx-rank__name' },
+          el('span', { class: `gx-rank__dom${isCat ? '' : ' gx-mono'}`, text: label }),
+          showSniTag ? U.chip('SNI', 'accent', { tiny: true, nodot: true }) : null,
+          rowBytes > 0 ? el('span', { class: 'gx-rank__bytes', text: `↓ ${fmtBytes(row.bytes_down || 0)}` }) : null),
+        el('span', { class: 'gx-rank__val' },
+          el('b', { text: fmtShort(cnt) }),
+          el('span', { text: `${fmtPct1(pct)}%` }))),
+      buildRankFillSvg(fillPct, rowTone)));
+    });
+  };
+
+  const paintDevices = () => {
+    devsSlot.innerHTML = '';
+    ent = resolveCockpitEntity() || ent;
+    const paused = isUserPaused(ent);
+    const userSniOn = !paused && ent.sni_enabled !== false;
+    const devs = Array.isArray(ent.devices) ? ent.devices : [];
+    if (!devs.length) {
+      devsSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_usr_dev_empty') }));
+      return;
+    }
+    devs.forEach((dev) => {
+      devsSlot.append(buildDeviceCard(dev, {
+        userPaused: paused,
+        userSniOn,
+        inFlight: inFlightDev.has(dev.prefix),
+        onToggle: async (dObj, nextOn, btn) => {
+          if (!dObj.prefix || inFlightDev.has(dObj.prefix)) return;
+          inFlightDev.add(dObj.prefix);
+          btn.disabled = true;
+          try {
+            await ctx.api.post('/sni/devices/toggle', { prefix: dObj.prefix, enabled: nextOn }, { busy: t('ui_svc_applying') });
+            toast(nextOn ? t('ui_usr_dev_toggled_on', dObj.ip || dObj.prefix) : t('ui_usr_dev_toggled_off', dObj.ip || dObj.prefix));
+            const uRes = await ctx.api.getQuiet('/users');
+            if (uRes && uRes.data) {
+              d = uRes.data;
+              ent = resolveCockpitEntity() || ent;
+            } else {
+              dObj.device_sni_enabled = nextOn;
+            }
+            paintDevices();
+            paintKpis();
+          } catch (err) {
+            toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+          } finally {
+            inFlightDev.delete(dObj.prefix);
+            btn.disabled = false;
+          }
+        },
+      }));
+    });
+  };
+
+  const feedMatchesSearch = (item) => {
+    const q = feedSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${item.domain} ${item.ip} ${item.qtype} ${item.rcode} ${item.outcome}`.toLowerCase().includes(q);
+  };
+
+  const paintFeedFull = () => {
+    renderedFeedIds.clear();
+    feedBody.textContent = '';
+    const filtered = feedItems.filter(feedMatchesSearch).slice(0, COCKPIT_MAX_FEED_ROWS);
+    const frag = document.createDocumentFragment();
+    filtered.forEach((it) => {
+      if (it.id > 0) renderedFeedIds.add(it.id);
+      frag.appendChild(buildCockpitQueryRow(it, false));
+    });
+    feedBody.appendChild(frag);
+    const isEmpty = filtered.length === 0;
+    feedEmpty.hidden = !isEmpty;
+    feedWrap.hidden = isEmpty;
+  };
+
+  const prependFeedRows = (rows) => {
+    if (!rows.length) return;
+    const frag = document.createDocumentFragment();
+    let added = 0;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const it = rows[i];
+      if (!feedMatchesSearch(it)) continue;
+      if (it.id > 0 && renderedFeedIds.has(it.id)) continue;
+      if (it.id > 0) renderedFeedIds.add(it.id);
+      frag.appendChild(buildCockpitQueryRow(it, true));
+      added += 1;
+    }
+    if (!added) return;
+    feedBody.prepend(frag);
+    while (feedBody.childElementCount > COCKPIT_MAX_FEED_ROWS) {
+      const last = feedBody.lastElementChild;
+      if (!last) break;
+      const qid = Number(last.dataset.qid);
+      if (Number.isFinite(qid) && qid > 0) renderedFeedIds.delete(qid);
+      last.remove();
+    }
+    feedEmpty.hidden = true;
+    feedWrap.hidden = false;
+  };
+
+  const fetchCockpitAnalytics = async (win) => {
+    const mySeq = ++reqSeq;
+    try {
+      const res = await ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(win)}&user=${encodeURIComponent(analyticsUser)}`);
+      if (mySeq !== reqSeq || !activeUsersHost || !activeUsersHost.isConnected) return;
+      if (res && res.data) {
+        analytics = res.data;
+        paintKpis();
+        paintChart();
+        paintDestinations();
+      }
+    } catch (err) { /* keep current render */ }
+  };
+
+  const switchCockpitWin = (nextWin) => {
+    if (!WIN_ORDER.includes(nextWin) || activeWin === nextWin) return;
+    activeWin = nextWin;
+    try { sessionStorage.setItem(USR_WIN_KEY, nextWin); } catch (e) { /* ignore */ }
+    paintHeader();
+    paintKpis();
+    fetchCockpitAnalytics(nextWin);
+  };
+
+  const scheduleCockpitResync = () => {
+    if (cockpitResyncTimer || !activeUsersHost || !activeUsersHost.isConnected) return;
+    const waitMs = Math.max(0, 6000 - (Date.now() - lastResyncAt));
+    cockpitResyncTimer = setTimeout(async () => {
+      cockpitResyncTimer = null;
+      if (!pendingResync || !activeUsersHost || !activeUsersHost.isConnected) return;
+      pendingResync = false;
+      lastResyncAt = Date.now();
+      await fetchCockpitAnalytics(activeWin);
+    }, waitMs);
+  };
+
+  // Assemble Cockpit Page Sections
+  const destPills = el('div', { class: 'gx-ov-pills', role: 'group', 'aria-label': t('ui_ov_dest_title') });
+  [
+    { id: 'top', label: t('ui_ov_dest_top') },
+    { id: 'sni', label: t('ui_ov_dest_sni') },
+    { id: 'categories', label: t('ui_ov_dest_cat') },
+    { id: 'blocked', label: t('ui_ov_dest_blk') },
+  ].forEach((tab) => {
+    const b = el('button', {
+      type: 'button',
+      class: 'gx-ov-pill',
+      'aria-pressed': String(cockpitDestTab === tab.id),
+      text: tab.label,
+      onclick: () => {
+        if (cockpitDestTab === tab.id) return;
+        cockpitDestTab = tab.id;
+        paintDestinations();
+      },
+    });
+    destPillBtns[tab.id] = b;
+    destPills.append(b);
+  });
+
+  const destPanel = el('div', { class: 'gx-ov-panel' },
+    el('div', { class: 'gx-ov-panel__head' },
+      el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_dest_title') }),
+      destPills),
+    destListSlot);
+
+  const devsPanel = el('div', { class: 'gx-ov-panel' },
+    el('div', { class: 'gx-ov-panel__head' },
+      el('span', { class: 'gx-ov-panel__t', text: t('ui_usr_cockpit_devs_title') })),
+    devsSlot);
+
+  const chartSec = U.sec(
+    t('ui_ov_an_title'),
+    '',
+    [el('div', { class: 'gx-ov-an' }, chartSlot, distSlot)],
+    { icon: 'chart-column' },
+  );
+
+  const feedTbl = document.createElement('table');
+  feedTbl.className = 'gx-qtbl gx-qtbl--cockpit';
+  const thead = document.createElement('thead');
+  const htr = document.createElement('tr');
+  [
+    [t('ui_log_th_when'), 'gx-qcol-when'],
+    [t('ui_usr_dev_th_ip'), 'gx-qcol-ip'],
+    [t('ui_log_th_where'), 'gx-qcol-where'],
+    [t('ui_log_th_result'), 'gx-qcol-res'],
+    [t('ui_log_th_lat'), 'gx-qcol-lat is-r'],
+  ].forEach(([lbl, cls]) => {
+    const th = document.createElement('th');
+    th.className = cls;
+    th.textContent = lbl;
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);
+  feedTbl.append(thead, feedBody);
+  feedWrap.append(feedTbl);
+
+  const feedSearchInp = U.input({
+    value: feedSearch,
+    ph: t('ui_usr_cockpit_feed_search'),
+    onInput: (val) => {
+      feedSearch = val;
+      paintFeedFull();
+    },
+  });
+  feedSearchInp.classList.add('gx-ucock-search');
+
+  const feedSec = U.sec(
+    t('ui_usr_cockpit_feed_title'),
+    '',
+    [feedEmpty, feedWrap],
+    {
+      icon: 'stethoscope',
+      chips: [feedLiveChip],
+      acts: [
+        feedSearchInp,
+        U.btn(t('ui_usr_cockpit_open_logs'), 'tertiary', () => ctx.go('logs', { user: isAdminCockpit ? '_admin' : rawUserId }), { icon: 'chevron-right' }),
+      ],
+    },
+  );
+
+  paintHeader();
+  paintKpis();
+  paintChart();
+  paintDestinations();
+  paintDevices();
+  paintFeedFull();
+
+  host.append(
+    headSlot,
+    kpiSlot,
+    chartSec,
+    el('div', { class: 'gx-ov-split' }, destPanel, devsPanel),
+    feedSec,
+  );
+
+  // If analytics or queries weren't preloaded in load(), fetch them right now
+  if (!analytics) fetchCockpitAnalytics(activeWin);
+  if (!preCockpit) {
+    fetchCockpitQueries(ctx, analyticsUser, Boolean(d.dot_enabled)).then((items) => {
+      if (!activeUsersHost || !activeUsersHost.isConnected) return;
+      feedItems = items.map((q, i) => normalizeCockpitQuery(q, i));
+      paintFeedFull();
+    });
+  }
+
+  // Live SSE Handler for User Cockpit
+  const onCockpitLive = (ev) => {
+    if (!ev) return;
+    if (ev.type === 'status' || ev.type === 'hello') {
+      const st = live.getState();
+      syncLiveChips(Boolean(ev.connected !== false && st.connected));
+    }
+    if (ev.type === 'queries' && Array.isArray(ev.items) && ev.items.length) {
+      syncLiveChips(true);
+      const matched = [];
+      let servedDelta = 0;
+      for (let i = 0; i < ev.items.length; i += 1) {
+        const raw = ev.items[i] || {};
+        if (!matchesCockpitUser(raw.user_id || raw.user)) continue;
+        const norm = normalizeCockpitQuery(raw, i);
+        matched.push(norm);
+        const isPausedOut = norm.outcome === 'paused' || Number(raw.outcome_code) === 5 || isUserPaused(ent);
+        if (!isPausedOut) servedDelta += 1;
+      }
+      if (matched.length) {
+        feedItems = [...matched.slice().reverse(), ...feedItems].slice(0, COCKPIT_MAX_FEED_ROWS);
+        prependFeedRows(matched);
+        if (servedDelta > 0) {
+          if (!analytics) analytics = { window: activeWin, summary: { total: 0, blocked: 0, cached: 0, upstream: 0, sni_proxy: 0 }, destinations: { top_allowed: [], top_sni: [], top_blocked: [], categories: [] } };
+          if (!analytics.summary) analytics.summary = { total: 0, blocked: 0, cached: 0, upstream: 0, sni_proxy: 0 };
+          const sum = analytics.summary;
+          const ser = analytics.series;
+          const lastIdx = (ser && Array.isArray(ser.total) && ser.total.length) ? (ser.total.length - 1) : -1;
+          matched.forEach((it) => {
+            if (it.outcome === 'paused') return;
+            sum.total = (Number(sum.total) || 0) + 1;
+            const isBlk = it.outcome === 'blocked_list' || it.outcome === 'blocked_custom';
+            const isCache = it.outcome === 'cache';
+            const isSni = it.outcome === 'sni_proxy';
+            if (isBlk) sum.blocked = (Number(sum.blocked) || 0) + 1;
+            else if (isCache) sum.cached = (Number(sum.cached) || 0) + 1;
+            else if (isSni) sum.sni_proxy = (Number(sum.sni_proxy) || 0) + 1;
+            else sum.upstream = (Number(sum.upstream) || 0) + 1;
+            if (lastIdx >= 0) {
+              ser.total[lastIdx] = (Number(ser.total[lastIdx]) || 0) + 1;
+              if (Array.isArray(ser.cached) && isCache) ser.cached[lastIdx] = (Number(ser.cached[lastIdx]) || 0) + 1;
+              if (Array.isArray(ser.sni) && isSni) ser.sni[lastIdx] = (Number(ser.sni[lastIdx]) || 0) + 1;
+              if (Array.isArray(ser.blocked) && isBlk) ser.blocked[lastIdx] = (Number(ser.blocked[lastIdx]) || 0) + 1;
+              if (ser.total[lastIdx] > (Number(ser.peak) || 0)) ser.peak = ser.total[lastIdx];
+            }
+          });
+          const totNow = Math.max(1, Number(sum.total) || 1);
+          sum.cache_hit_pct = Math.round(((Number(sum.cached) || 0) / totNow) * 1000) / 10;
+          sum.blocked_pct = Math.round(((Number(sum.blocked) || 0) / totNow) * 1000) / 10;
+          sum.sni_pct = Math.round(((Number(sum.sni_proxy) || 0) / totNow) * 1000) / 10;
+          paintKpis();
+          paintChart();
+        }
+        pendingResync = true;
+        scheduleCockpitResync();
+      }
+    }
+    if (ev.type === 'pulse') {
+      syncLiveChips(true);
+      const pSeq = Number(ev.stats && ev.stats.seq) || 0;
+      if (pSeq > lastSeqSeen) {
+        lastSeqSeen = pSeq;
+        pendingResync = true;
+        scheduleCockpitResync();
+      }
+      if (ev.users_live && typeof ev.users_live === 'object') {
+        const keysToApply = isAdminCockpit ? ['_admin', '_dot'] : [rawUserId];
+        let headerDirty = false;
+        let kpiDirty = false;
+        keysToApply.forEach((uid) => {
+          const patch = ev.users_live[uid];
+          if (!patch || typeof patch !== 'object') return;
+          const target = uid === '_admin'
+            ? d.admin
+            : (uid === '_dot'
+                ? d.dot_shared
+                : ((Array.isArray(d.users) ? d.users.find((u) => u && u.id === uid) : null) || ent));
+          if (!target) return;
+          if (!target.stats) target.stats = {};
+          const prevSniOn = target.sni_enabled !== false;
+          const prevWin = userWinStats(target, activeWin);
+          const prevAct = Number(target.stats.active_conns) || 0;
+          const prevDevs = Number(target.devices_count) || (Array.isArray(target.devices) ? target.devices.length : 0);
+
+          if (patch.windows && typeof patch.windows === 'object') {
+            target.stats.windows = { ...(target.stats.windows || {}), ...patch.windows };
+          }
+          if (patch.active_conns !== undefined) {
+            target.stats.active_conns = Number(patch.active_conns) || 0;
+          }
+          if (patch.devices_count !== undefined) {
+            target.devices_count = Number(patch.devices_count) || 0;
+          }
+          if (typeof patch.sni_enabled === 'boolean' && prevSniOn !== patch.sni_enabled) {
+            target.sni_enabled = patch.sni_enabled;
+            headerDirty = true;
+            kpiDirty = true;
+          }
+
+          const nextWin = userWinStats(target, activeWin);
+          const nextAct = Number(target.stats.active_conns) || 0;
+          const nextDevs = Number(target.devices_count) || (Array.isArray(target.devices) ? target.devices.length : 0);
+          if (
+            nextWin.queries !== prevWin.queries
+            || nextWin.blocked !== prevWin.blocked
+            || nextWin.paused !== prevWin.paused
+            || nextWin.sni_bytes_down !== prevWin.sni_bytes_down
+            || nextWin.sni_bytes_up !== prevWin.sni_bytes_up
+            || nextWin.sni_conns !== prevWin.sni_conns
+            || nextAct !== prevAct
+            || nextDevs !== prevDevs
+          ) {
+            kpiDirty = true;
+          }
+        });
+        if (kpiDirty && analytics && analytics.sni) {
+          const curWs = isAdminCockpit ? adminCombinedWinStats(d, activeWin) : userWinStats(resolveCockpitEntity() || ent, activeWin);
+          const curAct = isAdminCockpit
+            ? adminCombinedActivity(d).activeConns
+            : Number((resolveCockpitEntity() || ent).stats && (resolveCockpitEntity() || ent).stats.active_conns) || 0;
+          analytics.sni.window_bytes_down = curWs.sni_bytes_down;
+          analytics.sni.window_bytes_up = curWs.sni_bytes_up;
+          analytics.sni.window_conns = curWs.sni_conns;
+          analytics.sni.active_conns = curAct;
+        }
+        if (headerDirty) paintHeader();
+        if (kpiDirty) paintKpis();
+      }
+    }
+  };
+
+  usersLiveCtrl = {
+    get data() { return d; },
+    cockpit: true,
+    applyUsersData: (nextData) => {
+      const prevEnt = resolveCockpitEntity() || ent;
+      d = nextData;
+      const nextEnt = resolveCockpitEntity() || ent;
+      const headerChanged = !prevEnt
+        || (prevEnt.enabled !== false) !== (nextEnt.enabled !== false)
+        || (prevEnt.sni_enabled !== false) !== (nextEnt.sni_enabled !== false)
+        || String(prevEnt.name || '') !== String(nextEnt.name || '')
+        || String(prevEnt.path || '') !== String(nextEnt.path || '');
+      ent = nextEnt;
+      if (headerChanged) paintHeader();
+      paintKpis();
+      paintDevices();
+    },
+  };
+
+  live.acquire('users');
+  unsubUsersLive = live.subscribe(onCockpitLive);
+  usersClockTimer = setInterval(() => live.tickClocks(host), 1000);
+}
+
 // ── Main Users Page Module ──────────────────────────────────────────────
 export default {
   interval: 15000,
 
+  unmount() {
+    cleanupUsersLive(true);
+    activeUsersHost = null;
+  },
+
+  isLiveManaged() {
+    return Boolean(usersLiveCtrl && activeUsersHost && activeUsersHost.childElementCount > 0);
+  },
+
+  onSilentData(nextData, ctx) {
+    if (!usersLiveCtrl || !activeUsersHost || !nextData) return;
+    if (ctx && ctx.setUsersSnap) ctx.setUsersSnap(nextData.users || []);
+    if (usersLiveCtrl.cockpit) {
+      usersLiveCtrl.applyUsersData(nextData);
+      return;
+    }
+    const prevIds = (usersLiveCtrl.data.users || []).map((u) => u.id).join(',');
+    const nextIds = (nextData.users || []).map((u) => u.id).join(',');
+    if (prevIds !== nextIds) {
+      this.render(activeUsersHost, nextData, ctx);
+      return;
+    }
+    usersLiveCtrl.applyUsersData(nextData);
+  },
+
   async load(ctx) {
+    const userParam = ctx && ctx.params && ctx.params.get('user');
+    if (userParam) {
+      const analyticsUser = (userParam === '_admin' || userParam === '_admin_all') ? '_admin_all' : userParam;
+      const [uRes, anRes] = await Promise.all([
+        ctx.api.get('/users'),
+        ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(activeWin)}&user=${encodeURIComponent(analyticsUser)}`),
+      ]);
+      const d = (uRes && uRes.data) || {};
+      if (ctx.setUsersSnap) ctx.setUsersSnap(d.users || []);
+      const queries = await fetchCockpitQueries(ctx, analyticsUser, Boolean(d.dot_enabled));
+      return {
+        ...d,
+        _cockpit: {
+          userId: userParam,
+          analyticsUser,
+          window: activeWin,
+          analytics: (anRes && anRes.data) || null,
+          queries,
+        },
+      };
+    }
     const r = await ctx.api.get('/users');
     const d = r.data || {};
     if (ctx.setUsersSnap) ctx.setUsersSnap(d.users || []);
     return d;
   },
 
-  render(host, d, ctx) {
+  render(host, initialData, ctx) {
+    cleanupUsersLive(false);
+    activeUsersHost = host;
     host.innerHTML = '';
 
-    // Handle one-shot deep links (#users?action=add or #users?user=u_...)
-    const actionParam = ctx.params && ctx.params.get('action');
+    let d = initialData || {};
+
+    // Full-Screen Per-User Live Cockpit when #users?user=<uid> is active
     const userParam = ctx.params && ctx.params.get('user');
+    if (userParam) {
+      renderUserCockpit(host, d, ctx, userParam);
+      return;
+    }
+
+    // One-shot deep link #users?action=add
+    const actionParam = ctx.params && ctx.params.get('action');
     if (actionParam === 'add') {
       scrubHashParams(ctx);
       setTimeout(() => openAddUserDrawer(ctx), 20);
-    } else if (userParam) {
-      scrubHashParams(ctx);
-      const found = (d.users || []).find((u) => u.id === userParam);
-      setTimeout(() => openConnectDrawer(ctx, userParam, { listData: d, userObj: found || null }), 20);
     }
 
-    const admin = d.admin || {};
-    const adminStats = admin.stats || {};
-    const users = Array.isArray(d.users) ? d.users : [];
-    const activeCount = users.filter((u) => u.enabled !== false).length;
+    const rowRefs = new Map(); // uid -> DOM refs for 0-flicker in-place live updates
+    const entityMap = new Map(); // uid -> live entity object
+    const inFlightSni = new Set();
 
-    // 1. Pinned Primary Admin Resolver Card
+    const indexEntities = (dataDoc) => {
+      entityMap.clear();
+      const adm = dataDoc.admin || { id: '_admin', stats: {}, devices: [] };
+      adm.id = '_admin';
+      entityMap.set('_admin', adm);
+      if (dataDoc.dot_shared) {
+        dataDoc.dot_shared.id = '_dot';
+        entityMap.set('_dot', dataDoc.dot_shared);
+      }
+      (Array.isArray(dataDoc.users) ? dataDoc.users : []).forEach((u) => {
+        if (u && u.id) entityMap.set(u.id, u);
+      });
+    };
+    indexEntities(d);
+
+    const toggleEntitySni = async (uid, displayName, swBtn) => {
+      if (inFlightSni.has(uid)) return;
+      const ent = entityMap.get(uid);
+      if (!ent || isUserPaused(ent)) return;
+      const nextOn = ent.sni_enabled === false;
+      inFlightSni.add(uid);
+      if (swBtn) swBtn.disabled = true;
+      try {
+        const payload = uid === '_admin'
+          ? { id: '_admin', sni_enabled: nextOn, sync_dot: true }
+          : { id: uid, sni_enabled: nextOn };
+        const res = await ctx.api.post('/users/sni', payload, { busy: t('ui_svc_applying') });
+        toast(nextOn ? t('ui_usr_sni_on_toast', displayName) : t('ui_usr_sni_off_toast', displayName));
+        if (res && res.data && res.data.users_data) {
+          d = res.data.users_data;
+          indexEntities(d);
+          syncAllEntityRefs();
+        } else {
+          ent.sni_enabled = nextOn;
+          if (uid === '_admin' && d.dot_shared) d.dot_shared.sni_enabled = nextOn;
+          syncOneEntityRef(uid);
+        }
+      } catch (err) {
+        toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+      } finally {
+        inFlightSni.delete(uid);
+        if (swBtn) swBtn.disabled = isUserPaused(entityMap.get(uid));
+      }
+    };
+
+    const maxPersonalSniBytes = () => {
+      let mx = 0;
+      (Array.isArray(d.users) ? d.users : []).forEach((u) => {
+        const ws = userWinStats(u, activeWin);
+        const tot = ws.sni_bytes_down + ws.sni_bytes_up;
+        if (tot > mx) mx = tot;
+      });
+      return mx;
+    };
+
+    const syncOneEntityRef = (uid, bumpKind = '') => {
+      if (uid === '_dot') {
+        syncOneEntityRef('_admin', bumpKind);
+        return;
+      }
+      const ref = rowRefs.get(uid);
+      const ent = entityMap.get(uid);
+      if (!ref || !ent) return;
+
+      const isAdminRow = uid === '_admin';
+      const paused = isUserPaused(ent);
+      const ws = isAdminRow ? adminCombinedWinStats(d, activeWin) : userWinStats(ent, activeWin);
+      const nowMs = Date.now();
+      const admAct = isAdminRow ? adminCombinedActivity(d, nowMs) : null;
+      const st = ent.stats || {};
+      const lastMs = isAdminRow ? admAct.lastMs : userLastSeenMs(ent);
+      const activeNow = isAdminRow ? admAct.activeNow : isUserActiveNow(ent, nowMs);
+      const activeConns = isAdminRow
+        ? admAct.activeConns
+        : ((Number(st.active_conns) || 0) || (st.sni ? Number(st.sni.active_conns) || 0 : 0));
+      const devsCount = isAdminRow
+        ? mergeAdminDevices(d).length
+        : (Array.isArray(ent.devices) ? ent.devices.length : (Number(ent.devices_count) || 0));
+
+      if (ref.liveDot) {
+        ref.liveDot.classList.toggle('gx-snidot--pulse', !paused && activeNow);
+        ref.liveDot.classList.toggle('gx-snidot--paused', paused);
+        ref.liveDot.classList.toggle('gx-snidot--idle', !paused && !activeNow);
+      }
+
+      if (ref.liveLineEl) {
+        ref.liveLineEl.classList.toggle('is-paused', paused);
+      }
+
+      if (ref.agoEl) {
+        if (paused) {
+          delete ref.agoEl.dataset.agoTs;
+          ref.agoEl.textContent = ws.paused > 0
+            ? `⏸ ${t('ui_usr_paused_live')} · ${t('ui_usr_paused_refused', fmtNum(ws.paused))}`
+            : `⏸ ${t('ui_usr_paused_live')}`;
+        } else if (lastMs > 0) {
+          ref.agoEl.dataset.agoTs = String(lastMs);
+          ref.agoEl.textContent = live.formatAgeMs(lastMs, nowMs);
+        } else {
+          delete ref.agoEl.dataset.agoTs;
+          ref.agoEl.textContent = t('ui_usr_idle_live');
+        }
+      }
+      if (ref.domEl) {
+        const dom = paused ? '' : (isAdminRow ? admAct.domain : userLastDomain(ent));
+        ref.domEl.textContent = dom ? `· ${dom}` : '';
+        ref.domEl.title = dom;
+        ref.domEl.hidden = !dom;
+      }
+      if (ref.ipMetaEl) {
+        const ip = paused ? '' : String(isAdminRow ? admAct.ip : (st.last_ip || '')).trim();
+        const proto = paused ? '' : String(isAdminRow ? admAct.proto : (st.last_proto || '')).trim();
+        const parts = [ip, proto].filter(Boolean).join(' · ');
+        ref.ipMetaEl.textContent = parts ? `· ${parts}` : '';
+        ref.ipMetaEl.title = parts;
+        ref.ipMetaEl.hidden = !parts;
+      }
+      if (ref.sniSw) {
+        ref.sniSw.setAttribute('aria-checked', String(!paused && ent.sni_enabled !== false));
+        ref.sniSw.disabled = paused || inFlightSni.has(uid);
+        ref.sniSw.title = paused ? t('ui_usr_paused_sni_tip') : `${ent.name || 'Admin'} — SNI Proxy`;
+      }
+      if (ref.devBtn) {
+        const txt = ref.devBtnIsLong
+          ? t('ui_usr_devices_btn', fmtNum(devsCount))
+          : t('ui_usr_dev_cnt', fmtNum(devsCount));
+        const tNode = ref.devBtn.querySelector('.gx-devbtn__t') || ref.devBtn;
+        tNode.textContent = txt;
+      }
+      if (ref.qValEl) {
+        const nextQ = fmtNum(ws.queries);
+        if (ref.qValEl.textContent !== nextQ) {
+          ref.qValEl.textContent = nextQ;
+          if (bumpKind === 'query' && !paused) bumpEl(ref.qValEl);
+        }
+      }
+      if (ref.qSubEl) {
+        if (paused && ws.paused > 0) {
+          ref.qSubEl.textContent = t('ui_usr_paused_refused', fmtNum(ws.paused));
+        } else {
+          ref.qSubEl.textContent = ws.blocked > 0
+            ? `${t('ui_usr_stat_blocked')}: ${blockedPctText(ws.queries, ws.blocked)}`
+            : (lastMs > 0 ? live.formatAgeMs(lastMs, nowMs) : t('ui_usr_never_seen'));
+        }
+      }
+      if (ref.sniBox) {
+        const totBytes = ws.sni_bytes_down + ws.sni_bytes_up;
+        ref.sniBox.classList.toggle('is-idle', paused || (totBytes === 0 && activeConns === 0));
+        if (ref.sniActiveDot) ref.sniActiveDot.hidden = paused || !(activeConns > 0);
+        if (ref.sniTopText) {
+          const txt = totBytes > 0
+            ? `↓ ${fmtBytes(ws.sni_bytes_down)} · ↑ ${fmtBytes(ws.sni_bytes_up)}`
+            : fmtBytes(0);
+          if (ref.sniTopText.textContent !== txt) {
+            ref.sniTopText.textContent = txt;
+            if (bumpKind === 'sni' && !paused) bumpEl(ref.sniTopText);
+          }
+        }
+        if (ref.sniSubText) {
+          ref.sniSubText.textContent = ws.sni_conns > 0 ? t('ui_sni_conns_short', fmtNum(ws.sni_conns)) : '';
+          ref.sniSubText.hidden = !(ws.sni_conns > 0);
+        }
+        if (ref.sniBarFill) {
+          const mx = maxPersonalSniBytes();
+          const pct = mx > 0 && totBytes > 0 ? Math.max(4, (totBytes / mx) * 100) : 0;
+          ref.sniBarFill.setAttribute('width', pct.toFixed(1));
+        }
+      }
+      // Unified Admin Card dedicated windowed SNI + DNS metric strip
+      if (ref.admSniWinLbl) ref.admSniWinLbl.textContent = `${t('ui_usr_adm_sni_lbl')} [${winShortLabel(activeWin)}]`;
+      if (ref.admSniValEl) {
+        const sniTot = ws.sni_bytes_down + ws.sni_bytes_up;
+        const nextVal = sniTot > 0
+          ? `↓ ${fmtBytes(ws.sni_bytes_down)} · ↑ ${fmtBytes(ws.sni_bytes_up)}${ws.sni_conns > 0 ? ` · ${t('ui_sni_conns_short', fmtNum(ws.sni_conns))}` : ''}`
+          : `${fmtBytes(0)}${ws.sni_conns > 0 ? ` · ${t('ui_sni_conns_short', fmtNum(ws.sni_conns))}` : ''}`;
+        if (ref.admSniValEl.textContent !== nextVal) {
+          ref.admSniValEl.textContent = nextVal;
+          if (bumpKind === 'sni') bumpEl(ref.admSniValEl);
+        }
+      }
+      if (ref.admSniDot) ref.admSniDot.hidden = !(activeConns > 0);
+      if (ref.admDnsWinLbl) ref.admDnsWinLbl.textContent = `${t('ui_usr_adm_dns_lbl')} [${winShortLabel(activeWin)}]`;
+      if (ref.admDnsValEl) {
+        const nextQ = ws.blocked > 0
+          ? `${fmtNum(ws.queries)} (${t('ui_usr_stat_blocked')}: ${fmtNum(ws.blocked)})`
+          : fmtNum(ws.queries);
+        if (ref.admDnsValEl.textContent !== nextQ) {
+          ref.admDnsValEl.textContent = nextQ;
+          if (bumpKind === 'query') bumpEl(ref.admDnsValEl);
+        }
+      }
+    };
+
+    const syncAllEntityRefs = () => {
+      rowRefs.forEach((_r, uid) => syncOneEntityRef(uid));
+      syncHeaderWindowBadges();
+    };
+
+    // Header Live Chip + Window Switcher (1h | 24h | 7d | 30d)
+    const initLiveSt = live.getState();
+    const liveDot = el('span', { class: `gx-snidot${initLiveSt.connected ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
+    const liveLbl = el('span', { text: initLiveSt.connected ? t('ui_live_badge') : t('ui_live_reconn') });
+    const liveMeta = el('span', { class: 'gx-livechip__meta', text: '' });
+    const liveChip = el('span', { class: `gx-livechip${initLiveSt.connected ? '' : ' is-off'}` }, liveDot, liveLbl, liveMeta);
+
+    const syncLiveChip = (isConn, qpsVal = 0) => {
+      liveChip.classList.toggle('is-off', !isConn);
+      liveDot.classList.toggle('gx-snidot--pulse', Boolean(isConn));
+      liveDot.classList.toggle('gx-snidot--idle', !isConn);
+      liveLbl.textContent = isConn ? t('ui_live_badge') : t('ui_live_reconn');
+      const qpm = Number(qpsVal) > 0 ? (Number(qpsVal) * 60) : 0;
+      liveMeta.textContent = isConn && qpm > 0 ? `· ~${qpm >= 10 ? Math.round(qpm) : qpm.toFixed(1).replace(/\.0$/, '')}/m` : '';
+    };
+
+    const winSegSlot = el('div');
+    const headerWinBadges = [];
+    const syncHeaderWindowBadges = () => {
+      const lbl = winShortLabel(activeWin);
+      headerWinBadges.forEach((b) => { b.textContent = lbl; });
+    };
+
+    const setActiveWindow = (nextWin) => {
+      if (!WIN_ORDER.includes(nextWin) || activeWin === nextWin) return;
+      activeWin = nextWin;
+      try { sessionStorage.setItem(USR_WIN_KEY, nextWin); } catch (e) { /* ignore */ }
+      paintWinSeg();
+      syncAllEntityRefs();
+    };
+    const cycleWindow = () => setActiveWindow(nextWinOf(activeWin));
+
+    const paintWinSeg = () => {
+      winSegSlot.innerHTML = '';
+      winSegSlot.append(U.seg(
+        WIN_ORDER.map((w) => ({
+          label: winShortLabel(w),
+          on: activeWin === w,
+          pick: () => setActiveWindow(w),
+        })),
+        { aria: t('ui_usr_win_cycle_tip') },
+      ));
+    };
+    paintWinSeg();
+
+    const topBar = el('div', { class: 'gx-usr-topbar' }, liveChip, winSegSlot);
+
+    // 1. Unified Primary Admin Card (Single SNI Switch sync_dot:true, Deduplicated Devices, Live Windowed Metrics)
+    const admin = d.admin || { id: '_admin', sni_enabled: true, stats: {}, devices: [] };
+    const admDot = el('span', { class: 'gx-snidot gx-snidot--idle', 'aria-hidden': 'true' });
+    const admAgoEl = el('span', { class: 'gx-usr-live__ago', text: t('ui_usr_idle_live') });
+    const admDomEl = el('span', { class: 'gx-usr-live__dom gx-mono' });
+    const admIpMetaEl = el('span', { class: 'gx-usr-live__meta gx-mono' });
+    const admLiveLine = el('div', { class: 'gx-usr-live' }, admAgoEl, admDomEl, admIpMetaEl);
+
+    const admSniSw = buildInlineSniSwitch(
+      admin.sni_enabled !== false,
+      `${t('ui_usr_admin_title')} — SNI Proxy`,
+      (btn) => toggleEntitySni('_admin', t('ui_usr_admin_title'), btn),
+    );
+    const admDevCount = mergeAdminDevices(d).length;
+    const admDevBtnText = el('span', { class: 'gx-devbtn__t', text: t('ui_usr_devices_btn', fmtNum(admDevCount)) });
+    const admDevBtn = el('button', {
+      type: 'button',
+      class: 'ga-btn ga-btn--tertiary ga-btn--sm ga-btn--wi',
+      onclick: () => openUserDevicesDrawer(ctx, '_admin_all', { listData: d }),
+    }, icon('smartphone', 14), admDevBtnText);
+
+    const admSniWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_sni_lbl')} [${winShortLabel(activeWin)}]` });
+    const admSniDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: true });
+    const admSniValEl = el('span', { class: 'gx-usr-admstat__v', text: fmtBytes(0) });
+
+    const admDnsWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_dns_lbl')} [${winShortLabel(activeWin)}]` });
+    const admDnsValEl = el('span', { class: 'gx-usr-admstat__v', text: '0' });
+
+    rowRefs.set('_admin', {
+      liveDot: admDot,
+      liveLineEl: admLiveLine,
+      agoEl: admAgoEl,
+      domEl: admDomEl,
+      ipMetaEl: admIpMetaEl,
+      sniSw: admSniSw,
+      devBtn: admDevBtn,
+      devBtnIsLong: true,
+      admSniWinLbl,
+      admSniDot,
+      admSniValEl,
+      admDnsWinLbl,
+      admDnsValEl,
+    });
+    syncOneEntityRef('_admin');
+
+    const admControlBar = el('div', { class: 'gx-usr-admlive' },
+      el('div', { class: 'gx-usr-admlive__l' }, admDot, admLiveLine),
+      el('div', { class: 'gx-usr-admlive__r' },
+        el('span', { class: 'gx-usr-sni-cell' },
+          admSniSw,
+          el('span', { class: 'gx-small', text: t('ui_usr_th_sni') })),
+        admDevBtn));
+
+    const admStatsStrip = el('div', { class: 'gx-usr-admstats' },
+      el('button', {
+        type: 'button',
+        class: 'gx-usr-admstat',
+        title: t('ui_usr_win_cycle_tip'),
+        onclick: () => cycleWindow(),
+      },
+      admSniWinLbl,
+      el('span', { class: 'gx-usr-admstat__row' }, admSniDot, admSniValEl)),
+      el('button', {
+        type: 'button',
+        class: 'gx-usr-admstat',
+        title: t('ui_usr_win_cycle_tip'),
+        onclick: () => cycleWindow(),
+      },
+      admDnsWinLbl,
+      el('span', { class: 'gx-usr-admstat__row' }, admDnsValEl)));
+
     const adminKvRows = [
       {
         k: 'DNS-over-HTTPS (DoH)',
@@ -720,36 +2314,37 @@ export default {
           },
     ];
 
-    const adminQ24 = Number(adminStats.queries_24h) || 0;
-    const adminB24 = Number(adminStats.blocked_24h) || 0;
-    const adminStatLabel = adminB24 > 0
-      ? `${t('ui_usr_win_24h')}: ${fmtNum(adminQ24)} · ${t('ui_usr_stat_blocked')} ${fmtNum(adminB24)}`
-      : `${t('ui_usr_win_24h')}: ${fmtNum(adminQ24)}`;
-
     const adminSec = U.sec(
       t('ui_usr_admin_title'),
       '',
-      [U.kv(adminKvRows)],
+      [admControlBar, admStatsStrip, U.kv(adminKvRows)],
       {
         icon: 'shield-check',
         chips: [
           U.chip(t('ui_usr_admin_badge'), 'accent'),
-          U.chip(adminStatLabel, 'default', { tiny: true, nodot: true }),
           d.wildcard_dot ? U.chip('Wildcard DoT ★', 'success', { tiny: true }) : null,
         ],
         acts: [
+          U.btn(t('ui_usr_btn_stats'), 'tertiary', () => ctx.go('users', { user: '_admin_all' }), { icon: 'chart-column' }),
           U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, '_admin', { isAdmin: true, listData: d }), { icon: 'qr-code' }),
-          U.btn(t('ui_nav_network'), 'tertiary', () => ctx.go('network'), { icon: 'globe' }),
         ],
       },
     );
 
-    // 2. Personal DNS Users Card
+    // 2. Personal DNS Users Card (Balanced Full-Width Grid + Clickable Row -> Full-Screen User Cockpit)
+    const users = Array.isArray(d.users) ? d.users : [];
+    const activeCount = users.filter((u) => u.enabled !== false).length;
     const listSlot = el('div');
 
     const paintList = () => {
       listSlot.innerHTML = '';
-      if (!users.length) {
+      Array.from(rowRefs.keys()).forEach((k) => {
+        if (k !== '_admin') rowRefs.delete(k);
+      });
+      headerWinBadges.length = 0;
+
+      const curUsers = Array.isArray(d.users) ? d.users : [];
+      if (!curUsers.length) {
         listSlot.append(U.empty(
           'persons',
           t('ui_usr_empty_title'),
@@ -762,21 +2357,23 @@ export default {
       }
 
       const q = searchQuery.trim().toLowerCase();
-      const filtered = users.filter((u) => {
+      const filtered = curUsers.filter((u) => {
         if (statusFilter === 'active' && u.enabled === false) return false;
         if (statusFilter === 'paused' && u.enabled !== false) return false;
         if (!q) return true;
-        const hay = `${u.name || ''} ${u.slug || ''} ${u.note || ''} ${u.path || ''}`.toLowerCase();
+        const st = u.stats || {};
+        const hay = `${u.name || ''} ${u.slug || ''} ${u.note || ''} ${u.path || ''} ${st.last_domain || ''} ${st.last_ip || ''}`.toLowerCase();
         return hay.includes(q);
       });
 
       filtered.sort((a, b) => {
-        const sa = a.stats || {};
-        const sb = b.stats || {};
+        const wa = userWinStats(a, activeWin);
+        const wb = userWinStats(b, activeWin);
         if (sortBy === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
-        if (sortBy === 'blocked_24h') return (Number(sb.blocked_24h) || 0) - (Number(sa.blocked_24h) || 0);
-        if (sortBy === 'last_seen') return (Number(sb.last_seen) || 0) - (Number(sa.last_seen) || 0);
-        return (Number(sb.queries_24h) || 0) - (Number(sa.queries_24h) || 0);
+        if (sortBy === 'sni_bytes') return (wb.sni_bytes_down + wb.sni_bytes_up) - (wa.sni_bytes_down + wa.sni_bytes_up);
+        if (sortBy === 'blocked' || sortBy === 'blocked_24h') return wb.blocked - wa.blocked;
+        if (sortBy === 'last_seen') return userLastSeenMs(b) - userLastSeenMs(a);
+        return wb.queries - wa.queries;
       });
 
       if (!filtered.length) {
@@ -784,65 +2381,110 @@ export default {
         return;
       }
 
-      const toggleInline = async (u) => {
-        try {
-          await ctx.api.post('/users/toggle', { id: u.id, enabled: u.enabled === false }, { busy: t('ui_svc_applying') });
-          toast(u.enabled === false ? t('ui_usr_resumed_toast') : t('ui_usr_paused_toast'));
-          await ctx.refresh();
-          if (ctx.refreshShell) ctx.refreshShell();
-        } catch (err) {
-          toast(err.message, '', 'danger');
-        }
-      };
-
       const rows = filtered.map((u) => {
-        const st = u.stats || {};
         const enabled = u.enabled !== false;
+        const liveDotEl = el('span', { class: `gx-snidot${enabled ? ' gx-snidot--idle' : ' gx-snidot--paused'}`, 'aria-hidden': 'true' });
+        const agoEl = el('span', { class: 'gx-usr-live__ago', text: t('ui_usr_idle_live') });
+        const domEl = el('span', { class: 'gx-usr-live__dom gx-mono' });
+        const ipMetaEl = el('span', { class: 'gx-usr-live__meta gx-mono' });
+        const liveLineEl = el('div', { class: `gx-usr-live${!enabled ? ' is-paused' : ''}` }, agoEl, domEl, ipMetaEl);
+
         const whoNode = el('div', { class: 'gx-uname' },
           el('span', { class: 'gx-uav', style: avatarStyle(u.name), text: initials(u.name) }),
           el('div', { class: 'gx-uname__t' },
-            el('div', { class: 'gx-uname__n', text: u.name }),
-            el('div', { class: 'gx-uname__s', text: u.note ? `${u.note} · /${u.path}` : `/${u.path}` })));
+            el('div', { class: 'gx-usr-namerow' },
+              liveDotEl,
+              el('span', { class: 'gx-uname__n', text: u.name }),
+              !enabled ? U.chip(t('ui_usr_state_paused'), 'warning', { tiny: true, nodot: true }) : null),
+            liveLineEl));
+
+        const sniSw = buildInlineSniSwitch(
+          enabled && u.sni_enabled !== false,
+          `${u.name} — SNI Proxy`,
+          (btn) => toggleEntitySni(u.id, u.name, btn),
+          !enabled || inFlightSni.has(u.id),
+          !enabled ? t('ui_usr_paused_sni_tip') : `${u.name} — SNI Proxy`,
+        );
+        const devPillText = el('span', { class: 'gx-devbtn__t', text: t('ui_usr_dev_cnt', fmtNum((u.devices || []).length)) });
+        const devPill = el('button', {
+          type: 'button',
+          class: 'gx-usr-devpill',
+          title: t('ui_usr_devices_tip'),
+          onclick: (ev) => {
+            ev.stopPropagation();
+            openUserDevicesDrawer(ctx, u.id, { listData: d, userObj: entityMap.get(u.id) || u });
+          },
+        }, icon('smartphone', 11), devPillText);
+        const sniCell = el('div', { class: 'gx-usr-sni-cell', onclick: (ev) => ev.stopPropagation() }, sniSw, devPill);
+
+        const sniActiveDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' });
+        const sniTopText = el('span', { text: fmtBytes(0) });
+        const sniSubText = el('div', { class: 'gx-usr-snitraf__sub' });
+        const sniBar = buildSniBarSvg(0);
+        const sniBox = el('div', { class: 'gx-usr-snitraf is-idle' },
+          el('div', { class: 'gx-usr-snitraf__top' }, sniActiveDot, sniTopText),
+          sniSubText,
+          sniBar.svg);
+
+        const qValEl = el('span', { class: 'gx-usr-qval', text: '0' });
+        const qSubEl = el('span', { class: 'gx-usr-qsub', text: '' });
+        const qBox = el('div', { class: 'gx-usr-qbox' }, qValEl, qSubEl);
+
+        rowRefs.set(u.id, {
+          liveDot: liveDotEl,
+          liveLineEl,
+          agoEl,
+          domEl,
+          ipMetaEl,
+          sniSw,
+          devBtn: devPill,
+          devBtnIsLong: false,
+          qValEl,
+          qSubEl,
+          sniBox,
+          sniActiveDot,
+          sniTopText,
+          sniSubText,
+          sniBarFill: sniBar.fill,
+        });
+        syncOneEntityRef(u.id);
 
         return {
           dim: !enabled,
-          click: () => openConnectDrawer(ctx, u.id, { listData: d, userObj: u }),
+          click: (ev) => {
+            const tgt = ev && ev.target;
+            if (tgt && typeof tgt.closest === 'function'
+              && tgt.closest('button, a, input, select, textarea, [role="switch"], [role="checkbox"], .gx-usr-sni-cell, .gx-tbl__btns')) {
+              return;
+            }
+            ctx.go('users', { user: u.id });
+          },
           cells: [
             { node: whoNode },
-            {
-              chip: U.chip(
-                enabled ? t('ui_usr_state_active') : t('ui_usr_state_paused'),
-                enabled ? 'success' : 'warning',
-                { tiny: true },
-              ),
-            },
+            { node: sniCell },
+            { node: sniBox },
+            { node: qBox, al: 'right' },
             { chip: filterModeChip(u.filter_mode) },
-            { node: U.sparkline(st.series_24h || []) },
-            {
-              text: fmtNum(st.queries_24h ?? 0),
-              b: true,
-              al: 'right',
-              sub: st.last_seen ? fmtAgo(st.last_seen) : t('ui_usr_never_seen'),
-            },
-            {
-              text: blockedPctText(st.queries_24h, st.blocked_24h),
-              al: 'right',
-            },
             {
               al: 'right',
               btns: [
-                u.doh_url ? U.copyBtn(u.doh_url, t('ui_ov_copy'), { iconOnly: true }) : null,
                 U.btn(
                   '',
                   'tertiary',
-                  () => toggleInline(u),
-                  { icon: enabled ? 'pause' : 'play', tip: enabled ? t('ui_usr_tip_pause') : t('ui_usr_tip_resume') },
+                  () => ctx.go('users', { user: u.id }),
+                  { icon: 'chart-column', tip: t('ui_usr_stats_tip') },
                 ),
                 U.btn(
                   t('ui_usr_btn_connect_qr'),
                   'tertiary',
-                  () => openConnectDrawer(ctx, u.id, { listData: d, userObj: u }),
+                  () => openConnectDrawer(ctx, u.id, { listData: d, userObj: entityMap.get(u.id) || u }),
                   { icon: 'qr-code' },
+                ),
+                U.btn(
+                  '',
+                  'tertiary',
+                  () => openManageDrawer(ctx, u.id, { listData: d, userObj: entityMap.get(u.id) || u, tab: 'manage' }),
+                  { icon: 'sliders', tip: t('ui_usr_more_tip') },
                 ),
               ],
             },
@@ -850,23 +2492,45 @@ export default {
         };
       });
 
-      listSlot.append(U.table(
+      const tblNode = U.table(
         [
-          t('ui_usr_th_user'),
-          t('ui_usr_th_status'),
+          t('ui_usr_th_user_live'),
+          t('ui_usr_th_sni'),
+          t('ui_usr_th_sni_traffic'),
+          { label: t('ui_usr_th_queries_short'), al: 'right' },
           t('ui_usr_th_filter'),
-          t('ui_usr_th_24h_spark'),
-          { label: t('ui_usr_th_queries_24h'), al: 'right' },
-          { label: t('ui_usr_th_blocked_24h'), al: 'right' },
-          { label: '', al: 'right' },
+          { label: t('ui_usr_th_actions'), al: 'right' },
         ],
         rows,
         {
-          cols: 'minmax(144px, 1.5fr) 74px 122px 72px 104px 86px 194px',
+          cols: 'minmax(186px, 1.35fr) minmax(118px, 0.72fr) minmax(140px, 0.92fr) 104px 86px 194px',
           minW: '858px',
           compact: true,
         },
-      ));
+      );
+      tblNode.classList.add('gx-usr-tbl');
+
+      const headRow = tblNode.querySelector('.gx-tbl__h');
+      if (headRow && headRow.children && headRow.children.length >= 4) {
+        const makeClickableTh = (colIdx, labelText) => {
+          const cell = headRow.children[colIdx];
+          if (!cell) return;
+          const badge = el('span', { class: 'gx-thbtn__win', text: winShortLabel(activeWin) });
+          headerWinBadges.push(badge);
+          cell.textContent = '';
+          cell.append(el('button', {
+            type: 'button',
+            role: 'button',
+            class: 'gx-thbtn',
+            title: t('ui_usr_win_cycle_tip'),
+            onclick: () => cycleWindow(),
+          }, el('span', { text: labelText }), badge));
+        };
+        makeClickableTh(2, t('ui_usr_th_sni_traffic'));
+        makeClickableTh(3, t('ui_usr_th_queries_short'));
+      }
+
+      listSlot.append(tblNode);
     };
 
     const toolbarSlot = el('div');
@@ -896,8 +2560,9 @@ export default {
       paintSeg();
 
       const sortSel = U.select([
-        { v: 'queries_24h', l: t('ui_usr_sort_queries') },
-        { v: 'blocked_24h', l: t('ui_usr_sort_blocked') },
+        { v: 'queries', l: t('ui_usr_sort_queries') },
+        { v: 'sni_bytes', l: t('ui_usr_sort_sni') },
+        { v: 'blocked', l: t('ui_usr_sort_blocked') },
         { v: 'last_seen', l: t('ui_usr_sort_seen') },
         { v: 'name', l: t('ui_usr_sort_name') },
       ], sortBy, (val) => {
@@ -926,6 +2591,117 @@ export default {
       },
     );
 
-    host.append(adminSec, usersSec);
+    host.append(topBar, adminSec, usersSec);
+
+    // Live SSE event handler (zero-flicker in-place Map<uid, domRefs> updates + accurate paused handling)
+    const applyLiveEvent = (ev) => {
+      if (!ev) return;
+      if (ev.type === 'status' || ev.type === 'hello') {
+        const st = live.getState();
+        syncLiveChip(Boolean(ev.connected !== false && st.connected), st.stats && st.stats.qps);
+      }
+      if (ev.type === 'queries' && Array.isArray(ev.items) && ev.items.length) {
+        const stState = live.getState();
+        syncLiveChip(true, (ev.stats && ev.stats.qps) || (stState.stats && stState.stats.qps));
+        const touched = new Set();
+        for (let i = 0; i < ev.items.length; i += 1) {
+          const qItem = ev.items[i] || {};
+          let uid = String(qItem.user_id || qItem.user || '_admin');
+          if (uid === 'admin') uid = '_admin';
+          if (uid === 'dot') uid = '_dot';
+          const ent = entityMap.get(uid);
+          if (!ent) continue;
+          if (!ent.stats) ent.stats = {};
+          const st = ent.stats;
+          if (!st.windows) st.windows = {};
+          const oc = String(qItem.outcome || '');
+          const ocCode = Number(qItem.outcome_code);
+          const pausedOutcome = oc === 'paused' || ocCode === 5 || isUserPaused(ent);
+          const isBlk = oc === 'blocked_list' || oc === 'blocked_custom';
+          const tsMs = Number(qItem.ts_ms) || (Number(qItem.ts) ? Number(qItem.ts) * 1000 : Date.now());
+
+          WIN_ORDER.forEach((wk) => {
+            if (!st.windows[wk]) {
+              st.windows[wk] = userWinStats(ent, wk);
+            }
+            if (pausedOutcome) {
+              st.windows[wk].paused = (Number(st.windows[wk].paused) || 0) + 1;
+            } else {
+              st.windows[wk].queries = (Number(st.windows[wk].queries) || 0) + 1;
+              if (isBlk) st.windows[wk].blocked = (Number(st.windows[wk].blocked) || 0) + 1;
+            }
+          });
+          if (pausedOutcome) {
+            if (tsMs >= (Number(st.paused_seen_ms) || 0)) st.paused_seen_ms = tsMs;
+          } else if (tsMs >= (Number(st.last_seen_ms) || 0)) {
+            st.last_seen_ms = tsMs;
+            st.last_active_seen_ms = tsMs;
+            st.last_seen = Math.floor(tsMs / 1000);
+            if (qItem.domain) {
+              st.last_domain = String(qItem.domain);
+              st.last_active_domain = String(qItem.domain);
+            }
+            if (qItem.ip || qItem.client_ip) st.last_ip = String(qItem.ip || qItem.client_ip);
+            if (qItem.proto) st.last_proto = String(qItem.proto);
+          }
+          touched.add(uid);
+        }
+        touched.forEach((uid) => syncOneEntityRef(uid, 'query'));
+      }
+      if (ev.type === 'pulse') {
+        const stState = live.getState();
+        syncLiveChip(true, (ev.stats && ev.stats.qps) || (stState.stats && stState.stats.qps));
+        const uLive = ev.users_live;
+        if (uLive && typeof uLive === 'object') {
+          let sniChanged = false;
+          Object.entries(uLive).forEach(([uid, patch]) => {
+            const ent = entityMap.get(uid);
+            if (!ent || !patch || typeof patch !== 'object') return;
+            if (!ent.stats) ent.stats = {};
+            const st = ent.stats;
+            const prevWin = userWinStats(ent, activeWin);
+            if (patch.last_seen_ms) {
+              st.last_seen_ms = Number(patch.last_seen_ms) || st.last_seen_ms;
+              st.last_seen = Math.floor(st.last_seen_ms / 1000);
+            }
+            if (patch.last_active_seen_ms !== undefined) st.last_active_seen_ms = Number(patch.last_active_seen_ms) || 0;
+            if (patch.last_active_domain !== undefined) st.last_active_domain = String(patch.last_active_domain || '');
+            if (patch.paused_seen_ms !== undefined) st.paused_seen_ms = Number(patch.paused_seen_ms) || 0;
+            if (patch.last_domain) st.last_domain = patch.last_domain;
+            if (patch.last_ip) st.last_ip = patch.last_ip;
+            if (patch.last_proto) st.last_proto = patch.last_proto;
+            if (patch.active_conns !== undefined) st.active_conns = Number(patch.active_conns) || 0;
+            if (typeof patch.sni_enabled === 'boolean') ent.sni_enabled = patch.sni_enabled;
+            if (patch.devices_count !== undefined) ent.devices_count = Number(patch.devices_count) || 0;
+            if (patch.windows && typeof patch.windows === 'object') {
+              st.windows = { ...(st.windows || {}), ...patch.windows };
+            }
+            const nextWin = userWinStats(ent, activeWin);
+            const bumped = (nextWin.sni_bytes_down + nextWin.sni_bytes_up) > (prevWin.sni_bytes_down + prevWin.sni_bytes_up) ? 'sni' : '';
+            if (bumped) sniChanged = true;
+            syncOneEntityRef(uid, bumped);
+          });
+          if (sniChanged) {
+            rowRefs.forEach((_r, uid) => syncOneEntityRef(uid));
+          }
+        }
+      }
+    };
+
+    usersLiveCtrl = {
+      get data() { return d; },
+      cockpit: false,
+      applyUsersData: (nextData) => {
+        d = nextData;
+        indexEntities(d);
+        syncAllEntityRefs();
+      },
+    };
+
+    live.acquire('users');
+    unsubUsersLive = live.subscribe(applyLiveEvent);
+    usersClockTimer = setInterval(() => live.tickClocks(host), 1000);
+    const cachedPulse = live.getLastPulse();
+    if (cachedPulse) applyLiveEvent({ type: 'pulse', ...cachedPulse });
   },
 };

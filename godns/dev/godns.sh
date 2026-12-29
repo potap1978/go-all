@@ -44,6 +44,10 @@ source "${SCRIPT_DIR}/lib/backup.sh"
 source "${SCRIPT_DIR}/lib/update.sh"
 source "${SCRIPT_DIR}/lib/bot.sh"
 source "${SCRIPT_DIR}/lib/webui.sh"
+if [ -r "${SCRIPT_DIR}/lib/sni.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/sni.sh"
+fi
 
 trap cleanup_temp_files EXIT
 
@@ -1811,6 +1815,46 @@ _ask_port() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════
+# OPTIONAL STEP — ZERO-MITM SNI PROXY (:443)
+# ═══════════════════════════════════════════════════════════════════════
+wizard_sni() {
+    local cur_def="n" csv="" id="" n_sel=0
+    if ! declare -F sni_check_eligible >/dev/null 2>&1 \
+       || ! sni_check_eligible >/dev/null 2>&1; then
+        return 0
+    fi
+
+    print_header "$(t sni_wiz_title)"
+    echo -e "  ${DIM}$(t sni_wiz_desc_1)${NC}"
+    echo -e "  ${DIM}$(t sni_wiz_desc_2)${NC}"
+    echo ""
+
+    [ "$(config_get sni_proxy_enabled "no")" = "yes" ] && cur_def="y"
+    if ! confirm "$(t sni_wiz_ask)" "$cur_def"; then
+        config_set sni_proxy_enabled "no" || return 1
+        log_dim "$(t sni_wiz_disabled)"
+        return 0
+    fi
+
+    config_set sni_proxy_enabled "yes" || return 1
+    if confirm "$(t sni_wiz_presets_ask)" y; then
+        if declare -F sni_presets_set >/dev/null 2>&1; then
+            sni_presets_set "gemini,openai,claude,dev_ai" || return 1
+        fi
+        csv="gemini,openai,claude,dev_ai"
+    else
+        _cli_sni_pick_presets || return 1
+        csv="${_SNI_PICKED_PRESETS:-}"
+    fi
+    n_sel=0
+    for id in ${csv//,/ }; do
+        [ -n "$id" ] && n_sel=$((n_sel + 1))
+    done
+    log_success "$(tf sni_wiz_presets_saved "$n_sel")"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
 # ШАГ 5 — РАЗВЁРТЫВАНИЕ
 # ═══════════════════════════════════════════════════════════════════════
 wizard_deploy() {
@@ -1854,7 +1898,41 @@ wizard_deploy() {
     # вызов engine_render_config здесь был лишним и вдобавок обходил бы эту
     # защиту — а поскольку реализация требует путь к файлу, он ещё и всегда
     # возвращал 1, из-за чего развёртывание падало, ни разу не дойдя до apply.
-    engine_apply || return 1
+    #
+    # Optional Zero-MITM SNI proxy handling:
+    # - When godns-sni is NOT active yet, deploy direct :443 dnsdist first
+    #   (never bind dnsdist to 127.0.0.1:<int_port> before godns-sni is up).
+    # - If sni_apply fails, explicitly roll back via sni_disable (or
+    #   sni_proxy_enabled="no" + engine_apply) so external :443 dnsdist stands.
+    local want_sni="no" sni_was_running="no"
+    want_sni=$(config_get sni_proxy_enabled "no") || want_sni="no"
+    if command -v systemctl >/dev/null 2>&1 \
+       && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        sni_was_running="yes"
+    fi
+
+    if [ "$want_sni" = "yes" ] && declare -F sni_apply >/dev/null 2>&1; then
+        if [ "$sni_was_running" != "yes" ]; then
+            config_set sni_proxy_enabled "no" 2>/dev/null || true
+            engine_apply || return 1
+            config_set sni_proxy_enabled "yes" 2>/dev/null || true
+        fi
+        if ! sni_apply; then
+            if declare -F sni_disable >/dev/null 2>&1; then
+                sni_disable >/dev/null 2>&1 || true
+            else
+                config_set sni_proxy_enabled "no" 2>/dev/null || true
+                engine_apply >/dev/null 2>&1 || true
+            fi
+            log_warning "$(t sni_deploy_warn)"
+        fi
+    else
+        if [ "$sni_was_running" = "yes" ] && declare -F sni_disable >/dev/null 2>&1; then
+            sni_disable >/dev/null 2>&1 || return 1
+        else
+            engine_apply || return 1
+        fi
+    fi
 
     # Счётчик запросов: минутный таймер срезов — та же обвязка вокруг
     # службы, что и бюджет логов, но ставится ПОСЛЕ engine_apply: первый
@@ -1901,6 +1979,7 @@ wizard_full() {
     wizard_upstreams || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
     wizard_policy    || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
     wizard_ports     || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
+    wizard_sni       || { GODNS_IN_WIZARD="no"; log_warning "$(t wiz_aborted)"; _wizard_restore_config; return 1; }
 
     echo ""
     print_header "$(t wiz_summary_title)"
@@ -1956,6 +2035,7 @@ wizard_full() {
 # задержку.
 show_plan() {
     local d="" raw_bip="" raw_bip6="" bip="" bip6="" bip_txt="" ids="" n=0 id=""
+    local sni_p_csv="" sni_p_n=0
     d=$(config_get domain "") || d=""
     raw_bip=$(config_get bind_ip "") || raw_bip=""
     raw_bip6=$(config_get bind_ip6 "") || raw_bip6=""
@@ -1984,6 +2064,20 @@ show_plan() {
         _dash_row "$(t plan_dot):" "${WHITE}${d}:$(config_get dot_port "")${NC}"
     else
         _dash_row "$(t plan_dot):" "${RED}$(t dash_dot_off)${NC}"
+    fi
+    if [ "$(config_get sni_proxy_enabled no)" = "yes" ]; then
+        if declare -F sni_presets_get >/dev/null 2>&1; then
+            sni_p_csv=$(sni_presets_get 2>/dev/null) || sni_p_csv=""
+        else
+            sni_p_csv="gemini,openai,claude,dev_ai"
+        fi
+        sni_p_n=0
+        for id in ${sni_p_csv//,/ }; do
+            [ -n "$id" ] && sni_p_n=$((sni_p_n + 1))
+        done
+        _dash_row "$(t plan_sni):" "${GREEN}$(tf plan_sni_on "$sni_p_n")${NC}"
+    else
+        _dash_row "$(t plan_sni):" "${DIM}$(t plan_sni_off)${NC}"
     fi
     _dash_row "$(t plan_policy):"    "${WHITE}$(t "policy_$(config_get policy fastest)")${NC}"
 
@@ -2223,6 +2317,7 @@ submenu_connect() {
         echo -e "  ${CYAN}10)${NC} $(t users_m_fmode)"
         echo -e "  ${CYAN}11)${NC} $(t users_m_rotate)"
         echo -e "  ${CYAN}12)${NC} $(t users_m_remove)"
+        echo -e "  ${CYAN}13)${NC} $(t users_m_sni)"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
         read -rp "  ▸ " choice || { echo ""; _back; return; }
@@ -2240,6 +2335,7 @@ submenu_connect() {
             10) run_action reconfigure cli_users_filter_mode ;;
             11) run_action cli_users_rotate_flow ;;
             12) run_action reconfigure cli_users_remove ;;
+            13) run_action reconfigure cli_users_sni_toggle ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
@@ -2318,6 +2414,7 @@ toggle_query_log() {
 submenu_dns() {
     local pol="" dot_state="" ncust=0 raw_bip_cur="" raw_bip6_cur="" bind_ip_cur="" bind_ip6_cur="" bind_lbl=""
     local fl_en="no" fl_cnt="0" fl_state="" fl_sched="" fl_sched_lbl="" fl_act="" fl_act_lbl="" rl_state="" choice=""
+    local sni_en="no" sni_st="" sni_state="" sni_p_csv="" sni_p_n=0 sni_p_tok="" sni_presets_badge=""
     while true; do
         print_header "$(t menu_dns)"
         pol=$(config_get policy "roundrobin") || pol="roundrobin"
@@ -2405,6 +2502,37 @@ submenu_dns() {
             rl_state="?"
         fi
         echo -e "  ${CYAN}21)${NC} $(t rl_menu)   ${DIM}[${rl_state}]${NC}"
+        sni_en=$(config_get sni_proxy_enabled "no") || sni_en="no"
+        if [ "$sni_en" = "yes" ]; then
+            if declare -F sni_status >/dev/null 2>&1; then
+                sni_st=$(sni_status 2>/dev/null) || sni_st="stopped"
+            else
+                sni_st="running"
+            fi
+            case "$sni_st" in
+                running) sni_state="${GREEN}$(t sni_state_running)${NC}" ;;
+                *)       sni_state="${YELLOW}$(t sni_state_stopped)${NC}" ;;
+            esac
+        else
+            sni_state="${DIM}$(t sni_state_off)${NC}"
+        fi
+        sni_p_csv=""
+        if declare -F sni_presets_get >/dev/null 2>&1; then
+            sni_p_csv=$(sni_presets_get 2>/dev/null) || sni_p_csv=""
+        fi
+        sni_p_n=0
+        for sni_p_tok in ${sni_p_csv//,/ }; do
+            [ -n "$sni_p_tok" ] && sni_p_n=$((sni_p_n + 1))
+        done
+        if [ "$sni_p_n" -gt 0 ]; then
+            sni_presets_badge="$(tf sni_presets_badge_n "$sni_p_n")"
+        else
+            sni_presets_badge="$(t sni_presets_badge_none)"
+        fi
+        echo -e "  ${DIM}── $(t dns_grp_sni) ──${NC}"
+        echo -e "  ${CYAN}22)${NC} $(t sni_m_toggle)   ${DIM}[${NC}${sni_state}${DIM}]${NC}"
+        echo -e "  ${CYAN}23)${NC} $(t sni_m_presets)   ${DIM}[${sni_presets_badge}]${NC}"
+        echo -e "  ${CYAN}24)${NC} $(t sni_m_status)"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
         read -rp "  ▸ " choice || { echo ""; _back; return; }
@@ -2431,6 +2559,9 @@ submenu_dns() {
             19) run_action cert_reinstall_hook ;;
             20) run_action reconfigure certs_issue_interactive ;;
             21) run_action reconfigure wizard_ratelimit ;;
+            22) run_action cli_sni_toggle ;;
+            23) run_action cli_sni_presets ;;
+            24) run_action cli_sni_status ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
@@ -2564,7 +2695,7 @@ measure_only() {
 # работает по старым. Это корень почти всех расхождений между конфигом и
 # реальностью.
 reconfigure() {
-    local step="$1" rc=0
+    local step="$1" rc=0 sni_en="" sni_active_svc="no" apply_ok="no"
     shift || true
     # Отпечаток ДО шага. ГРАБЛИ: шаг возвращает 0 и когда что-то изменил,
     # и когда оператор отказался («Включить DoT? n» → «Отменено»), а
@@ -2607,7 +2738,20 @@ reconfigure() {
             || log_warning "$(t deploy_hook_failed)"
     fi
 
-    if engine_apply; then
+    sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || sni_en="no"
+    if command -v systemctl >/dev/null 2>&1 \
+       && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        sni_active_svc="yes"
+    fi
+    if { [ "$sni_en" = "yes" ] || [ "$sni_active_svc" = "yes" ]; } \
+       && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        if sni_sync_after_reconfigure; then
+            apply_ok="yes"
+        fi
+    elif engine_apply; then
+        apply_ok="yes"
+    fi
+    if [ "$apply_ok" = "yes" ]; then
         firewall_open_ports || true
         godns_mark_applied
         webui_sync_after_reconfigure || true
@@ -2873,6 +3017,7 @@ cli_users_list() {
     local utsv="" stsv="" line="" rest="" uid="" uname="" uslug="" upath="" uen="" ufmode=""
     local idx=0 st_lbl="" fm_lbl="" q24="0" b24="0" udoh="" choice=""
     local sline="" skey="" srest="" sq24="" sb24=""
+    local sni_active="no" sni_off_ids="" sni_badge=""
     local -a ids=()
 
     print_header "$(t users_c_list_title)"
@@ -2882,6 +3027,10 @@ cli_users_list() {
         return 0
     fi
     stsv=$(godns_user_stats_tsv 2>/dev/null) || stsv=""
+    sni_active=$(config_get sni_proxy_enabled "no") || sni_active="no"
+    if [ "$sni_active" = "yes" ] && declare -F users_sni_disabled_ids >/dev/null 2>&1; then
+        sni_off_ids=$(users_sni_disabled_ids 2>/dev/null) || sni_off_ids=""
+    fi
 
     echo -e "  ${DIM}#   $(pad_label "$(t users_c_col_name)" 20) $(pad_label "$(t users_c_col_state)" 10) $(pad_label "$(t users_c_col_filter)" 12) $(t users_c_col_q24)${NC}"
     while IFS= read -r line; do
@@ -2922,7 +3071,14 @@ cli_users_list() {
         fi
         fm_lbl=$(pad_label "$(_cli_users_fmode_label "$ufmode")" 12)
         udoh=$(users_doh_url "$uid" 2>/dev/null) || udoh="/${upath}"
-        echo -e "  ${CYAN}$(pad_label "${idx})" 3)${NC} ${WHITE}$(pad_label "$uname" 20 trunc)${NC} ${st_lbl} ${DIM}${fm_lbl}${NC} ${WHITE}${q24}/${b24}${NC}"
+        sni_badge=""
+        if [ "$sni_active" = "yes" ]; then
+            case $'\n'"${sni_off_ids}"$'\n' in
+                *$'\n'"${uid}"$'\n'*) sni_badge=" ${YELLOW}[$(t users_c_sni_badge_off)]${NC}" ;;
+                *)                    sni_badge=" ${GREEN}[$(t users_c_sni_badge_on)]${NC}" ;;
+            esac
+        fi
+        echo -e "  ${CYAN}$(pad_label "${idx})" 3)${NC} ${WHITE}$(pad_label "$uname" 20 trunc)${NC} ${st_lbl} ${DIM}${fm_lbl}${NC} ${WHITE}${q24}/${b24}${NC}${sni_badge}"
         echo -e "      ${DIM}└${NC} ${CYAN}${udoh}${NC}"
     done <<< "$utsv"
 
@@ -3056,6 +3212,445 @@ cli_users_remove() {
     fi
     users_remove "$_PICKED_UID" || return 1
     log_success "$(tf users_c_removed_ok "$_PICKED_UNAME")"
+    return 0
+}
+
+cli_users_sni_toggle() {
+    local adm_raw="" adm_en="yes" dot_en="no" dot_raw="" dot_sni="yes"
+    local utsv="" off_ids="" line="" rest="" uid="" uname="" u_sni="yes"
+    local k=0 idx=0 badge="" choice="" pick_id="" pick_name="" pick_cur="" next_val=""
+    local -a ids=() names=() states=()
+
+    print_header "$(t users_c_sni_title)"
+
+    adm_raw=$(config_get sni_admin_enabled "yes") || adm_raw="yes"
+    case "$adm_raw" in no|NO|false|FALSE|0) adm_en="no" ;; *) adm_en="yes" ;; esac
+    ids+=("_admin")
+    names+=("$(t users_c_sni_admin)")
+    states+=("$adm_en")
+
+    dot_en=$(config_get dot_enabled "no") || dot_en="no"
+    dot_raw=$(config_get sni_dot_enabled "yes") || dot_raw="yes"
+    case "$dot_raw" in no|NO|false|FALSE|0) dot_sni="no" ;; *) dot_sni="yes" ;; esac
+    if [ "$dot_en" = "yes" ] || [ "$dot_sni" = "no" ]; then
+        ids+=("_dot")
+        names+=("$(t users_c_sni_dot)")
+        states+=("$dot_sni")
+    fi
+
+    if declare -F users_list_tsv >/dev/null 2>&1; then
+        utsv=$(users_list_tsv 2>/dev/null) || utsv=""
+    fi
+    if [ -n "$utsv" ] && declare -F users_sni_disabled_ids >/dev/null 2>&1; then
+        off_ids=$(users_sni_disabled_ids 2>/dev/null) || off_ids=""
+    fi
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        uid="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        uname="${rest%%$'\t'*}"
+        u_sni="yes"
+        case $'\n'"${off_ids}"$'\n' in
+            *$'\n'"${uid}"$'\n'*) u_sni="no" ;;
+        esac
+        ids+=("$uid")
+        names+=("$uname")
+        states+=("$u_sni")
+    done <<< "$utsv"
+
+    for ((k = 0; k < ${#ids[@]}; k++)); do
+        idx=$((k + 1))
+        if [ "${states[$k]}" = "yes" ]; then
+            badge="${GREEN}$(t users_c_sni_on)${NC}"
+        else
+            badge="${YELLOW}$(t users_c_sni_off)${NC}"
+        fi
+        echo -e "  ${CYAN}$(pad_label "${idx})" 3)${NC} ${WHITE}$(pad_label "${names[$k]}" 28 trunc)${NC} ${DIM}[${NC}${badge}${DIM}]${NC}"
+    done
+
+    echo ""
+    echo -ne "  $(t users_c_sni_pick) " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+    choice=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$choice" in
+        ''|0) log_info "$(t startup_cancelled)"; return 1 ;;
+        *[!0-9]*) log_warning "$(t invalid_choice)"; return 1 ;;
+    esac
+    if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#ids[@]}" ]; then
+        log_warning "$(t invalid_choice)"
+        return 1
+    fi
+
+    k=$((choice - 1))
+    pick_id="${ids[$k]}"
+    pick_name="${names[$k]}"
+    pick_cur="${states[$k]}"
+    if [ "$pick_cur" = "yes" ]; then
+        next_val="no"
+    else
+        next_val="yes"
+    fi
+
+    case "$pick_id" in
+        _admin)
+            config_set sni_admin_enabled "$next_val" || return 1
+            if [ -n "$(config_get applied_fingerprint "")" ] || engine_is_installed; then
+                config_set applied_fingerprint "sni-pending" || true
+            fi
+            ;;
+        _dot)
+            config_set sni_dot_enabled "$next_val" || return 1
+            if [ -n "$(config_get applied_fingerprint "")" ] || engine_is_installed; then
+                config_set applied_fingerprint "sni-pending" || true
+            fi
+            ;;
+        *)
+            users_set_sni "$pick_id" "$next_val" || return 1
+            ;;
+    esac
+
+    if [ "$next_val" = "yes" ]; then
+        log_success "$(tf users_c_sni_toggled_on "$pick_name")"
+    else
+        log_success "$(tf users_c_sni_toggled_off "$pick_name")"
+    fi
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# ZERO-MITM SNI PROXY (:443) — CLI MANAGEMENT
+# ═══════════════════════════════════════════════════════════════════════
+_SNI_PICKED_PRESETS=""
+
+_cli_sni_preset_label() {
+    case "${1:-}" in
+        gemini)     t sni_preset_gemini ;;
+        openai)     t sni_preset_openai ;;
+        claude)     t sni_preset_claude ;;
+        dev_ai)     t sni_preset_dev_ai ;;
+        media_work) t sni_preset_media_work ;;
+        *)          printf '%s' "${1:-}" ;;
+    esac
+    return 0
+}
+
+_cli_sni_pick_presets() {
+    local cur_csv="" k=0 idx=0 mark="" input="" tok="" out_csv="" pid=""
+    local -a ids=(gemini openai claude dev_ai media_work)
+    local -a cur_en=()
+
+    _SNI_PICKED_PRESETS=""
+    if declare -F sni_presets_get >/dev/null 2>&1; then
+        cur_csv=$(sni_presets_get 2>/dev/null) || cur_csv="gemini,openai,claude,dev_ai"
+    else
+        cur_csv="gemini,openai,claude,dev_ai"
+    fi
+
+    for ((k = 0; k < ${#ids[@]}; k++)); do
+        pid="${ids[$k]}"
+        case ",${cur_csv}," in
+            *",${pid},"*) cur_en+=("yes") ;;
+            *)            cur_en+=("no") ;;
+        esac
+    done
+
+    while true; do
+        print_header "$(t sni_c_presets_title)"
+        for ((k = 0; k < ${#ids[@]}; k++)); do
+            idx=$((k + 1))
+            if [ "${cur_en[$k]}" = "yes" ]; then
+                mark="${GREEN}[✓]${NC}"
+            else
+                mark="${DIM}[ ]${NC}"
+            fi
+            echo -e "  ${CYAN}${idx})${NC} ${mark} ${WHITE}$(pad_label "$(_cli_sni_preset_label "${ids[$k]}")" 38 trunc)${NC} ${DIM}[${ids[$k]}]${NC}"
+        done
+        echo ""
+        echo -ne "  $(t sni_c_presets_hint) " >&2
+        godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
+        input="$GODNS_REPLY"
+        if [ "$input" = "0" ]; then
+            log_info "$(t startup_cancelled)"
+            return 1
+        fi
+        if [ -z "$input" ]; then
+            break
+        fi
+        for tok in ${input//,/ }; do
+            case "$tok" in ''|*[!0-9]*) continue ;; esac
+            if [ "$tok" -ge 1 ] && [ "$tok" -le "${#ids[@]}" ]; then
+                k=$((tok - 1))
+                if [ "${cur_en[$k]}" = "yes" ]; then
+                    cur_en[$k]="no"
+                else
+                    cur_en[$k]="yes"
+                fi
+            fi
+        done
+    done
+
+    for ((k = 0; k < ${#ids[@]}; k++)); do
+        if [ "${cur_en[$k]}" = "yes" ]; then
+            if [ -n "$out_csv" ]; then
+                out_csv="${out_csv},${ids[$k]}"
+            else
+                out_csv="${ids[$k]}"
+            fi
+        fi
+    done
+
+    if declare -F sni_presets_set >/dev/null 2>&1; then
+        sni_presets_set "$out_csv" || return 1
+    fi
+    _SNI_PICKED_PRESETS="$out_csv"
+    return 0
+}
+
+cli_sni_toggle() {
+    local cur="" reason="" rc=0 doh_p=""
+    print_header "$(t sni_c_toggle_title)"
+    cur=$(config_get sni_proxy_enabled "no") || cur="no"
+
+    if [ "$cur" = "yes" ]; then
+        if ! confirm "$(t sni_c_disable_ask)" n; then
+            log_info "$(t startup_cancelled)"
+            return 0
+        fi
+        if sni_disable; then
+            godns_mark_applied 2>/dev/null || true
+            log_success "$(t sni_c_disabled_ok)"
+            return 0
+        fi
+        log_error "$(t sni_c_disable_fail)"
+        return 1
+    fi
+
+    reason=$(sni_check_eligible 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$reason" = "port_not_443" ]; then
+            doh_p=$(config_get doh_port "8443") || doh_p="8443"
+            log_error "$(tf sni_c_inelig_port "$doh_p")"
+        else
+            log_error "$(t sni_c_inelig_ip)"
+        fi
+        return 1
+    fi
+
+    if ! confirm "$(t sni_c_enable_ask)" y; then
+        log_info "$(t startup_cancelled)"
+        return 0
+    fi
+
+    if sni_enable; then
+        godns_mark_applied 2>/dev/null || true
+        log_success "$(t sni_c_enabled_ok)"
+        return 0
+    fi
+    log_error "$(t sni_c_enable_fail)"
+    return 1
+}
+
+cli_sni_presets() {
+    local saved_lbl=""
+    _cli_sni_pick_presets || return 1
+    saved_lbl="${_SNI_PICKED_PRESETS:-}"
+    if [ -z "$saved_lbl" ]; then
+        saved_lbl="$(t sni_c_presets_none)"
+    fi
+    log_success "$(tf sni_c_presets_saved "$saved_lbl")"
+    if [ "$(config_get sni_proxy_enabled "no")" = "yes" ] \
+       && declare -F sni_apply >/dev/null 2>&1; then
+        sni_apply || return 1
+        log_success "$(t sni_c_presets_reloaded)"
+    fi
+    return 0
+}
+
+cli_sni_status() {
+    local en="no" st="disabled" st_txt="" sp4="" sp6="" sp_ips=""
+    local parsed="" line="" kind="" rest="" exit_m="" p_csv=""
+    local c_act="0" c_tot="0" c_den="0" b_dn="0 B" b_up="0 B" own_ips=""
+    local p_id="" p_conns="" p_dn="" p_up="" d_ip="" d_usr="" d_ttl=""
+    local has_presets="no" has_devs="no"
+    local conf_f="${GODNS_SNI_CONF:-${GODNS_ETC:-/etc/godns}/sni-config.json}"
+    local stats_f="${GODNS_SNI_RUN_DIR:-/run/godns-sni}/stats.json"
+    local persist_f="${GODNS_SNI_STATS_PERSIST:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-stats.json}"
+    local auth_f="${GODNS_SNI_RUN_DIR:-/run/godns-sni}/authorized_clients.json"
+
+    print_header "$(t sni_c_status_title)"
+    en=$(config_get sni_proxy_enabled "no") || en="no"
+    if declare -F sni_status >/dev/null 2>&1; then
+        st=$(sni_status 2>/dev/null) || st="disabled"
+    elif [ "$en" = "yes" ]; then
+        st="running"
+    fi
+
+    case "$st" in
+        running) st_txt="${GREEN}$(t sni_state_running)${NC}" ;;
+        stopped) st_txt="${YELLOW}$(t sni_state_stopped)${NC}" ;;
+        *)       st_txt="${DIM}$(t sni_state_off)${NC}" ;;
+    esac
+    kv_row "$(t sni_c_st_state)" "$st_txt" 22
+
+    if [ "$en" != "yes" ] && [ "$st" = "disabled" ]; then
+        echo ""
+        log_dim "$(t sni_c_st_not_active)"
+        return 0
+    fi
+
+    parsed=$(python3 - "$conf_f" "$stats_f" "$persist_f" "$auth_f" <<'PY' 2>/dev/null
+import json
+import os
+import sys
+import time
+
+cfg_p, st_p, pst_p, au_p = sys.argv[1:5]
+
+def load_obj(path):
+    if not path or os.path.islink(path) or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+def fmt_b(n):
+    try:
+        val = float(max(0, int(n)))
+    except Exception:
+        return "0 B"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{int(val)} {unit}" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return "0 B"
+
+def clean(v):
+    return str(v).replace("\t", " ").replace("\n", " ").strip()
+
+cfg = load_obj(cfg_p)
+st = load_obj(st_p) or load_obj(pst_p)
+au = load_obj(au_p)
+
+exit_m = clean(cfg.get("exit_mode") or "direct")
+p_list = cfg.get("presets") if isinstance(cfg.get("presets"), list) else []
+p_csv = ",".join(clean(x) for x in p_list if isinstance(x, str) and x.strip())
+own_list = cfg.get("own_ips") if isinstance(cfg.get("own_ips"), list) else []
+own_ips = ", ".join(clean(x) for x in own_list if isinstance(x, str) and x.strip())
+
+c_act = int(st.get("active_conns", 0) or 0)
+c_tot = int(st.get("conns_total", 0) or 0)
+c_den = int(st.get("conns_denied", 0) or 0)
+b_dn = fmt_b(st.get("bytes_down", 0))
+b_up = fmt_b(st.get("bytes_up", 0))
+sys.stdout.write(f"META\t{exit_m}\t{p_csv}\t{c_act}\t{c_tot}\t{c_den}\t{b_dn}\t{b_up}\t{own_ips}\n")
+
+by_p = st.get("by_preset") if isinstance(st.get("by_preset"), dict) else {}
+for pid in ("gemini", "openai", "claude", "dev_ai", "media_work", "custom"):
+    rec = by_p.get(pid)
+    if isinstance(rec, dict) and (int(rec.get("conns", 0) or 0) > 0 or int(rec.get("bytes_down", 0) or 0) > 0):
+        sys.stdout.write(
+            f"PRESET\t{clean(pid)}\t{int(rec.get('conns', 0) or 0)}\t"
+            f"{fmt_b(rec.get('bytes_down', 0))}\t{fmt_b(rec.get('bytes_up', 0))}\n"
+        )
+
+now = time.time()
+devs = []
+raw_devs = au.get("clients") if isinstance(au.get("clients"), dict) else au
+if isinstance(raw_devs, dict):
+    for ip_k, entry in raw_devs.items():
+        if not isinstance(ip_k, str) or ip_k in ("version", "updated_at", "auth_ttl_s"):
+            continue
+        if isinstance(entry, dict):
+            exp = float(entry.get("expires_at", 0) or 0)
+            disp_ip = clean(entry.get("ip") or ip_k)
+            uname = clean(entry.get("user_name") or entry.get("user_id") or "_admin")
+        elif isinstance(entry, (int, float)):
+            exp = float(entry)
+            disp_ip = clean(ip_k)
+            uname = "_admin"
+        else:
+            continue
+        if exp > 0 and exp < now:
+            continue
+        rem_min = max(0, int((exp - now) / 60)) if exp > now else 0
+        devs.append((exp, disp_ip, uname, rem_min))
+devs.sort(key=lambda item: item[0], reverse=True)
+for _, disp_ip, uname, rem_min in devs[:15]:
+    if rem_min >= 60:
+        ttl_s = f"{rem_min // 60}h {rem_min % 60}m"
+    elif rem_min > 0:
+        ttl_s = f"{rem_min}m"
+    else:
+        ttl_s = "-"
+    sys.stdout.write(f"DEV\t{disp_ip}\t{uname}\t{ttl_s}\n")
+PY
+    ) || parsed=""
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        kind="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        case "$kind" in
+            META)
+                exit_m="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                p_csv="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                c_act="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                c_tot="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                c_den="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                b_dn="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+                b_up="${rest%%$'\t'*}"; own_ips="${rest#*$'\t'}"
+                ;;
+        esac
+    done <<< "$parsed"
+
+    sp4=$(config_get sni_spoof_ipv4 "") || sp4=""
+    sp6=$(config_get sni_spoof_ipv6 "") || sp6=""
+    if [ -n "$sp4" ] && [ -n "$sp6" ]; then
+        sp_ips="${sp4}, ${sp6}"
+    elif [ -n "$sp4" ]; then
+        sp_ips="$sp4"
+    else
+        sp_ips="${own_ips:-—}"
+    fi
+
+    kv_row "$(t sni_c_st_spoof)" "${WHITE}${sp_ips}${NC}" 22
+    kv_row "$(t sni_c_st_exit)" "${WHITE}${exit_m:-direct}${NC}" 22
+    kv_row "$(t sni_c_st_conns)" "${WHITE}$(tf sni_c_st_conns_fmt "${c_act:-0}" "${c_tot:-0}" "${c_den:-0}")${NC}" 22
+    kv_row "$(t sni_c_st_traffic)" "${CYAN}↓ ${b_dn}${NC}  ${DIM}·${NC}  ${WHITE}↑ ${b_up}${NC}" 22
+    kv_row "$(t sni_c_st_presets)" "${WHITE}${p_csv:-$(t sni_c_presets_none)}${NC}" 22
+
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        kind="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        if [ "$kind" = "PRESET" ]; then
+            if [ "$has_presets" = "no" ]; then
+                echo ""
+                echo -e "  ${DIM}── $(t sni_c_st_preset_hdr) ──${NC}"
+                has_presets="yes"
+            fi
+            p_id="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+            p_conns="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+            p_dn="${rest%%$'\t'*}"; p_up="${rest#*$'\t'}"
+            echo -e "    ${WHITE}$(pad_label "$p_id" 14 trunc)${NC} ${DIM}$(pad_label "$p_conns" 6)${NC} ${CYAN}↓ ${p_dn}${NC}  ${DIM}↑ ${p_up}${NC}"
+        fi
+    done <<< "$parsed"
+
+    echo ""
+    echo -e "  ${DIM}── $(t sni_c_st_devices) ──${NC}"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        kind="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        if [ "$kind" = "DEV" ]; then
+            has_devs="yes"
+            d_ip="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+            d_usr="${rest%%$'\t'*}"; d_ttl="${rest#*$'\t'}"
+            echo -e "    ${CYAN}$(pad_label "$d_ip" 22 trunc)${NC} ${WHITE}$(pad_label "$d_usr" 22 trunc)${NC} ${DIM}${d_ttl}${NC}"
+        fi
+    done <<< "$parsed"
+    if [ "$has_devs" = "no" ]; then
+        echo -e "    ${DIM}$(t sni_c_st_no_devices)${NC}"
+    fi
     return 0
 }
 
@@ -3585,6 +4180,7 @@ uninstall_godns() {
              "${GODNS_FILTERS_UNIT_DIR}/${GODNS_FILTERS_UNIT}.service" \
              /etc/systemd/system/godns-ipcert.timer \
              /etc/systemd/system/godns-ipcert.service \
+             "${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${GODNS_SNI_UNIT:-godns-sni}.service" \
              "$GODNS_STATS_TMPFILES" "$GODNS_STATS_DIR" \
              "$GODNS_LOG_DIR"; do
         [ -e "$p" ] && targets+=("$p")
@@ -3635,6 +4231,12 @@ uninstall_godns() {
     # мусор, из-за которого снятие уже однажды признали блокирующим.
     godns_bot_remove --no-ask || true
     webui_remove || true
+    if declare -F sni_remove >/dev/null 2>&1; then
+        sni_remove || true
+    else
+        systemctl disable --now godns-sni >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/godns-sni.service 2>/dev/null || true
+    fi
 
     # Хук продления и слежение за сертификатом — наши, снимаем.
     # Через функцию, а не голым `rm -f … || true`: наш файл лежит в ЧУЖОМ

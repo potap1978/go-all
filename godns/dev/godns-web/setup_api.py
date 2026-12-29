@@ -1177,9 +1177,42 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
         if isinstance(doc.get("answers"), dict) and "setup_pending_webui_bind_ip" in (doc.get("answers") or {})
         else srv.cfg("setup_pending_webui_bind_ip", "")
     ).strip()
+    active_now = state_active(doc, now)
+    prot_ans = (doc.get("answers") or {}).get("protection") if isinstance(doc.get("answers"), dict) else {}
+    sni_eligible = False
+    sni_ineligible_reason = ""
+    sni_spoof_ipv4 = ""
+    sni_presets_catalog: list[dict[str, Any]] = []
+    sni_presets_cur: list[str] = []
+    try:
+        sni_eligible, sni_ineligible_reason, _sni_dp, sni_spoof_ipv4, _sni_v6 = srv._sni_eligibility()
+        cat = srv._sni_catalog_mod()
+        sni_presets_catalog = [
+            {"id": m["id"], "name": m["name"], "domain_count": len(m["domains"])}
+            for m in cat.list_presets()
+        ]
+        sni_cfg = srv._sni_read_json_nosymlink(srv.SNI_CONFIG_FILE)
+        raw_p = (
+            prot_ans.get("sni_presets")
+            if (active_now and isinstance(prot_ans, dict) and isinstance(prot_ans.get("sni_presets"), list))
+            else sni_cfg.get("presets")
+        )
+        if not isinstance(raw_p, list) and isinstance(prot_ans, dict):
+            raw_p = prot_ans.get("sni_presets")
+        if isinstance(raw_p, list):
+            sni_presets_cur = [p for p in raw_p if isinstance(p, str) and p in cat.PRESETS]
+        else:
+            sni_presets_cur = list(cat.DEFAULT_PRESETS)
+    except Exception:
+        sni_eligible = False
+        sni_ineligible_reason = "sni_unavailable"
+    if active_now and isinstance(prot_ans, dict) and isinstance(prot_ans.get("sni_enabled"), bool):
+        sni_enabled = bool(prot_ans["sni_enabled"])
+    else:
+        sni_enabled = srv.cfg("sni_proxy_enabled", "no") == "yes"
     return {
         "status": doc["status"],
-        "active": state_active(doc, now),
+        "active": active_now,
         "expires": int(doc["link"].get("expires") or 0),
         "expires_in": max(0, int(float(doc["link"].get("expires") or 0) - now)),
         "bind": bool(doc["link"].get("bind")),
@@ -1193,6 +1226,12 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
         "updated": doc.get("updated"),
         "job": SETUP_JOBS.status(),
         "lang": srv.panel_lang(),
+        "sni_eligible": bool(sni_eligible),
+        "sni_ineligible_reason": str(sni_ineligible_reason or ""),
+        "sni_spoof_ipv4": str(sni_spoof_ipv4 or ""),
+        "sni_enabled": bool(sni_enabled),
+        "sni_presets": sni_presets_cur,
+        "sni_presets_catalog": sni_presets_catalog,
         "server": {
             "version": srv.cfg("godns_version", srv.VERSION_FALLBACK),
             "domain": srv.cfg("domain", ""),
@@ -2462,7 +2501,7 @@ def _handle_post_api(
         handler.send_json({"ok": True, "id": kv.get("id", ""), "catalog": srv.upstream_catalog(), "output": clean_out})
         return
 
-    # 10c) POST /api/setup/step/protection (ad filtering preset + schedule + QPS guard)
+    # 10c) POST /api/setup/step/protection (ad filtering preset + schedule + QPS guard + optional SNI Proxy)
     if path == "/api/setup/step/protection":
         preset = str(body.get("preset") or "basic").strip().lower()
         if preset not in {"off", "basic", "strict"}:
@@ -2473,6 +2512,9 @@ def _handle_post_api(
             handler.send_error_json(400, "invalid schedule")
             return
         raw_qps = body.get("qps", 200)
+        if isinstance(raw_qps, bool):
+            handler.send_error_json(400, "invalid qps")
+            return
         try:
             qps = int(str(raw_qps).strip())
         except (TypeError, ValueError):
@@ -2482,15 +2524,92 @@ def _handle_post_api(
             handler.send_error_json(400, "qps must be 0..100000")
             return
 
+        cat = srv._sni_catalog_mod()
+        prev_prot = (load_state(srv).get("answers") or {}).get("protection")
+        sni_in_body = "sni_enabled" in body and body["sni_enabled"] is not None
+        if sni_in_body:
+            if not isinstance(body["sni_enabled"], bool):
+                handler.send_error_json(400, "sni_enabled must be a boolean")
+                return
+            want_sni = bool(body["sni_enabled"])
+        elif isinstance(prev_prot, dict) and isinstance(prev_prot.get("sni_enabled"), bool):
+            want_sni = bool(prev_prot["sni_enabled"])
+        else:
+            want_sni = srv.cfg("sni_proxy_enabled", "no") == "yes"
+
+        if "sni_presets" in body and body["sni_presets"] is not None:
+            raw_sp = body["sni_presets"]
+            if not isinstance(raw_sp, list):
+                handler.send_error_json(400, "sni_presets must be a list")
+                return
+            want_sni_presets: list[str] = []
+            for item in raw_sp:
+                if not isinstance(item, str) or item not in cat.PRESETS:
+                    handler.send_error_json(400, f"unknown sni preset: {item!r}")
+                    return
+                if item not in want_sni_presets:
+                    want_sni_presets.append(item)
+        else:
+            cur_sni_cfg = srv._sni_read_json_nosymlink(srv.SNI_CONFIG_FILE)
+            cur_sp = cur_sni_cfg.get("presets")
+            want_sni_presets = (
+                [p for p in cur_sp if isinstance(p, str) and p in cat.PRESETS]
+                if isinstance(cur_sp, list)
+                else list(cat.DEFAULT_PRESETS)
+            )
+
+        sni_el, sni_reason, _sni_dp, spoof_v4, spoof_v6 = srv._sni_eligibility()
+        if want_sni and not sni_el:
+            handler.send_json({"ok": False, "error": sni_reason or "sni_not_eligible"}, status=409)
+            return
+
         flt_on = preset != "off"
-        srv.save_config_updates(
-            {
-                "filters_enabled": "yes" if flt_on else "no",
-                "filters_action": "nxdomain",
-                "filters_schedule": sched if flt_on else "off",
-                "ratelimit_qps": str(qps),
-            }
-        )
+        cfg_upd: dict[str, Any] = {
+            "filters_enabled": "yes" if flt_on else "no",
+            "filters_action": "nxdomain",
+            "filters_schedule": sched if flt_on else "off",
+            "ratelimit_qps": str(qps),
+        }
+        if want_sni:
+            # Stage selected presets into sni-config.json without flipping
+            # config.json's sni_proxy_enabled="yes" (or compiling sni-domains.list)
+            # before setup_deploy finishes: engine_apply inside webui_setup_deploy
+            # must bind dnsdist directly on external :443 so selftest_quick passes
+            # before sni-apply activates godns-sni.
+            cur_cfg = srv._sni_read_json_nosymlink(srv.SNI_CONFIG_FILE)
+            preserved_blocked, _ = srv._sni_parse_blocked_devices(cur_cfg.get("blocked_devices"))
+            next_sni_cfg = dict(cur_cfg)
+            next_sni_cfg.update({
+                "listen_ips": srv._sni_compute_listen_ips(spoof_v4, spoof_v6),
+                "listen_port": 443,
+                "own_domain": srv.cfg("domain", "").strip(),
+                "own_ips": [ip for ip in (spoof_v4, spoof_v6) if ip],
+                "internal_doh_host": str(cur_cfg.get("internal_doh_host") or "127.0.0.1"),
+                "internal_doh_port": int(cur_cfg.get("internal_doh_port") or srv.cfg("sni_internal_doh_port", "10443") or 10443),
+                "presets": want_sni_presets,
+                "custom_domains": cur_cfg.get("custom_domains") if isinstance(cur_cfg.get("custom_domains"), list) else [],
+                "exclude_domains": cur_cfg.get("exclude_domains") if isinstance(cur_cfg.get("exclude_domains"), list) else [],
+                "domains_file": str(srv.SNI_DOMAINS_FILE),
+                "acl_mode": str(cur_cfg.get("acl_mode") or "authorized"),
+                "authorized_clients_path": str(srv.SNI_AUTH_FILE),
+                "auth_ttl_hours": int(cur_cfg.get("auth_ttl_hours") or 24),
+                "allow_cidrs": cur_cfg.get("allow_cidrs") if isinstance(cur_cfg.get("allow_cidrs"), list) else [],
+                "blocked_devices": preserved_blocked,
+                "exit_mode": str(cur_cfg.get("exit_mode") or "direct"),
+                "warp_socks5": str(cur_cfg.get("warp_socks5") or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000"),
+                "socks5_addr": str(cur_cfg.get("socks5_addr") or cur_cfg.get("warp_socks5") or "127.0.0.1:40000"),
+                "stats_path": str(srv.SNI_STATS_FILE),
+                "persist_stats_path": str(srv.SNI_PERSIST_STATS_FILE),
+            })
+            try:
+                srv._sni_atomic_write_json(srv.SNI_CONFIG_FILE, next_sni_cfg, mode=0o640)
+            except OSError as exc:
+                handler.send_error_json(500, f"failed writing SNI config: {exc}")
+                return
+        elif sni_in_body:
+            cfg_upd["sni_proxy_enabled"] = "no"
+
+        srv.save_config_updates(cfg_upd)
         preset_map = {
             "off": [],
             "basic": ["adguard-dns", "oisd-small"],
@@ -2500,18 +2619,40 @@ def _handle_post_api(
         update_state(
             srv,
             lambda d: d["answers"].__setitem__(
-                "protection", {"preset": preset, "schedule": sched, "qps": qps, "sources": want_ids}
+                "protection",
+                {
+                    "preset": preset,
+                    "schedule": sched,
+                    "qps": qps,
+                    "sources": want_ids,
+                    "sni_enabled": want_sni,
+                    "sni_presets": want_sni_presets,
+                    "sni_spoof_ipv4": spoof_v4 if want_sni else "",
+                    "sni_spoof_ipv6": spoof_v6 if want_sni else "",
+                },
             ),
         )
-        handler.send_json({"ok": True, "preset": preset, "schedule": sched, "qps": qps, "sources": want_ids})
+        handler.send_json({
+            "ok": True,
+            "preset": preset,
+            "schedule": sched,
+            "qps": qps,
+            "sources": want_ids,
+            "sni_enabled": want_sni,
+            "sni_presets": want_sni_presets,
+        })
         return
 
-    # 11) POST /api/setup/step/deploy (async bridge.sh setup_deploy + filter sync)
+    # 11) POST /api/setup/step/deploy (async bridge.sh setup_deploy + filter sync + optional SNI Proxy)
     if path == "/api/setup/step/deploy":
         prot_ans = (load_state(srv).get("answers") or {}).get("protection") or {}
         want_sources = set(prot_ans.get("sources") or [])
         flt_enabled = srv.cfg("filters_enabled", "no") == "yes"
         flt_sched = srv.cfg("filters_schedule", "12h" if flt_enabled else "off")
+        if isinstance(prot_ans, dict) and isinstance(prot_ans.get("sni_enabled"), bool):
+            want_sni_deploy = bool(prot_ans["sni_enabled"])
+        else:
+            want_sni_deploy = srv.cfg("sni_proxy_enabled", "no") == "yes"
 
         def _deploy_worker(progress):
             progress("deploy", "wait", "Deploying dnsdist and applying configuration", "Deploy DNS Engine")
@@ -2527,6 +2668,30 @@ def _handle_post_api(
                     srv.bridge("filters_source_toggle", sid, "yes" if sid in want_sources else "no", timeout=120)
                 srv.bridge("filters_settings", "yes", "nxdomain", flt_sched or "12h", timeout=120)
                 progress("filters", "ok", "Filter lists synced")
+            if rc == 0 and want_sni_deploy:
+                progress("sni", "wait", "Activating SNI Proxy (:443)", "SNI Proxy (:443)")
+                sni_el, _sni_reason, _sni_dp, spoof_v4, spoof_v6 = srv._sni_eligibility()
+                if not sni_el:
+                    if srv.cfg("sni_proxy_enabled", "no") == "yes":
+                        srv.save_config_updates({"sni_proxy_enabled": "no"})
+                        srv.bridge("apply", timeout=90)
+                    progress("sni", "warn", "DNS active; SNI Proxy can be enabled in panel")
+                else:
+                    srv.save_config_updates({
+                        "sni_proxy_enabled": "yes",
+                        "sni_spoof_ipv4": spoof_v4,
+                        "sni_spoof_ipv6": spoof_v6,
+                    })
+                    rc_sni, out_sni = srv.bridge("sni-apply", timeout=90)
+                    if rc_sni == 0:
+                        progress("sni", "ok", "SNI Proxy active on :443")
+                    else:
+                        srv.save_config_updates({"sni_proxy_enabled": "no"})
+                        srv.bridge("apply", timeout=90)
+                        progress("sni", "warn", "DNS active; SNI Proxy can be enabled in panel")
+            elif rc == 0:
+                if srv.cfg("sni_proxy_enabled", "no") != "no":
+                    srv.save_config_updates({"sni_proxy_enabled": "no"})
             srv.invalidate_all_runtime_caches(include_expiry=True)
             srv.refresh_public_tls()
             if rc == 0:

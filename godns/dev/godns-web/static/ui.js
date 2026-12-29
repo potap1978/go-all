@@ -120,6 +120,21 @@ export const fmtShort = (n) => {
   return fmtNum(numVal);
 };
 
+export function fmtBytes(rawBytes) {
+  const n = Number(rawBytes) || 0;
+  const en = getLang() === 'en';
+  if (n <= 0) return en ? '0 B' : '0 Б';
+  const units = en ? ['B', 'KB', 'MB', 'GB', 'TB'] : ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let val = n;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  const str = val >= 100 || idx === 0 ? String(Math.round(val)) : val.toFixed(1).replace(/\.0$/, '');
+  return `${str} ${units[idx]}`;
+}
+
 export const fmtPct = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '—' : `${Math.round(Number(v))}%`);
 
 export function humanDate(iso) {
@@ -337,7 +352,137 @@ const TONE_ICON = {
   default: 'circle-info',
 };
 
+export function setBtnLoading(btn, loading, busyLabel) {
+  if (!btn) return;
+  const hasBusyLabel = busyLabel !== undefined && busyLabel !== null && busyLabel !== '';
+
+  if (loading) {
+    let st = btn._loadingState;
+    if (!st) {
+      const rectW = typeof btn.getBoundingClientRect === 'function'
+        ? Math.ceil(btn.getBoundingClientRect().width)
+        : 0;
+      const w = Math.max(Number(btn.offsetWidth) || 0, rectW);
+      const prevAriaLabel = typeof btn.getAttribute === 'function' ? btn.getAttribute('aria-label') : null;
+      const origText = String(btn.textContent || '').trim();
+      const childList = Array.from(btn.children || btn.childNodes || []);
+      const hasDirectIcon = childList.some((c) => c && c.classList && c.classList.contains('gi'));
+
+      st = {
+        prevMinWidth: (btn.style && btn.style.minWidth) || '',
+        prevAriaLabel,
+        origText,
+        spinner: null,
+        swappedNodes: null,
+        busySpan: null,
+        overlay: false,
+        ghostWrap: null,
+        ghostNodes: null,
+      };
+      if (w > 0 && btn.style) btn.style.minWidth = `${w}px`;
+      btn.disabled = true;
+      if (btn.classList) btn.classList.add('is-loading');
+      if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-busy', 'true');
+
+      const spin = el('span', { class: 'gx-spin gx-spin--btn', 'aria-hidden': 'true' });
+      st.spinner = spin;
+
+      if (!hasDirectIcon && !hasBusyLabel && btn.childNodes && btn.childNodes.length) {
+        const ghostNodes = Array.from(btn.childNodes);
+        const ghostWrap = el('span', { class: 'gx-btn__ghost', 'aria-hidden': 'true' });
+        ghostNodes.forEach((child) => {
+          if (typeof child.remove === 'function') child.remove();
+          else if (typeof btn.removeChild === 'function') btn.removeChild(child);
+          ghostWrap.append(child);
+        });
+        st.overlay = true;
+        st.ghostWrap = ghostWrap;
+        st.ghostNodes = ghostNodes;
+        if (btn.classList) btn.classList.add('is-loading-overlay');
+        if (!prevAriaLabel && origText && typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-label', origText);
+        }
+        btn.append(ghostWrap, spin);
+      } else {
+        if (typeof btn.prepend === 'function') btn.prepend(spin);
+        else if (typeof btn.insertBefore === 'function') btn.insertBefore(spin, btn.firstChild || null);
+        else if (typeof btn.append === 'function') btn.append(spin);
+      }
+      btn._loadingState = st;
+    }
+
+    if (hasBusyLabel) {
+      if (st.overlay && st.ghostWrap) {
+        if (btn.classList) btn.classList.remove('is-loading-overlay');
+        if (typeof st.ghostWrap.remove === 'function') st.ghostWrap.remove();
+        if (Array.isArray(st.ghostNodes) && typeof btn.append === 'function') {
+          st.ghostNodes.forEach((child) => btn.append(child));
+        }
+        if (st.prevAriaLabel === null && typeof btn.removeAttribute === 'function') {
+          btn.removeAttribute('aria-label');
+        }
+        st.overlay = false;
+        st.ghostWrap = null;
+        st.ghostNodes = null;
+      }
+      if (st.busySpan) {
+        st.busySpan.textContent = String(busyLabel);
+      } else if (btn.childNodes) {
+        const swapped = [];
+        Array.from(btn.childNodes).forEach((child) => {
+          if (child === st.spinner) return;
+          if (child.classList && child.classList.contains('gi')) return;
+          swapped.push(child);
+        });
+        swapped.forEach((child) => {
+          if (typeof child.remove === 'function') child.remove();
+          else if (typeof btn.removeChild === 'function') btn.removeChild(child);
+        });
+        const busySpan = el('span', { class: 'gx-btn__blbl', text: String(busyLabel) });
+        st.swappedNodes = swapped;
+        st.busySpan = busySpan;
+        btn.append(busySpan);
+      }
+    }
+    return;
+  }
+
+  const st = btn._loadingState;
+  delete btn._loadingState;
+  btn.disabled = false;
+  if (btn.classList) {
+    btn.classList.remove('is-loading');
+    btn.classList.remove('is-loading-overlay');
+  }
+  if (typeof btn.removeAttribute === 'function') btn.removeAttribute('aria-busy');
+  if (st && st.spinner && typeof st.spinner.remove === 'function') {
+    st.spinner.remove();
+  } else if (typeof btn.querySelectorAll === 'function') {
+    btn.querySelectorAll('.gx-spin--btn').forEach((n) => n.remove());
+  }
+  if (st && st.ghostWrap) {
+    if (typeof st.ghostWrap.remove === 'function') st.ghostWrap.remove();
+    if (Array.isArray(st.ghostNodes) && typeof btn.append === 'function') {
+      st.ghostNodes.forEach((child) => btn.append(child));
+    }
+    if (st.prevAriaLabel !== null && typeof btn.setAttribute === 'function') {
+      btn.setAttribute('aria-label', st.prevAriaLabel);
+    } else if (typeof btn.removeAttribute === 'function') {
+      btn.removeAttribute('aria-label');
+    }
+  }
+  if (st && st.busySpan) {
+    if (typeof st.busySpan.remove === 'function') st.busySpan.remove();
+    if (Array.isArray(st.swappedNodes) && typeof btn.append === 'function') {
+      st.swappedNodes.forEach((child) => btn.append(child));
+    }
+  }
+  if (btn.style) btn.style.minWidth = st ? st.prevMinWidth : '';
+}
+
 export const U = {
+  setBtnLoading,
+
   btn(label, kind = 'tertiary', onClick = null, o = {}) {
     const KC = {
       primary: 'ga-btn--primary',
@@ -375,7 +520,12 @@ export const U = {
       b.addEventListener('click', (ev) => {
         if (b.disabled) return;
         ev.stopPropagation();
-        onClick(ev, b);
+        const res = onClick(ev, b);
+        if (o.autoLoading !== false && kind !== 'copy' && res && typeof res.then === 'function') {
+          U.setBtnLoading(b, true, o.busyLabel);
+          const settle = () => U.setBtnLoading(b, false);
+          res.then(settle, settle);
+        }
       });
     }
     return b;
@@ -400,7 +550,7 @@ export const U = {
         b.innerHTML = iconOnly ? ic('copy', sz) : `${ic('copy', sz)}${esc(base)}`;
         b.style.minWidth = '';
       }, 1600);
-    }, { icon: 'copy', md: Boolean(o.kind), tip: iconOnly ? (o.tip || label || t('ui_ov_copy')) : o.tip, ...o });
+    }, { icon: 'copy', md: Boolean(o.kind), autoLoading: false, tip: iconOnly ? (o.tip || label || t('ui_ov_copy')) : o.tip, ...o });
     return b;
   },
 
@@ -1024,6 +1174,145 @@ export const U = {
     return box;
   },
 
+  analyticsChart(ser, o = {}) {
+    const totals = (ser && Array.isArray(ser.total)) ? ser.total : [];
+    if (!totals.length) {
+      return el('div', { class: 'gx-small', text: t('ui_ov_an_empty') });
+    }
+    const cachedArr = Array.isArray(ser.cached) ? ser.cached : [];
+    const sniArr = Array.isArray(ser.sni) ? ser.sni : [];
+    const blkArr = Array.isArray(ser.blocked) ? ser.blocked : [];
+    const n = totals.length;
+    const endSec = Number(ser.end) || Math.floor(Date.now() / 1000);
+    const stepSec = Math.max(1, Number(ser.step) || 1800);
+    const top = Math.max(Number(ser.peak) || 0, ...totals.map((v) => Math.max(0, Number(v) || 0)), 0);
+    const is7d = o.window === '7d' || stepSec >= 7200;
+
+    const pad2 = (x) => String(x).padStart(2, '0');
+    const fmtTick = (sec, full = false) => {
+      const dt = new Date(sec * 1000);
+      const hm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+      if (!is7d) return hm;
+      const dm = getLang() === 'en'
+        ? `${pad2(dt.getMonth() + 1)}/${pad2(dt.getDate())}`
+        : `${pad2(dt.getDate())}.${pad2(dt.getMonth() + 1)}`;
+      return full ? `${dm} ${hm}` : dm;
+    };
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const svgEl = (tag, attrs = {}) => {
+      const node = document.createElementNS(SVG_NS, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+      return node;
+    };
+
+    const H = 64;
+    const SLOT = 6;
+    const BAR_W = 4.4;
+    const W = n * SLOT;
+    const svg = svgEl('svg', {
+      class: 'gx-chartsvg gx-ov-chartsvg',
+      viewBox: `0 0 ${W} ${H}`,
+      preserveAspectRatio: 'none',
+      role: 'img',
+    });
+
+    for (let i = 0; i < n; i += 1) {
+      const x = i * SLOT + 0.8;
+      const tot = Math.max(0, Number(totals[i]) || 0);
+      const blk = Math.min(tot, Math.max(0, Number(blkArr[i]) || 0));
+      const sni = Math.min(Math.max(0, tot - blk), Math.max(0, Number(sniArr[i]) || 0));
+      const cac = Math.min(Math.max(0, tot - blk - sni), Math.max(0, Number(cachedArr[i]) || 0));
+      const baseCount = Math.max(0, tot - blk - sni);
+      const bucketTs = endSec - (n - i) * stepSec;
+
+      const g = svgEl('g');
+      const tip = svgEl('title');
+      tip.textContent = `${fmtTick(bucketTs, true)} — ${t('ui_ov_tt_total', fmtNum(tot))} · ${t('ui_ov_tt_cache', fmtNum(cac))} · ${t('ui_ov_tt_sni', fmtNum(sni))} · ${t('ui_ov_tt_blk', fmtNum(blk))}`;
+      g.append(tip);
+
+      if (tot <= 0 || top <= 0) {
+        g.append(svgEl('rect', {
+          x: x.toFixed(2),
+          y: (H - 1.5).toFixed(2),
+          width: BAR_W,
+          height: 1.5,
+          rx: 0.75,
+          class: 'gx-ov-bar--idle',
+        }));
+      } else {
+        const totalH = Math.max(2.5, (tot / top) * (H - 3));
+        const baseH = baseCount > 0 ? (baseCount / tot) * totalH : 0;
+        const sniH = sni > 0 ? Math.max(1.6, (sni / tot) * totalH) : 0;
+        const blkH = blk > 0 ? Math.max(1.6, (blk / tot) * totalH) : 0;
+        const sumH = baseH + sniH + blkH;
+        const scale = sumH > totalH && sumH > 0 ? (totalH / sumH) : 1;
+        const hBase = baseH * scale;
+        const hSni = sniH * scale;
+        const hBlk = blkH * scale;
+        let curY = H;
+
+        if (hBase > 0.2) {
+          curY -= hBase;
+          g.append(svgEl('rect', {
+            x: x.toFixed(2),
+            y: curY.toFixed(2),
+            width: BAR_W,
+            height: hBase.toFixed(2),
+            rx: 1,
+            class: 'gx-ov-bar--base',
+          }));
+        }
+        if (hSni > 0.2) {
+          curY -= hSni;
+          g.append(svgEl('rect', {
+            x: x.toFixed(2),
+            y: curY.toFixed(2),
+            width: BAR_W,
+            height: hSni.toFixed(2),
+            rx: 1,
+            class: 'gx-ov-bar--sni',
+          }));
+        }
+        if (hBlk > 0.2) {
+          curY -= hBlk;
+          g.append(svgEl('rect', {
+            x: x.toFixed(2),
+            y: curY.toFixed(2),
+            width: BAR_W,
+            height: hBlk.toFixed(2),
+            rx: 1,
+            class: 'gx-ov-bar--blk',
+          }));
+        }
+      }
+      // Transparent full-column hit target so hover tooltip works smoothly everywhere
+      g.append(svgEl('rect', {
+        x: (i * SLOT).toFixed(2),
+        y: 0,
+        width: SLOT,
+        height: H,
+        class: 'gx-ov-bar--hit',
+      }));
+      svg.append(g);
+    }
+
+    const startTs = endSec - n * stepSec;
+    const midTs = endSec - Math.floor(n / 2) * stepSec;
+    const box = el('div', { class: 'gx-chartbox gx-ov-chart' });
+    if (o.title || o.meta || top > 0) {
+      box.append(el('div', { class: 'gx-chartbox__head' },
+        el('span', { text: `${o.title || ''}${top > 0 ? `${o.title ? ' · ' : ''}${t('ui_lib_chart_max', fmtNum(top))}` : ''}` }),
+        o.meta ? el('span', { text: o.meta }) : null));
+    }
+    box.append(svg);
+    box.append(el('div', { class: 'gx-chartbox__axis' },
+      el('span', { text: fmtTick(startTs) }),
+      el('span', { text: fmtTick(midTs) }),
+      el('span', { text: fmtTick(endSec) })));
+    return box;
+  },
+
   sparkline(values, o = {}) {
     const arr = Array.isArray(values) && values.length ? values.map((v) => Math.max(0, Number(v) || 0)) : new Array(24).fill(0);
     const n = arr.length;
@@ -1473,7 +1762,16 @@ export function openCommandPalette(getItems) {
   });
 
   box.append(
-    el('div', { class: 'gx-cmd__in' }, icon('magnifier', 16), inp, el('kbd', { text: 'Esc' })),
+    el('div', { class: 'gx-cmd__in' },
+      icon('magnifier', 16),
+      inp,
+      el('button', {
+        type: 'button',
+        class: 'gx-cmd__esc',
+        'aria-label': t('ui_dlg_close'),
+        text: 'Esc',
+        onclick: close,
+      })),
     listEl,
     el('div', { class: 'gx-cmd__foot' },
       el('span', { text: t('ui_cmd_enter') }),

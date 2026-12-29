@@ -174,11 +174,14 @@ function normalizeRow(raw, fallbackIdx = 0) {
     else if (userId === '_dot') userName = 'DoT';
     else userName = String(r.user || userId);
   }
-  let outcome = String(r.outcome || '');
+  let outcome = String(r.outcome ?? '');
+  if (outcome === '7' || outcome === 'sni') outcome = 'sni_proxy';
   if (!outcome) {
     const act = String(r.action || '').toLowerCase();
+    const frule = String(r.frule || '').toLowerCase();
     const srv = String(r.source || r.upstream || r.server || '').toLowerCase();
     if (act === 'block' || act === 'blocked') outcome = 'blocked_list';
+    else if (frule === 'sni') outcome = 'sni_proxy';
     else if (srv === 'cache') outcome = 'cache';
     else if (rcode === 'SERVFAIL' || rcode === 'FORMERR') outcome = 'error';
     else outcome = 'upstream';
@@ -240,6 +243,9 @@ function outcomeMeta(item) {
       tone: 'success',
     };
   }
+  if (out === 'sni_proxy') {
+    return { cls: 'sni', label: t('ui_log_out_badge_sni'), tone: 'accent' };
+  }
   if (out === 'cache') return { cls: 'cache', label: t('ui_log_out_badge_cache'), tone: 'success' };
   if (out === 'paused') return { cls: 'paused', label: t('ui_log_out_badge_paused'), tone: 'warning' };
   if (out === 'error') return { cls: 'error', label: t('ui_log_out_badge_error'), tone: 'danger' };
@@ -265,6 +271,8 @@ function matchesActiveFilters(row) {
       if (row.outcome !== 'blocked_list' && row.outcome !== 'blocked_custom') return false;
     } else if (filters.outcome === 'allowed') {
       if (row.outcome !== 'allowed_rule') return false;
+    } else if (filters.outcome === 'sni' || filters.outcome === 'sni_proxy') {
+      if (row.outcome !== 'sni_proxy') return false;
     } else if (row.outcome !== filters.outcome) {
       return false;
     }
@@ -632,8 +640,16 @@ function updateCountAndFooter() {
   }
   if (liveDom.moreBtn) {
     liveDom.moreBtn.hidden = !hasMore;
-    liveDom.moreBtn.disabled = loadingMore;
-    liveDom.moreBtn.textContent = loadingMore ? t('ui_log_loading_more') : t('ui_log_load_more');
+    const isSpinning = Boolean(liveDom.moreBtn.classList && liveDom.moreBtn.classList.contains('is-loading'));
+    liveDom.moreBtn.disabled = loadingMore || isSpinning;
+    const lblText = loadingMore ? t('ui_log_loading_more') : t('ui_log_load_more');
+    if (liveDom.moreBtnLbl) {
+      liveDom.moreBtnLbl.textContent = lblText;
+    } else {
+      const txtNode = Array.from(liveDom.moreBtn.childNodes || []).find((n) => n && n.nodeType === 3);
+      if (txtNode) txtNode.nodeValue = lblText;
+      else liveDom.moreBtn.append(document.createTextNode(lblText));
+    }
   }
   if (liveDom.noMoreEl) {
     liveDom.noMoreEl.hidden = hasMore || currentRowsCount === 0;
@@ -1147,6 +1163,7 @@ function renderFeedView(host, payload, ctx) {
     { id: 'upstream', label: t('ui_log_out_upstream'), tone: '' },
     { id: 'cache', label: t('ui_log_out_cache'), tone: 'success' },
     { id: 'allowed', label: t('ui_log_out_allowed'), tone: 'success' },
+    { id: 'sni_proxy', label: t('ui_log_out_sni'), tone: 'accent' },
     { id: 'error', label: t('ui_log_out_error'), tone: 'danger' },
   ];
   const outBtns = [];
@@ -1235,7 +1252,8 @@ function renderFeedView(host, payload, ctx) {
     ));
 
   const countEl = el('span', { class: 'gx-small', text: '' });
-  const moreBtn = U.btn(t('ui_log_load_more'), 'tertiary', () => loadMoreQueries(ctx), { icon: 'arrow-down-to-line' });
+  const moreBtnLbl = el('span', { class: 'gx-btn__lbl', text: t('ui_log_load_more') });
+  const moreBtn = U.btn(moreBtnLbl, 'tertiary', () => loadMoreQueries(ctx), { icon: 'arrow-down-to-line' });
   const noMoreEl = el('span', { class: 'gx-small', text: t('ui_log_no_more'), hidden: true });
   const footRow = el('div', { class: 'gx-qfoot' }, countEl, el('div', { class: 'gx-livebar__right' }, noMoreEl, moreBtn));
 
@@ -1252,6 +1270,7 @@ function renderFeedView(host, payload, ctx) {
     emptyBox,
     countEl,
     moreBtn,
+    moreBtnLbl,
     noMoreEl,
     searchInput,
     clearSearchBtn,
@@ -1739,7 +1758,7 @@ function scrubHashParams(ctx) {
     }
   }
   if (ctx && ctx.params) {
-    ['view', 'user', 'q'].forEach((k) => ctx.params.delete(k));
+    ['view', 'user', 'q', 'outcome'].forEach((k) => ctx.params.delete(k));
   }
 }
 
@@ -1787,12 +1806,24 @@ export default {
     const viewParam = ctx.params && ctx.params.get('view');
     const userParam = ctx.params && ctx.params.get('user');
     const qParam = ctx.params && ctx.params.get('q');
-    if (viewParam || userParam || qParam) {
+    const rawOutParam = ctx.params && ctx.params.get('outcome');
+    const normOutParam = rawOutParam === 'sni' ? 'sni_proxy' : rawOutParam;
+    const validOutParam = ['all', 'blocked', 'upstream', 'cache', 'allowed', 'sni_proxy', 'error'].includes(normOutParam)
+      ? normOutParam
+      : '';
+    if (viewParam || userParam || qParam || validOutParam) {
       if (viewParam && ['feed', 'sites', 'diag'].includes(viewParam)) {
         activeView = viewParam;
+      } else {
+        activeView = 'feed';
       }
-      if (userParam) filters.user = userParam;
-      if (qParam) filters.q = qParam;
+      if (userParam || qParam || validOutParam) {
+        filters.user = userParam || '';
+        filters.q = qParam || '';
+        filters.outcome = validOutParam || 'all';
+        filters.ip = '';
+        filters.qtype = '';
+      }
       scrubHashParams(ctx);
     }
 
