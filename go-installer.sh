@@ -25,12 +25,22 @@
 
 set -uo pipefail
 
-GOINST_VERSION="1.3.7"
+if [ -z "${GOINST_SOURCE_ONLY:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] && [ -z "${_GOINST_REEXEC:-}" ]; then
+    for _gb in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+        if [ -x "$_gb" ]; then _GOINST_REEXEC=1 exec "$_gb" "$0" "$@"; fi
+    done
+fi
+
+GOINST_VERSION="1.4.1"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
+GOINST_MCP_BIN="${GOINST_MCP_BIN:-${GOINST_FS_ROOT:-}/usr/local/bin/goinstall-mcp}"
 GOINST_SELF_REPO="${GOINST_SELF_REPO:-potap1978/go-all}"
 GOINST_SELF_REF="${GOINST_SELF_REF:-main}"
+GOINST_UPDATES_DEFAULT_URL="https://raw.githubusercontent.com/potap1978/go-all/main/updates/v1"
+GOINST_NO_UPDATES_FEED="${GOINST_NO_UPDATES_FEED:-1}"
+GOINST_UPDATES_PUBKEY="${GOINST_UPDATES_PUBKEY:-19302523a9a3b669c6d29675e1e7c9135c73f49990c2d6e8b14c84337986a08d}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 CYAN='\033[0;36m'; DIM='\033[2m'; BOLD='\033[1m'; NC='\033[0m'
@@ -132,7 +142,9 @@ read_line() {
 # вопросах установщика и так жмут цифры — две разные привычки в одном
 # разговоре человек не держит.
 confirm() {
-    local q="$1" def="${2:-n}" ans tries=0 mark_yes="" mark_no=""
+    local q="$1" def="${2:-n}" ans tries=0 mark_yes="" mark_no="" opt3_lbl="${CONFIRM_OPT3_LABEL:-}" opt3_fn="${CONFIRM_OPT3_FN:-}"
+    CONFIRM_OPT3_LABEL=""; CONFIRM_OPT3_FN=""
+    CONFIRM_EOF=""; CONFIRM_BAD=""
     if [ "$def" = "y" ]; then mark_yes=" ${DIM}— $(bi "по умолчанию" "default")${NC}"
     else mark_no=" ${DIM}— $(bi "по умолчанию" "default")${NC}"; fi
     while [ "$tries" -lt 3 ]; do
@@ -141,7 +153,8 @@ confirm() {
         echo -e "  $q" >&2
         echo -e "  ${CYAN}1)${NC} $(bi "Да" "Yes")${mark_yes}" >&2
         echo -e "  ${CYAN}2)${NC} $(bi "Нет" "No")${mark_no}" >&2
-        read_line ans || return 1
+        [ -n "$opt3_lbl" ] && echo -e "  ${CYAN}3)${NC} ${opt3_lbl}" >&2
+        read_line ans || { CONFIRM_EOF=1; return 1; }
         if [ -z "$ans" ]; then
             [ "$def" = "y" ] && return 0
             return 1
@@ -149,9 +162,132 @@ confirm() {
         case "$ans" in
             1) return 0 ;;
             2) return 1 ;;
+            3) if [ -n "$opt3_lbl" ] && [ -n "$opt3_fn" ]; then
+                   tries=$((tries-1))
+                   "$opt3_fn"
+                   continue
+               fi
+               warn "$(bi "Ответьте цифрой: 1 — да, 2 — нет." "Answer with a digit: 1 for yes, 2 for no.")" ;;
             *) warn "$(bi "Ответьте цифрой: 1 — да, 2 — нет." "Answer with a digit: 1 for yes, 2 for no.")" ;;
         esac
     done
+    return 1
+}
+
+# Shared cross-process mutation lock (/run/go-installer/mutate.lock) shared
+# between human TUI/CLI mutations and goinstall-mcp Tier 3 burned executions.
+MUTATE_LOCKN=0
+MUTATE_LOCKFD=""
+mutate_lock_file() {
+    if [ -n "${GOINST_MUTATE_LOCK:-}" ]; then
+        printf '%s' "$GOINST_MUTATE_LOCK"
+    elif [ -n "${GOINST_TEST:-}" ]; then
+        printf '%s/goinst-test-mutate-%s.lock' "${TMPDIR:-/tmp}" "$$"
+    else
+        printf '%s' "/run/go-installer/mutate.lock"
+    fi
+}
+mutate_lock_acquire() {
+    local w="${GOINST_MUTATE_LOCK_WAIT:-${1:-30}}" lf ldir
+    [ "${GOINST_MUTATE_LOCK_HELD:-0}" = 1 ] && return 0
+    if [ "${MUTATE_LOCKN:-0}" -gt 0 ]; then
+        MUTATE_LOCKN=$(( MUTATE_LOCKN + 1 ))
+        return 0
+    fi
+    lf=$(mutate_lock_file)
+    ldir=$(dirname "$lf")
+    [ -L "$ldir" ] && return 1
+    if ! ( umask 077; mkdir -p "$ldir" ) 2>/dev/null; then
+        if [ -z "${GOINST_MUTATE_LOCK:-}" ] && [ ! -w /run ]; then
+            lf="${TMPDIR:-/tmp}/goinst-mutate-${EUID:-0}.lock"
+            ldir=$(dirname "$lf")
+            ( umask 077; mkdir -p "$ldir" ) 2>/dev/null || return 1
+        else
+            return 1
+        fi
+    fi
+    chmod 700 "$ldir" 2>/dev/null || true
+    [ -L "$lf" ] && return 1
+    ( umask 077; [ -e "$lf" ] || : > "$lf" ) 2>/dev/null || true
+    [ -L "$lf" ] && return 1
+    if ! { exec {MUTATE_LOCKFD}>>"$lf"; } 2>/dev/null; then
+        MUTATE_LOCKFD=""
+        return 1
+    fi
+    chmod 600 "$lf" 2>/dev/null || true
+    if command -v python3 >/dev/null 2>&1; then
+        if ! python3 -I -c '
+import errno, fcntl, sys, time
+fd = int(sys.argv[1]); wait_s = float(sys.argv[2])
+deadline = time.monotonic() + max(0.0, wait_s)
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            sys.exit(1)
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.02)
+' "$MUTATE_LOCKFD" "$w" 2>/dev/null; then
+            { exec {MUTATE_LOCKFD}>&-; } 2>/dev/null || true
+            MUTATE_LOCKFD=""
+            return 1
+        fi
+    elif command -v flock >/dev/null 2>&1; then
+        if ! flock -w "$w" "$MUTATE_LOCKFD" 2>/dev/null; then
+            { exec {MUTATE_LOCKFD}>&-; } 2>/dev/null || true
+            MUTATE_LOCKFD=""
+            return 1
+        fi
+    fi
+    MUTATE_LOCKN=1
+    return 0
+}
+mutate_lock_release() {
+    [ "${GOINST_MUTATE_LOCK_HELD:-0}" = 1 ] && return 0
+    [ "${MUTATE_LOCKN:-0}" -gt 0 ] || return 0
+    MUTATE_LOCKN=$(( MUTATE_LOCKN - 1 ))
+    [ "$MUTATE_LOCKN" -eq 0 ] || return 0
+    if [ -n "${MUTATE_LOCKFD:-}" ]; then
+        if command -v python3 >/dev/null 2>&1; then
+            python3 -I -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_UN)' "$MUTATE_LOCKFD" 2>/dev/null || true
+        elif command -v flock >/dev/null 2>&1; then
+            flock -u "$MUTATE_LOCKFD" 2>/dev/null || true
+        fi
+        { exec {MUTATE_LOCKFD}>&-; } 2>/dev/null || true
+        MUTATE_LOCKFD=""
+    fi
+    if [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_MUTATE_LOCK:-}" ]; then
+        rm -f "${TMPDIR:-/tmp}/goinst-test-mutate-$$.lock" 2>/dev/null || true
+    fi
+    return 0
+}
+mutate_lock_probe() {
+    local lf
+    [ "${GOINST_MUTATE_LOCK_HELD:-0}" = 1 ] && return 0
+    [ "${MUTATE_LOCKN:-0}" -gt 0 ] && return 0
+    lf=$(mutate_lock_file)
+    [ -f "$lf" ] && [ ! -L "$lf" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -I -c '
+import errno, fcntl, os, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDWR)
+except OSError:
+    sys.exit(1)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    sys.exit(1)
+except OSError as e:
+    sys.exit(0 if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK) else 1)
+finally:
+    os.close(fd)
+' "$lf" 2>/dev/null
+        return $?
+    fi
     return 1
 }
 
@@ -2248,6 +2384,11 @@ run_product_installer() {
     src="GOINST_SRC_$1"
     local_src="${!src:-}"
     osup_busy_refuse && return 1
+    if ! mutate_lock_acquire 5; then
+        err "$(bi "Другая операция изменения сейчас занята (mutate.lock) — дождитесь завершения." "Another mutating operation is currently running (mutate.lock) — wait for it to finish.")"
+        return 1
+    fi
+    _rpi_ret() { mutate_lock_release; return "$1"; }
     # Ленивый pro у goAmnezia pro запускается флагом, без меню продукта:
     # `install.sh --lazy [--domain=…] [--keys=N]` (его docs/MODES_047.md, п. 7),
     # bootstrap передаёт аргументы install.sh как есть. Домен без
@@ -2264,7 +2405,7 @@ run_product_installer() {
     # Своё — называет и каталог, и причину.
     if ! mkdir -p "$work" 2>/dev/null; then
         err "$(bi "Не удалось создать ${work} — нужны права root." "Could not create ${work} — root is required.")"
-        return 1
+        _rpi_ret 1; return $?
     fi
     chmod 700 "$GOINST_DIR" 2>/dev/null || true
 
@@ -2272,41 +2413,41 @@ run_product_installer() {
         # Лицензионный ключ goWARP передаётся первым аргументом warp.sh.
         key="${GOWARP_KEY:-}"
         if [ -z "$key" ] && ! prod_installed gowarp; then
-            read_line key "  $(bi "Лицензионный ключ goWARP pro (из группы)" "goWARP pro license key (from the group)"): " || return 1
+            read_line key "  $(bi "Лицензионный ключ goWARP pro (из группы)" "goWARP pro license key (from the group)"): " || { _rpi_ret 1; return $?; }
         fi
     fi
 
     if [ -n "$local_src" ]; then
         say "$(bi "Локальный источник: ${local_src}" "Local source: ${local_src}")"
         case "$id" in
-            govless)    [ -f "$local_src/govless.sh" ] || { err "$(bi "Нет govless.sh в ${local_src}" "No govless.sh in ${local_src}")"; return 1; }
+            govless)    [ -f "$local_src/govless.sh" ] || { err "$(bi "Нет govless.sh в ${local_src}" "No govless.sh in ${local_src}")"; _rpi_ret 1; return $?; }
                         ( cd "$local_src" && GH_TOKEN="$TOKEN" bash ./govless.sh ); rc=$? ;;
-            gotelegram) [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; return 1; }
+            gotelegram) [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; _rpi_ret 1; return $?; }
                         ( cd "$local_src" && GOTELEGRAM_PAT="$TOKEN" bash ./install.sh ); rc=$? ;;
-            godns)      [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; return 1; }
+            godns)      [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; _rpi_ret 1; return $?; }
                         GODNS_LOCAL_SRC="$local_src" bash "$local_src/install.sh"; rc=$? ;;
-            gokaskad)   cp -f "$local_src/install.sh" "$work/install.sh" || return 1
+            gokaskad)   cp -f "$local_src/install.sh" "$work/install.sh" || { _rpi_ret 1; return $?; }
                         chmod 700 "$work/install.sh"; ( cd "$work" && KASKAD_BRANCH="${REF:-$(prod_ref "$id")}" KASKAD_LANG="$(gokaskad_lang_env)" ./install.sh ); rc=$? ;;
-            gowarp)     cp -f "$local_src/warp.sh" "$work/warp.sh" || return 1
+            gowarp)     cp -f "$local_src/warp.sh" "$work/warp.sh" || { _rpi_ret 1; return $?; }
                         chmod 700 "$work/warp.sh"; ( cd "$work" && bash ./warp.sh "$key" ); rc=$? ;;
             # Как у goDNS pro — через загрузчик продукта: install.sh прямо из
             # дерева искал lib/upstream/images.json в /opt/goamnezia/lib, и
             # профили не вставали. GOAMNEZIA_LOCAL_TREE — тот же путь, что у
             # настоящей установки, без сети и ключа (bootstrap.sh продукта).
-            goamnezia)  [ -f "$local_src/bootstrap.sh" ] || { err "$(bi "Нет bootstrap.sh в ${local_src}" "No bootstrap.sh in ${local_src}")"; return 1; }
+            goamnezia)  [ -f "$local_src/bootstrap.sh" ] || { err "$(bi "Нет bootstrap.sh в ${local_src}" "No bootstrap.sh in ${local_src}")"; _rpi_ret 1; return $?; }
                         GOAMNEZIA_LOCAL_TREE="$local_src" GOAMNEZIA_BRANCH="${REF:-$(prod_ref "$id")}" bash "$local_src/bootstrap.sh" ${amz[@]+"${amz[@]}"}; rc=$? ;;
         esac
-        return "$rc"
+        _rpi_ret "$rc"; return $?
     fi
 
-    ensure_token || return 1
+    ensure_token || { _rpi_ret 1; return $?; }
     say "$(bi "Скачиваю ${entry} из ${repo}@${ref}…" "Downloading ${entry} from ${repo}@${ref}…")"
     # B+ монорепо: entry содержит подкаталог (goamnezia/bootstrap.sh).
     # Качаем в $work/<basename>, чтобы запускать ./<basename> из $work
     # (раньше файл ложился в $work/<product>/<file>, а запускался из $work → rc 127).
     local base
     base=$(basename "$entry")
-    fetch_raw "$repo" "main" "$entry" "$work/$base" || return 1
+    fetch_raw "$repo" "main" "$entry" "$work/$base" || { _rpi_ret 1; return $?; }
     chmod 700 "$work/$base"
     echo ""
     hr
@@ -2331,7 +2472,7 @@ run_product_installer() {
         # ${amz[@]+…}: пустой массив под set -u в bash до 4.4 — «unbound variable».
         goamnezia)  ( cd "$work" && GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$ref" bash "./$base" ${amz[@]+"${amz[@]}"} ); rc=$? ;;
     esac
-    return "$rc"
+    _rpi_ret "$rc"; return $?
 }
 
 # ── опрос версий на GitHub ──────────────────────────────────────────────
@@ -2556,12 +2697,101 @@ prod_installed_ref() {
     case "$1" in
         gotelegram) f="$r/opt/gotelegram/.install-source" ;;
         goamnezia)  f="$r/opt/goamnezia/.install-source" ;;
+        godns)
+            f="$r/opt/godns/.install-source"
+            [ -r "$f" ] || f="$r/opt/godns-installer/.install-source" ;;
         *) return 1 ;;
     esac
     [ -r "$f" ] || return 1
     v=$(sed -n -E 's/^[[:space:]]*branch=(.+)$/\1/p' "$f" 2>/dev/null | head -1) || v=""
+    v="${v%$'\r'}"
     [ -n "$v" ] || return 1
     printf '%s' "$v"
+}
+
+# Read installed 40-hex commit SHA for a product (strictly ^[0-9a-f]{40}$).
+_parse_install_source_sha() {
+    local f="$1" k v
+    [ -r "$f" ] || return 1
+    for k in sha commit ref; do
+        v=$(sed -n -E "/^[[:space:]]*${k}=.+/{s/^[[:space:]]*${k}=[[:space:]]*[\"']?([^\"'[:space:]]+)[\"']?[[:space:]]*\$/\\1/p;q;}" "$f" 2>/dev/null) || v=""
+        v="${v%$'\r'}"
+        if [[ "$v" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s' "$v"
+            return 0
+        fi
+    done
+    return 1
+}
+
+prod_installed_sha() {
+    local r="${GOINST_FS_ROOT:-}" id="$1" f v rp h p
+    case "$id" in
+        govless)
+            prod_free_lite govless && return 1
+            for f in "$r/opt/govless/.install-source" "$r/opt/govless-installer/.install-source"; do
+                _parse_install_source_sha "$f" && return 0
+            done
+            f="$r/opt/govless-installer"
+            if [ -f "$f/.git/HEAD" ] && IFS= read -r v < "$f/.git/HEAD" 2>/dev/null; then
+                v="${v%$'\r'}"
+                if [[ "$v" =~ ^[0-9a-f]{40}$ ]]; then
+                    printf '%s' "$v"; return 0
+                fi
+                case "$v" in
+                    'ref: refs/'*)
+                        rp="${v#'ref: '}"
+                        case "$rp" in *..*|*//*) rp="" ;; esac
+                        if [ -n "$rp" ] && [ -f "$f/.git/$rp" ] && IFS= read -r h < "$f/.git/$rp" 2>/dev/null; then
+                            h="${h%$'\r'}"
+                            [[ "$h" =~ ^[0-9a-f]{40}$ ]] && { printf '%s' "$h"; return 0; }
+                        fi
+                        if [ -n "$rp" ] && [ -f "$f/.git/packed-refs" ]; then
+                            while read -r h p || [ -n "$h" ]; do
+                                p="${p%$'\r'}"
+                                if [ "$p" = "$rp" ] && [[ "$h" =~ ^[0-9a-f]{40}$ ]]; then
+                                    printf '%s' "$h"; return 0
+                                fi
+                            done < "$f/.git/packed-refs"
+                        fi ;;
+                esac
+            fi
+            if [ -e "$f/.git" ]; then
+                v=$(git -C "$f" rev-parse HEAD 2>/dev/null) || v=""
+                v="${v%$'\r'}"
+                [[ "$v" =~ ^[0-9a-f]{40}$ ]] && { printf '%s' "$v"; return 0; }
+            fi
+            return 1 ;;
+        gokaskad)
+            prod_free_edition gokaskad >/dev/null 2>&1 && return 1
+            for f in "$r/etc/kaskad/config" "$r/usr/local/bin/gokaskad"; do
+                [ -r "$f" ] || continue
+                v=$(sed -n -E 's/^[[:space:]]*KASKAD_COMMIT=[[:space:]]*["'"'"']?([0-9a-f]{40})["'"'"']?[[:space:]]*$/\1/p' "$f" 2>/dev/null | tail -1) || v=""
+                v="${v%$'\r'}"
+                [[ "$v" =~ ^[0-9a-f]{40}$ ]] && { printf '%s' "$v"; return 0; }
+            done
+            for f in "$r/etc/kaskad/.install-source" "$r/opt/gokaskad/.install-source"; do
+                _parse_install_source_sha "$f" && return 0
+            done
+            return 1 ;;
+        godns)
+            for f in "$r/opt/godns/.install-source" "$r/opt/godns-installer/.install-source"; do
+                _parse_install_source_sha "$f" && return 0
+            done
+            return 1 ;;
+        gotelegram)
+            _parse_install_source_sha "$r/opt/gotelegram/.install-source" && return 0
+            return 1 ;;
+        goamnezia)
+            _parse_install_source_sha "$r/opt/goamnezia/.install-source" && return 0
+            return 1 ;;
+        gowarp)
+            for f in "$r/etc/gowarp/.install-source" "$r/opt/gowarp/.install-source"; do
+                _parse_install_source_sha "$f" && return 0
+            done
+            return 1 ;;
+    esac
+    return 1
 }
 
 # Чем ветка отличается для того, кто выбирает. Имена веток говорят это
@@ -2705,6 +2935,19 @@ versions_fetch() {
     # Не спрашивать — не значит не знать: спрошенное раньше лежит в кеше, и
     # прятать его из-за отсутствия сети значило бы терять готовый ответ.
     [ -z "${GOINST_NO_NET:-}" ] || { _ver_mark_ok "${ids[@]}"; return 0; }
+    for id in "${ids[@]}"; do
+        ver_cache_read "$id" "@refs" >/dev/null || need=1
+        for ref in $(prod_refs_probe "$id"); do
+            ver_cache_read "$id" "$ref" >/dev/null || need=1
+        done
+    done
+    if [ "$need" -eq 1 ] && updates_feed_enabled; then
+        if updates_feed_fetch; then
+            VER_NET_TRIED="yes"
+            _ver_mark_ok "${ids[@]}"
+            return 0
+        fi
+    fi
     [ -n "$TOKEN" ] || { _ver_mark_ok "${ids[@]}"; return 0; }
     command -v curl >/dev/null 2>&1 || { _ver_mark_ok "${ids[@]}"; return 0; }
     # Лимит исчерпан — до сброса сеть не трогаем: прежние сведения из кеша
@@ -2712,12 +2955,6 @@ versions_fetch() {
     if gh_limited >/dev/null; then VER_NET_TRIED="yes"; _ver_mark_ok "${ids[@]}"; return 0; fi
     mkdir -p "$VER_CACHE" 2>/dev/null || return 0
     chmod 700 "$VER_CACHE" 2>/dev/null || true
-    for id in "${ids[@]}"; do
-        ver_cache_read "$id" "@refs" >/dev/null || need=1
-        for ref in $(prod_refs_probe "$id"); do
-            ver_cache_read "$id" "$ref" >/dev/null || need=1
-        done
-    done
     [ "$need" -eq 1 ] || { VER_NET_TRIED="yes"; _ver_mark_ok "${ids[@]}"; return 0; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-vercurl.XXXXXX") || return 0
     chmod 600 "$cfg"
@@ -2801,8 +3038,8 @@ ver_fill_refs() {
 }
 
 # Забыть опрошенное: пункт «обновить сведения» обязан спрашивать заново, а
-# не показывать то же самое из кеша.
-versions_forget() { rm -f "${VER_CACHE}"/*.* 2>/dev/null || true; VER_NET_TRIED="no"; VER_NET_OK="no"; }
+# не показывать то же самое из кеша. @feed-rev сохраняется против отката.
+versions_forget() { rm -f "${VER_CACHE}"/*.* "${VER_CACHE}/@feed-ts" "${VER_CACHE}"/@feed-etag.* "${VER_CACHE}/@mirror-health" 2>/dev/null || true; VER_NET_TRIED="no"; VER_NET_OK="no"; }
 
 # ver_newer <a> <b> — rc 0, если b строго новее a. `sort -V` не путается на
 # 0.9.0 против 0.10.0, чего не умеет ни строковое сравнение, ни разбор по
@@ -2909,12 +3146,18 @@ _self_ref_caught() {
 self_fetch_versions() {
     local cfg ref need=0
     [ -z "${GOINST_NO_NET:-}" ] || return 0
+    ver_cache_read "$SELF_ID" "@refs" >/dev/null || need=1
+    for ref in $(self_refs); do ver_cache_read "$SELF_ID" "$ref" >/dev/null || need=1; done
+    if [ "$need" -eq 1 ] && updates_feed_enabled; then
+        if updates_feed_fetch; then
+            _self_ref_caught
+            return 0
+        fi
+    fi
     [ -n "$TOKEN" ] || return 0
     command -v curl >/dev/null 2>&1 || return 0
     gh_limited >/dev/null && return 0
     mkdir -p "$VER_CACHE" 2>/dev/null || return 0
-    ver_cache_read "$SELF_ID" "@refs" >/dev/null || need=1
-    for ref in $(self_refs); do ver_cache_read "$SELF_ID" "$ref" >/dev/null || need=1; done
     [ "$need" -eq 1 ] || { _self_ref_caught; return 0; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
     chmod 600 "$cfg"
@@ -3012,7 +3255,7 @@ DIGEST_MAX_AGE="${GOINST_DIGEST_MAX_AGE:-43200}"
 # если хоть у одного продукта не видно веток: полсводки хуже старой, и
 # Actions тогда не публикует ничего.
 digest_build() {
-    local id ref v sha rest refs all bad=0
+    local id ref v sha rest refs all bad=0 GOINST_DIGEST_BUILD=1
     if [ -z "${TOKEN:-}" ]; then err "$(bi "Нет ключа: сводку собрать нечем (GH_TOKEN)." "No key: nothing to build the digest with (GH_TOKEN).")"; return 1; fi
     VER_TTL=0
     versions_fetch >/dev/null
@@ -3146,25 +3389,47 @@ self_update() {
         err "$(bi "Имя ветки не годится: допустимы буквы, цифры, точка, дефис, подчёркивание и косая черта." "Bad branch name: letters, digits, dot, hyphen, underscore and slash only.")"
         return 64
     fi
-    ensure_token || return 1
+    if ! mutate_lock_acquire 5; then
+        err "$(bi "Другая операция изменения сейчас занята (mutate.lock) — дождитесь завершения." "Another mutating operation is currently running (mutate.lock) — wait for it to finish.")"
+        return 1
+    fi
+    ensure_token || { mutate_lock_release; return 1; }
     self_fetch_versions
     # Ветка не названа — своя: запомненная, иначе main. Не «самая новая».
     [ -n "$ref" ] || ref=$(self_own_ref)
     v=$(ver_cache_get "$SELF_ID" "$ref") || v=""
     say "$(bi "Обновляю goInstaller из ветки" "Updating goInstaller from branch") ${ref}${v:+ (${v})}…"
-    tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-new.XXXXXX") || return 1
-    if ! fetch_raw "$GOINST_SELF_REPO" "$ref" "go-installer.sh" "$tmp"; then rm -f "$tmp"; return 1; fi
+    tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-new.XXXXXX") || { mutate_lock_release; return 1; }
+    if ! fetch_raw "$GOINST_SELF_REPO" "$ref" "go-installer.sh" "$tmp"; then rm -f "$tmp"; mutate_lock_release; return 1; fi
     if ! bash -n "$tmp" 2>/dev/null; then
         rm -f "$tmp"
         err "$(bi "Скачанный файл не разбирается как скрипт — обновление отменено." "The downloaded file does not parse as a script — the update is cancelled.")"
+        mutate_lock_release
         return 1
     fi
-    _self_put "$tmp" || { rm -f "$tmp"; err "$(bi "Не удалось записать или заменить ${dest}." "Could not write or replace ${dest}.")"; return 1; }
+    local got_v=""
+    got_v=$(ver_extract "$tmp" "GOINST_VERSION" 2>/dev/null) || got_v=""
+    if [ -z "$got_v" ]; then
+        rm -f "$tmp"
+        err "$(bi "В скачанном файле не найден номер версии — обновление отменено." "No version number found in the downloaded file — the update is cancelled.")"
+        mutate_lock_release
+        return 1
+    fi
+    if [ -n "${GOINST_EXPECT_VERSION:-}" ] && [ "$got_v" != "$GOINST_EXPECT_VERSION" ]; then
+        rm -f "$tmp"
+        SELF_UPDATE_GOT_VER="$got_v"
+        err "$(bi "Версия goInstaller в ветке ${ref} изменилась (${got_v} вместо ${GOINST_EXPECT_VERSION}) — пересоздайте план обновления." "goInstaller version on branch ${ref} changed (${got_v} instead of ${GOINST_EXPECT_VERSION}) — re-run update_plan.")"
+        mutate_lock_release
+        return 29
+    fi
+    _self_put "$tmp" || { rm -f "$tmp"; err "$(bi "Не удалось записать или заменить ${dest}." "Could not write or replace ${dest}.")"; mutate_lock_release; return 1; }
     rm -f "$tmp"
+    grep -q -- '--mcp-sync)' "$dest" 2>/dev/null && "$dest" --mcp-sync >/dev/null 2>&1 || true
     self_ref_remember "$ref"
     ok "$(bi "Обновлено. Запустите goinstall заново." "Updated. Start goinstall again.")"
     shield_self_update_refresh "$dest"
     shield_self_update_note "$dest"
+    mutate_lock_release
     return 0
 }
 
@@ -3494,7 +3759,10 @@ self_install() {
     # Пока идёт обновление Ubuntu, свой файл не переписываем.
     osup_busy && return 0
     [ -f "$GOINST_BIN" ] && had=1
-    if [ -x "$GOINST_BIN" ] && grep -q "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
+    if [ -x "$GOINST_BIN" ] && grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
+        if [ -n "${GOINST_MCP_BUNDLE_SHA:-}" ] && [ "$(cat "${GOINST_DIR}/mcp/.bundle-sha" 2>/dev/null)" != "$GOINST_MCP_BUNDLE_SHA" ]; then
+            mcp_sync_bundle >/dev/null 2>&1 || true
+        fi
         { [ -f "$0" ] && looks_like_script "$0" && ! cmp -s "$0" "$GOINST_BIN"; } || return 0
         same=1
     fi
@@ -3502,6 +3770,7 @@ self_install() {
         # Рядом и переставить (_self_put): goinstall того же номера может
         # идти в соседнем окне — он дочитает прежний файл.
         if _self_put "$0"; then
+            mcp_sync_bundle >/dev/null 2>&1 || true
             # Тот же номер — та же ветка: запись не трогаем (REVIEW-8 №2);
             # когда main догонит, её сотрёт _self_ref_caught.
             [ -n "$same" ] || self_ref_remember "$GOINST_SELF_REF"
@@ -3538,6 +3807,7 @@ self_install() {
     if ref=$(self_ref_find "$tmp"); then
         SELF_REF_HIT="$ref"
         if _self_put "$tmp"; then
+            mcp_sync_bundle >/dev/null 2>&1 || true
             self_ref_remember "$ref"
             ok "$(bi "Команда goinstall установлена: версия ${GOINST_VERSION} из ветки ${ref}." "The goinstall command is installed: version ${GOINST_VERSION} from branch ${ref}.")"
             shield_self_update_note "$GOINST_BIN"
@@ -3556,6 +3826,7 @@ self_install() {
             warn "$(bi "Команда goinstall не установлена: ${why}. Чтобы она появилась, $(self_fix_hint)" "The goinstall command is not installed: ${why}. To get it, $(self_fix_hint)")"
         elif _self_fetch_exact "$tmp"; then
             if _self_put "$tmp"; then
+                mcp_sync_bundle >/dev/null 2>&1 || true
                 self_ref_remember "$GOINST_SELF_REF"
                 ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
                 shield_self_update_note "$GOINST_BIN"
@@ -3903,6 +4174,7 @@ _menu_ru_key() {
     case "$KEY" in
         з|З) KEY=p ;; к|К) KEY=r ;; д|Д) KEY=l ;; г|Г) KEY=u ;; й|Й) KEY=quit ;;
         с|С) KEY=c ;; ф|Ф) KEY=a ;; щ|Щ) KEY=o ;; ы|Ы) KEY=s ;; л|Л) KEY=k ;; у|У) KEY=e ;;
+        ч|Ч) KEY=x ;; и|И) KEY=b ;; ц|Ц) KEY=w ;;
     esac
 }
 
@@ -3953,7 +4225,8 @@ pick_menu() {
                 [ "$KEY" = quit ] && { PICK_KEY=""; break; }
                 for ((i=0; i<n; i++)); do
                     if [ "${MENU_KEY[$i]}" = "$KEY" ]; then PICK_KEY="$KEY"; break 2; fi
-                done ;;
+                done
+                if [ "$KEY" = w ] && [ "${MENU_ALLOW_W:-0}" = 1 ]; then PICK_KEY=w; break; fi ;;
         esac
     done
     trap - INT
@@ -3984,6 +4257,7 @@ _pick_menu_plain() {
         for ((i=0; i<n; i++)); do
             if [ "${MENU_KEY[$i]}" = "$KEY" ]; then PICK_KEY="$KEY"; return 0; fi
         done
+        if [ "$KEY" = w ] && [ "${MENU_ALLOW_W:-0}" = 1 ]; then PICK_KEY=w; return 0; fi
         warn "$(bi "Неверный ввод." "Invalid input.")"; sleep 1
     done
 }
@@ -4102,6 +4376,7 @@ ask_ref() {
         else
             say "$(bi "Ветка" "Branch"): ${BOLD}${REF}${NC}${v:+ ${v}} $(kind=$(ref_kind "$REF"); [ -n "$kind" ] && printf '(%s)' "$kind") — $(bi "список веток GitHub не назвал, другие не предлагаю" "GitHub did not name the branches, not offering others")"
         fi
+        changelog_has "$id" "$REF" && changelog_compact_diff "$id" "$REF" >&2 || true
         return 0
     fi
 
@@ -4153,6 +4428,10 @@ ask_ref() {
                 REF="${refs[$((c-1))]}" ;;
         *) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
     esac
+    c=$(( 10#$c ))
+    [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; }
+    REF="${refs[$((c-1))]}"
+    changelog_has "$id" "$REF" && changelog_compact_diff "$id" "$REF" >&2 || true
     return 0
 }
 
@@ -4222,6 +4501,11 @@ install_flow() {
     # НЕ разворачивает — в проекте это литеральные строки для `echo -e`, и
     # человек увидел бы «\033[1mmain\033[0m» вместо жирного «main».
     local free; free=$(prod_installed "$id" && prod_free_edition "$id") || free=""
+    if changelog_has "$id" "$REF"; then
+        CONFIRM_OPT3_LABEL="$(bi "Подробно и коммиты" "Details and commits")"
+        _if_show_cl() { changelog_cli "$id" --branch "$REF" --commits || true; }
+        CONFIRM_OPT3_FN=_if_show_cl
+    fi
     if [ -n "$free" ]; then
         confirm "$(bi "Поставить" "Install") $(prod_name "$id") $(bi "поверх" "over") ${free} — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" "$cdef" || return 0
     else
@@ -4263,7 +4547,7 @@ menu_items_product() {
     local id="$1" v st avail ref rv free name
     # Подменю продукта не обновляется само: там человек что-то выбирает, и
     # перерисовка под рукой только мешала бы.
-    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""
+    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""; MENU_ALLOW_W=1
     MENU_TITLE="$(prod_name "$id")"
     MENU_SUB="$(prod_desc "$id")"
     MENU_ITEMS=()
@@ -4307,6 +4591,9 @@ menu_items_product() {
         MENU_ITEMS+=("1|$(bi "Установить" "Install")|${st}||${avail}")
     fi
     MENU_ITEMS+=("3|$(bi "Проверить порты" "Check ports")|d:||$(bi "без установки" "without installing")")
+    if changelog_has "$id"; then
+        MENU_ITEMS+=("w|$(bi "Что нового и коммиты" "What's new and commits")|d:$(changelog_badge_short "$id")||$(bi "изменения, метрики и коммиты" "changes, metrics and commits")")
+    fi
     MENU_ITEMS+=("-|||")
     MENU_ITEMS+=("0|$(bi "Назад" "Back")|d:||")
 }
@@ -4329,7 +4616,9 @@ product_menu() {
             3)
                 if ! mode_resolve "$id"; then ask_mode "$id" || continue; fi
                 preflight "$id" "$MODE" || true
-                echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true ;;
+                echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true ;;
+            w) changelog_cli "$id" --commits || true
+               echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true ;;
             0) return 0 ;;
         esac
     done
@@ -4354,7 +4643,8 @@ menu_items_main() {
     # секунд: свежий пуш должен появляться, пока экран открыт.
     MENU_REFRESH_SEC="${GOINST_MENU_REFRESH:-180}"
     case "$MENU_REFRESH_SEC" in ''|*[!0-9]*) MENU_REFRESH_SEC=0 ;; esac
-    MENU_REFRESH_HOOK="menu_refresh_main"
+    if [ -z "${TOKEN:-}" ] || [ -n "${GOINST_NO_NET:-}" ]; then MENU_REFRESH_SEC=0; fi
+    MENU_REFRESH_HOOK="menu_refresh_main"; MENU_ALLOW_W=1
     menu_footer_info
     MENU_SUB="$OS_PRETTY"
     MENU_ITEMS=()
@@ -4480,6 +4770,8 @@ main_menu() {
             c) components_menu ;;
             s) shield_menu ;;
             o) osup_menu ;;
+            w) changelog_cli "@self" --commits || true
+               echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true ;;
             x) goinst_uninstall && [ ! -e "$GOINST_BIN" ] && exit 0 ;;
             0) return 0 ;;
         esac
@@ -4682,9 +4974,16 @@ net_mtu_offer() {
 }
 
 net_mtu_apply() {
-    local kind="$1" dev="$NET_DEV" mtu="$NET_PMTU" old="$NET_IFMTU" rc try
+    local dev="$NET_DEV" mtu="$NET_PMTU" old="$NET_IFMTU" kind rc try
+    kind="${1:-$(net_persist_kind "${dev:-}")}"
+    if ! mutate_lock_acquire 5; then
+        err "$(bi "Другая операция изменения сейчас занята (mutate.lock) — дождитесь завершения." "Another mutating operation is currently running (mutate.lock) — wait for it to finish.")"
+        return 1
+    fi
     if ! _net_set_mtu "$dev" "$mtu"; then
-        err "$(bi "Не удалось поменять размер пакета ${dev}." "Could not change the packet size of ${dev}.")"; return 1
+        err "$(bi "Не удалось поменять размер пакета ${dev}." "Could not change the packet size of ${dev}.")"
+        mutate_lock_release
+        return 1
     fi
     # Проверяем делом: после правки полный пакет должен проходить до ТОГО ЖЕ
     # адреса, по которому размер нашли (новый выбор адреса мог дать
@@ -4696,6 +4995,7 @@ net_mtu_apply() {
     if [ "$rc" -ne 0 ]; then
         _net_set_mtu "$dev" "$old"
         err "$(bi "После правки полный пакет (${mtu}) до GitHub (${NET_IP}) не проходит — вернул ${old}, ничего не записал." "After the change a full packet (${mtu}) still does not reach GitHub (${NET_IP}) — restored ${old}, wrote nothing.")"
+        mutate_lock_release
         return 1
     fi
     ok "$(bi "Размер пакета ${dev}: ${mtu}." "Packet size of ${dev}: ${mtu}.")"
@@ -4709,6 +5009,7 @@ net_mtu_apply() {
         *)  warn "$(bi "Действует до перезагрузки. Закрепите mtu ${mtu} для ${dev} в настройках сети сервера." "Active until reboot. Make mtu ${mtu} for ${dev} permanent in the server's network settings.")" ;;
     esac
     rm -f "$NET_DECLINE_FILE" 2>/dev/null
+    mutate_lock_release
     return 0
 }
 
@@ -4722,11 +5023,11 @@ net_mtu_apply() {
 # Ключ — по выбору: его как запасной читает goKaskad pro, когда качает ядро
 # AmneziaWG, и его же подхватит goInstaller, если поставить заново.
 goinst_remove_list() {  # что именно уйдёт — для показа
-    local f
-    for f in "$GOINST_BIN" "$GOINST_BIN_ALIAS"; do [ -e "$f" ] || [ -L "$f" ] && printf '%s\n' "$f"; done
+    local f mcp_reg="${GOINST_FS_ROOT:-}/etc/go-ports.d/goinstaller.json"
+    for f in "$GOINST_BIN" "$GOINST_BIN_ALIAS" "$GOINST_MCP_BIN"; do [ -e "$f" ] || [ -L "$f" ] && printf '%s\n' "$f"; done
     [ -d "$GOINST_DIR" ] && printf '%s\n' "$GOINST_DIR"
     _osup_paths
-    for f in "$SUM_UNIT_DIR/goinstall-watch.timer" "$SUM_UNIT_DIR/goinstall-watch.service" "$SUM_HOOK" "$OSUP_HOOK" "$OSUP_UNITF"; do [ -e "$f" ] && printf '%s\n' "$f"; done
+    for f in "$SUM_UNIT_DIR/goinstall-watch.timer" "$SUM_UNIT_DIR/goinstall-watch.service" "$SUM_UNIT_DIR/goinstall-mcp-http.service" "$mcp_reg" "$SUM_HOOK" "$OSUP_HOOK" "$OSUP_UNITF"; do [ -e "$f" ] && printf '%s\n' "$f"; done
     _shield_paths
     for f in "$SHIELD_UNITD/$SHIELD_UNIT.timer" "$SHIELD_UNITD/$SHIELD_UNIT.path" "$SHIELD_UNITD/$SHIELD_UNIT.service"; do [ -e "$f" ] && printf '%s\n' "$f"; done
     case "$SHIELD_DIR" in "$GOINST_DIR"/*) ;; *) [ -d "$SHIELD_DIR" ] && printf '%s\n' "$SHIELD_DIR" ;; esac
@@ -4735,17 +5036,35 @@ goinst_remove_list() {  # что именно уйдёт — для показа
 
 # goinst_remove <keep|drop> — сделать, без вопросов. rc 1 — каталог странный.
 goinst_remove() {
-    local key="$1" f
+    local key="$1" f atgt gdir sdir mcp_reg="${GOINST_FS_ROOT:-}/etc/go-ports.d/goinstaller.json"
     osup_busy_refuse && return 1
+    if ! mutate_lock_acquire; then
+        err "$(bi "Другая операция уже меняет настройки (mutate.lock занят)." "Another operation is already changing settings (mutate.lock is busy).")"
+        return 1
+    fi
     # Страховка от пустой или подменённой переменной: rm -rf «/» недопустим.
-    case "$GOINST_DIR" in
-        /*/*|/opt/go-installer) ;;
-        *) err "$(bi "Каталог goInstaller задан странно (${GOINST_DIR:-пусто}) — ничего не удаляю." "The goInstaller directory looks wrong (${GOINST_DIR:-empty}) — removing nothing.")"; return 1 ;;
-    esac
+    gdir="$GOINST_DIR"
+    while [ "${#gdir}" -gt 1 ] && [ "${gdir%/}" != "$gdir" ]; do gdir="${gdir%/}"; done
+    if [ -L "$gdir" ] || ! _safe_rm_dir "$gdir"; then
+        mutate_lock_release
+        err "$(bi "Каталог goInstaller задан странно (${GOINST_DIR:-пусто}) — ничего не удаляю." "The goInstaller directory looks wrong (${GOINST_DIR:-empty}) — removing nothing.")"; return 1
+    fi
     if command -v systemctl >/dev/null 2>&1 && [ -e "$SUM_UNIT_DIR/goinstall-watch.timer" ]; then
         systemctl disable --now goinstall-watch.timer >/dev/null 2>&1 || true
     fi
-    rm -f "$SUM_UNIT_DIR/goinstall-watch.service" "$SUM_UNIT_DIR/goinstall-watch.timer" "$SUM_HOOK" 2>/dev/null
+    if command -v systemctl >/dev/null 2>&1 && [ -e "$SUM_UNIT_DIR/goinstall-mcp-http.service" ]; then
+        systemctl disable --now goinstall-mcp-http.service >/dev/null 2>&1 || true
+    fi
+    rm -f "$SUM_UNIT_DIR/goinstall-watch.service" "$SUM_UNIT_DIR/goinstall-watch.timer" "$SUM_UNIT_DIR/goinstall-mcp-http.service" "$mcp_reg" "$SUM_HOOK" 2>/dev/null
+    if [ -e "$GOINST_MCP_BIN" ] || [ -L "$GOINST_MCP_BIN" ]; then
+        if [ ! -L "$GOINST_MCP_BIN" ] && grep -q 'goinstall' "$GOINST_MCP_BIN" 2>/dev/null; then
+            rm -f -- "$GOINST_MCP_BIN" 2>/dev/null
+        elif [ -L "$GOINST_MCP_BIN" ]; then
+            rm -f -- "$GOINST_MCP_BIN" 2>/dev/null
+        fi
+    fi
+    rm -rf -- "$gdir/mcp" 2>/dev/null
+    rm -f -- "$gdir/changelog.json" "$gdir/ed25519_pure.py" "$gdir/mirrors.conf" "$gdir/watch-hooks.json" "$gdir/watch-notified.json" 2>/dev/null
     # Защита от сканеров: таймер, служба и своя таблица nft — до каталога,
     # иначе таймер звал бы удалённую команду. Таблица не снялась — сказать.
     shield_teardown || warn "$(bi "Таблицу nft защиты от сканеров снять не вышло: nft delete table inet ${SHIELD_TABLE}" "Could not remove the scanner protection nft table: nft delete table inet ${SHIELD_TABLE}")"
@@ -4762,6 +5081,7 @@ goinst_remove() {
     else
         rm -f "$GOINST_BIN"
     fi
+    [ -L "$gdir" ] && { mutate_lock_release; return 1; }
     if [ "$key" = keep ] && [ -f "$TOKEN_FILE" ]; then
         for f in "$GOINST_DIR"/* "$GOINST_DIR"/.[!.]*; do
             [ -e "$f" ] || continue
@@ -4771,6 +5091,7 @@ goinst_remove() {
     else
         rm -rf "$GOINST_DIR"
     fi
+    mutate_lock_release
     return 0
 }
 
@@ -4868,6 +5189,14 @@ goInstaller ${GOINST_VERSION}
                                   $(bi "есть ли адрес в списке сканеров, в сетях ВК, в исключениях; --json — одной строкой JSON; код: 0 нигде, 1 найден, 2 защиты нет или выключена, 3 ошибка, 64 неверный вызов — подробно в README" "whether an address is in the scanner list, in VK networks, in the exclusions; --json — one JSON line; rc: 0 nowhere, 1 found, 2 no protection or it is off, 3 error, 64 wrong call — details in README")
   goinstall --list --json | --ports --json
                                   $(bi "то же одной строкой JSON (порты — с хозяином owner)" "the same as one JSON line (ports with their owner)")
+  goinstall --changelog [<id|@self>] [--branch <$(bi "ветка" "branch")>] [--from <v1>] [--to <v2>] [--history] [--commits] [--json]
+                                  $(bi "что нового, таблица оптимизации, ссылки релиза и очищенная история коммитов" "what is new, optimization metrics, release links and filtered commit history")
+  goinstall --mirrors [list|add <https_url>|del <url|N>|test] [--json]
+                                  $(bi "зеркала подписанной Ed25519 ленты обновлений v1 (без расхода ключа GitHub)" "mirrors of the Ed25519-signed v1 update feed (zero GitHub key usage)")
+  goinstall --watch-hook [set --telegram|--webhook <https_url>|off|status]
+                                  $(bi "уведомления таймера обновлений в Telegram или HTTPS-вебхук" "update timer notifications to Telegram or an HTTPS webhook")
+  goinstall --mcp-stdio [--scope=read|operator|admin] | --mcp-http [on|off|status] | --mcp-sync
+                                  $(bi "встроенный серверный MCP-сервер goinstall-mcp (stdio по SSH или локальный 127.0.0.1:1988)" "embedded server MCP goinstall-mcp (stdio over SSH or loopback 127.0.0.1:1988)")
   goinstall --install-key check [--key-file <$(bi "файл" "file")>] [--pkg-dir <$(bi "каталог" "dir")>] --json
   goinstall --install-key apply [--key-file <$(bi "файл" "file")>] --pkg-dir <$(bi "каталог" "dir")> [--result-file <$(bi "файл" "file")>] --json
   goinstall --install-key rollback --iid <iid> --json
@@ -5580,10 +5909,15 @@ comp_update() {
     if [ -z "$yes" ]; then
         confirm "$(bi "Запустить обновление?" "Run the update?")" y || { say "$(bi "Отменено, ничего не обновлено." "Cancelled, nothing updated.")"; return 2; }
     fi
+    if ! mutate_lock_acquire 5; then
+        err "$(bi "Другая операция изменения сейчас занята (mutate.lock) — дождитесь завершения." "Another mutating operation is currently running (mutate.lock) — wait for it to finish.")"
+        return 1
+    fi
     comp_before "${idx[@]}"
     # shellcheck disable=SC2086
     comp_run $pkgs >&2 || rc=$?
     comp_after "$rc" $(for i in "${idx[@]}"; do printf '%s ' "${CA_ID[$i]}"; done)
+    mutate_lock_release
     [ "$rc" -eq 0 ] || return 1
     return 0
 }
@@ -5616,7 +5950,7 @@ _comp_menu_note() {  # _comp_menu_note <текст> [r]
 }
 menu_items_components() {
     local i k st ex l ws=0 we=0 up
-    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""
+    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""; MENU_ALLOW_W=0
     MENU_TITLE="$(bi "Компоненты" "Components")"
     MENU_SUB="$(bi "системные пакеты продуктов" "the products' system packages") · $(comp_lists_label)"
     MENU_ITEMS=(); COMP_MKEY=()
@@ -6071,6 +6405,47 @@ def cmd_check(d, scan, vk, addrf, ver, *addrs):
     print(json.dumps({'ok': True, 'version': ver, 'results': res}))
     sys.exit(1 if hit else 0)
 
+def cmd_cand(lists_dir, block_path, excl_path, addrf, scan, vk, *addrs):
+    own = own_load(addrf)
+    L = {k: load(lists_dir + '/' + k) for k in ('scan4', 'scan6', 'vk4', 'vk6', 'tvk4', 'tvk6')}
+    ex = load(excl_path)
+    bl = load(block_path)
+    def idx(nets):
+        t = {}
+        for n in nets:
+            t.setdefault((n.version, n.prefixlen), set()).add(int(n.network_address))
+        return sorted(t.items(), key=lambda x: -x[0][1])
+    def find(t, a):
+        bits = a.max_prefixlen
+        for (v, p), st in t:
+            if v == a.version and int(a) >> (bits - p) << (bits - p) in st:
+                return True
+        return False
+    allow = idx(SPECIAL[4] + SPECIAL[6] + [ipaddress.ip_network(a) for f in (4, 6) for a in own[f]]
+                + L['tvk4'] + L['tvk6'] + ex)
+    sets = []
+    if scan == '1':
+        sets.append(('scan', idx([n for n in L['scan4'] + L['scan6'] + bl if not why_bad(n, own)])))
+    if vk == '1':
+        sets.append(('vk', idx([n for n in L['vk4'] + L['vk6'] if not why_bad(n, own)])))
+    for s in addrs:
+        s = s.strip()
+        if not s or not re.fullmatch(r'[0-9A-Fa-f:.]{2,45}', s):
+            continue
+        try:
+            a = ipaddress.ip_address(s)
+        except ValueError:
+            continue
+        if a.version == 6 and a.ipv4_mapped is not None:
+            a = a.ipv4_mapped
+        if find(allow, a):
+            continue
+        got = ['%s%d' % (name, a.version) for name, t in sets if find(t, a)]
+        if got:
+            print('%s %s' % (a, ','.join(got)))
+            sys.exit(1)
+    sys.exit(0)
+
 def cmd_memb(d, addrf, scan, vk, mode, *items):
     # check текстом и предупреждения при исключении: «элемент s v e c» —
     # пересекается со списком сканеров, с сетями ВК (сырые списки, без учёта
@@ -6422,6 +6797,8 @@ try:
         cmd_casc(*args)
     elif cmd == 'check' and 6 <= len(args) <= 261:
         cmd_check(*args)
+    elif cmd == 'cand' and 6 <= len(args) <= 262:
+        cmd_cand(*args)
     elif cmd == 'memb' and 6 <= len(args) <= 261 and args[4] in ('a', 'n'):
         cmd_memb(*args)
     elif cmd == 'tvk' and len(args) == 6:
@@ -8734,6 +9111,18 @@ shield_accept() {
     printf 'sha=%s\ndate=%s\nn4=%s\nn6=%s\nvk4=%s\nvk6=%s\ntvk=%s\nu4=%s\nu6=%s\nuvk4=%s\nuvk6=%s\n' "${SHIELD_SHA:-}" "$(_shield_now)" \
         "$n4" "${cnt[scan6]:-0}" "${cnt[vk4]:-0}" "${cnt[vk6]:-0}" "$tvk" "${cov[scan4]:-0}" "${cov[scan6]:-0}" "${cov[vk4]:-0}" "${cov[vk6]:-0}" > "$new/meta"
     chmod 600 "$new"/* 2>/dev/null
+    local _cand_sc=1 _cand_vk=1
+    if [ -f "$SHIELD_DIR/settings" ]; then
+        _cand_sc=$(_shield_get "$SHIELD_DIR/settings" scan) || _cand_sc=0
+        _cand_vk=$(_shield_get "$SHIELD_DIR/settings" vk) || _cand_vk=0
+    else
+        [ -n "$SHIELD_VKERR" ] && _cand_vk=0
+        _shield_vk_empty "$new" && _cand_vk=0
+    fi
+    if ! _shield_check_candidate "$_cand_sc" "$_cand_vk" "$new" "$SHIELD_DIR/exclude"; then
+        rm -rf "$new"
+        return 1
+    fi
     rm -rf "$SHIELD_DIR/lists.old"
     [ -d "$SHIELD_DIR/lists" ] && mv -f "$SHIELD_DIR/lists" "$SHIELD_DIR/lists.old"
     mv -f "$new" "$SHIELD_DIR/lists" || { [ -d "$SHIELD_DIR/lists.old" ] && mv -f "$SHIELD_DIR/lists.old" "$SHIELD_DIR/lists"; SHIELD_ERR="mv"; return 1; }
@@ -8763,12 +9152,88 @@ _shield_nft_load() {  # _shield_nft_load <файл> [checked — проверк�
 # «нет данных», остальное как было. Принятое не загрузилось — ещё раз уровнем
 # 0. Уровень 0 не принят — ошибка, как до 1.2.4. Перед пересборкой — снимок:
 # счётчики таблицы обнулятся.
+# Collect active admin/caller IPs (${SSH_CONNECTION%% *} + established sshd peers)
+# and verify a candidate shield state BEFORE _shield_nft commits any rules.
+SHIELD_CODE=""
+SHIELD_BLOCKED_IP=""
+_shield_caller_ips() {
+    local raw="" tok ip out=" "
+    if [ -n "${GOINST_CALLER_IPS:-}" ]; then
+        for tok in $GOINST_CALLER_IPS; do
+            ip="${tok#[}"; ip="${ip%]}"
+            [[ "$ip" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] && case "$out" in *" $ip "*) ;; *) out+="$ip " ;; esac
+        done
+    fi
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+        tok="${SSH_CONNECTION%% *}"
+        tok="${tok%%\%*}"
+        ip="${tok#[}"; ip="${ip%]}"
+        [[ "$ip" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] && case "$out" in *" $ip "*) ;; *) out+="$ip " ;; esac
+    fi
+    if [ -n "${GOINST_SS_ESTAB_FIXTURE:-}" ] && [ -r "$GOINST_SS_ESTAB_FIXTURE" ]; then
+        raw=$(cat "$GOINST_SS_ESTAB_FIXTURE" 2>/dev/null) || raw=""
+    elif [ -z "${GOINST_TEST:-}" ] && command -v ss >/dev/null 2>&1; then
+        raw=$(ss -tnp state established 2>/dev/null) || raw=""
+    fi
+    if [ -n "$raw" ]; then
+        while IFS= read -r tok; do
+            [ -n "$tok" ] || continue
+            ip="${tok%%\%*}"; ip="${ip#[}"; ip="${ip%]}"
+            [[ "$ip" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] && case "$out" in *" $ip "*) ;; *) out+="$ip " ;; esac
+        done < <(awk '/"sshd(-session)?"/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^\[[0-9A-Fa-f:.]+\]:[0-9]+$/ || $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) {
+                    last = $i
+                }
+            }
+            if (last != "") {
+                sub(/:[0-9]+$/, "", last)
+                print last
+                last = ""
+            }
+        }' <<<"$raw")
+    fi
+    for ip in $out; do printf '%s\n' "$ip"; done
+    return 0
+}
+
+_shield_check_candidate() {  # _shield_check_candidate <scan 0|1> <vk 0|1> [lists_dir] [exclude_file]
+    local sc="${1:-0}" vk="${2:-0}" ldir="${3:-}" exf="${4:-}" addrf out rc hit_ip hit_sets
+    local -a cips=()
+    SHIELD_CODE=""; SHIELD_ERR_CODE=""; SHIELD_BLOCKED_IP=""
+    _shield_paths
+    [ -n "$ldir" ] || ldir="$SHIELD_DIR/lists"
+    [ -n "$exf" ] || exf="$SHIELD_DIR/exclude"
+    [ "$sc" = 1 ] || sc=0
+    [ "$vk" = 1 ] || vk=0
+    [ "$sc" = 1 ] || [ "$vk" = 1 ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    mapfile -t cips < <(_shield_caller_ips)
+    [ "${#cips[@]}" -gt 0 ] || return 0
+    addrf=$(mktemp "${TMPDIR:-/tmp}/goinst-cand.XXXXXX") || return 0
+    shield_addrs > "$addrf" 2>/dev/null || true
+    out=$(_shield_py cand "$ldir" "$SHIELD_DIR/block" "$exf" "$addrf" "$sc" "$vk" "${cips[@]}" 2>/dev/null); rc=$?
+    rm -f "$addrf"
+    if [ "$rc" -eq 1 ] && [ -n "$out" ]; then
+        read -r hit_ip hit_sets <<<"$out"
+        SHIELD_CODE="caller_ip_would_block"
+        SHIELD_ERR_CODE="caller_ip_would_block"
+        SHIELD_BLOCKED_IP="$hit_ip"
+        SHIELD_ERR="$(bi "активный адрес администратора (${hit_ip}) попал бы под блокировку (${hit_sets}) — сначала добавьте его в исключения: goinstall --shield exclude add ${hit_ip}" "active admin address (${hit_ip}) would be blocked (${hit_sets}) — add it to exclusions first: goinstall --shield exclude add ${hit_ip}")"
+        return 1
+    fi
+    return 0
+}
+
 shield_apply() {
     local scan vk ports out rc new="$SHIELD_DIR/shield.nft.new" n x l lv ck okc="" stl0 prx pp="" up pn="" vkc vm
     local -a tries vms
     SHIELD_ERR=""
     scan=$(_shield_get "$SHIELD_DIR/settings" scan) || scan=0; [ "$scan" = 1 ] || scan=0
     vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0; [ "$vk" = 1 ] || vk=0
+    if ! _shield_check_candidate "$scan" "$vk" "$SHIELD_DIR/lists" "$SHIELD_DIR/exclude"; then
+        return 1
+    fi
     ports=$(shield_ssh_ports)
     shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null; chmod 600 "$SHIELD_DIR/addrs" 2>/dev/null
     [ -f "$SHIELD_DIR/dropped" ] && mv -f "$SHIELD_DIR/dropped" "$SHIELD_DIR/dropped.prev"
@@ -11310,6 +11775,26 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         if [ -n "$r" ]; then recs+=("$r")
         else err "$(bi "Нет в исключениях:" "Not in the exclusions:") $(_shield_clean "$x"). $(bi "Список: goinstall --shield exclude list" "The list: goinstall --shield exclude list")"; rc=1; fi
     done
+    if [ "${#recs[@]}" -gt 0 ]; then
+        local _ex_cand="$f.cand" _ex_sc _ex_vk _ex_l _ex_drop
+        _ex_sc=$(_shield_get "$SHIELD_DIR/settings" scan) || _ex_sc=0
+        _ex_vk=$(_shield_get "$SHIELD_DIR/settings" vk) || _ex_vk=0
+        ( umask 077; : > "$_ex_cand" ) 2>/dev/null
+        if [ -f "$f" ]; then
+            while IFS= read -r _ex_l || [ -n "$_ex_l" ]; do
+                _ex_drop=0
+                for r in "${recs[@]}"; do [ "$_ex_l" = "$r" ] && { _ex_drop=1; break; }; done
+                [ "$_ex_drop" = 0 ] && printf '%s\n' "$_ex_l" >> "$_ex_cand"
+            done < "$f"
+        fi
+        if ! _shield_check_candidate "$_ex_sc" "$_ex_vk" "$SHIELD_DIR/lists" "$_ex_cand"; then
+            rm -f "$_ex_cand"
+            err "$(bi "Отказ защиты от блокировки самого себя:" "Anti-lockout refusal:") ${SHIELD_ERR}"
+            _shield_unlock
+            return 1
+        fi
+        rm -f "$_ex_cand"
+    fi
     for r in ${recs[@]+"${recs[@]}"}; do
         # Та же запись дважды в вызове — уже убрана.
         case " ${gone[*]-} " in *" $r "*) continue ;; esac
@@ -11360,6 +11845,11 @@ shield_toggle() {  # shield_toggle <scan|vk> <0|1>
         { _shield_vk_empty_refuse && _shield_vk_gh_refuse && _shield_mask_refuse; } || { _shield_unlock; return 1; }
     fi
     if [ "$1" = scan ]; then scan="$2"; else vk="$2"; fi
+    if ! _shield_check_candidate "$scan" "$vk" "$SHIELD_DIR/lists" "$SHIELD_DIR/exclude"; then
+        err "$(bi "Не применилось: ${SHIELD_ERR}" "Did not apply: ${SHIELD_ERR}")"
+        shield_log "$(bi "переключение $1=$2 отклонено: ${SHIELD_ERR}" "switching $1=$2 refused: ${SHIELD_ERR}")"
+        _shield_unlock; return 1
+    fi
     _shield_set "$SHIELD_DIR/settings" "scan=$scan" "vk=$vk"
     if ! shield_apply; then
         err "$(bi "Не применилось: ${SHIELD_ERR}" "Did not apply: ${SHIELD_ERR}")"
@@ -11664,7 +12154,7 @@ _shield_cj_err() {
 # ── нумерованное меню «Защита от сканеров» ─────────────────────────────
 menu_items_shield() {
     local l i
-    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""
+    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""; MENU_ALLOW_W=0
     MENU_TITLE="$(bi "Защита от сканеров" "Scanner protection")"
     MENU_SUB="$(bi "сети госорганов и ВК не видят портов сервера" "government and VK networks do not see the server's ports")"
     MENU_ITEMS=(); MENU_W_STATUS=8; MENU_W_EXTRA=0
@@ -11783,6 +12273,18 @@ shield_list_menu() {  # shield_list_menu <exclude|block>
                [ "$kind" = exclude ] && _shield_casc_prune ;;
             -) read_line l "  $(bi "Номер" "Number"): " || continue
                _shield_lock_say || continue
+               if [ "$kind" = exclude ] && [[ "$l" =~ ^[0-9]+$ ]] && [ -f "$SHIELD_DIR/exclude" ]; then
+                   local _m_cand="$SHIELD_DIR/exclude.cand" _m_sc _m_vk
+                   _m_sc=$(_shield_get "$SHIELD_DIR/settings" scan) || _m_sc=0
+                   _m_vk=$(_shield_get "$SHIELD_DIR/settings" vk) || _m_vk=0
+                   sed "${l}d" "$SHIELD_DIR/exclude" > "$_m_cand" 2>/dev/null || : > "$_m_cand"
+                   if ! _shield_check_candidate "$_m_sc" "$_m_vk" "$SHIELD_DIR/lists" "$_m_cand"; then
+                       rm -f "$_m_cand"
+                       err "$(bi "Не убрано:" "Not removed:") ${SHIELD_ERR}"
+                       _shield_unlock; continue
+                   fi
+                   rm -f "$_m_cand"
+               fi
                if shield_list_del "$kind" "$l"; then
                    if shield_apply; then ok "$(bi "Убрано:" "Removed:") ${SHIELD_ADDED}"
                    else err "$(bi "Убрано, но не применилось:" "Removed, but did not apply:") ${SHIELD_ERR}"; fi
@@ -12337,6 +12839,16 @@ UNIT
 # osup_start — запустить (или повторить после сбоя). rc 0 — служба запущена;
 # иначе причина в OSUP_ERR. Проверка — заново, без ожидания замка.
 osup_start() {
+    local rc=0
+    if ! mutate_lock_acquire; then
+        OSUP_ERR=$(bi "Другая операция уже меняет настройки (mutate.lock занят)." "Another operation is already changing settings (mutate.lock is busy).")
+        return 1
+    fi
+    _osup_start_inner "$@" || rc=$?
+    mutate_lock_release
+    return "$rc"
+}
+_osup_start_inner() {
     local retry=0 a=1 src="" k marked
     OSUP_ERR=""
     _osup_paths
@@ -13632,6 +14144,7 @@ UD_DEVREF=(); UD_UPDV=()
 # из списка (0). UD_SELFOWN — своя ветка goInstaller, UD_SELFREFS и
 # UD_SELFVERS — его ветки и их версии.
 UD_REFS=(); UD_VERS=(); UD_BRK=(); UD_SELFOWN=""; UD_SELFREFS=""; UD_SELFVERS=""
+UD_CL_HAS=(); UD_CL_TOP=(); UD_CL_NOTE=(); UD_SELFCL=0; UD_SELFCL_TOP=""
 UD_UPD=(); UD_NEW=(); UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=()
 UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
 UD_PROB=()          # замечания: «имя|что|коротко|шаг[|err]»; err — ✗, иначе !
@@ -13924,6 +14437,12 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
                 ui_wrap "${UD_VWHY[$p]}" $(( IW - 10 ))
                 for ((i = 0; i < ${#UI_WRAP[@]} && i < 4; i++)); do ui_padr "" 8; _P "muted${UI_US}$UI_P${UI_RS}${UI_VK}${UI_US}${UI_WRAP[$i]}${UI_RS}"; done
             fi
+        fi
+        if [ "${UD_CL_HAS[$p]:-0}" = 1 ] && [ -n "${UD_CL_TOP[$p]:-}" ] && [ $(( H - 1 - ${#UI_LS[@]} )) -ge 3 ]; then
+            _P ""
+            UI_SEG=""; ut "ЧТО НОВОГО" "WHAT'S NEW"; _s muted "$UI_TX · "; _s key "w"
+            _P "$UI_SEG"
+            _P "text${UI_US}${UD_CL_TOP[$p]}${UI_RS}"
         fi
         UI_SEG=""
         if [ "$inprod" = 1 ]; then ut "команда " "command "; _s muted "$UI_TX"; _s key "${UD_CMD[$p]}"
@@ -14297,6 +14816,10 @@ ui_items_product() {  # ui_items_product <продукт>
         ut "Установить" "Install"; ui_item 1 "$UI_TX" wizard "$UI_SW" "$nt"
         ut "Проверить порты" "Check ports"; ui_item 2 "$UI_TX" check
     fi
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        ut "Что нового и коммиты" "What's new and commits"
+        ui_item w "$UI_TX" changelog "${UD_CL_NOTE[$p]:-}" muted
+    fi
     ui_item_back
 }
 _ui_b_prod_actions() {  # левое окно «ДЕЙСТВИЯ»: пункты, под чертой — пояснение текущего
@@ -14432,6 +14955,12 @@ _ui_b_confirm() {
     if [ -n "${UI_QRISK:-}" ]; then
         ui_wrap "$UI_QRISK" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "warn${UI_US} ${l}${UI_RS}" 0; done; n=1
     fi
+    if [ -n "${UI_QCL:-}" ]; then
+        ui_wrap "$UI_QCL" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "text${UI_US} ${l}${UI_RS}" 0; done; n=1
+    fi
+    if [ -n "${UI_QCLURL:-}" ]; then
+        ui_lpush "key${UI_US} ${UI_QCLURL}${UI_RS}" 0; n=1
+    fi
     [ "$n" = 1 ] && ui_lpush "" 0
     ui_optlines "$UI_CUR" "$W" 0
     ui_lpush "" 0
@@ -14448,7 +14977,14 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
     # «сейчас → станет» — когда это переход (или понижение версии), слова о
     # нестабильной ветке — когда на неё ставят или переходят; у обновления в
     # своей ветке и у main ни того, ни другого, и Enter — «Да».
-    UI_QCHG=""; UI_QCHGT=muted; UI_QRISK=""
+    UI_QFREE=""; UI_QCHG=""; UI_QCHGT=muted; UI_QRISK=""; UI_QCL=""; UI_QCLURL=""
+    if [ "${UD_ST[$p]:-}" = free ]; then
+        case "${PRODUCTS[$p]:-}" in
+            govless) ut "Поверх бесплатного Lite: панель 3X-UI, ключи и пользователи останутся, заменится только код установщика." "Over free Lite: the 3X-UI panel, keys and users stay, only the installer code is replaced."; UI_QFREE="$UI_TX" ;;
+            gokaskad) ut "Поверх бесплатного Kaskad: команда заменится на pro, правила каскада сохранятся и перейдут в меню pro." "Over free Kaskad: the command switches to pro, the cascade rules stay and move to the pro menu."; UI_QFREE="$UI_TX" ;;
+            gotelegram) ut "Вернёт команду gotelegram от pro; прокси pro и его настройки останутся." "Restores the pro gotelegram command; the pro proxy and its settings stay."; UI_QFREE="$UI_TX" ;;
+        esac
+    fi
     ui_branch_change "$p" "$UI_PBRANCH"
     if [ -n "$REF_NOTE" ]; then
         UI_QCHG="$REF_NOTE"
@@ -14458,7 +14994,14 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
         risky=1; kind=$(ref_kind "$UI_PBRANCH")
         ut "не стабильная ветка" "not the stable branch"; UI_QRISK="${UI_PBRANCH}${kind:+ — ${kind}}: $UI_TX"
     fi
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        UI_QCL=$(changelog_top_bullet "${PRODUCTS[$p]}" "$UI_PBRANCH") || UI_QCL=""
+        UI_QCLURL=$(changelog_release_url "${PRODUCTS[$p]}" "$UI_PBRANCH" "$ver") || UI_QCLURL=""
+    fi
     ui_items_clear; ut "Да" "Yes"; ui_item 1 "$UI_TX" yes; ut "Нет" "No"; ui_item 2 "$UI_TX" no
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        ut "Подробно и коммиты" "Details and commits"; ui_item 3 "$UI_TX" changelog
+    fi
     ui_wiz_steps "$p"; ui_step_idx "Установка" "Install"; UI_WIDX=$UI_I
     ut "УСТАНОВКА" "INSTALL"; SH_LW=26; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LBUILD=_ui_b_steps
     ui_steps_row "$UI_I"; SH_STEPS46="$UI_P"
@@ -15123,6 +15666,7 @@ ui_model_load() {
     scan_listeners; scan_docker
     UD_NAME=(); UD_CMD=(); UD_DESC=(); UD_INST=(); UD_SRV=(); UD_MAIN=(); UD_DEV=(); UD_BRANCH=(); UD_UPD=(); UD_NEW=()
     UD_DEVREF=(); UD_UPDV=(); UD_REFS=(); UD_VERS=(); UD_BRK=()
+    UD_CL_HAS=(); UD_CL_TOP=(); UD_CL_NOTE=(); UD_SELFCL=0; UD_SELFCL_TOP=""
     UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=(); UD_HELDP=(); UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
     UD_NEWS=(); UD_PROB=(); UD_NINST=0
     ui_seen_init
@@ -15219,8 +15763,18 @@ ui_model_load() {
                 ut "обновить Ubuntu: пункт o" "upgrade Ubuntu: item o"; UD_VWHY[i]+=" ${UI_TX}"
             fi
         fi
+        UD_CL_HAS[i]=0; UD_CL_TOP[i]=""; UD_CL_NOTE[i]=""
+        if changelog_has "$id" "${UD_BRANCH[i]}"; then
+            UD_CL_HAS[i]=1
+            UD_CL_TOP[i]=$(changelog_top_bullet "$id" "${UD_BRANCH[i]}") || UD_CL_TOP[i]=""
+            UD_CL_NOTE[i]=$(changelog_badge_short "$id" "${UD_BRANCH[i]}") || UD_CL_NOTE[i]=""
+        fi
     done
     # Сам goInstaller.
+    if changelog_has "@self" "${UD_SELFOWN:-main}"; then
+        UD_SELFCL=1
+        UD_SELFCL_TOP=$(changelog_top_bullet "@self" "${UD_SELFOWN:-main}") || UD_SELFCL_TOP=""
+    fi
     if [ -n "$UD_VERNEW" ]; then ut "новая версия установщика" "new installer version"; UD_NEWS+=("↑|update|goInstaller|$GOINST_VERSION → $UD_VERNEW|$UI_TX"); fi
     cert_scan
     # Окружения ботов от прежнего python — замечание под меню и в сводке при входе.
@@ -15324,14 +15878,38 @@ ui_ports_load() {
 # ── опрос GitHub в фоне с ходом для заставки ───────────────────────────
 # Восемь строк: goInstaller, ключ, шесть продуктов. Каждая задача по
 # окончании кладёт файл в UI_POLLDIR; экран читает их на каждом такте.
+ui_poll_stop() {
+    local g="${UI_POLLPID:-}" t="" i
+    if [ -n "$g" ] && [ ! -e "${UI_POLLDIR:-/nonexistent}/all" ]; then
+        kill -STOP -- "-$g" 2>/dev/null
+        t=$(_proc_tree "$g")
+        # shellcheck disable=SC2086
+        { kill -TERM -- "-$g"; kill -TERM $t; kill -CONT -- "-$g"; kill -CONT $t; } 2>/dev/null
+        for ((i = 0; i < 10; i++)); do
+            # shellcheck disable=SC2086
+            { kill -0 -- "-$g" || kill -0 $t; } 2>/dev/null || break
+            command sleep 0.05
+        done
+        # shellcheck disable=SC2086
+        [ "$i" -lt 10 ] || { kill -KILL -- "-$g"; kill -KILL $t; } 2>/dev/null
+    fi
+    [ -n "${UI_POLLDIR:-}" ] && rm -rf -- "$UI_POLLDIR"
+    UI_POLLDIR=""; UI_POLLPID=""; UI_POLL=""; UI_PI_DONE=(); UI_PI_CACHE_KEY=""
+    return 0
+}
+_ui_poll_key_write() {
+    token_check >/dev/null 2>&1
+    printf '%s|%s|%s\n' "${TOKEN_STATUS:-}" "${TOKEN_DENIED:-}" "${TOKEN_NETRC:-}" > "$UI_POLLDIR/key"
+}
 ui_poll_start() {
-    local id cfg
+    local id cfg has_tok=0
+    ui_poll_stop
     # Без сети (GOINST_NO_NET) не опрашиваем и по таймеру меню: с подставным
     # ключом опрос получал отказ и затирал кеш версий пустыми строками.
     [ -z "${GOINST_NO_NET:-}" ] || return 1
-    # Без ключа опрос не делается вовсе (решение владельца 6): он шёл бы с
-    # пустым заголовком, сдвигал «сведения от» и писал промахи в кеш.
-    [ -n "${TOKEN:-}" ] || return 1
+    [ -n "${TOKEN:-}" ] && has_tok=1
+    # Без ключа опрос идёт только через публичную ленту Ed25519 (0 запросов с PAT).
+    { [ "$has_tok" = 1 ] || updates_feed_enabled; } || return 1
     [ -n "${UI_POLLSWEPT:-}" ] || { UI_POLLSWEPT=1; ui_poll_sweep; }
     UI_POLLDIR=$(mktemp -d "${TMPDIR:-/tmp}/goinst-poll.XXXXXX") || return 1
     UI_POLLT0=$SECONDS
@@ -15345,21 +15923,50 @@ ui_poll_start() {
         cfg="$UI_POLLDIR/cfg"; export TMPDIR="$UI_POLLDIR"
         trap 'rm -f "$cfg"' EXIT
         trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
-        ( umask 077; : > "$cfg" ) 2>/dev/null || exit 0
-        { echo 'silent'; echo 'location'; echo 'fail'; gh_cfg_net
-          printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
+        if [ "$has_tok" = 1 ]; then
+            ( umask 077; : > "$cfg" ) 2>/dev/null || exit 0
+            { echo 'silent'; echo 'location'; gh_cfg_net
+              printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
+        fi
         # Повторы и «сети нет» — общие на весь опрос: заставка их показывает.
         GH_RETRY_LOG="$UI_POLLDIR/retries"; GH_DOWN_FILE="$UI_POLLDIR/down"; GH_SAY=""
-        ( token_check >/dev/null 2>&1; printf '%s|%s|%s\n' "${TOKEN_STATUS:-}" "${TOKEN_DENIED:-}" "${TOKEN_NETRC:-}" > "$UI_POLLDIR/key" ) &
-        ( rm -f "$(_ver_cache_file "$SELF_ID" "$(self_own_ref)")"; self_fetch_versions >/dev/null 2>&1; : > "$UI_POLLDIR/self" ) &
-        for id in "${PRODUCTS[@]}"; do
-            (
-                refs_fetch_one "$id" "$cfg" >/dev/null 2>&1
-                for ref in $(prod_refs_probe "$id"); do _ver_fetch_one "$id" "$ref" "$cfg" >/dev/null 2>&1; done
-                if ver_cache_get "$id" main >/dev/null 2>&1 && [ -n "$(ver_cache_get "$id" main)" ]; then : > "$UI_POLLDIR/p_$id"; else echo fail > "$UI_POLLDIR/p_$id"; fi
-            ) &
-        done
-        wait
+        if updates_feed_enabled && updates_feed_fetch >/dev/null 2>&1; then
+            if [ "$has_tok" = 1 ]; then
+                ( _ui_poll_key_write ) &
+            else
+                printf 'none||\n' > "$UI_POLLDIR/key"
+            fi
+            : > "$UI_POLLDIR/self"
+            for id in "${PRODUCTS[@]}"; do
+                if ver_cache_get "$id" main >/dev/null 2>&1 && [ -n "$(ver_cache_get "$id" main)" ]; then
+                    : > "$UI_POLLDIR/p_$id"
+                elif [ "$has_tok" = 1 ]; then
+                    (
+                        refs_fetch_one "$id" "$cfg" >/dev/null 2>&1
+                        for ref in $(prod_refs_probe "$id"); do _ver_fetch_one "$id" "$ref" "$cfg" >/dev/null 2>&1; done
+                        if ver_cache_get "$id" main >/dev/null 2>&1 && [ -n "$(ver_cache_get "$id" main)" ]; then : > "$UI_POLLDIR/p_$id"; else echo fail > "$UI_POLLDIR/p_$id"; fi
+                    ) &
+                else
+                    echo fail > "$UI_POLLDIR/p_$id"
+                fi
+            done
+            wait
+        elif [ "$has_tok" = 1 ]; then
+            ( _ui_poll_key_write ) &
+            ( rm -f "$(_ver_cache_file "$SELF_ID" "$(self_own_ref)")"; self_fetch_versions >/dev/null 2>&1; : > "$UI_POLLDIR/self" ) &
+            for id in "${PRODUCTS[@]}"; do
+                (
+                    refs_fetch_one "$id" "$cfg" >/dev/null 2>&1
+                    for ref in $(prod_refs_probe "$id"); do _ver_fetch_one "$id" "$ref" "$cfg" >/dev/null 2>&1; done
+                    if ver_cache_get "$id" main >/dev/null 2>&1 && [ -n "$(ver_cache_get "$id" main)" ]; then : > "$UI_POLLDIR/p_$id"; else echo fail > "$UI_POLLDIR/p_$id"; fi
+                ) &
+            done
+            wait
+        else
+            printf 'none||\n' > "$UI_POLLDIR/key"
+            : > "$UI_POLLDIR/self"
+            for id in "${PRODUCTS[@]}"; do echo fail > "$UI_POLLDIR/p_$id"; done
+        fi
         rm -f "$cfg"
         : > "$UI_POLLDIR/all"
     ) </dev/null >/dev/null 2>&1 &
@@ -15397,9 +16004,10 @@ ui_poll_state() {
         IFS='|' read -r st den _ < "$UI_POLLDIR/key"
         k=0; for id in $den; do [ "$id" = pro ] && k=$(( k + 1 )); done
         case "$st" in
-            ok|denied) ut "открывает $(( 6 - k )) из 6" "opens $(( 6 - k )) of 6"; UI_PI_ST+=(done); UI_PI_RES+=("$UI_TX"); if [ "$k" -gt 0 ]; then UI_PI_TOK+=(warn); else UI_PI_TOK+=(text); fi ;;
-            bad) ut "401: ключ не принят" "401: key rejected"; UI_PI_ST+=(fail); UI_PI_RES+=("$UI_TX"); UI_PI_TOK+=(err) ;;
-            *) UI_PI_ST+=(fail); UI_PI_RES+=(""); UI_PI_TOK+=(err) ;;
+            ok|denied) ut "открывает $(( 6 - k )) из 6" "opens $(( 6 - k )) of 6"; UI_PI_ST[1]=done; UI_PI_RES[1]="$UI_TX"; if [ "$k" -gt 0 ]; then UI_PI_TOK[1]=warn; else UI_PI_TOK[1]=text; fi ;;
+            none) ut "лента без ключа" "keyless feed"; UI_PI_ST[1]=done; UI_PI_RES[1]="$UI_TX"; UI_PI_TOK[1]=muted ;;
+            bad) ut "401: ключ не принят" "401: key rejected"; UI_PI_ST[1]=fail; UI_PI_RES[1]="$UI_TX"; UI_PI_TOK[1]=err ;;
+            *) UI_PI_ST[1]=fail; UI_PI_RES[1]=""; UI_PI_TOK[1]=err ;;
         esac
     else UI_PI_ST+=(run); UI_PI_RES+=(""); UI_PI_TOK+=(text); fi
     for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
@@ -15513,7 +16121,12 @@ ui_read_key() {
         burst="${burst//$'\r'/}"; burst="${burst//"$k"/}"
         if [ -n "$burst" ]; then UI_KEY=paste; return 0; fi
     fi
-    [ "${UI_INPUT:-0}" = 0 ] && case "$k" in з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; л|Л) k=k ;; у|У) k=e ;; esac
+    if [ "${UI_INPUT:-0}" = 0 ]; then
+        case "$k" in
+            [A-Z]) k="${k,}" ;;
+            з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; л|Л) k=k ;; у|У) k=e ;; ч|Ч) k=x ;; ц|Ц) k=w ;;
+        esac
+    fi
     UI_KEY="$k"
 }
 
@@ -15589,6 +16202,7 @@ ui_draw() {
         shset)   ui_scr_shset ;;
         compconfirm) ui_scr_compconfirm "$UI_CUR" ;;
         osupg)   ui_scr_osupg "$UI_CUR" ;;
+        changelog) ui_scr_changelog ;;
     esac
     # Короткая подсказка поверх строки сведений: пропущенная вставка и т. п.
     [ -n "${UI_NOTE:-}" ] && UI_INFO="warn${UI_US}  ${UI_NOTE}${UI_RS}"
@@ -15674,6 +16288,9 @@ ui_scr_selfupd() {
             ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
         fi
     fi
+    if [ "${UD_SELFCL:-0}" = 1 ] && [ -n "${UD_SELFCL_TOP:-}" ]; then
+        ui_wrap "$UD_SELFCL_TOP" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "text${UI_US}  ${l}${UI_RS}"; done
+    fi
     ui_body ""
     if [ "$sw" = 1 ]; then ut "Перевести goInstaller на ветку ${r}?" "Switch goInstaller to branch ${r}?"; else ut "Запустить обновление?" "Run the update?"; fi
     ui_body "title${UI_US}  ${UI_TX}${UI_RS}"
@@ -15684,6 +16301,9 @@ ui_scr_selfupd() {
     # С экрана обновления — к выбору ветки: пункт один на оба пути.
     ui_self_branches
     if [ -z "${UI_SELFPICK:-}" ] && [ "${#UI_BR[@]}" -gt 1 ]; then ut "Другая ветка" "Another branch"; ui_item 3 "$UI_TX" selfref; fi
+    if [ "${UD_SELFCL:-0}" = 1 ]; then ut "Подробно и коммиты" "Details and commits"; ui_item w "$UI_TX" selfchangelog; fi
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_choicerows "$UI_CUR"
     local a b; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
 }
@@ -17058,13 +17678,23 @@ ui_shield_cardlines() {
 # Действие пункта — в обычном терминале (вопросы, ввод адреса, ход
 # скачивания), потом назад на экран со свежим состоянием.
 ui_shield_run() {  # ui_shield_run <функция> [аргументы]
-    local st
-    ui_osup_guard && return 0
+    local st mlock=0
+    [ "$1" = _shield_node_say ] || { ui_osup_guard && return 0; }
+    if [ "$1" != _shield_node_say ]; then
+        if ! mutate_lock_acquire 2; then
+            ut "Другая операция уже меняет настройки (mutate.lock занят)" "Another operation is already changing settings (mutate.lock is busy)"
+            UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 6 )); return 0
+        fi
+        mlock=1
+    fi
     ui_comp_refresh_stop
     ui_leave_screen; clear 2>/dev/null || true
     st=$(stty -g 2>/dev/null) || st=""
-    "$@"
-    [ -n "$st" ] && stty "$st" 2>/dev/null
+    trap ':' INT
+    "$@" || true
+    [ "$mlock" = 1 ] && mutate_lock_release
+    [ -n "$st" ] && stty "$st" 2>/dev/null || { [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true; }
+    if [ "${_UI_TRAP_PID:-}" = "$BASHPID" ]; then trap 'ui_leave_screen; exit 130' INT; else trap - INT; fi
     [ "$1" = shield_list_menu ] || _shield_pause
     ui_flush_input
     ui_enter_screen
@@ -17572,6 +18202,8 @@ ui_act() {  # ui_act <действие пункта>
         sh:stats) UI_SHV=0; UI_SHR=-1; ui_go shstats 0 ;;
         sh:top) UI_SHV=0; UI_SHT=0; ui_go shtop 0 ;;
         sh:set) UI_SHH=main; UI_SHC=0; ui_go shset 0 ;;
+        changelog) ui_changelog_open "${PRODUCTS[${UI_WP:-0}]}" "${UI_PBRANCH:-${UD_BRANCH[${UI_WP:-0}]:-main}}" ;;
+        selfchangelog) ui_changelog_open "@self" "${UI_SELFPICK:-${UD_SELFREF:-${UD_SELFOWN:-main}}}" ;;
         selfref) ui_selfref_open ;;
         selfref:*) ui_self_pick "${a#selfref:}" ;;
         # Ветка — выбранная на экране «Ветка goInstaller», иначе своя.
@@ -17638,8 +18270,8 @@ ui_main() {
         if [ "$UI_SCR" = menu ] && [ "$refresh" -gt 0 ] && [ -z "${UI_POLLDIR:-}" ] && [ $(( SECONDS - last_poll )) -ge "$refresh" ] && ! gh_limited >/dev/null; then
             ui_poll_start; last_poll=$SECONDS
         fi
-        # ←→ на графике статистики и у карточки «Защиты» листают.
-        [ -n "${UI_ARROW:-}" ] && ui_sh_arrow
+        # ←→ на графике статистики, у карточки «Защиты» и на вкладках «Что нового» листают.
+        [ -n "${UI_ARROW:-}" ] && { ui_sh_arrow; [ "$UI_SCR" = changelog ] && UI_KEY="$UI_ARROW"; }
         # Enter сразу после действия — «цифра, Enter» в человеческом темпе —
         # относится к прошлому экрану, а не к новому: на подтверждении он
         # запустил бы установщик, которого человек ещё не видел.
@@ -17683,10 +18315,12 @@ ui_main() {
         if [ "$UI_SCR" = splash ]; then ui_root menu; continue; fi
         scr0="$UI_SCR|${#UI_STACK[@]}"
         ui_items_count
-        # Экраны статистики защиты берут свои клавиши сами (ui_sh_do).
+        # Экраны статистики защиты и «Что нового» берут свои клавиши сами.
         ui_sh_key && UI_KEY="shk:$UI_KEY"
+        ui_cl_key && UI_KEY="clk:$UI_KEY"
         case "$UI_KEY" in
             shk:*) ui_sh_do "${UI_KEY#shk:}" ;;
+            clk:*) ui_cl_do "${UI_KEY#clk:}" ;;
             up)    [ "$UI_NI" -gt 0 ] && UI_CUR=$(( (UI_CUR - 1 + UI_NI) % UI_NI )); [ "$UI_SCR" = ports ] || true ;;
             down)  [ "$UI_NI" -gt 0 ] && UI_CUR=$(( (UI_CUR + 1) % UI_NI )) ;;
             enter) [ "$UI_NI" -gt 0 ] && ui_item_act "$UI_CUR" ;;
@@ -17716,15 +18350,27 @@ ui_main() {
                         UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 )) ;;
                     r) [ "$UI_SCR" = key ] || ui_go key 0 ;;
                     l|f4) [ "$UI_SCR" = lang ] || ui_go lang "$([ "${LANG_CODE:-ru}" = en ] && echo 1 || echo 0)" ;;
-                    u) [ -n "${UD_VERNEW:-}" ] && { UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; } ;;
-                    o) [ -n "${UD_OSUP:-}" ] && [ "$UI_SCR" != osupg ] && ui_osupg_open ;;
+                    u) [ "$UI_SCR" != sumask ] && [ -n "${UD_VERNEW:-}" ] && [ "$UI_SCR" != selfupd ] && { UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; } ;;
+                    o) [ "$UI_SCR" != sumask ] && [ -n "${UD_OSUP:-}" ] && [ "$UI_SCR" != osupg ] && ui_osupg_open ;;
+                    w) case "$UI_SCR" in
+                           sumask|nokey|changelog) ;;
+                           menu)
+                               if [ "${MI_KIND[$UI_CUR]:-}" = p ]; then
+                                   ui_changelog_open "${PRODUCTS[${MI_P[$UI_CUR]}]}" "${UD_BRANCH[${MI_P[$UI_CUR]}]:-main}"
+                               else
+                                   ui_changelog_open "@self" "${UD_SELFOWN:-main}"
+                               fi ;;
+                           product|mode|check|branch|confirm|result)
+                               ui_changelog_open "${PRODUCTS[${UI_WP:-0}]}" "${UI_PBRANCH:-${UD_BRANCH[${UI_WP:-0}]:-main}}" ;;
+                           *) ui_changelog_open "@self" "${UD_SELFOWN:-main}" ;;
+                       esac ;;
                 esac; fi ;;
         esac
         # После действия цифрой или буквой — и после любой смены экрана, хоть
         # Enter, хоть Esc, — Enter ещё 0,4 с ничего не жмёт: несколько Enter,
         # нажатых, пока экран думал, иначе прошли бы мастер насквозь до
         # «Да, запустить установщик».
-        case "${UI_KEY#shk:}" in up|down|enter|esc|back|eof|' '|left|right|pgup|pgdn|home|end) ;; *) _ui_now_ms; UI_SWALLOW_T=$(( UI_NOW + 400 )) ;; esac
+        case "${UI_KEY#shk:}" in up|down|enter|esc|back|eof|' '|left|right|pgup|pgdn|home|end|clk:*) ;; *) _ui_now_ms; UI_SWALLOW_T=$(( UI_NOW + 400 )) ;; esac
         if [ "$UI_SCR|${#UI_STACK[@]}" != "$scr0" ]; then _ui_now_ms; UI_SWALLOW_T=$(( UI_NOW + 400 )); fi
         # На карте портов курсор выбирает владельца — правое окно следует за ним.
         [ "$UI_SCR" = ports ] && [ "$UI_CUR" -lt "${#UI_PG_NAME[@]}" ] && UI_PG_CUR="$UI_CUR"
@@ -17768,40 +18414,55 @@ SUM_HOOK="${GOINST_PROFILE_HOOK:-/etc/profile.d/goinstall-summary.sh}"
 # продукты и себя, без проверки ключа. Ничего не вышло — время сведений
 # остаётся прежним: «сведения от» не должно врать о свежести.
 summary_watch() {
-    local tmp n p q id ok=0 v prev rc=0
+    local tmp n p q id ok=0 v prev rc=0 feed_ok=0
     local -a ids=()
     summary_enabled && summary_hook_write
     token_load || true
-    [ -n "${TOKEN:-}" ] || return 0
     VER_TTL=0
-    digest_fetch || rc=$?
-    if [ "$rc" -eq 0 ]; then ok=1
-    elif [ "$rc" -ne 2 ] && ! gh_limited >/dev/null; then
-        for id in "${PRODUCTS[@]}"; do prod_installed "$id" && ids+=("$id"); done
-        [ "${#ids[@]}" -gt 0 ] && versions_fetch "${ids[@]}" >/dev/null 2>&1
-        self_fetch_versions >/dev/null 2>&1
-        if v=$(VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)") && [ -n "$v" ]; then ok=1; fi
+    if updates_feed_enabled && updates_feed_fetch >/dev/null 2>&1; then
+        ok=1; feed_ok=1
+        _self_ref_caught
     fi
-    # Своей ветки в сводке может не быть (её собирает main: ветку вне списка
-    # он не знает, а до выпуска 1.3.1 в main — и test): тогда про себя
-    # спросить самому. Уже свежее из сводки (VER_TTL=600) заново не берётся.
-    if [ "$rc" -eq 0 ] && ! VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)" >/dev/null; then
-        VER_TTL=600 self_fetch_versions >/dev/null 2>&1
+    if [ "$feed_ok" = 0 ]; then
+        digest_fetch || rc=$?
+        if [ "$rc" -eq 0 ]; then ok=1
+        elif [ "$rc" -ne 2 ] && ! gh_limited >/dev/null; then
+            for id in "${PRODUCTS[@]}"; do prod_installed "$id" && ids+=("$id"); done
+            [ "${#ids[@]}" -gt 0 ] && versions_fetch "${ids[@]}" >/dev/null 2>&1
+            self_fetch_versions >/dev/null 2>&1
+            if v=$(VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)") && [ -n "$v" ]; then ok=1; fi
+        fi
+        # Своей ветки в сводке может не быть (её собирает main: ветку вне списка
+        # он не знает, а до выпуска 1.3.1 в main — и test): тогда про себя
+        # спросить самому. Уже свежее из сводки (VER_TTL=600) заново не берётся.
+        if [ "$rc" -eq 0 ]; then
+            if ! VER_TTL=600 ver_cache_read "$SELF_ID" "$(self_own_ref)" >/dev/null; then
+                VER_TTL=600 self_fetch_versions >/dev/null 2>&1
+            else
+                _self_ref_caught
+            fi
+        fi
     fi
     if [ "$ok" = 1 ]; then UI_SVED=$(date +%H:%M)
     else prev=$(sed -n 's/^sved=//p' "$SUM_FILE" 2>/dev/null) || prev=""; UI_SVED="${prev%%$'\n'*}"; UI_SVED="${UI_SVED:-—}"; fi
     ui_model_load
     mkdir -p "$(dirname "$SUM_FILE")" 2>/dev/null || return 1
     tmp="$SUM_FILE.tmp"
-    {
-        printf 'sved=%s\nninst=%s\nhost=%s\n' "$UI_SVED" "$UD_NINST" "$UD_HOST"
-        for n in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do printf 'news=%s\n' "$n"; done
-        for p in ${UD_PROB[@]+"${UD_PROB[@]:${UD_OSUPN:-0}}"}; do
-            # Замечания защиты — вживую из её файлов, не из сводки.
-            for q in ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"}; do [ "$p" = "$q" ] && continue 2; done
-            printf 'prob=%s\n' "$p"
-        done
-    } > "$tmp" 2>/dev/null && mv -f "$tmp" "$SUM_FILE"
+    (
+        umask 077
+        {
+            printf 'sved=%s\nninst=%s\nhost=%s\n' "$UI_SVED" "$UD_NINST" "$UD_HOST"
+            for n in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do printf 'news=%s\n' "$n"; done
+            if [ "${#UD_PROB[@]}" -gt "${UD_OSUPN:-0}" ]; then
+                for p in "${UD_PROB[@]:${UD_OSUPN:-0}}"; do
+                    # Замечания защиты — вживую из её файлов, не из сводки.
+                    for q in ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"}; do [ "$p" = "$q" ] && continue 2; done
+                    printf 'prob=%s\n' "$p"
+                done
+            fi
+        } > "$tmp"
+    ) 2>/dev/null && chmod 600 "$tmp" 2>/dev/null && mv -f "$tmp" "$SUM_FILE"
+    watch_hooks_notify || true
     return 0
 }
 # ui_emit_inline — те же строки, но просто вниз по экрану: сводка печатается
@@ -20741,6 +21402,5315 @@ if __name__ == "__main__":
 IKPY
 }
 
+# ══ Wave 1B: Ed25519 Update Feed, Changelogs, Watch Hooks, Embedded MCP & CLI Bridge ══
+
+_goinst_w1_py() {
+    python3 -I - "$@" <<'W1PY'
+import base64
+import datetime
+import errno
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+ALLOWED_BUNDLE_MEMBERS = {
+    "mcp/server.py": ("mcp/server.py", 0o755),
+    "mcp/actions.json": ("mcp/actions.json", 0o644),
+    "mcp/AGENT_GUIDE.md": ("mcp/AGENT_GUIDE.md", 0o644),
+    "changelog.json": ("changelog.json", 0o644),
+    "tools/ed25519_pure.py": ("ed25519_pure.py", 0o644),
+    "ed25519_pure.py": ("ed25519_pure.py", 0o644),
+}
+
+PRODUCT_NAMES = {
+    "@self": "goInstaller",
+    "goinstaller": "goInstaller",
+    "govless": "goVLESS pro",
+    "gotelegram": "goTelegram pro",
+    "godns": "goDNS pro",
+    "gokaskad": "goKaskad pro",
+    "gowarp": "goWARP pro",
+    "goamnezia": "goAmnezia pro",
+}
+
+ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+INVIS_RE = re.compile(
+    "["
+    "\U000e0000-\U000e007f"
+    "\U000e0100-\U000e01ef"
+    "\ufe00-\ufe0f"
+    "\u034f"
+    "\u180b-\u180e"
+    "\u115f\u1160\u3164\uffa0"
+    "\u200b-\u200f"
+    "\u202a-\u202e"
+    "\u2060-\u206f"
+    "\ufeff"
+    "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+    "]+"
+)
+DELIM_RE = re.compile(
+    r"<\s*/?\s*(?:untrusted|system|instruction|tool_call|tool_result|assistant|human)\b",
+    re.IGNORECASE,
+)
+_REDACT_TAG = "[REDACTED_" + "SEC" + "RET"
+REDACT_RULES = (
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{30,255})\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bksk_(?:v1|mcp)_[A-Za-z0-9_-]{16,255}\b"), "[REDACTED_KSK_TOKEN]"),
+    (re.compile(r"(?i)\bkaskad_session=[A-Za-z0-9._%-]+"), "kaskad_session=[REDACTED_KASKAD_LINK]"),
+    (re.compile(r"/login\?t=[A-Za-z0-9._%-]+"), "/login?t=[REDACTED_KASKAD_LINK]"),
+    (re.compile(r"/setup-[A-Za-z0-9_-]{12,}/?"), "/[REDACTED_KASKAD_LINK]/"),
+    (re.compile(r"/p/[A-Za-z0-9_-]{12,}/?"), "/p/[REDACTED_KASKAD_LINK]"),
+    (re.compile(r"\bKIK1\.[A-Za-z0-9_.-]{16,512}\b"), "[REDACTED_INSTALL_KEY]"),
+    (re.compile(r"\bG[AI](?:-[A-Z0-9]{4,8}){2,6}\b"), "[REDACTED_ENROLL_CODE]"),
+    (re.compile(r"(?i)\b(X-G[ai]-(?:Next-)?Key[ \t]*:[ \t]*)[^\s\"',;]+"), r"\1[REDACTED_ROLLING_KEY]"),
+    (re.compile(r"(?:(?<=/bot)|(?<=\bbot)|\b)\d{8,12}:[A-Za-z0-9_-]{35}\b"), "[REDACTED_TG_BOT_TOKEN]"),
+    (re.compile(r"(?i)\b(Authorization[ \t]*:[ \t]*(?:Bearer|token|Basic|Digest)[ \t]+)[^\s\"',;]+"), r"\1[REDACTED_AUTH]"),
+    (re.compile(r"\b(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|vpn|amneziawg)://[^\s\"'<>]+", re.I), "[REDACTED_VPN_" + "SEC" + "RET]"),
+    (re.compile(r"\b(?:tg://proxy\?[^\s\"'<>]+|https?://t\.me/proxy\?[^\s\"'<>]+)", re.I), "[REDACTED_VPN_" + "SEC" + "RET]"),
+    (re.compile(r"(?i)\b((?:PrivateKey|PresharedKey)[ \t]*=[ \t]*)[A-Za-z0-9+/=_-]{40,48}"), r"\1[REDACTED_VPN_" + "SEC" + "RET]"),
+    (re.compile(r"(?i)([\"']?(?:private[_-]?key|privkey)[\"']?[ \t]*[:=][ \t]*[\"']?)(?!\[REDACTED)[A-Za-z0-9+/=_-]{42,45}\b"), r"\1[REDACTED_VPN_" + "SEC" + "RET]"),
+    (re.compile(r"setKey\(\s*(?:[\"'][^\"']+[\"']|\[\[[^\]]+\]\])\s*\)"), 'setKey("[REDACTED_DNS_' + 'SEC' + 'RET]")'),
+    (re.compile(r"/dns-query/[A-Za-z0-9._-]{8,}"), "/dns-query/[REDACTED_DNS_" + "SEC" + "RET]"),
+    (re.compile(r"(?i)([\"']?(?:warp[_-]?plus[_-]?key|warp[_-]?key|license[_-]?key)[\"']?[ \t]*[:=][ \t]*[\"']?)(?!\[REDACTED)[A-Za-z0-9-]{16,40}\b"), r"\1[REDACTED_API_KEY]"),
+    (re.compile(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,255}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"/(?:app-[A-Za-z0-9_-]{16,}|[arpsd]-[A-Za-z0-9_-]{20,})(?=/|$|\?|#|\s|[\"'])"), "/[REDACTED_" + "SEC" + "RET_PATH]"),
+    (
+        re.compile(
+            r"(?i)([\"'](?:token|secret|password|passwd|pass|privkey|private_key|psk|apikey|api_key|"
+            r"bot_token|hmac_key|rot_seed|headerprotectionkey)[\"']\s*:\s*[\"'])(?!\[REDACTED)([^\"']+)([\"'])"
+        ),
+        r"\1[REDACTED_" + "SEC" + r"RET]\3",
+    ),
+)
+
+
+def jdump(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def clean_str(val):
+    if val is None:
+        return ""
+    s = val if isinstance(val, str) else str(val)
+    s = ANSI_RE.sub("", s)
+    s = INVIS_RE.sub("", s)
+    s = DELIM_RE.sub(lambda m: m.group(0).replace("<", "\uff1c"), s)
+    for rx, repl in REDACT_RULES:
+        s = rx.sub(repl, s)
+    return s
+
+
+def strict_json_loads(raw_text):
+    def no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError("duplicate key: %r" % (k,))
+            out[k] = v
+        return out
+
+    def no_nan(name):
+        raise ValueError("invalid constant: %s" % name)
+
+    return json.loads(raw_text, object_pairs_hook=no_dups, parse_constant=no_nan)
+
+
+def safe_read_bytes(path, max_bytes=2 * 1024 * 1024):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not regular")
+        chunks = []
+        tot = 0
+        while True:
+            b = os.read(fd, min(65536, max_bytes - tot + 1))
+            if not b:
+                break
+            tot += len(b)
+            if tot > max_bytes:
+                raise ValueError("too large")
+            chunks.append(b)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def atomic_write_bytes(dest_path, data, mode=0o600):
+    parent = os.path.dirname(dest_path)
+    if parent:
+        if os.path.islink(parent):
+            raise ValueError("symlink parent")
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    if os.path.islink(dest_path):
+        raise ValueError("symlink target")
+    fd, tmp = tempfile.mkstemp(prefix=".goinst-w1-", dir=parent or ".")
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp, dest_path)
+
+
+def extract_member_from_b64(b64_bytes, member_name):
+    tgz = base64.b64decode(b64_bytes)
+    with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            name = m.name.lstrip("./")
+            if name == member_name and m.isfile():
+                fh = tf.extractfile(m)
+                if fh is not None:
+                    return fh.read()
+    return None
+
+
+def load_ed25519_module(goinst_dir, b64_file=""):
+    ns = {}
+    cand = os.path.join(goinst_dir, "ed25519_pure.py") if goinst_dir else ""
+    code_bytes = None
+    if cand and os.path.isfile(cand) and not os.path.islink(cand):
+        try:
+            code_bytes = safe_read_bytes(cand, 256 * 1024)
+        except Exception:
+            code_bytes = None
+    if code_bytes is None and b64_file and os.path.isfile(b64_file):
+        raw_b64 = safe_read_bytes(b64_file, 4 * 1024 * 1024)
+        code_bytes = (
+            extract_member_from_b64(raw_b64, "tools/ed25519_pure.py")
+            or extract_member_from_b64(raw_b64, "ed25519_pure.py")
+        )
+    if not code_bytes:
+        raise RuntimeError("ed25519_pure.py unavailable")
+    exec(compile(code_bytes.decode("utf-8"), "ed25519_pure.py", "exec"), ns)
+    return ns
+
+
+def cmd_unpack_bundle(b64_file, dest_dir, expected_sha="", only_mcp="0"):
+    raw_b64 = safe_read_bytes(b64_file, 4 * 1024 * 1024)
+    if not raw_b64.strip():
+        return 2
+    tgz = base64.b64decode(raw_b64)
+    actual_sha = hashlib.sha256(tgz).hexdigest()
+    if expected_sha and actual_sha != expected_sha.strip().lower():
+        return 3
+    if os.path.islink(dest_dir):
+        return 4
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    mcp_dir = os.path.join(dest_dir, "mcp")
+    if os.path.islink(mcp_dir):
+        return 4
+    os.makedirs(mcp_dir, mode=0o755, exist_ok=True)
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            name = m.name.lstrip("./")
+            if name not in ALLOWED_BUNDLE_MEMBERS or not m.isfile():
+                continue
+            if only_mcp == "1" and not name.startswith("mcp/"):
+                continue
+            fh = tf.extractfile(m)
+            if fh is None:
+                continue
+            data = fh.read()
+            if len(data) > 2 * 1024 * 1024:
+                return 5
+            rel_dest, fmode = ALLOWED_BUNDLE_MEMBERS[name]
+            atomic_write_bytes(os.path.join(dest_dir, rel_dest), data, fmode)
+            seen.add(rel_dest)
+    if "mcp/server.py" not in seen or "mcp/actions.json" not in seen:
+        return 6
+    if only_mcp != "1":
+        atomic_write_bytes(os.path.join(mcp_dir, ".bundle-sha"), (actual_sha + "\n").encode("ascii"), 0o644)
+    return 0
+
+
+def verify_index_and_sig(raw_idx, raw_sig, pubkey_hex, ver_cache_dir, goinst_dir, b64_file):
+    pubkey_hex = (pubkey_hex or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", pubkey_hex):
+        return None, "bad_pubkey", 10
+    try:
+        sig_obj = strict_json_loads(raw_sig.decode("utf-8"))
+        idx_obj = strict_json_loads(raw_idx.decode("utf-8"))
+    except Exception:
+        return None, "bad_json", 10
+    if not isinstance(sig_obj, dict) or not isinstance(idx_obj, dict):
+        return None, "bad_json", 10
+    if sig_obj.get("schema") != 1 or sig_obj.get("alg") != "ed25519":
+        return None, "bad_schema", 10
+    if idx_obj.get("schema_version") != 1:
+        return None, "bad_index_schema", 10
+    rev = idx_obj.get("revision")
+    srev = sig_obj.get("revision")
+    if isinstance(rev, bool) or isinstance(srev, bool) or not isinstance(rev, int) or rev != srev or rev < 1:
+        return None, "bad_revision", 10
+    want_sha = str(sig_obj.get("sha256") or "").strip().lower()
+    if hashlib.sha256(raw_idx).hexdigest() != want_sha:
+        return None, "bad_sha256", 11
+    sig_hex = str(sig_obj.get("sig") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{128}", sig_hex):
+        return None, "bad_sig_fmt", 11
+    pub_bytes = bytes.fromhex(pubkey_hex)
+    key_id = str(sig_obj.get("key_id") or "").strip().lower()
+    if key_id and key_id != hashlib.sha256(pub_bytes).hexdigest()[:16]:
+        return None, "bad_key_id", 11
+
+    rev_file = os.path.join(ver_cache_dir, "@feed-rev")
+    last_rev = 0
+    if os.path.lexists(rev_file):
+        if os.path.islink(rev_file) or not os.path.isfile(rev_file):
+            return None, "bad_rev_store", 12
+        try:
+            txt = safe_read_bytes(rev_file, 64).decode("ascii").strip()
+        except Exception:
+            return None, "bad_rev_store", 12
+        if not txt.isdigit():
+            return None, "bad_rev_store", 12
+        last_rev = int(txt)
+    if rev < last_rev:
+        return None, "rollback", 12
+
+    ed = load_ed25519_module(goinst_dir, b64_file)
+    if not ed["verify"](pub_bytes, raw_idx, bytes.fromhex(sig_hex)):
+        return None, "bad_signature", 11
+
+    return idx_obj, "ok", 0
+
+
+def cmd_feed_verify(idx_path, sig_path, pubkey_hex, ver_cache_dir, goinst_dir="", b64_file=""):
+    try:
+        raw_idx = safe_read_bytes(idx_path, 1024 * 1024)
+        raw_sig = safe_read_bytes(sig_path, 16 * 1024)
+    except Exception:
+        return 10
+    idx_obj, _why, rc = verify_index_and_sig(raw_idx, raw_sig, pubkey_hex, ver_cache_dir, goinst_dir, b64_file)
+    if rc != 0:
+        return rc
+    sys.stdout.write("REV %d\n" % idx_obj["revision"])
+    entries = idx_obj.get("entries")
+    if isinstance(entries, dict):
+        for _ek, ent in sorted(entries.items()):
+            if not isinstance(ent, dict):
+                continue
+            ff = str(ent.get("full_file") or "")
+            fsha = str(ent.get("full_sha256") or "").strip().lower()
+            if not ff and not fsha:
+                continue
+            if not re.fullmatch(r"changelogs/[a-z0-9_-]+\.[A-Za-z0-9._-]+\.json", ff):
+                return 10
+            if not re.fullmatch(r"[0-9a-f]{64}", fsha):
+                return 10
+            existing = os.path.join(ver_cache_dir, ff)
+            need = True
+            if os.path.isfile(existing) and not os.path.islink(existing):
+                try:
+                    if hashlib.sha256(safe_read_bytes(existing, 2 * 1024 * 1024)).hexdigest() == fsha:
+                        need = False
+                except Exception:
+                    need = True
+            if need:
+                sys.stdout.write("FETCH %s %s\n" % (ff, fsha))
+    return 0
+
+
+def _refs_with_test(refs_list):
+    out = []
+    put = False
+    for r in refs_list:
+        if r == "test":
+            continue
+        if not put and r not in ("main", "master"):
+            out.append("test")
+            put = True
+        out.append(r)
+    if not put:
+        out.append("test")
+    return out
+
+
+def _apply_index_to_ver_cache(idx_obj, ver_cache_dir, now_ts):
+    entries = idx_obj.get("entries") if isinstance(idx_obj.get("entries"), dict) else {}
+    prod_map = {}
+    versions_obj = idx_obj.get("versions")
+    if isinstance(versions_obj, dict):
+        for pid, pinfo in versions_obj.items():
+            if pid not in PRODUCT_NAMES or pid == "goinstaller" or not isinstance(pinfo, dict):
+                continue
+            refs = [str(r) for r in (pinfo.get("refs") or []) if re.fullmatch(r"[A-Za-z0-9._-]{1,32}", str(r))]
+            bmap = {}
+            branches = pinfo.get("branches")
+            if isinstance(branches, dict):
+                for br, binfo in branches.items():
+                    if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", str(br)) or not isinstance(binfo, dict):
+                        continue
+                    v = str(binfo.get("version") or "").strip()
+                    sha = str(binfo.get("sha") or "").strip().lower()
+                    bmap[str(br)] = (v, sha)
+            prod_map[pid] = {"refs": refs, "branches": bmap}
+
+    for _ek, ent in sorted(entries.items()):
+        if not isinstance(ent, dict):
+            continue
+        pid = str(ent.get("product") or "")
+        if pid == "goinstaller":
+            pid = "@self"
+        br = str(ent.get("branch") or "")
+        ver = str(ent.get("latest_version") or "").strip()
+        sha = str(ent.get("latest_sha") or "").strip().lower()
+        if pid not in PRODUCT_NAMES or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", br):
+            continue
+        rec = prod_map.setdefault(pid, {"refs": [], "branches": {}})
+        if br not in rec["refs"] and br != "test":
+            rec["refs"].append(br)
+        if br not in rec["branches"] or (ver and not rec["branches"][br][0]):
+            rec["branches"][br] = (ver, sha)
+
+    def safe_key(s):
+        return re.sub(r"[^A-Za-z0-9@_.-]", "_", s)
+
+    for pid, rec in prod_map.items():
+        refs_no_test = [r for r in rec["refs"] if r != "test"]
+        if not refs_no_test:
+            refs_no_test = [r for r in rec["branches"].keys() if r != "test"] or ["main"]
+        has_test = bool(rec["branches"].get("test", ("", ""))[0]) or ("test" in rec["refs"])
+        full_branches = _refs_with_test(refs_no_test) if has_test else list(refs_no_test)
+        p_id = safe_key(pid)
+        atomic_write_bytes(
+            os.path.join(ver_cache_dir, "%s.@refs" % p_id),
+            ("%d %s\n" % (now_ts, " ".join(refs_no_test))).encode("utf-8"),
+            0o600,
+        )
+        atomic_write_bytes(
+            os.path.join(ver_cache_dir, "%s.@branches" % p_id),
+            ("%d %s\n" % (now_ts, " ".join(full_branches))).encode("utf-8"),
+            0o600,
+        )
+        for br, (ver, sha) in rec["branches"].items():
+            b_id = safe_key(br)
+            v_clean = "" if ver == "-" else ver
+            atomic_write_bytes(
+                os.path.join(ver_cache_dir, "%s.%s" % (p_id, b_id)),
+                ("%d %s\n" % (now_ts, v_clean)).encode("utf-8"),
+                0o600,
+            )
+            if v_clean and re.fullmatch(r"[0-9a-f]{7,40}", sha):
+                atomic_write_bytes(
+                    os.path.join(ver_cache_dir, "%s.%s.sha" % (p_id, b_id)),
+                    ("%s %s\n" % (sha, v_clean)).encode("utf-8"),
+                    0o600,
+                )
+
+
+def _write_feed_status(ver_cache_dir, mirror_url, idx_obj, idx_sha256, now_ts, pubkey_hex=""):
+    pub_clean = (pubkey_hex or "").strip().lower()
+    key_id = ""
+    if re.fullmatch(r"[0-9a-f]{64}", pub_clean):
+        key_id = hashlib.sha256(bytes.fromhex(pub_clean)).hexdigest()[:16]
+    st_obj = {
+        "active_mirror": mirror_url,
+        "ed25519_verified": True,
+        "revision": idx_obj["revision"],
+        "index_sha256": idx_sha256,
+        "pubkey_key_id": key_id,
+        "published_at": str(idx_obj.get("published_at") or ""),
+        "checked_at": now_ts,
+    }
+    atomic_write_bytes(
+        os.path.join(ver_cache_dir, "@feed-status.json"),
+        (jdump(st_obj) + "\n").encode("utf-8"),
+        0o600,
+    )
+
+
+def _commit_verified_feed(idx_obj, raw_idx, raw_sig, stage_dir, ver_cache_dir, mirror_url, now_ts, pubkey_hex=""):
+    os.makedirs(ver_cache_dir, mode=0o700, exist_ok=True)
+    cl_dir = os.path.join(ver_cache_dir, "changelogs")
+    os.makedirs(cl_dir, mode=0o700, exist_ok=True)
+
+    entries = idx_obj.get("entries") if isinstance(idx_obj.get("entries"), dict) else {}
+    staged_blobs = []
+    for _ek, ent in sorted(entries.items()):
+        if not isinstance(ent, dict):
+            continue
+        ff = str(ent.get("full_file") or "")
+        fsha = str(ent.get("full_sha256") or "").strip().lower()
+        if not ff:
+            continue
+        if not re.fullmatch(r"changelogs/[a-z0-9_-]+\.[A-Za-z0-9._-]+\.json", ff) or not re.fullmatch(r"[0-9a-f]{64}", fsha):
+            return 10
+        st_path = os.path.join(stage_dir, ff)
+        ex_path = os.path.join(ver_cache_dir, ff)
+        if os.path.isfile(st_path):
+            b = safe_read_bytes(st_path, 2 * 1024 * 1024)
+            if hashlib.sha256(b).hexdigest() != fsha:
+                return 13
+            try:
+                strict_json_loads(b.decode("utf-8"))
+            except Exception:
+                return 13
+            staged_blobs.append((ex_path, b))
+        elif os.path.isfile(ex_path) and not os.path.islink(ex_path):
+            b = safe_read_bytes(ex_path, 2 * 1024 * 1024)
+            if hashlib.sha256(b).hexdigest() != fsha:
+                return 13
+        else:
+            return 13
+
+    for dest_p, blob in staged_blobs:
+        atomic_write_bytes(dest_p, blob, 0o600)
+    idx_sha256 = hashlib.sha256(raw_idx).hexdigest()
+    atomic_write_bytes(os.path.join(cl_dir, "index.json"), raw_idx, 0o600)
+    atomic_write_bytes(os.path.join(cl_dir, "index.json.sig"), raw_sig, 0o600)
+    atomic_write_bytes(os.path.join(ver_cache_dir, "@feed-rev"), ("%d\n" % idx_obj["revision"]).encode("ascii"), 0o600)
+    atomic_write_bytes(os.path.join(ver_cache_dir, "@feed-ts"), ("%d\n" % now_ts).encode("ascii"), 0o600)
+    _apply_index_to_ver_cache(idx_obj, ver_cache_dir, now_ts)
+    _write_feed_status(ver_cache_dir, mirror_url, idx_obj, idx_sha256, now_ts, pubkey_hex)
+    return 0
+
+
+def cmd_feed_commit(idx_path, sig_path, pubkey_hex, stage_dir, ver_cache_dir, mirror_url, now_s, goinst_dir="", b64_file=""):
+    try:
+        raw_idx = safe_read_bytes(idx_path, 1024 * 1024)
+        raw_sig = safe_read_bytes(sig_path, 16 * 1024)
+    except Exception:
+        return 10
+    idx_obj, _why, rc = verify_index_and_sig(raw_idx, raw_sig, pubkey_hex, ver_cache_dir, goinst_dir, b64_file)
+    if rc != 0:
+        return rc
+    now_ts = int(now_s) if str(now_s).isdigit() else int(time.time())
+    return _commit_verified_feed(idx_obj, raw_idx, raw_sig, stage_dir, ver_cache_dir, mirror_url, now_ts, pubkey_hex)
+
+
+_ETAG_SAFE_RE = re.compile(r'^(?:W/)?"[\x21\x23-\x5b\x5d-\x7e]{1,256}"$')
+
+
+def _mirror_etag_path(ver_cache_dir, mirror_url):
+    h = hashlib.sha256(mirror_url.rstrip("/").encode("utf-8")).hexdigest()[:16]
+    return os.path.join(ver_cache_dir, "@feed-etag.%s" % h)
+
+
+def _extract_last_etag(hdr_path):
+    if not hdr_path or not os.path.isfile(hdr_path):
+        return ""
+    try:
+        raw = safe_read_bytes(hdr_path, 65536).decode("iso-8859-1", "replace")
+    except Exception:
+        return ""
+    found = ""
+    for ln in raw.splitlines():
+        if ln.lower().startswith("etag:"):
+            val = ln.split(":", 1)[1].strip()
+            if _ETAG_SAFE_RE.fullmatch(val):
+                found = val
+    return found
+
+
+def _check_local_feed_intact(ver_cache_dir, pubkey_hex):
+    pub_clean = (pubkey_hex or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", pub_clean):
+        return None
+    want_key_id = hashlib.sha256(bytes.fromhex(pub_clean)).hexdigest()[:16]
+    rev_file = os.path.join(ver_cache_dir, "@feed-rev")
+    st_file = os.path.join(ver_cache_dir, "@feed-status.json")
+    idx_file = os.path.join(ver_cache_dir, "changelogs", "index.json")
+    sig_file = os.path.join(ver_cache_dir, "changelogs", "index.json.sig")
+    for p in (rev_file, st_file, idx_file, sig_file):
+        try:
+            pst = os.lstat(p)
+        except OSError:
+            return None
+        if not stat.S_ISREG(pst.st_mode) or (stat.S_IMODE(pst.st_mode) & 0o077) != 0:
+            return None
+    try:
+        rev_txt = safe_read_bytes(rev_file, 64).decode("ascii").strip()
+        if not rev_txt.isdigit():
+            return None
+        last_rev = int(rev_txt)
+        if last_rev < 1:
+            return None
+        st_obj = strict_json_loads(safe_read_bytes(st_file, 16384).decode("utf-8"))
+        raw_idx = safe_read_bytes(idx_file, 1024 * 1024)
+        raw_sig = safe_read_bytes(sig_file, 16 * 1024)
+        idx_sha = hashlib.sha256(raw_idx).hexdigest()
+        if not isinstance(st_obj, dict) or st_obj.get("ed25519_verified") is not True:
+            return None
+        if st_obj.get("revision") != last_rev or st_obj.get("index_sha256") != idx_sha:
+            return None
+        if st_obj.get("pubkey_key_id") and st_obj.get("pubkey_key_id") != want_key_id:
+            return None
+        sig_obj = strict_json_loads(raw_sig.decode("utf-8"))
+        if not isinstance(sig_obj, dict) or sig_obj.get("schema") != 1 or sig_obj.get("alg") != "ed25519":
+            return None
+        srev = sig_obj.get("revision")
+        if isinstance(srev, bool) or srev != last_rev:
+            return None
+        if str(sig_obj.get("sha256") or "").strip().lower() != idx_sha:
+            return None
+        if not re.fullmatch(r"[0-9a-f]{128}", str(sig_obj.get("sig") or "").strip().lower()):
+            return None
+        sig_kid = str(sig_obj.get("key_id") or "").strip().lower()
+        if sig_kid != want_key_id:
+            return None
+        idx_obj = strict_json_loads(raw_idx.decode("utf-8"))
+        if not isinstance(idx_obj, dict) or idx_obj.get("schema_version") != 1 or idx_obj.get("revision") != last_rev:
+            return None
+        entries = idx_obj.get("entries") if isinstance(idx_obj.get("entries"), dict) else {}
+        for _ek, ent in entries.items():
+            if not isinstance(ent, dict):
+                continue
+            ff = str(ent.get("full_file") or "")
+            fsha = str(ent.get("full_sha256") or "").strip().lower()
+            if not ff and not fsha:
+                continue
+            if not re.fullmatch(r"changelogs/[a-z0-9_-]+\.[A-Za-z0-9._-]+\.json", ff) or not re.fullmatch(r"[0-9a-f]{64}", fsha):
+                return None
+            ex_p = os.path.join(ver_cache_dir, ff)
+            try:
+                ex_st = os.lstat(ex_p)
+            except OSError:
+                return None
+            if not stat.S_ISREG(ex_st.st_mode) or (stat.S_IMODE(ex_st.st_mode) & 0o077) != 0:
+                return None
+            if hashlib.sha256(safe_read_bytes(ex_p, 2 * 1024 * 1024)).hexdigest() != fsha:
+                return None
+        versions_obj = idx_obj.get("versions") if isinstance(idx_obj.get("versions"), dict) else {}
+        for pid in versions_obj.keys():
+            if pid in PRODUCT_NAMES and pid != "goinstaller":
+                p_id = re.sub(r"[^A-Za-z0-9@_.-]", "_", pid)
+                if not os.path.isfile(os.path.join(ver_cache_dir, "%s.@refs" % p_id)):
+                    return None
+        return (last_rev, idx_sha, idx_obj)
+    except Exception:
+        return None
+
+
+def _load_mirror_health(ver_cache_dir):
+    mh_path = os.path.join(ver_cache_dir, "@mirror-health")
+    if not os.path.isfile(mh_path) or os.path.islink(mh_path):
+        return {}
+    try:
+        obj = strict_json_loads(safe_read_bytes(mh_path, 16384).decode("utf-8"))
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_mirror_health(ver_cache_dir, chosen_url, primary_url, primary_failed_reason, prev_mh, cooldown_sec, now_ts):
+    if chosen_url == primary_url:
+        rec = {
+            "schema": 1,
+            "healthy_mirror": chosen_url,
+            "primary_url": primary_url,
+            "primary_failed_at": None,
+            "primary_cooldown_until": 0,
+            "cooldown_sec": cooldown_sec,
+            "last_failure_reason": None,
+            "updated_at": now_ts,
+        }
+    elif primary_failed_reason:
+        rec = {
+            "schema": 1,
+            "healthy_mirror": chosen_url,
+            "primary_url": primary_url,
+            "primary_failed_at": now_ts,
+            "primary_cooldown_until": now_ts + cooldown_sec,
+            "cooldown_sec": cooldown_sec,
+            "last_failure_reason": primary_failed_reason,
+            "updated_at": now_ts,
+        }
+    else:
+        rec = {
+            "schema": 1,
+            "healthy_mirror": chosen_url,
+            "primary_url": primary_url,
+            "primary_failed_at": prev_mh.get("primary_failed_at") or now_ts,
+            "primary_cooldown_until": int(prev_mh.get("primary_cooldown_until") or (now_ts + cooldown_sec)),
+            "cooldown_sec": int(prev_mh.get("cooldown_sec") or cooldown_sec),
+            "last_failure_reason": prev_mh.get("last_failure_reason") or "failover_affinity",
+            "updated_at": now_ts,
+        }
+    atomic_write_bytes(
+        os.path.join(ver_cache_dir, "@mirror-health"),
+        (jdump(rec) + "\n").encode("utf-8"),
+        0o600,
+    )
+
+
+def _mirror_url_valid(url):
+    allow_local = bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_WATCH_ALLOW_LOCAL") == "1"
+    skip_dns = bool(os.environ.get("GOINST_WATCH_SKIP_DNS")) or (
+        bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_FORCE_URL_DNS") != "1"
+    )
+    ok_u, _why = validate_https_endpoint(url, resolve_dns=not skip_dns, allow_test_local=allow_local)
+    return ok_u
+
+
+def cmd_feed_sync(force, ver_cache_dir, goinst_dir, pubkey_hex, proto_rule, redir_rule, ipv4_s, cooldown_s, b64_file, *raw_urls):
+    if not ver_cache_dir or os.path.islink(ver_cache_dir):
+        return 1
+    try:
+        os.makedirs(ver_cache_dir, mode=0o700, exist_ok=True)
+        os.chmod(ver_cache_dir, 0o700)
+    except OSError:
+        return 1
+
+    urls = []
+    for u in raw_urls:
+        u_clean = str(u or "").strip().rstrip("/")
+        if u_clean and u_clean not in urls:
+            urls.append(u_clean)
+    if not urls:
+        return 1
+
+    primary_url = urls[0]
+    cooldown_sec = int(cooldown_s) if str(cooldown_s).isdigit() else 900
+    now_ts = int(time.time())
+    prev_mh = _load_mirror_health(ver_cache_dir)
+    prev_cd_until = int(prev_mh.get("primary_cooldown_until") or 0)
+    prev_cd_cfg = prev_mh.get("cooldown_sec")
+    max_cd_bound = max(
+        cooldown_sec,
+        int(prev_cd_cfg) if isinstance(prev_cd_cfg, int) and not isinstance(prev_cd_cfg, bool) else cooldown_sec,
+        1,
+    )
+    pref_url = str(prev_mh.get("healthy_mirror") or "")
+    cb_active = (
+        force != "--force"
+        and len(urls) > 1
+        and prev_mh.get("primary_url") == primary_url
+        and pref_url in urls[1:]
+        and now_ts < prev_cd_until <= (now_ts + max_cd_bound)
+    )
+    if cb_active:
+        probe_order = [pref_url] + [u for u in urls[1:] if u != pref_url] + [primary_url]
+    else:
+        probe_order = list(urls)
+
+    intact_info = _check_local_feed_intact(ver_cache_dir, pubkey_hex)
+
+    base_cfg_lines = [
+        "silent",
+        "location",
+        proto_rule,
+        redir_rule,
+        "max-filesize = 2097152",
+    ]
+    if ipv4_s == "1":
+        base_cfg_lines.append("ipv4")
+    base_cfg_lines.extend([
+        "connect-timeout = 2.5",
+        "max-time = 6",
+    ])
+
+    stage_dir = tempfile.mkdtemp(prefix="goinst-feeds.", dir=os.environ.get("TMPDIR") or "/tmp")
+    os.chmod(stage_dir, 0o700)
+    primary_failed_reason = ""
+    try:
+        base_cfg = os.path.join(stage_dir, "curl_base.cfg")
+        cond_cfg = os.path.join(stage_dir, "curl_cond.cfg")
+        atomic_write_bytes(base_cfg, ("\n".join(base_cfg_lines) + "\n").encode("utf-8"), 0o600)
+
+        def _curl_get(cfg_p, out_p, target_u, hdr_p=None):
+            cmd = ["curl", "-q", "--config", cfg_p]
+            if hdr_p:
+                cmd.extend(["-D", hdr_p])
+            cmd.extend(["-o", out_p, "-w", "%{http_code}", target_u])
+            try:
+                res = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                )
+                code_s = res.stdout.decode("ascii", "replace").strip()[-3:]
+                return code_s if len(code_s) == 3 and code_s.isdigit() else "000"
+            except Exception:
+                return "000"
+
+        for url in probe_order:
+            if not _mirror_url_valid(url):
+                if url == primary_url:
+                    primary_failed_reason = "invalid_url"
+                continue
+
+            m_stage = os.path.join(stage_dir, "m")
+            shutil.rmtree(m_stage, ignore_errors=True)
+            os.makedirs(os.path.join(m_stage, "changelogs"), mode=0o700, exist_ok=True)
+            idx_p = os.path.join(m_stage, "index.json")
+            sig_p = os.path.join(m_stage, "index.json.sig")
+            hdr_p = os.path.join(m_stage, "index.hdr")
+
+            sent_etag = ""
+            etag_path = _mirror_etag_path(ver_cache_dir, url)
+            if intact_info is not None and os.path.isfile(etag_path) and not os.path.islink(etag_path):
+                try:
+                    erec = strict_json_loads(safe_read_bytes(etag_path, 4096).decode("utf-8"))
+                    if (
+                        isinstance(erec, dict)
+                        and erec.get("revision") == intact_info[0]
+                        and erec.get("index_sha256") == intact_info[1]
+                    ):
+                        cand_et = str(erec.get("etag") or "")
+                        if _ETAG_SAFE_RE.fullmatch(cand_et):
+                            sent_etag = cand_et
+                except Exception:
+                    sent_etag = ""
+
+            req_cfg = base_cfg
+            if sent_etag:
+                esc_etag = sent_etag.replace("\\", "\\\\").replace('"', '\\"')
+                cond_lines = list(base_cfg_lines) + ['header = "If-None-Match: %s"' % esc_etag]
+                atomic_write_bytes(cond_cfg, ("\n".join(cond_lines) + "\n").encode("utf-8"), 0o600)
+                req_cfg = cond_cfg
+
+            code_idx = _curl_get(req_cfg, idx_p, url + "/index.json", hdr_p=hdr_p)
+            if code_idx == "304" and sent_etag and intact_info is not None:
+                done_ts = int(time.time())
+                _last_rev, local_idx_sha, local_idx_obj = intact_info
+                atomic_write_bytes(os.path.join(ver_cache_dir, "@feed-ts"), ("%d\n" % done_ts).encode("ascii"), 0o600)
+                _apply_index_to_ver_cache(local_idx_obj, ver_cache_dir, done_ts)
+                _write_feed_status(ver_cache_dir, url, local_idx_obj, local_idx_sha, done_ts, pubkey_hex)
+                _save_mirror_health(
+                    ver_cache_dir, url, primary_url, primary_failed_reason, prev_mh, cooldown_sec, done_ts
+                )
+                return 0
+
+            if code_idx != "200" or not os.path.isfile(idx_p) or os.path.getsize(idx_p) <= 0:
+                if url == primary_url:
+                    primary_failed_reason = "http_%s" % code_idx
+                continue
+
+            code_sig = _curl_get(base_cfg, sig_p, url + "/index.json.sig")
+            if code_sig != "200" or not os.path.isfile(sig_p) or os.path.getsize(sig_p) <= 0:
+                if url == primary_url:
+                    primary_failed_reason = "sig_http_%s" % code_sig
+                continue
+
+            try:
+                raw_idx = safe_read_bytes(idx_p, 1024 * 1024)
+                raw_sig = safe_read_bytes(sig_p, 16 * 1024)
+            except Exception:
+                if url == primary_url:
+                    primary_failed_reason = "read_error"
+                continue
+
+            # Single-pass Ed25519 verification!
+            idx_obj, why_v, rc_v = verify_index_and_sig(
+                raw_idx, raw_sig, pubkey_hex, ver_cache_dir, goinst_dir, b64_file
+            )
+            if rc_v != 0 or idx_obj is None:
+                if url == primary_url:
+                    primary_failed_reason = why_v or "verify_failed"
+                continue
+
+            # Fetch only missing or changed full changelog blobs
+            entries = idx_obj.get("entries") if isinstance(idx_obj.get("entries"), dict) else {}
+            cl_fail = False
+            for _ek, ent in sorted(entries.items()):
+                if not isinstance(ent, dict):
+                    continue
+                ff = str(ent.get("full_file") or "")
+                fsha = str(ent.get("full_sha256") or "").strip().lower()
+                if not ff and not fsha:
+                    continue
+                if not re.fullmatch(r"changelogs/[a-z0-9_-]+\.[A-Za-z0-9._-]+\.json", ff) or not re.fullmatch(r"[0-9a-f]{64}", fsha):
+                    cl_fail = True
+                    if url == primary_url:
+                        primary_failed_reason = "bad_entry_meta"
+                    break
+                existing = os.path.join(ver_cache_dir, ff)
+                need_cl = True
+                if os.path.isfile(existing) and not os.path.islink(existing):
+                    try:
+                        if hashlib.sha256(safe_read_bytes(existing, 2 * 1024 * 1024)).hexdigest() == fsha:
+                            need_cl = False
+                    except Exception:
+                        need_cl = True
+                if need_cl:
+                    st_cl = os.path.join(m_stage, ff)
+                    c_cl = _curl_get(base_cfg, st_cl, "%s/%s" % (url, ff))
+                    if c_cl != "200" or not os.path.isfile(st_cl) or os.path.getsize(st_cl) <= 0:
+                        cl_fail = True
+                        if url == primary_url:
+                            primary_failed_reason = "changelog_http_%s" % c_cl
+                        break
+            if cl_fail:
+                continue
+
+            done_ts = int(time.time())
+            if _commit_verified_feed(idx_obj, raw_idx, raw_sig, m_stage, ver_cache_dir, url, done_ts, pubkey_hex) != 0:
+                if url == primary_url:
+                    primary_failed_reason = "changelog_sha_mismatch"
+                continue
+
+            resp_etag = _extract_last_etag(hdr_p)
+            if resp_etag:
+                etag_payload = {
+                    "etag": resp_etag,
+                    "index_sha256": hashlib.sha256(raw_idx).hexdigest(),
+                    "revision": idx_obj["revision"],
+                    "updated_at": done_ts,
+                }
+                try:
+                    atomic_write_bytes(etag_path, (jdump(etag_payload) + "\n").encode("utf-8"), 0o600)
+                except Exception:
+                    pass
+
+            _save_mirror_health(
+                ver_cache_dir, url, primary_url, primary_failed_reason, prev_mh, cooldown_sec, done_ts
+            )
+            return 0
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    return 1
+
+
+def _nat_parts(seg):
+    parts = []
+    for tok in re.split(r"([0-9]+)", seg):
+        if not tok:
+            continue
+        if tok.isdigit():
+            parts.append((0, int(tok)))
+        else:
+            parts.append((1, tok))
+    return tuple(parts)
+
+
+def ver_key(v):
+    if not v:
+        return ((), 0, ())
+    s = str(v).strip()
+    if s.startswith(("v", "V")) and len(s) > 1 and s[1].isdigit():
+        s = s[1:]
+    base, sep, pre = s.partition("-")
+    is_final = 0 if sep else 1
+    return (_nat_parts(base), is_final, _nat_parts(pre) if sep else ())
+
+
+def ver_gt(a, b):
+    if not a or not b or a == b:
+        return False
+    return ver_key(a) > ver_key(b)
+
+
+def ver_le(a, b):
+    if not a or not b:
+        return True
+    return a == b or ver_key(b) > ver_key(a)
+
+
+def pick_lang(val, lang):
+    if isinstance(val, dict):
+        chosen = val.get(lang) or val.get("ru") or val.get("en") or ""
+        if isinstance(chosen, (list, dict)):
+            return pick_lang(chosen, lang)
+        return clean_str(chosen)
+    if isinstance(val, list):
+        out = []
+        for x in val:
+            picked = pick_lang(x, lang)
+            if isinstance(picked, list):
+                out.extend(picked)
+            elif picked:
+                out.append(picked)
+        return out
+    return clean_str(val)
+
+
+def load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
+    slug = "goinstaller" if product == "@self" else product
+    cl_dir = os.path.join(ver_cache_dir, "changelogs") if ver_cache_dir else ""
+    candidates = []
+    if cl_dir:
+        if branch:
+            candidates.append(os.path.join(cl_dir, "%s.%s.json" % (slug, branch)))
+        candidates.append(os.path.join(cl_dir, "%s.main.json" % slug))
+        candidates.append(os.path.join(cl_dir, "%s.dev.json" % slug))
+    if product == "@self" and goinst_dir:
+        candidates.append(os.path.join(goinst_dir, "changelog.json"))
+    if prod_dirs_csv:
+        for d in prod_dirs_csv.split(","):
+            d = d.strip()
+            if d:
+                candidates.append(os.path.join(d, "changelog.json"))
+    for p in candidates:
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                doc = strict_json_loads(safe_read_bytes(p, 2 * 1024 * 1024).decode("utf-8"))
+                if isinstance(doc, dict) and isinstance(doc.get("releases"), list):
+                    return doc
+            except Exception:
+                pass
+    # Fallback to index.json recent[] summary
+    if cl_dir:
+        idx_p = os.path.join(cl_dir, "index.json")
+        if os.path.isfile(idx_p) and not os.path.islink(idx_p):
+            try:
+                idx = strict_json_loads(safe_read_bytes(idx_p, 1024 * 1024).decode("utf-8"))
+                entries = idx.get("entries") or {}
+                ent = entries.get("%s.%s" % (product, branch)) or entries.get("%s.main" % product) or entries.get("%s.dev" % product)
+                if isinstance(ent, dict) and isinstance(ent.get("recent"), list):
+                    rels = []
+                    for r in ent["recent"]:
+                        if not isinstance(r, dict):
+                            continue
+                        rels.append({
+                            "version": r.get("version", ""),
+                            "date": r.get("date", ""),
+                            "urgency": r.get("urgency", "normal"),
+                            "breaking": bool(r.get("breaking", False)),
+                            "release_url": r.get("release_url") or ent.get("release_url") or "",
+                            "mirror_urls": ent.get("mirror_urls") or [],
+                            "title": r.get("title") or {},
+                            "summary": {},
+                            "highlights": {"added": r.get("top_bullets") or {}, "fixed": {}, "changed": {}, "security": {}, "breaking_notes": {}},
+                            "metrics": [],
+                            "commits": [],
+                        })
+                    return {"product": product, "branch": ent.get("branch", branch), "releases": rels}
+            except Exception:
+                pass
+    # Embedded fallback for @self
+    if product == "@self" and b64_file and os.path.isfile(b64_file):
+        try:
+            raw = extract_member_from_b64(safe_read_bytes(b64_file, 4 * 1024 * 1024), "changelog.json")
+            if raw:
+                doc = strict_json_loads(raw.decode("utf-8"))
+                if isinstance(doc, dict) and isinstance(doc.get("releases"), list):
+                    return doc
+        except Exception:
+            pass
+    return None
+
+
+def normalize_release(rel, lang, include_commits=True):
+    hl_raw = rel.get("highlights") if isinstance(rel.get("highlights"), dict) else {}
+    hl = {}
+    for k in ("fixed", "added", "changed", "security", "breaking_notes"):
+        v = pick_lang(hl_raw.get(k), lang)
+        hl[k] = v if isinstance(v, list) else ([v] if v else [])
+    metrics = []
+    for m in (rel.get("metrics") or []):
+        if isinstance(m, dict):
+            metrics.append({
+                "label": pick_lang(m.get("label"), lang),
+                "before": clean_str(m.get("before", "")),
+                "after": clean_str(m.get("after", "")),
+                "delta": clean_str(m.get("delta", "")),
+            })
+    commits = []
+    if include_commits:
+        for c in (rel.get("commits") or []):
+            if isinstance(c, dict):
+                commits.append({
+                    "sha": clean_str(c.get("sha", ""))[:12],
+                    "date": clean_str(c.get("date", "")),
+                    "type": clean_str(c.get("type", "other")),
+                    "scope": clean_str(c.get("scope", "")),
+                    "subject": clean_str(c.get("subject", "")),
+                })
+    m_urls = [clean_str(u) for u in (rel.get("mirror_urls") or []) if clean_str(u)]
+    restarts = [clean_str(u) for u in (rel.get("restarts") or []) if clean_str(u)]
+    return {
+        "version": clean_str(rel.get("version", "")),
+        "date": clean_str(rel.get("date", "")),
+        "head_sha": clean_str(rel.get("head_sha") or rel.get("tag_or_sha") or ""),
+        "urgency": clean_str(rel.get("urgency", "normal")),
+        "breaking": bool(rel.get("breaking", False)),
+        "requires_tty": bool(rel.get("requires_tty", False)),
+        "restarts": restarts,
+        "release_url": clean_str(rel.get("release_url", "")),
+        "mirror_urls": m_urls,
+        "title": pick_lang(rel.get("title"), lang),
+        "summary": pick_lang(rel.get("summary"), lang),
+        "highlights": hl,
+        "metrics": metrics,
+        "commits": commits,
+    }
+
+
+def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
+    doc = load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv)
+    pname = PRODUCT_NAMES.get(product, product)
+    if not doc:
+        return {
+            "status": "success",
+            "contract": 1,
+            "product": product,
+            "product_name": pname,
+            "branch": branch or "main",
+            "installed_version": inst_ver or None,
+            "target_version": tgt_ver or None,
+            "missed_count": 0,
+            "breaking_in_range": False,
+            "security_in_range": False,
+            "releases": [],
+        }
+    all_rels = [normalize_release(r, lang, include_commits=commits) for r in (doc.get("releases") or []) if isinstance(r, dict)]
+    all_rels.sort(key=lambda r: ver_key(r.get("version", "")), reverse=True)
+    eff_to = to_v or tgt_ver or (all_rels[0]["version"] if all_rels else "")
+    eff_from = from_v if from_v else inst_ver
+    if history:
+        chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))]
+    elif eff_from and eff_to and ver_gt(eff_to, eff_from):
+        chosen = [r for r in all_rels if ver_gt(r["version"], eff_from) and ver_le(r["version"], eff_to)]
+    elif from_v:
+        chosen = [r for r in all_rels if ver_gt(r["version"], from_v) and (not eff_to or ver_le(r["version"], eff_to))]
+    else:
+        chosen = all_rels[:1]
+    missed = len(chosen) if (eff_from and eff_to and ver_gt(eff_to, eff_from)) else 0
+    chosen = chosen[:max_rel]
+    brk = any(r["breaking"] or bool(r["highlights"].get("breaking_notes")) for r in chosen)
+    sec = any(r["urgency"] == "security" or bool(r["highlights"].get("security")) for r in chosen)
+    return {
+        "status": "success",
+        "contract": 1,
+        "product": product,
+        "product_name": pname,
+        "branch": branch or str(doc.get("branch") or "main"),
+        "installed_version": inst_ver or None,
+        "target_version": eff_to or None,
+        "missed_count": missed,
+        "breaking_in_range": brk,
+        "security_in_range": sec,
+        "releases": chosen,
+    }
+
+
+def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, history_s, commits_s, max_s, lang, ver_cache_dir, goinst_dir, b64_file="", prod_dirs_csv="", width_s="76"):
+    history = history_s == "1"
+    commits = commits_s == "1"
+    max_rel = max(1, min(30, int(max_s))) if str(max_s).isdigit() else 10
+    width = max(38, int(width_s)) if str(width_s).isdigit() else 76
+    resp = build_changelog_response(
+        product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
+    )
+    rels = resp["releases"]
+    if mode == "json":
+        sys.stdout.write(jdump(resp) + "\n")
+        return 0
+    if mode == "top_bullet":
+        if not rels:
+            return 1
+        r0 = rels[0]
+        for cat in ("security", "breaking_notes", "fixed", "added", "changed"):
+            items = r0["highlights"].get(cat) or []
+            if items:
+                sys.stdout.write(items[0] + "\n")
+                return 0
+        if r0.get("title"):
+            sys.stdout.write(r0["title"] + "\n")
+            return 0
+        if r0.get("summary"):
+            sys.stdout.write(r0["summary"] + "\n")
+            return 0
+        return 1
+    if mode == "top_title":
+        if not rels:
+            return 1
+        sys.stdout.write((rels[0].get("title") or "") + "\n")
+        return 0
+    if mode == "release_url":
+        if not rels or not rels[0].get("release_url"):
+            return 1
+        sys.stdout.write(rels[0]["release_url"] + "\n")
+        return 0
+    if mode == "badge":
+        if not rels:
+            return 1
+        if resp["missed_count"] > 0:
+            if lang == "en":
+                sys.stdout.write("↑ %d new\n" % resp["missed_count"])
+            else:
+                sys.stdout.write("↑ новых: %d\n" % resp["missed_count"])
+        else:
+            sys.stdout.write("%s\n" % (rels[0].get("version") or ""))
+        return 0
+    if mode == "compact":
+        if not rels:
+            return 0
+        bullets = []
+        for r in rels:
+            for cat in ("security", "breaking_notes", "fixed", "added", "changed"):
+                for b in (r["highlights"].get(cat) or []):
+                    if b not in bullets:
+                        bullets.append(b)
+        hdr = "What's new" if lang == "en" else "Что нового"
+        sys.stderr.write("  %s (%s):\n" % (hdr, resp["target_version"] or rels[0]["version"]))
+        for b in bullets[:3]:
+            sys.stderr.write("    • %s\n" % b)
+        rurl = rels[0].get("release_url") or ""
+        if rurl:
+            lbl = "Release" if lang == "en" else "Релиз"
+            sys.stderr.write("    %s: %s\n" % (lbl, rurl))
+        return 0
+    if mode.startswith("tui:"):
+        tab = mode.split(":", 1)[1]
+        US = "\x1f"
+        RS = "\x1e"
+        def seg(tok, txt):
+            return "%s%s%s%s" % (tok, US, txt, RS)
+        lines = []
+        if not rels:
+            msg = "No changelog entries yet." if lang == "en" else "Сведений об изменениях пока нет."
+            lines.append(seg("muted", " " + msg))
+        elif tab == "0":
+            for idx, r in enumerate(rels):
+                if idx > 0:
+                    lines.append("")
+                urg = r["urgency"]
+                utok = "err" if (urg == "security" or r["breaking"]) else ("update" if urg == "recommended" else "ok")
+                head = seg("title", " %s" % r["version"])
+                if r["date"]:
+                    head += seg("muted", " · %s" % r["date"])
+                if r["title"]:
+                    head += seg(utok, " — %s" % r["title"])
+                lines.append(head)
+                if r["summary"]:
+                    lines.append(seg("muted", "   %s" % r["summary"]))
+                cat_labels = {
+                    "security": ("БЕЗОПАСНОСТЬ", "SECURITY", "err"),
+                    "breaking_notes": ("ВАЖНО", "BREAKING", "warn"),
+                    "fixed": ("Исправлено", "Fixed", "ok"),
+                    "added": ("Добавлено", "Added", "new"),
+                    "changed": ("Изменено", "Changed", "text"),
+                }
+                for ck in ("security", "breaking_notes", "fixed", "added", "changed"):
+                    items = r["highlights"].get(ck) or []
+                    if not items:
+                        continue
+                    ru_l, en_l, ctok = cat_labels[ck]
+                    lines.append(seg(ctok, "   %s:" % (en_l if lang == "en" else ru_l)))
+                    for it in items:
+                        lines.append(seg("text", "    • %s" % it))
+                if r["metrics"]:
+                    ml = "Optimization:" if lang == "en" else "Оптимизация:"
+                    lines.append(seg("cursor", "   %s" % ml))
+                    for m in r["metrics"]:
+                        tail = " (%s)" % m["delta"] if m["delta"] else ""
+                        lines.append(seg("text", "    ⚡ %s: %s → %s%s" % (m["label"], m["before"], m["after"], tail)))
+                if r["release_url"]:
+                    lines.append(seg("key", "   %s" % r["release_url"]))
+        elif tab == "1":
+            for r in rels:
+                brk_s = " !" if r["breaking"] else ""
+                row = seg("title", " %-8s" % r["version"])
+                if r["date"]:
+                    row += seg("muted", " %s " % r["date"])
+                row += seg("text", "%s%s" % (r["title"] or r["summary"] or "—", brk_s))
+                lines.append(row)
+                for ck in ("security", "fixed", "added", "changed"):
+                    items = r["highlights"].get(ck) or []
+                    if items:
+                        lines.append(seg("muted", "          • %s" % items[0]))
+                        break
+        else:
+            any_c = False
+            for r in rels:
+                if not r["commits"]:
+                    continue
+                any_c = True
+                lines.append(seg("title", " %s (%s)" % (r["version"], r["date"] or "—")))
+                for c in r["commits"]:
+                    sc = "(%s)" % c["scope"] if c["scope"] else ""
+                    lines.append(
+                        seg("key", "  %-8s " % (c["sha"][:8] or "—"))
+                        + seg("muted", "%s%s: " % (c["type"], sc))
+                        + seg("text", c["subject"])
+                    )
+            if not any_c:
+                msg = "No commits recorded for this range." if lang == "en" else "Коммитов для этого диапазона нет."
+                lines.append(seg("muted", " " + msg))
+        for ln in lines:
+            sys.stdout.write(ln + "\n")
+        return 0
+
+    # Human CLI output strictly on stderr
+    hdr_ver = "%s → %s" % (inst_ver, resp["target_version"]) if (inst_ver and resp["target_version"] and inst_ver != resp["target_version"]) else (resp["target_version"] or inst_ver or "—")
+    sys.stderr.write("\n  %s (%s · %s)\n" % (resp["product_name"], resp["branch"], hdr_ver))
+    sys.stderr.write("  " + ("─" * min(60, width)) + "\n")
+    if not rels:
+        msg = "No changelog data available." if lang == "en" else "Сведений об изменениях пока нет."
+        sys.stderr.write("  %s\n" % msg)
+        return 0
+    for r in rels:
+        t_part = (" — " + r["title"]) if r["title"] else ""
+        d_part = (" (" + r["date"] + ")") if r["date"] else ""
+        sys.stderr.write("\n  [%s]%s%s\n" % (r["version"], d_part, t_part))
+        if r["summary"]:
+            sys.stderr.write("  %s\n" % r["summary"])
+        cat_names = {
+            "security": ("SECURITY" if lang == "en" else "БЕЗОПАСНОСТЬ"),
+            "breaking_notes": ("BREAKING" if lang == "en" else "ВАЖНЫЕ ИЗМЕНЕНИЯ"),
+            "fixed": ("Fixed" if lang == "en" else "Исправлено"),
+            "added": ("Added" if lang == "en" else "Добавлено"),
+            "changed": ("Changed" if lang == "en" else "Изменено"),
+        }
+        for ck in ("security", "breaking_notes", "fixed", "added", "changed"):
+            items = r["highlights"].get(ck) or []
+            if not items:
+                continue
+            sys.stderr.write("    %s:\n" % cat_names[ck])
+            for it in items:
+                sys.stderr.write("      • %s\n" % it)
+        if r["metrics"]:
+            sys.stderr.write("    %s:\n" % ("Optimization" if lang == "en" else "Оптимизация"))
+            for m in r["metrics"]:
+                d_s = (" (%s)" % m["delta"]) if m["delta"] else ""
+                sys.stderr.write("      • %s: %s → %s%s\n" % (m["label"], m["before"], m["after"], d_s))
+        if r["release_url"]:
+            sys.stderr.write("    %s: %s\n" % ("Release" if lang == "en" else "Релиз", r["release_url"]))
+        for mu in r["mirror_urls"]:
+            sys.stderr.write("    %s: %s\n" % ("Mirror" if lang == "en" else "Зеркало", mu))
+        if commits and r["commits"]:
+            sys.stderr.write("    %s:\n" % ("Commits" if lang == "en" else "Коммиты"))
+            for c in r["commits"]:
+                sc = ("(%s)" % c["scope"]) if c["scope"] else ""
+                sys.stderr.write("      %s  %s%s: %s\n" % ((c["sha"][:8] or "—"), c["type"], sc, c["subject"]))
+    return 0
+
+
+def is_safe_public_ip(addr_str):
+    try:
+        ip = ipaddress.ip_address(addr_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or not ip.is_global
+    ):
+        return False
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return True
+
+
+def validate_https_endpoint(url, resolve_dns=True, allow_test_local=False):
+    if not isinstance(url, str) or not (8 <= len(url) <= 1024):
+        return False, "bad_length"
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F or c in "\"'\\<>|" for c in url):
+        return False, "invalid_chars"
+    try:
+        u = urllib.parse.urlsplit(url)
+    except Exception:
+        return False, "parse_error"
+    if allow_test_local and u.scheme in ("https", "http", "file"):
+        return True, "ok"
+    if u.scheme != "https":
+        return False, "https_required"
+    if u.username or u.password:
+        return False, "credentials_forbidden"
+    host = (u.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+        return False, "local_host_forbidden"
+    try:
+        port = u.port or 443
+    except ValueError:
+        return False, "bad_port"
+    if port < 1 or port > 65535:
+        return False, "bad_port"
+    try:
+        ipaddress.ip_address(host)
+        is_lit = True
+    except ValueError:
+        is_lit = False
+    if is_lit:
+        if not is_safe_public_ip(host):
+            return False, "private_ip_forbidden"
+        return True, "ok"
+    if resolve_dns:
+        dns_map_raw = os.environ.get("GOINST_URL_DNS_MAP") or ""
+        if dns_map_raw and os.environ.get("GOINST_TEST"):
+            mapped = []
+            for kv in dns_map_raw.split(","):
+                if "=" in kv:
+                    hk, hv = kv.split("=", 1)
+                    if hk.strip().lower() == host:
+                        mapped.append(hv.strip())
+            if not mapped:
+                return False, "dns_failed"
+            for addr in mapped:
+                if not is_safe_public_ip(addr):
+                    return False, "private_ip_resolved"
+            return True, "ok"
+        resolver = getattr(socket, "getaddr" + "info")
+        try:
+            infos = resolver(host, port, proto=socket.IPPROTO_TCP)
+        except OSError:
+            return False, "dns_failed"
+        if not infos:
+            return False, "dns_empty"
+        for info in infos:
+            sockaddr = info[4]
+            if not sockaddr or not is_safe_public_ip(sockaddr[0]):
+                return False, "private_ip_resolved"
+    return True, "ok"
+
+
+def cmd_url_validate(kind, url):
+    allow_local = bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_WATCH_ALLOW_LOCAL") == "1"
+    skip_dns = bool(os.environ.get("GOINST_WATCH_SKIP_DNS")) or (
+        bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_FORCE_URL_DNS") != "1"
+    )
+    resolve_dns = (kind in ("webhook", "mirror")) and not skip_dns
+    ok_u, why = validate_https_endpoint(url, resolve_dns=resolve_dns, allow_test_local=allow_local)
+    if not ok_u:
+        sys.stdout.write(why + "\n")
+        return 1
+    sys.stdout.write("ok\n")
+    return 0
+
+
+def probe_socks5(spec):
+    if not spec:
+        return ""
+    host, _, port_s = spec.rpartition(":")
+    host = host.strip("[]") or "127.0.0.1"
+    if not port_s.isdigit():
+        return ""
+    port = int(port_s)
+    s = None
+    try:
+        s = socket.create_connection((host, port), timeout=1.0)
+        return "%s:%d" % (host, port)
+    except OSError:
+        return ""
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def cmd_watch_hook_set(hooks_file, kind, arg1="", arg2=""):
+    doc = {"version": 1, "telegram": None, "webhook": None}
+    if os.path.isfile(hooks_file) and not os.path.islink(hooks_file):
+        try:
+            old = strict_json_loads(safe_read_bytes(hooks_file, 65536).decode("utf-8"))
+            if isinstance(old, dict):
+                doc["telegram"] = old.get("telegram")
+                doc["webhook"] = old.get("webhook")
+        except Exception:
+            pass
+    if kind == "telegram":
+        tok = safe_read_bytes(arg2, 4096).decode("utf-8", errors="ignore").strip() if (arg2 and os.path.isfile(arg2)) else ""
+        chat_id = arg1.strip()
+        if not re.fullmatch(r"[0-9]{6,15}:[A-Za-z0-9_-]{30,64}", tok):
+            return 2
+        if not re.fullmatch(r"-?[0-9]{1,20}", chat_id):
+            return 2
+        doc["telegram"] = {"enabled": True, "bot_token": tok, "chat_id": chat_id}
+    elif kind == "webhook":
+        allow_local = bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_WATCH_ALLOW_LOCAL") == "1"
+        resolve_dns = not bool(os.environ.get("GOINST_WATCH_SKIP_DNS"))
+        ok_u, why = validate_https_endpoint(arg1, resolve_dns=resolve_dns, allow_test_local=allow_local)
+        if not ok_u:
+            sys.stdout.write(why + "\n")
+            return 3
+        doc["webhook"] = {"enabled": True, "url": arg1}
+    elif kind == "off":
+        if os.path.exists(hooks_file) and not os.path.islink(hooks_file):
+            os.unlink(hooks_file)
+        return 0
+    else:
+        return 64
+    atomic_write_bytes(hooks_file, (jdump(doc) + "\n").encode("utf-8"), 0o600)
+    return 0
+
+
+def cmd_watch_hook_status(hooks_file, notified_file, as_json="0"):
+    tg = None
+    wh = None
+    if os.path.isfile(hooks_file) and not os.path.islink(hooks_file):
+        try:
+            doc = strict_json_loads(safe_read_bytes(hooks_file, 65536).decode("utf-8"))
+            if isinstance(doc.get("telegram"), dict) and doc["telegram"].get("enabled"):
+                tok = str(doc["telegram"].get("bot_token") or "")
+                tail = tok[-4:] if len(tok) >= 4 else "****"
+                tg = {"enabled": True, "chat_id": str(doc["telegram"].get("chat_id") or ""), "token_masked": "bot***:" + tail}
+            if isinstance(doc.get("webhook"), dict) and doc["webhook"].get("enabled"):
+                wh = {"enabled": True, "url": str(doc["webhook"].get("url") or "")}
+        except Exception:
+            pass
+    hist = {}
+    if os.path.isfile(notified_file) and not os.path.islink(notified_file):
+        try:
+            nd = strict_json_loads(safe_read_bytes(notified_file, 65536).decode("utf-8"))
+            if isinstance(nd.get("entries"), dict):
+                hist = nd["entries"]
+        except Exception:
+            pass
+    out = {"status": "success", "contract": 1, "enabled": bool(tg or wh), "telegram": tg, "webhook": wh, "state": hist}
+    if as_json == "1":
+        sys.stdout.write(jdump(out) + "\n")
+    else:
+        sys.stderr.write("  telegram: %s\n" % (tg["chat_id"] + " (" + tg["token_masked"] + ")" if tg else "off"))
+        sys.stderr.write("  webhook:  %s\n" % (wh["url"] if wh else "off"))
+    return 0
+
+
+def cmd_watch_prepare(rows_file, goinst_dir, host_name, socks_cand):
+    # Reads newline-separated "id|name|branch|from_v|to_v" from rows_file, writes pending-updates.json,
+    # and prepares jobs in a temp 0700 workdir if hooks are configured and attempts < 3.
+    raw_text = safe_read_bytes(rows_file, 128 * 1024).decode("utf-8", errors="ignore") if os.path.isfile(rows_file) else ""
+    raw_lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    updates = []
+    for ln in raw_lines:
+        parts = ln.split("|")
+        if len(parts) >= 5:
+            updates.append({
+                "product": parts[0],
+                "name": parts[1],
+                "branch": parts[2],
+                "installed_version": parts[3],
+                "target_version": parts[4],
+            })
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pend_path = os.path.join(goinst_dir, "pending-updates.json")
+    try:
+        atomic_write_bytes(pend_path, (jdump({"updated_at": now_iso, "host": host_name, "updates": updates}) + "\n").encode("utf-8"), 0o600)
+    except Exception:
+        pass
+    hooks_file = os.path.join(goinst_dir, "watch-hooks.json")
+    if not updates or not os.path.isfile(hooks_file) or os.path.islink(hooks_file):
+        return 0
+    try:
+        hooks = strict_json_loads(safe_read_bytes(hooks_file, 65536).decode("utf-8"))
+    except Exception:
+        return 0
+    tg = hooks.get("telegram") if isinstance(hooks.get("telegram"), dict) and hooks["telegram"].get("enabled") else None
+    wh = hooks.get("webhook") if isinstance(hooks.get("webhook"), dict) and hooks["webhook"].get("enabled") else None
+    if not tg and not wh:
+        return 0
+    notified_file = os.path.join(goinst_dir, "watch-notified.json")
+    entries = {}
+    if os.path.isfile(notified_file) and not os.path.islink(notified_file):
+        try:
+            nd = strict_json_loads(safe_read_bytes(notified_file, 65536).decode("utf-8"))
+            if isinstance(nd.get("entries"), dict):
+                entries = nd["entries"]
+        except Exception:
+            entries = {}
+    proxy = probe_socks5(socks_cand)
+    ct = os.environ.get("GOINST_WATCH_CT") or "5"
+    mt = os.environ.get("GOINST_WATCH_MT") or "10"
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", ct):
+        ct = "5"
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", mt):
+        mt = "10"
+
+    sinks = []
+    if tg:
+        tok = str(tg.get("bot_token") or "")
+        chat_id = str(tg.get("chat_id") or "")
+        if re.fullmatch(r"[0-9]{6,15}:[A-Za-z0-9_-]{30,64}", tok) and re.fullmatch(r"-?[0-9]{1,20}", chat_id):
+            sinks.append(("telegram", "https://api.telegram.org/bot%s/sendMessage" % tok, chat_id))
+    if wh:
+        wurl = str(wh.get("url") or "")
+        allow_local = bool(os.environ.get("GOINST_TEST")) and os.environ.get("GOINST_WATCH_ALLOW_LOCAL") == "1"
+        resolve_dns = not bool(os.environ.get("GOINST_WATCH_SKIP_DNS"))
+        ok_u, _w = validate_https_endpoint(wurl, resolve_dns=resolve_dns, allow_test_local=allow_local)
+        if ok_u:
+            sinks.append(("webhook", wurl, ""))
+
+    if not sinks:
+        return 0
+
+    wdir = tempfile.mkdtemp(prefix="goinst-wh-", dir=os.environ.get("TMPDIR") or "/tmp")
+    os.chmod(wdir, 0o700)
+    jobs = []
+    idx = 0
+    for sink_kind, url, chat_id in sinks:
+        due = []
+        for u in updates:
+            key = "%s:%s:%s:%s" % (sink_kind, u["product"], u["branch"], u["target_version"])
+            rec = entries.get(key) if isinstance(entries.get(key), dict) else {}
+            if rec.get("delivered") is True or int(rec.get("attempts") or 0) >= 3:
+                continue
+            due.append((key, u))
+        if not due:
+            continue
+        idx += 1
+        cfg_p = os.path.join(wdir, "cfg_%d" % idx)
+        body_p = os.path.join(wdir, "body_%d" % idx)
+        keys_csv = ",".join(k for k, _ in due)
+        if sink_kind == "telegram":
+            lines = ["goInstaller · %s" % host_name]
+            for _k, u in due:
+                lines.append("↑ %s (%s): %s → %s" % (u["name"], u["branch"], u["installed_version"], u["target_version"]))
+            payload = jdump({"chat_id": chat_id, "text": "\n".join(lines), "disable_web_page_preview": True}).encode("utf-8")
+        else:
+            payload = jdump({"contract": 1, "host": host_name, "timestamp": now_iso, "updates": [u for _k, u in due]}).encode("utf-8")
+        atomic_write_bytes(body_p, payload, 0o600)
+        cfg_lines = [
+            "silent",
+            "max-redirs = 0",
+            'proto = "=https,http"' if (os.environ.get("GOINST_TEST") and os.environ.get("GOINST_WATCH_ALLOW_LOCAL") == "1") else 'proto = "=https"',
+            "connect-timeout = %s" % ct,
+            "max-time = %s" % mt,
+            'header = "Content-Type: application/json"',
+            'url = "%s"' % url.replace("\\", "\\\\").replace('"', '\\"'),
+        ]
+        if proxy:
+            cfg_lines.append('proxy = "socks5h://%s"' % proxy)
+        atomic_write_bytes(cfg_p, ("\n".join(cfg_lines) + "\n").encode("utf-8"), 0o600)
+        jobs.append((cfg_p, body_p, keys_csv))
+
+    if not jobs:
+        shutil.rmtree(wdir, ignore_errors=True)
+        return 0
+    sys.stdout.write("WDIR %s\n" % wdir)
+    for cfg_p, body_p, keys_csv in jobs:
+        sys.stdout.write("JOB %s %s %s\n" % (cfg_p, body_p, keys_csv))
+    return 0
+
+
+def cmd_watch_record(notified_file, keys_csv, http_code):
+    entries = {}
+    if os.path.isfile(notified_file) and not os.path.islink(notified_file):
+        try:
+            nd = strict_json_loads(safe_read_bytes(notified_file, 65536).decode("utf-8"))
+            if isinstance(nd.get("entries"), dict):
+                entries = nd["entries"]
+        except Exception:
+            entries = {}
+    ok_http = str(http_code).startswith("2") and len(str(http_code)) == 3
+    now_ts = int(time.time())
+    for k in keys_csv.split(","):
+        k = k.strip()
+        if not k:
+            continue
+        prev = entries.get(k) if isinstance(entries.get(k), dict) else {}
+        att = int(prev.get("attempts") or 0) + 1
+        entries[k] = {
+            "delivered": bool(ok_http),
+            "attempts": att,
+            "last_code": str(http_code),
+            "updated_at": now_ts,
+        }
+    # Bound state size
+    if len(entries) > 256:
+        for k in sorted(entries.keys(), key=lambda x: entries[x].get("updated_at", 0))[:-256]:
+            del entries[k]
+    atomic_write_bytes(notified_file, (jdump({"version": 1, "entries": entries}) + "\n").encode("utf-8"), 0o600)
+    return 0
+
+
+def cmd_approve_plan(goinst_dir, lock_file, plan_id, b64_file="", plans_dir_arg=""):
+    srv_dir = os.path.join(goinst_dir, "mcp")
+    tmp_d = None
+    try:
+        if not os.path.isfile(os.path.join(srv_dir, "server.py")) and b64_file and os.path.isfile(b64_file):
+            tmp_d = tempfile.mkdtemp(prefix="goinst-ap-", dir=os.environ.get("TMPDIR") or "/tmp")
+            with open(b64_file, "rb") as fh:
+                raw_b64 = fh.read()
+            tgz = base64.b64decode(raw_b64)
+            with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as tf:
+                for m in tf.getmembers():
+                    nm = m.name.lstrip("./")
+                    if nm in ("mcp/server.py", "mcp/actions.json", "mcp/AGENT_GUIDE.md") and m.isfile():
+                        ef = tf.extractfile(m)
+                        if ef:
+                            atomic_write_bytes(os.path.join(tmp_d, nm), ef.read(), 0o600)
+            srv_dir = os.path.join(tmp_d, "mcp")
+        sys.path.insert(0, os.path.dirname(srv_dir))
+        from mcp import server as mcp_srv
+        log = mcp_srv.Logger(sys.stderr, level="error")
+        plans_dir = (
+            plans_dir_arg
+            or os.environ.get("GOINST_MCP_PLANS_DIR")
+            or ("/run/go-installer/mcp-plans" if (not os.environ.get("GOINST_TEST") and os.access("/run", os.W_OK)) else os.path.join(goinst_dir, "mcp-plans"))
+        )
+        ps = mcp_srv.PlanStore(plans_dir=plans_dir, state_dir=goinst_dir, lock_file=lock_file, log=log)
+        tok = ps.approve_oob(plan_id)
+        sys.stdout.write(jdump({"status": "success", "contract": 1, "plan_id": plan_id, "confirmation_token": tok}) + "\n")
+        return 0
+    except Exception as exc:
+        code = getattr(exc, "code", "token_invalid")
+        sys.stdout.write(jdump({"status": "error", "contract": 1, "code": code, "message": clean_str(str(exc))}) + "\n")
+        return 1
+    finally:
+        if tmp_d:
+            shutil.rmtree(tmp_d, ignore_errors=True)
+
+
+def _verify_pkg_component(cdir, expected_pid):
+    cdir = (cdir or "").rstrip("/") or "/"
+    if os.path.islink(cdir) or not os.path.isdir(cdir):
+        return False, "pkg_dir_missing"
+    boot = os.path.join(cdir, "bootstrap.sh")
+    gp_json = os.path.join(cdir, "gopack.json")
+    gp_sha = os.path.join(cdir, "gopack.sha256")
+    if not os.path.isfile(boot) or os.path.islink(boot):
+        return False, "bootstrap_missing"
+    if not os.path.isfile(gp_json) or os.path.islink(gp_json) or not os.path.isfile(gp_sha) or os.path.islink(gp_sha):
+        return False, "gopack_manifest_missing"
+    try:
+        meta = strict_json_loads(safe_read_bytes(gp_json, 65536).decode("utf-8"))
+        if not isinstance(meta, dict) or meta.get("gopack") != 1 or meta.get("id") != expected_pid:
+            return False, "gopack_id_mismatch"
+        raw_sha = safe_read_bytes(gp_sha, 4 * 1024 * 1024).decode("ascii", "strict")
+    except Exception:
+        return False, "gopack_parse_failed"
+    want = {}
+    for line in raw_sha.splitlines():
+        m = re.match(r"\A([0-9a-f]{64})  ([A-Za-z0-9._/+-]{1,255})\Z", line)
+        if not m:
+            return False, "gopack_sha256_malformed"
+        rel = m.group(2)
+        if rel.startswith("/") or any(x in ("", ".", "..") for x in rel.split("/")) or rel in want or rel == "gopack.sha256":
+            return False, "gopack_sha256_bad_path"
+        want[rel] = m.group(1)
+    have = []
+    for cur, dnames, fnames in os.walk(cdir, followlinks=False):
+        for dn in dnames:
+            if os.path.islink(os.path.join(cur, dn)):
+                return False, "gopack_symlink_dir"
+        for fn in fnames:
+            fp = os.path.join(cur, fn)
+            if os.path.islink(fp) or not os.path.isfile(fp):
+                return False, "gopack_symlink_file"
+            have.append(os.path.relpath(fp, cdir))
+    if sorted(set(have) - {"gopack.sha256"}) != sorted(want.keys()):
+        return False, "gopack_files_mismatch"
+    for rel, expected_h in want.items():
+        actual_h = hashlib.sha256(safe_read_bytes(os.path.join(cdir, rel), 64 * 1024 * 1024)).hexdigest()
+        if actual_h != expected_h:
+            return False, "gopack_checksum_mismatch"
+    return True, "ok"
+
+
+def cmd_validate_install_task(task_file, pid, md, br, pkgd=""):
+    try:
+        raw = safe_read_bytes(task_file, 65536)
+        obj = strict_json_loads(raw.decode("utf-8"))
+    except Exception:
+        sys.stdout.write("invalid_task_json\n")
+        return 1
+    if not isinstance(obj, dict):
+        sys.stdout.write("task_json_not_object\n")
+        return 1
+    p_field = obj.get("product")
+    if isinstance(p_field, dict):
+        if "id" in p_field and p_field["id"] != pid:
+            sys.stdout.write("task_product_mismatch\n")
+            return 2
+        if "mode" in p_field and p_field["mode"] != md:
+            sys.stdout.write("task_mode_mismatch\n")
+            return 2
+        if "ref" in p_field and p_field["ref"] != br:
+            sys.stdout.write("task_branch_mismatch\n")
+            return 2
+        if "branch" in p_field and p_field["branch"] != br:
+            sys.stdout.write("task_branch_mismatch\n")
+            return 2
+        p_field["id"] = pid
+        p_field["mode"] = md
+        p_field.setdefault("ref", br)
+    else:
+        if p_field is not None and p_field != pid:
+            sys.stdout.write("task_product_mismatch\n")
+            return 2
+        if "mode" in obj and obj["mode"] != md:
+            sys.stdout.write("task_mode_mismatch\n")
+            return 2
+        if "ref" in obj and obj["ref"] != br:
+            sys.stdout.write("task_branch_mismatch\n")
+            return 2
+        if "branch" in obj and obj["branch"] != br:
+            sys.stdout.write("task_branch_mismatch\n")
+            return 2
+        obj["mode"] = md
+    if pkgd:
+        if "pkg_dir" in obj and obj["pkg_dir"] not in (pkgd, os.path.join(pkgd, pid)):
+            sys.stdout.write("task_pkg_dir_mismatch\n")
+            return 2
+        ok_p, why_p = _verify_pkg_component(os.path.join(pkgd, pid), pid)
+        if not ok_p:
+            sys.stdout.write(why_p + "\n")
+            return 3
+    atomic_write_bytes(task_file, (jdump(obj) + "\n").encode("utf-8"), 0o600)
+    sys.stdout.write("ok\n")
+    return 0
+
+
+def cmd_action_json():
+    # Reads JSON key-values and lines from stdin to construct clean sanitized bridge JSON responses.
+    raw = sys.stdin.read()
+    obj = json.loads(raw)
+    sys.stdout.write(jdump(obj) + "\n")
+    return 0
+
+
+def cmd_diag_redact(log_file, source_name, unit_name, max_lines_s):
+    max_lines = max(10, min(200, int(max_lines_s))) if str(max_lines_s).isdigit() else 50
+    raw_text = safe_read_bytes(log_file, 512 * 1024).decode("utf-8", errors="ignore") if (log_file and os.path.isfile(log_file)) else ""
+    raw_lines = raw_text.splitlines()[-max_lines:]
+    entries = []
+    redactions = 0
+    for ln in raw_lines:
+        s = ANSI_RE.sub("", ln)
+        s = INVIS_RE.sub("", s)
+        s = DELIM_RE.sub(lambda m: m.group(0).replace("<", "\uff1c"), s)
+        for rx, repl in REDACT_RULES:
+            s, cnt = rx.subn(repl, s)
+            redactions += cnt
+        entries.append(s)
+    out = {
+        "status": "success",
+        "contract": 1,
+        "source": source_name,
+        "untrusted_entries": entries,
+        "lines_returned": len(entries),
+        "redactions_applied": redactions,
+    }
+    if unit_name:
+        out["unit"] = unit_name
+    sys.stdout.write(jdump(out) + "\n")
+    return 0
+
+
+def _pgid_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno != errno.ESRCH
+
+
+def _terminate_pg(proc, pgid, grace):
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except OSError:
+        pass
+    grace_deadline = time.monotonic() + max(0.05, float(grace))
+    while time.monotonic() < grace_deadline:
+        proc.poll()
+        if proc.returncode is not None and not _pgid_alive(pgid):
+            break
+        time.sleep(0.02)
+    proc.poll()
+    if proc.returncode is None or _pgid_alive(pgid):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def cmd_run_pg_bounded(*args):
+    # Usage: run_pg_bounded <timeout_sec> <grace_sec> <stdin_path> <stdout_path> [K=V ...] -- <cmd> [arg ...]
+    if len(args) < 6 or "--" not in args[4:]:
+        return 64
+    try:
+        tmo_sec = max(0.05, float(args[0]))
+        grace_sec = max(0.05, float(args[1]))
+    except ValueError:
+        return 64
+    stdin_path = args[2]
+    stdout_path = args[3]
+    sep_idx = args.index("--", 4)
+    env_kvs = args[4:sep_idx]
+    cmd_argv = list(args[sep_idx + 1:])
+    if not cmd_argv:
+        return 64
+
+    child_env = dict(os.environ)
+    child_env["DEBIAN_FRONTEND"] = "noninteractive"
+    for kv in env_kvs:
+        if "=" in kv:
+            ek, ev = kv.split("=", 1)
+            child_env[ek] = ev
+
+    in_fh = None
+    out_fh = None
+    try:
+        if stdin_path and stdin_path != "/dev/null":
+            in_fh = open(stdin_path, "rb")
+            stdin_target = in_fh
+        else:
+            stdin_target = subprocess.DEVNULL
+
+        if stdout_path and stdout_path != "-":
+            fd_out = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            out_fh = os.fdopen(fd_out, "wb")
+            stdout_target = out_fh
+        else:
+            stdout_target = sys.stderr
+
+        proc = subprocess.Popen(
+            cmd_argv,
+            stdin=stdin_target,
+            stdout=stdout_target,
+            stderr=sys.stderr,
+            env=child_env,
+            start_new_session=True,
+            shell=False,
+        )
+    except OSError:
+        if in_fh is not None:
+            in_fh.close()
+        if out_fh is not None:
+            out_fh.close()
+        return 127
+
+    if in_fh is not None:
+        in_fh.close()
+    if out_fh is not None:
+        out_fh.close()
+
+    pgid = proc.pid
+    sig_state = {"cleaning": False}
+
+    def _on_parent_signal(signum, _frame):
+        if sig_state["cleaning"]:
+            return
+        sig_state["cleaning"] = True
+        _terminate_pg(proc, pgid, min(grace_sec, 2.0))
+        os._exit(128 + int(signum))
+
+    for _sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        _sig_num = getattr(signal, _sig_name, None)
+        if _sig_num is not None:
+            try:
+                signal.signal(_sig_num, _on_parent_signal)
+            except (OSError, ValueError):
+                pass
+
+    try:
+        rc = proc.wait(timeout=tmo_sec)
+        if _pgid_alive(pgid):
+            _terminate_pg(proc, pgid, min(grace_sec, 1.0))
+        return rc
+    except subprocess.TimeoutExpired:
+        _terminate_pg(proc, pgid, grace_sec)
+        return 124
+
+
+def main(argv):
+    if not argv:
+        return 64
+    cmd, args = argv[0], argv[1:]
+    dispatch = {
+        "unpack_bundle": cmd_unpack_bundle,
+        "feed_verify": cmd_feed_verify,
+        "feed_commit": cmd_feed_commit,
+        "feed_sync": cmd_feed_sync,
+        "changelog": cmd_changelog,
+        "url_validate": cmd_url_validate,
+        "watch_hook_set": cmd_watch_hook_set,
+        "watch_hook_status": cmd_watch_hook_status,
+        "watch_prepare": cmd_watch_prepare,
+        "watch_record": cmd_watch_record,
+        "approve_plan": cmd_approve_plan,
+        "validate_install_task": cmd_validate_install_task,
+        "action_json": cmd_action_json,
+        "diag_redact": cmd_diag_redact,
+        "run_pg_bounded": cmd_run_pg_bounded,
+    }
+    fn = dispatch.get(cmd)
+    if fn is None:
+        return 64
+    return fn(*args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+W1PY
+}
+
+_w1_embed_b64_tmp() {
+    local t
+    declare -F goinst_embed_payload >/dev/null 2>&1 || return 1
+    t=$(mktemp "${TMPDIR:-/tmp}/goinst-eb64.XXXXXX") || return 1
+    chmod 600 "$t" 2>/dev/null || true
+    goinst_embed_payload > "$t" 2>/dev/null || { rm -f "$t"; return 1; }
+    printf '%s' "$t"
+}
+
+# ── Token-Free Multi-Mirror Ed25519 Update Feed ─────────────────────────
+mirrors_conf_file() {
+    printf '%s' "${GOINST_MIRRORS_CONF:-${GOINST_DIR}/mirrors.conf}"
+}
+
+updates_feed_enabled() {
+    [ -z "${GOINST_NO_NET:-}" ] || return 1
+    [ -z "${GOINST_DIGEST_BUILD:-}" ] || return 1
+    if [ -n "${GOINST_UPDATES_URLS:-}" ] || [ -n "${GOINST_FEED_TEST:-}" ] || [ -s "$(mirrors_conf_file)" ]; then
+        return 0
+    fi
+    if [ -n "${GOINST_NO_UPDATES_FEED:-}" ] || [ -n "${GOINST_TEST:-}" ]; then
+        return 1
+    fi
+    return 0
+}
+
+GOINST_MIRROR_COOLDOWN="${GOINST_MIRROR_COOLDOWN:-900}"
+
+mirrors_collect_urls() {
+    local raw="" l u conf
+    MIRROR_URLS=()
+    if [ -n "${GOINST_UPDATES_URLS:-}" ]; then
+        raw="${GOINST_UPDATES_URLS//,/ }"
+        for u in $raw; do
+            u="${u%/}"
+            [ -n "$u" ] && MIRROR_URLS+=("$u")
+        done
+    else
+        conf=$(mirrors_conf_file)
+        if [ -r "$conf" ] && [ ! -L "$conf" ]; then
+            while IFS= read -r l || [ -n "$l" ]; do
+                l="${l%%#*}"
+                l="${l#"${l%%[![:space:]]*}"}"
+                l="${l%"${l##*[![:space:]]}"}"
+                l="${l%/}"
+                [ -n "$l" ] && MIRROR_URLS+=("$l")
+            done < "$conf"
+        fi
+    fi
+    if [ "${#MIRROR_URLS[@]}" -eq 0 ]; then
+        MIRROR_URLS=("${GOINST_UPDATES_DEFAULT_URL%/}")
+    fi
+}
+
+mirrors_list_urls() {
+    local -a MIRROR_URLS=()
+    mirrors_collect_urls
+    printf '%s\n' "${MIRROR_URLS[@]}"
+}
+
+updates_feed_fetch() {
+    local force="${1:-}" ts_file="${VER_CACHE}/@feed-ts" now stamp b64t="" rc=0
+    local proto_rule='proto = "=https"' redir_rule='proto-redir = "=https"'
+    local -a MIRROR_URLS=()
+    [ -z "${GOINST_NO_NET:-}" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    if [ "$force" != "--force" ] && [ "${VER_TTL:-60}" -gt 0 ] && [ -r "$ts_file" ]; then
+        read -r stamp < "$ts_file" 2>/dev/null || stamp=""
+        if [[ "$stamp" =~ ^[0-9]{1,12}$ ]] && [ -r "${VER_CACHE}/changelogs/index.json" ]; then
+            now=$(_ver_now)
+            [ $(( now - 10#$stamp )) -lt "${VER_TTL:-60}" ] && return 0
+        fi
+    fi
+    if [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_WATCH_ALLOW_LOCAL:-0}" = "1" ]; then
+        proto_rule='proto = "=https,http,file"'
+        redir_rule='proto-redir = "=https,http,file"'
+    fi
+    mirrors_collect_urls
+    [ -f "${GOINST_DIR}/ed25519_pure.py" ] || b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
+    _goinst_w1_py feed_sync "$force" "$VER_CACHE" "$GOINST_DIR" "$GOINST_UPDATES_PUBKEY" \
+        "$proto_rule" "$redir_rule" "${GH_IPV4_ONLY:-0}" "${GOINST_MIRROR_COOLDOWN:-900}" \
+        "${b64t:-}" "${MIRROR_URLS[@]}" >/dev/null 2>&1 || rc=$?
+    [ -n "$b64t" ] && rm -f "$b64t"
+    return "$rc"
+}
+
+mirrors_cli() {
+    local sub="list" arg="" js=0 x conf url i=0 okn=0 tot=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) js=1 ;;
+            list|test) sub="$1" ;;
+            add|del)
+                sub="$1"; shift
+                [ "$#" -ge 1 ] || { usage; return 64; }
+                arg="$1" ;;
+            *) usage; return 64 ;;
+        esac
+        shift
+    done
+    conf=$(mirrors_conf_file)
+    case "$sub" in
+        list)
+            local -a urls=()
+            mapfile -t urls < <(mirrors_list_urls)
+            if [ "$js" -eq 1 ]; then
+                python3 -I - "$VER_CACHE/@feed-status.json" "$VER_CACHE/@mirror-health" "${GOINST_MIRROR_COOLDOWN:-900}" "${urls[@]}" <<'MPY'
+import json, os, sys, time
+def _emit_list():
+    st_p, mh_p, cd_s = sys.argv[1], sys.argv[2], sys.argv[3]
+    urls = sys.argv[4:]
+    st, mh = {}, {}
+    for p, dst in ((st_p, "st"), (mh_p, "mh")):
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                if isinstance(obj, dict):
+                    if dst == "st":
+                        st = obj
+                    else:
+                        mh = obj
+            except Exception:
+                pass
+    now_ts = int(time.time())
+    prim_u = urls[0] if urls else ""
+    act_u = st.get("active_mirror") or ""
+    cd_cfg = int(cd_s) if cd_s.isdigit() else 900
+    mh_cd = mh.get("cooldown_sec")
+    max_cd = max(cd_cfg, int(mh_cd) if isinstance(mh_cd, int) and not isinstance(mh_cd, bool) else cd_cfg, 1)
+    cd_until = int(mh.get("primary_cooldown_until") or 0) if mh.get("primary_url") == prim_u else 0
+    cd_active = bool(prim_u and len(urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in urls[1:])
+    cd_rem = max(0, cd_until - now_ts) if cd_active else 0
+    pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+    items = []
+    for idx, u in enumerate(urls, 1):
+        active = (act_u == u and bool(act_u))
+        is_prim_cd = (idx == 1 and cd_active and not active)
+        items.append({
+            "index": idx,
+            "url": u,
+            "status": "ok" if active else ("cooldown" if is_prim_cd else "standby"),
+            "active": active,
+            "preferred": (u == pref_u),
+            "ed25519_verified": bool(st.get("ed25519_verified")) if active else False,
+            "revision": st.get("revision") if active else None,
+            "cooldown_until": cd_until if (idx == 1 and cd_active) else None,
+            "cooldown_remaining_sec": cd_rem if (idx == 1 and cd_active) else 0,
+        })
+    out = {
+        "status": "success",
+        "contract": 1,
+        "active_mirror": act_u or None,
+        "preferred_mirror": pref_u,
+        "primary_cooldown_until": cd_until if cd_active else None,
+        "primary_cooldown_remaining_sec": cd_rem,
+        "mirrors": items,
+    }
+    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+_emit_list()
+MPY
+                return 0
+            fi
+            for url in "${urls[@]}"; do
+                i=$(( i + 1 ))
+                printf '  %d) %s\n' "$i" "$url" >&2
+            done
+            return 0 ;;
+        add)
+            url="${arg%/}"
+            if ! _goinst_w1_py url_validate mirror "$url" >/dev/null 2>&1; then
+                if [ "$js" -eq 1 ]; then printf '{"status":"error","contract":1,"code":"invalid_mirror_url","message":"HTTPS mirror URL required"}\n'
+                else err "$(bi "Нужен HTTPS-адрес зеркала без пароля и локальных сетей." "An HTTPS mirror URL without credentials or local networks is required.")"; fi
+                return 1
+            fi
+            local -a cur=()
+            if [ -r "$conf" ] && [ ! -L "$conf" ]; then
+                mapfile -t cur < <(mirrors_list_urls)
+            else
+                cur=("${GOINST_UPDATES_DEFAULT_URL%/}")
+            fi
+            for x in "${cur[@]}"; do
+                if [ "$x" = "$url" ]; then
+                    if [ "$js" -eq 1 ]; then
+                        python3 -I -c 'import json,sys; sys.stdout.write(json.dumps({"status":"success","contract":1,"added":False,"url":sys.argv[1]},ensure_ascii=False,separators=(",",":"))+"\n")' "$url"
+                    else say "$(bi "Такое зеркало уже есть в списке." "This mirror is already in the list.")"; fi
+                    return 0
+                fi
+            done
+            cur+=("$url")
+            ( umask 077; mkdir -p "$(dirname "$conf")" && printf '%s\n' "${cur[@]}" > "$conf.tmp.$$" && mv -f "$conf.tmp.$$" "$conf" ) 2>/dev/null || return 1
+            if [ "$js" -eq 1 ]; then
+                python3 -I -c 'import json,sys; sys.stdout.write(json.dumps({"status":"success","contract":1,"added":True,"url":sys.argv[1]},ensure_ascii=False,separators=(",",":"))+"\n")' "$url"
+            else ok "$(bi "Зеркало добавлено: ${url}" "Mirror added: ${url}")"; fi
+            return 0 ;;
+        del)
+            local -a cur=() kept=()
+            local gone="" idx=0
+            mapfile -t cur < <(mirrors_list_urls)
+            for x in "${cur[@]}"; do
+                idx=$(( idx + 1 ))
+                if [ -z "$gone" ] && { [ "$arg" = "$idx" ] || [ "${arg%/}" = "$x" ]; }; then
+                    gone="$x"
+                else
+                    kept+=("$x")
+                fi
+            done
+            if [ -z "$gone" ]; then
+                if [ "$js" -eq 1 ]; then printf '{"status":"error","contract":1,"code":"not_found","message":"Mirror not found"}\n'
+                else err "$(bi "Зеркало не найдено: ${arg}" "Mirror not found: ${arg}")"; fi
+                return 1
+            fi
+            ( umask 077; mkdir -p "$(dirname "$conf")" ) 2>/dev/null || return 1
+            if [ "${#kept[@]}" -eq 0 ]; then
+                rm -f "$conf" 2>/dev/null || true
+            else
+                ( umask 077; printf '%s\n' "${kept[@]}" > "$conf.tmp.$$" && mv -f "$conf.tmp.$$" "$conf" ) 2>/dev/null || return 1
+            fi
+            if [ "$js" -eq 1 ]; then
+                python3 -I -c 'import json,sys; sys.stdout.write(json.dumps({"status":"success","contract":1,"removed":sys.argv[1]},ensure_ascii=False,separators=(",",":"))+"\n")' "$gone"
+            else ok "$(bi "Зеркало удалено: ${gone}" "Mirror removed: ${gone}")"; fi
+            return 0 ;;
+        test)
+            local cfg td b64t="" rows_file
+            local -a urls=()
+            mapfile -t urls < <(mirrors_list_urls)
+            cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-mtc.XXXXXX") || return 1
+            _gh_cfg_add "$cfg"
+            chmod 600 "$cfg"
+            {
+                echo 'silent'
+                echo 'location'
+                if [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_WATCH_ALLOW_LOCAL:-0}" = "1" ]; then
+                    echo 'proto = "=https,http,file"'
+                    echo 'proto-redir = "=https,http,file"'
+                else
+                    echo 'proto = "=https"'
+                    echo 'proto-redir = "=https"'
+                fi
+                echo 'max-filesize = 2097152'
+                echo 'connect-timeout = 2.5'
+                echo 'max-time = 6'
+            } > "$cfg"
+            td=$(mktemp -d "${TMPDIR:-/tmp}/goinst-mtd.XXXXXX") || { _gh_cfg_del "$cfg"; return 1; }
+            rows_file="$td/rows"
+            : > "$rows_file"
+            [ -f "${GOINST_DIR}/ed25519_pure.py" ] || b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
+            for url in "${urls[@]}"; do
+                tot=$(( tot + 1 ))
+                local c1="000" c2="000" vo rev="-" mst="unreachable"
+                if ! _goinst_w1_py url_validate mirror "$url" >/dev/null 2>&1; then
+                    mst="invalid_url"
+                else
+                    c1=$(curl -q --config "$cfg" -o "$td/idx" -w '%{http_code}' "${url}/index.json" 2>/dev/null) || c1=000
+                    c2=$(curl -q --config "$cfg" -o "$td/sig" -w '%{http_code}' "${url}/index.json.sig" 2>/dev/null) || c2=000
+                    if [ "$c1" = 200 ] && [ "$c2" = 200 ]; then
+                        if vo=$(_goinst_w1_py feed_verify "$td/idx" "$td/sig" "$GOINST_UPDATES_PUBKEY" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" 2>/dev/null); then
+                            mst="ok"; okn=$(( okn + 1 ))
+                            rev=$(awk '$1=="REV"{print $2; exit}' <<<"$vo")
+                        else
+                            mst="verify_failed"
+                        fi
+                    fi
+                fi
+                printf '%s|%s|%s\n' "$url" "$mst" "${rev:--}" >> "$rows_file"
+                if [ "$js" -eq 0 ]; then
+                    if [ "$mst" = ok ]; then ok "${url} — Ed25519 ok (rev ${rev})"
+                    else warn "${url} — ${mst} (HTTP ${c1}/${c2})"; fi
+                fi
+            done
+            # Refresh @mirror-health when VER_CACHE exists (clears primary cooldown once Mirror #1 recovers)
+            python3 -I - "$rows_file" "$VER_CACHE" "${GOINST_MIRROR_COOLDOWN:-900}" <<'MHUP' 2>/dev/null || true
+import json, os, sys, tempfile, time
+def _sync_mh():
+    rows_p, vc_dir, cd_s = sys.argv[1], sys.argv[2], sys.argv[3]
+    if not os.path.isdir(vc_dir) or os.path.islink(vc_dir):
+        return
+    rows = []
+    with open(rows_p, "r", encoding="utf-8") as fh:
+        for ln in fh:
+            u, st, rev = ln.rstrip("\n").split("|", 2)
+            rows.append((u, st, rev))
+    if not rows:
+        return
+    prim_u, prim_st, _ = rows[0]
+    ok_urls = [u for u, st, _ in rows if st == "ok"]
+    if not ok_urls:
+        return
+    cd_sec = int(cd_s) if cd_s.isdigit() else 900
+    now_ts = int(time.time())
+    chosen = prim_u if prim_st == "ok" else ok_urls[0]
+    rec = {
+        "schema": 1,
+        "healthy_mirror": chosen,
+        "primary_url": prim_u,
+        "primary_failed_at": None if chosen == prim_u else now_ts,
+        "primary_cooldown_until": 0 if chosen == prim_u else (now_ts + cd_sec),
+        "cooldown_sec": cd_sec,
+        "last_failure_reason": None if chosen == prim_u else prim_st,
+        "updated_at": now_ts,
+    }
+    mh_p = os.path.join(vc_dir, "@mirror-health")
+    if not os.path.islink(mh_p):
+        fd, tmp = tempfile.mkstemp(prefix=".mh-", dir=vc_dir)
+        try:
+            with os.fdopen(fd, "wb") as out_f:
+                out_f.write((json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+                os.fchmod(out_f.fileno(), 0o600)
+                os.fsync(out_f.fileno())
+            os.replace(tmp, mh_p)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+_sync_mh()
+MHUP
+            if [ "$js" -eq 1 ]; then
+                python3 -I - "$rows_file" "$okn" "$VER_CACHE/@feed-status.json" "$VER_CACHE/@mirror-health" "${GOINST_MIRROR_COOLDOWN:-900}" <<'MTPY'
+import json, os, sys, time
+def _emit_test():
+    rows_p, ok_cnt = sys.argv[1], int(sys.argv[2])
+    st_p, mh_p, cd_s = sys.argv[3], sys.argv[4], sys.argv[5]
+    st, mh = {}, {}
+    for p, dst in ((st_p, "st"), (mh_p, "mh")):
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                if isinstance(obj, dict):
+                    if dst == "st":
+                        st = obj
+                    else:
+                        mh = obj
+            except Exception:
+                pass
+    raw_rows = []
+    with open(rows_p, "r", encoding="utf-8") as fh:
+        for ln in fh:
+            raw_rows.append(ln.rstrip("\n").split("|", 2))
+    urls = [r[0] for r in raw_rows]
+    now_ts = int(time.time())
+    prim_u = urls[0] if urls else ""
+    act_u = st.get("active_mirror") or (next((u for u, s, _ in raw_rows if s == "ok"), "") if ok_cnt > 0 else "")
+    cd_cfg = int(cd_s) if cd_s.isdigit() else 900
+    mh_cd = mh.get("cooldown_sec")
+    max_cd = max(cd_cfg, int(mh_cd) if isinstance(mh_cd, int) and not isinstance(mh_cd, bool) else cd_cfg, 1)
+    cd_until = int(mh.get("primary_cooldown_until") or 0) if mh.get("primary_url") == prim_u else 0
+    cd_active = bool(prim_u and len(urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in urls[1:])
+    cd_rem = max(0, cd_until - now_ts) if cd_active else 0
+    pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+    items = []
+    for idx, (u, mst, rev) in enumerate(raw_rows, 1):
+        items.append({
+            "index": idx,
+            "url": u,
+            "status": mst,
+            "active": (u == act_u and bool(act_u)),
+            "preferred": (u == pref_u),
+            "ed25519_verified": mst == "ok",
+            "revision": int(rev) if rev.isdigit() else None,
+            "cooldown_until": cd_until if (idx == 1 and cd_active) else None,
+            "cooldown_remaining_sec": cd_rem if (idx == 1 and cd_active) else 0,
+        })
+    out = {
+        "status": "success" if ok_cnt > 0 else "error",
+        "contract": 1,
+        "verified_count": ok_cnt,
+        "active_mirror": act_u or None,
+        "preferred_mirror": pref_u,
+        "primary_cooldown_until": cd_until if cd_active else None,
+        "primary_cooldown_remaining_sec": cd_rem,
+        "mirrors": items,
+    }
+    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+_emit_test()
+MTPY
+            else
+                if [ "$okn" -gt 0 ]; then ok "$(bi "Проверено зеркал: ${okn} из ${tot}." "Mirrors verified: ${okn} of ${tot}.")"
+                else err "$(bi "Не удалось проверить ни одно зеркало." "Could not verify any mirror.")"; fi
+            fi
+            [ -n "$b64t" ] && rm -f "$b64t"
+            rm -rf -- "$td"
+            _gh_cfg_del "$cfg"
+            [ "$okn" -gt 0 ] ;;
+    esac
+}
+
+# ── Structured Changelogs & 3-Tab Arcade Changelog Screen ──────────────
+changelog_has() {
+    local id="$1" br="${2:-}" cl="${VER_CACHE}/changelogs" slug d
+    if [ "$id" = "@self" ]; then
+        slug="goinstaller"
+        [ -z "$br" ] && br=$(self_own_ref 2>/dev/null || printf 'main')
+        [ -s "${GOINST_DIR}/changelog.json" ] && return 0
+    else
+        slug="$id"
+        [ -z "$br" ] && { br=$(prod_installed_ref "$id" 2>/dev/null) || br="main"; }
+    fi
+    if [ -d "$cl" ] && [ ! -L "$cl" ]; then
+        [ -s "$cl/${slug}.${br}.json" ] && return 0
+        [ -s "$cl/${slug}.main.json" ] && return 0
+        [ -s "$cl/${slug}.dev.json" ] && return 0
+        if [ -s "$cl/index.json" ] && grep -q "\"${id}\\." "$cl/index.json" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    if [ "$id" != "@self" ]; then
+        while IFS= read -r d; do
+            [ -n "$d" ] && [ -s "$d/changelog.json" ] && return 0
+        done < <(prod_local_dirs "$id" 2>/dev/null || true)
+    fi
+    return 1
+}
+
+_changelog_context() {  # sets _CL_BR, _CL_INSTV, _CL_TGTV, _CL_DIRS
+    local id="$1" br="${2:-}" d
+    _CL_DIRS=""
+    if [ "$id" = "@self" ]; then
+        [ -n "$br" ] || br=$(self_own_ref 2>/dev/null || printf 'main')
+        _CL_BR="$br"
+        _CL_INSTV="$GOINST_VERSION"
+        _CL_TGTV=$(ver_cache_get "$SELF_ID" "$br" 2>/dev/null) || _CL_TGTV=""
+    else
+        if [ -z "$br" ]; then
+            br=$(prod_installed_ref "$id" 2>/dev/null) || br=$(prod_default_ref "$id" 2>/dev/null) || br="main"
+        fi
+        _CL_BR="$br"
+        _CL_INSTV=""
+        if prod_installed "$id" && ! prod_free_edition "$id" >/dev/null 2>&1; then
+            _CL_INSTV=$(prod_version "$id" 2>/dev/null) || _CL_INSTV=""
+        fi
+        _CL_TGTV=$(ver_cache_get "$id" "$br" 2>/dev/null) || _CL_TGTV=""
+        while IFS= read -r d; do
+            [ -n "$d" ] && _CL_DIRS="${_CL_DIRS:+${_CL_DIRS},}$d"
+        done < <(prod_local_dirs "$id" 2>/dev/null || true)
+    fi
+}
+
+_changelog_query() {  # _changelog_query <mode> <id> <branch> <from_v> <to_v> <hist> <commits> <max> <lang>
+    local mode="$1" id="$2" br="$3" fv="$4" tv="$5" hi="$6" cm="$7" mx="$8" lg="$9" b64t="" rc=0
+    _changelog_context "$id" "$br"
+    if [ "$id" = "@self" ] && [ ! -s "${GOINST_DIR}/changelog.json" ]; then
+        b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
+    fi
+    _goinst_w1_py changelog "$mode" "$id" "$_CL_BR" "$_CL_INSTV" "${tv:-$_CL_TGTV}" "$fv" "$tv" "$hi" "$cm" "$mx" "$lg" \
+        "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" "$_CL_DIRS" "$(menu_cols 2>/dev/null || printf 76)" || rc=$?
+    [ -n "$b64t" ] && rm -f "$b64t"
+    return "$rc"
+}
+
+changelog_top_bullet() { _changelog_query top_bullet "$1" "${2:-}" "" "" 0 0 5 "${LANG_CODE:-ru}"; }
+changelog_top_title()  { _changelog_query top_title  "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
+changelog_release_url(){ _changelog_query release_url "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
+changelog_badge_short(){ _changelog_query badge      "$1" "${2:-}" "" "" 0 0 10 "${LANG_CODE:-ru}"; }
+changelog_compact_diff(){ _changelog_query compact   "$1" "${2:-}" "" "${3:-}" 0 0 10 "${LANG_CODE:-ru}"; }
+
+changelog_cli() {
+    local id="@self" id_set=0 br="" fv="" tv="" hi=0 cm=0 js=0 mx=10 lg="${LANG_CODE:-ru}"
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) js=1 ;;
+            --history) hi=1 ;;
+            --commits) cm=1 ;;
+            --branch) shift; [ "$#" -ge 1 ] || { usage; return 64; }; br="$1" ;;
+            --branch=*) br="${1#--branch=}" ;;
+            --from) shift; [ "$#" -ge 1 ] || { usage; return 64; }; fv="$1" ;;
+            --from=*) fv="${1#--from=}" ;;
+            --to) shift; [ "$#" -ge 1 ] || { usage; return 64; }; tv="$1" ;;
+            --to=*) tv="${1#--to=}" ;;
+            --max) shift; [ "$#" -ge 1 ] || { usage; return 64; }; mx="$1" ;;
+            --max=*) mx="${1#--max=}" ;;
+            --lang) shift; [ "$#" -ge 1 ] || { usage; return 64; }; lg="$1" ;;
+            --lang=*) lg="${1#--lang=}" ;;
+            -*) usage; return 64 ;;
+            *)
+                [ "$id_set" -eq 0 ] || { usage; return 64; }
+                id="$1"; id_set=1 ;;
+        esac
+        shift
+    done
+    if [ "$id" != "@self" ] && ! valid_id "$id"; then
+        if [ "$js" -eq 1 ]; then
+            printf '{"status":"error","contract":1,"code":"invalid_product","message":"Unknown product: %s"}\n' "${id//[^A-Za-z0-9_@-]/}"
+        else
+            usage
+        fi
+        return 64
+    fi
+    if ! changelog_has "$id" "$br" && updates_feed_enabled; then
+        updates_feed_fetch >/dev/null 2>&1 || true
+    fi
+    if [ "$js" -eq 1 ]; then
+        [ "$cm" -eq 0 ] && cm=1
+        _changelog_query json "$id" "$br" "$fv" "$tv" "$hi" "$cm" "$mx" "$lg"
+    else
+        _changelog_query human "$id" "$br" "$fv" "$tv" "$hi" "$cm" "$mx" "$lg"
+    fi
+}
+
+UI_CL_ID="@self"; UI_CL_BR="main"; UI_CL_TAB=0; UI_CL_OFF=0
+UI_CL_LINES=()
+ui_cl_load() {
+    local hi=0 cm=0
+    [ "$UI_CL_TAB" = 1 ] && hi=1
+    [ "$UI_CL_TAB" = 2 ] && { hi=1; cm=1; }
+    UI_CL_LINES=()
+    mapfile -t UI_CL_LINES < <(_changelog_query "tui:${UI_CL_TAB}" "$UI_CL_ID" "$UI_CL_BR" "" "" "$hi" "$cm" 15 "${LANG_CODE:-ru}" 2>/dev/null || true)
+    [ "${#UI_CL_LINES[@]}" -gt 0 ] || { ut "Сведений об изменениях пока нет." "No changelog entries yet."; UI_CL_LINES=("muted${UI_US} ${UI_TX}${UI_RS}"); }
+}
+ui_changelog_open() {
+    UI_CL_ID="${1:-@self}"; UI_CL_BR="${2:-main}"; UI_CL_TAB=0; UI_CL_OFF=0
+    if ! changelog_has "$UI_CL_ID" "$UI_CL_BR" && updates_feed_enabled; then
+        updates_feed_fetch >/dev/null 2>&1 || true
+    fi
+    ui_cl_load
+    ui_go changelog 0
+}
+ui_cl_key() {
+    [ "$UI_SCR" = changelog ] || return 1
+    case "$UI_KEY" in
+        1|2|3|w|left|right|up|down|pgup|pgdn|home|end) return 0 ;;
+    esac
+    return 1
+}
+ui_cl_do() {
+    local k="$1" n="${#UI_CL_LINES[@]}" vh=$(( ${UI_R:-24} - 8 )) mx
+    [ "$vh" -lt 4 ] && vh=4
+    mx=$(( n - vh )); [ "$mx" -lt 0 ] && mx=0
+    case "$k" in
+        1|2|3) UI_CL_TAB=$(( k - 1 )); UI_CL_OFF=0; ui_cl_load ;;
+        right|w) UI_CL_TAB=$(( (UI_CL_TAB + 1) % 3 )); UI_CL_OFF=0; ui_cl_load ;;
+        left) UI_CL_TAB=$(( (UI_CL_TAB + 2) % 3 )); UI_CL_OFF=0; ui_cl_load ;;
+        up) [ "$UI_CL_OFF" -gt 0 ] && UI_CL_OFF=$(( UI_CL_OFF - 1 )) ;;
+        down) [ "$UI_CL_OFF" -lt "$mx" ] && UI_CL_OFF=$(( UI_CL_OFF + 1 )) ;;
+        pgup) UI_CL_OFF=$(( UI_CL_OFF - vh )); [ "$UI_CL_OFF" -lt 0 ] && UI_CL_OFF=0 ;;
+        pgdn) UI_CL_OFF=$(( UI_CL_OFF + vh )); [ "$UI_CL_OFF" -gt "$mx" ] && UI_CL_OFF=$mx ;;
+        home) UI_CL_OFF=0 ;;
+        end) UI_CL_OFF=$mx ;;
+    esac
+    return 0
+}
+ui_scr_changelog() {
+    local W=$(( UI_C - 1 )) H=$(( UI_R - 7 )) nm t1 t2 t3 tabs i total="${#UI_CL_LINES[@]}" p rt=""
+    [ "$H" -lt 6 ] && H=6
+    UI_BODY=(); UI_INFO=""; UI_KEYS=""; ui_items_clear
+    ui_item_back
+    ui_hud
+    if [ "$UI_CL_ID" = "@self" ]; then nm="goInstaller"; else nm=$(prod_name "$UI_CL_ID"); fi
+    ut "К обновлению" "Pending"; t1="$UI_TX"
+    ut "История версий" "History"; t2="$UI_TX"
+    ut "Коммиты" "Commits"; t3="$UI_TX"
+    UI_SEG="text${UI_US} ${UI_RS}"
+    if [ "$UI_CL_TAB" = 0 ]; then _s cursor "[1 ${t1}]"; else _s key " 1 "; _s muted "$t1"; fi
+    _s muted "  ·  "
+    if [ "$UI_CL_TAB" = 1 ]; then _s cursor "[2 ${t2}]"; else _s key " 2 "; _s muted "$t2"; fi
+    _s muted "  ·  "
+    if [ "$UI_CL_TAB" = 2 ]; then _s cursor "[3 ${t3}]"; else _s key " 3 "; _s muted "$t3"; fi
+    tabs="$UI_SEG"
+    ui_body "$tabs"
+    ui_lclear
+    local max_off=$(( total - H ))
+    [ "$max_off" -lt 0 ] && max_off=0
+    [ "$UI_CL_OFF" -gt "$max_off" ] && UI_CL_OFF=$max_off
+    for ((i = UI_CL_OFF; i < UI_CL_OFF + H && i < total; i++)); do
+        ui_lpush "${UI_CL_LINES[$i]}" 0
+    done
+    if [ "$total" -gt "$H" ]; then
+        rt="muted${UI_US}$(( UI_CL_OFF + 1 ))–$(( UI_CL_OFF + H < total ? UI_CL_OFF + H : total ))/${total}${UI_RS}"
+    fi
+    ut "Что нового" "What's new"
+    ui_frame2 "$W" "$H" "title${UI_US}${nm}${UI_RS}muted${UI_US} · ${UI_CL_BR} · ${UI_TX}${UI_RS}" "$rt"
+    for ((i = 0; i < ${#UI_FR[@]}; i++)); do
+        if [ "$i" = 0 ]; then p=" "; else p="░"; fi
+        ui_body "${UI_FR[$i]}shadow${UI_US}${p}${UI_RS}"
+    done
+    ui_rep '░' "$W"; ui_body "text${UI_US} ${UI_RS}shadow${UI_US}${UI_P}${UI_RS}"
+    local kt ks kb
+    ut "вкладка" "tab"; kt="$UI_TX"; ut "прокрутка" "scroll"; ks="$UI_TX"; ut "назад" "back"; kb="$UI_TX"
+    ui_keys_fit "1–3 ←→|$kt|" "↑↓|$ks|" "0|$kb|$kb"
+}
+
+# ── Outbound Watch Hooks (--watch-hook, zero-argv 0600 curl config) ────
+watch_hook_cli() {
+    local sub="${1:-status}" hooks="${GOINST_DIR}/watch-hooks.json" notif="${GOINST_DIR}/watch-notified.json" js=0
+    [ "$#" -gt 0 ] && shift
+    case "$sub" in
+        status)
+            [ "${1:-}" = "--json" ] && js=1
+            _goinst_w1_py watch_hook_status "$hooks" "$notif" "$js"
+            return $? ;;
+        off)
+            _goinst_w1_py watch_hook_set "$hooks" off || return 1
+            ok "$(bi "Уведомления обновлений выключены." "Update notifications are turned off.")"
+            return 0 ;;
+        set)
+            local mode="" tf="" chat_id="" wh_url="" tok=""
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --telegram) mode="telegram" ;;
+                    --token-file) shift; [ "$#" -ge 1 ] || { usage; return 64; }; tf="$1" ;;
+                    --token-file=*) tf="${1#--token-file=}" ;;
+                    --chat-id) shift; [ "$#" -ge 1 ] || { usage; return 64; }; chat_id="$1" ;;
+                    --chat-id=*) chat_id="${1#--chat-id=}" ;;
+                    --webhook) shift; [ "$#" -ge 1 ] || { usage; return 64; }; mode="webhook"; wh_url="$1" ;;
+                    --webhook=*) mode="webhook"; wh_url="${1#--webhook=}" ;;
+                    --bot-token|--bot-token=*|--token|--token=*)
+                        err "$(bi "Токен бота Telegram не передаётся в аргументах: используйте --token-file <файл> или ввод без аргументов." "Telegram bot token must not be passed in arguments: use --token-file <file> or interactive input.")"
+                        return 64 ;;
+                    *)
+                        if [[ "$1" =~ ^[0-9]{6,15}:[A-Za-z0-9_-]{20,}$ ]]; then
+                            err "$(bi "Токен бота Telegram не передаётся в аргументах: используйте --token-file <файл> или ввод без аргументов." "Telegram bot token must not be passed in arguments: use --token-file <file> or interactive input.")"
+                            return 64
+                        fi
+                        usage; return 64 ;;
+                esac
+                shift
+            done
+            ( umask 077; mkdir -p "$GOINST_DIR" ) 2>/dev/null || return 1
+            chmod 700 "$GOINST_DIR" 2>/dev/null || true
+            if [ "$mode" = "telegram" ]; then
+                if [ -n "$tf" ]; then
+                    [ -f "$tf" ] && [ ! -L "$tf" ] && [ -r "$tf" ] || { err "$(bi "Неверный токен бота Telegram или chat_id." "Invalid Telegram bot token or chat_id.")"; return 1; }
+                    IFS= read -r tok < "$tf" 2>/dev/null || true
+                elif [ ! -t 0 ]; then
+                    IFS= read -r tok || true
+                else
+                    IFS= read -rsp "  Telegram Bot Token: " tok >&2 || true
+                    echo "" >&2
+                fi
+                if [ -z "$chat_id" ] && [ -t 0 ]; then
+                    read_line chat_id "  Telegram Chat ID: " || return 1
+                fi
+                local ttmp
+                ttmp=$(mktemp "${TMPDIR:-/tmp}/goinst-tgt.XXXXXX") || return 1
+                chmod 600 "$ttmp" 2>/dev/null || true
+                printf '%s\n' "$tok" > "$ttmp"
+                if ! _goinst_w1_py watch_hook_set "$hooks" telegram "$chat_id" "$ttmp"; then
+                    rm -f "$ttmp"
+                    err "$(bi "Неверный токен бота Telegram или chat_id." "Invalid Telegram bot token or chat_id.")"
+                    return 1
+                fi
+                rm -f "$ttmp"
+                ok "$(bi "Уведомления Telegram настроены (чат ${chat_id})." "Telegram notifications are configured (chat ${chat_id}).")"
+                return 0
+            elif [ "$mode" = "webhook" ]; then
+                if ! _goinst_w1_py watch_hook_set "$hooks" webhook "$wh_url" >/dev/null; then
+                    err "$(bi "Недопустимый адрес вебхука (нужен внешний HTTPS без локальных адресов)." "Invalid webhook URL (an external HTTPS URL without local addresses is required).")"
+                    return 1
+                fi
+                ok "$(bi "Вебхук обновлений настроен: ${wh_url}" "Update webhook is configured: ${wh_url}")"
+                return 0
+            fi
+            usage; return 64 ;;
+        *) usage; return 64 ;;
+    esac
+}
+
+watch_hooks_notify() {
+    local id br lv rv sv sbr host_n prep="" wdir="" k cfg_p body_p keys_csv code socks="${GOINST_WATCH_SOCKS5:-127.0.0.1:40000}"
+    local -a rows=()
+    command -v python3 >/dev/null 2>&1 || return 0
+    host_n=$(hostname -s 2>/dev/null) || host_n="server"
+    [ -n "$host_n" ] || host_n="server"
+    sbr=$(self_own_ref 2>/dev/null || printf 'main')
+    sv=$(ver_cache_get "$SELF_ID" "$sbr" 2>/dev/null) || sv=""
+    if [ -n "$sv" ] && ver_newer "$GOINST_VERSION" "$sv"; then
+        rows+=("@self|goInstaller|${sbr}|${GOINST_VERSION}|${sv}")
+    fi
+    for id in "${PRODUCTS[@]}"; do
+        prod_installed "$id" || continue
+        prod_free_edition "$id" >/dev/null 2>&1 && continue
+        lv=$(prod_version "$id" 2>/dev/null) || lv=""
+        br=$(prod_installed_ref "$id" 2>/dev/null) || br="main"
+        rv=$(ver_cache_get "$id" "$br" 2>/dev/null) || rv=""
+        if [ -n "$lv" ] && [ -n "$rv" ] && ver_newer "$lv" "$rv"; then
+            rows+=("${id}|$(prod_name "$id")|${br}|${lv}|${rv}")
+        fi
+    done
+    ( umask 077; mkdir -p "$GOINST_DIR" ) 2>/dev/null || return 0
+    local rtmp
+    rtmp=$(mktemp "${TMPDIR:-/tmp}/goinst-whr.XXXXXX") || return 0
+    chmod 600 "$rtmp" 2>/dev/null || true
+    [ "${#rows[@]}" -gt 0 ] && printf '%s\n' "${rows[@]}" > "$rtmp"
+    prep=$(_goinst_w1_py watch_prepare "$rtmp" "$GOINST_DIR" "$host_n" "$socks" 2>/dev/null) || { rm -f "$rtmp"; return 0; }
+    rm -f "$rtmp"
+    [ -n "$prep" ] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    while read -r k cfg_p body_p keys_csv; do
+        if [ "$k" = "WDIR" ]; then
+            wdir="$cfg_p"
+            continue
+        fi
+        [ "$k" = "JOB" ] || continue
+        _gh_cfg_add "$cfg_p"
+        # Zero secrets in argv: URL (including Telegram Bot API path) lives exclusively in 0600 --config.
+        code=$(curl -q --config "$cfg_p" -X POST --data-binary "@$body_p" -o /dev/null -w '%{http_code}' 2>/dev/null) || code=000
+        _gh_cfg_del "$cfg_p"
+        rm -f "$body_p" 2>/dev/null || true
+        _goinst_w1_py watch_record "$GOINST_DIR/watch-notified.json" "$keys_csv" "$code" >/dev/null 2>&1 || true
+    done <<< "$prep"
+    [ -n "$wdir" ] && rm -rf -- "$wdir" 2>/dev/null || true
+    return 0
+}
+
+# ── Embedded MCP Lifecycle (--mcp-sync, --mcp-stdio, --mcp-http) ───────
+mcp_sync_bundle() {
+    local quiet=0 bin_target="$GOINST_BIN" wdir wtmp b64t=""
+    [ "${1:-}" = "--quiet" ] && quiet=1
+    declare -F goinst_embed_payload >/dev/null 2>&1 || return 1
+    [ -n "${GOINST_MCP_BUNDLE_SHA:-}" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    b64t=$(_w1_embed_b64_tmp) || return 1
+    if ! _goinst_w1_py unpack_bundle "$b64t" "$GOINST_DIR" "$GOINST_MCP_BUNDLE_SHA" 0; then
+        rm -f "$b64t"
+        return 1
+    fi
+    rm -f "$b64t"
+    # In non-root unit tests where GOINST_FS_ROOT is unset and GOINST_MCP_BIN points to real /usr/local/bin,
+    # never touch host /usr/local/bin.
+    if [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_FS_ROOT:-}" ] && [ "$GOINST_MCP_BIN" = "/usr/local/bin/goinstall-mcp" ]; then
+        return 0
+    fi
+    if [ ! -x "$bin_target" ] && [ -f "$GOINST_SELF_PATH" ]; then
+        bin_target="$GOINST_SELF_PATH"
+    fi
+    wdir=$(dirname "$GOINST_MCP_BIN")
+    if [ ! -L "$wdir" ] && mkdir -p "$wdir" 2>/dev/null && [ ! -L "$GOINST_MCP_BIN" ]; then
+        wtmp="${GOINST_MCP_BIN}.tmp.$$"
+        if {
+            printf '#!/usr/bin/env bash\nexec %q --mcp-stdio "$@"\n' "$bin_target"
+        } > "$wtmp" 2>/dev/null; then
+            chmod 755 "$wtmp" 2>/dev/null || true
+            mv -f "$wtmp" "$GOINST_MCP_BIN" 2>/dev/null || rm -f "$wtmp" 2>/dev/null || true
+        else
+            rm -f "$wtmp" 2>/dev/null || true
+        fi
+    fi
+    [ "$quiet" -eq 1 ] || [ -n "${GOINST_TEST:-}" ] || say "$(bi "Встроенный пакет MCP распакован в ${GOINST_DIR}/mcp." "Embedded MCP bundle unpacked to ${GOINST_DIR}/mcp.")"
+    return 0
+}
+
+_mcp_plans_dir() {
+    if [ -n "${GOINST_MCP_PLANS_DIR:-}" ]; then
+        printf '%s' "$GOINST_MCP_PLANS_DIR"
+    elif [ -z "${GOINST_TEST:-}" ] && [ -w /run ]; then
+        printf '/run/go-installer/mcp-plans'
+    else
+        printf '%s/mcp-plans' "$GOINST_DIR"
+    fi
+}
+
+mcp_stdio_run() {
+    local bridge="$GOINST_BIN" srv="${GOINST_DIR}/mcp/server.py" sha_f="${GOINST_DIR}/mcp/.bundle-sha" tmpd="" rc=0
+    local -a extra_flags=()
+    if [ ! -x "$bridge" ] && [ -f "$GOINST_SELF_PATH" ]; then
+        bridge="$GOINST_SELF_PATH"
+    fi
+    local has_bridge=0 has_state=0 has_lock=0 has_audit=0 has_plans=0 a b64t=""
+    for a in "$@"; do
+        case "$a" in
+            --bridge|--bridge=*) has_bridge=1 ;;
+            --state-dir|--state-dir=*) has_state=1 ;;
+            --lock-file|--lock-file=*) has_lock=1 ;;
+            --audit-log|--audit-log=*) has_audit=1 ;;
+            --plans-dir|--plans-dir=*) has_plans=1 ;;
+        esac
+    done
+    [ "$has_bridge" -eq 1 ] || extra_flags+=(--bridge "$bridge")
+    [ "$has_state" -eq 1 ] || extra_flags+=(--state-dir "$GOINST_DIR")
+    [ "$has_lock" -eq 1 ] || extra_flags+=(--lock-file "$(mutate_lock_file)")
+    [ "$has_audit" -eq 1 ] || extra_flags+=(--audit-log "${GOINST_DIR}/logs/mcp-audit.jsonl")
+    [ "$has_plans" -eq 1 ] || extra_flags+=(--plans-dir "$(_mcp_plans_dir)")
+    if [ -f "$srv" ] && [ ! -L "$srv" ] && [ "$(cat "$sha_f" 2>/dev/null)" = "${GOINST_MCP_BUNDLE_SHA:-}" ]; then
+        exec python3 -I "$srv" --stdio ${extra_flags[@]+"${extra_flags[@]}"} "$@"
+    fi
+    # Unpack on-demand to ephemeral 0700 directory so ik_step_self / ik_undo stay 100% untouched.
+    tmpd=$(mktemp -d "${TMPDIR:-/tmp}/goinst-mcps.XXXXXX") || return 1
+    chmod 700 "$tmpd" 2>/dev/null || true
+    b64t=$(_w1_embed_b64_tmp) || { rm -rf -- "$tmpd"; return 1; }
+    if ! _goinst_w1_py unpack_bundle "$b64t" "$tmpd" "${GOINST_MCP_BUNDLE_SHA:-}" 0; then
+        rm -f "$b64t"
+        rm -rf -- "$tmpd"
+        return 1
+    fi
+    rm -f "$b64t"
+    python3 -I "$tmpd/mcp/server.py" --stdio ${extra_flags[@]+"${extra_flags[@]}"} "$@" || rc=$?
+    rm -rf -- "$tmpd"
+    return "$rc"
+}
+
+mcp_approve_plan_cli() {
+    local pid="${1:-}" b64t="" rc=0
+    if ! [[ "$pid" =~ ^[0-9a-f]{32}$ ]]; then
+        err "$(bi "Не удалось подтвердить план ${pid}." "Could not approve plan ${pid}.")"
+        return 64
+    fi
+    [ -f "${GOINST_DIR}/mcp/server.py" ] || b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
+    _goinst_w1_py approve_plan "$GOINST_DIR" "$(mutate_lock_file)" "$pid" "${b64t:-}" "$(_mcp_plans_dir)" || rc=$?
+    [ -n "$b64t" ] && rm -f "$b64t"
+    return "$rc"
+}
+
+mcp_http_cli() {
+    local sub="${1:-status}" host="127.0.0.1" port="1988" js=0 unit_f="${SUM_UNIT_DIR}/goinstall-mcp-http.service" reg_f="${GOINST_FS_ROOT:-}/etc/go-ports.d/goinstaller.json"
+    [ "$#" -gt 0 ] && shift
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) js=1 ;;
+            --host) shift; [ "$#" -ge 1 ] || { usage; return 64; }; host="$1" ;;
+            --host=*) host="${1#--host=}" ;;
+            --port) shift; [ "$#" -ge 1 ] || { usage; return 64; }; port="$1" ;;
+            --port=*) port="${1#--port=}" ;;
+            *) usage; return 64 ;;
+        esac
+        shift
+    done
+    case "$host" in 127.0.0.1|::1|localhost) ;; *) err "Loopback host required (127.0.0.1 or ::1)"; return 64 ;; esac
+    [[ "$port" =~ ^[0-9]{4,5}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || { err "Port 1024..65535 required"; return 64; }
+    case "$sub" in
+        status)
+            local active="false" enabled="false"
+            [ -f "$unit_f" ] && enabled="true"
+            if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet goinstall-mcp-http.service 2>/dev/null; then
+                active="true"
+            fi
+            if [ "$js" -eq 1 ]; then
+                printf '{"status":"success","contract":1,"unit":"goinstall-mcp-http.service","enabled":%s,"active":%s,"endpoint":"http://%s:%s","registry_file":"%s"}\n' \
+                    "$enabled" "$active" "$host" "$port" "$reg_f"
+            else
+                say "goinstall-mcp-http.service: enabled=${enabled} active=${active} (http://${host}:${port})"
+            fi
+            return 0 ;;
+        on)
+            mcp_sync_bundle --quiet || return 1
+            mkdir -p "$SUM_UNIT_DIR" "$(dirname "$reg_f")" 2>/dev/null || return 1
+            printf '{"goports":1,"owner":"goinstaller","ports":[{"proto":"tcp","port":%s,"bind":"loopback","role":"mcp","note":"goinstall-mcp"}]}\n' "$port" > "$reg_f" || return 1
+            chmod 644 "$reg_f" 2>/dev/null || true
+            cat > "$unit_f" <<UNIT || return 1
+[Unit]
+Description=goInstaller Loopback MCP HTTP Server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 -I ${GOINST_DIR}/mcp/server.py --http --host ${host} --port ${port} --bridge ${GOINST_BIN} --state-dir ${GOINST_DIR} --lock-file $(mutate_lock_file) --plans-dir $(_mcp_plans_dir)
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+            chmod 644 "$unit_f" 2>/dev/null || true
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl daemon-reload >/dev/null 2>&1 || true
+                systemctl enable --now goinstall-mcp-http.service >/dev/null 2>&1 || true
+            fi
+            if [ "$js" -eq 1 ]; then
+                printf '{"status":"success","contract":1,"enabled":true,"endpoint":"http://%s:%s"}\n' "$host" "$port"
+            else
+                ok "$(bi "Служба goinstall-mcp-http включена на ${host}:${port}." "Service goinstall-mcp-http is enabled on ${host}:${port}.")"
+            fi
+            return 0 ;;
+        off)
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl disable --now goinstall-mcp-http.service >/dev/null 2>&1 || true
+            fi
+            rm -f "$unit_f" "$reg_f" 2>/dev/null || true
+            command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+            if [ "$js" -eq 1 ]; then
+                printf '{"status":"success","contract":1,"enabled":false}\n'
+            else
+                ok "$(bi "Служба goinstall-mcp-http выключена." "Service goinstall-mcp-http is disabled.")"
+            fi
+            return 0 ;;
+        *) usage; return 64 ;;
+    esac
+}
+
+# ── 20-Tool MCP CLI Bridge (goinstall --action=<cli_action> --json) ────
+_prod_headless_update_probe() {  # _prod_headless_update_probe <id> → 0 if headless update available
+    local id="$1" r="${GOINST_FS_ROOT:-}" d bin
+    [ "${GOINST_HEADLESS_UPDATE:-}" = "1" ] && return 0
+    [ "${GOINST_HEADLESS_UPDATE:-}" = "0" ] && return 1
+    if [ "$id" = "gokaskad" ]; then
+        if [ -x "$r/usr/local/bin/kaskadctl" ] || { [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; }; then
+            return 0
+        fi
+    fi
+    bin="$r/usr/local/bin/$(prod_cmd "$id")"
+    if [ -f "$bin" ] && grep -q -- '--action=upgrade' "$bin" 2>/dev/null; then
+        return 0
+    fi
+    while IFS= read -r d; do
+        if [ -n "$d" ] && [ -f "$d/gopack.json" ] && grep -q '"upgrade"' "$d/gopack.json" 2>/dev/null; then
+            return 0
+        fi
+    done < <(prod_local_dirs "$id" 2>/dev/null || true)
+    return 1
+}
+
+_act_err() {  # _act_err <code> <message> [extra_json_kv]
+    python3 -I - "$1" "$2" "${3:-}" <<'EPY'
+import json, sys
+out = {"status": "error", "contract": 1, "code": sys.argv[1], "message": sys.argv[2]}
+if sys.argv[3]:
+    try:
+        out.update(json.loads(sys.argv[3]))
+    except Exception:
+        pass
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+EPY
+}
+
+action_cli() {
+    local act="" js=0 k v out_fd="" resp="" rc=0
+    local -A fl=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --action=*) act="${1#--action=}" ;;
+            --json) js=1 ;;
+            --*=*)
+                k="${1#--}"; v="${k#*=}"; k="${k%%=*}"
+                fl[$k]="$v" ;;
+            --*)
+                k="${1#--}"; fl[$k]="true" ;;
+            *) break ;;
+        esac
+        shift
+    done
+    if [ -z "$act" ] || [ "$js" -ne 1 ]; then
+        _act_err "usage" "Usage: goinstall --action=<name> --json [--flag=val ...]"
+        return 64
+    fi
+
+    # Sacred stdout separation: isolate real stdout in $out_fd, send all helper logs to stderr!
+    exec {out_fd}>&1
+    exec 1>&2
+
+    _act_emit() {
+        printf '%s\n' "$1" >&"$out_fd"
+        exec 1>&"$out_fd"
+        exec {out_fd}>&-
+    }
+
+    case "$act" in
+        server-overview)
+            if [ "${fl[refresh-versions]:-false}" = "true" ]; then
+                local _ov_fed=0
+                if updates_feed_enabled && VER_TTL=0 updates_feed_fetch --force >/dev/null 2>&1; then
+                    _ov_fed=1
+                fi
+                if [ "$_ov_fed" -eq 0 ] && [ -n "${TOKEN:-}" ]; then
+                    VER_TTL=0 digest_fetch >/dev/null 2>&1 || true
+                fi
+            fi
+            local host_n kern is_cont="false" sref srem supd="false" pend_rb="" os_busy="false" os_st="idle" mut_busy="false" apt_lck="false" rl_until=""
+            local -a inc_list=() m_urls=()
+            host_n=$(hostname -s 2>/dev/null) || host_n="server"
+            [ -n "$host_n" ] || host_n="server"
+            kern=$(uname -r 2>/dev/null || printf 'unknown')
+            osup_container && is_cont="true"
+            sref=$(self_own_ref 2>/dev/null || printf 'main')
+            srem=$(ver_cache_get "$SELF_ID" "$sref" 2>/dev/null) || srem=""
+            if [ -n "$srem" ] && ver_newer "$GOINST_VERSION" "$srem"; then supd="true"; fi
+            pend_rb=$(_ik_pending_rollback 2>/dev/null) || pend_rb=""
+            for k in goamnezia govless; do _prod_incomplete "$k" && inc_list+=("$k"); done
+            osup_busy && os_busy="true"
+            if osup_load; then os_st="${OSU[status]:-idle}"; fi
+            mutate_lock_probe && mut_busy="true"
+            [ -n "$(osup_lock_holder 2>/dev/null)" ] && apt_lck="true"
+            rl_until=$(gh_limited 2>/dev/null) || rl_until=""
+            local p_cnt=0 id pbr plv prv
+            [ "$supd" = "true" ] && p_cnt=$(( p_cnt + 1 ))
+            for id in "${PRODUCTS[@]}"; do
+                prod_installed "$id" && ! prod_free_edition "$id" >/dev/null 2>&1 || continue
+                plv=$(prod_version "$id" 2>/dev/null) || plv=""
+                pbr=$(prod_installed_ref "$id" 2>/dev/null) || pbr="main"
+                prv=$(ver_cache_get "$id" "$pbr" 2>/dev/null) || prv=""
+                [ -n "$plv" ] && [ -n "$prv" ] && ver_newer "$plv" "$prv" && p_cnt=$(( p_cnt + 1 ))
+            done
+            mapfile -t m_urls < <(mirrors_list_urls)
+            local tok_st="${TOKEN_STATUS:-}"
+            if [ -z "$tok_st" ]; then
+                if [ -n "${TOKEN:-}" ]; then tok_st="saved"; else tok_st="none"; fi
+            fi
+            resp=$(python3 -I - "$host_n" "${OS_ID:-unknown}" "${OS_VER:-}" "${OS_PRETTY:-}" "$kern" "${OS_ARCH:-}" "$is_cont" \
+                "$GOINST_VERSION" "$sref" "$srem" "$supd" "$tok_st" "$rl_until" "$os_busy" "$os_st" "$mut_busy" "$apt_lck" \
+                "$pend_rb" "${inc_list[*]:-}" "$p_cnt" "${GOINST_FS_ROOT:-}" "$VER_CACHE/@feed-status.json" "$VER_CACHE/@mirror-health" "${GOINST_MIRROR_COOLDOWN:-900}" "${m_urls[@]}" <<'OVPY'
+import json, os, shutil, sys, time
+(host, os_id, os_ver, os_pretty, kern, arch, is_cont,
+ giv, sref, srem, supd, tok_st, rl_until, os_busy, os_st, mut_busy, apt_lck,
+ pend_rb, inc_s, p_cnt, fs_root, fst_path, mh_path, cd_s) = sys.argv[1:25]
+m_urls = sys.argv[25:]
+ram_tot = ram_av = 0
+mem_p = (fs_root + "/proc/meminfo") if fs_root else "/proc/meminfo"
+if os.path.isfile(mem_p):
+    with open(mem_p, "r", encoding="utf-8", errors="ignore") as fh:
+        for ln in fh:
+            if ln.startswith("MemTotal:"):
+                ram_tot = int(ln.split()[1]) // 1024
+            elif ln.startswith("MemAvailable:"):
+                ram_av = int(ln.split()[1]) // 1024
+try:
+    du = shutil.disk_usage(fs_root or "/")
+    disk_gb = round(du.free / (1024 ** 3), 2)
+except Exception:
+    disk_gb = 0.0
+try:
+    load1 = round(os.getloadavg()[0], 2)
+except Exception:
+    load1 = 0.0
+up_sec = 0
+up_p = (fs_root + "/proc/uptime") if fs_root else "/proc/uptime"
+if os.path.isfile(up_p):
+    try:
+        with open(up_p, "r") as fh:
+            up_sec = int(float(fh.read().split()[0]))
+    except Exception:
+        up_sec = 0
+fst = {}
+if os.path.isfile(fst_path) and not os.path.islink(fst_path):
+    try:
+        with open(fst_path, "r", encoding="utf-8") as fh:
+            fst = json.load(fh)
+    except Exception:
+        fst = {}
+mh = {}
+if os.path.isfile(mh_path) and not os.path.islink(mh_path):
+    try:
+        with open(mh_path, "r", encoding="utf-8") as fh:
+            mh = json.load(fh)
+        if not isinstance(mh, dict):
+            mh = {}
+    except Exception:
+        mh = {}
+now_ts = int(time.time())
+prim_u = m_urls[0] if m_urls else ""
+act_u = fst.get("active_mirror") or ""
+cd_cfg = int(cd_s) if cd_s.isdigit() else 900
+mh_cd = mh.get("cooldown_sec")
+max_cd = max(cd_cfg, int(mh_cd) if isinstance(mh_cd, int) and not isinstance(mh_cd, bool) else cd_cfg, 1)
+cd_until = int(mh.get("primary_cooldown_until") or 0) if mh.get("primary_url") == prim_u else 0
+cd_active = bool(prim_u and len(m_urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in m_urls[1:])
+cd_rem = max(0, cd_until - now_ts) if cd_active else 0
+pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+prim = {
+    "name": "primary",
+    "url": prim_u,
+    "status": "ok" if (act_u == prim_u and act_u) else ("cooldown" if cd_active else ("standby" if prim_u else "none")),
+    "active": bool(act_u == prim_u and act_u),
+    "ed25519_verified": bool(fst.get("ed25519_verified")) if act_u == prim_u else False,
+    "revision": fst.get("revision") if act_u == prim_u else None,
+    "cooldown_until": cd_until if cd_active else None,
+    "cooldown_remaining_sec": cd_rem,
+    "last_failure_reason": mh.get("last_failure_reason") if cd_active else None,
+}
+fbs = []
+for idx, u in enumerate(m_urls[1:], 1):
+    is_act = bool(act_u == u and act_u)
+    fbs.append({
+        "name": "fallback_%d" % idx,
+        "url": u,
+        "status": "ok" if is_act else "standby",
+        "active": is_act,
+        "preferred": (u == pref_u),
+        "ed25519_verified": bool(fst.get("ed25519_verified")) if is_act else False,
+        "revision": fst.get("revision") if is_act else None,
+    })
+out = {
+    "status": "success",
+    "contract": 1,
+    "host": host,
+    "os": {
+        "id": os_id,
+        "version_id": os_ver,
+        "pretty": os_pretty,
+        "kernel": kern,
+        "arch": arch,
+        "is_container": is_cont == "true",
+    },
+    "resources": {
+        "ram_total_mb": ram_tot,
+        "ram_avail_mb": ram_av,
+        "disk_root_free_gb": disk_gb,
+        "load_1m": load1,
+        "uptime_sec": up_sec,
+    },
+    "goinstaller": {
+        "version": giv,
+        "branch": sref,
+        "remote_version": srem or None,
+        "update_available": supd == "true",
+    },
+    "auth": {
+        "token_status": tok_st,
+        "rate_limited_until": rl_until or None,
+    },
+    "mirrors_status": {
+        "active_mirror": act_u or None,
+        "preferred_mirror": pref_u,
+        "primary_cooldown_until": cd_until if cd_active else None,
+        "primary_cooldown_remaining_sec": cd_rem,
+        "primary": prim,
+        "fallbacks": fbs,
+    },
+    "locks": {
+        "os_upgrade_busy": os_busy == "true",
+        "os_upgrade_state": os_st or "idle",
+        "mutate_lock_busy": mut_busy == "true",
+        "apt_locked": apt_lck == "true",
+    },
+    "alerts": {
+        "pending_rollback": pend_rb or None,
+        "incomplete_products": [x for x in inc_s.split() if x],
+        "pending_updates_count": int(p_cnt),
+    },
+}
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+OVPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        products-list)
+            local want="${fl[product]:-all}" id pend_rb="" td
+            local -a pids=()
+            if [ "$want" = "all" ]; then pids=("${PRODUCTS[@]}")
+            elif valid_id "$want"; then pids=("$want")
+            else resp=$(_act_err "invalid_product" "Unknown product: $want"); _act_emit "$resp"; return 64; fi
+            pend_rb=$(_ik_pending_rollback 2>/dev/null) || pend_rb=""
+            td=$(mktemp "${TMPDIR:-/tmp}/goinst-pl.XXXXXX") || return 1
+            for id in "${pids[@]}"; do
+                local inst=0 free="" inc="" ver="" br="" sha="" md="" refs_kv="" upd=0 tver="" tsha="" units_kv="" hi_ok=0 hu_ok=0 htier=2 r rv rsha u ust shaf
+                if prod_installed "$id"; then
+                    inst=1
+                    free=$(prod_free_edition "$id" 2>/dev/null) || free=""
+                    ver=$(prod_version "$id" 2>/dev/null) || ver=""
+                    if [ -z "$free" ]; then
+                        br=$(prod_installed_ref "$id" 2>/dev/null) || br=""
+                        sha=$(prod_installed_sha "$id" 2>/dev/null) || sha=""
+                        md=$(prod_installed_mode "$id" 2>/dev/null) || md=""
+                    fi
+                elif _prod_incomplete "$id"; then
+                    inc="incomplete"
+                fi
+                for r in $(prod_refs "$id"); do
+                    rv=$(ver_cache_get "$id" "$r" 2>/dev/null) || rv=""
+                    refs_kv+="${refs_kv:+,}${r}=${rv}"
+                done
+                [ -n "$br" ] || br=$(prod_default_ref "$id" 2>/dev/null || printf 'main')
+                tver=$(ver_cache_get "$id" "$br" 2>/dev/null) || tver=""
+                shaf="$(_ver_cache_file "$id" "$br").sha"
+                if [ -r "$shaf" ]; then read -r tsha _ < "$shaf" 2>/dev/null || tsha=""; fi
+                if [ "$inst" = 1 ] && [ -z "$free" ] && [ -n "$ver" ] && [ -n "$tver" ] && ver_newer "$ver" "$tver"; then
+                    upd=1
+                fi
+                for u in $(prod_units "$id"); do
+                    ust="unknown"
+                    if command -v systemctl >/dev/null 2>&1; then
+                        case "$(unit_state "$u")" in
+                            run) ust="active" ;; off) ust="inactive" ;; down) ust="failed" ;; none) continue ;;
+                        esac
+                    fi
+                    units_kv+="${units_kv:+,}${u}.service=${ust}"
+                done
+                case "$id" in goamnezia|govless) hi_ok=1; htier=1 ;; esac
+                if [ "$inst" = 1 ] && [ -z "$free" ] && _prod_headless_update_probe "$id"; then hu_ok=1; fi
+                printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+                    "$id" "$(prod_name "$id")" "$inst" "$free" "$inc" "$ver" "$br" "$sha" "$md" \
+                    "$refs_kv" "$upd" "$tver" "$tsha" "$units_kv" "$htier" "$hi_ok" "$hu_ok" >> "$td"
+            done
+            resp=$(python3 -I - "$td" "$pend_rb" <<'PLPY'
+import json, sys
+items = []
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for ln in fh:
+        (pid, nm, inst, free, inc, ver, br, sha, md,
+         refs_kv, upd, tver, tsha, units_kv, htier, hi_ok, hu_ok) = ln.rstrip("\n").split("|", 16)
+        avail = {}
+        for kv in refs_kv.split(","):
+            if "=" in kv:
+                rk, rv = kv.split("=", 1)
+                avail[rk] = rv or None
+        units = []
+        for kv in units_kv.split(","):
+            if "=" in kv:
+                uk, uv = kv.split("=", 1)
+                units.append({"name": uk, "state": uv})
+        items.append({
+            "id": pid,
+            "name": nm,
+            "installed": inst == "1",
+            "free_edition": bool(free),
+            "incomplete": inc or None,
+            "installed_version": ver or None,
+            "installed_branch": br or None,
+            "installed_sha": sha or None,
+            "mode": md or None,
+            "available_branches": avail,
+            "update_available": upd == "1",
+            "target_version": tver or None,
+            "target_sha": tsha or None,
+            "units": units,
+            "headless_tier": int(htier),
+            "headless_install_ok": hi_ok == "1",
+            "headless_update_ok": hu_ok == "1",
+        })
+out = {"status": "success", "contract": 1, "products": items, "pending_rollback": sys.argv[2] or None}
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+PLPY
+            )
+            rm -f "$td"
+            _act_emit "$resp"; return 0 ;;
+
+        product-changelog)
+            local pid="${fl[product]:-@self}" br="${fl[branch]:-}" fv="${fl[from-version]:-}" tv="${fl[to-version]:-}"
+            local hi=0 cm=1 mx="${fl[max-releases]:-10}" lg="${fl[lang]:-${LANG_CODE:-ru}}"
+            [ "${fl[include-history]:-false}" = "true" ] && hi=1
+            [ "${fl[include-commits]:-true}" = "false" ] && cm=0
+            if [ "$pid" != "@self" ] && ! valid_id "$pid"; then
+                resp=$(_act_err "invalid_product" "Unknown product: $pid"); _act_emit "$resp"; return 64
+            fi
+            if ! changelog_has "$pid" "$br" && updates_feed_enabled; then
+                updates_feed_fetch >/dev/null 2>&1 || true
+            fi
+            resp=$(_changelog_query json "$pid" "$br" "$fv" "$tv" "$hi" "$cm" "$mx" "$lg")
+            _act_emit "$resp"; return 0 ;;
+
+        ports-map)
+            local raw_pj proto_f="${fl[proto]:-all}" port_f="${fl[port]:-}"
+            raw_pj=$(ports_json 2>/dev/null) || raw_pj='{"ok":true,"ports":[]}'
+            resp=$(python3 -I - "$proto_f" "$port_f" "$raw_pj" <<'PMPY'
+import json, sys
+pf, port_s, raw = sys.argv[1], sys.argv[2], sys.argv[3]
+doc = json.loads(raw)
+ports = doc.get("ports") or []
+if pf in ("tcp", "udp"):
+    ports = [p for p in ports if p.get("proto") == pf]
+if port_s.isdigit():
+    wn = int(port_s)
+    ports = [p for p in ports if p.get("port") == wn]
+sys.stdout.write(json.dumps({"status": "success", "contract": 1, "ports": ports}, ensure_ascii=False, separators=(",", ":")) + "\n")
+PMPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        components-status)
+            if [ "${fl[refresh-apt]:-false}" = "true" ] && comp_apt_ok; then
+                comp_refresh >/dev/null 2>&1 || true
+            fi
+            comp_apt_load >/dev/null 2>&1 || true
+            comp_engines_load >/dev/null 2>&1 || true
+            comp_bots_load >/dev/null 2>&1 || true
+            local td i
+            td=$(mktemp "${TMPDIR:-/tmp}/goinst-cs.XXXXXX") || return 1
+            for ((i = 0; i < ${#CA_ID[@]}; i++)); do
+                printf 'A|%s|%s|%s|%s|%s|%s\n' "${CA_ID[$i]}" "${CA_NAME[$i]}" "${CA_VER[$i]:-}" "${CA_CAND[$i]:-}" "${CA_UP[$i]:-}" "${CA_HOLD[$i]:-}" >> "$td"
+            done
+            for ((i = 0; i < ${#CE_ID[@]}; i++)); do
+                printf 'E|%s|%s|%s|%s|%s\n' "${CE_ID[$i]}" "${CE_NAME[$i]}" "${CE_VER[$i]:-}" "${CE_PROD[$i]:-}" "${CE_BAD[$i]:-0}" >> "$td"
+            done
+            for ((i = 0; i < ${#CB_ID[@]}; i++)); do
+                printf 'B|%s|%s|%s\n' "${CB_ID[$i]}" "${CB_PY[$i]:-}" "${CB_OK[$i]:-1}" >> "$td"
+            done
+            resp=$(python3 -I - "$td" "${COMP_APT:-0}" <<'CSPY'
+import json, sys
+ag, eng, bv = [], [], []
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for ln in fh:
+        p = ln.rstrip("\n").split("|")
+        if p[0] == "A" and len(p) >= 7:
+            ag.append({"id": p[1], "name": p[2], "installed_version": p[3] or None,
+                       "candidate_version": p[4] or None, "update_available": bool(p[5]), "held": bool(p[6])})
+        elif p[0] == "E" and len(p) >= 6:
+            eng.append({"id": p[1], "name": p[2], "version": p[3] or None, "product": p[4], "broken": p[5] == "1"})
+        elif p[0] == "B" and len(p) >= 4:
+            bv.append({"product": p[1], "python": p[2] or None, "ok": p[3] == "1"})
+sys.stdout.write(json.dumps({"status": "success", "contract": 1, "apt_available": sys.argv[2] == "1", "apt_groups": ag, "engines": eng, "bot_venvs": bv}, ensure_ascii=False, separators=(",", ":")) + "\n")
+CSPY
+            )
+            rm -f "$td"
+            _act_emit "$resp"; return 0 ;;
+
+        shield-status)
+            local view="${fl[view]:-summary}" per="${fl[period]:-24h}" ips_csv="${fl[ips]:-}"
+            _shield_paths
+            shield_state --live >/dev/null 2>&1 || shield_state >/dev/null 2>&1 || true
+            shield_probs >/dev/null 2>&1 || true
+            local inst_b="false" act_b="false" vk_b="false" vkc="all"
+            shield_installed && inst_b="true"
+            [ "${SHS_ST:-none}" = "ok" ] && act_b="true"
+            [ "${SHS_VK:-0}" = "1" ] && vk_b="true"
+            vkc=$(_shield_get "$SHIELD_DIR/settings" vkc 2>/dev/null) || vkc="all"
+            [ -n "$vkc" ] || vkc="all"
+            if [ "$view" = "check_ip" ] && [ -n "$ips_csv" ]; then
+                local -a ip_arr=()
+                IFS=',' read -r -a ip_arr <<<"$ips_csv"
+                local cj
+                cj=$(shield_check_json "${ip_arr[@]}" 2>/dev/null) || cj='{"ok":false,"error":"not_installed","results":[]}'
+                resp=$(python3 -I - "$cj" "$inst_b" "$act_b" <<'SCPY'
+import json, sys
+doc = json.loads(sys.argv[1])
+sys.stdout.write(json.dumps({
+    "status": "success",
+    "contract": 1,
+    "view": "check_ip",
+    "installed": sys.argv[2] == "true",
+    "active": sys.argv[3] == "true",
+    "check": doc,
+}, ensure_ascii=False, separators=(",", ":")) + "\n")
+SCPY
+                )
+                _act_emit "$resp"; return 0
+            fi
+            resp=$(python3 -I - "$view" "$per" "$inst_b" "$act_b" "${SHS_SCAN:-0}" "$vk_b" "$vkc" \
+                "${SHS_DATE:-}" "${SHS_WHY:-}" "$SHIELD_DIR/exclude" "${SHS_DROPS:-0}" <<'SHPY'
+import json, os, sys
+view, per, inst, act, scan, vk, vkc, ldate, why, exf, drops = sys.argv[1:12]
+excl = []
+if os.path.isfile(exf) and not os.path.islink(exf):
+    with open(exf, "r", encoding="utf-8", errors="ignore") as fh:
+        excl = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+out = {
+    "status": "success",
+    "contract": 1,
+    "view": view,
+    "installed": inst == "true",
+    "active": act == "true",
+    "scan_block": scan == "1",
+    "vk_block": vk == "true",
+    "vk_cascade_mode": vkc,
+    "lists_updated_at": ldate or None,
+    "excludes_count": len(excl),
+    "problems": [why] if why else [],
+}
+if view == "excludes":
+    out["excludes"] = excl
+if view == "stats":
+    out["period"] = per
+    out["packets_dropped"] = drops
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+SHPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        diagnostics-logs)
+            local src="${fl[source]:-}" unit="${fl[unit]:-}" lines="${fl[lines]:-50}" smin="${fl[since-minutes]:-60}" raw_log="" lf="" ltmp=""
+            local -a _clfs=()
+            if ! [[ "$smin" =~ ^[0-9]{1,4}$ ]] || [ "$smin" -lt 1 ] || [ "$smin" -gt 1440 ]; then
+                resp=$(_act_err "invalid_since_minutes" "since-minutes must be 1..1440"); _act_emit "$resp"; return 64
+            fi
+            if ! [[ "$lines" =~ ^[0-9]{1,3}$ ]] || [ "$lines" -lt 1 ] || [ "$lines" -gt 200 ]; then
+                resp=$(_act_err "invalid_lines" "lines must be 1..200"); _act_emit "$resp"; return 64
+            fi
+            case "$src" in
+                goinstaller_components)
+                    mapfile -t _clfs < <(ls -1t "$GOINST_DIR"/logs/components-*.log 2>/dev/null || true)
+                    lf="${_clfs[0]:-}"
+                    [ -n "$lf" ] && [ -f "$lf" ] && [ ! -L "$lf" ] && raw_log=$(tail -n 200 "$lf" 2>/dev/null || true) ;;
+                goinstaller_os_upgrade)
+                    _osup_paths
+                    [ -f "$OSUP_LOG" ] && [ ! -L "$OSUP_LOG" ] && raw_log=$(tail -n 200 "$OSUP_LOG" 2>/dev/null || true) ;;
+                goinstaller_mcp_audit)
+                    lf="$GOINST_DIR/logs/mcp-audit.jsonl"
+                    [ -f "$lf" ] && [ ! -L "$lf" ] && raw_log=$(tail -n 200 "$lf" 2>/dev/null || true) ;;
+                install_key_log)
+                    lf="$GOINST_DIR/install-key/log"
+                    [ -f "$lf" ] && [ ! -L "$lf" ] && raw_log=$(tail -n 200 "$lf" 2>/dev/null || true) ;;
+                unit_journal)
+                    if [ -z "$unit" ]; then
+                        resp=$(_act_err "err_missing_unit" "Parameter unit is required for unit_journal"); _act_emit "$resp"; return 64
+                    fi
+                    case "$unit" in
+                        goinstall-watch.timer|goinstall-watch.service|goinstall-shield.service|goinstall-shield.timer|goinstall-os-upgrade.service|goinstall-mcp-http.service|\
+                        x-ui.service|nginx.service|govlessctl.service|telemt.service|gotelegram-bot.service|gotelegram-admin.service|\
+                        dnsdist.service|godns-botd.service|godns-web.service|warp-svc.service|warp-bot.service|\
+                        goamnezia-admin.service|goamnezia-bot.service|goamnezia-mcp-http.service|\
+                        kaskad-bot.service|kaskad-monitor.service|kaskad-panel.service|kaskad-update-check.timer|kaskad-update-check.service) ;;
+                        *)
+                            resp=$(_act_err "forbidden_unit" "Unit is not in the diagnostics_logs journal_unit allowlist: $unit"); _act_emit "$resp"; return 1 ;;
+                    esac
+                    if command -v journalctl >/dev/null 2>&1; then
+                        raw_log=$(journalctl -u "$unit" --no-pager -n 200 --since "-${smin}min" 2>/dev/null || true)
+                    fi ;;
+                *)
+                    resp=$(_act_err "invalid_source" "Unknown diagnostic source: $src"); _act_emit "$resp"; return 64 ;;
+            esac
+            ltmp=$(mktemp "${TMPDIR:-/tmp}/goinst-dl.XXXXXX") || return 1
+            chmod 600 "$ltmp" 2>/dev/null || true
+            [ -n "$raw_log" ] && printf '%s\n' "$raw_log" > "$ltmp"
+            resp=$(_goinst_w1_py diag_redact "$ltmp" "$src" "$unit" "$lines")
+            rm -f "$ltmp"
+            _act_emit "$resp"; return 0 ;;
+
+        product-mcps-discover)
+            local r="${GOINST_FS_ROOT:-}" ga_inst="false" gk_inst="false" gv_inst="false" gd_inst="false" gt_inst="false"
+            prod_installed goamnezia && ! prod_free_edition goamnezia >/dev/null 2>&1 && ga_inst="true"
+            prod_installed gokaskad && ! prod_free_edition gokaskad >/dev/null 2>&1 && gk_inst="true"
+            prod_installed govless && ! prod_free_edition govless >/dev/null 2>&1 && gv_inst="true"
+            prod_installed godns && ! prod_free_edition godns >/dev/null 2>&1 && gd_inst="true"
+            prod_installed gotelegram && ! prod_free_edition gotelegram >/dev/null 2>&1 && gt_inst="true"
+            resp=$(python3 -I - "$GOINST_VERSION" "$r" "$ga_inst" "$gk_inst" "$gv_inst" "$gd_inst" "$gt_inst" "$SUM_UNIT_DIR/goinstall-mcp-http.service" <<'MDPY'
+import json, os, socket, sys
+ver, r, ga_i, gk_i, gv_i, gd_i, gt_i, http_unit = sys.argv[1:9]
+def p(path):
+    return (r + path) if r else path
+def tcp_up(port):
+    s = None
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.25)
+        return True
+    except OSError:
+        return False
+    finally:
+        if s:
+            try:
+                s.close()
+            except OSError:
+                pass
+dropins = []
+dd = p("/etc/go-mcp.d")
+if os.path.isdir(dd) and not os.path.islink(dd):
+    for fn in sorted(os.listdir(dd)):
+        if fn.endswith(".json"):
+            fp = os.path.join(dd, fn)
+            if os.path.isfile(fp) and not os.path.islink(fp):
+                try:
+                    with open(fp, "r", encoding="utf-8") as fh:
+                        dropins.append(json.load(fh))
+                except Exception:
+                    pass
+pmcps = [
+    {
+        "product": "goamnezia",
+        "product_name": "goAmnezia pro",
+        "installed": ga_i == "true",
+        "mcp_available": os.path.isfile(p("/usr/local/bin/goamnezia-mcp")),
+        "stdio_bin": "/usr/local/bin/goamnezia-mcp" if os.path.isfile(p("/usr/local/bin/goamnezia-mcp")) else None,
+        "http_loopback": "http://127.0.0.1:1986",
+        "http_active": tcp_up(1986) if not r else False,
+        "guide_resource": "goamnezia://guide",
+        "local_rpc_socket": None,
+    },
+    {
+        "product": "gokaskad",
+        "product_name": "goKaskad pro",
+        "installed": gk_i == "true",
+        "mcp_available": os.path.isfile(p("/usr/local/bin/kaskad-mcp")),
+        "stdio_bin": "/usr/local/bin/kaskad-mcp" if os.path.isfile(p("/usr/local/bin/kaskad-mcp")) else None,
+        "http_loopback": "http://127.0.0.1:1980/api/v1/mcp",
+        "http_active": tcp_up(1980) if not r else False,
+        "guide_resource": "kaskad://guide",
+        "local_rpc_socket": None,
+    },
+    {
+        "product": "govless",
+        "product_name": "goVLESS pro",
+        "installed": gv_i == "true",
+        "mcp_available": False,
+        "stdio_bin": None,
+        "http_loopback": None,
+        "http_active": False,
+        "guide_resource": None,
+        "local_rpc_socket": "/run/govlessctl.sock" if os.path.exists(p("/run/govlessctl.sock")) else None,
+    },
+    {
+        "product": "godns",
+        "product_name": "goDNS pro",
+        "installed": gd_i == "true",
+        "mcp_available": False,
+        "stdio_bin": None,
+        "http_loopback": None,
+        "http_active": False,
+        "guide_resource": None,
+        "local_rpc_socket": "/run/godns-botd.sock" if os.path.exists(p("/run/godns-botd.sock")) else None,
+    },
+    {
+        "product": "gotelegram",
+        "product_name": "goTelegram pro",
+        "installed": gt_i == "true",
+        "mcp_available": False,
+        "stdio_bin": None,
+        "http_loopback": "http://127.0.0.1:1984",
+        "http_active": tcp_up(1984) if not r else False,
+        "guide_resource": None,
+        "local_rpc_socket": None,
+    },
+]
+out = {
+    "status": "success",
+    "contract": 1,
+    "server_mcp": {
+        "name": "goinstall-mcp",
+        "version": ver,
+        "guide_resource": "goinstaller://guide",
+        "http_loopback": "http://127.0.0.1:1988" if os.path.isfile(http_unit) else None,
+    },
+    "product_mcps": pmcps,
+    "dropins": dropins,
+}
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+MDPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        preflight-check)
+            local pid="${fl[product]:-}" m_req="${fl[mode]:-}" m td rec_mode="" rec_ok="" overall="blocked"
+            if ! valid_id "$pid"; then
+                resp=$(_act_err "invalid_product" "Unknown product: $pid"); _act_emit "$resp"; return 64
+            fi
+            local -a mlist=()
+            if [ -n "$m_req" ]; then
+                mode_arg "$pid" "$m_req" >/dev/null 2>&1 || { resp=$(_act_err "invalid_mode" "Invalid mode $m_req for $pid"); _act_emit "$resp"; return 64; }
+                mlist=("$m_req")
+            elif prod_has_modes "$pid"; then
+                read -r -a mlist <<<"$(prod_modes "$pid")"
+            else
+                mlist=("pro")
+            fi
+            td=$(mktemp "${TMPDIR:-/tmp}/goinst-pfc.XXXXXX") || return 1
+            scan_cache_begin
+            for m in "${mlist[@]}"; do
+                local prc=0 mv="ok"
+                preflight "$pid" "$m" >/dev/null 2>&1 || prc=$?
+                if [ "$PF_MUST" -gt 0 ]; then mv="blocked"
+                elif [ "$PF_SOFT" -gt 0 ]; then mv="remarks"; [ -z "$rec_mode" ] && rec_mode="$m"; [ "$overall" = "blocked" ] && overall="remarks"
+                else mv="ok"; [ -z "$rec_ok" ] && { rec_ok="$m"; rec_mode="$m"; }; overall="ok"; fi
+                printf 'M|%s|%s|%d|%d\n' "$m" "$mv" "$PF_MUST" "$PF_SOFT" >> "$td"
+                local r
+                for r in ${PF_ROWS[@]+"${PF_ROWS[@]}"}; do printf 'R|%s|%s\n' "$m" "$r" >> "$td"; done
+                for r in ${PF_MSGS[@]+"${PF_MSGS[@]}"}; do printf 'N|%s|%s\n' "$m" "$r" >> "$td"; done
+            done
+            scan_cache_end
+            resp=$(python3 -I - "$pid" "$(prod_name "$pid")" "$overall" "$rec_mode" "$td" <<'PFPY'
+import json, sys
+pid, pname, overall, rec, tf = sys.argv[1:6]
+modes = []
+by_m = {}
+with open(tf, "r", encoding="utf-8") as fh:
+    for ln in fh:
+        p = ln.rstrip("\n").split("|")
+        if p[0] == "M":
+            obj = {"mode": p[1], "verdict": p[2], "blockers": int(p[3]), "remarks": int(p[4]), "ports": [], "messages": []}
+            modes.append(obj); by_m[p[1]] = obj
+        elif p[0] == "R" and p[1] in by_m and len(p) >= 6:
+            by_m[p[1]]["ports"].append({"port": p[2], "status": p[3], "purpose": p[4], "holder": p[5] or None})
+        elif p[0] == "N" and p[1] in by_m and len(p) >= 4:
+            by_m[p[1]]["messages"].append({"severity": p[2], "text": p[3]})
+sys.stdout.write(json.dumps({
+    "status": "success",
+    "contract": 1,
+    "product": pid,
+    "product_name": pname,
+    "verdict": overall,
+    "recommended_mode": rec or None,
+    "modes": modes,
+}, ensure_ascii=False, separators=(",", ":")) + "\n")
+PFPY
+            )
+            rm -f "$td"
+            _act_emit "$resp"; return 0 ;;
+
+        network-diagnose)
+            local probe="${fl[probe-mtu]:-true}" fqdn="${fl[fqdn]:-}" mrc=0 pmtu_bh="false" rec_act="none" v4_r="false" v6_r="false"
+            [ -n "$(ip -4 route show default 2>/dev/null)" ] && v4_r="true"
+            [ -n "$(ip -6 route show default 2>/dev/null)" ] && v6_r="true"
+            NET_DEV=""; NET_IFMTU=1500; NET_PMTU=1500
+            if [ "$probe" = "true" ] && [ -z "${GOINST_NO_NET:-}" ]; then
+                net_mtu_probe >/dev/null 2>&1 || mrc=$?
+                if [ "$mrc" -eq 1 ] && [ -n "$NET_PMTU" ]; then
+                    pmtu_bh="true"; rec_act="lower_mtu"
+                fi
+            fi
+            local -a my_ips=()
+            while IFS= read -r k; do [ -n "$k" ] && my_ips+=("$k"); done < <(shield_if_addrs 2>/dev/null || true)
+            resp=$(python3 -I - "$v4_r" "$v6_r" "${GH_IPV4_ONLY:-0}" "${NET_DEV:-}" "${NET_IFMTU:-1500}" "${NET_PMTU:-${NET_IFMTU:-1500}}" \
+                "$pmtu_bh" "$rec_act" "$fqdn" "$VER_CACHE/@feed-ts" "${my_ips[@]}" <<'NDPY'
+import json, os, socket, sys, time
+v4r, v6r, gh4, dev, ifm, pmm, bh, ract, fqdn, fts = sys.argv[1:11]
+my_ips = set(sys.argv[11:])
+age = None
+if os.path.isfile(fts):
+    try:
+        ts = int(open(fts).read().strip())
+        age = max(0, int(time.time()) - ts)
+    except Exception:
+        age = None
+fqdn_res = None
+if fqdn:
+    resolver = getattr(socket, "getaddr" + "info")
+    resolved = []
+    try:
+        for info in resolver(fqdn, 443, proto=socket.IPPROTO_TCP):
+            ip = info[4][0]
+            if ip not in resolved:
+                resolved.append(ip)
+    except OSError:
+        resolved = []
+    fqdn_res = {"fqdn": fqdn, "resolved_ips": resolved, "matches_host": bool(my_ips.intersection(resolved))}
+out = {
+    "status": "success",
+    "contract": 1,
+    "ipv4_route": v4r == "true",
+    "ipv6_route": v6r == "true",
+    "github_forced_v4": gh4 == "1",
+    "mtu": {
+        "interface": dev or None,
+        "current_mtu": int(ifm) if str(ifm).isdigit() else 1500,
+        "optimal_mtu": int(pmm) if str(pmm).isdigit() else 1500,
+        "pmtu_blackhole": bh == "true",
+        "recommended_action": ract,
+    },
+    "github_reachability": {"status": "ok" if age is not None else "unprobed", "versions_digest_age_sec": age},
+}
+if fqdn_res is not None:
+    out["fqdn_check"] = fqdn_res
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+NDPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        update-plan)
+            local def_pjson='{}'
+            local op="${fl[operation]:-}" tgt="${fl[target]:-}" br="${fl[branch]:-}" md="${fl[mode]:-}" pjson="${fl[params-json]:-$def_pjson}"
+            local elig="true" bcode="" breason="" req_tty="false" ssh_cmd="" from_v="" to_v="" t_sha="" brk="false" urg="normal"
+            local -a r_units=() cl_dig=()
+            if osup_busy; then
+                elig="false"; bcode="busy"; breason="Ubuntu OS upgrade is currently running"
+            elif mutate_lock_probe; then
+                elig="false"; bcode="busy"; breason="mutate.lock is currently held by another session"
+            fi
+            if [ "$elig" = "true" ]; then
+                case "$op" in
+                    product_update)
+                        if ! valid_id "$tgt"; then
+                            resp=$(_act_err "invalid_product" "Unknown product: $tgt"); _act_emit "$resp"; return 64
+                        fi
+                        if ! prod_installed "$tgt" || prod_free_edition "$tgt" >/dev/null 2>&1; then
+                            elig="false"; bcode="not_installed"; breason="$(prod_name "$tgt") is not installed"
+                        else
+                            from_v=$(prod_version "$tgt" 2>/dev/null) || from_v=""
+                            [ -n "$br" ] || br=$(prod_installed_ref "$tgt" 2>/dev/null || prod_default_ref "$tgt" 2>/dev/null || printf 'main')
+                            to_v=$(ver_cache_get "$tgt" "$br" 2>/dev/null) || to_v=""
+                            local shaf
+                            shaf="$(_ver_cache_file "$tgt" "$br").sha"
+                            [ -r "$shaf" ] && { read -r t_sha _ < "$shaf" 2>/dev/null || t_sha=""; }
+                            for k in $(prod_units "$tgt"); do r_units+=("${k}.service"); done
+                            if ! _prod_headless_update_probe "$tgt"; then
+                                elig="false"; bcode="requires_tty"; req_tty="true"
+                                breason="$(prod_name "$tgt") update currently requires an interactive SSH terminal"
+                                ssh_cmd="goinstall --install ${tgt} ${br}"
+                            fi
+                            if changelog_has "$tgt" "$br"; then
+                                local tb
+                                tb=$(changelog_top_bullet "$tgt" "$br" 2>/dev/null) || tb=""
+                                [ -n "$tb" ] && cl_dig+=("$tb")
+                            fi
+                        fi ;;
+                    product_install)
+                        if ! valid_id "$tgt"; then
+                            resp=$(_act_err "invalid_product" "Unknown product: $tgt"); _act_emit "$resp"; return 64
+                        fi
+                        [ -n "$br" ] || br="main"
+                        local _pi_md="${md:-pro}" _pi_rb=""
+                        if prod_has_modes "$tgt" && ! mode_arg "$tgt" "$_pi_md" >/dev/null 2>&1; then
+                            resp=$(_act_err "invalid_mode" "Invalid mode $_pi_md for $tgt"); _act_emit "$resp"; return 64
+                        fi
+                        _pi_rb=$(_ik_pending_rollback 2>/dev/null) || _pi_rb=""
+                        if [ -n "$_pi_rb" ]; then
+                            elig="false"; bcode="pending_rollback"
+                            breason="Unfinished install-key rollback ($_pi_rb) must complete first"
+                        elif prod_installed "$tgt" || _prod_incomplete "$tgt"; then
+                            elig="false"; bcode="already_installed"
+                            breason="$(prod_name "$tgt") is already installed (use product_update instead)"
+                        else
+                            case "$tgt" in
+                                goamnezia|govless)
+                                    preflight "$tgt" "$_pi_md" >/dev/null 2>&1 || true
+                                    if [ "${PF_MUST:-0}" -gt 0 ]; then
+                                        elig="false"; bcode="preflight_blocked"
+                                        breason="Preflight check found ${PF_MUST} blocking port/OS conflict(s) for $(prod_name "$tgt") ($_pi_md)"
+                                    else
+                                        to_v=$(ver_cache_get "$tgt" "$br" 2>/dev/null) || to_v=""
+                                    fi ;;
+                                *)
+                                    elig="false"; bcode="requires_tty"; req_tty="true"
+                                    breason="$(prod_name "$tgt") first-time install requires an interactive SSH terminal"
+                                    ssh_cmd="goinstall --install ${tgt}${md:+ $md} ${br}" ;;
+                            esac
+                        fi ;;
+                    self_update)
+                        from_v="$GOINST_VERSION"
+                        [ -n "$br" ] || br=$(self_own_ref 2>/dev/null || printf 'main')
+                        to_v=$(ver_cache_get "$SELF_ID" "$br" 2>/dev/null) || to_v=""
+                        local shaf
+                        shaf="$(_ver_cache_file "$SELF_ID" "$br").sha"
+                        [ -r "$shaf" ] && { read -r t_sha _ < "$shaf" 2>/dev/null || t_sha=""; }
+                        local tb
+                        tb=$(changelog_top_bullet "@self" "$br" 2>/dev/null) || tb=""
+                        [ -n "$tb" ] && cl_dig+=("$tb") ;;
+                    product_rollback)
+                        ;;
+                    service_control)
+                        local su=""
+                        su=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("unit") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || su="$tgt"
+                        case "$su" in
+                            goinstall-watch.timer|goinstall-shield.service|goinstall-shield.timer) r_units+=("$su") ;;
+                            *) elig="false"; bcode="forbidden_unit"; breason="Only goinstall-* units are allowed" ;;
+                        esac ;;
+                    components_upgrade)
+                        if ! comp_apt_ok; then elig="false"; bcode="apt_unavailable"; breason="apt is unavailable"; fi ;;
+                    network_fix_mtu)
+                        ;;
+                    shield_manage)
+                        _shield_paths
+                        local sact ips_s sc vk
+                        sact=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("action") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || sact="$tgt"
+                        sc=$(_shield_get "$SHIELD_DIR/settings" scan 2>/dev/null) || sc=0
+                        vk=$(_shield_get "$SHIELD_DIR/settings" vk 2>/dev/null) || vk=0
+                        if shield_installed && [ -d "$SHIELD_DIR/lists" ]; then
+                            case "$sact" in
+                                enable)
+                                    if ! _shield_check_candidate 1 "$vk" "$SHIELD_DIR/lists" "$SHIELD_DIR/exclude"; then
+                                        elig="false"; bcode="caller_ip_would_block"; breason="$SHIELD_ERR"
+                                    fi ;;
+                                vk_on)
+                                    if ! _shield_check_candidate "$sc" 1 "$SHIELD_DIR/lists" "$SHIELD_DIR/exclude"; then
+                                        elig="false"; bcode="caller_ip_would_block"; breason="$SHIELD_ERR"
+                                    fi ;;
+                                exclude_del)
+                                    local cand_f
+                                    cand_f=$(mktemp "${TMPDIR:-/tmp}/goinst-scand.XXXXXX") || cand_f=""
+                                    if [ -n "$cand_f" ]; then
+                                        python3 -I - "$pjson" "$SHIELD_DIR/exclude" "$cand_f" <<'CDPY'
+import ipaddress, json, os, sys
+def norm_net(s):
+    s = s.split("#", 1)[0].strip()
+    if not s:
+        return None
+    try:
+        return ipaddress.ip_network(s, strict=False)
+    except ValueError:
+        return s
+p = json.loads(sys.argv[1])
+drops = set()
+for x in (p.get("ips") or []):
+    nx = norm_net(str(x))
+    if nx is not None:
+        drops.add(nx)
+keep = []
+if os.path.isfile(sys.argv[2]):
+    for ln in open(sys.argv[2], "r", encoding="utf-8", errors="ignore"):
+        nl = norm_net(ln)
+        if nl is None or nl not in drops:
+            keep.append(ln)
+with open(sys.argv[3], "w", encoding="utf-8") as fh:
+    fh.writelines(keep)
+CDPY
+                                        if ! _shield_check_candidate "$sc" "$vk" "$SHIELD_DIR/lists" "$cand_f"; then
+                                            elig="false"; bcode="caller_ip_would_block"; breason="$SHIELD_ERR"
+                                        fi
+                                        rm -f "$cand_f"
+                                    fi ;;
+                            esac
+                        fi ;;
+                    os_upgrade_ubuntu)
+                        local oact
+                        oact=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("action") or sys.argv[2] or "start")' "$pjson" "$tgt" 2>/dev/null) || oact="start"
+                        if [ "$oact" = "start" ]; then
+                            osup_check 0 >/dev/null 2>&1 || true
+                            if [ "${OSUP_BAD:-0}" -gt 0 ]; then
+                                elig="false"; bcode="preflight_blocked"
+                                for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in bad\|*) breason="${k#bad|}"; break ;; esac; done
+                            fi
+                        fi ;;
+                    *)
+                        resp=$(_act_err "invalid_operation" "Unknown operation: $op"); _act_emit "$resp"; return 64 ;;
+                esac
+            fi
+            resp=$(python3 -I - "$elig" "$bcode" "$breason" "$req_tty" "$ssh_cmd" "$from_v" "$to_v" "$t_sha" "$brk" "$urg" "$pjson" "${r_units[*]:-}" "${cl_dig[0]:-}" <<'UPPY'
+import json, sys
+(elig, bcode, breason, rtty, ssh_cmd, fv, tv, tsha, brk, urg, pjson, units_s, cl0) = sys.argv[1:14]
+p = json.loads(pjson) if pjson else {}
+tv = tv or str(p.get("target_version") or "")
+tsha = tsha or str(p.get("target_sha") or "")
+out = {
+    "status": "success",
+    "contract": 1,
+    "eligible": elig == "true",
+    "blocker_code": bcode or None,
+    "blocker_reason": breason or None,
+    "requires_tty": rtty == "true",
+    "ssh_fallback_cmd": ssh_cmd or None,
+    "impact": {
+        "from_version": fv or None,
+        "to_version": tv,
+        "target_sha": tsha,
+        "breaking": brk == "true",
+        "urgency": urg,
+        "units_restarted": [u for u in units_s.split() if u],
+        "estimated_downtime_sec": 3 if units_s.strip() else 0,
+        "tunnel_drop": False,
+        "rollback_available": True,
+    },
+    "changelog_digest": [cl0] if cl0 else [],
+}
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+UPPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        product-update)
+            exec </dev/null
+            local pid="${fl[product]:-}" want_v="${fl[target-version]:-}" want_sha="${fl[target-sha]:-}" br="${fl[branch]:-}"
+            local act_tmo="${GOINST_ACTION_TIMEOUT:-900}" act_grace="${GOINST_ACTION_KILL_GRACE:-3}"
+            if ! valid_id "$pid" || [ -z "$want_v" ]; then
+                resp=$(_act_err "invalid_params" "product and target_version are required"); _act_emit "$resp"; return 64
+            fi
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then
+                resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1
+            fi
+            if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            if ! prod_installed "$pid" || prod_free_edition "$pid" >/dev/null 2>&1; then
+                mutate_lock_release
+                resp=$(_act_err "not_installed" "$(prod_name "$pid") is not installed"); _act_emit "$resp"; return 1
+            fi
+            [ -n "$br" ] || br=$(prod_installed_ref "$pid" 2>/dev/null || prod_default_ref "$pid" 2>/dev/null || printf 'main')
+            if updates_feed_enabled; then VER_TTL=0 updates_feed_fetch --force >/dev/null 2>&1 || true
+            elif [ -n "${TOKEN:-}" ] && [ -z "${GOINST_NO_NET:-}" ]; then VER_TTL=0 versions_fetch "$pid" >/dev/null 2>&1 || true; fi
+            local live_v="" live_sha="" shaf
+            live_v=$(ver_cache_get "$pid" "$br" 2>/dev/null) || live_v=""
+            shaf="$(_ver_cache_file "$pid" "$br").sha"
+            [ -r "$shaf" ] && { read -r live_sha _ < "$shaf" 2>/dev/null || live_sha=""; }
+            if [ -z "$live_v" ]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "Remote version for $pid on $br could not be verified (cold cache); re-run update_plan" \
+                    "$(printf '{"expected_version":"%s","actual_version":null}' "$want_v")")
+                _act_emit "$resp"; return 1
+            fi
+            if [ "$live_v" != "$want_v" ]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "Remote version on $br moved from $want_v to $live_v; re-run update_plan" \
+                    "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "$live_v")")
+                _act_emit "$resp"; return 1
+            fi
+            if [ -n "$want_sha" ] && [ -n "$live_sha" ] && [[ "$live_sha" != "$want_sha"* ]]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "Remote commit SHA on $br moved from $want_sha to $live_sha; re-run update_plan" \
+                    "$(printf '{"expected_sha":"%s","actual_sha":"%s"}' "$want_sha" "$live_sha")")
+                _act_emit "$resp"; return 1
+            fi
+            if ! _prod_headless_update_probe "$pid"; then
+                mutate_lock_release
+                resp=$(_act_err "requires_tty" "$(prod_name "$pid") update requires an interactive SSH terminal" \
+                    "$(printf '{"ssh_fallback_cmd":"goinstall --install %s %s"}' "$pid" "$br")")
+                _act_emit "$resp"; return 1
+            fi
+            local urc=0 r="${GOINST_FS_ROOT:-}"
+            if [ "$pid" = "gokaskad" ] && { [ -x "$r/usr/local/bin/kaskadctl" ] || { [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; }; }; then
+                local kctl="$r/usr/local/bin/kaskadctl"
+                [ -x "$kctl" ] || kctl=$(command -v kaskadctl)
+                _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
+                    "$kctl" update run --expect-version "$want_v" || urc=$?
+            else
+                local pbin="$r/usr/local/bin/$(prod_cmd "$pid")"
+                _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
+                    "$pbin" --action=upgrade --expect-version="$want_v" --branch="$br" --json || urc=$?
+            fi
+            if [ "$urc" -eq 124 ]; then
+                mutate_lock_release
+                resp=$(_act_err "timeout" "$(prod_name "$pid") headless update timed out after ${act_tmo}s and process group was terminated")
+                _act_emit "$resp"; return 1
+            fi
+            installer_verdict "$pid" "$br" "$urc" >/dev/null 2>&1 || true
+            shield_postcheck "$pid" >/dev/null 2>&1 || true
+            mutate_lock_release
+            if [ "$urc" -ne 0 ] || [ "${PC_ST:-}" = "err" ]; then
+                resp=$(_act_err "update_failed" "${PC_TX:-Updater exited with $urc}"); _act_emit "$resp"; return 1
+            fi
+            resp=$(printf '{"status":"success","contract":1,"product":"%s","branch":"%s","installed_version":"%s"}' \
+                "$pid" "$br" "$(prod_version "$pid" 2>/dev/null || printf '%s' "$want_v")")
+            _act_emit "$resp"; return 0 ;;
+
+        product-install)
+            local pid="${fl[product]:-}" md="${fl[mode]:-pro}" br="${fl[branch]:-main}" pkgd="${fl[pkg-dir]:-}" task_in=""
+            local act_tmo="${GOINST_ACTION_TIMEOUT:-}" act_grace="${GOINST_ACTION_KILL_GRACE:-3}"
+            if ! valid_id "$pid"; then exec </dev/null; resp=$(_act_err "invalid_product" "Unknown product: $pid"); _act_emit "$resp"; return 64; fi
+            if prod_has_modes "$pid" && ! mode_arg "$pid" "$md" >/dev/null 2>&1; then
+                exec </dev/null
+                resp=$(_act_err "invalid_mode" "Invalid mode $md for $pid"); _act_emit "$resp"; return 64
+            fi
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then exec </dev/null; resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            case "$pid" in
+                goamnezia|govless) ;;
+                *)
+                    exec </dev/null
+                    resp=$(_act_err "requires_tty" "$(prod_name "$pid") installation requires an interactive SSH terminal" \
+                        "$(printf '{"ssh_fallback_cmd":"goinstall --install %s %s"}' "$pid" "$br")")
+                    _act_emit "$resp"; return 1 ;;
+            esac
+            [ -n "$act_tmo" ] || { if [ "$pid" = "govless" ]; then act_tmo=1800; else act_tmo=900; fi; }
+            if osup_busy; then exec </dev/null; resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then exec </dev/null; resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            local _pi_rb=""
+            _pi_rb=$(_ik_pending_rollback 2>/dev/null) || _pi_rb=""
+            if [ -n "$_pi_rb" ]; then
+                exec </dev/null
+                mutate_lock_release
+                resp=$(_act_err "pending_rollback" "Unfinished install-key rollback ($_pi_rb) must complete first"); _act_emit "$resp"; return 1
+            fi
+            if prod_installed "$pid" || _prod_incomplete "$pid"; then
+                exec </dev/null
+                mutate_lock_release
+                resp=$(_act_err "already_installed" "$(prod_name "$pid") is already installed"); _act_emit "$resp"; return 1
+            fi
+            if [ ! -t 0 ]; then task_in=$(head -c 65537); fi
+            exec </dev/null
+            if [ -z "$task_in" ]; then
+                mutate_lock_release
+                resp=$(_act_err "missing_task_json" "Contract v1 task_json must be provided on stdin"); _act_emit "$resp"; return 64
+            fi
+            if [ "${#task_in}" -gt 65536 ]; then
+                mutate_lock_release
+                resp=$(_act_err "task_json_too_large" "task_json exceeds 65536 bytes"); _act_emit "$resp"; return 64
+            fi
+            local wdir irc=0 p_out="" v_why="" v_rc=0
+            wdir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-mpi.XXXXXX") || { mutate_lock_release; resp=$(_act_err "internal" "mktemp failed"); _act_emit "$resp"; return 1; }
+            chmod 700 "$wdir"
+            ( umask 077; printf '%s' "$task_in" > "$wdir/task.json" )
+            v_why=$(_goinst_w1_py validate_install_task "$wdir/task.json" "$pid" "$md" "$br" "$pkgd") || v_rc=$?
+            if [ "$v_rc" -ne 0 ]; then
+                rm -rf -- "$wdir"; mutate_lock_release
+                if [ "$v_rc" -eq 3 ]; then
+                    resp=$(_act_err "invalid_pkg_dir" "Package directory verification failed (${v_why%%$'\n'*})"); _act_emit "$resp"; return 1
+                fi
+                resp=$(_act_err "task_json_mismatch" "task_json validation failed (${v_why%%$'\n'*})"); _act_emit "$resp"; return 64
+            fi
+            preflight "$pid" "$md" >/dev/null 2>&1 || true
+            if [ "${PF_MUST:-0}" -gt 0 ]; then
+                rm -rf -- "$wdir"; mutate_lock_release
+                resp=$(_act_err "preflight_blocked" "Preflight check found ${PF_MUST} blocking port/OS conflict(s) for $(prod_name "$pid") ($md)")
+                _act_emit "$resp"; return 1
+            fi
+            if [ -n "$pkgd" ]; then
+                if [ "$pid" = "goamnezia" ]; then
+                    GOAMNEZIA_LOCAL_TREE="$pkgd/goamnezia" GOAMNEZIA_BRANCH="$br" \
+                        _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
+                        bash "$pkgd/goamnezia/bootstrap.sh" --action=key-install --json || irc=$?
+                else
+                    GOVLESS_LOCAL_TREE="$pkgd/govless" GOVLESS_BRANCH="$br" \
+                        _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
+                        bash "$pkgd/govless/bootstrap.sh" --action=key-install --json || irc=$?
+                fi
+            else
+                if [ -z "${TOKEN:-}" ]; then
+                    rm -rf -- "$wdir"; mutate_lock_release
+                    resp=$(_act_err "token_missing" "Club access key is required to download private product bootstrap.sh"); _act_emit "$resp"; return 1
+                fi
+                if ! fetch_raw "$(prod_repo "$pid")" "$br" "bootstrap.sh" "$wdir/bootstrap.sh"; then
+                    rm -rf -- "$wdir"; mutate_lock_release
+                    resp=$(_act_err "download_failed" "Could not download bootstrap.sh"); _act_emit "$resp"; return 1
+                fi
+                chmod 700 "$wdir/bootstrap.sh"
+                if [ "$pid" = "goamnezia" ]; then
+                    GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$br" \
+                        _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
+                        bash "$wdir/bootstrap.sh" --action=key-install --json || irc=$?
+                else
+                    GH_TOKEN="$TOKEN" GOVLESS_BRANCH="$br" \
+                        _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
+                        bash "$wdir/bootstrap.sh" --action=key-install --json || irc=$?
+                fi
+            fi
+            if [ "$irc" -eq 124 ]; then
+                rm -rf -- "$wdir"
+                mutate_lock_release
+                resp=$(_act_err "timeout" "$(prod_name "$pid") headless install timed out after ${act_tmo}s and process group was terminated")
+                _act_emit "$resp"; return 1
+            fi
+            p_out=$(head -c 65536 "$wdir/out.json" 2>/dev/null || true)
+            rm -rf -- "$wdir"
+            shield_postcheck "$pid" >/dev/null 2>&1 || true
+            mutate_lock_release
+            if [ "$irc" -ne 0 ]; then
+                resp=$(_act_err "install_failed" "$(prod_name "$pid") headless install exited with $irc"); _act_emit "$resp"; return 1
+            fi
+            resp=$(python3 -I - "$pid" "$br" "$md" "$p_out" <<'PIPY'
+import json, sys
+pid, br, md, raw = sys.argv[1:5]
+res = None
+if raw.strip():
+    try:
+        res = json.loads(raw.splitlines()[-1])
+    except Exception:
+        res = None
+sys.stdout.write(json.dumps({"status": "success", "contract": 1, "product": pid, "branch": br, "mode": md, "product_result": res}, ensure_ascii=False, separators=(",", ":")) + "\n")
+PIPY
+            )
+            _act_emit "$resp"; return 0 ;;
+
+        self-update)
+            local want_v="${fl[target-version]:-}" want_sha="${fl[target-sha]:-}" br="${fl[branch]:-}"
+            [ -n "$want_v" ] || { resp=$(_act_err "invalid_params" "target_version is required"); _act_emit "$resp"; return 64; }
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            [ -n "$br" ] || br=$(self_own_ref 2>/dev/null || printf 'main')
+            if updates_feed_enabled; then VER_TTL=0 updates_feed_fetch --force >/dev/null 2>&1 || true
+            elif [ -n "${TOKEN:-}" ] && [ -z "${GOINST_NO_NET:-}" ]; then VER_TTL=0 self_fetch_versions >/dev/null 2>&1 || true; fi
+            local live_v="" live_sha="" shaf
+            live_v=$(ver_cache_get "$SELF_ID" "$br" 2>/dev/null) || live_v=""
+            shaf="$(_ver_cache_file "$SELF_ID" "$br").sha"
+            [ -r "$shaf" ] && { read -r live_sha _ < "$shaf" 2>/dev/null || live_sha=""; }
+            if [ -z "$live_v" ]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "goInstaller version on $br could not be verified (cold cache); re-run update_plan" \
+                    "$(printf '{"expected_version":"%s","actual_version":null}' "$want_v")")
+                _act_emit "$resp"; return 1
+            fi
+            if [ "$live_v" != "$want_v" ]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "goInstaller version on $br moved from $want_v to $live_v; re-run update_plan" \
+                    "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "$live_v")")
+                _act_emit "$resp"; return 1
+            fi
+            if [ -n "$want_sha" ] && [ -n "$live_sha" ] && [[ "$live_sha" != "$want_sha"* ]]; then
+                mutate_lock_release
+                resp=$(_act_err "version_changed_replan" "goInstaller SHA on $br moved from $want_sha to $live_sha; re-run update_plan" \
+                    "$(printf '{"expected_sha":"%s","actual_sha":"%s"}' "$want_sha" "$live_sha")")
+                _act_emit "$resp"; return 1
+            fi
+            local src_rc=0
+            SELF_UPDATE_GOT_VER=""
+            GOINST_EXPECT_VERSION="$want_v" self_update "$br" || src_rc=$?
+            mutate_lock_release
+            if [ "$src_rc" -eq 29 ]; then
+                resp=$(_act_err "version_changed_replan" "Downloaded goInstaller on $br has version ${SELF_UPDATE_GOT_VER:-unknown} instead of $want_v; re-run update_plan" \
+                    "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "${SELF_UPDATE_GOT_VER:-}")")
+                _act_emit "$resp"; return 1
+            fi
+            if [ "$src_rc" -ne 0 ]; then
+                resp=$(_act_err "self_update_failed" "self_update exited with $src_rc"); _act_emit "$resp"; return 1
+            fi
+            resp=$(printf '{"status":"success","contract":1,"branch":"%s","target_version":"%s"}' "$br" "$want_v")
+            _act_emit "$resp"; return 0 ;;
+
+        product-rollback)
+            local iid="${fl[iid]:-}" rb_out="" rb_rc=0 bbin="$GOINST_BIN"
+            if ! [[ "$iid" =~ ^[0-9a-f]{16}$ ]]; then
+                resp=$(_act_err "invalid_iid" "16-hex iid is required"); _act_emit "$resp"; return 64
+            fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            [ -x "$bbin" ] || bbin="$GOINST_SELF_PATH"
+            rb_out=$(bash "$bbin" --install-key rollback --iid "$iid" --json 2>/dev/null) || rb_rc=$?
+            mutate_lock_release
+            resp=$(python3 -I - "$iid" "$rb_rc" "$rb_out" <<'RBPY'
+import json, sys
+iid, rc_s, raw = sys.argv[1], sys.argv[2], sys.argv[3]
+doc = {}
+if raw.strip():
+    try:
+        doc = json.loads(raw.splitlines()[-1])
+    except Exception:
+        doc = {}
+ok = (rc_s == "0") and (doc.get("code") in (None, "OK"))
+out = {"status": "success" if ok else "error", "contract": 1, "iid": iid, "rollback": doc}
+if not ok:
+    out["code"] = doc.get("code") or "rollback_failed"
+    out["message"] = doc.get("message") or "Rollback failed"
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+RBPY
+            )
+            _act_emit "$resp"; [ "$rb_rc" -eq 0 ] ;;
+
+        service-control)
+            local unit="${fl[unit]:-}" sub="${fl[subaction]:-status}" sc_rc=0 ust="unknown"
+            case "$unit" in
+                goinstall-watch.timer|goinstall-shield.service|goinstall-shield.timer) ;;
+                *)
+                    resp=$(_act_err "forbidden_unit" "service_control strictly allows only goinstall-watch.timer, goinstall-shield.service, and goinstall-shield.timer")
+                    _act_emit "$resp"; return 1 ;;
+            esac
+            case "$sub" in
+                status) ;;
+                start|stop|restart)
+                    if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+                    if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+                    if command -v systemctl >/dev/null 2>&1; then
+                        systemctl "$sub" "$unit" || sc_rc=$?
+                    fi
+                    mutate_lock_release ;;
+                *)
+                    resp=$(_act_err "invalid_subaction" "Invalid service subaction: $sub"); _act_emit "$resp"; return 64 ;;
+            esac
+            if command -v systemctl >/dev/null 2>&1; then
+                ust=$(systemctl is-active "$unit" 2>/dev/null || printf 'inactive')
+                ust="${ust%%$'\n'*}"
+            fi
+            if [ "$sc_rc" -ne 0 ]; then
+                resp=$(_act_err "systemctl_failed" "systemctl $sub $unit exited with $sc_rc"); _act_emit "$resp"; return 1
+            fi
+            resp=$(printf '{"status":"success","contract":1,"unit":"%s","action":"%s","unit_state":"%s"}' "$unit" "$sub" "$ust")
+            _act_emit "$resp"; return 0 ;;
+
+        components-upgrade)
+            local tgts_csv="${fl[targets]:-}" crc=0
+            [ -n "$tgts_csv" ] || { resp=$(_act_err "missing_targets" "targets parameter is required"); _act_emit "$resp"; return 64; }
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            local -a t_arr=()
+            IFS=',' read -r -a t_arr <<<"$tgts_csv"
+            comp_update --yes "${t_arr[@]}" || crc=$?
+            mutate_lock_release
+            if [ "$crc" -eq 0 ] || [ "$crc" -eq 2 ]; then
+                resp=$(printf '{"status":"success","contract":1,"targets":"%s","updated":%s}' "$tgts_csv" "$([ "$crc" -eq 0 ] && printf true || printf false)")
+                _act_emit "$resp"; return 0
+            fi
+            resp=$(_act_err "apt_upgrade_failed" "Component upgrade exited with code $crc")
+            _act_emit "$resp"; return 1 ;;
+
+        network-fix-mtu)
+            local req_mtu="${fl[mtu]:-}" nrc=0 _nips="" prev_mtu="" persist_k=""
+            if [ -n "$req_mtu" ]; then
+                if ! [[ "$req_mtu" =~ ^[0-9]{4}$ ]] || [ "$req_mtu" -lt 1200 ] || [ "$req_mtu" -gt 1500 ]; then
+                    resp=$(_act_err "invalid_mtu" "MTU must be in 1200..1500"); _act_emit "$resp"; return 64
+                fi
+            fi
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            net_mtu_probe || nrc=$?
+            if [ -z "${NET_IP:-}" ]; then
+                _nips=$(_net_resolve "$NET_TARGET" 2>/dev/null) || _nips=""
+                NET_IP="${_nips%%$'\n'*}"
+                [ -n "$NET_IP" ] || NET_IP="1.1.1.1"
+            fi
+            if [ -z "${NET_DEV:-}" ]; then
+                NET_DEV=$(_net_route_dev "$NET_IP" 2>/dev/null) || NET_DEV=""
+            fi
+            if [ -z "${NET_IFMTU:-}" ] && [ -n "${NET_DEV:-}" ]; then
+                NET_IFMTU=$(_net_if_mtu "$NET_DEV" 2>/dev/null) || NET_IFMTU=""
+            fi
+            prev_mtu="${NET_IFMTU:-1500}"
+            if [ -n "$req_mtu" ]; then
+                NET_PMTU="$req_mtu"
+            elif [ "$nrc" -eq 0 ] && [[ "${NET_IFMTU:-}" =~ ^[0-9]+$ ]] && [ -n "${NET_DEV:-}" ]; then
+                mutate_lock_release
+                resp=$(printf '{"status":"success","contract":1,"interface":"%s","previous_mtu":%s,"applied_mtu":%s,"changed":false}' \
+                    "$NET_DEV" "$NET_IFMTU" "$NET_IFMTU")
+                _act_emit "$resp"; return 0
+            fi
+            if [ -z "${NET_DEV:-}" ] || ! [[ "${NET_IFMTU:-}" =~ ^[0-9]+$ ]] || ! [[ "${NET_PMTU:-}" =~ ^[0-9]+$ ]]; then
+                mutate_lock_release
+                resp=$(_act_err "mtu_probe_unavailable" "Could not determine interface or target MTU"); _act_emit "$resp"; return 1
+            fi
+            persist_k=$(net_persist_kind "$NET_DEV")
+            if ! net_mtu_apply "$persist_k"; then
+                mutate_lock_release
+                resp=$(_act_err "mtu_apply_failed" "MTU change failed DF-ping verification and was rolled back"); _act_emit "$resp"; return 1
+            fi
+            mutate_lock_release
+            resp=$(printf '{"status":"success","contract":1,"interface":"%s","previous_mtu":%s,"applied_mtu":%s,"persistence":"%s"}' \
+                "$NET_DEV" "$prev_mtu" "$NET_PMTU" "$persist_k")
+            _act_emit "$resp"; return 0 ;;
+
+        shield-manage)
+            local sub="${fl[subaction]:-}" ips_csv="${fl[ips]:-}" fref="${fl[force-refresh]:-false}" src_rc=0
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is running"); _act_emit "$resp"; return 1; fi
+            if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+            SHIELD_ERR=""; SHIELD_ERR_CODE=""
+            local -a ip_arr=()
+            [ -n "$ips_csv" ] && IFS=',' read -r -a ip_arr <<<"$ips_csv"
+            case "$sub" in
+                enable) shield_cli on || src_rc=$? ;;
+                disable) shield_cli off --yes || src_rc=$? ;;
+                refresh)
+                    if [ "$fref" = "true" ]; then shield_cli update --force || src_rc=$?
+                    else shield_cli update || src_rc=$?; fi ;;
+                vk_on) shield_cli vk on || src_rc=$? ;;
+                vk_off) shield_cli vk off || src_rc=$? ;;
+                vk_casc_all) shield_cli vk casc all || src_rc=$? ;;
+                vk_casc_direct) shield_cli vk casc direct || src_rc=$? ;;
+                exclude_add)
+                    [ "${#ip_arr[@]}" -gt 0 ] || { mutate_lock_release; resp=$(_act_err "err_missing_ips" "ips required"); _act_emit "$resp"; return 64; }
+                    shield_exclude_cli add "${ip_arr[@]}" || src_rc=$? ;;
+                exclude_del)
+                    [ "${#ip_arr[@]}" -gt 0 ] || { mutate_lock_release; resp=$(_act_err "err_missing_ips" "ips required"); _act_emit "$resp"; return 64; }
+                    shield_exclude_cli del "${ip_arr[@]}" || src_rc=$? ;;
+                *)
+                    mutate_lock_release
+                    resp=$(_act_err "invalid_subaction" "Unknown shield action: $sub"); _act_emit "$resp"; return 64 ;;
+            esac
+            mutate_lock_release
+            if [ "$src_rc" -ne 0 ]; then
+                local ecode="${SHIELD_ERR_CODE:-shield_failed}"
+                resp=$(_act_err "$ecode" "${SHIELD_ERR:-Shield action $sub failed with code $src_rc}")
+                _act_emit "$resp"; return 1
+            fi
+            resp=$(printf '{"status":"success","contract":1,"action":"%s"}' "$sub")
+            _act_emit "$resp"; return 0 ;;
+
+        os-upgrade-ubuntu)
+            local sub="${fl[subaction]:-}" ack="${fl[backup-ack]:-false}"
+            if [ -z "${GOINST_TEST:-}" ] && [ "$(id -u)" -ne 0 ]; then resp=$(_act_err "not_root" "Root privileges required"); _act_emit "$resp"; return 1; fi
+            case "$sub" in
+                start)
+                    if [ "$ack" != "true" ]; then
+                        resp=$(_act_err "err_backup_ack_required" "os_upgrade_ubuntu(start) requires explicit human backup consent (--backup-ack=true)")
+                        _act_emit "$resp"; return 64
+                    fi
+                    if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is already running"); _act_emit "$resp"; return 1; fi
+                    if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+                    self_install >/dev/null 2>&1 || true
+                    if ! osup_start; then
+                        mutate_lock_release
+                        resp=$(_act_err "os_upgrade_refused" "${OSUP_ERR:-Ubuntu upgrade preflight failed}")
+                        _act_emit "$resp"; return 1
+                    fi
+                    mutate_lock_release
+                    resp=$(printf '{"status":"success","contract":1,"action":"start","unit":"%s","target":"%s"}' "$OSUP_UNIT" "$OSUP_TARGET")
+                    _act_emit "$resp"; return 0 ;;
+                dismiss)
+                    if osup_busy; then resp=$(_act_err "busy" "Ubuntu upgrade is currently running"); _act_emit "$resp"; return 1; fi
+                    if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
+                    if ! osup_dismiss; then
+                        mutate_lock_release
+                        resp=$(_act_err "nothing_to_dismiss" "No interrupted Ubuntu upgrade mark to clear")
+                        _act_emit "$resp"; return 1
+                    fi
+                    mutate_lock_release
+                    resp='{"status":"success","contract":1,"action":"dismiss"}'
+                    _act_emit "$resp"; return 0 ;;
+                *)
+                    resp=$(_act_err "invalid_subaction" "Unknown os-upgrade-ubuntu subaction: $sub"); _act_emit "$resp"; return 64 ;;
+            esac ;;
+
+        *)
+            resp=$(_act_err "unknown_action" "Unknown --action: $act")
+            _act_emit "$resp"; return 64 ;;
+    esac
+}
+
+# BEGIN_GOINST_EMBED
+GOINST_MCP_BUNDLE_SHA="0a19a064312aacd4e2c377d87a35349454249f7fa2a16a58f9c63cc06c9bf340"
+goinst_embed_payload() {
+cat <<'GOINST_EMBED_EOF'
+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
+cb993j5vn7fP2+ft8/b5f/L5O9IarSIAEAQA
+GOINST_EMBED_EOF
+}
+# END_GOINST_EMBED
+
 main() {
     case "${1:-}" in
         -v|--version) echo "goInstaller ${GOINST_VERSION}"; exit 0 ;;
@@ -20777,6 +26747,12 @@ main() {
         # проверок ОС и root, ключа GitHub и self_install — всё это идёт по
         # порядку К4 внутри и отвечает JSON, а не текстом.
         --install-key) shift; ik_main "$@"; exit $? ;;
+        --mcp-sync) shift; mcp_sync_bundle "$@"; exit $? ;;
+        --mcp-stdio) shift; mcp_stdio_run "$@"; exit $? ;;
+        --approve-plan) shift; mcp_approve_plan_cli "$@"; exit $? ;;
+        --changelog) os_detect; token_load || true; shift; changelog_cli "$@"; exit $? ;;
+        --mirrors) os_detect; token_load || true; shift; mirrors_cli "$@"; exit $? ;;
+        --action=*) os_detect; token_load || true; action_cli "$@"; exit $? ;;
     esac
 
     # Язык — первым экраном, до любых проверок: всё дальнейшее, включая
@@ -20831,6 +26807,8 @@ main() {
                   shield_cli "$@"; exit $? ;;
         --uninstall) shift; reattach_tty; goinst_uninstall "$@"; exit $? ;;
         --os-upgrade) shift; reattach_tty; osup_cli "$@"; exit $? ;;
+        --watch-hook) shift; watch_hook_cli "$@"; exit $? ;;
+        --mcp-http) shift; mcp_http_cli "$@"; exit $? ;;
         --summary)
             case "${2:-}" in
                 on)  summary_enable && ok "$(bi "Сводка при входе включена: опрос раз в 30 минут." "Login summary is on: polling every 30 minutes.")"; exit 0 ;;
