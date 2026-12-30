@@ -3,7 +3,9 @@
 // public-IP acknowledgement workflow.
 
 import { t } from '../i18n.js';
-import { el, U, toast, typedConfirm } from '../ui.js';
+import {
+  el, icon, U, toast, openSheet, typedConfirm, fmtAgo, fmtNum,
+} from '../ui.js';
 
 const DEF_PORT = { dot: '853', doh: '443', plain: '53' };
 
@@ -11,7 +13,167 @@ let picked = null;
 let pickedPolicy = null;
 let dirty = false;
 let catFilter = 'all'; // 'all' | 'unfiltered' | 'filtering' | 'custom'
+let sortCol = ''; // '' | 'name' | 'filter' | 'region' | 'latency'
+let sortDir = 'asc'; // 'asc' | 'desc'
+let liveRows = [];
 let termOutput = '';
+let upsSavebarEl = null;
+
+function removeUpsSavebar() {
+  if (upsSavebarEl && upsSavebarEl.isConnected) {
+    upsSavebarEl.remove();
+  }
+  upsSavebarEl = null;
+}
+
+function parseLiveReportRows(rawText) {
+  const rows = [];
+  const lines = String(rawText || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#') || /^[-=]+$/.test(line) || /^all\b/i.test(line)) continue;
+    // dnsdist showServers() format:
+    // 0   cloudflare  1.1.1.1:853  up  0  1  100  0  0  42  0  12.4  ...
+    const m = line.match(/^\d+\s+(\S+)\s+(\S+)\s+(up|down|UP|DOWN)\s+(.*)$/);
+    if (!m) continue;
+    const [, name, address, stateRaw, rest] = m;
+    const nums = rest.trim().split(/\s+/);
+    let queries = 0;
+    let latencyMs = null;
+    if (nums.length >= 6) {
+      const qVal = Number(nums[5]);
+      if (Number.isFinite(qVal) && qVal >= 0) queries = Math.round(qVal);
+    }
+    if (nums.length >= 8) {
+      const lVal = Number(nums[7]);
+      if (Number.isFinite(lVal) && lVal >= 0) latencyMs = Math.round(lVal * 10) / 10;
+    }
+    rows.push({
+      name,
+      address,
+      state: stateRaw.toLowerCase(),
+      queries,
+      latency_ms: latencyMs,
+    });
+  }
+  return rows;
+}
+
+function normalizeAddrKey(addr) {
+  return String(addr || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+function findLiveRow(catalogRow, rows) {
+  if (!catalogRow || !Array.isArray(rows) || !rows.length) return null;
+  const idLow = String(catalogRow.id || '').trim().toLowerCase();
+  const nameLow = String(catalogRow.name || '').trim().toLowerCase();
+  const addrLow = normalizeAddrKey(catalogRow.addr || '');
+  for (let i = 0; i < rows.length; i += 1) {
+    const lr = rows[i];
+    if (!lr) continue;
+    const lrName = String(lr.name || '').trim().toLowerCase();
+    const lrAddr = normalizeAddrKey(lr.address || '');
+    if (idLow && lrName === idLow) return lr;
+    if (nameLow && lrName === nameLow) return lr;
+    if (addrLow && lrAddr && (lrAddr === addrLow || lrAddr.startsWith(`${addrLow}:`))) return lr;
+  }
+  return null;
+}
+
+function isUpsSelectionDirty(d) {
+  if (!picked) return false;
+  const orig = new Set(d.current || []);
+  if (picked.size !== orig.size) return true;
+  for (const id of picked) {
+    if (!orig.has(id)) return true;
+  }
+  return (pickedPolicy || 'roundrobin') !== (d.policy || 'roundrobin');
+}
+
+function stateBadge(stateRaw) {
+  const s = String(stateRaw || '').trim().toLowerCase();
+  if (s === 'up') return U.chip('UP', 'success', { tiny: true, mono: true });
+  if (s === 'down') return U.chip('DOWN', 'danger', { tiny: true, mono: true });
+  return U.chip(String(stateRaw || '—').toUpperCase(), 'warning', { tiny: true, mono: true });
+}
+
+function openLiveReportSheet(ctx, initialRows, initialRaw, onRowsUpdated) {
+  const sh = openSheet({
+    wide: true,
+    title: t('ui_ups_report_sheet_title'),
+    sub: t('ui_ups_report_sheet_sub'),
+    icon: 'stethoscope',
+  });
+
+  const paintBody = (rows, rawText) => {
+    sh.body.innerHTML = '';
+    const list = Array.isArray(rows) ? rows : [];
+    const tbl = list.length
+      ? U.table(
+        [
+          t('ui_ups_col_resolver'),
+          t('ui_ups_report_col_addr'),
+          t('ui_ups_report_col_state'),
+          { label: t('ui_ups_report_col_queries'), al: 'right' },
+          { label: t('ui_ups_col_latency'), al: 'right' },
+        ],
+        list.map((row) => {
+          const lat = row.latency_ms !== undefined && row.latency_ms !== null && row.latency_ms !== ''
+            ? t('ui_ups_ms', row.latency_ms)
+            : '—';
+          return {
+            cells: [
+              { text: row.name || '—', b: true },
+              { text: row.address || '—', mono: true },
+              { chip: stateBadge(row.state) },
+              { text: fmtNum(row.queries ?? 0), mono: true, al: 'right' },
+              { text: lat, mono: true, al: 'right' },
+            ],
+          };
+        }),
+        { cols: 'minmax(120px, 1.4fr) minmax(130px, 1.5fr) 86px 96px 96px', minW: '540px', compact: true },
+      )
+      : U.empty('stethoscope', t('ui_ups_report_empty'), '');
+
+    const rawDetails = rawText
+      ? el('details', { class: 'gx-details' },
+          el('summary', { class: 'gx-details__sum' },
+            icon('chevron-right', 13, 'gx-details__chev'),
+            el('span', { text: t('ui_ups_report_raw') })),
+          el('div', { class: 'gx-details__body' }, U.term(rawText, { title: 'showServers()' })))
+      : null;
+
+    sh.body.append(el('div', { class: 'gx-plain' },
+      tbl,
+      U.al('accent', '', t('ui_ups_report_cache_note')),
+      rawDetails));
+  };
+
+  paintBody(initialRows, initialRaw);
+
+  const refreshReport = async (_ev, btn) => {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await ctx.api.post('/upstreams/report', {}, { busy: t('ui_ups_report_wait') });
+      const raw = (res && res.data && res.data.output) || '';
+      const nextRows = (res && res.data && Array.isArray(res.data.rows) && res.data.rows.length)
+        ? res.data.rows
+        : parseLiveReportRows(raw);
+      liveRows = nextRows;
+      if (typeof onRowsUpdated === 'function') onRowsUpdated(nextRows);
+      paintBody(nextRows, raw);
+    } catch (err) {
+      toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  sh.setFoot([
+    U.btn(t('ui_btn_refresh'), 'tertiary', refreshReport, { icon: 'arrow-rotate-right', md: true }),
+    U.btn(t('ui_lk_done'), 'primary', () => sh.close(), { md: true, ml: true }),
+  ]);
+}
 
 const freshDraft = () => ({
   proto: 'dot',
@@ -91,9 +253,16 @@ function latencyCell(measureObj) {
 }
 
 export default {
+  unmount() {
+    removeUpsSavebar();
+  },
+
   async load(ctx) {
     const r = await ctx.api.get('/upstreams');
     const d = r.data || {};
+    if (Array.isArray(d.live_rows) && d.live_rows.length) {
+      liveRows = d.live_rows;
+    }
     if (!dirty || !picked) {
       picked = new Set(d.current || []);
       pickedPolicy = d.policy || 'roundrobin';
@@ -103,11 +272,15 @@ export default {
   },
 
   render(host, d, ctx) {
+    removeUpsSavebar();
     host.innerHTML = '';
     const catalog = Array.isArray(d.catalog) ? d.catalog : [];
     const customCount = catalog.filter((r) => r.custom).length;
     const customMax = Number(d.custom_max) || 8;
     const measureMap = d.measure || {};
+    const measuredAt = Number(d.measured_at) || 0;
+    const activeLiveRows = (Array.isArray(d.live_rows) && d.live_rows.length) ? d.live_rows : liveRows;
+    const currentSet = new Set(d.current || []);
 
     const applySelection = async (_ev, btn) => {
       if (!picked || !picked.size) {
@@ -122,6 +295,7 @@ export default {
         }, { busy: t('ui_svc_applying') });
         termOutput = (res && res.data && res.data.output) || '';
         dirty = false;
+        removeUpsSavebar();
         toast(t('ui_ups_applied_toast'));
         await ctx.refresh();
         if (ctx.refreshShell) ctx.refreshShell();
@@ -130,6 +304,33 @@ export default {
       } finally {
         if (btn) btn.disabled = false;
       }
+    };
+
+    const resetSelection = () => {
+      picked = new Set(d.current || []);
+      pickedPolicy = d.policy || 'roundrobin';
+      dirty = false;
+      removeUpsSavebar();
+      this.render(host, d, ctx);
+    };
+
+    const syncUpsSavebar = () => {
+      dirty = isUpsSelectionDirty(d);
+      if (!dirty) {
+        removeUpsSavebar();
+        return;
+      }
+      removeUpsSavebar();
+      const bar = el('div', { class: 'gx-savebar', role: 'region', 'aria-label': t('ui_ups_dirty_banner', picked.size) },
+        el('div', { class: 'gx-savebar__msg' },
+          el('span', { class: 'gx-savebar__dot', 'aria-hidden': 'true' }),
+          el('span', { text: t('ui_ups_dirty_banner', picked.size) })),
+        el('div', { class: 'gx-savebar__acts' },
+          U.btn(t('ui_lib_arm_cancel'), 'tertiary', resetSelection, { md: true }),
+          U.btn(t('ui_ups_btn_apply'), 'primary', applySelection, { icon: 'check', md: true })));
+      const layers = document.getElementById('layers') || document.body;
+      if (layers) layers.append(bar);
+      upsSavebarEl = bar;
     };
 
     const runBenchmark = async () => {
@@ -152,8 +353,17 @@ export default {
       if (btn) btn.disabled = true;
       try {
         const res = await ctx.api.post('/upstreams/report', {}, { busy: t('ui_ups_report_wait') });
-        termOutput = (res && res.data && res.data.output) || '—';
-        await ctx.refresh();
+        const raw = (res && res.data && res.data.output) || '';
+        const rows = (res && res.data && Array.isArray(res.data.rows) && res.data.rows.length)
+          ? res.data.rows
+          : parseLiveReportRows(raw);
+        liveRows = rows;
+        d.live_rows = rows;
+        this.render(host, d, ctx);
+        openLiveReportSheet(ctx, rows, raw, (nextRows) => {
+          d.live_rows = nextRows;
+          this.render(host, d, ctx);
+        });
       } catch (err) {
         toast(err.message, '', 'danger');
       } finally {
@@ -189,20 +399,6 @@ export default {
     };
 
     // 1. Policy & Upstream Selection Card
-    if (dirty) {
-      host.append(U.al('accent', t('ui_ups_dirty_banner', picked.size), '', {
-        btns: [
-          U.btn(t('ui_ups_btn_apply'), 'primary', applySelection, { icon: 'check' }),
-          U.btn(t('ui_lib_arm_cancel'), 'tertiary', () => {
-            picked = new Set(d.current || []);
-            pickedPolicy = d.policy || 'roundrobin';
-            dirty = false;
-            this.render(host, d, ctx);
-          }),
-        ],
-      }));
-    }
-
     const filteredCat = catalog.filter((r) => {
       if (catFilter === 'unfiltered') return r.filter === 'none' && !r.custom;
       if (catFilter === 'filtering') return r.filter !== 'none' && !r.custom;
@@ -210,16 +406,68 @@ export default {
       return true;
     });
 
+    const toggleSort = (colKey) => {
+      if (sortCol === colKey) {
+        sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortCol = colKey;
+        sortDir = 'asc';
+      }
+      this.render(host, d, ctx);
+    };
+
+    const cmpText = (a, b) => String(a || '').localeCompare(String(b || ''), undefined, { sensitivity: 'base' });
+    const sortedCat = filteredCat.slice();
+    if (sortCol) {
+      const dir = sortDir === 'desc' ? -1 : 1;
+      sortedCat.sort((a, b) => {
+        if (sortCol === 'name') {
+          if (sortDir === 'asc') {
+            const sa = picked.has(a.id) ? 0 : 1;
+            const sb = picked.has(b.id) ? 0 : 1;
+            if (sa !== sb) return sa - sb;
+          }
+          return dir * cmpText(a.name || a.id, b.name || b.id);
+        }
+        if (sortCol === 'filter') {
+          const fa = a.filter === 'none' ? '' : (a.filter_label || a.filter || '');
+          const fb = b.filter === 'none' ? '' : (b.filter_label || b.filter || '');
+          const c = cmpText(fa, fb);
+          return c !== 0 ? dir * c : cmpText(a.name || a.id, b.name || b.id);
+        }
+        if (sortCol === 'region') {
+          const ra = String(a.region || '').trim();
+          const rb = String(b.region || '').trim();
+          if (!ra && !rb) return cmpText(a.name || a.id, b.name || b.id);
+          if (!ra) return 1;
+          if (!rb) return -1;
+          const c = cmpText(ra, rb);
+          return c !== 0 ? dir * c : cmpText(a.name || a.id, b.name || b.id);
+        }
+        if (sortCol === 'latency') {
+          const ma = measureMap[a.id];
+          const mb = measureMap[b.id];
+          const va = (ma && !ma.error && ma.warm != null && Number.isFinite(Number(ma.warm))) ? Number(ma.warm) : null;
+          const vb = (mb && !mb.error && mb.warm != null && Number.isFinite(Number(mb.warm))) ? Number(mb.warm) : null;
+          if (va === null && vb === null) return cmpText(a.name || a.id, b.name || b.id);
+          if (va === null) return 1;
+          if (vb === null) return -1;
+          return va !== vb ? dir * (va - vb) : cmpText(a.name || a.id, b.name || b.id);
+        }
+        return 0;
+      });
+    }
+
     const policySlide = U.slide([
       {
         label: t('ui_ups_policy_fastest'),
         on: pickedPolicy === 'fastest',
-        pick: () => { pickedPolicy = 'fastest'; dirty = true; this.render(host, d, ctx); },
+        pick: () => { pickedPolicy = 'fastest'; dirty = isUpsSelectionDirty(d); this.render(host, d, ctx); },
       },
       {
         label: t('ui_ups_policy_rr'),
         on: pickedPolicy === 'roundrobin',
-        pick: () => { pickedPolicy = 'roundrobin'; dirty = true; this.render(host, d, ctx); },
+        pick: () => { pickedPolicy = 'roundrobin'; dirty = isUpsSelectionDirty(d); this.render(host, d, ctx); },
       },
     ]);
 
@@ -239,14 +487,18 @@ export default {
         { label: t('ui_ups_col_latency'), al: 'right' },
         { label: '', al: 'right' },
       ],
-      filteredCat.map((r) => {
+      sortedCat.map((r) => {
         const isChecked = picked.has(r.id);
         const toggleRow = () => {
           if (picked.has(r.id)) picked.delete(r.id);
           else picked.add(r.id);
-          dirty = true;
+          dirty = isUpsSelectionDirty(d);
           this.render(host, d, ctx);
         };
+        const lr = currentSet.has(r.id) ? findLiveRow(r, activeLiveRows) : null;
+        const qBadge = lr && lr.queries !== undefined && lr.queries !== null
+          ? U.chip(t('ui_ups_qcount', fmtNum(lr.queries)), 'default', { tiny: true, mono: true, nodot: true })
+          : null;
         return {
           click: toggleRow,
           cells: [
@@ -254,6 +506,7 @@ export default {
             {
               text: r.name || r.id,
               b: true,
+              node: qBadge,
               chip: r.custom ? U.chip(t('ui_ups_cu_badge'), 'accent', { tiny: true, nodot: true }) : null,
               sub: r.custom ? `${protoLabel(r.proto)} · ${r.addr || ''}` : '',
             },
@@ -280,19 +533,44 @@ export default {
       },
     );
 
-    const dirtyBottomBar = dirty
-      ? el('div', { class: 'gx-split' },
-          el('span', { class: 'gx-small', text: t('ui_ups_dirty_banner', picked.size) }),
-          U.btns([
-            U.btn(t('ui_lib_arm_cancel'), 'tertiary', () => {
-              picked = new Set(d.current || []);
-              pickedPolicy = d.policy || 'roundrobin';
-              dirty = false;
-              this.render(host, d, ctx);
-            }),
-            U.btn(t('ui_ups_btn_apply'), 'primary', applySelection, { icon: 'check' }),
-          ]))
-      : null;
+    const headRow = tableNode.querySelector && tableNode.querySelector('.gx-tbl__h');
+    if (headRow) {
+      const sortMeta = [
+        null,
+        { key: 'name', label: t('ui_ups_col_resolver'), al: 'left' },
+        { key: 'filter', label: t('ui_ups_col_filter'), al: 'left' },
+        { key: 'region', label: t('ui_ups_col_region'), al: 'left' },
+        { key: 'latency', label: t('ui_ups_col_latency'), al: 'right' },
+        null,
+      ];
+      sortMeta.forEach((meta, idx) => {
+        if (!meta || !headRow.children[idx]) return;
+        const cell = headRow.children[idx];
+        const isOn = sortCol === meta.key;
+        const arrow = isOn ? (sortDir === 'asc' ? ' ↑' : ' ↓') : '';
+        const btn = el('button', {
+          type: 'button',
+          class: `gx-th-sort${isOn ? ' is-on' : ''}${meta.al === 'right' ? ' is-r' : ''}`,
+          title: t('ui_ups_sort_tip', meta.label),
+          'aria-pressed': String(isOn),
+          text: `${meta.label}${arrow}`,
+          onclick: () => toggleSort(meta.key),
+        });
+        cell.textContent = '';
+        cell.append(btn);
+      });
+    }
+
+    syncUpsSavebar();
+
+    const headerActs = [];
+    if (measuredAt > 0) {
+      headerActs.push(U.chip(t('ui_ups_measured_ago', fmtAgo(measuredAt)), 'default', { tiny: true, nodot: true }));
+    }
+    headerActs.push(
+      U.btn(t('ui_ups_btn_measure'), 'tertiary', runBenchmark, { icon: 'clock' }),
+      U.btn(t('ui_ups_btn_report'), 'tertiary', runLiveReport, { icon: 'stethoscope' }),
+    );
 
     host.append(U.sec(
       t('ui_ups_set_title'),
@@ -300,17 +578,12 @@ export default {
       [
         el('div', { class: 'gx-split' }, catSeg, el('div', { style: 'flex:0 1 280px;min-width:min(240px,100%);max-width:100%' }, policySlide)),
         tableNode,
-        dirtyBottomBar,
         el('div', { class: 'gx-small', text: t('ui_ups_lat_hint') }),
       ],
       {
         icon: 'arrow-right-arrow-left',
         chips: [U.chip(t('ui_ups_note_selected', picked.size), 'accent')],
-        acts: [
-          U.btn(t('ui_ups_btn_measure'), 'tertiary', runBenchmark, { icon: 'clock' }),
-          U.btn(t('ui_ups_btn_report'), 'tertiary', runLiveReport, { icon: 'terminal' }),
-          U.btn(t('ui_ups_btn_apply'), 'primary', applySelection, { icon: 'check' }),
-        ],
+        acts: headerActs,
       },
     ));
 

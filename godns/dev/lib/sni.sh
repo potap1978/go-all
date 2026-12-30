@@ -22,6 +22,7 @@ GODNS_SNI_CONF="${GODNS_SNI_CONF:-${GODNS_SNI_CONFIG:-${GODNS_ETC:-/etc/godns}/s
 GODNS_SNI_DOMAINS="${GODNS_SNI_DOMAINS:-${GODNS_ETC:-/etc/godns}/sni-domains.list}"
 GODNS_SNI_RUN_DIR="${GODNS_SNI_RUN_DIR:-/run/godns-sni}"
 GODNS_SNI_STATS_PERSIST="${GODNS_SNI_STATS_PERSIST:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-stats.json}"
+GODNS_SNI_LISTS_DIR="${GODNS_SNI_LISTS_DIR:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-lists}"
 GODNS_SNI_APP_DIR="${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}"
 GODNS_SNI_SRC_DIR="${GODNS_SNI_SRC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/godns-web}"
 GODNS_WEBUI_DIR="${GODNS_WEBUI_DIR:-${GODNS_DIR:-/opt/godns}/web}"
@@ -349,7 +350,7 @@ _sni_sync_config() {
         "$domain" "$bip" "$eff_ip6" "$GODNS_SNI_DOMAINS" \
         "${GODNS_SNI_RUN_DIR}/stats.json" "$GODNS_SNI_STATS_PERSIST" \
         "${GODNS_SNI_RUN_DIR}/authorized_clients.json" "$use_pp" "$plain_listen" \
-        "127.0.0.1:${warp_port}" <<'PY'
+        "127.0.0.1:${warp_port}" "$GODNS_SNI_LISTS_DIR" <<'PY'
 import json
 import os
 import sys
@@ -370,7 +371,8 @@ import tempfile
     use_pp,
     plain_listen,
     def_warp_addr,
-) = sys.argv[1:15]
+    lists_dir,
+) = sys.argv[1:16]
 
 conf_dir = os.path.dirname(conf_path) or "."
 if os.path.islink(conf_path) or os.path.islink(conf_dir):
@@ -429,6 +431,7 @@ if not existed:
 else:
     doc.setdefault("presets", [])
 doc.setdefault("custom_domains", [])
+doc.setdefault("custom_blocks", [])
 doc.setdefault("exclude_domains", [])
 doc.setdefault("acl_mode", "authorized")
 doc.setdefault("auth_ttl_hours", 24.0)
@@ -440,6 +443,12 @@ if not doc.get("warp_socks5"):
 doc.setdefault("socks5_addr", "")
 doc.setdefault("socks5_user", "")
 doc.setdefault("socks5_pass", "")
+doc.setdefault("warp_presets", [])
+doc.setdefault("warp_domains", [])
+doc.setdefault("default_excludes_enabled", True)
+doc.setdefault("external_lists", [])
+doc.setdefault("external_lists_cache_dir", lists_dir or "/var/lib/godns/sni-lists")
+doc.setdefault("cgnat_v4_prefixlen", 24)
 doc.setdefault("proxy_protocol_src_ip", "127.83.78.73")
 doc.setdefault("dns_bypass_src_ip", "127.83.78.74")
 
@@ -584,6 +593,10 @@ sni_apply() {
 
     mkdir -p "$GODNS_SNI_RUN_DIR" "$stats_dir" "$(dirname "$GODNS_SNI_CONF")" 2>/dev/null || true
     chmod 0750 "$GODNS_SNI_RUN_DIR" 2>/dev/null || true
+    if [ -n "$GODNS_SNI_LISTS_DIR" ] && [ ! -L "$GODNS_SNI_LISTS_DIR" ]; then
+        mkdir -p "$GODNS_SNI_LISTS_DIR" 2>/dev/null || true
+        chmod 0750 "$GODNS_SNI_LISTS_DIR" 2>/dev/null || true
+    fi
 
     if ! sync_action=$(_sni_sync_config "$int_port" "$spoof_v4" "$spoof_v6"); then
         _sni_preflight_fail "failed to write ${GODNS_SNI_CONF}" "$was_active"
@@ -724,7 +737,7 @@ import os
 import sys
 
 cfg_path = sys.argv[1]
-order = ("gemini", "openai", "claude", "dev_ai", "media_work")
+order = ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming")
 if os.path.islink(cfg_path):
     sys.exit(1)
 try:
@@ -772,7 +785,7 @@ if os.path.islink(cfg_path) or os.path.islink(cfg_dir):
     sys.stderr.write(f"sni_presets_set: refusing symlinked config path {cfg_path}\n")
     sys.exit(1)
 
-order = ("gemini", "openai", "claude", "dev_ai", "media_work")
+order = ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming")
 allowed = set(order)
 tokens = [tok.strip() for tok in re.split(r"[\s,]+", raw_text.strip()) if tok.strip()]
 bad = [tok for tok in tokens if tok not in allowed]
@@ -795,6 +808,7 @@ if os.path.isfile(cfg_path):
 
 doc["presets"] = ordered_ids
 doc.setdefault("custom_domains", [])
+doc.setdefault("custom_blocks", [])
 doc.setdefault("exclude_domains", [])
 doc.setdefault("acl_mode", "authorized")
 doc.setdefault("auth_ttl_hours", 24.0)
@@ -805,6 +819,12 @@ doc.setdefault("warp_socks5", "127.0.0.1:40000")
 doc.setdefault("socks5_addr", "")
 doc.setdefault("socks5_user", "")
 doc.setdefault("socks5_pass", "")
+doc.setdefault("warp_presets", [])
+doc.setdefault("warp_domains", [])
+doc.setdefault("default_excludes_enabled", True)
+doc.setdefault("external_lists", [])
+doc.setdefault("external_lists_cache_dir", os.environ.get("GODNS_SNI_LISTS_DIR") or "/var/lib/godns/sni-lists")
+doc.setdefault("cgnat_v4_prefixlen", 24)
 
 fd, tmp_path = tempfile.mkstemp(dir=cfg_dir, prefix=".sni-config.")
 try:

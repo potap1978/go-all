@@ -240,6 +240,7 @@ ACTION_SPECS: Dict[str, Tuple[str, List[str], int]] = {
     "sni_status":       ("sni_status", [], 45),
     "sni_toggle":       ("sni_toggle", [], 200),
     "sni_preset_toggle": ("sni_preset_toggle", [], 200),
+    "sni_preset_domains": ("sni_preset_domains", [], 45),
     "sni_exit_set":     ("sni_exit_set", [], 200),
     "warp_setup":       ("warp_setup", [], 320),
     "warp_apply_key":   ("warp_apply_key", [], 140),
@@ -304,7 +305,7 @@ _BACK_OF = {
     "users_fmode": "m:users", "users_rotate": "m:users",
     "users_remove": "m:users", "users_sni_toggle": "m:users",
     "sni_status": "m:sni", "sni_toggle": "m:sni",
-    "sni_preset_toggle": "m:sni", "sni_exit_set": "m:sni",
+    "sni_preset_toggle": "m:sni", "sni_preset_domains": "m:sni", "sni_exit_set": "m:sni",
     "warp_setup": "m:sni", "warp_apply_key": "m:sni",
     "filters_status": "m:filters", "filters_list": "m:filters",
     "filters_on": "m:filters", "filters_off": "m:filters",
@@ -329,7 +330,7 @@ CUSTOM_FLOW_ACTIONS = (
     "users_list", "users_card", "users_qr", "users_profile",
     "users_add", "users_toggle", "users_fmode", "users_rotate", "users_remove",
     "users_sni_toggle",
-    "sni_status", "sni_toggle", "sni_preset_toggle", "sni_exit_set",
+    "sni_status", "sni_toggle", "sni_preset_toggle", "sni_preset_domains", "sni_exit_set",
     "warp_setup", "warp_apply_key",
     "filters_list", "filters_test", "filters_source_add",
     "filters_source_toggle", "filters_source_remove",
@@ -2816,9 +2817,13 @@ _SNI_PRESET_LABELS: Tuple[Tuple[str, str], ...] = (
     ("openai", "ChatGPT"),
     ("claude", "Claude"),
     ("dev_ai", "Dev/AI"),
+    ("dev_vendors", "Dev/Cloud"),
     ("media_work", "Media/Work"),
+    ("games", "Games"),
+    ("streaming", "Streaming"),
 )
 _SNI_PRESET_IDS = frozenset(pid for pid, _lbl in _SNI_PRESET_LABELS)
+_SNI_PRESET_LABEL_MAP = dict(_SNI_PRESET_LABELS)
 _WARP_KEY_RE = re.compile(
     r"^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}"
     r"|[A-Za-z0-9]{8}-[A-Za-z0-9]{8}-[A-Za-z0-9]{8})$"
@@ -2916,7 +2921,7 @@ def _format_sni_menu(user_id: int, doc: dict) -> Tuple[str, InlineKeyboardMarkup
     for pid, lbl in _SNI_PRESET_LABELS:
         mark = "✓" if pid in active_presets else "○"
         p_buf.append(InlineKeyboardButton(f"{mark} {lbl}", callback_data=f"sni:pr:{pid}"))
-        if len(p_buf) >= 3:
+        if len(p_buf) >= 2:
             rows.append(p_buf)
             p_buf = []
     if p_buf:
@@ -2926,7 +2931,10 @@ def _format_sni_menu(user_id: int, doc: dict) -> Tuple[str, InlineKeyboardMarkup
         _t(user_id, "sni_btn_exit_direct") if exit_mode == "warp" else _t(user_id, "sni_btn_exit_warp"),
         callback_data="sni:ex:direct" if exit_mode == "warp" else "sni:ex:warp",
     )
-    rows.append([ex_btn])
+    rows.append([
+        ex_btn,
+        InlineKeyboardButton(_t(user_id, "sni_btn_domains"), callback_data="sni:doms"),
+    ])
     rows.append([
         InlineKeyboardButton(_t(user_id, "sni_btn_warp_setup"), callback_data="sni:warp_setup"),
         InlineKeyboardButton(_t(user_id, "sni_btn_warp_key"), callback_data="sni:warp_key"),
@@ -2976,10 +2984,72 @@ async def sni_run_warp_key(query, user_id: int, key: str) -> None:
         _INFLIGHT.discard(user_id)
 
 
+def _format_sni_domains_picker(user_id: int) -> Tuple[str, InlineKeyboardMarkup]:
+    rows: List[List[InlineKeyboardButton]] = []
+    buf: List[InlineKeyboardButton] = []
+    for pid, lbl in _SNI_PRESET_LABELS:
+        buf.append(InlineKeyboardButton(f"📋 {lbl}", callback_data=f"sni:dom:{pid}"))
+        if len(buf) >= 2:
+            rows.append(buf)
+            buf = []
+    if buf:
+        rows.append(buf)
+    rows.append([InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:sni")])
+    return _t(user_id, "sni_doms_pick_title"), InlineKeyboardMarkup(rows)
+
+
+def _format_sni_preset_domains(
+    user_id: int, pid: str, raw_output: str
+) -> Tuple[str, InlineKeyboardMarkup]:
+    lbl = _SNI_PRESET_LABEL_MAP.get(pid, pid)
+    doms = [line.strip() for line in (raw_output or "").splitlines() if line.strip()]
+    header = _tf(user_id, "sni_doms_view_title", _esc(lbl), len(doms))
+    if not doms:
+        body = _t(user_id, "sni_doms_empty")
+    else:
+        shown: List[str] = []
+        used = len(header) + 32
+        for d in doms:
+            line = _esc(d)
+            if used + len(line) + 1 > 3700:
+                rem = len(doms) - len(shown)
+                shown.append(_tf(user_id, "sni_doms_more", rem))
+                break
+            shown.append(line)
+            used += len(line) + 1
+        body = f"<code>{chr(10).join(shown)}</code>"
+    kb = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(_t(user_id, "sni_btn_doms_back"), callback_data="sni:doms"),
+            InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:sni"),
+        ],
+    ])
+    return f"{header}\n\n{body}", kb
+
+
 async def sni_on_callback(query, user_id: int, data: str) -> None:
     if data == "sni:cancel":
         _BOT_PROMPT.pop(user_id, None)
         await render_sni_menu(query, user_id)
+        return
+    if data == "sni:doms":
+        text, kb = _format_sni_domains_picker(user_id)
+        await safe_edit(query, text, reply_markup=kb)
+        return
+    if data.startswith("sni:dom:"):
+        pid = data[len("sni:dom:"):]
+        if pid not in _SNI_PRESET_IDS:
+            return
+        try:
+            _n, _a, timeout = ACTION_SPECS["sni_preset_domains"]
+            res = await rpc_action("sni_preset_domains", [pid], user_id, timeout)
+            if res.get("rc") == 0 and not res.get("busy") and not res.get("timeout"):
+                text, kb = _format_sni_preset_domains(user_id, pid, res.get("output") or "")
+                await safe_edit(query, text, reply_markup=kb)
+            else:
+                await show_action_result(query, user_id, "sni_preset_domains", res)
+        except Exception as exc:
+            await _show_rpc_failure(query, user_id, exc, "sni_preset_domains")
         return
     if data == "sni:warp_key":
         _BOT_PROMPT[user_id] = {

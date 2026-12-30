@@ -836,6 +836,25 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.3.9"; then
+        echo -e "  ${DIM}1.3.9${NC}"
+        echo -e "    • $(t upd_ch_139_blocks)"
+        echo -e "    • $(t upd_ch_139_deploy)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.8"; then
+        echo -e "  ${DIM}1.3.8${NC}"
+        echo -e "    • $(t upd_ch_138_ttl)"
+        echo -e "    • $(t upd_ch_138_login)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.7"; then
+        echo -e "  ${DIM}1.3.7${NC}"
+        echo -e "    • $(t upd_ch_137_catalog)"
+        echo -e "    • $(t upd_ch_137_hybrid)"
+        echo -e "    • $(t upd_ch_137_ux)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.3.6"; then
         echo -e "  ${DIM}1.3.6${NC}"
         echo -e "    • $(t upd_ch_136_update)"

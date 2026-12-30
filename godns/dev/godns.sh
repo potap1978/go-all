@@ -3363,19 +3363,74 @@ _SNI_PICKED_PRESETS=""
 
 _cli_sni_preset_label() {
     case "${1:-}" in
-        gemini)     t sni_preset_gemini ;;
-        openai)     t sni_preset_openai ;;
-        claude)     t sni_preset_claude ;;
-        dev_ai)     t sni_preset_dev_ai ;;
-        media_work) t sni_preset_media_work ;;
-        *)          printf '%s' "${1:-}" ;;
+        gemini)      t sni_preset_gemini ;;
+        openai)      t sni_preset_openai ;;
+        claude)      t sni_preset_claude ;;
+        dev_ai)      t sni_preset_dev_ai ;;
+        dev_vendors) t sni_preset_dev_vendors ;;
+        media_work)  t sni_preset_media_work ;;
+        games)       t sni_preset_games ;;
+        streaming)   t sni_preset_streaming ;;
+        *)           printf '%s' "${1:-}" ;;
     esac
     return 0
 }
 
+_cli_sni_preset_domains() {
+    local pid="${1:-}" cat_py=""
+    for cand in \
+        "${GODNS_SNI_APP_DIR:-/opt/godns/sni}/sni_catalog.py" \
+        "${GODNS_WEBUI_DIR:-/opt/godns/web}/sni_catalog.py" \
+        "${GODNS_SNI_SRC_DIR:-}/sni_catalog.py" \
+        "${SCRIPT_DIR:-/opt/godns-installer}/godns-web/sni_catalog.py"
+    do
+        if [ -n "$cand" ] && [ -r "$cand" ] && [ ! -L "$cand" ]; then
+            cat_py="$cand"
+            break
+        fi
+    done
+    [ -n "$cat_py" ] || return 1
+    python3 - "$cat_py" "$pid" <<'PYDOM' 2>/dev/null
+import importlib.util
+import sys
+
+cat_path, pid = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("_godns_sni_cat", cat_path)
+if spec is None or spec.loader is None:
+    sys.exit(1)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+preset = getattr(mod, "PRESETS", {}).get(pid)
+if not isinstance(preset, dict):
+    sys.exit(1)
+for dom in preset.get("domains") or ():
+    sys.stdout.write(f"{dom}\n")
+PYDOM
+}
+
+_cli_sni_show_preset_domains() {
+    local pid="${1:-}" raw_doms="" dom="" cnt=0
+    if ! raw_doms=$(_cli_sni_preset_domains "$pid"); then
+        log_warning "$(t sni_c_preset_doms_empty)"
+        return 1
+    fi
+    while IFS= read -r dom; do
+        [ -n "$dom" ] && cnt=$((cnt + 1))
+    done <<< "$raw_doms"
+    print_header "$(tf sni_c_preset_doms_title "$(_cli_sni_preset_label "$pid")" "$cnt")"
+    while IFS= read -r dom; do
+        [ -n "$dom" ] || continue
+        echo -e "  ${CYAN}•${NC} ${WHITE}${dom}${NC}"
+    done <<< "$raw_doms"
+    echo ""
+    echo -ne "  ${DIM}$(t sni_c_preset_doms_back)${NC} " >&2
+    godns_read_line || true
+    return 0
+}
+
 _cli_sni_pick_presets() {
-    local cur_csv="" k=0 idx=0 mark="" input="" tok="" out_csv="" pid=""
-    local -a ids=(gemini openai claude dev_ai media_work)
+    local cur_csv="" k=0 idx=0 mark="" input="" tok="" out_csv="" pid="" view_n=""
+    local -a ids=(gemini openai claude dev_ai dev_vendors media_work games streaming)
     local -a cur_en=()
 
     _SNI_PICKED_PRESETS=""
@@ -3402,7 +3457,7 @@ _cli_sni_pick_presets() {
             else
                 mark="${DIM}[ ]${NC}"
             fi
-            echo -e "  ${CYAN}${idx})${NC} ${mark} ${WHITE}$(pad_label "$(_cli_sni_preset_label "${ids[$k]}")" 38 trunc)${NC} ${DIM}[${ids[$k]}]${NC}"
+            echo -e "  ${CYAN}${idx})${NC} ${mark} ${WHITE}$(pad_label "$(_cli_sni_preset_label "${ids[$k]}")" 42 trunc)${NC} ${DIM}[${ids[$k]}]${NC}"
         done
         echo ""
         echo -ne "  $(t sni_c_presets_hint) " >&2
@@ -3415,6 +3470,21 @@ _cli_sni_pick_presets() {
         if [ -z "$input" ]; then
             break
         fi
+        case "$input" in
+            [vVdD][0-9]*|[vVdD]\ [0-9]*)
+                view_n="${input#?}"
+                view_n="${view_n# }"
+                case "$view_n" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if [ "$view_n" -ge 1 ] && [ "$view_n" -le "${#ids[@]}" ]; then
+                            _cli_sni_show_preset_domains "${ids[$((view_n - 1))]}" || true
+                            continue
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
         for tok in ${input//,/ }; do
             case "$tok" in ''|*[!0-9]*) continue ;; esac
             if [ "$tok" -ge 1 ] && [ "$tok" -le "${#ids[@]}" ]; then
@@ -3587,7 +3657,9 @@ b_up = fmt_b(st.get("bytes_up", 0))
 sys.stdout.write(f"META\t{exit_m}\t{p_csv}\t{c_act}\t{c_tot}\t{c_den}\t{b_dn}\t{b_up}\t{own_ips}\n")
 
 by_p = st.get("by_preset") if isinstance(st.get("by_preset"), dict) else {}
-for pid in ("gemini", "openai", "claude", "dev_ai", "media_work", "custom"):
+known_pids = ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming", "custom")
+extra_pids = [k for k in sorted(by_p) if k not in known_pids]
+for pid in (*known_pids, *extra_pids):
     rec = by_p.get(pid)
     if isinstance(rec, dict) and (int(rec.get("conns", 0) or 0) > 0 or int(rec.get("bytes_down", 0) or 0) > 0):
         sys.stdout.write(

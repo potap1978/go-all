@@ -66,6 +66,63 @@ BACKUP_MAX_BYTES = 20 * 1024 * 1024
 LINK_RATE_MAX = 10
 LINK_RATE_WINDOW = 15 * 60
 
+_DEPLOY_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_DEPLOY_LOG_MAX_LINES = 40
+_DEPLOY_LOG_MAX_CHARS = 4000
+
+
+def _clean_setup_deploy_log(raw_out: str) -> tuple[str, str]:
+    """Strip ANSI escape sequences, CR spinner frames, and @STEP: lines from setup_deploy output.
+
+    Returns `(full_cleaned, tail_cleaned)` where `tail_cleaned` holds at most the last 40
+    non-empty lines capped at 4000 characters.
+    """
+    text = _DEPLOY_ANSI_RE.sub("", str(raw_out or "")).replace("\r\n", "\n")
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        if "\r" in raw_line:
+            segs = [seg for seg in raw_line.split("\r") if seg.strip()]
+            line = segs[-1] if segs else ""
+        else:
+            line = raw_line
+        stripped = line.strip()
+        if not stripped or stripped.startswith("@STEP:"):
+            continue
+        lines.append(line.rstrip())
+    full_cleaned = "\n".join(lines)
+    tail_cleaned = "\n".join(lines[-_DEPLOY_LOG_MAX_LINES:])
+    if len(tail_cleaned) > _DEPLOY_LOG_MAX_CHARS:
+        tail_cleaned = tail_cleaned[-_DEPLOY_LOG_MAX_CHARS:]
+    return full_cleaned, tail_cleaned
+
+
+def _persist_setup_deploy_log(clean_full: str, rc: int, clean_tail: str) -> None:
+    """Best-effort 0600 persist of failed setup_deploy output + concise stderr summary."""
+    log_dir = Path(os.getenv("GODNS_LOG_DIR") or "/var/log/godns")
+    log_path = log_dir / "setup-deploy.log"
+    try:
+        if not log_dir.is_symlink() and not log_path.is_symlink():
+            log_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp_str = tempfile.mkstemp(dir=str(log_dir), prefix=".setup-deploy.")
+            try:
+                os.chmod(tmp_str, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    if clean_full:
+                        fh.write(clean_full + "\n")
+                    fh.flush()
+                os.chmod(tmp_str, 0o600)
+                os.replace(tmp_str, log_path)
+            except OSError:
+                try:
+                    os.unlink(tmp_str)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    tail_lines = [ln.strip() for ln in clean_tail.splitlines() if ln.strip()]
+    summary = " | ".join(tail_lines[-5:]) if tail_lines else "(empty output)"
+    print(f"[setup] setup_deploy failed (rc={rc}): {summary[:500]}", file=sys.stderr, flush=True)
+
 # Known link-preview & crawler bots: receive identical silent 404 on ?t=...
 # without touching rate limits, tokens, or IP binding.
 BOT_RE = re.compile(
@@ -2825,7 +2882,14 @@ def _handle_post_api(
                     )
                     return True, {"ok": True, "doh_url": srv.doh_url(), "output": out}
                 progress("deploy", "err", "Deploy failed")
-                return False, {"ok": False, "output": out}
+                clean_full, clean_tail = _clean_setup_deploy_log(out or "")
+                _persist_setup_deploy_log(clean_full, rc, clean_tail)
+                return False, {
+                    "ok": False,
+                    "output": out,
+                    "log": clean_tail,
+                    "log_path": "/var/log/godns/setup-deploy.log",
+                }
             finally:
                 staged_warp_key = ""
 

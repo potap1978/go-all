@@ -1060,6 +1060,29 @@ PY
         [ "$(str_width "$_t2")" -le 76 ] || _w_ok="no:${_lc}:wild:$(str_width "$_t2")"
     done
     [ "$_w_ok" = "yes" ] && echo "OK_HINTS_76COL" || echo "BAD_HINTS_76COL:${_w_ok}"
+
+    # v1.3.7 Wave 7: 8-preset CLI labels + v<N> domain inspection + toggle persistence
+    eval "$(sed -n '/^_cli_sni_preset_label()/,/^cli_sni_toggle()/p' "${SCRIPT_DIR}/godns.sh" | sed '$d')"
+    _sni7_ok="yes"
+    for _lc in ru en; do
+        load_language "$_lc" >/dev/null 2>&1
+        for _pid in gemini openai claude dev_ai dev_vendors media_work games streaming; do
+            _lbl=$(_cli_sni_preset_label "$_pid")
+            if [ -z "$_lbl" ] || [ "$_lbl" = "$_pid" ]; then
+                _sni7_ok="no:label:${_lc}:${_pid}"
+            fi
+        done
+    done
+    load_language ru >/dev/null 2>&1
+    _SAVED_SNI_PRESETS=""
+    sni_presets_get() { printf 'gemini,openai'; }
+    sni_presets_set() { _SAVED_SNI_PRESETS="$1"; return 0; }
+    GODNS_SNI_SRC_DIR="${SCRIPT_DIR}/godns-web" \
+        _cli_sni_pick_presets < <(printf 'v1\n\n5 7 8\n\n') > "${SB}/v137_sni_pick.raw" 2>&1 || _sni7_ok="no:pick_rc"
+    sed 's/\x1b\[[0-9;]*m//g' "${SB}/v137_sni_pick.raw" > "${SB}/v137_sni_pick.txt"
+    grep -q "gemini.google.com" "${SB}/v137_sni_pick.txt" || _sni7_ok="no:dom_view"
+    [ "$_SAVED_SNI_PRESETS" = "gemini,openai,dev_vendors,games,streaming" ] || _sni7_ok="no:saved:${_SAVED_SNI_PRESETS}"
+    [ "$_sni7_ok" = "yes" ] && echo "OK_SNI_8PRESETS_DOMS" || echo "BAD_SNI_8PRESETS_DOMS:${_sni7_ok}"
 ) > "${SB}/v132_menu.out"
 
 for _tp in \
@@ -1067,7 +1090,8 @@ for _tp in \
     "OK_BIP_80COL|v1.3.2: wizard_bind_ip keeps every rendered row <= 78 visible cols" \
     "OK_WCERT_CLEAN_ROW|v1.3.2: wizard_cert shows crisp domain · source · N days without raw PEM path" \
     "OK_SETUP_LINK_BOX|v1.3.2: cli_setup_link renders compact box with standalone URL & sudo godns fallback" \
-    "OK_HINTS_76COL|v1.3.2: multi_ip_443_tip and ipmap_rec_wild fit <= 76 visible cols in RU & EN"; do
+    "OK_HINTS_76COL|v1.3.2: multi_ip_443_tip and ipmap_rec_wild fit <= 76 visible cols in RU & EN" \
+    "OK_SNI_8PRESETS_DOMS|v1.3.7 Wave 7: CLI SNI picker renders all 8 presets (RU/EN), inspects domains via v<N> & saves new presets"; do
     _tg="${_tp%%|*}"; _lb="${_tp#*|}"
     grep -q "^${_tg}$" "${SB}/v132_menu.out" && ok "$_lb" || bad "$_lb" "$(cat "${SB}/v132_menu.out")"
 done

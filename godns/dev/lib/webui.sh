@@ -2868,7 +2868,7 @@ webui_setup_deploy() {
     printf '@STEP:engine:wait:Checking dnsdist installation\n'
     if ! engine_is_installed; then
         if ! engine_install; then
-            printf '@STEP:engine:err:Failed to install dnsdist\n'
+            printf '@STEP:engine:err:%s\n' "${DNSDIST_INSTALL_ERR_REASON:-Failed to install dnsdist}"
             log_error "$(_webui_t webui_setup_deploy_failed "Не удалось развернуть dnsdist." "Failed to deploy dnsdist.")"
             return 1
         fi

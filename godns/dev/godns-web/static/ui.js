@@ -17,6 +17,7 @@ export const ICONS = {
   check: '<path fill-rule="evenodd" d="M13.488 3.43a.75.75 0 0 1 .081 1.058l-6 7a.75.75 0 0 1-1.1.042l-3.5-3.5A.75.75 0 0 1 4.03 6.97l2.928 2.927l5.473-6.385a.75.75 0 0 1 1.057-.081" clip-rule="evenodd"/>',
   'chevron-down': '<path fill-rule="evenodd" d="M2.97 5.47a.75.75 0 0 1 1.06 0L8 9.44l3.97-3.97a.75.75 0 1 1 1.06 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0l-4.5-4.5a.75.75 0 0 1 0-1.06" clip-rule="evenodd"/>',
   'chevron-right': '<path fill-rule="evenodd" d="M5.47 13.03a.75.75 0 0 1 0-1.06L9.44 8L5.47 4.03a.75.75 0 0 1 1.06-1.06l4.5 4.5a.75.75 0 0 1 0 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0" clip-rule="evenodd"/>',
+  'chevron-up': '<path fill-rule="evenodd" d="M2.97 10.53a.75.75 0 0 1 0-1.06l4.5-4.5a.75.75 0 0 1 1.06 0l4.5 4.5a.75.75 0 1 1-1.06 1.06L8 6.56l-3.97 3.97a.75.75 0 0 1-1.06 0" clip-rule="evenodd"/>',
   'circle-check': '<path fill-rule="evenodd" d="M13.5 8a5.5 5.5 0 1 1-11 0a5.5 5.5 0 0 1 11 0M15 8A7 7 0 1 1 1 8a7 7 0 0 1 14 0m-3.9-1.55a.75.75 0 1 0-1.2-.9L7.419 8.858L6.03 7.47a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.13-.08z" clip-rule="evenodd"/>',
   'circle-check-fill': '<path fill-rule="evenodd" d="M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14m3.1-8.55a.75.75 0 1 0-1.2-.9L7.419 8.858L6.03 7.47a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.13-.08z" clip-rule="evenodd"/>',
   'circle-exclamation': '<path fill-rule="evenodd" d="M8 13.5a5.5 5.5 0 1 0 0-11a5.5 5.5 0 0 0 0 11M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14m1-4.5a1 1 0 1 1-2 0a1 1 0 0 1 2 0M8.75 5a.75.75 0 0 0-1.5 0v2.5a.75.75 0 0 0 1.5 0z" clip-rule="evenodd"/>',
@@ -1207,18 +1208,19 @@ export const U = {
     };
 
     const H = 64;
-    const SLOT = 6;
+    const GAP = 1.6;
     const BAR_W = 4.4;
-    const W = n * SLOT;
+    const SLOT = BAR_W + GAP;
+    const W = Math.max(BAR_W, n * SLOT - GAP);
     const svg = svgEl('svg', {
       class: 'gx-chartsvg gx-ov-chartsvg',
-      viewBox: `0 0 ${W} ${H}`,
+      viewBox: `0 0 ${W.toFixed(2)} ${H}`,
       preserveAspectRatio: 'none',
       role: 'img',
     });
 
     for (let i = 0; i < n; i += 1) {
-      const x = i * SLOT + 0.8;
+      const x = i * SLOT;
       const tot = Math.max(0, Number(totals[i]) || 0);
       const blk = Math.min(tot, Math.max(0, Number(blkArr[i]) || 0));
       const sni = Math.min(Math.max(0, tot - blk), Math.max(0, Number(sniArr[i]) || 0));
@@ -1235,13 +1237,13 @@ export const U = {
         g.append(svgEl('rect', {
           x: x.toFixed(2),
           y: (H - 1.5).toFixed(2),
-          width: BAR_W,
-          height: 1.5,
-          rx: 0.75,
+          width: BAR_W.toFixed(2),
+          height: '1.50',
+          rx: 0,
           class: 'gx-ov-bar--idle',
         }));
       } else {
-        const totalH = Math.max(2.5, (tot / top) * (H - 3));
+        const totalH = Math.max(2.5, (tot / top) * (H - 2));
         const baseH = baseCount > 0 ? (baseCount / tot) * totalH : 0;
         const sniH = sni > 0 ? Math.max(1.6, (sni / tot) * totalH) : 0;
         const blkH = blk > 0 ? Math.max(1.6, (blk / tot) * totalH) : 0;
@@ -1250,47 +1252,34 @@ export const U = {
         const hBase = baseH * scale;
         const hSni = sniH * scale;
         const hBlk = blkH * scale;
+        const segs = [];
+        if (hBase > 0.2) segs.push({ h: hBase, cls: 'gx-ov-bar--base' });
+        if (hSni > 0.2) segs.push({ h: hSni, cls: 'gx-ov-bar--sni' });
+        if (hBlk > 0.2) segs.push({ h: hBlk, cls: 'gx-ov-bar--blk' });
         let curY = H;
-
-        if (hBase > 0.2) {
-          curY -= hBase;
+        segs.forEach((seg, sIdx) => {
+          curY -= seg.h;
+          const overlap = sIdx > 0 ? 0.25 : 0;
+          const drawH = Math.min(H - curY, seg.h + overlap);
           g.append(svgEl('rect', {
             x: x.toFixed(2),
             y: curY.toFixed(2),
-            width: BAR_W,
-            height: hBase.toFixed(2),
-            rx: 1,
-            class: 'gx-ov-bar--base',
+            width: BAR_W.toFixed(2),
+            height: drawH.toFixed(2),
+            rx: 0,
+            class: seg.cls,
           }));
-        }
-        if (hSni > 0.2) {
-          curY -= hSni;
-          g.append(svgEl('rect', {
-            x: x.toFixed(2),
-            y: curY.toFixed(2),
-            width: BAR_W,
-            height: hSni.toFixed(2),
-            rx: 1,
-            class: 'gx-ov-bar--sni',
-          }));
-        }
-        if (hBlk > 0.2) {
-          curY -= hBlk;
-          g.append(svgEl('rect', {
-            x: x.toFixed(2),
-            y: curY.toFixed(2),
-            width: BAR_W,
-            height: hBlk.toFixed(2),
-            rx: 1,
-            class: 'gx-ov-bar--blk',
-          }));
-        }
+        });
       }
-      // Transparent full-column hit target so hover tooltip works smoothly everywhere
+      // Seamless hit target covering [0, W] without overhanging chart edges
+      const hitX = i === 0 ? 0 : (x - GAP / 2);
+      const hitW = n === 1
+        ? W
+        : ((i === 0 || i === n - 1) ? (BAR_W + GAP / 2) : SLOT);
       g.append(svgEl('rect', {
-        x: (i * SLOT).toFixed(2),
+        x: hitX.toFixed(2),
         y: 0,
-        width: SLOT,
+        width: hitW.toFixed(2),
         height: H,
         class: 'gx-ov-bar--hit',
       }));
@@ -1331,6 +1320,184 @@ export const U = {
       title: top > 0 ? t('ui_lib_chart_max', fmtNum(top)) : t('ui_no_data'),
       html: `<svg class="gx-sparksvg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${bars}</svg>`,
     });
+  },
+
+  readFogState(key, fallback = false) {
+    if (!key) return Boolean(fallback);
+    try {
+      const v = localStorage.getItem(`godns-fog:${key}`);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch (e) { /* private browsing */ }
+    return Boolean(fallback);
+  },
+
+  writeFogState(key, isOpen) {
+    if (!key) return;
+    try {
+      localStorage.setItem(`godns-fog:${key}`, isOpen ? '1' : '0');
+    } catch (e) { /* private browsing */ }
+  },
+
+  fogBox(storageKey, contentEl, opts = {}) {
+    const o = opts || {};
+    const limit = Math.max(1, Number(o.limit) || 4);
+    const collapsedHeight = String(o.collapsedHeight || '184px');
+    const surface = o.surface === 'tile' ? 'tile' : 'card';
+    let isOpen = U.readFogState(storageKey, Boolean(o.defaultOpen));
+    let lastCount = null;
+
+    const resolveCount = (explicit) => {
+      if (explicit !== undefined && explicit !== null) return Math.max(0, Number(explicit) || 0);
+      if (typeof o.totalCount === 'function') return Math.max(0, Number(o.totalCount()) || 0);
+      if (typeof o.totalCount === 'number') return Math.max(0, o.totalCount);
+      return (contentEl && contentEl.childElementCount) || 0;
+    };
+
+    const inner = el('div', { class: 'gx-fog__inner' }, contentEl || null);
+    const mask = el('div', { class: 'gx-fog__mask', 'aria-hidden': 'true' });
+    const viewport = el('div', { class: 'gx-fog__vp' }, inner, mask);
+    if (collapsedHeight && collapsedHeight !== '184px' && viewport.style && viewport.style.setProperty) {
+      viewport.style.setProperty('--fog-h', collapsedHeight);
+    }
+
+    const btnText = el('span', { class: 'gx-fog__btntxt' });
+    const btnIcon = el('span', { class: 'gx-fog__btnic', 'aria-hidden': 'true' });
+    const toggleBtn = el('button', {
+      type: 'button',
+      class: 'gx-fog__btn',
+      'aria-expanded': String(isOpen),
+    }, btnText, btnIcon);
+    const bar = el('div', { class: 'gx-fog__bar' }, toggleBtn);
+
+    const wrap = el('div', {
+      class: 'gx-fog',
+      'data-surface': surface,
+      'data-fog-key': storageKey || null,
+    }, viewport, bar);
+
+    const paint = (nextCount) => {
+      const cnt = nextCount !== undefined ? Math.max(0, Number(nextCount) || 0) : resolveCount(lastCount);
+      lastCount = cnt;
+      const isShort = cnt <= limit;
+      const expanded = !isShort && isOpen;
+      wrap.classList.toggle('is-short', isShort);
+      wrap.classList.toggle('is-open', expanded);
+      mask.hidden = isShort || expanded;
+      bar.hidden = isShort;
+      toggleBtn.setAttribute('aria-expanded', String(expanded));
+      btnText.textContent = expanded ? t('ui_fog_collapse') : t('ui_fog_show_all', fmtNum(cnt));
+      btnIcon.textContent = '';
+      btnIcon.append(icon(expanded ? 'chevron-up' : 'chevron-down', 13));
+    };
+
+    toggleBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      isOpen = !isOpen;
+      U.writeFogState(storageKey, isOpen);
+      paint(lastCount);
+      if (typeof o.onToggle === 'function') o.onToggle(isOpen);
+    });
+
+    wrap.sync = (nextTotalCount) => {
+      const cnt = nextTotalCount !== undefined ? nextTotalCount : resolveCount(undefined);
+      paint(cnt);
+    };
+    wrap.setOpen = (nextOpen, setOpts = {}) => {
+      isOpen = Boolean(nextOpen);
+      if (setOpts.persist !== false) U.writeFogState(storageKey, isOpen);
+      paint(lastCount);
+    };
+    wrap.isOpen = () => isOpen;
+
+    paint(resolveCount(undefined));
+    return wrap;
+  },
+
+  sniSparkline(series, opts = {}) {
+    const o = opts || {};
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const svgEl = (tag, attrs = {}) => {
+      const node = document.createElementNS(SVG_NS, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+      return node;
+    };
+
+    const wrap = el('span', { class: `gx-snispark${o.cls ? ` ${o.cls}` : ''}` });
+    if (o.width && wrap.style && wrap.style.setProperty) wrap.style.setProperty('--snispark-w', String(o.width));
+    if (o.height && wrap.style && wrap.style.setProperty) wrap.style.setProperty('--snispark-h', String(o.height));
+
+    const draw = (rawSeries, nextOpts = {}) => {
+      const curOpts = { ...o, ...nextOpts };
+      const arr = Array.isArray(rawSeries) && rawSeries.length
+        ? rawSeries.map((v) => Math.max(0, Number(v) || 0))
+        : new Array(24).fill(0);
+      const n = arr.length;
+      const H = 20;
+      const GAP = 1.2;
+      const BAR_W = 2.8;
+      const SLOT = BAR_W + GAP;
+      const W = Math.max(BAR_W, n * SLOT - GAP);
+      const top = Math.max(...arr, 0);
+      const sum = arr.reduce((a, b) => a + b, 0);
+
+      const svg = svgEl('svg', {
+        class: 'gx-snispark__svg',
+        viewBox: `0 0 ${W.toFixed(2)} ${H}`,
+        preserveAspectRatio: 'none',
+        role: 'img',
+        'aria-label': curOpts.label || 'SNI',
+      });
+      svg.append(svgEl('rect', {
+        x: 0,
+        y: (H - 1).toFixed(2),
+        width: W.toFixed(2),
+        height: '1.00',
+        rx: 0,
+        class: 'gx-snispark__base',
+      }));
+
+      for (let i = 0; i < n; i += 1) {
+        const val = arr[i];
+        const x = i * SLOT;
+        const g = svgEl('g');
+        const tip = svgEl('title');
+        tip.textContent = val > 0 ? fmtBytes(val) : fmtBytes(0);
+        g.append(tip);
+        if (top > 0 && val > 0) {
+          const barH = Math.max(2.2, (val / top) * (H - 1.5));
+          g.append(svgEl('rect', {
+            x: x.toFixed(2),
+            y: (H - barH).toFixed(2),
+            width: BAR_W.toFixed(2),
+            height: barH.toFixed(2),
+            rx: 0,
+            class: 'gx-snispark__bar',
+          }));
+        } else {
+          g.append(svgEl('rect', {
+            x: x.toFixed(2),
+            y: (H - 1.5).toFixed(2),
+            width: BAR_W.toFixed(2),
+            height: '1.50',
+            rx: 0,
+            class: 'gx-snispark__bar--idle',
+          }));
+        }
+        svg.append(g);
+      }
+
+      wrap.textContent = '';
+      wrap.append(svg);
+      wrap.classList.toggle('is-idle', top <= 0);
+      wrap.title = top > 0
+        ? t('ui_snispark_peak', fmtBytes(top), fmtBytes(sum))
+        : (curOpts.emptyTip || t('ui_no_data'));
+    };
+
+    wrap.update = (nextSeries, nextOpts) => draw(nextSeries, nextOpts);
+    draw(series);
+    return wrap;
   },
 
   neighboursStrip(components) {

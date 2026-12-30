@@ -1,0 +1,92 @@
+ui_nav_sni	SNI Proxy	SNI Proxy
+ui_sni_nav_on	ВКЛ	ON
+ui_sni_pr_dev_vendors	JetBrains, Docker, GitHub и инструменты	JetBrains, Docker, GitHub & Vendors
+ui_sni_pr_games	Игры (Supercell, Epic, Riot, Консоли)	Gaming (Supercell, Epic, Riot, Consoles)
+ui_sni_pr_streaming	Стриминг (Netflix, Twitch, Disney+)	Streaming (Netflix, Twitch, Disney+)
+ui_sni_btn_domains	Домены ({0})	Domains ({0})
+ui_sni_warp_pill_tip	Выводить этот пресет через Cloudflare WARP при прямом выходе для остальных	Route this preset via Cloudflare WARP while keeping Direct egress for others
+ui_sni_warp_pill_on_tip	Выходит через Cloudflare WARP — нажмите, чтобы вернуть прямой выход	Routing via Cloudflare WARP — click to return to Direct egress
+ui_sni_exit_mixed	Прямой + WARP ({0})	Direct + WARP ({0})
+ui_sni_insp_sub	{0} правил в пресете · исключайте отдельные домены или скопируйте список	{0} rules in preset · exclude specific domains or copy the list
+ui_sni_insp_search_ph	Поиск домена…	Search domain…
+ui_sni_insp_flt_all	Все ({0})	All ({0})
+ui_sni_insp_flt_traf	С трафиком ({0})	With traffic ({0})
+ui_sni_insp_flt_excl	Исключённые ({0})	Excluded ({0})
+ui_sni_insp_exclude	Исключить	Exclude
+ui_sni_insp_restore	Вернуть	Restore
+ui_sni_insp_excluded_chip	Исключён	Excluded
+ui_sni_insp_empty	По вашему фильтру доменов не найдено	No domains match this filter
+ui_sni_insp_copy	Скопировать список	Copy list
+ui_sni_insp_copied	Скопировано правил: {0}	Copied {0} rules
+ui_sni_insp_close	Закрыть	Close
+ui_sni_insp_add_lbl	Добавить свой домен	Add custom domain
+ui_sni_insp_add_ph	example.com или full:api.example.com	example.com or full:api.example.com
+ui_sni_insp_add_btn	Добавить	Add
+ui_sni_insp_added	Добавлен в «Свои домены»: {0}	Added to Custom Domains: {0}
+ui_sni_insp_dup	Домен {0} уже в списке «Свои домены»	Domain {0} is already in Custom Domains
+ui_sni_def_excl_t	Базовые исключения совместимости	Default compatibility exclusions
+ui_sni_def_excl_d	Автоматически исключает api.unity.com, TikTok и ads-api.x.com, чтобы игры и приложения не конфликтовали с прокси.	Automatically excludes api.unity.com, TikTok, and ads-api.x.com so games and apps stay compatible.
+ui_sni_ext_title	Внешние HTTPS-списки доменов	External HTTPS Domain Lists
+ui_sni_ext_desc	Подключайте готовые community-списки (например, itdoginfo) или свои URL https://… — домены обновляются и применяются в SNI Proxy.	Subscribe to curated community lists (such as itdoginfo) or custom https://… URLs — domains sync directly into SNI Proxy.
+ui_sni_ext_sync_btn	Обновить списки	Sync lists
+ui_sni_ext_syncing	Обновляем внешние списки SNI…	Syncing external SNI lists…
+ui_sni_ext_sync_ok	Внешние списки SNI обновлены	External SNI lists synced
+ui_sni_ext_cat_d	Готовый список доменов с гео-ограничениями от itdoginfo (GitHub).	Curated geo-restricted domains list by itdoginfo (GitHub).
+ui_sni_ext_url_lbl	Добавить свой HTTPS-список	Add custom HTTPS list
+ui_sni_ext_url_ph	https://raw.githubusercontent.com/.../domains.lst	https://raw.githubusercontent.com/.../domains.lst
+ui_sni_ext_name_ph	Название списка (необязательно)	List name (optional)
+ui_sni_ext_add_btn	Добавить список	Add list
+ui_sni_ext_bad_url	Укажите корректный URL, начинающийся с https://	Enter a valid URL starting with https://
+ui_sni_ext_dup_url	Этот URL уже добавлен в список	This URL is already added
+ui_sni_ext_empty	Внешние списки пока не подключены	No external lists configured yet
+ui_sni_ext_rules	дом.	dom.
+ui_sni_ext_del_tip	Удалить список	Remove list
+ui_sni_ext_synced	Обновлён: {0}	Synced: {0}
+ui_sni_dev_flt_all	Все	All
+ui_sni_dev_search_ph	Поиск по IP, пользователю или домену…	Search by IP, user, or host…
+ui_sni_dev_cgnat_lbl	Группировать CGNAT (/24)	Group CGNAT (/24)
+ui_sni_dev_cgnat_cnt	{0} IP	{0} IPs
+ui_sni_dev_prune_btn	Очистить неактивные	Prune inactive
+ui_sni_dev_prune_ok	Неактивные устройства очищены	Inactive devices pruned
+ui_sni_dev_prune_cnt	Удалено неактивных устройств: {0}	Pruned inactive devices: {0}
+ui_sni_dev_flt_empty	По текущему фильтру устройства не найдены	No devices match the current filter
+ui_sni_savebar_dirty	Есть несохранённые изменения SNI Proxy	Unsaved SNI Proxy changes
+ui_sni_test_title	Проверка маршрута SNI	SNI Route Tester
+ui_sni_test_desc	Проверьте, попадёт ли домен в SNI Proxy и какой пресет или выход его обработает.	Check whether a domain matches SNI Proxy and which preset or egress handles it.
+ui_sni_test_ph_v2	gemini.google.com или robinfrontend-pa.googleapis.com	gemini.google.com or robinfrontend-pa.googleapis.com
+ui_sni_cb_btn_add	Добавить свой блок	Add custom block
+ui_sni_cb_badge	Свой	Custom
+ui_sni_cb_tile_title	Добавить свой блок сервисов	Add custom service block
+ui_sni_cb_tile_desc	Свои домены, живая статистика и выборочный WARP	Custom domains, live traffic & selective WARP
+ui_sni_cb_new_title	Новый блок сервисов	New service block
+ui_sni_cb_edit_title	Редактировать блок	Edit block
+ui_sni_cb_sheet_sub	Отдельная карточка в сетке SNI Proxy с трафиком, инспектором доменов и опцией WARP.	A dedicated card in the SNI Proxy grid with live traffic, domain inspector, and WARP option.
+ui_sni_cb_name_lbl	Название блока	Block name
+ui_sni_cb_name_ph	Например: Midjourney, Рабочие сайты	e.g. Midjourney, Work sites
+ui_sni_cb_icon_lbl	Иконка	Icon
+ui_sni_cb_doms_lbl	Домены блока	Block domains
+ui_sni_cb_doms_h	По одному домену на строку. Префикс full: — точное совпадение без поддоменов.	One domain per line. Prefix full: matches an exact host without subdomains.
+ui_sni_cb_doms_cnt	Корректных правил: {0}	Valid rules: {0}
+ui_sni_cb_doms_bad	Некорректных: {0}	Invalid: {0}
+ui_sni_cb_enable_sw	Включить блок сразу	Enable block immediately
+ui_sni_cb_enable_sw_d	Домены блока сразу попадут в активные правила SNI Proxy.	Block domains will be included in active SNI Proxy rules immediately.
+ui_sni_cb_warp_sw	Маршрут через ⚡ Cloudflare WARP	Route via ⚡ Cloudflare WARP
+ui_sni_cb_warp_sw_d	Выводить домены этого блока через WARP при прямом выходе для остальных.	Route this block's domains through WARP while keeping Direct egress for others.
+ui_sni_cb_edit_tip	Редактировать блок	Edit block
+ui_sni_cb_del_tip	Удалить блок	Delete block
+ui_sni_cb_del_title	Удалить блок «{0}»?	Delete block "{0}"?
+ui_sni_cb_del_desc	Блок ({0} правил) будет удалён, а конфигурация SNI Proxy сразу применится.	This block ({0} rules) will be removed and SNI Proxy configuration applied immediately.
+ui_sni_cb_del_btn	Удалить блок	Delete block
+ui_sni_cb_cancel	Отмена	Cancel
+ui_sni_cb_created_toast	Блок «{0}» создан и применён	Block "{0}" created and applied
+ui_sni_cb_updated_toast	Блок «{0}» обновлён и применён	Block "{0}" updated and applied
+ui_sni_cb_deleted_toast	Блок «{0}» удалён	Block "{0}" deleted
+ui_sni_cb_err_name	Укажите название блока (1–48 символов)	Enter a block name (1–48 characters)
+ui_sni_cb_err_doms_empty	Добавьте хотя бы один корректный домен	Add at least one valid domain
+ui_sni_cb_err_doms_max	Максимум {0} доменов в одном блоке	Maximum {0} domains per block
+ui_sni_cb_max_err	Достигнут лимит пользовательских блоков ({0})	Custom block limit reached ({0})
+ui_sni_cb_dom_rm_tip	Убрать домен из блока	Remove domain from block
+ui_sni_cb_dom_last_err	В блоке должен оставаться хотя бы один домен — чтобы удалить блок целиком, нажмите корзину на карточке	A block must keep at least one domain — use the trash icon on the card to delete the block
+ui_sni_cb_dom_add_lbl	Добавить домен в блок	Add domain to block
+ui_sni_cb_dom_added	Добавлен в блок: {0}	Added to block: {0}
+ui_sni_cb_dom_dup	Домен {0} уже есть в этом блоке	Domain {0} is already in this block

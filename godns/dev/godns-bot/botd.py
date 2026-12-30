@@ -125,7 +125,7 @@ USER_TOKEN_RE = re.compile(r"^([A-Za-z0-9_-]{8,48})?$")
 FILTER_DOMAIN_RE = re.compile(r"^[^\x00-\x20\x7f/]{1,253}$")
 FILTER_URL_RE = re.compile(r"^https://[^\x00-\x20\x7f]{4,500}$")
 FILTER_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-SNI_PRESET_RE = re.compile(r"^(gemini|openai|claude|dev_ai|media_work)$")
+SNI_PRESET_RE = re.compile(r"^(gemini|openai|claude|dev_ai|dev_vendors|media_work|games|streaming)$")
 USER_SNI_ID_RE = re.compile(r"^(_admin|_dot|u_[0-9a-f]{8})$")
 WARP_PLUS_KEY_RE = re.compile(
     r"^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}"
@@ -216,6 +216,7 @@ ACTIONS = {
     "sni_status":             (False,  30, _no_args),
     "sni_toggle":             (True,  180, _one_of("on", "off")),
     "sni_preset_toggle":      (True,  180, _match(SNI_PRESET_RE)),
+    "sni_preset_domains":     (False,  30, _match(SNI_PRESET_RE)),
     "sni_exit_set":           (True,  180, _one_of("direct", "warp")),
     "warp_setup":             (True,  300, _no_args),
     "warp_apply_key":         (True,  120, _no_args),

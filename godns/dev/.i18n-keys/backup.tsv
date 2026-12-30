@@ -162,6 +162,13 @@ upd_ch_135_analytics	Живой Обзор в реальном времени, �
 upd_ch_136_update	Надёжное самообновление с проверкой и откатом SNI Proxy, безопасное восстановление копий.	Hardened self-update with SNI Proxy liveness verification & rollback, plus safe SNI restore.
 upd_ch_136_coex	Расширенная совместимость go-серии (goTelegram :443, свой порт goWARP, ACME webroot на IP2).	Expanded go-series coexistence (goTelegram shared :443, custom goWARP port, IP2 ACME webroot).
 upd_ch_136_ubuntu	Поддержка Ubuntu 26.04 / Python 3.13–3.14 и полное удаление компонентов из Telegram-бота.	Ubuntu 26.04 / Python 3.13–3.14 readiness and full uninstall parity in the Telegram bot.
+upd_ch_137_catalog	Каталог SNI Proxy расширен до 8 наборов (277 правил, Android Gemini «Robin») + просмотр доменов в панели, SSH и боте.	SNI Proxy catalog expanded to 8 presets (277 rules, Android Gemini “Robin”) + preset domain inspector in WebUI, SSH, and bot.
+upd_ch_137_hybrid	Гибридный WARP по пресетам/доменам, безопасные внешние HTTPS-списки, IPv4 AAAA NODATA и изоляция HTTP/2 (# isolate:).	Selective per-preset/domain WARP egress, SSRF-safe external HTTPS lists, IPv4-client AAAA NODATA, and HTTP/2 isolation (# isolate:).
+upd_ch_137_ux	Раздел #sni, блоки тумана U.fogBox, мгновенный Users Cockpit (<50 мс), живые спарклайны SNI и очистка неактивных устройств.	Dedicated #sni section, U.fogBox collapsible lists, instant Users Cockpit (<50ms), live SNI sparklines, and inactive device pruning.
+upd_ch_138_ttl	Выбор времени жизни сессии (cookie) на экране входа в панель: Сессия, 12 ч, 7 дн., 30 дн. или 90 дн. (пароль и Telegram 2FA).	Configurable login session (cookie) lifetime on the panel login screen: Session, 12h, 7d, 30d, or 90d (password and Telegram 2FA).
+upd_ch_138_login	Редирект секретного пути панели на завершающий / и очистка устаревших path-cookie без цикла возврата на экран входа.	Automatic trailing-slash redirect for secret panel URLs and stale path-cookie cleanup preventing login redirect loops.
+upd_ch_139_blocks	Свои блоки сервисов в SNI Proxy (#sni): настраиваемые карточки доменов с живым трафиком, инспектором и выборочным WARP.	Custom SNI Proxy service blocks (#sni): custom domain cards with live telemetry, domain inspector, and selective WARP routing.
+upd_ch_139_deploy	Авто-фоллбэк IPv4/dpkg/universe при установке dnsdist и видимый журнал ошибок на 4-м шаге браузерного Квик-старта.	Hardened dnsdist installation with IPv4/dpkg/universe auto-heal and visible deploy log on Quick-Setup Stage 4 failures.
 upd_check_title	Проверка обновлений	Update check
 upd_check_current	Установлено	Installed
 upd_check_remote	Доступно	Available

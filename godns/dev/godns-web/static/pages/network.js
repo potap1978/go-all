@@ -379,7 +379,6 @@ export default {
     let syncSavebar = () => {};
     let repaintImpact = () => {};
     let dohPortInpRef = null;
-    let bindDohInpRef = null;
 
     const isNetworkDirty = () => {
       if (pickedBindIp !== activeBind) return true;
@@ -528,11 +527,14 @@ export default {
         ipv6List.forEach((entry) => {
           const isPaired = pickedBindIp6 === entry.ip;
           const isCurrent = activeBind6 === entry.ip;
+          const isV6Off = pickedBindIp6 === 'none';
           const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
           if (isCurrent && isPaired) {
             topChips.append(U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }));
           } else if (isPaired) {
             topChips.append(U.chip(t('ui_net_v6_paired'), 'success', { tiny: true }));
+          } else if (isV6Off) {
+            topChips.append(U.chip(t('ui_net_ipv6_off_badge'), 'default', { tiny: true, nodot: true }));
           } else if (isCurrent) {
             topChips.append(U.chip(t('ui_net_bind_current'), 'default', { tiny: true }));
           } else {
@@ -679,25 +681,7 @@ export default {
         bindHolder.append(el('div', { class: 'gx-stdmodes-panel' }, stdGrid));
       }
 
-      // Companion controls: DoH port on target IP and WebUI sync checkbox
-      const bindDohInp = U.input({
-        num: true,
-        im: 'numeric',
-        value: pickedDohPort,
-        onInput: (val) => {
-          pickedDohPort = val.trim();
-          if (dohPortInpRef && dohPortInpRef.value !== pickedDohPort) dohPortInpRef.value = pickedDohPort;
-          paintImpact();
-          syncDraftDirty();
-        },
-        onEnter: () => applyBind(),
-      });
-      bindDohInpRef = bindDohInp;
-
-      bindHolder.append(U.row([
-        U.field(t('ui_ports_doh_port'), bindDohInp, { hint: t('ui_net_doh_port_hint') }),
-      ], { min: '220px' }));
-
+      // Companion control: WebUI sync checkbox for concrete IPv4 targets
       if (pickedBindIp !== 'all' && pickedBindIp !== 'none') {
         bindHolder.append(U.checkbox(
           t('ui_net_sync_webui_chk', pickedBindIp),
@@ -888,7 +872,6 @@ export default {
       }
     };
 
-    const applyBind = (_ev, btn) => applyNetworkSave(btn);
     const savePorts = (_ev, btn) => applyNetworkSave(btn);
     const saveQps = (_ev, btn) => applyNetworkSave(btn);
 
@@ -951,7 +934,6 @@ export default {
       value: pickedDohPort,
       onInput: (val) => {
         pickedDohPort = val.trim();
-        if (bindDohInpRef && bindDohInpRef.value !== pickedDohPort) bindDohInpRef.value = pickedDohPort;
         repaintImpact();
         syncDraftDirty();
       },
@@ -996,7 +978,7 @@ export default {
       t('ui_ports_note_ports'),
       [
         U.row([
-          U.field(t('ui_ports_doh_port'), dohPortInp),
+          U.field(t('ui_ports_doh_port'), dohPortInp, { hint: t('ui_net_doh_port_hint') }),
           U.field(t('ui_ports_dot_port'), dotPortInp),
         ], { min: '130px' }),
         el('div', { class: 'gx-small', text: t('ui_ports_hint_busy') }),

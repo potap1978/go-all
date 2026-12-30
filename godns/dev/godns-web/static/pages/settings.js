@@ -271,25 +271,51 @@ const SVC_UNIT_LABEL_KEY = {
   'warp-svc': 'ui_svc_unit_warp',
 };
 
-function renderServiceUnitsStrip(units) {
+function isWarpStandbyUnit(u, ov) {
+  if (!u || u.id !== 'warp-svc') return false;
+  if (u.standby) return true;
+  const st = String(u.state || '').trim().toLowerCase();
+  if (st !== 'active') return false;
+  const sniSum = (ov && ov.sni_summary) || null;
+  if (!sniSum) return false;
+  const warpSelected = Boolean(
+    sniSum.enabled
+    && (sniSum.exit_mode === 'warp' || Number(sniSum.warp_presets_count || 0) > 0),
+  );
+  return !warpSelected;
+}
+
+function renderServiceUnitsStrip(units, ov = null) {
   const list = Array.isArray(units) ? units : [];
   const grid = el('div', { class: 'gx-svcunits' });
   list.forEach((u) => {
     if (!u || !u.id) return;
     const isAct = Boolean(u.active);
     const isInst = Boolean(u.installed);
-    const dotCls = isAct ? 'gx-svcdot--on' : (isInst ? 'gx-svcdot--warn' : 'gx-svcdot--off');
-    const stLbl = isAct
-      ? t('ui_svc_unit_active')
-      : (isInst ? t('ui_svc_unit_stopped') : t('ui_svc_unit_not_inst'));
+    const isStandby = isWarpStandbyUnit(u, ov);
     const labelKey = SVC_UNIT_LABEL_KEY[u.id];
     const nameTxt = labelKey ? t(labelKey) : String(u.id);
-    const tipTxt = `${u.unit || u.id} · ${u.state || (isAct ? 'active' : 'inactive')}`;
-    grid.append(el('div', { class: `gx-svcunit${isAct ? ' is-on' : (!isInst ? ' is-off' : ' is-warn')}`, title: tipTxt },
-      el('span', { class: `gx-svcdot ${dotCls}`, 'aria-hidden': 'true' }),
+    const warpPort = Number(u.port || u.socks_port) || 40000;
+    let dotCls = isAct ? 'gx-svcdot--on' : (isInst ? 'gx-svcdot--warn' : 'gx-svcdot--off');
+    let stLbl = isAct
+      ? t('ui_svc_unit_active')
+      : (isInst ? t('ui_svc_unit_stopped') : t('ui_svc_unit_not_inst'));
+    let unitCls = `gx-svcunit${isAct ? ' is-on' : (!isInst ? ' is-off' : ' is-warn')}`;
+    let dotStyle = null;
+    let statusStyle = null;
+    if (isStandby) {
+      dotCls = 'gx-svcdot--on';
+      stLbl = t('ui_svc_warp_ready_standby', warpPort);
+      unitCls = 'gx-svcunit is-on';
+      dotStyle = 'background:var(--accent);box-shadow:0 0 0 3px color-mix(in oklch, var(--accent) 22%, transparent)';
+      statusStyle = 'color:var(--accent);font-weight:500';
+    }
+    const tipTxt = `${u.unit || u.id} · ${isStandby ? 'standby' : (u.state || (isAct ? 'active' : 'inactive'))}`;
+    grid.append(el('div', { class: unitCls, title: tipTxt, 'data-tone': isStandby ? 'accent' : null },
+      el('span', { class: `gx-svcdot ${dotCls}`, style: dotStyle, 'aria-hidden': 'true' }),
       el('div', { class: 'gx-svcunit__t' },
         el('span', { class: 'gx-svcunit__n', text: nameTxt }),
-        el('span', { class: 'gx-svcunit__s', text: stLbl }))));
+        el('span', { class: 'gx-svcunit__s', style: statusStyle, text: stLbl }))));
   });
   return grid;
 }
@@ -710,7 +736,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.6';
+      const curVer = upd.version || ov.version || '1.3.9';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -1187,41 +1213,45 @@ export default {
           bk.dir ? t('ui_bk_dir', bk.dir) : '',
           [
             items.length
-              ? U.table(
-                  [
-                    t('ui_bk_col_file'),
-                    t('ui_bk_col_version'),
-                    t('ui_bk_col_created'),
-                    { label: t('ui_bk_col_size'), al: 'right' },
-                    { label: '', al: 'right' },
-                  ],
-                  items.map((r) => ({
-                    cells: [
-                      {
-                        text: r.name,
-                        b: true,
-                        mono: true,
-                        chip: r.encrypted ? U.chip(t('ui_bk_badge_encrypted'), 'warning', { tiny: true }) : null,
-                      },
-                      { text: `v${r.version || '?'}`, mono: true },
-                      { text: r.created || '—' },
-                      { text: r.size || '—', mono: true, al: 'right' },
-                      {
-                        al: 'right',
-                        chip: r.encrypted ? U.chip(t('ui_bk_enc_ssh_only'), 'default', { tiny: true }) : null,
-                        btns: [
-                          U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
-                            icon: 'arrow-down-to-line',
-                            tip: `${t('ui_bk_btn_download')}: ${r.name}`,
-                          }),
-                          ...(r.encrypted
-                            ? []
-                            : [U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' })]),
-                        ],
-                      },
+              ? U.fogBox(
+                  'settings-backups',
+                  U.table(
+                    [
+                      t('ui_bk_col_file'),
+                      t('ui_bk_col_version'),
+                      t('ui_bk_col_created'),
+                      { label: t('ui_bk_col_size'), al: 'right' },
+                      { label: '', al: 'right' },
                     ],
-                  })),
-                  { cols: 'minmax(190px, 2.2fr) 76px 142px 86px 226px', minW: '740px' },
+                    items.map((r) => ({
+                      cells: [
+                        {
+                          text: r.name,
+                          b: true,
+                          mono: true,
+                          chip: r.encrypted ? U.chip(t('ui_bk_badge_encrypted'), 'warning', { tiny: true }) : null,
+                        },
+                        { text: `v${r.version || '?'}`, mono: true },
+                        { text: r.created || '—' },
+                        { text: r.size || '—', mono: true, al: 'right' },
+                        {
+                          al: 'right',
+                          chip: r.encrypted ? U.chip(t('ui_bk_enc_ssh_only'), 'default', { tiny: true }) : null,
+                          btns: [
+                            U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
+                              icon: 'arrow-down-to-line',
+                              tip: `${t('ui_bk_btn_download')}: ${r.name}`,
+                            }),
+                            ...(r.encrypted
+                              ? []
+                              : [U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' })]),
+                          ],
+                        },
+                      ],
+                    })),
+                    { cols: 'minmax(190px, 2.2fr) 76px 142px 86px 226px', minW: '740px' },
+                  ),
+                  { limit: 5, totalCount: items.length, surface: 'card', collapsedHeight: '248px' },
                 )
               : U.empty('database', t('ui_bk_empty'), ''),
           ],
@@ -1258,10 +1288,10 @@ export default {
 
     // ── SUB-TAB 4: LANGUAGE, SERVICES & ABOUT ("О программе") ───────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.6';
+    const ver = ov.version || '1.3.9';
     const svc = (payload && payload.service) || {};
     const svcUnits = Array.isArray(svc.units) ? svc.units : [];
-    const svcActiveCnt = svcUnits.filter((u) => u && u.active).length;
+    const svcActiveCnt = svcUnits.filter((u) => u && (u.active || isWarpStandbyUnit(u, ov))).length;
 
     host.append(
       U.sec(
@@ -1279,7 +1309,7 @@ export default {
         ? U.sec(
             t('ui_svc_units_title'),
             t('ui_svc_units_desc'),
-            [renderServiceUnitsStrip(svcUnits)],
+            [renderServiceUnitsStrip(svcUnits, ov)],
             {
               icon: 'server',
               chips: [U.chip(`${svcActiveCnt} / ${svcUnits.length}`, svcActiveCnt > 0 ? 'success' : 'warning', { tiny: true })],

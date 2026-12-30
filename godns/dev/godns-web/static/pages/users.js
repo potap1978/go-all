@@ -8,12 +8,19 @@ import {
   el, ic, icon, U, toast, openSheet, typedConfirm, copyText,
   fmtNum, fmtShort, fmtBytes, fmtAgo, humanDate, avatarStyle, initials, randomSecret,
 } from '../ui.js';
-import { openConnectModal } from '../connect-modal.js';
+import {
+  openConnectModal, prefetchConnectData, invalidateConnectCache,
+} from '../connect-modal.js';
 import * as live from '../live.js';
 
 const USR_WIN_KEY = 'godns-users-win';
 const WIN_ORDER = ['1h', '24h', '7d', '30d'];
+const WIN_SERIES_LEN = { '1h': 30, '24h': 24, '7d': 28, '30d': 30 };
 const COCKPIT_MAX_FEED_ROWS = 120;
+const DRAWER_AN_TTL = 30000;
+const DRAWER_AN_CACHE = new Map(); // `${uid}:${win}` -> { ts, data }
+
+let lastUsersData = null;
 
 let activeWin = (() => {
   try {
@@ -245,27 +252,106 @@ function adminCombinedActivity(dataDoc, nowMs = Date.now()) {
   };
 }
 
-function buildSniBarSvg(pctVal) {
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'gx-usr-snibar');
-  svg.setAttribute('viewBox', '0 0 100 3');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-  const bg = document.createElementNS(SVG_NS, 'rect');
-  bg.setAttribute('x', '0');
-  bg.setAttribute('y', '0');
-  bg.setAttribute('width', '100');
-  bg.setAttribute('height', '3');
-  bg.setAttribute('class', 'gx-rank__trackbg');
-  const fill = document.createElementNS(SVG_NS, 'rect');
-  fill.setAttribute('x', '0');
-  fill.setAttribute('y', '0');
-  fill.setAttribute('width', String(Math.max(0, Math.min(100, Number(pctVal) || 0)).toFixed(1)));
-  fill.setAttribute('height', '3');
-  fill.setAttribute('class', 'gx-rank__fill gx-rank__fill--sni');
-  svg.append(bg, fill);
-  return { svg, fill };
+function userSniSeries(uObj, win) {
+  const wantLen = WIN_SERIES_LEN[win] || 24;
+  const raw = uObj && uObj.stats && uObj.stats.sni_series && uObj.stats.sni_series[win];
+  if (Array.isArray(raw) && raw.length) {
+    return raw.map((v) => Math.max(0, Number(v) || 0));
+  }
+  return new Array(wantLen).fill(0);
+}
+
+function adminCombinedSniSeries(dataDoc, win) {
+  const wantLen = WIN_SERIES_LEN[win] || 24;
+  const admAll = dataDoc && dataDoc.admin && dataDoc.admin.stats
+    && dataDoc.admin.stats.sni_series_all && dataDoc.admin.stats.sni_series_all[win];
+  if (Array.isArray(admAll) && admAll.length) {
+    return admAll.map((v) => Math.max(0, Number(v) || 0));
+  }
+  // Wave 2C populates admin.stats.sni_series directly from user_series["_admin_all"]
+  const admRaw = dataDoc && dataDoc.admin && dataDoc.admin.stats
+    && dataDoc.admin.stats.sni_series && dataDoc.admin.stats.sni_series[win];
+  if (Array.isArray(admRaw) && admRaw.length) {
+    return admRaw.map((v) => Math.max(0, Number(v) || 0));
+  }
+  const dotRaw = dataDoc && dataDoc.dot_shared && dataDoc.dot_shared.stats
+    && dataDoc.dot_shared.stats.sni_series && dataDoc.dot_shared.stats.sni_series[win];
+  if (Array.isArray(dotRaw) && dotRaw.length) {
+    return dotRaw.map((v) => Math.max(0, Number(v) || 0));
+  }
+  return new Array(wantLen).fill(0);
+}
+
+function ipv4Slash24(rawIp) {
+  let s = String(rawIp || '').trim();
+  if (!s) return '';
+  if (s.toLowerCase().startsWith('::ffff:')) s = s.slice(7);
+  const slash = s.indexOf('/');
+  if (slash >= 0) s = s.slice(0, slash);
+  const parts = s.split('.');
+  if (parts.length !== 4) return '';
+  if (!parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return '';
+  return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+}
+
+function shouldAutoGroupCgnat(devices) {
+  if (!Array.isArray(devices) || devices.length <= 6) return false;
+  const counts = new Map();
+  for (let i = 0; i < devices.length; i += 1) {
+    const net = ipv4Slash24(devices[i] && (devices[i].ip || devices[i].prefix));
+    if (!net) continue;
+    const next = (counts.get(net) || 0) + 1;
+    if (next >= 2) return true;
+    counts.set(net, next);
+  }
+  return false;
+}
+
+function normalizeCockpitBundleToList(cd, userParam) {
+  if (!cd || typeof cd !== 'object') return null;
+  if (cd.users_data && typeof cd.users_data === 'object' && !Array.isArray(cd.users_data)) return cd.users_data;
+  if (cd.users && typeof cd.users === 'object' && !Array.isArray(cd.users)) return cd.users;
+  const isAdm = userParam === '_admin' || userParam === '_admin_all';
+  const base = lastUsersData ? { ...lastUsersData } : { admin: { id: '_admin', stats: {}, devices: [] }, users: [] };
+  if (cd.admin && typeof cd.admin === 'object') base.admin = cd.admin;
+  if (cd.dot_shared && typeof cd.dot_shared === 'object') base.dot_shared = cd.dot_shared;
+  if (Array.isArray(cd.users)) base.users = cd.users;
+  if (cd.user && typeof cd.user === 'object') {
+    const uObj = { ...cd.user };
+    if (Array.isArray(cd.devices) && !Array.isArray(uObj.devices)) uObj.devices = cd.devices;
+    if (isAdm || uObj.id === '_admin') {
+      base.admin = { ...(base.admin || {}), ...uObj, id: '_admin' };
+    } else if (uObj.id === '_dot') {
+      base.dot_shared = { ...(base.dot_shared || {}), ...uObj, id: '_dot' };
+    } else if (uObj.id) {
+      const prev = Array.isArray(base.users) ? [...base.users] : [];
+      const idx = prev.findIndex((x) => x && x.id === uObj.id);
+      if (idx >= 0) prev[idx] = { ...prev[idx], ...uObj };
+      else prev.push(uObj);
+      base.users = prev;
+    }
+  } else if (Array.isArray(cd.devices) && isAdm) {
+    base.admin = { ...(base.admin || { id: '_admin', stats: {} }), devices: cd.devices };
+  }
+  if (cd.dot_enabled !== undefined) base.dot_enabled = Boolean(cd.dot_enabled);
+  if (cd.domain !== undefined) base.domain = cd.domain;
+  return base;
+}
+
+function scheduleIdlePrefetch(ctx, listData) {
+  if (!ctx || !ctx.api || !listData) return;
+  const run = () => {
+    prefetchConnectData(ctx, '_admin', { isAdmin: true, listData });
+    const list = Array.isArray(listData.users) ? listData.users.slice(0, 3) : [];
+    list.forEach((u) => {
+      if (u && u.id) prefetchConnectData(ctx, u.id, { listData, userObj: u });
+    });
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(run, { timeout: 1200 });
+  } else {
+    setTimeout(run, 250);
+  }
 }
 
 function buildProportionalBarSvg(segments) {
@@ -569,13 +655,17 @@ export function openAddUserDrawer(ctx, onCreated = null) {
   setTimeout(() => nameInp.focus(), 40);
 }
 
-// ── Zero-Scroll User Devices Sheet (Stacked .gx-udev-card Cards) ────────
+// ── Zero-Scroll User Devices Sheet (CGNAT /24 Grouping + Filters + Prune) ─
 export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
   const isAdmin = userId === '_admin' || userId === '_admin_all';
   const isDot = userId === '_dot';
-  let listData = meta.listData || null;
+  let listData = meta.listData || lastUsersData || null;
   let userObj = meta.userObj || null;
   const inFlightDev = new Set();
+  let devFilter = 'all'; // 'all' | 'sni'
+  let groupCgnat = null; // null until initialized from device count
+  const expandedGroups = new Set();
+  let pruneBusy = false;
 
   const resolveEntity = () => {
     if (isAdmin) {
@@ -613,14 +703,70 @@ export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
     },
   });
 
+  const handleToggleDevice = async (dObj, nextOn, btn) => {
+    if (!dObj.prefix || inFlightDev.has(dObj.prefix)) return;
+    inFlightDev.add(dObj.prefix);
+    btn.disabled = true;
+    try {
+      await ctx.api.post('/sni/devices/toggle', { prefix: dObj.prefix, enabled: nextOn }, { busy: t('ui_svc_applying') });
+      toast(nextOn ? t('ui_usr_dev_toggled_on', dObj.ip || dObj.prefix) : t('ui_usr_dev_toggled_off', dObj.ip || dObj.prefix));
+      const uRes = await ctx.api.getQuiet('/users');
+      if (uRes && uRes.data) {
+        listData = uRes.data;
+        lastUsersData = listData;
+        if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
+      } else {
+        dObj.device_sni_enabled = nextOn;
+      }
+      draw();
+    } catch (err) {
+      toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+    } finally {
+      inFlightDev.delete(dObj.prefix);
+      btn.disabled = false;
+    }
+  };
+
+  const handlePruneInactive = async (_ev, btn) => {
+    if (pruneBusy) return;
+    pruneBusy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await ctx.api.post('/sni/devices/prune', {
+        user_id: isAdmin ? '_admin_all' : userId,
+        mode: 'inactive',
+      }, { busy: t('ui_svc_applying') });
+      if (res && res.data && res.data.users_data) {
+        listData = res.data.users_data;
+      } else {
+        const uRes = await ctx.api.getQuiet('/users');
+        if (uRes && uRes.data) listData = uRes.data;
+      }
+      if (listData) {
+        lastUsersData = listData;
+        if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
+      }
+      toast(t('ui_usr_dev_pruned_toast'));
+      pruneBusy = false;
+      draw();
+    } catch (err) {
+      pruneBusy = false;
+      if (btn) btn.disabled = false;
+      toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+    }
+  };
+
   const draw = () => {
     if (!sh.el.isConnected) return;
     const ent = resolveEntity();
     const devices = Array.isArray(ent.devices) ? ent.devices : [];
+    if (groupCgnat === null && devices.length > 0) {
+      groupCgnat = shouldAutoGroupCgnat(devices);
+    }
     const userPaused = isUserPaused(ent);
     const userSniOn = !userPaused && ent.sni_enabled !== false;
 
-    sh.body.innerHTML = '';
+    sh.body.textContent = '';
     const wrap = el('div', { class: 'gx-plain' });
 
     if (userPaused) {
@@ -635,6 +781,7 @@ export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
             const res = await ctx.api.post('/users/sni', payload, { busy: t('ui_svc_applying') });
             if (res && res.data && res.data.users_data) {
               listData = res.data.users_data;
+              lastUsersData = listData;
               if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
             } else {
               ent.sni_enabled = true;
@@ -651,37 +798,120 @@ export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
     if (!devices.length) {
       wrap.append(U.empty('smartphone', t('ui_usr_dev_empty'), t('ui_usr_dev_empty_d')));
     } else {
-      const list = el('div', { class: 'gx-udev-list' });
-      devices.forEach((dev) => {
-        list.append(buildDeviceCard(dev, {
+      const sniDevs = devices.filter((dv) => ((Number(dv.sni_bytes_down) || 0) + (Number(dv.sni_bytes_up) || 0) + (Number(dv.sni_conns) || 0)) > 0);
+      const visible = devFilter === 'sni' ? sniDevs : devices;
+      const isGrouped = Boolean(groupCgnat);
+
+      wrap.append(el('div', { class: 'gx-dev-toolbar' },
+        el('div', { class: 'gx-ov-pills', role: 'group' },
+          el('button', {
+            type: 'button',
+            class: 'gx-ov-pill',
+            'aria-pressed': String(devFilter === 'all'),
+            text: t('ui_usr_dev_flt_all', fmtNum(devices.length)),
+            onclick: () => { devFilter = 'all'; draw(); },
+          }),
+          el('button', {
+            type: 'button',
+            class: 'gx-ov-pill',
+            'aria-pressed': String(devFilter === 'sni'),
+            text: t('ui_usr_dev_flt_sni', fmtNum(sniDevs.length)),
+            onclick: () => { devFilter = 'sni'; draw(); },
+          }),
+          el('button', {
+            type: 'button',
+            class: 'gx-ov-pill',
+            'aria-pressed': String(isGrouped),
+            text: t('ui_usr_dev_cgnat_toggle'),
+            onclick: () => { groupCgnat = !isGrouped; draw(); },
+          })),
+        U.btn(t('ui_usr_dev_btn_prune'), 'tertiary', handlePruneInactive, {
+          icon: 'trash-bin',
+          dis: pruneBusy,
+        })));
+
+      if (!visible.length) {
+        wrap.append(el('div', { class: 'gx-ov-empty', text: t('ui_usr_dev_no_sni') }));
+      } else {
+        const list = el('div', { class: 'gx-udev-list' });
+        const cardOpts = (dv) => ({
           userPaused,
           userSniOn,
-          inFlight: inFlightDev.has(dev.prefix),
-          onToggle: async (dObj, nextOn, btn) => {
-            if (!dObj.prefix || inFlightDev.has(dObj.prefix)) return;
-            inFlightDev.add(dObj.prefix);
-            btn.disabled = true;
-            try {
-              await ctx.api.post('/sni/devices/toggle', { prefix: dObj.prefix, enabled: nextOn }, { busy: t('ui_svc_applying') });
-              toast(nextOn ? t('ui_usr_dev_toggled_on', dObj.ip || dObj.prefix) : t('ui_usr_dev_toggled_off', dObj.ip || dObj.prefix));
-              const uRes = await ctx.api.getQuiet('/users');
-              if (uRes && uRes.data) {
-                listData = uRes.data;
-                if (usersLiveCtrl) usersLiveCtrl.applyUsersData(listData);
-              } else {
-                dObj.device_sni_enabled = nextOn;
-              }
-              draw();
-            } catch (err) {
-              toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
-            } finally {
-              inFlightDev.delete(dObj.prefix);
-              btn.disabled = false;
+          inFlight: inFlightDev.has(dv.prefix),
+          onToggle: handleToggleDevice,
+        });
+
+        if (isGrouped) {
+          const buckets = new Map();
+          const orderedItems = [];
+          visible.forEach((dv) => {
+            const net = ipv4Slash24(dv.ip || dv.prefix);
+            if (!net) {
+              orderedItems.push({ kind: 'single', dev: dv });
+              return;
             }
-          },
-        }));
-      });
-      wrap.append(list);
+            if (!buckets.has(net)) {
+              const entry = { kind: 'group', net, devs: [] };
+              buckets.set(net, entry);
+              orderedItems.push(entry);
+            }
+            buckets.get(net).devs.push(dv);
+          });
+
+          orderedItems.forEach((entry) => {
+            if (entry.kind === 'single') {
+              list.append(buildDeviceCard(entry.dev, cardOpts(entry.dev)));
+              return;
+            }
+            if (entry.devs.length === 1) {
+              list.append(buildDeviceCard(entry.devs[0], cardOpts(entry.devs[0])));
+              return;
+            }
+            const grpDown = entry.devs.reduce((a, x) => a + (Number(x.sni_bytes_down) || 0), 0);
+            const grpUp = entry.devs.reduce((a, x) => a + (Number(x.sni_bytes_up) || 0), 0);
+            const grpDns = entry.devs.reduce((a, x) => a + (Number(x.queries_24h) || 0), 0);
+            const grpTot = grpDown + grpUp;
+            const grpOpen = expandedGroups.has(entry.net);
+
+            const bodyEl = el('div', { class: 'gx-cgnat-grp__body', hidden: !grpOpen },
+              entry.devs.map((dv) => buildDeviceCard(dv, cardOpts(dv))));
+            const chevWrap = el('span', { class: 'gx-cgnat-grp__chev', 'aria-hidden': 'true' },
+              icon(grpOpen ? 'chevron-down' : 'chevron-right', 13));
+            const headBtn = el('button', {
+              type: 'button',
+              class: 'gx-cgnat-grp__head',
+              'aria-expanded': String(grpOpen),
+              onclick: () => {
+                const nowOpen = !expandedGroups.has(entry.net);
+                if (nowOpen) expandedGroups.add(entry.net);
+                else expandedGroups.delete(entry.net);
+                bodyEl.hidden = !nowOpen;
+                headBtn.setAttribute('aria-expanded', String(nowOpen));
+                chevWrap.textContent = '';
+                chevWrap.append(icon(nowOpen ? 'chevron-down' : 'chevron-right', 13));
+              },
+            },
+            el('div', { class: 'gx-cgnat-grp__l' },
+              chevWrap,
+              el('span', { class: 'gx-mono gx-cgnat-grp__net', text: entry.net }),
+              U.chip(t('ui_usr_dev_cgnat_ips', fmtNum(entry.devs.length)), 'accent', { tiny: true, nodot: true })),
+            el('div', { class: 'gx-udev-card__pills' },
+              U.chip(t('ui_usr_dev_dns_24h', fmtShort(grpDns)), 'default', { tiny: true, nodot: true }),
+              U.chip(
+                grpTot > 0 ? `↓ ${fmtBytes(grpDown)} · ↑ ${fmtBytes(grpUp)}` : `${t('ui_usr_dev_sni_lbl')}: ${fmtBytes(0)}`,
+                grpTot > 0 ? 'accent' : 'default',
+                { tiny: true, nodot: true },
+              )));
+
+            list.append(el('div', { class: 'gx-cgnat-grp' }, headBtn, bodyEl));
+          });
+        } else {
+          visible.forEach((dev) => {
+            list.append(buildDeviceCard(dev, cardOpts(dev)));
+          });
+        }
+        wrap.append(list);
+      }
     }
 
     sh.body.append(wrap);
@@ -704,6 +934,7 @@ export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
       const r = await ctx.api.getQuiet('/users');
       if (r && r.data) {
         listData = r.data;
+        lastUsersData = listData;
         draw();
       }
     } catch (e) { /* keep initial render */ }
@@ -713,8 +944,11 @@ export async function openUserDevicesDrawer(ctx, userId, meta = {}) {
 // ── User Stats & Settings Management Drawer ─────────────────────────────
 export async function openManageDrawer(ctx, userId, meta = {}) {
   const isAdmin = userId === '_admin' || userId === '_admin_all' || Boolean(meta.isAdmin);
+  const analyticsUid = isAdmin ? '_admin_all' : userId;
   let activeTab = meta.tab === 'manage' && !isAdmin ? 'manage' : 'stats';
-  let listData = meta.listData || null;
+  let statsWin = activeWin || '24h';
+  let statsReqSeq = 0;
+  let listData = meta.listData || lastUsersData || null;
   let userObj = meta.userObj || null;
 
   const sh = openSheet({
@@ -801,37 +1035,97 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
 
     if (activeTab === 'stats') {
       const st = statsObj || {};
+      const statEntity = isAdmin ? adminInfo : userObj;
+      const winStatsFor = (w) => (isAdmin && listData ? adminCombinedWinStats(listData, w) : userWinStats(statEntity, w));
+      const allTimeQ = Number(st.queries_total ?? winStatsFor('30d').queries) || 0;
+
+      const winSpecs = [
+        { id: '1h', label: t('ui_usr_win_1h'), icon: 'clock' },
+        { id: '24h', label: t('ui_usr_win_24h'), icon: 'chart-column' },
+        { id: '7d', label: t('ui_usr_win_7d'), icon: 'chart-column' },
+        { id: '30d', label: t('ui_usr_win_30d'), icon: 'database' },
+      ];
+
+      const chartSlot = el('div');
+      const pickBtns = {};
+
+      const paintDrawerChart = async (winId) => {
+        Object.entries(pickBtns).forEach(([k, b]) => {
+          const on = k === winId;
+          b.classList.toggle('is-on', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        const cacheKey = `${analyticsUid}:${winId}`;
+        const hit = DRAWER_AN_CACHE.get(cacheKey);
+        const freshHit = hit && (Date.now() - hit.ts) < DRAWER_AN_TTL ? hit.data : null;
+
+        const renderAn = (anObj) => {
+          chartSlot.textContent = '';
+          const ser = anObj && anObj.series;
+          const sum = (anObj && anObj.summary) || {};
+          if (ser && Array.isArray(ser.total) && ser.total.length) {
+            chartSlot.append(U.analyticsChart(ser, {
+              title: winLongLabel(winId),
+              meta: Number(sum.total) > 0 ? t('ui_ov_tt_total', fmtNum(sum.total)) : '',
+              window: winId,
+            }));
+          } else if (winId === '24h' && Array.isArray(st.series_24h) && st.series_24h.length) {
+            chartSlot.append(U.trafficChart(st.series_24h, { title: t('ui_ov_chart_24h'), height: 104 }));
+          } else {
+            chartSlot.append(el('div', { class: 'gx-small', text: t('ui_ov_an_empty') }));
+          }
+        };
+
+        if (freshHit) {
+          renderAn(freshHit);
+          return;
+        }
+        chartSlot.textContent = '';
+        chartSlot.append(el('div', { class: 'gx-loader' }, el('span', { class: 'gx-spin' }), el('span', { text: t('ui_loading') })));
+        const mySeq = ++statsReqSeq;
+        try {
+          const res = await ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(winId)}&user=${encodeURIComponent(analyticsUid)}`);
+          if (mySeq !== statsReqSeq || !sh.el.isConnected) return;
+          const anData = (res && res.data) || null;
+          if (anData) DRAWER_AN_CACHE.set(cacheKey, { ts: Date.now(), data: anData });
+          renderAn(anData);
+        } catch (err) {
+          if (mySeq === statsReqSeq && sh.el.isConnected) renderAn(null);
+        }
+      };
+
+      const pickerGrid = el('div', { class: 'gx-statpick-grid', role: 'group', 'aria-label': t('ui_usr_tab_stats') },
+        winSpecs.map((wsMeta) => {
+          const wObj = winStatsFor(wsMeta.id);
+          const on = statsWin === wsMeta.id;
+          const btn = el('button', {
+            type: 'button',
+            class: `gx-statpick${on ? ' is-on' : ''}`,
+            'aria-pressed': String(on),
+            onclick: () => {
+              if (statsWin === wsMeta.id) return;
+              statsWin = wsMeta.id;
+              paintDrawerChart(wsMeta.id);
+            },
+          },
+          el('span', { class: 'gx-statpick__k' }, icon(wsMeta.icon, 13), el('span', { text: wsMeta.label })),
+          el('span', { class: 'gx-statpick__v', text: fmtNum(wObj.queries) }),
+          el('span', { class: 'gx-statpick__s', text: `${t('ui_usr_stat_blocked')}: ${blockedPctText(wObj.queries, wObj.blocked)}` }));
+          pickBtns[wsMeta.id] = btn;
+          return btn;
+        }));
+
       wrap.append(
-        U.tiles([
+        pickerGrid,
+        U.sec(
+          t('ui_ov_an_title'),
+          t('ui_usr_stats_all_time', fmtNum(allTimeQ)),
+          [chartSlot],
           {
-            k: t('ui_usr_win_1h'),
-            v: fmtNum(st.queries_1h ?? 0),
-            s: `${t('ui_usr_stat_blocked')}: ${blockedPctText(st.queries_1h, st.blocked_1h)}`,
-            icon: 'clock',
-          },
-          {
-            k: t('ui_usr_win_24h'),
-            v: fmtNum(st.queries_24h ?? 0),
-            s: `${t('ui_usr_stat_blocked')}: ${blockedPctText(st.queries_24h, st.blocked_24h)}`,
             icon: 'chart-column',
-            tone: 'accent',
+            chips: [U.chip(t('ui_usr_stats_all_time', fmtShort(allTimeQ)), 'default', { tiny: true, nodot: true })],
           },
-          {
-            k: t('ui_usr_win_7d'),
-            v: fmtNum(st.queries_7d ?? 0),
-            s: `${t('ui_usr_stat_blocked')}: ${blockedPctText(st.queries_7d, st.blocked_7d)}`,
-            icon: 'chart-column',
-          },
-          {
-            k: t('ui_usr_win_total'),
-            v: fmtNum(st.queries_total ?? 0),
-            s: `${t('ui_usr_stat_blocked')}: ${blockedPctText(st.queries_total, st.blocked_total)}`,
-            icon: 'database',
-          },
-        ], { min: '135px' }),
-        U.sec(t('ui_ov_chart_24h'), t('ui_usr_chart_desc'), [
-          U.trafficChart(st.series_24h || [], { title: t('ui_ov_chart_24h'), height: 104 }),
-        ], { icon: 'chart-column' }),
+        ),
         U.sec(t('ui_usr_meta_title'), '', [
           U.kv([
             { k: t('ui_usr_last_seen'), v: st.last_seen ? fmtAgo(st.last_seen) : t('ui_usr_never_seen') },
@@ -840,6 +1134,7 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
           ]),
         ]),
       );
+      paintDrawerChart(statsWin);
     }
 
     if (activeTab === 'manage' && !isAdmin && userObj) {
@@ -927,6 +1222,7 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
             token: customTokenInp.value.trim(),
           }, { busy: t('ui_svc_applying') });
           if (res && res.data && res.data.user) userObj = res.data.user;
+          invalidateConnectCache(userObj.id);
           toast(t('ui_usr_rotated_toast'));
           sh.close();
           await ctx.refresh();
@@ -953,6 +1249,7 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
             id: userObj.id,
             confirm: confirmed,
           }, { busy: t('ui_svc_applying') });
+          invalidateConnectCache(userObj.id);
           toast(t('ui_usr_removed_toast', userObj.name));
           sh.close();
           if (ctx.params && ctx.params.get('user') === userObj.id) {
@@ -1104,7 +1401,7 @@ function attachLocalVpnTab(dlg, resolveDohUrl) {
       dohUrl ? `# From another VPS (encrypted DoH):\n"dns": { "servers": ["${dohUrl.replace(/^https:\/\//i, 'https+local://')}"] }` : '',
     ].filter(Boolean).join('\n');
 
-    const leftCol = el('div', { class: 'gs-col gs-col--l' });
+    const leftCol = el('div', { class: 'gs-col gs-col--l gs-col--vpn' });
 
     const stacks = [
       { id: '3xui', label: 'goVLESS / 3X-UI' },
@@ -1209,6 +1506,7 @@ function attachLocalVpnTab(dlg, resolveDohUrl) {
     applyingDom = true;
     colsEl.textContent = '';
     colsEl.append(leftCol, rightCol);
+    colsEl.scrollTop = 0;
     applyingDom = false;
   };
 
@@ -1541,7 +1839,17 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
   const chartSlot = el('div');
   const distSlot = el('div');
   const destListSlot = el('div', { class: 'gx-rank' });
+  const destFog = U.fogBox('cockpit-dest', destListSlot, {
+    limit: 4,
+    collapsedHeight: '200px',
+    surface: 'card',
+  });
   const devsSlot = el('div', { class: 'gx-udev-list' });
+  const devsFog = U.fogBox('cockpit-devs', devsSlot, {
+    limit: 4,
+    collapsedHeight: '200px',
+    surface: 'card',
+  });
   const feedBody = document.createElement('tbody');
   const feedEmpty = el('div', { class: 'gx-ov-empty', text: t('ui_usr_cockpit_feed_empty') });
   const feedWrap = el('div', { class: 'gx-qwrap gx-qwrap--cockpit' });
@@ -1782,9 +2090,10 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
       emptyKey = 'ui_ov_dest_empty_top';
     }
 
-    const visible = rows.slice(0, 8);
+    const visible = rows.slice(0, 12);
     if (!visible.length) {
       destListSlot.append(el('div', { class: 'gx-ov-empty', text: t(emptyKey) }));
+      destFog.sync(0);
       return;
     }
     const maxCnt = Math.max(...visible.map((r) => Number(r.count) || 0), 1);
@@ -1828,16 +2137,18 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
           el('span', { text: `${fmtPct1(pct)}%` }))),
       buildRankFillSvg(fillPct, rowTone)));
     });
+    destFog.sync(visible.length);
   };
 
   const paintDevices = () => {
-    devsSlot.innerHTML = '';
+    devsSlot.textContent = '';
     ent = resolveCockpitEntity() || ent;
     const paused = isUserPaused(ent);
     const userSniOn = !paused && ent.sni_enabled !== false;
     const devs = Array.isArray(ent.devices) ? ent.devices : [];
     if (!devs.length) {
       devsSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_usr_dev_empty') }));
+      devsFog.sync(0);
       return;
     }
     devs.forEach((dev) => {
@@ -1855,6 +2166,7 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
             const uRes = await ctx.api.getQuiet('/users');
             if (uRes && uRes.data) {
               d = uRes.data;
+              lastUsersData = d;
               ent = resolveCockpitEntity() || ent;
             } else {
               dObj.device_sni_enabled = nextOn;
@@ -1870,6 +2182,7 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
         },
       }));
     });
+    devsFog.sync(devs.length);
   };
 
   const feedMatchesSearch = (item) => {
@@ -1918,16 +2231,48 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
     feedWrap.hidden = false;
   };
 
-  const fetchCockpitAnalytics = async (win) => {
+  const fetchCockpitData = async (win, includeQueries = false) => {
     const mySeq = ++reqSeq;
     try {
-      const res = await ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(win)}&user=${encodeURIComponent(analyticsUser)}`);
+      const cockRes = await ctx.api.getQuiet(`/users/cockpit?user=${encodeURIComponent(analyticsUser)}&window=${encodeURIComponent(win)}&limit=80`).catch(() => null);
       if (mySeq !== reqSeq || !activeUsersHost || !activeUsersHost.isConnected) return;
-      if (res && res.data) {
-        analytics = res.data;
+      if (cockRes && cockRes.data && (cockRes.data.analytics || cockRes.data.users_data || cockRes.data.users || cockRes.data.user || cockRes.data.queries || cockRes.data.items)) {
+        const cd = cockRes.data;
+        const mergedList = normalizeCockpitBundleToList(cd, rawUserId);
+        if (mergedList) {
+          d = mergedList;
+          lastUsersData = d;
+          ent = resolveCockpitEntity() || ent;
+        }
+        if (cd.analytics) analytics = cd.analytics;
+        const rawQ = Array.isArray(cd.queries)
+          ? cd.queries
+          : (cd.queries && Array.isArray(cd.queries.items) ? cd.queries.items : (Array.isArray(cd.items) ? cd.items : null));
+        if (includeQueries && rawQ) {
+          feedItems = rawQ.map((q, i) => normalizeCockpitQuery(q, i));
+          paintFeedFull();
+        }
         paintKpis();
         paintChart();
         paintDestinations();
+        paintDevices();
+        return;
+      }
+      // Graceful fallback for older backends without /api/users/cockpit
+      const [anRes, qItems] = await Promise.all([
+        ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(win)}&user=${encodeURIComponent(analyticsUser)}`).catch(() => null),
+        includeQueries ? fetchCockpitQueries(ctx, analyticsUser, Boolean(d.dot_enabled)).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (mySeq !== reqSeq || !activeUsersHost || !activeUsersHost.isConnected) return;
+      if (anRes && anRes.data) {
+        analytics = anRes.data;
+        paintKpis();
+        paintChart();
+        paintDestinations();
+      }
+      if (Array.isArray(qItems)) {
+        feedItems = qItems.map((q, i) => normalizeCockpitQuery(q, i));
+        paintFeedFull();
       }
     } catch (err) { /* keep current render */ }
   };
@@ -1938,7 +2283,7 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
     try { sessionStorage.setItem(USR_WIN_KEY, nextWin); } catch (e) { /* ignore */ }
     paintHeader();
     paintKpis();
-    fetchCockpitAnalytics(nextWin);
+    fetchCockpitData(nextWin, false);
   };
 
   const scheduleCockpitResync = () => {
@@ -1949,7 +2294,7 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
       if (!pendingResync || !activeUsersHost || !activeUsersHost.isConnected) return;
       pendingResync = false;
       lastResyncAt = Date.now();
-      await fetchCockpitAnalytics(activeWin);
+      await fetchCockpitData(activeWin, false);
     }, waitMs);
   };
 
@@ -1980,12 +2325,12 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
     el('div', { class: 'gx-ov-panel__head' },
       el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_dest_title') }),
       destPills),
-    destListSlot);
+    destFog);
 
   const devsPanel = el('div', { class: 'gx-ov-panel' },
     el('div', { class: 'gx-ov-panel__head' },
       el('span', { class: 'gx-ov-panel__t', text: t('ui_usr_cockpit_devs_title') })),
-    devsSlot);
+    devsFog);
 
   const chartSec = U.sec(
     t('ui_ov_an_title'),
@@ -2053,14 +2398,9 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
     feedSec,
   );
 
-  // If analytics or queries weren't preloaded in load(), fetch them right now
-  if (!analytics) fetchCockpitAnalytics(activeWin);
-  if (!preCockpit) {
-    fetchCockpitQueries(ctx, analyticsUser, Boolean(d.dot_enabled)).then((items) => {
-      if (!activeUsersHost || !activeUsersHost.isConnected) return;
-      feedItems = items.map((q, i) => normalizeCockpitQuery(q, i));
-      paintFeedFull();
-    });
+  // Hydrate analytics + queries smoothly in place after instant (<16ms) shell render
+  if (d._pendingCockpit || !analytics || !preCockpit) {
+    fetchCockpitData(activeWin, Boolean(d._pendingCockpit || !preCockpit));
   }
 
   // Live SSE Handler for User Cockpit
@@ -2251,11 +2591,49 @@ export default {
     const userParam = ctx && ctx.params && ctx.params.get('user');
     if (userParam) {
       const analyticsUser = (userParam === '_admin' || userParam === '_admin_all') ? '_admin_all' : userParam;
+      const cachedList = (usersLiveCtrl && usersLiveCtrl.data) || lastUsersData;
+      const hasCached = Boolean(
+        cachedList && (
+          analyticsUser === '_admin_all'
+          || userParam === '_dot'
+          || (Array.isArray(cachedList.users) && cachedList.users.some((u) => u && u.id === userParam))
+        ),
+      );
+      if (hasCached) {
+        return {
+          ...cachedList,
+          _pendingCockpit: { userId: userParam, analyticsUser, window: activeWin },
+        };
+      }
+      // Cold load: single /api/users/cockpit round-trip with graceful fallback for older backends
+      const cockRes = await ctx.api.getQuiet(`/users/cockpit?user=${encodeURIComponent(analyticsUser)}&window=${encodeURIComponent(activeWin)}&limit=80`).catch(() => null);
+      if (cockRes && cockRes.data && (cockRes.data.users_data || cockRes.data.users || cockRes.data.analytics || cockRes.data.user || cockRes.data.admin)) {
+        const cd = cockRes.data;
+        const baseList = normalizeCockpitBundleToList(cd, userParam);
+        if (baseList) {
+          lastUsersData = baseList;
+          if (ctx.setUsersSnap && Array.isArray(baseList.users)) ctx.setUsersSnap(baseList.users);
+          const coldQ = Array.isArray(cd.queries)
+            ? cd.queries
+            : (cd.queries && Array.isArray(cd.queries.items) ? cd.queries.items : (Array.isArray(cd.items) ? cd.items : []));
+          return {
+            ...baseList,
+            _cockpit: {
+              userId: userParam,
+              analyticsUser,
+              window: activeWin,
+              analytics: cd.analytics || null,
+              queries: coldQ,
+            },
+          };
+        }
+      }
       const [uRes, anRes] = await Promise.all([
         ctx.api.get('/users'),
         ctx.api.getQuiet(`/overview/analytics?window=${encodeURIComponent(activeWin)}&user=${encodeURIComponent(analyticsUser)}`),
       ]);
       const d = (uRes && uRes.data) || {};
+      lastUsersData = d;
       if (ctx.setUsersSnap) ctx.setUsersSnap(d.users || []);
       const queries = await fetchCockpitQueries(ctx, analyticsUser, Boolean(d.dot_enabled));
       return {
@@ -2271,6 +2649,7 @@ export default {
     }
     const r = await ctx.api.get('/users');
     const d = r.data || {};
+    lastUsersData = d;
     if (ctx.setUsersSnap) ctx.setUsersSnap(d.users || []);
     return d;
   },
@@ -2343,16 +2722,6 @@ export default {
         inFlightSni.delete(uid);
         if (swBtn) swBtn.disabled = isUserPaused(entityMap.get(uid));
       }
-    };
-
-    const maxPersonalSniBytes = () => {
-      let mx = 0;
-      (Array.isArray(d.users) ? d.users : []).forEach((u) => {
-        const ws = userWinStats(u, activeWin);
-        const tot = ws.sni_bytes_down + ws.sni_bytes_up;
-        if (tot > mx) mx = tot;
-      });
-      return mx;
     };
 
     const syncOneEntityRef = (uid, bumpKind = '') => {
@@ -2462,13 +2831,12 @@ export default {
           ref.sniSubText.textContent = ws.sni_conns > 0 ? t('ui_sni_conns_short', fmtNum(ws.sni_conns)) : '';
           ref.sniSubText.hidden = !(ws.sni_conns > 0);
         }
-        if (ref.sniBarFill) {
-          const mx = maxPersonalSniBytes();
-          const pct = mx > 0 && totBytes > 0 ? Math.max(4, (totBytes / mx) * 100) : 0;
-          ref.sniBarFill.setAttribute('width', pct.toFixed(1));
+        if (ref.sniSpark && typeof ref.sniSpark.update === 'function') {
+          const ser = paused ? new Array(WIN_SERIES_LEN[activeWin] || 24).fill(0) : userSniSeries(ent, activeWin);
+          ref.sniSpark.update(ser, { window: activeWin });
         }
       }
-      // Unified Admin Card dedicated windowed SNI + DNS metric strip
+      // Unified Admin Card dedicated windowed SNI + DNS metric strip (expanded & collapsed)
       if (ref.admSniWinLbl) ref.admSniWinLbl.textContent = `${t('ui_usr_adm_sni_lbl')} [${winShortLabel(activeWin)}]`;
       if (ref.admSniValEl) {
         const sniTot = ws.sni_bytes_down + ws.sni_bytes_up;
@@ -2481,6 +2849,9 @@ export default {
         }
       }
       if (ref.admSniDot) ref.admSniDot.hidden = !(activeConns > 0);
+      if (ref.admSniSpark && typeof ref.admSniSpark.update === 'function') {
+        ref.admSniSpark.update(adminCombinedSniSeries(d, activeWin), { window: activeWin });
+      }
       if (ref.admDnsWinLbl) ref.admDnsWinLbl.textContent = `${t('ui_usr_adm_dns_lbl')} [${winShortLabel(activeWin)}]`;
       if (ref.admDnsValEl) {
         const nextQ = ws.blocked > 0
@@ -2545,114 +2916,177 @@ export default {
 
     const topBar = el('div', { class: 'gx-usr-topbar' }, liveChip, winSegSlot);
 
-    // 1. Unified Primary Admin Card (Single SNI Switch sync_dot:true, Deduplicated Devices, Live Windowed Metrics)
-    const admin = d.admin || { id: '_admin', sni_enabled: true, stats: {}, devices: [] };
-    const admDot = el('span', { class: 'gx-snidot gx-snidot--idle', 'aria-hidden': 'true' });
-    const admAgoEl = el('span', { class: 'gx-usr-live__ago', text: t('ui_usr_idle_live') });
-    const admDomEl = el('span', { class: 'gx-usr-live__dom gx-mono' });
-    const admIpMetaEl = el('span', { class: 'gx-usr-live__meta gx-mono' });
-    const admLiveLine = el('div', { class: 'gx-usr-live' }, admAgoEl, admDomEl, admIpMetaEl);
+    // 1. Unified Collapsible & Clickable Primary Admin Card (U.readFogState/writeFogState + SNI Sparkline)
+    let adminCardOpen = U.readFogState('users-admin-card', true);
+    const adminCardHost = el('div');
 
-    const admSniSw = buildInlineSniSwitch(
-      admin.sni_enabled !== false,
-      `${t('ui_usr_admin_title')} — SNI Proxy`,
-      (btn) => toggleEntitySni('_admin', t('ui_usr_admin_title'), btn),
-    );
-    const admDevCount = mergeAdminDevices(d).length;
-    const admDevBtnText = el('span', { class: 'gx-devbtn__t', text: t('ui_usr_devices_btn', fmtNum(admDevCount)) });
-    const admDevBtn = el('button', {
-      type: 'button',
-      class: 'ga-btn ga-btn--tertiary ga-btn--sm ga-btn--wi',
-      onclick: () => openUserDevicesDrawer(ctx, '_admin_all', { listData: d }),
-    }, icon('smartphone', 14), admDevBtnText);
+    const paintAdminCard = () => {
+      adminCardHost.textContent = '';
+      const admin = d.admin || { id: '_admin', sni_enabled: true, stats: {}, devices: [] };
+      const admDot = el('span', { class: 'gx-snidot gx-snidot--idle', 'aria-hidden': 'true' });
+      const admAgoEl = el('span', { class: 'gx-usr-live__ago', text: t('ui_usr_idle_live') });
+      const admDomEl = el('span', { class: 'gx-usr-live__dom gx-mono' });
+      const admIpMetaEl = el('span', { class: 'gx-usr-live__meta gx-mono' });
+      const admLiveLine = el('div', { class: 'gx-usr-live' }, admAgoEl, admDomEl, admIpMetaEl);
 
-    const admSniWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_sni_lbl')} [${winShortLabel(activeWin)}]` });
-    const admSniDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: true });
-    const admSniValEl = el('span', { class: 'gx-usr-admstat__v', text: fmtBytes(0) });
-
-    const admDnsWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_dns_lbl')} [${winShortLabel(activeWin)}]` });
-    const admDnsValEl = el('span', { class: 'gx-usr-admstat__v', text: '0' });
-
-    rowRefs.set('_admin', {
-      liveDot: admDot,
-      liveLineEl: admLiveLine,
-      agoEl: admAgoEl,
-      domEl: admDomEl,
-      ipMetaEl: admIpMetaEl,
-      sniSw: admSniSw,
-      devBtn: admDevBtn,
-      devBtnIsLong: true,
-      admSniWinLbl,
-      admSniDot,
-      admSniValEl,
-      admDnsWinLbl,
-      admDnsValEl,
-    });
-    syncOneEntityRef('_admin');
-
-    const admControlBar = el('div', { class: 'gx-usr-admlive' },
-      el('div', { class: 'gx-usr-admlive__l' }, admDot, admLiveLine),
-      el('div', { class: 'gx-usr-admlive__r' },
-        el('span', { class: 'gx-usr-sni-cell' },
-          admSniSw,
-          el('span', { class: 'gx-small', text: t('ui_usr_th_sni') })),
-        admDevBtn));
-
-    const admStatsStrip = el('div', { class: 'gx-usr-admstats' },
-      el('button', {
+      const admSniSw = buildInlineSniSwitch(
+        admin.sni_enabled !== false,
+        `${t('ui_usr_admin_title')} — SNI Proxy`,
+        (btn) => toggleEntitySni('_admin', t('ui_usr_admin_title'), btn),
+      );
+      const admDevCount = mergeAdminDevices(d).length;
+      const admDevBtnText = el('span', { class: 'gx-devbtn__t', text: t('ui_usr_devices_btn', fmtNum(admDevCount)) });
+      const admDevBtn = el('button', {
         type: 'button',
-        class: 'gx-usr-admstat',
-        title: t('ui_usr_win_cycle_tip'),
-        onclick: () => cycleWindow(),
-      },
-      admSniWinLbl,
-      el('span', { class: 'gx-usr-admstat__row' }, admSniDot, admSniValEl)),
-      el('button', {
-        type: 'button',
-        class: 'gx-usr-admstat',
-        title: t('ui_usr_win_cycle_tip'),
-        onclick: () => cycleWindow(),
-      },
-      admDnsWinLbl,
-      el('span', { class: 'gx-usr-admstat__row' }, admDnsValEl)));
+        class: 'ga-btn ga-btn--tertiary ga-btn--sm ga-btn--wi',
+        onclick: () => openUserDevicesDrawer(ctx, '_admin_all', { listData: d }),
+      }, icon('smartphone', 14), admDevBtnText);
 
-    const adminKvRows = [
-      {
-        k: 'DNS-over-HTTPS (DoH)',
-        v: admin.doh_url || t('ui_ov_not_configured'),
-        mono: Boolean(admin.doh_url),
-        btns: admin.doh_url ? [U.copyBtn(admin.doh_url)] : [],
-      },
-      d.dot_enabled && admin.dot_addr
-        ? {
-            k: 'DNS-over-TLS (DoT)',
-            v: admin.dot_addr,
-            mono: true,
-            btns: [U.copyBtn(admin.dot_addr)],
-          }
-        : {
-            k: 'DNS-over-TLS (DoT)',
-            chip: U.chip(t('ui_ov_dot_off'), 'default'),
-            s: t('ui_ov_dot_off_hint'),
+      const admSniWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_sni_lbl')} [${winShortLabel(activeWin)}]` });
+      const admSniDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: true });
+      const admSniValEl = el('span', { class: 'gx-usr-admstat__v', text: fmtBytes(0) });
+      const admSniSpark = U.sniSparkline(adminCombinedSniSeries(d, activeWin), {
+        window: activeWin,
+        width: '100%',
+        height: '20px',
+        cls: 'gx-adm-snispark',
+      });
+
+      const admDnsWinLbl = el('span', { class: 'gx-usr-admstat__k', text: `${t('ui_usr_adm_dns_lbl')} [${winShortLabel(activeWin)}]` });
+      const admDnsValEl = el('span', { class: 'gx-usr-admstat__v', text: '0' });
+
+      const openAdminCockpit = () => ctx.go('users', { user: '_admin_all' });
+      const toggleAdminCard = () => {
+        adminCardOpen = !adminCardOpen;
+        U.writeFogState('users-admin-card', adminCardOpen);
+        paintAdminCard();
+      };
+
+      rowRefs.set('_admin', {
+        liveDot: admDot,
+        liveLineEl: admLiveLine,
+        agoEl: admAgoEl,
+        domEl: admDomEl,
+        ipMetaEl: admIpMetaEl,
+        sniSw: admSniSw,
+        devBtn: admDevBtn,
+        devBtnIsLong: true,
+        admSniWinLbl,
+        admSniDot,
+        admSniValEl,
+        admSniSpark,
+        admDnsWinLbl,
+        admDnsValEl,
+      });
+      syncOneEntityRef('_admin');
+
+      if (!adminCardOpen) {
+        const bar = el('div', { class: 'gx-admbar' },
+          el('button', {
+            type: 'button',
+            class: 'gx-admbar__who gx-adm-click',
+            title: t('ui_usr_adm_cockpit_tip'),
+            onclick: openAdminCockpit,
           },
-    ];
+          admDot,
+          el('span', { class: 'gx-admbar__ic', 'aria-hidden': 'true' }, icon('shield-check', 15)),
+          el('span', { class: 'gx-admbar__t', text: t('ui_usr_admin_title') }),
+          U.chip(t('ui_usr_admin_badge'), 'accent', { tiny: true, nodot: true })),
+          el('button', {
+            type: 'button',
+            class: 'gx-admbar__metrics gx-adm-click',
+            title: t('ui_usr_adm_cockpit_tip'),
+            onclick: openAdminCockpit,
+          },
+          el('span', { class: 'gx-admbar__m' }, admSniWinLbl, admSniDot, admSniValEl),
+          el('span', { class: 'gx-admbar__sep', 'aria-hidden': 'true', text: '·' }),
+          el('span', { class: 'gx-admbar__m' }, admDnsWinLbl, admDnsValEl)),
+          el('div', { class: 'gx-admbar__acts' },
+            el('span', { class: 'gx-usr-sni-cell' }, admSniSw),
+            U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, '_admin', { isAdmin: true, listData: d }), { icon: 'qr-code' }),
+            U.btn(t('ui_usr_adm_expand'), 'tertiary', toggleAdminCard, { icon: 'chevron-down' })));
+        adminCardHost.append(bar);
+        return;
+      }
 
-    const adminSec = U.sec(
-      t('ui_usr_admin_title'),
-      '',
-      [admControlBar, admStatsStrip, U.kv(adminKvRows)],
-      {
-        icon: 'shield-check',
-        chips: [
-          U.chip(t('ui_usr_admin_badge'), 'accent'),
-          d.wildcard_dot ? U.chip('Wildcard DoT ★', 'success', { tiny: true }) : null,
-        ],
-        acts: [
-          U.btn(t('ui_usr_btn_stats'), 'tertiary', () => ctx.go('users', { user: '_admin_all' }), { icon: 'chart-column' }),
-          U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, '_admin', { isAdmin: true, listData: d }), { icon: 'qr-code' }),
-        ],
-      },
-    );
+      const admControlBar = el('div', { class: 'gx-usr-admlive' },
+        el('div', { class: 'gx-usr-admlive__l' }, admDot, admLiveLine),
+        el('div', { class: 'gx-usr-admlive__r' },
+          el('span', { class: 'gx-usr-sni-cell' },
+            admSniSw,
+            el('span', { class: 'gx-small', text: t('ui_usr_th_sni') })),
+          admDevBtn));
+
+      const admStatsStrip = el('div', { class: 'gx-usr-admstats' },
+        el('button', {
+          type: 'button',
+          class: 'gx-usr-admstat gx-adm-click',
+          title: t('ui_usr_adm_cockpit_tip'),
+          onclick: openAdminCockpit,
+        },
+        el('span', { class: 'gx-usr-admstat__head' }, admSniWinLbl, icon('chevron-right', 12)),
+        el('span', { class: 'gx-usr-admstat__row' }, admSniDot, admSniValEl),
+        admSniSpark),
+        el('button', {
+          type: 'button',
+          class: 'gx-usr-admstat gx-adm-click',
+          title: t('ui_usr_adm_cockpit_tip'),
+          onclick: openAdminCockpit,
+        },
+        el('span', { class: 'gx-usr-admstat__head' }, admDnsWinLbl, icon('chevron-right', 12)),
+        el('span', { class: 'gx-usr-admstat__row' }, admDnsValEl)));
+
+      const adminKvRows = [
+        {
+          k: 'DNS-over-HTTPS (DoH)',
+          v: admin.doh_url || t('ui_ov_not_configured'),
+          mono: Boolean(admin.doh_url),
+          btns: admin.doh_url ? [U.copyBtn(admin.doh_url)] : [],
+        },
+        d.dot_enabled && admin.dot_addr
+          ? {
+              k: 'DNS-over-TLS (DoT)',
+              v: admin.dot_addr,
+              mono: true,
+              btns: [U.copyBtn(admin.dot_addr)],
+            }
+          : {
+              k: 'DNS-over-TLS (DoT)',
+              chip: U.chip(t('ui_ov_dot_off'), 'default'),
+              s: t('ui_ov_dot_off_hint'),
+            },
+      ];
+
+      const adminSec = U.sec(
+        t('ui_usr_admin_title'),
+        '',
+        [admControlBar, admStatsStrip, U.kv(adminKvRows)],
+        {
+          icon: 'shield-check',
+          chips: [
+            U.chip(t('ui_usr_admin_badge'), 'accent'),
+            d.wildcard_dot ? U.chip('Wildcard DoT ★', 'success', { tiny: true }) : null,
+          ],
+          acts: [
+            U.btn(t('ui_fog_collapse'), 'ghost', toggleAdminCard, { icon: 'chevron-up' }),
+            U.btn(t('ui_usr_btn_stats'), 'tertiary', openAdminCockpit, { icon: 'chart-column' }),
+            U.btn(t('ui_usr_btn_connect_qr'), 'primary', () => openConnectDrawer(ctx, '_admin', { isAdmin: true, listData: d }), { icon: 'qr-code' }),
+          ],
+        },
+      );
+      const secTitleEl = adminSec.querySelector('.gx-h2');
+      if (secTitleEl) {
+        secTitleEl.textContent = '';
+        secTitleEl.append(el('button', {
+          type: 'button',
+          class: 'gx-adm-click gx-adm-titlebtn',
+          title: t('ui_usr_adm_cockpit_tip'),
+          onclick: openAdminCockpit,
+        }, el('span', { text: t('ui_usr_admin_title') }), icon('chevron-right', 13)));
+      }
+      adminCardHost.append(adminSec);
+    };
+    paintAdminCard();
 
     // 2. Personal DNS Users Card (Balanced Full-Width Grid + Clickable Row -> Full-Screen User Cockpit)
     const users = Array.isArray(d.users) ? d.users : [];
@@ -2743,11 +3177,16 @@ export default {
         const sniActiveDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' });
         const sniTopText = el('span', { text: fmtBytes(0) });
         const sniSubText = el('div', { class: 'gx-usr-snitraf__sub' });
-        const sniBar = buildSniBarSvg(0);
+        const sniSpark = U.sniSparkline(userSniSeries(u, activeWin), {
+          window: activeWin,
+          width: '100%',
+          height: '18px',
+          cls: 'gx-usr-snispark',
+        });
         const sniBox = el('div', { class: 'gx-usr-snitraf is-idle' },
           el('div', { class: 'gx-usr-snitraf__top' }, sniActiveDot, sniTopText),
           sniSubText,
-          sniBar.svg);
+          sniSpark);
 
         const qValEl = el('span', { class: 'gx-usr-qval', text: '0' });
         const qSubEl = el('span', { class: 'gx-usr-qsub', text: '' });
@@ -2768,7 +3207,7 @@ export default {
           sniActiveDot,
           sniTopText,
           sniSubText,
-          sniBarFill: sniBar.fill,
+          sniSpark,
         });
         syncOneEntityRef(u.id);
 
@@ -2826,7 +3265,7 @@ export default {
         ],
         rows,
         {
-          cols: 'minmax(186px, 1.35fr) minmax(118px, 0.72fr) minmax(140px, 0.92fr) 104px 86px 194px',
+          cols: 'minmax(160px, 1.25fr) minmax(108px, 0.68fr) minmax(126px, 0.88fr) 92px minmax(122px, 0.78fr) 186px',
           minW: '858px',
           compact: true,
         },
@@ -2914,7 +3353,8 @@ export default {
       },
     );
 
-    host.append(topBar, adminSec, usersSec);
+    host.append(topBar, adminCardHost, usersSec);
+    scheduleIdlePrefetch(ctx, d);
 
     // Live SSE event handler (zero-flicker in-place Map<uid, domRefs> updates + accurate paused handling)
     const applyLiveEvent = (ev) => {
@@ -2974,9 +3414,9 @@ export default {
       if (ev.type === 'pulse') {
         const stState = live.getState();
         syncLiveChip(true, (ev.stats && ev.stats.qps) || (stState.stats && stState.stats.qps));
+        let sniChanged = false;
         const uLive = ev.users_live;
         if (uLive && typeof uLive === 'object') {
-          let sniChanged = false;
           Object.entries(uLive).forEach(([uid, patch]) => {
             const ent = entityMap.get(uid);
             if (!ent || !patch || typeof patch !== 'object') return;
@@ -2999,14 +3439,46 @@ export default {
             if (patch.windows && typeof patch.windows === 'object') {
               st.windows = { ...(st.windows || {}), ...patch.windows };
             }
+            if (patch.sni_series && typeof patch.sni_series === 'object') {
+              st.sni_series = { ...(st.sni_series || {}), ...patch.sni_series };
+              sniChanged = true;
+            }
             const nextWin = userWinStats(ent, activeWin);
             const bumped = (nextWin.sni_bytes_down + nextWin.sni_bytes_up) > (prevWin.sni_bytes_down + prevWin.sni_bytes_up) ? 'sni' : '';
             if (bumped) sniChanged = true;
             syncOneEntityRef(uid, bumped);
           });
-          if (sniChanged) {
-            rowRefs.forEach((_r, uid) => syncOneEntityRef(uid));
+        }
+        const applyUserSeriesEntry = (uid, winKey, arr) => {
+          if (!Array.isArray(arr)) return;
+          if (uid === '_admin_all' && d.admin) {
+            if (!d.admin.stats) d.admin.stats = {};
+            d.admin.stats.sni_series_all = { ...(d.admin.stats.sni_series_all || {}), [winKey]: arr };
+            sniChanged = true;
+            return;
           }
+          const ent = entityMap.get(uid);
+          if (ent) {
+            if (!ent.stats) ent.stats = {};
+            ent.stats.sni_series = { ...(ent.stats.sni_series || {}), [winKey]: arr };
+            sniChanged = true;
+          }
+        };
+        const rawUserSeries = ev.sni_live && ev.sni_live.user_series;
+        if (rawUserSeries && typeof rawUserSeries === 'object') {
+          Object.entries(rawUserSeries).forEach(([k1, v1]) => {
+            if (!v1 || typeof v1 !== 'object') return;
+            if (Object.prototype.hasOwnProperty.call(WIN_SERIES_LEN, k1)) {
+              // Window-keyed shape: { "1h": { "_admin_all": [...], "u1": [...] }, ... }
+              Object.entries(v1).forEach(([uid, arr]) => applyUserSeriesEntry(uid, k1, arr));
+            } else {
+              // User-keyed shape: { "_admin_all": { "1h": [...] }, "u1": { "1h": [...] } }
+              Object.entries(v1).forEach(([winKey, arr]) => applyUserSeriesEntry(k1, winKey, arr));
+            }
+          });
+        }
+        if (sniChanged) {
+          rowRefs.forEach((_r, uid) => syncOneEntityRef(uid));
         }
       }
     };
@@ -3016,6 +3488,7 @@ export default {
       cockpit: false,
       applyUsersData: (nextData) => {
         d = nextData;
+        lastUsersData = d;
         indexEntities(d);
         syncAllEntityRefs();
       },

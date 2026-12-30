@@ -2,10 +2,12 @@
 """goDNS Pro — Curated SNI Proxy Service Catalog, Validator & Domain Matcher.
 
 100% Python 3 stdlib, zero side effects on import.
-Provides turnkey service presets (AI assistants, developer IDEs, media/work),
-strict domain-rule validation, O(labels) exact + suffix + exclusion matching,
-and deterministic compilation to `/etc/godns/sni-domains.list` for both
-`sni_proxy.py` and `dnsdist` spoof rules.
+Provides turnkey service presets (AI assistants, developer IDEs & vendors,
+media/work, games, streaming), default exclusions, HTTP/2 connection-coalescing
+isolation rules, SSRF-safe external HTTPS domain lists, strict domain-rule
+validation, O(labels) exact + suffix + exclusion matching, and deterministic
+compilation to `/etc/godns/sni-domains.list` for both `sni_proxy.py` and
+`dnsdist` spoof rules.
 
 CLI usage:
     python3 sni_catalog.py --compile --config /etc/godns/sni-config.json --out /etc/godns/sni-domains.list
@@ -15,12 +17,18 @@ CLI usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
+import socket
+import ssl
 import sys
 import tempfile
+import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -33,7 +41,10 @@ PRESET_ORDER: tuple[str, ...] = (
     "openai",
     "claude",
     "dev_ai",
+    "dev_vendors",
     "media_work",
+    "games",
+    "streaming",
 )
 
 DEFAULT_PRESETS: tuple[str, ...] = (
@@ -72,6 +83,15 @@ PRESETS: dict[str, dict[str, Any]] = {
             "idx.google.com",
             "studio.firebase.google.com",
             "o.pki.goog",
+            "robinfrontend-pa.googleapis.com",
+            "proactivebackend-pa.googleapis.com",
+            "assistant-s3-pa.googleapis.com",
+            "geller-pa.googleapis.com",
+            "aitestkitchen.withgoogle.com",
+            "stitch.withgoogle.com",
+            "bard.google.com",
+            "deepmind.google",
+            "deepmind.com",
         ),
     },
     "openai": {
@@ -92,6 +112,15 @@ PRESETS: dict[str, dict[str, Any]] = {
             "statsigapi.net",
             "featuregates.org",
             "prodregistryv2.org",
+            "cloudflare-ech.com",
+            "chatgpt.site",
+            "941archive.com",
+            "openaiapi-site.azureedge.net",
+            "production-openaicom-storage.azureedge.net",
+            "openaicomproductionae4b.blob.core.windows.net",
+            "openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net",
+            "chat.openai.com.cdn.cloudflare.net",
+            "featureassets.org",
         ),
     },
     "claude": {
@@ -107,11 +136,12 @@ PRESETS: dict[str, dict[str, Any]] = {
             "claudeusercontent.com",
             "intercom.io",
             "intercomcdn.com",
+            "anthropic.qualtrics.com",
         ),
     },
     "dev_ai": {
         "id": "dev_ai",
-        "name": "Cursor, Copilot, Perplexity & AI IDEs",
+        "name": "Cursor, Copilot, Grok & GenAI",
         "category": "ai",
         "default_enabled": True,
         "domains": (
@@ -132,11 +162,125 @@ PRESETS: dict[str, dict[str, Any]] = {
             "v0.dev",
             "lovable.dev",
             "replit.com",
+            # Microsoft Copilot
+            "copilot.com",
+            "copilot.microsoft.com",
+            "copilot.cloud.microsoft",
+            "sydney.bing.com",
+            "edgeservices.bing.com",
+            "designer.microsoft.com",
+            "rewards.bing.com",
+            # GitHub Copilot telemetry
+            "origin-tracker.githubusercontent.com",
+            "copilot-telemetry.githubusercontent.com",
+            # xAI
+            "grokusercontent.com",
+            "grok.x.com",
+            # IDEs & GenAI
+            "cursor-cdn.com",
+            "augmentcode.com",
+            "trae.ai",
+            "qoder.com",
+            "kiro.dev",
+            "warp.dev",
+            "zed.dev",
+            "ampcode.com",
+            "cline.bot",
+            "api.jetbrains.ai",
+            "grazie.ai",
+            "grazie.aws.intellij.net",
+            "bolt.new",
+            "v0.app",
+            "ai-gateway.vercel.sh",
+            "arena.ai",
+            "lmarena.ai",
+            "poe.com",
+            "character.ai",
+            "midjourney.com",
+            "suno.com",
+            "suno.ai",
+            "udio.com",
+            "runwayml.com",
+            "lumalabs.ai",
+            "pika.art",
+            "krea.ai",
+            "ideogram.ai",
+            "leonardo.ai",
+            "heygen.com",
+            "synthesia.io",
+            "elevenreader.io",
+            "replicate.com",
+            "fal.ai",
+            "cohere.com",
+            "together.ai",
+            "groq.com",
+            "cerebras.ai",
+            "manus.im",
+            "genspark.ai",
+        ),
+    },
+    "dev_vendors": {
+        "id": "dev_vendors",
+        "name": "JetBrains, Cloud, Dev & Vendors",
+        "category": "dev",
+        "default_enabled": False,
+        "domains": (
+            "jetbrains.com",
+            "jetbrains.space",
+            "jetbrains.team",
+            "youtrack.cloud",
+            "toolbox.app",
+            "hashicorp.com",
+            "terraform.io",
+            "vagrantcloud.com",
+            "atlassian.com",
+            "atlassian.net",
+            "bitbucket.org",
+            "trello.com",
+            "sentry.io",
+            "sentry.dev",
+            "grafana.com",
+            "grafana.net",
+            "elastic.co",
+            "mongodb.com",
+            "redis.io",
+            "redislabs.com",
+            "snyk.io",
+            "posthog.com",
+            "amplitude.com",
+            "heroku.com",
+            "herokucdn.com",
+            "netlify.com",
+            "ngrok.com",
+            "ngrok-agent.com",
+            "trycloudflare.com",
+            "swagger.io",
+            "smartbear.com",
+            "qt.io",
+            "pkgs.tailscale.com",
+            "unity.com",
+            "unity3d.com",
+            "oracle.com",
+            "oraclecloud.com",
+            "java.com",
+            "intel.com",
+            "amd.com",
+            "nvidia.com",
+            "autodesk.com",
+            "vmware.com",
+            "broadcom.com",
+            "omnissa.com",
+            "dell.com",
+            "cisco.com",
+            "ibm.com",
+            "adobe.com",
+            "adobe.io",
+            "adobe.net",
         ),
     },
     "media_work": {
         "id": "media_work",
-        "name": "Spotify, Notion, Figma, Canva & DeepL",
+        "name": "Spotify, Notion, Figma & Services",
         "category": "media_work",
         "default_enabled": False,
         "domains": (
@@ -151,11 +295,147 @@ PRESETS: dict[str, dict[str, Any]] = {
             "miro.com",
             "linear.app",
             "tidal.com",
+            "squareup.com",
+            "deezer.com",
+            "dzcdn.net",
+            "soundcloud.com",
+            "qobuz.com",
+            "last.fm",
+            "audioscrobbler.com",
+            "mixcloud.com",
+            "usher.ttvnw.net",
+            "gql.twitch.tv",
+            "patreon.com",
+            "patreonusercontent.com",
+            "imgur.com",
+            "notion.com",
+            "notion.new",
+            "notion-static.com",
+            "canva.dev",
+            "clickup.com",
+            "clickup-attachments.com",
+            "clickup-eu.com",
+            "clickup-prod.com",
+            "clickup-sg.com",
+            "strava.com",
+            "weather.com",
+            "wunderground.com",
+            "fitbit.com",
+            "fitbit.google.com",
+            "fitbit-pa.googleapis.com",
+            "fitbitvestibuleshim-pa.googleapis.com",
+            "dyson.com",
+            "dyson.fr",
+            "web.archive.org",
+            "xdaforums.com",
+            "xda-developers.com",
+            "hybrid-analysis.com",
+            "parsec.app",
+            "geolocation.onetrust.com",
+            "coursera.org",
+            "upwork.com",
+            "wise.com",
+            "transferwise.com",
+            "paddle.com",
+            "fragment.com",
+            "truthsocial.com",
+        ),
+    },
+    "games": {
+        "id": "games",
+        "name": "Supercell, Xbox, GeForce NOW & PlayStation",
+        "category": "media_work",
+        "default_enabled": False,
+        "domains": (
+            "supercell.com",
+            "supercell.net",
+            "supercellsupport.com",
+            "brawlstarsgame.com",
+            "clashofclans.com",
+            "clashroyaleapp.com",
+            "squadbustersgame.com",
+            "haydaygame.com",
+            "boombeachgame.com",
+            "mocogame.com",
+            "xsts.auth.xboxlive.com",
+            "gssv-play-prod.xboxlive.com",
+            "gssv-play-prodxhome.xboxlive.com",
+            "xbox.com",
+            "gamepass.com",
+            "geforcenow.com",
+            "gfn.am",
+            "cloudmatchbeta.nvidiagrid.net",
+            "prod.dl.playstation.net",
+            "update.playstation.net",
+            "marvelsnap.com",
+            "snapgametech.com",
+            "seconddinnertech.com",
+            "ghostrc.game.idtech.services",
+            "shop.gameloft.com",
+            "wbgames.com",
+            "wbagora.com",
+        ),
+    },
+    "streaming": {
+        "id": "streaming",
+        "name": "Netflix, Disney+, Max, Prime & Crunchyroll",
+        "category": "media_work",
+        "default_enabled": False,
+        "domains": (
+            "netflix.com",
+            "netflix.net",
+            "nflxext.com",
+            "nflximg.com",
+            "nflximg.net",
+            "nflxso.net",
+            "nflxvideo.net",
+            "fast.com",
+            "disneyplus.com",
+            "disney-plus.net",
+            "bamgrid.com",
+            "max.com",
+            "hbomax.com",
+            "primevideo.com",
+            "crunchyroll.com",
+            "hulu.com",
         ),
     },
 }
 
+DEFAULT_EXCLUDE_DOMAINS: tuple[str, ...] = (
+    "full:api.unity.com",
+    "ads-api.x.com",
+    "tiktok.com",
+    "tiktokv.com",
+    "tiktokv.us",
+    "tiktokw.us",
+    "tiktokcdn.com",
+    "byteoversea.com",
+    "ibytedtos.com",
+)
+
+DEFAULT_ISOLATE_DOMAINS: tuple[str, ...] = (
+    "full:developers.openai.com",
+    "full:cdn.openai.com",
+    "full:status.openai.com",
+    "full:cookbook.openai.com",
+    "full:api.unity.com",
+)
+
+DEFAULT_EXTERNAL_LISTS_CACHE_DIR = "/var/lib/godns/sni-lists"
+EXTERNAL_LIST_CATALOG: tuple[dict[str, str], ...] = (
+    {
+        "id": "itdog_geoblock",
+        "name": "itdoginfo — Geoblock",
+        "url": "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Categories/geoblock.lst",
+    },
+)
+EXTERNAL_LIST_MAX_BYTES = 2 * 1024 * 1024
+EXTERNAL_LIST_MAX_RULES = 25000
+EXTERNAL_LIST_MAX_REDIRECTS = 3
+
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_EXT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _FORBIDDEN_TLDS: frozenset[str] = frozenset({
     "localhost",
     "local",
@@ -168,9 +448,114 @@ _FORBIDDEN_TLDS: frozenset[str] = frozenset({
     "intranet",
     "onion",
 })
+_NON_GLOBAL_V4_NETS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("198.18.0.0/15"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+)
+_NON_GLOBAL_V6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("ff00::/8"),
+    ipaddress.IPv6Network("2001:db8::/32"),
+)
+
 MAX_DOMAIN_LEN = 253
 MAX_CUSTOM_DOMAINS = 5000
 MAX_EXCLUDE_DOMAINS = 5000
+
+CUSTOM_BLOCK_ICONS: tuple[str, ...] = (
+    "globe",
+    "code",
+    "play",
+    "dice",
+    "server",
+    "shield-check",
+    "display",
+    "paper-plane",
+)
+CUSTOM_BLOCK_ID_RE = re.compile(r"^cb_[a-z0-9][a-z0-9_-]{0,39}$")
+MAX_CUSTOM_BLOCKS = 32
+MAX_CUSTOM_BLOCK_DOMAINS = 500
+
+
+def normalize_custom_blocks(raw_blocks: Any) -> list[dict[str, Any]]:
+    """Leniently normalize user-defined SNI service blocks (`custom_blocks`) from config.
+
+    Drops malformed entries, unknown/duplicate IDs, empty names, or blocks with zero valid
+    domain rules. Strict API-level validation with 400 errors lives in `server.py`.
+    """
+    if not isinstance(raw_blocks, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw_blocks:
+        if not isinstance(item, Mapping):
+            continue
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str):
+            continue
+        bid = raw_id.strip().lower()
+        if not CUSTOM_BLOCK_ID_RE.fullmatch(bid) or bid in PRESETS or bid in seen_ids:
+            continue
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str):
+            continue
+        name = "".join(ch for ch in raw_name if ord(ch) >= 32 and ord(ch) != 127).strip()[:48]
+        if not name:
+            continue
+        raw_icon = item.get("icon")
+        icon = raw_icon.strip().lower() if isinstance(raw_icon, str) else "globe"
+        if icon not in CUSTOM_BLOCK_ICONS:
+            icon = "globe"
+        raw_en = item.get("enabled", True)
+        enabled = raw_en if isinstance(raw_en, bool) else bool(raw_en)
+        raw_doms = item.get("domains")
+        if not isinstance(raw_doms, (list, tuple)):
+            continue
+        doms: list[str] = []
+        seen_d: set[str] = set()
+        for raw_d in raw_doms:
+            norm = normalize_domain_rule(raw_d)
+            if norm and norm not in seen_d:
+                seen_d.add(norm)
+                doms.append(norm)
+                if len(doms) >= MAX_CUSTOM_BLOCK_DOMAINS:
+                    break
+        if not doms:
+            continue
+        seen_ids.add(bid)
+        out.append({
+            "id": bid,
+            "name": name,
+            "icon": icon,
+            "enabled": enabled,
+            "domains": doms,
+        })
+        if len(out) >= MAX_CUSTOM_BLOCKS:
+            break
+    return out
+
+
+def _enabled_custom_block_domains(norm_blocks: Sequence[Mapping[str, Any]]) -> list[str]:
+    doms: list[str] = []
+    for cb in norm_blocks:
+        if cb.get("enabled"):
+            doms.extend(cb.get("domains") or ())
+    return doms
 
 
 def _is_valid_hostname(host: str) -> bool:
@@ -249,6 +634,46 @@ def split_rule(rule: str) -> tuple[bool, str]:
     return False, rule
 
 
+def effective_exclude_domains(
+    exclude_domains: Sequence[str] = (),
+    custom_domains: Sequence[str] = (),
+    *,
+    default_excludes_enabled: bool = True,
+) -> list[str]:
+    """Merge explicit exclusions with `DEFAULT_EXCLUDE_DOMAINS` (unless overridden by `custom_domains`)."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    custom_rules: set[str] = set()
+    custom_hosts: set[str] = set()
+    for raw in custom_domains or ():
+        norm = normalize_domain_rule(raw)
+        if norm:
+            custom_rules.add(norm)
+            _, host = split_rule(norm)
+            custom_hosts.add(host)
+
+    if default_excludes_enabled:
+        for raw in DEFAULT_EXCLUDE_DOMAINS:
+            norm = normalize_domain_rule(raw)
+            if not norm:
+                continue
+            _, host = split_rule(norm)
+            if norm in custom_rules or host in custom_hosts:
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+
+    for raw in exclude_domains or ():
+        norm = normalize_domain_rule(raw)
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+
+    return out
+
+
 def parse_domain_lines(lines: Iterable[str], limit: int = MAX_CUSTOM_DOMAINS) -> list[str]:
     """Parse newline-delimited domain rules, stripping `#` comments and blank lines."""
     out: list[str] = []
@@ -266,6 +691,376 @@ def parse_domain_lines(lines: Iterable[str], limit: int = MAX_CUSTOM_DOMAINS) ->
             if len(out) >= limit:
                 break
     return out
+
+
+def _sanitize_external_list_id(raw_id: Any) -> str:
+    if not isinstance(raw_id, str):
+        return ""
+    s = raw_id.strip().lower()
+    return s if _EXT_ID_RE.fullmatch(s) else ""
+
+
+def validate_external_list_url(url: Any) -> tuple[bool, str]:
+    """Validate an external list URL: strict https://, public hostname, no userinfo, port 443/empty only."""
+    if not isinstance(url, str):
+        return False, "url must be a string"
+    s = url.strip()
+    if not s or len(s) > 2048:
+        return False, "url empty or too long"
+    for ch in s:
+        code = ord(ch)
+        if code <= 32 or code >= 127:
+            return False, "url contains invalid control or whitespace characters"
+    try:
+        parsed = urllib.parse.urlsplit(s)
+    except ValueError:
+        return False, "malformed url"
+    if parsed.scheme.lower() != "https":
+        return False, "only https:// URLs are allowed"
+    if not parsed.netloc:
+        return False, "missing host"
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False, "userinfo is not allowed in URL"
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, "invalid port"
+    if port is not None and port != 443:
+        return False, "only default HTTPS port 443 is allowed"
+    host = (parsed.hostname or "").strip().lower()
+    if host.endswith(".") and not host.endswith(".."):
+        host = host[:-1]
+    if not _is_valid_hostname(host):
+        return False, "invalid or non-public hostname"
+    return True, ""
+
+
+def _is_public_global_ip(raw_ip: str) -> bool:
+    """Return True strictly for globally routable unicast IPs (blocks private/loopback/CGNAT/reserved)."""
+    try:
+        ip = ipaddress.ip_address((raw_ip or "").split("%", 1)[0].strip())
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        return not any(ip in net for net in _NON_GLOBAL_V4_NETS)
+    return not any(ip in net for net in _NON_GLOBAL_V6_NETS)
+
+
+def parse_external_list_lines(lines: Iterable[str], limit: int = EXTERNAL_LIST_MAX_RULES) -> list[str]:
+    """Parse external domain list formats safely: plain, `*.`, `.`, `full:`, `domain:`, `||dom^`, hosts."""
+    out: list[str] = []
+    seen: set[str] = set()
+    max_rules = max(0, int(limit))
+    if max_rules == 0:
+        return out
+
+    def _emit(cand: str) -> bool:
+        norm = normalize_domain_rule(cand)
+        if not norm or norm in seen:
+            return False
+        seen.add(norm)
+        out.append(norm)
+        return len(out) >= max_rules
+
+    for raw_line in lines:
+        if not isinstance(raw_line, str):
+            continue
+        s = raw_line.strip()
+        if not s:
+            continue
+        # Ignore comment lines and Adblock exception rules
+        if s.startswith(("#", "!", ";", "//", "@@")):
+            continue
+        # Strip inline `#` or `!` comments
+        if "#" in s:
+            s = s.split("#", 1)[0].strip()
+            if not s:
+                continue
+        low = s.lower()
+        # Ignore unsupported geosite/v2ray rule types
+        if low.startswith(("keyword:", "regexp:", "include:", "geosite:")):
+            continue
+
+        # Hosts format: `<ip> <host1> [host2 ...]` -> `full:<host>`
+        parts = s.split()
+        if len(parts) >= 2:
+            try:
+                ipaddress.ip_address(parts[0])
+                is_hosts = True
+            except ValueError:
+                is_hosts = False
+            if is_hosts:
+                for tok in parts[1:]:
+                    if _emit("full:" + tok):
+                        return out
+                continue
+            # Multiple whitespace-separated tokens without leading IP -> skip ambiguous lines
+            continue
+
+        tok = parts[0]
+        tok_low = tok.lower()
+        cand = ""
+        if tok.startswith("||"):
+            # Adblock domain anchor: accept `||domain^` (reject paths/modifiers/wildcards)
+            inner = tok[2:]
+            if inner.endswith("^"):
+                inner = inner[:-1]
+            if not inner or any(ch in inner for ch in ("/", "*", "$", "|", "^")):
+                continue
+            cand = inner
+        elif tok_low.startswith("full:"):
+            cand = "full:" + tok[5:]
+        elif tok_low.startswith("domain:"):
+            cand = tok[7:]
+        elif tok.startswith("*."):
+            cand = tok[2:]
+        elif tok.startswith("."):
+            cand = tok[1:]
+        else:
+            cand = tok
+
+        if _emit(cand):
+            return out
+
+    return out
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that dials an already-validated global IP while verifying TLS against `host`."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        pinned_ip: str,
+        *,
+        timeout: float,
+        context: ssl.SSLContext,
+    ) -> None:
+        super().__init__(host=host, port=port, timeout=timeout, context=context)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            raise
+
+
+def fetch_external_list(
+    list_id: str,
+    url: str,
+    cache_dir: str | Path = DEFAULT_EXTERNAL_LISTS_CACHE_DIR,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """SSRF-safe HTTPS fetcher for an external domain list; writes `<id>.list` & `<id>.meta.json` atomically."""
+    safe_id = _sanitize_external_list_id(list_id)
+    if not safe_id:
+        raise ValueError(f"invalid external list id: {list_id!r}")
+    cdir = Path(cache_dir)
+    if cdir.is_symlink():
+        raise OSError(f"refusing symlink cache_dir: {cdir}")
+    list_path = cdir / f"{safe_id}.list"
+    meta_path = cdir / f"{safe_id}.meta.json"
+    _assert_no_symlink(list_path)
+    _assert_no_symlink(meta_path)
+
+    cur_url = (url or "").strip()
+    ssl_ctx = ssl.create_default_context()
+    raw_bytes = b""
+    total_timeout = max(0.1, float(timeout))
+    deadline = time.monotonic() + total_timeout
+
+    for hop in range(EXTERNAL_LIST_MAX_REDIRECTS + 1):
+        rem_hop = deadline - time.monotonic()
+        if rem_hop <= 0:
+            raise TimeoutError(f"timed out fetching external list {safe_id}")
+        ok_u, reason = validate_external_list_url(cur_url)
+        if not ok_u:
+            raise ValueError(f"invalid external list URL: {reason}")
+        parsed = urllib.parse.urlsplit(cur_url)
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        port = parsed.port or 443
+        req_target = parsed.path or "/"
+        if parsed.query:
+            req_target = f"{req_target}?{parsed.query}"
+
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"DNS lookup returned no addresses for {host}")
+        resolved_ips: list[str] = []
+        for _fam, _st, _proto, _canon, sockaddr in infos:
+            ip_s = str(sockaddr[0])
+            if not _is_public_global_ip(ip_s):
+                raise ValueError(f"SSRF blocked: non-global address {ip_s} for {host}")
+            if ip_s not in resolved_ips:
+                resolved_ips.append(ip_s)
+
+        conn: _PinnedHTTPSConnection | None = None
+        last_err: Exception | None = None
+        status = 0
+        location = ""
+        body_chunks: list[bytes] = []
+        total_len = 0
+        connected = False
+
+        for pinned_ip in resolved_ips:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(f"timed out fetching external list {safe_id}")
+            conn = _PinnedHTTPSConnection(host, port, pinned_ip, timeout=min(total_timeout, rem), context=ssl_ctx)
+            try:
+                conn.request(
+                    "GET",
+                    req_target,
+                    headers={
+                        "Host": host,
+                        "User-Agent": "goDNS-Pro-SNI/1.3.7",
+                        "Accept": "text/plain, */*;q=0.1",
+                        "Accept-Encoding": "identity",
+                        "Connection": "close",
+                    },
+                )
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError(f"timed out awaiting response for external list {safe_id}")
+                if conn.sock is not None:
+                    conn.sock.settimeout(min(total_timeout, rem))
+                resp = conn.getresponse()
+                status = int(resp.status)
+                location = str(resp.getheader("Location") or "").strip()
+                if status in (301, 302, 303, 307, 308):
+                    resp.read(1024)
+                    connected = True
+                    break
+                if status != 200:
+                    raise OSError(f"HTTP {status} fetching {host}")
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError(f"timed out reading external list {safe_id}")
+                    if conn.sock is not None:
+                        conn.sock.settimeout(min(total_timeout, rem))
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    total_len += len(chunk)
+                    if total_len > EXTERNAL_LIST_MAX_BYTES:
+                        raise ValueError(f"external list exceeds {EXTERNAL_LIST_MAX_BYTES} byte limit")
+                    body_chunks.append(chunk)
+                connected = True
+                break
+            except ValueError:
+                raise
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    raise
+                last_err = TimeoutError(f"timed out connecting to {pinned_ip}")
+            except Exception as exc:
+                last_err = exc
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        if not connected:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out fetching external list {safe_id}: {last_err}")
+            raise OSError(f"failed fetching {host}: {last_err}")
+
+        if status in (301, 302, 303, 307, 308):
+            if not location:
+                raise OSError(f"redirect HTTP {status} missing Location header")
+            if hop >= EXTERNAL_LIST_MAX_REDIRECTS:
+                raise ValueError(f"too many redirects (>{EXTERNAL_LIST_MAX_REDIRECTS})")
+            cur_url = urllib.parse.urljoin(cur_url, location)
+            continue
+
+        raw_bytes = b"".join(body_chunks)
+        break
+
+    rules = parse_external_list_lines(raw_bytes.decode("utf-8", errors="replace").splitlines(), limit=EXTERNAL_LIST_MAX_RULES)
+    list_text = "\n".join(rules) + ("\n" if rules else "")
+    digest = hashlib.sha256(list_text.encode("utf-8")).hexdigest()
+    meta: dict[str, Any] = {
+        "id": safe_id,
+        "url": (url or "").strip(),
+        "final_url": cur_url,
+        "rule_count": len(rules),
+        "bytes": len(raw_bytes),
+        "sha256": digest,
+        "updated_at": int(time.time()),
+        "ok": True,
+        "error": "",
+    }
+    _atomic_write_text(list_path, list_text, mode=0o644)
+    _atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + "\n", mode=0o644)
+    return meta
+
+
+def _enabled_external_list_ids(external_lists: Sequence[Any] = ()) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in external_lists or ():
+        raw_id: Any = ""
+        if isinstance(item, str):
+            raw_id = item
+        elif isinstance(item, Mapping):
+            if item.get("enabled", True) is False:
+                continue
+            raw_id = item.get("id") or ""
+        safe_id = _sanitize_external_list_id(raw_id)
+        if safe_id and safe_id not in seen:
+            seen.add(safe_id)
+            ids.append(safe_id)
+    return ids
+
+
+def _load_cached_external_lists(
+    external_lists: Sequence[Any] = (),
+    cache_dir: str | Path = DEFAULT_EXTERNAL_LISTS_CACHE_DIR,
+) -> list[tuple[str, list[str]]]:
+    """Load cached rules for enabled external lists; fail open cleanly if cache dir/file is missing."""
+    ids = _enabled_external_list_ids(external_lists)
+    if not ids:
+        return []
+    cdir = Path(cache_dir) if cache_dir else Path(DEFAULT_EXTERNAL_LISTS_CACHE_DIR)
+    if cdir.is_symlink() or not cdir.is_dir():
+        return []
+    loaded: list[tuple[str, list[str]]] = []
+    for safe_id in ids:
+        lp = cdir / f"{safe_id}.list"
+        if lp.is_symlink() or not lp.is_file():
+            continue
+        try:
+            rules = parse_domain_lines(
+                lp.read_text(encoding="utf-8", errors="replace").splitlines(),
+                limit=EXTERNAL_LIST_MAX_RULES,
+            )
+        except OSError:
+            continue
+        if rules:
+            loaded.append((safe_id, rules))
+    return loaded
 
 
 def list_presets() -> list[dict[str, Any]]:
@@ -302,16 +1097,27 @@ class DomainMatcher:
         custom_domains: Sequence[str] = (),
         exclude_domains: Sequence[str] = (),
         extra_rules: Sequence[str] = (),
+        *,
+        default_excludes_enabled: bool = True,
+        external_lists: Sequence[Any] = (),
+        external_lists_cache_dir: str | Path = DEFAULT_EXTERNAL_LISTS_CACHE_DIR,
+        custom_blocks: Sequence[Any] = (),
     ) -> None:
         self._exact: dict[str, str] = {}
         self._suffix: dict[str, str] = {}
         self._exclude_exact: set[str] = set()
         self._exclude_suffix: set[str] = set()
 
-        for raw in exclude_domains or ():
-            norm = normalize_domain_rule(raw)
-            if not norm:
-                continue
+        norm_blocks = normalize_custom_blocks(custom_blocks)
+        enabled_cb_domains = _enabled_custom_block_domains(norm_blocks)
+        override_domains = list(custom_domains or ()) + enabled_cb_domains
+
+        merged_excludes = effective_exclude_domains(
+            exclude_domains,
+            custom_domains=override_domains,
+            default_excludes_enabled=bool(default_excludes_enabled),
+        )
+        for norm in merged_excludes:
             is_exact, host = split_rule(norm)
             if is_exact:
                 self._exclude_exact.add(host)
@@ -326,20 +1132,29 @@ class DomainMatcher:
                 continue
             self._add_rules(preset["domains"], preset["id"])
 
-        self._add_rules(custom_domains or (), "custom")
-        self._add_rules(extra_rules or (), "list")
+        for cb in norm_blocks:
+            if cb["enabled"]:
+                self._add_rules(cb["domains"], cb["id"], overwrite=False)
+
+        for safe_id, ext_rules in _load_cached_external_lists(external_lists, external_lists_cache_dir):
+            self._add_rules(ext_rules, f"ext:{safe_id}", overwrite=False)
+
+        self._add_rules(custom_domains or (), "custom", overwrite=False)
+        self._add_rules(extra_rules or (), "list", overwrite=False)
         self._rule_count = len(self._exact) + len(self._suffix)
 
-    def _add_rules(self, rules: Iterable[str], tag: str) -> None:
+    def _add_rules(self, rules: Iterable[str], tag: str, *, overwrite: bool = True) -> None:
         for raw in rules:
             norm = normalize_domain_rule(raw)
             if not norm:
                 continue
             is_exact, host = split_rule(norm)
             if is_exact:
-                self._exact[host] = tag
+                if overwrite or host not in self._exact:
+                    self._exact[host] = tag
             else:
-                self._suffix[host] = tag
+                if overwrite or host not in self._suffix:
+                    self._suffix[host] = tag
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any] | None) -> DomainMatcher:
@@ -347,10 +1162,18 @@ class DomainMatcher:
         presets = cfg.get("presets")
         custom = cfg.get("custom_domains")
         exclude = cfg.get("exclude_domains")
+        ext_lists = cfg.get("external_lists")
+        custom_blocks = cfg.get("custom_blocks")
+        cache_dir = str(cfg.get("external_lists_cache_dir") or DEFAULT_EXTERNAL_LISTS_CACHE_DIR)
+        def_excl = bool(cfg.get("default_excludes_enabled", True))
         return cls(
             presets=list(presets) if isinstance(presets, (list, tuple)) else (),
             custom_domains=list(custom) if isinstance(custom, (list, tuple)) else (),
             exclude_domains=list(exclude) if isinstance(exclude, (list, tuple)) else (),
+            default_excludes_enabled=def_excl,
+            external_lists=list(ext_lists) if isinstance(ext_lists, (list, tuple)) else (),
+            external_lists_cache_dir=cache_dir,
+            custom_blocks=list(custom_blocks) if isinstance(custom_blocks, (list, tuple)) else (),
         )
 
     @classmethod
@@ -359,8 +1182,11 @@ class DomainMatcher:
         path: str | Path,
         exclude_domains: Sequence[str] = (),
         presets: Sequence[str] = (),
+        *,
+        default_excludes_enabled: bool = True,
+        custom_blocks: Sequence[Any] = (),
     ) -> DomainMatcher:
-        """Build a matcher from a compiled domains file, optionally preserving preset tags."""
+        """Build a matcher from a compiled domains file, optionally preserving preset & custom block tags."""
         extra: list[str] = []
         p = Path(path)
         if p.is_file():
@@ -368,8 +1194,13 @@ class DomainMatcher:
                 extra = parse_domain_lines(p.read_text(encoding="utf-8", errors="replace").splitlines())
             except OSError:
                 extra = []
-        # Populate preset tags first, then add any remaining rules from the file under "custom"
-        matcher = cls(presets=presets, exclude_domains=exclude_domains)
+        # Populate built-in presets & enabled custom blocks first, then add remaining rules under "custom"
+        matcher = cls(
+            presets=presets,
+            exclude_domains=exclude_domains,
+            default_excludes_enabled=bool(default_excludes_enabled),
+            custom_blocks=custom_blocks,
+        )
         for rule in extra:
             is_exact, host = split_rule(rule)
             if is_exact:
@@ -432,6 +1263,11 @@ def compile_domain_list(
     presets: Sequence[str] = (),
     custom_domains: Sequence[str] = (),
     exclude_domains: Sequence[str] = (),
+    *,
+    default_excludes_enabled: bool = True,
+    external_lists: Sequence[Any] = (),
+    external_lists_cache_dir: str | Path = DEFAULT_EXTERNAL_LISTS_CACHE_DIR,
+    custom_blocks: Sequence[Any] = (),
 ) -> list[str]:
     """Return deduplicated, sorted list of `domain` / `full:domain` rules for dnsdist & proxy.
 
@@ -441,12 +1277,18 @@ def compile_domain_list(
     (and require either negative exclusion rules in dnsdist or disabling the
     parent suffix rule to suppress DNS spoofing for that child).
     """
+    norm_blocks = normalize_custom_blocks(custom_blocks)
+    enabled_cb_domains = _enabled_custom_block_domains(norm_blocks)
+    override_domains = list(custom_domains or ()) + enabled_cb_domains
+
     excl_exact: set[str] = set()
     excl_suffix: set[str] = set()
-    for raw in exclude_domains or ():
-        norm = normalize_domain_rule(raw)
-        if not norm:
-            continue
+    merged_excludes = effective_exclude_domains(
+        exclude_domains,
+        custom_domains=override_domains,
+        default_excludes_enabled=bool(default_excludes_enabled),
+    )
+    for norm in merged_excludes:
         is_exact, host = split_rule(norm)
         if is_exact:
             excl_exact.add(host)
@@ -454,11 +1296,8 @@ def compile_domain_list(
             excl_suffix.add(host)
 
     def _rule_excluded(is_exact: bool, host: str) -> bool:
-        if host in excl_exact and (is_exact or host in excl_exact):
-            # If the exclude rule is exact (`full:a.com`), drop exact `full:a.com`
-            # (keep suffix `a.com` only if it matches subdomains, unless `a.com` itself is suffix-excluded)
-            if is_exact:
-                return True
+        if host in excl_exact and is_exact:
+            return True
         cur = host
         while cur:
             if cur in excl_suffix:
@@ -488,6 +1327,11 @@ def compile_domain_list(
     for pid in presets or ():
         if isinstance(pid, str) and pid.strip() in PRESETS:
             _ingest(PRESETS[pid.strip()]["domains"])
+    for cb in norm_blocks:
+        if cb["enabled"]:
+            _ingest(cb["domains"])
+    for _safe_id, ext_rules in _load_cached_external_lists(external_lists, external_lists_cache_dir):
+        _ingest(ext_rules)
     _ingest(custom_domains or ())
 
     # Suffix match subsumes an identical exact rule (and any subdomain covered by an existing suffix)
@@ -518,9 +1362,31 @@ def compile_domain_list(
     return compiled
 
 
+def active_isolate_domains(
+    isolate_domains: Sequence[str] = DEFAULT_ISOLATE_DOMAINS,
+    *,
+    matcher: DomainMatcher | None = None,
+) -> list[str]:
+    """Return normalized isolate rules that are active under `matcher` (or all normalized if matcher is None)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in isolate_domains or ():
+        norm = normalize_domain_rule(raw)
+        if not norm or norm in seen:
+            continue
+        if matcher is not None:
+            _, host = split_rule(norm)
+            if not matcher.match(host)[0]:
+                continue
+        seen.add(norm)
+        out.append(norm)
+    return out
+
+
 def format_domain_list_text(
     rules: Sequence[str],
     presets: Sequence[str] = (),
+    isolate_domains: Sequence[str] = (),
 ) -> str:
     """Format compiled rules as a clean comment-headed file for `/etc/godns/sni-domains.list`."""
     active_presets = [p for p in presets if isinstance(p, str) and p in PRESETS]
@@ -530,6 +1396,10 @@ def format_domain_list_text(
         f"# Total rules: {len(rules)}",
         "# Format: <domain> (suffix match) or full:<domain> (exact match)",
     ]
+    for raw_iso in isolate_domains or ():
+        norm_iso = normalize_domain_rule(raw_iso)
+        if norm_iso:
+            lines.append(f"# isolate: {norm_iso}")
     lines.extend(rules)
     return "\n".join(lines) + "\n"
 
@@ -560,8 +1430,29 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
         raise
 
 
+def compile_from_config_dict(cfg: Mapping[str, Any] | None) -> list[str]:
+    """Compile sorted positive domain rules directly from an SNI config mapping."""
+    c = cfg if isinstance(cfg, Mapping) else {}
+    presets = c.get("presets") if isinstance(c.get("presets"), (list, tuple)) else []
+    custom = c.get("custom_domains") if isinstance(c.get("custom_domains"), (list, tuple)) else []
+    exclude = c.get("exclude_domains") if isinstance(c.get("exclude_domains"), (list, tuple)) else []
+    ext_lists = c.get("external_lists") if isinstance(c.get("external_lists"), (list, tuple)) else []
+    custom_blocks = c.get("custom_blocks") if isinstance(c.get("custom_blocks"), (list, tuple)) else []
+    cache_dir = str(c.get("external_lists_cache_dir") or DEFAULT_EXTERNAL_LISTS_CACHE_DIR)
+    def_excl = bool(c.get("default_excludes_enabled", True))
+    return compile_domain_list(
+        presets=presets,
+        custom_domains=custom,
+        exclude_domains=exclude,
+        default_excludes_enabled=def_excl,
+        external_lists=ext_lists,
+        external_lists_cache_dir=cache_dir,
+        custom_blocks=custom_blocks,
+    )
+
+
 def compile_from_config_file(config_path: str | Path, out_path: str | Path) -> list[str]:
-    """Read SNI JSON config, compile domain list, and atomically write `out_path`."""
+    """Read SNI JSON config, compile domain list + `# isolate:` annotations, and atomically write `out_path`."""
     cfg: dict[str, Any] = {}
     cp = Path(config_path)
     op = Path(out_path)
@@ -572,10 +1463,11 @@ def compile_from_config_file(config_path: str | Path, out_path: str | Path) -> l
         if isinstance(loaded, dict):
             cfg = loaded
     presets = cfg.get("presets") if isinstance(cfg.get("presets"), list) else []
-    custom = cfg.get("custom_domains") if isinstance(cfg.get("custom_domains"), list) else []
-    exclude = cfg.get("exclude_domains") if isinstance(cfg.get("exclude_domains"), list) else []
-    rules = compile_domain_list(presets=presets, custom_domains=custom, exclude_domains=exclude)
-    text = format_domain_list_text(rules, presets=presets)
+    raw_iso = cfg.get("isolate_domains") if isinstance(cfg.get("isolate_domains"), (list, tuple)) else DEFAULT_ISOLATE_DOMAINS
+    rules = compile_from_config_dict(cfg)
+    matcher = DomainMatcher.from_config(cfg)
+    iso_rules = active_isolate_domains(raw_iso, matcher=matcher)
+    text = format_domain_list_text(rules, presets=presets, isolate_domains=iso_rules)
     _atomic_write_text(op, text, mode=0o644)
     return rules
 

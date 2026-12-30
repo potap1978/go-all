@@ -36,6 +36,8 @@ let currentRowsCount = 0;
 let customQuotaOpen = false;
 
 let cachedUsers = [];
+let cachedDotEnabled = null;
+let seenDotQuery = false;
 let cachedStorage = null;
 let cachedDiag = null;
 let cachedTop = null;
@@ -1041,20 +1043,27 @@ function buildStorageCard(storageData, ctx) {
   return { node: slot, paint };
 }
 
-function buildUserOptions() {
+function buildUserOptions(ctx = null) {
+  const ovDot = (ctx && ctx.overview && typeof ctx.overview.dot_enabled === 'boolean')
+    ? ctx.overview.dot_enabled
+    : cachedDotEnabled;
+  const includeDot = (ovDot !== false) || seenDotQuery || filters.user === '_dot';
   const opts = [
     { v: '', l: t('ui_log_user_all') },
     { v: '_admin', l: t('ui_log_user_admin') },
-    { v: '_dot', l: t('ui_log_user_dot') },
   ];
-  const seen = new Set(['', '_admin', '_dot']);
+  const seen = new Set(['', '_admin']);
+  if (includeDot) {
+    opts.push({ v: '_dot', l: t('ui_log_user_dot') });
+    seen.add('_dot');
+  }
   (cachedUsers || []).forEach((u) => {
     if (!u || !u.id || seen.has(u.id)) return;
     seen.add(u.id);
     opts.push({ v: u.id, l: String(u.name || u.slug || u.id) });
   });
   if (filters.user && !seen.has(filters.user)) {
-    opts.push({ v: filters.user, l: filters.user });
+    opts.push({ v: filters.user, l: filters.user === '_dot' ? t('ui_log_user_dot') : filters.user });
   }
   return opts;
 }
@@ -1062,6 +1071,9 @@ function buildUserOptions() {
 function renderFeedView(host, payload, ctx) {
   const qData = (payload && payload.queries) || {};
   const rawItems = Array.isArray(qData.items) ? qData.items : (Array.isArray(qData.queries) ? qData.queries : []);
+  if (rawItems.some((it) => it && (it.user_id === '_dot' || it.user === 'dot'))) {
+    seenDotQuery = true;
+  }
   const stor = (payload && payload.storage) || cachedStorage || {};
   nextBeforeId = Number(qData.next_before_id) || 0;
   hasMore = Boolean(qData.has_more && nextBeforeId > 0);
@@ -1152,7 +1164,7 @@ function renderFeedView(host, payload, ctx) {
     winSeg.append(b);
   });
 
-  const userSelect = U.select(buildUserOptions(), filters.user, (val) => {
+  const userSelect = U.select(buildUserOptions(ctx), filters.user, (val) => {
     filters.user = val;
     syncFilterControlsAndReload(ctx);
   }, { aria: t('ui_log_th_who') });
@@ -1305,7 +1317,7 @@ function renderFeedView(host, payload, ctx) {
         el('th', { class: 'is-r', text: t('ui_log_th_lat') }))),
     tbody);
 
-  const tableWrap = el('div', { class: 'gx-qwrap' }, tableEl);
+  const tableWrap = el('div', { class: 'gx-qwrap gx-qwrap--scroll' }, tableEl);
   tableWrap.addEventListener('scroll', () => {
     if (!livePaused && pendingNew.length > 0 && tableWrap.scrollTop <= 20) {
       flushPending(ctx);
@@ -1395,12 +1407,18 @@ function renderFeedView(host, payload, ctx) {
       const incoming = Array.isArray(ev.items) ? ev.items : [];
       if (!incoming.length) return;
       const matched = [];
+      let sawNewDot = false;
       for (let i = 0; i < incoming.length; i += 1) {
         const row = normalizeRow(incoming[i], i);
+        if (row.user_id === '_dot' && !seenDotQuery) {
+          seenDotQuery = true;
+          sawNewDot = true;
+        }
         if (row.id > 0 && renderedIds.has(row.id)) continue;
         if (!matchesActiveFilters(row)) continue;
         matched.push(row);
       }
+      if (sawNewDot) syncUserSelectOptions(ctx);
       if (!matched.length) return;
       if (livePaused || hasSelectionInside(tableWrap) || isScrolledAway(tableWrap)) {
         for (let i = 0; i < matched.length; i += 1) pendingNew.push(matched[i]);
@@ -1434,7 +1452,10 @@ function renderSitesView(host, payload, ctx) {
     { id: 'all', label: t('ui_log_win_all') },
   ];
 
-  const userSel = U.select(buildUserOptions(), filters.user, (val) => {
+  if (clients.some((c) => c && c.user_id === '_dot')) {
+    seenDotQuery = true;
+  }
+  const userSel = U.select(buildUserOptions(ctx), filters.user, (val) => {
     filters.user = val;
     ctx.refresh();
   }, { aria: t('ui_log_th_who') });
@@ -1830,11 +1851,11 @@ function scrubHashParams(ctx) {
   }
 }
 
-function syncUserSelectOptions() {
+function syncUserSelectOptions(ctx = null) {
   if (!liveDom || !liveDom.userSelect) return;
   const curVal = liveDom.userSelect.value;
   liveDom.userSelect.innerHTML = '';
-  buildUserOptions().forEach((op) => {
+  buildUserOptions(ctx).forEach((op) => {
     liveDom.userSelect.append(el('option', { value: op.v, text: op.l }));
   });
   liveDom.userSelect.value = curVal;
@@ -1848,9 +1869,12 @@ export default {
   },
 
   onSilentData(data, ctx) {
+    if (ctx && ctx.overview && typeof ctx.overview.dot_enabled === 'boolean') {
+      cachedDotEnabled = ctx.overview.dot_enabled;
+    }
     if (ctx && Array.isArray(ctx.users)) {
       cachedUsers = ctx.users;
-      syncUserSelectOptions();
+      syncUserSelectOptions(ctx);
     }
     if (data && data.storage) {
       cachedStorage = data.storage;
@@ -1895,18 +1919,27 @@ export default {
       scrubHashParams(ctx);
     }
 
+    if (ctx && ctx.overview && typeof ctx.overview.dot_enabled === 'boolean') {
+      cachedDotEnabled = ctx.overview.dot_enabled;
+    }
     const usersPromise = !cachedUsers.length
       ? ctx.api.getQuiet('/users').then((r) => {
-        if (r && r.data && Array.isArray(r.data.users)) {
-          cachedUsers = r.data.users;
-          if (ctx.setUsersSnap) ctx.setUsersSnap(cachedUsers);
+        if (r && r.data) {
+          if (typeof r.data.dot_enabled === 'boolean') cachedDotEnabled = r.data.dot_enabled;
+          if (Array.isArray(r.data.users)) {
+            cachedUsers = r.data.users;
+            if (ctx.setUsersSnap) ctx.setUsersSnap(cachedUsers);
+          }
         }
       })
       : (manual ? (ctx.api.getQuiet('/users').then((r) => {
-        if (r && r.data && Array.isArray(r.data.users)) {
-          cachedUsers = r.data.users;
-          if (ctx.setUsersSnap) ctx.setUsersSnap(cachedUsers);
-          syncUserSelectOptions();
+        if (r && r.data) {
+          if (typeof r.data.dot_enabled === 'boolean') cachedDotEnabled = r.data.dot_enabled;
+          if (Array.isArray(r.data.users)) {
+            cachedUsers = r.data.users;
+            if (ctx.setUsersSnap) ctx.setUsersSnap(cachedUsers);
+            syncUserSelectOptions(ctx);
+          }
         }
       }), Promise.resolve()) : Promise.resolve());
 

@@ -33,6 +33,7 @@ import inspect
 import io
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import plistlib
@@ -60,7 +61,7 @@ import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 # ── Paths (all overridable via env vars for sandboxed testing) ──────────
 GODNS_ETC = Path(os.getenv("GODNS_ETC", "/etc/godns"))
@@ -97,6 +98,8 @@ SNI_RUN_DIR = Path(os.getenv("GODNS_SNI_RUN_DIR", "/run/godns-sni"))
 SNI_STATS_FILE = Path(os.getenv("GODNS_SNI_STATS_FILE", str(SNI_RUN_DIR / "stats.json")))
 SNI_PERSIST_STATS_FILE = Path(os.getenv("GODNS_SNI_PERSIST_STATS_FILE", str(STATS_DIR / "sni-stats.json")))
 SNI_AUTH_FILE = Path(os.getenv("GODNS_SNI_AUTH_FILE", str(SNI_RUN_DIR / "authorized_clients.json")))
+SNI_LISTS_DIR = Path(os.getenv("GODNS_SNI_LISTS_DIR", str(STATS_DIR / "sni-lists")))
+MEASURE_CACHE_FILE = Path(os.getenv("GODNS_MEASURE_CACHE_FILE", str(STATS_DIR / "upstreams-measure.json")))
 GODNS_BIN = os.getenv("GODNS_BIN", "/usr/local/bin/godns")
 
 _SETUP_API_MOD: Any = None
@@ -316,6 +319,10 @@ def query_db() -> Any:
             sni_auth_explicit=bool(os.getenv("GODNS_SNI_AUTH_FILE", "").strip()),
             sni_auth_ttl_s=_sni_configured_auth_ttl_s(),
         )
+        try:
+            _QUERY_DB_INST.set_own_server_ips(_server_own_ips_set())
+        except Exception:
+            pass
         return _QUERY_DB_INST
 
 
@@ -379,12 +386,16 @@ def reset_query_db(**kwargs: Any) -> Any:
             sni_auth_ttl_s=sni_auth_ttl,
             **kwargs,
         )
+        try:
+            _QUERY_DB_INST.set_own_server_ips(_server_own_ips_set())
+        except Exception:
+            pass
         return _QUERY_DB_INST
 
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.3.6"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.9"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -979,7 +990,54 @@ TFA_GLOBAL_PER_HOUR = 30
 # оставались навсегда.
 TFA_IPS_MAX = 512
 SESSION_TTL = 12 * 3600
+SESSION_BROWSER_SERVER_TTL = 24 * 3600
+SESSION_TTL_MIN = 3600
+SESSION_TTL_MAX = 90 * 86400
+SESSION_TTL_CHOICES: dict[str, int | None] = {
+    "session": None,
+    "12h": 12 * 3600,
+    "24h": 24 * 3600,
+    "7d": 7 * 86400,
+    "30d": 30 * 86400,
+    "90d": 90 * 86400,
+}
 SESSION_COOKIE = "gd_session"
+
+
+def parse_login_ttl(raw: Any) -> tuple[str, int | None]:
+    """Parse requested login session TTL into (label, max_age_or_None).
+
+    - None / "" -> ("12h", SESSION_TTL) for API backwards compatibility.
+    - "session" / "0" / 0 (non-bool) -> ("session", None) browser-session cookie.
+    - Named key in SESSION_TTL_CHOICES -> (key, seconds_or_None).
+    - Positive integer seconds (non-bool) -> clamped to 3600..90d.
+    - Invalid input -> safe fallback ("12h", SESSION_TTL).
+    """
+    if raw is None or isinstance(raw, bool):
+        return ("12h", SESSION_TTL)
+    if isinstance(raw, int):
+        if raw == 0:
+            return ("session", None)
+        if raw > 0:
+            clamped = max(SESSION_TTL_MIN, min(SESSION_TTL_MAX, raw))
+            return (f"{clamped}s", clamped)
+        return ("12h", SESSION_TTL)
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s:
+            return ("12h", SESSION_TTL)
+        if s == "session" or s == "0":
+            return ("session", None)
+        if s in SESSION_TTL_CHOICES:
+            return (s, SESSION_TTL_CHOICES[s])
+        if s.isascii() and s.isdigit():
+            stripped = s.lstrip("0")
+            if not stripped:
+                return ("session", None)
+            val = SESSION_TTL_MAX if len(stripped) > 10 else int(stripped)
+            clamped = max(SESSION_TTL_MIN, min(SESSION_TTL_MAX, val))
+            return (f"{clamped}s", clamped)
+    return ("12h", SESSION_TTL)
 # Билет ?s= оседает в истории браузера, поэтому он одноразовый,
 # короткоживущий и никогда не совпадает с самой сессией.
 TICKET_TTL = 60
@@ -1158,13 +1216,22 @@ def session_valid(token: str, now: float | None = None) -> bool:
     return True
 
 
-def session_create(now: float | None = None, tg_id: str = "") -> str:
+def session_create(
+    now: float | None = None,
+    tg_id: str = "",
+    ttl_sec: int | None = SESSION_TTL,
+    browser_session: bool = False,
+) -> str:
     tok = secrets.token_urlsafe(32)
     now = now if now is not None else time.time()
+    if browser_session or ttl_sec is None:
+        eff_ttl = SESSION_BROWSER_SERVER_TTL
+    else:
+        eff_ttl = max(SESSION_TTL_MIN, min(SESSION_TTL_MAX, int(ttl_sec)))
     sk = _session_key(tok)
     with _SESSION_LOCK:
         _SESSIONS[sk] = {
-            "exp": now + SESSION_TTL,
+            "exp": now + eff_ttl,
             "gen": auth_generation(now),
             "tg": str(tg_id or ""),
         }
@@ -1886,6 +1953,17 @@ _LOGIN_TABS_HTML = r"""<div class="tabs" role="tablist">
     <button type="button" class="tab" id="tab-tfa" role="tab" aria-selected="false" data-i18n="tab_tfa">{{web_login_tab_tfa}}</button>
   </div>"""
 
+_LOGIN_TTL_HTML = r"""<div class="ttl-wrap">
+      <div class="ttl-lbl" data-i18n="ttl_lbl">{{web_login_ttl_lbl}}</div>
+      <div class="ttl-seg" role="radiogroup" data-i18n-aria="ttl_lbl" aria-label="{{web_login_ttl_lbl}}">
+        <button type="button" class="ttl-pill" data-ttl="session" aria-pressed="false" data-i18n="ttl_session" data-i18n-title="ttl_session_tip" title="{{web_login_ttl_session_tip}}">{{web_login_ttl_session}}</button>
+        <button type="button" class="ttl-pill" data-ttl="12h" aria-pressed="false" data-i18n="ttl_12h">{{web_login_ttl_12h}}</button>
+        <button type="button" class="ttl-pill" data-ttl="7d" aria-pressed="false" data-i18n="ttl_7d">{{web_login_ttl_7d}}</button>
+        <button type="button" class="ttl-pill is-active" data-ttl="30d" aria-pressed="true" data-i18n="ttl_30d">{{web_login_ttl_30d}}</button>
+        <button type="button" class="ttl-pill" data-ttl="90d" aria-pressed="false" data-i18n="ttl_90d">{{web_login_ttl_90d}}</button>
+      </div>
+    </div>"""
+
 _LOGIN_PWD_PANE_HTML = r"""<div class="pane" id="pane-pwd"__LG_PWD_HIDDEN__>
     <label class="field">
       <span data-i18n="lbl_login">{{web_login_lbl_login}}</span>
@@ -1895,15 +1973,17 @@ _LOGIN_PWD_PANE_HTML = r"""<div class="pane" id="pane-pwd"__LG_PWD_HIDDEN__>
       <span data-i18n="lbl_pass">{{web_login_lbl_pass}}</span>
       <input id="pass" type="password" autocomplete="current-password" data-i18n-ph="ph_pass" placeholder="{{web_login_ph_pass}}">
     </label>
+    __LG_TTL__
     <button id="pgo" class="btn-primary" type="button" data-i18n="go">{{web_login_go}}</button>
-  </div>"""
+  </div>""".replace("__LG_TTL__", _LOGIN_TTL_HTML)
 
 _LOGIN_TFA_PANE_HTML = r"""<div class="pane" id="pane-tfa"__LG_TFA_HIDDEN__>
     <button id="req" class="btn-secondary" type="button" data-i18n="send">{{web_login_send}}</button>
     <div style="height:10px"></div>
     <input id="code" class="otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+    __LG_TTL__
     <button id="go" class="btn-primary" type="button" data-i18n="go">{{web_login_go}}</button>
-  </div>"""
+  </div>""".replace("__LG_TTL__", _LOGIN_TTL_HTML)
 
 LOGIN_PAGE_HTML = r"""<!doctype html>
 <html lang="{{__lang__}}" data-theme="__LG_THEME__" data-tint="__LG_TINT__" data-btn="__LG_BTN__" data-cards="__LG_CARDS__" style="--radius:__LG_RADIUS__px;--accent:__LG_ACCENT_L__;--accent-dark:__LG_ACCENT_D__;--accent-fg:__LG_ACCENT_FG_L__;--accent-fg-dark:__LG_ACCENT_FG_D__"><head><meta charset="utf-8">
@@ -1977,6 +2057,17 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
  input:focus,input:focus-visible{box-shadow:0 0 0 2px var(--act)}
  input::placeholder{color:var(--dim);opacity:.78}
  .otp-input{font:700 20px/1 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:6px;text-indent:6px;text-align:center;height:46px}
+ .ttl-wrap{margin:10px 0 6px}
+ .ttl-lbl{font:500 12.5px/1.3 var(--font);color:var(--dim);margin-bottom:6px}
+ .ttl-seg{display:grid;grid-template-columns:minmax(0,1.25fr) repeat(4,minmax(0,1fr));gap:3px;
+          background:var(--default);border-radius:var(--r-btn);padding:3px}
+ .ttl-pill{border:0;background:transparent;color:var(--dim);font:500 12px/1 var(--font);
+           height:30px;padding:0 4px;min-width:0;border-radius:var(--r-btn);cursor:pointer;
+           white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+           font-variant-numeric:tabular-nums;transition:background .15s,color .15s,box-shadow .15s}
+ .ttl-pill:hover{color:var(--hi)}
+ .ttl-pill.is-active,.ttl-pill[aria-pressed="true"]{background:var(--card);color:var(--hi);
+           font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
  button.btn-primary,button.btn-secondary{width:100%;height:42px;margin-top:8px;border-radius:var(--r-btn);padding:0 16px;
        font:500 14px/1.2 var(--font);cursor:pointer;transition:background .15s,transform .12s,opacity .15s}
  button.btn-primary:active,button.btn-secondary:active{transform:scale(.98)}
@@ -1990,6 +2081,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
  .err{color:var(--bad)} .ok{color:var(--ok)}
  @media (max-width:699.98px){
    input{font-size:16px;height:44px}
+   .ttl-pill{height:34px;font-size:11.5px}
    button.btn-primary,button.btn-secondary{height:44px}
  }
 </style>
@@ -2061,7 +2153,8 @@ function paintLang(code,persist){
   document.title=tLg('title')||document.title;
   document.querySelectorAll('[data-i18n]').forEach(el=>{const v=tLg(el.dataset.i18n);if(v)el.textContent=v;});
   document.querySelectorAll('[data-i18n-ph]').forEach(el=>{const v=tLg(el.dataset.i18nPh);if(v)el.placeholder=v;});
-  document.querySelectorAll('[data-i18n-aria]').forEach(el=>{const v=tLg(el.dataset.i18nAria);if(v){el.setAttribute('aria-label',v);el.title=v;}});
+  document.querySelectorAll('[data-i18n-aria]').forEach(el=>{const v=tLg(el.dataset.i18nAria);if(v){el.setAttribute('aria-label',v);if(!el.dataset.i18nTitle)el.title=v;}});
+  document.querySelectorAll('[data-i18n-title]').forEach(el=>{const v=tLg(el.dataset.i18nTitle);if(v)el.title=v;});
   const ruB=document.getElementById('lgRu'),enB=document.getElementById('lgEn');
   if(ruB)ruB.setAttribute('aria-pressed',String(lgLang==='ru'));
   if(enB)enB.setAttribute('aria-pressed',String(lgLang==='en'));
@@ -2090,7 +2183,25 @@ if(lgRu)lgRu.onclick=()=>paintLang('ru',true);
 if(lgEn)lgEn.onclick=()=>paintLang('en',true);
 const msg=document.getElementById('msg');
 function show(t,cls){msg.textContent=t||'';msg.className='msg '+(cls||'');}
-const BASE=location.pathname.replace(/\/[^/]*$/,'').replace(/\/$/,'');
+const TTL_ALLOWED=['session','12h','7d','30d','90d'];
+let curTtl=(function(){
+  try{const s=localStorage.getItem('godns-login-ttl');if(s&&TTL_ALLOWED.includes(s))return s;}catch(e){}
+  return '30d';
+}());
+function paintTtl(val,persist){
+  curTtl=TTL_ALLOWED.includes(val)?val:'30d';
+  if(persist){try{localStorage.setItem('godns-login-ttl',curTtl);}catch(e){}}
+  document.querySelectorAll('.ttl-pill[data-ttl]').forEach(btn=>{
+    const on=btn.dataset.ttl===curTtl;
+    btn.classList.toggle('is-active',on);
+    btn.setAttribute('aria-pressed',String(on));
+  });
+}
+paintTtl(curTtl,false);
+document.querySelectorAll('.ttl-pill[data-ttl]').forEach(btn=>{
+  btn.onclick=()=>paintTtl(btn.dataset.ttl,true);
+});
+const BASE=(!location.pathname.endsWith('/')&&!/\.[a-z0-9]+$/i.test(location.pathname))?location.pathname:location.pathname.replace(/\/[^/]*$/,'').replace(/\/$/,'');
 async function post(url,body){
   const r=await fetch(BASE+url,{method:'POST',headers:{'Content-Type':'application/json',
     'X-GoDNS-Admin':'1'},body:JSON.stringify(body||{})});
@@ -2164,7 +2275,7 @@ if(pgo){
     pgo.disabled=true;
     show(tLg('checking'));
     try{
-      const r=await post('/api/auth/password',{login,password});
+      const r=await post('/api/auth/password',{login,password,ttl:curTtl});
       passEl.value='';
       if(r.ok){show(tLg('ok'),'ok');location.reload();return;}
       show(r.error||tLg('failed'),'err');
@@ -2192,7 +2303,7 @@ if(goBtn&&codeEl){
     goBtn.disabled=true;
     show(tLg('checking'));
     try{
-      const r=await post('/api/auth/verify',{code});
+      const r=await post('/api/auth/verify',{code,ttl:curTtl});
       if(r.ok){show(tLg('ok'),'ok');location.reload();return;}
       show(r.error||tLg('wrong'),'err');
     }finally{goBtn.disabled=false;}
@@ -2272,6 +2383,13 @@ def render_login_page(code: str, data: dict[str, str]) -> bytes:
             "sig_fail": _g("web_login_sig_fail"),
             "checking": _g("web_login_checking"),
             "failed": _g("web_login_failed"),
+            "ttl_lbl": _g("web_login_ttl_lbl"),
+            "ttl_session": _g("web_login_ttl_session"),
+            "ttl_session_tip": _g("web_login_ttl_session_tip"),
+            "ttl_12h": _g("web_login_ttl_12h"),
+            "ttl_7d": _g("web_login_ttl_7d"),
+            "ttl_30d": _g("web_login_ttl_30d"),
+            "ttl_90d": _g("web_login_ttl_90d"),
         }
         if pwd_on or not bot_on:
             out.update({
@@ -2646,6 +2764,25 @@ def _service_units_fetch() -> list[dict[str, Any]]:
             if isinstance(cached, list):
                 return [dict(u) for u in cached]
         return _service_units_fallback()
+
+
+def _annotate_service_units(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Annotate `warp-svc` with `standby: True` when active while SNI Proxy is not routing via WARP."""
+    sni_en = cfg("sni_proxy_enabled", "no") == "yes"
+    sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    sni_exit = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
+    raw_wp = sni_cfg.get("warp_presets")
+    has_wp = isinstance(raw_wp, list) and any(isinstance(x, str) and x.strip() for x in raw_wp)
+    raw_wd = sni_cfg.get("warp_domains")
+    has_wd = isinstance(raw_wd, list) and any(isinstance(x, str) and x.strip() for x in raw_wd)
+    out: list[dict[str, Any]] = []
+    for raw_u in units or ():
+        u = dict(raw_u) if isinstance(raw_u, dict) else {}
+        if u.get("id") == "warp-svc":
+            is_active = bool(u.get("active") or str(u.get("state") or "").strip().lower() == "active")
+            u["standby"] = bool(is_active and not (sni_en and (sni_exit == "warp" or has_wp or has_wd)))
+        out.append(u)
+    return out
 
 
 def service_units() -> list[dict[str, Any]]:
@@ -3670,6 +3807,13 @@ _WEB_FALLBACK: dict[str, tuple[str, str]] = {
     "web_login_ph_login": ("admin", "admin"),
     "web_login_ph_pass": ("Введите пароль", "Enter password"),
     "web_login_err_fill_pwd": ("Введите логин и пароль.", "Enter login and password."),
+    "web_login_ttl_lbl": ("Срок входа (cookie)", "Keep signed in (cookie)"),
+    "web_login_ttl_session": ("Сессия", "Session"),
+    "web_login_ttl_session_tip": ("До закрытия браузера", "Until browser closes"),
+    "web_login_ttl_12h": ("12 ч", "12h"),
+    "web_login_ttl_7d": ("7 дн.", "7d"),
+    "web_login_ttl_30d": ("30 дн.", "30d"),
+    "web_login_ttl_90d": ("90 дн.", "90d"),
     "web_gh_bad_token": ("Некорректный формат токена GitHub.", "Invalid GitHub token format."),
     "web_gh_bad_branch": ("Ветка обновлений должна быть main или dev.", "Update branch must be main or dev."),
 }
@@ -4305,9 +4449,141 @@ def _safe_qdb_telemetry() -> dict[str, dict[str, Any]]:
         return {}
 
 
+_SNI_SERIES_LENS: dict[str, int] = {"1h": 30, "24h": 24, "7d": 28, "30d": 30}
+
+
+def _norm_user_series(raw: Any) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    src = raw if isinstance(raw, dict) else {}
+    for wk, n in _SNI_SERIES_LENS.items():
+        arr = src.get(wk)
+        if isinstance(arr, list) and len(arr) == n:
+            out[wk] = [max(0, int(v or 0)) for v in arr]
+        else:
+            out[wk] = [0] * n
+    return out
+
+
+def _server_own_ips_set() -> set[str]:
+    """Return normalized set of this server's own IP addresses (loopback + configured + local host interfaces)."""
+    own: set[str] = {"127.0.0.1", "::1"}
+
+    def _add(raw: Any) -> None:
+        s = str(raw or "").strip().strip("[]").split("/", 1)[0]
+        if not s or s.lower() in {"all", "none", "off", "*", "0.0.0.0", "::"}:
+            return
+        try:
+            ip_obj = ipaddress.ip_address(s)
+        except ValueError:
+            return
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_unspecified or ip_obj.is_multicast:
+            return
+        own.add(str(ip_obj))
+
+    for k in ("bind_ip", "bind_ip6", "sni_spoof_ipv4", "sni_spoof_ipv6"):
+        _add(cfg(k, ""))
+
+    with _IPMAP_LOCK:
+        im = _IPMAP_CACHE.get("data")
+    if isinstance(im, dict):
+        for item in im.get("ips") or ():
+            if isinstance(item, dict):
+                _add(item.get("ip"))
+        for k in ("ip", "ipv4", "ipv6"):
+            _add(im.get(k))
+
+    try:
+        hips = discover_host_ips()
+        for x in hips.get("v4") or ():
+            _add(x)
+        for x in hips.get("v6") or ():
+            _add(x)
+    except Exception:
+        pass
+
+    if not os.getenv("GODNS_PUBLIC_IPS", "").strip():
+        try:
+            sp = _sni_proxy_mod()
+            for x in sp._discover_local_ips():
+                _add(x)
+        except Exception:
+            pass
+
+    return own
+
+
+def _is_server_own_ip(raw_ip: Any, own_ips: set[str]) -> bool:
+    s = str(raw_ip or "").strip().strip("[]").split("/", 1)[0]
+    if not s:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    # Always exclude loopback (127.0.0.0/8 incl. 127.83.78.0/24, ::1), unspecified, multicast
+    if ip_obj.is_loopback or ip_obj.is_unspecified or ip_obj.is_multicast:
+        return True
+    return str(ip_obj) in own_ips
+
+
+def _norm_dev_proto(uid: str, proto_s: str, existing: str = "") -> str:
+    p = (proto_s or "").strip()
+    ex = (existing or "").strip()
+    if uid == "_dot" and p in ("", "SNI"):
+        p = "DoT"
+    # Never let empty or "SNI" overwrite an established DNS protocol ("DoT" / "DoH")
+    if ex in ("DoT", "DoH") and p in ("", "SNI"):
+        return ex
+    if p:
+        return p
+    if ex:
+        return ex
+    return "DoT" if uid == "_dot" else "DoH"
+
+
+def _safe_qdb_pruned_devices() -> dict[str, float]:
+    try:
+        qdb = query_db()
+        res = qdb.pruned_devices_map()
+        return res if isinstance(res, dict) else {}
+    except Exception:
+        return {}
+
+
+def _sni_live_auth_prefixes(now_s: float | None = None) -> set[str]:
+    """Return set of non-expired device prefixes currently present in authorized_clients.json."""
+    ts = float(now_s) if now_s is not None else time.time()
+    out: set[str] = set()
+    auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
+    raw_clients = auth_doc.get("clients")
+    if isinstance(raw_clients, dict):
+        for pref_k, rec in raw_clients.items():
+            if not isinstance(pref_k, str) or not isinstance(rec, dict):
+                continue
+            exp_v = rec.get("expires_at")
+            if exp_v is not None and not isinstance(exp_v, bool):
+                try:
+                    if float(exp_v) < ts:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            p = pref_k.strip()
+            if p:
+                out.add(p)
+    return out
+
+
 def _safe_qdb_detected_devices() -> list[dict[str, Any]]:
     try:
         qdb = query_db()
+        try:
+            qdb.set_own_server_ips(_server_own_ips_set())
+        except Exception:
+            pass
         res = qdb.list_detected_devices()
         return res if isinstance(res, list) else []
     except Exception:
@@ -4321,6 +4597,8 @@ def _build_user_live_stats(
     sni_win: dict[str, Any],
     sni_running: bool,
     by_client_map: dict[str, dict[str, Any]],
+    *,
+    series_uid: str | None = None,
 ) -> dict[str, Any]:
     out = _norm_user_stats(legacy_raw)
     telem = telem_map.get(uid) if isinstance(telem_map.get(uid), dict) else {}
@@ -4404,6 +4682,9 @@ def _build_user_live_stats(
             "sni_conns": sw["conns"],
         }
 
+    user_series_map = sni_win.get("user_series") if isinstance(sni_win.get("user_series"), dict) else {}
+    sni_series_out = _norm_user_series(user_series_map.get(series_uid or uid))
+
     out.update({
         "queries_1h": q1,
         "queries_24h": q24,
@@ -4425,6 +4706,7 @@ def _build_user_live_stats(
         "last_active_domain": last_active_domain,
         "paused_seen_ms": int(telem.get("paused_seen_ms") or 0),
         "active_conns": active_conns,
+        "sni_series": sni_series_out,
         "sni": {
             "active_conns": active_conns,
             "conns_total": sni_conns_tot,
@@ -4446,28 +4728,50 @@ def _build_user_devices_view(
     sni_win: dict[str, Any],
     sni_running: bool,
     blocked_nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+    own_ips: set[str] | None = None,
+    *,
+    pruned_map: dict[str, float] | None = None,
+    live_auth_prefixes: set[str] | None = None,
+    acl_mode: str = "authorized",
 ) -> list[dict[str, Any]]:
+    eff_own = own_ips if own_ips is not None else _server_own_ips_set()
+    eff_pruned = pruned_map if pruned_map is not None else _safe_qdb_pruned_devices()
+    eff_auth = live_auth_prefixes if live_auth_prefixes is not None else _sni_live_auth_prefixes()
+    acl_open = str(acl_mode or "authorized").strip().lower() in ("all", "open")
     by_dev = sni_win.get("by_device") if isinstance(sni_win.get("by_device"), dict) else {}
     act_dev = sni_win.get("active_by_device") if sni_running and isinstance(sni_win.get("active_by_device"), dict) else {}
     acc: dict[str, dict[str, Any]] = {}
 
-    def _ensure_dev(pref: str, ip_s: str, proto_s: str) -> dict[str, Any]:
-        key = pref or f"ip:{ip_s}"
+    def _is_live_auth(pref: str) -> bool:
+        if acl_open:
+            return True
+        if not pref:
+            return False
+        if pref in eff_auth:
+            return True
+        dd = detected_by_prefix.get(pref)
+        return bool(isinstance(dd, dict) and dd.get("authorized"))
+
+    def _ensure_dev(pref: str, ip_s: str, proto_s: str) -> dict[str, Any] | None:
+        eff_ip = ip_s or (pref.split("/", 1)[0] if pref else "")
+        if _is_server_own_ip(eff_ip, eff_own):
+            return None
+        key = pref or f"ip:{eff_ip}"
         rec = acc.get(key)
         if rec is None:
-            dev_ok = not _sni_prefix_matches_blocked(pref, ip_s, blocked_nets) if (pref or ip_s) else True
+            dev_ok = not _sni_prefix_matches_blocked(pref, eff_ip, blocked_nets) if (pref or eff_ip) else True
             eff_u_sni = bool(user_enabled and user_sni_enabled)
             rec = {
                 "prefix": pref,
-                "ip": ip_s or (pref.split("/", 1)[0] if pref else ""),
-                "proto": proto_s or "DoH",
+                "ip": eff_ip,
+                "proto": _norm_dev_proto(uid, proto_s),
                 "last_seen": 0,
                 "last_seen_ms": 0,
                 "last_domain": "",
                 "queries_24h": 0,
                 "user_sni_enabled": bool(user_sni_enabled),
                 "device_sni_enabled": bool(dev_ok),
-                "authorized": bool(eff_u_sni and dev_ok),
+                "authorized": bool(eff_u_sni and dev_ok and _is_live_auth(pref)),
                 "sni_bytes_down": 0,
                 "sni_bytes_up": 0,
                 "sni_conns": 0,
@@ -4475,6 +4779,8 @@ def _build_user_devices_view(
                 "last_host": "",
             }
             acc[key] = rec
+        else:
+            rec["proto"] = _norm_dev_proto(uid, proto_s, rec["proto"])
         return rec
 
     telem_u = telem_map.get(uid) if isinstance(telem_map.get(uid), dict) else {}
@@ -4485,7 +4791,9 @@ def _build_user_devices_view(
         ip_s = str(td.get("ip") or "").strip()
         if not pref and not ip_s:
             continue
-        rec = _ensure_dev(pref, ip_s, str(td.get("proto") or "DoH"))
+        rec = _ensure_dev(pref, ip_s, str(td.get("proto") or ""))
+        if rec is None:
+            continue
         lts_ms = int(td.get("last_seen_ms") or 0)
         if lts_ms >= rec["last_seen_ms"]:
             rec["last_seen_ms"] = lts_ms
@@ -4495,14 +4803,16 @@ def _build_user_devices_view(
             if ip_s:
                 rec["ip"] = ip_s
             if td.get("proto"):
-                rec["proto"] = str(td["proto"])
+                rec["proto"] = _norm_dev_proto(uid, str(td["proto"]), rec["proto"])
         rec["queries_24h"] = max(rec["queries_24h"], int(td.get("queries_24h") or 0))
 
     for pref, dd in detected_by_prefix.items():
         if str(dd.get("user_id") or "") != uid:
             continue
         ip_s = str(dd.get("ip") or pref.split("/", 1)[0])
-        rec = _ensure_dev(pref, ip_s, str(dd.get("proto") or "DoH"))
+        rec = _ensure_dev(pref, ip_s, str(dd.get("proto") or ""))
+        if rec is None:
+            continue
         ls_s = int(dd.get("last_seen") or 0)
         if ls_s > rec["last_seen"]:
             rec["last_seen"] = ls_s
@@ -4518,6 +4828,8 @@ def _build_user_devices_view(
             continue
         ip_s = str(sd.get("ip") or pref.split("/", 1)[0])
         rec = _ensure_dev(pref, ip_s, "SNI")
+        if rec is None:
+            continue
         rec["sni_bytes_down"] = int(sd.get("bytes_down") or 0)
         rec["sni_bytes_up"] = int(sd.get("bytes_up") or 0)
         rec["sni_conns"] = int(sd.get("conns") or 0)
@@ -4530,7 +4842,8 @@ def _build_user_devices_view(
         if ls_s * 1000 > rec["last_seen_ms"]:
             rec["last_seen_ms"] = ls_s * 1000
 
-    # Also fill SNI counters for devices already matched via DNS/detected
+    # Also fill SNI counters for devices already matched via DNS/detected & suppress pruned historical entries
+    visible_devs: list[dict[str, Any]] = []
     for rec in acc.values():
         pref = rec["prefix"]
         if pref and pref in by_dev and isinstance(by_dev[pref], dict):
@@ -4541,9 +4854,15 @@ def _build_user_devices_view(
             if not rec["last_host"] and sd.get("last_host"):
                 rec["last_host"] = str(sd["last_host"])
             rec["active_conns"] = max(rec["active_conns"], int(act_dev.get(pref) or 0))
+        if pref and pref not in detected_by_prefix and int(rec["active_conns"]) == 0 and bool(rec["device_sni_enabled"]):
+            pruned_ts = float(eff_pruned.get(pref) or 0.0)
+            if pruned_ts > 0.0 and float(rec["last_seen"] or 0) <= pruned_ts:
+                continue
+        rec["authorized"] = bool(user_enabled and user_sni_enabled and rec["device_sni_enabled"] and _is_live_auth(pref))
+        visible_devs.append(rec)
 
     devs = sorted(
-        acc.values(),
+        visible_devs,
         key=lambda d: (-int(d["active_conns"]), -int(d["last_seen_ms"]), -int(d["sni_bytes_down"]), d["prefix"]),
     )
     return devs[:32]
@@ -4597,6 +4916,10 @@ def users_payload() -> dict[str, Any]:
                 raw_users = []
         users_out = [_clean_user_obj(u) for u in raw_users]
 
+    own_ips = _server_own_ips_set()
+    pruned_map = _safe_qdb_pruned_devices()
+    live_auth_prefs = _sni_live_auth_prefixes()
+    acl_mode_cur = str(sni_cfg.get("acl_mode") or "authorized").strip().lower()
     for u in users_out:
         uid = str(u.get("id") or "")
         u_en = bool(u.get("enabled", True))
@@ -4604,19 +4927,24 @@ def users_payload() -> dict[str, Any]:
         u["sni_enabled"] = u_sni_en
         u["stats"] = _build_user_live_stats(uid, smap.get(uid) or u.get("stats"), telem_map, sni_win, sni_running, by_client_map)
         u["devices"] = _build_user_devices_view(
-            uid, u_en, u_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets
+            uid, u_en, u_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets,
+            own_ips=own_ips, pruned_map=pruned_map, live_auth_prefixes=live_auth_prefs, acl_mode=acl_mode_cur,
         )
 
     admin_sni_en = cfg("sni_admin_enabled", "yes") != "no"
-    admin_stats = _build_user_live_stats("_admin", smap.get("_admin"), telem_map, sni_win, sni_running, by_client_map)
+    admin_stats = _build_user_live_stats(
+        "_admin", smap.get("_admin"), telem_map, sni_win, sni_running, by_client_map, series_uid="_admin_all"
+    )
     admin_devices = _build_user_devices_view(
-        "_admin", True, admin_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets
+        "_admin", True, admin_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets,
+        own_ips=own_ips, pruned_map=pruned_map, live_auth_prefixes=live_auth_prefs, acl_mode=acl_mode_cur,
     )
 
     dot_sni_en = cfg("sni_dot_enabled", "yes") != "no"
     dot_stats = _build_user_live_stats("_dot", smap.get("_dot"), telem_map, sni_win, sni_running, by_client_map)
     dot_devices = _build_user_devices_view(
-        "_dot", True, dot_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets
+        "_dot", True, dot_sni_en, telem_map, detected_by_prefix, sni_win, sni_running, blocked_nets,
+        own_ips=own_ips, pruned_map=pruned_map, live_auth_prefixes=live_auth_prefs, acl_mode=acl_mode_cur,
     )
 
     return {
@@ -4646,6 +4974,44 @@ def users_payload() -> dict[str, Any]:
         },
         "shared_dot_stats": dot_stats,
         "users": users_out,
+    }
+
+
+def users_cockpit_payload(user: str = "_admin_all", window: str = "24h", limit: int = 80) -> dict[str, Any]:
+    """Single-round-trip user cockpit payload combining users_payload, analytics, and recent queries."""
+    uid_f = (user or "_admin_all").strip() or "_admin_all"
+    win = (window or "24h").strip().lower() or "24h"
+    if win not in ("1h", "24h", "7d", "30d"):
+        raise ValueError(f"invalid window: {window!r}")
+    if not _valid_analytics_user_filter(uid_f):
+        raise ValueError(f"invalid user filter: {user!r}")
+    lim = max(1, min(500, int(limit)))
+
+    u_data = users_payload()
+    a_data = overview_analytics_payload(window=win, user=uid_f)
+    qdb = query_db()
+    if uid_f == "_admin_all":
+        q_adm = (qdb.query_logs(user="_admin", window="live", limit=lim) or {}).get("items") or []
+        q_dot = (qdb.query_logs(user="_dot", window="live", limit=lim) or {}).get("items") or []
+        merged: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for item in (*q_adm, *q_dot):
+            if not isinstance(item, dict):
+                continue
+            iid = int(item.get("id") or 0)
+            if iid > 0:
+                if iid in seen_ids:
+                    continue
+                seen_ids.add(iid)
+            merged.append(item)
+        merged.sort(key=lambda x: (-int(x.get("ts_ms") or 0), -int(x.get("id") or 0)))
+        q_items = merged[:lim]
+    else:
+        q_items = (qdb.query_logs(user=uid_f, window="live", limit=lim) or {}).get("items") or []
+    return {
+        "users": u_data,
+        "analytics": a_data,
+        "queries": q_items,
     }
 
 
@@ -5733,6 +6099,13 @@ def _sni_analytics_snapshot() -> dict[str, Any]:
     else:
         active_presets = list(cat.DEFAULT_PRESETS)
 
+    raw_exit = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
+    exit_mode = raw_exit if raw_exit in ("direct", "warp", "socks5") else "direct"
+    custom_blocks = cat.normalize_custom_blocks(sni_cfg.get("custom_blocks"))
+    allowed_wp = set(cat.PRESETS) | {b["id"] for b in custom_blocks}
+    raw_wp = sni_cfg.get("warp_presets")
+    warp_presets = [p for p in raw_wp if isinstance(p, str) and p in allowed_wp] if isinstance(raw_wp, list) else []
+
     stats_doc, has_runtime_stats, stats_sig = _sni_stats_doc_cached()
     running = bool(enabled and has_runtime_stats and _sni_stats_is_fresh(stats_doc))
     sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
@@ -5740,6 +6113,8 @@ def _sni_analytics_snapshot() -> dict[str, Any]:
         "enabled": enabled,
         "running": running,
         "eligible": eligible,
+        "exit_mode": exit_mode,
+        "warp_presets_count": len(warp_presets),
         "active_presets": active_presets,
         "active_conns": int(stats_doc.get("active_conns") or 0) if running else 0,
         "conns_total": int(stats_doc.get("conns_total") or 0),
@@ -5765,6 +6140,8 @@ def _sni_summary_fast() -> dict[str, Any]:
         "enabled": snap["enabled"],
         "running": snap["running"],
         "eligible": snap["eligible"],
+        "exit_mode": snap["exit_mode"],
+        "warp_presets_count": snap["warp_presets_count"],
         "bytes_down": snap["bytes_down"],
         "bytes_up": snap["bytes_up"],
         "active_conns": snap["active_conns"],
@@ -5891,6 +6268,7 @@ def _sni_build_access_and_devices(
     act_user = sni_win.get("active_by_user") if sni_running and isinstance(sni_win.get("active_by_user"), dict) else {}
     by_user_win = sni_win.get("by_user") if isinstance(sni_win.get("by_user"), dict) else {}
 
+    own_ips = _server_own_ips_set()
     dev_map: dict[str, dict[str, Any]] = {}
 
     def _upsert_dev(
@@ -5909,12 +6287,15 @@ def _sni_build_access_and_devices(
     ) -> None:
         if not pref:
             return
+        eff_ip = ip_s or pref.split("/", 1)[0]
+        if _is_server_own_ip(eff_ip, own_ips):
+            return
         cur = dev_map.get(pref)
         if cur is None:
             cur = {
                 "prefix": pref,
-                "ip": ip_s or pref.split("/", 1)[0],
-                "proto": proto_s or "DoH",
+                "ip": eff_ip,
+                "proto": _norm_dev_proto(uid, proto_s),
                 "user_id": uid,
                 "user_name": uname or user_name_map.get(uid, uid),
                 "last_seen": int(last_seen),
@@ -5929,11 +6310,19 @@ def _sni_build_access_and_devices(
             return
         if ip_s and (not cur["ip"] or last_seen >= cur["last_seen"]):
             cur["ip"] = ip_s
-        if proto_s and (not cur["proto"] or cur["proto"] == "SNI" or last_seen >= cur["last_seen"]):
-            cur["proto"] = proto_s
         if uid and (not cur["user_id"] or cur["user_id"] == "unknown" or last_seen >= cur["last_seen"]):
             cur["user_id"] = uid
             cur["user_name"] = user_name_map.get(uid) or uname or uid
+        eff_uid = cur["user_id"] or uid
+        # Never let empty or "SNI" overwrite an existing "DoT" / "DoH" DNS protocol;
+        # and default "_dot" devices to "DoT" (never "DoH").
+        if proto_s in ("DoT", "DoH"):
+            if cur["proto"] not in ("DoT", "DoH") or last_seen >= cur["last_seen"]:
+                cur["proto"] = proto_s
+        else:
+            cur["proto"] = _norm_dev_proto(eff_uid, proto_s, cur["proto"])
+        if cur["user_id"] == "_dot" and cur["proto"] in ("", "SNI"):
+            cur["proto"] = "DoT"
         if last_seen > cur["last_seen"]:
             cur["last_seen"] = int(last_seen)
         if expires_at > cur["expires_at"]:
@@ -5946,12 +6335,17 @@ def _sni_build_access_and_devices(
         cur["active_conns"] = max(cur["active_conns"], int(act_dev.get(pref) or 0))
 
     # 1) Live detected devices from QueryDB
+    detected_prefixes: set[str] = set()
+    detected_auth_prefixes: set[str] = set()
     for dd in detected_list:
         if not isinstance(dd, dict):
             continue
         pref = str(dd.get("prefix") or "").strip()
         if not pref:
             continue
+        detected_prefixes.add(pref)
+        if dd.get("authorized"):
+            detected_auth_prefixes.add(pref)
         uid = str(dd.get("user_id") or "")
         _upsert_dev(
             pref,
@@ -5966,6 +6360,7 @@ def _sni_build_access_and_devices(
     # 2) authorized_clients.json non-expired entries
     auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
     raw_auth_clients = auth_doc.get("clients")
+    live_auth_prefixes: set[str] = set()
     if isinstance(raw_auth_clients, dict):
         for pref_k, rec in raw_auth_clients.items():
             if not isinstance(pref_k, str) or not isinstance(rec, dict):
@@ -5980,9 +6375,12 @@ def _sni_build_access_and_devices(
                     exp_i = int(exp_f)
                 except (TypeError, ValueError):
                     pass
+            pref_clean = pref_k.strip()
+            if pref_clean:
+                live_auth_prefixes.add(pref_clean)
             uid = str(rec.get("user_id") or "")
             _upsert_dev(
-                pref_k.strip(),
+                pref_clean,
                 ip_s=str(rec.get("ip") or pref_k.split("/", 1)[0]),
                 proto_s=str(rec.get("proto") or "DoH"),
                 uid=uid,
@@ -6013,6 +6411,10 @@ def _sni_build_access_and_devices(
     for bpref in blocked_strs:
         _upsert_dev(bpref, ip_s=bpref.split("/", 1)[0], proto_s="")
 
+    pruned_map = _safe_qdb_pruned_devices()
+    sni_cfg_acl = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    acl_open = str(sni_cfg_acl.get("acl_mode") or "authorized").strip().lower() in ("all", "open")
+
     authorized_devices: list[dict[str, Any]] = []
     dev_count_by_user: dict[str, int] = {}
     for pref, rec in dev_map.items():
@@ -6020,7 +6422,12 @@ def _sni_build_access_and_devices(
         u_en = user_enabled_map.get(uid, True) if uid else True
         u_sni = user_sni_map.get(uid, True) if uid else True
         d_sni = not _sni_prefix_matches_blocked(pref, rec["ip"], blocked_nets)
-        eff_ok = bool(u_en and u_sni and d_sni)
+        if pref not in detected_prefixes and pref not in live_auth_prefixes and int(rec["active_conns"]) == 0 and d_sni:
+            pruned_ts = float(pruned_map.get(pref) or 0.0)
+            if pruned_ts > 0.0 and float(rec["last_seen"] or 0) <= pruned_ts:
+                continue
+        in_live_auth = acl_open or (pref in live_auth_prefixes) or (pref in detected_auth_prefixes)
+        eff_ok = bool(u_en and u_sni and d_sni and in_live_auth)
         rec["user_name"] = user_name_map.get(uid, rec["user_name"] or uid) if uid else ""
         rec["user_sni_enabled"] = bool(u_sni)
         rec["device_sni_enabled"] = bool(d_sni)
@@ -6137,6 +6544,185 @@ def _sni_enrich_preset_windows(
     return int(act_preset.get(pid) or 0), p_wins, top_users
 
 
+SNI_MAX_EXTERNAL_LISTS = 16
+
+
+def _sni_lists_cache_dir(sni_cfg: Mapping[str, Any] | None = None) -> Path:
+    env_dir = os.getenv("GODNS_SNI_LISTS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if isinstance(sni_cfg, Mapping):
+        raw_d = str(sni_cfg.get("external_lists_cache_dir") or "").strip()
+        if raw_d:
+            return Path(raw_d)
+    return SNI_LISTS_DIR
+
+
+def _sni_external_lists_view(sni_cfg: Mapping[str, Any], cat: Any) -> list[dict[str, Any]]:
+    """Return configured external HTTPS lists enriched with cached meta (rules_count, synced_at, last_error)."""
+    raw_lists = sni_cfg.get("external_lists")
+    if not isinstance(raw_lists, list):
+        return []
+    catalog_map = {str(x["id"]): x for x in getattr(cat, "EXTERNAL_LIST_CATALOG", ()) if isinstance(x, dict) and x.get("id")}
+    cdir = _sni_lists_cache_dir(sni_cfg)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_lists:
+        if isinstance(item, str):
+            raw_id = item.strip().lower()
+            cmeta = catalog_map.get(raw_id) or {}
+            url = str(cmeta.get("url") or "")
+            name = str(cmeta.get("name") or raw_id)
+            enabled = True
+            item_err = ""
+        elif isinstance(item, dict):
+            raw_id = str(item.get("id") or "").strip().lower()
+            cmeta = catalog_map.get(raw_id) or {}
+            url = str(item.get("url") or cmeta.get("url") or "").strip()
+            name = str(item.get("name") or cmeta.get("name") or raw_id).strip()
+            enabled = bool(item.get("enabled", True))
+            item_err = str(item.get("last_error") or "").strip()
+        else:
+            continue
+        safe_id = cat._sanitize_external_list_id(raw_id)
+        if not safe_id or safe_id in seen:
+            continue
+        seen.add(safe_id)
+        meta_doc = _sni_read_json_nosymlink(cdir / f"{safe_id}.meta.json")
+        rules_count = int(meta_doc.get("rule_count") or 0)
+        if rules_count == 0:
+            lp = cdir / f"{safe_id}.list"
+            if not lp.is_symlink() and not cdir.is_symlink() and lp.is_file():
+                try:
+                    rules_count = sum(1 for ln in lp.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and not ln.strip().startswith("#"))
+                except OSError:
+                    rules_count = 0
+        synced_at = int(meta_doc.get("updated_at") or 0)
+        last_error = str(meta_doc.get("error") or item_err or "").strip()
+        out.append({
+            "id": safe_id,
+            "name": name or safe_id,
+            "url": url,
+            "enabled": enabled,
+            "rules_count": rules_count,
+            "synced_at": synced_at,
+            "last_error": last_error,
+        })
+    return out
+
+
+def _sni_validate_external_lists(raw_lists: Any, cat: Any) -> tuple[list[dict[str, Any]] | None, str]:
+    if not isinstance(raw_lists, list):
+        return None, "external_lists must be a list"
+    if len(raw_lists) > SNI_MAX_EXTERNAL_LISTS:
+        return None, f"external_lists exceeds maximum of {SNI_MAX_EXTERNAL_LISTS} entries"
+    catalog_map = {str(x["id"]): x for x in getattr(cat, "EXTERNAL_LIST_CATALOG", ()) if isinstance(x, dict) and x.get("id")}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_lists:
+        if isinstance(item, str):
+            raw_id = item.strip().lower()
+            cmeta = catalog_map.get(raw_id)
+            if not cmeta:
+                return None, f"unknown external list id: {item!r}"
+            safe_id = cat._sanitize_external_list_id(raw_id)
+            url = str(cmeta["url"])
+            name = str(cmeta["name"])
+            enabled = True
+        elif isinstance(item, dict):
+            raw_en = item.get("enabled", True)
+            if not isinstance(raw_en, bool):
+                return None, "external_lists[].enabled must be a boolean"
+            enabled = raw_en
+            raw_id = str(item.get("id") or "").strip().lower()
+            cmeta = catalog_map.get(raw_id) if raw_id else None
+            url = str(item.get("url") or (cmeta["url"] if cmeta else "") or "").strip()
+            ok_u, u_err = cat.validate_external_list_url(url)
+            if not ok_u:
+                return None, f"invalid external list URL ({u_err}): {url!r}"
+            if raw_id:
+                safe_id = cat._sanitize_external_list_id(raw_id)
+                if not safe_id:
+                    return None, f"invalid external list id: {raw_id!r}"
+            else:
+                safe_id = "ext_" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
+            raw_name = str(item.get("name") or (cmeta["name"] if cmeta else "") or (urllib.parse.urlsplit(url).hostname or safe_id)).strip()
+            if len(raw_name) > 80 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_name):
+                return None, f"invalid external list name for {safe_id}"
+            name = raw_name
+        else:
+            return None, "external_lists entries must be objects"
+        if safe_id in seen:
+            continue
+        seen.add(safe_id)
+        out.append({"id": safe_id, "name": name, "url": url, "enabled": enabled})
+    return out, ""
+
+
+def _sni_validate_custom_blocks(raw_blocks: Any, cat: Any) -> tuple[list[dict[str, Any]] | None, str]:
+    """Strictly validate user-defined SNI service blocks (`custom_blocks`) for POST /api/sni/config."""
+    if not isinstance(raw_blocks, list):
+        return None, "custom_blocks must be a list"
+    if len(raw_blocks) > cat.MAX_CUSTOM_BLOCKS:
+        return None, f"custom_blocks exceeds maximum of {cat.MAX_CUSTOM_BLOCKS} blocks"
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in raw_blocks:
+        if not isinstance(item, dict):
+            return None, "custom_blocks entries must be objects"
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str):
+            return None, "custom block id must be a string"
+        bid = raw_id.strip().lower()
+        if not cat.CUSTOM_BLOCK_ID_RE.fullmatch(bid) or bid in cat.PRESETS:
+            return None, f"invalid custom block id: {raw_id!r}"
+        if bid in seen_ids:
+            return None, f"duplicate custom block id: {bid!r}"
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_name):
+            return None, "custom block name must be printable text"
+        name = raw_name.strip()
+        if not (1 <= len(name) <= 48):
+            return None, "custom block name must be 1..48 characters"
+        raw_icon = item.get("icon", "globe")
+        if raw_icon is None or raw_icon == "":
+            icon = "globe"
+        elif isinstance(raw_icon, str) and raw_icon.strip().lower() in cat.CUSTOM_BLOCK_ICONS:
+            icon = raw_icon.strip().lower()
+        else:
+            return None, f"invalid custom block icon: {raw_icon!r}"
+        raw_en = item.get("enabled", True)
+        if not isinstance(raw_en, bool):
+            return None, "custom block enabled must be a boolean"
+        raw_doms = item.get("domains")
+        if not isinstance(raw_doms, list) or not raw_doms:
+            return None, f"custom block {bid!r} must include at least 1 domain rule"
+        if len(raw_doms) > cat.MAX_CUSTOM_BLOCK_DOMAINS:
+            return None, f"custom block {bid!r} exceeds maximum of {cat.MAX_CUSTOM_BLOCK_DOMAINS} domains"
+        doms: list[str] = []
+        seen_d: set[str] = set()
+        for d in raw_doms:
+            if not isinstance(d, str):
+                return None, f"custom block {bid!r} domains must be strings"
+            norm = cat.normalize_domain_rule(d)
+            if not norm:
+                return None, f"invalid domain rule in custom block {bid!r}: {d!r}"
+            if norm not in seen_d:
+                seen_d.add(norm)
+                doms.append(norm)
+        if not doms:
+            return None, f"custom block {bid!r} must include at least 1 domain rule"
+        seen_ids.add(bid)
+        out.append({
+            "id": bid,
+            "name": name,
+            "icon": icon,
+            "enabled": raw_en,
+            "domains": doms,
+        })
+    return out, ""
+
+
 def sni_status_payload() -> dict[str, Any]:
     """Zero-fork steady-state SNI Proxy status, preset catalog, config & live traffic stats."""
     cat = _sni_catalog_mod()
@@ -6146,7 +6732,9 @@ def sni_status_payload() -> dict[str, Any]:
 
     # Ensure authorized_clients.json is materialized from QueryDB cleanly (safe if unstarted)
     try:
-        query_db().ensure_sni_auth_materialized()
+        qdb = query_db()
+        qdb.set_own_server_ips(_server_own_ips_set())
+        qdb.ensure_sni_auth_materialized()
     except Exception:
         pass
 
@@ -6156,6 +6744,9 @@ def sni_status_payload() -> dict[str, Any]:
     else:
         active_presets = list(cat.DEFAULT_PRESETS)
 
+    custom_blocks = cat.normalize_custom_blocks(sni_cfg.get("custom_blocks"))
+    custom_block_ids = {b["id"] for b in custom_blocks}
+    allowed_preset_ids = set(cat.PRESETS) | custom_block_ids
     custom_domains = [
         d for d in (sni_cfg.get("custom_domains") if isinstance(sni_cfg.get("custom_domains"), list) else [])
         if isinstance(d, str) and cat.normalize_domain_rule(d)
@@ -6164,11 +6755,27 @@ def sni_status_payload() -> dict[str, Any]:
         d for d in (sni_cfg.get("exclude_domains") if isinstance(sni_cfg.get("exclude_domains"), list) else [])
         if isinstance(d, str) and cat.normalize_domain_rule(d)
     ]
-    compiled = cat.compile_domain_list(
-        presets=active_presets,
-        custom_domains=custom_domains,
-        exclude_domains=exclude_domains,
-    )
+    default_excludes_enabled = bool(sni_cfg.get("default_excludes_enabled", True))
+    warp_presets = [
+        p for p in (sni_cfg.get("warp_presets") if isinstance(sni_cfg.get("warp_presets"), list) else [])
+        if isinstance(p, str) and p in allowed_preset_ids
+    ]
+    warp_domains = [
+        d for d in (sni_cfg.get("warp_domains") if isinstance(sni_cfg.get("warp_domains"), list) else [])
+        if isinstance(d, str) and cat.normalize_domain_rule(d)
+    ]
+    lists_cache_dir = _sni_lists_cache_dir(sni_cfg)
+    external_lists_view = _sni_external_lists_view(sni_cfg, cat)
+
+    compiled = cat.compile_from_config_dict({
+        "presets": active_presets,
+        "custom_blocks": custom_blocks,
+        "custom_domains": custom_domains,
+        "exclude_domains": exclude_domains,
+        "default_excludes_enabled": default_excludes_enabled,
+        "external_lists": external_lists_view,
+        "external_lists_cache_dir": str(lists_cache_dir),
+    })
 
     raw_acl = str(sni_cfg.get("acl_mode") or "authorized").strip().lower()
     acl_mode = "all" if raw_acl in ("all", "open") else "authorized"
@@ -6204,21 +6811,64 @@ def sni_status_payload() -> dict[str, Any]:
         sni_win, running, blocked_devices, blocked_nets, detected_list
     )
 
+    active_domains_by_preset: dict[str, dict[str, dict[str, Any]]] = {}
+    raw_top_hosts = stats_doc.get("top_hosts")
+    if isinstance(raw_top_hosts, list):
+        for h in raw_top_hosts:
+            if not isinstance(h, dict):
+                continue
+            host_s = str(h.get("host") or "").strip().lower().rstrip(".")
+            h_pid = str(h.get("preset") or "").strip()
+            if host_s and h_pid in allowed_preset_ids:
+                active_domains_by_preset.setdefault(h_pid, {})[host_s] = {
+                    "conns": int(h.get("conns") or 0),
+                    "bytes_down": int(h.get("bytes_down") or 0),
+                    "bytes_up": int(h.get("bytes_up") or 0),
+                    "last_seen": int(h.get("last_seen") or 0),
+                }
+
     by_preset_raw = stats_doc.get("by_preset") if isinstance(stats_doc.get("by_preset"), dict) else {}
     presets_out: list[dict[str, Any]] = []
     active_set = set(active_presets)
     for meta in cat.list_presets():
         pid = meta["id"]
         pst = by_preset_raw.get(pid) if isinstance(by_preset_raw.get(pid), dict) else {}
-        doms = meta["domains"]
+        doms = list(meta["domains"])
         p_act, p_wins, p_users = _sni_enrich_preset_windows(pid, sni_win, running, user_name_map, max_users=20)
         presets_out.append({
             "id": pid,
             "name": meta["name"],
             "category": meta["category"],
+            "default_enabled": bool(meta.get("default_enabled", False)),
             "enabled": pid in active_set,
             "domain_count": len(doms),
+            "domains": doms,
             "domains_sample": doms[:6],
+            "active_domains": active_domains_by_preset.get(pid, {}),
+            "bytes_down": int(pst.get("bytes_down") or 0),
+            "bytes_up": int(pst.get("bytes_up") or 0),
+            "conns": int(pst.get("conns") or 0),
+            "active_conns": p_act,
+            "windows": p_wins,
+            "users": p_users,
+        })
+
+    custom_blocks_out: list[dict[str, Any]] = []
+    for cb in custom_blocks:
+        cb_id = cb["id"]
+        pst = by_preset_raw.get(cb_id) if isinstance(by_preset_raw.get(cb_id), dict) else {}
+        doms = list(cb["domains"])
+        p_act, p_wins, p_users = _sni_enrich_preset_windows(cb_id, sni_win, running, user_name_map, max_users=20)
+        custom_blocks_out.append({
+            "id": cb_id,
+            "name": cb["name"],
+            "icon": cb["icon"],
+            "custom": True,
+            "enabled": bool(cb["enabled"]),
+            "domain_count": len(doms),
+            "domains": doms,
+            "domains_sample": doms[:6],
+            "active_domains": active_domains_by_preset.get(cb_id, {}),
             "bytes_down": int(pst.get("bytes_down") or 0),
             "bytes_up": int(pst.get("bytes_up") or 0),
             "conns": int(pst.get("conns") or 0),
@@ -6267,12 +6917,19 @@ def sni_status_payload() -> dict[str, Any]:
         "users_access": users_access,
         "authorized_devices": authorized_devices,
         "exit_mode": exit_mode,
+        "warp_presets": warp_presets,
+        "warp_domains": warp_domains,
+        "default_excludes_enabled": default_excludes_enabled,
+        "default_excludes": list(cat.DEFAULT_EXCLUDE_DOMAINS),
+        "external_lists": external_lists_view,
+        "external_catalog": [dict(x) for x in getattr(cat, "EXTERNAL_LIST_CATALOG", ())],
         "socks5_addr": socks5_addr,
         "socks5_user": socks5_user,
         "socks5_auth_set": socks5_auth_set,
         "warp_port": warp_port,
         "warp_detected": _warp_socks5_detected(warp_addr),
         "presets": presets_out,
+        "custom_blocks": custom_blocks_out,
         "custom_domains": custom_domains,
         "exclude_domains": exclude_domains,
         "total_domains": len(compiled),
@@ -6341,6 +6998,62 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
     new_exclude, err_e = _parse_rules("exclude_domains", cur_cfg.get("exclude_domains"))
     if new_exclude is None:
         return 400, {"ok": False, "error": err_e}
+
+    # 3a. v1.3.9 user-defined custom SNI blocks (`custom_blocks`)
+    prev_custom_blocks = cat.normalize_custom_blocks(cur_cfg.get("custom_blocks"))
+    prev_cb_ids = {b["id"] for b in prev_custom_blocks}
+    if "custom_blocks" in body:
+        new_custom_blocks, err_cb = _sni_validate_custom_blocks(body["custom_blocks"], cat)
+        if new_custom_blocks is None:
+            return 400, {"ok": False, "error": err_cb}
+    else:
+        new_custom_blocks = prev_custom_blocks
+    allowed_wp_ids = set(cat.PRESETS) | {b["id"] for b in new_custom_blocks}
+
+    # 3b. v1.3.7/v1.3.9 selective WARP presets/domains (built-in presets + valid custom_blocks),
+    # default excludes toggle & external HTTPS lists
+    if "warp_presets" in body:
+        raw_wp = body["warp_presets"]
+        if not isinstance(raw_wp, list):
+            return 400, {"ok": False, "error": "warp_presets must be a list"}
+        new_warp_presets: list[str] = []
+        for item in raw_wp:
+            if not isinstance(item, str):
+                return 400, {"ok": False, "error": f"unknown warp preset: {item!r}"}
+            if item not in allowed_wp_ids:
+                if item in prev_cb_ids:
+                    # Auto-drop custom block IDs deleted in this update
+                    continue
+                return 400, {"ok": False, "error": f"unknown warp preset: {item!r}"}
+            if item not in new_warp_presets:
+                new_warp_presets.append(item)
+    else:
+        cur_wp = cur_cfg.get("warp_presets")
+        new_warp_presets = [p for p in cur_wp if isinstance(p, str) and p in allowed_wp_ids] if isinstance(cur_wp, list) else []
+
+    new_warp_domains, err_wd = _parse_rules("warp_domains", cur_cfg.get("warp_domains"))
+    if new_warp_domains is None:
+        return 400, {"ok": False, "error": err_wd}
+
+    if "default_excludes_enabled" in body:
+        if not isinstance(body["default_excludes_enabled"], bool):
+            return 400, {"ok": False, "error": "default_excludes_enabled must be a boolean"}
+        new_default_excludes = body["default_excludes_enabled"]
+    else:
+        new_default_excludes = bool(cur_cfg.get("default_excludes_enabled", True))
+
+    if "external_lists" in body:
+        new_ext_lists, err_xl = _sni_validate_external_lists(body["external_lists"], cat)
+        if new_ext_lists is None:
+            return 400, {"ok": False, "error": err_xl}
+    else:
+        cur_xl = cur_cfg.get("external_lists")
+        if isinstance(cur_xl, list):
+            validated_cur, _err_cur = _sni_validate_external_lists(cur_xl, cat)
+            new_ext_lists = validated_cur if validated_cur is not None else []
+        else:
+            new_ext_lists = []
+    lists_cache_dir = _sni_lists_cache_dir(cur_cfg)
 
     # 4. acl_mode ("authorized" | "all")
     if "acl_mode" in body:
@@ -6462,6 +7175,32 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
             "data": {"reason": ineligible_reason, "doh_port": doh_port, "spoof_ipv4": spoof_v4},
         }
 
+    # Best-effort non-fatal fetch for any newly enabled external list lacking a cache file
+    for xl in new_ext_lists:
+        if not xl.get("enabled", True):
+            continue
+        lp = lists_cache_dir / f"{xl['id']}.list"
+        if lp.is_file() or lp.is_symlink():
+            continue
+        try:
+            cat.fetch_external_list(xl["id"], xl["url"], cache_dir=lists_cache_dir, timeout=6.0)
+        except Exception as exc:
+            try:
+                _sni_atomic_write_json(
+                    lists_cache_dir / f"{xl['id']}.meta.json",
+                    {
+                        "id": xl["id"],
+                        "url": xl["url"],
+                        "rule_count": 0,
+                        "updated_at": int(time.time()),
+                        "ok": False,
+                        "error": str(exc)[:240],
+                    },
+                    mode=0o644,
+                )
+            except OSError:
+                pass
+
     # Build updated sni-config.json preserving existing runtime/credentials & blocked_devices fields
     preserved_blocked, _ = _sni_parse_blocked_devices(cur_cfg.get("blocked_devices"))
     next_cfg = dict(cur_cfg)
@@ -6474,15 +7213,23 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
         "internal_doh_host": str(cur_cfg.get("internal_doh_host") or "127.0.0.1"),
         "internal_doh_port": int(cur_cfg.get("internal_doh_port") or cfg("sni_internal_doh_port", "10443") or 10443),
         "presets": new_presets,
+        "custom_blocks": new_custom_blocks,
         "custom_domains": new_custom,
         "exclude_domains": new_exclude,
+        "default_excludes_enabled": new_default_excludes,
+        "external_lists": new_ext_lists,
+        "external_lists_cache_dir": str(lists_cache_dir),
+        "isolate_domains": cur_cfg.get("isolate_domains") if isinstance(cur_cfg.get("isolate_domains"), list) else list(cat.DEFAULT_ISOLATE_DOMAINS),
         "domains_file": str(SNI_DOMAINS_FILE),
         "acl_mode": acl_mode_daemon,
         "authorized_clients_path": str(SNI_AUTH_FILE),
         "auth_ttl_hours": new_ttl,
+        "cgnat_v4_prefixlen": cur_cfg.get("cgnat_v4_prefixlen", 24),
         "allow_cidrs": new_cidrs,
         "blocked_devices": preserved_blocked,
         "exit_mode": new_exit,
+        "warp_presets": new_warp_presets,
+        "warp_domains": new_warp_domains,
         "warp_socks5": warp_addr,
         "socks5_addr": new_s5 if new_exit == "socks5" else (new_s5 or warp_addr),
         "socks5_user": new_s5_user,
@@ -6674,6 +7421,167 @@ def _sni_toggle_device_block(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
     return 200, {"ok": True, "data": sni_status_payload()}
 
 
+def _sni_sync_external_lists(body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+    """Fetch all enabled external HTTPS lists (optionally persisting draft external_lists first), recompile & reload."""
+    cat = _sni_catalog_mod()
+    cur_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    lists_cache_dir = _sni_lists_cache_dir(cur_cfg)
+
+    if isinstance(body, dict) and "external_lists" in body:
+        new_ext_lists, err_xl = _sni_validate_external_lists(body["external_lists"], cat)
+        if new_ext_lists is None:
+            return 400, {"ok": False, "error": err_xl}
+        next_cfg = dict(cur_cfg)
+        next_cfg["external_lists"] = new_ext_lists
+        next_cfg["external_lists_cache_dir"] = str(lists_cache_dir)
+        try:
+            _sni_atomic_write_json(SNI_CONFIG_FILE, next_cfg, mode=0o640)
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"failed writing SNI configuration: {exc}"}
+        cur_cfg = next_cfg
+
+    raw_xl = cur_cfg.get("external_lists")
+    ext_lists = _sni_external_lists_view(cur_cfg, cat) if isinstance(raw_xl, list) else []
+
+    sync_results: list[dict[str, Any]] = []
+    for xl in ext_lists:
+        if not xl.get("enabled", True):
+            continue
+        lid = xl["id"]
+        url = xl["url"]
+        try:
+            meta = cat.fetch_external_list(lid, url, cache_dir=lists_cache_dir, timeout=15.0)
+            sync_results.append({
+                "id": lid,
+                "ok": True,
+                "rules_count": int(meta.get("rule_count") or 0),
+                "error": "",
+            })
+        except Exception as exc:
+            err_s = str(exc)[:240]
+            prev_meta = _sni_read_json_nosymlink(lists_cache_dir / f"{lid}.meta.json")
+            try:
+                _sni_atomic_write_json(
+                    lists_cache_dir / f"{lid}.meta.json",
+                    {
+                        "id": lid,
+                        "url": url,
+                        "rule_count": int(prev_meta.get("rule_count") or xl.get("rules_count") or 0),
+                        "updated_at": int(prev_meta.get("updated_at") or 0),
+                        "ok": False,
+                        "error": err_s,
+                    },
+                    mode=0o644,
+                )
+            except OSError:
+                pass
+            sync_results.append({"id": lid, "ok": False, "rules_count": int(prev_meta.get("rule_count") or 0), "error": err_s})
+
+    try:
+        cat.compile_from_config_file(SNI_CONFIG_FILE, SNI_DOMAINS_FILE)
+    except OSError as exc:
+        return 500, {"ok": False, "error": f"failed compiling SNI domain list: {exc}"}
+
+    if cfg("sni_proxy_enabled", "no") == "yes":
+        rc_sni, out_sni = bridge("sni-apply", timeout=90)
+        if rc_sni != 0:
+            err_msg = out_sni.strip() or f"sni-apply exited with code {rc_sni}"
+            try:
+                parsed_out = json.loads(out_sni)
+                if isinstance(parsed_out, dict) and parsed_out.get("error"):
+                    err_msg = str(parsed_out["error"])
+            except Exception:
+                pass
+            invalidate_all_runtime_caches()
+            return 502, {"ok": False, "error": err_msg, "data": {"output": out_sni, "sync_results": sync_results}}
+
+    invalidate_all_runtime_caches()
+    status_data = sni_status_payload()
+    status_data["sync_results"] = sync_results
+    return 200, {"ok": True, "data": status_data}
+
+
+def _sni_prune_devices_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Prune non-blocked inactive devices (0 active conns & 0 SNI bytes or stale >1h) from QueryDB & authorized_clients.json."""
+    raw_mode = str(body.get("mode") or "inactive").strip().lower()
+    if raw_mode != "inactive":
+        return 400, {"ok": False, "error": "mode must be 'inactive'"}
+    raw_uid = body.get("user_id")
+    uid_f = ""
+    if raw_uid is not None:
+        if not isinstance(raw_uid, str):
+            return 400, {"ok": False, "error": "user_id must be a string"}
+        uid_f = raw_uid.strip()
+        if uid_f and not _valid_analytics_user_filter(uid_f):
+            return 400, {"ok": False, "error": wt_fb("web_user_bad_id")}
+
+    sni_en = cfg("sni_proxy_enabled", "no") == "yes"
+    stats_doc, has_rt, stats_sig = _sni_stats_doc_cached()
+    sni_run = bool(sni_en and has_rt and _sni_stats_is_fresh(stats_doc))
+    sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
+    sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    blocked_strs, _blocked_nets = _sni_parse_blocked_devices(sni_cfg.get("blocked_devices"))
+
+    act_dev = sni_win.get("active_by_device") if sni_run and isinstance(sni_win.get("active_by_device"), dict) else {}
+    active_prefixes = {p for p, c in act_dev.items() if int(c or 0) > 0}
+    by_dev = sni_win.get("by_device") if isinstance(sni_win.get("by_device"), dict) else {}
+
+    # Collect stale historical devices from 30d telemetry & SNI stats so pruned devices don't resurrect visually
+    extra_devices: list[dict[str, Any]] = []
+    telem_map = _safe_qdb_telemetry()
+    for t_uid, tu in telem_map.items():
+        if not isinstance(tu, dict):
+            continue
+        for td in (tu.get("devices") if isinstance(tu.get("devices"), list) else []):
+            if not isinstance(td, dict):
+                continue
+            pref = str(td.get("prefix") or "").strip()
+            if pref:
+                extra_devices.append({
+                    "prefix": pref,
+                    "ip": str(td.get("ip") or pref.split("/", 1)[0]),
+                    "user_id": str(t_uid),
+                    "last_seen": float(int(td.get("last_seen_ms") or 0) // 1000),
+                })
+    for pref_k, sd in by_dev.items():
+        if not isinstance(sd, dict):
+            continue
+        pref = str(sd.get("prefix") or pref_k).strip()
+        if pref:
+            extra_devices.append({
+                "prefix": pref,
+                "ip": str(sd.get("ip") or pref.split("/", 1)[0]),
+                "user_id": str(sd.get("user_id") or ""),
+                "last_seen": float(sd.get("last_seen") or 0),
+                "sni_bytes": int(sd.get("bytes_down") or 0) + int(sd.get("bytes_up") or 0),
+            })
+
+    qdb = query_db()
+    try:
+        qdb.set_own_server_ips(_server_own_ips_set())
+    except Exception:
+        pass
+    pruned = int(
+        qdb.prune_inactive_devices(
+            user_id=uid_f,
+            active_prefixes=active_prefixes,
+            traffic_by_prefix=by_dev,
+            blocked_prefixes=blocked_strs,
+            extra_devices=extra_devices,
+            stale_after_s=3600.0,
+        )
+    )
+    invalidate_all_runtime_caches()
+    return 200, {
+        "ok": True,
+        "data": {
+            "pruned": pruned,
+            "sni": sni_status_payload(),
+            "users_data": users_payload(),
+        },
+    }
+
+
 def _users_toggle_sni(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Validate and toggle per-user SNI Proxy access for _admin (optionally synced with _dot), _dot, or u_*."""
     uid = str(body.get("id") or "").strip()
@@ -6827,7 +7735,15 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
     users_live: dict[str, dict[str, Any]] = {}
     for ua in users_access:
         uid = ua["id"]
-        st = _build_user_live_stats(uid, legacy_smap.get(uid), telem_map, sni_win, sni_run, by_client_map)
+        st = _build_user_live_stats(
+            uid,
+            legacy_smap.get(uid),
+            telem_map,
+            sni_win,
+            sni_run,
+            by_client_map,
+            series_uid=("_admin_all" if uid == "_admin" else uid),
+        )
         users_live[uid] = {
             "last_seen_ms": int(st["last_seen_ms"]),
             "last_domain": st["last_domain"],
@@ -6840,6 +7756,7 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
             "sni_enabled": bool(ua["sni_enabled"]),
             "devices_count": int(ua["devices_count"]),
             "windows": st["windows"],
+            "sni_series": st["sni_series"],
         }
 
     by_preset_raw = stats_doc.get("by_preset") if isinstance(stats_doc.get("by_preset"), dict) else {}
@@ -6850,6 +7767,31 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
         p_act, p_wins, p_users = _sni_enrich_preset_windows(pid, sni_win, sni_run, user_name_map, max_users=5)
         p_conns = int(pst.get("conns") or 0)
         if pid in active_presets or p_act > 0 or p_conns > 0 or p_wins["30d"]["conns"] > 0:
+            compact_wins = {
+                wk: {
+                    "conns": p_wins[wk]["conns"],
+                    "bytes_up": p_wins[wk]["bytes_up"],
+                    "bytes_down": p_wins[wk]["bytes_down"],
+                    "bytes_total": p_wins[wk]["bytes_total"],
+                    "users": p_wins[wk]["users"][:4],
+                }
+                for wk in ("1h", "24h", "7d", "30d")
+            }
+            presets_live[pid] = {
+                "active_conns": p_act,
+                "bytes_down": int(pst.get("bytes_down") or 0),
+                "bytes_up": int(pst.get("bytes_up") or 0),
+                "conns": p_conns,
+                "windows": compact_wins,
+                "users": p_users,
+            }
+
+    for cb in cat.normalize_custom_blocks(sni_cfg.get("custom_blocks")):
+        pid = cb["id"]
+        pst = by_preset_raw.get(pid) if isinstance(by_preset_raw.get(pid), dict) else {}
+        p_act, p_wins, p_users = _sni_enrich_preset_windows(pid, sni_win, sni_run, user_name_map, max_users=5)
+        p_conns = int(pst.get("conns") or 0)
+        if cb["enabled"] or p_act > 0 or p_conns > 0 or p_wins["30d"]["conns"] > 0:
             compact_wins = {
                 wk: {
                     "conns": p_wins[wk]["conns"],
@@ -6914,6 +7856,10 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
         }
     if _pbytes() > 8192:
         payload["sni_live"]["devices"] = authorized_devices[:8]
+    if _pbytes() > 8192:
+        for urec in payload["users_live"].values():
+            if isinstance(urec, dict) and urec.get("active_conns", 0) == 0 and urec.get("windows", {}).get("30d", {}).get("sni_conns", 0) == 0:
+                urec.pop("sni_series", None)
     return payload
 
 
@@ -6927,9 +7873,22 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
     raw_presets = sni_cfg.get("presets")
     active_presets = [p for p in raw_presets if isinstance(p, str) and p in cat.PRESETS] if isinstance(raw_presets, list) else list(cat.DEFAULT_PRESETS)
+    custom_blocks = cat.normalize_custom_blocks(sni_cfg.get("custom_blocks"))
     custom_domains = [d for d in (sni_cfg.get("custom_domains") if isinstance(sni_cfg.get("custom_domains"), list) else []) if isinstance(d, str)]
     exclude_domains = [d for d in (sni_cfg.get("exclude_domains") if isinstance(sni_cfg.get("exclude_domains"), list) else []) if isinstance(d, str)]
-    matcher = cat.DomainMatcher(presets=active_presets, custom_domains=custom_domains, exclude_domains=exclude_domains)
+    default_excludes_enabled = bool(sni_cfg.get("default_excludes_enabled", True))
+    ext_lists = sni_cfg.get("external_lists") if isinstance(sni_cfg.get("external_lists"), list) else []
+    lists_cache_dir = _sni_lists_cache_dir(sni_cfg)
+    matcher_cfg = {
+        "presets": active_presets,
+        "custom_blocks": custom_blocks,
+        "custom_domains": custom_domains,
+        "exclude_domains": exclude_domains,
+        "default_excludes_enabled": default_excludes_enabled,
+        "external_lists": ext_lists,
+        "external_lists_cache_dir": str(lists_cache_dir),
+    }
+    matcher = cat.DomainMatcher.from_config(matcher_cfg)
 
     req_dom = body.get("domain")
     if req_dom is not None and str(req_dom).strip():
@@ -6943,7 +7902,7 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if "gemini" in active_presets and matcher.match("gemini.google.com")[0]:
             domain = "gemini.google.com"
         else:
-            compiled = cat.compile_domain_list(presets=active_presets, custom_domains=custom_domains, exclude_domains=exclude_domains)
+            compiled = cat.compile_from_config_dict(matcher_cfg)
             if compiled:
                 _, domain = cat.split_rule(compiled[0])
             else:
@@ -6959,7 +7918,11 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     if SNI_DOMAINS_FILE.is_file() and not SNI_DOMAINS_FILE.is_symlink() and not SNI_DOMAINS_FILE.parent.is_symlink():
         try:
             list_matcher = cat.DomainMatcher.from_domain_list_file(
-                SNI_DOMAINS_FILE, exclude_domains=exclude_domains, presets=active_presets,
+                SNI_DOMAINS_FILE,
+                exclude_domains=exclude_domains,
+                presets=active_presets,
+                custom_blocks=custom_blocks,
+                default_excludes_enabled=default_excludes_enabled,
             )
             in_domains_list = list_matcher.match(domain)[0]
         except Exception:
@@ -6997,6 +7960,20 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     exit_mode = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
     if exit_mode not in ("direct", "warp", "socks5"):
         exit_mode = "direct"
+    allowed_wp_ids = set(cat.PRESETS) | {b["id"] for b in custom_blocks}
+    warp_presets_set = {
+        p for p in (sni_cfg.get("warp_presets") if isinstance(sni_cfg.get("warp_presets"), list) else [])
+        if isinstance(p, str) and p in allowed_wp_ids
+    }
+    warp_domains_list = [
+        d for d in (sni_cfg.get("warp_domains") if isinstance(sni_cfg.get("warp_domains"), list) else [])
+        if isinstance(d, str) and cat.normalize_domain_rule(d)
+    ]
+    exit_used = exit_mode
+    if exit_mode == "direct" and matched:
+        warp_dom_matcher = cat.DomainMatcher(custom_domains=warp_domains_list, default_excludes_enabled=False)
+        if (preset_id and preset_id in warp_presets_set) or (warp_dom_matcher.rule_count > 0 and warp_dom_matcher.match(domain)[0]):
+            exit_used = "warp"
     warp_addr = _warp_configured_addr(sni_cfg)
     warp_detected = _warp_socks5_detected(warp_addr)
     latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
@@ -7013,6 +7990,7 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "spoof_ipv4": spoof_v4,
             "spoof_ipv6": spoof_v6,
             "exit_mode": exit_mode,
+            "exit_used": exit_used,
             "warp_detected": warp_detected,
             "latency_ms": latency_ms,
         },
@@ -7372,9 +8350,111 @@ def _validate_host_bind_ips(ips_to_check: list[str]) -> None:
             raise BadRequest(wt_fb("web_bind_not_host_ip", cand))
 
 
-# ── Замер задержек: результат последнего прогона держим в памяти ─────────
+# ── Замер задержек: результат последнего прогона держим в памяти и кэшируем на диск ──
 _MEASURE_LOCK = threading.Lock()
 _MEASURE: dict[str, Any] = {}
+_MEASURE_AT: int = 0
+_MEASURE_LOADED: bool = False
+_LIVE_UPSTREAMS_ROWS: list[dict[str, Any]] = []
+
+
+def _measure_cache_path() -> Path:
+    env_p = os.getenv("GODNS_MEASURE_CACHE_FILE", "").strip()
+    return Path(env_p) if env_p else MEASURE_CACHE_FILE
+
+
+def _measure_load_cached_locked() -> None:
+    global _MEASURE_AT, _MEASURE_LOADED
+    if _MEASURE_LOADED:
+        return
+    _MEASURE_LOADED = True
+    doc = _sni_read_json_nosymlink(_measure_cache_path())
+    raw_res = doc.get("results") if isinstance(doc.get("results"), dict) else (doc.get("measure") if isinstance(doc.get("measure"), dict) else None)
+    if isinstance(raw_res, dict) and raw_res:
+        _MEASURE.clear()
+        _MEASURE.update(raw_res)
+        try:
+            _MEASURE_AT = int(doc.get("measured_at") or 0)
+        except (TypeError, ValueError):
+            _MEASURE_AT = 0
+
+
+def _measure_save_disk(results: dict[str, Any], measured_at: int) -> None:
+    try:
+        _sni_atomic_write_json(
+            _measure_cache_path(),
+            {"version": 1, "measured_at": int(measured_at), "results": results},
+            mode=0o640,
+        )
+    except OSError:
+        pass
+
+
+def _parse_upstream_report_rows(raw_text: str) -> list[dict[str, Any]]:
+    """Parse `dnsdist_upstream_report` or raw `showServers()` text into structured rows."""
+    clean = strip_ansi(raw_text or "")
+    rows: list[dict[str, Any]] = []
+    raw_idx: dict[str, int] | None = None
+
+    def _parse_lat(tok: str) -> float | None:
+        s = (tok or "").strip()
+        if not s or s in ("-", "N/A", "n/a", "—"):
+            return None
+        try:
+            v = float(s)
+            return round(v, 2) if math.isfinite(v) and v >= 0.0 else None
+        except ValueError:
+            return None
+
+    for raw_line in clean.splitlines():
+        line = raw_line.strip()
+        if not line or set(line) <= set("-─═= "):
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        # Detect raw `showServers()` header
+        if parts[0] == "#" and ("Name" in parts or "Address" in parts):
+            raw_idx = {
+                "name": parts.index("Name") if "Name" in parts else 1,
+                "addr": parts.index("Address") if "Address" in parts else 2,
+                "state": parts.index("State") if "State" in parts else 3,
+                "queries": parts.index("Queries") if "Queries" in parts else 8,
+                "lat": parts.index("Lat") if "Lat" in parts else 11,
+                "tcp": parts.index("TCP") if "TCP" in parts else 12,
+            }
+            continue
+        if parts[0].lower() == "all":
+            continue
+        # Raw `showServers()` data row: starts with integer server index
+        if raw_idx is not None and parts[0].isdigit() and len(parts) > raw_idx["queries"]:
+            st_s = parts[raw_idx["state"]].upper()
+            try:
+                q_n = int(parts[raw_idx["queries"]])
+            except ValueError:
+                continue
+            lat_v = _parse_lat(parts[raw_idx["lat"]]) if len(parts) > raw_idx["lat"] else None
+            if lat_v is None and len(parts) > raw_idx["tcp"]:
+                lat_v = _parse_lat(parts[raw_idx["tcp"]])
+            rows.append({
+                "name": parts[raw_idx["name"]],
+                "address": parts[raw_idx["addr"]],
+                "state": st_s,
+                "queries": q_n,
+                "latency_ms": lat_v,
+            })
+            continue
+        # Formatted narrow `dnsdist_upstream_report()` row: `<name> <addr> <up|down> <queries> [<lat>]`
+        if len(parts) >= 4 and parts[2].lower() in ("up", "down", "UP", "DOWN") and parts[3].isdigit():
+            lat_v = _parse_lat(parts[4]) if len(parts) >= 5 else None
+            rows.append({
+                "name": parts[0],
+                "address": parts[1],
+                "state": parts[2].upper(),
+                "queries": int(parts[3]),
+                "latency_ms": lat_v,
+            })
+    return rows
 
 
 def parse_bench_json(raw: str) -> dict[str, Any]:
@@ -7645,9 +8725,16 @@ def apply_lang(text: str, code: str, data: dict) -> str:
     `{{__lang__}}` — код языка для атрибута html lang.
     """
     text = text.replace("{{__lang__}}", code)
-    return re.sub(r"\{\{([a-z0-9_]+)\}\}",
-                  lambda m: html.escape(data.get(m.group(1), m.group(1)), quote=True),
-                  text)
+
+    def _sub(m: re.Match[str]) -> str:
+        k = m.group(1)
+        val = data.get(k)
+        if val is None and k in _WEB_FALLBACK:
+            fb = _WEB_FALLBACK[k]
+            val = fb[1] if code == "en" else fb[0]
+        return html.escape(val if val is not None else k, quote=True)
+
+    return re.sub(r"\{\{([a-z0-9_]+)\}\}", _sub, text)
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -8064,13 +9151,27 @@ class WebHandler(BaseHTTPRequestHandler):
             return True
         return host_name_only(raw) in allowed_hosts()
 
+    def request_sessions(self) -> list[str]:
+        raw_headers = self.headers.get_all("Cookie") if hasattr(self.headers, "get_all") else None
+        if not raw_headers:
+            one = self.headers.get("Cookie") or ""
+            raw_headers = [one] if one else []
+        out: list[str] = []
+        for raw in raw_headers:
+            for part in raw.split(";"):
+                name, eq, value = part.strip().partition("=")
+                if eq and name == SESSION_COOKIE:
+                    val = value.strip()
+                    if val and val not in out:
+                        out.append(val)
+        return out
+
     def request_session(self) -> str:
-        raw = self.headers.get("Cookie") or ""
-        for part in raw.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == SESSION_COOKIE:
-                return value.strip()
-        return ""
+        vals = self.request_sessions()
+        for v in vals:
+            if session_valid(v):
+                return v
+        return vals[0] if vals else ""
 
     def request_token(self, parsed: urllib.parse.ParseResult) -> str:
         header = (self.headers.get(TOKEN_HEADER) or "").strip()
@@ -8149,7 +9250,13 @@ class WebHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def session_cookie(self, token: str, samesite: str = "Strict") -> str:
+    def session_cookie(
+        self,
+        token: str,
+        samesite: str = "Strict",
+        max_age: int | None = SESSION_TTL,
+        browser_session: bool = False,
+    ) -> str:
         # Secure-флаг на петлевом слушателе опускается: он ходит по
         # http://127.0.0.1 через SSH-туннель, и Safari молча выбросил бы
         # Secure-cookie — оператор входил бы по токену на каждый клик.
@@ -8157,8 +9264,25 @@ class WebHandler(BaseHTTPRequestHandler):
         # SameSite=None без Secure браузеры отвергают по спецификации.
         if samesite == "None":
             secure = "Secure; "
-        return (f"{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_TTL}; "
+        if browser_session or max_age is None:
+            age_part = ""
+        else:
+            age_part = f"Max-Age={int(max_age)}; "
+        return (f"{SESSION_COOKIE}={token}; Path=/; {age_part}"
                 f"HttpOnly; {secure}SameSite={samesite}")
+
+    def stale_path_clear_cookies(self) -> list[tuple[str, str]]:
+        """Expire legacy path-scoped gd_session cookies (e.g. from Quick-Setup handoff)
+        so browsers never keep sending a dead /<secret>/ cookie ahead of the live Path=/ cookie.
+        """
+        secret = cfg("webui_path").strip("/")
+        if not secret or any(ch in secret for ch in ";\r\n "):
+            return []
+        secure = "" if self.is_local_listener() else "Secure; "
+        return [
+            ("Set-Cookie", f"{SESSION_COOKIE}=; Path=/{secret}/; Max-Age=0; HttpOnly; {secure}SameSite=Lax"),
+            ("Set-Cookie", f"{SESSION_COOKIE}=; Path=/{secret}; Max-Age=0; HttpOnly; {secure}SameSite=Lax"),
+        ]
 
     # ── секретный путь ──────────────────────────────────────────────────
     def strip_secret_prefix(self, path: str) -> str | None:
@@ -8294,6 +9418,8 @@ class WebHandler(BaseHTTPRequestHandler):
             if getattr(self, "_grant_session", False):
                 self._grant_session = False
                 self.send_header("Set-Cookie", self.session_cookie(session_create()))
+                for k, v in self.stale_path_clear_cookies():
+                    self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self._write_body(body)
@@ -8334,6 +9460,8 @@ class WebHandler(BaseHTTPRequestHandler):
         if getattr(self, "_grant_session", False):
             self._grant_session = False
             self.send_header("Set-Cookie", self.session_cookie(session_create()))
+            for k, v in self.stale_path_clear_cookies():
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self._write_body(body)
@@ -8414,6 +9542,24 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/users":
             self.send_ok(users_payload())
+            return
+        if path == "/api/users/cockpit":
+            q = urllib.parse.parse_qs(parsed.query)
+            raw_u = (q.get("user") or ["_admin_all"])[0].strip() or "_admin_all"
+            raw_w = (q.get("window") or ["24h"])[0].strip().lower() or "24h"
+            raw_lim = (q.get("limit") or ["80"])[0].strip() or "80"
+            try:
+                lim_i = int(raw_lim)
+            except ValueError:
+                self.send_error_json(400, "invalid limit")
+                return
+            if not (1 <= lim_i <= 500):
+                self.send_error_json(400, "limit must be in 1..500")
+                return
+            try:
+                self.send_ok(users_cockpit_payload(user=raw_u, window=raw_w, limit=lim_i))
+            except ValueError as exc:
+                self.send_error_json(400, str(exc))
             return
         if path == "/api/users/connect":
             q = urllib.parse.parse_qs(parsed.query)
@@ -8556,12 +9702,17 @@ class WebHandler(BaseHTTPRequestHandler):
             })
         elif path == "/api/upstreams":
             with _MEASURE_LOCK:
+                _measure_load_cached_locked()
                 measure = dict(_MEASURE)
+                measured_at = int(_MEASURE_AT)
+                live_rows = [dict(r) for r in _LIVE_UPSTREAMS_ROWS]
             self.send_ok({
                 "catalog": upstream_catalog(),
                 "current": [i for i in cfg("upstream_ids").split(",") if i.strip()],
                 "policy": cfg("policy", "roundrobin"),
                 "measure": measure,
+                "measured_at": measured_at,
+                "live_rows": live_rows,
                 "custom_max": _custom_max(),
             })
         elif path == "/api/ports":
@@ -8592,7 +9743,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 "listen": listen,
                 "drift": drift(),
                 "domain": dom,
-                "units": service_units(),
+                "units": _annotate_service_units(service_units()),
             })
         elif path == "/api/service/config":
             code, text = bridge("show_config", timeout=30)
@@ -8726,19 +9877,26 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": False, "error": err_msg}, status=401)
                 return
             password_attempts_clear(cip)
-            token = session_create()
+            ttl_key, max_age = parse_login_ttl(body.get("ttl"))
+            is_browser_session = max_age is None
+            token = session_create(ttl_sec=max_age, browser_session=is_browser_session)
             self.send_json(
-                {"ok": True},
-                extra_headers=[("Set-Cookie", self.session_cookie(token))],
+                {"ok": True, "ttl": ttl_key, "max_age": max_age},
+                extra_headers=[
+                    ("Set-Cookie", self.session_cookie(token, max_age=max_age, browser_session=is_browser_session)),
+                    *self.stale_path_clear_cookies(),
+                ],
             )
             return
         if path == "/api/auth/logout":
-            cur = self.request_session()
-            if cur:
-                session_revoke(cur)
+            for tok in self.request_sessions():
+                session_revoke(tok)
             secure = "" if self.is_local_listener() else "Secure; "
             clear_cookie = f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; {secure}SameSite=Strict"
-            self.send_json({"ok": True}, extra_headers=[("Set-Cookie", clear_cookie)])
+            self.send_json(
+                {"ok": True},
+                extra_headers=[("Set-Cookie", clear_cookie), *self.stale_path_clear_cookies()],
+            )
             return
         if path == "/api/auth/request":
             ok, message = tfa_request(self.client_ip())
@@ -8763,7 +9921,10 @@ class WebHandler(BaseHTTPRequestHandler):
             # каждый API-запрос из мини-аппа несёт подпись initData заголовком.
             self.send_json(
                 {"ok": True, "ticket": ticket_create()},
-                extra_headers=[("Set-Cookie", self.session_cookie(token, samesite="None"))],
+                extra_headers=[
+                    ("Set-Cookie", self.session_cookie(token, samesite="None")),
+                    *self.stale_path_clear_cookies(),
+                ],
             )
             return
         if path == "/api/auth/verify":
@@ -8772,10 +9933,15 @@ class WebHandler(BaseHTTPRequestHandler):
             if not ok:
                 self.send_json({"ok": False, "error": message}, status=401)
                 return
-            token = session_create()
+            ttl_key, max_age = parse_login_ttl(body.get("ttl"))
+            is_browser_session = max_age is None
+            token = session_create(ttl_sec=max_age, browser_session=is_browser_session)
             self.send_json(
-                {"ok": True},
-                extra_headers=[("Set-Cookie", self.session_cookie(token))],
+                {"ok": True, "ttl": ttl_key, "max_age": max_age},
+                extra_headers=[
+                    ("Set-Cookie", self.session_cookie(token, max_age=max_age, browser_session=is_browser_session)),
+                    *self.stale_path_clear_cookies(),
+                ],
             )
             return
 
@@ -8956,15 +10122,20 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/upstreams/measure":
 
             def worker() -> tuple[str, str]:
+                global _MEASURE_AT, _MEASURE_LOADED
                 code, out = bridge_data("bench", timeout=420)
                 if code != 0 or not out.strip():
                     return "failed", wt("web_bench_failed")
                 parsed_res = parse_bench_json(out)
                 if not parsed_res:
                     return "failed", wt("web_bench_empty")
+                ts_now = int(time.time())
                 with _MEASURE_LOCK:
                     _MEASURE.clear()
                     _MEASURE.update(parsed_res)
+                    _MEASURE_AT = ts_now
+                    _MEASURE_LOADED = True
+                _measure_save_disk(parsed_res, ts_now)
                 okc = sum(1 for r in parsed_res.values() if r.get("warm") is not None)
                 return "done", wt("web_bench_summary", len(parsed_res), okc)
 
@@ -8975,7 +10146,15 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_ok({"job": jid})
         elif path == "/api/upstreams/report":
             code, text = bridge("upstream_report", timeout=60)
-            self._action_result(code, text)
+            if code == 0:
+                clean_out = strip_ansi(text)
+                rows = _parse_upstream_report_rows(clean_out)
+                if rows:
+                    with _MEASURE_LOCK:
+                        _LIVE_UPSTREAMS_ROWS[:] = [dict(r) for r in rows]
+                self.send_ok({"output": clean_out, "rows": rows, "rc": 0})
+            else:
+                self._action_result(code, text)
         elif path == "/api/upstreams/custom/probe":
             # Живая проба кандидата ДО записи — тот же шаг, что в SSH.
             # ok:false (rc 3) — результат, а не HTTP-ошибка; needs_ack (rc 4) —
@@ -9176,7 +10355,10 @@ class WebHandler(BaseHTTPRequestHandler):
             new_session = session_create()
             self.send_json(
                 {"ok": True, "data": {"login": saved["login"], "updated": saved["updated"]}},
-                extra_headers=[("Set-Cookie", self.session_cookie(new_session))],
+                extra_headers=[
+                    ("Set-Cookie", self.session_cookie(new_session)),
+                    *self.stale_path_clear_cookies(),
+                ],
             )
         elif path == "/api/panel/access":
             pub_val = parse_flag(body["public_enabled"]) if "public_enabled" in body else public_panel_enabled()
@@ -9667,9 +10849,15 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/sni/config":
             st_sni, res_sni = _sni_apply_config_update(body)
             self.send_json(res_sni, status=st_sni)
+        elif path == "/api/sni/lists/sync":
+            st_xl, res_xl = _sni_sync_external_lists(body)
+            self.send_json(res_xl, status=st_xl)
         elif path == "/api/sni/devices/toggle":
             st_sd, res_sd = _sni_toggle_device_block(body)
             self.send_json(res_sd, status=st_sd)
+        elif path == "/api/sni/devices/prune":
+            st_pr, res_pr = _sni_prune_devices_payload(body)
+            self.send_json(res_pr, status=st_pr)
         elif path == "/api/sni/test":
             st_t, res_t = _sni_test_payload(body)
             self.send_json(res_t, status=st_t)
@@ -10440,6 +11628,23 @@ class WebHandler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/setup-"):
                 self._safe(_setup_api().dispatch, _SELF_MOD, self, parsed)
                 return
+            # Public panel canonical trailing slash: opening /<secret> without "/"
+            # breaks relative assets/API resolution. Redirect to /<secret>/ (keeping
+            # query params intact for ?s= / ?h= tickets) after Host allowlist check.
+            if self.command in {"GET", "HEAD"} and not self.is_local_listener():
+                secret = cfg("webui_path").strip("/")
+                if secret and parsed.path == "/" + secret:
+                    if not self.host_allowed():
+                        self.send_error_json(403, "host not allowed")
+                        return
+                    safe_q = (parsed.query or "").replace("\r", "").replace("\n", "")
+                    loc = f"/{secret}/" + (f"?{safe_q}" if safe_q else "")
+                    self.send_response(302)
+                    self.send_header("Location", loc)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             path = self.strip_secret_prefix(parsed.path)
             if path is None:
                 # молчаливый 404: публичный слушатель не выдаёт, что тут панель

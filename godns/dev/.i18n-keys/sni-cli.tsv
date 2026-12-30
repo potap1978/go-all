@@ -36,15 +36,21 @@ sni_c_disabled_ok	SNI Proxy выключен, dnsdist работает напр�
 sni_c_enable_fail	Не удалось запустить SNI Proxy (выполнен откат на прямой dnsdist).	Failed to start SNI Proxy (rolled back to direct dnsdist).
 sni_c_disable_fail	Не удалось выключить SNI Proxy.	Failed to disable SNI Proxy.
 sni_c_presets_title	Наборы сервисов SNI Proxy	SNI Proxy service presets
-sni_c_presets_hint	Номера для переключения через пробел/запятую, Enter — сохранить, 0 — отмена:	Numbers to toggle (space/comma), Enter to save, 0 to cancel:
+sni_c_presets_hint	Номера для переключения, v<N> — домены набора, Enter — сохранить, 0 — отмена:	Numbers to toggle, v<N> to inspect domains, Enter to save, 0 to cancel:
 sni_c_presets_saved	Наборы SNI Proxy сохранены (%s).	SNI Proxy presets saved (%s).
 sni_c_presets_reloaded	SNI Proxy обновлён и перезагружен.	SNI Proxy updated and reloaded.
 sni_c_presets_none	ни одного	none
+sni_c_preset_doms_title	Домены набора: %s (%s)	Preset domains: %s (%s)
+sni_c_preset_doms_empty	Список доменов недоступен (sni_catalog.py не найден).	Domain list unavailable (sni_catalog.py not found).
+sni_c_preset_doms_back	Нажмите Enter для возврата...	Press Enter to go back...
 sni_preset_gemini	Google Gemini и AI Studio	Google Gemini & AI Studio
 sni_preset_openai	ChatGPT и OpenAI	ChatGPT & OpenAI
 sni_preset_claude	Claude и Anthropic	Claude & Anthropic
 sni_preset_dev_ai	Cursor, Copilot, Perplexity и AI IDE	Cursor, Copilot, Perplexity & AI IDEs
+sni_preset_dev_vendors	Dev, облака и вендоры (Docker, JetBrains)	Dev, Cloud & Vendors (Docker, JetBrains)
 sni_preset_media_work	Spotify, Notion, Figma, Canva и DeepL	Spotify, Notion, Figma, Canva & DeepL
+sni_preset_games	Игры и лаунчеры (Roblox, Riot, EA)	Games & Launchers (Roblox, Riot, EA)
+sni_preset_streaming	Стриминг и соцсети (Netflix, SoundCloud)	Streaming & Social (Netflix, SoundCloud)
 
 # CLI SNI status & traffic
 sni_c_status_title	SNI Proxy — состояние и трафик	SNI Proxy — status & traffic

@@ -2047,15 +2047,26 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
 
     totals: dict[str, dict[str, int]] = {w: _empty_win_stat() for w in SUMMARY_WINDOWS}
     by_user: dict[str, dict[str, dict[str, int]]] = {}
+    user_series: dict[str, dict[str, list[int]]] = {}
     by_preset_tot: dict[str, dict[str, dict[str, int]]] = {}
     by_preset_usr: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
     user_names: dict[str, str] = {}
+
+    _SERIES_LEN: dict[str, int] = {"1h": 30, "24h": 24, "7d": 28, "30d": 30}
+
+    def _ensure_user_series(uid: str) -> dict[str, list[int]]:
+        ser = user_series.get(uid)
+        if ser is None:
+            ser = {w: [0] * n for w, n in _SERIES_LEN.items()}
+            user_series[uid] = ser
+        return ser
 
     def _ensure_user(uid: str) -> dict[str, dict[str, int]]:
         rec = by_user.get(uid)
         if rec is None:
             rec = {w: _empty_win_stat() for w in SUMMARY_WINDOWS}
             by_user[uid] = rec
+            _ensure_user_series(uid)
         return rec
 
     def _ensure_preset(pid: str) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, dict[str, int]]]]:
@@ -2149,6 +2160,7 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
                     continue
                 if slot_i < cut_1m or not isinstance(smap, dict):
                     continue
+                idx_1h = min(29, max(0, (slot_i - cut_1m) // 120))
                 for dk, vals in smap.items():
                     if not isinstance(dk, str) or "\t" not in dk or not isinstance(vals, (list, tuple)) or len(vals) < 3:
                         continue
@@ -2156,10 +2168,13 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
                     if c <= 0 and u <= 0 and d <= 0:
                         continue
                     uid, pid = dk.split("\t", 1)
+                    bt = u + d
                     _record_dim_entry("1h", uid, pid, c, u, d)
+                    user_series[uid]["1h"][idx_1h] += bt
                     if not has_dim_1h:
                         for w_ext in ("24h", "7d", "30d"):
                             _record_dim_entry(w_ext, uid, pid, c, u, d)
+                            user_series[uid][w_ext][-1] += bt
 
         if has_dim_1h:
             for slot_k, smap in raw_dim_1h.items():
@@ -2169,13 +2184,12 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
                     continue
                 if slot_i < cut_30d or not isinstance(smap, dict):
                     continue
-                target_ws: list[str] = ["30d"]
-                if slot_i >= cut_7d:
-                    target_ws.append("7d")
-                if slot_i >= cut_24h:
-                    target_ws.append("24h")
-                if not has_dim_1m and slot_i >= cur_h:
-                    target_ws.append("1h")
+                idx_30d = min(29, max(0, (slot_i - cut_30d) // 86400))
+                in_7d = slot_i >= cut_7d
+                idx_7d = min(27, max(0, (slot_i - cut_7d) // 21600)) if in_7d else -1
+                in_24h = slot_i >= cut_24h
+                idx_24h = min(23, max(0, (slot_i - cut_24h) // 3600)) if in_24h else -1
+                in_1h = (not has_dim_1m) and (slot_i >= cur_h)
                 for dk, vals in smap.items():
                     if not isinstance(dk, str) or "\t" not in dk or not isinstance(vals, (list, tuple)) or len(vals) < 3:
                         continue
@@ -2183,8 +2197,18 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
                     if c <= 0 and u <= 0 and d <= 0:
                         continue
                     uid, pid = dk.split("\t", 1)
-                    for w in target_ws:
-                        _record_dim_entry(w, uid, pid, c, u, d)
+                    bt = u + d
+                    _record_dim_entry("30d", uid, pid, c, u, d)
+                    user_series[uid]["30d"][idx_30d] += bt
+                    if in_7d:
+                        _record_dim_entry("7d", uid, pid, c, u, d)
+                        user_series[uid]["7d"][idx_7d] += bt
+                    if in_24h:
+                        _record_dim_entry("24h", uid, pid, c, u, d)
+                        user_series[uid]["24h"][idx_24h] += bt
+                    if in_1h:
+                        _record_dim_entry("1h", uid, pid, c, u, d)
+                        user_series[uid]["1h"][29] += bt
     else:
         # Upgrade fallback for v1.3.4 persisted stats_doc without dim_1m/dim_1h
         doc_upd = int(doc.get("updated_at") or 0)
@@ -2204,10 +2228,16 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
             if ls <= 0:
                 continue
             age = max(0.0, ts - ls)
+            bt = up + dn
+            ser = _ensure_user_series(uid)
             for w in SUMMARY_WINDOWS:
                 if age <= SUMMARY_WINDOW_SECS[w]:
                     _add_win_stat(_ensure_user(uid)[w], cn, up, dn)
                     active_clients_by_win[w].append((uid, cn, up, dn))
+                    n_bkts = _SERIES_LEN[w]
+                    step_s = SUMMARY_WINDOW_SECS[w] / n_bkts
+                    b_idx = min(n_bkts - 1, max(0, n_bkts - 1 - int(age // step_s)))
+                    ser[w][b_idx] += bt
 
         # 2) Compute per-preset last_seen and aggregate from by_preset / top_hosts
         preset_ls: dict[str, int] = {}
@@ -2341,9 +2371,26 @@ def summarize_windows(stats_doc: Mapping[str, Any], now: float | None = None) ->
                     out_m[k] = iv
         return out_m
 
+    # Synthesize combined `_admin_all` (`_admin` + `_dot`) sparkline series across all windows
+    adm_ser = user_series.get("_admin")
+    dot_ser = user_series.get("_dot")
+    admin_all_ser: dict[str, list[int]] = {}
+    for w, n_bkts in _SERIES_LEN.items():
+        if adm_ser is not None and dot_ser is not None:
+            a_arr, d_arr = adm_ser[w], dot_ser[w]
+            admin_all_ser[w] = [a_arr[i] + d_arr[i] for i in range(n_bkts)]
+        elif adm_ser is not None:
+            admin_all_ser[w] = list(adm_ser[w])
+        elif dot_ser is not None:
+            admin_all_ser[w] = list(dot_ser[w])
+        else:
+            admin_all_ser[w] = [0] * n_bkts
+    user_series["_admin_all"] = admin_all_ser
+
     return {
         "totals": totals,
         "by_user": by_user,
+        "user_series": user_series,
         "by_preset": by_preset_out,
         "by_device": by_device,
         "active_by_user": _norm_active_map(doc.get("active_by_user")),
@@ -2427,6 +2474,7 @@ async def splice_bidirectional(
     idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
     half_close_timeout: float = DEFAULT_HALF_CLOSE_TIMEOUT,
     on_bytes: Callable[[int, int], None] | None = None,
+    on_activity: Callable[[], None] | None = None,
 ) -> tuple[int, int]:
     """Splice two TCP streams with idle/half-close timeouts, backpressure & coalesced accounting."""
     totals = [0, 0]  # [up, down]
@@ -2457,6 +2505,8 @@ async def splice_bidirectional(
                 chunk = await asyncio.wait_for(src.read(SPLICE_BUF_BYTES), timeout=to)
                 if not chunk:
                     break
+                if on_activity is not None:
+                    on_activity()
                 dst.write(chunk)
                 transport = dst.transport
                 if transport is None or transport.get_write_buffer_size() >= SPLICE_BUF_BYTES:
@@ -2506,6 +2556,29 @@ async def splice_bidirectional(
 
 
 # ── Main SNI Multiplexer Server ─────────────────────────────────────────
+_SECOND_LEVEL_CCTLD = frozenset({"co", "com", "org", "net", "gov", "edu", "ac"})
+
+
+def _parent_zone(host: str) -> str:
+    """Return registrable parent zone for HTTP/2 wildcard-coalescing isolation (e.g. `openai.com`)."""
+    clean = (host or "").strip().lower().rstrip(".")
+    if not clean or "." not in clean:
+        return ""
+    labels = clean.split(".")
+    if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_CCTLD:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+@dataclasses.dataclass(eq=False)
+class _ActiveRelay:
+    writer: asyncio.StreamWriter
+    upstream_writer: asyncio.StreamWriter
+    sni: str
+    zone: str
+    last_io_mono: float
+
+
 def _default_config() -> dict[str, Any]:
     return {
         "listen_ips": ["0.0.0.0"],
@@ -2520,8 +2593,13 @@ def _default_config() -> dict[str, Any]:
         "dns_port": 53,
         "dns_bypass_src_ip": os.getenv("GODNS_SNI_DNS_SRC_IP", "127.83.78.74"),
         "presets": list(sni_catalog.DEFAULT_PRESETS),
+        "custom_blocks": [],
         "custom_domains": [],
         "exclude_domains": [],
+        "default_excludes_enabled": True,
+        "external_lists": [],
+        "external_lists_cache_dir": sni_catalog.DEFAULT_EXTERNAL_LISTS_CACHE_DIR,
+        "isolate_domains": list(sni_catalog.DEFAULT_ISOLATE_DOMAINS),
         "domains_file": "/etc/godns/sni-domains.list",
         "acl_mode": "authorized",
         "authorized_clients_path": "/run/godns-sni/authorized_clients.json",
@@ -2531,6 +2609,8 @@ def _default_config() -> dict[str, Any]:
         "blocked_devices": [],
         "allow_loopback": True,
         "exit_mode": "direct",
+        "warp_presets": [],
+        "warp_domains": [],
         "warp_socks5": "127.0.0.1:40000",
         "socks5_addr": "",
         "socks5_user": "",
@@ -2628,7 +2708,12 @@ class SNIProxyServer:
         self.config: dict[str, Any] = _default_config()
         self._explicit_domain_keys: bool = False
         if config:
-            self._explicit_domain_keys = ("presets" in config) or ("custom_domains" in config)
+            self._explicit_domain_keys = (
+                ("presets" in config)
+                or ("custom_blocks" in config)
+                or ("custom_domains" in config)
+                or ("external_lists" in config)
+            )
             self.config.update(dict(config))
         elif self.config_path and self.config_path.is_file():
             self._load_config_file()
@@ -2641,8 +2726,12 @@ class SNIProxyServer:
         self._flush_task: asyncio.Task[Any] | None = None
         self._stop_event: asyncio.Event | None = None
         self._per_client_active: dict[str, int] = {}
+        self._active_relays: dict[str, set[_ActiveRelay]] = {}
 
         self.matcher: sni_catalog.DomainMatcher = sni_catalog.DomainMatcher()
+        self._warp_presets: set[str] = set()
+        self._warp_matcher: sni_catalog.DomainMatcher = sni_catalog.DomainMatcher(default_excludes_enabled=False)
+        self._isolate_matcher: sni_catalog.DomainMatcher = sni_catalog.DomainMatcher(default_excludes_enabled=False)
         self.acl: ClientACL = ClientACL()
         self.rate_limiter: ConnRateLimiter = ConnRateLimiter()
         self.resolver: UpstreamDNSResolver = UpstreamDNSResolver()
@@ -2660,7 +2749,12 @@ class SNIProxyServer:
             return
         loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
-            self._explicit_domain_keys = ("presets" in loaded) or ("custom_domains" in loaded)
+            self._explicit_domain_keys = (
+                ("presets" in loaded)
+                or ("custom_blocks" in loaded)
+                or ("custom_domains" in loaded)
+                or ("external_lists" in loaded)
+            )
             merged = _default_config()
             merged.update(loaded)
             self.config = merged
@@ -2685,19 +2779,52 @@ class SNIProxyServer:
         self_ips = set(own_ips) | _discover_local_ips()
         self._self_ips_list = sorted(self_ips)
 
-        # Build DomainMatcher; fall back to domains_file only when neither presets nor custom_domains was explicitly supplied
+        # Build DomainMatcher; fall back to domains_file only when no explicit domain sources were supplied
         presets = _as_str_list(c.get("presets"))
         custom = _as_str_list(c.get("custom_domains"))
         exclude = _as_str_list(c.get("exclude_domains"))
+        def_excl = bool(c.get("default_excludes_enabled", True))
+        raw_ext_lists = c.get("external_lists")
+        ext_lists = list(raw_ext_lists) if isinstance(raw_ext_lists, (list, tuple)) else []
+        raw_custom_blocks = c.get("custom_blocks")
+        custom_blocks = list(raw_custom_blocks) if isinstance(raw_custom_blocks, (list, tuple)) else []
+        ext_cache_dir = str(c.get("external_lists_cache_dir") or sni_catalog.DEFAULT_EXTERNAL_LISTS_CACHE_DIR)
         domains_file = str(c.get("domains_file") or "")
-        if not self._explicit_domain_keys and not presets and not custom and domains_file and Path(domains_file).is_file():
+        if not self._explicit_domain_keys and not presets and not custom_blocks and not custom and not ext_lists and domains_file and Path(domains_file).is_file():
             self.matcher = sni_catalog.DomainMatcher.from_domain_list_file(
-                domains_file, exclude_domains=exclude, presets=presets,
+                domains_file,
+                exclude_domains=exclude,
+                presets=presets,
+                custom_blocks=custom_blocks,
+                default_excludes_enabled=def_excl,
             )
         else:
             self.matcher = sni_catalog.DomainMatcher(
-                presets=presets, custom_domains=custom, exclude_domains=exclude,
+                presets=presets,
+                custom_domains=custom,
+                exclude_domains=exclude,
+                custom_blocks=custom_blocks,
+                default_excludes_enabled=def_excl,
+                external_lists=ext_lists,
+                external_lists_cache_dir=ext_cache_dir,
             )
+
+        self._warp_presets = set(_as_str_list(c.get("warp_presets")))
+        warp_domains = _as_str_list(c.get("warp_domains"))
+        self._warp_matcher = sni_catalog.DomainMatcher(
+            custom_domains=warp_domains,
+            default_excludes_enabled=False,
+        )
+        raw_iso = c.get("isolate_domains")
+        iso_domains = (
+            _as_str_list(raw_iso)
+            if isinstance(raw_iso, (list, tuple))
+            else list(sni_catalog.DEFAULT_ISOLATE_DOMAINS)
+        )
+        self._isolate_matcher = sni_catalog.DomainMatcher(
+            custom_domains=iso_domains,
+            default_excludes_enabled=False,
+        )
 
         self.acl.reload_config(
             mode=str(c.get("acl_mode") or "authorized"),
@@ -2745,6 +2872,43 @@ class SNIProxyServer:
         if clean in self._own_ips:
             return True
         return False
+
+    def effective_exit_mode(self, sni: str, preset_id: str) -> str:
+        """Return effective exit mode (`direct` / `warp` / `socks5`) honoring hybrid WARP rules."""
+        exit_mode = str(self.config.get("exit_mode") or "direct").strip().lower()
+        if exit_mode == "direct":
+            if preset_id and preset_id in self._warp_presets:
+                return "warp"
+            if self._warp_matcher.rule_count > 0 and self._warp_matcher.match(sni)[0]:
+                return "warp"
+        return exit_mode
+
+    def _is_isolated(self, sni: str) -> bool:
+        return self._isolate_matcher.rule_count > 0 and self._isolate_matcher.match(sni)[0]
+
+    def _evict_isolated_siblings(self, client_bucket: str, sni: str) -> int:
+        """Close idle same-zone HTTP/2 sibling relays for `client_bucket` to prevent Cloudflare 1016/421."""
+        if not client_bucket or not self._is_isolated(sni):
+            return 0
+        zone = _parent_zone(sni)
+        if not zone:
+            return 0
+        relays = self._active_relays.get(client_bucket)
+        if not relays:
+            return 0
+        clean_sni = sni.strip().lower().rstrip(".")
+        now_mono = time.monotonic()
+        evicted = 0
+        for other in list(relays):
+            if other.zone == zone and other.sni != clean_sni and (now_mono - other.last_io_mono) >= 0.15:
+                evicted += 1
+                for w in (other.writer, other.upstream_writer):
+                    try:
+                        if not w.is_closing():
+                            w.close()
+                    except Exception:
+                        pass
+        return evicted
 
     def flush_stats(self, persist: bool = False, force_live: bool = False) -> bool:
         stats_p = str(self.config.get("stats_path") or "").strip()
@@ -2851,6 +3015,7 @@ class SNIProxyServer:
                 dev_prefix = client_prefix(src_ip_raw)
             except ValueError:
                 dev_prefix = ""
+            self._evict_isolated_siblings(dev_prefix or client_key, info.sni)
             await self._relay_target(
                 reader, writer, raw_hello, info.sni, preset_id, user_id, user_name,
                 dst_ip=dst_ip_raw,
@@ -2915,9 +3080,10 @@ class SNIProxyServer:
     async def _dial_target(
         self,
         sni: str,
+        preset_id: str = "",
         extra_self_ip: str = "",
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
-        exit_mode = str(self.config.get("exit_mode") or "direct").strip().lower()
+        exit_mode = self.effective_exit_mode(sni, preset_id)
         # Production strictly locks target port to 443; custom ports only allowed in Python unit tests
         target_port = (
             _bounded_int(self.config.get("target_port"), 443, 1, 65535)
@@ -2997,13 +3163,26 @@ class SNIProxyServer:
         src_ip: str = "",
         device_prefix: str = "",
     ) -> None:
-        dialed = await self._dial_target(sni, extra_self_ip=dst_ip)
+        dialed = await self._dial_target(sni, preset_id=preset_id, extra_self_ip=dst_ip)
         if dialed is None:
             return
         u_reader, u_writer = dialed
         _tune_tcp_socket(u_writer)
 
         dial_to = _finite_float(self.config.get("dial_timeout_s"), DEFAULT_DIAL_TIMEOUT, 0.2, 60.0)
+        relay_bucket = device_prefix or src_ip
+        clean_sni = sni.strip().lower().rstrip(".")
+        relay_rec: _ActiveRelay | None = None
+        if relay_bucket:
+            relay_rec = _ActiveRelay(
+                writer=client_writer,
+                upstream_writer=u_writer,
+                sni=clean_sni,
+                zone=_parent_zone(clean_sni),
+                last_io_mono=time.monotonic(),
+            )
+            self._active_relays.setdefault(relay_bucket, set()).add(relay_rec)
+
         self.stats.inc_active(user_id, preset_id, device_prefix)
         try:
             self.stats.record_target_start(
@@ -3013,6 +3192,8 @@ class SNIProxyServer:
             try:
                 u_writer.write(raw_hello)
                 await asyncio.wait_for(u_writer.drain(), timeout=dial_to)
+                if relay_rec is not None:
+                    relay_rec.last_io_mono = time.monotonic()
                 self.stats.record_target_bytes(
                     sni, preset_id, user_id, up=len(raw_hello), down=0,
                     device_prefix=device_prefix, client_ip=src_ip,
@@ -3027,13 +3208,24 @@ class SNIProxyServer:
                     device_prefix=device_prefix, client_ip=src_ip,
                 )
 
+            def _on_activity() -> None:
+                if relay_rec is not None:
+                    relay_rec.last_io_mono = time.monotonic()
+
             await splice_bidirectional(
                 client_reader, client_writer, u_reader, u_writer,
                 idle_timeout=_finite_float(self.config.get("idle_timeout_s"), DEFAULT_IDLE_TIMEOUT, 1.0, 86400.0),
                 half_close_timeout=_finite_float(self.config.get("half_close_timeout_s"), DEFAULT_HALF_CLOSE_TIMEOUT, 1.0, 3600.0),
                 on_bytes=_on_bytes,
+                on_activity=_on_activity if relay_rec is not None else None,
             )
         finally:
+            if relay_rec is not None and relay_bucket:
+                rset = self._active_relays.get(relay_bucket)
+                if rset is not None:
+                    rset.discard(relay_rec)
+                    if not rset:
+                        self._active_relays.pop(relay_bucket, None)
             self.stats.dec_active(user_id, preset_id, device_prefix)
 
     def _on_conn_task_done(self, task: asyncio.Task[Any]) -> None:

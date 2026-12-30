@@ -12,7 +12,7 @@
 #   • Every menu action goes through run_action.
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GODNS_VERSION="1.3.6"
+GODNS_VERSION="1.3.9"
 GODNS_SCHEMA="2"
 GODNS_DIR="${GODNS_DIR:-/opt/godns}"
 GODNS_ETC="${GODNS_ETC:-/etc/godns}"

@@ -1195,7 +1195,7 @@ bot_act_sni_toggle() {
 bot_act_sni_preset_toggle() {
     local pid="${1:-}" cur_csv="" next_csv=""
     case "$pid" in
-        gemini|openai|claude|dev_ai|media_work) ;;
+        gemini|openai|claude|dev_ai|dev_vendors|media_work|games|streaming) ;;
         *)
             log_error "unknown SNI preset: ${pid}"
             return 1
@@ -1208,7 +1208,7 @@ bot_act_sni_preset_toggle() {
     cur_csv=$(sni_presets_get 2>/dev/null) || cur_csv="gemini,openai,claude,dev_ai"
     next_csv=$(python3 - "$cur_csv" "$pid" <<'SPTPY'
 import sys
-order = ("gemini", "openai", "claude", "dev_ai", "media_work")
+order = ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming")
 cur = {x.strip() for x in sys.argv[1].split(",") if x.strip() in order}
 pid = sys.argv[2].strip()
 if pid in cur:
@@ -1224,6 +1224,48 @@ SPTPY
     fi
     printf 'presets\t%s\n' "$next_csv"
     return 0
+}
+
+bot_act_sni_preset_domains() {
+    local pid="${1:-}" cat_py="" cand=""
+    case "$pid" in
+        gemini|openai|claude|dev_ai|dev_vendors|media_work|games|streaming) ;;
+        *)
+            log_error "unknown SNI preset: ${pid}"
+            return 1
+            ;;
+    esac
+    for cand in \
+        "${GODNS_SNI_APP_DIR:-/opt/godns/sni}/sni_catalog.py" \
+        "${GODNS_WEBUI_DIR:-/opt/godns/web}/sni_catalog.py" \
+        "${GODNS_SNI_SRC_DIR:-}/sni_catalog.py" \
+        "${GODNS_BOT_LIB:-/opt/godns-installer/lib}/../godns-web/sni_catalog.py"
+    do
+        if [ -n "$cand" ] && [ -r "$cand" ] && [ ! -L "$cand" ]; then
+            cat_py="$cand"
+            break
+        fi
+    done
+    if [ -z "$cat_py" ]; then
+        log_error "sni_catalog.py not found"
+        return 1
+    fi
+    python3 - "$cat_py" "$pid" <<'SPDPY'
+import importlib.util
+import sys
+
+cat_path, pid = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("_godns_bot_sni_cat", cat_path)
+if spec is None or spec.loader is None:
+    sys.exit(1)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+preset = getattr(mod, "PRESETS", {}).get(pid)
+if not isinstance(preset, dict):
+    sys.exit(1)
+for dom in preset.get("domains") or ():
+    sys.stdout.write(f"{dom}\n")
+SPDPY
 }
 
 bot_act_sni_exit_set() {
@@ -2042,6 +2084,7 @@ bot_actions_main() {
         sni_status)             bot_act_sni_status "$@" || rc=$? ;;
         sni_toggle)             bot_act_sni_toggle "$@" || rc=$? ;;
         sni_preset_toggle)      bot_act_sni_preset_toggle "$@" || rc=$? ;;
+        sni_preset_domains)     bot_act_sni_preset_domains "$@" || rc=$? ;;
         sni_exit_set)           bot_act_sni_exit_set "$@" || rc=$? ;;
         warp_setup)             bot_act_warp_setup "$@" || rc=$? ;;
         warp_apply_key)         bot_act_warp_apply_key "$@" || rc=$? ;;

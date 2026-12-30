@@ -2858,7 +2858,8 @@ JSON
     ! grep -qF "2001:db8:ef01::5/128" "$W135/on.conf" || exit 26
     grep -qF "godns_sni_bypass:addMask('192.0.2.9/32')" "$W135/on.conf" || exit 27
     ! grep -qF "192.0.2.1" "$W135/on.conf" || exit 28
-    ! grep -qF "::ffff:" "$W135/on.conf" || exit 29
+    ! grep -qF "godns_sni_bypass:addMask('::ffff:" "$W135/on.conf" || exit 29
+    ! grep -qF "::ffff:192.0.2." "$W135/on.conf" || exit 29
     ! grep -qF "0.0.0.0/0" "$W135/on.conf" || grep -q "setACL" "$W135/on.conf" || exit 20
     ! grep -q "godns_sni_bypass:addMask('0.0.0.0/0')" "$W135/on.conf" || exit 21
     ! grep -q "godns_sni_bypass:addMask('::/0')" "$W135/on.conf" || exit 22
@@ -3060,6 +3061,173 @@ if [ "$_b2_res" = "OK" ]; then
     ok "v1.3.6 Wave 9 [B2]: _dnsdist_ensure_qlog_perms (0750/0660 + symlink guard) & drop-in RuntimeDirectory/ReadWritePaths passed"
 else
     bad "v1.3.6 Wave 9 [B2]: qlog perms / drop-in directives failed: $_b2_res"
+fi
+
+# 26.6 v1.3.7 Wave 2B: SNI client-family-aware AAAA NODATA for IPv4 clients & # isolate: short-TTL A rule
+_w2b_res=$(
+    W2B="$WORK/v137_w2b"
+    mkdir -p "$W2B/certs"
+    cp "$WORK/certs_wc/fullchain.pem" "$W2B/certs/fullchain.pem" 2>/dev/null || : > "$W2B/certs/fullchain.pem"
+    cp "$WORK/certs_wc/privkey.pem" "$W2B/certs/privkey.pem" 2>/dev/null || : > "$W2B/certs/privkey.pem"
+    cat > "$W2B/sni-domains.list" <<'EOF'
+# compiled test list
+openai.com
+# isolate: full:developers.openai.com
+# isolate: status.openai.com
+EOF
+    cat > "$W2B/config.json" <<EOF
+{
+  "domain": "sni137.example.invalid",
+  "cert_path": "${W2B}/certs/fullchain.pem",
+  "key_path": "${W2B}/certs/privkey.pem",
+  "doh_port": "443",
+  "dot_port": "853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-sni137-path",
+  "bind_ip": "203.0.113.55",
+  "bind_ip6": "2001:db8::55",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "console": "no",
+  "sni_proxy_enabled": "yes",
+  "sni_internal_doh_port": "10443",
+  "sni_spoof_ipv4": "203.0.113.55",
+  "sni_spoof_ipv6": "2001:db8::55"
+}
+EOF
+    export GODNS_CONFIG="$W2B/config.json"
+    export GODNS_USERS_FILE="$W2B/no_users.json"
+    export GODNS_SNI_DOMAINS="$W2B/sni-domains.list"
+    export GODNS_SNI_CONF="$W2B/no_sni_conf.json"
+    dnsdist_render_config "$W2B/sni.conf" >/dev/null || exit 11
+    grep -qF "local godns_sni_iso_smn = newSuffixMatchNode()" "$W2B/sni.conf" || exit 12
+    grep -qF "local godns_sni_iso_set = newDNSNameSet()" "$W2B/sni.conf" || exit 13
+    grep -qF "raw:match('^%s*#%s*isolate:%s*(.-)%s*\$')" "$W2B/sni.conf" || exit 14
+    grep -qF "SpoofAction({'203.0.113.55'}, {ttl=15}), {name='godns-sni-spoof-a-iso'}" "$W2B/sni.conf" || exit 15
+    grep -qF "godns_sni_v4cli:addMask('0.0.0.0/0')" "$W2B/sni.conf" || exit 16
+    grep -qF "godns_sni_v4cli:addMask('::ffff:0:0/96')" "$W2B/sni.conf" || exit 17
+    grep -qF "RCodeAction(DNSRCode.NOERROR), {name='godns-sni-nodata-aaaa-v4'}" "$W2B/sni.conf" || exit 18
+    # Verify ordering: spoof-a-iso < spoof-a < nodata-aaaa-v4 < spoof-aaaa
+    l_iso=$(grep -n "name='godns-sni-spoof-a-iso'" "$W2B/sni.conf" | head -1 | cut -d: -f1)
+    l_a=$(grep -n "name='godns-sni-spoof-a'" "$W2B/sni.conf" | head -1 | cut -d: -f1)
+    l_v4=$(grep -n "name='godns-sni-nodata-aaaa-v4'" "$W2B/sni.conf" | head -1 | cut -d: -f1)
+    l_v6=$(grep -n "name='godns-sni-spoof-aaaa'" "$W2B/sni.conf" | head -1 | cut -d: -f1)
+    [ "$l_iso" -lt "$l_a" ] && [ "$l_a" -lt "$l_v4" ] && [ "$l_v4" -lt "$l_v6" ] || exit 19
+    python3 "$WORK/luacheck.py" "$W2B/sni.conf" >/dev/null || exit 20
+    if dnsdist_probe_capabilities >/dev/null 2>&1 && [ -s "$WORK/certs_wc/fullchain.pem" ]; then
+        dnsdist_check_config "$W2B/sni.conf" || exit 21
+    fi
+    echo "OK"
+) || _w2b_res="ERR:$?"
+if [ "$_w2b_res" = "OK" ]; then
+    ok "v1.3.7 Wave 2B: SNI # isolate: (ttl=15) & IPv4-client AAAA NODATA rule rendered & validated (luacheck/dnsdist OK)"
+else
+    bad "v1.3.7 Wave 2B: SNI isolate / IPv4 AAAA NODATA rule failed: $_w2b_res"
+fi
+
+# 26.7 v1.3.9 Wave A: dnsdist_install IPv4 fallback, APT tail / universe retry, DNSDIST_INSTALL_ERR_REASON & webui_setup_deploy step err
+_w139_res=$(
+    W139="$WORK/v139_inst"
+    mkdir -p "$W139"
+    export DNSDIST_APT_LIST="$W139/pdns.list" DNSDIST_APT_PIN="$W139/pdns.pin" DNSDIST_APT_KEYRING="$W139/pdns.asc"
+    OS_ID="ubuntu"
+    OS_VERSION_ID="24.04"
+    OS_CODENAME="noble"
+    require_root() { return 0; }
+    wait_for_cloud_init() { return 0; }
+    apt_wait_ready() { return 0; }
+    ensure_packages() { return 0; }
+    dnsdist_distro_candidate() { printf '1.8.3-1'; return 0; }
+    dnsdist_refresh_caps() { return 0; }
+
+    # (a) Default curl fails (broken IPv6), curl -4 succeeds -> DNSDIST_FORCE_IPV4=yes & Acquire::ForceIPv4=true passed to apt_q
+    _c139_log="$W139/calls_v4.log"
+    : > "$_c139_log"
+    _probe_ready="no"
+    dnsdist_probe_capabilities() { [ "$_probe_ready" = "yes" ]; }
+    run_with_progress() {
+        shift
+        if [ -n "${GODNS_PROGRESS_LOG:-}" ]; then
+            "$@" > "$GODNS_PROGRESS_LOG" 2>&1
+        else
+            "$@"
+        fi
+    }
+    curl() {
+        local _a="" _v4="no" _out=""
+        while [ $# -gt 0 ]; do
+            if [ "${1#-4}" != "$1" ]; then
+                _v4="yes"
+            elif [ "$1" = "-o" ]; then
+                _out="$2"; shift
+            fi
+            shift
+        done
+        printf 'curl:v4=%s\n' "$_v4" >> "$_c139_log"
+        [ "$_v4" = "yes" ] || return 28
+        if [ -n "$_out" ] && [ "$_out" != "/dev/null" ]; then
+            printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nfake\n' > "$_out"
+        fi
+        return 0
+    }
+    apt_q() {
+        printf 'apt:%s\n' "$*" >> "$_c139_log"
+        if [ "${1:-}" = "install" ]; then
+            _probe_ready="yes"; DNSDIST_VERSION="2.0.2"; DNSDIST_FEATURES="dns-over-https dns-over-tls"
+        fi
+        return 0
+    }
+    dnsdist_install >/dev/null 2>&1 || exit 11
+    [ "$DNSDIST_FORCE_IPV4" = "yes" ] || exit 12
+    [ -z "$DNSDIST_INSTALL_ERR_REASON" ] || exit 13
+    grep -q 'Acquire::ForceIPv4=true' "$_c139_log" || exit 14
+
+    # (b) Both default curl and curl -4 fail -> DNSDIST_INSTALL_ERR_REASON="repo.powerdns.com unreachable"
+    _probe_ready="no"
+    curl() { return 28; }
+    if dnsdist_install >/dev/null 2>&1; then exit 15; fi
+    [ "$DNSDIST_INSTALL_ERR_REASON" = "repo.powerdns.com unreachable" ] || exit 16
+
+    # (c) Unmet deps on Ubuntu triggers add-apt-repository -y universe retry + logs apt tail + sets actionable reason on failure
+    _uni_log="$W139/uni.log"
+    _apt_err_out="$W139/apt_err.log"
+    : > "$_uni_log"
+    curl() {
+        local _out=""
+        while [ $# -gt 0 ]; do
+            if [ "$1" = "-o" ]; then _out="$2"; shift; fi
+            shift
+        done
+        if [ -n "$_out" ] && [ "$_out" != "/dev/null" ]; then
+            printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nfake\n' > "$_out"
+        fi
+        return 0
+    }
+    add-apt-repository() { printf 'add_repo:%s\n' "$*" >> "$_uni_log"; return 0; }
+    apt_q() {
+        if [ "${1:-}" = "install" ]; then
+            printf 'E: Unable to correct problems, you have held broken packages.\nDepends: libluajit-5.1-2 but it is not installable\n'
+            return 100
+        fi
+        return 0
+    }
+    if dnsdist_install > "$_apt_err_out" 2>&1; then exit 17; fi
+    [ "$DNSDIST_INSTALL_ERR_REASON" = "APT dependency or dpkg error installing dnsdist" ] || exit 18
+    grep -q 'add_repo:-y universe' "$_uni_log" || exit 19
+    grep -q 'apt: Depends: libluajit-5.1-2' "$_apt_err_out" || exit 20
+
+    # (d) webui_setup_deploy surfaces DNSDIST_INSTALL_ERR_REASON in @STEP:engine:err:<reason>
+    . "$REPO/lib/webui.sh"
+    engine_is_installed() { return 1; }
+    engine_install() { DNSDIST_INSTALL_ERR_REASON="repo.powerdns.com unreachable"; return 1; }
+    _dep_out=$(webui_setup_deploy 2>&1 || true)
+    printf '%s\n' "$_dep_out" | grep -qF '@STEP:engine:err:repo.powerdns.com unreachable' || exit 21
+    echo "OK"
+) || _w139_res="ERR:$?"
+if [ "$_w139_res" = "OK" ]; then
+    ok "v1.3.9 Wave A: dnsdist_install IPv4 fallback, universe auto-heal, apt tail & DNSDIST_INSTALL_ERR_REASON passed"
+else
+    bad "v1.3.9 Wave A: dnsdist_install hardening failed: $_w139_res"
 fi
 
 echo

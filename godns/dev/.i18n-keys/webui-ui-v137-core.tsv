@@ -1,0 +1,7 @@
+# ── web panel v1.3.7 Wave 4 core UI keys (FogBox, SNI sparkline, 8 presets short labels) ───
+ui_fog_show_all	Показать все ({0})	Show all ({0})
+ui_fog_collapse	Свернуть	Collapse
+ui_ov_sni_pr_dev_vendors	Dev и облака	Dev & Cloud
+ui_ov_sni_pr_games	Игры	Games
+ui_ov_sni_pr_streaming	Стриминг	Streaming
+ui_snispark_peak	Пик {0} · всего {1}	Peak {0} · total {1}

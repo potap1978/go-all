@@ -88,6 +88,8 @@ DNSDIST_HAS_DOQ="no"
 DNSDIST_HAS_CONSOLE="no"
 DNSDIST_HAS_LAZY_HC="no"
 DNSDIST_HAS_LAZY_BACKOFF="no"
+DNSDIST_INSTALL_ERR_REASON=""
+DNSDIST_FORCE_IPV4="no"
 DNSDIST_HAS_TUNED_CACHE="yes"
 DNSDIST_HAS_TUNED_SRV="yes"
 DNSDIST_HAS_TUNED_LISTEN="yes"
@@ -576,7 +578,7 @@ dnsdist_repo_line() {
 # Скачать и проверить ключ репозитория. Ничего не пишем в /etc, пока не
 # убедились, что это действительно PGP-ключ, а не страница ошибки прокси.
 dnsdist_fetch_repo_key() {
-    local dest="$1" tmp="" url="" ok=1
+    local dest="$1" tmp="" url="" ok=1 fetched="no" first=""
     tmp=$(godns_mktemp) || return 1
 
     for url in \
@@ -584,11 +586,21 @@ dnsdist_fetch_repo_key() {
         "https://${DNSDIST_REPO_HOST}/CBC8B383-pub.asc"
     do
         : > "$tmp"
-        if curl -fsSL --max-time 30 --retry 2 -o "$tmp" "$url" 2>/dev/null; then
+        fetched="no"
+        if [ "${DNSDIST_FORCE_IPV4:-no}" = "yes" ]; then
+            if curl -4fsSL --max-time 30 --retry 2 -o "$tmp" "$url" 2>/dev/null; then
+                fetched="yes"
+            fi
+        elif curl -fsSL --max-time 30 --retry 2 -o "$tmp" "$url" 2>/dev/null; then
+            fetched="yes"
+        elif curl -4fsSL --max-time 30 --retry 2 -o "$tmp" "$url" 2>/dev/null; then
+            DNSDIST_FORCE_IPV4="yes"
+            fetched="yes"
+        fi
+        if [ "$fetched" = "yes" ]; then
             # ГРАБЛИ: `head -n1 f | grep -q X` под pipefail умеет вернуть !=0
             # даже при совпадении — grep -q выходит первым и head ловит
             # SIGPIPE. Читаем строку в переменную и сравниваем case'ом.
-            local first=""
             first=$(head -n1 "$tmp" 2>/dev/null) || first=""
             case "$first" in
                 *"BEGIN PGP PUBLIC KEY BLOCK"*)
@@ -614,10 +626,18 @@ dnsdist_fetch_repo_key() {
 # Обновить индекс ТОЛЬКО нашего списка. Полный apt update на чужой
 # сломанный сторонний репозиторий не должен валить нашу установку.
 dnsdist_apt_update_own() {
-    apt_q update \
-        -o Dir::Etc::sourcelist="$DNSDIST_APT_LIST" \
-        -o Dir::Etc::sourceparts="-" \
-        -o APT::Get::List-Cleanup="0" >/dev/null 2>&1
+    if [ "${DNSDIST_FORCE_IPV4:-no}" = "yes" ]; then
+        apt_q update \
+            -o Acquire::ForceIPv4=true \
+            -o Dir::Etc::sourcelist="$DNSDIST_APT_LIST" \
+            -o Dir::Etc::sourceparts="-" \
+            -o APT::Get::List-Cleanup="0" >/dev/null 2>&1
+    else
+        apt_q update \
+            -o Dir::Etc::sourcelist="$DNSDIST_APT_LIST" \
+            -o Dir::Etc::sourceparts="-" \
+            -o APT::Get::List-Cleanup="0" >/dev/null 2>&1
+    fi
 }
 
 dnsdist_write_repo() {
@@ -688,7 +708,13 @@ dnsdist_try_distro_package() {
         return 1
     fi
     log_dim "$(tf eng_dnsdist_distro_try "$cand")"
-    if ! run_with_progress "$(t eng_dnsdist_apt_installing)" \
+    if [ "${DNSDIST_FORCE_IPV4:-no}" = "yes" ]; then
+        if ! run_with_progress "$(t eng_dnsdist_apt_installing)" \
+                apt_q install -o Acquire::ForceIPv4=true --no-install-recommends dnsdist; then
+            log_dim "$(t eng_dnsdist_distro_install_failed)"
+            return 1
+        fi
+    elif ! run_with_progress "$(t eng_dnsdist_apt_installing)" \
             apt_q install --no-install-recommends dnsdist; then
         log_dim "$(t eng_dnsdist_distro_install_failed)"
         return 1
@@ -710,6 +736,7 @@ dnsdist_try_distro_package() {
 dnsdist_install_fallback() {   # [ключ-причина]
     log_warning "$(t "${1:-eng_dnsdist_repo_unreachable}")"
     if dnsdist_probe_capabilities; then
+        DNSDIST_INSTALL_ERR_REASON=""
         log_warning "$(tf eng_dnsdist_using_preinstalled "$DNSDIST_VERSION")"
         log_dim "$(tf eng_dnsdist_features "$DNSDIST_FEATURES")"
         dnsdist_refresh_caps || true
@@ -728,9 +755,25 @@ dnsdist_install_fallback() {   # [ключ-причина]
     return 1
 }
 
+_dnsdist_log_apt_tail() {
+    local f="${1:-}" line=""
+    [ -n "$f" ] && [ -s "$f" ] || return 0
+    while IFS= read -r line; do
+        log_dim "apt: ${line}"
+    done < <(grep -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 15)
+    return 0
+}
+
 dnsdist_install() {
     local os_maj="" has_apt_lists="no" apt_list_f="" native_suite="" line="" suite="" chosen=""
-    require_root || return 1
+    local apt_log="" inst_rc=0
+    DNSDIST_INSTALL_ERR_REASON=""
+    DNSDIST_FORCE_IPV4="no"
+
+    if ! require_root; then
+        DNSDIST_INSTALL_ERR_REASON="Root privileges required to install dnsdist"
+        return 1
+    fi
 
     # Уже стоит подходящая версия — ничего не трогаем. Установка обязана
     # быть идемпотентной: её зовут и из мастера, и из «переустановить».
@@ -741,8 +784,18 @@ dnsdist_install() {
     fi
 
     wait_for_cloud_init
-    apt_wait_ready || return 1
-    ensure_packages curl ca-certificates || return 1
+    if ! apt_wait_ready; then
+        DNSDIST_INSTALL_ERR_REASON="APT/dpkg package lock busy or unavailable"
+        return 1
+    fi
+    if command -v dpkg >/dev/null 2>&1 && dpkg --audit 2>/dev/null | grep -q .; then
+        log_dim "dpkg --audit detected interrupted packages; running dpkg --configure -a"
+        DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+    fi
+    if ! ensure_packages curl ca-certificates; then
+        DNSDIST_INSTALL_ERR_REASON="Failed to install prerequisite packages (curl, ca-certificates)"
+        return 1
+    fi
 
     log_step "$(t eng_dnsdist_install_step)"
 
@@ -772,12 +825,19 @@ dnsdist_install() {
         return 0
     fi
 
-    if ! curl -fsS --max-time 20 -o /dev/null "${DNSDIST_REPO_BASE}/dists/" 2>/dev/null; then
-        dnsdist_install_fallback eng_dnsdist_repo_unreachable
-        return $?
+    if ! curl -fsS --max-time 15 -o /dev/null "${DNSDIST_REPO_BASE}/dists/" 2>/dev/null; then
+        if curl -4fsS --max-time 15 -o /dev/null "${DNSDIST_REPO_BASE}/dists/" 2>/dev/null; then
+            DNSDIST_FORCE_IPV4="yes"
+            log_dim "repo.powerdns.com reachable over IPv4 only; forcing IPv4 for APT"
+        else
+            DNSDIST_INSTALL_ERR_REASON="repo.powerdns.com unreachable"
+            dnsdist_install_fallback eng_dnsdist_repo_unreachable
+            return $?
+        fi
     fi
 
     if ! dnsdist_fetch_repo_key "$DNSDIST_APT_KEYRING"; then
+        DNSDIST_INSTALL_ERR_REASON="Failed to fetch PowerDNS PGP key"
         log_error "$(t eng_dnsdist_key_failed)"
         dnsdist_install_fallback eng_dnsdist_reason_key
         return $?
@@ -789,6 +849,7 @@ dnsdist_install() {
         [ -n "$native_suite" ] || native_suite="$suite"
         log_dim "$(tf eng_dnsdist_try_suite "$suite" "$line")"
         if ! dnsdist_write_repo "$suite" "$line"; then
+            DNSDIST_INSTALL_ERR_REASON="Failed to write PowerDNS APT repository file"
             log_error "$(t eng_dnsdist_repo_write_failed)"
             return 1
         fi
@@ -800,6 +861,7 @@ dnsdist_install() {
 
     if [ -z "$chosen" ]; then
         dnsdist_repo_cleanup
+        DNSDIST_INSTALL_ERR_REASON="No compatible PowerDNS suite for this OS"
         log_error "$(t eng_dnsdist_no_suite)"
         dnsdist_install_fallback eng_dnsdist_reason_no_suite
         return $?
@@ -809,30 +871,76 @@ dnsdist_install() {
     # Полный update нужен для индекса зависимостей из основных репозиториев
     # на «чистой» машине, где apt update ещё ни разу не запускали. Падение
     # тут не фатально: наш собственный список уже обновлён.
-    run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update \
-        || log_warning "$(t eng_dnsdist_apt_update_partial)"
+    if [ "$DNSDIST_FORCE_IPV4" = "yes" ]; then
+        run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update -o Acquire::ForceIPv4=true \
+            || log_warning "$(t eng_dnsdist_apt_update_partial)"
+    else
+        run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update \
+            || log_warning "$(t eng_dnsdist_apt_update_partial)"
+    fi
 
-    if ! run_with_progress "$(t eng_dnsdist_apt_installing)" \
-            apt_q install --no-install-recommends dnsdist; then
+    apt_log=$(godns_mktemp) || apt_log=""
+    inst_rc=0
+    if [ "$DNSDIST_FORCE_IPV4" = "yes" ]; then
+        GODNS_PROGRESS_LOG="$apt_log" run_with_progress "$(t eng_dnsdist_apt_installing)" \
+            apt_q install -o Acquire::ForceIPv4=true --no-install-recommends dnsdist || inst_rc=$?
+    else
+        GODNS_PROGRESS_LOG="$apt_log" run_with_progress "$(t eng_dnsdist_apt_installing)" \
+            apt_q install --no-install-recommends dnsdist || inst_rc=$?
+    fi
+
+    if [ "$inst_rc" -ne 0 ] && [ -n "$apt_log" ] && [ -s "$apt_log" ]; then
+        _dnsdist_log_apt_tail "$apt_log"
+        if [ "${OS_ID:-ubuntu}" = "ubuntu" ] \
+           && command -v add-apt-repository >/dev/null 2>&1 \
+           && grep -qE 'Depends:|Unable to locate package|has no installation candidate' "$apt_log" 2>/dev/null; then
+            log_dim "Enabling Ubuntu universe repository and retrying dnsdist install..."
+            add-apt-repository -y universe >/dev/null 2>&1 || true
+            if [ "$DNSDIST_FORCE_IPV4" = "yes" ]; then
+                run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update -o Acquire::ForceIPv4=true || true
+                inst_rc=0
+                GODNS_PROGRESS_LOG="$apt_log" run_with_progress "$(t eng_dnsdist_apt_installing)" \
+                    apt_q install -o Acquire::ForceIPv4=true --no-install-recommends dnsdist || inst_rc=$?
+            else
+                run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+                inst_rc=0
+                GODNS_PROGRESS_LOG="$apt_log" run_with_progress "$(t eng_dnsdist_apt_installing)" \
+                    apt_q install --no-install-recommends dnsdist || inst_rc=$?
+            fi
+            if [ "$inst_rc" -ne 0 ] && [ -s "$apt_log" ]; then
+                _dnsdist_log_apt_tail "$apt_log"
+            fi
+        fi
+    fi
+    [ -n "$apt_log" ] && rm -f "$apt_log" 2>/dev/null || true
+
+    if [ "$inst_rc" -ne 0 ]; then
         log_error "$(t eng_dnsdist_apt_install_failed)"
         # If a downgraded PowerDNS suite (e.g. noble on Ubuntu 26.04 resolute)
         # failed dependency resolution, drop the foreign repo and retry the
         # distro's native dnsdist package before giving up.
         if [ -n "$native_suite" ] && [ "$chosen" != "$native_suite" ]; then
             dnsdist_repo_cleanup
-            run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+            if [ "$DNSDIST_FORCE_IPV4" = "yes" ]; then
+                run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update -o Acquire::ForceIPv4=true || true
+            else
+                run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+            fi
             if dnsdist_try_distro_package; then
+                DNSDIST_INSTALL_ERR_REASON=""
                 return 0
             fi
         fi
         # Репозиторий БЫЛ доступен — мы только что успешно прочитали его
         # индекс. Значит дело не в сети: чаще всего пакет собран под другой
         # выпуск и не встаёт по зависимостям.
+        DNSDIST_INSTALL_ERR_REASON="APT dependency or dpkg error installing dnsdist"
         dnsdist_install_fallback eng_dnsdist_reason_deps
         return $?
     fi
 
     if ! dnsdist_probe_capabilities; then
+        DNSDIST_INSTALL_ERR_REASON="Installed dnsdist lacks DoH/DoT support"
         log_error "$(tf eng_dnsdist_bad_after_install "${DNSDIST_VERSION:-?}" "${DNSDIST_FEATURES:-—}")"
         return 1
     fi
@@ -1935,24 +2043,50 @@ SNIH
   end
   local godns_sni_smn = newSuffixMatchNode()
   local godns_sni_set = newDNSNameSet()
+  local godns_sni_iso_smn = newSuffixMatchNode()
+  local godns_sni_iso_set = newDNSNameSet()
   local n_loaded = 0
+  local n_iso = 0
   for raw in f:lines() do
-    local line = raw:gsub('#.*$', ''):match('^%s*(.-)%s*$')
-    if line and line ~= '' then
-      if line:sub(1, 5) == 'full:' then
-        local name = line:sub(6):match('^%s*(.-)%s*$')
-        if name and name ~= '' then
-          local ok, dn = pcall(newDNSName, name)
+    local iso_raw = raw:match('^%s*#%s*isolate:%s*(.-)%s*$')
+    if iso_raw and iso_raw ~= '' then
+      iso_raw = iso_raw:gsub('#.*$', ''):match('^%s*(.-)%s*$')
+      if iso_raw and iso_raw ~= '' then
+        if iso_raw:sub(1, 5) == 'full:' then
+          local iname = iso_raw:sub(6):match('^%s*(.-)%s*$')
+          if iname and iname ~= '' then
+            local ok, dn = pcall(newDNSName, iname)
+            if ok and dn then
+              godns_sni_iso_set:add(dn)
+              n_iso = n_iso + 1
+            end
+          end
+        else
+          local ok, dn = pcall(newDNSName, iso_raw)
           if ok and dn then
-            godns_sni_set:add(dn)
-            n_loaded = n_loaded + 1
+            godns_sni_iso_smn:add(dn)
+            n_iso = n_iso + 1
           end
         end
-      else
-        local ok, dn = pcall(newDNSName, line)
-        if ok and dn then
-          godns_sni_smn:add(dn)
-          n_loaded = n_loaded + 1
+      end
+    else
+      local line = raw:gsub('#.*$', ''):match('^%s*(.-)%s*$')
+      if line and line ~= '' then
+        if line:sub(1, 5) == 'full:' then
+          local name = line:sub(6):match('^%s*(.-)%s*$')
+          if name and name ~= '' then
+            local ok, dn = pcall(newDNSName, name)
+            if ok and dn then
+              godns_sni_set:add(dn)
+              n_loaded = n_loaded + 1
+            end
+          end
+        else
+          local ok, dn = pcall(newDNSName, line)
+          if ok and dn then
+            godns_sni_smn:add(dn)
+            n_loaded = n_loaded + 1
+          end
         end
       end
     end
@@ -1971,9 +2105,20 @@ SNIL
         cat <<'SNIM'
   local godns_sni_match = AndRule({NotRule(NetmaskGroupRule(godns_sni_bypass)), NotRule(TagRule('godns_sni_off', '1')), NotRule(TagRule('godns_blocked', '1')), OrRule({SuffixMatchNodeRule(godns_sni_smn, true), QNameSetRule(godns_sni_set)})})
   addAction(godns_sni_match, SetTagAction('godns_frule', 'sni'), {name='godns-sni-tag'})
+  if n_iso > 0 then
+    local godns_sni_iso_match = AndRule({godns_sni_match, OrRule({SuffixMatchNodeRule(godns_sni_iso_smn, true), QNameSetRule(godns_sni_iso_set)})})
 SNIM
+        printf "    addAction(AndRule({godns_sni_iso_match, QTypeRule(DNSQType.A)}), SpoofAction({%s}, {ttl=15}), {name='godns-sni-spoof-a-iso'})\n" \
+            "$(dnsdist_lua_q "$sni_spoof_ipv4")"
+        printf '  end\n'
         printf "  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.A)}), SpoofAction({%s}, {ttl=60}), {name='godns-sni-spoof-a'})\n" \
             "$(dnsdist_lua_q "$sni_spoof_ipv4")"
+        cat <<'SNIV4'
+  local godns_sni_v4cli = newNMG()
+  godns_sni_v4cli:addMask('0.0.0.0/0')
+  godns_sni_v4cli:addMask('::ffff:0:0/96')
+  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.AAAA), NetmaskGroupRule(godns_sni_v4cli)}), RCodeAction(DNSRCode.NOERROR), {name='godns-sni-nodata-aaaa-v4'})
+SNIV4
         if [ -n "$sni_spoof_ipv6" ]; then
             printf "  addAction(AndRule({godns_sni_match, QTypeRule(DNSQType.AAAA)}), SpoofAction({%s}, {ttl=60}), {name='godns-sni-spoof-aaaa'})\n" \
                 "$(dnsdist_lua_q "$sni_spoof_ipv6")"

@@ -1,5 +1,5 @@
-// Main application shell & router for goDNS Pro v1.1.0 web panel.
-// Coordinates the 7 pages, desktop sidebar / top nav / mobile tabs, drift & stale banners,
+// Main application shell & router for goDNS Pro web panel.
+// Coordinates the 8 pages, desktop sidebar / top nav / mobile tabs, drift & stale banners,
 // RU/EN live switch, Appearance drawer, ⌘K command palette, and smart background polling.
 
 import { t, getLang, setLang, initI18n, onLangChange } from './i18n.js';
@@ -17,6 +17,7 @@ const PAGE_LOADERS = {
   overview: () => import('./pages/overview.js'),
   users: () => import('./pages/users.js'),
   filters: () => import('./pages/filters.js'),
+  sni: () => import('./pages/sni.js'),
   upstreams: () => import('./pages/upstreams.js'),
   network: () => import('./pages/network.js'),
   logs: () => import('./pages/logs.js'),
@@ -25,7 +26,7 @@ const PAGE_LOADERS = {
 const LOADED_PAGES = {};
 const PAGE_PROMISES = {};
 const PREWARM_PROMISES = {};
-const PREWARM_ORDER = ['overview', 'users', 'filters', 'upstreams', 'network', 'logs', 'settings'];
+const PREWARM_ORDER = ['overview', 'users', 'filters', 'sni', 'upstreams', 'network', 'logs', 'settings'];
 const SWR_FRESH_MS = 4000;
 let prefetchScheduled = false;
 let prewarmStarted = false;
@@ -121,6 +122,7 @@ const NAV_ITEMS = [
   { id: 'overview', icon: 'house', label: () => t('ui_nav_overview') },
   { id: 'users', icon: 'persons', label: () => t('ui_nav_users') },
   { id: 'filters', icon: 'shield-check', label: () => t('ui_nav_filters') },
+  { id: 'sni', icon: 'plug-connection', label: () => t('ui_nav_sni') },
   { id: 'upstreams', icon: 'arrow-right-arrow-left', label: () => t('ui_nav_upstreams') },
   { id: 'network', icon: 'globe', label: () => t('ui_nav_network') },
   { id: 'logs', icon: 'stethoscope', label: () => t('ui_nav_logs') },
@@ -135,7 +137,6 @@ const ROUTE_ALIAS = {
   service: { id: 'logs' },
   backups: { id: 'settings', params: { tab: 'backups' } },
   connect: { id: 'users' },
-  sni: { id: 'filters', params: { tab: 'sni' } },
 };
 
 const appState = {
@@ -250,6 +251,13 @@ function navBadgeFor(id) {
   }
   if (id === 'filters' && ov.filters_summary && ov.filters_summary.enabled) {
     return { text: 'ON', tone: 'success' };
+  }
+  if (id === 'sni' && ov.sni_summary && ov.sni_summary.enabled) {
+    const hasWarp = ov.sni_summary.exit_mode === 'warp'
+      || Number(ov.sni_summary.warp_presets_count) > 0
+      || (Array.isArray(ov.sni_summary.warp_presets) && ov.sni_summary.warp_presets.length > 0);
+    if (hasWarp) return { text: 'WARP', tone: 'accent' };
+    return { text: t('ui_sni_nav_on'), tone: 'success' };
   }
   if (id === 'network' && ov.domain && ov.cert_days !== null && ov.cert_days !== undefined && Number(ov.cert_days) <= 14) {
     return { text: '!', tone: Number(ov.cert_days) <= 0 ? 'danger' : 'warning' };
@@ -402,7 +410,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.6';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.9';
 
   if (mode === 'icons') {
     side.append(
@@ -723,10 +731,27 @@ function restoreInputFocus(host, snap) {
   } catch (e) { /* ignore */ }
 }
 
+function ensurePageSection(pageId) {
+  let sec = document.querySelector(`section[data-page="${pageId}"]`);
+  if (!sec && PAGE_LOADERS[pageId]) {
+    const main = document.getElementById('main');
+    if (main) {
+      sec = el('section', { class: 'gx-page', 'data-page': pageId, hidden: true });
+      const flt = main.querySelector('section[data-page="filters"]');
+      if (pageId === 'sni' && flt && flt.parentNode === main) {
+        flt.insertAdjacentElement('afterend', sec);
+      } else {
+        main.append(sec);
+      }
+    }
+  }
+  return sec;
+}
+
 function renderActivePage() {
   const pageId = appState.page;
   const mod = LOADED_PAGES[pageId];
-  const host = document.querySelector(`section[data-page="${pageId}"]`);
+  const host = ensurePageSection(pageId);
   const data = appState.pageData[pageId];
   if (!mod || !host || !data) return;
   const focusSnap = captureInputFocus(host);
@@ -754,7 +779,7 @@ async function loadCurrentPage(manual = false, opts = {}) {
   if (!PAGE_LOADERS[pageId]) return;
   const silent = Boolean(opts && opts.silent);
   const mySeq = ++appState.loadSeq;
-  const host = document.querySelector(`section[data-page="${pageId}"]`);
+  const host = ensurePageSection(pageId);
   const loader = document.getElementById('pageLoader');
   const hasCached = Boolean(appState.pageData[pageId]);
   const hasRenderedDom = Boolean(host && host.childElementCount > 0);
@@ -779,6 +804,17 @@ async function loadCurrentPage(manual = false, opts = {}) {
     }
     if (pageId === 'users' && data && Array.isArray(data.users)) {
       appState.usersSnap = data.users;
+    }
+    if (pageId === 'sni' && data && data.sni && appState.overviewSnap) {
+      const s = data.sni;
+      const wpCnt = Array.isArray(s.warp_presets) ? s.warp_presets.length : Number(s.warp_presets_count) || 0;
+      appState.overviewSnap.sni_summary = {
+        ...(appState.overviewSnap.sni_summary || {}),
+        enabled: Boolean(s.enabled),
+        running: Boolean(s.running),
+        exit_mode: s.exit_mode || 'direct',
+        warp_presets_count: wpCnt,
+      };
     }
     appState.staleError = '';
     if (loader) loader.hidden = true;
@@ -844,6 +880,7 @@ function syncRouteFromHash() {
   }
   appState.page = id;
   appState.params = params;
+  ensurePageSection(id);
   document.querySelectorAll('section[data-page]').forEach((sec) => {
     sec.hidden = sec.dataset.page !== id;
   });
@@ -880,7 +917,7 @@ function buildCommandItems() {
     group: grpSec,
     icon: n.icon,
     label: n.label(),
-    keys: `${n.id} ${n.id === 'network' ? 'tls cert ip ports dot doh' : ''} ${n.id === 'logs' ? 'queries live feed selftest diagnostics' : ''}`,
+    keys: `${n.id} ${n.id === 'sni' ? 'sni proxy warp bypass ai gemini chatgpt claude' : ''} ${n.id === 'network' ? 'tls cert ip ports dot doh' : ''} ${n.id === 'logs' ? 'queries live feed selftest diagnostics' : ''}`,
     go: () => navigate(n.id),
   }));
 
@@ -890,12 +927,15 @@ function buildCommandItems() {
     { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'settings backup restore archive', go: () => navigate('settings', { tab: 'backups' }) },
     { group: grpSec, icon: 'palette', label: t('ui_cmd_set_look'), keys: 'settings theme dark light accent appearance look', go: () => navigate('settings', { tab: 'look' }) },
     { group: grpSec, icon: 'circle-info', label: t('ui_cmd_set_about'), keys: 'settings about version language ru en', go: () => navigate('settings', { tab: 'about' }) },
-    { group: grpSni, icon: 'globe', label: t('ui_sni_cmd_label'), keys: 'sni proxy services bypass ai', go: () => navigate('filters', { tab: 'sni' }) },
-    { group: grpSni, icon: 'globe', label: 'Google Gemini', hint: 'SNI Proxy', keys: 'sni proxy gemini google aistudio ai', go: () => navigate('filters', { tab: 'sni', preset: 'gemini' }) },
-    { group: grpSni, icon: 'globe', label: 'ChatGPT / OpenAI', hint: 'SNI Proxy', keys: 'sni proxy chatgpt openai gpt sora ai', go: () => navigate('filters', { tab: 'sni', preset: 'openai' }) },
-    { group: grpSni, icon: 'globe', label: 'Claude (Anthropic)', hint: 'SNI Proxy', keys: 'sni proxy claude anthropic ai', go: () => navigate('filters', { tab: 'sni', preset: 'claude' }) },
-    { group: grpSni, icon: 'globe', label: 'Cursor / AI IDE', hint: 'SNI Proxy', keys: 'sni proxy cursor copilot perplexity dev ai ide', go: () => navigate('filters', { tab: 'sni', preset: 'dev_ai' }) },
-    { group: grpSni, icon: 'globe', label: 'Spotify / Notion', hint: 'SNI Proxy', keys: 'sni proxy spotify notion figma deepl media', go: () => navigate('filters', { tab: 'sni', preset: 'media_work' }) },
+    { group: grpSni, icon: 'plug-connection', label: t('ui_sni_cmd_label'), keys: 'sni proxy services bypass ai warp', go: () => navigate('sni') },
+    { group: grpSni, icon: 'globe', label: t('ui_sni_pr_gemini'), hint: 'SNI Proxy', keys: 'sni proxy gemini google aistudio ai', go: () => navigate('sni', { preset: 'gemini' }) },
+    { group: grpSni, icon: 'paper-plane', label: t('ui_sni_pr_openai'), hint: 'SNI Proxy', keys: 'sni proxy chatgpt openai gpt sora ai', go: () => navigate('sni', { preset: 'openai' }) },
+    { group: grpSni, icon: 'shield-check', label: t('ui_sni_pr_claude'), hint: 'SNI Proxy', keys: 'sni proxy claude anthropic ai', go: () => navigate('sni', { preset: 'claude' }) },
+    { group: grpSni, icon: 'code', label: t('ui_sni_pr_dev_ai'), hint: 'SNI Proxy', keys: 'sni proxy cursor copilot perplexity dev ai ide', go: () => navigate('sni', { preset: 'dev_ai' }) },
+    { group: grpSni, icon: 'server', label: t('ui_sni_pr_dev_vendors'), hint: 'SNI Proxy', keys: 'sni proxy jetbrains docker github microsoft adobe dev vendors', go: () => navigate('sni', { preset: 'dev_vendors' }) },
+    { group: grpSni, icon: 'display', label: t('ui_sni_pr_media_work'), hint: 'SNI Proxy', keys: 'sni proxy spotify notion figma deepl media work', go: () => navigate('sni', { preset: 'media_work' }) },
+    { group: grpSni, icon: 'dice', label: t('ui_sni_pr_games'), hint: 'SNI Proxy', keys: 'sni proxy games brawl supercell epic riot blizzard xbox playstation', go: () => navigate('sni', { preset: 'games' }) },
+    { group: grpSni, icon: 'play', label: t('ui_sni_pr_streaming'), hint: 'SNI Proxy', keys: 'sni proxy streaming netflix twitch hulu disney prime', go: () => navigate('sni', { preset: 'streaming' }) },
   );
 
   items.push({
@@ -951,6 +991,15 @@ async function start() {
     appState.pageData = curData ? { [appState.page]: curData } : {};
     appState.pageDataAt = {};
     appState.pageDataSig = {};
+    document.querySelectorAll('section[data-page]').forEach((sec) => {
+      const pid = sec.dataset.page;
+      if (!pid || pid === appState.page) return;
+      const mod = LOADED_PAGES[pid];
+      if (mod && typeof mod.unmount === 'function') {
+        try { mod.unmount(sec); } catch (err) { /* ignore unmount error */ }
+      }
+      sec.innerHTML = '';
+    });
     if (LOADED_PAGES.overview && typeof LOADED_PAGES.overview.invalidateCache === 'function') {
       LOADED_PAGES.overview.invalidateCache();
     }

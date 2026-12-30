@@ -15,7 +15,7 @@ ui_acc_local_url_lbl	Локальный адрес	Local URL
 ui_acc_m_bot_desc	Одноразовый код в Telegram при входе.	One-time 6-digit code in Telegram.
 ui_acc_m_bot_title	Код в Telegram (2FA)	Telegram 2FA
 ui_acc_m_mini_desc	Вход из Telegram-бота без пароля (подпись WebApp).	Passwordless launch from Telegram bot (WebApp signature).
-ui_acc_m_pwd_desc	Логин и пароль (scrypt, до 5 попыток / 15 мин).	Login & password (scrypt, 5 attempts / 15m).
+ui_acc_m_pwd_desc	Логин и пароль (scrypt, до 5 попыток / 15 мин, куки до 90 дн.).	Login & password (scrypt, 5 attempts / 15m, cookie up to 90d).
 ui_acc_m_pwd_title	Пароль	Password
 ui_acc_methods_desc	Способы работают параллельно; пароль не требует Telegram.	Methods work in parallel; password works without Telegram.
 ui_acc_methods_lbl	Способы входа	Login methods
@@ -51,7 +51,7 @@ ui_acc_rotate_path_warn	Старая ссылка вернёт 404. Текущи
 ui_acc_saved_toast	Настройки входа сохранены	Access settings saved
 ui_acc_ssh_cmd_lbl	1. На вашем ПК (SSH-туннель)	1. On your PC (SSH tunnel)
 ui_acc_sw_public	Вход по внешнему HTTPS	External HTTPS access
-ui_acc_sw_public_d	Выкл — доступ только через SSH-туннель 127.0.0.1.	When off, reachable via 127.0.0.1 SSH tunnel only.
+ui_acc_sw_public_d	При отключении панель доступна только локально через SSH-туннель (127.0.0.1).	When off, reachable via 127.0.0.1 SSH tunnel only.
 ui_acc_sw_trust_tunnel	SSH-туннель без токена и пароля	Passwordless local SSH tunnel
 ui_acc_sw_trust_tunnel_d	Прямой вход на 127.0.0.1 для SSH-пользователей сервера.	Direct 127.0.0.1 access for local SSH users.
 ui_acc_token_file_hint	Только на сервере (0600), в API не отдаётся.	Server-only (0600), never sent over API.

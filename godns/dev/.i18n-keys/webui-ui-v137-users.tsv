@@ -1,0 +1,12 @@
+# ── web panel v1.3.7 Wave 6 Users UI keys (Admin collapse, 30d stats picker, CGNAT devices) ───
+ui_usr_adm_expand	Развернуть	Expand
+ui_usr_adm_cockpit_tip	Открыть аналитику и живую ленту администратора	Open Admin analytics & live feed
+ui_usr_win_30d	30 дней	30 days
+ui_usr_stats_all_time	Всего за всё время: {0}	All-time total: {0}
+ui_usr_dev_flt_all	Все ({0})	All ({0})
+ui_usr_dev_flt_sni	С трафиком SNI ({0})	With SNI traffic ({0})
+ui_usr_dev_cgnat_toggle	Группировать CGNAT (/24)	Group CGNAT (/24)
+ui_usr_dev_cgnat_ips	{0} IP	{0} IPs
+ui_usr_dev_btn_prune	Очистить неактивные	Prune inactive
+ui_usr_dev_pruned_toast	Неактивные устройства очищены	Inactive devices pruned
+ui_usr_dev_no_sni	Нет устройств с трафиком SNI Proxy	No devices with SNI Proxy traffic

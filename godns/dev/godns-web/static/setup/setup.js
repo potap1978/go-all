@@ -352,7 +352,9 @@
       job_d_sni_ok: "SNI Proxy активен на :443",
       job_d_sni_warn: "DNS активен; SNI Proxy можно включить позже в панели",
       job_d_issue_wait: "Выпуск сертификата Let's Encrypt…",
-      job_d_ipcert_wait: "Запрос IP-сертификата Let's Encrypt…"
+      job_d_ipcert_wait: "Запрос IP-сертификата Let's Encrypt…",
+      job_log_lbl: "Журнал развёртывания",
+      job_log_ssh_hint: "Лог на сервере: /var/log/godns/setup-deploy.log · или запустите sudo godns в SSH"
     },
     en: {
       brand_sub: "Quick Setup",
@@ -687,7 +689,9 @@
       job_d_sni_ok: "SNI Proxy active on :443",
       job_d_sni_warn: "DNS active; SNI Proxy can be enabled later in panel",
       job_d_issue_wait: "Issuing Let's Encrypt certificate…",
-      job_d_ipcert_wait: "Requesting Let's Encrypt IP certificate…"
+      job_d_ipcert_wait: "Requesting Let's Encrypt IP certificate…",
+      job_log_lbl: "Deploy log",
+      job_log_ssh_hint: "Server log: /var/log/godns/setup-deploy.log · or run sudo godns over SSH"
     }
   };
 
@@ -1214,6 +1218,27 @@
     );
   }
 
+  function cleanDeployLog(raw) {
+    var src = String(raw || "");
+    if (!src) return "";
+    // Strip ANSI CSI/OSC escape sequences and normalize CR spinner updates
+    var stripped = src
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b/g, "")
+      .replace(/\r\n/g, "\n");
+    var lines = [];
+    stripped.split("\n").forEach(function (ln) {
+      var finalPart = ln.indexOf("\r") !== -1 ? ln.split("\r").pop() : ln;
+      var trimmed = String(finalPart || "").trimEnd();
+      if (!trimmed.trim()) return;
+      if (/^\s*@STEP:/.test(trimmed)) return;
+      lines.push(trimmed);
+    });
+    if (lines.length > 35) lines = lines.slice(lines.length - 35);
+    return lines.join("\n");
+  }
+
   function renderJobCard(job) {
     if (!job) return null;
     var items = Array.isArray(job.items) ? job.items : [];
@@ -1283,7 +1308,18 @@
             )
           );
         })
-      )
+      ),
+      (function () {
+        if (job.state !== "failed") return null;
+        var res = job.result || {};
+        var rawLog = res.log || res.output || res.error || "";
+        var cleanedLog = cleanDeployLog(rawLog);
+        if (!cleanedLog && job.step !== "deploy") return null;
+        return h("div", { class: "qs-job-log" },
+          cleanedLog ? renderCodeBox(msg("job_log_lbl"), cleanedLog) : null,
+          h("div", { class: "qs-job-log-hint", text: msg("job_log_ssh_hint") })
+        );
+      })()
     );
   }
 

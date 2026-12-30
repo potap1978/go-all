@@ -3,7 +3,7 @@
 // strip, 4 KPI cards (Queries 24h/1h, Blocked by filters + %, Cache hit %, Active personal users),
 // SVG traffic chart, Upstream warm-RTT table, Domain & TLS Certificate expiry, and "How to Open Panel".
 
-import { t } from '../i18n.js';
+import { t, getLang } from '../i18n.js';
 import {
   el, icon, U, toast, fmtNum, fmtShort, fmtBytes, fmtAgo, humanDate, daysUntil, certBadge, cleanOwnerLabel,
 } from '../ui.js';
@@ -37,6 +37,42 @@ function cleanupLive() {
   liveCtx = null;
 }
 
+const EN_UPSTREAM_NAME_MAP = {
+  'Quad9 без фильтрации': 'Quad9 unfiltered',
+  'AdGuard без фильтрации': 'AdGuard non-filtering',
+  'DNS4EU без фильтрации': 'DNS4EU unfiltered',
+  'Яндекс DNS — базовый': 'Yandex DNS — Basic',
+  'Яндекс DNS — безопасный': 'Yandex DNS — Safe',
+};
+
+function fmtUpstreamName(u) {
+  const raw = String((u && (u.name || u.id)) || '');
+  if (getLang() !== 'en') return raw;
+  if (u && u.name_en) return String(u.name_en);
+  if (Object.prototype.hasOwnProperty.call(EN_UPSTREAM_NAME_MAP, raw)) {
+    return EN_UPSTREAM_NAME_MAP[raw];
+  }
+  return raw
+    .replace(/без фильтрации/gi, 'unfiltered')
+    .replace(/Яндекс DNS/g, 'Yandex DNS')
+    .replace(/базовый/gi, 'Basic')
+    .replace(/безопасный/gi, 'Safe')
+    .replace(/семейный/gi, 'Family');
+}
+
+function fmtUpstreamFilterLabel(u) {
+  const f = String((u && u.filter) || '').trim().toLowerCase();
+  if (f === 'none') return t('ui_ups_filter_none');
+  if (getLang() === 'en') {
+    if (u && u.filter_label_en) return String(u.filter_label_en);
+    if (f === 'ads' || f === 'adblock') return 'Adblock';
+    if (f === 'security' || f === 'malware') return 'Security';
+    if (f === 'family') return 'Family';
+    return f || 'filter';
+  }
+  return (u && u.filter_label) || f || 'filter';
+}
+
 const CAT_LABEL_KEY = {
   ai: 'ui_ov_cat_ai',
   messaging: 'ui_ov_cat_messaging',
@@ -52,7 +88,10 @@ const SNI_PRESET_SHORT_KEY = {
   openai: 'ui_ov_sni_pr_openai',
   claude: 'ui_ov_sni_pr_claude',
   dev_ai: 'ui_ov_sni_pr_dev_ai',
+  dev_vendors: 'ui_ov_sni_pr_dev_vendors',
   media_work: 'ui_ov_sni_pr_media_work',
+  games: 'ui_ov_sni_pr_games',
+  streaming: 'ui_ov_sni_pr_streaming',
 };
 
 function fmtQpm(v) {
@@ -615,10 +654,15 @@ export default {
       // 3c. 2-Column Explorer: Top Destinations (Left) + Devices & SNI Proxy Traffic (Right)
       const destPanel = el('div', { class: 'gx-ov-panel' });
       const destListSlot = el('div', { class: 'gx-rank' });
+      const destFog = U.fogBox('ov-dest', destListSlot, {
+        limit: 4,
+        collapsedHeight: '164px',
+        surface: 'tile',
+      });
       const destPillBtns = {};
 
       const renderDestList = () => {
-        destListSlot.innerHTML = '';
+        destListSlot.textContent = '';
         Object.entries(destPillBtns).forEach(([id, b]) => {
           b.setAttribute('aria-pressed', String(id === destTab));
         });
@@ -642,9 +686,10 @@ export default {
           emptyKey = 'ui_ov_dest_empty_top';
         }
 
-        const visible = rows.slice(0, 8);
+        const visible = rows.slice(0, 12);
         if (!visible.length) {
           destListSlot.append(el('div', { class: 'gx-ov-empty', text: t(emptyKey) }));
+          destFog.sync(0);
           return;
         }
         const maxCnt = Math.max(...visible.map((r) => Number(r.count) || 0), 1);
@@ -695,6 +740,7 @@ export default {
 
           destListSlot.append(btn);
         });
+        destFog.sync(visible.length);
       };
 
       const destPills = el('div', { class: 'gx-ov-pills', role: 'group', 'aria-label': t('ui_ov_dest_title') });
@@ -725,17 +771,23 @@ export default {
         el('div', { class: 'gx-ov-panel__head' },
           el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_dest_title') }),
           destPills),
-        destListSlot);
+        destFog);
 
       // Right Column: Devices + SNI Proxy Services Strip
       const rightPanel = el('div', { class: 'gx-ov-panel' });
       const clientsSlot = el('div', { class: 'gx-ov-clients' });
+      const clientsFog = U.fogBox('ov-sni-users', clientsSlot, {
+        limit: 4,
+        collapsedHeight: '152px',
+        surface: 'tile',
+      });
       const renderClientsList = () => {
-        clientsSlot.innerHTML = '';
+        clientsSlot.textContent = '';
         const curClients = (analytics && Array.isArray(analytics.clients)) ? analytics.clients : clients;
-        const visClients = curClients.slice(0, 6);
+        const visClients = curClients.slice(0, 12);
         if (!visClients.length) {
           clientsSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_ov_clients_empty') }));
+          clientsFog.sync(0);
           return;
         }
         visClients.forEach((c) => {
@@ -758,6 +810,7 @@ export default {
             el('b', { text: fmtShort(c.count || 0) }),
             el('span', { text: `${fmtPct1(c.pct || 0)}%` }))));
         });
+        clientsFog.sync(visClients.length);
       };
       renderClientsList();
       renderClientsListFn = renderClientsList;
@@ -813,7 +866,7 @@ export default {
       rightPanel.append(
         el('div', { class: 'gx-ov-panel__head' },
           el('span', { class: 'gx-ov-panel__t', text: t('ui_ov_clients_title') })),
-        clientsSlot,
+        clientsFog,
         sniStrip);
 
       anBody.append(el('div', { class: 'gx-ov-split' }, destPanel, rightPanel));
@@ -1088,7 +1141,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.6'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.9'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive
@@ -1178,11 +1231,11 @@ export default {
               ],
               upsList.map((u) => ({
                 cells: [
-                  { text: u.name || u.id, b: true },
+                  { text: fmtUpstreamName(u), b: true },
                   {
                     chip: u.filter === 'none'
                       ? U.chip(t('ui_ups_filter_none'), 'success', { tiny: true })
-                      : U.chip(u.filter_label || u.filter || 'filter', 'default', { tiny: true }),
+                      : U.chip(fmtUpstreamFilterLabel(u), 'default', { tiny: true }),
                   },
                   latencyCell(measureMap[u.id]),
                 ],

@@ -1973,12 +1973,19 @@ spec.loader.exec_module(botd)
 assert botd.ACTIONS["sni_toggle"][2](["on"]) == ["on"]
 assert botd.ACTIONS["sni_toggle"][2](["off"]) == ["off"]
 assert botd.ACTIONS["sni_preset_toggle"][2](["media_work"]) == ["media_work"]
+assert botd.ACTIONS["sni_preset_toggle"][2](["dev_vendors"]) == ["dev_vendors"]
+assert botd.ACTIONS["sni_preset_toggle"][2](["games"]) == ["games"]
+assert botd.ACTIONS["sni_preset_toggle"][2](["streaming"]) == ["streaming"]
+assert botd.ACTIONS["sni_preset_domains"][2](["gemini"]) == ["gemini"]
+assert botd.ACTIONS["sni_preset_domains"][2](["games"]) == ["games"]
 assert botd.ACTIONS["sni_exit_set"][2](["warp"]) == ["warp"]
 assert botd.ACTIONS["users_sni_toggle"][2](["_admin"]) == ["_admin"]
 assert botd.ACTIONS["users_sni_toggle"][2](["u_5a4d78a0"]) == ["u_5a4d78a0"]
 for bad_call in (
     ("sni_toggle", ["maybe"]),
     ("sni_preset_toggle", ["../evil"]),
+    ("sni_preset_domains", ["../evil"]),
+    ("sni_preset_domains", []),
     ("sni_exit_set", ["socks5"]),
     ("users_sni_toggle", ["../root"]),
 ):
@@ -2196,10 +2203,17 @@ CHK2
         pan_fb=$("$BASH" "$ROOT/godns-bot/actions.sh" panel)
         printf "%s\n" "$pan_fb" | grep -q "^q24	42$" || { echo "NO_FALLBACK_Q24:$pan_fb"; exit 1; }
 
-        # 2d) sni_preset_toggle & sni_exit_set (0640 mode) & users_sni_toggle (disable sni_proxy_enabled so no live engine_apply needed)
+        # 2d) sni_preset_toggle & sni_preset_domains & sni_exit_set (0640 mode) & users_sni_toggle (disable sni_proxy_enabled so no live engine_apply needed)
         python3 -c "import json; p=\"$GODNS_CONFIG\"; d=json.load(open(p)); d[\"sni_proxy_enabled\"]=\"no\"; json.dump(d, open(p,\"w\"))"
         pr_out=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_preset_toggle media_work)
         printf "%s\n" "$pr_out" | grep -q "^presets	gemini,openai,media_work$" || { echo "BAD_PRESET:$pr_out"; exit 1; }
+        pr_v7=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_preset_toggle games)
+        printf "%s\n" "$pr_v7" | grep -q "^presets	gemini,openai,media_work,games$" || { echo "BAD_PRESET_V7:$pr_v7"; exit 1; }
+        dom_out=$(GODNS_SNI_SRC_DIR="$ROOT/godns-web" "$BASH" "$ROOT/godns-bot/actions.sh" sni_preset_domains gemini)
+        printf "%s\n" "$dom_out" | grep -qx "gemini.google.com" || { echo "BAD_PRESET_DOMS:$dom_out"; exit 1; }
+        if GODNS_SNI_SRC_DIR="$ROOT/godns-web" "$BASH" "$ROOT/godns-bot/actions.sh" sni_preset_domains nonexistent >/dev/null 2>&1; then
+            echo "BAD_UNKNOWN_PRESET_DOMS"; exit 1
+        fi
         ex_out=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_exit_set warp)
         printf "%s\n" "$ex_out" | grep -q "^exit_mode	warp$" || { echo "BAD_EXIT:$ex_out"; exit 1; }
         ex_mode=$(python3 -c "import json,os; p=\"$GODNS_SNI_CONF\"; print(json.load(open(p)).get(\"exit_mode\"), oct(os.stat(p).st_mode & 0o777))")
@@ -2315,11 +2329,21 @@ txt, kb_sni = bot._format_sni_menu(1001, sample)
 cbs_sni = [b.callback_data for row in kb_sni.inline_keyboard for b in row]
 labels_sni = [b.text for row in kb_sni.inline_keyboard for b in row]
 assert "203.0.113.10" in txt and "104.28.1.99" in txt and "WARP+" in txt
-assert "sni:tg:off" in cbs_sni and "sni:ex:direct" in cbs_sni
+assert "sni:tg:off" in cbs_sni and "sni:ex:direct" in cbs_sni and "sni:doms" in cbs_sni
 assert "sni:warp_setup" in cbs_sni and "sni:warp_key" in cbs_sni
-for pid in ("gemini", "openai", "claude", "dev_ai", "media_work"):
+for pid in ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming"):
     assert f"sni:pr:{pid}" in cbs_sni
 assert any("✓ Gemini" in l for l in labels_sni) and any("○ Claude" in l for l in labels_sni)
+
+# Wave 7: preset domains picker & viewer formatting
+dp_txt, dp_kb = bot._format_sni_domains_picker(1001)
+dp_cbs = [b.callback_data for row in dp_kb.inline_keyboard for b in row]
+for pid in ("gemini", "openai", "claude", "dev_ai", "dev_vendors", "media_work", "games", "streaming"):
+    assert f"sni:dom:{pid}" in dp_cbs
+dv_txt, dv_kb = bot._format_sni_preset_domains(1001, "gemini", "gemini.google.com\nai.google.dev\n")
+assert "Gemini" in dv_txt and "(2)" in dv_txt and "gemini.google.com" in dv_txt
+dv_cbs = [b.callback_data for row in dv_kb.inline_keyboard for b in row]
+assert "sni:doms" in dv_cbs and "m:sni" in dv_cbs
 
 # render_status_text includes IP-cert hours, 24h DNS queries & SNI Proxy traffic
 st_txt = bot.render_status_text(1001, {

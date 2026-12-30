@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 # ── Outcome enum (integer stored in SQLite queries.outcome) ──────────────
 OUTCOME_UPSTREAM = 0
@@ -1460,6 +1460,7 @@ class QueryDB:
         self._sni_auth_ttl_s: float = max(60.0, float(sni_auth_ttl_s))
         self._auth_lock = threading.Lock()
         self._auth_clients: collections.OrderedDict[str, dict[str, Any]] = collections.OrderedDict()
+        self._pruned_devices: dict[str, float] = {}
         self._auth_seeded_from_db = False
 
         # mtime-cached SNI policy state (users.json, config.json, sni-config.json) + optional overrides
@@ -1469,6 +1470,8 @@ class QueryDB:
         self._policy_users_file_present: bool = False
         self._policy_active_personal_uids: set[str] = set()
         self._policy_blocked_nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        self._policy_own_ips: set[str] = set()
+        self._own_ips_extra: set[str] = set()
         self._policy_override_disabled: set[str] | None = None
         self._policy_override_blocked: list[ipaddress.IPv4Network | ipaddress.IPv6Network] | None = None
         self._last_flushed_policy_sig: Any = None
@@ -2158,6 +2161,51 @@ class QueryDB:
                     return True
         return False
 
+    @staticmethod
+    def _parse_single_ip(raw: Any) -> str:
+        s = str(raw or "").strip().strip("[]").split("/", 1)[0]
+        if not s or s.lower() in ("all", "none", "off", "*", "0.0.0.0", "::"):
+            return ""
+        try:
+            ip_obj = ipaddress.ip_address(s)
+        except ValueError:
+            return ""
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_unspecified or ip_obj.is_multicast:
+            return ""
+        return str(ip_obj)
+
+    def set_own_server_ips(self, ips: Sequence[str] | set[str]) -> None:
+        """Register additional local server host IPs excluded from client devices & authorized_clients.json."""
+        norm: set[str] = set()
+        for raw in ips or ():
+            ip_s = self._parse_single_ip(raw)
+            if ip_s:
+                norm.add(ip_s)
+        with self._policy_lock:
+            self._own_ips_extra = norm
+
+    def _effective_own_ips(self) -> set[str]:
+        with self._policy_lock:
+            return set(self._policy_own_ips) | set(self._own_ips_extra)
+
+    @classmethod
+    def _is_own_server_ip(cls, raw_ip: str, own_ips: set[str]) -> bool:
+        s = str(raw_ip or "").strip().strip("[]").split("/", 1)[0]
+        if not s:
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(s)
+        except ValueError:
+            return False
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        # Always exclude loopback (127.0.0.0/8 incl. 127.83.78.0/24, ::1) and unspecified
+        if ip_obj.is_loopback or ip_obj.is_unspecified or ip_obj.is_multicast:
+            return True
+        return str(ip_obj) in own_ips
+
     def _load_sni_policy(
         self,
     ) -> tuple[set[str], set[str] | None, list[ipaddress.IPv4Network | ipaddress.IPv6Network], Any]:
@@ -2170,6 +2218,7 @@ class QueryDB:
             if cur_stamp != self._policy_stamp:
                 disabled: set[str] = set()
                 active_personal: set[str] = set()
+                own_ips: set[str] = set()
                 users_present = st_u is not None
                 if users_present:
                     udoc = _read_json_nosymlink(self.users_file)
@@ -2195,6 +2244,10 @@ class QueryDB:
                         disabled.add("_dot")
                     if "dot_enabled" in cdoc and self._is_falsy_flag(cdoc.get("dot_enabled")):
                         disabled.add("_dot")
+                    for ipk in ("bind_ip", "bind_ip6", "sni_spoof_ipv4", "sni_spoof_ipv6"):
+                        ip_v = self._parse_single_ip(cdoc.get(ipk))
+                        if ip_v:
+                            own_ips.add(ip_v)
                 blocked: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
                 if st_s is not None:
                     sdoc = _read_json_nosymlink(self.sni_config_file)
@@ -2205,6 +2258,7 @@ class QueryDB:
                 self._policy_users_file_present = users_present
                 self._policy_active_personal_uids = active_personal
                 self._policy_blocked_nets = blocked
+                self._policy_own_ips = own_ips
                 self._policy_stamp = cur_stamp
 
             if self._policy_override_disabled is not None:
@@ -2220,24 +2274,30 @@ class QueryDB:
                 if self._policy_override_blocked is not None
                 else list(self._policy_blocked_nets)
             )
+            eff_own = set(self._policy_own_ips) | set(self._own_ips_extra)
         sig = (
             tuple(sorted(eff_disabled)),
             tuple(sorted(eff_active_personal)) if eff_active_personal is not None else None,
             tuple(str(n) for n in eff_blocked),
+            tuple(sorted(eff_own)),
         )
         return eff_disabled, eff_active_personal, eff_blocked, sig
 
     def sni_authorized_count(self, now_s: float | None = None) -> int:
         ts = now_s if now_s is not None else time.time()
         disabled_users, active_personal, blocked_nets, _sig = self._load_sni_policy()
+        own_ips = self._effective_own_ips()
         with self._auth_lock:
             cnt = 0
             for pref, v in self._auth_clients.items():
                 if float(v.get("expires_at", 0.0)) < ts:
                     continue
+                ip_s = str(v.get("ip") or pref.split("/", 1)[0])
+                if self._is_own_server_ip(ip_s, own_ips):
+                    continue
                 if self._uid_is_sni_disabled(str(v.get("user_id") or ""), disabled_users, active_personal):
                     continue
-                if _device_matches_blocked(pref, str(v.get("ip") or ""), blocked_nets):
+                if _device_matches_blocked(pref, ip_s, blocked_nets):
                     continue
                 cnt += 1
             return cnt
@@ -2263,18 +2323,26 @@ class QueryDB:
             self._auth_clients.pop(old_k, None)
 
         disabled_users, active_personal, blocked_nets, policy_sig = self._load_sni_policy()
+        own_ips = self._effective_own_ips()
         clients_out: dict[str, dict[str, Any]] = {}
         for pref, rec in self._auth_clients.items():
             rec["last_flushed"] = now_s
             uid = str(rec.get("user_id") or "")
             ip_s = str(rec.get("ip") or pref.split("/", 1)[0])
+            if self._is_own_server_ip(ip_s, own_ips):
+                continue
             if self._uid_is_sni_disabled(uid, disabled_users, active_personal) or _device_matches_blocked(pref, ip_s, blocked_nets):
                 continue
+            proto_out = str(rec.get("proto") or "")
+            if uid == "_dot" and proto_out in ("", "SNI"):
+                proto_out = "DoT"
+            elif not proto_out:
+                proto_out = "DoH"
             clients_out[pref] = {
                 "user_id": uid,
                 "user_name": str(rec.get("user_name") or uid),
                 "ip": ip_s,
-                "proto": str(rec.get("proto") or "DoH"),
+                "proto": proto_out,
                 "last_seen": int(rec["last_seen"]),
                 "expires_at": int(rec["expires_at"]),
             }
@@ -2387,6 +2455,9 @@ class QueryDB:
         with self._auth_lock:
             self._auth_seeded_from_db = True
             for pref, rec in sorted(found.items(), key=lambda kv: float(kv[1]["last_seen"])):
+                pruned_ts = self._pruned_devices.get(pref)
+                if pruned_ts is not None and float(rec["last_seen"]) <= pruned_ts:
+                    continue
                 cur = self._auth_clients.get(pref)
                 if cur is None or float(rec["last_seen"]) > float(cur.get("last_seen", 0.0)):
                     if cur is None:
@@ -2427,6 +2498,7 @@ class QueryDB:
         if need_seed:
             self.seed_sni_auth_from_db(now_s=ts)
         disabled_users, active_personal, blocked_nets, _sig = self._load_sni_policy()
+        own_ips = self._effective_own_ips()
         out: list[dict[str, Any]] = []
         with self._auth_lock:
             items = list(self._auth_clients.items())
@@ -2436,15 +2508,22 @@ class QueryDB:
                 continue
             uid = str(rec.get("user_id") or "")
             ip_s = str(rec.get("ip") or pref.split("/", 1)[0])
+            if self._is_own_server_ip(ip_s, own_ips):
+                continue
             uname, _uslug = self._resolve_user(uid)
             if not uname or uname == uid:
                 uname = str(rec.get("user_name") or uid)
             user_ok = not self._uid_is_sni_disabled(uid, disabled_users, active_personal)
             dev_ok = not _device_matches_blocked(pref, ip_s, blocked_nets)
+            proto_out = str(rec.get("proto") or "")
+            if uid == "_dot" and proto_out in ("", "SNI"):
+                proto_out = "DoT"
+            elif not proto_out:
+                proto_out = "DoH"
             out.append({
                 "prefix": pref,
                 "ip": ip_s,
-                "proto": str(rec.get("proto") or "DoH"),
+                "proto": proto_out,
                 "user_id": uid,
                 "user_name": uname,
                 "last_seen": int(rec.get("last_seen") or 0),
@@ -2455,6 +2534,107 @@ class QueryDB:
             })
         out.sort(key=lambda x: (-x["last_seen"], x["prefix"]))
         return out
+
+    def pruned_devices_map(self) -> dict[str, float]:
+        """Return copy of pruned device prefix -> prune timestamp map (used to suppress stale history)."""
+        with self._auth_lock:
+            return dict(self._pruned_devices)
+
+    def prune_inactive_devices(
+        self,
+        *,
+        user_id: str = "",
+        active_prefixes: set[str] | Sequence[str] = (),
+        traffic_by_prefix: Mapping[str, Mapping[str, Any]] | None = None,
+        blocked_prefixes: set[str] | Sequence[str] = (),
+        extra_devices: Sequence[Mapping[str, Any]] = (),
+        stale_after_s: float = 3600.0,
+        now_s: float | None = None,
+    ) -> int:
+        """Prune non-blocked inactive devices (0 active conns & 0 SNI bytes or stale > 1h) and flush authorized_clients.json."""
+        ts = float(now_s) if now_s is not None else time.time()
+        need_seed = False
+        with self._auth_lock:
+            if not self._auth_clients and not self._auth_seeded_from_db:
+                need_seed = True
+        if need_seed:
+            self.seed_sni_auth_from_db(now_s=ts)
+
+        _dis, _act, blocked_nets, _sig = self._load_sni_policy()
+        act_set = {str(p).strip() for p in (active_prefixes or ()) if str(p).strip()}
+        blk_set = {str(p).strip() for p in (blocked_prefixes or ()) if str(p).strip()}
+        tmap = traffic_by_prefix if isinstance(traffic_by_prefix, Mapping) else {}
+        uid_filter = (user_id or "").strip()
+
+        def _matches_uid(rec_uid: str) -> bool:
+            if not uid_filter:
+                return True
+            if uid_filter == "_admin_all":
+                return rec_uid in ("_admin", "_dot")
+            return rec_uid == uid_filter
+
+        def _record_pruned_locked(pref: str, mark_ts: float) -> None:
+            prev_ts = self._pruned_devices.get(pref, 0.0)
+            self._pruned_devices[pref] = max(prev_ts, mark_ts)
+            if len(self._pruned_devices) > SNI_AUTH_MAX_PREFIXES:
+                oldest_k = min(self._pruned_devices, key=self._pruned_devices.__getitem__)
+                self._pruned_devices.pop(oldest_k, None)
+
+        pruned = 0
+        with self._auth_lock:
+            for pref, rec in list(self._auth_clients.items()):
+                rec_uid = str(rec.get("user_id") or "")
+                if not _matches_uid(rec_uid):
+                    continue
+                ip_s = str(rec.get("ip") or pref.split("/", 1)[0])
+                if pref in blk_set or _device_matches_blocked(pref, ip_s, blocked_nets):
+                    continue
+                if pref in act_set:
+                    continue
+                trec = tmap.get(pref)
+                sni_bytes = 0
+                t_ls = 0.0
+                if isinstance(trec, Mapping):
+                    sni_bytes = int(trec.get("bytes_down") or 0) + int(trec.get("bytes_up") or 0)
+                    t_ls = float(trec.get("last_seen") or 0.0)
+                last_seen = max(float(rec.get("last_seen") or 0.0), t_ls)
+                if sni_bytes == 0 or (ts - last_seen) > float(stale_after_s):
+                    self._auth_clients.pop(pref, None)
+                    _record_pruned_locked(pref, max(ts, last_seen))
+                    pruned += 1
+
+            # Also record inactive/stale devices lingering only in 30d telemetry or SNI by_device history
+            for ext in extra_devices or ():
+                if not isinstance(ext, Mapping):
+                    continue
+                pref = str(ext.get("prefix") or "").strip()
+                if not pref or pref in self._auth_clients:
+                    continue
+                rec_uid = str(ext.get("user_id") or "")
+                if not _matches_uid(rec_uid):
+                    continue
+                ip_s = str(ext.get("ip") or pref.split("/", 1)[0])
+                if pref in blk_set or _device_matches_blocked(pref, ip_s, blocked_nets):
+                    continue
+                if pref in act_set:
+                    continue
+                trec = tmap.get(pref)
+                sni_bytes = int(ext.get("sni_bytes") or 0)
+                t_ls = 0.0
+                if isinstance(trec, Mapping):
+                    sni_bytes = max(sni_bytes, int(trec.get("bytes_down") or 0) + int(trec.get("bytes_up") or 0))
+                    t_ls = float(trec.get("last_seen") or 0.0)
+                last_seen = max(float(ext.get("last_seen") or 0.0), t_ls)
+                if sni_bytes == 0 or (ts - last_seen) > float(stale_after_s):
+                    prev_p = self._pruned_devices.get(pref, 0.0)
+                    if prev_p < max(ts, last_seen) or pref not in self._pruned_devices:
+                        _record_pruned_locked(pref, max(ts, last_seen))
+                        if prev_p == 0.0:
+                            pruned += 1
+
+            if pruned > 0 or (self._sni_auth_file is not None and self._sni_auth_file.exists()):
+                self._flush_sni_auth_locked(ts)
+        return pruned
 
     def _record_sni_auth_client(
         self,
@@ -2475,6 +2655,9 @@ class QueryDB:
         now_s = now_ms / 1000.0
         _dis, _act, _blk, cur_sig = self._load_sni_policy()
         with self._auth_lock:
+            pruned_ts = self._pruned_devices.get(pref)
+            if pruned_ts is not None and now_s > pruned_ts:
+                self._pruned_devices.pop(pref, None)
             exp_s = now_s + self._sni_auth_ttl_s
             prev = self._auth_clients.get(pref)
             is_new = prev is None
@@ -2995,6 +3178,8 @@ class QueryDB:
     def clear(self) -> None:
         """Truncate all query history & dictionaries cleanly and reclaim disk space."""
         self._clear_gen += 1
+        with self._auth_lock:
+            self._pruned_devices.clear()
         with self._pending_lock:
             self._pending_rows.clear()
             self._unflushed_events.clear()

@@ -54,10 +54,15 @@ repo, work = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "godns-web"))
 import sni_catalog as cat
 
-assert cat.PRESET_ORDER == ("gemini", "openai", "claude", "dev_ai", "media_work")
+assert len(cat.PRESET_ORDER) >= 5
+for req_pid in ("gemini", "openai", "claude", "dev_ai", "media_work"):
+    assert req_pid in cat.PRESET_ORDER, f"missing required preset {req_pid}"
+total_rules = 0
 for pid in cat.PRESET_ORDER:
     for d in cat.PRESETS[pid]["domains"]:
         assert cat.is_valid_domain_rule(d), f"invalid preset domain {pid}:{d}"
+        total_rules += 1
+assert total_rules >= 69, f"expected >= 69 preset rules, got {total_rules}"
 
 m_all = cat.DomainMatcher(presets=cat.PRESET_ORDER)
 assert m_all.match("gemini.google.com") == (True, "gemini")
@@ -122,7 +127,7 @@ except OSError:
     pass
 PY1
 then
-    ok "sni_catalog: 5 presets (69 rules), strict validator, exclude-wins & CLI --compile passed"
+    ok "sni_catalog: >=5 presets (>=69 rules), strict validator, exclude-wins & CLI --compile passed"
 else
     bad "sni_catalog tests failed"
 fi
@@ -533,7 +538,7 @@ try:
     assert st0 == 200 and len(bridge_calls) == 0
     assert d0["ok"] is True and d0["enabled"] is False and d0["running"] is False and d0["status"] == "disabled"
     assert d0["eligible"] is True and d0["spoof_ipv4"] == "203.0.113.20" and d0["spoof_ipv6"] == "2001:db8::20"
-    assert d0["warp_detected"] is True and len(d0["presets"]) == 5 and d0["total_domains"] >= 50
+    assert d0["warp_detected"] is True and len(d0["presets"]) >= 5 and d0["total_domains"] >= 50
 
     # 4c. Strict 400 validation (non-bool enabled, unknown preset, bad domain, /0 CIDR, global /4 CIDR, bad socks5_addr)
     for bad_body in (
@@ -1600,6 +1605,45 @@ PY9G2
     config_set sni_warp_wizard_want "no"
     printf 'y\ny\ny\n' | wizard_sni >/dev/null 2>&1
     [ "$(config_get sni_warp_wizard_want no)" = "yes" ]
+
+    # 9h. v1.3.7 Wave 2B + v1.3.9 Wave A: sni_apply creates 0750 GODNS_SNI_LISTS_DIR and preserves v1.3.7/v1.3.9 keys (incl. custom_blocks)
+    export GODNS_SNI_LISTS_DIR="$S9/var/sni-lists"
+    cat > "$GODNS_SNI_CONF" <<'JSON'
+{
+  "presets": ["gemini", "openai"],
+  "custom_blocks": [{"id": "cb_work", "name": "Work", "icon": "code", "enabled": true, "domains": ["example.org"]}],
+  "warp_presets": ["gemini"],
+  "warp_domains": ["example.ai"],
+  "default_excludes_enabled": false,
+  "external_lists": [{"id": "itdog_geoblock", "enabled": true}],
+  "cgnat_v4_prefixlen": 24
+}
+JSON
+    engine_apply() { return 0; }
+    sni_apply 2>/dev/null
+    [ -d "$GODNS_SNI_LISTS_DIR" ]
+    python3 - "$GODNS_SNI_CONF" "$GODNS_SNI_LISTS_DIR" <<'PY9H'
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+assert d["custom_blocks"] == [{"id": "cb_work", "name": "Work", "icon": "code", "enabled": True, "domains": ["example.org"]}], d
+assert d["warp_presets"] == ["gemini"], d
+assert d["warp_domains"] == ["example.ai"], d
+assert d["default_excludes_enabled"] is False, d
+assert d["external_lists"] == [{"id": "itdog_geoblock", "enabled": True}], d
+assert d["external_lists_cache_dir"] == sys.argv[2], d
+assert d["cgnat_v4_prefixlen"] == 24, d
+assert oct(os.stat(sys.argv[2]).st_mode & 0o777) == "0o750"
+PY9H
+    sni_presets_set "gemini,dev_vendors,games,streaming" 2>/dev/null
+    [ "$(sni_presets_get)" = "gemini,dev_vendors,games,streaming" ]
+    python3 - "$GODNS_SNI_CONF" <<'PY9H2'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["custom_blocks"] == [{"id": "cb_work", "name": "Work", "icon": "code", "enabled": True, "domains": ["example.org"]}], d
+assert d["warp_presets"] == ["gemini"], d
+assert d["default_excludes_enabled"] is False, d
+assert d["cgnat_v4_prefixlen"] == 24, d
+PY9H2
 )
 then
     ok "v1.3.6 Wave 3A: WARP egress, goWARP coexistence, 26.04 probe, SSH-safety guard, log scrub & webui_warp_* wrappers passed"

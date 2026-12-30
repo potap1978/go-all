@@ -18,6 +18,99 @@ let rememberedPlatform = '';
 let rememberedRouter = 'keenetic';
 let rememberedBrowser = 'chrome';
 
+const CONNECT_CACHE = new Map(); // userId -> { ts, conn, listData }
+const CONNECT_CACHE_TTL = 60000;
+const CONNECT_INFLIGHT = new Map(); // userId -> Promise
+
+function normalizeCacheUid(rawId) {
+  const s = String(rawId || '_admin').trim();
+  return (s === '_admin_all' || !s) ? '_admin' : s;
+}
+
+function readConnectCache(userId) {
+  const key = normalizeCacheUid(userId);
+  const hit = CONNECT_CACHE.get(key);
+  if (!hit) return null;
+  if ((Date.now() - hit.ts) >= CONNECT_CACHE_TTL) {
+    CONNECT_CACHE.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function writeConnectCache(userId, conn, listData) {
+  const key = normalizeCacheUid(userId);
+  if (!conn) return;
+  CONNECT_CACHE.set(key, { ts: Date.now(), conn, listData: listData || null });
+}
+
+export function invalidateConnectCache(userId = '') {
+  if (!userId) {
+    CONNECT_CACHE.clear();
+    return;
+  }
+  const key = normalizeCacheUid(userId);
+  CONNECT_CACHE.delete(key);
+  if (String(userId) !== key) CONNECT_CACHE.delete(String(userId));
+}
+
+async function fetchConnectBundle(ctx, userId, opts = {}) {
+  const key = normalizeCacheUid(userId);
+  const isAdmin = key === '_admin' || Boolean(opts.isAdmin);
+  if (CONNECT_INFLIGHT.has(key)) {
+    return CONNECT_INFLIGHT.get(key);
+  }
+  const reqPromise = (async () => {
+    let listData = opts.listData || null;
+    if (!listData && ctx && ctx.api) {
+      const uRes = await ctx.api.getQuiet('/users');
+      if (uRes && uRes.data) listData = uRes.data;
+    }
+    let conn = null;
+    if (ctx && ctx.api) {
+      try {
+        const cRes = await ctx.api.get(`/users/connect?id=${encodeURIComponent(key)}`);
+        conn = (cRes && cRes.data) || {};
+      } catch (err) {
+        if (isAdmin) {
+          const [c0, qr0] = await Promise.all([
+            ctx.api.getQuiet('/connect'),
+            ctx.api.getQuiet('/connect/qr'),
+          ]);
+          const cd = (c0 && c0.data) || {};
+          const qd = (qr0 && qr0.data) || {};
+          conn = {
+            id: '_admin',
+            name: t('ui_usr_admin_title'),
+            doh_url: cd.doh_url || (listData && listData.admin && listData.admin.doh_url) || '',
+            doh_qr_svg: qd.doh_qr_svg || (qd.ios && qd.ios.svg) || '',
+            dot_host: cd.dot_enabled ? (cd.dot_addr || '') : '',
+            dot_enabled: Boolean(cd.dot_enabled),
+            android: qd.android || {},
+            ios: qd.ios || {},
+          };
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (conn) writeConnectCache(key, conn, listData);
+    return { conn, listData };
+  })().finally(() => {
+    CONNECT_INFLIGHT.delete(key);
+  });
+  CONNECT_INFLIGHT.set(key, reqPromise);
+  return reqPromise;
+}
+
+export function prefetchConnectData(ctx, userId = '_admin', opts = {}) {
+  if (!ctx || !ctx.api) return Promise.resolve(null);
+  const key = normalizeCacheUid(userId);
+  const cached = readConnectCache(key);
+  if (cached) return Promise.resolve(cached);
+  return fetchConnectBundle(ctx, key, opts).catch(() => null);
+}
+
 function resolveDownloadUrl(rawUrl) {
   const u = String(rawUrl || '').trim().replace(/^\.\//, '');
   if (!u) return '';
@@ -134,10 +227,18 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
   const userId = typeof userOrId === 'string'
     ? userOrId
     : String((userOrId && userOrId.id) || '_admin');
-  const isAdmin = userId === '_admin' || Boolean(opts.isAdmin);
+  const cacheKey = normalizeCacheUid(userId);
+  const isAdmin = cacheKey === '_admin' || Boolean(opts.isAdmin);
   let userObj = (typeof userOrId === 'object' && userOrId) ? userOrId : (opts.userObj || null);
-  let listData = opts.listData || null;
-  let connData = preloadedConn || null;
+  const cachedHit = !preloadedConn ? readConnectCache(cacheKey) : null;
+  let listData = opts.listData || (cachedHit && cachedHit.listData) || null;
+  let connData = preloadedConn || (cachedHit && cachedHit.conn) || null;
+  if (preloadedConn) {
+    writeConnectCache(cacheKey, preloadedConn, listData);
+  }
+  if (!isAdmin && !userObj && listData && Array.isArray(listData.users)) {
+    userObj = listData.users.find((u) => u.id === userId) || null;
+  }
 
   let mode = rememberedMode || 'auto';
   let platform = rememberedPlatform || detectInitialPlatform();
@@ -145,6 +246,7 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
   let browserId = rememberedBrowser || 'chrome';
   let routerMenuOpen = false;
   let activeQrId = '';
+  let lastRenderedTab = '';
   let alive = true;
 
   const initTitle = isAdmin ? t('ui_usr_admin_title') : ((userObj && userObj.name) || t('ui_loading'));
@@ -247,7 +349,10 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
   };
 
   paintHeader();
-  root.append(el('div', { class: 'gx-loader' }, el('span', { class: 'gx-spin' }), el('span', { text: t('ui_loading') })));
+  const hasInstantConn = Boolean(connData);
+  if (!hasInstantConn) {
+    root.append(el('div', { class: 'gx-loader' }, el('span', { class: 'gx-spin' }), el('span', { text: t('ui_loading') })));
+  }
 
   function renderStep(step, idx) {
     const li = el('li', { class: 'gs-step' },
@@ -324,7 +429,12 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
     const activeGk = (document.activeElement && dlg.box.contains(document.activeElement))
       ? document.activeElement.getAttribute('data-gk')
       : null;
-    const savedScrollTop = dlg.body.scrollTop || 0;
+    const prevCols = root.querySelector('.gs-cols');
+    const tabKey = `${mode}:${platform}`;
+    const sameTab = tabKey === lastRenderedTab;
+    const savedColsScroll = (sameTab && prevCols) ? (prevCols.scrollTop || 0) : 0;
+    const savedScrollTop = sameTab ? (dlg.body.scrollTop || 0) : 0;
+    lastRenderedTab = tabKey;
 
     const ov = (ctx && ctx.overview) || {};
     const ios = connData.ios || {};
@@ -578,9 +688,12 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
 
     const cols = el('div', { class: 'gs-cols' }, leftCol, rightCol);
 
-    root.innerHTML = '';
+    root.textContent = '';
     root.append(modeBar, selRow, el('hr', { class: 'gs-sep' }), cols);
 
+    if (cols.scrollTop !== savedColsScroll) {
+      cols.scrollTop = savedColsScroll;
+    }
     if (dlg.body.scrollTop !== savedScrollTop) {
       dlg.body.scrollTop = savedScrollTop;
     }
@@ -592,48 +705,25 @@ export async function openConnectModal(userOrId, preloadedConn, ctx, opts = {}) 
     }
   }
 
-  // Fetch /api/users/connect payload if not preloaded
+  // Render immediately from CONNECT_CACHE / preloadedConn (0ms spinner flash), or fetch on cache miss
+  if (hasInstantConn) {
+    renderModalBody();
+    return dlg;
+  }
+
   try {
-    if (!listData && ctx && ctx.api) {
-      const uRes = await ctx.api.getQuiet('/users');
-      if (uRes && uRes.data) listData = uRes.data;
-    }
+    const bundle = await fetchConnectBundle(ctx, cacheKey, { isAdmin, listData });
+    if (bundle && bundle.listData) listData = bundle.listData;
+    if (bundle && bundle.conn) connData = bundle.conn;
     if (!isAdmin && listData && Array.isArray(listData.users)) {
       userObj = listData.users.find((u) => u.id === userId) || userObj;
-    }
-    if (!connData && ctx && ctx.api) {
-      try {
-        const cRes = await ctx.api.get(`/users/connect?id=${encodeURIComponent(userId)}`);
-        connData = (cRes && cRes.data) || {};
-      } catch (err) {
-        if (isAdmin) {
-          const [c0, qr0] = await Promise.all([
-            ctx.api.getQuiet('/connect'),
-            ctx.api.getQuiet('/connect/qr'),
-          ]);
-          const cd = (c0 && c0.data) || {};
-          const qd = (qr0 && qr0.data) || {};
-          connData = {
-            id: '_admin',
-            name: t('ui_usr_admin_title'),
-            doh_url: cd.doh_url || (listData && listData.admin && listData.admin.doh_url) || '',
-            doh_qr_svg: qd.doh_qr_svg || (qd.ios && qd.ios.svg) || '',
-            dot_host: cd.dot_enabled ? (cd.dot_addr || '') : '',
-            dot_enabled: Boolean(cd.dot_enabled),
-            android: qd.android || {},
-            ios: qd.ios || {},
-          };
-        } else {
-          throw err;
-        }
-      }
     }
     if (!alive) return dlg;
     paintHeader();
     renderModalBody();
   } catch (err) {
     if (!alive) return dlg;
-    root.innerHTML = '';
+    root.textContent = '';
     root.append(U.al('danger', (err && err.message) || t('ui_err_offline'), ''));
   }
 

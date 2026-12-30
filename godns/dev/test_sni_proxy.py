@@ -1941,6 +1941,680 @@ def test_wave9b_cgnat_and_acl_retry() -> None:
     print("  ✓ Wave 9B: CGNAT /24 fallback (is_global, <=4h cap, /32 block, /32 stats, prefix=0 off) & 80ms ACL micro-retry")
 
 
+# ── 13. v1.3.7 Phase A: 8 Presets (260+), Default Excludes, External Lists, Hybrid WARP, HTTP/2 Isolate & user_series ─
+async def _async_test_v137_hybrid_warp_and_isolate() -> None:
+    warp_seen_hosts: list[str] = []
+    direct_seen_snis: list[str] = []
+    hold_connected = asyncio.Event()
+    ctrl_connected = asyncio.Event()
+    active_connected = asyncio.Event()
+
+    async def _mock_warp_socks5(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        try:
+            g = await asyncio.wait_for(r.readexactly(3), timeout=2.0)
+            if g != b"\x05\x01\x00":
+                w.write(b"\x05\xff")
+                await w.drain()
+                return
+            w.write(b"\x05\x00")
+            await w.drain()
+            hdr = await asyncio.wait_for(r.readexactly(4), timeout=2.0)
+            host = ""
+            if hdr[3] == 0x03:
+                alen = (await asyncio.wait_for(r.readexactly(1), timeout=2.0))[0]
+                host = (await asyncio.wait_for(r.readexactly(alen), timeout=2.0)).decode("ascii", "replace")
+                await asyncio.wait_for(r.readexactly(2), timeout=2.0)
+            warp_seen_hosts.append(host)
+            w.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await w.drain()
+            hello = await asyncio.wait_for(r.read(4096), timeout=2.0)
+            if hello:
+                w.write(b"VIA_WARP:" + host.encode("ascii"))
+                await w.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    async def _mock_direct_upstream(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        try:
+            hello = await asyncio.wait_for(r.read(4096), timeout=3.0)
+            if not hello:
+                return
+            info = sni_proxy.parse_client_hello(hello)
+            sni = info.sni
+            direct_seen_snis.append(sni)
+            if sni == "platform.openai.com":
+                w.write(b"READY_PLATFORM")
+                await w.drain()
+                hold_connected.set()
+                # Hold open until proxy evicts this idle relay
+                while True:
+                    chunk = await asyncio.wait_for(r.read(1024), timeout=5.0)
+                    if not chunk:
+                        break
+                    w.write(b"ECHO:" + chunk)
+                    await w.drain()
+            elif sni == "api.openai.com":
+                w.write(b"READY_ACTIVE")
+                await w.drain()
+                active_connected.set()
+                while True:
+                    chunk = await asyncio.wait_for(r.read(1024), timeout=5.0)
+                    if not chunk:
+                        break
+                    w.write(b"PONG:" + chunk)
+                    await w.drain()
+            elif sni == "claude.ai":
+                w.write(b"READY_CLAUDE")
+                await w.drain()
+                ctrl_connected.set()
+                while True:
+                    chunk = await asyncio.wait_for(r.read(1024), timeout=5.0)
+                    if not chunk:
+                        break
+                    w.write(b"CLAUDE:" + chunk)
+                    await w.drain()
+            else:
+                w.write(b"VIA_DIRECT:" + sni.encode("ascii"))
+                await w.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    warp_srv = await asyncio.start_server(_mock_warp_socks5, "127.0.0.1", 0)
+    warp_port = warp_srv.sockets[0].getsockname()[1]
+    direct_srv = await asyncio.start_server(_mock_direct_upstream, "127.0.0.1", 0)
+    direct_port = direct_srv.sockets[0].getsockname()[1]
+
+    async def _lookup(_host: str):
+        return ["127.0.0.1"]
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            srv = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["gemini", "openai", "claude"],
+                    "acl_mode": "open",
+                    "allow_loopback": True,
+                    "exit_mode": "direct",
+                    "warp_presets": ["gemini"],
+                    "warp_domains": ["api.anthropic.com"],
+                    "warp_socks5": f"127.0.0.1:{warp_port}",
+                    "stats_path": str(td_p / "v137-stats.json"),
+                    "persist_stats_path": str(td_p / "v137-persist.json"),
+                    "target_port": direct_port,
+                },
+                lookup_fn=_lookup,
+                allow_unsafe_test_targets=True,
+            )
+            assert srv.effective_exit_mode("gemini.google.com", "gemini") == "warp"
+            assert srv.effective_exit_mode("api.anthropic.com", "claude") == "warp"
+            assert srv.effective_exit_mode("chatgpt.com", "openai") == "direct"
+            assert srv.effective_exit_mode("claude.ai", "claude") == "direct"
+
+            await srv.start()
+            try:
+                p = srv.bound_addresses[0][1]
+
+                async def _oneshot(sni: str) -> bytes:
+                    r, w = await asyncio.open_connection("127.0.0.1", p)
+                    try:
+                        w.write(_build_client_hello(sni))
+                        await w.drain()
+                        if w.can_write_eof():
+                            w.write_eof()
+                        return await asyncio.wait_for(r.read(128), timeout=3.0)
+                    finally:
+                        w.close()
+                        try:
+                            await w.wait_closed()
+                        except Exception:
+                            pass
+
+                # 1) Hybrid WARP routing: gemini & api.anthropic.com via SOCKS5, chatgpt.com via direct
+                assert await _oneshot("gemini.google.com") == b"VIA_WARP:gemini.google.com"
+                assert await _oneshot("api.anthropic.com") == b"VIA_WARP:api.anthropic.com"
+                assert await _oneshot("chatgpt.com") == b"VIA_DIRECT:chatgpt.com"
+                assert warp_seen_hosts == ["gemini.google.com", "api.anthropic.com"], warp_seen_hosts
+                assert "chatgpt.com" in direct_seen_snis
+
+                # 2) HTTP/2 Wildcard Connection Coalescing Isolation:
+                #    - idle sibling `platform.openai.com` (>=0.15s idle) IS evicted when `developers.openai.com` connects
+                #    - unrelated zone `claude.ai` (>=0.15s idle) is NOT evicted
+                #    - actively streaming sibling `api.openai.com` (<0.15s since I/O) is NOT evicted
+                r_idle, w_idle = await asyncio.open_connection("127.0.0.1", p)
+                r_ctrl, w_ctrl = await asyncio.open_connection("127.0.0.1", p)
+                r_act, w_act = await asyncio.open_connection("127.0.0.1", p)
+                try:
+                    w_idle.write(_build_client_hello("platform.openai.com"))
+                    await w_idle.drain()
+                    w_ctrl.write(_build_client_hello("claude.ai"))
+                    await w_ctrl.drain()
+                    w_act.write(_build_client_hello("api.openai.com"))
+                    await w_act.drain()
+
+                    assert await asyncio.wait_for(r_idle.read(64), timeout=3.0) == b"READY_PLATFORM"
+                    assert await asyncio.wait_for(r_ctrl.read(64), timeout=3.0) == b"READY_CLAUDE"
+                    assert await asyncio.wait_for(r_act.read(64), timeout=3.0) == b"READY_ACTIVE"
+                    await asyncio.wait_for(hold_connected.wait(), timeout=2.0)
+                    await asyncio.wait_for(ctrl_connected.wait(), timeout=2.0)
+                    await asyncio.wait_for(active_connected.wait(), timeout=2.0)
+
+                    # Let platform.openai.com & claude.ai go idle >= 0.20s, while touching api.openai.com right before trigger
+                    await asyncio.sleep(0.20)
+                    w_act.write(b"ping")
+                    await w_act.drain()
+                    assert await asyncio.wait_for(r_act.read(64), timeout=2.0) == b"PONG:ping"
+
+                    # Trigger isolated SNI `developers.openai.com`
+                    assert await _oneshot("developers.openai.com") == b"VIA_DIRECT:developers.openai.com"
+
+                    # Idle sibling `platform.openai.com` MUST be closed immediately (EOF)
+                    evicted_eof = await asyncio.wait_for(r_idle.read(64), timeout=2.0)
+                    assert evicted_eof == b"", f"expected idle sibling EOF, got {evicted_eof!r}"
+
+                    # Different zone `claude.ai` MUST stay alive
+                    w_ctrl.write(b"still-ok")
+                    await w_ctrl.drain()
+                    assert await asyncio.wait_for(r_ctrl.read(64), timeout=2.0) == b"CLAUDE:still-ok"
+
+                    # Active (<0.15s) same-zone `api.openai.com` MUST stay alive
+                    w_act.write(b"ping2")
+                    await w_act.drain()
+                    assert await asyncio.wait_for(r_act.read(64), timeout=2.0) == b"PONG:ping2"
+                finally:
+                    for ww in (w_idle, w_ctrl, w_act):
+                        ww.close()
+                        try:
+                            await ww.wait_closed()
+                        except Exception:
+                            pass
+            finally:
+                await srv.stop()
+                assert not srv._active_relays, f"active relay map leaked: {srv._active_relays}"
+    finally:
+        warp_srv.close()
+        direct_srv.close()
+        await asyncio.gather(warp_srv.wait_closed(), direct_srv.wait_closed())
+
+
+def test_v137_phase_a_catalog_hybrid_isolate_series() -> None:
+    """v1.3.7 Phase A: 8 presets (260+ rules), default excludes, external lists, hybrid WARP, isolate & user_series."""
+    import socket as _sock
+
+    cat = sni_proxy.sni_catalog
+
+    # 1) 8 presets, >= 260 unique valid domains, exact Android Gemini "Robin" & redns parity
+    assert cat.PRESET_ORDER == (
+        "gemini", "openai", "claude", "dev_ai",
+        "dev_vendors", "media_work", "games", "streaming",
+    )
+    assert cat.DEFAULT_PRESETS == ("gemini", "openai", "claude", "dev_ai")
+    all_doms: list[str] = []
+    for pid in cat.PRESET_ORDER:
+        doms = cat.PRESETS[pid]["domains"]
+        for d in doms:
+            assert cat.is_valid_domain_rule(d), f"invalid preset domain {pid}:{d}"
+        all_doms.extend(doms)
+    assert len(all_doms) >= 260, f"expected >=260 preset rules, got {len(all_doms)}"
+    assert len(all_doms) == len(set(all_doms)), "duplicate domain across presets"
+    assert len(cat.PRESETS["gemini"]["domains"]) == 31
+    assert len(cat.PRESETS["openai"]["domains"]) == 21
+    assert len(cat.PRESETS["claude"]["domains"]) == 8
+
+    m_all = cat.DomainMatcher(presets=cat.PRESET_ORDER)
+    for robin_host in (
+        "robinfrontend-pa.googleapis.com",
+        "proactivebackend-pa.googleapis.com",
+        "assistant-s3-pa.googleapis.com",
+        "geller-pa.googleapis.com",
+        "deepmind.google",
+    ):
+        assert m_all.match(robin_host) == (True, "gemini"), robin_host
+    assert m_all.match("cloudflare-ech.com") == (True, "openai")
+    assert m_all.match("anthropic.qualtrics.com") == (True, "claude")
+    assert m_all.match("copilot.microsoft.com") == (True, "dev_ai")
+    assert m_all.match("grok.x.com") == (True, "dev_ai")
+    assert m_all.match("docs.unity.com") == (True, "dev_vendors")
+    assert m_all.match("brawlstarsgame.com") == (True, "games")
+    assert m_all.match("netflix.com") == (True, "streaming")
+    assert m_all.match("www.google.com") == (False, "")
+
+    # 2) Default excludes + custom override + explicit exclude always wins + [S2] preset tag preserved over custom_domains
+    assert m_all.match("api.unity.com") == (False, "")
+    assert m_all.match("tiktok.com") == (False, "")
+    assert m_all.match("ads-api.x.com") == (False, "")
+    assert cat.DomainMatcher(presets=["gemini"], custom_domains=["gemini.google.com"]).match("gemini.google.com") == (True, "gemini")
+    srv_s2 = sni_proxy.SNIProxyServer(config={"presets": ["gemini"], "custom_domains": ["gemini.google.com"], "exit_mode": "direct", "warp_presets": ["gemini"]})
+    ok_s2, pid_s2 = srv_s2.matcher.match("gemini.google.com")
+    assert (ok_s2, pid_s2) == (True, "gemini") and srv_s2.effective_exit_mode("gemini.google.com", pid_s2) == "warp"
+    m_ov = cat.DomainMatcher(presets=["dev_vendors"], custom_domains=["full:api.unity.com", "tiktok.com"])
+    assert m_ov.match("api.unity.com") == (True, "custom")
+    assert m_ov.match("m.tiktok.com") == (True, "custom")
+    m_ex_win = cat.DomainMatcher(
+        presets=["dev_vendors"],
+        custom_domains=["tiktok.com"],
+        exclude_domains=["tiktok.com"],
+    )
+    assert m_ex_win.match("tiktok.com") == (False, "")
+    m_no_def = cat.DomainMatcher(presets=["dev_vendors"], default_excludes_enabled=False)
+    assert m_no_def.match("api.unity.com") == (True, "dev_vendors")
+
+    # 3) External HTTPS list validator, multi-format parser, SSRF guard, cached load & `# isolate:` compile
+    assert any(x["id"] == "itdog_geoblock" and x["url"].startswith("https://raw.githubusercontent.com/") for x in cat.EXTERNAL_LIST_CATALOG)
+    assert cat.validate_external_list_url("https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Categories/geoblock.lst")[0] is True
+    assert cat.validate_external_list_url("https://example.org:443/list.txt")[0] is True
+    for bad_u in (
+        "http://example.org/list.txt",
+        "file:///etc/passwd",
+        "https://user:pass@example.org/list.txt",
+        "https://example.org:8443/list.txt",
+        "https://127.0.0.1/list.txt",
+        "https://[::1]/list.txt",
+        "https://169.254.169.254/latest/meta-data",
+        "https://metadata.google.internal/list.txt",
+        "https://localhost/list.txt",
+        "https://router.local/list.txt",
+    ):
+        assert cat.validate_external_list_url(bad_u)[0] is False, f"expected rejected URL: {bad_u}"
+
+    parsed_ext = cat.parse_external_list_lines([
+        "# comment line",
+        "! adblock comment",
+        "@@||exception.example.org^",
+        "keyword:secret",
+        "regexp:^foo.*$",
+        "127.0.0.1",
+        "plain.example.org # trailing comment",
+        "*.wild.example.org",
+        ".dot.example.org",
+        "full:exact.example.org",
+        "domain:dom.example.org",
+        "||adblock.example.org^",
+        "0.0.0.0 host1.example.org host2.example.org",
+        "0.0.0.0 localhost",
+    ])
+    assert parsed_ext == [
+        "plain.example.org",
+        "wild.example.org",
+        "dot.example.org",
+        "full:exact.example.org",
+        "dom.example.org",
+        "adblock.example.org",
+        "full:host1.example.org",
+        "full:host2.example.org",
+    ], parsed_ext
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        cache_dir = td_p / "sni-lists"
+        cache_dir.mkdir()
+        (cache_dir / "itdog_geoblock.list").write_text("ext-ok.example.org\next-blocked.example.org\ngemini.google.com\n", encoding="utf-8")
+
+        # SSRF guard in fetch_external_list blocks private/loopback DNS resolution
+        orig_gai = _sock.getaddrinfo
+        try:
+            _sock.getaddrinfo = lambda h, p, *a, **kw: [(_sock.AF_INET, _sock.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
+            try:
+                cat.fetch_external_list("ssrf_test", "https://example.org/list.txt", cache_dir=cache_dir)
+                raise AssertionError("expected SSRF ValueError")
+            except ValueError as exc:
+                assert "SSRF" in str(exc), str(exc)
+        finally:
+            _sock.getaddrinfo = orig_gai
+
+        # Path traversal id rejected
+        try:
+            cat.fetch_external_list("../escape", "https://example.org/list.txt", cache_dir=cache_dir)
+            raise AssertionError("expected ValueError on bad list_id")
+        except ValueError:
+            pass
+
+        # [N2] Monotonic wall-clock deadline aborts slow-drip TLS server in < 1.0s (timeout=0.4)
+        import shutil as _shutil
+        import ssl as _ssl
+        import subprocess as _subp
+        if _shutil.which("openssl"):
+            cert_p = td_p / "drip.crt"
+            key_p = td_p / "drip.key"
+            _subp.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", str(key_p), "-out", str(cert_p),
+                    "-days", "1", "-subj", "/CN=example.org",
+                ],
+                check=True,
+                stdout=_subp.DEVNULL,
+                stderr=_subp.DEVNULL,
+            )
+            srv_ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+            srv_ctx.load_cert_chain(certfile=str(cert_p), keyfile=str(key_p))
+            lsock = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+            lsock.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+            lsock.bind(("127.0.0.1", 0))
+            lsock.listen(4)
+            drip_port = lsock.getsockname()[1]
+            drip_stop = threading.Event()
+
+            def _slow_drip_srv() -> None:
+                lsock.settimeout(3.0)
+                try:
+                    raw_c, _addr = lsock.accept()
+                    with srv_ctx.wrap_socket(raw_c, server_side=True) as tls_c:
+                        tls_c.settimeout(2.0)
+                        tls_c.recv(4096)
+                        tls_c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n")
+                        for _ in range(30):
+                            if drip_stop.is_set():
+                                break
+                            tls_c.sendall(b"a.example.org\n")
+                            drip_stop.wait(0.12)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        lsock.close()
+                    except OSError:
+                        pass
+
+            dt_thr = threading.Thread(target=_slow_drip_srv, daemon=True)
+            dt_thr.start()
+            orig_gai2 = _sock.getaddrinfo
+            orig_pub = cat._is_public_global_ip
+            orig_ctx = cat.ssl.create_default_context
+            orig_pinned_cls = cat._PinnedHTTPSConnection
+            try:
+                _sock.getaddrinfo = lambda h, p, *a, **kw: [(_sock.AF_INET, _sock.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+                cat._is_public_global_ip = lambda ip: True
+                def _test_cli_ctx():
+                    c = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+                    c.check_hostname = False
+                    c.verify_mode = _ssl.CERT_NONE
+                    return c
+                cat.ssl.create_default_context = _test_cli_ctx
+
+                class _PortRedirectPinned(orig_pinned_cls):
+                    def __init__(self, host, port, pinned_ip, *, timeout, context):
+                        super().__init__(host, drip_port, pinned_ip, timeout=timeout, context=context)
+
+                cat._PinnedHTTPSConnection = _PortRedirectPinned
+                t_drip0 = time.monotonic()
+                raised_to = False
+                try:
+                    cat.fetch_external_list("slow_drip", "https://example.org/slow.lst", cache_dir=cache_dir, timeout=0.4)
+                except (TimeoutError, OSError):
+                    raised_to = True
+                dt_drip = time.monotonic() - t_drip0
+                assert raised_to and dt_drip < 1.0, f"slow-drip deadline failed: raised={raised_to} dt={dt_drip:.2f}s"
+            finally:
+                drip_stop.set()
+                _sock.getaddrinfo = orig_gai2
+                cat._is_public_global_ip = orig_pub
+                cat.ssl.create_default_context = orig_ctx
+                cat._PinnedHTTPSConnection = orig_pinned_cls
+                dt_thr.join(timeout=2.0)
+
+        # DomainMatcher & compile_from_config_dict load cached external list, preserve preset tags, honor excludes, fail open on missing cache
+        cfg_ext = {
+            "presets": ["gemini", "openai"],
+            "custom_domains": [],
+            "exclude_domains": ["ext-blocked.example.org"],
+            "external_lists": [
+                {"id": "itdog_geoblock", "enabled": True},
+                {"id": "missing_cache_list", "enabled": True},
+                {"id": "disabled_list", "enabled": False},
+            ],
+            "external_lists_cache_dir": str(cache_dir),
+        }
+        m_ext = cat.DomainMatcher.from_config(cfg_ext)
+        assert m_ext.match("sub.ext-ok.example.org") == (True, "ext:itdog_geoblock")
+        assert m_ext.match("ext-blocked.example.org") == (False, "")
+        assert m_ext.match("gemini.google.com") == (True, "gemini")
+
+        compiled = cat.compile_from_config_dict(cfg_ext)
+        assert "ext-ok.example.org" in compiled and "ext-blocked.example.org" not in compiled
+
+        cfg_file = td_p / "sni-config.json"
+        out_file = td_p / "sni-domains.list"
+        cfg_file.write_text(json.dumps(cfg_ext), encoding="utf-8")
+        cat.compile_from_config_file(cfg_file, out_file)
+        out_txt = out_file.read_text(encoding="utf-8")
+        assert "# isolate: full:developers.openai.com\n" in out_txt
+        assert "# isolate: full:cdn.openai.com\n" in out_txt
+        assert "# isolate: full:status.openai.com\n" in out_txt
+        assert "# isolate: full:cookbook.openai.com\n" in out_txt
+        assert "# isolate: full:api.unity.com\n" not in out_txt
+        assert "ext-ok.example.org\n" in out_txt
+
+    # 4) Hybrid WARP + HTTP/2 wildcard coalescing isolation (live async test)
+    asyncio.run(_async_test_v137_hybrid_warp_and_isolate())
+
+    # 5) summarize_windows()["user_series"] shapes, sums, _admin_all synthesis & <1ms speed
+    now = 1_767_000_000.0
+    st = sni_proxy.TrafficStats()
+    # _admin: 5m ago, 3h ago, 2d ago, 12d ago
+    st.record_target_start("gemini.google.com", "gemini", "_admin", "Admin", now=now - 300)
+    st.record_target_bytes("gemini.google.com", "gemini", "_admin", up=100, down=900, now=now - 300)
+    st.record_target_start("chatgpt.com", "openai", "_admin", "Admin", now=now - 3 * 3600)
+    st.record_target_bytes("chatgpt.com", "openai", "_admin", up=200, down=1800, now=now - 3 * 3600)
+    st.record_target_start("claude.ai", "claude", "_admin", "Admin", now=now - 2 * 86400)
+    st.record_target_bytes("claude.ai", "claude", "_admin", up=300, down=2700, now=now - 2 * 86400)
+    st.record_target_start("cursor.sh", "dev_ai", "_admin", "Admin", now=now - 12 * 86400)
+    st.record_target_bytes("cursor.sh", "dev_ai", "_admin", up=400, down=3600, now=now - 12 * 86400)
+    # _dot: 5m ago & 5h ago (combines with _admin into _admin_all)
+    st.record_target_start("gemini.google.com", "gemini", "_dot", "DoT", now=now - 300)
+    st.record_target_bytes("gemini.google.com", "gemini", "_dot", up=50, down=450, now=now - 300)
+    st.record_target_start("chatgpt.com", "openai", "_dot", "DoT", now=now - 5 * 3600)
+    st.record_target_bytes("chatgpt.com", "openai", "_dot", up=150, down=1350, now=now - 5 * 3600)
+    # Personal user u_alice
+    st.record_target_start("claude.ai", "claude", "u_alice", "Alice", now=now - 600)
+    st.record_target_bytes("claude.ai", "claude", "u_alice", up=70, down=630, now=now - 600)
+
+    snap = st.snapshot(now=now)
+    perf_scale = float(os.environ.get("GODNS_PERF_SCALE") or ("2.8" if (os.cpu_count() or 1) <= 2 else "1.0"))
+    t0 = time.perf_counter()
+    res = sni_proxy.summarize_windows(snap, now=now)
+    dt_ser_ms = (time.perf_counter() - t0) * 1000.0
+    assert dt_ser_ms < 1.0 * perf_scale, f"summarize_windows user_series too slow: {dt_ser_ms:.3f}ms"
+
+    us = res["user_series"]
+    expected_lens = {"1h": 30, "24h": 24, "7d": 28, "30d": 30}
+    for uid in ("_admin", "_dot", "_admin_all", "u_alice"):
+        assert uid in us, uid
+        for w, exp_n in expected_lens.items():
+            arr = us[uid][w]
+            assert len(arr) == exp_n and all(isinstance(x, int) and x >= 0 for x in arr), (uid, w, len(arr))
+            if uid != "_admin_all":
+                assert sum(arr) == res["by_user"][uid][w]["bytes_total"], (uid, w, sum(arr), res["by_user"][uid][w])
+    for w, exp_n in expected_lens.items():
+        for i in range(exp_n):
+            assert us["_admin_all"][w][i] == us["_admin"][w][i] + us["_dot"][w][i], (w, i)
+    assert sum(us["_admin_all"]["1h"]) == 1500
+    assert sum(us["_admin_all"]["24h"]) == 5000
+    assert sum(us["_admin_all"]["7d"]) == 8000
+    assert sum(us["_admin_all"]["30d"]) == 12000
+
+    print(
+        f"  ✓ v1.3.7 Phase A: 8 presets ({len(all_doms)} rules), default excludes, SSRF external lists, "
+        f"hybrid WARP, HTTP/2 isolate & user_series ({dt_ser_ms:.2f}ms)"
+    )
+
+
+def test_v139_custom_blocks() -> None:
+    """v1.3.9 Wave A: Custom SNI blocks catalog, DomainMatcher, compilation, TrafficStats & hybrid WARP."""
+    cat = sni_proxy.sni_catalog
+
+    # 1) Constants & lenient normalize_custom_blocks
+    assert cat.MAX_CUSTOM_BLOCKS == 32 and cat.MAX_CUSTOM_BLOCK_DOMAINS == 500
+    assert set(cat.CUSTOM_BLOCK_ICONS) == {
+        "globe", "code", "play", "dice", "server", "shield-check", "display", "paper-plane",
+    }
+    raw_blocks = [
+        {
+            "id": "CB_MyAI",
+            "name": "  My AI\x07 Tools  ",
+            "icon": "code",
+            "enabled": True,
+            "domains": ["myai.example.org", "MYAI.EXAMPLE.ORG", "full:api.myai.example.org", "bad/rule", "tiktok.com"],
+        },
+        {
+            "id": "cb_disabled",
+            "name": "Paused Block",
+            "icon": "unknown-icon",
+            "enabled": False,
+            "domains": ["paused-blk.example.org"],
+        },
+        # Invalid entries dropped leniently
+        {"id": "gemini", "name": "Collision", "enabled": True, "domains": ["x.example.org"]},
+        {"id": "no_prefix", "name": "Bad ID", "enabled": True, "domains": ["x.example.org"]},
+        {"id": "cb_myai", "name": "Duplicate ID", "enabled": True, "domains": ["dup.example.org"]},
+        {"id": "cb_empty_doms", "name": "No Doms", "enabled": True, "domains": ["not valid"]},
+        {"id": "cb_empty_name", "name": "   ", "enabled": True, "domains": ["x.example.org"]},
+    ]
+    norm = cat.normalize_custom_blocks(raw_blocks)
+    assert len(norm) == 2, norm
+    assert norm[0] == {
+        "id": "cb_myai",
+        "name": "My AI Tools",
+        "icon": "code",
+        "enabled": True,
+        "domains": ["myai.example.org", "full:api.myai.example.org", "tiktok.com"],
+    }, norm[0]
+    assert norm[1]["id"] == "cb_disabled" and norm[1]["icon"] == "globe" and norm[1]["enabled"] is False, norm[1]
+
+    # 2) DomainMatcher (from_config & from_domain_list_file), precedence, default-exclude override & compile
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        cache_dir = td_p / "lists"
+        cache_dir.mkdir()
+        (cache_dir / "ext_one.list").write_text("myai.example.org\next-only.example.org\n", encoding="utf-8")
+
+        cfg_cb = {
+            "presets": ["gemini"],
+            "custom_blocks": [
+                {
+                    "id": "cb_myai",
+                    "name": "My AI",
+                    "icon": "code",
+                    "enabled": True,
+                    "domains": ["gemini.google.com", "myai.example.org", "full:exact.myai.example", "tiktok.com"],
+                },
+                {
+                    "id": "cb_disabled",
+                    "name": "Disabled",
+                    "icon": "globe",
+                    "enabled": False,
+                    "domains": ["off-blk.example.org", "ads-api.x.com"],
+                },
+            ],
+            "external_lists": [{"id": "ext_one", "enabled": True}],
+            "external_lists_cache_dir": str(cache_dir),
+            "custom_domains": ["myai.example.org", "plain-custom.example.org"],
+            "exclude_domains": ["blocked-explicit.myai.example.org"],
+            "default_excludes_enabled": True,
+        }
+
+        m_cfg = cat.DomainMatcher.from_config(cfg_cb)
+        # Built-in preset wins over custom block; custom block wins over external_lists & custom_domains
+        assert m_cfg.match("gemini.google.com") == (True, "gemini")
+        assert m_cfg.match("sub.myai.example.org") == (True, "cb_myai")
+        assert m_cfg.match("exact.myai.example") == (True, "cb_myai")
+        assert m_cfg.match("sub.exact.myai.example") == (False, "")
+        # Default exclude overridden by enabled custom block (tiktok.com), NOT by disabled custom block (ads-api.x.com)
+        assert m_cfg.match("m.tiktok.com") == (True, "cb_myai")
+        assert m_cfg.match("ads-api.x.com") == (False, "")
+        # Explicit exclude_domains still always win
+        assert m_cfg.match("blocked-explicit.myai.example.org") == (False, "")
+        # Disabled block ignored; external list & custom_domains still tag properly
+        assert m_cfg.match("off-blk.example.org") == (False, "")
+        assert m_cfg.match("ext-only.example.org") == (True, "ext:ext_one")
+        assert m_cfg.match("plain-custom.example.org") == (True, "custom")
+
+        # Compile to file and reload via DomainMatcher.from_domain_list_file preserving cb_myai tag
+        cfg_file = td_p / "sni-config.json"
+        out_file = td_p / "sni-domains.list"
+        cfg_file.write_text(json.dumps(cfg_cb), encoding="utf-8")
+        compiled = cat.compile_from_config_file(cfg_file, out_file)
+        assert "myai.example.org" in compiled
+        assert "full:exact.myai.example" in compiled
+        assert "tiktok.com" in compiled
+        assert "off-blk.example.org" not in compiled
+
+        m_file = cat.DomainMatcher.from_domain_list_file(
+            out_file,
+            exclude_domains=["blocked-explicit.myai.example.org"],
+            presets=["gemini"],
+            custom_blocks=cfg_cb["custom_blocks"],
+            default_excludes_enabled=True,
+        )
+        assert m_file.match("sub.myai.example.org") == (True, "cb_myai")
+        assert m_file.match("exact.myai.example") == (True, "cb_myai")
+        assert m_file.match("m.tiktok.com") == (True, "cb_myai")
+        assert m_file.match("plain-custom.example.org") == (True, "custom")
+        assert m_file.match("off-blk.example.org") == (False, "")
+
+        # 3) SNIProxyServer runtime (inline config & file config) + hybrid WARP on warp_presets=["cb_myai"]
+        srv_cb = sni_proxy.SNIProxyServer(config={
+            "presets": [],
+            "custom_blocks": [
+                {"id": "cb_myai", "name": "My AI", "icon": "code", "enabled": True, "domains": ["myai.example.org"]},
+                {"id": "cb_direct", "name": "Direct", "icon": "globe", "enabled": True, "domains": ["direct-blk.example.org"]},
+                {"id": "cb_off", "name": "Off", "icon": "play", "enabled": False, "domains": ["off-blk.example.org"]},
+            ],
+            "exit_mode": "direct",
+            "warp_presets": ["cb_myai"],
+        })
+        ok_w, tag_w = srv_cb.matcher.match("api.myai.example.org")
+        assert (ok_w, tag_w) == (True, "cb_myai")
+        assert srv_cb.effective_exit_mode("api.myai.example.org", tag_w) == "warp"
+        ok_d, tag_d = srv_cb.matcher.match("app.direct-blk.example.org")
+        assert (ok_d, tag_d) == (True, "cb_direct")
+        assert srv_cb.effective_exit_mode("app.direct-blk.example.org", tag_d) == "direct"
+        assert srv_cb.matcher.match("off-blk.example.org") == (False, "")
+
+        # Config file with ONLY custom_blocks (empty presets/custom_domains) must not fall back to stale domains_file
+        stale_list = td_p / "stale.list"
+        stale_list.write_text("stale-only.example.org\n", encoding="utf-8")
+        cb_only_cfg = td_p / "cb-only.json"
+        cb_only_cfg.write_text(json.dumps({
+            "presets": [],
+            "custom_blocks": [{"id": "cb_solo", "name": "Solo", "icon": "server", "enabled": True, "domains": ["solo.example.org"]}],
+            "domains_file": str(stale_list),
+            "exit_mode": "direct",
+            "warp_presets": ["cb_solo"],
+        }), encoding="utf-8")
+        srv_file = sni_proxy.SNIProxyServer(config_path=cb_only_cfg)
+        assert srv_file.matcher.match("solo.example.org") == (True, "cb_solo")
+        assert srv_file.matcher.match("stale-only.example.org") == (False, "")
+        assert srv_file.effective_exit_mode("solo.example.org", "cb_solo") == "warp"
+
+    # 4) TrafficStats records cb_* telemetry cleanly into by_preset, by_preset_users, top_hosts & summarize_windows
+    now = 1_767_100_000.0
+    st = sni_proxy.TrafficStats()
+    st.record_target_start("api.myai.example.org", "cb_myai", "u_alice", "Alice", now=now - 120)
+    st.record_target_bytes("api.myai.example.org", "cb_myai", "u_alice", up=512, down=4096, now=now - 120)
+    snap = st.snapshot(now=now)
+    assert snap["by_preset"]["cb_myai"] == {"conns": 1, "bytes_up": 512, "bytes_down": 4096}, snap["by_preset"]
+    assert "u_alice" in snap["by_preset_users"]["cb_myai"], snap["by_preset_users"]
+    assert any(h["host"] == "api.myai.example.org" and h["preset"] == "cb_myai" for h in snap["top_hosts"]), snap["top_hosts"]
+    win = sni_proxy.summarize_windows(snap, now=now)
+    assert win["by_preset"]["cb_myai"]["1h"]["bytes_total"] == 4608, win["by_preset"]
+    assert win["by_preset"]["cb_myai"]["1h"]["users"][0]["user_id"] == "u_alice"
+
+    print("  ✓ v1.3.9 Wave A: custom_blocks normalization, matcher precedence, compile, TrafficStats & hybrid WARP")
+
+
 def main() -> int:
     print("== v1.3.5 Wave 1A: sni_proxy.py & querydb.py unit/integration tests ==")
     test_blocked_devices_acl()
@@ -1955,7 +2629,9 @@ def main() -> int:
     test_wave7_perf_and_stress()
     test_critic_397_fixes()
     test_wave9b_cgnat_and_acl_retry()
-    print("  ✓ test_sni_proxy.py: all 12 sections passed")
+    test_v137_phase_a_catalog_hybrid_isolate_series()
+    test_v139_custom_blocks()
+    print("  ✓ test_sni_proxy.py: all 14 sections passed")
     return 0
 
 
