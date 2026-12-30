@@ -1776,6 +1776,7 @@ if [ -n "$_BASH4" ]; then
         printf "#!/bin/sh\nprintf \"RAN:%%s\\n\" \"\$*\" > \"%s/ran.txt\"\n" "$SB" > "$SB/bin/fake-godns"
         chmod 0755 "$SB/bin/systemctl" "$SB/bin/fake-godns"
         export PATH="$SB/bin:$PATH"
+        export DNSDIST_BIN="$SB/no-dnsdist"
         export GODNS_BOT_LIB="$ROOT/lib" GODNS_LIB_DIR="$ROOT/lib" GODNS_PROGRAM_DIR="$ROOT"
         export GODNS_DIR="$SB/opt" GODNS_ETC="$SB/etc" GODNS_CONFIG="$SB/opt/config.json"
         export GODNS_STATS_DIR="$SB/varlib" GODNS_FILTERS_VAR="$SB/varlib/filters"
@@ -1797,6 +1798,554 @@ if [ -n "$_BASH4" ]; then
     ' _ "$SCRIPT_DIR" "$TEST_DIR") || BOT_UPD_E2E="FAIL"
     eq "actions.sh update_run writes 0600 post-restart marker and spawns detached --self-update --yes" "OK" "$BOT_UPD_E2E"
 fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "v1.3.6 Wave 1: bot_act_uninstall parity (ipcert, cert-group, runtime files)"
+# ═══════════════════════════════════════════════════════════════════════
+if [ -n "$_BASH4" ]; then
+    BOT_UNINST_OUT=$("$_BASH4" -c '
+        set -euo pipefail
+        ROOT="$1"; SB="$2/bot_uninst_v136"
+        mkdir -p "$SB/opt/bot/state" "$SB/opt/sni" "$SB/etc/tls/ip/20261229" "$SB/etc/webui" \
+                 "$SB/bak" "$SB/units" "$SB/run" "$SB/varlib/filters" "$SB/dnsdist" \
+                 "$SB/inst" "$SB/usrbin" "$SB/bin" "$SB/le/renewal-hooks/pre" "$SB/le/renewal-hooks/post"
+        SYSLOG="$SB/sys.log"
+        SETSID_LOG="$SB/setsid.log"
+        : > "$SYSLOG"; : > "$SETSID_LOG"
+        cat > "$SB/bin/systemctl" <<EOF
+#!/bin/sh
+printf "systemctl %s\n" "\$*" >> "$SYSLOG"
+exit 0
+EOF
+        cat > "$SB/bin/setsid" <<EOF
+#!/bin/sh
+printf "%s\n" "\$*" >> "$SETSID_LOG"
+exit 0
+EOF
+        cat > "$SB/bin/userdel" <<EOF
+#!/bin/sh
+printf "userdel %s\n" "\$*" >> "$SYSLOG"
+exit 0
+EOF
+        cat > "$SB/bin/ufw" <<EOF
+#!/bin/sh
+exit 0
+EOF
+        cat > "$SB/bin/nft" <<EOF
+#!/bin/sh
+exit 1
+EOF
+        cat > "$SB/bin/crontab" <<EOF
+#!/bin/sh
+exit 1
+EOF
+        cat > "$SB/bin/getent" <<EOF
+#!/bin/sh
+exit 2
+EOF
+        chmod 0755 "$SB/bin/"*
+
+        export PATH="$SB/bin:$PATH"
+        export DNSDIST_BIN="$SB/no-dnsdist"
+        export GODNS_BOT_LIB="$ROOT/lib" GODNS_LIB_DIR="$ROOT/lib" GODNS_PROGRAM_DIR="$ROOT"
+        export GODNS_DIR="$SB/opt" GODNS_ETC="$SB/etc" GODNS_CONFIG="$SB/opt/config.json"
+        export GODNS_BACKUP_DIR="$SB/bak"
+        export GODNS_SYSTEMD_DIR="$SB/units" IPCERT_UNIT_DIR="$SB/units"
+        export GODNS_WEBUI_UNIT_DIR="$SB/units" GODNS_SNI_UNIT_DIR="$SB/units"
+        export GODNS_BOT_UNIT_DIR="$SB/units"
+        export GODNS_STATS_DIR="$SB/varlib" GODNS_FILTERS_VAR="$SB/varlib/filters"
+        export DNSDIST_CONF="$SB/dnsdist/dnsdist.conf"
+        export DNSDIST_DROPIN_DIR="$SB/units/dnsdist.service.d"
+        export GODNS_SNI_APP_DIR="$SB/opt/sni" GODNS_SNI_RUN_DIR="$SB/run/sni"
+        export GODNS_INSTALLER_DIR="$SB/inst" GODNS_BIN_LINK="$SB/usrbin/godns"
+        export GODNS_BOT_HOME="$SB/opt/bot" GODNS_BOT_STATE="$SB/opt/bot/state"
+        export GODNS_BOTD_SOCK="$SB/run/botd.sock" GODNS_BOT_ENV_FILE="$SB/etc/bot.env"
+        export GODNS_UPDATE_STATUS_FILE="$SB/run/godns-self-update.json"
+        export GODNS_BOT_UPDATED_FILE="$SB/opt/bot/state/updated.json"
+        export GODNS_BOT_LEGACY_UPDATED_FILE="$SB/run/godns-bot-updated.json"
+        export LE_ROOT="$SB/le" LE_HOOK_FILE="$SB/le/renewal-hooks/deploy/godns.sh"
+        export GODNS_NGINX_ACME_CONF="$SB/nginx/godns-acme.conf"
+        export GODNS_ACME_WEBROOT="$SB/varlib/acme-webroot"
+        export GODNS_WARP_RSYSLOG_CONF="$SB/rsyslog/99-godns-warp-silence.conf"
+        export GODNS_WARP_LOCK="$SB/run/godns-warp.lock"
+        export GODNS_WARP_APT_LIST="$SB/apt/sources.list.d/godns-cloudflare-warp.list"
+        export GODNS_WARP_APT_KEYRING="$SB/apt/keyrings/godns-cloudflare-warp.gpg"
+        export GODNS_GOWARP_BIN="$SB/usrbin/gowarp-absent"
+        export GODNS_WARP_MANAGER_CONF="$SB/etc/warp-manager-absent.conf"
+
+        mkdir -p "$SB/nginx" "$SB/varlib/acme-webroot/.well-known" "$SB/rsyslog" "$SB/run/godns-warp.lock" \
+                 "$SB/apt/sources.list.d" "$SB/apt/keyrings"
+        cat > "$SB/bin/nginx" <<EOF
+#!/bin/sh
+exit 0
+EOF
+        chmod 0755 "$SB/bin/nginx"
+        : > "$SB/le/renewal-hooks/pre/50-godns-fw.sh"
+        : > "$SB/le/renewal-hooks/post/50-godns-fw.sh"
+        : > "$GODNS_NGINX_ACME_CONF"
+        : > "$GODNS_ACME_WEBROOT/.well-known/token"
+        : > "$GODNS_WARP_RSYSLOG_CONF"
+        : > "$GODNS_WARP_APT_LIST"
+        : > "$GODNS_WARP_APT_KEYRING"
+
+        printf "{\"domain\":\"dns.example.test\",\"doh_port\":\"443\",\"doh_path\":\"SecPath1234\"}\n" > "$GODNS_CONFIG"
+        printf "GH_TOKEN=ghp_fake\n" > "$SB/etc/github.env"
+        printf "{\"step\":1}\n" > "$SB/etc/setup.json"
+        printf "lock\n" > "$SB/etc/setup.lock"
+        printf "{\"state\":\"done\"}\n" > "$GODNS_UPDATE_STATUS_FILE"
+        printf "{\"to\":\"1.3.6\"}\n" > "$GODNS_BOT_UPDATED_FILE"
+        printf "{\"legacy\":true}\n" > "$GODNS_BOT_LEGACY_UPDATED_FILE"
+        : > "$SB/units/godns-ipcert.timer"
+        : > "$SB/units/godns-ipcert.service"
+        : > "$SB/etc/tls/ip/20261229/fullchain.pem"
+
+        _un_err=$("$BASH" "$ROOT/godns-bot/actions.sh" uninstall 2>&1) || { echo "UNINST_RC:$_un_err"; exit 0; }
+
+        # Wait briefly for backgrounded stubbed setsid to record the generated cleanup script
+        _wi=0
+        while [ ! -s "$SETSID_LOG" ] && [ "$_wi" -lt 20 ]; do sleep 0.1; _wi=$((_wi + 1)); done
+        _cl=$(head -n1 "$SETSID_LOG" 2>/dev/null || true)
+        [ -n "$_cl" ] && [ -f "$_cl" ] || { echo "NO_CLEANUP_SCRIPT:$_un_err"; exit 0; }
+        _cl_body=$(cat "$_cl")
+        rm -f "$_cl" 2>/dev/null || true
+
+        grep -q "disable --now godns-ipcert.timer" "$SYSLOG" || { echo "NO_IPCERT_DISABLE"; exit 0; }
+        grep -q "reload nginx" "$SYSLOG" || { echo "NO_NGINX_RELOAD"; exit 0; }
+        grep -q "reload-or-restart rsyslog" "$SYSLOG" || { echo "NO_RSYSLOG_RELOAD"; exit 0; }
+        [ ! -e "$SB/units/godns-ipcert.timer" ] || { echo "IPCERT_TIMER_LEFT"; exit 0; }
+        [ ! -e "$SB/units/godns-ipcert.service" ] || { echo "IPCERT_SVC_LEFT"; exit 0; }
+        [ ! -e "$SB/le/renewal-hooks/pre/50-godns-fw.sh" ] || { echo "FW_PRE_LEFT"; exit 0; }
+        [ ! -e "$SB/le/renewal-hooks/post/50-godns-fw.sh" ] || { echo "FW_POST_LEFT"; exit 0; }
+        [ ! -e "$GODNS_NGINX_ACME_CONF" ] || { echo "NGINX_ACME_LEFT"; exit 0; }
+        [ ! -e "$GODNS_ACME_WEBROOT" ] || { echo "ACME_WEBROOT_LEFT"; exit 0; }
+        [ ! -e "$GODNS_WARP_RSYSLOG_CONF" ] || { echo "WARP_RSYSLOG_LEFT"; exit 0; }
+        [ ! -e "$GODNS_WARP_LOCK" ] || { echo "WARP_LOCK_LEFT"; exit 0; }
+        [ ! -e "$GODNS_WARP_APT_LIST" ] || { echo "WARP_APT_LIST_LEFT"; exit 0; }
+        [ ! -e "$GODNS_WARP_APT_KEYRING" ] || { echo "WARP_APT_KEY_LEFT"; exit 0; }
+        [ ! -e "$SB/etc/github.env" ] || { echo "GITHUB_ENV_LEFT"; exit 0; }
+        [ ! -e "$SB/etc/setup.json" ] || { echo "SETUP_JSON_LEFT"; exit 0; }
+        [ ! -e "$GODNS_UPDATE_STATUS_FILE" ] || { echo "UPD_STATUS_LEFT"; exit 0; }
+        [ ! -e "$GODNS_BOT_LEGACY_UPDATED_FILE" ] || { echo "BOT_LEGACY_UPD_LEFT"; exit 0; }
+        printf "%s" "$_cl_body" | grep -qF "$GODNS_BOT_LEGACY_UPDATED_FILE" || { echo "CL_NO_LEGACY_SANDBOX"; exit 0; }
+        ! printf "%s" "$_cl_body" | grep -qE "(^|[[:space:]])/run/godns-bot-updated\.json" || { echo "CL_HARDCODED_LEGACY"; exit 0; }
+        [ ! -e "$GODNS_BOT_UPDATED_FILE" ] || { echo "BOT_UPDATED_LEFT"; exit 0; }
+        printf "%s" "$_cl_body" | grep -qF "$GODNS_BIN_LINK" || { echo "CLEANUP_NO_BIN_LINK"; exit 0; }
+        printf "%s" "$_cl_body" | grep -qF "$GODNS_UPDATE_STATUS_FILE" || { echo "CLEANUP_NO_UPD_STAT"; exit 0; }
+
+        # Re-run when goWARP PRO IS installed: must preserve godns-cloudflare-warp.{list,gpg}
+        mkdir -p "$SB/opt" "$SB/etc" "$SB/apt/sources.list.d" "$SB/apt/keyrings" "$SB/usrbin"
+        printf "{\"domain\":\"dns.example.test\"}\n" > "$GODNS_CONFIG"
+        printf "#!/bin/sh\nexit 0\n" > "$SB/usrbin/gowarp"
+        chmod 0755 "$SB/usrbin/gowarp"
+        export GODNS_GOWARP_BIN="$SB/usrbin/gowarp"
+        : > "$GODNS_WARP_APT_LIST"
+        : > "$GODNS_WARP_APT_KEYRING"
+        : > "$SETSID_LOG"
+        "$BASH" "$ROOT/godns-bot/actions.sh" uninstall >/dev/null 2>&1 || true
+        _wi=0
+        while [ ! -s "$SETSID_LOG" ] && [ "$_wi" -lt 20 ]; do sleep 0.1; _wi=$((_wi + 1)); done
+        _cl2=$(head -n1 "$SETSID_LOG" 2>/dev/null || true)
+        [ -n "$_cl2" ] && rm -f "$_cl2" 2>/dev/null || true
+        [ -f "$GODNS_WARP_APT_LIST" ] || { echo "GOWARP_APT_LIST_DELETED"; exit 0; }
+        [ -f "$GODNS_WARP_APT_KEYRING" ] || { echo "GOWARP_APT_KEY_DELETED"; exit 0; }
+        echo "OK"
+    ' _ "$SCRIPT_DIR" "$TEST_DIR") || BOT_UNINST_OUT="FAIL"
+    eq "v1.3.6: bot_act_uninstall cleans ipcert units, github.env, setup.json & update status markers" "OK" "$BOT_UNINST_OUT"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "v1.3.6 Wave 5A: Bot SNI Proxy, 1-Click WARP, QueryDB live stats & IP-cert parity"
+# ═══════════════════════════════════════════════════════════════════════
+# 1) botd.py validators, ACTION_ENV & 0600 temp GODNS_WARP_KEY_FILE scrubbing
+BOTD_W5A_OUT=$(python3 - "$SCRIPT_DIR" "$TEST_DIR" <<'PYW5A'
+import asyncio, importlib.util, json, os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+tdir = Path(sys.argv[2]) / "botd_w5a"
+tdir.mkdir(parents=True, exist_ok=True)
+
+spec = importlib.util.spec_from_file_location("botd_w5a", str(root / "godns-bot" / "botd.py"))
+botd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(botd)
+
+# Validators
+assert botd.ACTIONS["sni_toggle"][2](["on"]) == ["on"]
+assert botd.ACTIONS["sni_toggle"][2](["off"]) == ["off"]
+assert botd.ACTIONS["sni_preset_toggle"][2](["media_work"]) == ["media_work"]
+assert botd.ACTIONS["sni_exit_set"][2](["warp"]) == ["warp"]
+assert botd.ACTIONS["users_sni_toggle"][2](["_admin"]) == ["_admin"]
+assert botd.ACTIONS["users_sni_toggle"][2](["u_5a4d78a0"]) == ["u_5a4d78a0"]
+for bad_call in (
+    ("sni_toggle", ["maybe"]),
+    ("sni_preset_toggle", ["../evil"]),
+    ("sni_exit_set", ["socks5"]),
+    ("users_sni_toggle", ["../root"]),
+):
+    try:
+        botd.ACTIONS[bad_call[0]][2](bad_call[1])
+        raise SystemExit(f"ACCEPTED_BAD:{bad_call}")
+    except ValueError:
+        pass
+
+# Stub actions.sh to inspect argv, env, GODNS_WARP_KEY_FILE mode & contents
+stub = tdir / "stub_actions.sh"
+audit_f = tdir / "audit.log"
+snap_f = tdir / "snap.json"
+stub.write_text(f"""#!/bin/bash
+python3 - "$0" "$@" <<'SNAP'
+import json, os, sys
+kf = os.environ.get("GODNS_WARP_KEY_FILE", "")
+kmode = (os.stat(kf).st_mode & 0o777) if (kf and os.path.exists(kf)) else 0
+kval = open(kf, encoding="utf-8").read() if (kf and os.path.isfile(kf)) else ""
+doc = {{
+    "argv": sys.argv[1:],
+    "has_raw_env": "GODNS_WARP_PLUS_KEY" in os.environ,
+    "key_file": kf,
+    "key_mode": kmode,
+    "key_val": kval,
+}}
+open({str(snap_f)!r}, "w", encoding="utf-8").write(json.dumps(doc))
+# Deliberately echo raw key to prove botd scrubs it before returning to bot.py!
+print("debug " + kval)
+print(json.dumps({{"ok": True, "tier": "plus", "last_reason": "ok", "masked_key": "***-***-***-5678", "egress_ip": "104.28.1.5"}}))
+SNAP
+""", encoding="utf-8")
+os.chmod(stub, 0o755)
+botd.ACTIONS_SH = str(stub)
+botd.AUDIT_LOG = str(audit_f)
+
+secret_k = "W5AA-1111-BBBB-5678"
+# Invalid key rejected before spawning
+try:
+    asyncio.run(botd.run_action("warp_apply_key", [], 12345, {"GODNS_WARP_PLUS_KEY": "bad-key"}))
+    raise SystemExit("ACCEPTED_BAD_KEY")
+except ValueError:
+    pass
+
+res = asyncio.run(botd.run_action("warp_apply_key", [], 12345, {"GODNS_WARP_PLUS_KEY": secret_k}))
+snap = json.loads(snap_f.read_text(encoding="utf-8"))
+audit_raw = audit_f.read_text(encoding="utf-8")
+assert res["rc"] == 0, res
+assert secret_k not in res["output"], res["output"]
+assert "***-***-***-5678" in res["output"], res["output"]
+assert snap["has_raw_env"] is False, snap
+assert secret_k not in str(snap["argv"]), snap
+assert snap["key_mode"] == 0o600 and snap["key_val"] == secret_k, snap
+assert not Path(snap["key_file"]).exists(), "KEY_FILE_NOT_CLEANED"
+assert secret_k not in audit_raw and "GODNS_WARP_KEY_FILE" in audit_raw, audit_raw
+print("OK")
+PYW5A
+) || BOTD_W5A_OUT="FAIL"
+eq "v1.3.6 Wave 5A: botd validators, 0600 GODNS_WARP_KEY_FILE staging, cleanup & zero leak" "OK" "$BOTD_W5A_OUT"
+
+# 2) actions.sh E2E: sni_status, sni_toggle, sni_preset_toggle, sni_exit_set, warp_setup, warp_apply_key (1056),
+#    users_sni_toggle, QueryDB live 24h metrics + fallback, and IP-cert hours/days parity
+if [ -n "$_BASH4" ]; then
+    ACT_W5A_OUT=$("$_BASH4" -c '
+        set -euo pipefail
+        ROOT="$1"; SB="$2/act_w5a"
+        mkdir -p "$SB/opt" "$SB/etc/tls/ip/current" "$SB/varlib/filters" "$SB/run/sni" "$SB/dnsdist" "$SB/bin"
+
+        # Fake warp-cli + systemctl + curl + dnsdist for hermetic SNI/WARP actions
+        cat > "$SB/bin/systemctl" <<EOF
+#!/bin/sh
+case "\$*" in
+    *is-active*godns-sni*) exit 0 ;;
+    *is-active*warp-svc*) exit 0 ;;
+    *) exit 0 ;;
+esac
+EOF
+        cat > "$SB/bin/warp-cli" <<EOF
+#!/bin/sh
+case "\$*" in
+    *registration*license*)
+        if [ "\${FAKE_WARP_1056:-0}" = "1" ]; then
+            echo "Error: Failed to update license (status 1056: device limit)" >&2
+            exit 1
+        fi
+        exit 0
+        ;;
+    *settings*)
+        echo "Mode: WarpProxy"
+        exit 0
+        ;;
+    *) exit 0 ;;
+esac
+EOF
+        cat > "$SB/bin/curl" <<EOF
+#!/bin/sh
+printf "fl=100f1\nip=104.28.9.77\nwarp=%s\n" "\${FAKE_WARP_TRACE:-plus}"
+exit 0
+EOF
+        chmod 0755 "$SB/bin/"*
+
+        export PATH="$SB/bin:$PATH"
+        export DNSDIST_BIN="$SB/no-dnsdist"
+        export GODNS_BOT_LIB="$ROOT/lib" GODNS_LIB_DIR="$ROOT/lib" GODNS_PROGRAM_DIR="$ROOT"
+        export GODNS_DIR="$SB/opt" GODNS_ETC="$SB/etc" GODNS_CONFIG="$SB/opt/config.json"
+        export GODNS_STATS_DIR="$SB/varlib" GODNS_STATS_FILE="$SB/varlib/stats.tsv"
+        export GODNS_USER_STATS_FILE="$SB/varlib/user_stats.tsv"
+        export GODNS_FILTERS_VAR="$SB/varlib/filters"
+        export GODNS_USERS_FILE="$SB/etc/users.json"
+        export DNSDIST_CONF="$SB/dnsdist/dnsdist.conf"
+        export GODNS_SNI_CONF="$SB/etc/sni-config.json"
+        export GODNS_SNI_DOMAINS="$SB/etc/sni-domains.list"
+        export GODNS_SNI_RUN_DIR="$SB/run/sni"
+        export GODNS_SNI_STATS_FILE="$SB/run/sni/stats.json"
+        export GODNS_SNI_STATS_PERSIST="$SB/varlib/sni-stats.json"
+        export GODNS_SNI_AUTH_FILE="$SB/run/sni/authorized_clients.json"
+        export GODNS_WARP_MANAGER_CONF="$SB/etc/warp-manager.conf"
+        export GODNS_WARP_LOCK="$SB/run/warp.lock"
+        export GODNS_WARP_LOG_DIR="$SB/varlib/warp-logs"
+        export GODNS_RSYSLOG_DIR="$SB/etc/rsyslog.d"
+        export GODNS_GITHUB_ENV="$SB/etc/github.env"
+        export GODNS_QUERYLOG_DB="$SB/varlib/querylog.db"
+
+        # Generate a short-lived self-signed IP cert valid for 3 days so ipcert_days/hours work
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
+            -keyout "$SB/etc/tls/ip/current/privkey.pem" \
+            -out "$SB/etc/tls/ip/current/fullchain.pem" \
+            -subj "/CN=203.0.113.10" >/dev/null 2>&1 || true
+
+        printf "{\"domain\":\"\",\"cert_mode\":\"ip\",\"cert_host\":\"203.0.113.10\",\"cert_path\":\"%s\",\"doh_port\":\"443\",\"dot_port\":\"853\",\"dot_enabled\":\"no\",\"doh_path\":\"dns-query\",\"bind_ip\":\"203.0.113.10\",\"sni_proxy_enabled\":\"yes\",\"sni_spoof_ipv4\":\"203.0.113.10\",\"sni_admin_enabled\":\"yes\",\"sni_dot_enabled\":\"yes\"}\n" \
+            "$SB/etc/tls/ip/current/fullchain.pem" > "$GODNS_CONFIG"
+        printf "{\"users\":[{\"id\":\"u_5a4d78a0\",\"name\":\"Phone\",\"slug\":\"phone\",\"path\":\"dns/tok12345678\",\"token\":\"tok12345678\",\"enabled\":true,\"sni_enabled\":true,\"filter_mode\":\"global\"}]}\n" > "$GODNS_USERS_FILE"
+        printf "{\"presets\":[\"gemini\",\"openai\"],\"exit_mode\":\"direct\",\"warp_socks5\":\"127.0.0.1:40000\"}\n" > "$GODNS_SNI_CONF"
+        printf "{\"clients\":{\"198.51.100.22/32\":{\"user_id\":\"u_5a4d78a0\"},\"198.51.100.11/32\":{\"user_id\":\"_admin\"}}}\n" > "$GODNS_SNI_AUTH_FILE"
+        printf "MODE=\"3xui\"\nSOCKS_PORT=\"40000\"\n" > "$GODNS_WARP_MANAGER_CONF"
+        printf "GH_TOKEN=ghp_FakeBotWave5AToken12345678\n" > "$GODNS_GITHUB_ENV"
+
+        # Seed QueryDB SQLite + SNI stats.json
+        python3 - "$GODNS_QUERYLOG_DB" "$GODNS_SNI_STATS_FILE" <<'SEEDPY'
+import json, sqlite3, sys, time
+db_p, sni_p = sys.argv[1:3]
+now_s = int(time.time())
+now_ms = now_s * 1000
+cur_h = (now_s // 3600) * 3600
+conn = sqlite3.connect(db_p)
+conn.executescript("""
+CREATE TABLE q_clients (id INTEGER PRIMARY KEY, user_id TEXT, ip TEXT, proto TEXT);
+CREATE TABLE queries (id INTEGER PRIMARY KEY, ts_ms INTEGER, client_id INTEGER, domain_id INTEGER, qtype INTEGER, rcode INTEGER, outcome INTEGER, source_id INTEGER, ttl INTEGER, lat_us INTEGER);
+""")
+conn.execute("INSERT INTO q_clients VALUES (1, \"u_5a4d78a0\", \"198.51.100.22\", \"DoH\")")
+conn.execute("INSERT INTO q_clients VALUES (2, \"_admin\", \"198.51.100.11\", \"DoH\")")
+conn.execute("INSERT INTO queries VALUES (1, ?, 1, 1, 1, 0, 0, 1, 60, 1200)", (now_ms - 1000,))
+conn.execute("INSERT INTO queries VALUES (2, ?, 1, 2, 1, 3, 2, 2, 0, 300)", (now_ms - 900,))
+conn.execute("INSERT INTO queries VALUES (3, ?, 1, 3, 1, 5, 5, 3, 0, 100)", (now_ms - 800,))
+conn.execute("INSERT INTO queries VALUES (4, ?, 2, 1, 1, 0, 0, 1, 60, 1500)", (now_ms - 700,))
+conn.commit()
+conn.close()
+sni_doc = {
+    "updated_at": now_s,
+    "active_conns": 3,
+    "dim_1h": {
+        str(cur_h): {
+            "u_5a4d78a0\tgemini": [4, 12000, 340000],
+            "_admin\topenai": [2, 8000, 160000],
+        },
+        str(cur_h - 3 * 86400): {
+            "u_5a4d78a0\tgemini": [1, 5000, 100000],
+        },
+    },
+}
+open(sni_p, "w", encoding="utf-8").write(json.dumps(sni_doc))
+SEEDPY
+
+        # 2a) sni_status JSON
+        st_out=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_status)
+        python3 - "$st_out" <<'CHK1'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["enabled"] is True and d["service_active"] is True
+assert d["spoof_ipv4"] == "203.0.113.10"
+assert d["presets"] == "gemini,openai"
+assert d["exit_mode"] == "direct"
+assert d["active_conns"] == 3 and d["devices_count"] == 2
+assert d["bytes_24h_down"] == 500000 and d["bytes_24h_up"] == 20000
+assert d["bytes_7d_down"] == 600000 and d["bytes_7d_up"] == 25000
+assert d["warp_installed"] is True and d["warp_port"] == 40000 and d["gh_token_available"] is True
+CHK1
+
+        # 2b) panel & users_card live QueryDB + SNI + IP-cert hours/days
+        pan_out=$("$BASH" "$ROOT/godns-bot/actions.sh" panel)
+        uc_out=$("$BASH" "$ROOT/godns-bot/actions.sh" users_card u_5a4d78a0)
+        ul_out=$("$BASH" "$ROOT/godns-bot/actions.sh" users_list)
+        python3 - "$pan_out" "$uc_out" "$ul_out" <<'CHK2'
+import sys
+def kv(s):
+    d = {}
+    for l in s.splitlines():
+        if "\t" in l:
+            k, v = l.split("\t", 1)
+            d[k] = v
+    return d
+p = kv(sys.argv[1])
+u = kv(sys.argv[2])
+assert p["cert_mode"] == "ip" and p["ipcert_hours_left"].isdigit() and int(p["ipcert_hours_left"]) > 24
+assert p["qdb_live"] == "yes" and p["q24"] == "3" and p["b24"] == "1"
+assert p["sni_enabled"] == "yes" and p["sni_active_conns"] == "3" and p["sni_24h_down"] == "500000"
+assert u["q24"] == "2" and u["b24"] == "1" and u["sni_enabled"] == "yes"
+assert u["sni_24h_down"] == "340000" and u["sni_24h_up"] == "12000"
+assert "u_5a4d78a0\tPhone\tyes\tglobal\t2\t1\t" in sys.argv[3]
+CHK2
+
+        # 2c) Fallback when querylog.db is absent -> stats.tsv
+        rm -f "$GODNS_QUERYLOG_DB"
+        printf "%s\t42\t0\n" "$(date +%s)" > "$GODNS_STATS_FILE"
+        pan_fb=$("$BASH" "$ROOT/godns-bot/actions.sh" panel)
+        printf "%s\n" "$pan_fb" | grep -q "^q24	42$" || { echo "NO_FALLBACK_Q24:$pan_fb"; exit 1; }
+
+        # 2d) sni_preset_toggle & sni_exit_set (0640 mode) & users_sni_toggle (disable sni_proxy_enabled so no live engine_apply needed)
+        python3 -c "import json; p=\"$GODNS_CONFIG\"; d=json.load(open(p)); d[\"sni_proxy_enabled\"]=\"no\"; json.dump(d, open(p,\"w\"))"
+        pr_out=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_preset_toggle media_work)
+        printf "%s\n" "$pr_out" | grep -q "^presets	gemini,openai,media_work$" || { echo "BAD_PRESET:$pr_out"; exit 1; }
+        ex_out=$("$BASH" "$ROOT/godns-bot/actions.sh" sni_exit_set warp)
+        printf "%s\n" "$ex_out" | grep -q "^exit_mode	warp$" || { echo "BAD_EXIT:$ex_out"; exit 1; }
+        ex_mode=$(python3 -c "import json,os; p=\"$GODNS_SNI_CONF\"; print(json.load(open(p)).get(\"exit_mode\"), oct(os.stat(p).st_mode & 0o777))")
+        [ "$ex_mode" = "warp 0o640" ] || { echo "BAD_SNI_CONF_MODE:$ex_mode"; exit 1; }
+
+        ust_out=$("$BASH" "$ROOT/godns-bot/actions.sh" users_sni_toggle u_5a4d78a0)
+        printf "%s\n" "$ust_out" | grep -q "^sni_enabled	no$" || { echo "BAD_USNI_U:$ust_out"; exit 1; }
+        ust_adm=$("$BASH" "$ROOT/godns-bot/actions.sh" users_sni_toggle _admin)
+        printf "%s\n" "$ust_adm" | grep -q "^sni_enabled	no$" || { echo "BAD_USNI_ADM:$ust_adm"; exit 1; }
+
+        # 2e) warp_apply_key with 1056 device limit via 0600 GODNS_WARP_KEY_FILE
+        wk_file="$SB/run/wk.key"
+        printf "W5AA-2222-CCCC-9999" > "$wk_file"
+        chmod 0600 "$wk_file"
+        set +e
+        wk_1056=$(FAKE_WARP_1056=1 GODNS_WARP_KEY_FILE="$wk_file" "$BASH" "$ROOT/godns-bot/actions.sh" warp_apply_key 2>/dev/null)
+        wk_rc=$?
+        set -e
+        rm -f "$wk_file"
+        [ "$wk_rc" -ne 0 ] || { echo "EXPECTED_1056_FAIL"; exit 1; }
+        python3 - "$wk_1056" <<'CHK3'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["last_reason"] == "device-limit-1056", d
+CHK3
+
+        # 2f) sni_toggle (ineligible gate + disable config write) & warp_setup
+        python3 -c "import json; p=\"$GODNS_CONFIG\"; d=json.load(open(p)); d[\"doh_port\"]=\"4443\"; d[\"sni_proxy_enabled\"]=\"no\"; json.dump(d, open(p,\"w\"))"
+        if "$BASH" "$ROOT/godns-bot/actions.sh" sni_toggle on >/dev/null 2>&1; then
+            echo "SNI_TOGGLE_ON_INELIG_PASSED"; exit 1
+        fi
+        python3 -c "import json; p=\"$GODNS_CONFIG\"; d=json.load(open(p)); d[\"doh_port\"]=\"443\"; d[\"sni_proxy_enabled\"]=\"yes\"; json.dump(d, open(p,\"w\"))"
+        "$BASH" "$ROOT/godns-bot/actions.sh" sni_toggle off >/dev/null 2>&1 || true
+        sni_after_off=$(python3 -c "import json; print(json.load(open(\"$GODNS_CONFIG\")).get(\"sni_proxy_enabled\",\"\"))")
+        [ "$sni_after_off" = "no" ] || { echo "SNI_TOGGLE_OFF_NOT_NO:$sni_after_off"; exit 1; }
+        ws_out=$("$BASH" "$ROOT/godns-bot/actions.sh" warp_setup 2>/dev/null) || { echo "WARP_SETUP_FAIL:$ws_out"; exit 1; }
+        python3 - "$ws_out" <<'CHK4'
+import json, sys
+for line in reversed(sys.argv[1].splitlines()):
+    s = line.strip()
+    if s.startswith("{") and s.endswith("}"):
+        d = json.loads(s)
+        assert d.get("ok") is True and d.get("socks_port") == 40000, d
+        raise SystemExit(0)
+raise SystemExit("NO_JSON_WARP_SETUP")
+CHK4
+        echo "OK"
+    ' _ "$SCRIPT_DIR" "$TEST_DIR") || ACT_W5A_OUT="FAIL"
+    eq "v1.3.6 Wave 5A: actions.sh SNI/WARP/users_sni_toggle, QueryDB live+fallback & IP-cert hours" "OK" "$ACT_W5A_OUT"
+fi
+
+# 3) bot.py rendering unit tests for m:sni, main_menu_kb, render_status_text & sni_run_warp_key
+BOT_W5A_UI=$(python3 - "$SCRIPT_DIR" <<'PYUI'
+import asyncio, importlib.util, json, sys, types
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+# Stub minimal telegram modules so bot.py imports hermetically without python-telegram-bot installed
+tg = types.ModuleType("telegram")
+class _IKB:
+    def __init__(self, text, callback_data=None, web_app=None):
+        self.text = text; self.callback_data = callback_data; self.web_app = web_app
+class _IKM:
+    def __init__(self, inline_keyboard): self.inline_keyboard = inline_keyboard
+class _WAI:
+    def __init__(self, url): self.url = url
+class _MB:
+    def __init__(self, **kw): pass
+tg.BotCommand = _MB
+tg.InlineKeyboardButton = _IKB
+tg.InlineKeyboardMarkup = _IKM
+tg.MenuButtonCommands = _MB
+tg.MenuButtonWebApp = _MB
+tg.Update = object
+tg.WebAppInfo = _WAI
+tg_err = types.ModuleType("telegram.error")
+tg_err.BadRequest = Exception
+tg_err.TelegramError = Exception
+tg_ext = types.ModuleType("telegram.ext")
+class _CT:
+    DEFAULT_TYPE = object
+tg_ext.Application = object
+tg_ext.CallbackQueryHandler = object
+tg_ext.CommandHandler = object
+tg_ext.ContextTypes = _CT
+tg_ext.MessageHandler = object
+tg_ext.filters = object
+sys.modules["telegram"] = tg
+sys.modules["telegram.error"] = tg_err
+sys.modules["telegram.ext"] = tg_ext
+
+spec = importlib.util.spec_from_file_location("bot_w5a", str(root / "godns-bot" / "bot.py"))
+bot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bot)
+
+# Main menu contains m:sni button
+kb_main = bot.main_menu_kb(1001)
+cbs_main = [b.callback_data for row in kb_main.inline_keyboard for b in row]
+assert "m:sni" in cbs_main, cbs_main
+
+# _format_sni_menu renders status card + all interactive callbacks in both RU and EN
+sample = {
+    "ok": True, "enabled": True, "eligible": True, "service_active": True,
+    "spoof_ipv4": "203.0.113.10", "presets": "gemini,openai", "presets_list": ["gemini", "openai"],
+    "exit_mode": "warp", "active_conns": 4, "devices_count": 2,
+    "bytes_24h_down": 1_500_000, "bytes_24h_up": 120_000,
+    "bytes_7d_down": 9_000_000, "bytes_7d_up": 500_000,
+    "warp_installed": True, "warp_connected": True, "warp_tier": "plus",
+    "warp_port": 40000, "warp_egress_ip": "104.28.1.99", "warp_rtt_ms": 17,
+}
+txt, kb_sni = bot._format_sni_menu(1001, sample)
+cbs_sni = [b.callback_data for row in kb_sni.inline_keyboard for b in row]
+labels_sni = [b.text for row in kb_sni.inline_keyboard for b in row]
+assert "203.0.113.10" in txt and "104.28.1.99" in txt and "WARP+" in txt
+assert "sni:tg:off" in cbs_sni and "sni:ex:direct" in cbs_sni
+assert "sni:warp_setup" in cbs_sni and "sni:warp_key" in cbs_sni
+for pid in ("gemini", "openai", "claude", "dev_ai", "media_work"):
+    assert f"sni:pr:{pid}" in cbs_sni
+assert any("✓ Gemini" in l for l in labels_sni) and any("○ Claude" in l for l in labels_sni)
+
+# render_status_text includes IP-cert hours, 24h DNS queries & SNI Proxy traffic
+st_txt = bot.render_status_text(1001, {
+    "state": "running", "cert_mode": "ip", "cert_host": "203.0.113.10",
+    "cert_days": "3", "ipcert_days_left": "3", "ipcert_hours_left": "70", "cert_until": "2026-12-31",
+    "qdb_live": "yes", "q24": "1234", "b24": "56",
+    "sni_enabled": "yes", "sni_active_conns": "2", "sni_24h_down": "2048000", "sni_24h_up": "102400",
+})
+assert "70" in st_txt and "1 234" in st_txt and "SNI Proxy" in st_txt
+
+# sni_run_warp_key handles 1056 device limit cleanly
+edited = []
+class _FakeQ:
+    async def edit_message_text(self, text, **kw):
+        edited.append(text)
+async def _fake_rpc_1056(name, args, tg_id, timeout, env=None):
+    assert name == "warp_apply_key" and env and env.get("GODNS_WARP_PLUS_KEY") == "AAAA-1111-BBBB-2222"
+    return {"rc": 1, "output": json.dumps({"ok": False, "last_reason": "device-limit-1056"})}
+bot.rpc_action = _fake_rpc_1056
+bot._INFLIGHT.add(1001)
+asyncio.run(bot.sni_run_warp_key(_FakeQ(), 1001, "AAAA-1111-BBBB-2222"))
+assert edited and "1056" in edited[-1] and "AAAA-1111-BBBB-2222" not in edited[-1]
+print("OK")
+PYUI
+) || BOT_W5A_UI="FAIL"
+eq "v1.3.6 Wave 5A: bot.py m:sni card/keyboard, IP-cert/QueryDB status & WARP+ 1056 UX" "OK" "$BOT_W5A_UI"
 
 # ═══════════════════════════════════════════════════════════════════════
 printf "\n"

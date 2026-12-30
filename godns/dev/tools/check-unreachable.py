@@ -53,6 +53,9 @@ LIBRARY_API = {
     "sni_apply", "sni_status", "sni_sync_app", "sni_sync_after_reconfigure",
     # Per-user SNI toggle API (lib/users.sh), wired in v1.3.5 WebUI/Bot waves.
     "users_set_sni",
+    # Cloudflare WARP egress WebUI bridge wrappers (lib/webui.sh), wired in v1.3.6 Wave 3B.
+    "webui_warp_status", "webui_warp_setup", "webui_warp_apply_key",
+    "webui_warp_connect", "webui_warp_disconnect",
 }
 
 

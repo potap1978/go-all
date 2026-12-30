@@ -236,6 +236,13 @@ ACTION_SPECS: Dict[str, Tuple[str, List[str], int]] = {
     "users_fmode":      ("users_fmode", [], 200),
     "users_rotate":     ("users_rotate", [], 200),
     "users_remove":     ("users_remove", [], 200),
+    "users_sni_toggle": ("users_sni_toggle", [], 200),
+    "sni_status":       ("sni_status", [], 45),
+    "sni_toggle":       ("sni_toggle", [], 200),
+    "sni_preset_toggle": ("sni_preset_toggle", [], 200),
+    "sni_exit_set":     ("sni_exit_set", [], 200),
+    "warp_setup":       ("warp_setup", [], 320),
+    "warp_apply_key":   ("warp_apply_key", [], 140),
     "filters_status":   ("filters_status", [], 45),
     "filters_list":     ("filters_list", [], 45),
     "filters_on":       ("filters_on", [], 200),
@@ -295,7 +302,10 @@ _BACK_OF = {
     "users_qr": "m:users", "users_profile": "m:users",
     "users_add": "m:users", "users_toggle": "m:users",
     "users_fmode": "m:users", "users_rotate": "m:users",
-    "users_remove": "m:users",
+    "users_remove": "m:users", "users_sni_toggle": "m:users",
+    "sni_status": "m:sni", "sni_toggle": "m:sni",
+    "sni_preset_toggle": "m:sni", "sni_exit_set": "m:sni",
+    "warp_setup": "m:sni", "warp_apply_key": "m:sni",
     "filters_status": "m:filters", "filters_list": "m:filters",
     "filters_on": "m:filters", "filters_off": "m:filters",
     "fl_act_nxdomain": "m:fl_act", "fl_act_zero": "m:fl_act",
@@ -318,6 +328,9 @@ CUSTOM_FLOW_ACTIONS = (
     "custom_list", "custom_probe", "custom_add", "custom_remove",
     "users_list", "users_card", "users_qr", "users_profile",
     "users_add", "users_toggle", "users_fmode", "users_rotate", "users_remove",
+    "users_sni_toggle",
+    "sni_status", "sni_toggle", "sni_preset_toggle", "sni_exit_set",
+    "warp_setup", "warp_apply_key",
     "filters_list", "filters_test", "filters_source_add",
     "filters_source_toggle", "filters_source_remove",
     "filters_custom_list", "filters_custom_add", "filters_custom_remove",
@@ -692,6 +705,21 @@ async def fetch_panel(user_id: int) -> Dict[str, str]:
     return parse_kv(res.get("output") or "")
 
 
+def _fmt_bytes(raw: object) -> str:
+    try:
+        n = max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return "0 B"
+    if n < 1024:
+        return f"{n} B"
+    val = float(n)
+    for unit in ("KB", "MB", "GB", "TB"):
+        val /= 1024.0
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.1f} {unit}" if val < 100 else f"{val:.0f} {unit}"
+    return f"{n} B"
+
+
 def _human_date(iso: str) -> str:
     """ISO → 25.11.2026. Пусто или мусор — прочерк."""
     if isinstance(iso, str) and len(iso) == 10 and iso[4] == "-" and iso[7] == "-":
@@ -718,13 +746,16 @@ def render_status_text(user_id: int, kv: Dict[str, str]) -> str:
         host_disp = cert_host or domain
         lines.append(
             f"{_t(user_id, 'st_ip_cert')}: <b>{_esc(host_disp or '—')}</b>")
-        days = kv.get("cert_days") or ""
+        days = kv.get("ipcert_days_left") or kv.get("cert_days") or ""
+        hours = kv.get("ipcert_hours_left") or ""
         until = _human_date(kv.get("cert_until") or "")
         cert = _t(user_id, "st_none")
         if days:
             try:
-                if int(days) <= 0:
+                if int(days) <= 0 and (not hours or int(hours) <= 0):
                     cert = _tf(user_id, "st_cert_expired_on", until)
+                elif hours.isdigit():
+                    cert = _tf(user_id, "st_cert_until_hours", until, days, hours)
                 else:
                     cert = _tf(user_id, "st_cert_until", until, days)
             except ValueError:
@@ -822,6 +853,26 @@ def render_status_text(user_id: int, kv: Dict[str, str]) -> str:
             f"<b>{_esc(_tf(user_id, 'st_filters_on', fl_cnt_fmt))}</b>")
     else:
         lines.append(f"{_t(user_id, 'st_filters')}: {_t(user_id, 'st_filters_off')}")
+
+    q24_s = kv.get("q24") or ""
+    b24_s = kv.get("b24") or "0"
+    if (q24_s.isdigit() and int(q24_s) > 0) or kv.get("qdb_live") == "yes":
+        q24_fmt = f"{int(q24_s):,}".replace(",", " ") if q24_s.isdigit() else (q24_s or "0")
+        b24_fmt = f"{int(b24_s):,}".replace(",", " ") if b24_s.isdigit() else b24_s
+        lines.append(
+            f"{_t(user_id, 'st_q24')}: "
+            f"<b>{_esc(_tf(user_id, 'st_q24_fmt', q24_fmt, b24_fmt))}</b>")
+
+    sni_en = (kv.get("sni_enabled") or "no") == "yes"
+    if sni_en:
+        sni_act = kv.get("sni_active_conns") or "0"
+        sni_dn = _fmt_bytes(kv.get("sni_24h_down") or 0)
+        sni_up = _fmt_bytes(kv.get("sni_24h_up") or 0)
+        lines.append(
+            f"{_t(user_id, 'st_sni')}: "
+            f"<b>{_esc(_tf(user_id, 'st_sni_on', sni_act, sni_dn, sni_up))}</b>")
+    else:
+        lines.append(f"{_t(user_id, 'st_sni')}: {_t(user_id, 'st_sni_off')}")
     return "\n".join(lines)
 
 
@@ -834,6 +885,7 @@ def main_menu_kb(user_id: int, webapp_url: str = "") -> InlineKeyboardMarkup:
          InlineKeyboardButton(_t(user_id, "btn_stats"), callback_data="r:stats")],
         [InlineKeyboardButton(_t(user_id, "btn_users"), callback_data="m:users"),
          InlineKeyboardButton(_t(user_id, "btn_filters"), callback_data="m:filters")],
+        [InlineKeyboardButton(_t(user_id, "btn_sni"), callback_data="m:sni")],
         [InlineKeyboardButton(_t(user_id, "btn_cert"), callback_data="m:cert"),
          InlineKeyboardButton(_t(user_id, "btn_ups"), callback_data="m:ups")],
         [InlineKeyboardButton(_t(user_id, "btn_ports"), callback_data="m:ports"),
@@ -929,6 +981,7 @@ MENUS = {
         ("svc_uninstall_btn", "t:uninstall"),
     ], None),
     "m:update": ("upd_title", [], None),
+    "m:sni": ("sni_title", [], None),
     "m:webui": ("webui_title", [
         ("webui_pub_on_btn", "c:webui_public_on"),
         ("webui_pub_off_btn", "c:webui_public_off"),
@@ -1999,6 +2052,9 @@ def _parse_users_list(text: str) -> List[dict]:
                 "b24": parts[6] or "0",
                 "doh_url": parts[7],
                 "dot_host": parts[8] if len(parts) > 8 else "",
+                "sni_enabled": (parts[9] == "yes") if len(parts) > 9 else True,
+                "sni_24h_down": int(parts[10]) if (len(parts) > 10 and parts[10].isdigit()) else 0,
+                "sni_24h_up": int(parts[11]) if (len(parts) > 11 and parts[11].isdigit()) else 0,
             })
     return items
 
@@ -2112,13 +2168,21 @@ async def _render_user_card(query, user_id: int, uid: str) -> None:
     kv = parse_kv(res.get("output") or "")
     name = kv.get("name") or uid
     enabled = kv.get("enabled", "yes") == "yes"
+    sni_enabled = kv.get("sni_enabled", "yes") == "yes"
+    sni_dn = _fmt_bytes(kv.get("sni_24h_down") or 0)
+    sni_up = _fmt_bytes(kv.get("sni_24h_up") or 0)
     fmode = kv.get("filter_mode") or "global"
     q1h, q24, qtot, b24 = kv.get("q1h", "0"), kv.get("q24", "0"), kv.get("qtot", "0"), kv.get("b24", "0")
     doh, dot = kv.get("doh_url", ""), kv.get("dot_host", "")
     st_txt = _t(user_id, "users_card_on") if enabled else _t(user_id, "users_card_paused")
+    sni_txt = (
+        _tf(user_id, "users_card_sni_on", sni_dn, sni_up)
+        if sni_enabled else _t(user_id, "users_card_sni_off")
+    )
     lines = [
         _tf(user_id, "users_card_title", _esc(name)), "",
         f"{_t(user_id, 'users_card_state')}: <b>{st_txt}</b>",
+        f"{_t(user_id, 'users_card_sni')}: <b>{_esc(sni_txt)}</b>",
         f"{_t(user_id, 'users_card_filter')}: <code>{_esc(fmode)}</code>",
         f"{_t(user_id, 'users_card_stats')}: <b>{_esc(q1h)} / {_esc(q24)} / {_esc(qtot)}</b> "
         f"({_t(user_id, 'users_card_blk24')}: <b>{_esc(b24)}</b>)",
@@ -2130,13 +2194,16 @@ async def _render_user_card(query, user_id: int, uid: str) -> None:
     tg_btn = InlineKeyboardButton(
         _t(user_id, "users_pause_btn") if enabled else _t(user_id, "users_resume_btn"),
         callback_data=f"us:tg:{uid}:{'no' if enabled else 'yes'}")
+    sni_btn = InlineKeyboardButton(
+        _t(user_id, "users_sni_btn_on") if sni_enabled else _t(user_id, "users_sni_btn_off"),
+        callback_data=f"us:sni:{uid}")
     rows = [
         [InlineKeyboardButton(_t(user_id, "users_qr_btn"), callback_data=f"us:qr:{uid}"),
          InlineKeyboardButton(_t(user_id, "users_profile_btn"), callback_data=f"us:prof:{uid}")],
-        [tg_btn,
-         InlineKeyboardButton(_t(user_id, "users_fmode_btn"), callback_data=f"us:fm:{uid}")],
-        [InlineKeyboardButton(_t(user_id, "users_rotate_btn"), callback_data=f"us:rot:{uid}"),
-         InlineKeyboardButton(_t(user_id, "users_rm_btn"), callback_data=f"us:rm:{uid}")],
+        [tg_btn, sni_btn],
+        [InlineKeyboardButton(_t(user_id, "users_fmode_btn"), callback_data=f"us:fm:{uid}"),
+         InlineKeyboardButton(_t(user_id, "users_rotate_btn"), callback_data=f"us:rot:{uid}")],
+        [InlineKeyboardButton(_t(user_id, "users_rm_btn"), callback_data=f"us:rm:{uid}")],
         [InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="us:card"),
          InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main")],
     ]
@@ -2231,6 +2298,30 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
         uid = data[len("us:prof:"):]
         if _USER_ID_RE.fullmatch(uid):
             await launch_action(query, user_id, "users_profile", [uid])
+        return
+    if data.startswith("us:sni:"):
+        uid = data[len("us:sni:"):]
+        if _USER_ID_RE.fullmatch(uid):
+            if user_id in _INFLIGHT:
+                await safe_edit(query, _t(user_id, "busy"), reply_markup=_nav_kb(user_id, f"us:card:{uid}"))
+                return
+            _INFLIGHT.add(user_id)
+            await safe_edit(query, _t(user_id, "working"))
+
+            async def _do_u_sni(u_val: str = uid) -> None:
+                try:
+                    _n, _a, timeout = ACTION_SPECS["users_sni_toggle"]
+                    res = await rpc_action("users_sni_toggle", [u_val], user_id, timeout)
+                    if res.get("rc") == 0 and not res.get("busy") and not res.get("timeout"):
+                        await _render_user_card(query, user_id, u_val)
+                    else:
+                        await show_action_result(query, user_id, "users_sni_toggle", res)
+                except Exception as exc:
+                    await _show_rpc_failure(query, user_id, exc, "users_sni_toggle")
+                finally:
+                    _INFLIGHT.discard(user_id)
+
+            spawn_task(_do_u_sni())
         return
     if data.startswith("us:fm:"):
         parts = data.split(":")
@@ -2695,6 +2786,321 @@ async def prompt_on_text(update: Update, user_id: int, prompt: dict) -> None:
             spawn_task(fl_run_custom_add(_MsgQuery(msg), user_id, mode, dom))
         return
 
+    if kind == "warp_key":
+        # Delete the user's message immediately so the raw WARP+ key never lingers in chat history.
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        if not _WARP_KEY_RE.fullmatch(text):
+            await message.reply_text(_t(user_id, "sni_warp_key_bad"))
+            return
+        _BOT_PROMPT.pop(user_id, None)
+        await _cu_drop_kb(prompt)
+        if user_id in _INFLIGHT:
+            await message.reply_text(_t(user_id, "busy"))
+            return
+        _INFLIGHT.add(user_id)
+        try:
+            msg = await message.reply_text(_t(user_id, "working"))
+        except Exception:
+            _INFLIGHT.discard(user_id)
+            raise
+        spawn_task(sni_run_warp_key(_MsgQuery(msg), user_id, text))
+        return
+
+
+# ── SNI Proxy & Cloudflare WARP screens ─────────────────────────────────
+_SNI_PRESET_LABELS: Tuple[Tuple[str, str], ...] = (
+    ("gemini", "Gemini"),
+    ("openai", "ChatGPT"),
+    ("claude", "Claude"),
+    ("dev_ai", "Dev/AI"),
+    ("media_work", "Media/Work"),
+)
+_SNI_PRESET_IDS = frozenset(pid for pid, _lbl in _SNI_PRESET_LABELS)
+_WARP_KEY_RE = re.compile(
+    r"^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}"
+    r"|[A-Za-z0-9]{8}-[A-Za-z0-9]{8}-[A-Za-z0-9]{8})$"
+)
+
+
+def _parse_json_tail(text: str) -> dict:
+    for line in reversed((text or "").splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                loaded = json.loads(s)
+                if isinstance(loaded, dict):
+                    return loaded
+            except ValueError:
+                continue
+    return {}
+
+
+def _format_sni_menu(user_id: int, doc: dict) -> Tuple[str, InlineKeyboardMarkup]:
+    enabled = bool(doc.get("enabled"))
+    eligible = bool(doc.get("eligible", True))
+    inelig = str(doc.get("ineligible_reason") or "")
+    svc_active = bool(doc.get("service_active"))
+    spoof_v4 = str(doc.get("spoof_ipv4") or "")
+    raw_presets = doc.get("presets_list")
+    if isinstance(raw_presets, list):
+        active_presets = {str(p) for p in raw_presets}
+    else:
+        active_presets = {p.strip() for p in str(doc.get("presets") or "").split(",") if p.strip()}
+    exit_mode = str(doc.get("exit_mode") or "direct").strip().lower()
+    act_conns = int(doc.get("active_conns") or 0)
+    dev_cnt = int(doc.get("devices_count") or 0)
+    d24 = _fmt_bytes(doc.get("bytes_24h_down") or 0)
+    u24 = _fmt_bytes(doc.get("bytes_24h_up") or 0)
+    d7 = _fmt_bytes(doc.get("bytes_7d_down") or 0)
+    u7 = _fmt_bytes(doc.get("bytes_7d_up") or 0)
+    w_inst = bool(doc.get("warp_installed"))
+    w_conn = bool(doc.get("warp_connected"))
+    w_tier = str(doc.get("warp_tier") or "off").strip().lower()
+    w_port = int(doc.get("warp_port") or 40000)
+    w_ip = str(doc.get("warp_egress_ip") or "")
+    w_rtt = doc.get("warp_rtt_ms")
+
+    if enabled and svc_active:
+        st_str = _t(user_id, "sni_state_running")
+    elif enabled:
+        st_str = _t(user_id, "sni_state_stopped")
+    else:
+        st_str = _t(user_id, "sni_state_off")
+
+    lines = [
+        _t(user_id, "sni_title"),
+        "",
+        f"{_t(user_id, 'sni_state_lbl')}: <b>{st_str}</b>",
+    ]
+    if not eligible:
+        lines.append(_t(user_id, "sni_inelig_ip" if inelig == "no_public_ipv4" else "sni_inelig_443"))
+    if spoof_v4:
+        lines.append(f"{_t(user_id, 'sni_spoof_lbl')}: <code>{_esc(spoof_v4)}</code>")
+    lines.append(f"{_t(user_id, 'sni_traf_24h_lbl')}: <b>↓{_esc(d24)} / ↑{_esc(u24)}</b>")
+    lines.append(f"{_t(user_id, 'sni_traf_7d_lbl')}: <b>↓{_esc(d7)} / ↑{_esc(u7)}</b>")
+    lines.append(f"{_t(user_id, 'sni_conns_lbl')}: <b>{act_conns}</b> / <b>{dev_cnt}</b>")
+
+    chosen_labels = [lbl for pid, lbl in _SNI_PRESET_LABELS if pid in active_presets]
+    pr_str = ", ".join(chosen_labels) if chosen_labels else _t(user_id, "sni_presets_none")
+    lines.append(f"{_t(user_id, 'sni_presets_lbl')}: <b>{_esc(pr_str)}</b>")
+
+    ex_key = {"warp": "sni_exit_warp", "socks5": "sni_exit_socks5"}.get(exit_mode, "sni_exit_direct")
+    lines.append(f"{_t(user_id, 'sni_exit_lbl')}: <b>{_t(user_id, ex_key)}</b>")
+
+    if w_tier == "plus" and w_conn:
+        w_badge = _t(user_id, "sni_warp_plus")
+    elif (w_tier in ("free", "on") or w_conn) and w_inst:
+        w_badge = _t(user_id, "sni_warp_free")
+    elif w_inst:
+        w_badge = _t(user_id, "sni_warp_off")
+    else:
+        w_badge = _t(user_id, "sni_warp_uninst")
+    w_extra = f" · :{w_port}"
+    if w_ip:
+        w_extra += f" · <code>{_esc(w_ip)}</code>"
+    if isinstance(w_rtt, (int, float)) and w_rtt >= 0:
+        w_extra += f" ({int(w_rtt)} ms)"
+    lines.append(f"{_t(user_id, 'sni_warp_lbl')}: <b>{w_badge}</b>{w_extra}")
+
+    tg_btn = InlineKeyboardButton(
+        _t(user_id, "sni_btn_off") if enabled else _t(user_id, "sni_btn_on"),
+        callback_data="sni:tg:off" if enabled else "sni:tg:on",
+    )
+    rows: List[List[InlineKeyboardButton]] = [
+        [tg_btn, InlineKeyboardButton(_t(user_id, "btn_refresh"), callback_data="m:sni")],
+    ]
+    p_buf: List[InlineKeyboardButton] = []
+    for pid, lbl in _SNI_PRESET_LABELS:
+        mark = "✓" if pid in active_presets else "○"
+        p_buf.append(InlineKeyboardButton(f"{mark} {lbl}", callback_data=f"sni:pr:{pid}"))
+        if len(p_buf) >= 3:
+            rows.append(p_buf)
+            p_buf = []
+    if p_buf:
+        rows.append(p_buf)
+
+    ex_btn = InlineKeyboardButton(
+        _t(user_id, "sni_btn_exit_direct") if exit_mode == "warp" else _t(user_id, "sni_btn_exit_warp"),
+        callback_data="sni:ex:direct" if exit_mode == "warp" else "sni:ex:warp",
+    )
+    rows.append([ex_btn])
+    rows.append([
+        InlineKeyboardButton(_t(user_id, "sni_btn_warp_setup"), callback_data="sni:warp_setup"),
+        InlineKeyboardButton(_t(user_id, "sni_btn_warp_key"), callback_data="sni:warp_key"),
+    ])
+    rows.append([InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def render_sni_menu(query, user_id: int) -> None:
+    _BOT_PROMPT.pop(user_id, None)
+    try:
+        _n, _a, timeout = ACTION_SPECS["sni_status"]
+        res = await rpc_action("sni_status", [], user_id, timeout)
+    except Exception as exc:
+        await _show_rpc_failure(query, user_id, exc, "sni_status")
+        return
+    if res.get("rc") != 0 or res.get("busy") or res.get("timeout"):
+        await show_action_result(query, user_id, "sni_status", res)
+        return
+    doc = _parse_json_tail(res.get("output") or "")
+    text, kb = _format_sni_menu(user_id, doc)
+    await safe_edit(query, text, reply_markup=kb)
+
+
+async def sni_run_warp_key(query, user_id: int, key: str) -> None:
+    try:
+        _n, _a, timeout = ACTION_SPECS["warp_apply_key"]
+        res = await rpc_action("warp_apply_key", [], user_id, timeout, env={"GODNS_WARP_PLUS_KEY": key})
+        doc = _parse_json_tail(res.get("output") or "")
+        rsn = str(doc.get("last_reason") or doc.get("reason") or ("ok" if res.get("rc") == 0 else "failed"))
+        if res.get("rc") == 0 and doc.get("ok"):
+            mask = str(doc.get("masked_key") or f"***-***-***-{key[-4:]}")
+            eip = str(doc.get("egress_ip") or "—")
+            msg = _tf(user_id, "sni_warp_key_ok", _esc(mask), _esc(eip))
+        elif rsn == "device-limit-1056":
+            msg = _t(user_id, "sni_warp_key_1056")
+        elif rsn == "key-free":
+            msg = _t(user_id, "sni_warp_key_free")
+        elif rsn == "bad-format":
+            msg = _t(user_id, "sni_warp_key_bad")
+        else:
+            msg = _tf(user_id, "sni_warp_key_fail", _esc(rsn))
+        await safe_edit(query, msg, reply_markup=_nav_kb(user_id, "m:sni"))
+    except Exception as exc:
+        await _show_rpc_failure(query, user_id, exc, "warp_apply_key")
+    finally:
+        _INFLIGHT.discard(user_id)
+
+
+async def sni_on_callback(query, user_id: int, data: str) -> None:
+    if data == "sni:cancel":
+        _BOT_PROMPT.pop(user_id, None)
+        await render_sni_menu(query, user_id)
+        return
+    if data == "sni:warp_key":
+        _BOT_PROMPT[user_id] = {
+            "kind": "warp_key",
+            "ts": time.monotonic(),
+            "chat_id": query.message.chat_id if query.message else None,
+            "msg_id": query.message.message_id if query.message else None,
+            "bot": query.get_bot() if hasattr(query, "get_bot") else None,
+        }
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(_t(user_id, "btn_cancel"), callback_data="sni:cancel")],
+        ])
+        await safe_edit(query, _t(user_id, "sni_warp_key_prompt"), reply_markup=kb)
+        return
+    if data in ("sni:tg:on", "sni:tg:off"):
+        want = data.rsplit(":", 1)[1]
+        if user_id in _INFLIGHT:
+            await safe_edit(query, _t(user_id, "busy"), reply_markup=_nav_kb(user_id, "m:sni"))
+            return
+        _INFLIGHT.add(user_id)
+        await safe_edit(query, _t(user_id, "working"))
+
+        async def _do_sni_tg(w: str = want) -> None:
+            try:
+                _n, _a, timeout = ACTION_SPECS["sni_toggle"]
+                res = await rpc_action("sni_toggle", [w], user_id, timeout)
+                if res.get("rc") == 0 and not res.get("busy") and not res.get("timeout"):
+                    await render_sni_menu(query, user_id)
+                else:
+                    await show_action_result(query, user_id, "sni_toggle", res)
+            except Exception as exc:
+                await _show_rpc_failure(query, user_id, exc, "sni_toggle")
+            finally:
+                _INFLIGHT.discard(user_id)
+
+        spawn_task(_do_sni_tg())
+        return
+    if data.startswith("sni:pr:"):
+        pid = data[len("sni:pr:"):]
+        if pid not in _SNI_PRESET_IDS:
+            return
+        if user_id in _INFLIGHT:
+            await safe_edit(query, _t(user_id, "busy"), reply_markup=_nav_kb(user_id, "m:sni"))
+            return
+        _INFLIGHT.add(user_id)
+        await safe_edit(query, _t(user_id, "working"))
+
+        async def _do_sni_pr(p: str = pid) -> None:
+            try:
+                _n, _a, timeout = ACTION_SPECS["sni_preset_toggle"]
+                res = await rpc_action("sni_preset_toggle", [p], user_id, timeout)
+                if res.get("rc") == 0 and not res.get("busy") and not res.get("timeout"):
+                    await render_sni_menu(query, user_id)
+                else:
+                    await show_action_result(query, user_id, "sni_preset_toggle", res)
+            except Exception as exc:
+                await _show_rpc_failure(query, user_id, exc, "sni_preset_toggle")
+            finally:
+                _INFLIGHT.discard(user_id)
+
+        spawn_task(_do_sni_pr())
+        return
+    if data in ("sni:ex:direct", "sni:ex:warp"):
+        mode = data.rsplit(":", 1)[1]
+        if user_id in _INFLIGHT:
+            await safe_edit(query, _t(user_id, "busy"), reply_markup=_nav_kb(user_id, "m:sni"))
+            return
+        _INFLIGHT.add(user_id)
+        await safe_edit(query, _t(user_id, "working"))
+
+        async def _do_sni_ex(m: str = mode) -> None:
+            try:
+                _n, _a, timeout = ACTION_SPECS["sni_exit_set"]
+                res = await rpc_action("sni_exit_set", [m], user_id, timeout)
+                if res.get("rc") == 0 and not res.get("busy") and not res.get("timeout"):
+                    await render_sni_menu(query, user_id)
+                else:
+                    await show_action_result(query, user_id, "sni_exit_set", res)
+            except Exception as exc:
+                await _show_rpc_failure(query, user_id, exc, "sni_exit_set")
+            finally:
+                _INFLIGHT.discard(user_id)
+
+        spawn_task(_do_sni_ex())
+        return
+    if data == "sni:warp_setup":
+        if user_id in _INFLIGHT:
+            await safe_edit(query, _t(user_id, "busy"), reply_markup=_nav_kb(user_id, "m:sni"))
+            return
+        _INFLIGHT.add(user_id)
+        _n, _a, timeout = ACTION_SPECS["warp_setup"]
+        await safe_edit(query, _tf(user_id, "working_long", timeout))
+
+        async def _do_warp_setup() -> None:
+            try:
+                res = await rpc_action("warp_setup", [], user_id, timeout)
+                doc = _parse_json_tail(res.get("output") or "")
+                if res.get("rc") == 0 and doc.get("ok"):
+                    tier = str(doc.get("tier") or "free")
+                    port = int(doc.get("socks_port") or 40000)
+                    eip = str(doc.get("egress_ip") or "—")
+                    await safe_edit(
+                        query,
+                        _tf(user_id, "sni_warp_setup_ok", _esc(tier), port, _esc(eip)),
+                        reply_markup=_nav_kb(user_id, "m:sni"),
+                    )
+                else:
+                    rsn = str(doc.get("last_reason") or doc.get("reason") or f"rc={res.get('rc')}")
+                    await safe_edit(
+                        query,
+                        _tf(user_id, "sni_warp_setup_fail", _esc(rsn)),
+                        reply_markup=_nav_kb(user_id, "m:sni"),
+                    )
+            except Exception as exc:
+                await _show_rpc_failure(query, user_id, exc, "warp_setup")
+            finally:
+                _INFLIGHT.discard(user_id)
+
+        spawn_task(_do_warp_setup())
+        return
+
 
 # ── Хендлеры ────────────────────────────────────────────────────────────
 
@@ -2802,7 +3208,7 @@ async def on_callback(update: Update,
     # …и черновик «своего апстрима» — всё, что не cu:*.
     if not data.startswith("cu:"):
         _CU_DRAFT.pop(user_id, None)
-    if not data.startswith(("us:", "fl:")):
+    if not data.startswith(("us:", "fl:", "sni:")):
         _BOT_PROMPT.pop(user_id, None)
 
     if data == "m:main":
@@ -2810,6 +3216,12 @@ async def on_callback(update: Update,
         return
     if data == "v:status":
         await render_status(query, user_id)
+        return
+    if data == "m:sni":
+        await render_sni_menu(query, user_id)
+        return
+    if data.startswith("sni:"):
+        await sni_on_callback(query, user_id, data)
         return
     if data == "m:users":
         await render_users_menu(query, user_id)

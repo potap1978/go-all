@@ -1284,6 +1284,329 @@ else
     bad "#355 [S1]: sni_apply preflight rollback / wizard_deploy fallback test failed"
 fi
 
+echo "== 9. v1.3.6 Wave 3A: Cloudflare WARP egress, goWARP coexistence, 26.04 probe, SSH-safety & sni hardening =="
+if (
+    set -euo pipefail
+    S9="$WORK/s9"
+    mkdir -p "$S9/etc" "$S9/opt/sni" "$S9/var" "$S9/run-sni" "$S9/units" \
+             "$S9/warp-manager" "$S9/bin" "$S9/rsyslog.d" "$S9/cf-logs"
+
+    export GODNS_DIR="$S9/opt"
+    export GODNS_ETC="$S9/etc"
+    export GODNS_CONFIG="$S9/opt/config.json"
+    export GODNS_STATS_DIR="$S9/var"
+    export GODNS_LIB_DIR="$REPO/lib"
+    export GODNS_SNI_APP_DIR="$S9/opt/sni"
+    export GODNS_SNI_SRC_DIR="$REPO/godns-web"
+    export GODNS_SNI_UNIT="godns-sni"
+    export GODNS_SNI_UNIT_DIR="$S9/units"
+    export GODNS_SNI_CONF="$S9/etc/sni-config.json"
+    export GODNS_SNI_DOMAINS="$S9/etc/sni-domains.list"
+    export GODNS_SNI_RUN_DIR="$S9/run-sni"
+    export GODNS_SNI_STATS_PERSIST="$S9/var/sni-stats.json"
+    export GODNS_SNI_SKIP_LO_CHECK=1
+    export GODNS_OFFLINE_TESTS=1
+
+    export GODNS_WARP_LOCK="$S9/warp.lock"
+    export GODNS_WARP_MANAGER_DIR="$S9/warp-manager"
+    export GODNS_WARP_MANAGER_CONF="$S9/warp-manager/config"
+    export GODNS_GOWARP_BIN="$S9/bin/gowarp"
+    export GODNS_WARP_RSYSLOG_CONF="$S9/rsyslog.d/99-godns-warp-silence.conf"
+    export GODNS_WARP_LOG_DIR="$S9/cf-logs"
+    export GODNS_WARP_SYSLOG_FILES="$S9/syslog"
+    export GODNS_WARP_CONNECT_WAIT=2
+    export GODNS_WARP_SKIP_JOURNAL_VACUUM=1
+
+    S9_LOG="$S9/calls.log"
+    S9_SYNC_CALLS="$S9/sync.log"
+    : > "$S9_LOG"
+    : > "$S9_SYNC_CALLS"
+
+    # Mock binaries in PATH
+    cat > "$S9/bin/warp-cli" <<'SH'
+#!/bin/sh
+printf 'warp-cli %s\n' "$*" >> "${S9_WCLI_LOG:-/dev/null}"
+shift_arg="$1"
+[ "$shift_arg" = "--accept-tos" ] && shift
+case "${1:-}" in
+    status)
+        printf 'Status update: %s\n' "${S9_WCLI_STATUS:-Connected}"
+        exit 0
+        ;;
+    mode|set-mode)
+        if [ "${S9_WCLI_MODE_FAIL:-0}" = "1" ]; then
+            exit 1
+        fi
+        exit 0
+        ;;
+    proxy|set-proxy-port)
+        exit 0
+        ;;
+    settings)
+        printf 'Mode: %s\n' "${S9_WCLI_SETTINGS_MODE:-WarpWithDnsOverHttpsProxy}"
+        exit 0
+        ;;
+    connect|disconnect)
+        exit 0
+        ;;
+    registration)
+        case "${2:-}" in
+            show)
+                printf 'Account type: %s\n' "${S9_WCLI_ACCT:-Limited}"
+                exit 0
+                ;;
+            new)
+                exit 0
+                ;;
+            license)
+                if [ "${S9_WCLI_LIC_1056:-0}" = "1" ]; then
+                    printf 'Error: API error 1056: device limit reached\n' >&2
+                    exit 1
+                fi
+                if [ "${S9_WCLI_LIC_FAIL:-0}" = "1" ]; then
+                    printf 'Error: invalid key\n' >&2
+                    exit 1
+                fi
+                exit 0
+                ;;
+        esac
+        ;;
+esac
+exit 0
+SH
+    chmod +x "$S9/bin/warp-cli"
+
+    cat > "$S9/bin/curl" <<'SH'
+#!/bin/sh
+printf 'curl %s\n' "$*" >> "${S9_CURL_LOG:-/dev/null}"
+case "$*" in
+    *"/dists/resolute/Release"*)
+        exit 22
+        ;;
+    *"/dists/noble/Release"*)
+        exit 0
+        ;;
+    *"/cdn-cgi/trace"*)
+        case "$*" in
+            *"127.0.0.1:${S9_EXPECT_PORT:-40123}"*)
+                printf 'fl=1f1\nh=www.cloudflare.com\nip=%s\nwarp=%s\n__GODNS_RTT__=0.042\n' \
+                    "${S9_TRACE_IP:-104.28.1.9}" "${S9_TRACE_WARP:-plus}"
+                exit 0
+                ;;
+            *)
+                exit 7
+                ;;
+        esac
+        ;;
+esac
+exit 0
+SH
+    chmod +x "$S9/bin/curl"
+
+    export PATH="$S9/bin:$PATH"
+    export S9_WCLI_LOG="$S9_LOG"
+    export S9_CURL_LOG="$S9_LOG"
+
+    systemctl() {
+        printf 'systemctl %s\n' "$*" >> "$S9_LOG"
+        case "${1:-}" in
+            is-active) return 0 ;;
+        esac
+        return 0
+    }
+    userdel() { return 0; }
+    useradd() { return 0; }
+    sleep() { return 0; }
+
+    . "$REPO/lib/common.sh"
+    t()  { printf '%s' "${1:-}"; }
+    tf() { local k="${1:-}"; shift || true; printf '%s:%s' "$k" "$*"; }
+    . "$REPO/lib/sni.sh"
+    . "$REPO/lib/warp.sh"
+    . "$REPO/lib/webui.sh"
+
+    for fn in wizard_sni cli_sni_warp cli_snip_local_vpn; do
+        eval "$(sed -n "/^${fn}()/,/^}/p" "$REPO/godns.sh")"
+    done
+
+    config_set domain "dns.example.org"
+    config_set doh_port "443"
+    config_set bind_ip "203.0.113.55"
+    config_set bind_ip6 "none"
+    config_set sni_proxy_enabled "yes"
+    config_set plain_listen "127.0.0.1:53"
+
+    # 9a. sni_write_unit systemd hardening & _sni_sync_config custom goWARP SOCKS_PORT + auth preservation
+    printf '#!/bin/sh\nexit 0\n' > "$GODNS_GOWARP_BIN"
+    chmod +x "$GODNS_GOWARP_BIN"
+    cat > "$GODNS_WARP_MANAGER_CONF" <<'CONF'
+# safe comment $(exit 99)
+MODE="3xui"
+SOCKS_PORT="40123"
+CONF
+    sni_write_unit 2>/dev/null
+    grep -qF "LimitNOFILE=65535" "$GODNS_SNI_UNIT_DIR/godns-sni.service"
+    grep -qF "MemoryMax=512M" "$GODNS_SNI_UNIT_DIR/godns-sni.service"
+    grep -qF "TasksMax=4096" "$GODNS_SNI_UNIT_DIR/godns-sni.service"
+    grep -qF "RestartSec=1s" "$GODNS_SNI_UNIT_DIR/godns-sni.service"
+
+    cat > "$GODNS_SNI_CONF" <<'JSON'
+{"presets":["gemini"],"socks5_user":"alice","socks5_pass":"s3cr3t"}
+JSON
+    _sni_sync_config "10443" "203.0.113.55" ""
+    python3 - "$GODNS_SNI_CONF" <<'PY9A'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["warp_socks5"] == "127.0.0.1:40123", d
+assert d["socks5_user"] == "alice", d
+assert d["socks5_pass"] == "s3cr3t", d
+PY9A
+    sni_presets_set "gemini,claude" 2>/dev/null
+    python3 - "$GODNS_SNI_CONF" <<'PY9A2'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["presets"] == ["gemini", "claude"], d
+assert d["warp_socks5"] == "127.0.0.1:40123", d
+assert d["socks5_user"] == "alice", d
+assert d["socks5_pass"] == "s3cr3t", d
+PY9A2
+
+    # 9b. Key validation & masking
+    warp_is_valid_plus_key "ABCD-EFGH-IJKL-9876"
+    warp_is_valid_plus_key "12345678-ABCDEFGH-87654321"
+    ! warp_is_valid_plus_key "bad-key"
+    ! warp_is_valid_plus_key "ABCD-EFGH-IJKL-9876;rm"
+    [ "$(warp_mask_key "ABCD-EFGH-IJKL-9876")" = "***-***-***-9876" ]
+
+    # 9c. Ubuntu 26.04 (resolute) APT codename probe falls back to noble
+    codename=$(OS_CODENAME="resolute" _warp_probe_apt_codename)
+    [ "$codename" = "noble" ]
+
+    # 9d. SSH-safety hard guard: aborts closed and NEVER calls connect when proxy mode fails
+    : > "$S9_LOG"
+    if S9_WCLI_MODE_FAIL=1 warp_connect 40123 >/dev/null 2>&1; then
+        echo "FAIL: warp_connect must abort when proxy mode fails" >&2
+        exit 1
+    fi
+    [ "$GODNS_WARP_LAST_REASON" = "proxy-mode-failed" ]
+    ! grep -qE 'warp-cli .* connect($| )' "$S9_LOG"
+
+    : > "$S9_LOG"
+    if S9_WCLI_SETTINGS_MODE="Warp" warp_connect 40123 >/dev/null 2>&1; then
+        echo "FAIL: warp_connect must abort when settings mode is not proxy" >&2
+        exit 1
+    fi
+    [ "$GODNS_WARP_LAST_REASON" = "proxy-mode-failed" ]
+    ! grep -qE 'warp-cli .* connect($| )' "$S9_LOG"
+
+    # 9e. goWARP PRO coexistence: reuses port 40123, never re-registers, activates SNI egress
+    sni_sync_after_reconfigure() { printf 'synced\n' >> "$S9_SYNC_CALLS"; return 0; }
+    : > "$S9_LOG"
+    : > "$S9_SYNC_CALLS"
+    st_j=$(S9_EXPECT_PORT=40123 S9_TRACE_WARP=plus S9_TRACE_IP=104.28.1.9 warp_status_json --probe)
+    python3 - "$st_j" <<'PY9E1'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["installed"] is True
+assert d["gowarp_managed"] is True and d["gowarp_cli"] is True
+assert d["connected"] is True and d["tier"] == "plus"
+assert d["socks_port"] == 40123 and d["egress_ip"] == "104.28.1.9"
+assert d["rtt_ms"] == 42, d
+PY9E1
+
+    setup_j=$(S9_EXPECT_PORT=40123 S9_TRACE_WARP=plus S9_TRACE_IP=104.28.1.9 warp_oneclick_setup "" "yes")
+    python3 - "$setup_j" "$GODNS_SNI_CONF" <<'PY9E2'
+import json, os, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["tier"] == "plus" and d["socks_port"] == 40123
+assert d["sni_activated"] is True and d["gowarp_cli"] is True, d
+cfg = json.load(open(sys.argv[2]))
+assert cfg["exit_mode"] == "warp" and cfg["warp_socks5"] == "127.0.0.1:40123", cfg
+assert oct(os.stat(sys.argv[2]).st_mode & 0o777) == "0o640"
+PY9E2
+    ! grep -qE 'registration new| register($| )' "$S9_LOG"
+    grep -qF "synced" "$S9_SYNC_CALLS"
+
+    # 9f. Key apply via GODNS_WARP_KEY_FILE: rsyslog silencer, in-place 0640 syslog scrub (inode preserved, zero journalctl vacuum), 1056, Free, Plus, zero leaks
+    KF="$S9/secret.key"
+    printf 'ABCD-EFGH-IJKL-9876\n' > "$KF"
+    chmod 0600 "$KF"
+    printf 'secret warp-svc registration license ABCD-EFGH-IJKL-9876\n' > "$S9/cf-logs/cfwarp_service_log.txt"
+    printf 'kernel: ok\nDec 29 warp-svc[123]: license ABCD-EFGH-IJKL-9876\n' > "$S9/syslog"
+    printf 'sshd: clean syslog untouched\n' > "$S9/syslog-clean"
+    chmod 0640 "$S9/syslog" "$S9/syslog-clean"
+    export GODNS_WARP_SYSLOG_FILES="$S9/syslog $S9/syslog-clean"
+    S9_JCTL_LOG="$S9/jctl.log"
+    : > "$S9_JCTL_LOG"
+    journalctl() { printf 'journalctl %s\n' "$*" >> "$S9_JCTL_LOG"; return 0; }
+    _ino_before=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_ino)' "$S9/syslog")
+    _ino_clean_before=$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_ino)' "$S9/syslog-clean")
+
+    rc1056=0
+    out1056=$(GODNS_WARP_KEY_FILE="$KF" S9_WCLI_LIC_1056=1 warp_apply_key "" 2>&1) || rc1056=$?
+    [ "$rc1056" -eq 2 ]
+    [ "$GODNS_WARP_LAST_REASON" = "device-limit-1056" ]
+    [ -f "$GODNS_WARP_RSYSLOG_CONF" ]
+    grep -qF ':programname, isequal, "warp-svc" stop' "$GODNS_WARP_RSYSLOG_CONF"
+    [ ! -s "$S9/cf-logs/cfwarp_service_log.txt" ]
+    grep -qF "kernel: ok" "$S9/syslog"
+    ! grep -qF "ABCD-EFGH-IJKL-9876" "$S9/syslog"
+    ! printf '%s' "$out1056" | grep -qF "ABCD-EFGH-IJKL-9876"
+    # Wave 9 [S1]: in-place syslog scrub preserves exact inode + 0640 mode, skips clean syslog, never calls journalctl --vacuum-time!
+    python3 - "$S9/syslog" "$S9/syslog-clean" "$_ino_before" "$_ino_clean_before" <<'PY9S1'
+import os, sys
+st1 = os.stat(sys.argv[1])
+st2 = os.stat(sys.argv[2])
+assert str(st1.st_ino) == sys.argv[3], (st1.st_ino, sys.argv[3])
+assert oct(st1.st_mode & 0o777) == "0o640", oct(st1.st_mode & 0o777)
+assert str(st2.st_ino) == sys.argv[4], (st2.st_ino, sys.argv[4])
+assert oct(st2.st_mode & 0o777) == "0o640", oct(st2.st_mode & 0o777)
+PY9S1
+    [ ! -s "$S9_JCTL_LOG" ]
+
+    rcfree=0
+    GODNS_WARP_KEY_FILE="$KF" S9_EXPECT_PORT=40123 S9_TRACE_WARP=on warp_apply_key "" >/dev/null 2>&1 || rcfree=$?
+    [ "$rcfree" -eq 2 ]
+    [ "$GODNS_WARP_LAST_REASON" = "key-free" ]
+
+    outplus=$(GODNS_WARP_KEY_FILE="$KF" S9_EXPECT_PORT=40123 S9_TRACE_WARP=plus warp_apply_key "" 2>&1)
+    [ "$GODNS_WARP_LAST_REASON" = "ok" ]
+    [ "$(config_get warp_masked_key "")" = "***-***-***-9876" ]
+    ! grep -qF "ABCD-EFGH-IJKL-9876" "$GODNS_CONFIG"
+    ! printf '%s' "$outplus" | grep -qF "ABCD-EFGH-IJKL-9876"
+
+    # 9g. lib/webui.sh webui_warp_* bridge wrappers, cli_snip_local_vpn & wizard_sni WARP opt-in
+    wj_st=$(S9_EXPECT_PORT=40123 S9_TRACE_WARP=plus webui_warp_status --probe)
+    python3 - "$wj_st" <<'PY9G1'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["tier"] == "plus" and d["socks_port"] == 40123, d
+PY9G1
+    if GODNS_WARP_KEY_FILE="" webui_warp_apply_key >/dev/null 2>&1; then
+        echo "FAIL: webui_warp_apply_key must reject missing GODNS_WARP_KEY_FILE" >&2
+        exit 1
+    fi
+    wj_k=$(GODNS_WARP_KEY_FILE="$KF" S9_EXPECT_PORT=40123 S9_TRACE_WARP=plus webui_warp_apply_key)
+    python3 - "$wj_k" <<'PY9G2'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["reason"] == "ok" and d["tier"] == "plus", d
+PY9G2
+
+    vpn_out=$(cli_snip_local_vpn 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+    printf '%s' "$vpn_out" | grep -qF '127.0.0.1'
+    printf '%s' "$vpn_out" | grep -qF 'cn_vpn_undo_note'
+
+    config_set sni_warp_wizard_want "no"
+    printf 'y\ny\ny\n' | wizard_sni >/dev/null 2>&1
+    [ "$(config_get sni_warp_wizard_want no)" = "yes" ]
+)
+then
+    ok "v1.3.6 Wave 3A: WARP egress, goWARP coexistence, 26.04 probe, SSH-safety guard, log scrub & webui_warp_* wrappers passed"
+else
+    bad "v1.3.6 Wave 3A: WARP egress / sni hardening tests failed"
+fi
+
 echo ""
 if [ "$fail" -eq 0 ]; then
     echo "  ✓ test_sni.sh: all ${pass} sections passed"

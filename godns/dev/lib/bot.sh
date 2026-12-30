@@ -494,28 +494,68 @@ godns_bot_install_files() {
 }
 
 godns_bot_setup_venv() {
-    if [ -x "${GODNS_BOT_VENV}/bin/python" ]; then
+    local py_mm="" ver_pkg=""
+    if [ -x "${GODNS_BOT_VENV}/bin/python" ] && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
         return 0
     fi
-    if ! run_with_progress "$(t bot_venv_creating)" \
-            python3 -m venv "$GODNS_BOT_VENV"; then
-        # На minimal-образах нет ensurepip: доставляем python3-venv и
-        # пробуем ещё раз. apt ждём честно, как всюду в goDNS.
-        apt_wait_ready || return 1
-        run_with_progress "$(t deps_updating)" apt_q update || true
-        run_with_progress "$(tf deps_installing "python3-venv")" \
-            apt_q install --no-install-recommends python3-venv || return 1
-        rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
-        run_with_progress "$(t bot_venv_creating)" \
-            python3 -m venv "$GODNS_BOT_VENV" || return 1
+    # Clean up any partial venv left behind by a failed ensurepip run on minimal
+    # Ubuntu 24.04/26.04 images before creating a fresh venv.
+    rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+    if run_with_progress "$(t bot_venv_creating)" \
+            python3 -m venv "$GODNS_BOT_VENV" \
+       && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+       && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+        return 0
     fi
-    return 0
+
+    # Minimal Ubuntu images (22.04/24.04/26.04, PEP 668) omit ensurepip until
+    # python3-venv (or versioned python3.X-venv on 26.04/Python 3.13-3.14) is installed.
+    apt_wait_ready || return 1
+    run_with_progress "$(t deps_updating)" apt_q update || true
+    py_mm=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || py_mm=""
+    case "$py_mm" in
+        [0-9]*.[0-9]*) ver_pkg="python${py_mm}-venv" ;;
+        *)             ver_pkg="" ;;
+    esac
+
+    if ! run_with_progress "$(tf deps_installing "python3-venv")" \
+            apt_q install --no-install-recommends python3-venv; then
+        if [ -n "$ver_pkg" ]; then
+            run_with_progress "$(tf deps_installing "$ver_pkg")" \
+                apt_q install --no-install-recommends "$ver_pkg" || return 1
+        else
+            return 1
+        fi
+    fi
+
+    rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+    if run_with_progress "$(t bot_venv_creating)" \
+            python3 -m venv "$GODNS_BOT_VENV" \
+       && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+       && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+        return 0
+    fi
+
+    # Fallback when python3 points to a minor version needing explicit python3.X-venv.
+    if [ -n "$ver_pkg" ]; then
+        run_with_progress "$(tf deps_installing "$ver_pkg")" \
+            apt_q install --no-install-recommends "$ver_pkg" || return 1
+        rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+        if run_with_progress "$(t bot_venv_creating)" \
+                python3 -m venv "$GODNS_BOT_VENV" \
+           && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+           && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 godns_bot_pip_install() {
+    [ -x "${GODNS_BOT_VENV}/bin/python" ] || return 1
     [ -x "${GODNS_BOT_VENV}/bin/pip" ] || return 1
     run_with_progress "$(t bot_pip_installing)" \
-        "${GODNS_BOT_VENV}/bin/pip" install --disable-pip-version-check \
+        "${GODNS_BOT_VENV}/bin/python" -m pip install --disable-pip-version-check \
         --no-input -q -r "${GODNS_BOT_APP}/requirements.txt" || return 1
     # Группе — проход и чтение: pip кладёт всё под root по umask 077.
     chgrp -R "$GODNS_BOT_USER" "$GODNS_BOT_VENV" 2>/dev/null || true

@@ -205,6 +205,15 @@
       s4_sni_desc: "Прямой TLS-проброс на порту 443 без подмены сертификатов — авто-доступ только для ваших DNS-клиентов.",
       s4_sni_presets_lbl: "Наборы сервисов",
       s4_sni_doms: "{0} дом.",
+      s4_sni_exit_lbl: "Выходной маршрут для SNI Proxy",
+      s4_sni_exit_direct: "Прямой выход (IP сервера)",
+      s4_sni_exit_direct_d: "Трафик сервисов уходит напрямую с IPv4 этого сервера.",
+      s4_sni_exit_warp: "Через Cloudflare WARP (1 клик, скрыть IP для ИИ)",
+      s4_sni_exit_warp_d: "Локальный SOCKS5-туннель :{0} — чистый IP Cloudflare для Gemini/ChatGPT без трогания SSH.",
+      s4_sni_warp_detected: "WARP :{0} активен",
+      s4_sni_warp_gh_ok: "goWARP готов (GitHub)",
+      s4_warp_key_lbl: "Ключ WARP+ (необязательно)",
+      s4_warp_key_hint: "Оставьте пустым для бесплатного WARP или вставьте ключ 1.1.1.1 (не сохраняется в setup.json).",
       s4_sni_inelig_443: "SNI Proxy станет доступен, когда DoH работает на порту :443.",
       s4_sni_inelig_ip: "SNI Proxy требует публичный IPv4-адрес сервера.",
       s4_deploy_btn: "Применить и запустить goDNS",
@@ -322,6 +331,7 @@
       job_t_bench: "Замер апстримов",
       job_t_deploy: "Развёртывание dnsdist",
       job_t_filters: "Списки фильтрации",
+      job_t_warp: "Cloudflare WARP",
       job_t_sni: "SNI Proxy (:443)",
       job_t_issue: "Сертификат домена",
       job_t_ipcert: "IP-сертификат Let's Encrypt",
@@ -335,6 +345,9 @@
       job_d_deploy_ok: "dnsdist запущен и работает",
       job_d_filters_wait: "Синхронизация списков фильтрации…",
       job_d_filters_ok: "Списки фильтрации обновлены",
+      job_d_warp_wait: "Установка и подключение Cloudflare WARP (:{0})…",
+      job_d_warp_ok: "Cloudflare WARP активен (:{0})",
+      job_d_warp_warn: "WARP недоступен; SNI Proxy запущен с прямым выходом",
       job_d_sni_wait: "Активация SNI Proxy на порту 443…",
       job_d_sni_ok: "SNI Proxy активен на :443",
       job_d_sni_warn: "DNS активен; SNI Proxy можно включить позже в панели",
@@ -527,6 +540,15 @@
       s4_sni_desc: "Zero-MITM TLS passthrough on port 443 — auto-authorized strictly for your DNS clients.",
       s4_sni_presets_lbl: "Service presets",
       s4_sni_doms: "{0} dom.",
+      s4_sni_exit_lbl: "Outbound route for SNI Proxy",
+      s4_sni_exit_direct: "Direct exit (Server IP)",
+      s4_sni_exit_direct_d: "Proxied AI/service traffic exits directly from this VPS IPv4.",
+      s4_sni_exit_warp: "Via Cloudflare WARP (1-click, hide IP for AI)",
+      s4_sni_exit_warp_d: "Local SOCKS5 tunnel :{0} — clean Cloudflare IP for Gemini/ChatGPT without touching SSH.",
+      s4_sni_warp_detected: "WARP :{0} active",
+      s4_sni_warp_gh_ok: "goWARP ready (GitHub)",
+      s4_warp_key_lbl: "WARP+ license key (optional)",
+      s4_warp_key_hint: "Leave blank for free WARP or paste a 1.1.1.1 key (never persisted to setup.json).",
       s4_sni_inelig_443: "SNI Proxy becomes available when DoH runs on port :443.",
       s4_sni_inelig_ip: "SNI Proxy requires a public IPv4 server address.",
       s4_deploy_btn: "Apply & launch goDNS",
@@ -644,6 +666,7 @@
       job_t_bench: "Upstream Benchmark",
       job_t_deploy: "Deploy DNS Engine",
       job_t_filters: "Ad & Malware Filters",
+      job_t_warp: "Cloudflare WARP",
       job_t_sni: "SNI Proxy (:443)",
       job_t_issue: "Domain Certificate",
       job_t_ipcert: "Let's Encrypt IP Certificate",
@@ -657,6 +680,9 @@
       job_d_deploy_ok: "dnsdist deployed and running",
       job_d_filters_wait: "Syncing ad & malware filter lists…",
       job_d_filters_ok: "Filter lists synced",
+      job_d_warp_wait: "Setting up and connecting Cloudflare WARP (:{0})…",
+      job_d_warp_ok: "Cloudflare WARP active (:{0})",
+      job_d_warp_warn: "WARP unavailable; SNI Proxy started with direct exit",
       job_d_sni_wait: "Activating SNI Proxy on port 443…",
       job_d_sni_ok: "SNI Proxy active on :443",
       job_d_sni_warn: "DNS active; SNI Proxy can be enabled later in panel",
@@ -684,6 +710,8 @@
       schedule: "12h",
       qps: 200,
       sni_enabled: false,
+      sni_exit_mode: "direct",
+      warp_plus_key: "",
       sni_presets: ["gemini", "openai", "claude", "dev_ai"],
       sniInit: false
     },
@@ -1198,6 +1226,7 @@
       bench: "job_t_bench",
       deploy: "job_t_deploy",
       filters: "job_t_filters",
+      warp: "job_t_warp",
       sni: "job_t_sni",
       issue: "job_t_issue",
       ipcert: "job_t_ipcert",
@@ -1205,6 +1234,7 @@
       apply: "job_t_apply",
       selftest: "job_t_selftest"
     };
+    var warpPortNum = (state.doc && Number(state.doc.warp_port)) || 40000;
     return h("div", { class: "qs-card qs-card--soft" },
       h("div", { class: "qs-card__top" },
         h("strong", { text: headLbl }),
@@ -1212,7 +1242,7 @@
       ),
       h("ul", { class: "qs-jobs" },
         items.map(function (it) {
-          var mark = it.state === "ok" ? "✓" : (it.state === "err" ? "✕" : (it.state === "wait" ? "…" : "·"));
+          var mark = it.state === "ok" ? "✓" : (it.state === "err" ? "✕" : (it.state === "warn" ? "!" : (it.state === "wait" ? "…" : "·")));
           var locTitle = itemTitleMap[it.item] ? msg(itemTitleMap[it.item]) : (it.title || it.item);
           var locDetail = it.detail || "";
           if (it.item === "bench") {
@@ -1228,6 +1258,12 @@
             locDetail = msg("job_d_filters_wait");
           } else if (it.item === "filters" && it.state === "ok") {
             locDetail = msg("job_d_filters_ok");
+          } else if (it.item === "warp" && it.state === "wait") {
+            locDetail = msg("job_d_warp_wait", warpPortNum);
+          } else if (it.item === "warp" && it.state === "ok") {
+            locDetail = msg("job_d_warp_ok", warpPortNum);
+          } else if (it.item === "warp" && (it.state === "warn" || it.state === "err")) {
+            locDetail = msg("job_d_warp_warn");
           } else if (it.item === "sni" && it.state === "wait") {
             locDetail = msg("job_d_sni_wait");
           } else if (it.item === "sni" && it.state === "ok") {
@@ -2515,6 +2551,9 @@
     var doc = state.doc || {};
     var sniEligible = Boolean(doc.sni_eligible);
     var sniReason = String(doc.sni_ineligible_reason || "");
+    var warpDetected = Boolean(doc.warp_detected);
+    var warpPort = Number(doc.warp_port) || 40000;
+    var ghTokenAvail = Boolean(doc.gh_token_available);
     var sniCatalog = Array.isArray(doc.sni_presets_catalog) && doc.sni_presets_catalog.length
       ? doc.sni_presets_catalog
       : [
@@ -2527,6 +2566,7 @@
     if (!pr.sniInit && state.doc) {
       pr.sniInit = true;
       pr.sni_enabled = Boolean(doc.sni_enabled && sniEligible);
+      pr.sni_exit_mode = doc.sni_exit_mode === "warp" ? "warp" : "direct";
       if (Array.isArray(doc.sni_presets) && doc.sni_presets.length) {
         pr.sni_presets = doc.sni_presets.slice();
       }
@@ -2546,6 +2586,61 @@
       value: String(pr.qps),
       oninput: function (ev) { pr.qps = Number(ev.target.value || 0); }
     });
+
+    var warpKeyInp = h("input", {
+      class: "qs-input qs-input--mono",
+      type: "password",
+      autocomplete: "off",
+      spellcheck: "false",
+      maxlength: "32",
+      "data-focus-key": "s4-warp-key",
+      value: pr.warp_plus_key || "",
+      placeholder: "XXXX-XXXX-XXXX-XXXX",
+      oninput: function (ev) { pr.warp_plus_key = ev.target.value; }
+    });
+
+    var sniExitBlock = pr.sni_enabled ? h("div", { class: "qs-sni-exit" },
+      h("div", { class: "qs-sni-exit__head" },
+        h("span", { class: "qs-field__lbl", text: msg("s4_sni_exit_lbl") }),
+        h("div", { class: "qs-chips" },
+          warpDetected ? h("span", { class: "qs-chip qs-chip--mono", "data-tone": "success", text: msg("s4_sni_warp_detected", warpPort) }) : null,
+          ghTokenAvail ? h("span", { class: "qs-chip", "data-tone": "accent", text: msg("s4_sni_warp_gh_ok") }) : null
+        )
+      ),
+      h("div", { class: "qs-grid-2", role: "radiogroup", "aria-label": msg("s4_sni_exit_lbl") },
+        h("button", {
+          type: "button",
+          role: "radio",
+          class: "qs-choice",
+          "aria-checked": String(pr.sni_exit_mode !== "warp"),
+          onclick: function () { pr.sni_exit_mode = "direct"; render(); }
+        },
+          h("div", { class: "qs-choice__head" },
+            h("span", { class: "qs-choice__t", text: msg("s4_sni_exit_direct") }),
+            h("span", { class: "qs-radio" })
+          ),
+          h("span", { class: "qs-choice__d", text: msg("s4_sni_exit_direct_d") })
+        ),
+        h("button", {
+          type: "button",
+          role: "radio",
+          class: "qs-choice",
+          "aria-checked": String(pr.sni_exit_mode === "warp"),
+          onclick: function () { pr.sni_exit_mode = "warp"; render(); }
+        },
+          h("div", { class: "qs-choice__head" },
+            h("span", { class: "qs-choice__t", text: msg("s4_sni_exit_warp") }),
+            h("span", { class: "qs-radio" })
+          ),
+          h("span", { class: "qs-choice__d", text: msg("s4_sni_exit_warp_d", warpPort) })
+        )
+      ),
+      pr.sni_exit_mode === "warp" ? h("label", { class: "qs-field" },
+        h("span", { class: "qs-field__lbl", text: msg("s4_warp_key_lbl") }),
+        warpKeyInp,
+        h("span", { class: "qs-field__hint", text: msg("s4_warp_key_hint") })
+      ) : null
+    ) : null;
 
     var sniCard = h("div", { class: "qs-card qs-sni-card" },
       h("div", { class: "qs-card__top" },
@@ -2596,7 +2691,8 @@
                   );
                 })
               )
-            ) : null
+            ) : null,
+            sniExitBlock
           ]
         : h("p", {
             class: "qs-sni-note",
@@ -2612,13 +2708,22 @@
       onclick: async function () {
         setBtnBusy(deployBtn, true);
         try {
-          await apiPost("api/setup/step/protection", {
+          var effSniOn = Boolean(sniEligible && pr.sni_enabled);
+          var effExit = (effSniOn && pr.sni_exit_mode === "warp") ? "warp" : "direct";
+          var protBody = {
             preset: pr.preset,
             schedule: pr.schedule,
             qps: pr.qps,
-            sni_enabled: Boolean(sniEligible && pr.sni_enabled),
-            sni_presets: (pr.sni_presets || []).slice()
-          });
+            sni_enabled: effSniOn,
+            sni_presets: (pr.sni_presets || []).slice(),
+            sni_exit_mode: effExit
+          };
+          var cleanWarpKey = String(pr.warp_plus_key || "").trim();
+          if (effExit === "warp" && cleanWarpKey) {
+            protBody.warp_plus_key = cleanWarpKey;
+          }
+          await apiPost("api/setup/step/protection", protBody);
+          pr.warp_plus_key = "";
           var res = await apiPost("api/setup/step/deploy", {});
           state.job = res.job;
           render();

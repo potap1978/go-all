@@ -70,6 +70,10 @@ certs_suggest_domain() {
         d=$(certs_gokaskad_domain) || d=""
         if [ -n "$d" ] && [ "$d" != "null" ]; then base="$d"; fi
     fi
+    if [ -z "$base" ] && declare -F certs_gocdn_domain >/dev/null 2>&1; then
+        d=$(certs_gocdn_domain) || d=""
+        if [ -n "$d" ] && [ "$d" != "null" ]; then base="$d"; fi
+    fi
     if [ -n "$base" ]; then
         base="${base#dns.}"
         printf 'dns.%s' "$base"
@@ -258,15 +262,27 @@ certs_dns_points_here() {
 }
 
 # Write additive /etc/nginx/conf.d/godns-acme.conf for HTTP-01 challenge when
-# nginx holds :80 and existing neighbour webroots return 403/404.
+# nginx holds :80 (including 0.0.0.0:80 alongside a secondary bind_ip IP2)
+# and existing neighbour webroots return 403/404. Never touches neighbour
+# sites-available/*, conf.d/gocdn-*.conf, or /etc/letsencrypt/renewal/*.conf.
 _certs_setup_nginx_acme_dropin() {
     local domain="$1" parent_dir="" conf_dir="" wrote_ok="no"
+    local bind_ip="" eff6="" want_v6="yes"
     valid_domain "$domain" || return 1
     if [ "${GODNS_DIR:-/opt/godns}" != "/opt/godns" ] \
        && [ "${GODNS_NGINX_ACME_CONF:-/etc/nginx/conf.d/godns-acme.conf}" = "/etc/nginx/conf.d/godns-acme.conf" ]; then
         return 1
     fi
     command -v nginx >/dev/null 2>&1 || return 1
+    bind_ip=$(godns_bind_ip 2>/dev/null) || bind_ip=""
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        eff6=$(godns_effective_bind_ip6 2>/dev/null) || eff6=""
+    fi
+    if [ -n "$bind_ip" ] && [ "$bind_ip" != "none" ] && valid_ip4 "$bind_ip" \
+       && { [ -z "$eff6" ] || [ "$eff6" = "none" ]; }; then
+        want_v6="no"
+    fi
+
     parent_dir="$(dirname "$GODNS_ACME_WEBROOT")"
     conf_dir="$(dirname "$GODNS_NGINX_ACME_CONF")"
     mkdir -p "${GODNS_ACME_WEBROOT}/.well-known/acme-challenge" "$conf_dir" 2>/dev/null || return 1
@@ -277,7 +293,8 @@ _certs_setup_nginx_acme_dropin() {
                "${GODNS_ACME_WEBROOT}/.well-known" \
                "${GODNS_ACME_WEBROOT}/.well-known/acme-challenge" 2>/dev/null || true
 
-    cat > "$GODNS_NGINX_ACME_CONF" <<NGX 2>/dev/null || return 1
+    if [ "$want_v6" = "yes" ]; then
+        cat > "$GODNS_NGINX_ACME_CONF" <<NGX 2>/dev/null || return 1
 # Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.
 server {
     listen 80;
@@ -293,11 +310,14 @@ server {
     }
 }
 NGX
-    chmod 0644 "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
-    if nginx -t >/dev/null 2>&1; then
-        wrote_ok="yes"
-    else
-        # Retry IPv4-only listen 80 in case kernel IPv6 is disabled on the host.
+        chmod 0644 "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
+        if nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1; then
+            wrote_ok="yes"
+        fi
+    fi
+
+    if [ "$wrote_ok" != "yes" ]; then
+        # IPv4-only listen 80 (used on IPv4-only bind_ip or when IPv6 is disabled/unavailable).
         cat > "$GODNS_NGINX_ACME_CONF" <<NGX4 2>/dev/null || { rm -f "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true; return 1; }
 # Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.
 server {
@@ -314,16 +334,12 @@ server {
 }
 NGX4
         chmod 0644 "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
-        if nginx -t >/dev/null 2>&1; then
+        if nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1; then
             wrote_ok="yes"
         fi
     fi
 
     if [ "$wrote_ok" != "yes" ]; then
-        rm -f "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
-        return 1
-    fi
-    if ! systemctl reload nginx >/dev/null 2>&1; then
         rm -f "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true
         return 1
     fi

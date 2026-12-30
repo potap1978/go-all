@@ -5752,6 +5752,22 @@ def req(path, method="GET", headers=None, body=None):
     finally:
         c.close()
 
+def req_full(path, method="GET", headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        if isinstance(body, (bytes, bytearray)):
+            raw = bytes(body)
+        elif body is not None:
+            raw = json.dumps(body).encode("utf-8")
+        else:
+            raw = None
+        c.request(method, path, body=raw, headers=headers or {"Host": f"127.0.0.1:{loc_port}"})
+        r = c.getresponse()
+        hdrs = {k.lower(): v for k, v in r.getheaders()}
+        return r.status, hdrs, r.read()
+    finally:
+        c.close()
+
 try:
     # OA-01: Unauthenticated GET /api/overview/analytics -> 401
     st_unauth, _ = req("/api/overview/analytics")
@@ -5796,7 +5812,9 @@ try:
     # In 1h: 20 queries total -> upstream=5, cached=6, sni_proxy=4, blocked=4, errors=1
     # Sorted latencies (us): 4x500, 6x1000, 10000, 12000, 14000, 16000, 5x20000, 50000
     # 10th=1000 (1.0ms), 11th=10000 (10.0ms) -> p50 = 5.5ms; qpm_now: 9 queries in last 5m -> 1.8 qpm
-    check("OA-03a: 1h/24h/7d bucket geometry (60/48/56), steps (60/1800/10800), defaults & <15ms latency",
+    perf_scale = float(os.environ.get("GODNS_PERF_SCALE") or ("2.8" if (os.cpu_count() or 1) <= 2 else "1.0"))
+    oa_budget_ms = 15.0 * perf_scale
+    check(f"OA-03a: 1h/24h/7d bucket geometry (60/48/56), steps (60/1800/10800), defaults & <{oa_budget_ms:.0f}ms latency",
           st_1h == 200 and st_24h == 200 and st_7d == 200 and st_def == 200
           and ddef["window"] == "24h"
           and len(d1["series"]["total"]) == 60 and d1["series"]["step"] == 60 and d1["window_s"] == 3600
@@ -5804,8 +5822,8 @@ try:
           and len(d7["series"]["total"]) == 56 and d7["series"]["step"] == 10800 and d7["window_s"] == 604800
           and sum(d1["series"]["total"]) == 20 and d1["series"]["peak"] == max(d1["series"]["total"])
           and d24["summary"]["total"] == 1520 and d7["summary"]["total"] == 2020
-          and dt_1h_ms < 15.0 and dt_24h_ms < 15.0 and dt_7d_ms < 15.0,
-          (dt_1h_ms, dt_24h_ms, dt_7d_ms, d1["summary"]["total"], d24["summary"]["total"], d7["summary"]["total"]))
+          and dt_1h_ms < oa_budget_ms and dt_24h_ms < oa_budget_ms and dt_7d_ms < oa_budget_ms,
+          (dt_1h_ms, dt_24h_ms, dt_7d_ms, oa_budget_ms, d1["summary"]["total"], d24["summary"]["total"], d7["summary"]["total"]))
 
     check("OA-03b: exact 1h outcome summary, pcts, p50_latency_ms, qpm_now, destinations, clients & SNI joins",
           s1["total"] == 20 and s1["upstream"] == 5 and s1["cached"] == 6 and s1["sni_proxy"] == 4
@@ -5897,7 +5915,7 @@ echo ""
 echo "== v1.3.5 Wave 2: Live Users Telemetry, 30d Analytics, Per-User/Device SNI Toggles & SSE Pulse =="
 
 W135="$WORK/w135"
-mkdir -p "$W135/opt" "$W135/etc/webui" "$W135/var" "$W135/run/sni" "$W135/static/lang"
+mkdir -p "$W135/opt" "$W135/etc/webui" "$W135/var" "$W135/run/sni" "$W135/static/lang" "$W135/backups"
 printf '{"godns_version":"1.3.4","domain":"dns.example.org","doh_port":"443","dot_port":"853","dot_enabled":"yes","doh_path":"dns-query","bind_ip":"203.0.113.10","webui_port":"9445","webui_local_port":"8642","webui_path":"W135SecretPath","webui_trust_tunnel":"no","webui_public_enabled":"yes","sni_proxy_enabled":"yes","sni_spoof_ipv4":"203.0.113.10","sni_admin_enabled":"yes","sni_dot_enabled":"yes","query_log":"on"}\n' > "$W135/opt/config.json"
 printf '{"users":[{"id":"u_5a4d78a0","name":"Elena iPhone","slug":"elena","path":"dns-query-elena","enabled":true,"sni_enabled":true,"filter_mode":"global"},{"id":"u_9b1c2d3e","name":"Paused Tablet","slug":"paused","path":"dns-query-paused","enabled":false,"sni_enabled":true,"filter_mode":"global"}]}\n' > "$W135/etc/users.json"
 printf '{"presets":["gemini","openai","claude"],"custom_domains":[],"exclude_domains":[],"acl_mode":"authorized","auth_ttl_hours":24,"allow_cidrs":[],"blocked_devices":[],"exit_mode":"direct"}\n' > "$W135/etc/sni-config.json"
@@ -5910,6 +5928,7 @@ chmod 600 "$W135/etc/webui/token"
 if GODNS_DIR="$W135/opt" \
    GODNS_ETC="$W135/etc" \
    GODNS_CONFIG="$W135/opt/config.json" \
+   GODNS_BACKUP_DIR="$W135/backups" \
    GODNS_STATS_DIR="$W135/var" \
    GODNS_STATS_FILE="$W135/var/stats.tsv" \
    GODNS_USERS_FILE="$W135/etc/users.json" \
@@ -6030,13 +6049,84 @@ qdb.start()
 # Stub bridge calls so toggle/apply/rollback tests run hermetically in <1s without systemd
 bridge_calls = []
 bridge_sni_flags = []
+bridge_secret_snaps = []
 bridge_fail_action = {"name": None}
+warp_mock = {"key_reason": "ok", "setup_port": 40000}
 
 def fake_bridge(action, *args, timeout=60, env=None):
-    bridge_calls.append((action, list(args), dict(env or {})))
+    env_d = dict(env or {})
+    bridge_calls.append((action, list(args), env_d))
     bridge_sni_flags.append((action, srv.cfg("sni_proxy_enabled", "no"), srv.cfg("sni_spoof_ipv4", "")))
+    for ek in ("GODNS_WARP_KEY_FILE", "GODNS_GH_TOKEN_FILE"):
+        p_s = env_d.get(ek, "")
+        if p_s:
+            pp = Path(p_s)
+            bridge_secret_snaps.append((
+                action,
+                ek,
+                p_s,
+                pp.is_file(),
+                (pp.stat().st_mode & 0o777) if pp.exists() else 0,
+                pp.read_text(encoding="utf-8") if pp.is_file() else "",
+            ))
     if bridge_fail_action["name"] == action:
         return 1, f"simulated {action} failure"
+    if action == "warp-status":
+        probed = "--probe" in args
+        return 0, json.dumps({
+            "ok": True,
+            "installed": True,
+            "gowarp_cli": True,
+            "gowarp_managed": False,
+            "gh_token_available": True,
+            "gh_token_source": "github.env",
+            "service_active": True,
+            "connected": True,
+            "tier": "plus" if probed else "free",
+            "socks_port": warp_mock["setup_port"],
+            "egress_ip": "104.28.1.99" if probed else "",
+            "rtt_ms": 14 if probed else None,
+            "masked_key": "***-***-***-5678",
+            "last_reason": "ok",
+        })
+    if action == "warp-setup":
+        key_val = ""
+        if env_d.get("GODNS_WARP_KEY_FILE") and Path(env_d["GODNS_WARP_KEY_FILE"]).is_file():
+            key_val = Path(env_d["GODNS_WARP_KEY_FILE"]).read_text(encoding="utf-8").strip()
+        # Deliberately echo key_val in raw bridge output to verify server.py scrubs it from job output!
+        return 0, f"setup raw {key_val}\n" + json.dumps({
+            "ok": True,
+            "tier": "plus" if key_val else "free",
+            "socks_port": warp_mock["setup_port"],
+            "egress_ip": "104.28.2.44",
+            "rtt_ms": 18,
+            "reason": "ok",
+            "gowarp_cli": True,
+            "sni_activated": (args[0] == "yes") if args else False,
+        })
+    if action == "warp-apply-key":
+        rsn = warp_mock["key_reason"]
+        if rsn == "device-limit-1056":
+            return 1, json.dumps({
+                "ok": False,
+                "tier": "free",
+                "reason": "device-limit-1056",
+                "egress_ip": "104.28.2.44",
+                "masked_key": "***-***-***-9999",
+            })
+        return 0, json.dumps({
+            "ok": True,
+            "tier": "plus",
+            "reason": "ok",
+            "egress_ip": "104.28.2.44",
+            "masked_key": "***-***-***-5678",
+        })
+    if action == "warp-connect":
+        return 0, json.dumps({"ok": True, "connected": True, "service_active": True, "tier": "free", "socks_port": 40000, "egress_ip": "104.28.2.44", "reason": "ok"})
+    if action == "warp-disconnect":
+        return 0, json.dumps({"ok": True, "connected": False, "service_active": True, "tier": "off", "socks_port": 40000, "egress_ip": "", "reason": "ok"})
+    if action == "gh_token_save":
+        return 0, "ok"
     if action == "users_set_sni":
         uid, flag = args[0], args[1]
         udoc = json.loads((wdir / "etc" / "users.json").read_text(encoding="utf-8"))
@@ -6103,6 +6193,22 @@ def req(path, method="GET", headers=None, body=None):
         c.request(method, path, body=raw, headers=headers or {"Host": f"127.0.0.1:{loc_port}"})
         r = c.getresponse()
         return r.status, r.read().decode("utf-8", "replace")
+    finally:
+        c.close()
+
+def req_full(path, method="GET", headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", loc_port, timeout=10)
+    try:
+        if isinstance(body, (bytes, bytearray)):
+            raw = bytes(body)
+        elif body is not None:
+            raw = json.dumps(body).encode("utf-8")
+        else:
+            raw = None
+        c.request(method, path, body=raw, headers=headers or {"Host": f"127.0.0.1:{loc_port}"})
+        r = c.getresponse()
+        hdrs = {k.lower(): v for k, v in r.getheaders()}
+        return r.status, hdrs, r.read()
     finally:
         c.close()
 
@@ -6550,6 +6656,439 @@ try:
           and "style=" not in shtml_src and "<style" not in shtml_src
           and len(ru_k) > 300 and ru_k == en_k,
           (len(ru_k), len(en_k), ru_k ^ en_k))
+
+    # W6-01: GET /api/backups/download auth, streaming, headers, traversal/symlink/missing rejection
+    import base64 as _b64
+    import csv as _csv
+    import io as _io
+    import shutil as _shutil
+    import socket as _sock
+    import subprocess as _subp
+    import tarfile as _tarfile
+
+    bk_dir = wdir / "backups"
+    bk_dir.mkdir(parents=True, exist_ok=True)
+    # Build a valid >64KB .tar.gz archive so multi-chunk streaming is exercised
+    tar_buf = _io.BytesIO()
+    with _tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+        cfg_bytes = b'{"domain":"dns.example.org","doh_port":"443"}\n'
+        ti = _tarfile.TarInfo("godns-backup/state/config.json")
+        ti.size = len(cfg_bytes)
+        tf.addfile(ti, _io.BytesIO(cfg_bytes))
+        pad_bytes = os.urandom(80 * 1024)
+        ti2 = _tarfile.TarInfo("godns-backup/state/pad.bin")
+        ti2.size = len(pad_bytes)
+        tf.addfile(ti2, _io.BytesIO(pad_bytes))
+    valid_tgz = tar_buf.getvalue()
+    valid_arc = bk_dir / "godns-valid-2026.tar.gz"
+    valid_arc.write_bytes(valid_tgz)
+    enc_arc = bk_dir / "godns-valid-2026.tar.gz.enc"
+    enc_dummy = b"Salted__" + b"01234567" + b"ciphertext-bytes"
+    enc_arc.write_bytes(enc_dummy)
+    sym_target = wdir / "etc" / "users.json"
+    sym_arc = bk_dir / "godns-symlink.tar.gz"
+    sym_arc.unlink(missing_ok=True)
+    sym_arc.symlink_to(sym_target)
+
+    st_dl_noauth, _, _ = req_full("/api/backups/download?name=godns-valid-2026.tar.gz")
+    st_dl_ok, h_dl_ok, b_dl_ok = req_full("/api/backups/download?name=godns-valid-2026.tar.gz", headers=H_READ)
+    st_dl_enc, h_dl_enc, b_dl_enc = req_full("/api/backups/download?name=godns-valid-2026.tar.gz.enc", headers=H_READ)
+    st_dl_trav, _, _ = req_full("/api/backups/download?name=../etc/passwd", headers=H_READ)
+    st_dl_trav2, _, _ = req_full("/api/backups/download?name=../../etc/passwd.tar.gz", headers=H_READ)
+    st_dl_sym, _, _ = req_full("/api/backups/download?name=godns-symlink.tar.gz", headers=H_READ)
+    st_dl_miss, _, _ = req_full("/api/backups/download?name=does-not-exist.tar.gz", headers=H_READ)
+    check("W6-01: GET /api/backups/download auth, multi-chunk stream, headers & traversal/symlink/missing guards",
+          st_dl_noauth == 401
+          and st_dl_ok == 200 and b_dl_ok == valid_tgz
+          and h_dl_ok.get("content-type") == "application/gzip"
+          and h_dl_ok.get("content-disposition") == 'attachment; filename="godns-valid-2026.tar.gz"'
+          and h_dl_ok.get("content-length") == str(len(valid_tgz))
+          and h_dl_ok.get("cache-control") == "no-store"
+          and h_dl_ok.get("x-content-type-options") == "nosniff"
+          and st_dl_enc == 200 and b_dl_enc == enc_dummy
+          and h_dl_enc.get("content-type") == "application/octet-stream"
+          and st_dl_trav == 400 and st_dl_trav2 == 400 and st_dl_sym == 400 and st_dl_miss == 404,
+          (st_dl_noauth, st_dl_ok, h_dl_ok, st_dl_enc, st_dl_trav, st_dl_trav2, st_dl_sym, st_dl_miss))
+
+    # W6-02: POST /api/backups/upload auth/CSRF, >20MB 413, corrupt 400, traversal tar 400 & valid restore + cleanup
+    valid_b64 = _b64.b64encode(valid_tgz).decode("ascii")
+    st_up_noauth, _ = req("/api/backups/upload", method="POST", body={"filename": "a.tar.gz", "content_b64": valid_b64})
+    st_up_nocsrf, _ = req("/api/backups/upload", method="POST", headers={**H_READ, "Content-Type": "application/json"},
+                          body={"filename": "a.tar.gz", "content_b64": valid_b64})
+    st_up_badname, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                           body={"filename": "../evil.tar.gz", "content_b64": valid_b64})
+    st_up_corrupt, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                           body={"filename": "bad.tar.gz", "content_b64": _b64.b64encode(b"not-a-gzip-file").decode("ascii")})
+    # Tar archive with unsafe traversal member -> 400
+    evil_buf = _io.BytesIO()
+    with _tarfile.open(fileobj=evil_buf, mode="w:gz") as tf:
+        ti_e = _tarfile.TarInfo("../escape.txt")
+        ti_e.size = 4
+        tf.addfile(ti_e, _io.BytesIO(b"nope"))
+    st_up_eviltar, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                           body={"filename": "evil.tar.gz", "content_b64": _b64.b64encode(evil_buf.getvalue()).decode("ascii")})
+    # >20MB oversized Content-Length (>28MB JSON cap) -> 413 without allocating 30MB
+    with _sock.create_connection(("127.0.0.1", loc_port), timeout=5) as raw_s:
+        raw_req = (
+            f"POST /api/backups/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{loc_port}\r\n"
+            f"X-GoDNS-Token: {admin_tok}\r\n"
+            f"X-GoDNS-Admin: 1\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: 30000000\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        raw_s.sendall(raw_req)
+        raw_resp = raw_s.recv(4096).decode("utf-8", "replace")
+    st_up_413_hdr = int(raw_resp.split(" ", 2)[1]) if raw_resp.startswith("HTTP/") else 0
+    # >20MB decoded base64 payload (20MB + 3 bytes -> ~26.7MB b64, below 28MB JSON cap) -> 413
+    big_b64 = "A" * ((20 * 1024 * 1024 // 3 + 2) * 4)
+    st_up_413_dec, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                           body={"filename": "huge.tar.gz", "content_b64": big_b64})
+
+    # Valid upload invokes bridge("backup_restore", <staged_name>) and deletes staged temp archive in finally
+    bridge_calls.clear()
+    st_up_ok, b_up_ok = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                            body={"filename": "offserver-ok.tar.gz", "content_b64": valid_b64})
+    d_up_ok = json.loads(b_up_ok)
+    bk_restore_calls = [c for c in bridge_calls if c[0] == "backup_restore"]
+    leftover_uploads = [p.name for p in bk_dir.glob("upload-*")]
+    check("W6-02: POST /api/backups/upload auth/CSRF, >20MB 413, corrupt/traversal 400, backup_restore & cleanup",
+          st_up_noauth == 401 and st_up_nocsrf == 403 and st_up_badname == 400
+          and st_up_corrupt == 400 and st_up_eviltar == 400
+          and st_up_413_hdr == 413 and st_up_413_dec == 413
+          and st_up_ok == 200 and d_up_ok.get("ok") is True
+          and d_up_ok.get("data", {}).get("restored") == "offserver-ok.tar.gz"
+          and len(bk_restore_calls) == 1 and bk_restore_calls[0][1][0].startswith("upload-")
+          and bk_restore_calls[0][1][0].endswith(".tar.gz")
+          and not leftover_uploads,
+          (st_up_noauth, st_up_nocsrf, st_up_badname, st_up_corrupt, st_up_eviltar,
+           st_up_413_hdr, st_up_413_dec, st_up_ok, d_up_ok, bk_restore_calls, leftover_uploads))
+
+    # W6-03: GET /api/logs/export?format=csv|json filters, auth, streaming headers & CSV formula neutralization
+    qdb.ingest_datagram(
+        dg("self", "u_5a4d78a0", "198.51.100.22", "=CMD('calc').evil.test", 3, 180, 1, "DoH", "+SUM(1,2)"),
+        ts_ms=now_ms - 500,
+    )
+    qdb.flush(checkpoint=False)
+
+    st_ex_noauth, _, _ = req_full("/api/logs/export?format=csv")
+    st_ex_badfmt, _, _ = req_full("/api/logs/export?format=xml", headers=H_READ)
+    st_ex_csv, h_ex_csv, b_ex_csv = req_full(
+        "/api/logs/export?format=csv&client=u_5a4d78a0&outcome=blocked&q=evil.test&limit=100",
+        headers=H_READ,
+    )
+    csv_rows = list(_csv.reader(_io.StringIO(b_ex_csv.decode("utf-8"))))
+    st_ex_json, h_ex_json, b_ex_json = req_full(
+        f"/api/logs/export?format=json&user=u_5a4d78a0&q=chatgpt&since_ms={now_ms - 10000}&until_ms={now_ms}",
+        headers=H_READ,
+    )
+    json_rows = json.loads(b_ex_json.decode("utf-8"))
+    csv_hdr = csv_rows[0] if csv_rows else []
+    csv_data = csv_rows[1:] if len(csv_rows) > 1 else []
+    dom_col = csv_hdr.index("domain") if "domain" in csv_hdr else -1
+    src_col = csv_hdr.index("source") if "source" in csv_hdr else -1
+    check("W6-03: GET /api/logs/export CSV/JSON filters, headers, auth & =CMD/+SUM CSV formula neutralization",
+          st_ex_noauth == 401 and st_ex_badfmt == 400
+          and st_ex_csv == 200
+          and h_ex_csv.get("content-type", "").startswith("text/csv")
+          and h_ex_csv.get("cache-control") == "no-store"
+          and h_ex_csv.get("x-content-type-options") == "nosniff"
+          and "attachment; filename=\"godns-queries-" in h_ex_csv.get("content-disposition", "")
+          and h_ex_csv.get("content-disposition", "").endswith('.csv"')
+          and len(csv_data) == 1 and dom_col >= 0 and src_col >= 0
+          and csv_data[0][dom_col].startswith("'=")
+          and csv_data[0][src_col].startswith("'+")
+          and st_ex_json == 200
+          and h_ex_json.get("content-type", "").startswith("application/json")
+          and h_ex_json.get("content-disposition", "").endswith('.json"')
+          and isinstance(json_rows, list) and len(json_rows) == 1
+          and json_rows[0].get("domain") == "chatgpt.com"
+          and json_rows[0].get("user_id") == "u_5a4d78a0",
+          (st_ex_noauth, st_ex_badfmt, st_ex_csv, h_ex_csv, csv_rows, st_ex_json, h_ex_json, json_rows))
+
+    # W6-04: GET /api/service includes additive multi-service health strip "units" while preserving existing fields
+    srv.invalidate_service_cache()
+    st_svc, b_svc = req("/api/service", headers=H_READ)
+    d_svc = json.loads(b_svc)["data"]
+    units = d_svc.get("units")
+    expected_uids = [
+        "dnsdist", "godns-web", "godns-sni", "godns-bot",
+        "godns-ipcert.timer", "godns-filters-sync.timer", "warp-svc",
+    ]
+    unit_ids = [u.get("id") for u in (units or [])]
+    units_shape_ok = isinstance(units, list) and all(
+        isinstance(u, dict)
+        and isinstance(u.get("id"), str) and isinstance(u.get("unit"), str)
+        and isinstance(u.get("installed"), bool) and isinstance(u.get("active"), bool)
+        and isinstance(u.get("state"), str)
+        for u in units
+    )
+    check("W6-04: GET /api/service preserves existing fields and adds 7-unit multi-service health strip",
+          st_svc == 200
+          and all(k in d_svc for k in ("service", "engine", "engine_version", "main_pid", "since", "listen", "drift", "domain"))
+          and units_shape_ok and unit_ids == expected_uids,
+          (st_svc, list(d_svc.keys()), unit_ids, units))
+
+    # W6-05: POST /api/backups/upload encrypted .tar.gz.enc decrypt/validate + 502 cleanup on bridge failure
+    enc_ok = True
+    enc_detail = ""
+    if _shutil.which("openssl"):
+        enc_pw = "TestPass-W6-Secret!"
+        enc_proc = _subp.run(
+            ["openssl", "enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-pass", f"pass:{enc_pw}"],
+            input=valid_tgz,
+            stdout=_subp.PIPE,
+            stderr=_subp.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+        if enc_proc.returncode == 0 and enc_proc.stdout.startswith(b"Salted__"):
+            enc_b64 = _b64.b64encode(enc_proc.stdout).decode("ascii")
+            st_enc_nopw, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                                 body={"filename": "sec.tar.gz.enc", "content_b64": enc_b64})
+            st_enc_badpw, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                                  body={"filename": "sec.tar.gz.enc", "content_b64": enc_b64, "password": "wrong"})
+            bridge_calls.clear()
+            st_enc_good, b_enc_good = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                                          body={"filename": "sec.tar.gz.enc", "content_b64": enc_b64, "password": enc_pw})
+            enc_ok = (
+                st_enc_nopw == 400 and st_enc_badpw == 400
+                and st_enc_good == 200 and json.loads(b_enc_good).get("ok") is True
+                and any(c[0] == "backup_restore" for c in bridge_calls)
+            )
+            enc_detail = (st_enc_nopw, st_enc_badpw, st_enc_good)
+    bridge_fail_action["name"] = "backup_restore"
+    st_up_502, _ = req("/api/backups/upload", method="POST", headers=H_WRITE,
+                       body={"filename": "fail-restore.tar.gz", "content_b64": valid_b64})
+    bridge_fail_action["name"] = None
+    leftover_after_502 = [p.name for p in bk_dir.glob("upload-*")]
+    check("W6-05: POST /api/backups/upload encrypted .tar.gz.enc validation & temp cleanup on 502 failure",
+          enc_ok and st_up_502 == 502 and not leftover_after_502,
+          (enc_ok, enc_detail, st_up_502, leftover_after_502))
+
+    # W3-01: /api/warp/status (TTL cache + ?probe=1), /api/warp/setup async job + 0600 temp file cleanup + scrub,
+    #        /api/warp/key (bad-format 400, device-limit-1056 422, ok 200), /api/warp/toggle
+    srv.invalidate_warp_status_cache()
+    bridge_calls.clear()
+    bridge_secret_snaps.clear()
+    st_ws_noauth, _ = req("/api/warp/status")
+    st_ws_1, b_ws_1 = req("/api/warp/status", headers=H_READ)
+    st_ws_2, _ = req("/api/warp/status", headers=H_READ)
+    st_ws_p, b_ws_p = req("/api/warp/status?probe=1", headers=H_READ)
+    ws_calls = [c for c in bridge_calls if c[0] == "warp-status"]
+    d_ws_1 = json.loads(b_ws_1)["data"]
+    d_ws_p = json.loads(b_ws_p)["data"]
+
+    st_wset_noauth, _ = req("/api/warp/setup", method="POST", body={"activate_sni": True})
+    st_wset_nocsrf, _ = req("/api/warp/setup", method="POST", headers={**H_READ, "Content-Type": "application/json"}, body={"activate_sni": True})
+    st_wset_badk, b_wset_badk = req("/api/warp/setup", method="POST", headers=H_WRITE, body={"plus_key": "not-a-valid-key"})
+    bridge_calls.clear()
+    bridge_secret_snaps.clear()
+    test_wkey = "ABCD-1234-EFGH-5678"
+    test_ghtok = "ghp_Wave3BTestToken1234567890"
+    st_wset_ok, b_wset_ok = req("/api/warp/setup", method="POST", headers=H_WRITE, body={
+        "plus_key": test_wkey,
+        "gh_token": test_ghtok,
+        "activate_sni": True,
+    })
+    jid_w = json.loads(b_wset_ok)["data"]["job"]
+    job_w = None
+    deadline_w = time.monotonic() + 5.0
+    while time.monotonic() < deadline_w:
+        st_j, b_j = req(f"/api/jobs/{jid_w}", headers=H_READ)
+        if st_j == 200:
+            jd = json.loads(b_j)["data"]
+            if jd.get("state") in ("done", "failed"):
+                job_w = jd
+                break
+        time.sleep(0.02)
+    wk_snaps = [s for s in bridge_secret_snaps if s[0] == "warp-setup" and s[1] == "GODNS_WARP_KEY_FILE"]
+    gh_snaps = [s for s in bridge_secret_snaps if s[0] == "gh_token_save" and s[1] == "GODNS_GH_TOKEN_FILE"]
+    wset_argv_leak = any(test_wkey in str(c[1]) or test_ghtok in str(c[1]) for c in bridge_calls)
+    wset_out_leak = test_wkey in str((job_w or {}).get("output", "")) or test_ghtok in str((job_w or {}).get("output", ""))
+    wset_files_cleaned = all(not Path(s[2]).exists() for s in wk_snaps + gh_snaps)
+
+    # POST /api/warp/key: bad-format 400, device-limit-1056 422, happy-path 200
+    st_wk_bad, b_wk_bad = req("/api/warp/key", method="POST", headers=H_WRITE, body={"plus_key": "bad!"})
+    warp_mock["key_reason"] = "device-limit-1056"
+    bridge_secret_snaps.clear()
+    st_wk_1056, b_wk_1056 = req("/api/warp/key", method="POST", headers=H_WRITE, body={"plus_key": "ZZZZ-1111-YYYY-9999"})
+    d_wk_1056 = json.loads(b_wk_1056)
+    wk_1056_cleaned = all(not Path(s[2]).exists() for s in bridge_secret_snaps)
+    warp_mock["key_reason"] = "ok"
+    st_wk_ok, b_wk_ok = req("/api/warp/key", method="POST", headers=H_WRITE, body={"plus_key": test_wkey})
+    d_wk_ok = json.loads(b_wk_ok)["data"]
+
+    # POST /api/warp/toggle
+    st_wt_bad, _ = req("/api/warp/toggle", method="POST", headers=H_WRITE, body={"action": "restart"})
+    st_wt_on, b_wt_on = req("/api/warp/toggle", method="POST", headers=H_WRITE, body={"action": "connect"})
+    st_wt_off, b_wt_off = req("/api/warp/toggle", method="POST", headers=H_WRITE, body={"action": "disconnect"})
+    check("W3-01: /api/warp/status cache/probe, /api/warp/setup async+0600+scrub, /api/warp/key 1056/400 & /api/warp/toggle",
+          st_ws_noauth == 401 and st_ws_1 == 200 and st_ws_2 == 200 and st_ws_p == 200
+          and len(ws_calls) == 2 and d_ws_1["tier"] == "free" and d_ws_p["tier"] == "plus" and d_ws_p["egress_ip"] == "104.28.1.99"
+          and st_wset_noauth == 401 and st_wset_nocsrf == 403 and st_wset_badk == 400
+          and json.loads(b_wset_badk).get("last_reason") == "bad-format"
+          and st_wset_ok == 200 and (job_w or {}).get("state") == "done"
+          and len(wk_snaps) == 1 and wk_snaps[0][3] is True and wk_snaps[0][4] == 0o600 and wk_snaps[0][5] == test_wkey
+          and len(gh_snaps) == 1 and gh_snaps[0][3] is True and gh_snaps[0][4] == 0o600 and gh_snaps[0][5] == test_ghtok
+          and not wset_argv_leak and not wset_out_leak and wset_files_cleaned
+          and st_wk_bad == 400 and json.loads(b_wk_bad).get("last_reason") == "bad-format"
+          and st_wk_1056 == 422 and d_wk_1056.get("last_reason") == "device-limit-1056" and wk_1056_cleaned
+          and st_wk_ok == 200 and d_wk_ok.get("tier") == "plus" and d_wk_ok.get("masked_key") == "***-***-***-5678"
+          and st_wt_bad == 400 and st_wt_on == 200 and json.loads(b_wt_on)["data"]["connected"] is True
+          and st_wt_off == 200 and json.loads(b_wt_off)["data"]["connected"] is False,
+          (len(ws_calls), st_wset_badk, job_w, wk_snaps, gh_snaps, wset_argv_leak, wset_out_leak,
+           wset_files_cleaned, st_wk_bad, st_wk_1056, d_wk_1056, st_wk_ok, st_wt_bad, st_wt_on, st_wt_off))
+
+    # W3-02: POST /api/sni/config socks5_user + socks5_pass persistence, masking, preserve-on-omit & clear-on-empty
+    srv._config_set_many({"doh_port": "443", "sni_proxy_enabled": "yes"})
+    s5_secret = "S5SuperSecretPass!42"
+    st_s5_bad, _ = req("/api/sni/config", method="POST", headers=H_WRITE, body={"socks5_user": "bad\nuser"})
+    st_s5_set, b_s5_set = req("/api/sni/config", method="POST", headers=H_WRITE, body={
+        "enabled": True,
+        "exit_mode": "socks5",
+        "socks5_addr": "127.0.0.1:1080",
+        "socks5_user": "proxyuser",
+        "socks5_pass": s5_secret,
+    })
+    sni_cfg_s5 = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    sni_cfg_mode = (wdir / "etc" / "sni-config.json").stat().st_mode & 0o777
+    st_s5_get, b_s5_get = req("/api/sni/status", headers=H_READ)
+    d_s5_get = json.loads(b_s5_get)["data"]
+    # Omit socks5_pass -> must preserve stored password
+    st_s5_keep, _ = req("/api/sni/config", method="POST", headers=H_WRITE, body={"socks5_user": "proxyuser2"})
+    sni_cfg_keep = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    # Explicit "" -> clears password
+    st_s5_clr, b_s5_clr = req("/api/sni/config", method="POST", headers=H_WRITE, body={"socks5_pass": ""})
+    sni_cfg_clr = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    # Also verify socks5_clear_pass: true
+    req("/api/sni/config", method="POST", headers=H_WRITE, body={"socks5_pass": s5_secret})
+    st_s5_clr2, _ = req("/api/sni/config", method="POST", headers=H_WRITE, body={"socks5_clear_pass": True, "exit_mode": "direct"})
+    sni_cfg_clr2 = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    check("W3-02: POST /api/sni/config socks5_user/pass persistence, 0640 mode, masking, preserve-on-omit & clear",
+          st_s5_bad == 400 and st_s5_set == 200 and st_s5_get == 200
+          and sni_cfg_s5.get("socks5_user") == "proxyuser" and sni_cfg_s5.get("socks5_pass") == s5_secret
+          and sni_cfg_mode == 0o640
+          and d_s5_get.get("socks5_user") == "proxyuser" and d_s5_get.get("socks5_auth_set") is True
+          and isinstance(d_s5_get.get("warp_port"), int)
+          and s5_secret not in b_s5_set and s5_secret not in b_s5_get
+          and st_s5_keep == 200 and sni_cfg_keep.get("socks5_user") == "proxyuser2" and sni_cfg_keep.get("socks5_pass") == s5_secret
+          and st_s5_clr == 200 and sni_cfg_clr.get("socks5_pass") == "" and json.loads(b_s5_clr)["data"]["socks5_auth_set"] is False
+          and st_s5_clr2 == 200 and sni_cfg_clr2.get("socks5_pass") == "",
+          (st_s5_bad, st_s5_set, sni_cfg_mode, d_s5_get.get("socks5_user"), d_s5_get.get("socks5_auth_set"),
+           sni_cfg_keep.get("socks5_pass"), sni_cfg_clr.get("socks5_pass"), sni_cfg_clr2.get("socks5_pass")))
+
+    # W3-03: Quick-Setup Stage 4 sni_exit_mode="warp" + warp_plus_key (never in setup.json) & fallback to direct on WARP failure
+    srv._config_set_many({"doh_port": "443", "sni_proxy_enabled": "no"})
+    setup_wkey = "W333-4444-5555-6666"
+    st_sp_wbad, _ = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": True, "sni_exit_mode": "invalid_exit"
+    })
+    st_sp_wkeybad, _ = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200, "sni_enabled": True, "sni_exit_mode": "warp", "warp_plus_key": "bad"
+    })
+    st_sp_warp, b_sp_warp = req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200,
+        "sni_enabled": True, "sni_presets": ["gemini", "openai"],
+        "sni_exit_mode": "warp", "warp_plus_key": setup_wkey,
+    })
+    setup_json_raw = (wdir / "etc" / "setup.json").read_text(encoding="utf-8")
+    st_view_warp = sapi.public_state_view(srv, sapi.load_state(srv))
+    # Simulate warp-setup failure -> deploy must fall back to exit_mode="direct" and still activate SNI on :443
+    bridge_calls.clear()
+    bridge_secret_snaps.clear()
+    bridge_fail_action["name"] = "warp-setup"
+    st_dep_wfail, _ = req(f"/setup-{setup_secret}/api/setup/step/deploy", method="POST", headers=H_SETUP, body={})
+    job_wfail = _wait_setup_job()
+    bridge_fail_action["name"] = None
+    wfail_cfg = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    wfail_main_cfg = json.loads((wdir / "opt" / "config.json").read_text(encoding="utf-8"))
+    wfail_warp_item = next((it for it in (job_wfail or {}).get("items", []) if it.get("item") == "warp"), {})
+    wfail_sni_item = next((it for it in (job_wfail or {}).get("items", []) if it.get("item") == "sni"), {})
+    wfail_key_snaps = [s for s in bridge_secret_snaps if s[0] == "warp-setup" and s[1] == "GODNS_WARP_KEY_FILE"]
+    wfail_key_cleaned = all(not Path(s[2]).exists() for s in wfail_key_snaps)
+    check("W3-03: Quick-Setup Stage 4 WARP key never persisted in setup.json & WARP failure falls back to direct SNI",
+          st_sp_wbad == 400 and st_sp_wkeybad == 400 and st_sp_warp == 200
+          and json.loads(b_sp_warp).get("sni_exit_mode") == "warp"
+          and json.loads(b_sp_warp).get("warp_key_staged") is True
+          and setup_wkey not in setup_json_raw
+          and setup_wkey not in json.dumps(st_view_warp)
+          and st_view_warp.get("sni_exit_mode") == "warp"
+          and isinstance(st_view_warp.get("warp_detected"), bool)
+          and isinstance(st_view_warp.get("warp_port"), int)
+          and isinstance(st_view_warp.get("gh_token_available"), bool)
+          and st_dep_wfail == 200 and (job_wfail or {}).get("state") == "done"
+          and len(wfail_key_snaps) == 1 and wfail_key_snaps[0][4] == 0o600 and wfail_key_snaps[0][5] == setup_wkey
+          and wfail_key_cleaned
+          and wfail_warp_item.get("state") == "warn"
+          and wfail_cfg.get("exit_mode") == "direct"
+          and wfail_sni_item.get("state") == "ok"
+          and wfail_main_cfg.get("sni_proxy_enabled") == "yes",
+          (st_sp_wbad, st_sp_wkeybad, st_sp_warp, setup_wkey in setup_json_raw, st_view_warp.get("sni_exit_mode"),
+           wfail_key_snaps, wfail_key_cleaned, wfail_warp_item, wfail_cfg.get("exit_mode"), wfail_sni_item))
+
+    # W3-04: Quick-Setup Stage 4 WARP happy-path sets exit_mode="warp" & custom socks_port before sni-apply
+    srv._config_set_many({"doh_port": "443", "sni_proxy_enabled": "no"})
+    warp_mock["setup_port"] = 40012
+    req(f"/setup-{setup_secret}/api/setup/step/protection", method="POST", headers=H_SETUP, body={
+        "preset": "basic", "schedule": "12h", "qps": 200,
+        "sni_enabled": True, "sni_presets": ["gemini", "openai"],
+        "sni_exit_mode": "warp",
+    })
+    bridge_calls.clear()
+    st_dep_wok, _ = req(f"/setup-{setup_secret}/api/setup/step/deploy", method="POST", headers=H_SETUP, body={})
+    job_wok = _wait_setup_job()
+    warp_mock["setup_port"] = 40000
+    wok_cfg = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+    wok_actions = [c[0] for c in bridge_calls]
+    wok_warp_item = next((it for it in (job_wok or {}).get("items", []) if it.get("item") == "warp"), {})
+    wok_sni_item = next((it for it in (job_wok or {}).get("items", []) if it.get("item") == "sni"), {})
+    check("W3-04: Quick-Setup Stage 4 WARP happy-path writes exit_mode=warp & port before sni-apply",
+          st_dep_wok == 200 and (job_wok or {}).get("state") == "done"
+          and "setup_deploy" in wok_actions and "warp-setup" in wok_actions and "sni-apply" in wok_actions
+          and wok_actions.index("setup_deploy") < wok_actions.index("warp-setup") < wok_actions.index("sni-apply")
+          and wok_warp_item.get("state") == "ok" and wok_sni_item.get("state") == "ok"
+          and wok_cfg.get("exit_mode") == "warp" and wok_cfg.get("warp_socks5") == "127.0.0.1:40012",
+          (st_dep_wok, wok_actions, wok_warp_item, wok_sni_item, wok_cfg.get("exit_mode"), wok_cfg.get("warp_socks5")))
+
+    # W3-05: GET /api/logs/export uses Wave 7 iter_export_rows with client=<ip> filter & bridge.sh warp actions present
+    st_ex_ip, _, b_ex_ip = req_full("/api/logs/export?format=json&client=198.51.100.11&limit=50", headers=H_READ)
+    ex_ip_rows = json.loads(b_ex_ip.decode("utf-8"))
+    bsh_src = (repo / "godns-web" / "bridge.sh").read_text(encoding="utf-8")
+    check("W3-05: /api/logs/export iter_export_rows client=<ip> filter & bridge.sh WARP actions wired",
+          hasattr(qdb, "iter_export_rows") and st_ex_ip == 200
+          and isinstance(ex_ip_rows, list) and len(ex_ip_rows) >= 1
+          and all(r.get("ip") == "198.51.100.11" for r in ex_ip_rows)
+          and all(tok in bsh_src for tok in ("/warp.sh", "webui_warp_status", "webui_warp_setup", "webui_warp_apply_key", "webui_warp_connect", "webui_warp_disconnect", "gh_token_save")),
+          (st_ex_ip, ex_ip_rows))
+
+    # W9-n2: POST /api/sni/test respects custom SOCKS_PORT from GODNS_WARP_MANAGER_CONF when warp_socks5 is unset
+    wm_conf = wdir / "etc" / "warp-manager.conf"
+    dummy_warp = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    dummy_warp.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+    dummy_warp.bind(("127.0.0.1", 0))
+    dummy_warp.listen(4)
+    custom_wp = dummy_warp.getsockname()[1]
+    prev_wm_env = os.environ.get("GODNS_WARP_MANAGER_CONF")
+    try:
+        wm_conf.write_text(f'MODE="3xui"\nSOCKS_PORT="{custom_wp}"\n', encoding="utf-8")
+        os.environ["GODNS_WARP_MANAGER_CONF"] = str(wm_conf)
+        cur_sc = json.loads((wdir / "etc" / "sni-config.json").read_text(encoding="utf-8"))
+        cur_sc.pop("warp_socks5", None)
+        (wdir / "etc" / "sni-config.json").write_text(json.dumps(cur_sc), encoding="utf-8")
+        srv.invalidate_warp_status_cache()
+        st_st_wp, b_st_wp = req("/api/sni/test", method="POST", headers=H_WRITE, body={"domain": "gemini.google.com"})
+        d_st_wp = json.loads(b_st_wp)["data"]
+    finally:
+        dummy_warp.close()
+        if prev_wm_env is None:
+            os.environ.pop("GODNS_WARP_MANAGER_CONF", None)
+        else:
+            os.environ["GODNS_WARP_MANAGER_CONF"] = prev_wm_env
+    check("W9-n2: POST /api/sni/test honors custom SOCKS_PORT in warp-manager config when warp_socks5 unset",
+          st_st_wp == 200 and d_st_wp.get("warp_detected") is True,
+          (st_st_wp, custom_wp, d_st_wp))
 finally:
     qdb.stop()
     loc_srv.shutdown()

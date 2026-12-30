@@ -9,6 +9,9 @@ const TG_HEX_RE = /^#[0-9a-f]{6}$/i;
 const TG_COLOR_KEYS = ['bg_color', 'secondary_bg_color', 'text_color', 'hint_color', 'button_color', 'button_text_color'];
 
 const themeListeners = new Set();
+const backListeners = new Set();
+let backVisible = false;
+let lastBackAt = 0;
 
 function safeSessionGet(key) {
   try { return sessionStorage.getItem(key) || ''; } catch (e) { return ''; }
@@ -112,9 +115,47 @@ export function onTgThemeChange(fn) {
   return () => themeListeners.delete(fn);
 }
 
+export function onTgBackButton(fn) {
+  if (typeof fn !== 'function') return () => {};
+  backListeners.add(fn);
+  return () => backListeners.delete(fn);
+}
+
+export function setTgBackButton(visible) {
+  if (!isTelegramWebApp()) return;
+  const want = Boolean(visible);
+  if (want === backVisible) return;
+  backVisible = want;
+  tgPostEvent('web_app_setup_back_button', { is_visible: want });
+  const wa = typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp;
+  if (wa && wa.BackButton) {
+    try {
+      if (want && typeof wa.BackButton.show === 'function') wa.BackButton.show();
+      else if (!want && typeof wa.BackButton.hide === 'function') wa.BackButton.hide();
+    } catch (e) { /* legacy client */ }
+  }
+}
+
+function dispatchBackButton() {
+  const now = Date.now();
+  if (now - lastBackAt < 150) return;
+  lastBackAt = now;
+  backListeners.forEach((fn) => {
+    try { fn(); } catch (e) { /* ignore listener errors */ }
+  });
+}
+
 export function initTelegram() {
   const inside = isTelegramWebApp();
-  if (!inside) return { inside: false, haptic() {}, close() {} };
+  if (!inside) {
+    return {
+      inside: false,
+      haptic() {},
+      close() {},
+      setBackButton() {},
+      onBackButton() { return () => {}; },
+    };
+  }
 
   document.documentElement.dataset.tg = '1';
   tgPostEvent('web_app_ready');
@@ -127,10 +168,17 @@ export function initTelegram() {
       if (wa.ready) wa.ready();
       if (wa.expand) wa.expand();
       if (wa.disableVerticalSwipes) wa.disableVerticalSwipes();
+      if (wa.BackButton && typeof wa.BackButton.onClick === 'function') {
+        wa.BackButton.onClick(dispatchBackButton);
+      }
     } catch (e) { /* ignore */ }
   }
 
   const handleReceive = (eventType, eventData) => {
+    if (eventType === 'back_button_pressed') {
+      dispatchBackButton();
+      return;
+    }
     if (eventType !== 'theme_changed') return;
     const clean = sanitizeTgColors(eventData && eventData.theme_params);
     if (!clean) return;
@@ -161,6 +209,8 @@ export function initTelegram() {
   return {
     inside: true,
     haptic: tgHaptic,
+    setBackButton: setTgBackButton,
+    onBackButton: onTgBackButton,
     close() {
       if (wa && wa.close) wa.close();
       else tgPostEvent('web_app_close');

@@ -3078,3 +3078,125 @@ except Exception as exc:
 PY
 }
 
+# ── Cloudflare WARP bridge wrappers (v1.3.6 Wave 3A) ────────────────────
+# Exposed for godns-web/bridge.sh (Wave 3B) and CLI/tests. Secret WARP+ keys
+# are read strictly from GODNS_WARP_KEY_FILE (0600 file), NEVER from argv.
+_webui_ensure_warp_lib() {
+    local lib_dir=""
+    if declare -F warp_status_json >/dev/null 2>&1; then
+        return 0
+    fi
+    lib_dir="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}"
+    if [ -n "$lib_dir" ] && [ -r "${lib_dir}/warp.sh" ]; then
+        # shellcheck source=/dev/null
+        . "${lib_dir}/warp.sh" || return 1
+    fi
+    declare -F warp_status_json >/dev/null 2>&1
+}
+
+webui_warp_status() {
+    local mode="${1:-}"
+    _webui_ensure_warp_lib || {
+        printf '{"ok":false,"installed":false,"connected":false,"tier":"off","reason":"warp-lib-missing"}\n'
+        return 1
+    }
+    case "$mode" in
+        --probe|probe|1|yes|true) warp_status_json --probe ;;
+        *)                        warp_status_json ;;
+    esac
+}
+
+webui_warp_setup() {
+    local act_sni="${1:-no}"
+    case "$act_sni" in
+        yes|true|1) act_sni="yes" ;;
+        *)          act_sni="no" ;;
+    esac
+    _webui_ensure_warp_lib || {
+        printf '{"ok":false,"tier":"off","reason":"warp-lib-missing","sni_activated":false}\n'
+        return 1
+    }
+    # Optional WARP+ key is picked up from GODNS_WARP_KEY_FILE inside warp_oneclick_setup.
+    warp_oneclick_setup "" "$act_sni"
+}
+
+webui_warp_apply_key() {
+    local rc=0 reason="" st_json=""
+    _webui_ensure_warp_lib || {
+        printf '{"ok":false,"reason":"warp-lib-missing"}\n'
+        return 1
+    }
+    if [ -z "${GODNS_WARP_KEY_FILE:-}" ] || [ ! -f "${GODNS_WARP_KEY_FILE}" ] || [ -L "${GODNS_WARP_KEY_FILE}" ]; then
+        printf '{"ok":false,"reason":"missing-key"}\n'
+        return 1
+    fi
+    warp_apply_key "" >/dev/null || rc=$?
+    reason="${GODNS_WARP_LAST_REASON:-ok}"
+    st_json=$(warp_status_json --probe 2>/dev/null) || st_json='{}'
+    python3 - "$rc" "$reason" "$st_json" <<'PY'
+import json, sys
+rc = int(sys.argv[1])
+rsn = sys.argv[2]
+try:
+    st = json.loads(sys.argv[3])
+    if not isinstance(st, dict):
+        st = {}
+except Exception:
+    st = {}
+st["ok"] = (rc == 0)
+st["reason"] = rsn
+st["rc"] = rc
+print(json.dumps(st, ensure_ascii=False))
+PY
+    return "$rc"
+}
+
+webui_warp_connect() {
+    local rc=0 reason="" st_json=""
+    _webui_ensure_warp_lib || {
+        printf '{"ok":false,"reason":"warp-lib-missing"}\n'
+        return 1
+    }
+    warp_connect >/dev/null || rc=$?
+    reason="${GODNS_WARP_LAST_REASON:-ok}"
+    st_json=$(warp_status_json --probe 2>/dev/null) || st_json='{}'
+    python3 - "$rc" "$reason" "$st_json" <<'PY'
+import json, sys
+rc = int(sys.argv[1])
+rsn = sys.argv[2]
+try:
+    st = json.loads(sys.argv[3])
+    if not isinstance(st, dict):
+        st = {}
+except Exception:
+    st = {}
+st["ok"] = (rc == 0)
+st["reason"] = "ok" if rc == 0 else rsn
+print(json.dumps(st, ensure_ascii=False))
+PY
+    return "$rc"
+}
+
+webui_warp_disconnect() {
+    local rc=0 st_json=""
+    _webui_ensure_warp_lib || {
+        printf '{"ok":false,"reason":"warp-lib-missing"}\n'
+        return 1
+    }
+    warp_disconnect >/dev/null || rc=$?
+    st_json=$(warp_status_json 2>/dev/null) || st_json='{}'
+    python3 - "$rc" "$st_json" <<'PY'
+import json, sys
+rc = int(sys.argv[1])
+try:
+    st = json.loads(sys.argv[2])
+    if not isinstance(st, dict):
+        st = {}
+except Exception:
+    st = {}
+st["ok"] = (rc == 0)
+print(json.dumps(st, ensure_ascii=False))
+PY
+    return "$rc"
+}
+

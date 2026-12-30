@@ -422,6 +422,7 @@ export function buildGuideModel(platform, mode, rawConn, opts = {}) {
           title: t('ui_cm_and_s3_t'),
           sub: t('ui_cm_and_s3_d'),
           fields: dohUrl ? [{ k: t('ui_cm_fld_doh'), v: dohUrl, mono: true }] : [],
+          note: t('ui_cm_and_sni_browser_note'),
         },
       ];
       addCopyDot(andrDotHost, 'primary');
@@ -442,6 +443,7 @@ export function buildGuideModel(platform, mode, rawConn, opts = {}) {
           path: en
             ? ['Chrome', 'Settings', 'Privacy & security', 'Use secure DNS', 'With Custom']
             : ['Chrome', 'Настройки', 'Конфиденциальность и безопасность', 'Безопасный DNS', 'Другой'],
+          note: t('ui_cm_and_sni_browser_note'),
         },
       ];
       addCopyDoh('primary');

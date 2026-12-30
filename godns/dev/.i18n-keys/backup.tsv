@@ -152,6 +152,16 @@ upd_ch_131_goinstaller	Интеграция goInstaller: общий ключ Git
 upd_ch_132_ui	Веб-панель: ровные сетки карточек, чистые метки соседей и компактная таблица пользователей.	Web panel: equal-height cards, clean neighbour labels, and compact users table.
 upd_ch_132_setup	Квик-старт: компактный шаг сети без обрыва связи при смене IP панели и аккуратная SVG-схема.	Quick-Setup: compact network step with deferred panel IP bind and clean SVG diagram.
 upd_ch_132_ssh	SSH-интерфейс: 80-колоночное выравнивание карты IP, чистый список сертификатов и блок ссылки.	SSH TUI: 80-column IP map alignment, clean certificate list, and compact setup link box.
+upd_ch_133_analytics	Обзор: полноэкранная аналитика с графиками трафика, топ-доменами и активными устройствами.	Overview: full-screen analytics with stacked traffic charts, top domains, and active devices.
+upd_ch_133_live	Живая лента DNS-запросов по SSE, управление хранением истории и проверка фильтров.	Real-time SSE live query stream, query history retention controls, and interactive filter tester.
+upd_ch_134_sni	Встроенный Zero-MITM SNI Proxy на :443 с готовыми AI-наборами и авто-ACL для клиентов DNS.	Built-in Zero-MITM :443 SNI Proxy with curated AI presets and automatic DNS client ACL.
+upd_ch_134_stats	Статистика трафика SNI Proxy, выбор выхода трафика (Direct / WARP / SOCKS5) и вкладка в панели.	SNI Proxy traffic telemetry, exit mode selector (Direct / WARP / SOCKS5), and WebUI tab.
+upd_ch_135_cockpit	Полноэкранный кокпит пользователя, единая карточка Админ+DoT и панель сохранения сети.	Full-screen per-user live cockpit, unified Admin+DoT card, and floating Network save bar.
+upd_ch_135_sni_cli	SNI Proxy в мастере установки и SSH-меню, плюс переключение SNI по пользователям.	SNI Proxy in the SSH install wizard and SSH CLI menu, plus per-user SNI toggles.
+upd_ch_135_analytics	Живой Обзор в реальном времени, отделение запросов на паузе и плотные строки логов.	Real-time live Overview updates, paused-user metrics separation, and denser query log rows.
+upd_ch_136_update	Надёжное самообновление с проверкой и откатом SNI Proxy, безопасное восстановление копий.	Hardened self-update with SNI Proxy liveness verification & rollback, plus safe SNI restore.
+upd_ch_136_coex	Расширенная совместимость go-серии (goTelegram :443, свой порт goWARP, ACME webroot на IP2).	Expanded go-series coexistence (goTelegram shared :443, custom goWARP port, IP2 ACME webroot).
+upd_ch_136_ubuntu	Поддержка Ubuntu 26.04 / Python 3.13–3.14 и полное удаление компонентов из Telegram-бота.	Ubuntu 26.04 / Python 3.13–3.14 readiness and full uninstall parity in the Telegram bot.
 upd_check_title	Проверка обновлений	Update check
 upd_check_current	Установлено	Installed
 upd_check_remote	Доступно	Available

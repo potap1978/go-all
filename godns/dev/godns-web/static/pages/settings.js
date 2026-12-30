@@ -9,9 +9,11 @@
 //   4. Language & About ("О программе") — RU/EN switch, version 1.1.0, dnsdist architecture & SSH reference.
 
 import { t, getLang, setLang } from '../i18n.js';
+import { BASE } from '../api.js';
+import { getTgInitData } from '../tg-webapp.js';
 import {
-  el, U, toast, openDialog, openSheet, typedConfirm,
-  humanDate, certBadge, randomSecret, copyText,
+  el, icon, U, toast, openDialog, openSheet, typedConfirm,
+  humanDate, certBadge, randomSecret, copyText, fmtBytes,
 } from '../ui.js';
 import { renderAppearanceControls, resetAppearance } from '../appearance.js';
 
@@ -39,6 +41,257 @@ function ghReasonText(reason, branch = '') {
   if (reason === 'token_invalid') return t('ui_gh_err_token_invalid');
   if (reason === 'rate_limit') return t('ui_gh_err_rate_limit');
   return t('ui_gh_err_network');
+}
+
+function updReasonText(reason, branch = '') {
+  const r = String(reason || '').trim();
+  if (!r) return '';
+  if (r === 'sni_down' || r === 'sni_failed' || r === 'sni_liveness_failed') return t('ui_upd_reason_sni_failed');
+  if (r === 'engine_failed') return t('ui_upd_reason_engine_failed');
+  if (r === 'validate_failed') return t('ui_upd_reason_validate_failed');
+  if (['branch_not_found', 'token_needed', 'token_invalid', 'rate_limit', 'network'].includes(r)) {
+    return ghReasonText(r, branch);
+  }
+  return r;
+}
+
+function updStatusDetail(snap, branch = '') {
+  if (!snap || typeof snap !== 'object') return '';
+  const msg = String(snap.message || '').trim();
+  const rsn = updReasonText(snap.reason, branch);
+  if (msg && rsn && !msg.toLowerCase().includes(rsn.toLowerCase())) {
+    return `${msg} — ${rsn}`;
+  }
+  return msg || rsn || '';
+}
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const VALID_BK_EXT_RE = /\.(?:tar\.gz|tar\.gz\.enc)$/i;
+
+async function downloadBackupArchive(archiveName) {
+  const url = `${BASE}/backups/download?name=${encodeURIComponent(archiveName)}`;
+  let tok = '';
+  try { tok = sessionStorage.getItem('godns-web-token') || ''; } catch (e) { /* ignore */ }
+  const initData = getTgInitData();
+  const headers = {
+    'X-GoDNS-Lang': getLang(),
+    ...(tok ? { 'X-GoDNS-Token': tok } : {}),
+    ...(initData ? { 'X-Telegram-Init-Data': initData } : {}),
+  };
+  let resp;
+  try {
+    resp = await fetch(url, { method: 'GET', headers, credentials: 'same-origin' });
+  } catch (e) {
+    toast(t('ui_err_offline'), '', 'danger');
+    return;
+  }
+  if (!resp.ok) {
+    let msg = t('ui_err_http', resp.status);
+    try {
+      const j = await resp.json();
+      if (j && (j.detail || j.error)) msg = String(j.detail || j.error);
+    } catch (e) { /* non-json error */ }
+    toast(msg, '', 'danger');
+    return;
+  }
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = archiveName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  toast(t('ui_bk_dl_started', archiveName));
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      const comma = raw.indexOf(',');
+      resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+    };
+    reader.onerror = () => reject(new Error(t('ui_err_http', 400)));
+    reader.readAsDataURL(file);
+  });
+}
+
+function openBackupUploadDrawer(ctx) {
+  let pickedFile = null;
+  let isEnc = false;
+  const acceptedWords = Array.from(new Set([t('ui_bk_word_restore'), 'ВОССТАНОВИТЬ', 'RESTORE']));
+
+  const fileInput = el('input', {
+    type: 'file',
+    class: 'gx-bk-fileinp',
+    accept: '.gz,.tar.gz,.enc,application/gzip,application/octet-stream',
+  });
+  const pwdInp = U.input({
+    type: 'password',
+    mono: true,
+    ac: 'off',
+    ph: t('ui_bk_up_pwd_ph'),
+  });
+  const confInp = U.input({
+    mono: true,
+    ac: 'off',
+    ph: t('ui_bk_word_restore'),
+  });
+  confInp.setAttribute('autocapitalize', 'off');
+  confInp.setAttribute('autocorrect', 'off');
+
+  const fileInfoEl = el('div', { class: 'gx-bk-picked', hidden: true });
+  const pwdWrap = el('div', { hidden: true },
+    U.field(t('ui_bk_up_pwd_lbl'), pwdInp, { hint: t('ui_bk_up_pwd_hint') }));
+  const errSlot = el('div');
+
+  const sh = openSheet({
+    title: t('ui_bk_up_title'),
+    sub: t('ui_bk_up_sub'),
+    icon: 'hard-drive',
+  });
+
+  let submitBtn = null;
+
+  const syncCanSubmit = () => {
+    if (!submitBtn) return;
+    const wordOk = acceptedWords.includes(confInp.value.trim());
+    confInp.classList.toggle('is-good', wordOk);
+    const pwdOk = !isEnc || Boolean(pwdInp.value.trim());
+    submitBtn.disabled = !(pickedFile && wordOk && pwdOk);
+  };
+
+  const handlePickedFile = (file) => {
+    errSlot.textContent = '';
+    pickedFile = null;
+    isEnc = false;
+    fileInfoEl.hidden = true;
+    pwdWrap.hidden = true;
+    if (!file) {
+      syncCanSubmit();
+      return;
+    }
+    const nm = String(file.name || '').trim();
+    if (!VALID_BK_EXT_RE.test(nm)) {
+      errSlot.append(U.al('danger', t('ui_bk_up_err_ext'), nm));
+      syncCanSubmit();
+      return;
+    }
+    if (Number(file.size) > MAX_UPLOAD_BYTES) {
+      errSlot.append(U.al('danger', t('ui_bk_up_err_size'), `${nm} (${fmtBytes(file.size)})`));
+      syncCanSubmit();
+      return;
+    }
+    pickedFile = file;
+    isEnc = /\.enc$/i.test(nm);
+    fileInfoEl.textContent = '';
+    fileInfoEl.append(
+      icon('file-text', 15),
+      el('span', { class: 'gx-bk-picked__name gx-mono', text: nm, title: nm }),
+      U.chip(fmtBytes(file.size), 'default', { tiny: true, mono: true, nodot: true }),
+      isEnc ? U.chip(t('ui_bk_badge_encrypted'), 'warning', { tiny: true, nodot: true }) : null,
+    );
+    fileInfoEl.hidden = false;
+    pwdWrap.hidden = !isEnc;
+    syncCanSubmit();
+    if (isEnc) setTimeout(() => pwdInp.focus(), 30);
+    else setTimeout(() => confInp.focus(), 30);
+  };
+
+  fileInput.addEventListener('change', () => {
+    const f = fileInput.files && fileInput.files[0];
+    handlePickedFile(f || null);
+  });
+  pwdInp.addEventListener('input', syncCanSubmit);
+  confInp.addEventListener('input', syncCanSubmit);
+
+  const dropZone = el('div', { class: 'gx-bk-drop' },
+    el('span', { class: 'gx-bk-drop__ic' }, icon('hard-drive', 20)),
+    el('div', { class: 'gx-bk-drop__t', text: t('ui_bk_up_pick') }),
+    U.btn(t('ui_bk_up_pick_btn'), 'tertiary', () => fileInput.click(), { icon: 'file-text' }),
+    fileInput,
+    fileInfoEl);
+
+  const doUpload = async (_ev, btn) => {
+    if (!pickedFile) return;
+    const pwdVal = pwdInp.value;
+    if (isEnc && !pwdVal.trim()) {
+      errSlot.textContent = '';
+      errSlot.append(U.al('danger', t('ui_bk_up_err_pwd'), ''));
+      pwdInp.focus();
+      return;
+    }
+    errSlot.textContent = '';
+    if (btn) btn.disabled = true;
+    try {
+      const b64 = await readFileAsBase64(pickedFile);
+      const res = await ctx.api.post('/backups/upload', {
+        filename: pickedFile.name,
+        content_b64: b64,
+        password: isEnc ? pwdVal : '',
+      }, { busy: t('ui_bk_up_uploading', pickedFile.name) });
+      bkTermOutput = (res && res.data && res.data.output) || '';
+      toast(t('ui_bk_up_done'));
+      sh.close();
+      await ctx.refresh();
+      if (ctx.refreshShell) ctx.refreshShell();
+    } catch (err) {
+      errSlot.textContent = '';
+      errSlot.append(U.al('danger', (err && err.message) || t('ui_err_http', 500), ''));
+      if (btn) btn.disabled = false;
+      syncCanSubmit();
+    }
+  };
+
+  submitBtn = U.btn(t('ui_bk_up_go'), 'danger', doUpload, { icon: 'arrow-rotate-left', md: true, ml: true, dis: true });
+
+  sh.body.append(el('div', { class: 'gx-plain' },
+    errSlot,
+    dropZone,
+    pwdWrap,
+    U.al('warning', '', t('ui_bk_restore_hint')),
+    U.field(t('ui_dlg_type_word'), confInp, { word: t('ui_bk_word_restore') })));
+
+  sh.setFoot([
+    U.btn(t('ui_lib_arm_cancel'), 'tertiary', () => sh.close(), { md: true }),
+    submitBtn,
+  ]);
+}
+
+const SVC_UNIT_LABEL_KEY = {
+  dnsdist: 'ui_svc_unit_dnsdist',
+  'godns-web': 'ui_svc_unit_web',
+  'godns-sni': 'ui_svc_unit_sni',
+  'godns-bot': 'ui_svc_unit_bot',
+  'godns-ipcert.timer': 'ui_svc_unit_ipcert',
+  'godns-filters-sync.timer': 'ui_svc_unit_filters',
+  'warp-svc': 'ui_svc_unit_warp',
+};
+
+function renderServiceUnitsStrip(units) {
+  const list = Array.isArray(units) ? units : [];
+  const grid = el('div', { class: 'gx-svcunits' });
+  list.forEach((u) => {
+    if (!u || !u.id) return;
+    const isAct = Boolean(u.active);
+    const isInst = Boolean(u.installed);
+    const dotCls = isAct ? 'gx-svcdot--on' : (isInst ? 'gx-svcdot--warn' : 'gx-svcdot--off');
+    const stLbl = isAct
+      ? t('ui_svc_unit_active')
+      : (isInst ? t('ui_svc_unit_stopped') : t('ui_svc_unit_not_inst'));
+    const labelKey = SVC_UNIT_LABEL_KEY[u.id];
+    const nameTxt = labelKey ? t(labelKey) : String(u.id);
+    const tipTxt = `${u.unit || u.id} · ${u.state || (isAct ? 'active' : 'inactive')}`;
+    grid.append(el('div', { class: `gx-svcunit${isAct ? ' is-on' : (!isInst ? ' is-off' : ' is-warn')}`, title: tipTxt },
+      el('span', { class: `gx-svcdot ${dotCls}`, 'aria-hidden': 'true' }),
+      el('div', { class: 'gx-svcunit__t' },
+        el('span', { class: 'gx-svcunit__n', text: nameTxt }),
+        el('span', { class: 'gx-svcunit__s', text: stLbl }))));
+  });
+  return grid;
 }
 
 function ghSourceLabel(src) {
@@ -212,12 +465,13 @@ export default {
     if (tabParam && ['access', 'updates', 'backups', 'look', 'about'].includes(tabParam)) {
       activeTab = tabParam;
     }
-    const [accRes, bkRes, authRes, ghRes, updRes] = await Promise.all([
+    const [accRes, bkRes, authRes, ghRes, updRes, svcRes] = await Promise.all([
       ctx.api.getQuiet('/panel/access'),
       ctx.api.getQuiet('/backups'),
       ctx.api.getQuiet('/auth/methods'),
       ctx.api.getQuiet('/github'),
       ctx.api.getQuiet('/update/status'),
+      ctx.api.getQuiet('/service'),
     ]);
     if (authRes && authRes.data && typeof authRes.data.local_listener === 'boolean') {
       S.boot.via_tunnel = authRes.data.local_listener;
@@ -231,6 +485,7 @@ export default {
       backups: (bkRes && bkRes.data) || { items: [], schedule: 'off', keep: 5 },
       github: (ghRes && ghRes.data) || { configured: false, masked: '', branch: 'main', repo: '' },
       update: updData,
+      service: (svcRes && svcRes.data) || {},
     };
   },
 
@@ -455,7 +710,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.5';
+      const curVer = upd.version || ov.version || '1.3.6';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -470,7 +725,7 @@ export default {
           const pct = Math.max(5, Math.min(99, Number(snap.percent) || 15));
           const logMsg = updReconnectTries > 0
             ? t('ui_upd_reconnecting', updReconnectTries)
-            : ([snap.step, snap.message].filter(Boolean).join(' · ') || t('ui_upd_started'));
+            : (String(snap.message || '').trim() || String(snap.step || '').trim() || t('ui_upd_started'));
           const barFill = el('div', { class: 'gx-upd-bar__fill', style: `width:${pct}%` });
           liveSlot.append(el('div', { class: 'gx-upd-prog' },
             el('div', { class: 'gx-upd-prog__top' },
@@ -490,12 +745,16 @@ export default {
           }));
           return;
         }
+        if (st === 'latest') {
+          liveSlot.append(U.al('success', t('ui_upd_uptodate_title', curVer), String(snap.message || '').trim()));
+          return;
+        }
         if (st === 'rolled_back') {
-          liveSlot.append(U.al('warning', t('ui_upd_rolled_back'), snap.reason || snap.message || ''));
+          liveSlot.append(U.al('warning', t('ui_upd_rolled_back'), updStatusDetail(snap, curBranch)));
           return;
         }
         if (st === 'failed' || st === 'error') {
-          liveSlot.append(U.al('danger', t('ui_upd_failed_title'), snap.reason || snap.message || ''));
+          liveSlot.append(U.al('danger', t('ui_upd_failed_title'), updStatusDetail(snap, curBranch)));
         }
       };
 
@@ -950,19 +1209,30 @@ export default {
                       {
                         al: 'right',
                         chip: r.encrypted ? U.chip(t('ui_bk_enc_ssh_only'), 'default', { tiny: true }) : null,
-                        btns: r.encrypted
-                          ? []
-                          : [U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' })],
+                        btns: [
+                          U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
+                            icon: 'arrow-down-to-line',
+                            tip: `${t('ui_bk_btn_download')}: ${r.name}`,
+                          }),
+                          ...(r.encrypted
+                            ? []
+                            : [U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' })]),
+                        ],
                       },
                     ],
                   })),
-                  { cols: 'minmax(220px, 2.3fr) 90px 150px 100px 150px', minW: '700px' },
+                  { cols: 'minmax(190px, 2.2fr) 76px 142px 86px 226px', minW: '740px' },
                 )
               : U.empty('database', t('ui_bk_empty'), ''),
           ],
           {
             icon: 'hard-drive',
             chips: [U.chip(t('ui_bk_note_count', items.length), 'default')],
+            acts: [
+              U.btn(t('ui_bk_btn_upload'), 'tertiary', () => openBackupUploadDrawer(ctx), {
+                icon: 'arrow-up-right-from-square',
+              }),
+            ],
           },
         ),
         bkTermOutput ? U.term(bkTermOutput, { title: 'backup' }) : null,
@@ -986,9 +1256,12 @@ export default {
       return;
     }
 
-    // ── SUB-TAB 4: LANGUAGE & ABOUT ("О программе") ─────────────────────
+    // ── SUB-TAB 4: LANGUAGE, SERVICES & ABOUT ("О программе") ───────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.5';
+    const ver = ov.version || '1.3.6';
+    const svc = (payload && payload.service) || {};
+    const svcUnits = Array.isArray(svc.units) ? svc.units : [];
+    const svcActiveCnt = svcUnits.filter((u) => u && u.active).length;
 
     host.append(
       U.sec(
@@ -1002,6 +1275,18 @@ export default {
         ],
         { icon: 'globe' },
       ),
+      svcUnits.length
+        ? U.sec(
+            t('ui_svc_units_title'),
+            t('ui_svc_units_desc'),
+            [renderServiceUnitsStrip(svcUnits)],
+            {
+              icon: 'server',
+              chips: [U.chip(`${svcActiveCnt} / ${svcUnits.length}`, svcActiveCnt > 0 ? 'success' : 'warning', { tiny: true })],
+              acts: [U.btn(t('ui_btn_refresh'), 'tertiary', () => ctx.refresh(), { icon: 'arrow-rotate-right' })],
+            },
+          )
+        : null,
       U.sec(
         `goDNS Pro v${ver}`,
         t('ui_set_about_desc'),

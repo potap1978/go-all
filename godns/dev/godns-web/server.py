@@ -18,7 +18,11 @@ SSH-меню; сюда возвращается их захваченный вы
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
+import contextlib
+import csv
+import errno
 import fcntl
 import gzip
 import hashlib
@@ -26,6 +30,7 @@ import html
 import hmac
 import importlib.util
 import inspect
+import io
 import ipaddress
 import json
 import mimetypes
@@ -39,8 +44,10 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -49,6 +56,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -376,7 +384,7 @@ def reset_query_db(**kwargs: Any) -> Any:
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.3.5"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.6"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -391,6 +399,141 @@ ACCESS_LOG = os.getenv("GODNS_WEB_ACCESS_LOG", "0") == "1"
 
 class BadRequest(ValueError):
     """Плохой запрос от клиента: отвечаем 400, а не падаем в 500."""
+
+
+class PayloadTooLarge(BadRequest):
+    """Payload exceeds endpoint size limit: respond with 413."""
+
+
+BACKUP_ARCHIVE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.tar\.gz(\.enc)?$")
+BACKUP_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+BACKUP_UPLOAD_MAX_JSON = 28 * 1024 * 1024
+BACKUP_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_LOG_EXPORT_CSV_HEADER = (
+    "id",
+    "ts_ms",
+    "ts_iso",
+    "user_id",
+    "user_name",
+    "ip",
+    "proto",
+    "domain",
+    "qtype",
+    "rcode",
+    "outcome",
+    "source",
+    "ttl",
+    "lat_ms",
+)
+
+
+def _valid_backup_archive_name(name: str) -> bool:
+    return bool(
+        name
+        and BACKUP_ARCHIVE_NAME_RE.fullmatch(name)
+        and ".." not in name
+        and "/" not in name
+        and "\\" not in name
+        and "\x00" not in name
+        and not name.startswith(".")
+    )
+
+
+def _validate_backup_tarball(raw: bytes) -> None:
+    if len(raw) < 4 or raw[:2] != b"\x1f\x8b":
+        raise BadRequest("uploaded file is not a valid .tar.gz archive")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+            members = tf.getmembers()
+            if not members or len(members) > 500:
+                raise BadRequest("archive member count out of bounds")
+            total_unpacked = 0
+            for m in members:
+                if m.isdev() or m.isfifo():
+                    raise BadRequest("archive contains forbidden special file")
+                if m.issym() or m.islnk():
+                    raise BadRequest("archive contains forbidden symlink/hardlink")
+                mname = m.name.replace("\\", "/")
+                if mname.startswith("/") or ".." in mname.split("/"):
+                    raise BadRequest("archive contains unsafe path traversal")
+                total_unpacked += max(0, int(m.size or 0))
+                if total_unpacked > 100 * 1024 * 1024:
+                    raise BadRequest("archive exceeds unpacked size limit")
+    except BadRequest:
+        raise
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as exc:
+        raise BadRequest(f"corrupted .tar.gz archive: {exc}")
+
+
+def _decrypt_backup_enc(raw: bytes, password: str) -> bytes:
+    if len(raw) < 16 or raw[:8] != b"Salted__":
+        raise BadRequest("uploaded file is not a valid encrypted backup archive")
+    if not password:
+        raise BadRequest("password is required for encrypted .tar.gz.enc backup")
+    work_dir = Path(tempfile.mkdtemp(prefix=".godns-bk-dec."))
+    try:
+        os.chmod(work_dir, 0o700)
+        enc_p = work_dir / "in.enc"
+        pass_p = work_dir / ".pass"
+        out_p = work_dir / "out.tar.gz"
+        fd_e = os.open(str(enc_p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd_e, "wb") as fh:
+            fh.write(raw)
+        fd_p = os.open(str(pass_p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd_p, "w", encoding="utf-8") as fh:
+            fh.write(password)
+        try:
+            proc = subprocess.run(
+                [
+                    "openssl",
+                    "enc",
+                    "-aes-256-cbc",
+                    "-d",
+                    "-pbkdf2",
+                    "-in",
+                    str(enc_p),
+                    "-out",
+                    str(out_p),
+                    "-pass",
+                    f"file:{pass_p}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+                check=False,
+            )
+        except FileNotFoundError:
+            raise BadRequest("openssl is required to decrypt .tar.gz.enc archives")
+        except subprocess.TimeoutExpired:
+            raise BadRequest("backup decryption timed out")
+        if proc.returncode != 0 or not out_p.is_file():
+            raise BadRequest("failed to decrypt backup archive (bad password or corrupted file)")
+        if out_p.stat().st_size > BACKUP_UPLOAD_MAX_BYTES:
+            raise PayloadTooLarge("backup exceeds 20 MB limit")
+        return out_p.read_bytes()
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _csv_safe_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return str(val)
+    s = str(val)
+    if s and s[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + s
+    return s
+
+
+def _ts_ms_iso(ts_ms: int) -> str:
+    try:
+        dt = datetime.fromtimestamp(max(0, int(ts_ms)) / 1000.0, tz=timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 def utc_now() -> str:
@@ -2322,16 +2465,28 @@ def _systemctl_show(unit: str, props: list[str]) -> dict[str, str]:
 
 _SVC_LOCK = threading.Lock()
 _SVC_CACHE: dict[str, Any] = {"at": 0.0, "state": "", "refreshing": False}
+_UNITS_CACHE: dict[str, Any] = {"at": 0.0, "units": None, "refreshing": False}
 SVC_FRESH_TTL = 5.0
 SVC_STALE_TTL = 30.0
 _UNIT_ACTIVE_CACHE: dict[str, tuple[float, bool]] = {}
 UNIT_ACTIVE_TTL = 30.0
 _DNSDIST_VER_CACHE: dict[str, Any] = {"at": 0.0, "ver": ""}
 
+SERVICE_HEALTH_UNITS: tuple[tuple[str, str], ...] = (
+    ("dnsdist", "dnsdist.service"),
+    ("godns-web", "godns-web.service"),
+    ("godns-sni", "godns-sni.service"),
+    ("godns-bot", "godns-bot.service"),
+    ("godns-ipcert.timer", "godns-ipcert.timer"),
+    ("godns-filters-sync.timer", "godns-filters-sync.timer"),
+    ("warp-svc", "warp-svc.service"),
+)
+
 
 def invalidate_service_cache() -> None:
     with _SVC_LOCK:
         _SVC_CACHE.update({"at": 0.0, "state": "", "refreshing": False})
+        _UNITS_CACHE.update({"at": 0.0, "units": None, "refreshing": False})
         _UNIT_ACTIVE_CACHE.clear()
 
 
@@ -2380,6 +2535,132 @@ def service_state() -> str:
                 _BG_POOL.submit(_service_state_fetch)
             return st
     return _service_state_fetch()
+
+
+def _service_units_fallback() -> list[dict[str, Any]]:
+    """Graceful offline/non-systemd fallback for unified multi-service health strip."""
+    dns_st = service_state()
+    sni_en = cfg("sni_proxy_enabled", "no") == "yes"
+    sni_running = False
+    if sni_en:
+        try:
+            sni_doc, has_rt, _sig = _sni_stats_doc_cached()
+            sni_running = bool(has_rt and _sni_stats_is_fresh(sni_doc))
+        except Exception:
+            sni_running = False
+    out: list[dict[str, Any]] = []
+    for uid, unit in SERVICE_HEALTH_UNITS:
+        if uid == "dnsdist":
+            if dns_st == "running":
+                installed, active, state = True, True, "active"
+            elif dns_st == "stopped":
+                installed, active, state = True, False, "inactive"
+            else:
+                installed, active, state = False, False, "not_installed"
+        elif uid == "godns-web":
+            installed, active, state = True, True, "active"
+        elif uid == "godns-sni":
+            if sni_running:
+                installed, active, state = True, True, "active"
+            elif sni_en or SNI_CONFIG_FILE.is_file():
+                installed, active, state = True, False, "inactive"
+            else:
+                installed, active, state = False, False, "not_installed"
+        else:
+            installed = False
+            for base in ("/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"):
+                if Path(base, unit).exists():
+                    installed = True
+                    break
+            active = False
+            state = "inactive" if installed else "not_installed"
+        out.append({
+            "id": uid,
+            "unit": unit,
+            "installed": bool(installed),
+            "active": bool(active),
+            "state": state,
+        })
+    return out
+
+
+def _service_units_fetch() -> list[dict[str, Any]]:
+    try:
+        if not shutil.which("systemctl"):
+            units = _service_units_fallback()
+        else:
+            unit_names = [u for _uid, u in SERVICE_HEALTH_UNITS]
+            code, out, _err = run(
+                ["systemctl", "show", *unit_names, "-p", "Id,LoadState,ActiveState,UnitFileState"],
+                timeout=5,
+            )
+            if code != 0 or not (out or "").strip():
+                units = _service_units_fallback()
+            else:
+                by_id: dict[str, dict[str, str]] = {}
+                cur: dict[str, str] = {}
+                for raw_line in out.splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        if cur.get("Id"):
+                            by_id[cur["Id"]] = cur
+                        cur = {}
+                        continue
+                    k, sep, v = line.partition("=")
+                    if sep and k:
+                        cur[k] = v
+                if cur.get("Id"):
+                    by_id[cur["Id"]] = cur
+                units = []
+                for uid, unit in SERVICE_HEALTH_UNITS:
+                    props = by_id.get(unit) or by_id.get(uid) or {}
+                    load_st = str(props.get("LoadState") or "").strip().lower()
+                    act_st = str(props.get("ActiveState") or "").strip().lower()
+                    file_st = str(props.get("UnitFileState") or "").strip().lower()
+                    installed = (load_st not in ("", "not-found")) or (file_st not in ("", "not-found"))
+                    active = act_st == "active"
+                    if not installed:
+                        state = "not_installed"
+                    elif active:
+                        state = "active"
+                    elif act_st in ("activating", "reloading"):
+                        state = "starting"
+                    elif act_st == "failed":
+                        state = "failed"
+                    else:
+                        state = "inactive"
+                    units.append({
+                        "id": uid,
+                        "unit": unit,
+                        "installed": bool(installed),
+                        "active": bool(active),
+                        "state": state,
+                    })
+        with _SVC_LOCK:
+            _UNITS_CACHE.update({"at": time.time(), "units": units, "refreshing": False})
+        return [dict(u) for u in units]
+    except Exception:
+        with _SVC_LOCK:
+            _UNITS_CACHE["refreshing"] = False
+            cached = _UNITS_CACHE.get("units")
+            if isinstance(cached, list):
+                return [dict(u) for u in cached]
+        return _service_units_fallback()
+
+
+def service_units() -> list[dict[str, Any]]:
+    now = time.time()
+    with _SVC_LOCK:
+        cached = _UNITS_CACHE.get("units")
+        age = now - float(_UNITS_CACHE.get("at") or 0.0)
+        if isinstance(cached, list) and age < SVC_FRESH_TTL:
+            return [dict(u) for u in cached]
+        if isinstance(cached, list) and age < SVC_STALE_TTL:
+            if not _UNITS_CACHE.get("refreshing"):
+                _UNITS_CACHE["refreshing"] = True
+                _BG_POOL.submit(_service_units_fetch)
+            return [dict(u) for u in cached]
+    return _service_units_fetch()
 
 
 def dnsdist_version_cached() -> str:
@@ -2999,6 +3280,7 @@ def invalidate_all_runtime_caches(*, include_expiry: bool = False) -> None:
     invalidate_ipmap_cache()
     invalidate_host_ips_cache()
     invalidate_service_cache()
+    invalidate_warp_status_cache()
     invalidate_stats_cache()
     invalidate_user_stats_cache()
     invalidate_snippets_cache()
@@ -5129,8 +5411,164 @@ def _sni_parse_socks5_addr(raw: str) -> tuple[str, int] | None:
     return host, port
 
 
+WARP_PLUS_KEY_RE = re.compile(
+    r"^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}|[A-Za-z0-9]{8}-[A-Za-z0-9]{8}-[A-Za-z0-9]{8})$"
+)
+_WARP_STATUS_LOCK = threading.Lock()
+_WARP_STATUS_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+WARP_STATUS_TTL = 10.0
+
+
+def warp_is_valid_plus_key(raw: str) -> bool:
+    s = (raw or "").strip()
+    return bool(s and WARP_PLUS_KEY_RE.fullmatch(s))
+
+
+def warp_mask_key(raw: str) -> str:
+    s = (raw or "").strip()
+    if len(s) < 4:
+        return ""
+    return f"***-***-***-{s[-4:]}"
+
+
+def invalidate_warp_status_cache() -> None:
+    with _WARP_STATUS_LOCK:
+        _WARP_STATUS_CACHE.update({"at": 0.0, "data": None})
+    with _WARP_PROBE_LOCK:
+        _WARP_PROBE_CACHE.clear()
+
+
+def _warp_manager_socks_port() -> int | None:
+    conf_p = Path(os.getenv("GODNS_WARP_MANAGER_CONF", "/etc/warp-manager/config"))
+    if conf_p.is_symlink() or not conf_p.is_file():
+        return None
+    try:
+        raw = conf_p.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        if k.strip() == "SOCKS_PORT":
+            v_clean = v.split("#", 1)[0].strip().strip('"').strip("'")
+            if v_clean.isdigit():
+                p = int(v_clean)
+                if 1 <= p <= 65535:
+                    return p
+    return None
+
+
+def _warp_configured_addr(sni_cfg: dict[str, Any] | None = None) -> str:
+    if sni_cfg is None:
+        sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    for cand in (
+        str(sni_cfg.get("warp_socks5") or "").strip(),
+        os.getenv("GODNS_SNI_WARP_ADDR", "").strip(),
+    ):
+        if cand and _sni_parse_socks5_addr(cand) is not None:
+            return cand
+    mgr_port = _warp_manager_socks_port()
+    if mgr_port is not None:
+        return f"127.0.0.1:{mgr_port}"
+    return "127.0.0.1:40000"
+
+
+def _warp_configured_port(sni_cfg: dict[str, Any] | None = None) -> int:
+    addr = _warp_configured_addr(sni_cfg)
+    parsed = _sni_parse_socks5_addr(addr)
+    return parsed[1] if parsed else 40000
+
+
+@contextlib.contextmanager
+def _temp_secret_file(secret: str, prefix: str = ".godns-sec."):
+    """Write a single secret into a 0600 file inside a 0700 temp dir; always unlink in finally."""
+    work_dir = Path(tempfile.mkdtemp(prefix=prefix))
+    sec_path = work_dir / "secret"
+    try:
+        os.chmod(work_dir, 0o700)
+        fd = os.open(str(sec_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secret)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(sec_path, 0o600)
+        yield str(sec_path)
+    finally:
+        try:
+            sec_path.unlink()
+        except OSError:
+            pass
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _parse_bridge_json(out: str) -> dict[str, Any]:
+    for line in reversed((out or "").splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                loaded = json.loads(s)
+                if isinstance(loaded, dict):
+                    return loaded
+            except ValueError:
+                continue
+    return {}
+
+
+def _normalize_warp_status(raw: dict[str, Any], *, ok_default: bool = True, fallback_mask: str = "") -> dict[str, Any]:
+    gh_tok, gh_src = github_read_token()
+    reason = str(raw.get("last_reason") or raw.get("reason") or ("ok" if ok_default else "")).strip()
+    raw_port = raw.get("socks_port")
+    try:
+        socks_port = int(raw_port) if (raw_port is not None and not isinstance(raw_port, bool)) else _warp_configured_port()
+    except (TypeError, ValueError):
+        socks_port = _warp_configured_port()
+    rtt_raw = raw.get("rtt_ms")
+    rtt_ms: int | float | None = None
+    if isinstance(rtt_raw, (int, float)) and not isinstance(rtt_raw, bool):
+        rtt_ms = rtt_raw
+    elif isinstance(rtt_raw, str) and rtt_raw.strip().isdigit():
+        rtt_ms = int(rtt_raw.strip())
+    masked = str(raw.get("masked_key") or "").strip() or fallback_mask
+    return {
+        "ok": bool(raw.get("ok", ok_default)),
+        "installed": bool(raw.get("installed", False)),
+        "gowarp_cli": bool(raw.get("gowarp_cli", False)),
+        "gowarp_managed": bool(raw.get("gowarp_managed", False)),
+        "gh_token_available": bool(raw.get("gh_token_available", bool(gh_tok))),
+        "gh_token_source": str(raw.get("gh_token_source") or gh_src),
+        "service_active": bool(raw.get("service_active", False)),
+        "connected": bool(raw.get("connected", False)),
+        "tier": str(raw.get("tier") or "off"),
+        "socks_port": socks_port,
+        "egress_ip": str(raw.get("egress_ip") or ""),
+        "rtt_ms": rtt_ms,
+        "masked_key": masked,
+        "last_reason": reason,
+    }
+
+
+def warp_status_payload(*, probe: bool = False) -> dict[str, Any]:
+    now = time.monotonic()
+    if not probe:
+        with _WARP_STATUS_LOCK:
+            cached = _WARP_STATUS_CACHE.get("data")
+            if isinstance(cached, dict) and (now - float(_WARP_STATUS_CACHE.get("at") or 0.0)) < WARP_STATUS_TTL:
+                return dict(cached)
+    args = ("--probe",) if probe else ()
+    rc, out = bridge("warp-status", *args, timeout=30)
+    parsed = _parse_bridge_json(out)
+    res = _normalize_warp_status(parsed, ok_default=(rc == 0))
+    if not parsed and rc != 0 and not res["last_reason"]:
+        res["last_reason"] = "warp-status-failed"
+    with _WARP_STATUS_LOCK:
+        _WARP_STATUS_CACHE.update({"at": time.monotonic(), "data": dict(res)})
+    return res
+
+
 def _warp_socks5_detected(addr: str = "") -> bool:
-    raw = (addr or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000").strip()
+    raw = (addr or _warp_configured_addr()).strip()
     parsed = _sni_parse_socks5_addr(raw)
     if not parsed:
         return False
@@ -5749,8 +6187,11 @@ def sni_status_payload() -> dict[str, Any]:
 
     raw_exit = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
     exit_mode = raw_exit if raw_exit in ("direct", "warp", "socks5") else "direct"
-    warp_addr = str(sni_cfg.get("warp_socks5") or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000").strip()
+    warp_addr = _warp_configured_addr(sni_cfg)
+    warp_port = _warp_configured_port(sni_cfg)
     socks5_addr = str(sni_cfg.get("socks5_addr") or "").strip() or warp_addr
+    socks5_user = str(sni_cfg.get("socks5_user") or "").strip()
+    socks5_auth_set = bool(str(sni_cfg.get("socks5_pass") or ""))
 
     # Read live runtime stats (fallback to persistent stats), symlink-safe, mtime-cached, zero forks
     stats_doc, has_runtime_stats, stats_sig = _sni_stats_doc_cached()
@@ -5827,6 +6268,9 @@ def sni_status_payload() -> dict[str, Any]:
         "authorized_devices": authorized_devices,
         "exit_mode": exit_mode,
         "socks5_addr": socks5_addr,
+        "socks5_user": socks5_user,
+        "socks5_auth_set": socks5_auth_set,
+        "warp_port": warp_port,
         "warp_detected": _warp_socks5_detected(warp_addr),
         "presets": presets_out,
         "custom_domains": custom_domains,
@@ -5959,7 +6403,7 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
         cur_ex = str(cur_cfg.get("exit_mode") or "direct").strip().lower()
         new_exit = cur_ex if cur_ex in ("direct", "warp", "socks5") else "direct"
 
-    warp_addr = str(cur_cfg.get("warp_socks5") or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000").strip()
+    warp_addr = _warp_configured_addr(cur_cfg)
     if "socks5_addr" in body:
         raw_s5 = body["socks5_addr"]
         if not isinstance(raw_s5, str):
@@ -5975,6 +6419,39 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
         new_s5 = str(cur_cfg.get("socks5_addr") or "").strip()
         if new_exit == "socks5" and _sni_parse_socks5_addr(new_s5) is None:
             return 400, {"ok": False, "error": "socks5_addr is required when exit_mode='socks5'"}
+
+    # 7b. Optional SOCKS5 credentials (preserve socks5_pass when omitted; never expose in responses)
+    if "socks5_user" in body:
+        raw_su = body["socks5_user"]
+        if raw_su is None:
+            new_s5_user = ""
+        elif not isinstance(raw_su, str):
+            return 400, {"ok": False, "error": "socks5_user must be a string"}
+        else:
+            su_val = raw_su.strip()
+            if len(su_val) > 128 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in su_val):
+                return 400, {"ok": False, "error": "invalid socks5_user"}
+            new_s5_user = su_val
+    else:
+        new_s5_user = str(cur_cfg.get("socks5_user") or "").strip()
+
+    if "socks5_clear_pass" in body and not isinstance(body["socks5_clear_pass"], bool):
+        return 400, {"ok": False, "error": "socks5_clear_pass must be a boolean"}
+    clear_s5_pass = bool(body.get("socks5_clear_pass", False))
+    if clear_s5_pass:
+        new_s5_pass = ""
+    elif "socks5_pass" in body and body["socks5_pass"] is not None:
+        raw_sp = body["socks5_pass"]
+        if not isinstance(raw_sp, str):
+            return 400, {"ok": False, "error": "socks5_pass must be a string"}
+        if raw_sp == "":
+            new_s5_pass = ""
+        else:
+            if len(raw_sp) > 256 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_sp):
+                return 400, {"ok": False, "error": "invalid socks5_pass"}
+            new_s5_pass = raw_sp
+    else:
+        new_s5_pass = str(cur_cfg.get("socks5_pass") or "")
 
     # 8. Eligibility gate when enabling
     eligible, ineligible_reason, doh_port, spoof_v4, spoof_v6 = _sni_eligibility()
@@ -6008,6 +6485,8 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
         "exit_mode": new_exit,
         "warp_socks5": warp_addr,
         "socks5_addr": new_s5 if new_exit == "socks5" else (new_s5 or warp_addr),
+        "socks5_user": new_s5_user,
+        "socks5_pass": new_s5_pass,
         "stats_path": str(SNI_STATS_FILE),
         "persist_stats_path": str(SNI_PERSIST_STATS_FILE),
     })
@@ -6518,7 +6997,7 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     exit_mode = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
     if exit_mode not in ("direct", "warp", "socks5"):
         exit_mode = "direct"
-    warp_addr = str(sni_cfg.get("warp_socks5") or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000").strip()
+    warp_addr = _warp_configured_addr(sni_cfg)
     warp_detected = _warp_socks5_detected(warp_addr)
     latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
@@ -7531,15 +8010,17 @@ class WebHandler(BaseHTTPRequestHandler):
     def send_ok(self, data: Any = None) -> None:
         self.send_json({"ok": True, "data": data})
 
-    def read_json_body(self) -> dict[str, Any]:
+    def read_json_body(self, max_bytes: int = 1024 * 1024) -> dict[str, Any]:
         # Кривое тело — обычный ввод из интернета, а не сбой сервера: 400.
         length_raw = self.headers.get("Content-Length", "0") or "0"
         try:
             length = int(length_raw)
         except (TypeError, ValueError):
             raise BadRequest("bad Content-Length")
-        if length > 1024 * 1024:
-            raise BadRequest("request body too large")
+        if length < 0:
+            raise BadRequest("bad Content-Length")
+        if length > max_bytes:
+            raise PayloadTooLarge("request body too large")
         if length <= 0:
             return {}
         try:
@@ -7951,6 +8432,11 @@ class WebHandler(BaseHTTPRequestHandler):
         if path == "/api/sni/status":
             self.send_ok(sni_status_payload())
             return
+        if path == "/api/warp/status":
+            q = urllib.parse.parse_qs(parsed.query)
+            probe_flag = ((q.get("probe") or ["0"])[0] or "").strip().lower() in ("1", "true", "yes")
+            self.send_ok(warp_status_payload(probe=probe_flag))
+            return
         if path == "/api/cert/list":
             code, out = bridge_data("cert_list", timeout=25)
             payload_cl: dict[str, Any] = {
@@ -8009,6 +8495,9 @@ class WebHandler(BaseHTTPRequestHandler):
                     limit=limit,
                 )
             )
+            return
+        if path == "/api/logs/export":
+            self._handle_logs_export(parsed)
             return
         if path == "/api/logs/top":
             q = urllib.parse.parse_qs(parsed.query)
@@ -8103,6 +8592,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 "listen": listen,
                 "drift": drift(),
                 "domain": dom,
+                "units": service_units(),
             })
         elif path == "/api/service/config":
             code, text = bridge("show_config", timeout=30)
@@ -8117,6 +8607,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 lines = "60"
             code, text = bridge("logs", lines, timeout=30)
             self.send_ok({"text": text, "rc": code})
+        elif path == "/api/backups/download":
+            self._handle_backup_download(parsed)
         elif path == "/api/backups":
             code, out = bridge_data("backup_list", timeout=30)
             items = []
@@ -8288,6 +8780,9 @@ class WebHandler(BaseHTTPRequestHandler):
             return
 
         if not self.require_write_guard():
+            return
+        if path == "/api/backups/upload":
+            self._handle_backup_upload()
             return
         try:
             body = self.read_json_body()
@@ -9178,6 +9673,101 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/sni/test":
             st_t, res_t = _sni_test_payload(body)
             self.send_json(res_t, status=st_t)
+        elif path == "/api/warp/setup":
+            raw_pk = body.get("plus_key")
+            plus_key = ""
+            if raw_pk is not None:
+                if not isinstance(raw_pk, str):
+                    self.send_json({"ok": False, "error": "plus_key must be a string", "last_reason": "bad-format"}, status=400)
+                    return
+                plus_key = raw_pk.strip()
+                if plus_key and not warp_is_valid_plus_key(plus_key):
+                    self.send_json({"ok": False, "error": "invalid WARP+ license key format", "last_reason": "bad-format"}, status=400)
+                    return
+            raw_gh = body.get("gh_token")
+            gh_tok = ""
+            if raw_gh is not None:
+                if not isinstance(raw_gh, str):
+                    self.send_error_json(400, wt_fb("web_gh_bad_token"))
+                    return
+                gh_tok = raw_gh.strip()
+                if gh_tok and (len(gh_tok) < 10 or len(gh_tok) > 256 or any(c.isspace() or ord(c) < 0x20 for c in gh_tok)):
+                    self.send_error_json(400, wt_fb("web_gh_bad_token"))
+                    return
+            raw_act = body.get("activate_sni", False)
+            if not isinstance(raw_act, bool):
+                self.send_error_json(400, "activate_sni must be a boolean")
+                return
+            act_flag = "yes" if raw_act else "no"
+
+            def _warp_setup_worker(pk_val: str = plus_key, gh_val: str = gh_tok, act_val: str = act_flag) -> tuple[str, str]:
+                if gh_val:
+                    with _temp_secret_file(gh_val, prefix=".godns-gh.") as gh_path:
+                        rc_gh, _out_gh = bridge("gh_token_save", timeout=30, env={"GODNS_GH_TOKEN_FILE": gh_path})
+                        if rc_gh != 0:
+                            try:
+                                github_save_token(gh_val)
+                            except OSError:
+                                pass
+                if pk_val:
+                    with _temp_secret_file(pk_val, prefix=".godns-wk.") as key_path:
+                        rc_w, out_w = bridge("warp-setup", act_val, timeout=240, env={"GODNS_WARP_KEY_FILE": key_path})
+                else:
+                    rc_w, out_w = bridge("warp-setup", act_val, timeout=240)
+                invalidate_all_runtime_caches()
+                safe_out = out_w or ""
+                if pk_val:
+                    safe_out = safe_out.replace(pk_val, warp_mask_key(pk_val))
+                if gh_val:
+                    safe_out = safe_out.replace(gh_val, github_mask_token(gh_val))
+                return ("done" if rc_w == 0 else "failed"), safe_out
+
+            jid = job_try_start("warp_setup", _warp_setup_worker)
+            if jid is None:
+                self.send_error_json(409, "WARP setup is already running")
+                return
+            self.send_ok({"job": jid})
+        elif path == "/api/warp/key":
+            raw_pk = body.get("plus_key")
+            if not isinstance(raw_pk, str) or not warp_is_valid_plus_key(raw_pk):
+                self.send_json(
+                    {
+                        "ok": False,
+                        "error": "invalid WARP+ license key format",
+                        "last_reason": "bad-format",
+                        "data": {"tier": "off", "last_reason": "bad-format", "masked_key": "", "egress_ip": ""},
+                    },
+                    status=400,
+                )
+                return
+            plus_key = raw_pk.strip()
+            masked_k = warp_mask_key(plus_key)
+            with _temp_secret_file(plus_key, prefix=".godns-wk.") as key_path:
+                rc_k, out_k = bridge("warp-apply-key", timeout=90, env={"GODNS_WARP_KEY_FILE": key_path})
+            invalidate_warp_status_cache()
+            parsed_k = _parse_bridge_json(out_k)
+            res_k = _normalize_warp_status(parsed_k, ok_default=(rc_k == 0), fallback_mask=masked_k)
+            if rc_k == 0 and res_k["ok"]:
+                self.send_ok(res_k)
+            else:
+                rsn = res_k["last_reason"] or "warp-key-failed"
+                st_code = 400 if rsn == "bad-format" else (422 if rsn in ("device-limit-1056", "key-free", "rejected", "unverifiable") else 502)
+                self.send_json({"ok": False, "error": rsn, "last_reason": rsn, "data": res_k}, status=st_code)
+        elif path == "/api/warp/toggle":
+            raw_act = str(body.get("action") or "").strip().lower()
+            if raw_act not in ("connect", "disconnect"):
+                self.send_error_json(400, "action must be 'connect' or 'disconnect'")
+                return
+            rc_t, out_t = bridge("warp-connect" if raw_act == "connect" else "warp-disconnect", timeout=60)
+            invalidate_warp_status_cache()
+            invalidate_service_cache()
+            parsed_t = _parse_bridge_json(out_t)
+            res_t = _normalize_warp_status(parsed_t, ok_default=(rc_t == 0))
+            if rc_t == 0 and res_t["ok"]:
+                self.send_ok(res_t)
+            else:
+                rsn = res_t["last_reason"] or "warp-toggle-failed"
+                self.send_json({"ok": False, "error": rsn, "last_reason": rsn, "data": res_t}, status=502)
         elif path == "/api/github":
             clear_flag = bool(body.get("clear", False))
             raw_tok = body.get("token")
@@ -9466,6 +10056,352 @@ class WebHandler(BaseHTTPRequestHandler):
             if slot is not None:
                 qdb.bus.unsubscribe(slot)
             _SSE_SEM.release()
+
+    def _handle_backup_download(self, parsed: urllib.parse.ParseResult) -> None:
+        q = urllib.parse.parse_qs(parsed.query)
+        name = (q.get("name") or [""])[0].strip()
+        if not _valid_backup_archive_name(name):
+            self.send_error_json(400, wt("web_backup_name_bad"))
+            return
+        if BACKUP_DIR.is_symlink():
+            self.send_error_json(400, wt("web_backup_name_bad"))
+            return
+        cand = BACKUP_DIR / name
+        if cand.is_symlink():
+            self.send_error_json(400, wt("web_backup_name_bad"))
+            return
+        try:
+            bdir_resolved = BACKUP_DIR.resolve(strict=False)
+            resolved = cand.resolve(strict=True)
+        except FileNotFoundError:
+            self.send_error_json(404, "backup file not found")
+            return
+        except OSError:
+            self.send_error_json(404, "backup file not found")
+            return
+        if resolved.parent != bdir_resolved or not resolved.is_file():
+            self.send_error_json(404, "backup file not found")
+            return
+
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(cand), open_flags)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                self.send_error_json(400, wt("web_backup_name_bad"))
+                return
+            self.send_error_json(404, "backup file not found")
+            return
+
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                os.close(fd)
+                self.send_error_json(404, "backup file not found")
+                return
+            ctype = "application/octet-stream" if name.endswith(".enc") else "application/gzip"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if getattr(self, "_head_only", False):
+                os.close(fd)
+                return
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                while True:
+                    chunk = fh.read(BACKUP_DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _handle_backup_upload(self) -> None:
+        try:
+            body = self.read_json_body(max_bytes=BACKUP_UPLOAD_MAX_JSON)
+        except PayloadTooLarge:
+            self.send_error_json(413, "backup exceeds 20 MB limit")
+            return
+        except BadRequest as exc:
+            self.send_error_json(400, str(exc))
+            return
+
+        filename = str(body.get("filename") or "").strip()
+        if not _valid_backup_archive_name(filename):
+            self.send_error_json(400, wt("web_backup_name_bad"))
+            return
+
+        raw_b64 = body.get("content_b64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            self.send_error_json(400, "content_b64 is required")
+            return
+        b64_compact = re.sub(r"\s+", "", raw_b64)
+        if len(b64_compact) > (BACKUP_UPLOAD_MAX_BYTES * 4 // 3) + 16:
+            self.send_error_json(413, "backup exceeds 20 MB limit")
+            return
+        try:
+            raw = base64.b64decode(b64_compact, validate=True)
+        except Exception:
+            self.send_error_json(400, "invalid base64 archive")
+            return
+        if not raw:
+            self.send_error_json(400, "empty backup archive")
+            return
+        if len(raw) > BACKUP_UPLOAD_MAX_BYTES:
+            self.send_error_json(413, "backup exceeds 20 MB limit")
+            return
+
+        raw_pw = body.get("password")
+        if raw_pw is None:
+            password = ""
+        elif isinstance(raw_pw, str) and "\x00" not in raw_pw and len(raw_pw) <= 512:
+            password = raw_pw
+        else:
+            self.send_error_json(400, "invalid backup password")
+            return
+
+        try:
+            if filename.endswith(".enc"):
+                plain_tar = _decrypt_backup_enc(raw, password)
+            else:
+                plain_tar = raw
+            _validate_backup_tarball(plain_tar)
+        except PayloadTooLarge as exc:
+            self.send_error_json(413, str(exc))
+            return
+        except BadRequest as exc:
+            self.send_error_json(400, str(exc))
+            return
+
+        if BACKUP_DIR.is_symlink():
+            self.send_error_json(400, wt("web_backup_name_bad"))
+            return
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(BACKUP_DIR, 0o700)
+        except OSError:
+            pass
+
+        tmp_name = f"upload-{int(time.time())}-{secrets.token_hex(6)}.tar.gz"
+        stage_path = BACKUP_DIR / f".{tmp_name}.part"
+        target_arc = BACKUP_DIR / tmp_name
+        try:
+            fd = os.open(str(stage_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(plain_tar)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(stage_path, 0o600)
+            os.replace(stage_path, target_arc)
+
+            rc, out = bridge("backup_restore", tmp_name, timeout=300)
+        except OSError as exc:
+            self.send_error_json(500, f"failed staging backup archive: {exc}")
+            return
+        finally:
+            for p in (stage_path, target_arc):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+        invalidate_all_runtime_caches(include_expiry=True)
+        if rc == 0:
+            refresh_public_tls()
+            schedule_public_listener_sync()
+            self.send_ok({"restored": filename, "output": out})
+            return
+        self._action_result(rc, out)
+
+    def _handle_logs_export(self, parsed: urllib.parse.ParseResult) -> None:
+        q = urllib.parse.parse_qs(parsed.query)
+        fmt = ((q.get("format") or ["csv"])[0] or "csv").strip().lower()
+        if fmt not in ("csv", "json"):
+            self.send_error_json(400, "format must be csv or json")
+            return
+
+        raw_lim = (q.get("limit") or ["10000"])[0].strip()
+        try:
+            parsed_lim = int(raw_lim) if raw_lim else 10000
+        except ValueError:
+            self.send_error_json(400, "invalid limit")
+            return
+        limit = max(1, min(50000, parsed_lim))
+
+        raw_since = (q.get("since_ms") or [""])[0].strip()
+        raw_until = (q.get("until_ms") or [""])[0].strip()
+        try:
+            since_ms = int(raw_since) if raw_since else 0
+            until_ms = int(raw_until) if raw_until else 0
+        except ValueError:
+            self.send_error_json(400, "invalid since_ms or until_ms")
+            return
+        if since_ms < 0 or until_ms < 0 or (since_ms > 0 and until_ms > 0 and since_ms > until_ms):
+            self.send_error_json(400, "invalid time range")
+            return
+
+        raw_user = (q.get("user") or [""])[0]
+        raw_client = (q.get("client") or [""])[0]
+        user_f = raw_user or raw_client
+        ip_f = (q.get("ip") or [""])[0]
+        q_f = (q.get("q") or [""])[0]
+        outcome_f = (q.get("outcome") or [""])[0]
+        qtype_f = (q.get("qtype") or [""])[0]
+        raw_win = (q.get("window") or [""])[0].strip().lower()
+        eff_win = raw_win if raw_win else ("all" if (since_ms > 0 or until_ms > 0) else "live")
+
+        utc_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        ext = "csv" if fmt == "csv" else "json"
+        ctype = "text/csv; charset=utf-8" if fmt == "csv" else "application/json; charset=utf-8"
+
+        self.close_connection = True
+        self._conn_close_sent = True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="godns-queries-{utc_stamp}.{ext}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if getattr(self, "_head_only", False):
+            return
+
+        qdb = query_db()
+        emitted = 0
+
+        def _iter_rows():
+            if hasattr(qdb, "iter_export_rows"):
+                yield from qdb.iter_export_rows(
+                    client=raw_client,
+                    user=raw_user,
+                    ip=ip_f,
+                    q=q_f,
+                    outcome=outcome_f,
+                    qtype=qtype_f,
+                    window=raw_win,
+                    since_ms=since_ms,
+                    until_ms=until_ms,
+                    limit=limit,
+                    batch_size=1000,
+                )
+                return
+            before_id = 0
+            yielded = 0
+            for _ in range(250):
+                rem = limit - yielded
+                if rem <= 0:
+                    break
+                fetch_lim = 500 if (since_ms > 0 or until_ms > 0) else min(500, rem)
+                res = qdb.query_logs(
+                    user=user_f,
+                    ip=ip_f,
+                    q=q_f,
+                    outcome=outcome_f,
+                    qtype=qtype_f,
+                    window=eff_win,
+                    before_id=before_id,
+                    limit=fetch_lim,
+                )
+                items = res.get("items") or []
+                if not items:
+                    break
+                for ev in items:
+                    if yielded >= limit:
+                        return
+                    ts_val = int(ev.get("ts_ms") or 0)
+                    if until_ms > 0 and ts_val > until_ms:
+                        continue
+                    if since_ms > 0 and ts_val < since_ms:
+                        continue
+                    yielded += 1
+                    yield ev
+                if yielded >= limit or not res.get("has_more"):
+                    break
+                next_bid = int(res.get("next_before_id") or 0)
+                if next_bid <= 0 or (before_id > 0 and next_bid >= before_id):
+                    break
+                before_id = next_bid
+
+        try:
+            if fmt == "csv":
+                hdr_buf = io.StringIO()
+                csv.writer(hdr_buf, lineterminator="\r\n").writerow(_LOG_EXPORT_CSV_HEADER)
+                self.wfile.write(hdr_buf.getvalue().encode("utf-8"))
+                buf = io.StringIO()
+                writer = csv.writer(buf, lineterminator="\r\n")
+                chunk_n = 0
+                for ev in _iter_rows():
+                    ts_val = int(ev.get("ts_ms") or 0)
+                    writer.writerow((
+                        int(ev.get("id") or 0),
+                        ts_val,
+                        _csv_safe_cell(_ts_ms_iso(ts_val)),
+                        _csv_safe_cell(ev.get("user_id") or ""),
+                        _csv_safe_cell(ev.get("user_name") or ""),
+                        _csv_safe_cell(ev.get("ip") or ""),
+                        _csv_safe_cell(ev.get("proto") or ""),
+                        _csv_safe_cell(ev.get("domain") or ""),
+                        _csv_safe_cell(ev.get("qtype") or ""),
+                        _csv_safe_cell(ev.get("rcode") or ""),
+                        _csv_safe_cell(ev.get("outcome") or ""),
+                        _csv_safe_cell(ev.get("source") or ""),
+                        int(ev.get("ttl") or 0),
+                        float(ev.get("lat_ms") or 0.0),
+                    ))
+                    emitted += 1
+                    chunk_n += 1
+                    if chunk_n >= 256:
+                        self.wfile.write(buf.getvalue().encode("utf-8"))
+                        self.wfile.flush()
+                        buf = io.StringIO()
+                        writer = csv.writer(buf, lineterminator="\r\n")
+                        chunk_n = 0
+                if chunk_n > 0:
+                    self.wfile.write(buf.getvalue().encode("utf-8"))
+            else:
+                self.wfile.write(b"[")
+                parts: list[str] = []
+                for ev in _iter_rows():
+                    ts_val = int(ev.get("ts_ms") or 0)
+                    row_obj = {
+                        "id": int(ev.get("id") or 0),
+                        "ts_ms": ts_val,
+                        "ts_iso": _ts_ms_iso(ts_val),
+                        "user_id": str(ev.get("user_id") or ""),
+                        "user_name": str(ev.get("user_name") or ""),
+                        "user_slug": str(ev.get("user_slug") or ""),
+                        "ip": str(ev.get("ip") or ""),
+                        "proto": str(ev.get("proto") or ""),
+                        "domain": str(ev.get("domain") or ""),
+                        "qtype": str(ev.get("qtype") or ""),
+                        "rcode": str(ev.get("rcode") or ""),
+                        "outcome": str(ev.get("outcome") or ""),
+                        "source": str(ev.get("source") or ""),
+                        "ttl": int(ev.get("ttl") or 0),
+                        "lat_ms": float(ev.get("lat_ms") or 0.0),
+                    }
+                    prefix = "\n" if emitted == 0 else ",\n"
+                    parts.append(prefix + json.dumps(row_obj, ensure_ascii=False))
+                    emitted += 1
+                    if len(parts) >= 256:
+                        self.wfile.write("".join(parts).encode("utf-8"))
+                        self.wfile.flush()
+                        parts = []
+                if parts:
+                    self.wfile.write("".join(parts).encode("utf-8"))
+                self.wfile.write(b"\n]\n" if emitted > 0 else b"]\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
 
     def _action_result(self, code: int, text: str) -> None:
         if code == 0:

@@ -1,0 +1,43 @@
+# Cloudflare WARP egress integration (goWARP PRO coexistence + 1-click setup) & local VPN DNS synergy
+# Format: key<TAB>russian<TAB>english
+
+# Wizard WARP step (inside wizard_sni)
+warp_wiz_detected	Обнаружен goWARP PRO / warp-cli — можно сразу направить выход SNI Proxy через Cloudflare WARP.	Detected goWARP PRO / warp-cli — SNI Proxy egress can be routed through Cloudflare WARP immediately.
+warp_wiz_offer	Дополнительно: можно направить выход SNI Proxy через Cloudflare WARP (скрывает IP сервера от AI-сервисов).	Optional: route SNI Proxy egress through Cloudflare WARP (hides your VPS IP from AI services).
+warp_wiz_ask	Настроить и подключить Cloudflare WARP как выход для SNI Proxy?	Set up and connect Cloudflare WARP as egress for SNI Proxy?
+warp_deploy_warn	Cloudflare WARP не подключился — SNI Proxy остался в режиме прямого выхода (direct).	Cloudflare WARP did not connect — SNI Proxy stays in direct egress mode.
+
+# DNS submenu item 25 & CLI WARP screen
+warp_m_setup	SNI Proxy → Cloudflare WARP (1 клик)	SNI Proxy → Cloudflare WARP (1-click)
+warp_badge_gowarp	goWARP	goWARP
+warp_badge_installed	установлен	installed
+warp_badge_off	не настроен	not set up
+warp_c_title	Cloudflare WARP — выход для SNI Proxy	Cloudflare WARP — egress for SNI Proxy
+warp_c_st_installed	Статус WARP	WARP status
+warp_c_st_gowarp	Управление goWARP	goWARP managed
+warp_c_st_tier	Тариф (trace)	Tier (trace)
+warp_c_st_socks	SOCKS5-шлюз	SOCKS5 gateway
+warp_c_st_egress	Выходной IP	Egress IP
+warp_c_st_key	Ключ WARP+	WARP+ key
+warp_c_act_setup	Установить / подключить WARP и включить выход для SNI Proxy	Install / connect WARP and enable as SNI Proxy egress
+warp_c_act_key	Применить / сменить ключ WARP+	Apply / rotate WARP+ license key
+warp_c_act_toggle	Подключить / отключить шлюз WARP	Connect / disconnect WARP gateway
+warp_c_key_opt_ask	Ключ WARP+ (XXXX-XXXX-XXXX-XXXX, Enter — бесплатный Free):	WARP+ key (XXXX-XXXX-XXXX-XXXX, Enter for Free tier):
+warp_c_key_ask	Введите ключ WARP+ (XXXX-XXXX-XXXX-XXXX, Enter — отмена):	Enter WARP+ key (XXXX-XXXX-XXXX-XXXX, Enter to cancel):
+warp_c_setup_ok	Cloudflare WARP активен (тариф: %s, шлюз 127.0.0.1:%s, IP: %s).	Cloudflare WARP active (tier: %s, gateway 127.0.0.1:%s, IP: %s).
+warp_c_setup_fail	Не удалось настроить Cloudflare WARP (причина: %s).	Failed to set up Cloudflare WARP (reason: %s).
+warp_c_key_ok	Ключ WARP+ подтверждён через Cloudflare trace (тариф: plus).	WARP+ key verified via Cloudflare trace (tier: plus).
+warp_c_key_fail	Не удалось активировать WARP+ (причина: %s).	Failed to activate WARP+ (reason: %s).
+warp_c_conn_ok	Шлюз Cloudflare WARP подключён.	Cloudflare WARP gateway connected.
+warp_c_conn_fail	Не удалось подключить шлюз Cloudflare WARP.	Failed to connect Cloudflare WARP gateway.
+warp_c_disc_ok	Шлюз Cloudflare WARP отключён (регистрация сохранена).	Cloudflare WARP gateway disconnected (registration kept).
+
+# Connect submenu item 14 — Local VPN DNS synergy
+cn_m_local_vpn	Локальный DNS для VPN (3X-UI / Amnezia / Kaskad)	Local DNS for VPNs (3X-UI / Amnezia / Kaskad)
+cn_vpn_title	Локальный DNS для VPN на этом сервере	Local DNS for VPNs on this server
+cn_vpn_desc	goDNS слушает только loopback (%s) — порт :53 снаружи закрыт. Укажите этот адрес локальным VPN-соседям для единой фильтрации и SNI Proxy.	goDNS listens on loopback only (%s) — port :53 is closed externally. Point local VPN neighbours here for unified filtering and SNI Proxy.
+cn_vpn_disabled	Локальный Do53-слушатель (plain_listen) сейчас выключен — включите его в config.json (например, 127.0.0.1:53).	Local Do53 listener (plain_listen) is disabled — set it in config.json (e.g. 127.0.0.1:53) to use local VPN DNS.
+cn_vpn_xui_hdr	goVLESS / 3X-UI (Xray JSON → dns.servers):	goVLESS / 3X-UI (Xray JSON → dns.servers):
+cn_vpn_amz_hdr	goAmnezia Pro (клиенты / интерфейс сервера):	goAmnezia Pro (server DNS / client config):
+cn_vpn_k3_hdr	goKaskad K-3 (локальный резолвер узла):	goKaskad K-3 (node local resolver):
+cn_vpn_undo_note	Откат: уберите 127.0.0.1 из настроек DNS в 3X-UI / Amnezia / Kaskad и перезапустите службу.	Undo: remove 127.0.0.1 from the DNS settings in 3X-UI / Amnezia / Kaskad and restart the service.

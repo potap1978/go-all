@@ -977,6 +977,30 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         fi
     done
 
+    # SNI Proxy state: restore sni-config.json if present; when restoring a
+    # pre-SNI archive (with manifest.json) that did NOT contain sni-config.json
+    # and restored sni_proxy_enabled != "yes", purge any post-backup stale
+    # sni-config.json and sni-domains.list on disk.
+    local _bk_sni_conf="" _bk_sni_doms="" _bk_sni_cfg_en=""
+    _bk_sni_conf="${GODNS_SNI_CONF:-${GODNS_SNI_CONFIG:-${GODNS_ETC}/sni-config.json}}"
+    _bk_sni_doms="${GODNS_SNI_DOMAINS:-${GODNS_ETC}/sni-domains.list}"
+    if [ -f "${base}/state/sni-config.json" ]; then
+        mkdir -p "$(dirname "$_bk_sni_conf")" 2>/dev/null || true
+        if cp -f "${base}/state/sni-config.json" "$_bk_sni_conf" 2>/dev/null; then
+            chmod 0640 "$_bk_sni_conf" 2>/dev/null || true
+        fi
+    elif [ -f "${base}/state/etc-godns/sni-config.json" ]; then
+        mkdir -p "$(dirname "$_bk_sni_conf")" 2>/dev/null || true
+        if cp -f "${base}/state/etc-godns/sni-config.json" "$_bk_sni_conf" 2>/dev/null; then
+            chmod 0640 "$_bk_sni_conf" 2>/dev/null || true
+        fi
+    elif [ "$has_manifest" = "yes" ]; then
+        _bk_sni_cfg_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || _bk_sni_cfg_en="no"
+        if [ "$_bk_sni_cfg_en" != "yes" ]; then
+            rm -f "$_bk_sni_conf" "$_bk_sni_doms" 2>/dev/null || true
+        fi
+    fi
+
     # Restore query and per-user statistics snapshots when present in the archive.
     local _st_dir="${GODNS_STATS_DIR:-/var/lib/godns}"
     local _st_main="${GODNS_STATS_FILE:-${_st_dir}/stats.tsv}"
@@ -1100,22 +1124,89 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         log_success "$(t bk_restore_done_noapply)"
         return 0
     fi
-    # If restored config has SNI proxy disabled while godns-sni is currently
-    # holding external :443, stop/disable godns-sni BEFORE engine_apply so
-    # dnsdist can reclaim :443 without a bind collision.
-    local _bk_sni_en=""
+    # Safe SNI restore ordering:
+    # - When restored config disables SNI while godns-sni holds :443, stop
+    #   godns-sni BEFORE engine_apply so dnsdist reclaims :443 cleanly.
+    # - When restored config enables SNI and godns-sni is NOT active yet,
+    #   deploy direct :443 dnsdist first (sni_proxy_enabled="no" -> engine_apply),
+    #   then re-enable SNI and activate via sni_sync_after_reconfigure / sni_apply;
+    #   if SNI activation fails, roll back explicitly so direct :443 dnsdist stands.
+    local _bk_sni_en="" _bk_sni_active="no" _bk_apply_ok="no"
     _bk_sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || _bk_sni_en="no"
     if [ -n "$_bk_lib" ] && [ -r "${_bk_lib}/sni.sh" ] \
        && ! declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
         # shellcheck source=/dev/null
         . "${_bk_lib}/sni.sh" || true
     fi
-    if [ "$_bk_sni_en" != "yes" ] && command -v systemctl >/dev/null 2>&1 \
+    if command -v systemctl >/dev/null 2>&1 \
        && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
-        systemctl disable --now "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 \
-            || systemctl stop "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 || true
+        _bk_sni_active="yes"
     fi
-    if engine_apply; then
+
+    if [ "$_bk_sni_en" = "yes" ]; then
+        if [ "$_bk_sni_active" != "yes" ]; then
+            config_set sni_proxy_enabled "no" 2>/dev/null || true
+            if engine_apply; then
+                _bk_apply_ok="yes"
+                config_set sni_proxy_enabled "yes" 2>/dev/null || true
+                if [ "${GODNS_DIR:-/opt/godns}" = "/opt/godns" ] \
+                   || [ "${GODNS_RESTORE_APPLY_UNITS:-0}" = "1" ]; then
+                    if declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+                        if ! sni_sync_after_reconfigure; then
+                            if declare -F sni_disable >/dev/null 2>&1; then
+                                sni_disable >/dev/null 2>&1 || true
+                            else
+                                config_set sni_proxy_enabled "no" 2>/dev/null || true
+                                engine_apply >/dev/null 2>&1 || true
+                            fi
+                        fi
+                    elif declare -F sni_apply >/dev/null 2>&1; then
+                        if ! sni_apply; then
+                            if declare -F sni_disable >/dev/null 2>&1; then
+                                sni_disable >/dev/null 2>&1 || true
+                            else
+                                config_set sni_proxy_enabled "no" 2>/dev/null || true
+                                engine_apply >/dev/null 2>&1 || true
+                            fi
+                        fi
+                    fi
+                fi
+            fi
+        else
+            if declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+                if sni_sync_after_reconfigure; then
+                    _bk_apply_ok="yes"
+                else
+                    if declare -F sni_disable >/dev/null 2>&1; then
+                        if sni_disable >/dev/null 2>&1; then
+                            _bk_apply_ok="yes"
+                        fi
+                    else
+                        config_set sni_proxy_enabled "no" 2>/dev/null || true
+                        if command -v systemctl >/dev/null 2>&1; then
+                            systemctl disable --now "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 \
+                                || systemctl stop "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 || true
+                        fi
+                        if engine_apply; then
+                            _bk_apply_ok="yes"
+                        fi
+                    fi
+                fi
+            elif engine_apply; then
+                _bk_apply_ok="yes"
+            fi
+        fi
+    else
+        if [ "$_bk_sni_active" = "yes" ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl disable --now "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 \
+                || systemctl stop "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 || true
+        fi
+        if engine_apply; then
+            _bk_apply_ok="yes"
+        fi
+    fi
+
+    if [ "$_bk_apply_ok" = "yes" ]; then
         declare -F godns_mark_applied >/dev/null 2>&1 && godns_mark_applied
         # Хук/страж перевыпуска сертификата из архива НЕ восстанавливается
         # (исполняемое из архива на место не кладём) — переоформляем заново
@@ -1127,12 +1218,9 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         fi
 
         # Re-apply firewall ports, auxiliary systemd timers (filters, backup,
-        # logbudget/logrotate, stats), SNI proxy, and WebUI listener sync from restored config.
+        # logbudget/logrotate, stats), and WebUI listener sync from restored config.
         if [ "${GODNS_DIR:-/opt/godns}" = "/opt/godns" ] \
            || [ "${GODNS_RESTORE_APPLY_UNITS:-0}" = "1" ]; then
-            if [ "$_bk_sni_en" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
-                sni_sync_after_reconfigure || true
-            fi
             if declare -F godns_fw_apply_ports >/dev/null 2>&1; then
                 godns_fw_apply_ports || true
             fi

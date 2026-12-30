@@ -501,8 +501,84 @@ godns_update_reapply() {
     return 0
 }
 
+# Combined digest of /opt/godns/sni app code + godns-sni.service unit file so
+# upgrades detect when godns-sni MUST be restarted (not merely SIGHUP-reloaded).
+_upd_sni_digest() {
+    local app_dir="${1:-${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}}"
+    local unit_f="${2:-${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${GODNS_SNI_UNIT:-godns-sni}.service}"
+    local app_fp="" unit_fp=""
+    app_fp=$(godns_app_fingerprint "$app_dir" 2>/dev/null) || app_fp=""
+    if [ -r "$unit_f" ]; then
+        if command -v sha256sum >/dev/null 2>&1; then
+            unit_fp=$(sha256sum "$unit_f" 2>/dev/null | awk '{print $1}') || unit_fp=""
+        elif command -v shasum >/dev/null 2>&1; then
+            unit_fp=$(shasum -a 256 "$unit_f" 2>/dev/null | awk '{print $1}') || unit_fp=""
+        else
+            unit_fp=$(cksum < "$unit_f" 2>/dev/null | awk '{print $1":"$2}') || unit_fp=""
+        fi
+    fi
+    printf '%s|%s' "$app_fp" "$unit_fp"
+    return 0
+}
+
+# Sync sni_proxy.py / sni_catalog.py + godns-sni.service unit and restart
+# godns-sni BEFORE Step 6 liveness verification whenever code/unit changed or
+# unit is inactive. Returns 7 on sni_down so godns_self_update rolls back cleanly.
+_upd_sync_and_restart_sni() {
+    local force_restart="${1:-no}"
+    local sni_dir="${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}"
+    local sni_unit="${GODNS_SNI_UNIT:-godns-sni}"
+    local sni_unit_f="${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${sni_unit}.service"
+    local sni_en="no" sni_before="" sni_after="" sni_lib="" need_restart="no"
+    local att=0 sni_up="no"
+
+    sni_en=$(config_get sni_proxy_enabled no 2>/dev/null) || sni_en="no"
+    [ -d "$sni_dir" ] || [ "$sni_en" = "yes" ] || return 0
+
+    sni_before=$(_upd_sni_digest "$sni_dir" "$sni_unit_f")
+    sni_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+    if ! declare -F sni_sync_app >/dev/null 2>&1 && [ -r "$sni_lib" ]; then
+        # shellcheck source=/dev/null
+        . "$sni_lib" || true
+    fi
+    if declare -F sni_sync_app >/dev/null 2>&1; then
+        sni_sync_app || true
+    fi
+    if [ "$sni_en" = "yes" ] && declare -F sni_write_unit >/dev/null 2>&1; then
+        sni_write_unit >/dev/null 2>&1 || true
+    fi
+    sni_after=$(_upd_sni_digest "$sni_dir" "$sni_unit_f")
+    if [ "$force_restart" = "yes" ] || [ "$sni_before" != "$sni_after" ]; then
+        need_restart="yes"
+    fi
+
+    [ "$sni_en" = "yes" ] || return 0
+
+    if [ "$need_restart" = "yes" ] \
+       || { command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet "$sni_unit" 2>/dev/null; }; then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            if systemctl restart "$sni_unit" >/dev/null 2>&1; then
+                for att in 1 2 3; do
+                    if declare -F sni_status >/dev/null 2>&1; then
+                        [ "$(sni_status 2>/dev/null)" = "running" ] && { sni_up="yes"; break; }
+                    elif systemctl is-active --quiet "$sni_unit" 2>/dev/null; then
+                        sni_up="yes"; break
+                    fi
+                    [ "$att" -lt 3 ] && sleep 1
+                done
+            fi
+            if [ "$sni_up" != "yes" ]; then
+                return 7
+            fi
+        fi
+    fi
+    return 0
+}
+
 godns_update_finish() {
-    local state old new="${GODNS_VERSION:-?}"
+    local state old new="${GODNS_VERSION:-?}" _sni_rc=0
+    local _sni_pre_dir="" _sni_pre_uf="" _sni_pre_dig="" _sni_post_dig="" _sni_changed="no"
     state=$(godns_update_state) || state="fresh"
 
     # Молчаливый no-op — это ТРЕБОВАНИЕ, а не оптимизация. В goTelegram
@@ -533,6 +609,15 @@ godns_update_finish() {
                 if declare -F engine_sync_aux >/dev/null 2>&1; then
                     engine_sync_aux || true
                 fi
+            fi
+            _sni_rc=0
+            _upd_sync_and_restart_sni "no" || _sni_rc=$?
+            if [ "$_sni_rc" -eq 7 ]; then
+                log_error "$(t upd_service_down)"
+                if [ "${GODNS_SELF_UPDATE:-0}" = "1" ]; then
+                    return 7
+                fi
+                return 1
             fi
             return 0
             ;;
@@ -588,7 +673,10 @@ godns_update_finish() {
     fi
     godns_restore_preserved
 
-    if [ -d "${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}" ] \
+    _sni_pre_dir="${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}"
+    _sni_pre_uf="${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${GODNS_SNI_UNIT:-godns-sni}.service"
+    _sni_pre_dig=$(_upd_sni_digest "$_sni_pre_dir" "$_sni_pre_uf")
+    if [ -d "$_sni_pre_dir" ] \
        || [ "$(config_get sni_proxy_enabled no 2>/dev/null || printf 'no')" = "yes" ]; then
         local _upd_sni_app_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
         if ! declare -F sni_sync_app >/dev/null 2>&1 && [ -r "$_upd_sni_app_lib" ]; then
@@ -598,9 +686,32 @@ godns_update_finish() {
         if declare -F sni_sync_app >/dev/null 2>&1; then
             sni_sync_app || true
         fi
+        if [ "$(config_get sni_proxy_enabled no 2>/dev/null || printf 'no')" = "yes" ] \
+           && declare -F sni_write_unit >/dev/null 2>&1; then
+            sni_write_unit >/dev/null 2>&1 || true
+        fi
+    fi
+    _sni_post_dig=$(_upd_sni_digest "$_sni_pre_dir" "$_sni_pre_uf")
+    if [ "$_sni_pre_dig" != "$_sni_post_dig" ]; then
+        _sni_changed="yes"
     fi
 
-    godns_update_reapply
+    if [ "$_sni_changed" = "yes" ]; then
+        GODNS_SNI_FORCE_RESTART=1 godns_update_reapply
+    else
+        godns_update_reapply
+    fi
+
+    _sni_rc=0
+    _upd_sync_and_restart_sni "$_sni_changed" || _sni_rc=$?
+    if [ "$_sni_rc" -eq 7 ]; then
+        log_error "$(t upd_service_down)"
+        if [ "${GODNS_SELF_UPDATE:-0}" = "1" ]; then
+            return 7
+        fi
+        godns_rollback_offer "$arc"
+        return 1
+    fi
 
     # Обновилось ≠ работает. Молчать об упавшей службе нельзя: оператор
     # уйдёт в уверенности, что всё поднялось, а клиенты уже отвалились.
@@ -725,6 +836,32 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.3.6"; then
+        echo -e "  ${DIM}1.3.6${NC}"
+        echo -e "    • $(t upd_ch_136_update)"
+        echo -e "    • $(t upd_ch_136_coex)"
+        echo -e "    • $(t upd_ch_136_ubuntu)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.5"; then
+        echo -e "  ${DIM}1.3.5${NC}"
+        echo -e "    • $(t upd_ch_135_cockpit)"
+        echo -e "    • $(t upd_ch_135_sni_cli)"
+        echo -e "    • $(t upd_ch_135_analytics)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.4"; then
+        echo -e "  ${DIM}1.3.4${NC}"
+        echo -e "    • $(t upd_ch_134_sni)"
+        echo -e "    • $(t upd_ch_134_stats)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.3"; then
+        echo -e "  ${DIM}1.3.3${NC}"
+        echo -e "    • $(t upd_ch_133_analytics)"
+        echo -e "    • $(t upd_ch_133_live)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.3.2"; then
         echo -e "  ${DIM}1.3.2${NC}"
         echo -e "    • $(t upd_ch_132_ui)"
@@ -1420,6 +1557,68 @@ _upd_mark() {
     return 0
 }
 
+_upd_status_msg() {
+    local key="${1:-}" lang="${2:-ru}" arg="${3:-}"
+    if [ "$lang" = "ru" ]; then
+        case "$key" in
+            check)            printf 'Проверка обновлений' ;;
+            local_copy_fail)  printf 'Ошибка копирования локальных файлов' ;;
+            local_unpack_fail) printf 'Ошибка распаковки локального архива' ;;
+            local_missing)    printf 'Каталог GODNS_LOCAL_SRC не найден' ;;
+            check_fail)       printf 'Не удалось проверить обновления' ;;
+            up_to_date)       printf 'Установлена последняя версия' ;;
+            cancelled)        printf 'Обновление отменено' ;;
+            backup)           printf 'Создание резервной копии перед обновлением' ;;
+            backup_fail)      printf 'Не удалось создать резервную копию' ;;
+            download)         printf 'Загрузка архива релиза' ;;
+            download_fail)    printf 'Ошибка загрузки архива (HTTP %s)' "$arg" ;;
+            unpack_fail)      printf 'Ошибка распаковки архива' ;;
+            validate)         printf 'Проверка синтаксиса файлов' ;;
+            validate_fail)    printf 'Проверка синтаксиса не прошла' ;;
+            swap)             printf 'Установка новых файлов' ;;
+            swap_mkdir_fail)  printf 'Не удалось создать временный каталог' ;;
+            swap_copy_fail)   printf 'Ошибка копирования файлов' ;;
+            swap_prev_fail)   printf 'Не удалось перенести предыдущий каталог' ;;
+            swap_fail)        printf 'Атомарная замена файлов не удалась' ;;
+            migrate)          printf 'Миграция состояния и проверка служб' ;;
+            rollback)         printf 'Откат к предыдущей версии' ;;
+            rolled_back)      printf 'Выполнен автоматический откат после сбоя проверки' ;;
+            restart_services) printf 'Синхронизация и перезапуск бота и веб-панели' ;;
+            done)             printf 'Обновление завершено' ;;
+            *)                printf '%s' "$key" ;;
+        esac
+    else
+        case "$key" in
+            check)            printf 'Checking for updates' ;;
+            local_copy_fail)  printf 'Local copy failed' ;;
+            local_unpack_fail) printf 'Local archive unpack failed' ;;
+            local_missing)    printf 'GODNS_LOCAL_SRC not found' ;;
+            check_fail)       printf 'Update check failed' ;;
+            up_to_date)       printf 'Already up to date' ;;
+            cancelled)        printf 'Cancelled' ;;
+            backup)           printf 'Creating pre-update backup' ;;
+            backup_fail)      printf 'Backup failed' ;;
+            download)         printf 'Downloading release tarball' ;;
+            download_fail)    printf 'Tarball download failed (HTTP %s)' "$arg" ;;
+            unpack_fail)      printf 'Archive unpack failed' ;;
+            validate)         printf 'Validating syntax' ;;
+            validate_fail)    printf 'Syntax validation failed' ;;
+            swap)             printf 'Installing new files' ;;
+            swap_mkdir_fail)  printf 'Cannot create staging dir' ;;
+            swap_copy_fail)   printf 'File copy failed' ;;
+            swap_prev_fail)   printf 'Cannot move previous dir' ;;
+            swap_fail)        printf 'Atomic swap failed' ;;
+            migrate)          printf 'Migrating state and verifying service' ;;
+            rollback)         printf 'Rolling back to previous version' ;;
+            rolled_back)      printf 'Rolled back after verification failure' ;;
+            restart_services) printf 'Syncing and restarting bot and web panel' ;;
+            done)             printf 'Update complete' ;;
+            *)                printf '%s' "$key" ;;
+        esac
+    fi
+    return 0
+}
+
 _upd_status_write() {
     local st="${1:-running}" step="${2:-}" pct="${3:-0}" msg="${4:-}" reason="${5:-}"
     local from_v="${6:-}" to_v="${7:-}" br="${8:-}" sha="${9:-}" started="${10:-}"
@@ -1485,6 +1684,7 @@ EOF
 
 _upd_rollback_tree() {
     local inst_dir="${1:-}" prev_dir="${2:-}" bk_arc="${3:-}"
+    local rb_sni_en="no" rb_sni_lib=""
     if [ -d "$prev_dir" ]; then
         rm -rf "${inst_dir}.failed" 2>/dev/null || true
         [ -d "$inst_dir" ] && mv "$inst_dir" "${inst_dir}.failed" 2>/dev/null || true
@@ -1493,6 +1693,44 @@ _upd_rollback_tree() {
     fi
     if [ -n "$bk_arc" ] && [ -f "$bk_arc" ] && declare -F godns_backup_restore >/dev/null 2>&1; then
         godns_backup_restore "$bk_arc" "" yes >/dev/null 2>&1 || true
+    fi
+    # Ensure godns-sni matches the rolled-back tree and config (re-synced/restarted
+    # when enabled, or stopped/disabled when rolled-back config has SNI disabled).
+    rb_sni_en=$(config_get sni_proxy_enabled "no" 2>/dev/null) || rb_sni_en="no"
+    rb_sni_lib="${inst_dir}/lib/sni.sh"
+    if [ ! -r "$rb_sni_lib" ]; then
+        rb_sni_lib="${GODNS_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)}/sni.sh"
+    fi
+    if [ "$rb_sni_en" = "yes" ]; then
+        if [ "${GODNS_SELF_UPDATE_INPROC:-0}" = "1" ]; then
+            if declare -F sni_sync_app >/dev/null 2>&1; then
+                GODNS_SNI_SRC_DIR="${inst_dir}/godns-web" sni_sync_app >/dev/null 2>&1 || true
+            fi
+            if declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+                GODNS_SNI_FORCE_RESTART=1 sni_sync_after_reconfigure >/dev/null 2>&1 || true
+            elif declare -F sni_apply >/dev/null 2>&1; then
+                GODNS_SNI_FORCE_RESTART=1 sni_apply >/dev/null 2>&1 || true
+            fi
+        elif [ -r "$rb_sni_lib" ]; then
+            (
+                # shellcheck source=/dev/null
+                . "${inst_dir}/lib/common.sh" 2>/dev/null || true
+                # shellcheck source=/dev/null
+                . "$rb_sni_lib" 2>/dev/null || true
+                if declare -F sni_sync_app >/dev/null 2>&1; then
+                    GODNS_SNI_SRC_DIR="${inst_dir}/godns-web" sni_sync_app >/dev/null 2>&1 || true
+                fi
+                if declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+                    GODNS_SNI_FORCE_RESTART=1 sni_sync_after_reconfigure >/dev/null 2>&1 || true
+                elif declare -F sni_apply >/dev/null 2>&1; then
+                    GODNS_SNI_FORCE_RESTART=1 sni_apply >/dev/null 2>&1 || true
+                fi
+            ) || true
+        fi
+    elif command -v systemctl >/dev/null 2>&1 \
+         && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        systemctl disable --now "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 \
+            || systemctl stop "${GODNS_SNI_UNIT:-godns-sni}" >/dev/null 2>&1 || true
     fi
     return 0
 }
@@ -1505,6 +1743,7 @@ godns_self_update() {
     local bin_link="${GODNS_BIN_LINK:-/usr/local/bin/godns}"
     local lock_dir="${GODNS_UPDATE_LOCK:-${GODNS_ETC}/.self-update.lock}"
     local started_at="" tmp="" src="" tar_f="" dl_code="" bk_arc="" was_running="no"
+    local sni_was_running="no" sni_en_now="no" sni_app_dir="" sni_fp_before="" sni_fp_after=""
     local mig_rc=0 fail_reason="" live_ok="yes" marker_f="" bnotify="" lang="ru"
 
     while [ "$#" -gt 0 ]; do
@@ -1527,6 +1766,9 @@ godns_self_update() {
     repo=$(godns_update_repo_get)
     cur="${GODNS_VERSION:-0.0.0}"
     started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')
+    if declare -F detect_language >/dev/null 2>&1; then
+        lang=$(detect_language 2>/dev/null) || lang="ru"
+    fi
 
     mkdir -p "$(dirname "$lock_dir")" 2>/dev/null || true
     if ! mkdir "$lock_dir" 2>/dev/null; then
@@ -1543,7 +1785,7 @@ godns_self_update() {
     printf '%s\n' "$$" > "${lock_dir}/pid" 2>/dev/null || true
 
     _upd_mark "update_start" "$cur" "$branch"
-    _upd_status_write "running" "check" "10" "Checking for updates" "" "$cur" "" "$branch" "" "$started_at"
+    _upd_status_write "running" "check" "10" "$(_upd_status_msg check "$lang")" "" "$cur" "" "$branch" "" "$started_at"
 
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/godns-selfupd.XXXXXX" 2>/dev/null) || {
         rm -rf "$lock_dir" 2>/dev/null || true
@@ -1558,14 +1800,14 @@ godns_self_update() {
             mkdir -p "${tmp}/x/godns-local"
             ( cd "$GODNS_LOCAL_SRC" && tar cf - . ) \
                 | tar xf - -C "${tmp}/x/godns-local" --no-same-owner --no-same-permissions 2>/dev/null || {
-                _upd_status_write "error" "download" "15" "Local copy failed" "local_src" "$cur" "" "$branch" "local" "$started_at"
+                _upd_status_write "error" "download" "15" "$(_upd_status_msg local_copy_fail "$lang")" "local_src" "$cur" "" "$branch" "local" "$started_at"
                 _upd_mark "update_error" "local_src" "$branch"
                 rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
                 return 1
             }
         elif [ -f "$GODNS_LOCAL_SRC" ]; then
             tar xzf "$GODNS_LOCAL_SRC" -C "${tmp}/x" --no-same-owner --no-same-permissions 2>/dev/null || {
-                _upd_status_write "error" "download" "15" "Local archive unpack failed" "local_src" "$cur" "" "$branch" "local" "$started_at"
+                _upd_status_write "error" "download" "15" "$(_upd_status_msg local_unpack_fail "$lang")" "local_src" "$cur" "" "$branch" "local" "$started_at"
                 _upd_mark "update_error" "local_src" "$branch"
                 rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
                 return 1
@@ -1576,7 +1818,7 @@ godns_self_update() {
                     -exec mv {} "${tmp}/x/godns-local/" \; 2>/dev/null || true
             fi
         else
-            _upd_status_write "error" "download" "15" "GODNS_LOCAL_SRC not found" "local_src" "$cur" "" "$branch" "local" "$started_at"
+            _upd_status_write "error" "download" "15" "$(_upd_status_msg local_missing "$lang")" "local_src" "$cur" "" "$branch" "local" "$started_at"
             _upd_mark "update_error" "local_src" "$branch"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
             return 1
@@ -1590,11 +1832,8 @@ godns_self_update() {
         ok_flag=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
         if [ "$ok_flag" != "yes" ]; then
             reason=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason","network"))' 2>/dev/null) || reason="network"
-            _upd_status_write "error" "check" "10" "Update check failed" "$reason" "$cur" "" "$branch" "" "$started_at"
+            _upd_status_write "error" "check" "10" "$(_upd_status_msg check_fail "$lang")" "$reason" "$cur" "" "$branch" "" "$started_at"
             _upd_mark "update_error" "$reason" "$branch"
-            if declare -F detect_language >/dev/null 2>&1; then
-                lang=$(detect_language 2>/dev/null) || lang="ru"
-            fi
             case "$reason" in
                 token_needed)     log_warning "$(t upd_err_token_needed)" ;;
                 token_invalid)    log_error   "$(t upd_err_token_invalid)" ;;
@@ -1611,7 +1850,7 @@ godns_self_update() {
         same_sha=$(printf '%s' "$chk_json" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("same_version_new_sha") else "no")' 2>/dev/null) || same_sha="no"
         _upd_mark "update_checked" "$remote" "$sha"
         if [ "$avail" != "yes" ] && [ "$same_sha" != "yes" ] && [ "$force" != "yes" ]; then
-            _upd_status_write "latest" "done" "100" "Already up to date" "" "$cur" "$cur" "$branch" "$sha" "$started_at"
+            _upd_status_write "latest" "done" "100" "$(_upd_status_msg up_to_date "$lang")" "" "$cur" "$cur" "$branch" "$sha" "$started_at"
             _upd_mark "update_latest" "$cur" "$branch"
             log_info "$(tf upd_check_up_to_date "$cur" "$branch")"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
@@ -1621,19 +1860,19 @@ godns_self_update() {
 
     if [ "$assume_yes" != "yes" ]; then
         if ! confirm "$(tf upd_self_confirm "$cur" "$remote" "$branch")" y; then
-            _upd_status_write "latest" "done" "100" "Cancelled" "cancelled" "$cur" "$cur" "$branch" "$sha" "$started_at"
+            _upd_status_write "latest" "done" "100" "$(_upd_status_msg cancelled "$lang")" "cancelled" "$cur" "$cur" "$branch" "$sha" "$started_at"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
             return 0
         fi
     fi
 
     # Step 2: pre-update backup
-    _upd_status_write "running" "backup" "25" "Creating pre-update backup" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    _upd_status_write "running" "backup" "25" "$(_upd_status_msg backup "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     if godns_state_present; then
         bk_arc=$(godns_backup_create "pre-update-${cur}") || bk_arc=""
         if [ -z "$bk_arc" ]; then
             log_error "$(t upd_backup_failed)"
-            _upd_status_write "error" "backup" "25" "Backup failed" "backup_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_status_write "error" "backup" "25" "$(_upd_status_msg backup_fail "$lang")" "backup_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
             _upd_mark "update_error" "backup_failed" "$branch"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
             return 1
@@ -1647,18 +1886,18 @@ godns_self_update() {
 
     # Step 3: download exact <sha> tarball (when not GODNS_LOCAL_SRC)
     if [ -z "${GODNS_LOCAL_SRC:-}" ]; then
-        _upd_status_write "running" "download" "45" "Downloading release tarball" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_status_write "running" "download" "45" "$(_upd_status_msg download "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
         log_info "$(tf upd_self_downloading "$branch" "${sha:0:7}")"
         tar_f="${tmp}/src.tar.gz"
         dl_code=$(_upd_curl_fetch "${GODNS_API_BASE}/repos/${repo}/tarball/${sha}" "$tar_f" "application/vnd.github+json" 180) || true
         if [ "$dl_code" != "200" ] || [ ! -s "$tar_f" ]; then
-            _upd_status_write "error" "download" "45" "Tarball download failed (HTTP ${dl_code})" "download_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_status_write "error" "download" "45" "$(_upd_status_msg download_fail "$lang" "$dl_code")" "download_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
             _upd_mark "update_error" "download_failed" "$branch"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
             return 1
         fi
         tar xzf "$tar_f" -C "${tmp}/x" --no-same-owner --no-same-permissions 2>/dev/null || {
-            _upd_status_write "error" "download" "45" "Archive unpack failed" "unpack_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_status_write "error" "download" "45" "$(_upd_status_msg unpack_fail "$lang")" "unpack_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
             _upd_mark "update_error" "unpack_failed" "$branch"
             rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
             return 1
@@ -1669,29 +1908,35 @@ godns_self_update() {
     fi
 
     # Step 4: syntax validation BEFORE touching /opt/godns-installer
-    _upd_status_write "running" "validate" "60" "Validating syntax" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    _upd_status_write "running" "validate" "60" "$(_upd_status_msg validate "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     log_info "$(t upd_self_validating)"
     if [ -z "$src" ] || ! _upd_validate_tree "$src"; then
         log_error "$(t upd_self_syntax_fail)"
-        _upd_status_write "error" "validate" "60" "Syntax validation failed" "syntax_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_status_write "error" "validate" "60" "$(_upd_status_msg validate_fail "$lang")" "syntax_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
         _upd_mark "update_error" "syntax_failed" "$branch"
         rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
         return 1
     fi
     _upd_mark "update_validated" "$remote"
 
+    # Record godns-sni active state before swapping the installer tree.
+    if command -v systemctl >/dev/null 2>&1 \
+       && systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+        sni_was_running="yes"
+    fi
+
     # Step 5: atomic swap keeping .prev
-    _upd_status_write "running" "swap" "70" "Installing new files" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    _upd_status_write "running" "swap" "70" "$(_upd_status_msg swap "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     rm -rf "$new_dir" 2>/dev/null || true
     mkdir -p "$new_dir" "$(dirname "$inst_dir")" 2>/dev/null || {
-        _upd_status_write "error" "swap" "70" "Cannot create staging dir" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_status_write "error" "swap" "70" "$(_upd_status_msg swap_mkdir_fail "$lang")" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
         _upd_mark "update_error" "swap_failed" "$branch"
         rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
         return 1
     }
     cp -R "${src}/." "${new_dir}/" 2>/dev/null || {
         rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
-        _upd_status_write "error" "swap" "70" "File copy failed" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_status_write "error" "swap" "70" "$(_upd_status_msg swap_copy_fail "$lang")" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
         _upd_mark "update_error" "swap_failed" "$branch"
         return 1
     }
@@ -1704,7 +1949,7 @@ godns_self_update() {
     if [ -d "$inst_dir" ]; then
         mv "$inst_dir" "$prev_dir" 2>/dev/null || {
             rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
-            _upd_status_write "error" "swap" "70" "Cannot move previous dir" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+            _upd_status_write "error" "swap" "70" "$(_upd_status_msg swap_prev_fail "$lang")" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
             _upd_mark "update_error" "swap_failed" "$branch"
             return 1
         }
@@ -1712,7 +1957,7 @@ godns_self_update() {
     if ! mv "$new_dir" "$inst_dir" 2>/dev/null; then
         [ -d "$prev_dir" ] && mv "$prev_dir" "$inst_dir" 2>/dev/null || true
         rm -rf "$new_dir" "$tmp" "$lock_dir" 2>/dev/null || true
-        _upd_status_write "error" "swap" "70" "Atomic swap failed" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
+        _upd_status_write "error" "swap" "70" "$(_upd_status_msg swap_fail "$lang")" "swap_failed" "$cur" "$remote" "$branch" "$sha" "$started_at"
         _upd_mark "update_error" "swap_failed" "$branch"
         return 1
     fi
@@ -1736,8 +1981,8 @@ WRAP
     fi
     _upd_mark "update_swapped"
 
-    # Step 6: run new version's migration & verify engine liveness
-    _upd_status_write "running" "migrate" "80" "Migrating state and verifying service" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    # Step 6: run new version's migration & verify engine + SNI liveness
+    _upd_status_write "running" "migrate" "80" "$(_upd_status_msg migrate "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     if declare -F engine_is_running >/dev/null 2>&1 && engine_is_running; then
         was_running="yes"
     fi
@@ -1753,7 +1998,7 @@ WRAP
                 . "${inst_dir}/lib/i18n.sh" || true
                 load_language "$(detect_language)" >/dev/null 2>&1 || true
             fi
-            for _mod in certs certs_issue ipcert providers engine logs stats filters users backup update; do
+            for _mod in certs certs_issue ipcert providers engine logs stats filters users sni backup update; do
                 if [ -r "${inst_dir}/lib/${_mod}.sh" ]; then
                     # shellcheck source=/dev/null
                     . "${inst_dir}/lib/${_mod}.sh" || true
@@ -1766,7 +2011,10 @@ WRAP
         ) || mig_rc=$?
     fi
 
-    if [ "$mig_rc" -ne 0 ]; then
+    if [ "$mig_rc" -eq 7 ]; then
+        live_ok="no"
+        fail_reason="sni_down"
+    elif [ "$mig_rc" -ne 0 ]; then
         live_ok="no"
         fail_reason="migrate_failed"
     elif [ "$was_running" = "yes" ] && declare -F engine_is_running >/dev/null 2>&1; then
@@ -1776,8 +2024,26 @@ WRAP
         fi
     fi
 
+    # Verify godns-sni liveness when SNI proxy is enabled (live systemctl or sni_status).
+    if [ "$live_ok" = "yes" ]; then
+        sni_en_now=$(config_get sni_proxy_enabled "no" 2>/dev/null) || sni_en_now="no"
+        if [ "$sni_en_now" = "yes" ]; then
+            if declare -F sni_status >/dev/null 2>&1; then
+                if [ "$(sni_status 2>/dev/null)" != "running" ]; then
+                    live_ok="no"
+                    fail_reason="sni_down"
+                fi
+            elif command -v systemctl >/dev/null 2>&1; then
+                if ! systemctl is-active --quiet "${GODNS_SNI_UNIT:-godns-sni}" 2>/dev/null; then
+                    live_ok="no"
+                    fail_reason="sni_down"
+                fi
+            fi
+        fi
+    fi
+
     if [ "$live_ok" != "yes" ]; then
-        _upd_status_write "running" "rollback" "85" "Rolling back to previous version" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
+        _upd_status_write "running" "rollback" "85" "$(_upd_status_msg rollback "$lang")" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
         _upd_rollback_tree "$inst_dir" "$prev_dir" "$bk_arc"
         bnotify="${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}"
         if [ -f "$bnotify" ] && [ -w "$bnotify" ]; then
@@ -1796,7 +2062,7 @@ if isinstance(d, dict):
         json.dump(d, fh, ensure_ascii=False)
 PY
         fi
-        _upd_status_write "rolled_back" "rollback" "100" "Rolled back after verification failure" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
+        _upd_status_write "rolled_back" "rollback" "100" "$(_upd_status_msg rolled_back "$lang")" "$fail_reason" "$cur" "$cur" "$branch" "$sha" "$started_at"
         _upd_mark "update_rolled_back" "$cur" "$fail_reason"
         log_error "$(tf upd_self_rolled_back "$cur")"
         rm -rf "$tmp" "$lock_dir" 2>/dev/null || true
@@ -1804,8 +2070,9 @@ PY
     fi
     _upd_mark "update_migrated"
 
-    # Step 7: restart godns-bot & godns-web LAST (so detached caller stays alive until here)
-    _upd_status_write "running" "restart_services" "90" "Syncing and restarting bot and web panel" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    # Step 7: restart godns-bot & godns-web LAST (so detached caller stays alive until here).
+    # Note: godns-sni sync, unit refresh, restart & liveness check already completed in Step 6.
+    _upd_status_write "running" "restart_services" "90" "$(_upd_status_msg restart_services "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     log_info "$(t upd_self_restarting)"
     _upd_mark "update_restarting" "bot,web"
 
@@ -1851,7 +2118,7 @@ PY
         ) || true
     fi
 
-    _upd_status_write "done" "done" "100" "Update complete" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
+    _upd_status_write "done" "done" "100" "$(_upd_status_msg done "$lang")" "" "$cur" "$remote" "$branch" "$sha" "$started_at"
     _upd_mark "update_done" "$remote" "$branch" "$sha"
     log_success "$(tf upd_self_done "$remote" "$branch")"
     rm -rf "$tmp" "$lock_dir" 2>/dev/null || true

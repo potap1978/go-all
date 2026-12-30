@@ -2495,6 +2495,399 @@ if [ -n "${_B4:-}" ]; then
     esac
 fi
 
+# ═══════════════════════════════════════════════════════════════════════
+head_ "v1.3.6 Wave 1: SNI restore ordering, pre-SNI cleanup, self-update SNI rollback, i18n status & 1.3.3..1.3.6 changelog"
+
+# 1. Pre-SNI archive restore removes post-backup stale sni-config.json & sni-domains.list
+_PRE_SNI_OUT=$(
+    _PS="$FIX/v136-presni"
+    mkdir -p "$_PS/etc" "$_PS/opt" "$_PS/bak"
+    export GODNS_DIR="$_PS/opt" GODNS_ETC="$_PS/etc" GODNS_CONFIG="$_PS/opt/config.json"
+    export GODNS_BACKUP_DIR="$_PS/bak"
+    export GODNS_SNI_CONF="$_PS/etc/sni-config.json"
+    export GODNS_SNI_DOMAINS="$_PS/etc/sni-domains.list"
+    write_state "$SECRET" 443 853 >/dev/null 2>&1
+    config_set sni_proxy_enabled "no" >/dev/null 2>&1
+    rm -f "$GODNS_SNI_CONF" "$GODNS_SNI_DOMAINS"
+    arc=$(godns_backup_create "pre-sni" 2>/dev/null)
+    # Create post-backup stale SNI artifacts on disk
+    printf '{"presets":["gemini"]}\n' > "$GODNS_SNI_CONF"
+    printf 'gemini.google.com\n' > "$GODNS_SNI_DOMAINS"
+    config_set sni_proxy_enabled "yes" >/dev/null 2>&1
+    engine_apply() { return 0; }
+    godns_backup_restore "$arc" "" yes >/dev/null 2>&1
+    [ ! -e "$GODNS_SNI_CONF" ] || { echo "STALE_CONF"; exit 0; }
+    [ ! -e "$GODNS_SNI_DOMAINS" ] || { echo "STALE_DOMS"; exit 0; }
+    [ "$(config_get sni_proxy_enabled yes)" = "no" ] || { echo "SNI_NOT_NO"; exit 0; }
+    echo "OK"
+)
+is "v1.3.6: pre-SNI archive restore removes stale sni-config.json and sni-domains.list" "$_PRE_SNI_OUT" "OK"
+
+# 2. SNI-enabled restore deploys direct :443 first, then runs SNI activation; on failure falls back to direct :443
+_SNI_RST_OUT=$(
+    _SR="$FIX/v136-snirst"
+    mkdir -p "$_SR/etc" "$_SR/opt" "$_SR/bak"
+    export GODNS_DIR="$_SR/opt" GODNS_ETC="$_SR/etc" GODNS_CONFIG="$_SR/opt/config.json"
+    export GODNS_BACKUP_DIR="$_SR/bak"
+    export GODNS_SNI_CONF="$_SR/etc/sni-config.json"
+    export GODNS_SNI_DOMAINS="$_SR/etc/sni-domains.list"
+    export GODNS_RESTORE_APPLY_UNITS=1
+    write_state "$SECRET" 443 853 >/dev/null 2>&1
+    config_set sni_proxy_enabled "yes" >/dev/null 2>&1
+    printf '{"presets":["gemini"]}\n' > "$GODNS_SNI_CONF"
+    arc=$(godns_backup_create "with-sni" 2>/dev/null)
+    config_set sni_proxy_enabled "no" >/dev/null 2>&1
+    _SR_LOG="$_SR/order.log"
+    : > "$_SR_LOG"
+    systemctl() {
+        if [ "${1:-}" = "is-active" ]; then return 3; fi
+        return 0
+    }
+    engine_apply() {
+        printf 'engine_apply:sni=%s\n' "$(config_get sni_proxy_enabled no)" >> "$_SR_LOG"
+        return 0
+    }
+    sni_sync_after_reconfigure() {
+        printf 'sni_sync:sni=%s\n' "$(config_get sni_proxy_enabled no)" >> "$_SR_LOG"
+        return 1
+    }
+    sni_disable() {
+        printf 'sni_disable\n' >> "$_SR_LOG"
+        config_set sni_proxy_enabled "no" >/dev/null 2>&1
+        engine_apply
+    }
+    godns_backup_restore "$arc" "" yes >/dev/null 2>&1
+    got_seq=$(tr '\n' ',' < "$_SR_LOG")
+    [ "$got_seq" = "engine_apply:sni=no,sni_sync:sni=yes,sni_disable,engine_apply:sni=no," ] \
+        || { echo "BAD_SEQ:${got_seq}"; exit 0; }
+    [ "$(config_get sni_proxy_enabled yes)" = "no" ] || { echo "NOT_ROLLED_BACK"; exit 0; }
+    echo "OK"
+)
+is "v1.3.6: SNI restore deploys direct :443 first and falls back to direct :443 on sni_apply failure" "$_SNI_RST_OUT" "OK"
+
+# 3. godns_self_update sources sni module, detects sni_down -> auto-rollback + _upd_rollback_tree SNI sync + localized RU/EN status
+if grep -q 'for _mod in certs certs_issue ipcert providers engine logs stats filters users sni backup update; do' "$SCRIPT_DIR/lib/update.sh"; then
+    ok "v1.3.6: godns_self_update Step 6 module sourcing loop includes sni"
+else
+    bad "v1.3.6: godns_self_update Step 6 missing sni in module sourcing loop"
+fi
+
+_SNI_UPD_OUT=$(
+    _SU2="$FIX/v136-sni-upd"
+    mkdir -p "$_SU2/inst/lib" "$_SU2/src/lib" "$_SU2/etc" "$_SU2/opt" "$_SU2/bak" "$_SU2/bin"
+    printf '#!/bin/bash\n# old 1.3.5\n' > "$_SU2/inst/godns.sh"
+    printf 'GODNS_VERSION="1.3.5"\n' > "$_SU2/inst/lib/common.sh"
+    printf '#!/bin/bash\n# new 1.3.6\n' > "$_SU2/src/godns.sh"
+    printf 'GODNS_VERSION="1.3.6"\n' > "$_SU2/src/lib/common.sh"
+    export GODNS_DIR="$_SU2/opt" GODNS_ETC="$_SU2/etc" GODNS_CONFIG="$_SU2/opt/config.json"
+    export GODNS_BACKUP_DIR="$_SU2/bak" GODNS_INSTALLER_DIR="$_SU2/inst"
+    export GODNS_BIN_LINK="$_SU2/bin/godns" GODNS_UPDATE_STATUS_FILE="$_SU2/status.json"
+    export GODNS_UPDATE_LOCK="$_SU2/upd.lock" GODNS_LOCAL_SRC="$_SU2/src"
+    export GODNS_SELF_UPDATE_INPROC=1 GODNS_MARKS=1
+    write_state "$SECRET" 443 853 >/dev/null 2>&1
+    config_set godns_version "1.3.5" >/dev/null 2>&1
+    config_set sni_proxy_enabled "yes" >/dev/null 2>&1
+    config_set applied_fingerprint "$(godns_config_fingerprint)" >/dev/null 2>&1
+    _RB_SNI_SYNCED="$_SU2/rb_sni.flag"
+    detect_language() { printf 'ru'; }
+    engine_is_installed() { return 0; }
+    engine_is_running()   { return 0; }
+    engine_apply()        { return 0; }
+    sni_status()          { printf 'stopped\n'; }
+    sni_sync_app()        { printf 'sync_app\n' >> "$_RB_SNI_SYNCED"; return 0; }
+    sni_sync_after_reconfigure() { printf 'sync_reconf\n' >> "$_RB_SNI_SYNCED"; return 0; }
+    out=$(godns_self_update --yes 2>&1) && rc=0 || rc=$?
+    [ "$rc" -eq 4 ] || { echo "BAD_RC:$rc"; exit 0; }
+    if ! printf '%s' "$out" | grep -q "@GODNS:update_rolled_back:.*:sni_down"; then
+        echo "NO_SNI_DOWN_MARK:$out"; exit 0
+    fi
+    grep -q 'old 1.3.5' "$_SU2/inst/godns.sh" || { echo "TREE_NOT_RESTORED"; exit 0; }
+    grep -q 'sync_app' "$_RB_SNI_SYNCED" || { echo "NO_RB_SNI_SYNC_APP"; exit 0; }
+    grep -q 'sync_reconf' "$_RB_SNI_SYNCED" || { echo "NO_RB_SNI_SYNC_RECONF"; exit 0; }
+    python3 - "$_SU2/status.json" <<'PY136'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["state"] == "rolled_back", d
+assert d["step"] == "rollback", d
+assert d["reason"] == "sni_down", d
+assert "откат" in d["message"].lower(), d
+PY136
+    echo "OK"
+)
+is "v1.3.6: godns_self_update detects sni_down, rolls back tree + SNI sync, and writes localized RU status" "$_SNI_UPD_OUT" "OK"
+
+is "v1.3.6: _upd_status_msg localizes RU/EN status strings" \
+   "$(_upd_status_msg done ru)|$(_upd_status_msg done en)" \
+   "Обновление завершено|Update complete"
+
+# 4. 1.3.3..1.3.6 changelog entries
+_w136_ch=$(GODNS_MIGRATED_FROM="1.3.2"; godns_update_changelog 2>&1)
+case "$_w136_ch" in
+    *"1.3.6"*"upd_ch_136_update"*"upd_ch_136_coex"*"upd_ch_136_ubuntu"*"1.3.5"*"upd_ch_135_cockpit"*"upd_ch_135_sni_cli"*"upd_ch_135_analytics"*"1.3.4"*"upd_ch_134_sni"*"upd_ch_134_stats"*"1.3.3"*"upd_ch_133_analytics"*"upd_ch_133_live"*)
+        ok "v1.3.6: godns_update_changelog prints 1.3.3..1.3.6 highlights when upgrading from 1.3.2" ;;
+    *)  bad "v1.3.6: godns_update_changelog missed 1.3.3..1.3.6 highlights" "$_w136_ch" ;;
+esac
+
+# ═══════════════════════════════════════════════════════════════════════
+head_ "v1.3.6 Wave 4: install.sh commit SHA pinning, .install-source sha= & --install-headless"
+
+if [ -n "${_B4:-}" ]; then
+    _W4_DIR="$FIX/v136-w4"
+    mkdir -p "$_W4_DIR/opt-sha" "$_W4_DIR/etc-sha" "$_W4_DIR/inst-sha" \
+             "$_W4_DIR/opt-fb" "$_W4_DIR/etc-fb" "$_W4_DIR/inst-fb" "$_W4_DIR/usrbin" "$_W4_DIR/bin"
+    cp -f "$_ISB/bin/qrencode" "$_W4_DIR/bin/qrencode"
+    chmod 0755 "$_W4_DIR/bin/qrencode"
+    _W4_PORT_F="$_W4_DIR/mock.port"
+    _W4_REQ_LOG="$_W4_DIR/requests.log"
+    : > "$_W4_REQ_LOG"
+    python3 - "$_ISB/fake.tar.gz" "$_W4_PORT_F" "$_W4_REQ_LOG" <<'PY' &
+import http.server, sys
+tar_bytes = open(sys.argv[1], "rb").read()
+port_file, req_log = sys.argv[2], sys.argv[3]
+SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        with open(req_log, "a", encoding="utf-8") as fh:
+            fh.write(self.path + "\n")
+        if self.path == "/repos/potap1978/go-all/commits/main":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.github.sha")
+            self.end_headers()
+            self.wfile.write((SHA + "\n").encode())
+            return
+        if self.path == f"/repos/potap1978/go-all/tarball/{SHA}":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(tar_bytes)
+            return
+        if self.path == "/repos/potap1978/go-all/commits/dev":
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"upstream error")
+            return
+        if self.path in ("/repos/potap1978/go-all/tarball/dev", "/repos/potap1978/go-all/tarball/main"):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(tar_bytes)
+            return
+        self.send_response(404)
+        self.end_headers()
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(port_file, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+    _W4_PID=$!
+    _wi=0
+    while [ ! -s "$_W4_PORT_F" ] && [ "$_wi" -lt 40 ]; do sleep 0.1; _wi=$((_wi + 1)); done
+    _W4_PORT=$(cat "$_W4_PORT_F" 2>/dev/null || printf '')
+    if [ -n "$_W4_PORT" ]; then
+        # 4a. Commit SHA resolution pins tarball download to exact 40-hex SHA & writes sha= to .install-source
+        env -u GODNS_LOCAL_SRC \
+            GODNS_API_BASE="http://127.0.0.1:${_W4_PORT}" \
+            GODNS_REF="main" \
+            GH_TOKEN="ghp_FakeW4ShaPinToken1234567890123" \
+            OS_RELEASE_FILE="$_ISB/os-release" \
+            PATH="$_W4_DIR/bin:$PATH" \
+            GODNS_DIR="$_W4_DIR/opt-sha" \
+            GODNS_ETC="$_W4_DIR/etc-sha" \
+            GODNS_INSTALL_DIR="$_W4_DIR/inst-sha" \
+            GODNS_BIN_LINK="$_W4_DIR/usrbin/godns-sha" \
+            GODNS_SKIP_ROOT_CHECK=1 \
+            GODNS_SKIP_EXEC=1 \
+            "$_B4" "$SCRIPT_DIR/install.sh" >/dev/null 2>&1 && _w4_rc1=0 || _w4_rc1=$?
+        is "Wave 4: install.sh SHA-pinned download exits 0" "$_w4_rc1" "0"
+        if grep -qx '/repos/potap1978/go-all/tarball/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' "$_W4_REQ_LOG" \
+           && ! grep -qx '/repos/potap1978/go-all/tarball/main' "$_W4_REQ_LOG"; then
+            ok "Wave 4: install.sh fetched tarball by exact 40-hex commit SHA instead of branch ref"
+        else
+            bad "Wave 4: install.sh did not fetch tarball by exact SHA" "$(cat "$_W4_REQ_LOG")"
+        fi
+        if [ -f "$_W4_DIR/opt-sha/.install-source" ] \
+           && grep -qx 'branch=main' "$_W4_DIR/opt-sha/.install-source" \
+           && grep -qx 'sha=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' "$_W4_DIR/opt-sha/.install-source" \
+           && [ "$(ls -l "$_W4_DIR/opt-sha/.install-source" | cut -c1-10)" = "-rw-------" ]; then
+            ok "Wave 4: install.sh persisted sha= in 0600 .install-source"
+        else
+            bad "Wave 4: .install-source missing sha= or wrong mode" "$(cat "$_W4_DIR/opt-sha/.install-source" 2>/dev/null)"
+        fi
+
+        # 4b. Commit SHA lookup failure gracefully falls back to branch ref without sha=
+        : > "$_W4_REQ_LOG"
+        env -u GODNS_LOCAL_SRC \
+            GODNS_API_BASE="http://127.0.0.1:${_W4_PORT}" \
+            GODNS_REF="dev" \
+            GH_TOKEN="ghp_FakeW4ShaPinToken1234567890123" \
+            OS_RELEASE_FILE="$_ISB/os-release" \
+            PATH="$_W4_DIR/bin:$PATH" \
+            GODNS_DIR="$_W4_DIR/opt-fb" \
+            GODNS_ETC="$_W4_DIR/etc-fb" \
+            GODNS_INSTALL_DIR="$_W4_DIR/inst-fb" \
+            GODNS_BIN_LINK="$_W4_DIR/usrbin/godns-fb" \
+            GODNS_SKIP_ROOT_CHECK=1 \
+            GODNS_SKIP_EXEC=1 \
+            "$_B4" "$SCRIPT_DIR/install.sh" >/dev/null 2>&1 && _w4_rc2=0 || _w4_rc2=$?
+        is "Wave 4: install.sh falls back cleanly when commit SHA lookup returns 500" "$_w4_rc2" "0"
+        if grep -qx '/repos/potap1978/go-all/tarball/main' "$_W4_REQ_LOG" \
+           && grep -qx 'branch=dev' "$_W4_DIR/opt-fb/.install-source" \
+           && ! grep -q '^sha=' "$_W4_DIR/opt-fb/.install-source"; then
+            ok "Wave 4: fallback fetched tarball/dev and omitted sha= from .install-source"
+        else
+            bad "Wave 4: fallback behavior unexpected" "$(cat "$_W4_REQ_LOG")"
+        fi
+    else
+        bad "Wave 4: mock GitHub SHA server failed to start"
+    fi
+    kill "$_W4_PID" 2>/dev/null || true
+    wait "$_W4_PID" 2>/dev/null || true
+
+    # 4c. godns.sh --install-headless validation & non-blocking refusal on missing/bad args
+    _hl_missing_out=$("$_B4" "$SCRIPT_DIR/godns.sh" --install-headless </dev/null 2>&1) && _hl_rc1=0 || _hl_rc1=$?
+    is "Wave 4: --install-headless refuses missing --cert-mode with rc 2 (non-blocking)" "$_hl_rc1" "2"
+    _hl_dom_out=$("$_B4" "$SCRIPT_DIR/godns.sh" --install-headless --cert-mode domain </dev/null 2>&1) && _hl_rc2=0 || _hl_rc2=$?
+    is "Wave 4: --install-headless refuses --cert-mode domain without --domain (rc 2)" "$_hl_rc2" "2"
+    _hl_sni_out=$("$_B4" "$SCRIPT_DIR/godns.sh" --install-headless --cert-mode existing --doh-port 4443 --sni on </dev/null 2>&1) && _hl_rc3=0 || _hl_rc3=$?
+    is "Wave 4: --install-headless refuses --sni on when --doh-port != 443 (rc 2)" "$_hl_rc3" "2"
+    _hl_bind_out=$("$_B4" "$SCRIPT_DIR/godns.sh" --install-headless --cert-mode existing --bind-ip none --bind-ip6 none </dev/null 2>&1) && _hl_rc4=0 || _hl_rc4=$?
+    is "Wave 4: --install-headless refuses disabling both IPv4 and IPv6 binds (rc 2)" "$_hl_rc4" "2"
+    _hl_help_out=$("$_B4" "$SCRIPT_DIR/godns.sh" --help </dev/null 2>&1)
+    case "$_hl_help_out" in
+        *"--install-headless"*) ok "Wave 4: godns --help lists --install-headless" ;;
+        *)                      bad "Wave 4: godns --help missing --install-headless" "$_hl_help_out" ;;
+    esac
+
+    # 4d. cli_install_headless end-to-end mock deploy (cert-mode=ip + sni=on + warp=on)
+    _HL_BOX="$FIX/v136-hl"
+    mkdir -p "$_HL_BOX/opt" "$_HL_BOX/etc"
+    _hl_e2e=$(
+        "$_B4" -c '
+            set -euo pipefail
+            export GODNS_DIR="$1/opt" GODNS_ETC="$1/etc" GODNS_CONFIG="$1/opt/config.json"
+            export GODNS_SNI_CONF="$1/etc/sni-config.json"
+            export GODNS_SKIP_ROOT_CHECK=1
+            . "$2/lib/common.sh"
+            . "$2/lib/i18n.sh"
+            load_language en >/dev/null 2>&1 || true
+            eval "$(sed -n "/^cli_install_headless()/,/^}/p" "$2/godns.sh")"
+            HL_LOG="$1/hl.log"
+            : > "$HL_LOG"
+            os_gate() { return 0; }
+            engine_select() { printf "engine_select:%s\n" "$1" >> "$HL_LOG"; return 0; }
+            engine_upstreams_store() { config_set upstream_ids "$1"; printf "upstreams:%s\n" "$1" >> "$HL_LOG"; return 0; }
+            ipcert_issue() {
+                printf "ipcert_issue:%s\n" "$*" >> "$HL_LOG"
+                printf "{\"ok\":true,\"cert\":\"%s/etc/fullchain.pem\",\"key\":\"%s/etc/privkey.pem\",\"ip\":\"203.0.113.55\"}\n" "$1" "$1"
+            }
+            sni_check_eligible() { return 0; }
+            sni_presets_set() { printf "sni_presets:%s\n" "$1" >> "$HL_LOG"; return 0; }
+            wizard_deploy() { printf "wizard_deploy:ni=%s\n" "${GODNS_NONINTERACTIVE:-0}" >> "$HL_LOG"; return 0; }
+            warp_oneclick_setup() { printf "warp_setup:%s:%s\n" "$1" "$2" >> "$HL_LOG"; printf "{\"ok\":true}\n"; return 0; }
+            selftest_quick() { printf "selftest_quick\n" >> "$HL_LOG"; return 0; }
+            cli_install_headless --cert-mode ip --bind-ip 203.0.113.55 --doh-port 443 --dot-port 853 --upstreams cloudflare,quad9 --sni on --warp on </dev/null >/dev/null 2>&1
+            [ "$(config_get bind_ip "")" = "203.0.113.55" ]
+            [ "$(config_get doh_port "")" = "443" ]
+            [ "$(config_get dot_enabled "")" = "yes" ]
+            [ "$(config_get dot_port "")" = "853" ]
+            [ "$(config_get cert_mode "")" = "ip" ]
+            [ "$(config_get cert_host "")" = "203.0.113.55" ]
+            [ "$(config_get sni_proxy_enabled "")" = "yes" ]
+            grep -qx "wizard_deploy:ni=1" "$HL_LOG"
+            grep -qx "warp_setup::yes" "$HL_LOG"
+            grep -qx "selftest_quick" "$HL_LOG"
+            echo "OK"
+        ' _ "$_HL_BOX" "$SCRIPT_DIR" 2>&1
+    ) || _hl_e2e="FAIL"
+    is "Wave 4: cli_install_headless deploys ip-cert + SNI + WARP non-interactively" "$_hl_e2e" "OK"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+head_ "v1.3.6 Wave 9 [S2]: self-update restarts godns-sni BEFORE Step 6 liveness check & rolls back on crash"
+
+_W9_S2_OUT=$(
+    _S2="$FIX/v136-w9-s2"
+    mkdir -p "$_S2/inst/lib" "$_S2/inst/godns-web" "$_S2/src/lib" "$_S2/src/godns-web" \
+             "$_S2/etc" "$_S2/opt/sni" "$_S2/bak" "$_S2/bin" "$_S2/units"
+    printf '#!/bin/bash\n# v1.3.5\n' > "$_S2/inst/godns.sh"
+    printf 'GODNS_VERSION="1.3.5"\n' > "$_S2/inst/lib/common.sh"
+    printf '# sni_proxy v1.3.5\n' > "$_S2/inst/godns-web/sni_proxy.py"
+    printf '# sni_catalog v1.3.5\n' > "$_S2/inst/godns-web/sni_catalog.py"
+    printf '# sni_proxy v1.3.5\n' > "$_S2/opt/sni/sni_proxy.py"
+    printf '# sni_catalog v1.3.5\n' > "$_S2/opt/sni/sni_catalog.py"
+    printf '#!/bin/bash\n# v1.3.6\n' > "$_S2/src/godns.sh"
+    printf 'GODNS_VERSION="1.3.6"\n' > "$_S2/src/lib/common.sh"
+    printf '# sni_proxy v1.3.6 CHANGED\n' > "$_S2/src/godns-web/sni_proxy.py"
+    printf '# sni_catalog v1.3.6\n' > "$_S2/src/godns-web/sni_catalog.py"
+
+    export GODNS_DIR="$_S2/opt" GODNS_ETC="$_S2/etc" GODNS_CONFIG="$_S2/opt/config.json"
+    export GODNS_BACKUP_DIR="$_S2/bak" GODNS_INSTALLER_DIR="$_S2/inst"
+    export GODNS_BIN_LINK="$_S2/bin/godns" GODNS_UPDATE_STATUS_FILE="$_S2/status.json"
+    export GODNS_UPDATE_LOCK="$_S2/upd.lock" GODNS_LOCAL_SRC="$_S2/src"
+    export GODNS_SNI_APP_DIR="$_S2/opt/sni" GODNS_SNI_SRC_DIR="$_S2/inst/godns-web"
+    export GODNS_SNI_UNIT="godns-sni" GODNS_SNI_UNIT_DIR="$_S2/units"
+    export GODNS_SELF_UPDATE_INPROC=1 GODNS_MARKS=1
+
+    write_state "$SECRET" 443 853 >/dev/null 2>&1
+    config_set godns_version "1.3.5" >/dev/null 2>&1
+    config_set sni_proxy_enabled "yes" >/dev/null 2>&1
+    config_set applied_fingerprint "$(godns_config_fingerprint)" >/dev/null 2>&1
+
+    _S2_LOG="$_S2/events.log"
+    : > "$_S2_LOG"
+    _S2_FAIL_RESTART="no"
+    _S2_SNI_STATE="running"
+    systemctl() {
+        printf 'systemctl %s\n' "$*" >> "$_S2_LOG"
+        if [ "${1:-}" = "is-active" ]; then
+            [ "$_S2_SNI_STATE" = "running" ] && return 0 || return 3
+        elif [ "${1:-}" = "restart" ]; then
+            if [ "$_S2_FAIL_RESTART" = "yes" ]; then
+                _S2_SNI_STATE="stopped"
+                return 1
+            fi
+            _S2_SNI_STATE="running"
+            return 0
+        fi
+        return 0
+    }
+    sleep() { return 0; }
+    engine_is_installed() { return 0; }
+    engine_is_running()   { return 0; }
+    engine_apply()        { return 0; }
+    godns_update_reapply() { return 0; }
+    sni_sync_app() {
+        cp -f "${GODNS_SNI_SRC_DIR}/sni_proxy.py" "${GODNS_SNI_APP_DIR}/sni_proxy.py"
+        cp -f "${GODNS_SNI_SRC_DIR}/sni_catalog.py" "${GODNS_SNI_APP_DIR}/sni_catalog.py"
+        printf 'sni_sync_app\n' >> "$_S2_LOG"
+        return 0
+    }
+    sni_write_unit() {
+        printf '[Unit]\n# %s\n' "$(cat "${GODNS_SNI_APP_DIR}/sni_proxy.py")" > "${GODNS_SNI_UNIT_DIR}/godns-sni.service"
+        return 0
+    }
+    sni_status() { printf '%s\n' "$_S2_SNI_STATE"; }
+    godns_bot_sync_app() { printf 'step7_bot\n' >> "$_S2_LOG"; return 0; }
+    webui_sync_app()     { printf 'step7_web\n' >> "$_S2_LOG"; return 0; }
+
+    # (a) Happy path: modified sni_proxy.py triggers systemctl restart godns-sni BEFORE Step 7!
+    godns_self_update --yes >/dev/null 2>&1 || { echo "HAPPY_FAIL"; exit 0; }
+    l_rst=$(grep -n '^systemctl restart godns-sni$' "$_S2_LOG" | head -1 | cut -d: -f1)
+    l_bot=$(grep -n '^step7_bot$' "$_S2_LOG" | head -1 | cut -d: -f1)
+    [ -n "$l_rst" ] && [ -n "$l_bot" ] && [ "$l_rst" -lt "$l_bot" ] || { echo "ORDER_BAD:$(tr '\n' ',' < "$_S2_LOG")"; exit 0; }
+    grep -q 'CHANGED' "$_S2/opt/sni/sni_proxy.py" || { echo "NOT_UPDATED"; exit 0; }
+
+    # (b) Crash path: failing godns-sni restart during Step 6 triggers rollback with reason=sni_down!
+    printf '# sni_proxy v1.3.7 BROKEN\n' > "$_S2/src/godns-web/sni_proxy.py"
+    printf 'GODNS_VERSION="1.3.7"\n' > "$_S2/src/lib/common.sh"
+    _S2_FAIL_RESTART="yes"
+    : > "$_S2_LOG"
+    out_rb=$(godns_self_update --yes 2>&1) && rc_rb=0 || rc_rb=$?
+    [ "$rc_rb" -eq 4 ] || { echo "BAD_RB_RC:$rc_rb"; exit 0; }
+    printf '%s' "$out_rb" | grep -q '@GODNS:update_rolled_back:.*:sni_down' || { echo "NO_RB_MARK:$out_rb"; exit 0; }
+    grep -q 'sni_proxy v1.3.6 CHANGED' "$_S2/opt/sni/sni_proxy.py" || { echo "SNI_NOT_ROLLED_BACK"; exit 0; }
+    echo "OK"
+)
+is "Wave 9 [S2]: self-update restarts godns-sni before Step 6 gate & rolls back to prior sni_proxy.py on crash" "$_W9_S2_OUT" "OK"
+
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
     printf "  ${G}✓ все %d проверок пройдены${N}\n\n" "$PASS"; exit 0

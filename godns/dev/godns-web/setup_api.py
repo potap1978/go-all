@@ -711,6 +711,30 @@ class _SetupJobs:
 
 SETUP_JOBS = _SetupJobs()
 
+# Ephemeral in-memory staging for sensitive setup inputs (e.g. WARP+ key):
+# NEVER persisted to setup.json or config.json; popped and cleared on deploy.
+_SETUP_SECRETS_LOCK = threading.Lock()
+_SETUP_RUNTIME_SECRETS: dict[str, str] = {}
+
+
+def _stage_warp_plus_key(key: str) -> None:
+    k = (key or "").strip()
+    with _SETUP_SECRETS_LOCK:
+        if k:
+            _SETUP_RUNTIME_SECRETS["warp_plus_key"] = k
+        else:
+            _SETUP_RUNTIME_SECRETS.pop("warp_plus_key", None)
+
+
+def _pop_staged_warp_plus_key() -> str:
+    with _SETUP_SECRETS_LOCK:
+        return _SETUP_RUNTIME_SECRETS.pop("warp_plus_key", "")
+
+
+def _has_staged_warp_plus_key() -> bool:
+    with _SETUP_SECRETS_LOCK:
+        return bool(_SETUP_RUNTIME_SECRETS.get("warp_plus_key"))
+
 
 # ── Anti-preview-bot HeroUI landing page ────────────────────────────────
 _LINK_PAGE_HTML = """<!doctype html>
@@ -1184,6 +1208,7 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
     sni_spoof_ipv4 = ""
     sni_presets_catalog: list[dict[str, Any]] = []
     sni_presets_cur: list[str] = []
+    sni_cfg: dict[str, Any] = {}
     try:
         sni_eligible, sni_ineligible_reason, _sni_dp, sni_spoof_ipv4, _sni_v6 = srv._sni_eligibility()
         cat = srv._sni_catalog_mod()
@@ -1210,6 +1235,22 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
         sni_enabled = bool(prot_ans["sni_enabled"])
     else:
         sni_enabled = srv.cfg("sni_proxy_enabled", "no") == "yes"
+    if active_now and isinstance(prot_ans, dict) and prot_ans.get("sni_exit_mode") in ("direct", "warp"):
+        sni_exit_mode = str(prot_ans["sni_exit_mode"])
+    else:
+        raw_cfg_exit = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
+        sni_exit_mode = "warp" if raw_cfg_exit == "warp" else "direct"
+    try:
+        warp_addr = srv._warp_configured_addr(sni_cfg)
+        warp_port = int(srv._warp_configured_port(sni_cfg))
+        warp_detected = bool(srv._warp_socks5_detected(warp_addr))
+    except Exception:
+        warp_port = 40000
+        warp_detected = False
+    try:
+        gh_token_available = bool(srv.github_read_token()[0])
+    except Exception:
+        gh_token_available = False
     return {
         "status": doc["status"],
         "active": active_now,
@@ -1230,8 +1271,12 @@ def public_state_view(srv: Any, doc: dict[str, Any]) -> dict[str, Any]:
         "sni_ineligible_reason": str(sni_ineligible_reason or ""),
         "sni_spoof_ipv4": str(sni_spoof_ipv4 or ""),
         "sni_enabled": bool(sni_enabled),
+        "sni_exit_mode": sni_exit_mode,
         "sni_presets": sni_presets_cur,
         "sni_presets_catalog": sni_presets_catalog,
+        "warp_detected": warp_detected,
+        "warp_port": warp_port,
+        "gh_token_available": gh_token_available,
         "server": {
             "version": srv.cfg("godns_version", srv.VERSION_FALLBACK),
             "domain": srv.cfg("domain", ""),
@@ -2563,6 +2608,32 @@ def _handle_post_api(
             handler.send_json({"ok": False, "error": sni_reason or "sni_not_eligible"}, status=409)
             return
 
+        if "sni_exit_mode" in body and body["sni_exit_mode"] is not None:
+            raw_exit = body["sni_exit_mode"]
+            if not isinstance(raw_exit, str) or raw_exit.strip().lower() not in ("direct", "warp"):
+                handler.send_error_json(400, "sni_exit_mode must be 'direct' or 'warp'")
+                return
+            want_sni_exit = raw_exit.strip().lower()
+        elif isinstance(prev_prot, dict) and prev_prot.get("sni_exit_mode") in ("direct", "warp"):
+            want_sni_exit = str(prev_prot["sni_exit_mode"])
+        else:
+            want_sni_exit = "direct"
+        if not want_sni:
+            want_sni_exit = "direct"
+
+        if "warp_plus_key" in body and body["warp_plus_key"] is not None:
+            raw_wk = body["warp_plus_key"]
+            if not isinstance(raw_wk, str):
+                handler.send_error_json(400, "warp_plus_key must be a string")
+                return
+            wk_clean = raw_wk.strip()
+            if wk_clean and not srv.warp_is_valid_plus_key(wk_clean):
+                handler.send_error_json(400, "invalid WARP+ license key format")
+                return
+            _stage_warp_plus_key(wk_clean if (want_sni and want_sni_exit == "warp") else "")
+        elif not want_sni or want_sni_exit != "warp":
+            _stage_warp_plus_key("")
+
         flt_on = preset != "off"
         cfg_upd: dict[str, Any] = {
             "filters_enabled": "yes" if flt_on else "no",
@@ -2578,6 +2649,7 @@ def _handle_post_api(
             # before sni-apply activates godns-sni.
             cur_cfg = srv._sni_read_json_nosymlink(srv.SNI_CONFIG_FILE)
             preserved_blocked, _ = srv._sni_parse_blocked_devices(cur_cfg.get("blocked_devices"))
+            warp_addr_cur = srv._warp_configured_addr(cur_cfg)
             next_sni_cfg = dict(cur_cfg)
             next_sni_cfg.update({
                 "listen_ips": srv._sni_compute_listen_ips(spoof_v4, spoof_v6),
@@ -2596,8 +2668,8 @@ def _handle_post_api(
                 "allow_cidrs": cur_cfg.get("allow_cidrs") if isinstance(cur_cfg.get("allow_cidrs"), list) else [],
                 "blocked_devices": preserved_blocked,
                 "exit_mode": str(cur_cfg.get("exit_mode") or "direct"),
-                "warp_socks5": str(cur_cfg.get("warp_socks5") or os.getenv("GODNS_SNI_WARP_ADDR", "") or "127.0.0.1:40000"),
-                "socks5_addr": str(cur_cfg.get("socks5_addr") or cur_cfg.get("warp_socks5") or "127.0.0.1:40000"),
+                "warp_socks5": warp_addr_cur,
+                "socks5_addr": str(cur_cfg.get("socks5_addr") or warp_addr_cur),
                 "stats_path": str(srv.SNI_STATS_FILE),
                 "persist_stats_path": str(srv.SNI_PERSIST_STATS_FILE),
             })
@@ -2626,9 +2698,11 @@ def _handle_post_api(
                     "qps": qps,
                     "sources": want_ids,
                     "sni_enabled": want_sni,
+                    "sni_exit_mode": want_sni_exit,
                     "sni_presets": want_sni_presets,
                     "sni_spoof_ipv4": spoof_v4 if want_sni else "",
                     "sni_spoof_ipv6": spoof_v6 if want_sni else "",
+                    "warp_key_staged": _has_staged_warp_plus_key(),
                 },
             ),
         )
@@ -2639,11 +2713,13 @@ def _handle_post_api(
             "qps": qps,
             "sources": want_ids,
             "sni_enabled": want_sni,
+            "sni_exit_mode": want_sni_exit,
             "sni_presets": want_sni_presets,
+            "warp_key_staged": _has_staged_warp_plus_key(),
         })
         return
 
-    # 11) POST /api/setup/step/deploy (async bridge.sh setup_deploy + filter sync + optional SNI Proxy)
+    # 11) POST /api/setup/step/deploy (async bridge.sh setup_deploy + filter sync + optional WARP + SNI Proxy)
     if path == "/api/setup/step/deploy":
         prot_ans = (load_state(srv).get("answers") or {}).get("protection") or {}
         want_sources = set(prot_ans.get("sources") or [])
@@ -2653,56 +2729,105 @@ def _handle_post_api(
             want_sni_deploy = bool(prot_ans["sni_enabled"])
         else:
             want_sni_deploy = srv.cfg("sni_proxy_enabled", "no") == "yes"
+        want_sni_exit = (
+            str(prot_ans.get("sni_exit_mode") or "direct").strip().lower()
+            if isinstance(prot_ans, dict)
+            else "direct"
+        )
+        if want_sni_exit not in ("direct", "warp"):
+            want_sni_exit = "direct"
 
         def _deploy_worker(progress):
-            progress("deploy", "wait", "Deploying dnsdist and applying configuration", "Deploy DNS Engine")
-            rc, out = srv.bridge("setup_deploy", timeout=420)
-            for line in (out or "").splitlines():
-                if line.startswith("@STEP:"):
-                    parts = line.split(":", 3)
-                    if len(parts) >= 3:
-                        progress(parts[1], parts[2], parts[3] if len(parts) > 3 else "")
-            if rc == 0 and flt_enabled and want_sources:
-                progress("filters", "wait", "Syncing ad & malware filter lists", "Ad & Malware Filters")
-                for sid in ("adguard-dns", "oisd-small", "oisd-big", "stevenblack", "hagezi-pro"):
-                    srv.bridge("filters_source_toggle", sid, "yes" if sid in want_sources else "no", timeout=120)
-                srv.bridge("filters_settings", "yes", "nxdomain", flt_sched or "12h", timeout=120)
-                progress("filters", "ok", "Filter lists synced")
-            if rc == 0 and want_sni_deploy:
-                progress("sni", "wait", "Activating SNI Proxy (:443)", "SNI Proxy (:443)")
-                sni_el, _sni_reason, _sni_dp, spoof_v4, spoof_v6 = srv._sni_eligibility()
-                if not sni_el:
-                    if srv.cfg("sni_proxy_enabled", "no") == "yes":
-                        srv.save_config_updates({"sni_proxy_enabled": "no"})
-                        srv.bridge("apply", timeout=90)
-                    progress("sni", "warn", "DNS active; SNI Proxy can be enabled in panel")
-                else:
-                    srv.save_config_updates({
-                        "sni_proxy_enabled": "yes",
-                        "sni_spoof_ipv4": spoof_v4,
-                        "sni_spoof_ipv6": spoof_v6,
-                    })
-                    rc_sni, out_sni = srv.bridge("sni-apply", timeout=90)
-                    if rc_sni == 0:
-                        progress("sni", "ok", "SNI Proxy active on :443")
-                    else:
-                        srv.save_config_updates({"sni_proxy_enabled": "no"})
-                        srv.bridge("apply", timeout=90)
+            staged_warp_key = _pop_staged_warp_plus_key()
+            try:
+                progress("deploy", "wait", "Deploying dnsdist and applying configuration", "Deploy DNS Engine")
+                rc, out = srv.bridge("setup_deploy", timeout=420)
+                for line in (out or "").splitlines():
+                    if line.startswith("@STEP:"):
+                        parts = line.split(":", 3)
+                        if len(parts) >= 3:
+                            progress(parts[1], parts[2], parts[3] if len(parts) > 3 else "")
+                if rc == 0 and flt_enabled and want_sources:
+                    progress("filters", "wait", "Syncing ad & malware filter lists", "Ad & Malware Filters")
+                    for sid in ("adguard-dns", "oisd-small", "oisd-big", "stevenblack", "hagezi-pro"):
+                        srv.bridge("filters_source_toggle", sid, "yes" if sid in want_sources else "no", timeout=120)
+                    srv.bridge("filters_settings", "yes", "nxdomain", flt_sched or "12h", timeout=120)
+                    progress("filters", "ok", "Filter lists synced")
+                if rc == 0 and want_sni_deploy:
+                    sni_el, _sni_reason, _sni_dp, spoof_v4, spoof_v6 = srv._sni_eligibility()
+                    if not sni_el:
+                        progress("sni", "wait", "Activating SNI Proxy (:443)", "SNI Proxy (:443)")
+                        if srv.cfg("sni_proxy_enabled", "no") == "yes":
+                            srv.save_config_updates({"sni_proxy_enabled": "no"})
+                            srv.bridge("apply", timeout=90)
                         progress("sni", "warn", "DNS active; SNI Proxy can be enabled in panel")
-            elif rc == 0:
-                if srv.cfg("sni_proxy_enabled", "no") != "no":
-                    srv.save_config_updates({"sni_proxy_enabled": "no"})
-            srv.invalidate_all_runtime_caches(include_expiry=True)
-            srv.refresh_public_tls()
-            if rc == 0:
-                progress("deploy", "ok", "dnsdist deployed and running")
-                update_state(
-                    srv,
-                    lambda d: _mark_stage_done(d, "deploy", "device", {"deployed": True}),
-                )
-                return True, {"ok": True, "doh_url": srv.doh_url(), "output": out}
-            progress("deploy", "err", "Deploy failed")
-            return False, {"ok": False, "output": out}
+                    else:
+                        if want_sni_exit == "warp":
+                            w_port = srv._warp_configured_port()
+                            progress("warp", "wait", f"Connecting Cloudflare WARP (:{w_port})", "Cloudflare WARP")
+                            if staged_warp_key:
+                                with srv._temp_secret_file(staged_warp_key, prefix=".godns-swk.") as key_path:
+                                    rc_w, out_w = srv.bridge(
+                                        "warp-setup",
+                                        "yes",
+                                        timeout=240,
+                                        env={"GODNS_WARP_KEY_FILE": key_path},
+                                    )
+                            else:
+                                rc_w, out_w = srv.bridge("warp-setup", "yes", timeout=240)
+                            parsed_w = srv._parse_bridge_json(out_w)
+                            warp_ok = (rc_w == 0) and (parsed_w.get("ok") is not False)
+                            cur_sni_cfg = srv._sni_read_json_nosymlink(srv.SNI_CONFIG_FILE)
+                            next_sni_cfg = dict(cur_sni_cfg)
+                            if warp_ok:
+                                try:
+                                    eff_port = int(parsed_w.get("socks_port") or w_port)
+                                except (TypeError, ValueError):
+                                    eff_port = w_port
+                                next_sni_cfg["exit_mode"] = "warp"
+                                next_sni_cfg["warp_socks5"] = f"127.0.0.1:{eff_port}"
+                                try:
+                                    srv._sni_atomic_write_json(srv.SNI_CONFIG_FILE, next_sni_cfg, mode=0o640)
+                                except OSError:
+                                    pass
+                                progress("warp", "ok", f"Cloudflare WARP active (:{eff_port})")
+                            else:
+                                next_sni_cfg["exit_mode"] = "direct"
+                                try:
+                                    srv._sni_atomic_write_json(srv.SNI_CONFIG_FILE, next_sni_cfg, mode=0o640)
+                                except OSError:
+                                    pass
+                                progress("warp", "warn", "WARP unavailable; SNI Proxy using direct egress")
+
+                        progress("sni", "wait", "Activating SNI Proxy (:443)", "SNI Proxy (:443)")
+                        srv.save_config_updates({
+                            "sni_proxy_enabled": "yes",
+                            "sni_spoof_ipv4": spoof_v4,
+                            "sni_spoof_ipv6": spoof_v6,
+                        })
+                        rc_sni, out_sni = srv.bridge("sni-apply", timeout=90)
+                        if rc_sni == 0:
+                            progress("sni", "ok", "SNI Proxy active on :443")
+                        else:
+                            srv.save_config_updates({"sni_proxy_enabled": "no"})
+                            srv.bridge("apply", timeout=90)
+                            progress("sni", "warn", "DNS active; SNI Proxy can be enabled in panel")
+                elif rc == 0:
+                    if srv.cfg("sni_proxy_enabled", "no") != "no":
+                        srv.save_config_updates({"sni_proxy_enabled": "no"})
+                srv.invalidate_all_runtime_caches(include_expiry=True)
+                srv.refresh_public_tls()
+                if rc == 0:
+                    progress("deploy", "ok", "dnsdist deployed and running")
+                    update_state(
+                        srv,
+                        lambda d: _mark_stage_done(d, "deploy", "device", {"deployed": True}),
+                    )
+                    return True, {"ok": True, "doh_url": srv.doh_url(), "output": out}
+                progress("deploy", "err", "Deploy failed")
+                return False, {"ok": False, "output": out}
+            finally:
+                staged_warp_key = ""
 
         job = SETUP_JOBS.start("deploy", _deploy_worker)
         if not job:

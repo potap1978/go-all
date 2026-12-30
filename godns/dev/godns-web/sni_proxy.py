@@ -65,6 +65,10 @@ PROXY_V2_FAM_TCP4 = 0x11
 PROXY_V2_FAM_TCP6 = 0x21
 
 SPLICE_BUF_BYTES = 65536
+WRITE_BUFFER_HIGH = SPLICE_BUF_BYTES * 4
+WRITE_BUFFER_LOW = SPLICE_BUF_BYTES
+STATS_COALESCE_BYTES = 262144
+STATS_COALESCE_INTERVAL_S = 0.25
 DEFAULT_HELLO_TIMEOUT = 10.0
 DEFAULT_DIAL_TIMEOUT = 8.0
 DEFAULT_IDLE_TIMEOUT = 300.0
@@ -74,11 +78,14 @@ DEFAULT_MAX_CONNS = 4096
 DEFAULT_MAX_CONNS_PER_CLIENT = 256
 DEFAULT_RATE_LIMIT_PER_MIN = 120
 RATE_LIMIT_MAX_IPS = 8192
+DEFAULT_CGNAT_V4_PREFIXLEN = 24
+DEFAULT_CGNAT_MAX_AGE_S = 14400.0
 
 DNS_CACHE_MAX = 4096
 DNS_TTL_MIN = 30.0
 DNS_TTL_MAX = 600.0
 DNS_QUERY_TIMEOUT = 2.5
+DEFAULT_DNS_CONCURRENCY = 64
 
 TOP_HOSTS_TRACKED = 200
 TOP_HOSTS_EXPORTED = 30
@@ -409,9 +416,14 @@ async def read_client_hello(
     reader: asyncio.StreamReader,
     timeout: float = DEFAULT_HELLO_TIMEOUT,
 ) -> tuple[bytes, ClientHelloInfo]:
-    """Read raw bytes from `reader` until a complete TLS ClientHello arrives (max 64 KiB)."""
+    """Read raw bytes from `reader` until a complete TLS ClientHello arrives (max 64 KiB).
+
+    Rejects non-TLS prefixes on the very first byte/header without waiting for timeout
+    and avoids copying/re-parsing partial records under fragmented slowloris input.
+    """
     buf = bytearray()
     deadline = time.monotonic() + max(0.1, float(timeout))
+    first_rec_end = 0
     while True:
         rem = deadline - time.monotonic()
         if rem <= 0:
@@ -423,9 +435,26 @@ async def read_client_hello(
         if not chunk:
             raise InvalidClientHello("EOF before complete TLS ClientHello")
         buf.extend(chunk)
-        info = parse_client_hello(bytes(buf))
+        n = len(buf)
+        # Immediate non-TLS rejection on byte 1 / record header (zero slowloris wait)
+        if buf[0] != TLS_CONTENT_HANDSHAKE:
+            raise InvalidClientHello(f"unexpected TLS content type 0x{buf[0]:02x}")
+        if n < 5:
+            continue
+        if first_rec_end == 0:
+            vmaj, vmin = buf[1], buf[2]
+            if vmaj != 0x03 or vmin > 0x04:
+                raise InvalidClientHello(f"unsupported TLS record version {vmaj}.{vmin}")
+            rlen = (buf[3] << 8) | buf[4]
+            if rlen == 0 or rlen > MAX_TLS_RECORD_LEN:
+                raise InvalidClientHello(f"invalid TLS record length {rlen}")
+            first_rec_end = 5 + rlen
+        if n < first_rec_end:
+            continue
+        raw = bytes(buf)
+        info = parse_client_hello(raw)
         if info is not None:
-            return bytes(buf), info
+            return raw, info
 
 
 # ── HAProxy PROXY Protocol v2 Binary Encoder ────────────────────────────
@@ -650,6 +679,7 @@ class UpstreamDNSResolver:
         timeout: float = DNS_QUERY_TIMEOUT,
         max_cache: int = DNS_CACHE_MAX,
         query_aaaa: bool = True,
+        max_concurrent: int = DEFAULT_DNS_CONCURRENCY,
     ) -> None:
         self.server_host = server_host
         self.server_port = int(server_port)
@@ -657,8 +687,18 @@ class UpstreamDNSResolver:
         self.timeout = float(timeout)
         self.max_cache = max(64, int(max_cache))
         self.query_aaaa = bool(query_aaaa)
+        self.max_concurrent = max(4, int(max_concurrent))
         self._cache: collections.OrderedDict[str, tuple[float, list[str]]] = collections.OrderedDict()
         self._inflight: dict[str, asyncio.Task[list[str]]] = {}
+        self._sem_loop: asyncio.AbstractEventLoop | None = None
+        self._sem: asyncio.Semaphore | None = None
+
+    def _get_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._sem is None or self._sem_loop is not loop:
+            self._sem_loop = loop
+            self._sem = asyncio.Semaphore(self.max_concurrent)
+        return self._sem
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -722,9 +762,10 @@ class UpstreamDNSResolver:
         return [], DNS_TTL_MIN
 
     async def _resolve_uncached(self, key: str) -> list[str]:
-        qtypes = (1, 28) if self.query_aaaa else (1,)
-        tasks = [asyncio.create_task(self._query_qtype(key, qt)) for qt in qtypes]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async with self._get_semaphore():
+            qtypes = (1, 28) if self.query_aaaa else (1,)
+            tasks = [asyncio.create_task(self._query_qtype(key, qt)) for qt in qtypes]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
 
         v4: list[str] = []
         v6: list[str] = []
@@ -804,17 +845,32 @@ class ClientACL:
         allow_cidrs: Sequence[str] = (),
         allow_loopback: bool = True,
         blocked_devices: Sequence[str] = (),
+        cgnat_v4_prefixlen: int = DEFAULT_CGNAT_V4_PREFIXLEN,
     ) -> None:
         self.mode = (mode or "authorized").strip().lower()
         self.authorized_path = Path(authorized_path) if authorized_path else None
         self.auth_ttl_s = max(0.0, float(auth_ttl_hours)) * 3600.0
         self.allow_loopback = bool(allow_loopback)
+        self.cgnat_v4_prefixlen = self._norm_cgnat_prefixlen(cgnat_v4_prefixlen)
         self._cidrs: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._blocked_devices: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._set_cidrs(allow_cidrs)
         self._set_blocked_devices(blocked_devices)
         self._file_stamp: tuple[int, int, int] = (-1, -1, -1)
         self._entries: dict[str, dict[str, Any]] = {}
+        self._cgnat_v4: dict[str, list[dict[str, Any]]] = {}
+
+    @staticmethod
+    def _norm_cgnat_prefixlen(val: Any) -> int:
+        if isinstance(val, bool) or val is None:
+            return DEFAULT_CGNAT_V4_PREFIXLEN
+        try:
+            n = int(val)
+        except (TypeError, ValueError):
+            return DEFAULT_CGNAT_V4_PREFIXLEN
+        if n <= 0 or n >= 32:
+            return 0
+        return max(16, min(31, n))
 
     def _set_cidrs(self, cidrs: Sequence[str]) -> None:
         parsed: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
@@ -891,11 +947,13 @@ class ClientACL:
         allow_cidrs: Sequence[str],
         allow_loopback: bool = True,
         blocked_devices: Sequence[str] = (),
+        cgnat_v4_prefixlen: int = DEFAULT_CGNAT_V4_PREFIXLEN,
     ) -> None:
         self.mode = (mode or "authorized").strip().lower()
         self.authorized_path = Path(authorized_path) if authorized_path else None
         self.auth_ttl_s = max(0.0, float(auth_ttl_hours)) * 3600.0
         self.allow_loopback = bool(allow_loopback)
+        self.cgnat_v4_prefixlen = self._norm_cgnat_prefixlen(cgnat_v4_prefixlen)
         self._set_cidrs(allow_cidrs)
         self._set_blocked_devices(blocked_devices)
         self._file_stamp = (-1, -1, -1)
@@ -903,19 +961,23 @@ class ClientACL:
     def _maybe_reload_file(self) -> None:
         if self.authorized_path is None:
             self._entries = {}
+            self._cgnat_v4 = {}
             return
         if self.authorized_path.parent.is_symlink():
             self._entries = {}
+            self._cgnat_v4 = {}
             self._file_stamp = (-1, -1, -1)
             return
         try:
             st = os.lstat(self.authorized_path)
         except OSError:
             self._entries = {}
+            self._cgnat_v4 = {}
             self._file_stamp = (-1, -1, -1)
             return
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             self._entries = {}
+            self._cgnat_v4 = {}
             self._file_stamp = (-1, -1, -1)
             return
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -926,10 +988,12 @@ class ClientACL:
         except Exception:
             # Fail CLOSED on corrupt/truncated JSON (never retain stale authorized entries)
             self._entries = {}
+            self._cgnat_v4 = {}
             self._file_stamp = stamp
             return
         if not isinstance(doc, dict):
             self._entries = {}
+            self._cgnat_v4 = {}
             self._file_stamp = stamp
             return
         entries: dict[str, dict[str, Any]] = {}
@@ -956,7 +1020,36 @@ class ClientACL:
                 norm_k = self._norm_entry_key(k)
                 if norm_k:
                     entries[norm_k] = v
+        cgnat_v4: dict[str, list[dict[str, Any]]] = {}
+        if 16 <= self.cgnat_v4_prefixlen < 32:
+            for norm_k, v in entries.items():
+                try:
+                    net = ipaddress.ip_network(norm_k, strict=False)
+                except ValueError:
+                    continue
+                if not isinstance(net, ipaddress.IPv4Network) or net.prefixlen != 32:
+                    continue
+                ip4 = net.network_address
+                # Never bucket private, loopback, link-local, RFC 6598, multicast, reserved or blocked IPs
+                if not ip4.is_global:
+                    continue
+                if any(bnet.version == 4 and ip4 in bnet for bnet in self._blocked_devices):
+                    continue
+                bucket = str(ipaddress.IPv4Network((ip4, self.cgnat_v4_prefixlen), strict=False))
+                cgnat_v4.setdefault(bucket, []).append(v)
+            if cgnat_v4:
+                def _freshness(rec: Mapping[str, Any]) -> float:
+                    ls = self._parse_finite_ts(rec.get("last_seen"))
+                    if ls is not None:
+                        return ls
+                    exp = self._parse_finite_ts(rec.get("expires_at"))
+                    return exp if exp is not None else 0.0
+
+                for bucket_recs in cgnat_v4.values():
+                    if len(bucket_recs) > 1:
+                        bucket_recs.sort(key=_freshness, reverse=True)
         self._entries = entries
+        self._cgnat_v4 = cgnat_v4
         self._file_stamp = stamp
 
     @staticmethod
@@ -987,6 +1080,38 @@ class ClientACL:
         except ValueError:
             return ""
 
+    def is_blocked(self, raw_ip: str) -> bool:
+        """Return True iff `raw_ip` parses and matches any entry in `blocked_devices`."""
+        try:
+            ip = normalize_ip(raw_ip)
+        except ValueError:
+            return False
+        for bnet in self._blocked_devices:
+            if ip.version == bnet.version and ip in bnet:
+                return True
+        return False
+
+    def _entry_valid(
+        self,
+        rec: Mapping[str, Any],
+        ts: float,
+        *,
+        max_age_s: float | None = None,
+    ) -> bool:
+        if "expires_at" in rec and rec["expires_at"] is not None:
+            exp_f = self._parse_finite_ts(rec["expires_at"])
+            if exp_f is None or ts > exp_f:
+                return False
+        elif self.auth_ttl_s > 0 and "last_seen" in rec and rec["last_seen"] is not None:
+            ls_f = self._parse_finite_ts(rec["last_seen"])
+            if ls_f is None or ts > ls_f + self.auth_ttl_s:
+                return False
+        if max_age_s is not None and "last_seen" in rec and rec["last_seen"] is not None:
+            ls_f = self._parse_finite_ts(rec["last_seen"])
+            if ls_f is None or (ts - ls_f) > max_age_s:
+                return False
+        return True
+
     def check(self, raw_ip: str, now: float | None = None) -> tuple[bool, str, str]:
         """Check whether `raw_ip` is authorized; returns `(allowed, user_id, user_name)`."""
         try:
@@ -1012,21 +1137,33 @@ class ClientACL:
 
         if self.mode == "authorized":
             self._maybe_reload_file()
-            rec = self._entries.get(pref)
-            if rec is None:
-                return False, "", ""
             ts = now if now is not None else time.time()
-            if "expires_at" in rec and rec["expires_at"] is not None:
-                exp_f = self._parse_finite_ts(rec["expires_at"])
-                if exp_f is None or ts > exp_f:
-                    return False, "", ""
-            elif self.auth_ttl_s > 0 and "last_seen" in rec and rec["last_seen"] is not None:
-                ls_f = self._parse_finite_ts(rec["last_seen"])
-                if ls_f is None or ts > ls_f + self.auth_ttl_s:
-                    return False, "", ""
-            uid = str(rec.get("user_id") or pref)
-            uname = str(rec.get("user_name") or uid)
-            return True, uid, uname
+            rec = self._entries.get(pref)
+            if rec is not None and self._entry_valid(rec, ts):
+                uid = str(rec.get("user_id") or pref)
+                uname = str(rec.get("user_name") or uid)
+                return True, uid, uname
+            # Mobile cellular CGNAT /24 IPv4 sibling fallback: carriers often map
+            # :853 (DoT) and :443 (HTTPS) onto different public /32 IPs inside the
+            # same /24 pool. Only applies to globally routable IPv4 with a tighter
+            # freshness window; blocked_devices above still denies individual /32 IPs.
+            if (
+                isinstance(ip, ipaddress.IPv4Address)
+                and 16 <= self.cgnat_v4_prefixlen < 32
+                and ip.is_global
+            ):
+                bucket = str(ipaddress.IPv4Network((ip, self.cgnat_v4_prefixlen), strict=False))
+                cgnat_max_age = (
+                    min(self.auth_ttl_s, DEFAULT_CGNAT_MAX_AGE_S)
+                    if self.auth_ttl_s > 0
+                    else DEFAULT_CGNAT_MAX_AGE_S
+                )
+                for cand in self._cgnat_v4.get(bucket, ()):
+                    if self._entry_valid(cand, ts, max_age_s=cgnat_max_age):
+                        uid = str(cand.get("user_id") or pref)
+                        uname = str(cand.get("user_name") or uid)
+                        return True, uid, uname
+            return False, "", ""
 
         return False, "", ""
 
@@ -1091,7 +1228,7 @@ async def dial_socks5(
         return r
 
     reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(proxy_host, int(proxy_port)),
+        asyncio.open_connection(proxy_host, int(proxy_port), limit=SPLICE_BUF_BYTES),
         timeout=_rem(),
     )
     try:
@@ -1168,7 +1305,10 @@ async def dial_happy_eyeballs(
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise asyncio.TimeoutError("dial timeout exceeded")
-        return await asyncio.wait_for(asyncio.open_connection(ip, int(port)), timeout=rem)
+        return await asyncio.wait_for(
+            asyncio.open_connection(ip, int(port), limit=SPLICE_BUF_BYTES),
+            timeout=rem,
+        )
 
     try:
         for idx, ip in enumerate(targets):
@@ -2246,6 +2386,12 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any], mode: int = 0o640
 
 # ── Bidirectional TCP Splice ────────────────────────────────────────────
 def _tune_tcp_socket(writer: asyncio.StreamWriter) -> None:
+    transport = writer.transport
+    if transport is not None:
+        try:
+            transport.set_write_buffer_limits(high=WRITE_BUFFER_HIGH, low=WRITE_BUFFER_LOW)
+        except Exception:
+            pass
     sock = writer.get_extra_info("socket")
     if sock is None:
         return
@@ -2263,9 +2409,14 @@ async def _close_writer(writer: asyncio.StreamWriter) -> None:
     try:
         if not writer.is_closing():
             writer.close()
-        await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+        await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
     except Exception:
-        pass
+        transport = getattr(writer, "transport", None)
+        if transport is not None:
+            try:
+                transport.abort()
+            except Exception:
+                pass
 
 
 async def splice_bidirectional(
@@ -2277,7 +2428,7 @@ async def splice_bidirectional(
     half_close_timeout: float = DEFAULT_HALF_CLOSE_TIMEOUT,
     on_bytes: Callable[[int, int], None] | None = None,
 ) -> tuple[int, int]:
-    """Splice two TCP streams with idle and half-close timeouts; returns `(bytes_up, bytes_down)`."""
+    """Splice two TCP streams with idle/half-close timeouts, backpressure & coalesced accounting."""
     totals = [0, 0]  # [up, down]
     half_closed = [False]
 
@@ -2286,6 +2437,20 @@ async def splice_bidirectional(
         dst: asyncio.StreamWriter,
         direction: int,  # 0 = up (client->upstream), 1 = down (upstream->client)
     ) -> None:
+        pending_bytes = 0
+        last_report = time.monotonic()
+
+        def _flush_pending() -> None:
+            nonlocal pending_bytes, last_report
+            if pending_bytes > 0 and on_bytes is not None:
+                n_rep = pending_bytes
+                pending_bytes = 0
+                last_report = time.monotonic()
+                if direction == 0:
+                    on_bytes(n_rep, 0)
+                else:
+                    on_bytes(0, n_rep)
+
         try:
             while True:
                 to = half_close_timeout if half_closed[0] else idle_timeout
@@ -2293,16 +2458,21 @@ async def splice_bidirectional(
                 if not chunk:
                     break
                 dst.write(chunk)
-                await asyncio.wait_for(dst.drain(), timeout=to)
+                transport = dst.transport
+                if transport is None or transport.get_write_buffer_size() >= SPLICE_BUF_BYTES:
+                    await asyncio.wait_for(dst.drain(), timeout=to)
                 nbytes = len(chunk)
                 totals[direction] += nbytes
                 if on_bytes is not None:
-                    if direction == 0:
-                        on_bytes(nbytes, 0)
-                    else:
-                        on_bytes(0, nbytes)
+                    pending_bytes += nbytes
+                    if pending_bytes >= STATS_COALESCE_BYTES or (time.monotonic() - last_report) >= STATS_COALESCE_INTERVAL_S:
+                        _flush_pending()
+            # Ensure buffered tail bytes flush cleanly before signaling EOF
+            transport = dst.transport
+            if transport is not None and transport.get_write_buffer_size() > 0 and not dst.is_closing():
+                await asyncio.wait_for(dst.drain(), timeout=half_close_timeout)
             half_closed[0] = True
-            if dst.can_write_eof():
+            if not dst.is_closing() and dst.can_write_eof():
                 try:
                     dst.write_eof()
                 except OSError:
@@ -2310,6 +2480,8 @@ async def splice_bidirectional(
         except (asyncio.TimeoutError, ConnectionError, OSError, asyncio.CancelledError):
             half_closed[0] = True
             raise
+        finally:
+            _flush_pending()
 
     t_up = asyncio.create_task(_pump(client_reader, upstream_writer, 0))
     t_dn = asyncio.create_task(_pump(upstream_reader, client_writer, 1))
@@ -2354,6 +2526,7 @@ def _default_config() -> dict[str, Any]:
         "acl_mode": "authorized",
         "authorized_clients_path": "/run/godns-sni/authorized_clients.json",
         "auth_ttl_hours": 24.0,
+        "cgnat_v4_prefixlen": DEFAULT_CGNAT_V4_PREFIXLEN,
         "allow_cidrs": [],
         "blocked_devices": [],
         "allow_loopback": True,
@@ -2533,6 +2706,7 @@ class SNIProxyServer:
             allow_cidrs=_as_str_list(c.get("allow_cidrs")),
             allow_loopback=bool(c.get("allow_loopback", True)),
             blocked_devices=_as_str_list(c.get("blocked_devices")),
+            cgnat_v4_prefixlen=_bounded_int(c.get("cgnat_v4_prefixlen"), DEFAULT_CGNAT_V4_PREFIXLEN, 0, 32),
         )
         self.rate_limiter.max_per_min = _bounded_int(c.get("rate_limit_per_min"), DEFAULT_RATE_LIMIT_PER_MIN, 1, 100000)
         dns_host = str(c.get("dns_server") or "127.0.0.1")
@@ -2660,6 +2834,14 @@ class SNIProxyServer:
                 return
 
             allowed, user_id, user_name = self.acl.check(src_ip_raw)
+            if not allowed and self.acl.mode == "authorized" and not self.acl.is_blocked(src_ip_raw):
+                # DoT SpoofAction replies in <0.1 ms, which can outrun the async
+                # querydb socket / Ubuntu 26.04 250 ms TSV drain updating authorized_clients.json.
+                for retry_delay in (0.05, 0.22):
+                    await asyncio.sleep(retry_delay)
+                    allowed, user_id, user_name = self.acl.check(src_ip_raw)
+                    if allowed or self.acl.is_blocked(src_ip_raw):
+                        break
             if not allowed:
                 self.stats.record_denied("acl")
                 await _close_writer(writer)
@@ -2703,7 +2885,7 @@ class SNIProxyServer:
 
         try:
             u_reader, u_writer = await asyncio.wait_for(
-                asyncio.open_connection(doh_host, doh_port, local_addr=local_addr),
+                asyncio.open_connection(doh_host, doh_port, local_addr=local_addr, limit=SPLICE_BUF_BYTES),
                 timeout=dial_to,
             )
         except Exception as exc:
@@ -2755,14 +2937,15 @@ class SNIProxyServer:
                 self.stats.record_dial_error()
                 return None
             try:
+                use_auth = exit_mode == "socks5"
                 return await dial_socks5(
                     phost,
                     pport,
                     sni,
                     target_port,
                     timeout=dial_to,
-                    username=str(self.config.get("socks5_user") or ""),
-                    password=str(self.config.get("socks5_pass") or ""),
+                    username=str(self.config.get("socks5_user") or "") if use_auth else "",
+                    password=str(self.config.get("socks5_pass") or "") if use_auth else "",
                 )
             except Exception as exc:
                 self.stats.record_dial_error()
@@ -2853,10 +3036,17 @@ class SNIProxyServer:
         finally:
             self.stats.dec_active(user_id, preset_id, device_prefix)
 
+    def _on_conn_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._conn_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                LOG.debug("connection task ended with error: %s", exc)
+
     def _spawn_handler(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.create_task(self._handle_client(reader, writer))
         self._conn_tasks.add(task)
-        task.add_done_callback(self._conn_tasks.discard)
+        task.add_done_callback(self._on_conn_task_done)
 
     @property
     def bound_addresses(self) -> list[tuple[str, int]]:
@@ -2893,7 +3083,7 @@ class SNIProxyServer:
                 sock.bind((host, listen_port))
                 sock.listen(512)
                 sock.setblocking(False)
-                srv = await asyncio.start_server(self._spawn_handler, sock=sock)
+                srv = await asyncio.start_server(self._spawn_handler, sock=sock, limit=SPLICE_BUF_BYTES)
                 self._servers.append(srv)
         except Exception:
             await self.stop()
@@ -2931,7 +3121,7 @@ class SNIProxyServer:
             tasks = list(self._conn_tasks)
             for t in tasks:
                 t.cancel()
-            done, pending = await asyncio.wait(tasks, timeout=2.0)
+            done, pending = await asyncio.wait(tasks, timeout=1.0)
             _ = done
             if pending:
                 for t in pending:

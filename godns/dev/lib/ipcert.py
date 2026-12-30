@@ -24,6 +24,7 @@ import argparse
 import base64
 import calendar
 import datetime
+import email.utils
 import errno
 import hashlib
 import http.server
@@ -418,7 +419,9 @@ class OpensslCrypto:
         return bool(shutil.which(OPENSSL))
 
     def _run(self, argv, stdin_text=None, what="openssl"):
-        rc, out, err = _run_cmd([OPENSSL] + argv, stdin_text=stdin_text, timeout=OPENSSL_TIMEOUT)
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        rc, out, err = _run_cmd([OPENSSL] + argv, stdin_text=stdin_text, timeout=OPENSSL_TIMEOUT, env=env)
         if rc != 0:
             detail = _redact((err or out or "").strip()[:300]) or ("rc=%d" % rc)
             raise IpcertError("%s failed: %s" % (what, detail))
@@ -454,7 +457,7 @@ class OpensslCrypto:
         if path is not None:
             argv.append(path)
         out = self._run(argv, stdin_text=data, what="sign")
-        hexed = out.strip().rsplit("= ", 1)[-1].strip()
+        hexed = out.strip().rsplit("=", 1)[-1].strip()
         if not re.fullmatch(r"[0-9a-fA-F]+", hexed):
             raise IpcertError("unexpected openssl sign output")
         return bytes.fromhex(hexed)
@@ -462,13 +465,29 @@ class OpensslCrypto:
 
 # ── Certificate Inspection ─────────────────────────────────────────────────
 
+_MONTH_ABBR = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
 def _parse_openssl_date(raw):
     s = (raw or "").strip()
     for suf in (" GMT", " UTC"):
         if s.endswith(suf):
             s = s[:-len(suf)].strip()
             break
-    for fmt in ("%b %d %H:%M:%S %Y", "%Y%m%d%H%M%SZ", "%Y-%m-%d %H:%M:%S"):
+    m = re.fullmatch(r"([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})", s)
+    if m:
+        mon = _MONTH_ABBR.get(m.group(1).lower())
+        if mon is not None:
+            dt = datetime.datetime(
+                int(m.group(6)), mon, int(m.group(2)),
+                int(m.group(3)), int(m.group(4)), int(m.group(5)),
+                tzinfo=datetime.timezone.utc,
+            )
+            return dt.strftime("%Y-%m-%dT%H:%M:%SZ"), dt.timestamp()
+    for fmt in ("%Y%m%d%H%M%SZ", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ"):
         try:
             dt = datetime.datetime.strptime(s, fmt).replace(tzinfo=datetime.timezone.utc)
             return dt.strftime("%Y-%m-%dT%H:%M:%SZ"), dt.timestamp()
@@ -482,10 +501,13 @@ def parse_cert_pem(pem_text):
         raise ValueError("invalid certificate PEM")
     fp = leaf_sha256_fingerprint(pem_text)
 
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
     rc, out, err = _run_cmd(
         [OPENSSL, "x509", "-noout", "-dates", "-issuer", "-subject", "-text"],
         stdin_text=pem_text,
         timeout=30,
+        env=env,
     )
     if rc != 0:
         raise ValueError("openssl x509 failed: %s" % _redact((err or out).strip()[:200]))
@@ -665,8 +687,12 @@ def parse_retry_after(headers, detail):
         if raw.isdigit():
             return _iso_after(int(raw))
         try:
-            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.strptime(raw, "%a, %d %b %Y %H:%M:%S GMT"))
-        except ValueError:
+            dt = email.utils.parsedate_to_datetime(raw)
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError, OverflowError):
             pass
     found = _RETRY_RE.findall(detail or "")
     if found:
@@ -1289,21 +1315,220 @@ def _parse_ss_port_holders(ss_out, port, target_ip=""):
     return holders
 
 
+def _acme_webroot_dir():
+    return os.environ.get("GODNS_ACME_WEBROOT") or "/var/lib/godns/acme-webroot"
+
+
+def _nginx_acme_conf_path():
+    return os.environ.get("GODNS_NGINX_ACME_CONF") or "/etc/nginx/conf.d/godns-acme.conf"
+
+
+def _nginx_bin():
+    explicit = (os.environ.get("GODNS_NGINX_BIN") or "").strip()
+    if explicit:
+        return explicit if os.path.isfile(explicit) or shutil.which(explicit) else None
+    return shutil.which("nginx")
+
+
+def _nginx_is_running():
+    if shutil.which("systemctl"):
+        rc, _, _ = _run_cmd(["systemctl", "is-active", "--quiet", "nginx"], timeout=5)
+        if rc == 0:
+            return True
+    if shutil.which("pgrep"):
+        rc, _, _ = _run_cmd(["pgrep", "-x", "nginx"], timeout=5)
+        if rc == 0:
+            return True
+    return False
+
+
+def _nginx_reload(nginx_bin):
+    """Reload nginx without disrupting active connections; honors GODNS_NGINX_BIN in sandboxes."""
+    if (os.environ.get("GODNS_NGINX_BIN") or "").strip() and nginx_bin:
+        rc, _, _ = _run_cmd([nginx_bin, "-s", "reload"], timeout=15)
+        return rc == 0
+    if shutil.which("systemctl"):
+        rc, _, _ = _run_cmd(["systemctl", "reload", "nginx"], timeout=15)
+        if rc == 0:
+            return True
+    if nginx_bin:
+        rc, _, _ = _run_cmd([nginx_bin, "-s", "reload"], timeout=15)
+        if rc == 0:
+            return True
+    return False
+
+
+class AdditiveNginxWebrootResponder:
+    """Additive nginx HTTP-01 webroot drop-in (/etc/nginx/conf.d/godns-acme.conf).
+
+    Used when local nginx holds 0.0.0.0:80 or <target_ip>:80 (e.g. goVLESS Pro,
+    goTelegram Pro, goAmnezia Pro, goKaskad, goCDN) and no existing read-only
+    webroot already responds for <target_ip>. Never edits any neighbour nginx
+    config; validates with `nginx -t` before reloading and rolls back immediately
+    on any failure or on cleanup in stop().
+    """
+
+    kind = "nginx_webroot"
+
+    def __init__(self, target_ip, port=80, holders=None):
+        self.target_ip = norm_ip(target_ip) if target_ip else ""
+        self.port = int(port)
+        self.holders = list(holders or [])
+        self.webroot = _acme_webroot_dir()
+        self.conf_path = _nginx_acme_conf_path()
+        self.nginx_bin = _nginx_bin()
+        self.files = []
+        self._wrote_conf = False
+        self._prev_conf = None
+        self._ufw_rule = None
+
+    def _sandbox_allows_conf(self):
+        # Mirror lib/certs_issue.sh guard: never touch real /etc/nginx/conf.d/godns-acme.conf
+        # when running inside a sandboxed GODNS_ETC unless GODNS_NGINX_ACME_CONF is overridden.
+        if _etc_dir() != "/etc/godns" and self.conf_path == "/etc/nginx/conf.d/godns-acme.conf":
+            return False
+        return True
+
+    def _candidate_configs(self):
+        t_clean = self.target_ip
+        is_v6 = ":" in t_clean
+        srv_name = ("[%s] %s" % (t_clean, t_clean)) if is_v6 else t_clean
+        wild_listen = ("[::]:%d" % self.port) if is_v6 else str(self.port)
+        spec_listen = ("[%s]:%d" % (t_clean, self.port)) if is_v6 else ("%s:%d" % (t_clean, self.port))
+
+        has_specific_ip_holder = False
+        for _, local_str in self.holders:
+            addr_part = local_str.rsplit(":", 1)[0].strip("[]").split("%", 1)[0]
+            if norm_ip(addr_part) == t_clean:
+                has_specific_ip_holder = True
+                break
+
+        listens = [spec_listen, wild_listen] if has_specific_ip_holder else [wild_listen, spec_listen]
+        configs = []
+        for l_dir in listens:
+            configs.append(
+                "# Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.\n"
+                "server {\n"
+                "    listen %s;\n"
+                "    server_name %s;\n"
+                "    location ^~ /.well-known/acme-challenge/ {\n"
+                "        root %s;\n"
+                "        default_type \"text/plain\";\n"
+                "        allow all;\n"
+                "    }\n"
+                "    location / {\n"
+                "        return 404;\n"
+                "    }\n"
+                "}\n" % (l_dir, srv_name, self.webroot)
+            )
+        return configs
+
+    def _restore_conf(self, reload_nginx=False):
+        if not self._wrote_conf:
+            return
+        try:
+            if self._prev_conf is None:
+                if os.path.lexists(self.conf_path):
+                    os.unlink(self.conf_path)
+            else:
+                _atomic_write_text(self.conf_path, self._prev_conf, 0o644)
+        except OSError:
+            pass
+        self._wrote_conf = False
+        if reload_nginx and self.nginx_bin:
+            rc_t, _, _ = _run_cmd([self.nginx_bin, "-t"], timeout=15)
+            if rc_t == 0:
+                _nginx_reload(self.nginx_bin)
+
+    def start(self):
+        if not self.target_ip:
+            raise Refusal("port80", "Cannot configure additive nginx ACME webroot without a target IP", code=3)
+        if not self._sandbox_allows_conf():
+            raise Refusal(
+                "port80",
+                "Port %d is held by nginx and no read-only ACME webroot responded for %s" % (self.port, self.target_ip),
+                code=3,
+            )
+        if not self.nginx_bin:
+            raise Refusal("port80", "Port %d is held by nginx but nginx binary is not in PATH" % self.port, code=3)
+
+        parent_dir = os.path.dirname(self.webroot)
+        wk = os.path.join(self.webroot, ".well-known")
+        ac = os.path.join(wk, "acme-challenge")
+        conf_dir = os.path.dirname(self.conf_path)
+        os.makedirs(ac, exist_ok=True)
+        if conf_dir:
+            os.makedirs(conf_dir, exist_ok=True)
+        for d in (parent_dir, self.webroot, wk, ac):
+            if d and d != "/" and os.path.isdir(d):
+                try:
+                    os.chmod(d, 0o755)
+                except OSError:
+                    pass
+
+        self._prev_conf = _read_text(self.conf_path) if os.path.isfile(self.conf_path) else None
+        last_err = ""
+        for cfg_text in self._candidate_configs():
+            _atomic_write_text(self.conf_path, cfg_text, 0o644)
+            self._wrote_conf = True
+            rc_t, out_t, err_t = _run_cmd([self.nginx_bin, "-t"], timeout=15)
+            if rc_t != 0:
+                last_err = _redact((err_t or out_t or "").strip()[:240]) or ("nginx -t rc=%d" % rc_t)
+                self._restore_conf(reload_nginx=False)
+                continue
+            if not _nginx_reload(self.nginx_bin):
+                last_err = "failed to reload nginx"
+                self._restore_conf(reload_nginx=False)
+                continue
+            if _probe_webroot(self.webroot, self.port, self.target_ip):
+                if self.port == 80 or os.environ.get("GODNS_IPCERT_TEST_UFW") == "1":
+                    self._ufw_rule = _ufw_open_temp(self.target_ip)
+                return self
+            last_err = "additive nginx ACME probe did not return expected token for %s" % self.target_ip
+            self._restore_conf(reload_nginx=True)
+
+        raise Refusal(
+            "port80",
+            "Additive nginx ACME webroot fallback failed for %s: %s" % (self.target_ip, last_err or "unknown error"),
+            code=3,
+        )
+
+    def put(self, token, key_auth):
+        p = os.path.join(self.webroot, ".well-known", "acme-challenge", token)
+        _atomic_write_text(p, key_auth, 0o644)
+        self.files.append(p)
+
+    def stop(self):
+        for p in self.files:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        self.files = []
+        self._restore_conf(reload_nginx=True)
+        if self._ufw_rule:
+            _ufw_close_temp(self._ufw_rule)
+            self._ufw_rule = None
+
+
 def _discover_nginx_webroots():
     """Read-only discovery of existing ACME webroot directories (never modifies nginx configs)."""
     cands = []
     env_wr = os.environ.get("GODNS_IPCERT_WEBROOT")
     if env_wr:
         cands.append(env_wr)
-    godns_acme_conf = os.environ.get("GODNS_NGINX_ACME_CONF") or "/etc/nginx/conf.d/godns-acme.conf"
+    godns_acme_conf = _nginx_acme_conf_path()
     if os.path.isfile(godns_acme_conf):
-        cands.append(os.environ.get("GODNS_ACME_WEBROOT") or "/var/lib/godns/acme")
+        cands.append(_acme_webroot_dir())
+        if _acme_webroot_dir() != "/var/lib/godns/acme":
+            cands.append("/var/lib/godns/acme")
     kaskad_wr = "/var/www/kaskad-acme"
     if os.path.isdir(kaskad_wr):
         cands.append(kaskad_wr)
 
-    if shutil.which("nginx"):
-        rc, out, _ = _run_cmd(["nginx", "-T"], timeout=10)
+    ngx = _nginx_bin()
+    if ngx:
+        rc, out, _ = _run_cmd([ngx, "-T"], timeout=10)
         if rc == 0 and out:
             in_acme = False
             for line in out.splitlines():
@@ -1349,9 +1574,16 @@ def _probe_webroot(root_dir, port, target_ip):
         t_clean = norm_ip(target_ip) if target_ip else ""
         is_v6 = ":" in t_clean
         host_hdr = ("[%s]" % t_clean) if is_v6 else (t_clean or "127.0.0.1")
+        env_host = (os.environ.get("GODNS_IPCERT_HTTP_HOST") or "").strip()
         connect_hosts = []
+        if env_host:
+            connect_hosts.append(
+                ("[%s]" % env_host) if (":" in env_host and not env_host.startswith("[")) else env_host
+            )
         if t_clean:
-            connect_hosts.append(("[%s]" % t_clean) if is_v6 else t_clean)
+            ch = ("[%s]" % t_clean) if is_v6 else t_clean
+            if ch not in connect_hosts:
+                connect_hosts.append(ch)
         lo_host = "[::1]" if is_v6 else "127.0.0.1"
         if lo_host not in connect_hosts:
             connect_hosts.append(lo_host)
@@ -1375,6 +1607,24 @@ def _probe_webroot(root_dir, port, target_ip):
             pass
 
 
+def _try_nginx_webroot_fallback(target_ip, port, holders=None):
+    """Attempt existing read-only nginx webroot first, then additive godns-acme.conf drop-in."""
+    for wr in _discover_nginx_webroots():
+        if _probe_webroot(wr, port, target_ip):
+            resp = WebrootResponder(wr)
+            resp.start()
+            return resp
+    if holders is None:
+        # EADDRINUSE fallback: only attempt additive nginx drop-in if local nginx is available/active
+        if not _nginx_bin():
+            return None
+        if not (os.environ.get("GODNS_NGINX_ACME_CONF") or _nginx_is_running()):
+            return None
+    resp = AdditiveNginxWebrootResponder(target_ip, port=port, holders=holders)
+    resp.start()
+    return resp
+
+
 def choose_responder(target_ip):
     port = int(os.environ.get("GODNS_IPCERT_HTTP_PORT") or "80")
     bind_host = os.environ.get("GODNS_IPCERT_HTTP_HOST") or ""
@@ -1393,11 +1643,7 @@ def choose_responder(target_ip):
             for wr in _discover_nginx_webroots():
                 if _probe_webroot(wr, port, target_ip):
                     return WebrootResponder(wr)
-            raise Refusal(
-                "port80",
-                "Port %d is held by nginx and no read-only ACME webroot responded for %s" % (port, target_ip),
-                code=3,
-            )
+            return AdditiveNginxWebrootResponder(target_ip, port=port, holders=holders)
         desc = ", ".join("%s (%s)" % (p, a) for p, a in holders[:4])
         raise Refusal("port80", "Port %d is busy (held by %s)" % (port, desc), code=3)
 
@@ -1809,8 +2055,18 @@ def _do_issue(ip_str, dir_url, staging, crypto):
     client.register()
 
     responder = choose_responder(ip_str)
+    try:
+        responder.start()
+    except Refusal as exc:
+        if exc.reason == "port80" and isinstance(responder, StandaloneResponder):
+            fb = _try_nginx_webroot_fallback(ip_str, responder.port)
+            if fb is not None:
+                responder = fb
+            else:
+                raise
+        else:
+            raise
     via = responder.kind
-    responder.start()
     try:
         order_url, order = client.new_order(ip_str, PROFILE)
         for authz_url in order.get("authorizations") or []:

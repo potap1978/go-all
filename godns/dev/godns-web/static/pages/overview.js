@@ -1088,7 +1088,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.5'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.6'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive

@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -198,7 +199,16 @@ def _read_env_kv(path: str) -> Dict[str, str]:
                     line = line[7:].strip()
                 k, v = line.split("=", 1)
                 k = k.strip()
-                v = v.split("#", 1)[0].strip().strip('"').strip("'")
+                v = v.strip()
+                if len(v) >= 2 and v[0] in ('"', "'"):
+                    q = v[0]
+                    end_q = v.find(q, 1)
+                    if end_q > 0:
+                        v = v[1:end_q]
+                    else:
+                        v = v.split("#", 1)[0].strip().strip(q)
+                else:
+                    v = v.split("#", 1)[0].strip().strip('"').strip("'")
                 if k:
                     out[k] = v
     except Exception:
@@ -1130,10 +1140,10 @@ def detect_components(
     listeners: List[Dict[str, Any]],
     all_ifaces: Set[str],
     ignore_pids: Set[int],
-) -> Tuple[List[Dict[str, Any]], Dict[int, Tuple[str, str]]]:
+) -> Tuple[List[Dict[str, Any]], Dict[int, Tuple[str, str]], Dict[str, Any]]:
     """Detect installed VPS neighbours & generic services (strictly read-only).
 
-    Returns (components_list, listener_index_to_(component_id, component_name)).
+    Returns (components_list, listener_index_to_(component_id, component_name), warp_summary).
     """
     units = _active_units()
     sni_pids = _sni_proxy_pids(listeners)
@@ -1226,11 +1236,13 @@ def detect_components(
             }
         )
 
-    # 2. goTelegram (including 2.5 [[server.listeners]], [server.api], web-front, Docker mtproto)
+    # 2. goTelegram (including 2.5 [[server.listeners]], [server.api], web-front, shared443, Docker mtproto)
     gt_cfg_path = _env_path("GOTELEGRAM_CONFIG_PATH", "/opt/gotelegram/config.json")
     gt_dir = _env_path("GOTELEGRAM_DIR", "/opt/gotelegram")
     telemt_path = _env_path("TELEMT_CONFIG_PATH", "/etc/telemt/config.toml")
     gt_web_front = _root_path("/etc/nginx/stream-conf.d/gotelegram-web-front.conf")
+    gt_shared443 = _root_path("/etc/nginx/stream-conf.d/gotelegram-shared443.conf")
+    gt_has_stream_conf = os.path.isfile(gt_web_front) or os.path.isfile(gt_shared443)
     gt_dirs = _any_glob_exists(_root_path("/opt/gotelegram*"))
     gt_cfg = _read_json(gt_cfg_path)
     telemt_cfg = _parse_telemt_toml(telemt_path)
@@ -1244,7 +1256,7 @@ def detect_components(
         or os.path.isdir(gt_dir)
         or bool(gt_dirs)
         or os.path.isfile(telemt_path)
-        or os.path.isfile(gt_web_front)
+        or gt_has_stream_conf
         or gt_unit_active
         or gt_docker_active
         or any(p.startswith("telemt") for p in procs_active)
@@ -1259,7 +1271,7 @@ def detect_components(
             if (
                 telemt_cfg.get("tls_emulation") == "false"
                 or telemt_cfg.get("dns_overrides")
-                or os.path.isfile(gt_web_front)
+                or gt_has_stream_conf
             ):
                 gt_mode = "pro"
         if not gt_domain and gt_mode == "pro":
@@ -1290,7 +1302,7 @@ def detect_components(
             is_gt_sni_nginx = (
                 p_low == "nginx"
                 and l["port"] in (443, 8444, 8445)
-                and (gt_mode == "pro" or os.path.isfile(gt_web_front))
+                and (gt_mode == "pro" or gt_has_stream_conf)
                 and idx not in attrib
             )
             if is_gt_proc or is_gt_port or is_gt_sni_nginx:
@@ -1424,16 +1436,33 @@ def detect_components(
     # 4. goWARP (/usr/local/bin/gowarp, /etc/warp-manager/config, warp-bot.service, gtwarp/CloudflareWARP)
     gw_dirs = _any_glob_exists(_root_path("/opt/gowarp*"))
     gw_bin = _root_path("/usr/local/bin/gowarp")
-    gw_mgr_cfg_path = _root_path("/etc/warp-manager/config")
+    gw_cli_exists = os.path.isfile(gw_bin)
+    gw_mgr_cfg_path = _env_path("GOWARP_CONFIG_PATH", "/etc/warp-manager/config")
     gw_mgr_cfg = _read_env_kv(gw_mgr_cfg_path)
+    gw_socks_port = 40000
+    sp_raw = str(gw_mgr_cfg.get("SOCKS_PORT") or "").strip()
+    if sp_raw.isdigit() and 1 <= int(sp_raw) <= 65535:
+        gw_socks_port = int(sp_raw)
+    gw_mode = str(gw_mgr_cfg.get("MODE") or "").strip().lower()
+    gw_key_mode = str(gw_mgr_cfg.get("WARP_KEY_MODE_3XUI") or "").strip()
+    gw_active_key_name = str(gw_mgr_cfg.get("ACTIVE_KEY_NAME_3XUI") or "").strip()
     gw_unit_active = any(
         u in ("warp-svc", "warp-bot", "wireproxy") or u.startswith("gowarp")
         for u in units
     )
     warp_ifaces = {i for i in all_ifaces if "warp" in i.lower()}
+    gw_socks_listening = any(
+        l["proto"] == "tcp"
+        and l["port"] == gw_socks_port
+        and (
+            l["is_loopback"]
+            or l["addr"] in ("127.0.0.1", "::1", "0.0.0.0", "::", "*")
+        )
+        for l in listeners
+    )
     gw_installed = (
         bool(gw_dirs)
-        or os.path.isfile(gw_bin)
+        or gw_cli_exists
         or os.path.isfile(gw_mgr_cfg_path)
         or gw_unit_active
         or bool(warp_ifaces)
@@ -1444,6 +1473,13 @@ def detect_components(
             for p in procs_active
         )
     )
+    if gw_installed and not gw_socks_listening and not _is_fixture_mode():
+        try:
+            with socket.create_connection(("127.0.0.1", gw_socks_port), timeout=0.15):
+                gw_socks_listening = True
+        except OSError:
+            pass
+    gw_active = False
     if gw_installed:
         gw_domain = str(gw_mgr_cfg.get("DOMAIN") or "").strip()
         for d in gw_dirs:
@@ -1451,10 +1487,6 @@ def detect_components(
             if cfg.get("domain"):
                 gw_domain = str(cfg["domain"]).strip()
                 break
-        gw_socks_port = 40000
-        sp_raw = str(gw_mgr_cfg.get("SOCKS_PORT") or "").strip()
-        if sp_raw.isdigit() and 1 <= int(sp_raw) <= 65535:
-            gw_socks_port = int(sp_raw)
         gw_ports: List[Dict[str, Any]] = []
         for idx, l in enumerate(listeners):
             if _is_self_listener(l):
@@ -1464,11 +1496,11 @@ def detect_components(
                 p_low in ("warp-svc", "warp-bot")
                 or p_low.startswith("wireproxy")
                 or p_low.startswith("gowarp")
-                or (l["port"] == gw_socks_port and idx not in attrib)
+                or (l["proto"] == "tcp" and l["port"] == gw_socks_port and idx not in attrib)
             ):
                 attrib[idx] = ("gowarp", "goWARP")
                 gw_ports.append(l)
-        gw_active = gw_unit_active or bool(warp_ifaces) or bool(gw_ports)
+        gw_active = gw_unit_active or bool(warp_ifaces) or gw_socks_listening or bool(gw_ports)
         components.append(
             {
                 "id": "gowarp",
@@ -1476,7 +1508,12 @@ def detect_components(
                 "kind": "neighbour",
                 "installed": True,
                 "active": gw_active,
-                "mode": str(gw_mgr_cfg.get("MODE") or "").strip().lower(),
+                "mode": gw_mode,
+                "key_mode": gw_key_mode,
+                "active_key_name": gw_active_key_name,
+                "gowarp_cli": gw_cli_exists,
+                "socks_port": gw_socks_port,
+                "socks_listening": gw_socks_listening,
                 "domain": gw_domain,
                 "reserved_ports": sorted({gw_socks_port, *(l["port"] for l in gw_ports)}),
                 "ports": [
@@ -1491,6 +1528,16 @@ def detect_components(
                 "summary": _format_ports_summary(gw_ports),
             }
         )
+    warp_summary: Dict[str, Any] = {
+        "installed": bool(gw_installed),
+        "gowarp_cli": bool(gw_cli_exists),
+        "active": bool(gw_active),
+        "socks_listening": bool(gw_socks_listening),
+        "socks_port": gw_socks_port,
+        "mode": gw_mode,
+        "key_mode": gw_key_mode,
+        "active_key_name": gw_active_key_name,
+    }
 
     # 5. goKaskad 2.x & 3.x (K-3 /etc/kaskad/{state.json,panel/config.json}, /etc/kaskad/config)
     gk_dirs = _any_glob_exists(_root_path("/opt/gokaskad*")) + _any_glob_exists(
@@ -1736,7 +1783,12 @@ def detect_components(
     comp_by_id: Dict[str, Dict[str, Any]] = {c["id"]: c for c in components}
     nginx_owners: List[Tuple[str, str]] = []
     nginx_probes = (
-        ("gotelegram", ["/etc/nginx/sites-enabled/gotelegram*", "/etc/nginx/conf.d/gotelegram*", "/etc/nginx/stream-conf.d/gotelegram-web-front.conf"]),
+        ("gotelegram", [
+            "/etc/nginx/sites-enabled/gotelegram*",
+            "/etc/nginx/conf.d/gotelegram*",
+            "/etc/nginx/stream-conf.d/gotelegram-web-front.conf",
+            "/etc/nginx/stream-conf.d/gotelegram-shared443.conf",
+        ]),
         ("govless", ["/etc/nginx/sites-enabled/govless*", "/etc/nginx/conf.d/govless*"]),
         ("goamnezia", ["/etc/nginx/sites-enabled/goamnezia*", "/etc/nginx/conf.d/goamnezia*"]),
         ("gokaskad", ["/etc/nginx/sites-enabled/kaskad*", "/etc/nginx/conf.d/kaskad*"]),
@@ -1876,7 +1928,7 @@ def detect_components(
             }
         )
 
-    return components, attrib
+    return components, attrib, warp_summary
 
 
 def _listener_owner_label(
@@ -2014,7 +2066,7 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
 
     host_ips, all_ifaces = discover_addresses()
     listeners = parse_listeners()
-    components, attrib = detect_components(listeners, all_ifaces, pids)
+    components, attrib, warp_summary = detect_components(listeners, all_ifaces, pids)
 
     neighbour_reserved: Set[int] = set()
     for comp in components:
@@ -2032,6 +2084,21 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
                 p, ip_str, listeners, attrib, pids
             )
         v443 = ports_map["443"]["state"]
+        p80 = ports_map["80"]
+        p80_is_nginx = bool(
+            p80["state"] in ("wildcard_busy", "ip_busy")
+            and str(p80.get("process") or "").lower() == "nginx"
+        )
+        if p80["state"] in ("free", "ours"):
+            p80_acme_method = "standalone"
+        elif p80_is_nginx:
+            p80_acme_method = "nginx_webroot"
+        else:
+            p80_acme_method = "blocked"
+        p80["acme_method"] = p80_acme_method
+        p80["acme_webroot_available"] = p80_is_nginx
+        p80["nginx_holder"] = p80_is_nginx
+        acme_webroot_avail = bool(v443 in ("free", "ours") and p80_is_nginx)
         rec_port = _recommended_doh_port(
             v443, ip_str, listeners, attrib, pids, neighbour_reserved
         )
@@ -2043,6 +2110,8 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
                 "is_primary": item["is_primary"],
                 "is_public": bool(item.get("is_public", True)),
                 "verdict_443": v443,
+                "acme_webroot_available": acme_webroot_avail,
+                "acme_http01_method": p80_acme_method,
                 "ports": ports_map,
                 "recommended_doh_port": rec_port,
             }
@@ -2097,7 +2166,9 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
     ]
     secondary_free.sort(
         key=lambda ent: (
-            0 if ent["ports"]["80"]["state"] in ("free", "ours") else 1,
+            0
+            if ent["ports"]["80"]["state"] in ("free", "ours")
+            else (1 if ent.get("acme_webroot_available") else 2),
             0 if ent["ports"]["853"]["state"] in ("free", "ours") else 1,
         )
     )
@@ -2105,6 +2176,7 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
 
     return {
         "components": components,
+        "warp": warp_summary,
         "ips": ips_out,
         "all_interfaces": {
             "verdict_443": all_v443,

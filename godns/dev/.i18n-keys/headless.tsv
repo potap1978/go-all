@@ -1,0 +1,22 @@
+# Non-interactive headless installation (--install-headless)
+# Format: key<TAB>russian<TAB>english
+
+cli_help_headless	Неинтерактивная установка по флагам (--cert-mode existing|ip|domain)	Non-interactive install via flags (--cert-mode existing|ip|domain)
+hl_usage	Использование: godns --install-headless --cert-mode <existing|ip|domain> [--domain FQDN] [--email ADDR] [--bind-ip IP|all|none] [--bind-ip6 IP6|all|none] [--doh-port N] [--dot-port N|off] [--upstreams CSV] [--policy fastest|roundrobin] [--sni on|off] [--warp on|off]	Usage: godns --install-headless --cert-mode <existing|ip|domain> [--domain FQDN] [--email ADDR] [--bind-ip IP|all|none] [--bind-ip6 IP6|all|none] [--doh-port N] [--dot-port N|off] [--upstreams CSV] [--policy fastest|roundrobin] [--sni on|off] [--warp on|off]
+hl_err_unknown_opt	Неизвестный параметр: %s	Unknown option: %s
+hl_err_missing_val	Параметр %s требует значение.	Option %s requires a value.
+hl_err_cert_mode	Укажите --cert-mode: existing, ip или domain.	Specify --cert-mode: existing, ip, or domain.
+hl_err_domain_req	Для --cert-mode domain требуется корректный --domain.	--cert-mode domain requires a valid --domain.
+hl_err_bind_ip	Некорректный --bind-ip: %s (ожидается IPv4, all или none).	Invalid --bind-ip: %s (expected IPv4, all, or none).
+hl_err_bind_ip6	Некорректный --bind-ip6: %s (ожидается IPv6, all или none).	Invalid --bind-ip6: %s (expected IPv6, all, or none).
+hl_err_no_bind	Нельзя отключить одновременно и --bind-ip, и --bind-ip6.	Cannot disable both --bind-ip and --bind-ip6 at the same time.
+hl_err_port	Некорректный порт %s: %s.	Invalid %s port: %s.
+hl_err_toggle	Некорректное значение %s: %s (ожидается on или off).	Invalid %s value: %s (expected on or off).
+hl_err_policy	Некорректный --policy: %s (ожидается fastest или roundrobin).	Invalid --policy: %s (expected fastest or roundrobin).
+hl_err_email	Некорректный --email: %s.	Invalid --email: %s.
+hl_err_sni_port	SNI Proxy (--sni on) требует --doh-port 443.	SNI Proxy (--sni on) requires --doh-port 443.
+hl_err_no_cert	Подходящий существующий сертификат не найден.	No usable existing certificate found.
+hl_err_ipcert_ip	Не удалось определить IP-адрес для выпуска IP-сертификата.	Could not determine target IP address for IP certificate issuance.
+hl_err_ipcert_fail	Не удалось выпустить IP-сертификат для %s.	Failed to issue IP certificate for %s.
+hl_err_sni_inelig	SNI Proxy недоступен для выбранной конфигурации (%s).	SNI Proxy is not eligible for the selected configuration (%s).
+hl_done	Безголовая установка goDNS Pro завершена.	Headless goDNS Pro installation complete.

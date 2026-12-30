@@ -19,6 +19,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -887,6 +888,1059 @@ def test_critic_355_paused_analytics() -> None:
     print("  ✓ critic #355 [S2]: overview_analytics excludes OUTCOME_PAUSED across SQLite, unflushed & RAM-only")
 
 
+# ── 9. Wave 2A: Ubuntu 26.04 pure-Lua TSV fallback ingestion ───────────
+def test_qlog_tsv_fallback_ingestion() -> None:
+    """QueryDB non-FFI godns-qlog.tsv tailer populates SQLite, SSE, telemetry, analytics & SNI Auto-ACL."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        db_p = td_p / "tsv.db"
+        sock_p = td_p / "qlog.sock"
+        tsv_p = td_p / "godns-qlog.tsv"
+        drain_p = Path(f"{tsv_p}.drain")
+        run_sni = td_p / "run-sni"
+        run_sni.mkdir()
+        auth_p = run_sni / "authorized_clients.json"
+        users_p = td_p / "users.json"
+        cfg_p = td_p / "config.json"
+
+        users_p.write_text(json.dumps({
+            "version": 1,
+            "users": [
+                {"id": "u_tsv11111", "name": "Lua54Box", "slug": "lua54", "enabled": True, "sni_enabled": True},
+                {"id": "u_tsv22222", "name": "PausedBox", "slug": "pausedbox", "enabled": False, "sni_enabled": True},
+            ],
+        }), encoding="utf-8")
+        cfg_p.write_text(json.dumps({"dot_enabled": "yes", "sni_admin_enabled": "yes", "sni_dot_enabled": "yes"}), encoding="utf-8")
+
+        # Seed a leftover .drain file to verify crash recovery on start()
+        drain_p.write_text(_dg("cache", "_admin", "198.51.100.51", "DoH", "recovered.example", 0, 1200, 0, "") + "\n", encoding="utf-8")
+
+        qdb = querydb.QueryDB(
+            db_path=db_p,
+            sock_path=sock_p,
+            users_file=users_p,
+            config_file=cfg_p,
+            sni_auth_file=auth_p,
+            sni_auth_explicit=True,
+            max_mb=64,
+            qlog_tsv_poll_s=0.05,
+        )
+        assert qdb.qlog_tsv_path == tsv_p, qdb.qlog_tsv_path
+        qdb.start()
+        try:
+            sub_slot, _cur_seq, _resync, _missed = qdb.bus.subscribe()
+            try:
+                # Append v1 TSV lines exactly like dnsdist's pure-Lua non-FFI fallback
+                lines = [
+                    _dg("ups", "u_tsv11111", "198.51.100.61", "DoH", "chatgpt.com", 0, 11000, 0, "sni"),
+                    _dg("self", "u_tsv11111", "198.51.100.61", "DoH", "doubleclick.net", 3, 400, 1, "oisd"),
+                    _dg("self", "u_tsv22222", "198.51.100.62", "DoH", "refused.example", 5, 200, 0, "paused"),
+                ]
+                with open(tsv_p, "a", encoding="utf-8") as fh:
+                    for ln in lines:
+                        fh.write(ln + "\n")
+
+                # Wait for background _collector_loop to drain godns-qlog.tsv automatically
+                received = []
+                deadline = time.monotonic() + 3.0
+                while len(received) < 3 and time.monotonic() < deadline:
+                    try:
+                        ev = sub_slot.queue.get(timeout=0.1)
+                        if ev is not None:
+                            received.append(ev)
+                    except Exception:
+                        pass
+                assert len(received) == 3, f"expected 3 SSE events from TSV fallback, got {len(received)}"
+                assert [e["domain"] for e in received] == ["chatgpt.com", "doubleclick.net", "refused.example"], received
+                assert received[0]["outcome"] == "sni_proxy" and received[1]["outcome"] == "blocked_list" and received[2]["outcome"] == "paused"
+            finally:
+                qdb.bus.unsubscribe(sub_slot)
+
+            # Live file & .drain must be cleaned up (or recreated empty 0660 under root+_dnsdist)
+            u_deadline = time.monotonic() + 1.0
+            while drain_p.exists() and time.monotonic() < u_deadline:
+                time.sleep(0.01)
+            assert not drain_p.exists(), drain_p.exists()
+            assert (not tsv_p.exists()) or tsv_p.stat().st_size == 0, (tsv_p.exists(), tsv_p.stat().st_size if tsv_p.exists() else -1)
+
+            # Flush to SQLite and verify identical storage, telemetry, overview_analytics & SNI Auto-ACL
+            qdb.flush(checkpoint=True)
+            logs_res = qdb.query_logs(limit=20)
+            doms = {r["domain"] for r in logs_res["items"]}
+            assert {"recovered.example", "chatgpt.com", "doubleclick.net", "refused.example"}.issubset(doms), doms
+
+            tel = qdb.user_telemetry()
+            assert tel["_admin"]["windows"]["1h"]["queries"] == 1, tel["_admin"]
+            assert tel["u_tsv11111"]["windows"]["1h"] == {"queries": 2, "blocked": 1, "sni_queries": 1, "paused": 0}, tel["u_tsv11111"]
+            assert tel["u_tsv22222"]["windows"]["1h"] == {"queries": 0, "blocked": 0, "sni_queries": 0, "paused": 1}, tel["u_tsv22222"]
+
+            ov = qdb.overview_analytics(window="1h")
+            assert ov["summary"]["total"] == 3 and ov["summary"]["paused"] == 1 and ov["summary"]["sni_proxy"] == 1 and ov["summary"]["blocked"] == 1, ov["summary"]
+
+            # SNI authorized_clients.json must authorize _admin & u_tsv11111 (NOT paused u_tsv22222)
+            auth_doc = json.loads(auth_p.read_text(encoding="utf-8"))
+            assert set(auth_doc["clients"].keys()) == {"198.51.100.51/32", "198.51.100.61/32"}, auth_doc["clients"]
+
+            # Symlink safety: symlink at godns-qlog.tsv must be ignored (never read or unlinked)
+            if tsv_p.exists():
+                tsv_p.unlink()
+            secret_target = td_p / "secret-keep.txt"
+            secret_target.write_text("v1\tups\t_admin\t198.51.100.77\tDoH\tevil.example\t1\t0\t60\t100\t\t0\t0\t\n", encoding="utf-8")
+            os.symlink(secret_target, tsv_p)
+            assert qdb.drain_qlog_tsv() == 0
+            assert secret_target.exists() and tsv_p.is_symlink()
+            tsv_p.unlink()
+        finally:
+            qdb.stop()
+    print("  ✓ Wave 2A: pure-Lua godns-qlog.tsv fallback populates SQLite, SSE, telemetry, analytics & SNI Auto-ACL")
+
+
+# ── 10. Wave 7: 300k-row QueryDB Perf/Export/Prune & 150-Stream Stress ─
+async def _run_socks5_mock(
+    target_host: str,
+    target_port: int,
+    *,
+    require_user: str = "",
+    require_pass: str = "",
+) -> tuple[asyncio.AbstractServer, int]:
+    """Minimal RFC 1928 / RFC 1929 async SOCKS5 server forwarding to `(target_host, target_port)`."""
+
+    async def _handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        up_w: asyncio.StreamWriter | None = None
+        try:
+            hdr = await asyncio.wait_for(r.readexactly(2), timeout=3.0)
+            if hdr[0] != 0x05:
+                return
+            methods = await asyncio.wait_for(r.readexactly(hdr[1]), timeout=3.0)
+            if require_user:
+                if 0x02 not in methods:
+                    w.write(b"\x05\xff")
+                    await w.drain()
+                    return
+                w.write(b"\x05\x02")
+                await w.drain()
+                ah = await asyncio.wait_for(r.readexactly(2), timeout=3.0)
+                ub = await asyncio.wait_for(r.readexactly(ah[1]), timeout=3.0)
+                pl = (await asyncio.wait_for(r.readexactly(1), timeout=3.0))[0]
+                pb = await asyncio.wait_for(r.readexactly(pl), timeout=3.0)
+                if ub.decode() != require_user or pb.decode() != require_pass:
+                    w.write(b"\x01\x01")
+                    await w.drain()
+                    return
+                w.write(b"\x01\x00")
+                await w.drain()
+            else:
+                w.write(b"\x05\x00")
+                await w.drain()
+
+            req = await asyncio.wait_for(r.readexactly(4), timeout=3.0)
+            atyp = req[3]
+            if atyp == 0x01:
+                await asyncio.wait_for(r.readexactly(6), timeout=3.0)
+            elif atyp == 0x03:
+                alen = (await asyncio.wait_for(r.readexactly(1), timeout=3.0))[0]
+                await asyncio.wait_for(r.readexactly(alen + 2), timeout=3.0)
+            elif atyp == 0x04:
+                await asyncio.wait_for(r.readexactly(18), timeout=3.0)
+            else:
+                return
+
+            up_r, up_w = await asyncio.wait_for(asyncio.open_connection(target_host, target_port), timeout=3.0)
+            w.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await w.drain()
+
+            async def _cp(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+                try:
+                    while True:
+                        buf = await src.read(32768)
+                        if not buf:
+                            break
+                        dst.write(buf)
+                        await dst.drain()
+                    if dst.can_write_eof() and not dst.is_closing():
+                        dst.write_eof()
+                except Exception:
+                    pass
+
+            await asyncio.gather(_cp(r, up_w), _cp(up_r, w), return_exceptions=True)
+        except Exception:
+            pass
+        finally:
+            for wr in (up_w, w):
+                if wr is not None:
+                    try:
+                        wr.close()
+                    except Exception:
+                        pass
+
+    srv = await asyncio.start_server(_handle, "127.0.0.1", 0, backlog=512)
+    port = srv.sockets[0].getsockname()[1]
+    return srv, port
+
+
+async def _async_test_sni_150_stream_stress() -> tuple[int, int, float, float]:
+    """Stress SNIProxyServer with 150+ concurrent streams (Direct + SOCKS5 auth/no-auth + slowloris + excludes)."""
+    # Echo upstream server (brief 20ms hold keeps 150+ streams genuinely overlapping simultaneously)
+    async def _echo_up(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        try:
+            data = await asyncio.wait_for(r.read(65536), timeout=4.0)
+            if data:
+                await asyncio.sleep(0.02)
+                w.write(b"OK:" + data[-32:])
+                await w.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    echo_srv = await asyncio.start_server(_echo_up, "127.0.0.1", 0, backlog=512)
+    echo_port = echo_srv.sockets[0].getsockname()[1]
+    s5_auth_srv, s5_auth_port = await _run_socks5_mock("127.0.0.1", echo_port, require_user="warpu", require_pass="warpp")
+    s5_open_srv, s5_open_port = await _run_socks5_mock("127.0.0.1", echo_port)
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+
+            # A) Direct mode: 120 concurrent valid streams + 15 excluded SNIs + 15 slowloris + 10 non-TLS garbage
+            async def _lookup(host: str) -> list[str]:
+                if host == "fail-dial.stress.test":
+                    return []
+                return ["127.0.0.1"]
+
+            srv_dir = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "own_domain": "dns.stress.local",
+                    "presets": ["openai"],
+                    "custom_domains": ["custom.stress.test", "fail-dial.stress.test"],
+                    "exclude_domains": ["excluded.stress.test"],
+                    "acl_mode": "authorized",
+                    "allow_cidrs": ["127.0.0.1/32"],
+                    "allow_loopback": False,
+                    "exit_mode": "direct",
+                    "target_port": echo_port,
+                    "max_conns": 512,
+                    "max_conns_per_client": 512,
+                    "rate_limit_per_min": 10000,
+                    "hello_timeout_s": 0.35,
+                    "dial_timeout_s": 2.0,
+                    "idle_timeout_s": 5.0,
+                    "half_close_timeout_s": 2.0,
+                    "stats_path": str(td_p / "dir-stats.json"),
+                    "persist_stats_path": str(td_p / "dir-persist.json"),
+                },
+                lookup_fn=_lookup,
+                allow_unsafe_test_targets=True,
+            )
+            await srv_dir.start()
+            dir_port = srv_dir.bound_addresses[0][1]
+
+            # Stagger TCP SYN bursts across 50-conn waves (avoids macOS somaxconn=128 single-tick SYN drop
+            # while keeping all 150+ streams genuinely active simultaneously).
+            conn_sem = asyncio.Semaphore(50)
+            peak_active = [0]
+
+            async def _run_valid(port: int, sni: str, idx: int, srv_ref: sni_proxy.SNIProxyServer | None = None) -> bool:
+                tag = f"STREAM-{idx:04d}-PAYLOAD-0123456789ABCDEF".encode("ascii")[-32:]
+                hello = _build_client_hello(sni)
+                async with conn_sem:
+                    r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=4.0)
+                try:
+                    w.write(hello + tag)
+                    await w.drain()
+                    if srv_ref is not None and srv_ref.stats.active_conns > peak_active[0]:
+                        peak_active[0] = srv_ref.stats.active_conns
+                    if w.can_write_eof():
+                        w.write_eof()
+                    resp = await asyncio.wait_for(r.read(256), timeout=4.0)
+                    return resp == b"OK:" + tag
+                finally:
+                    w.close()
+                    try:
+                        await asyncio.wait_for(w.wait_closed(), timeout=0.5)
+                    except Exception:
+                        pass
+
+            async def _run_denied(port: int, sni: str) -> bool:
+                hello = _build_client_hello(sni)
+                async with conn_sem:
+                    r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=3.0)
+                try:
+                    w.write(hello)
+                    await w.drain()
+                    resp = await asyncio.wait_for(r.read(64), timeout=2.0)
+                    return resp == b""
+                finally:
+                    w.close()
+
+            async def _run_slowloris(port: int) -> bool:
+                # Valid 5-byte TLS handshake header promising 200 bytes, then stalls -> hello_timeout_s drops it
+                async with conn_sem:
+                    r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=3.0)
+                try:
+                    w.write(b"\x16\x03\x01\x00\xc8\x01\x00\x00")
+                    await w.drain()
+                    resp = await asyncio.wait_for(r.read(64), timeout=2.0)
+                    return resp == b""
+                finally:
+                    w.close()
+
+            async def _run_nontls(port: int) -> float:
+                async with conn_sem:
+                    r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=3.0)
+                t_g = time.perf_counter()
+                try:
+                    w.write(b"GET / HTTP/1.1\r\n")
+                    await w.drain()
+                    resp = await asyncio.wait_for(r.read(64), timeout=1.0)
+                    assert resp == b""
+                    return time.perf_counter() - t_g
+                finally:
+                    w.close()
+
+            t_stress0 = time.perf_counter()
+            dir_tasks = (
+                [_run_valid(dir_port, "chatgpt.com" if i % 2 == 0 else "custom.stress.test", i, srv_dir) for i in range(120)]
+                + [_run_denied(dir_port, "excluded.stress.test") for _ in range(15)]
+                + [_run_denied(dir_port, "fail-dial.stress.test") for _ in range(5)]
+                + [_run_slowloris(dir_port) for _ in range(15)]
+                + [_run_nontls(dir_port) for _ in range(10)]
+            )
+            res_all = await asyncio.gather(*dir_tasks)
+            assert all(res_all[:155]), f"direct stress failures: {res_all[:155].count(False)}"
+            # Non-TLS byte-1 rejection must be immediate (<< hello_timeout_s)
+            assert max(res_all[155:]) < 0.25, f"non-TLS slow rejection: {res_all[155:]}"
+
+            # Allow task done-callbacks to settle
+            deadline = time.monotonic() + 1.5
+            while (srv_dir.stats.active_conns > 0 or len(srv_dir._conn_tasks) > 0) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert srv_dir.stats.active_conns == 0, srv_dir.stats.active_conns
+            assert len(srv_dir._conn_tasks) == 0, len(srv_dir._conn_tasks)
+            assert len(srv_dir._per_client_active) == 0, srv_dir._per_client_active
+            assert srv_dir.stats.conns_total == 120, srv_dir.stats.conns_total
+            assert srv_dir.stats.conns_denied_sni == 15, srv_dir.stats.conns_denied_sni
+            assert srv_dir.stats.dial_errors == 5, srv_dir.stats.dial_errors
+
+            t_stop0 = time.perf_counter()
+            await srv_dir.stop()
+            stop_ms = (time.perf_counter() - t_stop0) * 1000.0
+            assert stop_ms < 1500.0, f"Direct stop() too slow: {stop_ms:.1f} ms"
+
+            # B) SOCKS5 with RFC 1929 auth (25 streams) + SOCKS5 without auth (25 streams) + blocked_devices check
+            for label, s5_port, u_s, p_s in (
+                ("s5auth", s5_auth_port, "warpu", "warpp"),
+                ("s5open", s5_open_port, "", ""),
+            ):
+                srv_s5 = sni_proxy.SNIProxyServer(
+                    config={
+                        "listen_ips": ["127.0.0.1"],
+                        "listen_port": 0,
+                        "presets": ["openai"],
+                        "acl_mode": "open",
+                        "allow_loopback": False,
+                        "exit_mode": "socks5",
+                        "socks5_addr": f"127.0.0.1:{s5_port}",
+                        "socks5_user": u_s,
+                        "socks5_pass": p_s,
+                        "target_port": echo_port,
+                        "max_conns": 256,
+                        "max_conns_per_client": 256,
+                        "rate_limit_per_min": 10000,
+                        "stats_path": str(td_p / f"{label}-stats.json"),
+                        "persist_stats_path": str(td_p / f"{label}-persist.json"),
+                    },
+                    allow_unsafe_test_targets=True,
+                )
+                await srv_s5.start()
+                p_s5 = srv_s5.bound_addresses[0][1]
+                ok_s5 = await asyncio.gather(*[_run_valid(p_s5, "chatgpt.com", i) for i in range(25)])
+                assert all(ok_s5), f"{label} failures"
+                dl = time.monotonic() + 1.5
+                while (srv_s5.stats.active_conns > 0 or len(srv_s5._conn_tasks) > 0) and time.monotonic() < dl:
+                    await asyncio.sleep(0.01)
+                assert srv_s5.stats.active_conns == 0 and len(srv_s5._conn_tasks) == 0
+                t_s = time.perf_counter()
+                await srv_s5.stop()
+                s_ms = (time.perf_counter() - t_s) * 1000.0
+                stop_ms = max(stop_ms, s_ms)
+                assert s_ms < 1500.0, f"{label} stop() too slow: {s_ms:.1f} ms"
+
+            # C) Verify UpstreamDNSResolver bounded concurrency semaphore (max_concurrent=6 under 24 unique hosts)
+            res_dns = sni_proxy.UpstreamDNSResolver(max_concurrent=6, query_aaaa=False)
+            active_dns = [0]
+            peak_dns = [0]
+
+            async def _fake_q(host: str, qt: int) -> tuple[list[str], float]:
+                active_dns[0] += 1
+                if active_dns[0] > peak_dns[0]:
+                    peak_dns[0] = active_dns[0]
+                await asyncio.sleep(0.015)
+                active_dns[0] -= 1
+                return ["1.1.1.1"], 60.0
+
+            res_dns._query_qtype = _fake_q  # type: ignore[method-assign]
+            dns_out = await asyncio.gather(*[res_dns.resolve(f"h{i}.example.com") for i in range(24)])
+            assert all(x == ["1.1.1.1"] for x in dns_out) and peak_dns[0] <= 6, peak_dns[0]
+
+            total_stress_ms = (time.perf_counter() - t_stress0) * 1000.0
+            return 165 + 25 + 25, peak_active[0], total_stress_ms, stop_ms
+    finally:
+        for s in (echo_srv, s5_auth_srv, s5_open_srv):
+            s.close()
+            try:
+                await asyncio.wait_for(s.wait_closed(), timeout=1.0)
+            except Exception:
+                pass
+
+
+def test_wave7_perf_and_stress() -> None:
+    """Wave 7: 300k-row 30d QueryDB stress/export/micro-prune + 150+ concurrent stream SNIProxyServer stress."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        db_p = td_p / "stress300k.db"
+        sock_p = td_p / "qlog.sock"
+        qdb = querydb.QueryDB(db_path=db_p, sock_path=sock_p, max_mb=1024)
+        conn = qdb._open_writer_conn_locked()
+
+        now_s = 1_767_000_000.0
+        now_ms = int(now_s * 1000)
+        span_ms = 30 * 86400 * 1000
+        N = 300_000
+        step = span_ms // N
+        start_ms = now_ms - span_ms
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO q_clients(id, user_id, ip, proto) VALUES (?, ?, ?, ?)",
+            [
+                (
+                    i,
+                    f"u_{i:08x}" if i > 2 else ("_admin" if i == 1 else "_dot"),
+                    f"198.51.100.{(i % 250) + 1}",
+                    "DoH" if i != 2 else "DoT",
+                )
+                for i in range(1, 51)
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO q_domains(id, name) VALUES (?, ?)",
+            [
+                (
+                    i,
+                    "chatgpt.com"
+                    if i == 1
+                    else ("doubleclick.net" if i == 2 else f"host{i % 200}.svc{i // 200}.example.com"),
+                )
+                for i in range(1, 10001)
+            ],
+        )
+        conn.executemany("INSERT INTO q_sources(id, name) VALUES (?, ?)", [(1, ""), (2, "oisd"), (3, "sni"), (4, "paused")])
+        outcomes_pool = [0] * 35 + [1] * 45 + [2] * 12 + [7] * 6 + [5] * 2
+        rows = [
+            (
+                i,
+                start_ms + i * step,
+                (i % 50) + 1,
+                ((i * 7) % 50) + 1 if (i % 3 != 0) else ((i * 131) % 10000) + 1,
+                1 if i % 4 else 28,
+                0 if outcomes_pool[(i + i // 50) % 100] != 2 else 3,
+                outcomes_pool[(i + i // 50) % 100],
+                2 if outcomes_pool[(i + i // 50) % 100] == 2 else (3 if outcomes_pool[(i + i // 50) % 100] == 7 else 1),
+                60,
+                500 if outcomes_pool[(i + i // 50) % 100] == 1 else (12000 + (i % 40) * 500),
+            )
+            for i in range(1, N + 1)
+        ]
+        conn.executemany("INSERT INTO queries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.execute("COMMIT")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        qdb._rows_count = N
+        qdb._unique_domains = 10000
+        qdb._max_flushed_id = N
+        qdb.bus.seed_seq(N)
+
+        bpr = db_p.stat().st_size / N
+        assert bpr < 90.0, f"DB bytes_per_row bloated: {bpr:.1f}"
+
+        perf_scale = float(os.environ.get("GODNS_PERF_SCALE") or ("2.8" if (os.cpu_count() or 1) <= 2 else "1.0"))
+
+        # 1) Cold 24h & 30d overview_analytics + per-user 30d + user_telemetry budgets
+        t0 = time.perf_counter()
+        ov24 = qdb.overview_analytics(window="24h", now_s=now_s)
+        dt24_ms = (time.perf_counter() - t0) * 1000.0
+        assert dt24_ms < 25.0 * perf_scale, f"overview_analytics(24h) exceeded {25.0 * perf_scale:.1f}ms: {dt24_ms:.2f}ms"
+        assert ov24["summary"]["total"] > 0 and sum(ov24["series"]["total"]) == ov24["summary"]["total"]
+
+        t0 = time.perf_counter()
+        ov30 = qdb.overview_analytics(window="30d", now_s=now_s)
+        dt30_ms = (time.perf_counter() - t0) * 1000.0
+        assert dt30_ms < 75.0 * perf_scale, f"overview_analytics(30d) exceeded {75.0 * perf_scale:.1f}ms: {dt30_ms:.2f}ms"
+        assert ov30["summary"]["total"] == 294_000 and ov30["summary"]["paused"] == 6_000, ov30["summary"]
+        assert sum(ov30["series"]["total"]) == 294_000
+        assert sum(c["count"] for c in ov30["destinations"]["categories"]) == 294_000
+
+        t0 = time.perf_counter()
+        ov30_u = qdb.overview_analytics(window="30d", user="u_00000005", now_s=now_s)
+        dt30u_ms = (time.perf_counter() - t0) * 1000.0
+        assert dt30u_ms < 30.0 * perf_scale and ov30_u["summary"]["total"] == 5880 and ov30_u["summary"]["paused"] == 120, (
+            dt30u_ms,
+            30.0 * perf_scale,
+            ov30_u["summary"],
+        )
+
+        t0 = time.perf_counter()
+        tel = qdb.user_telemetry(now_ms=now_ms)
+        dt_tel_ms = (time.perf_counter() - t0) * 1000.0
+        assert sum(u["windows"]["30d"]["queries"] for u in tel.values()) == 294_000
+        assert sum(u["windows"]["30d"]["paused"] for u in tel.values()) == 6_000
+
+        # 2) query_logs filtered & unfiltered < 15 ms (scaled on 1-2 vCPU hosts)
+        max_ql_ms = 0.0
+        for kw in ({}, {"outcome": "blocked"}, {"user": "u_00000005"}, {"q": "chatgpt"}):
+            t0 = time.perf_counter()
+            ql = qdb.query_logs(limit=150, **kw)
+            dt_ql = (time.perf_counter() - t0) * 1000.0
+            max_ql_ms = max(max_ql_ms, dt_ql)
+            assert dt_ql < 15.0 * perf_scale and len(ql["items"]) > 0, (kw, dt_ql, 15.0 * perf_scale, len(ql["items"]))
+
+        # 3) iter_export_rows O(1)-RAM keyset streaming (filtered + full 10k slice + until_ms/since_ms)
+        t0 = time.perf_counter()
+        exp_cnt = 0
+        prev_id = 10**9
+        for row in qdb.iter_export_rows(limit=10000, batch_size=1000):
+            assert row["id"] < prev_id
+            prev_id = row["id"]
+            exp_cnt += 1
+        dt_exp_ms = (time.perf_counter() - t0) * 1000.0
+        assert exp_cnt == 10000
+
+        filt_rows = list(
+            qdb.iter_export_rows(
+                client="u_00000005",
+                outcome="blocked",
+                qtype="A",
+                since_ms=now_ms - 86400 * 1000,
+                until_ms=now_ms,
+                limit=500,
+                batch_size=100,
+            )
+        )
+        assert len(filt_rows) > 0
+        assert all(
+            r["user_id"] == "u_00000005"
+            and r["outcome"] == "blocked_list"
+            and r["qtype"] == "A"
+            and (now_ms - 86400 * 1000) <= r["ts_ms"] <= now_ms
+            for r in filt_rows
+        )
+
+        # 4) Bounded micro-batch quota pruning: single write lock strictly < 25 ms (scaled on 1-2 vCPU hosts)
+        qdb._max_bytes_override = int(db_p.stat().st_size * 0.85)
+        qdb._committed_since_prune = 2000
+        assert qdb._prune_if_needed_locked(force=False) is True
+        max_prune_tx_ms = qdb._last_prune_max_tx_ms
+        assert max_prune_tx_ms < 25.0 * perf_scale, (
+            f"prune single tx lock exceeded {25.0 * perf_scale:.1f}ms: {max_prune_tx_ms:.2f}ms"
+        )
+        assert qdb._rows_count < N
+        qdb.stop()
+
+    total_streams, peak_act, stress_ms, stop_ms = asyncio.run(_async_test_sni_150_stream_stress())
+    print(
+        f"  ✓ Wave 7 perf & stress: 300k DB ({bpr:.1f} B/row) "
+        f"24h={dt24_ms:.1f}ms 30d={dt30_ms:.1f}ms telem={dt_tel_ms:.1f}ms "
+        f"logs={max_ql_ms:.1f}ms export10k={dt_exp_ms:.1f}ms prune_tx={max_prune_tx_ms:.1f}ms | "
+        f"SNI {total_streams} streams (peak={peak_act}) in {stress_ms:.0f}ms (stop={stop_ms:.1f}ms, 0 leaks)"
+    )
+
+
+# ── 11. Critic #397 fixes: [B2] TSV root/_dnsdist perms, [N2] WAL snapshot, [n1] WARP SOCKS5 ─
+async def _async_test_critic_397_n1_warp_no_auth() -> None:
+    """[n1] exit_mode='warp' must send NO-AUTH greeting \\x05\\x01\\x00 even when socks5_user/pass are saved."""
+    greetings: list[bytes] = []
+
+    async def _warp_socks_probe(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        try:
+            g = await asyncio.wait_for(r.readexactly(3), timeout=2.0)
+            greetings.append(g)
+            # Only accept NO AUTH (\x05\x01\x00); reject if client offered RFC 1929 user/pass (\x02)
+            if g != b"\x05\x01\x00":
+                w.write(b"\x05\xff")
+                await w.drain()
+                return
+            w.write(b"\x05\x00")
+            await w.drain()
+            req = await asyncio.wait_for(r.readexactly(4), timeout=2.0)
+            if req[3] == 0x03:
+                alen = (await asyncio.wait_for(r.readexactly(1), timeout=2.0))[0]
+                await asyncio.wait_for(r.readexactly(alen + 2), timeout=2.0)
+            w.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await w.drain()
+            hello = await asyncio.wait_for(r.read(4096), timeout=2.0)
+            if hello:
+                w.write(b"WARP_OK")
+                await w.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    warp_srv = await asyncio.start_server(_warp_socks_probe, "127.0.0.1", 0)
+    warp_port = warp_srv.sockets[0].getsockname()[1]
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            srv = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["openai"],
+                    "acl_mode": "open",
+                    "allow_loopback": True,
+                    "exit_mode": "warp",
+                    "warp_socks5": f"127.0.0.1:{warp_port}",
+                    "socks5_user": "saved_custom_user",
+                    "socks5_pass": "saved_custom_pass",
+                    "stats_path": str(td_p / "w-stats.json"),
+                    "persist_stats_path": str(td_p / "w-persist.json"),
+                },
+                allow_unsafe_test_targets=True,
+            )
+            await srv.start()
+            try:
+                p = srv.bound_addresses[0][1]
+                r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", p), timeout=3.0)
+                try:
+                    w.write(_build_client_hello("chatgpt.com"))
+                    await w.drain()
+                    if w.can_write_eof():
+                        w.write_eof()
+                    resp = await asyncio.wait_for(r.read(64), timeout=3.0)
+                    assert resp == b"WARP_OK", f"expected WARP_OK, got {resp!r}, greetings={greetings}"
+                finally:
+                    w.close()
+            finally:
+                await srv.stop()
+        assert greetings == [b"\x05\x01\x00"], greetings
+    finally:
+        warp_srv.close()
+        await warp_srv.wait_closed()
+
+
+def test_critic_397_fixes() -> None:
+    """Verify #397 [B2] qlog TSV 0660 pre-create/repair/O_NOFOLLOW, [N2] WAL snapshot & [n1] WARP no-auth."""
+    # [B2] Pre-create 0660 root:_dnsdist on start(), refuse symlink, repair empty 0600 file, recreate on rotate
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        sock_dir = td_p / "godns"
+        sock_dir.mkdir(mode=0o750)
+        os.chmod(sock_dir, 0o750)
+        db_p = td_p / "b2.db"
+        sock_p = sock_dir / "qlog.sock"
+        tsv_p = sock_dir / "godns-qlog.tsv"
+
+        chown_calls: list[tuple[int, int]] = []
+        fake_gid = os.getgid()
+        orig_geteuid = getattr(os, "geteuid", None)
+        orig_resolve_gid = querydb._resolve_dnsdist_gid
+        orig_fchown = getattr(os, "fchown", None)
+        orig_chown = getattr(os, "chown", None)
+        try:
+            os.geteuid = lambda: 0  # type: ignore[assignment]
+            querydb._resolve_dnsdist_gid = lambda: fake_gid  # type: ignore[assignment]
+            os.fchown = lambda fd, uid, gid: chown_calls.append((uid, gid))  # type: ignore[assignment]
+            os.chown = lambda path, uid, gid: None  # type: ignore[assignment]
+
+            qdb = querydb.QueryDB(db_path=db_p, sock_path=sock_p, max_mb=64, qlog_tsv_poll_s=0.5)
+            qdb.start()
+            try:
+                # 1) start() pre-created qlog_tsv_path as 0660 with fchown(0, gid)
+                assert tsv_p.is_file() and not tsv_p.is_symlink()
+                assert (os.lstat(tsv_p).st_mode & 0o777) == 0o660, oct(os.lstat(tsv_p).st_mode)
+                assert (0, fake_gid) in chown_calls, chown_calls
+
+                # 2) drain_qlog_tsv() repairs an empty 0-byte 0600 file back to 0660
+                os.chmod(tsv_p, 0o600)
+                chown_calls.clear()
+                assert qdb.drain_qlog_tsv() == 0
+                assert (os.lstat(tsv_p).st_mode & 0o777) == 0o660, oct(os.lstat(tsv_p).st_mode)
+                assert (0, fake_gid) in chown_calls, chown_calls
+
+                # 3) drain_qlog_tsv() drains non-empty lines and recreates empty 0660 file inside 0750 dir
+                chown_calls.clear()
+                tsv_p.write_text(_dg("ups", "_admin", "198.51.100.88", "DoH", "b2-ok.example", 0, 1500, 0, "") + "\n", encoding="utf-8")
+                assert qdb.drain_qlog_tsv() == 1
+                assert tsv_p.is_file() and tsv_p.stat().st_size == 0
+                assert (os.lstat(tsv_p).st_mode & 0o777) == 0o660
+                assert (0, fake_gid) in chown_calls
+            finally:
+                qdb.stop()
+
+            # 4) start() refuses symlink at qlog_tsv_path (never chmods/chowns target!)
+            tsv_p.unlink()
+            tgt = td_p / "sym-target.txt"
+            tgt.write_text("do-not-touch", encoding="utf-8")
+            os.chmod(tgt, 0o600)
+            os.symlink(tgt, tsv_p)
+            chown_calls.clear()
+            qdb2 = querydb.QueryDB(db_path=db_p, sock_path=sock_p, max_mb=64, qlog_tsv_poll_s=0.5)
+            qdb2.start()
+            try:
+                assert tsv_p.is_symlink()
+                assert (os.lstat(tgt).st_mode & 0o777) == 0o600
+                assert chown_calls == []
+            finally:
+                qdb2.stop()
+        finally:
+            if orig_geteuid is not None:
+                os.geteuid = orig_geteuid  # type: ignore[assignment]
+            querydb._resolve_dnsdist_gid = orig_resolve_gid  # type: ignore[assignment]
+            if orig_fchown is not None:
+                os.fchown = orig_fchown  # type: ignore[assignment]
+            if orig_chown is not None:
+                os.chown = orig_chown  # type: ignore[assignment]
+
+    # [N2] Pinned WAL snapshot prevents double-counting when a writer commits mid-call
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        db_p = td_p / "n2.db"
+        sock_p = td_p / "n2.sock"
+        qdb = querydb.QueryDB(db_path=db_p, sock_path=sock_p, max_mb=64, flush_interval_s=0.05)
+        now_s = 1_767_000_000.0
+        now_ms = int(now_s * 1000)
+        for i in range(100):
+            qdb.ingest_datagram(_dg("ups", "_admin", "198.51.100.90", "DoH", f"base{i}.example", 0, 2000, 0, ""), ts_ms=now_ms - 60_000 + i)
+        qdb.flush(checkpoint=True)
+        # Ingest 20 unflushed events, then race concurrent flush() against overview_analytics() & user_telemetry()
+        qdb.start()
+        try:
+            for i in range(20):
+                qdb.ingest_datagram(_dg("cache", "_admin", "198.51.100.90", "DoH", f"live{i}.example", 0, 500, 0, ""), ts_ms=now_ms - 10_000 + i)
+            stop_race = threading.Event()
+            errors: list[str] = []
+
+            def _reader() -> None:
+                while not stop_race.is_set():
+                    ov = qdb.overview_analytics(window="1h", now_s=now_s)
+                    tot = ov["summary"]["total"]
+                    if tot != 120 or sum(ov["series"]["total"]) != 120 or sum(c["count"] for c in ov["destinations"]["categories"]) != 120:
+                        errors.append(f"ov_mismatch: tot={tot} ser={sum(ov['series']['total'])} cat={sum(c['count'] for c in ov['destinations']['categories'])}")
+                    tel = qdb.user_telemetry(now_ms=now_ms)
+                    tq = tel["_admin"]["windows"]["1h"]["queries"]
+                    if tq != 120:
+                        errors.append(f"tel_mismatch: {tq}")
+
+            rt = threading.Thread(target=_reader, daemon=True)
+            rt.start()
+            qdb.flush(checkpoint=False)
+            time.sleep(0.15)
+            stop_race.set()
+            rt.join(timeout=2.0)
+            assert not errors, errors[:5]
+        finally:
+            qdb.stop()
+
+    # [n1] WARP mode sends NO-AUTH greeting even with saved custom SOCKS5 credentials
+    asyncio.run(_async_test_critic_397_n1_warp_no_auth())
+    print("  ✓ critic #397 fixes: [B2] TSV 0660 pre-create/repair/O_NOFOLLOW, [N2] WAL snapshot & [n1] WARP no-auth")
+
+
+# ── 12. Wave 9B: Mobile Cellular CGNAT /24 Fallback & First-Packet Async ACL Retry ─
+class _SpoofPeerWriter:
+    """Thin StreamWriter proxy that overrides peername IP while delegating everything else."""
+
+    def __init__(self, inner: asyncio.StreamWriter, peer_ip: str, peer_port: int = 54321) -> None:
+        self._inner = inner
+        self._peer = (peer_ip, peer_port)
+
+    def get_extra_info(self, name: str, default=None):
+        if name == "peername":
+            return self._peer
+        return self._inner.get_extra_info(name, default)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
+async def _async_test_wave9b_live_cgnat_and_race() -> None:
+    async def _echo_upstream(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        try:
+            hello = await asyncio.wait_for(r.read(4096), timeout=3.0)
+            if hello:
+                w.write(b"RACE_OK:" + str(len(hello)).encode("ascii"))
+                await w.drain()
+        finally:
+            w.close()
+            try:
+                await w.wait_closed()
+            except Exception:
+                pass
+
+    up_srv = await asyncio.start_server(_echo_upstream, "127.0.0.1", 0)
+    up_port = up_srv.sockets[0].getsockname()[1]
+
+    async def _lookup(_host: str):
+        return ["127.0.0.1"]
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            auth_p = td_p / "authorized_clients.json"
+            now = time.time()
+
+            # (a) Live SNIProxyServer._handle_client CGNAT /24 fallback + real /32 device tracking
+            auth_p.write_text(json.dumps({
+                "version": 1,
+                "clients": {
+                    "105.235.146.106/32": {
+                        "user_id": "_dot",
+                        "user_name": "DoT",
+                        "last_seen": int(now - 30),
+                        "expires_at": int(now + 86400),
+                    },
+                },
+            }), encoding="utf-8")
+
+            srv_cgnat = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["openai"],
+                    "acl_mode": "authorized",
+                    "authorized_clients_path": str(auth_p),
+                    "allow_loopback": False,
+                    "stats_path": str(td_p / "cgnat-stats.json"),
+                    "persist_stats_path": str(td_p / "cgnat-persist.json"),
+                    "target_port": up_port,
+                },
+                lookup_fn=_lookup,
+                allow_unsafe_test_targets=True,
+            )
+
+            spoof_ip_box = ["105.235.146.210"]
+
+            async def _accept_spoof(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+                await srv_cgnat._handle_client(r, _SpoofPeerWriter(w, spoof_ip_box[0]))
+
+            front_srv = await asyncio.start_server(_accept_spoof, "127.0.0.1", 0)
+            front_port = front_srv.sockets[0].getsockname()[1]
+            try:
+                # Sibling .210 in same /24 allowed as _dot and tracked under its own real /32 device prefix
+                r1, w1 = await asyncio.open_connection("127.0.0.1", front_port)
+                w1.write(_build_client_hello("chatgpt.com"))
+                await w1.drain()
+                if w1.can_write_eof():
+                    w1.write_eof()
+                resp1 = await asyncio.wait_for(r1.read(64), timeout=3.0)
+                w1.close()
+                await w1.wait_closed()
+                assert resp1.startswith(b"RACE_OK:"), resp1
+                assert "105.235.146.210/32" in srv_cgnat.stats.by_device, srv_cgnat.stats.by_device
+                assert srv_cgnat.stats.by_device["105.235.146.210/32"]["user_id"] == "_dot"
+                assert srv_cgnat.stats.conns_denied_acl == 0
+
+                # Blocking 105.235.146.210/32 immediately denies .210 (fast path, no retry sleep!) while .106 works
+                srv_cgnat.config["blocked_devices"] = ["105.235.146.210/32"]
+                srv_cgnat.reload()
+                t_blk0 = time.monotonic()
+                r2, w2 = await asyncio.open_connection("127.0.0.1", front_port)
+                w2.write(_build_client_hello("chatgpt.com"))
+                await w2.drain()
+                resp2 = await asyncio.wait_for(r2.read(64), timeout=2.0)
+                dt_blk = time.monotonic() - t_blk0
+                w2.close()
+                await w2.wait_closed()
+                assert resp2 == b"" and srv_cgnat.stats.conns_denied_acl == 1
+                assert dt_blk < 0.20, f"blocked device should reject immediately without ACL retry sleep: {dt_blk:.3f}s"
+
+                spoof_ip_box[0] = "105.235.146.106"
+                r3, w3 = await asyncio.open_connection("127.0.0.1", front_port)
+                w3.write(_build_client_hello("chatgpt.com"))
+                await w3.drain()
+                if w3.can_write_eof():
+                    w3.write_eof()
+                resp3 = await asyncio.wait_for(r3.read(64), timeout=3.0)
+                w3.close()
+                await w3.wait_closed()
+                assert resp3.startswith(b"RACE_OK:"), resp3
+                assert "105.235.146.106/32" in srv_cgnat.stats.by_device
+            finally:
+                front_srv.close()
+                await front_srv.wait_closed()
+
+            # (b) First-packet async race: ClientHello arrives BEFORE authorized_clients.json contains IP;
+            #     atomic write lands 80ms later -> succeeds on first attempt with conns_denied_acl == 0!
+            race_auth_p = td_p / "race_authorized_clients.json"
+            race_auth_p.write_text(json.dumps({"version": 1, "clients": {}}), encoding="utf-8")
+            srv_race = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["openai"],
+                    "acl_mode": "authorized",
+                    "authorized_clients_path": str(race_auth_p),
+                    "allow_loopback": False,
+                    "stats_path": str(td_p / "race-stats.json"),
+                    "persist_stats_path": str(td_p / "race-persist.json"),
+                    "target_port": up_port,
+                },
+                lookup_fn=_lookup,
+                allow_unsafe_test_targets=True,
+            )
+            await srv_race.start()
+            try:
+                p_race = srv_race.bound_addresses[0][1]
+
+                async def _delayed_auth_write() -> None:
+                    await asyncio.sleep(0.08)
+                    tmp_p = td_p / "race_authorized_clients.json.tmp"
+                    t_w = time.time()
+                    tmp_p.write_text(json.dumps({
+                        "version": 1,
+                        "clients": {
+                            "127.0.0.1/32": {
+                                "user_id": "_dot",
+                                "user_name": "DoT",
+                                "last_seen": int(t_w),
+                                "expires_at": int(t_w + 86400),
+                            },
+                        },
+                    }), encoding="utf-8")
+                    os.replace(tmp_p, race_auth_p)
+
+                writer_task = asyncio.create_task(_delayed_auth_write())
+                r_r, w_r = await asyncio.open_connection("127.0.0.1", p_race)
+                w_r.write(_build_client_hello("chatgpt.com"))
+                await w_r.drain()
+                if w_r.can_write_eof():
+                    w_r.write_eof()
+                resp_r = await asyncio.wait_for(r_r.read(64), timeout=3.0)
+                await writer_task
+                w_r.close()
+                await w_r.wait_closed()
+                assert resp_r.startswith(b"RACE_OK:"), f"first-packet ACL micro-retry failed: {resp_r!r}"
+                assert srv_race.stats.conns_denied_acl == 0, srv_race.stats.conns_denied_acl
+                assert srv_race.stats.by_device["127.0.0.1/32"]["user_id"] == "_dot"
+            finally:
+                await srv_race.stop()
+    finally:
+        up_srv.close()
+        await up_srv.wait_closed()
+
+
+def test_wave9b_cgnat_and_acl_retry() -> None:
+    """Wave 9B: Mobile cellular CGNAT /24 IPv4 fallback + first-packet async ACL micro-retry."""
+    with tempfile.TemporaryDirectory() as td:
+        auth_p = Path(td) / "authorized_clients.json"
+        now = 1_767_000_000.0
+        auth_p.write_text(json.dumps({
+            "version": 1,
+            "clients": {
+                "105.235.146.106/32": {
+                    "user_id": "_dot",
+                    "user_name": "DoT",
+                    "last_seen": int(now - 60),
+                    "expires_at": int(now + 86400),
+                },
+                "105.235.200.10/32": {
+                    "user_id": "stale_u",
+                    "user_name": "StalePhone",
+                    "last_seen": int(now - 5 * 3600),  # > 4h CGNAT freshness cap, still within 24h exact TTL
+                    "expires_at": int(now + 19 * 3600),
+                },
+                "10.0.0.5/32": {
+                    "user_id": "lan_u",
+                    "user_name": "LAN",
+                    "last_seen": int(now - 30),
+                    "expires_at": int(now + 86400),
+                },
+            },
+        }), encoding="utf-8")
+
+        acl = sni_proxy.ClientACL(
+            mode="authorized",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_loopback=False,
+        )
+        assert acl.cgnat_v4_prefixlen == 24
+        # Sibling in same /24 (and IPv4-mapped IPv6 form) ALLOWED as _dot
+        ok_sib, uid_sib, uname_sib = acl.check("105.235.146.210", now=now)
+        assert (ok_sib, uid_sib, uname_sib) == (True, "_dot", "DoT"), (ok_sib, uid_sib, uname_sib)
+        ok_v6m, uid_v6m, _ = acl.check("::ffff:105.235.146.255", now=now)
+        assert ok_v6m is True and uid_v6m == "_dot"
+
+        # Outside /24 DENIED
+        assert acl.check("105.235.147.10", now=now)[0] is False
+
+        # Stale last_seen (> 4h): exact /32 still allowed within 24h TTL, but /24 sibling DENIED
+        assert acl.check("105.235.200.10", now=now)[0] is True
+        assert acl.check("105.235.200.99", now=now)[0] is False
+
+        # RFC 1918 private IP: exact /32 allowed, but /24 sibling DENIED (ip.is_global guard)
+        assert acl.check("10.0.0.5", now=now)[0] is True
+        assert acl.check("10.0.0.9", now=now)[0] is False
+
+        # blocked_devices denies individual /32 sibling (.210) while original .106 remains ALLOWED
+        acl.reload_config(
+            mode="authorized",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_cidrs=(),
+            allow_loopback=False,
+            blocked_devices=["105.235.146.210/32"],
+            cgnat_v4_prefixlen=24,
+        )
+        assert acl.is_blocked("105.235.146.210") is True
+        assert acl.is_blocked("105.235.146.106") is False
+        assert acl.is_blocked("not-an-ip") is False
+        assert acl.check("105.235.146.210", now=now)[0] is False
+        assert acl.check("105.235.146.106", now=now) == (True, "_dot", "DoT")
+
+        # Blocking the DoT source IP (.106/32) prevents it from vouching for a /24 sibling (.210)
+        acl.reload_config(
+            mode="authorized",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_cidrs=(),
+            allow_loopback=False,
+            blocked_devices=["105.235.146.106/32"],
+            cgnat_v4_prefixlen=24,
+        )
+        assert acl.check("105.235.146.106", now=now)[0] is False
+        assert acl.check("105.235.146.210", now=now)[0] is False
+
+        # cgnat_v4_prefixlen=0 (or >= 32) disables sibling fallback completely
+        acl.reload_config(
+            mode="authorized",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_cidrs=(),
+            allow_loopback=False,
+            blocked_devices=(),
+            cgnat_v4_prefixlen=0,
+        )
+        assert acl.cgnat_v4_prefixlen == 0
+        assert acl.check("105.235.146.106", now=now)[0] is True
+        assert acl.check("105.235.146.210", now=now)[0] is False
+
+        # Prefixlen clamping: 32 -> 0 (disabled), 8 -> 16 (safe floor)
+        assert sni_proxy.ClientACL(cgnat_v4_prefixlen=32).cgnat_v4_prefixlen == 0
+        assert sni_proxy.ClientACL(cgnat_v4_prefixlen=8).cgnat_v4_prefixlen == 16
+
+    asyncio.run(_async_test_wave9b_live_cgnat_and_race())
+    print("  ✓ Wave 9B: CGNAT /24 fallback (is_global, <=4h cap, /32 block, /32 stats, prefix=0 off) & 80ms ACL micro-retry")
+
+
 def main() -> int:
     print("== v1.3.5 Wave 1A: sni_proxy.py & querydb.py unit/integration tests ==")
     test_blocked_devices_acl()
@@ -897,7 +1951,11 @@ def main() -> int:
     test_critic_330_regressions()
     test_video_review_wave1a()
     test_critic_355_paused_analytics()
-    print("  ✓ test_sni_proxy.py: all 8 sections passed")
+    test_qlog_tsv_fallback_ingestion()
+    test_wave7_perf_and_stress()
+    test_critic_397_fixes()
+    test_wave9b_cgnat_and_acl_retry()
+    print("  ✓ test_sni_proxy.py: all 12 sections passed")
     return 0
 
 

@@ -217,8 +217,10 @@ Type=simple
 ExecStart="${py_bin}" "${GODNS_SNI_APP_DIR}/sni_proxy.py" --config "${GODNS_SNI_CONF}"
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
-RestartSec=2
-LimitNOFILE=65536
+RestartSec=1s
+LimitNOFILE=65535
+MemoryMax=512M
+TasksMax=4096
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
@@ -312,7 +314,7 @@ _sni_ensure_domains_perms() {
 _sni_sync_config() {
     local int_port="$1" spoof_v4="$2" spoof_v6="$3"
     local domain="" bip="" eff_ip6="" doh_port="" dot_port="" plain_listen=""
-    local use_pp="yes" conf_dir=""
+    local use_pp="yes" conf_dir="" warp_port="40000"
 
     domain=$(config_get domain "" 2>/dev/null) || domain=""
     doh_port=$(config_get doh_port "443" 2>/dev/null) || doh_port="443"
@@ -328,6 +330,13 @@ _sni_sync_config() {
     if [ "${DNSDIST_HAS_PROXY_PROTO:-yes}" != "yes" ]; then
         use_pp="no"
     fi
+    if declare -F _warp_socks_port >/dev/null 2>&1; then
+        warp_port=$(_warp_socks_port 2>/dev/null) || warp_port="40000"
+    elif [ -f "${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}" ] \
+         && [ ! -L "${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}" ]; then
+        warp_port=$(awk -F= '$1~/^[[:space:]]*(export[[:space:]]+)?SOCKS_PORT[[:space:]]*$/{sub(/#.*$/,"",$2); gsub(/["'\''[:space:]]/,"",$2); print $2; exit}' "${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}" 2>/dev/null) || warp_port="40000"
+    fi
+    valid_port "$warp_port" || warp_port="40000"
 
     conf_dir=$(dirname "$GODNS_SNI_CONF")
     if [ -L "$conf_dir" ] || [ -L "$GODNS_SNI_CONF" ]; then
@@ -339,7 +348,8 @@ _sni_sync_config() {
     python3 - "$GODNS_SNI_CONF" "$int_port" "$spoof_v4" "$spoof_v6" \
         "$domain" "$bip" "$eff_ip6" "$GODNS_SNI_DOMAINS" \
         "${GODNS_SNI_RUN_DIR}/stats.json" "$GODNS_SNI_STATS_PERSIST" \
-        "${GODNS_SNI_RUN_DIR}/authorized_clients.json" "$use_pp" "$plain_listen" <<'PY'
+        "${GODNS_SNI_RUN_DIR}/authorized_clients.json" "$use_pp" "$plain_listen" \
+        "127.0.0.1:${warp_port}" <<'PY'
 import json
 import os
 import sys
@@ -359,7 +369,8 @@ import tempfile
     auth_path,
     use_pp,
     plain_listen,
-) = sys.argv[1:14]
+    def_warp_addr,
+) = sys.argv[1:15]
 
 conf_dir = os.path.dirname(conf_path) or "."
 if os.path.islink(conf_path) or os.path.islink(conf_dir):
@@ -424,8 +435,11 @@ doc.setdefault("auth_ttl_hours", 24.0)
 doc.setdefault("allow_cidrs", [])
 doc.setdefault("blocked_devices", [])
 doc.setdefault("exit_mode", "direct")
-doc.setdefault("warp_socks5", "127.0.0.1:40000")
+if not doc.get("warp_socks5"):
+    doc["warp_socks5"] = def_warp_addr or "127.0.0.1:40000"
 doc.setdefault("socks5_addr", "")
+doc.setdefault("socks5_user", "")
+doc.setdefault("socks5_pass", "")
 doc.setdefault("proxy_protocol_src_ip", "127.83.78.73")
 doc.setdefault("dns_bypass_src_ip", "127.83.78.74")
 
@@ -620,7 +634,8 @@ sni_apply() {
     fi
 
     systemctl enable "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
-    if [ "$was_active" = "yes" ] && [ "$sync_action" != "restart" ]; then
+    if [ "$was_active" = "yes" ] && [ "$sync_action" != "restart" ] \
+       && [ "${GODNS_SNI_FORCE_RESTART:-0}" != "1" ]; then
         if ! systemctl reload "$GODNS_SNI_UNIT" >/dev/null 2>&1; then
             if ! systemctl restart "$GODNS_SNI_UNIT" >/dev/null 2>&1; then
                 _sni_rollback "${GODNS_SNI_UNIT}.service failed to reload or restart"
@@ -788,6 +803,8 @@ doc.setdefault("blocked_devices", [])
 doc.setdefault("exit_mode", "direct")
 doc.setdefault("warp_socks5", "127.0.0.1:40000")
 doc.setdefault("socks5_addr", "")
+doc.setdefault("socks5_user", "")
+doc.setdefault("socks5_pass", "")
 
 fd, tmp_path = tempfile.mkstemp(dir=cfg_dir, prefix=".sni-config.")
 try:

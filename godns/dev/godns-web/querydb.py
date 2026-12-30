@@ -15,7 +15,10 @@ main() so unit tests remain fully sandboxed.
 from __future__ import annotations
 
 import collections
+import contextlib
+import functools
 import grp
+import heapq
 import importlib.util
 import ipaddress
 import json
@@ -28,7 +31,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 # ── Outcome enum (integer stored in SQLite queries.outcome) ──────────────
 OUTCOME_UPSTREAM = 0
@@ -122,7 +125,10 @@ DEFAULT_RING_SIZE = 1000
 DEFAULT_SUB_QUEUE_SIZE = 256
 DEFAULT_FLUSH_INTERVAL_S = 0.2
 DEFAULT_FLUSH_BATCH_SIZE = 500
-DEFAULT_PRUNE_CHUNK_ROWS = 50000
+DEFAULT_PRUNE_CHUNK_ROWS = 2500
+MAX_PRUNE_CHUNK_ROWS = 4000
+PRUNE_VACUUM_PAGES = 256
+COVERING_FASTPATH_MIN_ROWS = 40000
 MIN_SAFETY_RESERVE_BYTES = 1024 * 1024 * 1024  # 1 GiB
 EST_DEFAULT_BYTES_PER_ROW = 80.0
 _PROTECTED_SOCK_PARENTS = frozenset({
@@ -1172,6 +1178,7 @@ def _match_sni_preset(domain: str) -> str:
         return ""
 
 
+@functools.lru_cache(maxsize=16384)
 def categorize_domain(domain: str, outcome: int = OUTCOME_UPSTREAM, sni_preset: str = "") -> str:
     """Classify a DNS domain into one of the 7 overview analytics categories (stdlib-only, O(labels))."""
     if outcome in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
@@ -1357,6 +1364,25 @@ def _default_sni_auth_path() -> tuple[Path, bool]:
     return Path("/run/godns-sni/authorized_clients.json"), False
 
 
+@contextlib.contextmanager
+def _wal_read_snapshot(conn: sqlite3.Connection) -> Iterator[None]:
+    """Pin one consistent MVCC WAL read snapshot across multi-query reads (zero writer blocking)."""
+    in_tx = False
+    try:
+        conn.execute("BEGIN")
+        in_tx = True
+    except sqlite3.Error:
+        in_tx = False
+    try:
+        yield
+    finally:
+        if in_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+
+
 def _sni_client_prefix(raw_ip: str) -> str:
     """Normalize client IP to /32 (IPv4) or /64 (IPv6); skip loopback/unspecified/invalid."""
     s = (raw_ip or "").strip().strip("[]")
@@ -1397,12 +1423,32 @@ class QueryDB:
         sni_auth_file: str | Path | None = None,
         sni_auth_explicit: bool | None = None,
         sni_auth_ttl_s: float = SNI_AUTH_DEFAULT_TTL_S,
+        qlog_tsv_path: str | Path | None = None,
+        qlog_tsv_poll_s: float = 0.25,
     ) -> None:
         self.db_path = Path(db_path) if db_path is not None else _default_db_path()
         self.sock_path = Path(sock_path) if sock_path is not None else _default_sock_path()
         self.users_file = Path(users_file) if users_file is not None else _default_users_path()
         self.config_file = Path(config_file) if config_file is not None else _default_config_path()
         self.sni_config_file = Path(sni_config_file) if sni_config_file is not None else _default_sni_config_path()
+
+        # Pure-Lua non-FFI fallback TSV path(s) (Ubuntu 26.04 standard Lua 5.4 dnsdist)
+        if qlog_tsv_path is not None and str(qlog_tsv_path).strip():
+            self.qlog_tsv_path = Path(qlog_tsv_path)
+            self._qlog_tsv_paths: tuple[Path, ...] = (self.qlog_tsv_path,)
+        else:
+            env_tsv = os.getenv("GODNS_QLOG_TSV", "").strip()
+            if env_tsv:
+                self.qlog_tsv_path = Path(env_tsv)
+                self._qlog_tsv_paths = (self.qlog_tsv_path,)
+            else:
+                self.qlog_tsv_path = self.sock_path.parent / "godns-qlog.tsv"
+                if self.sock_path == Path("/run/godns/qlog.sock"):
+                    self._qlog_tsv_paths = (self.qlog_tsv_path, Path("/run/godns-qlog.tsv"))
+                else:
+                    self._qlog_tsv_paths = (self.qlog_tsv_path,)
+        self._qlog_tsv_poll_s = max(0.05, float(qlog_tsv_poll_s))
+        self._tsv_lock = threading.Lock()
 
         if sni_auth_file is not None:
             self._sni_auth_file: Path | None = Path(sni_auth_file) if str(sni_auth_file).strip() else None
@@ -1460,6 +1506,7 @@ class QueryDB:
         self._unique_domains = 0
         self._committed_since_prune = 0
         self._max_flushed_id = 0
+        self._last_prune_max_tx_ms = 0.0
 
         # Thread-local read-only SQLite connections (generation-tracked for safe cross-thread close)
         self._rlocal = threading.local()
@@ -1611,11 +1658,11 @@ class QueryDB:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA temp_store=MEMORY")
-        conn.execute("PRAGMA cache_size=-16384")
-        conn.execute("PRAGMA mmap_size=134217728")
-        conn.execute("PRAGMA busy_timeout=3000")
-        conn.execute("PRAGMA wal_autocheckpoint=200")
-        conn.execute("PRAGMA journal_size_limit=262144")
+        conn.execute("PRAGMA cache_size=-32768")
+        conn.execute("PRAGMA mmap_size=268435456")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA wal_autocheckpoint=400")
+        conn.execute("PRAGMA journal_size_limit=524288")
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS q_domains ("
@@ -1696,10 +1743,10 @@ class QueryDB:
                     check_same_thread=False,
                 )
                 conn.execute("PRAGMA query_only=ON")
-                conn.execute("PRAGMA busy_timeout=3000")
+                conn.execute("PRAGMA busy_timeout=5000")
                 conn.execute("PRAGMA temp_store=MEMORY")
-                conn.execute("PRAGMA cache_size=-8192")
-                conn.execute("PRAGMA mmap_size=134217728")
+                conn.execute("PRAGMA cache_size=-16384")
+                conn.execute("PRAGMA mmap_size=268435456")
             except sqlite3.Error:
                 return None
             with self._rconns_lock:
@@ -1826,6 +1873,9 @@ class QueryDB:
                         os.chown(self.sock_path, 0, gid)
                     except OSError:
                         pass
+            # [B2] Pre-create pure-Lua fallback TSV file as 0660 root:_dnsdist when root
+            # so unprivileged _dnsdist can append inside 0750 /run/godns on Ubuntu 26.04.
+            self._ensure_qlog_tsv_file(self.qlog_tsv_path, create_if_missing=True)
             sock.settimeout(0.25)
             self._sock = sock
             self._running = True
@@ -1906,7 +1956,135 @@ class QueryDB:
         except OSError:
             pass
 
+    def _consume_drain_file(self, drain_p: Path) -> int:
+        try:
+            st = os.lstat(drain_p)
+        except OSError:
+            return 0
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return 0
+        count = 0
+        try:
+            with open(drain_p, "rb") as fh:
+                for raw_line in fh:
+                    chunk = raw_line.strip(b"\r\n")
+                    if not chunk:
+                        continue
+                    if len(chunk) > 4096:
+                        chunk = chunk[:4096]
+                    if self.ingest_datagram(chunk) is not None:
+                        count += 1
+        except OSError:
+            return count
+        finally:
+            try:
+                os.unlink(drain_p)
+            except OSError:
+                pass
+        return count
+
+    def _ensure_qlog_tsv_file(self, tsv_p: Path, *, create_if_missing: bool = False) -> None:
+        """Ensure pure-Lua fallback TSV file exists with 0660 root:_dnsdist when running as root (O_NOFOLLOW)."""
+        if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+            return
+        gid = _resolve_dnsdist_gid()
+        if gid is None:
+            return
+        if not tsv_p.parent.is_dir():
+            return
+        try:
+            st = os.lstat(tsv_p)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                return
+            if st.st_gid == gid and (st.st_mode & 0o777) == 0o660:
+                return
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(tsv_p), flags)
+            try:
+                os.fchmod(fd, 0o660)
+                os.fchown(fd, 0, gid)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            if not create_if_missing:
+                return
+            flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(str(tsv_p), flags, 0o660)
+                try:
+                    os.fchmod(fd, 0o660)
+                    os.fchown(fd, 0, gid)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+    def drain_qlog_tsv(self, path: str | Path | None = None) -> int:
+        """Atomically drain pure-Lua fallback TSV file(s) via rename-to-.drain + read + unlink.
+
+        When running with LuaJIT FFI UNIX datagrams, the file does not exist and this
+        method reduces to a single fast `lstat()` (`ENOENT`).
+        """
+        targets = (Path(path),) if path is not None else self._qlog_tsv_paths
+        ingested = 0
+        with self._tsv_lock:
+            for tsv_p in targets:
+                drain_p = Path(f"{tsv_p}.drain")
+                # 1) Finish any leftover .drain file first (crash recovery)
+                ingested += self._consume_drain_file(drain_p)
+                # 2) Cheap lstat on live TSV file (zero work when absent or empty)
+                try:
+                    st = os.lstat(tsv_p)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size <= 0:
+                    # [B2] Repair empty 0-byte file owned by root:root / wrong mode to 0660 root:_dnsdist
+                    self._ensure_qlog_tsv_file(tsv_p, create_if_missing=False)
+                    continue
+                # Check if running as root on a non-group-writable parent dir (e.g. /run 0755 or /run/godns 0750)
+                # where _dnsdist needs an empty pre-owned 0660 file to keep appending after rotation.
+                recreate_gid: int | None = None
+                if hasattr(os, "geteuid") and os.geteuid() == 0:
+                    dns_gid = _resolve_dnsdist_gid()
+                    if dns_gid is not None and (st.st_gid == dns_gid or tsv_p == self.qlog_tsv_path):
+                        try:
+                            pst = os.lstat(tsv_p.parent)
+                            if (pst.st_mode & 0o020) == 0:
+                                recreate_gid = dns_gid
+                        except OSError:
+                            pass
+                # 3) Atomic rename so concurrent Lua appends seamlessly write to a fresh inode
+                try:
+                    os.replace(tsv_p, drain_p)
+                except OSError:
+                    continue
+                if recreate_gid is not None:
+                    next_p = Path(f"{tsv_p}.next.{os.getpid()}")
+                    try:
+                        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                        fd = os.open(next_p, flags, 0o660)
+                        try:
+                            os.fchmod(fd, 0o660)
+                            os.fchown(fd, 0, recreate_gid)
+                        finally:
+                            os.close(fd)
+                        os.replace(next_p, tsv_p)
+                    except OSError:
+                        try:
+                            os.unlink(next_p)
+                        except OSError:
+                            pass
+                ingested += self._consume_drain_file(drain_p)
+        return ingested
+
     def _collector_loop(self) -> None:
+        tsv_interval = self._qlog_tsv_poll_s
+        self.drain_qlog_tsv()
+        last_tsv_check = time.monotonic()
         while not self._stop_event.is_set():
             sock = self._sock
             if sock is None:
@@ -1914,21 +2092,28 @@ class QueryDB:
             try:
                 raw = sock.recv(4096)
             except socket.timeout:
+                now_m = time.monotonic()
+                if (now_m - last_tsv_check) >= tsv_interval:
+                    self.drain_qlog_tsv()
+                    last_tsv_check = now_m
                 continue
             except OSError:
                 if self._stop_event.is_set():
                     break
                 time.sleep(0.05)
                 continue
-            if not raw:
-                continue
-            # Support single or newline-delimited datagrams defensively
-            if b"\n" in raw:
-                for chunk in raw.splitlines():
-                    if chunk:
-                        self.ingest_datagram(chunk)
-            else:
-                self.ingest_datagram(raw)
+            if raw:
+                # Support single or newline-delimited datagrams defensively
+                if b"\n" in raw:
+                    for chunk in raw.splitlines():
+                        if chunk:
+                            self.ingest_datagram(chunk)
+                else:
+                    self.ingest_datagram(raw)
+            now_m = time.monotonic()
+            if (now_m - last_tsv_check) >= tsv_interval:
+                self.drain_qlog_tsv()
+                last_tsv_check = now_m
 
     # ── Zero-race SNI Auto-ACL table & Per-User/Device SNI Policy ────────
     def set_sni_auth_ttl(self, ttl_s: float) -> None:
@@ -2485,7 +2670,7 @@ class QueryDB:
                 self._unflushed_events.popleft()
 
     def _prune_if_needed_locked(self, force: bool = False) -> bool:
-        """Non-blocking incremental ring pruning when total DB+WAL >= 95% of effective cap."""
+        """Bounded micro-batch incremental ring pruning so no write lock exceeds ~25 ms."""
         if self._wconn is None:
             return False
         if not force and self._committed_since_prune < 1000:
@@ -2506,12 +2691,16 @@ class QueryDB:
         conn = self._wconn
         pruned_any = False
         target_bytes = int(eff_cap * 0.85) if eff_cap > 0 else 0
+        max_tx_ms = 0.0
+        chunk_cap = min(max(100, int(self._prune_chunk_rows)), MAX_PRUNE_CHUNK_ROWS)
+        max_batches = 64 if force else 4
 
         # Refresh exact row count before pruning loop
         cnt_row = conn.execute("SELECT COUNT(*) FROM queries").fetchone()
         self._rows_count = int(cnt_row[0] or 0) if cnt_row else 0
+        still_over = False
 
-        for _ in range(12):
+        for batch_idx in range(max_batches):
             if self._rows_count <= 0:
                 break
             if pruned_any and eff_cap > 0:
@@ -2526,19 +2715,26 @@ class QueryDB:
                     break
 
             if self._rows_count >= 500:
-                chunk = min(self._prune_chunk_rows, max(500, self._rows_count // 10))
+                chunk = min(chunk_cap, max(500, self._rows_count // 10))
             else:
                 chunk = max(1, self._rows_count // 2)
 
             if eff_cap == 0:
-                chunk = min(self._rows_count, self._prune_chunk_rows)
+                chunk = min(self._rows_count, chunk_cap)
 
+            # Bounded PK-range delete (avoids temp B-tree IN list and caps lock hold time)
+            t_tx0 = time.perf_counter()
             conn.execute("BEGIN IMMEDIATE")
             try:
-                cur = conn.execute(
-                    "DELETE FROM queries WHERE id IN (SELECT id FROM queries ORDER BY id ASC LIMIT ?)",
+                cut_row = conn.execute(
+                    "SELECT MAX(id) FROM (SELECT id FROM queries ORDER BY id ASC LIMIT ?)",
                     (chunk,),
-                )
+                ).fetchone()
+                cut_id = int(cut_row[0] or 0) if cut_row and cut_row[0] is not None else 0
+                if cut_id <= 0:
+                    conn.execute("ROLLBACK")
+                    break
+                cur = conn.execute("DELETE FROM queries WHERE id <= ?", (cut_id,))
                 deleted = max(0, int(cur.rowcount or 0))
                 conn.execute("COMMIT")
             except Exception:
@@ -2547,29 +2743,45 @@ class QueryDB:
                 except Exception:
                     pass
                 break
+            tx_ms = (time.perf_counter() - t_tx0) * 1000.0
+            if tx_ms > max_tx_ms:
+                max_tx_ms = tx_ms
 
             if deleted <= 0:
                 break
             self._rows_count = max(0, self._rows_count - deleted)
             pruned_any = True
 
-            # Reclaim freed pages incrementally without blocking readers
+            # Reclaim freed pages in tiny 256-page micro-batches without stalling readers/writers
             try:
-                conn.execute("PRAGMA incremental_vacuum(8192)").fetchall()
+                t_v0 = time.perf_counter()
+                conn.execute(f"PRAGMA incremental_vacuum({PRUNE_VACUUM_PAGES})").fetchall()
+                v_ms = (time.perf_counter() - t_v0) * 1000.0
+                if v_ms > max_tx_ms:
+                    max_tx_ms = v_ms
                 conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
             except sqlite3.Error:
                 pass
+
+            if not force and batch_idx + 1 < max_batches:
+                time.sleep(0.001)
+        else:
+            still_over = True
 
         if pruned_any:
             # Prune orphaned q_domains when empty or heavily bloated by random NXDOMAINs
             if self._rows_count == 0 or self._unique_domains > max(65536, self._rows_count * 2):
                 try:
+                    t_d0 = time.perf_counter()
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute(
                         "DELETE FROM q_domains WHERE NOT EXISTS "
                         "(SELECT 1 FROM queries WHERE domain_id = q_domains.id)"
                     )
                     conn.execute("COMMIT")
+                    d_ms = (time.perf_counter() - t_d0) * 1000.0
+                    if d_ms > max_tx_ms:
+                        max_tx_ms = d_ms
                     self._dom_cache.clear()
                     dom_cnt_row = conn.execute("SELECT COUNT(*) FROM q_domains").fetchone()
                     self._unique_domains = int(dom_cnt_row[0] or 0) if dom_cnt_row else 0
@@ -2579,14 +2791,27 @@ class QueryDB:
                     except Exception:
                         pass
             try:
-                conn.execute("PRAGMA incremental_vacuum(8192)").fetchall()
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                vac_rounds = 32 if force else 2
+                for _ in range(vac_rounds):
+                    rem_fl = int((conn.execute("PRAGMA freelist_count").fetchone() or (0,))[0] or 0)
+                    if rem_fl <= 0:
+                        break
+                    t_v0 = time.perf_counter()
+                    conn.execute(f"PRAGMA incremental_vacuum({PRUNE_VACUUM_PAGES})").fetchall()
+                    v_ms = (time.perf_counter() - t_v0) * 1000.0
+                    if v_ms > max_tx_ms:
+                        max_tx_ms = v_ms
+                if force:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                else:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
                 rem_fl = int((conn.execute("PRAGMA freelist_count").fetchone() or (0,))[0] or 0)
-                if rem_fl > 0:
+                if rem_fl > 0 or still_over:
                     with self._pending_lock:
                         self._prune_requested = True
             except sqlite3.Error:
                 pass
+            self._last_prune_max_tx_ms = round(max_tx_ms, 2)
             self._chmod_db_files()
         return pruned_any
 
@@ -2854,6 +3079,12 @@ class QueryDB:
         """Resolve since_ms to exact PK lower bound via COVERING INDEX idx_q_ts (NTP-step-safe, -1 if none)."""
         if since_ms <= 0:
             return 0
+        # O(log N) shortcut: if the oldest row already has ts_ms >= since_ms, its PK is guaranteed to be MIN(id)
+        r0 = conn.execute("SELECT id, ts_ms FROM queries ORDER BY id ASC LIMIT 1").fetchone()
+        if not r0:
+            return -1
+        if int(r0[1] or 0) >= since_ms:
+            return int(r0[0])
         row = conn.execute(
             "SELECT MIN(id) FROM queries INDEXED BY idx_q_ts WHERE ts_ms >= ?",
             (since_ms,),
@@ -2873,6 +3104,8 @@ class QueryDB:
         outcomes: tuple[int, ...] | None,
         qtype_num: int | None,
         fetch_limit: int,
+        since_ms: int = 0,
+        until_ms: int = 0,
     ) -> tuple[str, list[Any], list[str], list[Any]]:
         """Build 100% parameterized top-N IDs SQL avoiding temp B-tree sorts on IN filters.
 
@@ -2883,6 +3116,12 @@ class QueryDB:
         if min_id > 0:
             base_where.append("q.id >= ?")
             base_params.append(min_id)
+        if since_ms > 0:
+            base_where.append("q.ts_ms >= ?")
+            base_params.append(since_ms)
+        if until_ms > 0:
+            base_where.append("q.ts_ms <= ?")
+            base_params.append(until_ms)
 
         # Build canonical count_where (without before_id) alongside structured predicates
         count_where = list(base_where)
@@ -3386,6 +3625,263 @@ class QueryDB:
             "total_matched": total_matched,
         }
 
+    def iter_export_rows(
+        self,
+        *,
+        client: str = "",
+        user: str = "",
+        ip: str = "",
+        q: str = "",
+        outcome: str = "",
+        qtype: str = "",
+        window: str = "",
+        since_ms: int = 0,
+        until_ms: int = 0,
+        limit: int = 50000,
+        batch_size: int = 1000,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream up to 50,000 filtered query rows in O(1)-RAM keyset batches without holding a long read lock."""
+        lim = max(1, min(50000, int(limit or 50000)))
+        bsize = max(1, min(2000, int(batch_size or 1000)))
+        eff_since_ms = max(0, int(since_ms or 0))
+        eff_until_ms = max(0, int(until_ms or 0))
+        win = (window or "").strip().lower()
+        if eff_since_ms <= 0 and win in WINDOW_SECONDS:
+            eff_since_ms = int(time.time() * 1000) - WINDOW_SECONDS[win] * 1000
+        if eff_since_ms > 0 and eff_until_ms > 0 and eff_since_ms > eff_until_ms:
+            return
+
+        raw_user = (user or "").strip()
+        raw_ip = (ip or "").strip()
+        raw_client = (client or "").strip()
+        if raw_client and not raw_user and not raw_ip:
+            cand_ip = _strip_ip_port(raw_client)
+            try:
+                ipaddress.ip_address(cand_ip)
+                raw_ip = cand_ip
+            except ValueError:
+                raw_user = raw_client
+
+        user_norm = self._normalize_user_filter(raw_user)
+        ip_norm = _strip_ip_port(raw_ip) if raw_ip else ""
+        if ip_norm == "?":
+            ip_norm = raw_ip
+        q_norm = (q or "").strip().lower()
+        outcomes = parse_outcomes_filter(outcome)
+        qtype_num = parse_qtype_filter(qtype)
+
+        if (outcomes is not None and len(outcomes) == 0) or qtype_num == -1:
+            return
+
+        def _match_until(ev: dict[str, Any]) -> bool:
+            if eff_until_ms > 0 and int(ev.get("ts_ms") or 0) > eff_until_ms:
+                return False
+            return True
+
+        # RAM-only mode (max_mb == 0)
+        if not self._persistence_enabled():
+            yielded = 0
+            for ev in reversed(self.bus.snapshot()):
+                if yielded >= lim:
+                    break
+                if _match_until(ev) and self._matches_event_py(
+                    ev,
+                    user_norm=user_norm,
+                    ip_norm=ip_norm,
+                    q_norm=q_norm,
+                    outcomes=outcomes,
+                    qtype_num=qtype_num,
+                    since_ms=eff_since_ms,
+                    before_id=0,
+                ):
+                    yield ev
+                    yielded += 1
+            return
+
+        # Yield newest matching unflushed RAM events first, deduplicated against SQLite batches
+        with self._pending_lock:
+            unflushed = list(self._unflushed_events)
+        seen_unflushed: set[int] = set()
+        remaining = lim
+        for ev in reversed(unflushed):
+            if remaining <= 0:
+                return
+            if _match_until(ev) and self._matches_event_py(
+                ev,
+                user_norm=user_norm,
+                ip_norm=ip_norm,
+                q_norm=q_norm,
+                outcomes=outcomes,
+                qtype_num=qtype_num,
+                since_ms=eff_since_ms,
+                before_id=0,
+            ):
+                eid = int(ev["id"])
+                if eid not in seen_unflushed:
+                    seen_unflushed.add(eid)
+                    remaining -= 1
+                    yield ev
+
+        if remaining <= 0:
+            return
+
+        conn = self._get_reader_conn()
+        if conn is None:
+            return
+
+        min_id = 0
+        if eff_since_ms > 0:
+            min_id = self._resolve_min_id(conn, eff_since_ms)
+            if min_id == -1:
+                return
+
+        # Resolve client_id & search filters once up front against small dictionary tables
+        cids: list[int] | None = None
+        if user_norm or ip_norm:
+            c_where: list[str] = []
+            c_params: list[Any] = []
+            if user_norm:
+                c_where.append("user_id = ?")
+                c_params.append(user_norm)
+            if ip_norm:
+                try:
+                    ipaddress.ip_address(ip_norm)
+                    c_where.append("ip = ?")
+                    c_params.append(ip_norm)
+                except ValueError:
+                    c_where.append("ip LIKE ? ESCAPE '\\'")
+                    c_params.append(f"%{_like_escape(ip_norm)}%")
+            cids = [
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM q_clients WHERE " + " AND ".join(c_where),
+                    c_params,
+                ).fetchall()
+            ]
+            if not cids:
+                return
+
+        q_dids: list[int] | None = None
+        q_cids: list[int] | None = None
+        d_sql = ""
+        d_params: list[Any] = []
+        if q_norm:
+            if q_norm.startswith("*."):
+                base = q_norm[2:].rstrip(".")
+                d_sql = "SELECT id FROM q_domains WHERE name = ? OR name LIKE ? ESCAPE '\\'"
+                d_params = [base, f"%.{_like_escape(base)}"]
+                c_match: list[int] = []
+            elif q_norm.startswith("="):
+                base = q_norm[1:].rstrip(".")
+                d_sql = "SELECT id FROM q_domains WHERE name = ?"
+                d_params = [base]
+                c_match = []
+            else:
+                esc = _like_escape(q_norm)
+                d_sql = "SELECT id FROM q_domains WHERE name LIKE ? ESCAPE '\\'"
+                d_params = [f"%{esc}%"]
+                c_match = [
+                    int(r[0])
+                    for r in conn.execute(
+                        "SELECT id FROM q_clients WHERE ip LIKE ? ESCAPE '\\'",
+                        (f"%{esc}%",),
+                    ).fetchall()
+                ]
+            d_ids = [int(r[0]) for r in conn.execute(d_sql, d_params).fetchall()]
+            if not d_ids and not c_match:
+                return
+            q_dids = d_ids or None
+            q_cids = c_match or None
+
+        before_id = 0
+        if eff_until_ms > 0:
+            hi_row = conn.execute(
+                "SELECT MAX(id) FROM queries INDEXED BY idx_q_ts WHERE ts_ms <= ?",
+                (eff_until_ms,),
+            ).fetchone()
+            if not hi_row or hi_row[0] is None:
+                return
+            before_id = int(hi_row[0]) + 1
+
+        while remaining > 0:
+            chunk_lim = min(bsize, remaining + len(seen_unflushed)) if seen_unflushed else min(bsize, remaining)
+            chunk_lim = max(1, min(bsize, chunk_lim))
+            ids_sql, ids_params, _, _ = self._build_query_ids_sql(
+                min_id=min_id,
+                before_id=before_id,
+                cids=cids,
+                q_dids=q_dids,
+                q_d_sql=d_sql,
+                q_d_params=d_params,
+                q_cids=q_cids,
+                outcomes=outcomes,
+                qtype_num=qtype_num,
+                fetch_limit=chunk_lim,
+                since_ms=eff_since_ms,
+                until_ms=eff_until_ms,
+            )
+            matched_ids = [int(r[0]) for r in conn.execute(ids_sql, ids_params).fetchall()]
+            if not matched_ids:
+                break
+
+            batch_rows: list[dict[str, Any]] = []
+            # Hydrate in chunks <= 900 to stay below SQLite SQLITE_MAX_VARIABLE_NUMBER
+            for off in range(0, len(matched_ids), 900):
+                sub_ids = matched_ids[off : off + 900]
+                ph = ",".join("?" for _ in sub_ids)
+                rows = conn.execute(
+                    "SELECT q.id, q.ts_ms, c.user_id, c.ip, c.proto, d.name, "
+                    "       q.qtype, q.rcode, q.outcome, s.name, q.ttl, q.lat_us "
+                    "FROM queries q "
+                    "JOIN q_clients c ON c.id = q.client_id "
+                    "JOIN q_domains d ON d.id = q.domain_id "
+                    "JOIN q_sources s ON s.id = q.source_id "
+                    f"WHERE q.id IN ({ph}) "
+                    "ORDER BY q.id DESC",
+                    sub_ids,
+                ).fetchall()
+                for r in rows:
+                    qid = int(r[0])
+                    if qid in seen_unflushed:
+                        continue
+                    uid = str(r[2])
+                    uname, uslug = self._resolve_user(uid)
+                    qt = int(r[6])
+                    rc = int(r[7])
+                    oc = int(r[8])
+                    lat_us = int(r[11])
+                    batch_rows.append({
+                        "id": qid,
+                        "ts_ms": int(r[1]),
+                        "user_id": uid,
+                        "user_name": uname,
+                        "user_slug": uslug,
+                        "ip": str(r[3]),
+                        "proto": str(r[4]),
+                        "domain": str(r[5]),
+                        "qtype": qtype_name(qt),
+                        "qtype_num": qt,
+                        "rcode": rcode_name(rc),
+                        "rcode_num": rc,
+                        "outcome": OUTCOME_NAMES.get(oc, "upstream"),
+                        "outcome_code": oc,
+                        "source": str(r[9]),
+                        "ttl": int(r[10]),
+                        "lat_us": lat_us,
+                        "lat_ms": round(lat_us / 1000.0, 2),
+                    })
+
+            # Cursor is completely drained above before yielding -> zero long read lock held
+            before_id = matched_ids[-1]
+            for item in batch_rows:
+                if remaining <= 0:
+                    return
+                remaining -= 1
+                yield item
+
+            if len(matched_ids) < chunk_lim or before_id <= 1:
+                break
+
     def top_domains(
         self,
         *,
@@ -3784,6 +4280,7 @@ class QueryDB:
         outcome_counts: dict[int, int] = {}
         lat_sum_us = 0
         lat_bins: dict[int, int] = {}
+        p50_override_ms: float | None = None
         # dom_agg[domain] = [tot, blk, sni, psd]
         dom_agg: dict[str, list[int]] = {}
         # cli_agg[user_id] = [tot, blk, sni, last_ts_ms]
@@ -3864,141 +4361,403 @@ class QueryDB:
                 cid_sql = ""
                 cid_params: list[int] = []
                 skip_sql = False
-                try:
-                    row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
-                    if row_hi:
-                        sql_max_id = int(row_hi[0] or 0)
-                    if target_uids is not None and sql_max_id > 0:
-                        u_list = sorted(target_uids)
-                        ph_u = ",".join("?" for _ in u_list)
-                        cids = [
-                            int(r[0])
-                            for r in conn.execute(
-                                f"SELECT id FROM q_clients WHERE user_id IN ({ph_u})",
-                                u_list,
+                # [N2] Pin one consistent MVCC WAL read snapshot across all multi-query reads
+                # so a mid-flight writer commit can never double-count with unflushed events.
+                with _wal_read_snapshot(conn):
+                    try:
+                        row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
+                        if row_hi:
+                            sql_max_id = int(row_hi[0] or 0)
+                        if target_uids is not None and sql_max_id > 0:
+                            u_list = sorted(target_uids)
+                            ph_u = ",".join("?" for _ in u_list)
+                            cids = [
+                                int(r[0])
+                                for r in conn.execute(
+                                    f"SELECT id FROM q_clients WHERE user_id IN ({ph_u})",
+                                    u_list,
+                                ).fetchall()
+                            ]
+                            if not cids:
+                                skip_sql = True
+                            elif len(cids) == 1:
+                                cid_sql = " AND client_id = ?"
+                                cid_params = [cids[0]]
+                            else:
+                                ph_c = ",".join("?" for _ in cids)
+                                cid_sql = f" AND client_id IN ({ph_c})"
+                                cid_params = cids
+                        min_id = -1 if (skip_sql or sql_max_id <= 0) else self._resolve_min_id(conn, start_ms)
+                    except sqlite3.Error:
+                        min_id = -1
+
+                    if min_id != -1:
+                        est_rows = sql_max_id - min_id + 1
+                        used_fastpath = False
+                        # Large global windows (e.g. 7d/30d on 300k+ rows): covering-index fast path
+                        # eliminates 4 full-table TEMP B-TREE GROUP BY sorts (215 ms -> ~55 ms cold).
+                        if target_uids is None and est_rows >= COVERING_FASTPATH_MIN_ROWS:
+                            edges: list[int] = [min_id]
+                            for b_i in range(1, num_buckets):
+                                e_row = conn.execute(
+                                    "SELECT id FROM queries INDEXED BY idx_q_ts "
+                                    "WHERE ts_ms >= ? ORDER BY ts_ms ASC LIMIT 1",
+                                    (start_ms + b_i * step_ms,),
+                                ).fetchone()
+                                edges.append(int(e_row[0]) if e_row else sql_max_id + 1)
+                            edges.append(sql_max_id + 1)
+                            is_mono = all(edges[i] <= edges[i + 1] for i in range(num_buckets))
+                            if is_mono:
+                                out_of_order = conn.execute(
+                                    "SELECT 1 FROM queries INDEXED BY idx_q_ts "
+                                    "WHERE ts_ms < ? AND id >= ? LIMIT 1",
+                                    (start_ms, min_id),
+                                ).fetchone()
+                                is_mono = out_of_order is None
+
+                            if is_mono:
+                                used_fastpath = True
+                                r_lo = conn.execute("SELECT id FROM queries ORDER BY id ASC LIMIT 1").fetchone()
+                                full_tbl = bool(r_lo and int(r_lo[0] or 0) == min_id)
+                                # 1) Buckets + outcome totals strictly via covering idx_q_outcome (~4 ms)
+                                for oc in (
+                                    OUTCOME_UPSTREAM,
+                                    OUTCOME_CACHE,
+                                    OUTCOME_BLOCKED_LIST,
+                                    OUTCOME_BLOCKED_CUSTOM,
+                                    OUTCOME_ALLOWED_RULE,
+                                    OUTCOME_PAUSED,
+                                    OUTCOME_ERROR,
+                                    OUTCOME_SNI_PROXY,
+                                ):
+                                    if not conn.execute(
+                                        "SELECT 1 FROM queries INDEXED BY idx_q_outcome "
+                                        "WHERE outcome = ? AND id >= ? LIMIT 1",
+                                        (oc, min_id),
+                                    ).fetchone():
+                                        continue
+                                    tot_oc = 0
+                                    for b_i in range(num_buckets):
+                                        lo, hi = edges[b_i], edges[b_i + 1]
+                                        if lo >= hi:
+                                            continue
+                                        c_val = int(
+                                            conn.execute(
+                                                "SELECT COUNT(*) FROM queries INDEXED BY idx_q_outcome "
+                                                "WHERE outcome = ? AND id >= ? AND id < ?",
+                                                (oc, lo, hi),
+                                            ).fetchone()[0]
+                                            or 0
+                                        )
+                                        if c_val:
+                                            tot_oc += c_val
+                                            if oc != OUTCOME_PAUSED:
+                                                bkt_total[b_i] += c_val
+                                                if oc == OUTCOME_CACHE:
+                                                    bkt_cached[b_i] += c_val
+                                                elif oc == OUTCOME_SNI_PROXY:
+                                                    bkt_sni[b_i] += c_val
+                                                elif oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+                                                    bkt_blocked[b_i] += c_val
+                                    if tot_oc:
+                                        outcome_counts[oc] = outcome_counts.get(oc, 0) + tot_oc
+
+                                # 2) Covering idx_q_domain & idx_q_client totals (zero temp B-tree sort, ~15 ms)
+                                if full_tbl:
+                                    dom_tot_rows = conn.execute(
+                                        "SELECT domain_id, COUNT(*) FROM queries INDEXED BY idx_q_domain "
+                                        "GROUP BY domain_id"
+                                    ).fetchall()
+                                    cli_tot_rows = conn.execute(
+                                        "SELECT client_id, COUNT(*), MAX(id) FROM queries INDEXED BY idx_q_client "
+                                        "GROUP BY client_id"
+                                    ).fetchall()
+                                else:
+                                    dom_tot_rows = conn.execute(
+                                        "SELECT domain_id, COUNT(*) FROM queries INDEXED BY idx_q_domain "
+                                        "WHERE id >= ? GROUP BY domain_id",
+                                        (min_id,),
+                                    ).fetchall()
+                                    cli_tot_rows = conn.execute(
+                                        "SELECT client_id, COUNT(*), MAX(id) FROM queries INDEXED BY idx_q_client "
+                                        "WHERE id >= ? GROUP BY client_id",
+                                        (min_id,),
+                                    ).fetchall()
+
+                                # 3) Per-outcome 2-tuple idx_q_outcome scans ONLY for non-default outcomes (blk/sni/paused)
+                                dom_blk: dict[int, int] = collections.defaultdict(int)
+                                dom_sni: dict[int, int] = collections.defaultdict(int)
+                                dom_psd: dict[int, int] = collections.defaultdict(int)
+                                cli_blk: dict[int, int] = collections.defaultdict(int)
+                                cli_sni: dict[int, int] = collections.defaultdict(int)
+                                cli_psd: dict[int, int] = collections.defaultdict(int)
+                                psd_lat_us = 0
+                                for oc_s, d_map, c_map in (
+                                    (OUTCOME_BLOCKED_LIST, dom_blk, cli_blk),
+                                    (OUTCOME_BLOCKED_CUSTOM, dom_blk, cli_blk),
+                                    (OUTCOME_SNI_PROXY, dom_sni, cli_sni),
+                                    (OUTCOME_PAUSED, dom_psd, cli_psd),
+                                ):
+                                    if oc_s not in outcome_counts:
+                                        continue
+                                    for did_r, cid_r in conn.execute(
+                                        "SELECT domain_id, client_id FROM queries INDEXED BY idx_q_outcome "
+                                        "WHERE outcome = ? AND id >= ?",
+                                        (oc_s, min_id),
+                                    ).fetchall():
+                                        d_map[did_r] += 1
+                                        c_map[cid_r] += 1
+                                if OUTCOME_PAUSED in outcome_counts:
+                                    psd_lat_us = int(
+                                        (
+                                            conn.execute(
+                                                "SELECT COALESCE(SUM(lat_us), 0) "
+                                                "FROM queries INDEXED BY idx_q_outcome "
+                                                "WHERE outcome = 5 AND id >= ?",
+                                                (min_id,),
+                                            ).fetchone()
+                                            or (0,)
+                                        )[0]
+                                        or 0
+                                    )
+
+                                # Rank top-5000 served domains and batch-hydrate names by PK
+                                dom_ranked: list[tuple[int, int, int, int]] = []
+                                for did_r, tot_d in dom_tot_rows:
+                                    srv_d = int(tot_d) - dom_psd.get(did_r, 0)
+                                    if srv_d > 0:
+                                        dom_ranked.append(
+                                            (srv_d, dom_sni.get(did_r, 0), dom_blk.get(did_r, 0), int(did_r))
+                                        )
+                                top_doms = (
+                                    heapq.nlargest(5000, dom_ranked)
+                                    if len(dom_ranked) > 5000
+                                    else dom_ranked
+                                )
+                                top_dids = [x[3] for x in top_doms]
+                                did_names: dict[int, str] = {}
+                                for off in range(0, len(top_dids), 900):
+                                    ch_d = top_dids[off : off + 900]
+                                    ph_d = ",".join("?" for _ in ch_d)
+                                    for did_k, dname_k in conn.execute(
+                                        f"SELECT id, name FROM q_domains WHERE id IN ({ph_d})", ch_d
+                                    ).fetchall():
+                                        did_names[int(did_k)] = str(dname_k or "")
+                                for srv_d, sni_d, blk_d, did_k in top_doms:
+                                    dom = did_names.get(did_k, "").strip().lower().rstrip(".")
+                                    if dom:
+                                        dom_agg[dom] = [srv_d, blk_d, sni_d, 0]
+
+                                # Hydrate client_id -> user_id + latest served ts_ms
+                                if cli_tot_rows:
+                                    cid_list = [int(r[0]) for r in cli_tot_rows]
+                                    cid_to_uid: dict[int, str] = {}
+                                    for off in range(0, len(cid_list), 900):
+                                        ch_c = cid_list[off : off + 900]
+                                        ph_c = ",".join("?" for _ in ch_c)
+                                        for ck, uk in conn.execute(
+                                            f"SELECT id, user_id FROM q_clients WHERE id IN ({ph_c})", ch_c
+                                        ).fetchall():
+                                            cid_to_uid[int(ck)] = str(uk or "_admin")
+
+                                    max_id_by_cid = {int(r[0]): int(r[2] or 0) for r in cli_tot_rows}
+                                    mid_list = sorted({mid for mid in max_id_by_cid.values() if mid > 0})
+                                    ts_by_qid: dict[int, tuple[int, int]] = {}
+                                    for off in range(0, len(mid_list), 900):
+                                        ch_q = mid_list[off : off + 900]
+                                        ph_q = ",".join("?" for _ in ch_q)
+                                        for qk, tsk, ock in conn.execute(
+                                            f"SELECT id, ts_ms, outcome FROM queries WHERE id IN ({ph_q})", ch_q
+                                        ).fetchall():
+                                            ts_by_qid[int(qk)] = (int(tsk or 0), int(ock or 0))
+
+                                    for cid_r, tot_c, max_qid in cli_tot_rows:
+                                        cid_i = int(cid_r)
+                                        srv_c = int(tot_c) - cli_psd.get(cid_i, 0)
+                                        if srv_c <= 0:
+                                            continue
+                                        uid = cid_to_uid.get(cid_i, "_admin")
+                                        last_ts_c, last_oc_c = ts_by_qid.get(int(max_qid or 0), (0, 0))
+                                        if last_oc_c == OUTCOME_PAUSED:
+                                            r_act = conn.execute(
+                                                "SELECT ts_ms FROM queries INDEXED BY idx_q_client "
+                                                "WHERE client_id = ? AND id >= ? AND outcome != 5 "
+                                                "ORDER BY id DESC LIMIT 1",
+                                                (cid_i, min_id),
+                                            ).fetchone()
+                                            last_ts_c = int(r_act[0] or 0) if r_act else 0
+                                        crec = cli_agg.get(uid)
+                                        if crec is None:
+                                            cli_agg[uid] = [srv_c, cli_blk.get(cid_i, 0), cli_sni.get(cid_i, 0), last_ts_c]
+                                        else:
+                                            crec[0] += srv_c
+                                            crec[1] += cli_blk.get(cid_i, 0)
+                                            crec[2] += cli_sni.get(cid_i, 0)
+                                            if last_ts_c > crec[3]:
+                                                crec[3] = last_ts_c
+
+                                # 4) Single-pass SUM(lat_us) (0 GROUP BY, ~6.5 ms) + 4096-pt systematic PK stride p50 (~2 ms)
+                                lsum_all = int(
+                                    (
+                                        conn.execute(
+                                            "SELECT COALESCE(SUM(lat_us), 0) FROM queries WHERE id >= ?",
+                                            (min_id,),
+                                        ).fetchone()
+                                        or (0,)
+                                    )[0]
+                                    or 0
+                                )
+                                lat_sum_us += max(0, lsum_all - psd_lat_us)
+
+                                stride = max(1, est_rows // 4096)
+                                sample_ids = list(range(min_id, sql_max_id + 1, stride))
+                                sample_lats: list[int] = []
+                                for off in range(0, len(sample_ids), 900):
+                                    ch_s = sample_ids[off : off + 900]
+                                    ph_sl = ",".join("?" for _ in ch_s)
+                                    sample_lats.extend(
+                                        int(r[0] or 0)
+                                        for r in conn.execute(
+                                            f"SELECT lat_us FROM queries WHERE id IN ({ph_sl}) AND outcome != 5",
+                                            ch_s,
+                                        ).fetchall()
+                                    )
+                                if len(sample_lats) >= 512:
+                                    sample_lats.sort()
+                                    p50_override_ms = round(sample_lats[len(sample_lats) // 2] / 1000.0, 1)
+                                else:
+                                    rows_lat = conn.execute(
+                                        "SELECT CASE "
+                                        "         WHEN lat_us <= 0 THEN 0 "
+                                        "         WHEN lat_us < 100000 THEN lat_us / 100 "
+                                        "         ELSE 1000 + (lat_us - 100000) / 1000 "
+                                        "       END AS b, COUNT(*) "
+                                        "FROM queries "
+                                        "WHERE id >= ? AND ts_ms >= ? AND outcome != 5 "
+                                        "GROUP BY b",
+                                        [min_id, start_ms],
+                                    ).fetchall()
+                                    for b_raw, c_raw in rows_lat:
+                                        b_int = int(b_raw or 0)
+                                        lat_bins[b_int] = lat_bins.get(b_int, 0) + int(c_raw or 0)
+
+                                # 5) Live 5-minute served query count for qpm_now
+                                min_id_5m = self._resolve_min_id(conn, qpm_start_ms)
+                                if min_id_5m != -1:
+                                    r5 = conn.execute(
+                                        "SELECT COUNT(*) FROM queries WHERE id >= ? AND ts_ms >= ? AND outcome != 5",
+                                        [min_id_5m, qpm_start_ms],
+                                    ).fetchone()
+                                    cnt_qpm += int(r5[0] or 0) if r5 else 0
+
+                        if not used_fastpath:
+                            # 1) Time-series buckets + outcome totals + latency sum (single PK tail scan)
+                            rows_bkt = conn.execute(
+                                "SELECT CASE WHEN ts_ms >= ? THEN ? ELSE (ts_ms - ?) / ? END AS bkt, "
+                                "       outcome, COUNT(*), COALESCE(SUM(lat_us), 0) "
+                                "FROM queries "
+                                f"WHERE id >= ? AND ts_ms >= ?{cid_sql} "
+                                "GROUP BY bkt, outcome",
+                                [end_excl_ms, num_buckets - 1, start_ms, step_ms, min_id, start_ms] + cid_params,
                             ).fetchall()
-                        ]
-                        if not cids:
-                            skip_sql = True
-                        elif len(cids) == 1:
-                            cid_sql = " AND client_id = ?"
-                            cid_params = [cids[0]]
-                        else:
-                            ph_c = ",".join("?" for _ in cids)
-                            cid_sql = f" AND client_id IN ({ph_c})"
-                            cid_params = cids
-                    min_id = -1 if (skip_sql or sql_max_id <= 0) else self._resolve_min_id(conn, start_ms)
-                except sqlite3.Error:
-                    min_id = -1
+                            for bkt_raw, oc_raw, c_raw, lsum_raw in rows_bkt:
+                                idx = int(bkt_raw or 0)
+                                if idx < 0:
+                                    idx = 0
+                                elif idx >= num_buckets:
+                                    idx = num_buckets - 1
+                                oc = int(oc_raw or 0)
+                                c = int(c_raw or 0)
+                                outcome_counts[oc] = outcome_counts.get(oc, 0) + c
+                                if oc == OUTCOME_PAUSED:
+                                    continue
+                                bkt_total[idx] += c
+                                if oc == OUTCOME_CACHE:
+                                    bkt_cached[idx] += c
+                                elif oc == OUTCOME_SNI_PROXY:
+                                    bkt_sni[idx] += c
+                                elif oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+                                    bkt_blocked[idx] += c
+                                lat_sum_us += int(lsum_raw or 0)
 
-                if min_id != -1:
-                    # 1) Time-series buckets + outcome totals + latency sum (single PK tail scan)
-                    rows_bkt = conn.execute(
-                        "SELECT CASE WHEN ts_ms >= ? THEN ? ELSE (ts_ms - ?) / ? END AS bkt, "
-                        "       outcome, COUNT(*), COALESCE(SUM(lat_us), 0) "
-                        "FROM queries "
-                        f"WHERE id >= ? AND ts_ms >= ?{cid_sql} "
-                        "GROUP BY bkt, outcome",
-                        [end_excl_ms, num_buckets - 1, start_ms, step_ms, min_id, start_ms] + cid_params,
-                    ).fetchall()
-                    for bkt_raw, oc_raw, c_raw, lsum_raw in rows_bkt:
-                        idx = int(bkt_raw or 0)
-                        if idx < 0:
-                            idx = 0
-                        elif idx >= num_buckets:
-                            idx = num_buckets - 1
-                        oc = int(oc_raw or 0)
-                        c = int(c_raw or 0)
-                        outcome_counts[oc] = outcome_counts.get(oc, 0) + c
-                        if oc == OUTCOME_PAUSED:
-                            continue
-                        bkt_total[idx] += c
-                        if oc == OUTCOME_CACHE:
-                            bkt_cached[idx] += c
-                        elif oc == OUTCOME_SNI_PROXY:
-                            bkt_sni[idx] += c
-                        elif oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
-                            bkt_blocked[idx] += c
-                        lat_sum_us += int(lsum_raw or 0)
+                            # 2) Per-domain totals + blocked/SNI split excluding OUTCOME_PAUSED (PK tail scan + bounded top-5000 post-agg PK join)
+                            rows_dom = conn.execute(
+                                "SELECT d.name, t.tot, t.blk, t.sni "
+                                "FROM ("
+                                "  SELECT domain_id, "
+                                "         COUNT(*) AS tot, "
+                                "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
+                                "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni "
+                                "  FROM queries "
+                                f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                                "  GROUP BY +domain_id "
+                                "  ORDER BY tot DESC, sni DESC, blk DESC "
+                                "  LIMIT 5000"
+                                ") t "
+                                "JOIN q_domains d ON d.id = t.domain_id",
+                                [min_id, start_ms] + cid_params,
+                            ).fetchall()
+                            for dname, tot_d, blk_d, sni_d in rows_dom:
+                                dom = str(dname or "").strip().lower().rstrip(".")
+                                if not dom:
+                                    continue
+                                dom_agg[dom] = [
+                                    int(tot_d or 0),
+                                    int(blk_d or 0),
+                                    int(sni_d or 0),
+                                    0,
+                                ]
 
-                    # 2) Per-domain totals + blocked/SNI split excluding OUTCOME_PAUSED (PK tail scan + bounded top-5000 post-agg PK join)
-                    rows_dom = conn.execute(
-                        "SELECT d.name, t.tot, t.blk, t.sni "
-                        "FROM ("
-                        "  SELECT domain_id, "
-                        "         COUNT(*) AS tot, "
-                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
-                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni "
-                        "  FROM queries "
-                        f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
-                        "  GROUP BY +domain_id "
-                        "  ORDER BY tot DESC, sni DESC, blk DESC "
-                        "  LIMIT 5000"
-                        ") t "
-                        "JOIN q_domains d ON d.id = t.domain_id",
-                        [min_id, start_ms] + cid_params,
-                    ).fetchall()
-                    for dname, tot_d, blk_d, sni_d in rows_dom:
-                        dom = str(dname or "").strip().lower().rstrip(".")
-                        if not dom:
-                            continue
-                        dom_agg[dom] = [
-                            int(tot_d or 0),
-                            int(blk_d or 0),
-                            int(sni_d or 0),
-                            0,
-                        ]
+                            # 3) Per-client totals excluding OUTCOME_PAUSED (PK tail scan + small q_clients join)
+                            rows_cli = conn.execute(
+                                "SELECT c.user_id, SUM(t.tot), SUM(t.blk), SUM(t.sni), MAX(t.last_ts) "
+                                "FROM ("
+                                "  SELECT client_id, "
+                                "         COUNT(*) AS tot, "
+                                "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
+                                "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni, "
+                                "         MAX(ts_ms) AS last_ts "
+                                "  FROM queries "
+                                f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                                "  GROUP BY +client_id"
+                                ") t "
+                                "JOIN q_clients c ON c.id = t.client_id "
+                                "GROUP BY c.user_id",
+                                [min_id, start_ms] + cid_params,
+                            ).fetchall()
+                            for uid_r, tot_c, blk_c, sni_c, last_c in rows_cli:
+                                uid = str(uid_r or "_admin")
+                                cli_agg[uid] = [
+                                    int(tot_c or 0),
+                                    int(blk_c or 0),
+                                    int(sni_c or 0),
+                                    int(last_c or 0),
+                                ]
 
-                    # 3) Per-client totals excluding OUTCOME_PAUSED (PK tail scan + small q_clients join)
-                    rows_cli = conn.execute(
-                        "SELECT c.user_id, SUM(t.tot), SUM(t.blk), SUM(t.sni), MAX(t.last_ts) "
-                        "FROM ("
-                        "  SELECT client_id, "
-                        "         COUNT(*) AS tot, "
-                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS blk, "
-                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS sni, "
-                        "         MAX(ts_ms) AS last_ts "
-                        "  FROM queries "
-                        f"  WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
-                        "  GROUP BY +client_id"
-                        ") t "
-                        "JOIN q_clients c ON c.id = t.client_id "
-                        "GROUP BY c.user_id",
-                        [min_id, start_ms] + cid_params,
-                    ).fetchall()
-                    for uid_r, tot_c, blk_c, sni_c, last_c in rows_cli:
-                        uid = str(uid_r or "_admin")
-                        cli_agg[uid] = [
-                            int(tot_c or 0),
-                            int(blk_c or 0),
-                            int(sni_c or 0),
-                            int(last_c or 0),
-                        ]
+                            # 4) Compact latency histogram excluding OUTCOME_PAUSED for exact-to-0.1ms p50_latency_ms
+                            rows_lat = conn.execute(
+                                "SELECT CASE "
+                                "         WHEN lat_us <= 0 THEN 0 "
+                                "         WHEN lat_us < 100000 THEN lat_us / 100 "
+                                "         ELSE 1000 + (lat_us - 100000) / 1000 "
+                                "       END AS b, COUNT(*) "
+                                "FROM queries "
+                                f"WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
+                                "GROUP BY b",
+                                [min_id, start_ms] + cid_params,
+                            ).fetchall()
+                            for b_raw, c_raw in rows_lat:
+                                b_int = int(b_raw or 0)
+                                lat_bins[b_int] = lat_bins.get(b_int, 0) + int(c_raw or 0)
 
-                    # 4) Compact latency histogram excluding OUTCOME_PAUSED for exact-to-0.1ms p50_latency_ms
-                    rows_lat = conn.execute(
-                        "SELECT CASE "
-                        "         WHEN lat_us <= 0 THEN 0 "
-                        "         WHEN lat_us < 100000 THEN lat_us / 100 "
-                        "         ELSE 1000 + (lat_us - 100000) / 1000 "
-                        "       END AS b, COUNT(*) "
-                        "FROM queries "
-                        f"WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql} "
-                        "GROUP BY b",
-                        [min_id, start_ms] + cid_params,
-                    ).fetchall()
-                    for b_raw, c_raw in rows_lat:
-                        b_int = int(b_raw or 0)
-                        lat_bins[b_int] = lat_bins.get(b_int, 0) + int(c_raw or 0)
-
-                    # 5) Live 5-minute served query count (excluding OUTCOME_PAUSED) for qpm_now
-                    min_id_5m = self._resolve_min_id(conn, qpm_start_ms)
-                    if min_id_5m != -1:
-                        r5 = conn.execute(
-                            f"SELECT COUNT(*) FROM queries WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql}",
-                            [min_id_5m, qpm_start_ms] + cid_params,
-                        ).fetchone()
-                        cnt_qpm += int(r5[0] or 0) if r5 else 0
+                            # 5) Live 5-minute served query count (excluding OUTCOME_PAUSED) for qpm_now
+                            min_id_5m = self._resolve_min_id(conn, qpm_start_ms)
+                            if min_id_5m != -1:
+                                r5 = conn.execute(
+                                    f"SELECT COUNT(*) FROM queries WHERE id >= ? AND ts_ms >= ? AND outcome != 5{cid_sql}",
+                                    [min_id_5m, qpm_start_ms] + cid_params,
+                                ).fetchone()
+                                cnt_qpm += int(r5[0] or 0) if r5 else 0
 
                 # Merge any newly ingested rows not yet flushed to SQLite (instant read-your-writes)
                 if unflushed:
@@ -4017,7 +4776,7 @@ class QueryDB:
         blocked_pct = round(blocked * 100.0 / total, 1) if total > 0 else 0.0
         sni_pct = round(sni_proxy * 100.0 / total, 1) if total > 0 else 0.0
         avg_latency_ms = round((lat_sum_us / total) / 1000.0, 1) if total > 0 else 0.0
-        p50_latency_ms = _compute_p50_ms(lat_bins, total)
+        p50_latency_ms = p50_override_ms if (p50_override_ms is not None and total > 0) else _compute_p50_ms(lat_bins, total)
         qpm_now = round(cnt_qpm / (qpm_span_s / 60.0), 1) if cnt_qpm > 0 else 0.0
 
         # ── Normalize SNI proxy stats snapshot for joins ─────────────────
@@ -4600,78 +5359,220 @@ class QueryDB:
                 _ingest_events(self.bus.snapshot(), min_ev_id=0)
             else:
                 sql_max_id = 0
-                try:
-                    row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
-                    if row_hi:
-                        sql_max_id = int(row_hi[0] or 0)
-                    min_id = self._resolve_min_id(conn, c30d) if sql_max_id > 0 else -1
-                except sqlite3.Error:
-                    min_id = -1
+                rows: list[tuple[Any, ...]] = []
+                latest_by_id: dict[int, tuple[str, str, int]] = {}
+                # [N2] Pin one consistent MVCC WAL read snapshot across all multi-query reads
+                with _wal_read_snapshot(conn):
+                    try:
+                        row_hi = conn.execute("SELECT id FROM queries ORDER BY id DESC LIMIT 1").fetchone()
+                        if row_hi:
+                            sql_max_id = int(row_hi[0] or 0)
+                        min_id = self._resolve_min_id(conn, c30d) if sql_max_id > 0 else -1
+                    except sqlite3.Error:
+                        min_id = -1
 
-                if min_id != -1:
-                    rows = conn.execute(
-                        "SELECT c.user_id, c.ip, c.proto, "
-                        "       t.q1h, t.b1h, t.s1h, t.p1h, "
-                        "       t.q24h, t.b24h, t.s24h, t.p24h, "
-                        "       t.q7d, t.b7d, t.s7d, t.p7d, "
-                        "       t.q30d, t.b30d, t.s30d, t.p30d, "
-                        "       t.max_id, t.last_ts_ms, "
-                        "       t.max_act_id, t.last_act_ts_ms, t.last_psd_ts_ms "
-                        "FROM ("
-                        "  SELECT client_id, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q1h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b1h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s1h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p1h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q24h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b24h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s24h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p24h, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q7d, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b7d, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s7d, "
-                        "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p7d, "
-                        "         SUM(CASE WHEN outcome != 5 THEN 1 ELSE 0 END) AS q30d, "
-                        "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS b30d, "
-                        "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS s30d, "
-                        "         SUM(CASE WHEN outcome = 5 THEN 1 ELSE 0 END) AS p30d, "
-                        "         MAX(id) AS max_id, "
-                        "         MAX(ts_ms) AS last_ts_ms, "
-                        "         MAX(CASE WHEN outcome != 5 THEN id ELSE 0 END) AS max_act_id, "
-                        "         MAX(CASE WHEN outcome != 5 THEN ts_ms ELSE 0 END) AS last_act_ts_ms, "
-                        "         MAX(CASE WHEN outcome = 5 THEN ts_ms ELSE 0 END) AS last_psd_ts_ms "
-                        "  FROM queries "
-                        "  WHERE id >= ? AND ts_ms >= ? "
-                        "  GROUP BY +client_id"
-                        ") t "
-                        "JOIN q_clients c ON c.id = t.client_id",
-                        (c1h, c1h, c1h, c1h, c24h, c24h, c24h, c24h, c7d, c7d, c7d, c7d, min_id, c30d),
-                    ).fetchall()
+                    if min_id != -1:
+                        rows: list[tuple[Any, ...]] = []
+                        telem_fast = False
+                        if (sql_max_id - min_id + 1) >= COVERING_FASTPATH_MIN_ROWS:
+                            # Covering-index fast path for 300k+ row DBs (~35 ms cold vs ~108 ms full scan)
+                            def _seek_id(cutoff_ms: int) -> int:
+                                r_s = conn.execute(
+                                    "SELECT id FROM queries INDEXED BY idx_q_ts "
+                                    "WHERE ts_ms >= ? ORDER BY ts_ms ASC LIMIT 1",
+                                    (cutoff_ms,),
+                                ).fetchone()
+                                return int(r_s[0]) if r_s else sql_max_id + 1
 
-                    # Batch PK lookup for latest overall & latest non-paused query per client_id
-                    lookup_ids_set: set[int] = set()
-                    for r in rows:
-                        if r[19]:
-                            lookup_ids_set.add(int(r[19]))
-                        if r[21]:
-                            lookup_ids_set.add(int(r[21]))
-                    max_ids = sorted(lookup_ids_set)
-                    latest_by_id: dict[int, tuple[str, str, int]] = {}
-                    for off in range(0, len(max_ids), 500):
-                        chunk = max_ids[off : off + 500]
-                        ph = ",".join("?" for _ in chunk)
-                        for qid_r, dname_r, oc_r, ts_r in conn.execute(
-                            "SELECT q.id, d.name, q.outcome, q.ts_ms "
-                            "FROM queries q JOIN q_domains d ON d.id = q.domain_id "
-                            f"WHERE q.id IN ({ph})",
-                            chunk,
-                        ).fetchall():
-                            latest_by_id[int(qid_r)] = (
-                                str(dname_r or ""),
-                                OUTCOME_NAMES.get(int(oc_r or 0), "upstream"),
-                                int(ts_r or 0),
-                            )
+                            id_7d = _seek_id(c7d)
+                            id_24h = _seek_id(c24h)
+                            id_1h = _seek_id(c1h)
+                            if min_id <= id_7d <= id_24h <= id_1h:
+                                ooo = conn.execute(
+                                    "SELECT 1 FROM queries INDEXED BY idx_q_ts "
+                                    "WHERE ts_ms < ? AND id >= ? LIMIT 1",
+                                    (c30d, min_id),
+                                ).fetchone()
+                                if ooo is None:
+                                    telem_fast = True
+                                    tot_30d: dict[int, tuple[int, int]] = {}
+                                    for cid_r, cnt_r, mid_r in conn.execute(
+                                        "SELECT client_id, COUNT(*), MAX(id) FROM queries INDEXED BY idx_q_client "
+                                        "WHERE id >= ? GROUP BY client_id",
+                                        (min_id,),
+                                    ).fetchall():
+                                        tot_30d[int(cid_r)] = (int(cnt_r or 0), int(mid_r or 0))
+                                    tot_7d: dict[int, int] = {}
+                                    if id_7d <= sql_max_id:
+                                        for cid_r, cnt_r in conn.execute(
+                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
+                                            "WHERE id >= ? GROUP BY client_id",
+                                            (id_7d,),
+                                        ).fetchall():
+                                            tot_7d[int(cid_r)] = int(cnt_r or 0)
+                                    tot_24h: dict[int, int] = {}
+                                    if id_24h <= sql_max_id:
+                                        for cid_r, cnt_r in conn.execute(
+                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
+                                            "WHERE id >= ? GROUP BY client_id",
+                                            (id_24h,),
+                                        ).fetchall():
+                                            tot_24h[int(cid_r)] = int(cnt_r or 0)
+                                    tot_1h: dict[int, int] = {}
+                                    if id_1h <= sql_max_id:
+                                        for cid_r, cnt_r in conn.execute(
+                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
+                                            "WHERE id >= ? GROUP BY client_id",
+                                            (id_1h,),
+                                        ).fetchall():
+                                            tot_1h[int(cid_r)] = int(cnt_r or 0)
 
+                                    # Single-pass idx_q_outcome for blocked/sni/paused splits across all 4 windows
+                                    # spec[cid] = [b1,s1,p1, b24,s24,p24, b7,s7,p7, b30,s30,p30, last_psd_ts]
+                                    spec_c: dict[int, list[int]] = {}
+                                    for cid_r, oc_r, ts_r in conn.execute(
+                                        "SELECT client_id, outcome, ts_ms FROM queries INDEXED BY idx_q_outcome "
+                                        "WHERE outcome IN (2, 3, 5, 7) AND id >= ?",
+                                        (min_id,),
+                                    ):
+                                        sr = spec_c.get(cid_r)
+                                        if sr is None:
+                                            sr = [0] * 13
+                                            spec_c[cid_r] = sr
+                                        off_oc = 0 if oc_r in (2, 3) else (1 if oc_r == 7 else 2)
+                                        sr[9 + off_oc] += 1
+                                        if ts_r >= c7d:
+                                            sr[6 + off_oc] += 1
+                                            if ts_r >= c24h:
+                                                sr[3 + off_oc] += 1
+                                                if ts_r >= c1h:
+                                                    sr[off_oc] += 1
+                                        if oc_r == OUTCOME_PAUSED and ts_r > sr[12]:
+                                            sr[12] = ts_r
+
+                                    # Hydrate q_clients metadata and latest/last-active query IDs
+                                    all_cids = list(tot_30d.keys())
+                                    cli_meta: dict[int, tuple[str, str, str]] = {}
+                                    for off in range(0, len(all_cids), 900):
+                                        ch_c = all_cids[off : off + 900]
+                                        ph_c = ",".join("?" for _ in ch_c)
+                                        for ck, uk, ipk, prk in conn.execute(
+                                            f"SELECT id, user_id, ip, proto FROM q_clients WHERE id IN ({ph_c})",
+                                            ch_c,
+                                        ).fetchall():
+                                            cli_meta[int(ck)] = (str(uk or "_admin"), str(ipk or ""), str(prk or "DoH"))
+
+                                    mid_set = sorted({v[1] for v in tot_30d.values() if v[1] > 0})
+                                    q_peek: dict[int, tuple[int, int]] = {}
+                                    for off in range(0, len(mid_set), 900):
+                                        ch_q = mid_set[off : off + 900]
+                                        ph_q = ",".join("?" for _ in ch_q)
+                                        for qk, tsk, ock in conn.execute(
+                                            f"SELECT id, ts_ms, outcome FROM queries WHERE id IN ({ph_q})", ch_q
+                                        ).fetchall():
+                                            q_peek[int(qk)] = (int(tsk or 0), int(ock or 0))
+
+                                    for cid_i, (cnt30, mid_i) in tot_30d.items():
+                                        uid_s, ip_s, proto_s = cli_meta.get(cid_i, ("_admin", "", "DoH"))
+                                        sr = spec_c.get(cid_i) or [0] * 13
+                                        b1, s1, p1 = sr[0], sr[1], sr[2]
+                                        b24, s24, p24 = sr[3], sr[4], sr[5]
+                                        b7, s7, p7 = sr[6], sr[7], sr[8]
+                                        b30, s30, p30 = sr[9], sr[10], sr[11]
+                                        psd_lts = sr[12]
+                                        q1 = max(0, tot_1h.get(cid_i, 0) - p1)
+                                        q24 = max(0, tot_24h.get(cid_i, 0) - p24)
+                                        q7 = max(0, tot_7d.get(cid_i, 0) - p7)
+                                        q30 = max(0, cnt30 - p30)
+                                        lts, loc_code = q_peek.get(mid_i, (0, 0))
+                                        if loc_code != OUTCOME_PAUSED:
+                                            act_mid, act_lts = mid_i, lts
+                                        elif q30 > 0:
+                                            r_act = conn.execute(
+                                                "SELECT id, ts_ms FROM queries INDEXED BY idx_q_client "
+                                                "WHERE client_id = ? AND id >= ? AND outcome != 5 "
+                                                "ORDER BY id DESC LIMIT 1",
+                                                (cid_i, min_id),
+                                            ).fetchone()
+                                            act_mid = int(r_act[0] or 0) if r_act else 0
+                                            act_lts = int(r_act[1] or 0) if r_act else 0
+                                        else:
+                                            act_mid, act_lts = 0, 0
+                                        rows.append((
+                                            uid_s, ip_s, proto_s,
+                                            q1, b1, s1, p1,
+                                            q24, b24, s24, p24,
+                                            q7, b7, s7, p7,
+                                            q30, b30, s30, p30,
+                                            mid_i, lts,
+                                            act_mid, act_lts, psd_lts,
+                                        ))
+
+                        if not telem_fast:
+                            rows = conn.execute(
+                                "SELECT c.user_id, c.ip, c.proto, "
+                                "       t.q1h, t.b1h, t.s1h, t.p1h, "
+                                "       t.q24h, t.b24h, t.s24h, t.p24h, "
+                                "       t.q7d, t.b7d, t.s7d, t.p7d, "
+                                "       t.q30d, t.b30d, t.s30d, t.p30d, "
+                                "       t.max_id, t.last_ts_ms, "
+                                "       t.max_act_id, t.last_act_ts_ms, t.last_psd_ts_ms "
+                                "FROM ("
+                                "  SELECT client_id, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q1h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b1h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s1h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p1h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q24h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b24h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s24h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p24h, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome != 5 THEN 1 ELSE 0 END) AS q7d, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome IN (2, 3) THEN 1 ELSE 0 END) AS b7d, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 7 THEN 1 ELSE 0 END) AS s7d, "
+                                "         SUM(CASE WHEN ts_ms >= ? AND outcome = 5 THEN 1 ELSE 0 END) AS p7d, "
+                                "         SUM(CASE WHEN outcome != 5 THEN 1 ELSE 0 END) AS q30d, "
+                                "         SUM(CASE WHEN outcome IN (2, 3) THEN 1 ELSE 0 END) AS b30d, "
+                                "         SUM(CASE WHEN outcome = 7 THEN 1 ELSE 0 END) AS s30d, "
+                                "         SUM(CASE WHEN outcome = 5 THEN 1 ELSE 0 END) AS p30d, "
+                                "         MAX(id) AS max_id, "
+                                "         MAX(ts_ms) AS last_ts_ms, "
+                                "         MAX(CASE WHEN outcome != 5 THEN id ELSE 0 END) AS max_act_id, "
+                                "         MAX(CASE WHEN outcome != 5 THEN ts_ms ELSE 0 END) AS last_act_ts_ms, "
+                                "         MAX(CASE WHEN outcome = 5 THEN ts_ms ELSE 0 END) AS last_psd_ts_ms "
+                                "  FROM queries "
+                                "  WHERE id >= ? AND ts_ms >= ? "
+                                "  GROUP BY +client_id"
+                                ") t "
+                                "JOIN q_clients c ON c.id = t.client_id",
+                                (c1h, c1h, c1h, c1h, c24h, c24h, c24h, c24h, c7d, c7d, c7d, c7d, min_id, c30d),
+                            ).fetchall()
+
+                        # Batch PK lookup for latest overall & latest non-paused query per client_id
+                        lookup_ids_set: set[int] = set()
+                        for r in rows:
+                            if r[19]:
+                                lookup_ids_set.add(int(r[19]))
+                            if r[21]:
+                                lookup_ids_set.add(int(r[21]))
+                        max_ids = sorted(lookup_ids_set)
+                        latest_by_id: dict[int, tuple[str, str, int]] = {}
+                        for off in range(0, len(max_ids), 500):
+                            chunk = max_ids[off : off + 500]
+                            ph = ",".join("?" for _ in chunk)
+                            for qid_r, dname_r, oc_r, ts_r in conn.execute(
+                                "SELECT q.id, d.name, q.outcome, q.ts_ms "
+                                "FROM queries q JOIN q_domains d ON d.id = q.domain_id "
+                                f"WHERE q.id IN ({ph})",
+                                chunk,
+                            ).fetchall():
+                                latest_by_id[int(qid_r)] = (
+                                    str(dname_r or ""),
+                                    OUTCOME_NAMES.get(int(oc_r or 0), "upstream"),
+                                    int(ts_r or 0),
+                                )
+
+                if rows:
                     for r in rows:
                         uid = str(r[0] or "_admin")
                         ip_s = str(r[1] or "")

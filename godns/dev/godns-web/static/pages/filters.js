@@ -23,6 +23,41 @@ let sniTestDomain = '';
 let sniTestResult = null;
 let sniDomainsOpen = false;
 let sniSecurityOpen = false;
+let warpPlusKeyDraft = '';
+let warpFeedback = null;
+let warpJobLogLine = '';
+let warpActionBusy = false;
+
+const WARP_PLUS_KEY_RE = /^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}|[A-Za-z0-9]{8}-[A-Za-z0-9]{8}-[A-Za-z0-9]{8})$/;
+
+function isValidWarpPlusKey(raw) {
+  const s = String(raw || '').trim();
+  return Boolean(s && WARP_PLUS_KEY_RE.test(s));
+}
+
+function warpReasonFeedback(reason, fallbackMsg = '') {
+  const r = String(reason || '').trim().toLowerCase();
+  if (r === 'ok') return { tone: 'success', text: t('ui_sni_warp_rsn_ok') };
+  if (r === 'bad-format') return { tone: 'danger', text: t('ui_sni_warp_rsn_bad_format') };
+  if (r === 'device-limit-1056') return { tone: 'warning', text: t('ui_sni_warp_rsn_1056') };
+  if (r === 'key-free') return { tone: 'warning', text: t('ui_sni_warp_rsn_key_free') };
+  if (r === 'rejected') return { tone: 'danger', text: t('ui_sni_warp_rsn_rejected') };
+  if (r === 'unverifiable') return { tone: 'warning', text: t('ui_sni_warp_rsn_unverifiable') };
+  if (r === 'proxy-mode-failed') return { tone: 'danger', text: t('ui_sni_warp_rsn_proxy_failed') };
+  return { tone: 'danger', text: fallbackMsg || r || t('ui_err_http', 502) };
+}
+
+function warpStatusBadge(w) {
+  const tier = String((w && w.tier) || 'off').toLowerCase();
+  if (w && w.connected) {
+    if (tier === 'plus') return U.chip(t('ui_sni_warp_st_plus'), 'success', { tiny: true });
+    return U.chip(t('ui_sni_warp_st_free'), 'accent', { tiny: true });
+  }
+  if (w && w.installed) {
+    return U.chip(t('ui_sni_warp_st_off'), 'warning', { tiny: true });
+  }
+  return U.chip(t('ui_sni_warp_st_not_inst'), 'default', { tiny: true, nodot: true });
+}
 
 const SNI_WIN_KEY = 'godns-sni-win';
 const SNI_WINDOWS = ['1h', '24h', '7d', '30d'];
@@ -196,6 +231,9 @@ function makeSniDraft(sni) {
     cidrsText: Array.isArray(src.allow_cidrs) ? src.allow_cidrs.join(', ') : '',
     exit_mode: ['direct', 'warp', 'socks5'].includes(src.exit_mode) ? src.exit_mode : 'direct',
     socks5_addr: String(src.socks5_addr || '127.0.0.1:40000'),
+    socks5_user: String(src.socks5_user || ''),
+    socks5_pass: '',
+    socks5_clear_pass: false,
   };
 }
 
@@ -210,7 +248,10 @@ function isSniDraftDirty(draft, sni) {
     || Number(draft.auth_ttl_hours) !== Number(base.auth_ttl_hours)
     || parseSniLines(draft.cidrsText).join(',') !== parseSniLines(base.cidrsText).join(',')
     || draft.exit_mode !== base.exit_mode
-    || String(draft.socks5_addr || '').trim() !== String(base.socks5_addr || '').trim();
+    || String(draft.socks5_addr || '').trim() !== String(base.socks5_addr || '').trim()
+    || String(draft.socks5_user || '').trim() !== String(base.socks5_user || '').trim()
+    || Boolean(draft.socks5_pass)
+    || Boolean(draft.socks5_clear_pass);
 }
 
 const CHEAT_EXAMPLES = [
@@ -336,11 +377,16 @@ export default {
     if (ctx && ctx.params) {
       activeTab = ctx.params.get('tab') === 'sni' ? 'sni' : 'adblock';
     }
-    const [r, sniRes] = await Promise.all([
+    const [r, sniRes, warpRes] = await Promise.all([
       ctx.api.get('/filters'),
       ctx.api.getQuiet('/sni/status'),
+      ctx.api.getQuiet('/warp/status'),
     ]);
-    const d = { ...(r.data || {}), _sni: (sniRes && sniRes.data) || null };
+    const d = {
+      ...(r.data || {}),
+      _sni: (sniRes && sniRes.data) || null,
+      _warp: (warpRes && warpRes.data) || null,
+    };
     if (!rulesDirty) {
       rulesDraft = String(d.custom_rules || '');
     }
@@ -393,7 +439,10 @@ export default {
     host.append(subTabs);
 
     if (activeTab === 'sni') {
-      this._renderSniTab(host, sni, ctx, () => this.render(host, d, ctx));
+      this._renderSniTab(host, sni, d._warp || null, ctx, (nextWarp) => {
+        if (nextWarp !== undefined) d._warp = nextWarp;
+        this.render(host, d, ctx);
+      });
       return;
     }
     live.release('filters');
@@ -868,7 +917,7 @@ function localizeFilterReason(reason) {
     ));
   },
 
-  _renderSniTab(host, sni, ctx, rerender) {
+  _renderSniTab(host, sni, warpInit, ctx, rerender) {
     if (!sni) {
       host.append(U.empty(
         'globe',
@@ -962,6 +1011,14 @@ function localizeFilterReason(reason) {
       if (sniDraft.exit_mode === 'socks5' && !isValidSocks5Addr(socks5Addr)) {
         return { error: t('ui_sni_bad_socks5') };
       }
+      const socks5User = String(sniDraft.socks5_user || '').trim();
+      if (socks5User.length > 128 || /[\x00-\x1f\x7f]/.test(socks5User)) {
+        return { error: t('ui_sni_bad_socks5_auth') };
+      }
+      const socks5Pass = String(sniDraft.socks5_pass || '');
+      if (socks5Pass.length > 256 || /[\x00-\x1f\x7f]/.test(socks5Pass)) {
+        return { error: t('ui_sni_bad_socks5_auth') };
+      }
       const payload = {
         enabled: Boolean(enabledOverride),
         presets: Array.isArray(sniDraft.presets) ? [...sniDraft.presets] : [],
@@ -974,6 +1031,14 @@ function localizeFilterReason(reason) {
       };
       if (sniDraft.exit_mode === 'socks5' || isValidSocks5Addr(socks5Addr)) {
         payload.socks5_addr = socks5Addr;
+      }
+      if (sniDraft.exit_mode === 'socks5' || socks5User !== String(sni.socks5_user || '').trim()) {
+        payload.socks5_user = socks5User;
+      }
+      if (sniDraft.socks5_clear_pass) {
+        payload.socks5_clear_pass = true;
+      } else if (socks5Pass !== '') {
+        payload.socks5_pass = socks5Pass;
       }
       return { payload };
     };
@@ -1659,8 +1724,379 @@ function localizeFilterReason(reason) {
         syncDirtyState();
       },
     });
-    const socks5Field = U.field(t('ui_sni_socks5_lbl'), socks5Inp);
+    const socks5UserInp = U.input({
+      mono: true,
+      ac: 'off',
+      max: 128,
+      value: sniDraft.socks5_user,
+      ph: t('ui_sni_socks5_user_ph'),
+      onInput: (val) => {
+        sniDraft.socks5_user = val;
+        syncDirtyState();
+      },
+    });
+    const hasSavedS5Pass = Boolean(sni.socks5_auth_set);
+    const socks5PassInp = U.input({
+      type: 'password',
+      mono: true,
+      ac: 'new-password',
+      max: 256,
+      value: sniDraft.socks5_pass,
+      ph: (hasSavedS5Pass && !sniDraft.socks5_clear_pass)
+        ? `•••••• (${t('ui_sni_socks5_pass_set')})`
+        : t('ui_sni_socks5_pass_ph'),
+      onInput: (val) => {
+        sniDraft.socks5_pass = val;
+        if (val) sniDraft.socks5_clear_pass = false;
+        syncDirtyState();
+      },
+    });
+    socks5PassInp.disabled = Boolean(sniDraft.socks5_clear_pass);
+
+    const s5PassBar = el('div', { class: 'gx-s5-authbar' });
+    const paintS5PassBar = () => {
+      s5PassBar.textContent = '';
+      if (!hasSavedS5Pass) {
+        s5PassBar.hidden = true;
+        return;
+      }
+      s5PassBar.hidden = false;
+      if (sniDraft.socks5_clear_pass) {
+        s5PassBar.append(
+          U.chip(t('ui_sni_socks5_pass_clearing'), 'warning', { tiny: true, nodot: true }),
+          U.btn(t('ui_sni_socks5_pass_keep'), 'ghost', () => {
+            sniDraft.socks5_clear_pass = false;
+            socks5PassInp.disabled = false;
+            socks5PassInp.placeholder = `•••••• (${t('ui_sni_socks5_pass_set')})`;
+            paintS5PassBar();
+            syncDirtyState();
+          }),
+        );
+      } else {
+        s5PassBar.append(
+          U.chip(t('ui_sni_socks5_pass_set'), 'success', { tiny: true }),
+          U.btn(t('ui_sni_socks5_pass_clear'), 'ghost', () => {
+            sniDraft.socks5_clear_pass = true;
+            sniDraft.socks5_pass = '';
+            socks5PassInp.value = '';
+            socks5PassInp.disabled = true;
+            socks5PassInp.placeholder = t('ui_sni_socks5_pass_ph');
+            paintS5PassBar();
+            syncDirtyState();
+          }, { icon: 'xmark' }),
+        );
+      }
+    };
+    paintS5PassBar();
+
+    const socks5Field = el('div', { class: 'gx-plain gx-s5-wrap' },
+      U.field(t('ui_sni_socks5_lbl'), socks5Inp),
+      U.row([
+        U.field(t('ui_sni_socks5_user_lbl'), socks5UserInp, { opt: t('ui_field_optional') }),
+        U.field(t('ui_sni_socks5_pass_lbl'), socks5PassInp, { opt: t('ui_field_optional') }),
+      ], { min: '200px' }),
+      s5PassBar);
     socks5Field.hidden = sniDraft.exit_mode !== 'socks5';
+
+    // ── 1-Click Cloudflare WARP / goWARP Card ──────────────────────────
+    let warpData = warpInit ? { ...warpInit } : {
+      ok: true,
+      installed: Boolean(sni.warp_detected),
+      gowarp_cli: false,
+      gowarp_managed: false,
+      gh_token_available: false,
+      gh_token_source: '',
+      service_active: Boolean(sni.warp_detected),
+      connected: Boolean(sni.warp_detected),
+      tier: sni.warp_detected ? 'on' : 'off',
+      socks_port: Number(sni.warp_port) || 40000,
+      egress_ip: '',
+      rtt_ms: null,
+      masked_key: '',
+      last_reason: '',
+    };
+    let warpKeyReveal = false;
+    const warpCardHost = el('div', { class: 'gx-warp-wrap' });
+    warpCardHost.hidden = sniDraft.exit_mode === 'socks5';
+
+    const syncWarpSummaryChips = () => {
+      const wPort = Number(warpData.socks_port || sni.warp_port) || 40000;
+      const wReady = Boolean(warpData.connected || sni.warp_detected);
+      const wTier = String(warpData.tier || 'off').toLowerCase();
+      const curExit = (sniDraft && sniDraft.exit_mode) || sni.exit_mode || 'direct';
+      const secTextNode = secSummaryChip.querySelector('.gx-chip__t') || secSummaryChip;
+      if (curExit === 'warp') {
+        secTextNode.textContent = wReady && wTier === 'plus'
+          ? 'WARP+'
+          : (wReady ? 'WARP Free' : 'WARP');
+        secSummaryChip.classList.toggle('gx-chip--success', wReady && wTier === 'plus');
+        secSummaryChip.classList.toggle('gx-chip--accent', wReady && wTier !== 'plus');
+      } else if (curExit === 'socks5') {
+        secTextNode.textContent = 'SOCKS5';
+        secSummaryChip.classList.remove('gx-chip--success', 'gx-chip--accent');
+      } else {
+        secTextNode.textContent = t('ui_sni_exit_direct');
+        secSummaryChip.classList.remove('gx-chip--success', 'gx-chip--accent');
+      }
+      const warpOptBtn = exitBtnMap.warp;
+      if (warpOptBtn) {
+        const chipEl = warpOptBtn.querySelector('.gx-chip');
+        if (chipEl) {
+          const ct = chipEl.querySelector('.gx-chip__t') || chipEl;
+          ct.textContent = wReady
+            ? (wTier === 'plus' ? `WARP+ :${wPort}` : `WARP :${wPort}`)
+            : t('ui_sni_warp_off');
+          chipEl.classList.toggle('gx-chip--success', wReady && wTier === 'plus');
+          chipEl.classList.toggle('gx-chip--accent', wReady && wTier !== 'plus');
+        }
+      }
+    };
+
+    const paintWarpCard = () => {
+      warpCardHost.textContent = '';
+      const w = warpData || {};
+      const wPort = Number(w.socks_port || sni.warp_port) || 40000;
+      const isInst = Boolean(w.installed);
+      const isConn = Boolean(w.connected);
+      const tier = String(w.tier || 'off').toLowerCase();
+
+      const metaChips = [
+        U.chip(`127.0.0.1:${wPort}`, isConn ? 'accent' : 'default', { tiny: true, mono: true, nodot: true }),
+      ];
+      if (w.egress_ip) {
+        const ipTxt = w.rtt_ms !== null && w.rtt_ms !== undefined
+          ? `${w.egress_ip} · ${t('ui_ups_ms', Math.round(Number(w.rtt_ms)))}`
+          : String(w.egress_ip);
+        metaChips.push(U.chip(ipTxt, isConn ? 'success' : 'default', { tiny: true, mono: true }));
+      }
+      if (w.gowarp_cli || w.gowarp_managed) {
+        metaChips.push(U.chip(t('ui_sni_warp_gowarp_badge'), 'accent', { tiny: true, nodot: true }));
+      }
+      if (w.gh_token_available) {
+        const ghLabel = w.gh_token_source
+          ? t('ui_sni_warp_gh_avail_src', w.gh_token_source)
+          : t('ui_sni_warp_gh_avail');
+        metaChips.push(U.chip(ghLabel, 'success', { tiny: true, nodot: true }));
+      }
+      if (w.masked_key) {
+        metaChips.push(U.chip(w.masked_key, tier === 'plus' ? 'success' : 'default', { tiny: true, mono: true, nodot: true }));
+      }
+
+      const runWarpProbe = async (_ev, btn) => {
+        if (warpActionBusy) return;
+        warpActionBusy = true;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await ctx.api.get('/warp/status?probe=1', { busy: t('ui_sni_warp_probing') });
+          if (res && res.data) {
+            warpData = { ...res.data };
+            if (warpData.connected) sni.warp_detected = true;
+            toast(warpData.connected
+              ? t('ui_sni_warp_probe_ok', warpData.egress_ip || `:${wPort}`)
+              : t('ui_sni_warp_probe_off'));
+          }
+        } catch (err) {
+          toast((err && err.message) || t('ui_err_http', 502), '', 'danger');
+        } finally {
+          warpActionBusy = false;
+          syncWarpSummaryChips();
+          paintWarpCard();
+        }
+      };
+
+      const runWarpSetup = async (_ev, btn) => {
+        if (warpActionBusy) return;
+        const pk = String(warpPlusKeyDraft || '').trim();
+        if (pk && !isValidWarpPlusKey(pk)) {
+          warpFeedback = warpReasonFeedback('bad-format');
+          paintWarpCard();
+          toast(warpFeedback.text, '', 'danger');
+          return;
+        }
+        warpActionBusy = true;
+        warpFeedback = null;
+        warpJobLogLine = t('ui_sni_warp_setup_running');
+        if (btn) btn.disabled = true;
+        paintWarpCard();
+        try {
+          const body = { activate_sni: true };
+          if (pk) body.plus_key = pk;
+          const jobRes = await ctx.api.runJob('/warp/setup', body, {
+            label: t('ui_sni_warp_setup_running'),
+            onTick: (snap) => {
+              if (snap && snap.output) {
+                const last = String(snap.output).split('\n').map((x) => x.trim()).filter(Boolean).pop();
+                if (last) {
+                  warpJobLogLine = last;
+                  const logNode = warpCardHost.querySelector('.gx-warp-jobline');
+                  if (logNode) logNode.textContent = last;
+                }
+              }
+            },
+          });
+          warpJobLogLine = '';
+          if (jobRes && jobRes.state === 'failed') {
+            const detail = String(jobRes.output || '').split('\n').map((x) => x.trim()).filter(Boolean).pop() || '';
+            warpFeedback = { tone: 'danger', text: detail || t('ui_sni_warp_setup_fail') };
+            toast(warpFeedback.text, '', 'danger');
+          } else {
+            warpPlusKeyDraft = '';
+            warpFeedback = { tone: 'success', text: t('ui_sni_warp_setup_ok') };
+            toast(t('ui_sni_warp_setup_ok'));
+            sniDirty = false;
+            sniDraft = null;
+          }
+          const freshWarp = await ctx.api.getQuiet('/warp/status?probe=1');
+          if (freshWarp && freshWarp.data) warpData = { ...freshWarp.data };
+          warpActionBusy = false;
+          await ctx.refresh();
+          if (ctx.refreshShell) ctx.refreshShell();
+        } catch (err) {
+          warpJobLogLine = '';
+          const rsn = (err && err.data && (err.data.last_reason || (err.data.data && err.data.data.last_reason))) || '';
+          warpFeedback = warpReasonFeedback(rsn, err && err.message);
+          toast(warpFeedback.text, '', 'danger');
+        } finally {
+          warpActionBusy = false;
+          syncWarpSummaryChips();
+          paintWarpCard();
+        }
+      };
+
+      const runWarpToggle = async (action, btn) => {
+        if (warpActionBusy) return;
+        warpActionBusy = true;
+        warpFeedback = null;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await ctx.api.post('/warp/toggle', { action }, { busy: t('ui_svc_applying') });
+          if (res && res.data) {
+            warpData = { ...res.data };
+            sni.warp_detected = Boolean(warpData.connected);
+          }
+          warpActionBusy = false;
+          toast(action === 'connect' ? t('ui_sni_warp_resumed_toast') : t('ui_sni_warp_paused_toast'));
+          rerender(warpData);
+        } catch (err) {
+          warpActionBusy = false;
+          const rsn = (err && err.data && (err.data.last_reason || (err.data.data && err.data.data.last_reason))) || '';
+          warpFeedback = warpReasonFeedback(rsn, err && err.message);
+          toast(warpFeedback.text, '', 'danger');
+          paintWarpCard();
+        } finally {
+          warpActionBusy = false;
+        }
+      };
+
+      const runWarpApplyKey = async (_ev, btn) => {
+        if (warpActionBusy) return;
+        const pk = String(warpPlusKeyDraft || '').trim();
+        if (!isValidWarpPlusKey(pk)) {
+          warpFeedback = warpReasonFeedback('bad-format');
+          paintWarpCard();
+          toast(warpFeedback.text, '', 'danger');
+          return;
+        }
+        warpActionBusy = true;
+        warpFeedback = null;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await ctx.api.post('/warp/key', { plus_key: pk }, { busy: t('ui_sni_warp_applying_key') });
+          if (res && res.data) warpData = { ...warpData, ...res.data };
+          warpPlusKeyDraft = '';
+          warpFeedback = warpReasonFeedback((res && res.data && res.data.last_reason) || 'ok');
+          toast(warpFeedback.text);
+        } catch (err) {
+          if (err && err.data && err.data.data && typeof err.data.data === 'object') {
+            warpData = { ...warpData, ...err.data.data };
+          }
+          const rsn = (err && err.data && (err.data.last_reason || (err.data.data && err.data.data.last_reason))) || '';
+          warpFeedback = warpReasonFeedback(rsn, err && err.message);
+          toast(warpFeedback.text, '', warpFeedback.tone === 'warning' ? 'warning' : 'danger');
+        } finally {
+          warpActionBusy = false;
+          syncWarpSummaryChips();
+          paintWarpCard();
+        }
+      };
+
+      const keyInp = U.input({
+        type: warpKeyReveal ? 'text' : 'password',
+        mono: true,
+        ac: 'off',
+        max: 32,
+        value: warpPlusKeyDraft,
+        ph: 'XXXX-XXXX-XXXX-XXXX',
+        onInput: (val) => { warpPlusKeyDraft = val; },
+        onEnter: () => runWarpApplyKey(),
+      });
+      keyInp.setAttribute('spellcheck', 'false');
+
+      const eyeBtn = U.btn('', 'ghost', () => {
+        warpKeyReveal = !warpKeyReveal;
+        keyInp.type = warpKeyReveal ? 'text' : 'password';
+      }, { icon: 'eye', tip: t('ui_sni_warp_key_reveal') });
+
+      const actBtns = [];
+      if (!isInst) {
+        actBtns.push(U.btn(t('ui_sni_warp_btn_setup'), 'primary', runWarpSetup, {
+          icon: 'play',
+          md: true,
+          dis: warpActionBusy,
+        }));
+      } else {
+        if (!isConn || sni.exit_mode !== 'warp') {
+          actBtns.push(U.btn(t('ui_sni_warp_btn_connect'), 'primary', runWarpSetup, {
+            icon: 'play',
+            md: true,
+            dis: warpActionBusy,
+          }));
+        }
+        actBtns.push(U.btn(
+          isConn ? t('ui_sni_warp_btn_pause') : t('ui_sni_warp_btn_resume'),
+          'tertiary',
+          (_ev, b) => runWarpToggle(isConn ? 'disconnect' : 'connect', b),
+          { icon: isConn ? 'pause' : 'play', md: true, dis: warpActionBusy },
+        ));
+      }
+
+      const card = el('div', { class: `gx-warp-card${isConn ? ' is-on' : ''}` },
+        el('div', { class: 'gx-warp-card__head' },
+          el('div', { class: 'gx-warp-card__id' },
+            el('span', { class: 'gx-warp-card__ic' }, icon('shield-check', 16)),
+            el('div', { class: 'gx-warp-card__tt' },
+              el('div', { class: 'gx-warp-card__row' },
+                el('span', { class: 'gx-warp-card__t', text: t('ui_sni_warp_card_t') }),
+                warpStatusBadge(w)),
+              el('span', { class: 'gx-warp-card__d', text: t('ui_sni_warp_card_d') }))),
+          U.btn(t('ui_sni_warp_btn_probe'), 'tertiary', runWarpProbe, {
+            icon: 'arrow-rotate-right',
+            dis: warpActionBusy,
+          })),
+        el('div', { class: 'gx-warp-meta' }, metaChips),
+        warpJobLogLine
+          ? el('div', { class: 'gx-warp-job' },
+              el('span', { class: 'gx-spin', 'aria-hidden': 'true' }),
+              el('span', { class: 'gx-warp-jobline gx-mono', text: warpJobLogLine }))
+          : null,
+        warpFeedback ? U.al(warpFeedback.tone, warpFeedback.text, '') : null,
+        U.btns(actBtns),
+        el('div', { class: 'gx-warp-key' },
+          U.field(t('ui_sni_warp_key_lbl'), keyInp, {
+            opt: t('ui_field_optional'),
+            hint: t('ui_sni_warp_key_hint'),
+            btns: [
+              eyeBtn,
+              U.btn(t('ui_sni_warp_btn_apply_key'), 'tertiary', runWarpApplyKey, {
+                icon: 'key',
+                md: true,
+                dis: warpActionBusy,
+              }),
+            ],
+          })));
+
+      warpCardHost.append(card);
+    };
 
     const aclRadios = el('div', { class: 'gx-sni-radios', role: 'radiogroup', 'aria-label': t('ui_sni_acl_lbl') });
     const aclBtnMap = {};
@@ -1691,11 +2127,14 @@ function localizeFilterReason(reason) {
       aclRadios.append(b);
     });
 
+    const initWarpReady = Boolean(warpData.connected || sni.warp_detected);
+    const initWarpTier = String(warpData.tier || 'off').toLowerCase();
+    const initWarpPort = Number(warpData.socks_port || sni.warp_port) || 40000;
     const secSummaryChip = U.chip(
       sniDraft.exit_mode === 'warp'
-        ? 'WARP'
+        ? (initWarpReady && initWarpTier === 'plus' ? 'WARP+' : (initWarpReady ? 'WARP Free' : 'WARP'))
         : (sniDraft.exit_mode === 'socks5' ? 'SOCKS5' : t('ui_sni_exit_direct')),
-      sniDraft.exit_mode === 'warp' && sni.warp_detected ? 'success' : 'default',
+      sniDraft.exit_mode === 'warp' && initWarpReady ? (initWarpTier === 'plus' ? 'success' : 'accent') : 'default',
       { tiny: true, nodot: true },
     );
 
@@ -1707,9 +2146,11 @@ function localizeFilterReason(reason) {
         id: 'warp',
         label: t('ui_sni_exit_warp'),
         chip: U.chip(
-          sni.warp_detected ? t('ui_sni_warp_ok') : t('ui_sni_warp_off'),
-          sni.warp_detected ? 'success' : 'default',
-          { tiny: true, nodot: !sni.warp_detected },
+          initWarpReady
+            ? (initWarpTier === 'plus' ? `WARP+ :${initWarpPort}` : `WARP :${initWarpPort}`)
+            : t('ui_sni_warp_off'),
+          initWarpReady ? (initWarpTier === 'plus' ? 'success' : 'accent') : 'default',
+          { tiny: true, nodot: !initWarpReady },
         ),
       },
       { id: 'socks5', label: t('ui_sni_exit_socks5'), chip: null },
@@ -1727,11 +2168,8 @@ function localizeFilterReason(reason) {
             node.setAttribute('aria-checked', String(id === opt.id));
           });
           socks5Field.hidden = opt.id !== 'socks5';
-          const secTextNode = secSummaryChip.querySelector('.gx-chip__t') || secSummaryChip;
-          secTextNode.textContent = opt.id === 'warp'
-            ? 'WARP'
-            : (opt.id === 'socks5' ? 'SOCKS5' : t('ui_sni_exit_direct'));
-          secSummaryChip.classList.toggle('gx-chip--success', opt.id === 'warp' && Boolean(sni.warp_detected));
+          warpCardHost.hidden = opt.id === 'socks5';
+          syncWarpSummaryChips();
           syncDirtyState();
         },
       },
@@ -1740,6 +2178,8 @@ function localizeFilterReason(reason) {
       exitBtnMap[opt.id] = b;
       exitWrap.append(b);
     });
+
+    paintWarpCard();
 
     const secDetails = el('details', {
       class: 'gx-sni-adv',
@@ -1763,6 +2203,7 @@ function localizeFilterReason(reason) {
       el('div', { class: 'gx-plain' },
         el('div', { class: 'gx-field__lbl', text: t('ui_sni_exit_lbl') }),
         exitWrap),
+      warpCardHost,
       socks5Field));
 
     host.append(secDetails);

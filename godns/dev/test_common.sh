@@ -2283,6 +2283,70 @@ JSON
   || bad "v1.3.5: lib/users.sh sni_enabled check failed" "pass" "fail"
 
 # ═══════════════════════════════════════════════════════════════════════
+section "v1.3.6 Wave 2B: 6 go-series neighbours ports & Ubuntu 26.04 bot venv / requirements"
+# ═══════════════════════════════════════════════════════════════════════
+# Verify all 6 go-series neighbour reserved ports (goVLESS, goTelegram, goAmnezia, goKaskad, goWARP :40000, goCDN :9090/:9091)
+(
+    port_in_use() { return 1; }
+    for _gp in 443 80 853 7443 8443 8444 9090 9091 10808 40000; do
+        godns_port_reserved "$_gp" || exit 1
+    done
+    ! godns_port_reserved 4443 || exit 2
+) && ok "v1.3.6: all 6 go-series neighbour ports (incl. goWARP :40000, goCDN :9090/:9091, goKaskad :7443/:10808) stay reserved" \
+  || bad "v1.3.6: go-series reserved ports check failed" "pass" "fail"
+
+# Verify godns-bot/requirements.txt supports Python 3.10–3.14 (python-telegram-bot>=21.6,<23.0)
+if grep -qx 'python-telegram-bot>=21\.6,<23\.0' "${SCRIPT_DIR}/godns-bot/requirements.txt"; then
+    ok "v1.3.6: godns-bot/requirements.txt pins python-telegram-bot>=21.6,<23.0 (Python 3.10–3.14)"
+else
+    bad "v1.3.6: godns-bot/requirements.txt version constraint mismatch" "python-telegram-bot>=21.6,<23.0" "$(cat "${SCRIPT_DIR}/godns-bot/requirements.txt")"
+fi
+
+# Verify godns_bot_setup_venv cleans partial ensurepip-less venv and falls back to versioned python3.X-venv
+(
+    _bv_dir="${TEST_DIR}/v136_bot_venv"
+    mkdir -p "$_bv_dir/venv/bin"
+    # Pre-seed a broken partial venv (bin/python exists, bin/pip missing)
+    printf '#!/bin/sh\nexit 0\n' > "$_bv_dir/venv/bin/python"
+    chmod 0755 "$_bv_dir/venv/bin/python"
+    export GODNS_BOT_VENV="$_bv_dir/venv"
+    _bv_log="$_bv_dir/apt.log"
+    : > "$_bv_log"
+    . "${SCRIPT_DIR}/lib/bot.sh"
+    apt_wait_ready() { return 0; }
+    run_with_progress() { shift; "$@"; }
+    _has_ver_venv="no"
+    apt_q() {
+        printf 'apt:%s\n' "$*" >> "$_bv_log"
+        if [ "${1:-}" = "install" ]; then
+            case "$*" in
+                *python3-venv*) return 1 ;;
+                *python3.*-venv*) _has_ver_venv="yes"; return 0 ;;
+            esac
+        fi
+        return 0
+    }
+    python3() {
+        if [ "${1:-}" = "-c" ]; then printf '3.14\n'; return 0; fi
+        if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then
+            if [ "$_has_ver_venv" = "yes" ]; then
+                mkdir -p "$3/bin"
+                printf '#!/bin/sh\nexit 0\n' > "$3/bin/python"
+                printf '#!/bin/sh\nexit 0\n' > "$3/bin/pip"
+                chmod 0755 "$3/bin/python" "$3/bin/pip"
+                return 0
+            fi
+            return 1
+        fi
+        return 1
+    }
+    godns_bot_setup_venv >/dev/null 2>&1 || exit 1
+    [ -x "${GODNS_BOT_VENV}/bin/pip" ] || exit 2
+    grep -q 'python3.14-venv' "$_bv_log" || exit 3
+) && ok "v1.3.6: godns_bot_setup_venv cleans partial venv and falls back to versioned python3.14-venv on Ubuntu 26.04" \
+  || bad "v1.3.6: godns_bot_setup_venv versioned fallback failed" "pass" "fail"
+
+# ═══════════════════════════════════════════════════════════════════════
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ all %d checks passed\033[0m\n\n" "$PASS"

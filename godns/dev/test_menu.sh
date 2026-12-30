@@ -174,6 +174,7 @@ submenu_connect|10|reconfigure cli_users_filter_mode
 submenu_connect|11|cli_users_rotate_flow
 submenu_connect|12|reconfigure cli_users_remove
 submenu_connect|13|reconfigure cli_users_sni_toggle
+submenu_connect|14|cli_snip_local_vpn
 submenu_observe|1|selftest_quick
 submenu_observe|2|selftest_full
 submenu_observe|3|selftest_leak_audit
@@ -210,6 +211,7 @@ submenu_dns|21|reconfigure wizard_ratelimit
 submenu_dns|22|cli_sni_toggle
 submenu_dns|23|cli_sni_presets
 submenu_dns|24|cli_sni_status
+submenu_dns|25|cli_sni_warp
 submenu_godns|1|engine_status
 submenu_godns|2|service_restart
 submenu_godns|3|engine_reload_certs

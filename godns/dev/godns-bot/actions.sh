@@ -45,6 +45,10 @@ source "${GODNS_BOT_LIB}/certs.sh"
 source "${GODNS_BOT_LIB}/domain.sh"
 # shellcheck source=/dev/null
 source "${GODNS_BOT_LIB}/certs_issue.sh"
+if [ -r "${GODNS_BOT_LIB}/ipcert.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${GODNS_BOT_LIB}/ipcert.sh"
+fi
 # shellcheck source=/dev/null
 source "${GODNS_BOT_LIB}/providers.sh"
 # shellcheck source=/dev/null
@@ -67,6 +71,10 @@ source "${GODNS_BOT_LIB}/webui.sh"
 if [ -r "${GODNS_BOT_LIB}/sni.sh" ]; then
     # shellcheck source=/dev/null
     source "${GODNS_BOT_LIB}/sni.sh"
+fi
+if [ -r "${GODNS_BOT_LIB}/warp.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${GODNS_BOT_LIB}/warp.sh"
 fi
 # shellcheck source=/dev/null
 source "${GODNS_BOT_LIB}/backup.sh"
@@ -97,6 +105,177 @@ _bot_human_date() {
     esac
 }
 
+_bot_live_metrics_json() {
+    local db_path="${GODNS_QUERYLOG_DB:-${GODNS_STATS_DIR:-/var/lib/godns}/querylog.db}"
+    local sni_rt="${GODNS_SNI_STATS_FILE:-${GODNS_SNI_RUN_DIR:-/run/godns-sni}/stats.json}"
+    local sni_ps="${GODNS_SNI_STATS_PERSIST:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-stats.json}"
+    local legacy_tsv="${GODNS_STATS_FILE:-${GODNS_STATS_DIR:-/var/lib/godns}/stats.tsv}"
+    python3 - "$db_path" "$sni_rt" "$sni_ps" "$legacy_tsv" <<'LMPY' 2>/dev/null || printf '{}'
+import json, os, sqlite3, sys, time
+
+db_path, sni_rt, sni_ps, legacy_tsv = sys.argv[1:5]
+now_s = int(time.time())
+now_ms = now_s * 1000
+cut_1h_ms = now_ms - 3600 * 1000
+cut_24h_ms = now_ms - 86400 * 1000
+cut_24h_s = now_s - 86400
+cut_7d_s = now_s - 7 * 86400
+
+res = {
+    "qdb_present": False,
+    "q24": 0,
+    "b24": 0,
+    "users": {},
+    "sni_active_conns": 0,
+    "sni_24h_down": 0,
+    "sni_24h_up": 0,
+    "sni_7d_down": 0,
+    "sni_7d_up": 0,
+    "sni_by_user": {},
+}
+
+if db_path and os.path.isfile(db_path) and not os.path.islink(db_path):
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            res["qdb_present"] = True
+            cur = conn.execute(
+                "SELECT c.user_id, "
+                "  SUM(CASE WHEN q.ts_ms >= ? AND q.outcome != 5 THEN 1 ELSE 0 END), "
+                "  SUM(CASE WHEN q.ts_ms >= ? AND q.outcome != 5 THEN 1 ELSE 0 END), "
+                "  SUM(CASE WHEN q.outcome != 5 THEN 1 ELSE 0 END), "
+                "  SUM(CASE WHEN q.ts_ms >= ? AND q.outcome IN (2, 3) THEN 1 ELSE 0 END) "
+                "FROM queries q JOIN q_clients c ON c.id = q.client_id "
+                "GROUP BY c.user_id",
+                (cut_1h_ms, cut_24h_ms, cut_24h_ms),
+            )
+            tot_q24 = 0
+            tot_b24 = 0
+            for uid, q1h, q24, qtot, b24 in cur.fetchall():
+                u_s = str(uid or "_admin")
+                v1 = int(q1h or 0)
+                v24 = int(q24 or 0)
+                vt = int(qtot or 0)
+                vb = int(b24 or 0)
+                res["users"][u_s] = {"q1h": v1, "q24": v24, "qtot": vt, "b24": vb}
+                tot_q24 += v24
+                tot_b24 += vb
+            res["q24"] = tot_q24
+            res["b24"] = tot_b24
+        finally:
+            conn.close()
+    except Exception:
+        pass
+elif legacy_tsv and os.path.isfile(legacy_tsv) and not os.path.islink(legacy_tsv):
+    try:
+        with open(legacy_tsv, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) >= cut_24h_s:
+                    if parts[1].isdigit():
+                        res["q24"] += int(parts[1])
+    except Exception:
+        pass
+
+sni_doc = {}
+for cand in (sni_rt, sni_ps):
+    if cand and os.path.isfile(cand) and not os.path.islink(cand):
+        try:
+            with open(cand, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict) and loaded:
+                sni_doc = loaded
+                break
+        except Exception:
+            continue
+
+if sni_doc:
+    upd_s = int(sni_doc.get("updated_at") or 0)
+    if upd_s <= 0 and sni_doc.get("updated_at_ms"):
+        upd_s = int(sni_doc.get("updated_at_ms") or 0) // 1000
+    if upd_s > 0 and (now_s - upd_s) <= 120:
+        res["sni_active_conns"] = int(sni_doc.get("active_conns") or 0)
+
+    dim_1h = sni_doc.get("dim_1h") if isinstance(sni_doc.get("dim_1h"), dict) else {}
+    if dim_1h:
+        d24 = u24 = d7 = u7 = 0
+        by_u = {}
+        for ts_k, bucket in dim_1h.items():
+            try:
+                ts_i = int(ts_k)
+            except (TypeError, ValueError):
+                continue
+            if ts_i < cut_7d_s or not isinstance(bucket, dict):
+                continue
+            for pair_k, vals in bucket.items():
+                if not isinstance(vals, (list, tuple)) or len(vals) < 3:
+                    continue
+                uid_p = str(pair_k).split("\t", 1)[0] or "_admin"
+                bu = int(vals[1] or 0)
+                bd = int(vals[2] or 0)
+                d7 += bd
+                u7 += bu
+                if ts_i >= cut_24h_s:
+                    d24 += bd
+                    u24 += bu
+                    rec = by_u.setdefault(uid_p, {"down": 0, "up": 0})
+                    rec["down"] += bd
+                    rec["up"] += bu
+        res["sni_24h_down"] = d24
+        res["sni_24h_up"] = u24
+        res["sni_7d_down"] = d7
+        res["sni_7d_up"] = u7
+        res["sni_by_user"] = by_u
+    else:
+        bkts = sni_doc.get("buckets_1h") if isinstance(sni_doc.get("buckets_1h"), list) else []
+        if bkts:
+            for b in bkts:
+                if not isinstance(b, dict):
+                    continue
+                ts_i = int(b.get("ts") or 0)
+                bd = int(b.get("bytes_down") or 0)
+                bu = int(b.get("bytes_up") or 0)
+                if ts_i >= cut_7d_s:
+                    res["sni_7d_down"] += bd
+                    res["sni_7d_up"] += bu
+                if ts_i >= cut_24h_s:
+                    res["sni_24h_down"] += bd
+                    res["sni_24h_up"] += bu
+        else:
+            res["sni_24h_down"] = int(sni_doc.get("bytes_down") or 0)
+            res["sni_24h_up"] = int(sni_doc.get("bytes_up") or 0)
+            res["sni_7d_down"] = res["sni_24h_down"]
+            res["sni_7d_up"] = res["sni_24h_up"]
+        by_c = sni_doc.get("by_client") if isinstance(sni_doc.get("by_client"), list) else []
+        for c in by_c:
+            if isinstance(c, dict) and c.get("user_id"):
+                res["sni_by_user"][str(c["user_id"])] = {
+                    "down": int(c.get("bytes_down") or 0),
+                    "up": int(c.get("bytes_up") or 0),
+                }
+
+sys.stdout.write(json.dumps(res, ensure_ascii=False))
+LMPY
+}
+
+_bot_cert_hours_left() {
+    local cert_p="${1:-}"
+    [ -n "$cert_p" ] && [ -f "$cert_p" ] || return 0
+    python3 - "$cert_p" <<'CHPY' 2>/dev/null || true
+import subprocess, sys, time
+from email.utils import parsedate_to_datetime
+try:
+    p = subprocess.run(["openssl", "x509", "-in", sys.argv[1], "-noout", "-enddate"],
+                       capture_output=True, text=True, timeout=5, check=False)
+    if p.returncode == 0 and "=" in p.stdout:
+        dt = parsedate_to_datetime(p.stdout.split("=", 1)[1].strip())
+        hrs = max(0, int((dt.timestamp() - time.time()) // 3600))
+        sys.stdout.write(str(hrs))
+except Exception:
+    pass
+CHPY
+}
+
 bot_act_panel() {
     local state="not_installed"
     if engine_is_running; then state="running"
@@ -109,18 +288,21 @@ bot_act_panel() {
     # «(сертификат: осталось 89 дн.)» рядом с именем домена, без даты, и
     # читалось это как срок домена. То же исправлено в SSH-панели и в
     # веб-панели; бот обязан говорить о том же теми же словами.
-    local domain cert_mode="" cert_host="" days="" cert_until="" reg_st="" reg_iso="" doh_url="" ups="" n=0
+    local domain cert_mode="" cert_host="" cert_path="" days="" hours="" cert_until="" reg_st="" reg_iso="" doh_url="" ups="" n=0
     local raw_bip="" raw_bip6="" bip="" bip6="" u_tot="0" u_act="0" f_en="no" f_cnt="0"
+    local sni_en="no" lm_json="{}" q24="0" b24="0" sni_act="0" sni_d24="0" sni_u24="0" qdb_live="no"
     domain=$(config_get domain "") || domain=""
     cert_mode=$(config_get cert_mode "") || cert_mode=""
     cert_host=$(config_get cert_host "") || cert_host=""
+    cert_path=$(config_get cert_path "") || cert_path=""
     if [ -n "$domain" ]; then
-        days=$(certs_days_left "$(config_get cert_path "")" 2>/dev/null) || days=""
-        cert_until=$(certs_expiry_iso "$(config_get cert_path "")" 2>/dev/null) || cert_until=""
+        days=$(certs_days_left "$cert_path" 2>/dev/null) || days=""
+        cert_until=$(certs_expiry_iso "$cert_path" 2>/dev/null) || cert_until=""
         IFS=$'\t' read -r reg_st reg_iso <<<"$(domain_expiry_cached "$domain" 2>/dev/null)"
     elif [ "$cert_mode" = "ip" ] || [ -n "$cert_host" ]; then
-        days=$(certs_days_left "$(config_get cert_path "")" 2>/dev/null) || days=""
-        cert_until=$(certs_expiry_iso "$(config_get cert_path "")" 2>/dev/null) || cert_until=""
+        days=$(certs_days_left "$cert_path" 2>/dev/null) || days=""
+        hours=$(_bot_cert_hours_left "$cert_path") || hours=""
+        cert_until=$(certs_expiry_iso "$cert_path" 2>/dev/null) || cert_until=""
     fi
     doh_url=$(godns_doh_url) || doh_url=""
     ups=$(config_get upstream_ids "") || ups=""
@@ -137,6 +319,21 @@ bot_act_panel() {
     u_act=$(users_active_count 2>/dev/null) || u_act="0"
     f_en=$(config_get filters_enabled "no") || f_en="no"
     f_cnt=$(json_get "${GODNS_FILTERS_VAR:-${GODNS_STATS_DIR:-/var/lib/godns}/filters}/meta.json" "total_effective" "0" 2>/dev/null) || f_cnt="0"
+    sni_en=$(config_get sni_proxy_enabled "no") || sni_en="no"
+    lm_json=$(_bot_live_metrics_json) || lm_json="{}"
+    IFS=$'\t' read -r qdb_live q24 b24 sni_act sni_d24 sni_u24 <<<"$(GODNS_LM="$lm_json" python3 - <<'LPPY' 2>/dev/null || printf 'no\t0\t0\t0\t0\t0'
+import json, os, sys
+d = json.loads(os.environ.get("GODNS_LM") or "{}")
+sys.stdout.write("\t".join([
+    "yes" if d.get("qdb_present") else "no",
+    str(int(d.get("q24") or 0)),
+    str(int(d.get("b24") or 0)),
+    str(int(d.get("sni_active_conns") or 0)),
+    str(int(d.get("sni_24h_down") or 0)),
+    str(int(d.get("sni_24h_up") or 0)),
+]))
+LPPY
+    )"
 
     printf 'version\t%s\n'      "$GODNS_VERSION"
     printf 'state\t%s\n'        "$state"
@@ -148,6 +345,8 @@ bot_act_panel() {
     printf 'cert_host\t%s\n'    "$cert_host"
     printf 'cert_days\t%s\n'    "$days"
     printf 'cert_until\t%s\n'   "$cert_until"
+    printf 'ipcert_days_left\t%s\n'  "$days"
+    printf 'ipcert_hours_left\t%s\n' "$hours"
     printf 'reg_status\t%s\n'   "${reg_st:-pending}"
     printf 'reg_until\t%s\n'    "${reg_iso:-}"
     printf 'doh_url\t%s\n'      "$doh_url"
@@ -164,6 +363,13 @@ bot_act_panel() {
     printf 'filters_action\t%s\n' "$(config_get filters_action "nxdomain")"
     printf 'filters_schedule\t%s\n' "$(config_get filters_schedule "off")"
     printf 'ratelimit_qps\t%s\n' "$(engine_ratelimit_qps 2>/dev/null || config_get ratelimit_qps "200")"
+    printf 'qdb_live\t%s\n'     "${qdb_live:-no}"
+    printf 'q24\t%s\n'          "${q24:-0}"
+    printf 'b24\t%s\n'          "${b24:-0}"
+    printf 'sni_enabled\t%s\n'  "${sni_en:-no}"
+    printf 'sni_active_conns\t%s\n' "${sni_act:-0}"
+    printf 'sni_24h_down\t%s\n' "${sni_d24:-0}"
+    printf 'sni_24h_up\t%s\n'   "${sni_u24:-0}"
 
     # Адрес мини-приложения — ТОЛЬКО через webui_url из lib/webui.sh и
     # ТОЛЬКО когда панель реально установлена, включена и публичный HTTPS
@@ -698,26 +904,39 @@ bot_act_custom_remove() {
 
 # ── Personal DNS users (/dns/<token>) ───────────────────────────────────
 bot_act_users_list() {
-    local ujson=""
+    local ujson="" lm_json="{}"
     users_list_tsv >/dev/null 2>&1 || true
     godns_user_stats_tsv >/dev/null 2>&1 || true
     ujson=$(users_list_json) || ujson="[]"
-    GODNS_USERS_JSON="$ujson" python3 - <<'UPY'
+    lm_json=$(_bot_live_metrics_json) || lm_json="{}"
+    GODNS_USERS_JSON="$ujson" GODNS_LM="$lm_json" python3 - <<'UPY'
 import json, os, sys
 arr = json.loads(os.environ.get("GODNS_USERS_JSON", "[]") or "[]")
+lm = json.loads(os.environ.get("GODNS_LM", "{}") or "{}")
+lm_u = lm.get("users") or {}
+lm_sni = lm.get("sni_by_user") or {}
 for u in arr:
+    uid = str(u.get("id") or "")
     st = u.get("stats") or {}
+    lu = lm_u.get(uid) or {}
+    ls = lm_sni.get(uid) or {}
+    q24 = max(int(st.get("queries_24h", 0) or 0), int(lu.get("q24", 0) or 0))
+    b24 = max(int(st.get("blocked_24h", 0) or 0), int(lu.get("b24", 0) or 0))
     en = "yes" if u.get("enabled", True) else "no"
+    sni_en = "yes" if u.get("sni_enabled", True) else "no"
     row = [
         "user",
-        str(u.get("id") or ""),
+        uid,
         str(u.get("name") or "").replace("\t", " ").replace("\n", " "),
         en,
         str(u.get("filter_mode") or "global"),
-        str(st.get("queries_24h", 0)),
-        str(st.get("blocked_24h", 0)),
+        str(q24),
+        str(b24),
         str(u.get("doh_url") or ""),
         str(u.get("dot_host") or ""),
+        sni_en,
+        str(int(ls.get("down", 0) or 0)),
+        str(int(ls.get("up", 0) or 0)),
     ]
     sys.stdout.write("\t".join(row) + "\n")
 UPY
@@ -745,25 +964,39 @@ bot_act_users_toggle() {
 }
 
 bot_act_users_card() {
-    local uid="${1:-}" ujson="" udoh="" udot=""
+    local uid="${1:-}" ujson="" udoh="" udot="" lm_json="{}" sni_glob="no"
     ujson=$(users_get_json "$uid") || return 1
     udoh=$(users_doh_url "$uid" 2>/dev/null) || udoh=""
     if [ "$(config_get dot_enabled "no")" = "yes" ]; then
         udot=$(users_dot_host "$uid" 2>/dev/null) || udot=""
     fi
-    GODNS_UJSON="$ujson" GODNS_UDOH="$udoh" GODNS_UDOT="$udot" python3 - <<'UCPY'
+    sni_glob=$(config_get sni_proxy_enabled "no") || sni_glob="no"
+    lm_json=$(_bot_live_metrics_json) || lm_json="{}"
+    GODNS_UJSON="$ujson" GODNS_UDOH="$udoh" GODNS_UDOT="$udot" GODNS_LM="$lm_json" GODNS_SNI_GLOB="$sni_glob" python3 - <<'UCPY'
 import json, os, sys
 d = json.loads(os.environ.get("GODNS_UJSON") or "{}")
+lm = json.loads(os.environ.get("GODNS_LM") or "{}")
+uid = str(d.get("id") or "")
 st = d.get("stats") or {}
+lu = (lm.get("users") or {}).get(uid) or {}
+ls = (lm.get("sni_by_user") or {}).get(uid) or {}
+q1h = max(int(st.get("queries_1h", 0) or 0), int(lu.get("q1h", 0) or 0))
+q24 = max(int(st.get("queries_24h", 0) or 0), int(lu.get("q24", 0) or 0))
+qtot = max(int(st.get("queries_total", 0) or 0), int(lu.get("qtot", 0) or 0))
+b24 = max(int(st.get("blocked_24h", 0) or 0), int(lu.get("b24", 0) or 0))
 rows = [
-    ("uid", str(d.get("id") or "")),
+    ("uid", uid),
     ("name", str(d.get("name") or "").replace("\t", " ").replace("\n", " ")),
     ("enabled", "yes" if d.get("enabled", True) else "no"),
+    ("sni_enabled", "yes" if d.get("sni_enabled", True) else "no"),
+    ("sni_proxy_enabled", "yes" if os.environ.get("GODNS_SNI_GLOB") == "yes" else "no"),
+    ("sni_24h_down", str(int(ls.get("down", 0) or 0))),
+    ("sni_24h_up", str(int(ls.get("up", 0) or 0))),
     ("filter_mode", str(d.get("filter_mode") or "global")),
-    ("q1h", str(st.get("queries_1h", 0))),
-    ("q24", str(st.get("queries_24h", 0))),
-    ("qtot", str(st.get("queries_total", 0))),
-    ("b24", str(st.get("blocked_24h", 0))),
+    ("q1h", str(q1h)),
+    ("q24", str(q24)),
+    ("qtot", str(qtot)),
+    ("b24", str(b24)),
     ("doh_url", os.environ.get("GODNS_UDOH") or ""),
     ("dot_host", os.environ.get("GODNS_UDOT") or ""),
 ]
@@ -771,6 +1004,349 @@ for k, v in rows:
     sys.stdout.write(f"{k}\t{v}\n")
 UCPY
     return 0
+}
+
+bot_act_users_sni_toggle() {
+    local uid="${1:-}" cur="yes" want="no" ujson=""
+    case "$uid" in
+        _admin)
+            cur=$(config_get sni_admin_enabled "yes") || cur="yes"
+            [ "$cur" = "yes" ] && want="no" || want="yes"
+            config_set sni_admin_enabled "$want" || return 1
+            ;;
+        _dot)
+            cur=$(config_get sni_dot_enabled "yes") || cur="yes"
+            [ "$cur" = "yes" ] && want="no" || want="yes"
+            config_set sni_dot_enabled "$want" || return 1
+            ;;
+        u_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+            users_ensure_init || return 1
+            ujson=$(users_get_json "$uid") || return 1
+            cur=$(GODNS_UJSON="$ujson" python3 - <<'USTPY'
+import json, os, sys
+d = json.loads(os.environ.get("GODNS_UJSON") or "{}")
+sys.stdout.write("yes" if d.get("sni_enabled", True) else "no")
+USTPY
+            ) || cur="yes"
+            [ "$cur" = "yes" ] && want="no" || want="yes"
+            users_set_sni "$uid" "$want" || return 1
+            ;;
+        *)
+            log_error "invalid user id: ${uid}"
+            return 1
+            ;;
+    esac
+    bot_apply_if_installed || return 1
+    printf 'uid\t%s\nsni_enabled\t%s\n' "$uid" "$want"
+    return 0
+}
+
+# ── SNI Proxy & Cloudflare WARP egress ──────────────────────────────────
+bot_act_sni_status() {
+    local enabled="no" eligible="no" inelig_reason="" svc_st="disabled" spoof_v4="" presets_csv=""
+    local sni_conf="${GODNS_SNI_CONF:-${GODNS_ETC:-/etc/godns}/sni-config.json}"
+    local auth_file="${GODNS_SNI_AUTH_FILE:-${GODNS_SNI_RUN_DIR:-/run/godns-sni}/authorized_clients.json}"
+    local lm_json="{}" warp_json="{}" gh_avail="no"
+
+    enabled=$(config_get sni_proxy_enabled "no") || enabled="no"
+    spoof_v4=$(config_get sni_spoof_ipv4 "") || spoof_v4=""
+    if declare -F sni_check_eligible >/dev/null 2>&1; then
+        if inelig_reason=$(sni_check_eligible 2>/dev/null); then
+            eligible="yes"
+            inelig_reason=""
+        else
+            eligible="no"
+        fi
+    else
+        inelig_reason="sni_module_missing"
+    fi
+    if declare -F sni_status >/dev/null 2>&1; then
+        svc_st=$(sni_status 2>/dev/null) || svc_st="disabled"
+    fi
+    if [ -z "$spoof_v4" ] && declare -F sni_spoof_ips >/dev/null 2>&1; then
+        local _ips="" _v6=""
+        _ips=$(sni_spoof_ips 2>/dev/null) || _ips="|"
+        IFS='|' read -r spoof_v4 _v6 <<<"$_ips"
+    fi
+    if declare -F sni_presets_get >/dev/null 2>&1; then
+        presets_csv=$(sni_presets_get 2>/dev/null) || presets_csv="gemini,openai,claude,dev_ai"
+    else
+        presets_csv="gemini,openai,claude,dev_ai"
+    fi
+    lm_json=$(_bot_live_metrics_json) || lm_json="{}"
+    if declare -F warp_status_json >/dev/null 2>&1; then
+        warp_json=$(warp_status_json 2>/dev/null) || warp_json="{}"
+    fi
+    if declare -F godns_gh_token_read >/dev/null 2>&1; then
+        local _gt=""
+        _gt=$(godns_gh_token_read 2>/dev/null) || _gt=""
+        [ -n "$_gt" ] && gh_avail="yes"
+        _gt=""
+    fi
+
+    GODNS_SNI_EN="$enabled" \
+    GODNS_SNI_EL="$eligible" \
+    GODNS_SNI_ER="$inelig_reason" \
+    GODNS_SNI_SVC="$svc_st" \
+    GODNS_SNI_IPV4="$spoof_v4" \
+    GODNS_SNI_PRESETS="$presets_csv" \
+    GODNS_SNI_CONF_P="$sni_conf" \
+    GODNS_SNI_AUTH_P="$auth_file" \
+    GODNS_LM="$lm_json" \
+    GODNS_WARP_JSON="$warp_json" \
+    GODNS_GH_AVAIL="$gh_avail" \
+    python3 - <<'SSPY'
+import json, os, sys
+
+sni_conf = {}
+cp = os.environ.get("GODNS_SNI_CONF_P") or ""
+if cp and os.path.isfile(cp) and not os.path.islink(cp):
+    try:
+        loaded = json.loads(open(cp, encoding="utf-8").read())
+        if isinstance(loaded, dict):
+            sni_conf = loaded
+    except Exception:
+        pass
+
+dev_cnt = 0
+ap = os.environ.get("GODNS_SNI_AUTH_P") or ""
+if ap and os.path.isfile(ap) and not os.path.islink(ap):
+    try:
+        adoc = json.loads(open(ap, encoding="utf-8").read())
+        if isinstance(adoc, dict):
+            clients = adoc.get("clients")
+            if isinstance(clients, dict):
+                dev_cnt = len(clients)
+            elif isinstance(clients, list):
+                dev_cnt = len(clients)
+    except Exception:
+        pass
+
+try:
+    lm = json.loads(os.environ.get("GODNS_LM") or "{}")
+    if not isinstance(lm, dict):
+        lm = {}
+except Exception:
+    lm = {}
+
+try:
+    wp = json.loads(os.environ.get("GODNS_WARP_JSON") or "{}")
+    if not isinstance(wp, dict):
+        wp = {}
+except Exception:
+    wp = {}
+
+raw_exit = str(sni_conf.get("exit_mode") or "direct").strip().lower()
+exit_mode = raw_exit if raw_exit in ("direct", "warp", "socks5") else "direct"
+presets_csv = str(os.environ.get("GODNS_SNI_PRESETS") or "").strip()
+presets_list = [p for p in presets_csv.split(",") if p]
+
+out = {
+    "ok": True,
+    "enabled": os.environ.get("GODNS_SNI_EN") == "yes",
+    "eligible": os.environ.get("GODNS_SNI_EL") == "yes",
+    "ineligible_reason": str(os.environ.get("GODNS_SNI_ER") or ""),
+    "service_active": os.environ.get("GODNS_SNI_SVC") == "running",
+    "status": str(os.environ.get("GODNS_SNI_SVC") or "disabled"),
+    "spoof_ipv4": str(os.environ.get("GODNS_SNI_IPV4") or ""),
+    "presets": presets_csv,
+    "presets_list": presets_list,
+    "exit_mode": exit_mode,
+    "active_conns": int(lm.get("sni_active_conns") or 0),
+    "bytes_24h_down": int(lm.get("sni_24h_down") or 0),
+    "bytes_24h_up": int(lm.get("sni_24h_up") or 0),
+    "bytes_7d_down": int(lm.get("sni_7d_down") or 0),
+    "bytes_7d_up": int(lm.get("sni_7d_up") or 0),
+    "devices_count": dev_cnt,
+    "warp_installed": bool(wp.get("installed", False)),
+    "warp_connected": bool(wp.get("connected", False)),
+    "warp_tier": str(wp.get("tier") or "off"),
+    "warp_port": int(wp.get("socks_port") or 40000),
+    "warp_egress_ip": str(wp.get("egress_ip") or ""),
+    "warp_rtt_ms": wp.get("rtt_ms"),
+    "gh_token_available": bool(wp.get("gh_token_available")) or (os.environ.get("GODNS_GH_AVAIL") == "yes"),
+}
+sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+SSPY
+    return 0
+}
+
+bot_act_sni_toggle() {
+    local want="${1:-}"
+    if ! declare -F sni_enable >/dev/null 2>&1 || ! declare -F sni_disable >/dev/null 2>&1; then
+        log_error "SNI module unavailable"
+        return 1
+    fi
+    case "$want" in
+        on|yes|1)
+            sni_enable || return 1
+            ;;
+        off|no|0)
+            sni_disable || return 1
+            ;;
+        *)
+            log_error "sni_toggle: expected on|off"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+bot_act_sni_preset_toggle() {
+    local pid="${1:-}" cur_csv="" next_csv=""
+    case "$pid" in
+        gemini|openai|claude|dev_ai|media_work) ;;
+        *)
+            log_error "unknown SNI preset: ${pid}"
+            return 1
+            ;;
+    esac
+    if ! declare -F sni_presets_get >/dev/null 2>&1 || ! declare -F sni_presets_set >/dev/null 2>&1; then
+        log_error "SNI module unavailable"
+        return 1
+    fi
+    cur_csv=$(sni_presets_get 2>/dev/null) || cur_csv="gemini,openai,claude,dev_ai"
+    next_csv=$(python3 - "$cur_csv" "$pid" <<'SPTPY'
+import sys
+order = ("gemini", "openai", "claude", "dev_ai", "media_work")
+cur = {x.strip() for x in sys.argv[1].split(",") if x.strip() in order}
+pid = sys.argv[2].strip()
+if pid in cur:
+    cur.discard(pid)
+else:
+    cur.add(pid)
+sys.stdout.write(",".join([p for p in order if p in cur]))
+SPTPY
+    ) || return 1
+    sni_presets_set "$next_csv" || return 1
+    if [ "$(config_get sni_proxy_enabled "no")" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        sni_sync_after_reconfigure || return 1
+    fi
+    printf 'presets\t%s\n' "$next_csv"
+    return 0
+}
+
+bot_act_sni_exit_set() {
+    local mode="${1:-}" sni_conf="${GODNS_SNI_CONF:-${GODNS_ETC:-/etc/godns}/sni-config.json}"
+    local conf_dir="" wport="40000"
+    case "$mode" in
+        direct|warp) ;;
+        *)
+            log_error "sni_exit_set: expected direct|warp"
+            return 1
+            ;;
+    esac
+    conf_dir=$(dirname "$sni_conf")
+    if [ -L "$conf_dir" ] || [ -L "$sni_conf" ]; then
+        log_error "refusing symlinked sni-config.json"
+        return 1
+    fi
+    mkdir -p "$conf_dir" 2>/dev/null || return 1
+    if declare -F _warp_socks_port >/dev/null 2>&1; then
+        wport=$(_warp_socks_port 2>/dev/null) || wport="40000"
+    fi
+    python3 - "$sni_conf" "$mode" "$wport" <<'SEXPY' || return 1
+import json, os, sys, tempfile
+cfg_p, mode, wport = sys.argv[1:4]
+cfg_d = os.path.dirname(cfg_p) or "."
+if os.path.islink(cfg_p) or os.path.islink(cfg_d):
+    sys.exit(1)
+doc = {}
+if os.path.isfile(cfg_p):
+    try:
+        loaded = json.loads(open(cfg_p, encoding="utf-8").read())
+        if isinstance(loaded, dict):
+            doc = loaded
+    except Exception:
+        doc = {}
+doc["exit_mode"] = mode
+if not doc.get("warp_socks5"):
+    doc["warp_socks5"] = f"127.0.0.1:{wport}"
+fd, tmp = tempfile.mkstemp(dir=cfg_d, prefix=".sni-exit.")
+try:
+    os.chmod(tmp, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, cfg_p)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+SEXPY
+    if [ "$(config_get sni_proxy_enabled "no")" = "yes" ] && declare -F sni_sync_after_reconfigure >/dev/null 2>&1; then
+        sni_sync_after_reconfigure || return 1
+    fi
+    printf 'exit_mode\t%s\n' "$mode"
+    return 0
+}
+
+bot_act_warp_setup() {
+    if ! declare -F warp_oneclick_setup >/dev/null 2>&1; then
+        printf '{"ok":false,"tier":"off","last_reason":"warp-lib-missing","sni_activated":false}\n'
+        return 1
+    fi
+    # Optional WARP+ key is read strictly from GODNS_WARP_KEY_FILE inside warp_oneclick_setup.
+    warp_oneclick_setup "" "yes"
+}
+
+bot_act_warp_apply_key() {
+    local rc=0 reason="" st_json="{}" tmp_kf=""
+    if ! declare -F warp_apply_key >/dev/null 2>&1; then
+        printf '{"ok":false,"tier":"off","last_reason":"warp-lib-missing","masked_key":"","egress_ip":""}\n'
+        return 1
+    fi
+    if [ -z "${GODNS_WARP_KEY_FILE:-}" ] && [ ! -t 0 ]; then
+        local _stdin_key=""
+        IFS= read -r _stdin_key || _stdin_key=""
+        if [ -n "$_stdin_key" ]; then
+            tmp_kf=$(mktemp "${TMPDIR:-/tmp}/.godns-bot-wk.XXXXXX") || tmp_kf=""
+            if [ -n "$tmp_kf" ]; then
+                chmod 0600 "$tmp_kf" 2>/dev/null || true
+                printf '%s' "$_stdin_key" > "$tmp_kf"
+                GODNS_WARP_KEY_FILE="$tmp_kf"
+                export GODNS_WARP_KEY_FILE
+            fi
+        fi
+        _stdin_key=""
+    fi
+    if [ -z "${GODNS_WARP_KEY_FILE:-}" ] || [ ! -f "${GODNS_WARP_KEY_FILE}" ] || [ -L "${GODNS_WARP_KEY_FILE}" ]; then
+        [ -n "$tmp_kf" ] && rm -f "$tmp_kf" 2>/dev/null || true
+        printf '{"ok":false,"tier":"off","last_reason":"missing-key","masked_key":"","egress_ip":""}\n'
+        return 1
+    fi
+    warp_apply_key "" >/dev/null || rc=$?
+    [ -n "$tmp_kf" ] && rm -f "$tmp_kf" 2>/dev/null || true
+    reason="${GODNS_WARP_LAST_REASON:-ok}"
+    if declare -F warp_status_json >/dev/null 2>&1; then
+        st_json=$(warp_status_json --probe 2>/dev/null) || st_json="{}"
+    fi
+    python3 - "$rc" "$reason" "$st_json" <<'WAKPY'
+import json, sys
+rc = int(sys.argv[1])
+rsn = sys.argv[2]
+try:
+    st = json.loads(sys.argv[3])
+    if not isinstance(st, dict):
+        st = {}
+except Exception:
+    st = {}
+out = {
+    "ok": (rc == 0),
+    "tier": str(st.get("tier") or "off"),
+    "last_reason": "ok" if rc == 0 else rsn,
+    "reason": "ok" if rc == 0 else rsn,
+    "masked_key": str(st.get("masked_key") or ""),
+    "egress_ip": str(st.get("egress_ip") or ""),
+}
+sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+WAKPY
+    return "$rc"
 }
 
 bot_act_users_qr() {
@@ -1132,8 +1708,35 @@ bot_act_webui_reset_pw() {
 #     неинтерактивный ответ — оставить как есть и сказать об этом);
 #   • чужие сертификаты не трогаются никогда.
 # Плюс наше: снять самого бота (отложенно, чтобы ответ успел дойти).
+# Non-interactive cert-group cleanup for bot uninstall: removes _dnsdist from
+# ssl-cert while staying strictly read-only on neighbour certificates and dirs.
+_bot_uninstall_cert_group() {
+    command -v getent >/dev/null 2>&1 || return 0
+    getent group ssl-cert >/dev/null 2>&1 || return 0
+    if id -nG _dnsdist 2>/dev/null | tr ' ' '\n' | grep -qx 'ssl-cert'; then
+        if command -v gpasswd >/dev/null 2>&1; then
+            gpasswd -d _dnsdist ssl-cert >/dev/null 2>&1 || true
+        fi
+    fi
+    return 0
+}
+
 bot_act_uninstall() {
     local _fw_fn="" p="" raw_bip="" raw_bip6="" bip="" bip6="" cleanup=""
+    local _sd_dir="${GODNS_SYSTEMD_DIR:-/etc/systemd/system}"
+    local _upd_stat="${GODNS_UPDATE_STATUS_FILE:-/run/godns-self-update.json}"
+    local _bot_upd="${GODNS_BOT_UPDATED_FILE:-${GODNS_BOT_STATE:-/opt/godns/bot/state}/updated.json}"
+    local _bot_legacy_upd="${GODNS_BOT_LEGACY_UPDATED_FILE:-/run/godns-bot-updated.json}"
+    local _bin_link="${GODNS_BIN_LINK:-/usr/local/bin/godns}"
+    local _nginx_acme="${GODNS_NGINX_ACME_CONF:-/etc/nginx/conf.d/godns-acme.conf}"
+    local _acme_root="${GODNS_ACME_WEBROOT:-/var/lib/godns/acme-webroot}"
+    local _warp_rsyslog="${GODNS_WARP_RSYSLOG_CONF:-/etc/rsyslog.d/99-godns-warp-silence.conf}"
+    local _warp_lock="${GODNS_WARP_LOCK:-/run/godns-warp.lock}"
+    local _warp_apt_list="${GODNS_WARP_APT_LIST:-/etc/apt/sources.list.d/godns-cloudflare-warp.list}"
+    local _warp_apt_key="${GODNS_WARP_APT_KEYRING:-/etc/apt/keyrings/godns-cloudflare-warp.gpg}"
+    local _gowarp_bin="${GODNS_GOWARP_BIN:-/usr/local/bin/gowarp}"
+    local _warp_mgr_conf="${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}"
+    local _gowarp_managed="no"
     # Сообщать «копия лежит там-то» можно только СНЯВ её. Раньше провал
     # (нет места, нет tar) проглатывался, а строка печаталась безусловно:
     # оператор соглашался «сохранить настройки», читал, что копия есть, и
@@ -1155,7 +1758,7 @@ bot_act_uninstall() {
         sni_remove || true
     else
         systemctl disable --now godns-sni >/dev/null 2>&1 || true
-        rm -f /etc/systemd/system/godns-sni.service 2>/dev/null || true
+        rm -f "${_sd_dir}/godns-sni.service" 2>/dev/null || true
     fi
 
     # ГРАБЛИ, ломавшие снятие целиком: здесь стоял `godns_bot_remove`, а он
@@ -1174,21 +1777,49 @@ bot_act_uninstall() {
     rm -f "$LE_HOOK_FILE" \
           "${LE_ROOT}/renewal-hooks/pre/50-godns-fw.sh" \
           "${LE_ROOT}/renewal-hooks/post/50-godns-fw.sh" 2>/dev/null || true
-    if [ -f /etc/nginx/conf.d/godns-acme.conf ]; then
-        rm -f /etc/nginx/conf.d/godns-acme.conf 2>/dev/null || true
+    if [ -f "$_nginx_acme" ] || [ -L "$_nginx_acme" ]; then
+        rm -f "$_nginx_acme" 2>/dev/null || true
         if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
             systemctl reload nginx >/dev/null 2>&1 || true
         fi
     fi
+    if [ -n "$_acme_root" ] && [ -d "$_acme_root" ] && [ ! -L "$_acme_root" ]; then
+        rm -rf "$_acme_root" 2>/dev/null || true
+    fi
+    if [ -f "$_warp_rsyslog" ] || [ -L "$_warp_rsyslog" ]; then
+        rm -f "$_warp_rsyslog" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl reload-or-restart rsyslog >/dev/null 2>&1 || true
+        fi
+    fi
+    rm -rf "$_warp_lock" 2>/dev/null || true
+    if declare -F _warp_is_gowarp_managed >/dev/null 2>&1; then
+        _warp_is_gowarp_managed && _gowarp_managed="yes"
+    elif [ -x "$_gowarp_bin" ] || [ -f "$_warp_mgr_conf" ]; then
+        _gowarp_managed="yes"
+    fi
+    if [ "$_gowarp_managed" != "yes" ]; then
+        rm -f "$_warp_apt_list" "$_warp_apt_key" 2>/dev/null || true
+    fi
     if systemctl list-unit-files godns-cert-reload.path >/dev/null 2>&1; then
         systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
     fi
-    rm -f /etc/systemd/system/godns-cert-reload.path \
-          /etc/systemd/system/godns-cert-reload.service 2>/dev/null || true
+    rm -f "${_sd_dir}/godns-cert-reload.path" \
+          "${_sd_dir}/godns-cert-reload.service" 2>/dev/null || true
 
     systemctl disable --now "${GODNS_BACKUP_TIMER}.timer" >/dev/null 2>&1 || true
-    rm -f "${GODNS_SYSTEMD_DIR}/${GODNS_BACKUP_TIMER}.timer" \
-          "${GODNS_SYSTEMD_DIR}/${GODNS_BACKUP_TIMER}.service" 2>/dev/null || true
+    rm -f "${_sd_dir}/${GODNS_BACKUP_TIMER}.timer" \
+          "${_sd_dir}/${GODNS_BACKUP_TIMER}.service" 2>/dev/null || true
+
+    if declare -F ipcert_remove >/dev/null 2>&1; then
+        IPCERT_UNIT_DIR="${IPCERT_UNIT_DIR:-$_sd_dir}" ipcert_remove || true
+    else
+        systemctl disable --now godns-ipcert.timer >/dev/null 2>&1 || true
+        rm -f "${_sd_dir}/godns-ipcert.timer" \
+              "${_sd_dir}/godns-ipcert.service" 2>/dev/null || true
+    fi
+    rm -f "${_sd_dir}/godns-ipcert.timer" \
+          "${_sd_dir}/godns-ipcert.service" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
 
     godns_logs_remove || true
@@ -1238,8 +1869,16 @@ bot_act_uninstall() {
         crontab -l 2>/dev/null | grep -vF "certbot renew --quiet # goDNS" | crontab - 2>/dev/null || true
     fi
 
+    _bot_uninstall_cert_group || true
+
     log_dim "$(t bot_uninstall_kept_logs)"
 
+    rm -f "${GODNS_ETC}/github.env" \
+          "${GODNS_ETC}/setup.json" \
+          "${GODNS_ETC}/setup.lock" \
+          "$_upd_stat" \
+          "$_bot_upd" \
+          "$_bot_legacy_upd" 2>/dev/null || true
     rm -rf "$GODNS_ETC" "$GODNS_DIR" 2>/dev/null || true
     rm -f /tmp/godns.* /tmp/godns-progress.* 2>/dev/null || true
 
@@ -1265,9 +1904,10 @@ bot_act_uninstall() {
             printf 'systemctl reset-failed %s %s >/dev/null 2>&1\n' \
                    "$GODNS_BOT_UNIT" "$GODNS_BOTD_UNIT"
             printf 'userdel %s >/dev/null 2>&1\n' "$GODNS_BOT_USER"
-            printf 'rm -rf %s %s %s /usr/local/bin/godns\n' \
-                   "$GODNS_BOT_HOME" "$GODNS_DIR" "$GODNS_INSTALLER_DIR"
-            printf 'rm -f %s %s\n' "$GODNS_BOTD_SOCK" "$GODNS_BOT_ENV_FILE"
+            printf 'rm -rf %s %s %s %s\n' \
+                   "$GODNS_BOT_HOME" "$GODNS_DIR" "$GODNS_INSTALLER_DIR" "$_bin_link"
+            printf 'rm -f %s %s %s %s %s\n' \
+                   "$GODNS_BOTD_SOCK" "$GODNS_BOT_ENV_FILE" "$_upd_stat" "$_bot_upd" "$_bot_legacy_upd"
             printf 'rm -rf %s\n' "$GODNS_ETC"
             printf 'rm -f "$0"\n'
         } > "$cleanup"
@@ -1398,6 +2038,13 @@ bot_actions_main() {
         users_fmode)            bot_act_users_fmode "$@" || rc=$? ;;
         users_rotate)           bot_act_users_rotate "$@" || rc=$? ;;
         users_remove)           bot_act_users_remove "$@" || rc=$? ;;
+        users_sni_toggle)       bot_act_users_sni_toggle "$@" || rc=$? ;;
+        sni_status)             bot_act_sni_status "$@" || rc=$? ;;
+        sni_toggle)             bot_act_sni_toggle "$@" || rc=$? ;;
+        sni_preset_toggle)      bot_act_sni_preset_toggle "$@" || rc=$? ;;
+        sni_exit_set)           bot_act_sni_exit_set "$@" || rc=$? ;;
+        warp_setup)             bot_act_warp_setup "$@" || rc=$? ;;
+        warp_apply_key)         bot_act_warp_apply_key "$@" || rc=$? ;;
         filters_status)         bot_act_filters_status "$@" || rc=$? ;;
         filters_list)           bot_act_filters_list "$@" || rc=$? ;;
         filters_on)             bot_act_filters_on "$@" || rc=$? ;;

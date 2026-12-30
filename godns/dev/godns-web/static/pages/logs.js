@@ -2,6 +2,8 @@
 // Self-Tests & Service Diagnostics page for goDNS Pro.
 
 import { t, getLang } from '../i18n.js';
+import { BASE } from '../api.js';
+import { getTgInitData } from '../tg-webapp.js';
 import {
   el, icon, U, toast, fmtNum, fmtShort, fmtAgo, humanDate, hueOf,
   openSheet, confirmDialog, typedConfirm,
@@ -322,6 +324,61 @@ function buildQueriesUrl(beforeId = 0) {
   if (filters.qtype && filters.qtype !== 'other') qs.set('qtype', filters.qtype);
   if (beforeId > 0) qs.set('before_id', String(beforeId));
   return `/logs/queries?${qs.toString()}`;
+}
+
+function buildExportUrl(fmt) {
+  const qs = new URLSearchParams();
+  qs.set('format', fmt === 'json' ? 'json' : 'csv');
+  qs.set('window', filters.window || 'live');
+  qs.set('limit', '10000');
+  if (filters.user) qs.set('user', filters.user);
+  if (filters.ip) qs.set('ip', filters.ip);
+  if (filters.q.trim()) qs.set('q', filters.q.trim());
+  if (filters.outcome && filters.outcome !== 'all') qs.set('outcome', filters.outcome);
+  if (filters.qtype && filters.qtype !== 'other') qs.set('qtype', filters.qtype);
+  return `/logs/export?${qs.toString()}`;
+}
+
+async function downloadFilteredLogs(fmt) {
+  const ext = fmt === 'json' ? 'json' : 'csv';
+  const url = BASE + buildExportUrl(ext);
+  let tok = '';
+  try { tok = sessionStorage.getItem('godns-web-token') || ''; } catch (e) { /* ignore */ }
+  const initData = getTgInitData();
+  const headers = {
+    'X-GoDNS-Lang': getLang(),
+    ...(tok ? { 'X-GoDNS-Token': tok } : {}),
+    ...(initData ? { 'X-Telegram-Init-Data': initData } : {}),
+  };
+  let resp;
+  try {
+    resp = await fetch(url, { method: 'GET', headers, credentials: 'same-origin' });
+  } catch (e) {
+    toast(t('ui_err_offline'), '', 'danger');
+    return;
+  }
+  if (!resp.ok) {
+    let msg = t('ui_err_http', resp.status);
+    try {
+      const j = await resp.json();
+      if (j && (j.detail || j.error)) msg = String(j.detail || j.error);
+    } catch (e) { /* non-json error */ }
+    toast(msg, '', 'danger');
+    return;
+  }
+  const cd = resp.headers && typeof resp.headers.get === 'function' ? (resp.headers.get('Content-Disposition') || '') : '';
+  const m = /filename="?([^";\r\n]+)"?/i.exec(cd);
+  const filename = (m && m[1]) ? m[1] : `godns-queries.${ext}`;
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  toast(t('ui_log_export_done', ext.toUpperCase()));
 }
 
 function buildTopUrl() {
@@ -1206,6 +1263,16 @@ function renderFeedView(host, payload, ctx) {
   });
   resetBtn.hidden = !hasActiveFilters();
 
+  const exportBtns = el('div', { class: 'gx-qexport' },
+    U.btn(t('ui_log_btn_csv'), 'tertiary', () => downloadFilteredLogs('csv'), {
+      icon: 'arrow-down-to-line',
+      tip: t('ui_log_export_csv_tip'),
+    }),
+    U.btn(t('ui_log_btn_json'), 'tertiary', () => downloadFilteredLogs('json'), {
+      icon: 'arrow-down-to-line',
+      tip: t('ui_log_export_json_tip'),
+    }));
+
   const filterBar = el('div', { class: 'gx-qfilters' },
     el('div', { class: 'gx-qfilters__row' },
       el('div', { class: 'gx-segwrap' }, winSeg),
@@ -1215,7 +1282,8 @@ function renderFeedView(host, payload, ctx) {
     el('div', { class: 'gx-qfilters__row' },
       outcomeBar,
       ipChipSlot,
-      resetBtn));
+      resetBtn,
+      exportBtns));
 
   // Explorer table
   const tbody = document.createElement('tbody');

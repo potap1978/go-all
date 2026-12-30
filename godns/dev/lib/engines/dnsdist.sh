@@ -552,6 +552,7 @@ dnsdist_repo_suites() {
     case "${OS_VERSION_ID:-}" in
         22.04) native="jammy" ;;
         24.04) native="noble" ;;
+        26.04) native="resolute" ;;
     esac
     local s seen=""
     for s in "$native" noble jammy; do
@@ -674,10 +675,11 @@ dnsdist_distro_candidate() {
 # Версии мало: noble 1.8.3 собран без нужного, поэтому порог отсекает его
 # заранее, а всё, что прошло порог, проверяется по списку возможностей.
 dnsdist_try_distro_package() {
-    local cand maj min
+    local cand="" cand_ver="" maj="" min=""
     cand=$(dnsdist_distro_candidate) || return 1
-    maj="${cand%%.*}"
-    min="${cand#*.}"; min="${min%%.*}"
+    cand_ver="${cand#*:}"
+    maj="${cand_ver%%.*}"
+    min="${cand_ver#*.}"; min="${min%%.*}"
     case "$maj" in ''|*[!0-9]*) return 1 ;; esac
     case "$min" in ''|*[!0-9]*) min=0 ;; esac
     if [ "$((10#$maj))" -lt 1 ] \
@@ -727,6 +729,7 @@ dnsdist_install_fallback() {   # [ключ-причина]
 }
 
 dnsdist_install() {
+    local os_maj="" has_apt_lists="no" apt_list_f="" native_suite="" line="" suite="" chosen=""
     require_root || return 1
 
     # Уже стоит подходящая версия — ничего не трогаем. Установка обязана
@@ -742,6 +745,24 @@ dnsdist_install() {
     ensure_packages curl ca-certificates || return 1
 
     log_step "$(t eng_dnsdist_install_step)"
+
+    # On fresh Ubuntu 24.04/26.04 cloud images where /var/lib/apt/lists is empty,
+    # apt-cache policy returns no candidate until apt update runs once.
+    os_maj="${OS_VERSION_ID%%.*}"
+    case "$os_maj" in ''|*[!0-9]*) os_maj=0 ;; esac
+    if ! dnsdist_distro_candidate >/dev/null 2>&1; then
+        run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+    elif [ "$os_maj" -ge 26 ]; then
+        for apt_list_f in /var/lib/apt/lists/*Packages*; do
+            if [ -f "$apt_list_f" ]; then
+                has_apt_lists="yes"
+                break
+            fi
+        done
+        if [ "$has_apt_lists" != "yes" ]; then
+            run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+        fi
+    fi
 
     # Достижим ли репозиторий вообще? Отдельная проверка нужна, чтобы
     # отличить «нет сети до PowerDNS» от «apt сломан».
@@ -762,10 +783,10 @@ dnsdist_install() {
         return $?
     fi
 
-    local line suite chosen=""
     line=$(dnsdist_repo_line)
     while IFS= read -r suite; do
         [ -n "$suite" ] || continue
+        [ -n "$native_suite" ] || native_suite="$suite"
         log_dim "$(tf eng_dnsdist_try_suite "$suite" "$line")"
         if ! dnsdist_write_repo "$suite" "$line"; then
             log_error "$(t eng_dnsdist_repo_write_failed)"
@@ -794,6 +815,16 @@ dnsdist_install() {
     if ! run_with_progress "$(t eng_dnsdist_apt_installing)" \
             apt_q install --no-install-recommends dnsdist; then
         log_error "$(t eng_dnsdist_apt_install_failed)"
+        # If a downgraded PowerDNS suite (e.g. noble on Ubuntu 26.04 resolute)
+        # failed dependency resolution, drop the foreign repo and retry the
+        # distro's native dnsdist package before giving up.
+        if [ -n "$native_suite" ] && [ "$chosen" != "$native_suite" ]; then
+            dnsdist_repo_cleanup
+            run_with_progress "$(t eng_dnsdist_apt_updating)" apt_q update || true
+            if dnsdist_try_distro_package; then
+                return 0
+            fi
+        fi
         # Репозиторий БЫЛ доступен — мы только что успешно прочитали его
         # индекс. Значит дело не в сети: чаще всего пакет собран под другой
         # выпуск и не встаёт по зависимостям.
@@ -1367,7 +1398,7 @@ dnsdist_render_config() {
     local dot_enabled="" rl_qps="" bind_ip="" bind_ip6="" eff_ip6="" bip=""
     local filters_enabled="" filters_action="" filters_active="no" has_user_filter_on="no"
     local filters_var_dir="" subject_sel="" cert_sans="" srv_opts="" doh_opts="" dot_opts=""
-    local qlog_enabled="" qlog_sock=""
+    local qlog_enabled="" qlog_sock="" qlog_tsv="" qlog_dir=""
     local sni_proxy_enabled="" sni_internal_doh_port="" sni_spoof_ipv4="" sni_spoof_ipv6=""
     local sni_domains_file="" sni_active="no" sni_doh_addr=""
     local sni_admin_enabled="yes" sni_dot_enabled="yes" sni_conf_file="" sni_off_uids=""
@@ -1450,6 +1481,19 @@ dnsdist_render_config() {
         qlog_sock=$(dnsdist_cfg qlog_sock "/run/godns/qlog.sock")
     fi
     [ -n "$qlog_sock" ] || qlog_sock="/run/godns/qlog.sock"
+    if [ -n "${GODNS_QLOG_TSV:-}" ]; then
+        qlog_tsv="$GODNS_QLOG_TSV"
+    else
+        qlog_tsv=$(dnsdist_cfg qlog_tsv "")
+        if [ -z "$qlog_tsv" ]; then
+            qlog_dir=$(dirname "$qlog_sock" 2>/dev/null || printf '')
+            if [ -n "$qlog_dir" ] && [ "$qlog_dir" != "." ] && [ "$qlog_dir" != "/" ]; then
+                qlog_tsv="${qlog_dir}/godns-qlog.tsv"
+            else
+                qlog_tsv="/run/godns-qlog.tsv"
+            fi
+        fi
+    fi
 
     sni_proxy_enabled=$(dnsdist_cfg sni_proxy_enabled "no")
     case "$sni_proxy_enabled" in
@@ -1943,38 +1987,74 @@ SNIM
     if [ "$want_extras" = "yes" ] && [ "$qlog_enabled" = "yes" ]; then
         cat <<'QLOGH'
 -- ───────────────────────────────────────────────────────────────────
--- Zero-blocking LuaJIT FFI UNIX datagram query tap (v1 TSV, <=512 B).
--- Placed AFTER ratelimit, ANY, pause, and filter-block rules so
--- dropped/blocked queries incur zero request-side Lua cost, and uses
--- ONE non-blocking AF_UNIX SOCK_DGRAM socket so sendto never blocks
--- dnsdist even when godns-web is stopped or restarting.
+-- Zero-blocking query tap (v1 TSV, <=512 B).
+-- Primary: LuaJIT FFI non-blocking AF_UNIX SOCK_DGRAM sendto().
+-- Fallback (standard Lua 5.4 builds without LuaJIT FFI, e.g. Ubuntu
+-- 26.04 distro dnsdist): bounded append to sibling godns-qlog.tsv
+-- (<= 2 MB cap checked every 64 queries) tailed by godns-web QueryDB.
+-- Placed AFTER ratelimit, ANY, pause, and filter-block rules.
 -- ───────────────────────────────────────────────────────────────────
 pcall(function()
-  local ok_ffi, ffi = pcall(require, 'ffi')
-  if not ok_ffi or ffi.os ~= 'Linux' then return end
 QLOGH
         printf '  local sock_path = %s\n' "$(dnsdist_lua_q "$qlog_sock")"
+        printf '  local tsv_path = %s\n' "$(dnsdist_lua_q "$qlog_tsv")"
         cat <<'QLOGB1'
-  if #sock_path == 0 or #sock_path > 107 then return end
-  pcall(ffi.cdef, 'typedef struct { long tv_sec; long tv_nsec; } qlog_timespec_t;')
-  pcall(ffi.cdef, 'typedef struct { unsigned short sun_family; char sun_path[108]; } qlog_sockaddr_un_t;')
-  pcall(ffi.cdef, 'int socket(int domain, int type, int protocol);')
-  pcall(ffi.cdef, 'ssize_t sendto(int sockfd, const void *buf, size_t len, int flags, const void *dest_addr, unsigned int addrlen);')
-  pcall(ffi.cdef, 'int clock_gettime(int clk_id, qlog_timespec_t *tp);')
-  local fd = ffi.C.socket(1, 526338, 0)
-  if fd < 0 then return end
-  local sa = ffi.new('qlog_sockaddr_un_t')
-  sa.sun_family = 1
-  ffi.copy(sa.sun_path, sock_path, #sock_path)
-  local sa_len = 2 + #sock_path + 1
-  local ts = ffi.new('qlog_timespec_t[1]')
-  local C, tonumber, tostring, floor, gsub, sub, concat = ffi.C, tonumber, tostring, math.floor, string.gsub, string.sub, table.concat
-  local function now_us()
-    if C.clock_gettime(1, ts) == 0 then
-      return floor(tonumber(ts[0].tv_sec) * 1000000 + tonumber(ts[0].tv_nsec) / 1000)
+  local tonumber, tostring, floor, gsub, sub, concat = tonumber, tostring, math.floor, string.gsub, string.sub, table.concat
+  local now_us = function() return 0 end
+  local emit_line = nil
+  local ok_ffi, ffi = pcall(require, 'ffi')
+  if ok_ffi and ffi.os ~= 'Linux' then return end
+  if ok_ffi and #sock_path > 0 and #sock_path <= 107 then
+    pcall(ffi.cdef, 'typedef struct { long tv_sec; long tv_nsec; } qlog_timespec_t;')
+    pcall(ffi.cdef, 'typedef struct { unsigned short sun_family; char sun_path[108]; } qlog_sockaddr_un_t;')
+    pcall(ffi.cdef, 'int socket(int domain, int type, int protocol);')
+    pcall(ffi.cdef, 'ssize_t sendto(int sockfd, const void *buf, size_t len, int flags, const void *dest_addr, unsigned int addrlen);')
+    pcall(ffi.cdef, 'int clock_gettime(int clk_id, qlog_timespec_t *tp);')
+    local fd = ffi.C.socket(1, 526338, 0)
+    if fd >= 0 then
+      local sa = ffi.new('qlog_sockaddr_un_t')
+      sa.sun_family = 1
+      ffi.copy(sa.sun_path, sock_path, #sock_path)
+      local sa_len = 2 + #sock_path + 1
+      local ts = ffi.new('qlog_timespec_t[1]')
+      local C = ffi.C
+      now_us = function()
+        if C.clock_gettime(1, ts) == 0 then
+          return floor(tonumber(ts[0].tv_sec) * 1000000 + tonumber(ts[0].tv_nsec) / 1000)
+        end
+        return 0
+      end
+      emit_line = function(line)
+        C.sendto(fd, line, #line, 16448, sa, sa_len)
+      end
     end
-    return 0
   end
+  if not emit_line and #tsv_path > 0 then
+    local tsv_cnt = 0
+    local tsv_max = 2097152
+    local tsv_full = false
+    emit_line = function(line)
+      tsv_cnt = tsv_cnt + 1
+      if tsv_cnt >= 64 then
+        tsv_cnt = 0
+        local rf = io.open(tsv_path, 'r')
+        if rf then
+          local sz = rf:seek('end') or 0
+          rf:close()
+          tsv_full = (sz >= tsv_max)
+        else
+          tsv_full = false
+        end
+      end
+      if tsv_full then return end
+      local wf = io.open(tsv_path, 'a')
+      if wf then
+        wf:write(line, '\n')
+        wf:close()
+      end
+    end
+  end
+  if not emit_line then return end
   local function sanitize(s, max_len)
     if not s or s == '' then return '' end
     s = gsub(s, '[\t\r\n]', '')
@@ -2033,7 +2113,7 @@ QLOGB1
         local alw = (fr == 'allow' or fr == 'allow_imp') and '1' or '0'
         local line = concat({'v1', kind, uid, cip, proto, qn, qt, rc, tostring(min_ttl), tostring(lat_us), bk, blk, alw, fr}, '\t')
         if #line > 512 then line = sub(line, 1, 512) end
-        C.sendto(fd, line, #line, 16448, sa, sa_len)
+        emit_line(line)
       end)
       return DNSResponseAction.None
     end
@@ -2410,10 +2490,102 @@ _dnsdist_write_console_conf() {
     return 0
 }
 
+# Resolve effective pure-Lua query-tap TSV path (matching dnsdist_render_config).
+_dnsdist_qlog_tsv_path() {
+    local qlog_sock="" qlog_tsv="" qlog_dir=""
+    if [ -n "${GODNS_QLOG_TSV:-}" ]; then
+        printf '%s' "$GODNS_QLOG_TSV"
+        return 0
+    fi
+    qlog_tsv=$(dnsdist_cfg qlog_tsv "")
+    if [ -n "$qlog_tsv" ]; then
+        printf '%s' "$qlog_tsv"
+        return 0
+    fi
+    if [ -n "${GODNS_QLOG_SOCK:-}" ]; then
+        qlog_sock="$GODNS_QLOG_SOCK"
+    else
+        qlog_sock=$(dnsdist_cfg qlog_sock "/run/godns/qlog.sock")
+    fi
+    [ -n "$qlog_sock" ] || qlog_sock="/run/godns/qlog.sock"
+    qlog_dir=$(dirname "$qlog_sock" 2>/dev/null || printf '')
+    if [ -n "$qlog_dir" ] && [ "$qlog_dir" != "." ] && [ "$qlog_dir" != "/" ]; then
+        printf '%s/godns-qlog.tsv' "$qlog_dir"
+    else
+        printf '/run/godns-qlog.tsv'
+    fi
+    return 0
+}
+
+# Pre-create qlog_dir (0750 root:<svc_group>) and qlog_tsv (0660 root:<svc_group>)
+# refusing symlinks so unprivileged _dnsdist can append to godns-qlog.tsv on
+# Ubuntu 26.04 standard Lua 5.4 even when godns-web starts first or second.
+_dnsdist_ensure_qlog_perms() {
+    local svc_group="${1:-}" qlog_enabled="" qlog_tsv="" qlog_dir=""
+    qlog_enabled=$(dnsdist_cfg_bool qlog_enabled yes)
+    [ "$qlog_enabled" = "yes" ] || return 0
+
+    qlog_tsv=$(_dnsdist_qlog_tsv_path)
+    [ -n "$qlog_tsv" ] || return 0
+    qlog_dir=$(dirname "$qlog_tsv" 2>/dev/null || printf '')
+    [ -n "$qlog_dir" ] && [ "$qlog_dir" != "." ] && [ "$qlog_dir" != "/" ] || return 0
+
+    if [ -L "$qlog_dir" ] || [ -L "$qlog_tsv" ]; then
+        log_warning "qlog path is a symlink, refusing permission setup: ${qlog_tsv}"
+        return 1
+    fi
+
+    if [ -z "$svc_group" ]; then
+        svc_group="${DNSDIST_GROUP:-}"
+        if [ -z "$svc_group" ] && command -v systemctl >/dev/null 2>&1; then
+            svc_group=$(systemctl show -p Group --value "$DNSDIST_UNIT" 2>/dev/null) || svc_group=""
+        fi
+        if [ -z "$svc_group" ] && declare -F dnsdist_service_user >/dev/null 2>&1; then
+            svc_group=$(dnsdist_service_user) || svc_group=""
+        fi
+        [ -n "$svc_group" ] || svc_group="_dnsdist"
+    fi
+
+    if [ ! -d "$qlog_dir" ]; then
+        install -d -m 0750 "$qlog_dir" 2>/dev/null || mkdir -p "$qlog_dir" 2>/dev/null || return 1
+    fi
+    chmod 0750 "$qlog_dir" 2>/dev/null || true
+    if command -v getent >/dev/null 2>&1 && getent group "$svc_group" >/dev/null 2>&1; then
+        chown "root:${svc_group}" "$qlog_dir" 2>/dev/null || true
+    fi
+
+    # Atomically create qlog_tsv with O_NOFOLLOW + 0660 so symlinks cannot be followed.
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$qlog_tsv" <<'PY' 2>/dev/null || return 1
+import os, stat, sys
+p = sys.argv[1]
+flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(p, flags, 0o660)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(1)
+    os.fchmod(fd, 0o660)
+finally:
+    os.close(fd)
+PY
+    else
+        [ -L "$qlog_tsv" ] && return 1
+        [ -e "$qlog_tsv" ] || : > "$qlog_tsv" 2>/dev/null || return 1
+        chmod 0660 "$qlog_tsv" 2>/dev/null || true
+    fi
+    if command -v getent >/dev/null 2>&1 && getent group "$svc_group" >/dev/null 2>&1; then
+        chown "root:${svc_group}" "$qlog_tsv" 2>/dev/null || true
+    fi
+    chmod 0660 "$qlog_tsv" 2>/dev/null || true
+    return 0
+}
+
 # Render the complete systemd drop-in file body to stdout (pure helper shared
 # by dnsdist_write_dropin and dnsdist_sync_aux so cmp -s diff checks stay exact).
 _dnsdist_render_dropin_body() {
     local doh_port="" dot_port="" dot_enabled="" need_caps="no" body="" reload_bin="" reload_conf=""
+    local qlog_enabled="" qlog_tsv="" qlog_dir=""
     doh_port=$(dnsdist_cfg doh_port "8443")
     dot_port=$(dnsdist_cfg dot_port "8853")
     dot_enabled=$(dnsdist_cfg dot_enabled "no")
@@ -2440,6 +2612,22 @@ _dnsdist_render_dropin_body() {
     fi
     if [ "$need_caps" = "yes" ]; then
         body="${body}AmbientCapabilities=CAP_NET_BIND_SERVICE"$'\n'
+    fi
+    # Ensure _dnsdist can write /run/godns/godns-qlog.tsv (pure-Lua 5.4 fallback on
+    # Ubuntu 26.04) even if distro dnsdist.service enables ProtectSystem=strict or
+    # boots before godns-web.service.
+    qlog_enabled=$(dnsdist_cfg_bool qlog_enabled yes)
+    if [ "$qlog_enabled" = "yes" ]; then
+        qlog_tsv=$(_dnsdist_qlog_tsv_path)
+        qlog_dir=$(dirname "$qlog_tsv" 2>/dev/null || printf '')
+        if [ -n "$qlog_dir" ] && [ "$qlog_dir" != "." ] && [ "$qlog_dir" != "/" ]; then
+            if [ "$qlog_dir" = "/run/godns" ]; then
+                body="${body}RuntimeDirectory=godns"$'\n'
+                body="${body}RuntimeDirectoryMode=0750"$'\n'
+                body="${body}RuntimeDirectoryPreserve=yes"$'\n'
+            fi
+            body="${body}ReadWritePaths=-${qlog_dir}"$'\n'
+        fi
     fi
     body="${body}Restart=on-failure"$'\n'
     body="${body}RestartSec=5"$'\n'
@@ -2524,6 +2712,7 @@ dnsdist_sync_aux() {
     else
         install -d -m 0750 "$(dirname "$DNSDIST_LOG")" 2>/dev/null || true
     fi
+    _dnsdist_ensure_qlog_perms "" || true
 
     tmp_dropin=$(godns_mktemp) || return 0
     if ! _dnsdist_render_dropin_body > "$tmp_dropin" 2>/dev/null; then
@@ -2842,6 +3031,7 @@ dnsdist_apply() {
         return 1
     fi
     _dnsdist_write_console_conf "$svc_group" || true
+    _dnsdist_ensure_qlog_perms "$svc_group" || true
 
     if [ -f "$DNSDIST_DROPIN" ]; then
         if cp -a "$DNSDIST_DROPIN" "${DNSDIST_DROPIN}.godns.bak" 2>/dev/null; then

@@ -156,6 +156,35 @@ const appState = {
 
 const tg = initTelegram();
 
+function syncTgBackButton() {
+  if (!tg || !tg.inside) return;
+  const inCockpit = appState.page === 'users' && Boolean(appState.params && appState.params.get('user'));
+  const hasOverlay = hasOpenModal() || Boolean(appState.moreOpen);
+  const shouldShow = hasOverlay || inCockpit || appState.page !== 'overview';
+  tg.setBackButton(shouldShow);
+}
+
+function handleTgBackPress() {
+  if (appState.moreOpen) {
+    closeMoreSheet();
+    renderMobileTabs(getNavMode());
+    syncTgBackButton();
+    return;
+  }
+  if (hasOpenModal()) {
+    closeTopLayer();
+    syncTgBackButton();
+    return;
+  }
+  if (appState.page === 'users' && appState.params && appState.params.get('user')) {
+    navigate('users');
+    return;
+  }
+  if (appState.page !== 'overview') {
+    navigate('overview');
+  }
+}
+
 function parseLocationHash() {
   const raw = (location.hash || '').replace(/^#\/?/, '').trim();
   if (!raw || raw.startsWith('tgWebAppData=')) {
@@ -373,7 +402,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.5';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.6';
 
   if (mode === 'icons') {
     side.append(
@@ -561,6 +590,7 @@ function renderHeader(mode) {
 function closeMoreSheet() {
   appState.moreOpen = false;
   document.querySelectorAll('.gx-more-bd, .gx-more').forEach((n) => n.remove());
+  syncTgBackButton();
 }
 
 function openMoreSheet() {
@@ -586,6 +616,7 @@ function openMoreSheet() {
       canLogout() ? U.btn(t('ui_logout'), 'tertiary', handleLogout, { icon: 'arrow-right-from-square' }) : null));
   document.getElementById('layers').append(bd, box);
   renderMobileTabs(getNavMode());
+  syncTgBackButton();
 }
 
 function renderMobileTabs(mode) {
@@ -823,6 +854,7 @@ function syncRouteFromHash() {
     if (main) main.scrollTop = 0;
   }
   renderShell();
+  syncTgBackButton();
   const hasCached = Boolean(appState.pageData[id] && LOADED_PAGES[id]);
   if (hasCached && !(paramsChanged && nextParamsStr !== '')) {
     renderActivePage();
@@ -950,6 +982,14 @@ async function start() {
   });
 
   window.addEventListener('hashchange', syncRouteFromHash);
+  if (tg.inside) {
+    tg.onBackButton(handleTgBackPress);
+    const layersHost = document.getElementById('layers');
+    if (layersHost && typeof MutationObserver === 'function') {
+      const mo = new MutationObserver(() => syncTgBackButton());
+      mo.observe(layersHost, { childList: true });
+    }
+  }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !hasOpenModal() && !api.isBusy()) {
       loadCurrentPage(false);

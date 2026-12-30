@@ -147,6 +147,7 @@ def main():
     # Russian phrase left in en.json would show them Russian. Both are the
     # exact failure this checker exists to prevent.
     rc = check_bot_dicts(rc)
+    rc = check_webui_dicts(rc)
 
     if rc == 0:
         print("✓ locales in parity — {} keys in each of ru.sh / en.sh".format(
@@ -204,6 +205,110 @@ def check_bot_dicts(rc):
               "ru.json / en.json, {} placeholder set(s) compared".format(
                   len(ru), checked))
     return rc
+
+
+def check_webui_dicts(rc):
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    tsv_dir = repo_root / ".i18n-keys"
+    web_dir = repo_root / "godns-web" / "static" / "lang"
+    ru_p, en_p = web_dir / "ru.json", web_dir / "en.json"
+    if not ru_p.exists() or not en_p.exists():
+        print("✗ webui dictionaries not found under {}".format(web_dir))
+        return 1
+
+    w_rc = 0
+    ru = json.loads(ru_p.read_text(encoding="utf-8"))
+    en = json.loads(en_p.read_text(encoding="utf-8"))
+
+    only_ru, only_en = set(ru) - set(en), set(en) - set(ru)
+    if only_ru:
+        w_rc = 1
+        print("✗ missing in webui en.json ({}): {}".format(
+            len(only_ru), ", ".join(sorted(only_ru)[:8])))
+    if only_en:
+        w_rc = 1
+        print("✗ missing in webui ru.json ({}): {}".format(
+            len(only_en), ", ".join(sorted(only_en)[:8])))
+
+    # Verify godns-web/static/lang/{ru,en}.json match .i18n-keys/webui-ui*.tsv
+    # so tools/build-lang.py can never silently wipe hand-edited JSON keys.
+    tsv_files = sorted(tsv_dir.glob("webui-ui*.tsv"))
+    if not tsv_files:
+        w_rc = 1
+        print("✗ no webui-ui*.tsv source files found under {}".format(tsv_dir))
+    else:
+        tsv_ru = {}
+        tsv_en = {}
+        for tsv in tsv_files:
+            for lineno, line in enumerate(tsv.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) != 3:
+                    w_rc = 1
+                    print("✗ {}:{}: expected 3 tab-separated columns, got {}".format(
+                        tsv.name, lineno, len(parts)))
+                    continue
+                key, val_ru, val_en = (p.strip() for p in parts)
+                if not key:
+                    w_rc = 1
+                    print("✗ {}:{}: empty webui key".format(tsv.name, lineno))
+                    continue
+                if key in tsv_ru:
+                    w_rc = 1
+                    print("✗ duplicate webui key in {}: {}".format(tsv.name, key))
+                    continue
+                tsv_ru[key] = val_ru
+                tsv_en[key] = val_en
+
+        json_only_ru = set(ru) - set(tsv_ru)
+        json_only_en = set(en) - set(tsv_en)
+        tsv_only_ru = set(tsv_ru) - set(ru)
+        tsv_only_en = set(tsv_en) - set(en)
+        if json_only_ru or json_only_en:
+            w_rc = 1
+            extra = sorted(json_only_ru | json_only_en)
+            print("✗ webui JSON has {} key(s) missing from .i18n-keys/webui-ui*.tsv "
+                  "(build-lang.py would wipe them): {}".format(
+                      len(extra), ", ".join(extra[:8])))
+        if tsv_only_ru or tsv_only_en:
+            w_rc = 1
+            missing = sorted(tsv_only_ru | tsv_only_en)
+            print("✗ .i18n-keys/webui-ui*.tsv has {} key(s) missing from webui JSON "
+                  "(run tools/build-lang.py): {}".format(
+                      len(missing), ", ".join(missing[:8])))
+
+        val_mismatches = []
+        for key in sorted(set(tsv_ru) & set(ru) & set(en)):
+            if ru[key] != tsv_ru[key] or en[key] != tsv_en[key]:
+                val_mismatches.append(key)
+        if val_mismatches:
+            w_rc = 1
+            print("✗ webui JSON differs from .i18n-keys/webui-ui*.tsv on {} key(s) "
+                  "(run tools/build-lang.py): {}".format(
+                      len(val_mismatches), ", ".join(val_mismatches[:8])))
+
+    ph = re.compile(r"\{(\d+)\}")
+    checked = 0
+    for key in sorted(set(ru) & set(en)):
+        if not isinstance(ru[key], str) or not isinstance(en[key], str):
+            continue
+        checked += 1
+        s_ru = set(ph.findall(ru[key]))
+        s_en = set(ph.findall(en[key]))
+        if s_ru != s_en:
+            w_rc = 1
+            print("✗ webui {}: placeholders {{{}}} in ru.json, {{{}}} in en.json".format(
+                key, ",".join(sorted(s_ru)) or "-", ",".join(sorted(s_en)) or "-"))
+    if checked == 0:
+        w_rc = 1
+        print("✗ webui dictionaries: no string values inspected")
+
+    if w_rc == 0 and rc == 0:
+        print("✓ webui dictionaries in parity — {} keys in ru.json / en.json "
+              "match {} TSV file(s), {} placeholder set(s) compared".format(
+                  len(ru), len(tsv_files), checked))
+    return 1 if (rc or w_rc) else 0
 
 
 if __name__ == "__main__":

@@ -903,6 +903,100 @@ else
     bad "certs_issue.sh per-IP :80 isolation failed: rc=$_v131_p80" "$(cat "$UFW_V131_LOG" 2>/dev/null || true)"
 fi
 
+# ═══════════════════════════════════════════════════════════════════════
+head_ "v1.3.6 Wave 2B: all 6 go-series neighbours cert discovery & 2-IP 0.0.0.0:80 additive godns-acme.conf webroot"
+V136="$FIX/v136"
+mkdir -p "$V136/opt/govless" "$V136/opt/gotelegram" "$V136/opt/goamnezia" \
+         "$V136/etc/kaskad" "$V136/opt/gocdn" "$V136/nginx/conf.d" \
+         "$V136/nginx/sites-available" "$V136/webroot"
+
+printf '{"domain":"gv136.example.com","mode":"pro"}\n' > "$V136/opt/govless/config.json"
+printf '{"domain":"gt136.example.com","mode":"pro"}\n' > "$V136/opt/gotelegram/config.json"
+printf '{"domain":"ga136.example.com"}\n' > "$V136/opt/goamnezia/config.json"
+printf '{"site":{"domain":"gk1-136.example.com","secondary_domain":"gk2-136.example.com"}}\n' > "$V136/etc/kaskad/state.json"
+printf '{"domain":"gc136.example.com"}\n' > "$V136/opt/gocdn/config.json"
+
+for _d136 in gv136.example.com gt136.example.com ga136.example.com gk1-136.example.com gk2-136.example.com gc136.example.com; do
+    issue "$_d136" 60
+done
+
+_v136_disc=$(
+    GOVLESS_CONFIG_PATH="$V136/opt/govless/config.json" \
+    GOTELEGRAM_CONFIG_PATH="$V136/opt/gotelegram/config.json" \
+    GOAMNEZIA_CONFIG_PATH="$V136/opt/goamnezia/config.json" \
+    GOKASKAD_STATE_PATH="$V136/etc/kaskad/state.json" \
+    GOCDN_CONFIG_PATH="$V136/opt/gocdn/config.json" \
+    bash -c '
+        set -euo pipefail
+        . "'"$SCRIPT_DIR"'/lib/common.sh"
+        t() { printf "%s" "$1"; }
+        tf() { local k="$1"; shift; printf "%s(%s)" "$k" "$*"; }
+        . "'"$SCRIPT_DIR"'/lib/certs.sh"
+        certs_discover >/dev/null 2>&1
+        printf "%s\n" "${CERT_CANDIDATES[@]}"
+    '
+) || _v136_disc=""
+
+if printf '%s\n' "$_v136_disc" | grep -q "gv136.example.com.*certs_src_govless|pro.*yes" \
+   && printf '%s\n' "$_v136_disc" | grep -q "gt136.example.com.*certs_src_gotelegram|gt136.example.com.*yes" \
+   && printf '%s\n' "$_v136_disc" | grep -q "ga136.example.com.*certs_src_goamnezia|ga136.example.com.*yes" \
+   && printf '%s\n' "$_v136_disc" | grep -q "gk1-136.example.com.*certs_src_gokaskad|gk1-136.example.com.*yes" \
+   && printf '%s\n' "$_v136_disc" | grep -q "gk2-136.example.com.*certs_src_gokaskad|gk2-136.example.com.*yes" \
+   && printf '%s\n' "$_v136_disc" | grep -q "gc136.example.com.*certs_src_gocdn|gc136.example.com.*yes"; then
+    ok "v1.3.6: certs_discover finds all go-series certs (goVLESS, goTelegram, goAmnezia, goKaskad primary+secondary, goCDN)"
+else
+    bad "v1.3.6: certs_discover missed one or more go-series neighbours" "$_v136_disc"
+fi
+
+# 2-IP coexistence: bind_ip=IP2 while neighbour nginx holds 0.0.0.0:80 -> additive godns-acme.conf
+# (never touches neighbour sites-available/* or gocdn-ws.conf; rolls back godns-acme.conf on nginx -t failure)
+printf 'server { listen 80 default_server; return 404; }\n' > "$V136/nginx/conf.d/gocdn-ws.conf"
+printf 'server { listen 80; server_name neighbour.example.com; }\n' > "$V136/nginx/sites-available/neighbour"
+_nb_c_sum=$(cksum "$V136/nginx/conf.d/gocdn-ws.conf")
+_nb_s_sum=$(cksum "$V136/nginx/sites-available/neighbour")
+SS_WILDCARD_NGX='tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=902,fd=6))'
+
+_v136_ngx=$(
+    config_set bind_ip "203.0.113.20"
+    config_set bind_ip6 "none"
+    export GODNS_ACME_WEBROOT="$V136/webroot"
+    export GODNS_NGINX_CONF_D="$V136/nginx/conf.d"
+    export GODNS_NGINX_ACME_CONF="$V136/nginx/conf.d/godns-acme.conf"
+    export GODNS_IPMAP_SS_OUT="$SS_WILDCARD_NGX"
+    _ngx_reloaded="no"
+    certs_nginx_roots() { return 0; }
+    nginx() { return 0; }
+    systemctl() {
+        if [ "${1:-}" = "reload" ] && [ "${2:-}" = "nginx" ]; then _ngx_reloaded="yes"; fi
+        return 0
+    }
+    certs_probe_webroot() { [ "$2" = "$GODNS_ACME_WEBROOT" ]; }
+    certs_pick_challenge "dns-ip2.example.com" >/dev/null 2>&1 || exit 11
+    [ "$ISSUE_METHOD" = "webroot" ] || exit 12
+    [ "$ISSUE_WEBROOT" = "$GODNS_ACME_WEBROOT" ] || exit 13
+    [ "$_ngx_reloaded" = "yes" ] || exit 14
+    [ -f "$GODNS_NGINX_ACME_CONF" ] || exit 15
+    grep -q "server_name dns-ip2.example.com;" "$GODNS_NGINX_ACME_CONF" || exit 16
+    grep -q "listen 80;" "$GODNS_NGINX_ACME_CONF" || exit 17
+    ! grep -q "listen \[::\]:80;" "$GODNS_NGINX_ACME_CONF" || exit 18
+
+    # Rollback check: when nginx -t fails, godns-acme.conf is removed immediately
+    rm -f "$GODNS_NGINX_ACME_CONF"
+    nginx() { return 1; }
+    if _certs_setup_nginx_acme_dropin "bad-ngx.example.com" >/dev/null 2>&1; then exit 19; fi
+    [ ! -e "$GODNS_NGINX_ACME_CONF" ] || exit 20
+    echo "OK"
+) || _v136_ngx="ERR:$?"
+config_set bind_ip ""
+config_set bind_ip6 ""
+if [ "$_v136_ngx" = "OK" ] \
+   && [ "$(cksum "$V136/nginx/conf.d/gocdn-ws.conf")" = "$_nb_c_sum" ] \
+   && [ "$(cksum "$V136/nginx/sites-available/neighbour")" = "$_nb_s_sum" ]; then
+    ok "v1.3.6: 2-IP with 0.0.0.0:80 neighbour nginx uses additive godns-acme.conf webroot, rolls back on nginx -t failure & leaves neighbour configs untouched"
+else
+    bad "v1.3.6: 2-IP additive nginx webroot check failed: $_v136_ngx"
+fi
+
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
     printf "  ${G}✓ все %d проверок пройдены${N}\n\n" "$PASS"; exit 0

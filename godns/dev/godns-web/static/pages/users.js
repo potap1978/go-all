@@ -3,9 +3,9 @@
 // toggles, zero-scroll stacked device cards, accurate paused-user visual state, and full-screen
 // per-user analytics + live query feed (#users?user=<uid>).
 
-import { t } from '../i18n.js';
+import { t, getLang } from '../i18n.js';
 import {
-  el, ic, icon, U, toast, openSheet, typedConfirm,
+  el, ic, icon, U, toast, openSheet, typedConfirm, copyText,
   fmtNum, fmtShort, fmtBytes, fmtAgo, humanDate, avatarStyle, initials, randomSecret,
 } from '../ui.js';
 import { openConnectModal } from '../connect-modal.js';
@@ -1008,6 +1008,320 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
   }
 }
 
+// ── Local VPN Neighbors Integration Tab for Connect Modal ───────────────
+function makeVpnCopyBtn(value, label, kind = 'secondary', compact = false) {
+  const isPrimary = kind === 'primary';
+  const btnCls = `gs-kbtn${isPrimary ? ' gs-kbtn--primary' : ' gs-kbtn--sec'}${compact ? ' gs-kbtn--sm' : ''}`;
+  const icWrap = el('span', { class: 'gx-vpn-ic' }, icon('copy', compact ? 14 : 15));
+  const labelSpan = el('span', { class: 'gs-kbtn__t', text: label });
+  const btn = el('button', {
+    type: 'button',
+    class: btnCls,
+    title: label,
+  }, icWrap, labelSpan);
+  let timer = null;
+  btn.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    const ok = await copyText(value, { quiet: true });
+    if (!ok) return;
+    btn.classList.add('is-done');
+    icWrap.textContent = '';
+    icWrap.append(icon('check', compact ? 14 : 15));
+    labelSpan.textContent = t('ui_cm_cta_copied');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      btn.classList.remove('is-done');
+      icWrap.textContent = '';
+      icWrap.append(icon('copy', compact ? 14 : 15));
+      labelSpan.textContent = label;
+    }, 1500);
+  });
+  return btn;
+}
+
+function renderVpnStep(step, idx) {
+  const li = el('li', { class: 'gs-step' },
+    el('div', { class: 'gs-step__h' },
+      el('span', { class: 'gs-num', text: String(idx + 1) }),
+      el('div', { class: 'gs-step__ht' },
+        el('b', { class: 'gs-step__t', text: step.title }),
+        step.sub ? el('p', { class: 'gs-step__sub', text: step.sub }) : null)));
+  const body = el('div', { class: 'gs-step__b' });
+  if (Array.isArray(step.path) && step.path.length) {
+    const pathRow = el('div', { class: 'gs-path' });
+    step.path.forEach((seg, si) => {
+      if (si > 0) pathRow.append(el('span', { class: 'gs-path__sep', 'aria-hidden': 'true', text: '›' }));
+      pathRow.append(el('span', { class: 'gs-pill', text: seg }));
+    });
+    body.append(pathRow);
+  }
+  if (Array.isArray(step.fields) && step.fields.length) {
+    const dl = el('dl', { class: 'gs-fields' });
+    step.fields.forEach((fld) => {
+      dl.append(el('div', { class: 'gs-field' },
+        el('dt', { text: fld.k }),
+        el('dd', {},
+          el('span', { class: `gs-field__v${fld.mono ? ' gx-mono' : ''}`, text: fld.v, title: fld.v }),
+          makeVpnCopyBtn(fld.v, t('ui_ov_copy'), 'secondary', true))));
+    });
+    body.append(dl);
+  }
+  if (step.code && step.code.text) {
+    body.append(el('div', { class: 'gs-code' },
+      el('div', { class: 'gs-code__h' },
+        el('span', { text: step.code.title || 'Config' }),
+        makeVpnCopyBtn(step.code.text, t('ui_ov_copy'), 'secondary', true)),
+      el('pre', { class: 'gs-code__pre', text: step.code.text })));
+  }
+  if (step.note) body.append(el('p', { class: 'gs-step__note', text: step.note }));
+  if (body.childNodes.length) li.append(body);
+  return li;
+}
+
+function attachLocalVpnTab(dlg, resolveDohUrl) {
+  if (!dlg || !dlg.body) return;
+  let localVpnOn = false;
+  let subStack = '3xui'; // '3xui' | 'awg' | 'kaskad'
+  let savedColsNodes = null;
+  let savedPrevChipGk = '';
+  let applyingDom = false;
+
+  const xrayJsonSnippet = JSON.stringify({
+    servers: ['127.0.0.1'],
+    queryStrategy: 'UseIP',
+  }, null, 2);
+
+  const buildLocalVpnView = (colsEl) => {
+    const en = getLang() === 'en';
+    const dohUrl = String(resolveDohUrl() || '').trim();
+    const xrayDohSnippet = dohUrl
+      ? JSON.stringify({ servers: [dohUrl.replace(/^https:\/\//i, 'https+local://')], queryStrategy: 'UseIP' }, null, 2)
+      : '';
+    const awgConfSnippet = '[Interface]\nDNS = 127.0.0.1\n# Local VPS loopback DNS (never exposed externally)';
+    const kaskadSnippet = [
+      '# On the same VPS as goDNS Pro (Xray / 3X-UI exit or relay):',
+      '"dns": { "servers": ["127.0.0.1"], "queryStrategy": "UseIP" }',
+      dohUrl ? `# From another VPS (encrypted DoH):\n"dns": { "servers": ["${dohUrl.replace(/^https:\/\//i, 'https+local://')}"] }` : '',
+    ].filter(Boolean).join('\n');
+
+    const leftCol = el('div', { class: 'gs-col gs-col--l' });
+
+    const stacks = [
+      { id: '3xui', label: 'goVLESS / 3X-UI' },
+      { id: 'awg', label: 'goAmnezia Pro (AWG)' },
+      { id: 'kaskad', label: 'goKaskad K-3' },
+    ];
+    leftCol.append(el('div', { class: 'gs-subchips', role: 'group', 'aria-label': t('ui_cm_plat_localvpn_full') },
+      stacks.map((st) => el('button', {
+        type: 'button',
+        class: `gs-subchip${subStack === st.id ? ' is-on' : ''}`,
+        'aria-pressed': String(subStack === st.id),
+        text: st.label,
+        onclick: () => {
+          if (subStack === st.id) return;
+          subStack = st.id;
+          buildLocalVpnView(colsEl);
+        },
+      }))));
+
+    leftCol.append(U.al('accent', t('ui_cm_vpn_loop_t'), t('ui_cm_vpn_loop_d')));
+
+    const baseFields = [{ k: t('ui_cm_vpn_fld_loop'), v: '127.0.0.1:53', mono: true }];
+    if (dohUrl) baseFields.push({ k: t('ui_cm_fld_doh'), v: dohUrl, mono: true });
+
+    let stackStep = null;
+    let undoLines = [];
+    if (subStack === '3xui') {
+      stackStep = {
+        title: t('ui_cm_vpn_3xui_t'),
+        sub: t('ui_cm_vpn_3xui_d'),
+        path: en
+          ? ['3X-UI', 'Xray Configs', 'DNS', 'Save & Restart Xray']
+          : ['3X-UI', 'Настройки Xray', 'DNS', 'Сохранить и перезапустить Xray'],
+        code: { title: '3X-UI · Xray DNS JSON', text: xrayJsonSnippet },
+        note: xrayDohSnippet ? t('ui_cm_vpn_3xui_doh_note') : '',
+      };
+      undoLines = [t('ui_cm_vpn_undo_3xui')];
+    } else if (subStack === 'awg') {
+      stackStep = {
+        title: t('ui_cm_vpn_awg_t'),
+        sub: t('ui_cm_vpn_awg_d'),
+        path: en
+          ? ['AmneziaWG', 'Server / Peer Config', '[Interface]', 'DNS']
+          : ['AmneziaWG', 'Конфиг сервера / клиента', '[Interface]', 'DNS'],
+        code: { title: 'AmneziaWG · DNS', text: awgConfSnippet },
+        note: t('ui_cm_vpn_awg_note'),
+      };
+      undoLines = [t('ui_cm_vpn_undo_awg')];
+    } else {
+      stackStep = {
+        title: t('ui_cm_vpn_kaskad_t'),
+        sub: t('ui_cm_vpn_kaskad_d'),
+        path: en
+          ? ['goKaskad K-3', 'Exit / Relay Node', 'DNS Routing']
+          : ['goKaskad K-3', 'Выходной / релейный узел', 'Маршрутизация DNS'],
+        code: { title: 'goKaskad K-3 · DNS', text: kaskadSnippet },
+        note: t('ui_cm_vpn_kaskad_note'),
+      };
+      undoLines = [t('ui_cm_vpn_undo_kaskad')];
+    }
+
+    const steps = [
+      {
+        title: t('ui_cm_vpn_s1_t'),
+        sub: t('ui_cm_vpn_s1_d'),
+        fields: baseFields,
+      },
+      stackStep,
+      {
+        title: t('ui_cm_vpn_verify_t'),
+        sub: t('ui_cm_vpn_verify_d'),
+        code: {
+          title: 'SSH',
+          text: "dig @127.0.0.1 -p 53 example.com +short\nss -lunp | grep ':53 '",
+        },
+      },
+    ];
+
+    leftCol.append(el('ol', { class: 'gs-steps-list' }, steps.map((s, i) => renderVpnStep(s, i))));
+    leftCol.append(el('details', { class: 'gs-undo' },
+      el('summary', { class: 'gs-undo__sum' },
+        icon('chevron-right', 13, 'gs-undo__chev'),
+        el('span', { text: t('ui_cm_undo_toggle') })),
+      el('div', { class: 'gs-undo__body' }, undoLines.map((ln) => el('div', { text: ln })))));
+
+    const sideBtns = [
+      makeVpnCopyBtn('127.0.0.1:53', t('ui_cm_vpn_cta_loop'), 'primary'),
+      makeVpnCopyBtn(xrayJsonSnippet, t('ui_cm_vpn_cta_3xui'), 'secondary'),
+    ];
+    if (dohUrl) {
+      sideBtns.push(makeVpnCopyBtn(dohUrl, t('ui_cm_cta_copy_doh'), 'secondary'));
+    }
+
+    const rightCol = el('div', { class: 'gs-col gs-col--r' },
+      el('div', { class: 'gs-key gx-vpn-side' },
+        el('div', { class: 'gx-vpn-side__ic' }, icon('server', 22)),
+        el('div', { class: 'gx-vpn-side__t', text: t('ui_cm_vpn_side_t') }),
+        U.chip('127.0.0.1:53 · loopback', 'success', { tiny: true, mono: true }),
+        el('p', { class: 'gx-vpn-side__d', text: t('ui_cm_vpn_side_d') }),
+        el('div', { class: 'gs-keybtns' }, sideBtns)));
+
+    applyingDom = true;
+    colsEl.textContent = '';
+    colsEl.append(leftCol, rightCol);
+    applyingDom = false;
+  };
+
+  const syncIntoModal = () => {
+    if (applyingDom || !dlg.body) return;
+    const gsRoot = dlg.body.querySelector('.gs');
+    if (!gsRoot) return;
+    const chipsBar = gsRoot.querySelector('.gs-chips');
+    const colsEl = gsRoot.querySelector('.gs-cols');
+    if (!chipsBar || !colsEl) return;
+
+    if (!chipsBar.dataset.vpnBound) {
+      chipsBar.dataset.vpnBound = '1';
+      chipsBar.addEventListener('click', (ev) => {
+        const hitBtn = ev.target && ev.target.closest ? ev.target.closest('.gs-chip') : null;
+        if (!hitBtn || hitBtn.getAttribute('data-gk') === 'plat:localvpn') return;
+        if (!localVpnOn) return;
+        const clickedGk = hitBtn.getAttribute('data-gk') || '';
+        localVpnOn = false;
+        const vpnChip = chipsBar.querySelector('[data-gk="plat:localvpn"]');
+        if (vpnChip) {
+          vpnChip.classList.remove('is-on');
+          vpnChip.setAttribute('aria-pressed', 'false');
+        }
+        // If user clicked the previously active platform chip, connect-modal.js skips re-render;
+        // restore the saved columns & active chip immediately.
+        if (clickedGk && clickedGk === savedPrevChipGk && savedColsNodes) {
+          hitBtn.classList.add('is-on');
+          hitBtn.setAttribute('aria-pressed', 'true');
+          applyingDom = true;
+          colsEl.textContent = '';
+          colsEl.append(savedColsNodes);
+          savedColsNodes = null;
+          applyingDom = false;
+        } else {
+          savedColsNodes = null;
+        }
+      }, true);
+    }
+
+    let vpnBtn = chipsBar.querySelector('[data-gk="plat:localvpn"]');
+    if (!vpnBtn) {
+      vpnBtn = el('button', {
+        type: 'button',
+        class: `gs-chip${localVpnOn ? ' is-on' : ''}`,
+        'aria-pressed': String(localVpnOn),
+        'data-gk': 'plat:localvpn',
+        title: t('ui_cm_plat_localvpn_full'),
+        text: t('ui_cm_plat_localvpn'),
+        onclick: (ev) => {
+          ev.stopPropagation();
+          if (localVpnOn) return;
+          const prevOn = chipsBar.querySelector('.gs-chip.is-on');
+          savedPrevChipGk = prevOn ? (prevOn.getAttribute('data-gk') || '') : '';
+          savedColsNodes = document.createDocumentFragment();
+          while (colsEl.firstChild) savedColsNodes.appendChild(colsEl.firstChild);
+          chipsBar.querySelectorAll('.gs-chip').forEach((ch) => {
+            ch.classList.remove('is-on');
+            if (ch.hasAttribute('aria-pressed')) ch.setAttribute('aria-pressed', 'false');
+            if (ch.hasAttribute('aria-expanded')) ch.setAttribute('aria-expanded', 'false');
+          });
+          const openMenu = chipsBar.querySelector('.gs-menu');
+          if (openMenu) openMenu.remove();
+          vpnBtn.classList.add('is-on');
+          vpnBtn.setAttribute('aria-pressed', 'true');
+          localVpnOn = true;
+          buildLocalVpnView(colsEl);
+        },
+      });
+      applyingDom = true;
+      chipsBar.append(vpnBtn);
+      applyingDom = false;
+    }
+
+    if (localVpnOn) {
+      const prevOn = chipsBar.querySelector('.gs-chip.is-on');
+      if (prevOn && prevOn.getAttribute('data-gk') !== 'plat:localvpn') {
+        savedPrevChipGk = prevOn.getAttribute('data-gk') || '';
+        savedColsNodes = document.createDocumentFragment();
+        while (colsEl.firstChild) savedColsNodes.appendChild(colsEl.firstChild);
+      }
+      chipsBar.querySelectorAll('.gs-chip').forEach((ch) => {
+        const isVpn = ch.getAttribute('data-gk') === 'plat:localvpn';
+        ch.classList.toggle('is-on', isVpn);
+        if (ch.hasAttribute('aria-pressed')) ch.setAttribute('aria-pressed', String(isVpn));
+      });
+      buildLocalVpnView(colsEl);
+    }
+  };
+
+  syncIntoModal();
+  if (typeof MutationObserver !== 'undefined') {
+    const gsRoot = dlg.body.querySelector('.gs') || dlg.body;
+    const obs = new MutationObserver(() => {
+      if (!dlg.el || !dlg.el.isConnected) {
+        obs.disconnect();
+        return;
+      }
+      syncIntoModal();
+    });
+    obs.observe(gsRoot, { childList: true });
+    if (dlg.el && dlg.el.parentNode) {
+      const lifeObs = new MutationObserver(() => {
+        if (!dlg.el.isConnected) {
+          obs.disconnect();
+          lifeObs.disconnect();
+        }
+      });
+      lifeObs.observe(dlg.el.parentNode, { childList: true });
+    }
+  }
+}
+
 // ── Connect Entry Point (Opens K-3 Centered 1040px Connect Modal) ───────
 export async function openConnectDrawer(ctx, userId, meta = {}) {
   if (meta.tab === 'stats' || meta.tab === 'manage') {
@@ -1015,13 +1329,22 @@ export async function openConnectDrawer(ctx, userId, meta = {}) {
   }
   const isAdmin = userId === '_admin' || userId === '_admin_all' || Boolean(meta.isAdmin);
   const targetId = isAdmin ? '_admin' : userId;
-  return openConnectModal(targetId, null, ctx, {
+  const dlg = await openConnectModal(targetId, null, ctx, {
     ...meta,
     isAdmin,
     onManage: isAdmin
       ? () => ctx.go('users', { user: '_admin_all' })
       : () => openManageDrawer(ctx, targetId, { ...meta, isAdmin: false, tab: 'manage' }),
   });
+  attachLocalVpnTab(dlg, () => {
+    if (!isAdmin && meta.userObj && meta.userObj.doh_url) return meta.userObj.doh_url;
+    if (isAdmin && meta.listData && meta.listData.admin && meta.listData.admin.doh_url) return meta.listData.admin.doh_url;
+    if (ctx && ctx.overview && ctx.overview.doh_url) return ctx.overview.doh_url;
+    const fld = dlg && dlg.body && Array.from(dlg.body.querySelectorAll('.gs-field__v'))
+      .find((n) => /^https:\/\//i.test(String(n.textContent || '').trim()));
+    return fld ? String(fld.textContent || '').trim() : '';
+  });
+  return dlg;
 }
 
 // ── Cockpit Query Feed Normalization & Compact Row Builder ──────────────

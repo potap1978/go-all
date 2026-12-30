@@ -2876,6 +2876,193 @@ else
 fi
 
 echo
+echo "== 26. v1.3.6 Wave 2B: Ubuntu 26.04 resolute, epoch strip, repo cleanup fallback & non-FFI pure-Lua query tap =="
+# 26.1 dnsdist_repo_suites emits resolute -> noble -> jammy on Ubuntu 26.04
+_r26=$(OS_VERSION_ID="26.04" OS_CODENAME="" dnsdist_repo_suites | tr '\n' ',')
+if [ "$_r26" = "resolute,noble,jammy," ]; then
+    ok "v1.3.6: dnsdist_repo_suites returns resolute,noble,jammy for Ubuntu 26.04"
+else
+    bad "v1.3.6: dnsdist_repo_suites 26.04 mismatch: [$_r26]"
+fi
+
+# 26.2 dnsdist_try_distro_package strips Debian epoch (1:2.0.2-1ubuntu1 accepted; 1:1.8.3-1 rejected)
+_ep_ok=$(
+    dnsdist_distro_candidate() { printf '1:2.0.2-1ubuntu1'; }
+    run_with_progress() { shift; "$@"; }
+    apt_q() { return 0; }
+    dnsdist_probe_capabilities() { DNSDIST_VERSION="2.0.2"; DNSDIST_FEATURES="dns-over-https dns-over-tls"; return 0; }
+    dnsdist_refresh_caps() { return 0; }
+    dnsdist_try_distro_package >/dev/null 2>&1 && echo "OK" || echo "FAIL"
+)
+_ep_old=$(
+    dnsdist_distro_candidate() { printf '1:1.8.3-1ubuntu1'; }
+    run_with_progress() { echo "SHOULD_NOT_INSTALL"; return 0; }
+    dnsdist_try_distro_package >/dev/null 2>&1 && echo "BAD_ACCEPTED" || echo "REJECTED"
+)
+if [ "$_ep_ok" = "OK" ] && [ "$_ep_old" = "REJECTED" ]; then
+    ok "v1.3.6: dnsdist_try_distro_package strips Debian epoch (accepts 1:2.0.2, rejects 1:1.8.3)"
+else
+    bad "v1.3.6: epoch parsing failed (ok=$_ep_ok old=$_ep_old)"
+fi
+
+# 26.3 dnsdist_install on 26.04: (a) empty apt cache triggers apt_q update before distro check,
+#      (b) failed downgraded PowerDNS noble install cleans repo + retries distro package
+_inst26_res=$(
+    W26="$WORK/v136_inst26"
+    mkdir -p "$W26"
+    _c_log="$W26/calls.log"
+    _apt_refreshed="$W26/refreshed"
+    _repo_list="$W26/pdns.list"
+    _repo_pin="$W26/pdns.pin"
+    export DNSDIST_APT_LIST="$_repo_list" DNSDIST_APT_PIN="$_repo_pin" DNSDIST_APT_KEYRING="$W26/pdns.asc"
+    OS_VERSION_ID="26.04"
+    OS_CODENAME="resolute"
+    require_root() { return 0; }
+    wait_for_cloud_init() { return 0; }
+    apt_wait_ready() { return 0; }
+    ensure_packages() { return 0; }
+    run_with_progress() { shift; "$@"; }
+
+    # (a) Empty cache -> apt_q update runs -> distro 2.0.2 installs without touching PowerDNS repo
+    : > "$_c_log"; rm -f "$_apt_refreshed"
+    _probe_ready="no"
+    dnsdist_probe_capabilities() { [ "$_probe_ready" = "yes" ]; }
+    dnsdist_refresh_caps() { return 0; }
+    dnsdist_distro_candidate() {
+        if [ -f "$_apt_refreshed" ]; then printf '2.0.2-1ubuntu1'; return 0; fi
+        return 1
+    }
+    apt_q() {
+        printf 'apt:%s\n' "$*" >> "$_c_log"
+        if [ "${1:-}" = "update" ]; then touch "$_apt_refreshed"; return 0; fi
+        if [ "${1:-}" = "install" ]; then _probe_ready="yes"; DNSDIST_VERSION="2.0.2"; return 0; fi
+        return 0
+    }
+    curl() { printf 'curl_called\n' >> "$_c_log"; return 1; }
+    dnsdist_install >/dev/null 2>&1 || exit 11
+    grep -q '^apt:update$' "$_c_log" || exit 12
+    ! grep -q '^curl_called$' "$_c_log" || exit 13
+
+    # (b) PowerDNS lacks resolute -> chooses noble -> apt install fails -> repo_cleanup + apt update + distro retry succeeds
+    : > "$_c_log"; rm -f "$_apt_refreshed" "$_repo_list" "$_repo_pin"
+    _probe_ready="no"
+    _phase="before_cleanup"
+    dnsdist_distro_candidate() {
+        if [ "$_phase" = "after_cleanup" ]; then printf '1:2.0.2-1ubuntu1'; return 0; fi
+        printf '1.8.3-1'
+        return 0
+    }
+    curl() { return 0; }
+    dnsdist_fetch_repo_key() { : > "$1"; return 0; }
+    dnsdist_apt_update_own() {
+        if grep -q 'noble-dnsdist-' "$DNSDIST_APT_LIST" 2>/dev/null; then return 0; fi
+        return 1
+    }
+    dnsdist_repo_cleanup() {
+        printf 'repo_cleanup\n' >> "$_c_log"
+        rm -f "$DNSDIST_APT_LIST" "$DNSDIST_APT_PIN"
+        _phase="after_cleanup"
+        return 0
+    }
+    apt_q() {
+        printf 'apt:%s:%s\n' "$_phase" "$*" >> "$_c_log"
+        if [ "${1:-}" = "install" ]; then
+            if [ "$_phase" = "after_cleanup" ]; then
+                _probe_ready="yes"; DNSDIST_VERSION="2.0.2"; return 0
+            fi
+            return 1
+        fi
+        return 0
+    }
+    dnsdist_install >/dev/null 2>&1 || exit 21
+    grep -q '^repo_cleanup$' "$_c_log" || exit 22
+    grep -q '^apt:after_cleanup:update$' "$_c_log" || exit 23
+    grep -q '^apt:after_cleanup:install' "$_c_log" || exit 24
+    echo "OK"
+) || _inst26_res="ERR:$?"
+if [ "$_inst26_res" = "OK" ]; then
+    ok "v1.3.6: dnsdist_install handles fresh 26.04 empty cache & cleans failed noble PowerDNS repo before distro retry"
+else
+    bad "v1.3.6: dnsdist_install 26.04 fallback failed: $_inst26_res"
+fi
+
+# 26.4 Non-FFI pure-Lua query tap fallback in rendered dnsdist.conf (sibling godns-qlog.tsv + 2 MB cap)
+W26Q="$WORK/v136_qlog_lua"
+mkdir -p "$W26Q/certs"
+cp "$WORK/certs_wc/fullchain.pem" "$W26Q/certs/fullchain.pem" 2>/dev/null || : > "$W26Q/certs/fullchain.pem"
+cp "$WORK/certs_wc/privkey.pem" "$W26Q/certs/privkey.pem" 2>/dev/null || : > "$W26Q/certs/privkey.pem"
+cat > "$W26Q/config.json" <<EOF
+{
+  "domain": "lua54.example.invalid",
+  "cert_path": "${W26Q}/certs/fullchain.pem",
+  "key_path": "${W26Q}/certs/privkey.pem",
+  "doh_port": "8443",
+  "dot_port": "8853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-lua54-path",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "console": "no"
+}
+EOF
+(
+    GODNS_CONFIG="$W26Q/config.json"
+    GODNS_USERS_FILE="$W26Q/no_users.json"
+    unset GODNS_QLOG_SOCK GODNS_QLOG_TSV
+    dnsdist_render_config "$W26Q/default.conf" >/dev/null
+    GODNS_QLOG_SOCK="/var/run/custom/qlog.sock" dnsdist_render_config "$W26Q/custom.conf" >/dev/null
+)
+if grep -q "local sock_path = '/run/godns/qlog.sock'" "$W26Q/default.conf" \
+   && grep -q "local tsv_path = '/run/godns/godns-qlog.tsv'" "$W26Q/default.conf" \
+   && grep -q "local tsv_path = '/var/run/custom/godns-qlog.tsv'" "$W26Q/custom.conf" \
+   && grep -q "io.open(tsv_path, 'a')" "$W26Q/default.conf" \
+   && grep -q "local tsv_max = 2097152" "$W26Q/default.conf" \
+   && grep -q "emit_line(line)" "$W26Q/default.conf" \
+   && python3 "$WORK/luacheck.py" "$W26Q/default.conf" >/dev/null \
+   && python3 "$WORK/luacheck.py" "$W26Q/custom.conf" >/dev/null; then
+    ok "v1.3.6: query tap emits both LuaJIT FFI socket and pure-Lua 2MB-capped sibling TSV fallback (luacheck OK)"
+else
+    bad "v1.3.6: pure-Lua query tap fallback rendering or luacheck failed"
+fi
+
+# 26.5 Wave 9 [B2]: _dnsdist_ensure_qlog_perms creates 0750 dir + 0660 TSV (refusing symlinks)
+#      and _dnsdist_render_dropin_body emits RuntimeDirectory + ReadWritePaths for ProtectSystem=strict
+_b2_res=$(
+    B2="$WORK/v136_b2_qlog"
+    mkdir -p "$B2"
+    export GODNS_CONFIG="$W26Q/config.json"
+    export GODNS_QLOG_TSV="$B2/run-godns/godns-qlog.tsv"
+    _dnsdist_ensure_qlog_perms "_dnsdist" || exit 11
+    [ -d "$B2/run-godns" ] && [ -f "$B2/run-godns/godns-qlog.tsv" ] || exit 12
+    python3 - "$B2/run-godns" "$B2/run-godns/godns-qlog.tsv" <<'PYB2' || exit 13
+import os, sys
+assert oct(os.stat(sys.argv[1]).st_mode & 0o777) == "0o750"
+assert oct(os.stat(sys.argv[2]).st_mode & 0o777) == "0o660"
+PYB2
+    # Symlink refusal
+    ln -s /tmp/nonexistent "$B2/sym.tsv"
+    if GODNS_QLOG_TSV="$B2/sym.tsv" _dnsdist_ensure_qlog_perms "_dnsdist" 2>/dev/null; then
+        exit 14
+    fi
+    # Drop-in body emits RuntimeDirectory + ReadWritePaths=-/run/godns by default
+    unset GODNS_QLOG_TSV GODNS_QLOG_SOCK
+    _di=$(_dnsdist_render_dropin_body)
+    printf '%s\n' "$_di" | grep -qx 'RuntimeDirectory=godns' || exit 15
+    printf '%s\n' "$_di" | grep -qx 'RuntimeDirectoryMode=0750' || exit 16
+    printf '%s\n' "$_di" | grep -qx 'RuntimeDirectoryPreserve=yes' || exit 17
+    printf '%s\n' "$_di" | grep -qx 'ReadWritePaths=-/run/godns' || exit 18
+    # Custom qlog dir emits ReadWritePaths=-<dir> without hijacking RuntimeDirectory=godns
+    _di_c=$(GODNS_QLOG_TSV="$B2/custom-q/godns-qlog.tsv" _dnsdist_render_dropin_body)
+    printf '%s\n' "$_di_c" | grep -qx "ReadWritePaths=-${B2}/custom-q" || exit 19
+    echo "OK"
+) || _b2_res="ERR:$?"
+if [ "$_b2_res" = "OK" ]; then
+    ok "v1.3.6 Wave 9 [B2]: _dnsdist_ensure_qlog_perms (0750/0660 + symlink guard) & drop-in RuntimeDirectory/ReadWritePaths passed"
+else
+    bad "v1.3.6 Wave 9 [B2]: qlog perms / drop-in directives failed: $_b2_res"
+fi
+
+echo
 echo "================= ИТОГОВЫЙ КОНФИГ (политика «по кругу») ================="
 cat "$WORK/b.conf"
 echo "======================================================================="

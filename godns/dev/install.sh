@@ -222,6 +222,11 @@ _pick_gh_token() {
 
 INSTALL_GH_TOKEN="$(_pick_gh_token 2>/dev/null || true)"
 TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${TARBALL_REF}"
+TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${REPO_REF}"
+API_BASE="${GODNS_API_BASE:-https://api.github.com}"
+API_BASE="${API_BASE%/}"
+RESOLVED_SHA=""
+TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${TARBALL_REF}"
 TMP="$(mktemp -d /tmp/godns-dl.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -278,7 +283,63 @@ if [ -n "${GODNS_LOCAL_SRC:-}" ]; then
         die "$(bi "GODNS_LOCAL_SRC=${GODNS_LOCAL_SRC} — нет такого каталога или файла." "GODNS_LOCAL_SRC=${GODNS_LOCAL_SRC} — no such directory or file.")"
     fi
 else
-say "$(bi "Скачиваю goDNS Pro (${REPO_REF})…" "Downloading goDNS Pro (${REPO_REF})…")"
+# Resolve exact 40-hex commit SHA to bypass GitHub branch-ref caching; fall back
+# gracefully to REPO_REF if the commit lookup fails or returns a non-SHA body.
+SHA_CFG="${TMP}/curl-sha.cfg"
+SHA_OUT="${TMP}/commit.sha"
+(
+umask 077
+{
+    echo 'silent'
+    echo 'location'
+    echo 'fail'
+    echo 'connect-timeout = 10'
+    echo 'max-time = 15'
+    echo 'header = "Accept: application/vnd.github.sha"'
+    echo 'header = "User-Agent: goDNS-Pro"'
+    if [ -n "${INSTALL_GH_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$INSTALL_GH_TOKEN"
+    fi
+} > "$SHA_CFG"
+)
+chmod 600 "$SHA_CFG"
+if curl --config "$SHA_CFG" -o "$SHA_OUT" "${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/commits/${REPO_REF}" 2>/dev/null; then
+    _cand_sha=""
+    _cand_sha=$(python3 - "$SHA_OUT" <<'PY' 2>/dev/null
+import json, re, sys
+try:
+    raw = open(sys.argv[1], "rb").read(65536).decode("utf-8", "ignore").strip()
+except OSError:
+    sys.exit(1)
+if re.fullmatch(r"[0-9a-f]{40}", raw):
+    print(raw)
+    sys.exit(0)
+try:
+    obj = json.loads(raw)
+    sha = str(obj.get("sha") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", sha):
+        print(sha)
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+PY
+    ) || _cand_sha=""
+    case "$_cand_sha" in
+        *[!0-9a-f]*) _cand_sha="" ;;
+    esac
+    if [ "${#_cand_sha}" -eq 40 ]; then
+        RESOLVED_SHA="$_cand_sha"
+        TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${RESOLVED_SHA}"
+    fi
+fi
+rm -f "$SHA_CFG" "$SHA_OUT"
+
+if [ -n "$RESOLVED_SHA" ]; then
+    say "$(bi "Скачиваю goDNS Pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…" "Downloading goDNS Pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…")"
+else
+    say "$(bi "Скачиваю goDNS Pro (${REPO_REF})…" "Downloading goDNS Pro (${REPO_REF})…")"
+fi
 http_code=""
 curl_rc=0
 http_code=$(curl --config "$CURL_CFG" -w '%{http_code}' -o "${TMP}/src.tar.gz" "$TARBALL") || curl_rc=$?
@@ -416,6 +477,9 @@ if [ -z "${GODNS_LOCAL_SRC:-}" ]; then
     (
         umask 077
         printf 'repo=%s/%s\nbranch=%s\n' "$REPO_OWNER" "$REPO_NAME" "$REPO_REF" > "$INSTALL_SRC_MARKER"
+        if [ -n "${RESOLVED_SHA:-}" ]; then
+            printf 'sha=%s\n' "$RESOLVED_SHA" >> "$INSTALL_SRC_MARKER"
+        fi
     )
     chmod 0600 "$INSTALL_SRC_MARKER" 2>/dev/null || true
 elif [ ! -f "$INSTALL_SRC_MARKER" ]; then

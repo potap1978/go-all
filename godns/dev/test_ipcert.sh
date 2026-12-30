@@ -887,6 +887,258 @@ else
     bad "ipcert_remove left files behind"
 fi
 
+# ═══════════════════════════════════════════════════════════════════════
+head_ "10. v1.3.6 Wave 2A: additive nginx webroot ACME fallback & rollback"
+# ═══════════════════════════════════════════════════════════════════════
+ADD_DIR="${TEST_DIR}/additive-ngx"
+mkdir -p "${ADD_DIR}/etc-nginx/conf.d" "${ADD_DIR}/etc-nginx/sites-available" "${ADD_DIR}/webroot"
+NEIGH_VLESS="${ADD_DIR}/etc-nginx/sites-available/govless.conf"
+NEIGH_CDN="${ADD_DIR}/etc-nginx/conf.d/gocdn-ws.conf"
+printf 'server { listen 80; server_name vless.example.com; return 301 https://$host$request_uri; }\n' > "$NEIGH_VLESS"
+printf 'server { listen 80; server_name cdn.example.com; location / { return 200 ok; } }\n' > "$NEIGH_CDN"
+VLESS_BEFORE=$(cat "$NEIGH_VLESS")
+CDN_BEFORE=$(cat "$NEIGH_CDN")
+
+ADD_CONF="${ADD_DIR}/etc-nginx/conf.d/godns-acme.conf"
+ADD_WEBROOT="${ADD_DIR}/webroot/acme-webroot"
+ADD_STATE="${ADD_DIR}/ngx-reloaded.state"
+ADD_LOG="${ADD_DIR}/mock-nginx.log"
+ADD_FAIL_FLAG="${ADD_DIR}/fail-nginx-t"
+: > "$ADD_LOG"
+
+# Mock nginx binary: validates godns-acme.conf syntax (-t), reloads into state (-s reload)
+MOCK_NGX_BIN="${ADD_DIR}/mock-nginx"
+cat > "$MOCK_NGX_BIN" <<EOF
+#!/bin/sh
+printf 'nginx %s\n' "\$*" >> "${ADD_LOG}"
+if [ "\${1:-}" = "-t" ]; then
+    if [ -f "${ADD_FAIL_FLAG}" ]; then
+        echo "nginx: [emerg] invalid directive in ${ADD_CONF}" >&2
+        exit 1
+    fi
+    if [ -f "${ADD_CONF}" ]; then
+        grep -q 'location \^~ /.well-known/acme-challenge/' "${ADD_CONF}" || { echo "missing acme location" >&2; exit 1; }
+    fi
+    exit 0
+fi
+if [ "\${1:-}" = "-s" ] && [ "\${2:-}" = "reload" ]; then
+    if [ -f "${ADD_CONF}" ]; then
+        printf 'ACTIVE\n' > "${ADD_STATE}"
+    else
+        printf 'INACTIVE\n' > "${ADD_STATE}"
+    fi
+    exit 0
+fi
+if [ "\${1:-}" = "-T" ]; then
+    echo "# mock nginx -T without pre-existing webroot"
+    exit 0
+fi
+exit 0
+EOF
+chmod +x "$MOCK_NGX_BIN"
+
+# Live mock nginx HTTP server: only serves ADD_WEBROOT when ADD_STATE == ACTIVE (proves drop-in + reload)
+ADD_PORT_FILE="${ADD_DIR}/ngx.port"
+python3 - "$ADD_WEBROOT" "$ADD_STATE" "$ADD_PORT_FILE" <<'PY' >/dev/null 2>&1 &
+import http.server, os, sys
+
+webroot, state_file, port_file = sys.argv[1], sys.argv[2], sys.argv[3]
+
+class MockNginx(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        active = False
+        try:
+            active = open(state_file, "r", encoding="utf-8").read().strip() == "ACTIVE"
+        except OSError:
+            pass
+        if active and self.path.startswith("/.well-known/acme-challenge/"):
+            tok = self.path[len("/.well-known/acme-challenge/"):].split("?", 1)[0]
+            p = os.path.join(webroot, ".well-known", "acme-challenge", tok)
+            if os.path.isfile(p):
+                data = open(p, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockNginx)
+open(port_file, "w", encoding="utf-8").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+MOCK_NGX_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -s "$ADD_PORT_FILE" ] && break
+    sleep 0.1
+done
+ADD_PORT=$(cat "$ADD_PORT_FILE")
+printf '{"advertise_shortlived":true,"inject_bad_nonce_once":false,"inject_429":false,"http01_port":%s,"cert_days":7}\n' "$ADD_PORT" > "$CA_STATE"
+
+# 10a) nginx holds 0.0.0.0:port -> additive godns-acme.conf created, validated, reloaded, issued, cleaned up
+ADD_JSON=$(GODNS_IPCERT_HTTP_PORT="$ADD_PORT" \
+           GODNS_IPCERT_HTTP_HOST="127.0.0.1" \
+           GODNS_ACME_WEBROOT="$ADD_WEBROOT" \
+           GODNS_NGINX_ACME_CONF="$ADD_CONF" \
+           GODNS_NGINX_BIN="$MOCK_NGX_BIN" \
+           GODNS_IPCERT_SS_OUT="LISTEN 0 511 0.0.0.0:${ADD_PORT} 0.0.0.0:* users:((\"nginx\",pid=888,fd=6))" \
+           ipcert_issue --ip 203.0.113.20 --force --json)
+ADD_RC=$?
+_add_ok=$(python3 - "$ADD_JSON" "$ADD_CONF" "$ADD_WEBROOT" "$ADD_LOG" <<'PY'
+import json, os, sys
+d = json.loads(sys.argv[1])
+conf_p, wr_p, log_p = sys.argv[2], sys.argv[3], sys.argv[4]
+assert d["ok"] is True and d["issued"] is True and d["via"] == "nginx_webroot", d
+assert d["cert"]["ip"] == "203.0.113.20" and d["cert"]["state"] == "valid", d
+assert not os.path.exists(conf_p), "godns-acme.conf was not cleaned up after issuance"
+ac_dir = os.path.join(wr_p, ".well-known", "acme-challenge")
+assert os.path.isdir(ac_dir) and os.listdir(ac_dir) == [], f"leftover challenge tokens: {os.listdir(ac_dir)}"
+log_txt = open(log_p, encoding="utf-8").read()
+assert "nginx -t" in log_txt and "nginx -s reload" in log_txt, log_txt
+print("OK")
+PY
+) || _add_ok="ERR"
+eq "10a: occupied 0.0.0.0:80 nginx falls back to additive godns-acme.conf, issues cert & cleans up" "0|OK" "${ADD_RC}|${_add_ok}"
+
+# 10b) EADDRINUSE fallback when ss output is empty but port is actually bound by mock nginx
+: > "$ADD_LOG"
+EADDR_JSON=$(GODNS_IPCERT_HTTP_PORT="$ADD_PORT" \
+             GODNS_IPCERT_HTTP_HOST="127.0.0.1" \
+             GODNS_ACME_WEBROOT="$ADD_WEBROOT" \
+             GODNS_NGINX_ACME_CONF="$ADD_CONF" \
+             GODNS_NGINX_BIN="$MOCK_NGX_BIN" \
+             GODNS_IPCERT_SS_OUT="" \
+             ipcert_issue --ip 203.0.113.21 --force --json)
+EADDR_RC=$?
+_eaddr_ok=$(python3 - "$EADDR_JSON" "$ADD_CONF" <<'PY'
+import json, os, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True and d["issued"] is True and d["via"] == "nginx_webroot", d
+assert d["cert"]["ip"] == "203.0.113.21"
+assert not os.path.exists(sys.argv[2]), "godns-acme.conf leaked on EADDRINUSE fallback"
+print("OK")
+PY
+) || _eaddr_ok="ERR"
+eq "10b: StandaloneResponder EADDRINUSE automatically falls back to additive nginx webroot" "0|OK" "${EADDR_RC}|${_eaddr_ok}"
+
+# 10c) nginx -t failure immediately deletes godns-acme.conf and reports clean port80 refusal
+touch "$ADD_FAIL_FLAG"
+FAIL_RC=0
+FAIL_JSON=$(GODNS_IPCERT_HTTP_PORT="$ADD_PORT" \
+            GODNS_IPCERT_HTTP_HOST="127.0.0.1" \
+            GODNS_ACME_WEBROOT="$ADD_WEBROOT" \
+            GODNS_NGINX_ACME_CONF="$ADD_CONF" \
+            GODNS_NGINX_BIN="$MOCK_NGX_BIN" \
+            GODNS_IPCERT_SS_OUT="LISTEN 0 511 0.0.0.0:${ADD_PORT} 0.0.0.0:* users:((\"nginx\",pid=888,fd=6))" \
+            ipcert_issue --ip 203.0.113.22 --force --json) || FAIL_RC=$?
+rm -f "$ADD_FAIL_FLAG"
+_fail_ok=$(python3 - "$FAIL_JSON" "$ADD_CONF" <<'PY'
+import json, os, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["reason"] == "port80", d
+assert "invalid directive" in d["text"] or "nginx -t" in d["text"] or "failed" in d["text"], d
+assert not os.path.exists(sys.argv[2]), "broken godns-acme.conf was NOT removed after nginx -t failure!"
+print("OK")
+PY
+) || _fail_ok="ERR"
+eq "10c: nginx -t failure immediately removes godns-acme.conf and returns rc=3 port80 refusal" "3|OK" "${FAIL_RC}|${_fail_ok}"
+
+# 10d) Neighbor nginx configs untouched byte-for-byte
+if [ "$(cat "$NEIGH_VLESS")" = "$VLESS_BEFORE" ] && [ "$(cat "$NEIGH_CDN")" = "$CDN_BEFORE" ]; then
+    ok "10d: neighbor nginx configs (sites-available/govless.conf & conf.d/gocdn-ws.conf) untouched"
+else
+    bad "10d: neighbor nginx config was modified!"
+fi
+kill "$MOCK_NGX_PID" 2>/dev/null || true; wait "$MOCK_NGX_PID" 2>/dev/null || true; MOCK_NGX_PID=""
+
+# ═══════════════════════════════════════════════════════════════════════
+head_ "11. v1.3.6 Wave 2A: ipmap.py goTelegram shared443, goWARP config & IP2 acme_webroot_available"
+# ═══════════════════════════════════════════════════════════════════════
+_ipmap_w2a=$(python3 - "${SCRIPT_DIR}/lib/ipmap.py" "$TEST_DIR" <<'PY'
+import json, os, subprocess, sys
+
+ipmap_py, tdir = sys.argv[1], sys.argv[2]
+
+def run_ipmap(root_dir, addr_out, ss_out, units_out=""):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "GODNS_IPMAP_FIXTURE": "1",
+        "GODNS_IPMAP_ROOT": root_dir,
+        "GODNS_IPMAP_ADDR_OUT": addr_out,
+        "GODNS_IPMAP_SS_OUT": ss_out,
+        "GODNS_IPMAP_UNITS_OUT": units_out,
+    }
+    out = subprocess.check_output([sys.executable, ipmap_py, "json"], env=env, text=True)
+    return json.loads(out)
+
+# Case A: goTelegram Pro via gotelegram-shared443.conf alone + goWARP custom SOCKS_PORT + IP2 acme_webroot_available
+r1 = os.path.join(tdir, "ipmap-w2a-a")
+os.makedirs(os.path.join(r1, "etc/nginx/stream-conf.d"), exist_ok=True)
+os.makedirs(os.path.join(r1, "etc/warp-manager"), exist_ok=True)
+os.makedirs(os.path.join(r1, "usr/local/bin"), exist_ok=True)
+open(os.path.join(r1, "etc/nginx/stream-conf.d/gotelegram-shared443.conf"), "w").write("# shared443\n")
+open(os.path.join(r1, "usr/local/bin/gowarp"), "w").write("#!/bin/sh\n")
+open(os.path.join(r1, "etc/warp-manager/config"), "w").write(
+    '# goWARP config\n'
+    'SOCKS_PORT="41234" # custom socks port\n'
+    "MODE='proxy'\n"
+    'WARP_KEY_MODE_3XUI="plus"\n'
+    'ACTIVE_KEY_NAME_3XUI="main-warp"\n'
+)
+
+addr_2ip = (
+    "2: eth0    inet 203.0.113.10/24 brd 203.0.113.255 scope global eth0\n"
+    "2: eth0    inet 203.0.113.20/24 brd 203.0.113.255 scope global secondary eth0\n"
+)
+ss_2ip = (
+    'tcp LISTEN 0 511 203.0.113.10:443 0.0.0.0:* users:(("nginx",pid=101,fd=6))\n'
+    'tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=101,fd=7))\n'
+    'tcp LISTEN 0 128 127.0.0.1:41234 0.0.0.0:* users:(("wireproxy",pid=202,fd=5))\n'
+)
+doc_a = run_ipmap(r1, addr_2ip, ss_2ip)
+comps = {c["id"]: c for c in doc_a["components"]}
+assert "gotelegram" in comps and comps["gotelegram"]["name"] == "goTelegram Pro" and comps["gotelegram"]["mode"] == "pro", comps
+assert any(p["port"] == 443 for p in comps["gotelegram"]["ports"]), comps["gotelegram"]
+
+warp = doc_a["warp"]
+assert warp["installed"] is True and warp["gowarp_cli"] is True and warp["active"] is True, warp
+assert warp["socks_listening"] is True and warp["socks_port"] == 41234, warp
+assert warp["mode"] == "proxy" and warp["key_mode"] == "plus" and warp["active_key_name"] == "main-warp", warp
+assert "gowarp" in comps and comps["gowarp"]["socks_port"] == 41234 and 41234 in comps["gowarp"]["reserved_ports"], comps["gowarp"]
+assert any(p["port"] == 41234 for p in comps["gowarp"]["ports"]), comps["gowarp"]
+
+ips = {x["ip"]: x for x in doc_a["ips"]}
+ip1, ip2 = ips["203.0.113.10"], ips["203.0.113.20"]
+assert ip1["verdict_443"] == "ip_busy" and ip1["acme_webroot_available"] is False, ip1
+assert ip2["verdict_443"] == "free" and ip2["acme_webroot_available"] is True, ip2
+assert ip2["acme_http01_method"] == "nginx_webroot", ip2
+assert ip2["ports"]["80"]["state"] == "wildcard_busy" and ip2["ports"]["80"]["process"] == "nginx", ip2["ports"]["80"]
+assert ip2["ports"]["80"]["acme_method"] == "nginx_webroot" and ip2["ports"]["80"]["acme_webroot_available"] is True, ip2["ports"]["80"]
+
+# Case B: non-nginx caddy holding 0.0.0.0:80 -> IP2 acme_webroot_available MUST be False & acme_method == "blocked"
+r2 = os.path.join(tdir, "ipmap-w2a-b")
+os.makedirs(r2, exist_ok=True)
+ss_caddy = (
+    'tcp LISTEN 0 511 203.0.113.10:443 0.0.0.0:* users:(("xray",pid=301,fd=6))\n'
+    'tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("caddy",pid=302,fd=7))\n'
+)
+doc_b = run_ipmap(r2, addr_2ip, ss_caddy)
+assert doc_b["warp"]["installed"] is False and doc_b["warp"]["socks_port"] == 40000 and doc_b["warp"]["active"] is False, doc_b["warp"]
+ip2_b = {x["ip"]: x for x in doc_b["ips"]}["203.0.113.20"]
+assert ip2_b["verdict_443"] == "free" and ip2_b["acme_webroot_available"] is False, ip2_b
+assert ip2_b["acme_http01_method"] == "blocked" and ip2_b["ports"]["80"]["acme_method"] == "blocked", ip2_b["ports"]["80"]
+
+print("OK")
+PY
+) || _ipmap_w2a="ERR:$?"
+eq "ipmap.py detects gotelegram-shared443, custom goWARP SOCKS_PORT/summary & IP2 acme_webroot_available" "OK" "$_ipmap_w2a"
+
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ all %d checks passed\033[0m\n\n" "$PASS"

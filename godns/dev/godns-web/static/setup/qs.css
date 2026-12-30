@@ -834,6 +834,7 @@ body {
   background: var(--surface-3);
 }
 .qs-job-row[data-state="ok"] .qs-job-ic { background: var(--success-soft); color: var(--success-text); }
+.qs-job-row[data-state="warn"] .qs-job-ic { background: var(--warning-soft); color: var(--warning-text); }
 .qs-job-row[data-state="err"] .qs-job-ic { background: var(--danger-soft); color: var(--danger-text); }
 .qs-job-row[data-state="wait"] .qs-job-ic { background: var(--accent-soft); color: var(--accent-text); }
 .qs-job-b { flex: 1; min-width: 0; display: grid; gap: 1px; overflow-wrap: anywhere; }
@@ -1259,6 +1260,21 @@ body {
   font-size: 13px;
   line-height: 1.45;
   color: var(--text-2);
+}
+.qs-sni-exit {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.qs-sni-exit__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 /* ── SVG Architecture Diagram ─────────────────────────────────────────── */

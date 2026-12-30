@@ -48,6 +48,10 @@ if [ -r "${SCRIPT_DIR}/lib/sni.sh" ]; then
     # shellcheck source=/dev/null
     source "${SCRIPT_DIR}/lib/sni.sh"
 fi
+if [ -r "${SCRIPT_DIR}/lib/warp.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/warp.sh"
+fi
 
 trap cleanup_temp_files EXIT
 
@@ -1818,7 +1822,7 @@ _ask_port() {
 # OPTIONAL STEP — ZERO-MITM SNI PROXY (:443)
 # ═══════════════════════════════════════════════════════════════════════
 wizard_sni() {
-    local cur_def="n" csv="" id="" n_sel=0
+    local cur_def="n" csv="" id="" n_sel=0 warp_def="n"
     if ! declare -F sni_check_eligible >/dev/null 2>&1 \
        || ! sni_check_eligible >/dev/null 2>&1; then
         return 0
@@ -1851,6 +1855,23 @@ wizard_sni() {
         [ -n "$id" ] && n_sel=$((n_sel + 1))
     done
     log_success "$(tf sni_wiz_presets_saved "$n_sel")"
+
+    if declare -F warp_oneclick_setup >/dev/null 2>&1; then
+        echo ""
+        if { declare -F _warp_is_gowarp_managed >/dev/null 2>&1 && _warp_is_gowarp_managed; } \
+           || command -v warp-cli >/dev/null 2>&1; then
+            echo -e "  ${CYAN}$(t warp_wiz_detected)${NC}"
+            warp_def="y"
+        else
+            echo -e "  ${DIM}$(t warp_wiz_offer)${NC}"
+            warp_def="n"
+        fi
+        if confirm "$(t warp_wiz_ask)" "$warp_def"; then
+            config_set sni_warp_wizard_want "yes" || return 1
+        else
+            config_set sni_warp_wizard_want "no" || return 1
+        fi
+    fi
     return 0
 }
 
@@ -1924,7 +1945,13 @@ wizard_deploy() {
                 config_set sni_proxy_enabled "no" 2>/dev/null || true
                 engine_apply >/dev/null 2>&1 || true
             fi
+            config_set sni_warp_wizard_want "no" 2>/dev/null || true
             log_warning "$(t sni_deploy_warn)"
+        elif [ "$(config_get sni_warp_wizard_want "no")" = "yes" ] \
+             && declare -F warp_oneclick_setup >/dev/null 2>&1; then
+            warp_oneclick_setup "" "yes" >/dev/null 2>&1 \
+                || log_warning "$(t warp_deploy_warn)"
+            config_set sni_warp_wizard_want "no" 2>/dev/null || true
         fi
     else
         if [ "$sni_was_running" = "yes" ] && declare -F sni_disable >/dev/null 2>&1; then
@@ -2318,6 +2345,8 @@ submenu_connect() {
         echo -e "  ${CYAN}11)${NC} $(t users_m_rotate)"
         echo -e "  ${CYAN}12)${NC} $(t users_m_remove)"
         echo -e "  ${CYAN}13)${NC} $(t users_m_sni)"
+        print_rule
+        echo -e "  ${CYAN}14)${NC} $(t cn_m_local_vpn)"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
         read -rp "  ▸ " choice || { echo ""; _back; return; }
@@ -2336,6 +2365,7 @@ submenu_connect() {
             11) run_action cli_users_rotate_flow ;;
             12) run_action reconfigure cli_users_remove ;;
             13) run_action reconfigure cli_users_sni_toggle ;;
+            14) run_action cli_snip_local_vpn ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
@@ -2414,7 +2444,7 @@ toggle_query_log() {
 submenu_dns() {
     local pol="" dot_state="" ncust=0 raw_bip_cur="" raw_bip6_cur="" bind_ip_cur="" bind_ip6_cur="" bind_lbl=""
     local fl_en="no" fl_cnt="0" fl_state="" fl_sched="" fl_sched_lbl="" fl_act="" fl_act_lbl="" rl_state="" choice=""
-    local sni_en="no" sni_st="" sni_state="" sni_p_csv="" sni_p_n=0 sni_p_tok="" sni_presets_badge=""
+    local sni_en="no" sni_st="" sni_state="" sni_p_csv="" sni_p_n=0 sni_p_tok="" sni_presets_badge="" warp_badge=""
     while true; do
         print_header "$(t menu_dns)"
         pol=$(config_get policy "roundrobin") || pol="roundrobin"
@@ -2529,10 +2559,19 @@ submenu_dns() {
         else
             sni_presets_badge="$(t sni_presets_badge_none)"
         fi
+        if [ -x "${GODNS_GOWARP_BIN:-/usr/local/bin/gowarp}" ] \
+           || [ -f "${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}" ]; then
+            warp_badge="${GREEN}$(t warp_badge_gowarp)${NC}"
+        elif command -v warp-cli >/dev/null 2>&1; then
+            warp_badge="${CYAN}$(t warp_badge_installed)${NC}"
+        else
+            warp_badge="${DIM}$(t warp_badge_off)${NC}"
+        fi
         echo -e "  ${DIM}── $(t dns_grp_sni) ──${NC}"
         echo -e "  ${CYAN}22)${NC} $(t sni_m_toggle)   ${DIM}[${NC}${sni_state}${DIM}]${NC}"
         echo -e "  ${CYAN}23)${NC} $(t sni_m_presets)   ${DIM}[${sni_presets_badge}]${NC}"
         echo -e "  ${CYAN}24)${NC} $(t sni_m_status)"
+        echo -e "  ${CYAN}25)${NC} $(t warp_m_setup)   ${DIM}[${NC}${warp_badge}${DIM}]${NC}"
         echo -e "  ${CYAN} 0)${NC} $(t back)"
         echo ""
         read -rp "  ▸ " choice || { echo ""; _back; return; }
@@ -2562,6 +2601,7 @@ submenu_dns() {
             22) run_action cli_sni_toggle ;;
             23) run_action cli_sni_presets ;;
             24) run_action cli_sni_status ;;
+            25) run_action cli_sni_warp ;;
             0) _back; return ;;
             *) log_warning "$(t invalid_choice)"; sleep 1; continue ;;
         esac
@@ -3654,6 +3694,218 @@ PY
     return 0
 }
 
+cli_sni_warp() {
+    local st_json="" parsed="" rest="" inst="no" gw_mgr="no" conn="no" tier="off"
+    local port="40000" eip="" rtt="0" mkey="" st_txt="" gw_txt="" tier_txt="" eip_txt=""
+    local act="" raw_key="" kf="" out_json="" out_tsv="" out_ok="no" out_tier="off"
+    local out_port="40000" out_ip="" out_rsn="unknown" rc=0
+
+    print_header "$(t warp_c_title)"
+    if ! declare -F warp_status_json >/dev/null 2>&1; then
+        log_error "$(tf warp_c_setup_fail "warp-lib-missing")"
+        return 1
+    fi
+
+    st_json=$(warp_status_json --probe 2>/dev/null) || st_json='{}'
+    parsed=$(python3 - "$st_json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+vals = [
+    "yes" if d.get("installed") else "no",
+    "yes" if d.get("gowarp_managed") else "no",
+    "yes" if d.get("connected") else "no",
+    str(d.get("tier") or "off"),
+    str(d.get("socks_port") or 40000),
+    str(d.get("egress_ip") or ""),
+    str(d.get("rtt_ms") or 0),
+    str(d.get("masked_key") or ""),
+]
+sys.stdout.write("\t".join(v.replace("\t", " ").replace("\n", " ") for v in vals))
+PY
+    ) || parsed="no"$'\t'"no"$'\t'"no"$'\t'"off"$'\t'"40000"$'\t'""$'\t'"0"$'\t'""
+
+    inst="${parsed%%$'\t'*}"; rest="${parsed#*$'\t'}"
+    gw_mgr="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    conn="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    tier="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    port="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    eip="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+    rtt="${rest%%$'\t'*}"; mkey="${rest#*$'\t'}"
+
+    if [ "$conn" = "yes" ]; then
+        st_txt="${GREEN}● $(t state_running)${NC}"
+    elif [ "$inst" = "yes" ]; then
+        st_txt="${YELLOW}○ $(t state_stopped)${NC}"
+    else
+        st_txt="${DIM}○ $(t state_not_installed)${NC}"
+    fi
+    if [ "$gw_mgr" = "yes" ]; then
+        gw_txt="${GREEN}$(t warp_badge_gowarp)${NC}"
+    else
+        gw_txt="${DIM}—${NC}"
+    fi
+    case "$tier" in
+        plus) tier_txt="${GREEN}WARP+${NC}" ;;
+        free) tier_txt="${CYAN}Free${NC}" ;;
+        *)    tier_txt="${DIM}off${NC}" ;;
+    esac
+    if [ -n "$eip" ]; then
+        eip_txt="${WHITE}${eip}${NC} ${DIM}(${rtt} ms)${NC}"
+    else
+        eip_txt="${DIM}—${NC}"
+    fi
+
+    kv_row "$(t warp_c_st_installed)" "$st_txt" 22
+    kv_row "$(t warp_c_st_gowarp)"    "$gw_txt" 22
+    kv_row "$(t warp_c_st_tier)"      "$tier_txt" 22
+    kv_row "$(t warp_c_st_socks)"     "${WHITE}127.0.0.1:${port}${NC}" 22
+    kv_row "$(t warp_c_st_egress)"    "$eip_txt" 22
+    kv_row "$(t warp_c_st_key)"       "${WHITE}${mkey:-—}${NC}" 22
+    echo ""
+    echo -e "  ${CYAN}1)${NC} $(t warp_c_act_setup)"
+    echo -e "  ${CYAN}2)${NC} $(t warp_c_act_key)"
+    echo -e "  ${CYAN}3)${NC} $(t warp_c_act_toggle)"
+    echo -e "  ${CYAN}0)${NC} $(t back)"
+    echo -ne "  ▸ " >&2
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+    act=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
+    case "$act" in
+        ''|0)
+            log_info "$(t startup_cancelled)"
+            return 0
+            ;;
+        1)
+            echo -ne "  $(t warp_c_key_opt_ask) " >&2
+            raw_key=""
+            read -rs raw_key || raw_key=""
+            echo "" >&2
+            kf=""
+            if [ -n "$raw_key" ]; then
+                kf=$(godns_mktemp) || return 1
+                chmod 0600 "$kf" 2>/dev/null || true
+                printf '%s\n' "$raw_key" > "$kf"
+                raw_key=""
+            fi
+            out_json=$(GODNS_WARP_KEY_FILE="$kf" warp_oneclick_setup "" "yes") || rc=$?
+            [ -n "$kf" ] && rm -f "$kf" 2>/dev/null || true
+            out_tsv=$(python3 - "$out_json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+vals = [
+    "yes" if d.get("ok") else "no",
+    str(d.get("tier") or "off"),
+    str(d.get("socks_port") or 40000),
+    str(d.get("egress_ip") or "—"),
+    str(d.get("reason") or "unknown"),
+]
+sys.stdout.write("\t".join(v.replace("\t", " ").replace("\n", " ") for v in vals))
+PY
+            ) || out_tsv="no"$'\t'"off"$'\t'"40000"$'\t'"—"$'\t'"unknown"
+            out_ok="${out_tsv%%$'\t'*}"; rest="${out_tsv#*$'\t'}"
+            out_tier="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+            out_port="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+            out_ip="${rest%%$'\t'*}"; out_rsn="${rest#*$'\t'}"
+            if [ "$rc" -eq 0 ] && [ "$out_ok" = "yes" ]; then
+                log_success "$(tf warp_c_setup_ok "$out_tier" "$out_port" "$out_ip")"
+                return 0
+            fi
+            log_error "$(tf warp_c_setup_fail "$out_rsn")"
+            return 1
+            ;;
+        2)
+            echo -ne "  $(t warp_c_key_ask) " >&2
+            raw_key=""
+            read -rs raw_key || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+            echo "" >&2
+            if [ -z "$raw_key" ]; then
+                log_info "$(t startup_cancelled)"
+                return 0
+            fi
+            kf=$(godns_mktemp) || return 1
+            chmod 0600 "$kf" 2>/dev/null || true
+            printf '%s\n' "$raw_key" > "$kf"
+            raw_key=""
+            GODNS_WARP_KEY_FILE="$kf" warp_apply_key "" || rc=$?
+            rm -f "$kf" 2>/dev/null || true
+            if [ "$rc" -eq 0 ]; then
+                log_success "$(t warp_c_key_ok)"
+                return 0
+            fi
+            log_error "$(tf warp_c_key_fail "${GODNS_WARP_LAST_REASON:-unknown}")"
+            return 1
+            ;;
+        3)
+            if [ "$conn" = "yes" ]; then
+                if warp_disconnect; then
+                    log_success "$(t warp_c_disc_ok)"
+                    return 0
+                fi
+                log_error "$(t warp_c_conn_fail)"
+                return 1
+            fi
+            if warp_connect; then
+                log_success "$(t warp_c_conn_ok)"
+                return 0
+            fi
+            log_error "$(t warp_c_conn_fail)"
+            return 1
+            ;;
+        *)
+            log_warning "$(t invalid_choice)"
+            return 1
+            ;;
+    esac
+}
+
+cli_snip_local_vpn() {
+    local plain="" host="127.0.0.1" port="53"
+    print_header "$(t cn_vpn_title)"
+    plain=$(config_get plain_listen "127.0.0.1:53") || plain="127.0.0.1:53"
+    case "$plain" in
+        ""|off|OFF|none|NONE|disabled|DISABLED)
+            log_warning "$(t cn_vpn_disabled)"
+            echo ""
+            plain="127.0.0.1:53"
+            ;;
+        *)
+            echo -e "  ${DIM}$(tf cn_vpn_desc "$plain")${NC}"
+            echo ""
+            ;;
+    esac
+    case "$plain" in
+        *:*) host="${plain%:*}"; port="${plain##*:}" ;;
+        *)   host="$plain"; port="53" ;;
+    esac
+    [ -n "$host" ] || host="127.0.0.1"
+    [ -n "$port" ] || port="53"
+
+    echo -e "  ${BOLD}$(t cn_vpn_xui_hdr)${NC}"
+    if [ "$port" = "53" ]; then
+        echo -e "    ${CYAN}\"dns\": { \"servers\": [\"${host}\"] }${NC}"
+    else
+        echo -e "    ${CYAN}\"dns\": { \"servers\": [{\"address\": \"${host}\", \"port\": ${port}}] }${NC}"
+    fi
+    echo ""
+    echo -e "  ${BOLD}$(t cn_vpn_amz_hdr)${NC}"
+    echo -e "    ${CYAN}DNS = ${host}${NC}  ${DIM}(loopback ${host}:${port})${NC}"
+    echo ""
+    echo -e "  ${BOLD}$(t cn_vpn_k3_hdr)${NC}"
+    echo -e "    ${CYAN}nameserver ${host}${NC}  ${DIM}(${host}:${port})${NC}"
+    echo ""
+    echo -e "  ${DIM}$(t cn_vpn_undo_note)${NC}"
+    return 0
+}
+
 # ═══════════════════════════════════════════════════════════════════════
 # DNS FILTER LISTS & CUSTOM RULES — CLI MANAGEMENT
 # ═══════════════════════════════════════════════════════════════════════
@@ -4181,6 +4433,7 @@ uninstall_godns() {
              /etc/systemd/system/godns-ipcert.timer \
              /etc/systemd/system/godns-ipcert.service \
              "${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${GODNS_SNI_UNIT:-godns-sni}.service" \
+             "${GODNS_WARP_RSYSLOG_CONF:-/etc/rsyslog.d/99-godns-warp-silence.conf}" \
              "$GODNS_STATS_TMPFILES" "$GODNS_STATS_DIR" \
              "$GODNS_LOG_DIR"; do
         [ -e "$p" ] && targets+=("$p")
@@ -4246,11 +4499,24 @@ uninstall_godns() {
     certs_remove_renewal_hook || true
     rm -f "${LE_ROOT}/renewal-hooks/pre/50-godns-fw.sh" \
           "${LE_ROOT}/renewal-hooks/post/50-godns-fw.sh" 2>/dev/null || true
-    if [ -f /etc/nginx/conf.d/godns-acme.conf ]; then
-        rm -f /etc/nginx/conf.d/godns-acme.conf 2>/dev/null || true
+    if [ -f "${GODNS_NGINX_ACME_CONF:-/etc/nginx/conf.d/godns-acme.conf}" ]; then
+        rm -f "${GODNS_NGINX_ACME_CONF:-/etc/nginx/conf.d/godns-acme.conf}" 2>/dev/null || true
         if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
             systemctl reload nginx >/dev/null 2>&1 || true
         fi
+    fi
+    rm -rf "${GODNS_ACME_WEBROOT:-/var/lib/godns/acme-webroot}" /var/lib/godns/acme 2>/dev/null || true
+    if [ -f "${GODNS_WARP_RSYSLOG_CONF:-/etc/rsyslog.d/99-godns-warp-silence.conf}" ]; then
+        rm -f "${GODNS_WARP_RSYSLOG_CONF:-/etc/rsyslog.d/99-godns-warp-silence.conf}" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl reload-or-restart rsyslog >/dev/null 2>&1 || true
+        fi
+    fi
+    rm -rf "${GODNS_WARP_LOCK:-/run/godns-warp.lock}" 2>/dev/null || true
+    if [ ! -x "${GODNS_GOWARP_BIN:-/usr/local/bin/gowarp}" ] \
+       && [ ! -f "${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}" ]; then
+        rm -f "${GODNS_WARP_APT_LIST:-/etc/apt/sources.list.d/godns-cloudflare-warp.list}" \
+              "${GODNS_WARP_APT_KEYRING:-/etc/apt/keyrings/godns-cloudflare-warp.gpg}" 2>/dev/null || true
     fi
     if systemctl list-unit-files godns-cert-reload.path >/dev/null 2>&1; then
         systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
@@ -5299,6 +5565,335 @@ cli_github_settings() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════
+# NON-INTERACTIVE HEADLESS INSTALLATION (--install-headless)
+# ═══════════════════════════════════════════════════════════════════════
+cli_install_headless() {
+    local bind_ip="${GODNS_HL_BIND_IP:-all}" bind_ip6="${GODNS_HL_BIND_IP6:-none}"
+    local doh_port="${GODNS_HL_DOH_PORT:-443}" dot_raw="${GODNS_HL_DOT_PORT:-off}"
+    local cert_mode="${GODNS_HL_CERT_MODE:-}" domain="${GODNS_HL_DOMAIN:-}"
+    local email="${GODNS_HL_EMAIL:-}" upstreams="${GODNS_HL_UPSTREAMS:-}"
+    local policy="${GODNS_HL_POLICY:-fastest}" sni_raw="${GODNS_HL_SNI:-off}"
+    local warp_raw="${GODNS_HL_WARP:-off}"
+    local opt="" val="" save_bip="" save_bip6="" dot_en="no" dot_port="853"
+    local sni_en="no" warp_en="no" rc=0 cur_path="" new_path="" region="" skipped=""
+    local rec="" c_dom="" c_cert="" c_key="" c_src="" c_src_txt="" c_use="" picked="no"
+    local target_ip="" ip_json="" ip_parsed="" ip_cert="" ip_key="" ip_host="" rest=""
+    local sni_reason=""
+
+    while [ "$#" -gt 0 ]; do
+        opt="$1"
+        case "$opt" in
+            -h|--help)
+                printf '%s\n' "$(t hl_usage)"
+                return 0
+                ;;
+            --bind-ip=*)   bind_ip="${opt#*=}"; shift ;;
+            --bind-ip)     [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; bind_ip="$2"; shift 2 ;;
+            --bind-ip6=*)  bind_ip6="${opt#*=}"; shift ;;
+            --bind-ip6)    [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; bind_ip6="$2"; shift 2 ;;
+            --doh-port=*)  doh_port="${opt#*=}"; shift ;;
+            --doh-port)    [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; doh_port="$2"; shift 2 ;;
+            --dot-port=*)  dot_raw="${opt#*=}"; shift ;;
+            --dot-port)    [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; dot_raw="$2"; shift 2 ;;
+            --cert-mode=*) cert_mode="${opt#*=}"; shift ;;
+            --cert-mode)   [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; cert_mode="$2"; shift 2 ;;
+            --domain=*)    domain="${opt#*=}"; shift ;;
+            --domain)      [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; domain="$2"; shift 2 ;;
+            --email=*)     email="${opt#*=}"; shift ;;
+            --email)       [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; email="$2"; shift 2 ;;
+            --upstreams=*) upstreams="${opt#*=}"; shift ;;
+            --upstreams)   [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; upstreams="$2"; shift 2 ;;
+            --policy=*)    policy="${opt#*=}"; shift ;;
+            --policy)      [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; policy="$2"; shift 2 ;;
+            --sni=*)       sni_raw="${opt#*=}"; shift ;;
+            --sni)         [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; sni_raw="$2"; shift 2 ;;
+            --warp=*)      warp_raw="${opt#*=}"; shift ;;
+            --warp)        [ "$#" -ge 2 ] || { log_error "$(tf hl_err_missing_val "$opt")"; return 2; }; warp_raw="$2"; shift 2 ;;
+            *)
+                log_error "$(tf hl_err_unknown_opt "$opt")"
+                printf '%s\n' "$(t hl_usage)" >&2
+                return 2
+                ;;
+        esac
+    done
+
+    # Strict validation BEFORE touching root/system state (never blocks on read).
+    case "$cert_mode" in
+        existing|ip|domain) ;;
+        *)
+            log_error "$(t hl_err_cert_mode)"
+            printf '%s\n' "$(t hl_usage)" >&2
+            return 2
+            ;;
+    esac
+
+    domain=$(printf '%s' "$domain" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+    email=$(printf '%s' "$email" | tr -d '[:space:]')
+    if [ "$cert_mode" = "domain" ]; then
+        if [ -z "$domain" ] || ! valid_domain "$domain"; then
+            log_error "$(t hl_err_domain_req)"
+            return 2
+        fi
+    elif [ -n "$domain" ] && ! valid_domain "$domain"; then
+        log_error "$(t hl_err_domain_req)"
+        return 2
+    fi
+
+    if [ -n "$email" ] && ! printf '%s' "$email" | grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[a-zA-Z]{2,}$'; then
+        log_error "$(tf hl_err_email "$email")"
+        return 2
+    fi
+
+    case "$bind_ip" in
+        ""|all|ALL|'*'|0.0.0.0) save_bip="" ;;
+        none|NONE|off|OFF)      save_bip="none" ;;
+        *)
+            if ! valid_ip4 "$bind_ip"; then
+                log_error "$(tf hl_err_bind_ip "$bind_ip")"
+                return 2
+            fi
+            save_bip="$bind_ip"
+            ;;
+    esac
+
+    case "$bind_ip6" in
+        ""|none|NONE|off|OFF) save_bip6="none" ;;
+        all|ALL|'*'|'::')     save_bip6="all" ;;
+        *)
+            if ! valid_ip6 "$bind_ip6"; then
+                log_error "$(tf hl_err_bind_ip6 "$bind_ip6")"
+                return 2
+            fi
+            save_bip6="$bind_ip6"
+            ;;
+    esac
+
+    if [ "$save_bip" = "none" ] && [ "$save_bip6" = "none" ]; then
+        log_error "$(t hl_err_no_bind)"
+        return 2
+    fi
+
+    if ! valid_port "$doh_port"; then
+        log_error "$(tf hl_err_port "DoH" "$doh_port")"
+        return 2
+    fi
+
+    case "$dot_raw" in
+        ""|off|OFF|no|NO|none|NONE|0)
+            dot_en="no"
+            dot_port="853"
+            ;;
+        *)
+            if ! valid_port "$dot_raw"; then
+                log_error "$(tf hl_err_port "DoT" "$dot_raw")"
+                return 2
+            fi
+            dot_en="yes"
+            dot_port="$dot_raw"
+            ;;
+    esac
+
+    case "$policy" in
+        fastest|roundrobin) ;;
+        *)
+            log_error "$(tf hl_err_policy "$policy")"
+            return 2
+            ;;
+    esac
+
+    case "$sni_raw" in
+        on|ON|yes|YES|true|TRUE|1)   sni_en="yes" ;;
+        off|OFF|no|NO|false|FALSE|0) sni_en="no" ;;
+        *)
+            log_error "$(tf hl_err_toggle "--sni" "$sni_raw")"
+            return 2
+            ;;
+    esac
+
+    case "$warp_raw" in
+        on|ON|yes|YES|true|TRUE|1)   warp_en="yes" ;;
+        off|OFF|no|NO|false|FALSE|0) warp_en="no" ;;
+        *)
+            log_error "$(tf hl_err_toggle "--warp" "$warp_raw")"
+            return 2
+            ;;
+    esac
+
+    if [ "$sni_en" = "yes" ] && [ "$doh_port" != "443" ]; then
+        log_error "$(t hl_err_sni_port)"
+        return 2
+    fi
+
+    if [ "${GODNS_SKIP_ROOT_CHECK:-0}" != "1" ]; then
+        require_root || return 1
+    fi
+
+    rc=0
+    os_gate || rc=$?
+    case "$rc" in
+        0|2) ;;
+        *)
+            log_error "$(t startup_os_refused)"
+            return 1
+            ;;
+    esac
+
+    engine_select "$(config_get engine dnsdist)" || return 1
+
+    # Persist network, port, policy & upstream choices.
+    config_set bind_ip "$save_bip" || return 1
+    config_set bind_ip6 "$save_bip6" || return 1
+    config_set doh_port "$doh_port" || return 1
+    config_set dot_enabled "$dot_en" || return 1
+    config_set dot_port "$dot_port" || return 1
+    config_set policy "$policy" || return 1
+
+    cur_path=$(config_get doh_path "") || cur_path=""
+    if [ -z "$cur_path" ]; then
+        new_path=$(random_path 12) || new_path=""
+        [ -n "$new_path" ] || { log_error "$(t ports_path_gen_failed)"; return 1; }
+        config_set doh_path "${new_path#/}" || return 1
+    fi
+
+    if [ -z "$upstreams" ]; then
+        region=$(prov_geo_hint 2>/dev/null) || region="eu"
+        upstreams=$(prov_default_set "$region" 2>/dev/null | tr ' ' ',') || upstreams="cloudflare,quad9,google"
+    fi
+    upstreams=$(printf '%s' "$upstreams" | tr ' ' ',' | sed -E 's/,+/,/g; s/^,//; s/,$//')
+    skipped=$(engine_upstreams_store "$upstreams") || {
+        log_error "$(t prov_none_usable)"
+        return 1
+    }
+    [ -n "$skipped" ] && log_warning "$(tf prov_skipped "$skipped")"
+
+    # Configure TLS certificate non-interactively.
+    case "$cert_mode" in
+        existing)
+            certs_discover >/dev/null 2>&1 || true
+            picked="no"
+            for rec in "${CERT_CANDIDATES[@]:-}"; do
+                [ -n "$rec" ] || continue
+                c_dom=$(printf '%s' "$rec" | cut -f1)
+                c_cert=$(printf '%s' "$rec" | cut -f2)
+                c_key=$(printf '%s' "$rec" | cut -f3)
+                c_src=$(printf '%s' "$rec" | cut -f4)
+                c_use=$(printf '%s' "$rec" | cut -f7)
+                [ "$c_use" = "yes" ] || continue
+                if [ -n "$domain" ] && [ "$(printf '%s' "$c_dom" | tr 'A-Z' 'a-z')" != "$domain" ]; then
+                    continue
+                fi
+                c_src_txt=$(_certs_render_label "$c_src" 2>/dev/null) || c_src_txt="$c_src"
+                config_set domain "$c_dom" || return 1
+                config_set cert_mode "domain" || return 1
+                config_set cert_host "" || return 1
+                config_set cert_path "$c_cert" || return 1
+                config_set key_path "$c_key" || return 1
+                config_set cert_source "$c_src_txt" || return 1
+                config_set cert_owned_by_godns "no" || return 1
+                picked="yes"
+                break
+            done
+            if [ "$picked" != "yes" ]; then
+                log_error "$(t hl_err_no_cert)"
+                return 1
+            fi
+            ;;
+        ip)
+            if valid_ip4 "$save_bip"; then
+                target_ip="$save_bip"
+            elif valid_ip6 "$save_bip6"; then
+                target_ip="$save_bip6"
+            elif declare -F godns_public_ip >/dev/null 2>&1; then
+                target_ip=$(godns_public_ip 2>/dev/null) || target_ip=""
+            else
+                target_ip=$(get_server_ip 2>/dev/null) || target_ip=""
+            fi
+            if [ -z "$target_ip" ] || ! valid_ip "$target_ip"; then
+                log_error "$(t hl_err_ipcert_ip)"
+                return 1
+            fi
+            if ! declare -F ipcert_issue >/dev/null 2>&1; then
+                log_error "$(t ipcert_unavailable)"
+                return 1
+            fi
+            ip_json=$(ipcert_issue --ip "$target_ip" --json 2>/dev/null) || {
+                log_error "$(tf hl_err_ipcert_fail "$target_ip")"
+                return 1
+            }
+            ip_parsed=$(python3 - "$ip_json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+if not isinstance(d, dict) or not d.get("ok"):
+    sys.exit(1)
+print("\t".join([
+    str(d.get("cert") or d.get("cert_path") or ""),
+    str(d.get("key") or d.get("key_path") or ""),
+    str(d.get("ip") or ""),
+]))
+PY
+            ) || {
+                log_error "$(tf hl_err_ipcert_fail "$target_ip")"
+                return 1
+            }
+            ip_cert="${ip_parsed%%$'\t'*}"; rest="${ip_parsed#*$'\t'}"
+            ip_key="${rest%%$'\t'*}"; ip_host="${rest#*$'\t'}"
+            [ -n "$ip_cert" ] && [ -n "$ip_key" ] || {
+                log_error "$(tf hl_err_ipcert_fail "$target_ip")"
+                return 1
+            }
+            config_set domain "" || return 1
+            config_set cert_mode "ip" || return 1
+            config_set cert_host "${ip_host:-$target_ip}" || return 1
+            config_set cert_path "$ip_cert" || return 1
+            config_set key_path "$ip_key" || return 1
+            config_set cert_source "goDNS Pro (Let's Encrypt IP)" || return 1
+            config_set cert_owned_by_godns "yes" || return 1
+            ;;
+        domain)
+            certs_issue_noninteractive "$domain" "$email" || return 1
+            ;;
+    esac
+
+    # Optional SNI Proxy eligibility & staging.
+    if [ "$sni_en" = "yes" ]; then
+        if ! declare -F sni_check_eligible >/dev/null 2>&1; then
+            log_error "$(tf hl_err_sni_inelig "sni-lib-missing")"
+            return 1
+        fi
+        sni_reason=$(sni_check_eligible 2>/dev/null) || {
+            log_error "$(tf hl_err_sni_inelig "${sni_reason:-ineligible}")"
+            return 1
+        }
+        config_set sni_proxy_enabled "yes" || return 1
+        if [ ! -f "${GODNS_SNI_CONF:-${GODNS_ETC:-/etc/godns}/sni-config.json}" ] \
+           && declare -F sni_presets_set >/dev/null 2>&1; then
+            sni_presets_set "gemini,openai,claude,dev_ai" || return 1
+        fi
+    else
+        config_set sni_proxy_enabled "no" || return 1
+    fi
+    config_set sni_warp_wizard_want "no" 2>/dev/null || true
+
+    # Deploy dnsdist (+ SNI Proxy when enabled).
+    GODNS_NONINTERACTIVE=1 wizard_deploy || return 1
+
+    # Optional 1-click Cloudflare WARP egress setup.
+    if [ "$warp_en" = "yes" ] && declare -F warp_oneclick_setup >/dev/null 2>&1; then
+        warp_oneclick_setup "" "$sni_en" >/dev/null 2>&1 \
+            || log_warning "$(t warp_deploy_warn)"
+    fi
+
+    if declare -F selftest_quick >/dev/null 2>&1; then
+        selftest_quick || true
+    fi
+    log_success "$(t hl_done)"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════════════
 main() {
     # Таблицу строк поднимаем ПЕРВОЙ: её просит и справка ниже, и
     # startup_checks. Только загрузка, без записи на диск — до os_gate мы
@@ -5336,6 +5931,11 @@ main() {
             cli_setup_link "$@"
             exit $?
             ;;
+        --install-headless)
+            shift
+            cli_install_headless "$@"
+            exit $?
+            ;;
         --ipcert-tick)
             shift
             require_root || exit 1
@@ -5351,6 +5951,7 @@ main() {
             printf 'goDNS Pro %s\n\n' "$GODNS_VERSION"
             printf '  godns                 %s\n' "$(t cli_help_menu)"
             printf '  godns --setup-link    %s\n' "$(t cli_help_setup_link)"
+            printf '  godns --install-headless %s\n' "$(t cli_help_headless)"
             printf '  godns --update-check  %s\n' "$(t cli_help_update_check)"
             printf '  godns --self-update   %s\n' "$(t cli_help_self_update)"
             printf '  godns --ipcert-tick   %s\n' "$(t cli_help_ipcert_tick)"

@@ -67,6 +67,9 @@ fi
 if [ -r "${LIB}/sni.sh" ]; then
     . "${LIB}/sni.sh"
 fi
+if [ -r "${LIB}/warp.sh" ]; then
+    . "${LIB}/warp.sh"
+fi
 . "${LIB}/providers.sh"
 . "${LIB}/bench.sh"
 . "${LIB}/engine.sh"
@@ -226,6 +229,21 @@ case "$ACTION" in
             python3 -c 'import json,sys; print(json.dumps({"ok":True,"status":sys.argv[1],"eligible":sys.argv[2]=="true","ineligible_reason":sys.argv[3]},ensure_ascii=False))' "$_sni_st" "$_sni_el" "$_sni_er"
         else
             printf '{"ok":false,"status":"disabled","error":"sni_module_missing"}\n'
+            rc=1
+        fi
+        ;;
+    # ── Cloudflare WARP egress lifecycle (secrets strictly via GODNS_WARP_KEY_FILE) ──
+    warp-status|warp_status)         webui_warp_status "${1:-}" || rc=$? ;;
+    warp-setup|warp_setup)           webui_warp_setup "${1:-no}" || rc=$? ;;
+    warp-apply-key|warp_apply_key)   webui_warp_apply_key || rc=$? ;;
+    warp-connect|warp_connect)       webui_warp_connect || rc=$? ;;
+    warp-disconnect|warp_disconnect) webui_warp_disconnect || rc=$? ;;
+    gh_token_save)
+        if [ -n "${GODNS_GH_TOKEN_FILE:-}" ] && [ -f "${GODNS_GH_TOKEN_FILE}" ] && [ ! -L "${GODNS_GH_TOKEN_FILE}" ]; then
+            _gh_tok=$(head -n1 "${GODNS_GH_TOKEN_FILE}" 2>/dev/null | tr -d '\r\n') || _gh_tok=""
+            godns_gh_token_save "$_gh_tok" || rc=$?
+            _gh_tok=""
+        else
             rc=1
         fi
         ;;

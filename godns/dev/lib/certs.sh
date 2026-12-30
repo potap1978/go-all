@@ -38,6 +38,8 @@ fi
 : "${GOAMNEZIA_CONFIG_PATH:=/opt/goamnezia/config.json}"
 : "${GOKASKAD_STATE_PATH:=/etc/kaskad/state.json}"
 : "${GOKASKAD_CONFIG_PATH:=/opt/kaskad/config.env}"
+: "${GOCDN_CONFIG_PATH:=/opt/gocdn/config.json}"
+: "${GOCDN_HOME_CONFIG_PATH:=/root/goCDN/config.json}"
 : "${GODNS_KASKAD_TLS_DIR:=/etc/kaskad/site/tls/current}"
 : "${GODNS_GOAMNEZIA_TLS_DIR:=/opt/goamnezia/tls}"
 : "${TELEMT_CONFIG_PATH:=/etc/telemt/config.toml}"
@@ -626,7 +628,7 @@ _certs_try_add_fallback() {
 # ── Главный сканер ──────────────────────────────────────────────────────
 certs_discover() {
     local domain="" sec_domain="" mode="" dir="" name="" cert="" key="" ip=""
-    local k3_tls_dir="" ga_tls_dir="" ga_dom="" gk_dom=""
+    local k3_tls_dir="" ga_tls_dir="" ga_dom="" gk_dom="" gc_dom=""
 
     CERT_CANDIDATES=()
     CERT_SEEN_PATHS=""
@@ -693,6 +695,16 @@ certs_discover() {
         key="${LE_ROOT}/live/${sec_domain}/privkey.pem"
         if [ -f "$cert" ] && ! _certs_seen "$cert"; then
             _certs_add "$sec_domain" "$cert" "$key" "certs_src_gokaskad|${sec_domain}"
+        fi
+    fi
+
+    # 2d. goCDN (/opt/gocdn/config.json or /root/goCDN/config.json).
+    gc_dom=$(certs_gocdn_domain) || gc_dom=""
+    if [ -n "$gc_dom" ]; then
+        cert="${LE_ROOT}/live/${gc_dom}/fullchain.pem"
+        key="${LE_ROOT}/live/${gc_dom}/privkey.pem"
+        if [ -f "$cert" ] && ! _certs_seen "$cert"; then
+            _certs_add "$gc_dom" "$cert" "$key" "certs_src_gocdn|${gc_dom}"
         fi
     fi
 
@@ -817,6 +829,18 @@ certs_gokaskad_secondary_domain() {
     return 0
 }
 
+certs_gocdn_domain() {
+    local d="" f=""
+    for f in "${GOCDN_CONFIG_PATH:-/opt/gocdn/config.json}" "${GOCDN_HOME_CONFIG_PATH:-/root/goCDN/config.json}"; do
+        [ -n "$f" ] && [ -f "$f" ] || continue
+        d=$(json_get "$f" domain "") || d=""
+        [ "$d" = "null" ] && d=""
+        [ -n "$d" ] && break
+    done
+    printf '%s' "$d"
+    return 0
+}
+
 # ── Отрисовка метки источника ───────────────────────────────────────────
 _certs_render_label() {
     local raw="${1:-}" key="" arg="" probe=""
@@ -829,6 +853,7 @@ _certs_render_label() {
                 case "$key" in
                     certs_src_goamnezia) printf 'goAmnezia Pro (%s)' "$arg"; return 0 ;;
                     certs_src_gokaskad)  printf 'goKaskad Pro (%s)' "$arg"; return 0 ;;
+                    certs_src_gocdn)     printf 'goCDN (%s)' "$arg"; return 0 ;;
                 esac
             fi
             printf '%s' "$(tf "$key" "$arg")"
