@@ -712,6 +712,8 @@ _warp_remove_units() {
     systemctl disable --now "wg-quick@${WARP_IFACE}" >/dev/null 2>&1 || true
     rm -f "${sdir}/${WARP_WATCH_SVC}.timer" "${sdir}/${WARP_WATCH_SVC}.service" "${sdir}/${WARP_BOOT_SVC}.service" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "${WARP_WATCH_SVC}.timer" "${WARP_WATCH_SVC}.service" \
+        "${WARP_BOOT_SVC}.service" "wg-quick@${WARP_IFACE}.service" >/dev/null 2>&1 || true
 }
 
 # ── ВКЛ (под локом, с pre-flight и fail-open) ────────────────────────────────

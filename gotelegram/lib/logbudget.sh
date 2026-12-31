@@ -139,8 +139,92 @@ logb_measure_rate() {
 }
 
 # ── Слой 2: объявленные потолки ──────────────────────────────────────────────
+LOGB_JOURNALD_CONF="${LOGB_JOURNALD_CONF:-/etc/systemd/journald.conf.d/99-gotelegram.conf}"
+LOGB_JOURNAL_DIR="${LOGB_JOURNAL_DIR:-/var/log/journal}"
+LOGB_GLOBAL_JOURNAL_MARKER="${LOGB_GLOBAL_JOURNAL_MARKER:-${GOTELEGRAM_DIR:-/opt/gotelegram}/.global-journal-allowed}"
+
+# Определить установленных соседей серии go* (по реальным признакам установки,
+# а не по голым каталогам). Печатает список через «, » и возвращает 0, если есть.
+_logb_detect_go_neighbors() {
+    local r="${LOGB_FS_ROOT:-}" found=()
+    if [ -f "${r}/usr/local/x-ui/x-ui" ] && [ -f "${r}/opt/govless/config.json" ]; then
+        found+=("goVLESS pro")
+    fi
+    if [ -f "${r}/opt/godns/config.json" ] \
+       && grep -qE '"(domain|applied_fingerprint|godns_version)"[[:space:]]*:[[:space:]]*"[^"]+"' "${r}/opt/godns/config.json" 2>/dev/null; then
+        found+=("goDNS pro")
+    fi
+    if [ -x "${r}/usr/local/bin/gokaskad" ] || [ -f "${r}/etc/kaskad/config" ]; then
+        found+=("goKaskad pro")
+    fi
+    if [ -f "${r}/etc/warp-manager/config" ] \
+       || { [ -x "${r}/usr/local/bin/gowarp" ] && { [ -d "${r}/etc/warp-manager" ] || [ -f "${r}/etc/systemd/system/warp-bot.service" ]; }; }; then
+        found+=("goWARP pro")
+    fi
+    if [ -f "${r}/opt/goamnezia/config.json" ] \
+       && grep -qE '"installed"[[:space:]]*:[[:space:]]*true' "${r}/opt/goamnezia/config.json" 2>/dev/null; then
+        found+=("goAmnezia pro")
+    fi
+    if [ ${#found[@]} -gt 0 ]; then
+        local out="" item
+        for item in "${found[@]}"; do
+            out="${out:+${out}, }${item}"
+        done
+        printf '%s\n' "$out"
+        return 0
+    fi
+    return 1
+}
+
+# Разрешено ли менять глобальный journald и вызывать journalctl --vacuum-*?
+# $1: 1 = интерактивный вызов (можно спросить), 0 = фоновый таймер (без вопросов).
+_logb_global_journal_allowed() {
+    local interactive="${1:-0}"
+    if [ "${GOTELEGRAM_GLOBAL_JOURNAL:-}" = "1" ]; then
+        return 0
+    fi
+    if [ "${GOTELEGRAM_GLOBAL_JOURNAL:-}" = "0" ]; then
+        return 1
+    fi
+    local neighbors=""
+    neighbors=$(_logb_detect_go_neighbors 2>/dev/null || true)
+    [ -z "$neighbors" ] && return 0
+    [ -f "$LOGB_GLOBAL_JOURNAL_MARKER" ] && return 0
+    if [ "$interactive" = "1" ] \
+       && [ "${GT_NONINTERACTIVE:-0}" != "1" ] \
+       && [ "${GOTELEGRAM_NONINTERACTIVE:-0}" != "1" ] \
+       && { [ -t 0 ] || { : < /dev/tty; } 2>/dev/null || [ "${LOGB_ALLOW_STDIN_PROMPT:-0}" = "1" ]; }; then
+        local msg="Применить глобальный бюджет systemd-journald (${LOGB_JOURNALD_CONF}) и journalctl --vacuum-* при наличии соседей (${neighbors})?"
+        local confirmed=0
+        if type log_warning >/dev/null 2>&1; then
+            log_warning "Обнаружены соседние продукты (${neighbors}): глобальные лимиты journald и journalctl --vacuum-* затрагивают журналы всех служб."
+        fi
+        if type confirm >/dev/null 2>&1; then
+            confirm "$msg" && confirmed=1
+        else
+            local _ans="" _src="/dev/stdin"
+            if [ "${LOGB_ALLOW_STDIN_PROMPT:-0}" != "1" ] && { : < /dev/tty; } 2>/dev/null; then _src="/dev/tty"; fi
+            printf '  %s [y/N]: ' "$msg" >&2
+            if IFS= read -r _ans < "$_src"; then
+                _ans="$(printf '%s' "$_ans" | tr -d '[:space:]' | tr 'A-Z' 'a-z')"
+                case "$_ans" in y|yes|д|Д|да|Да|ДА|дА) confirmed=1 ;; esac
+            fi
+        fi
+        if [ "$confirmed" = "1" ]; then
+            mkdir -p "$(dirname "$LOGB_GLOBAL_JOURNAL_MARKER")" 2>/dev/null || true
+            date -u +%Y-%m-%dT%H:%M:%SZ > "$LOGB_GLOBAL_JOURNAL_MARKER" 2>/dev/null || true
+            return 0
+        fi
+    fi
+    if [ "$interactive" = "1" ] && type log_info >/dev/null 2>&1; then
+        log_info "Глобальный бюджет journald пропущен из-за соседних продуктов (${neighbors}); собственный logrotate goTelegram pro сохраняется (разрешить: GOTELEGRAM_GLOBAL_JOURNAL=1)."
+    fi
+    return 1
+}
+
 logb_apply_journald() {
-    local jd="/etc/systemd/journald.conf.d/99-gotelegram.conf"
+    _logb_global_journal_allowed 1 || return 0
+    local jd="$LOGB_JOURNALD_CONF"
     # SystemMaxUse — жёсткий потолок на активные+архивные вместе.
     # SystemMaxFileSize — ротация по размеру, не по дате: всплеск режется сразу.
     # SystemKeepFree — главная защита: journald отступает, не добивая раздел.
@@ -155,7 +239,7 @@ MaxFileSec=1day
 RateLimitIntervalSec=30s
 RateLimitBurst=5000"
     if [ ! -f "$jd" ] || [ "$(cat "$jd" 2>/dev/null)" != "$want" ]; then
-        mkdir -p /etc/systemd/journald.conf.d 2>/dev/null
+        mkdir -p "$(dirname "$jd")" 2>/dev/null
         printf '%s\n' "$want" > "$jd" 2>/dev/null || return 1
         systemctl restart systemd-journald 2>/dev/null || true
         journalctl --vacuum-size="${LOGB_COMPONENT_MB}M" >/dev/null 2>&1 || true
@@ -380,10 +464,13 @@ logb_enforce() {
     budget_b=$(( LOGB_COMPONENT_MB * 1024 * 1024 ))
 
     # journald подрезаем его же средствами — руками в /var/log/journal лезть нельзя.
-    used=$(_logb_bytes /var/log/journal)
-    if [ "$used" -gt "$budget_b" ]; then
-        journalctl --vacuum-size="${LOGB_COMPONENT_MB}M" >/dev/null 2>&1 || true
-        trimmed="${trimmed}journal "
+    # При наличии соседей go* глобальный vacuum пропускаем без явного разрешения.
+    if _logb_global_journal_allowed 0; then
+        used=$(_logb_bytes "$LOGB_JOURNAL_DIR")
+        if [ "$used" -gt "$budget_b" ]; then
+            journalctl --vacuum-size="${LOGB_COMPONENT_MB}M" >/dev/null 2>&1 || true
+            trimmed="${trimmed}journal "
+        fi
     fi
 
     while IFS='|' read -r name path mask; do
@@ -400,7 +487,9 @@ logb_enforce() {
     # Именно этот сценарий кладёт nginx и sshd, поэтому он важнее любых потолков.
     free=$(_logb_free_mb)
     if [ -n "$free" ] && [ "$free" -lt "$LOGB_KEEP_FREE_MB" ]; then
-        journalctl --vacuum-size="$(( LOGB_COMPONENT_MB / 2 ))M" >/dev/null 2>&1 || true
+        if _logb_global_journal_allowed 0; then
+            journalctl --vacuum-size="$(( LOGB_COMPONENT_MB / 2 ))M" >/dev/null 2>&1 || true
+        fi
         while IFS='|' read -r name path mask; do
             [ -n "$name" ] || continue
             [ "$name" = "journal" ] && continue
@@ -416,13 +505,13 @@ logb_enforce() {
 }
 
 logb_install_timer() {
-    local changed=0 want
+    local changed=0 want sdir="${LOGB_SYSTEMD_DIR:-/etc/systemd/system}"
     want="[Unit]
 Description=goTelegram: сторож бюджета логов
 [Service]
 Type=oneshot
 ExecStart=/bin/bash -c 'source ${GOTELEGRAM_DIR:-/opt/gotelegram}/lib/logbudget.sh && logb_enforce'"
-    local f="/etc/systemd/system/${LOGB_SWEEP_SVC}.service"
+    local f="${sdir}/${LOGB_SWEEP_SVC}.service"
     if [ ! -f "$f" ] || [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
         printf '%s\n' "$want" > "$f" 2>/dev/null && changed=1
     fi
@@ -434,12 +523,16 @@ OnUnitActiveSec=15min
 AccuracySec=1min
 [Install]
 WantedBy=timers.target"
-    f="/etc/systemd/system/${LOGB_SWEEP_SVC}.timer"
+    f="${sdir}/${LOGB_SWEEP_SVC}.timer"
     if [ ! -f "$f" ] || [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
         printf '%s\n' "$want" > "$f" 2>/dev/null && changed=1
     fi
-    if [ "$changed" = "1" ]; then
-        systemctl daemon-reload 2>/dev/null || true
+    [ "$changed" = "1" ] && { systemctl daemon-reload 2>/dev/null || true; }
+    # Таймер с прежним содержимым мог быть остановлен или выключен: взводим и его,
+    # а не только при смене файлов (как gotelegram-logrotate.timer выше).
+    if [ "$changed" = "1" ] \
+       || ! systemctl is-enabled --quiet "${LOGB_SWEEP_SVC}.timer" >/dev/null 2>&1 \
+       || ! systemctl is-active --quiet "${LOGB_SWEEP_SVC}.timer" >/dev/null 2>&1; then
         systemctl enable --now "${LOGB_SWEEP_SVC}.timer" >/dev/null 2>&1 || true
     fi
     return 0

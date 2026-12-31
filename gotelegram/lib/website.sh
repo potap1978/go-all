@@ -730,6 +730,102 @@ _nginx_tls_force12_locked() {
     return 0
 }
 
+# ── Бэкап и восстановление /etc/nginx/sites-enabled/default ──────────────────
+NGINX_DEFAULT_SITE="${NGINX_DEFAULT_SITE:-/etc/nginx/sites-enabled/default}"
+NGINX_DEFAULT_BACKUP_DIR="${NGINX_DEFAULT_BACKUP_DIR:-${GOTELEGRAM_DIR:-/opt/gotelegram}/backup}"
+
+_nginx_backup_and_disable_default() {
+    local def="${NGINX_DEFAULT_SITE:-/etc/nginx/sites-enabled/default}"
+    local bk_dir="${NGINX_DEFAULT_BACKUP_DIR:-${GOTELEGRAM_DIR:-/opt/gotelegram}/backup}"
+    [ -L "$def" ] || [ -e "$def" ] || return 0
+    mkdir -p "$bk_dir" 2>/dev/null || true
+    if [ ! -f "$bk_dir/nginx-default.symlink" ] && [ ! -f "$bk_dir/nginx-default.file" ]; then
+        if [ -L "$def" ]; then
+            local target
+            target=$(readlink "$def" 2>/dev/null || true)
+            if [ -n "$target" ]; then
+                printf '%s\n' "$target" > "$bk_dir/nginx-default.symlink" 2>/dev/null || true
+            fi
+        elif [ -f "$def" ]; then
+            cp -p "$def" "$bk_dir/nginx-default.file" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$def" 2>/dev/null || true
+}
+
+_nginx_port80_free() {
+    local raw="" busy=""
+    raw=$(ss -H -tlnp 2>/dev/null || true)
+    if [ -n "$raw" ]; then
+        busy=$(printf '%s\n' "$raw" | awk '!found && length($4)>=3 && substr($4, length($4)-2) == ":80" {print; found=1}')
+        [ -n "$busy" ] && return 1
+    else
+        raw=$(netstat -tlnp 2>/dev/null || true)
+        if [ -n "$raw" ]; then
+            busy=$(printf '%s\n' "$raw" | awk 'NR>2 && !found && length($4)>=3 && substr($4, length($4)-2) == ":80" {print; found=1}')
+            [ -n "$busy" ] && return 1
+        fi
+    fi
+    # Также проверяем остальные активные сайты nginx (если nginx остановлен,
+    # но соседний vhost в sites-enabled/ занимает :80).
+    local sites_dir f base
+    sites_dir=$(dirname "${NGINX_DEFAULT_SITE:-/etc/nginx/sites-enabled/default}")
+    if [ -d "$sites_dir" ]; then
+        for f in "$sites_dir"/*; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            case "$base" in default|gotelegram) continue ;; esac
+            if awk '{ sub(/#.*/, ""); if ($0 ~ /(^|[[:space:];{])listen[[:space:]]+([^;]*:)?80([[:space:];]|$)/) { found=1; exit } } END { exit !found }' "$f" 2>/dev/null; then
+                return 1
+            fi
+        done
+    fi
+    return 0
+}
+
+_nginx_restore_default_if_port80_free() {
+    local def="${NGINX_DEFAULT_SITE:-/etc/nginx/sites-enabled/default}"
+    local bk_dir="${NGINX_DEFAULT_BACKUP_DIR:-${GOTELEGRAM_DIR:-/opt/gotelegram}/backup}"
+    local bk_sym="$bk_dir/nginx-default.symlink"
+    local bk_file="$bk_dir/nginx-default.file"
+    [ -f "$bk_sym" ] || [ -f "$bk_file" ] || return 0
+    # Не затираем default, если оператор уже восстановил или создал его сам.
+    if [ -L "$def" ] || [ -e "$def" ]; then
+        return 0
+    fi
+    if ! _nginx_port80_free; then
+        type log_dim >/dev/null 2>&1 && log_dim "Порт 80 занят — восстановление ${def} пропущено (бэкап сохранён в ${bk_dir})"
+        return 0
+    fi
+    mkdir -p "$(dirname "$def")" 2>/dev/null || return 0
+    local restored=0
+    if [ -f "$bk_sym" ]; then
+        local target="" check_target=""
+        IFS= read -r target < "$bk_sym" || target=""
+        if [ -n "$target" ]; then
+            case "$target" in
+                /*) check_target="$target" ;;
+                *)  check_target="$(dirname "$def")/$target" ;;
+            esac
+            if [ -e "$check_target" ]; then
+                ln -s "$target" "$def" 2>/dev/null && restored=1
+            fi
+        fi
+    elif [ -f "$bk_file" ]; then
+        cp -p "$bk_file" "$def" 2>/dev/null && restored=1
+    fi
+    if [ "$restored" = "1" ]; then
+        if command -v nginx >/dev/null 2>&1 && ! nginx -t >/dev/null 2>&1; then
+            rm -f "$def" 2>/dev/null || true
+            type log_warning >/dev/null 2>&1 && log_warning "Восстановленный ${def} не прошёл nginx -t — откачено"
+            return 1
+        fi
+        rm -f "$bk_sym" "$bk_file" 2>/dev/null || true
+        type log_info >/dev/null 2>&1 && log_info "Восстановлен исходный сайт nginx: ${def}"
+    fi
+    return 0
+}
+
 generate_nginx_config() {
     local domain="$1"
     local proxy_port="${2:-443}"
@@ -1103,7 +1199,7 @@ open(p, 'w', encoding='utf-8').write(c)
 EOPY
 
     # Активируем сайт
-    rm -f /etc/nginx/sites-enabled/default 2>/dev/null
+    _nginx_backup_and_disable_default
     ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
 
     # Разводка 443 по имени живёт в stream-конфиге и следует за тем же фактом
@@ -1349,7 +1445,7 @@ server {
 }
 EONGINX_TEMP
 
-    rm -f /etc/nginx/sites-enabled/default 2>/dev/null
+    _nginx_backup_and_disable_default
     ln -sf "$NGINX_SITE_CONF" "$NGINX_SITE_LINK"
     acme_webroot_prepare || true
 }
@@ -1664,8 +1760,17 @@ remove_pro_mode() {
     rm -rf "$WEBSITE_ROOT"
     # Разводка 443 без ядра за ней держала бы порт и слала всё в пустоту
     web_front_remove_stream_config
-    systemctl restart nginx 2>/dev/null
-    log_success "Pro-режим удалён (nginx оставлен)"
+    # Перезагружаем nginx ДО проверки :80, чтобы он отпустил удалённый конфиг goTelegram pro.
+    if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+    fi
+    _nginx_restore_default_if_port80_free || true
+    if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+    else
+        systemctl restart nginx 2>/dev/null || true
+    fi
+    log_success "pro-режим удалён (nginx оставлен)"
 }
 
 # ── Смена шаблона ────────────────────────────────────────────────────────────

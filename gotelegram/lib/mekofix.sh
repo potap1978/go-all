@@ -512,6 +512,7 @@ mekofix_apply() {
 mekofix_remove() {
     systemctl disable --now "${MEKOFIX_SVC}.service" >/dev/null 2>&1 || true
     systemctl disable --now "${MEKOFIX_TUNE_SVC}.timer" >/dev/null 2>&1 || true
+    systemctl stop "${MEKOFIX_TUNE_SVC}.service" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/${MEKOFIX_TUNE_SVC}.timer" "/etc/systemd/system/${MEKOFIX_TUNE_SVC}.service" 2>/dev/null
     [ -x "$MEKOFIX_RULES" ] && "$MEKOFIX_RULES" down >/dev/null 2>&1 || true
     # подстраховка, если скрипт правил утерян
@@ -537,6 +538,8 @@ mekofix_remove() {
     fi
     rm -f "/etc/systemd/system/${MEKOFIX_SVC}.service" "$MEKOFIX_STATE" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "${MEKOFIX_SVC}.service" \
+        "${MEKOFIX_TUNE_SVC}.timer" "${MEKOFIX_TUNE_SVC}.service" >/dev/null 2>&1 || true
     _mf_cfg_set mekofix "" >/dev/null 2>&1 || true
     _mf_log "REMOVE ok"
     type log_success >/dev/null 2>&1 && log_success "SYN-фикс выключен, правила сняты" >&2

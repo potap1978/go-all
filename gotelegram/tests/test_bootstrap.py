@@ -76,6 +76,11 @@ class Stand:
                                           auth=self.headers.get("Authorization", ""),
                                           gzip="gzip" in self.headers.get("Accept-Encoding", "")))
                 if self.path.startswith("/api/"):
+                    api_mode = stand.modes.get("__api__", "ok")
+                    if api_mode == "e500":
+                        return self._send(500, b"api err")
+                    if api_mode == "bad_sha":
+                        return self._send(200, json.dumps({"sha": "not-a-valid-sha"}).encode())
                     return self._send(200, json.dumps({"sha": SHA}).encode())
                 mode = stand.modes.get(rel, "ok")
                 if mode.startswith("flaky:"):
@@ -234,7 +239,50 @@ class BootstrapDownloadTests(unittest.TestCase):
             self.assertNotIn("\r", p.stdout)
             self.assertNotIn("%", p.stdout)
             self.assertEqual(self._parts(), [])
+            # B2-01: /usr/local/bin/gotelegram must be an executable 0755 wrapper (not a symlink)
+            gt_bin = self.tmp / "bin" / "gotelegram"
+            self.assertTrue(gt_bin.exists())
+            self.assertFalse(gt_bin.is_symlink(), "/usr/local/bin/gotelegram must not be a symlink")
+            self.assertEqual(gt_bin.stat().st_mode & 0o777, 0o755)
+            wrapper_txt = gt_bin.read_text(encoding="utf-8")
+            self.assertTrue(wrapper_txt.startswith("#!/bin/bash\nexec bash "))
+            self.assertIn('"$@"', wrapper_txt)
+            # B2-03: .install-source must persist branch, 40-hex sha, and repo atomically
+            inst_src = (self.inst / ".install-source").read_text(encoding="utf-8")
+            self.assertIn("branch=dev\n", inst_src)
+            self.assertIn(f"sha={SHA}\n", inst_src)
+            self.assertIn("repo=potap1978/go-all\n", inst_src)
+            self.assertEqual(list(self.inst.glob(".install-source.tmp.*")), [])
         v1 = self._snapshot()
+
+        with self.subTest("B2-01: pre-existing symlink is replaced by wrapper; free MTProxy cp cannot clobber install.sh"):
+            gt_bin = self.tmp / "bin" / "gotelegram"
+            gt_bin.unlink(missing_ok=True)
+            gt_bin.symlink_to(self.inst / "install.sh")
+            self.assertTrue(gt_bin.is_symlink())
+            p = self._run(self.repos["v1"])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertFalse(gt_bin.is_symlink(), "bootstrap must remove old symlink before installing wrapper")
+            self.assertEqual(gt_bin.stat().st_mode & 0o777, 0o755)
+            # Running the wrapper must launch install.sh
+            wrun = subprocess.run([str(gt_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(wrun.returncode, 0, wrun.stderr)
+            self.assertIn("INSTALL_SH_STARTED v1", wrun.stdout)
+            # Free MTProxy `cp "$0" /usr/local/bin/gotelegram` must NOT overwrite /opt/gotelegram/install.sh
+            orig_install = (self.inst / "install.sh").read_bytes()
+            free_mtproxy = self.tmp / "free_mtproxy.sh"
+            free_mtproxy.write_text("#!/bin/bash\necho FREE_MTPROXY\n", encoding="utf-8")
+            shutil.copyfile(free_mtproxy, gt_bin)
+            self.assertEqual((self.inst / "install.sh").read_bytes(), orig_install,
+                             "cp to /usr/local/bin/gotelegram clobbered /opt/gotelegram/install.sh!")
+
+        with self.subTest("B2-03: .install-source omits sha when GitHub API returns invalid/unavailable SHA"):
+            p = self._run(self.repos["v1"], {"__api__": "bad_sha"})
+            self.assertEqual(p.returncode, 0, p.stderr)
+            inst_src = (self.inst / ".install-source").read_text(encoding="utf-8")
+            self.assertIn("branch=dev\n", inst_src)
+            self.assertIn("repo=potap1978/go-all\n", inst_src)
+            self.assertNotIn("sha=", inst_src)
 
         with self.subTest("застой каталога: три попытки, старые файлы целы"):
             t0 = time.time()
@@ -330,6 +378,21 @@ class BootstrapDownloadTests(unittest.TestCase):
             self.assertNotIn(TOKEN, out.decode() + err.decode())
             self.assertEqual(self._parts(), [])
             self.assertEqual(self._snapshot(), before)
+
+
+class BootstrapStaticGuardTests(unittest.TestCase):
+    def test_no_symlink_to_usr_local_bin_gotelegram(self):
+        """B2-01 guard: forbid `ln ... /usr/local/bin/gotelegram` in bootstrap and shell scripts."""
+        sh_files = [ROOT / "bootstrap.sh", ROOT / "install.sh", ROOT / "install_gotelegram_bot.sh"]
+        sh_files += sorted((ROOT / "lib").glob("*.sh"))
+        pat = re.compile(r"(?:^|[;&|\s])ln\s+[^\n]*/usr/local/bin/gotelegram")
+        for path in sh_files:
+            for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                code = raw.split("#", 1)[0]
+                self.assertIsNone(
+                    pat.search(code),
+                    f"Forbidden symlink to /usr/local/bin/gotelegram at {path.name}:{lineno}: {raw}",
+                )
 
 
 if __name__ == "__main__":

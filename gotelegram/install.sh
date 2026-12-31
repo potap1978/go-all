@@ -1,6 +1,6 @@
 #!/bin/bash
 # ══════════════════════════════════════════════════════════════════════════════
-# goTelegram Pro v2.10.66 — MTProxy powered by telemt (Rust + Tokio)
+# goTelegram pro v2.10.68 — MTProxy powered by telemt (Rust + Tokio)
 # Anti-DPI • Fake TLS • TCP Splice • JA3/JA4 Resistance • i18n (EN/RU)
 #
 # Install:
@@ -137,7 +137,7 @@ show_main_menu() {
     # ── Header (no right border — ANSI breaks alignment) ──
     echo ""
     echo -e "  ${BOLD}${CYAN}━${line}━${NC}"
-    echo -e "  ${BOLD}${WHITE} goTelegram Pro v${GOTELEGRAM_VERSION}${NC}  ${DIM}— $(t dashboard_title)${NC}"
+    echo -e "  ${BOLD}${WHITE} goTelegram pro v${GOTELEGRAM_VERSION}${NC}  ${DIM}— $(t dashboard_title)${NC}"
     echo -e "  ${BOLD}${CYAN}━${line}━${NC}"
 
     # ── Service health ──
@@ -705,7 +705,12 @@ offer_mekofix_setup() {
     echo -e "  ${DIM}$(t mf_offer_desc1)${NC}"
     echo -e "  ${DIM}$(t mf_offer_desc2)${NC}"
     mekofix_plan v3 "$p" || return 0
-    echo -ne "  ${WHITE}$(t mf_offer_ask) ${NC}"; read -r ch || ch=""
+    echo -ne "  ${WHITE}$(t mf_offer_ask) ${NC}"
+    if ! read -r ch; then
+        echo "" >&2
+        log_dim "$(t mf_offer_later)"
+        return 1
+    fi
     case "${ch:-n}" in
         y*|Y*|д*|Д*) mekofix_apply v3 "$p" || true ;;
         *) log_dim "$(t mf_offer_later)" ;;
@@ -1529,13 +1534,21 @@ choose_telemt_version() {
     echo -e "  ${GREEN}1)${NC} Рекомендованная (последняя) — ${latest}${lat_d:+ · $lat_d}${lat_f:+ · $lat_f}${m2}" >&2
     echo -e "  ${GREEN}2)${NC} Стабильная (протестированная) — ${TELEMT_PINNED_VERSION}${pin_d:+ · $pin_d}${pin_f:+ · $pin_f} ${DIM}(запасная)${NC}${m1}" >&2
     echo -e "  ${GREEN}3)${NC} Выбрать из списка / ввести тег" >&2
-    printf '  > ' >&2; read -r ans < "$src" || ans=1
+    printf '  > ' >&2
+    if ! read -r ans < "$src"; then
+        echo "" >&2
+        return 1
+    fi
     case "$ans" in
         2) TELEMT_VERSION_PREF="pinned"; bot_update_config_field telemt_version "pinned" >/dev/null 2>&1 || true
            log_info "Версия ядра: стабильная (${TELEMT_PINNED_VERSION})" >&2 ;;
         3) echo "  Доступные версии (новые сверху):" >&2
            printf '%s\n' "$meta" | head -12 | awk -F'|' '{printf "     %-9s · %s · %s\n",$1,$2,$3}' >&2
-           printf '  Введите тег (напр. %s): ' "$TELEMT_PINNED_VERSION" >&2; read -r v < "$src" || v=""
+           printf '  Введите тег (напр. %s): ' "$TELEMT_PINNED_VERSION" >&2
+           if ! read -r v < "$src"; then
+               echo "" >&2
+               return 1
+           fi
            v=$(echo "$v" | tr -d '[:space:]')
            # Тег уходит в URL GitHub API — "../" увёл бы на чужой репозиторий.
            if [ -n "$v" ] && ! [[ "$v" =~ ^v?[0-9]+(\.[0-9]+){1,3}$ ]]; then
@@ -1551,7 +1564,7 @@ choose_telemt_version() {
 
 # Сменить версию ядра из меню: выбрать + применить (скачать целевую + перезапустить).
 telemt_version_change() {
-    choose_telemt_version
+    choose_telemt_version || return 1
     log_step "Применяю выбранную версию ядра telemt..."
     auto_update_telemt_if_possible
     log_success "Версия ядра telemt: $(get_installed_telemt_version 2>/dev/null || echo '?')"
@@ -1832,7 +1845,7 @@ _auto_migrate_legacy_state_locked() {
     # 2.10.61: TLS сайта до любых правок миграции — для tls12_force_on_upgrade ниже
     type nginx_tls_force12_probe >/dev/null 2>&1 && nginx_tls_force12_probe
 
-    log_step "Миграция состояния goTelegram Pro"
+    log_step "Миграция состояния goTelegram pro"
     # Мягкая миграция: показываем пользователю, ЧТО будет сделано, и спрашиваем (только в интерактиве).
     if [ "${GT_NONINTERACTIVE:-0}" != "1" ] && { [ -t 0 ] || { : < /dev/tty; } 2>/dev/null; }; then
         echo "" >&2
@@ -1982,7 +1995,7 @@ _auto_migrate_legacy_state_locked() {
     if [ -f "$TELEMT_CONFIG" ]; then
         if ! grep -q '\[server.api\]' "$TELEMT_CONFIG" 2>/dev/null || \
            ! grep -q 'metrics_listen' "$TELEMT_CONFIG" 2>/dev/null || \
-           ! grep -q "goTelegram Pro v${GOTELEGRAM_VERSION}" "$TELEMT_CONFIG" 2>/dev/null || \
+           ! grep -qE "goTelegram [Pp]ro v${GOTELEGRAM_VERSION}" "$TELEMT_CONFIG" 2>/dev/null || \
            [ "${REANIM_PRESET_CHANGED:-0}" = "1" ]; then
             generate_telemt_toml "$secret" "$port" "$mode" "$mask_host" "$mask_port" "$TELEMT_CONFIG" >&2
             if [ "$_mig_shared443" = "1" ]; then
@@ -2129,12 +2142,21 @@ show_upgrade_changelog() {
 # ── Pre-flight проверки перед установкой ─────────────────────────────────────
 # Кто занял порт: "имя (pid N)" или пусто, если свободен.
 port_occupant() {
-    local port="$1" line name pid
-    line=$(ss -tlnp 2>/dev/null | grep -E ":${port}\b" | head -1)
-    [ -z "$line" ] && line=$(netstat -tlnp 2>/dev/null | grep -E ":${port}\b" | head -1)
+    local port="${1:-}" raw="" line="" name="" pid=""
+    [[ "$port" =~ ^[0-9]+$ ]] || return 1
+    raw=$(ss -H -tlnp 2>/dev/null || true)
+    if [ -n "$raw" ]; then
+        line=$(printf '%s\n' "$raw" | awk -v p=":${port}" '!found && length($4)>=length(p) && substr($4, length($4)-length(p)+1) == p {print; found=1}')
+    fi
+    if [ -z "$line" ]; then
+        raw=$(netstat -tlnp 2>/dev/null || true)
+        if [ -n "$raw" ]; then
+            line=$(printf '%s\n' "$raw" | awk -v p=":${port}" 'NR>2 && !found && length($4)>=length(p) && substr($4, length($4)-length(p)+1) == p {print; found=1}')
+        fi
+    fi
     [ -z "$line" ] && return 1
-    name=$(printf '%s' "$line" | grep -oE 'users:\(\("[^"]+"' | head -1 | sed 's/.*(("//; s/"$//')
-    pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)
+    name=$(printf '%s\n' "$line" | awk 'match($0, /users:\(\("[^"]+"/) { print substr($0, RSTART+9, RLENGTH-10); exit }')
+    pid=$(printf '%s\n' "$line" | awk 'match($0, /pid=[0-9]+/) { print substr($0, RSTART+4, RLENGTH-4); exit }')
     if [ -n "$name" ]; then echo "${name}${pid:+ (pid $pid)}"; else echo "$(t pf_unknown_proc)"; fi
     return 0
 }
@@ -2142,10 +2164,13 @@ port_occupant() {
 # Гейт ОС: нужна Ubuntu >= 24.04 (иначе отказ). Debian/прочее — предупреждение.
 preflight_os_gate() {
     [ "${GOTELEGRAM_SKIP_OS_CHECK:-0}" = "1" ] && { log_warning "$(t pf_os_skip)"; return 0; }
-    if [ ! -f /etc/os-release ]; then log_error "$(t pf_os_unknown)"; return 1; fi
-    grep -qE '(;|`|\$\(|\$\{)' /etc/os-release 2>/dev/null && return 0
-    . /etc/os-release
-    local id="${ID:-}" ver="${VERSION_ID:-}" pretty="${PRETTY_NAME:-$ID}"
+    local os_file="${GT_OS_RELEASE:-/etc/os-release}"
+    if [ ! -f "$os_file" ]; then log_error "$(t pf_os_unknown)"; return 1; fi
+    local id ver pretty
+    id=$(gt_os_release_field ID "$os_file" || true)
+    ver=$(gt_os_release_field VERSION_ID "$os_file" || true)
+    pretty=$(gt_os_release_field PRETTY_NAME "$os_file" || true)
+    pretty="${pretty:-${id:-unknown}}"
     case "$id" in
         ubuntu)
             if [ -z "$ver" ] || _ver_lt "$ver" "24.04"; then
@@ -2312,7 +2337,7 @@ _install_lite_apply_locked() {
     # Start
     start_telemt || return
 
-    # Save goTelegram Pro config
+    # Save goTelegram pro config
     save_gotelegram_config "telemt" "lite" "$port" "$secret" "$domain" "" ""
     # WEB-прокси бывает только в Pro: флаг из прежней установки здесь не нужен
     bot_update_config_field web_enabled "false" >/dev/null 2>&1 || true
@@ -2367,7 +2392,7 @@ install_lite_mode() {
     # DNS сервера — до загрузок: ядро, шаблоны и certbot пойдут уже с настройкой
     dns_resolver_tune
     type deps_check >/dev/null 2>&1 && { deps_check core proxy || log_warning "$(t deps_some_missing)"; }
-    choose_telemt_version
+    choose_telemt_version || return 1
     install_telemt_full || return
 
     # Generate telemt config
@@ -2398,8 +2423,8 @@ install_lite_mode() {
     type edgeips_ssh_notify >/dev/null 2>&1 && edgeips_ssh_notify || true
 
     metrics_install_timer
-    offer_warp_setup
-    offer_mekofix_setup
+    offer_warp_setup || true
+    offer_mekofix_setup || true
 }
 
 # ── Pro mode ────────────────────────────────────────────────────────────────
@@ -2540,7 +2565,7 @@ install_pro_mode() {
     ensure_deps
     # DNS сервера — до загрузок: ядро, шаблоны и certbot пойдут уже с настройкой
     dns_resolver_tune
-    choose_telemt_version
+    choose_telemt_version || { _gt_cleanup_templates_cache; return 1; }
     install_telemt_full || { _gt_cleanup_templates_cache; return; }
     # Чистая установка: дефолтный анти-DPI пресет (MEKO style) + SYN-фикс V3.
     TELEMT_PRESET_PREF="${DIAG_DEFAULT_PRESET:-4}"
@@ -2565,8 +2590,8 @@ install_pro_mode() {
 
     # Авто-подбор оптимального режима (вкл. CC ядра) под сеть — во ВСЕХ режимах
     metrics_install_timer
-    offer_warp_setup
-    offer_mekofix_setup
+    offer_warp_setup || true
+    offer_mekofix_setup || true
 }
 
 # ── Статус ───────────────────────────────────────────────────────────────────
@@ -3002,7 +3027,11 @@ web_upgrade_offer_host() {
         return 0
     fi
     echo -ne "  $(tf web_upg_name_prompt "$def" "$domain") "
-    IFS= read -r ans < /dev/tty || ans=""
+    if ! IFS= read -r ans < /dev/tty; then
+        echo "" >&2
+        log_info "$(t web_upg_later)"
+        return 1
+    fi
     host=$(printf '%s' "$ans" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
     [ -n "$host" ] || host="$def"
     # Не имя или не поддомен домена — web_set_host откажет сразу, без побочных
@@ -3538,12 +3567,18 @@ web_menu() {
         echo -e "  ${CYAN}4${NC}) $(t web_opt_host)"
         echo -e "  ${CYAN}0${NC}) $(t back)"
         echo -ne "  ${WHITE}$(t choose):${NC} "
-        read -r ch < "$src" || ch=0
+        if ! read -r ch < "$src"; then
+            echo "" >&2
+            return 1
+        fi
         case "$ch" in
             1) if [ -z "$(telemt_web_host 2>/dev/null)" ]; then
                    echo -e "  ${DIM}$(tf web_host_prompt "$(config_get domain 2>/dev/null)")${NC}"
                    echo -ne "  ${WHITE}> ${NC}"
-                   read -r ch < "$src" || ch=""
+                   if ! read -r ch < "$src"; then
+                       echo "" >&2
+                       return 1
+                   fi
                    [ -n "$ch" ] && web_set_host "$ch" && web_enable
                else
                    web_enable
@@ -3551,11 +3586,17 @@ web_menu() {
             2) web_disable ;;
             4) echo -e "  ${DIM}$(tf web_host_prompt "$(config_get domain 2>/dev/null)")${NC}"
                echo -ne "  ${WHITE}> ${NC}"
-               read -r ch < "$src" || ch=""
+               if ! read -r ch < "$src"; then
+                   echo "" >&2
+                   return 1
+               fi
                [ -n "$ch" ] && web_set_host "$ch" ;;
             3) echo -e "  ${DIM}$(t web_carrier_prompt)${NC}"
                echo -ne "  ${WHITE}$(t choose):${NC} "
-               read -r ch < "$src" || ch=""
+               if ! read -r ch < "$src"; then
+                   echo "" >&2
+                   return 1
+               fi
                case "$ch" in
                    1) web_set_carrier https ;;
                    2) web_set_carrier websocket ;;
@@ -3933,6 +3974,7 @@ menu_remove() {
                 systemctl disable "$BOT_SERVICE" 2>/dev/null
                 rm -f "/etc/systemd/system/${BOT_SERVICE}.service"
                 systemctl daemon-reload
+                systemctl reset-failed "${BOT_SERVICE}.service" >/dev/null 2>&1 || true
                 rm -rf "$BOT_DIR"
             fi
             remove_admin_web
@@ -3947,6 +3989,11 @@ menu_remove() {
             done
             rm -rf "/etc/systemd/system/${TELEMT_SERVICE:-telemt}.service.d" 2>/dev/null || true
             systemctl daemon-reload >/dev/null 2>&1 || true
+            # упавший до удаления oneshot иначе висит «not-found failed»
+            systemctl reset-failed \
+                gotelegram-backup.timer gotelegram-backup.service \
+                gotelegram-logrotate.timer gotelegram-logrotate.service \
+                gotelegram-logbudget.timer gotelegram-logbudget.service >/dev/null 2>&1 || true
             rm -f /usr/local/bin/gotelegram \
                   /etc/rsyslog.d/00-gotelegram-telemt.conf \
                   /etc/sysctl.d/99-zz-gotelegram.conf \
@@ -3975,7 +4022,9 @@ BOT_DIR="/opt/gotelegram-bot"
 BOT_SERVICE="gotelegram-bot"
 
 admin_web_service_status() {
-    if ! systemctl list-unit-files "$ADMIN_WEB_SERVICE.service" &>/dev/null 2>&1; then
+    # list-unit-files выходит с 0 и при «0 unit files listed»: судим по выводу,
+    # иначе not_installed не вернётся никогда (как admin-web/server.py).
+    if [ -z "$(systemctl list-unit-files --no-legend "$ADMIN_WEB_SERVICE.service" 2>/dev/null)" ]; then
         echo "not_installed"
     elif systemctl is-active "$ADMIN_WEB_SERVICE" &>/dev/null 2>&1; then
         echo "running"
@@ -4000,7 +4049,7 @@ install_admin_web() {
     python_bin=$(command -v python3)
     cat > "/etc/systemd/system/${ADMIN_WEB_SERVICE}.service" << SVCEOF
 [Unit]
-Description=goTelegram Pro v${GOTELEGRAM_VERSION} Local Web Admin
+Description=goTelegram pro v${GOTELEGRAM_VERSION} Local Web Admin
 After=network.target
 
 [Service]
@@ -4047,11 +4096,14 @@ remove_admin_web() {
     systemctl disable "$ADMIN_WEB_SERVICE" 2>/dev/null
     rm -f "/etc/systemd/system/${ADMIN_WEB_SERVICE}.service"
     systemctl daemon-reload 2>/dev/null
+    systemctl reset-failed "${ADMIN_WEB_SERVICE}.service" >/dev/null 2>&1 || true
     rm -rf "$ADMIN_WEB_DIR"
 }
 
 bot_service_status() {
-    if ! systemctl list-unit-files "$BOT_SERVICE.service" &>/dev/null 2>&1; then
+    # list-unit-files выходит с 0 и при «0 unit files listed»: судим по выводу,
+    # иначе not_installed не вернётся никогда (как admin-web/server.py).
+    if [ -z "$(systemctl list-unit-files --no-legend "$BOT_SERVICE.service" 2>/dev/null)" ]; then
         echo "not_installed"
     elif systemctl is-active "$BOT_SERVICE" &>/dev/null 2>&1; then
         echo "running"
@@ -4386,7 +4438,7 @@ bot_install() {
     # Systemd
     cat > "/etc/systemd/system/${BOT_SERVICE}.service" << SVCEOF
 [Unit]
-Description=goTelegram Pro v${GOTELEGRAM_VERSION} Telegram Bot
+Description=goTelegram pro v${GOTELEGRAM_VERSION} Telegram Bot
 After=network.target
 
 [Service]
@@ -4561,12 +4613,18 @@ bot_edit_config() {
     echo -e "  ${CYAN}2${NC}) $(t bot_change_allowed)"
     echo -e "  ${CYAN}0${NC}) $(t back)"
     echo -ne "  ${WHITE}$(t choose):${NC} "
-    read -r ch
+    if ! read -r ch; then
+        echo "" >&2
+        return 1
+    fi
 
     case "$ch" in
         1)
             echo -ne "  ${WHITE}$(t bot_new_token)${NC} "
-            read -r new_token || new_token=""
+            if ! read -r new_token; then
+                echo "" >&2
+                return 1
+            fi
             new_token=$(echo "$new_token" | tr -d '[:space:]')
             if [ -z "$new_token" ]; then
                 log_error "$(t bot_token_empty_err)"
@@ -4580,7 +4638,10 @@ bot_edit_config() {
             ;;
         2)
             echo -ne "  ${WHITE}$(t bot_allowed_prompt)${NC} "
-            read -r new_ids || new_ids=""
+            if ! read -r new_ids; then
+                echo "" >&2
+                return 1
+            fi
             # Normalize: spaces and commas → commas, strip extras
             new_ids=$(echo "$new_ids" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')
             if [ -n "$new_ids" ] && ! [[ "$new_ids" =~ ^[0-9]+(,[0-9]+)*$ ]]; then

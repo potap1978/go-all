@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-goTelegram Pro Bot - MTProxy Management for Linux
+goTelegram pro Bot - MTProxy Management for Linux
 Manages telemt engine via Telegram interface with full CLI feature parity
 Uses python-telegram-bot v21+
 Supports EN/RU UI with per-user language preferences.
@@ -4626,7 +4626,7 @@ async def cb_user_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if link:
             pairs.append((name, link))
 
-    header = "# goTelegram Pro — ключи\n# имя\tсостояние\tсекрет\tссылка\n"
+    header = "# goTelegram pro — ключи\n# имя\tсостояние\tсекрет\tссылка\n"
     blob = (header + "\n".join(lines) + "\n").encode("utf-8")
     try:
         await query.message.reply_document(
@@ -6646,7 +6646,7 @@ async def cb_menu_credits(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     text = (
         f"<b>{_t(_uid(update), 'credits_title')}</b>\n\n"
-        f"<b>goTelegram Pro v{GOTELEGRAM_VERSION}</b>\n\n"
+        f"<b>goTelegram pro v{GOTELEGRAM_VERSION}</b>\n\n"
         f"Built with love for the Telegram community\n\n"
         f"<b>Special thanks to:</b>\n\n"
         f"🙏 <b>telemt</b> - MTProxy engine\n"
@@ -6658,7 +6658,7 @@ async def cb_menu_credits(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         f"🚀 <b>Start Bootstrap</b> - Bootstrap templates\n"
         f"   Professional design framework\n\n"
         f"💬 <b>Community</b> - Your feedback & support\n\n"
-        f"<i>goTelegram Pro is open-source and community-driven</i>"
+        f"<i>goTelegram pro is open-source and community-driven</i>"
     )
 
     keyboard = InlineKeyboardMarkup(
@@ -7240,7 +7240,7 @@ def main() -> None:
     application.post_init = _announce_self
 
     # Run the bot
-    logger.info(f"goTelegram Pro v{GOTELEGRAM_VERSION} bot starting...")
+    logger.info(f"goTelegram pro v{GOTELEGRAM_VERSION} bot starting...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 
 

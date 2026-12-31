@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-goTelegram Pro local web admin.
+goTelegram pro local web admin.
 
 The service is intentionally bound to 127.0.0.1:1984. Operators reach it
 through an SSH tunnel; it must never be exposed directly on the public network.
@@ -61,7 +61,7 @@ ADMIN_TOKEN_FILE = Path(os.getenv("GOTELEGRAM_ADMIN_TOKEN_FILE", str(ADMIN_DIR /
 
 HOST = os.getenv("GOTELEGRAM_ADMIN_HOST", "127.0.0.1")
 PORT = int(os.getenv("GOTELEGRAM_ADMIN_PORT", "1984"))
-VERSION = "2.10.66"  # запасное значение: живое берётся из config.json / lib/common.sh
+VERSION = "2.10.68"  # запасное значение: живое берётся из config.json / lib/common.sh
 ADMIN_TOKEN_HEADER = "X-GoTelegram-Token"
 ADMIN_TOKEN_PARAM = "token"
 ADMIN_TOKEN_ENV = "GOTELEGRAM_ADMIN_TOKEN"
@@ -4615,7 +4615,7 @@ def main() -> None:
         pass
     token = admin_token()
     httpd = AdminHTTPServer((HOST, PORT), AdminHandler)
-    print(f"goTelegram Pro admin v{detect_version()} listening on http://{HOST}:{PORT}", flush=True)
+    print(f"goTelegram pro admin v{detect_version()} listening on http://{HOST}:{PORT}", flush=True)
     print(f"[admin] token file: {ADMIN_TOKEN_FILE} (mode 0600, root only)", flush=True)
     print(f"[admin] SSH tunnel: ssh -L {PORT}:127.0.0.1:{PORT} root@SERVER_IP", flush=True)
     print("[admin] token: cat /opt/gotelegram-admin/token", flush=True)

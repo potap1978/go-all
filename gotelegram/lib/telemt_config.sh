@@ -529,7 +529,7 @@ generate_telemt_toml() {
     chmod 600 "$_tmp_out" 2>/dev/null
 
     cat > "$_tmp_out" << EOTOML
-# goTelegram Pro v${GOTELEGRAM_VERSION} — telemt v3 configuration
+# goTelegram pro v${GOTELEGRAM_VERSION} — telemt v3 configuration
 # Сгенерировано: $(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S')
 # Режим: ${mask_mode}
 

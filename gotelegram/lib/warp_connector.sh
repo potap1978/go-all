@@ -45,12 +45,41 @@ wc_reason() { WC_LAST_REASON="$1"; }
 wc_last_reason() { echo "$WC_LAST_REASON"; }
 
 # ---- guards -------------------------------------------------------
+# Safe line-by-line reader for /etc/os-release (never executes/sources the file).
+_wc_os_release_field() {
+    local key="${1:-}" file="${2:-${WC_OS_RELEASE:-/etc/os-release}}"
+    [ -n "$key" ] && [ -r "$file" ] || return 1
+    awk -v k="$key" '
+        {
+            sub(/\r$/, "")
+            if ($0 ~ /^[[:space:]]*(#|$)/) next
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            prefix = k "="
+            if (index(line, prefix) != 1) next
+            v = substr(line, length(prefix) + 1)
+            sub(/[[:space:]]+$/, "", v)
+            if (length(v) >= 2 && substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") {
+                v = substr(v, 2, length(v) - 2)
+                gsub(/\\"/, "\"", v)
+                gsub(/\\\\/, "\\", v)
+            } else if (length(v) >= 2 && substr(v, 1, 1) == "\047" && substr(v, length(v), 1) == "\047") {
+                v = substr(v, 2, length(v) - 2)
+            }
+            val = v
+            found = 1
+        }
+        END { if (found) print val }
+    ' "$file" 2>/dev/null
+}
+
 wc_require_root() { [ "$(id -u)" -eq 0 ] || { wc_log "need root"; return 1; }; }
 wc_require_debianlike() {
-    . /etc/os-release 2>/dev/null
-    case "${ID:-}" in
+    local os_id=""
+    os_id=$(_wc_os_release_field ID || true)
+    case "${os_id:-}" in
         ubuntu|debian) return 0 ;;
-        *) wc_log "unsupported distro '${ID:-?}' (need ubuntu/debian)"; return 1 ;;
+        *) wc_log "unsupported distro '${os_id:-?}' (need ubuntu/debian)"; return 1 ;;
     esac
 }
 
@@ -222,8 +251,9 @@ wc_install_warp_cli() {
         | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg 2>/dev/null \
         || { wc_log "GPG key fetch failed"; return 1; }
 
-    . /etc/os-release
-    local native="${VERSION_CODENAME:-$(lsb_release -cs 2>/dev/null)}" codename="" tested
+    local os_codename=""
+    os_codename=$(_wc_os_release_field VERSION_CODENAME || true)
+    local native="${os_codename:-$(lsb_release -cs 2>/dev/null || true)}" codename="" tested
     for tested in "$native" noble jammy focal; do
         [ -z "$tested" ] && continue
         curl -fsSL --max-time 5 "https://pkg.cloudflareclient.com/dists/${tested}/Release" >/dev/null 2>&1 \

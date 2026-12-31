@@ -790,8 +790,11 @@ set_backup_schedule() {
 
     if [ "$frequency" = "off" ]; then
         systemctl disable --now gotelegram-backup.timer >/dev/null 2>&1 || true
+        # идущий запуск останавливаем до удаления файла юнита
+        systemctl stop gotelegram-backup.service >/dev/null 2>&1 || true
         rm -f /etc/systemd/system/gotelegram-backup.timer /etc/systemd/system/gotelegram-backup.service
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed gotelegram-backup.timer gotelegram-backup.service >/dev/null 2>&1 || true
     else
         cat > /etc/systemd/system/gotelegram-backup.service << 'EOSVC'
 [Unit]

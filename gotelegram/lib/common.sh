@@ -1,10 +1,10 @@
 #!/bin/bash
-# goTelegram Pro — common utilities
+# goTelegram pro — common utilities
 # Colors, logging, spinner, system helpers, v1 compat, i18n-aware
 
 # ── Version ───────────────────────────────────────────────────────────────────
-GOTELEGRAM_VERSION="2.10.66"
-GOTELEGRAM_NAME="goTelegram Pro"
+GOTELEGRAM_VERSION="2.10.68"
+GOTELEGRAM_NAME="goTelegram pro"
 
 # ── Пути ──────────────────────────────────────────────────────────────────────
 GOTELEGRAM_DIR="${GOTELEGRAM_DIR:-/opt/gotelegram}"
@@ -129,7 +129,7 @@ show_banner() {
         echo -e "  ${DIM}$(t banner_subtitle)${NC}"
         echo -e "  ${DIM}$(t banner_features)${NC}"
     else
-        echo -e "  ${BOLD}${WHITE}🚀 goTelegram Pro v${GOTELEGRAM_VERSION}${NC}"
+        echo -e "  ${BOLD}${WHITE}🚀 goTelegram pro v${GOTELEGRAM_VERSION}${NC}"
         echo -e "  ${DIM}MTProxy powered by telemt (Rust + Tokio)${NC}"
         echo -e "  ${DIM}Anti-DPI • Fake TLS • TCP Splice • JA3/JA4${NC}"
     fi
@@ -401,24 +401,51 @@ check_root() {
     fi
 }
 
+# Safe line-by-line reader for /etc/os-release (never executes/sources the file).
+# Usage: gt_os_release_field <KEY> [file]
+gt_os_release_field() {
+    local key="${1:-}" file="${2:-${GT_OS_RELEASE:-/etc/os-release}}"
+    [ -n "$key" ] && [ -r "$file" ] || return 1
+    awk -v k="$key" '
+        {
+            sub(/\r$/, "")
+            if ($0 ~ /^[[:space:]]*(#|$)/) next
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            prefix = k "="
+            if (index(line, prefix) != 1) next
+            v = substr(line, length(prefix) + 1)
+            sub(/[[:space:]]+$/, "", v)
+            if (length(v) >= 2 && substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") {
+                v = substr(v, 2, length(v) - 2)
+                gsub(/\\"/, "\"", v)
+                gsub(/\\\\/, "\\", v)
+            } else if (length(v) >= 2 && substr(v, 1, 1) == "\047" && substr(v, length(v), 1) == "\047") {
+                v = substr(v, 2, length(v) - 2)
+            }
+            val = v
+            found = 1
+        }
+        END { if (found) print val }
+    ' "$file" 2>/dev/null
+}
+
 check_os() {
-    if [ ! -f /etc/os-release ]; then
+    local os_file="${GT_OS_RELEASE:-/etc/os-release}"
+    if [ ! -f "$os_file" ]; then
         log_error "$(_t_or err_os_unknown 'Failed to detect OS. Linux is required.')"
         return 1
     fi
-    # Validate os-release before sourcing (reject command injection: ;, backticks, $())
-    if grep -qE '(;|`|\$\(|\$\{)' /etc/os-release 2>/dev/null; then
-        log_warning "/etc/os-release contains suspicious strings, skipping"
-        return 0
-    fi
-    . /etc/os-release
-    case "$ID" in
+    local os_id os_pretty
+    os_id=$(gt_os_release_field ID "$os_file" || true)
+    os_pretty=$(gt_os_release_field PRETTY_NAME "$os_file" || true)
+    case "$os_id" in
         ubuntu|debian|centos|rocky|almalinux|fedora|rhel)
-            log_dim "OS: $PRETTY_NAME"
+            log_dim "OS: ${os_pretty:-$os_id}"
             return 0
             ;;
         *)
-            log_warning "OS $ID may be incompatible. Supported: Ubuntu, Debian, CentOS, Rocky."
+            log_warning "OS ${os_id:-unknown} may be incompatible. Supported: Ubuntu, Debian, CentOS, Rocky."
             return 0
             ;;
     esac
@@ -661,10 +688,18 @@ check_deps_present() {
 }
 
 check_port() {
-    local port="$1"
-    local line
-    line=$(ss -tlnp 2>/dev/null | grep -E ":${port}\b" | head -1)
-    [ -z "$line" ] && line=$(netstat -tlnp 2>/dev/null | grep -E ":${port}\b" | head -1)
+    local port="${1:-}" raw="" line=""
+    [[ "$port" =~ ^[0-9]+$ ]] || return 1
+    raw=$(ss -H -tlnp 2>/dev/null || true)
+    if [ -n "$raw" ]; then
+        line=$(printf '%s\n' "$raw" | awk -v p=":${port}" '!found && length($4)>=length(p) && substr($4, length($4)-length(p)+1) == p {print; found=1}')
+    fi
+    if [ -z "$line" ]; then
+        raw=$(netstat -tlnp 2>/dev/null || true)
+        if [ -n "$raw" ]; then
+            line=$(printf '%s\n' "$raw" | awk -v p=":${port}" 'NR>2 && !found && length($4)>=length(p) && substr($4, length($4)-length(p)+1) == p {print; found=1}')
+        fi
+    fi
     if [ -n "$line" ]; then
         echo "$line"
         return 0  # порт занят
@@ -690,32 +725,32 @@ detect_3xui_443_listener() {
 warn_3xui_443_conflict() {
     detect_3xui_443_listener || return 1
     log_warning "Обнаружен 3x-ui/Xray, который уже слушает TCP/443."
-    log_warning "goTelegram Pro не будет молча останавливать или переписывать 3x-ui."
-    log_dim "Для настоящего shared-443 нужен один фронтовой TLS/SNI-диспетчер и разные SNI-домены для Xray и goTelegram Pro."
+    log_warning "goTelegram pro не будет молча останавливать или переписывать 3x-ui."
+    log_dim "Для настоящего shared-443 нужен один фронтовой TLS/SNI-диспетчер и разные SNI-домены для Xray и goTelegram pro."
     mkdir -p "$GOTELEGRAM_DIR" 2>/dev/null
     cat > "$GOTELEGRAM_DIR/shared-443-3xui.md" <<'EOF' 2>/dev/null || true
-# goTelegram Pro + 3x-ui on one TCP/443
+# goTelegram pro + 3x-ui on one TCP/443
 
-goTelegram Pro detected that 3x-ui/Xray already owns TCP/443. Two independent
+goTelegram pro detected that 3x-ui/Xray already owns TCP/443. Two independent
 processes cannot bind the same IP:port at the same time. A safe shared setup
 needs one front TLS/SNI dispatcher on 443 and internal backends, for example:
 
 - dispatcher: 0.0.0.0:443 (nginx stream ssl_preread)
-- goTelegram Pro telemt: 127.0.0.1:7443
+- goTelegram pro telemt: 127.0.0.1:7443
 - 3x-ui/Xray inbound: 127.0.0.1:9443
-- goTelegram Pro nginx mask site: 127.0.0.1:8443
+- goTelegram pro nginx mask site: 127.0.0.1:8443
 
 The dispatcher routes Xray SNI domains to Xray. Everything else goes to telemt;
 telemt then decides whether the session is MTProxy or regular HTTPS and forwards
 the website to nginx through dns_overrides.
 
-goTelegram Pro can generate the dispatcher with:
+goTelegram pro can generate the dispatcher with:
 
     source /opt/gotelegram/lib/shared443.sh
     shared443_enable <gotelegram-domain> <xray-sni-domain> 127.0.0.1:9443
 
 Move the 3x-ui/Xray inbound from 0.0.0.0:443 to 127.0.0.1:9443 in the panel first,
-or nginx will not be able to own the public 443 socket. goTelegram Pro intentionally
+or nginx will not be able to own the public 443 socket. goTelegram pro intentionally
 does not rewrite the 3x-ui SQLite database or generated Xray config without explicit
 operator confirmation, because 3x-ui can overwrite manual JSON edits on the next
 panel change.
@@ -973,7 +1008,10 @@ select_option() {
     done
     echo -e "  ${DIM}$(printf '─%.0s' {1..50})${NC}" >&2
     echo -ne "  ${WHITE}$(_t_or choose 'Choose'):${NC} " >&2
-    read -r choice
+    if ! read -r choice; then
+        echo "" >&2
+        return 1
+    fi
     echo "$choice"
 }
 
@@ -1050,14 +1088,18 @@ show_disclaimer() {
 
     # Gate: читаем ответ из управляющего терминала, если stdin не tty
     local _src=/dev/stdin
-    if [ ! -t 0 ] && [ -r /dev/tty ]; then _src=/dev/tty; fi
+    if [ ! -t 0 ] && { : < /dev/tty; } 2>/dev/null; then _src=/dev/tty; fi
     echo -e "  ${BOLD}$(t disclaimer_accept_prompt)${NC}"
     echo -e "  ${CYAN}1)${NC} $(t disclaimer_agree)"
     echo -e "  ${CYAN}2)${NC} $(t disclaimer_decline)"
     local ans
     while true; do
         echo -ne "  ${BOLD}$(t disclaimer_choice)${NC} "
-        read -r ans < "$_src" || ans=""
+        if ! read -r ans < "$_src"; then
+            echo "" >&2
+            log_warning "$(t disclaimer_declined)"
+            return 1
+        fi
         ans="$(printf '%s' "$ans" | tr -d '[:space:]')"
         case "$ans" in
             1|y|Y|д|Д)

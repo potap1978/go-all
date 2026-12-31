@@ -1,4 +1,4 @@
-# goTelegram Pro
+# goTelegram pro
 
 Установщик и панель управления Telegram MTProxy на ядре `telemt`. Ставит на VPS
 прокси, сайт-маскировку, Telegram-бота, веб-панель, сбор статистики и бэкапы.
@@ -92,8 +92,27 @@ git diff --check
 Живые стенды (нужен установленный сервер) описаны в
 [tests/README.md](tests/README.md).
 
+## История изменений
+
+### 2.10.68
+
+- `admin_web_service_status` и `bot_service_status` в `install.sh` решают «не установлен» по выводу `systemctl list-unit-files --no-legend`, а не по коду возврата: при `0 unit files listed` он тоже `0`, и `not_installed` не возвращался никогда — меню не предлагало установить бота, а мини-апп и 2FA считали службы установленными.
+- `logb_install_timer`: `gotelegram-logbudget.timer` взводится (`enable --now`) не только при смене файлов юнита, но и когда он выключен или остановлен.
+- Снятие таймеров (`set_backup_schedule off`, `metrics_remove_timer`, `mekofix_remove`, `_warp_remove_units`, полное удаление): идущий запуск `gotelegram-backup.service`, `gotelegram-metrics.service` и `gotelegram-mekofix-tune.service` останавливается до удаления файла юнита, после `daemon-reload` — `systemctl reset-failed` по снятым юнитам, чтобы не оставались фантомы `not-found failed`.
+- [NEIGHBOURS.md](NEIGHBOURS.md): список юнитов сверен с кодом — убран несуществующий `gotelegram-stats.timer`, добавлены `gotelegram-mekofix.service`, `gotelegram-mekofix-tune.{service,timer}` и `wg-quick@gtwarp.service`.
+
+### 2.10.67
+
+- `bootstrap.sh`: вместо симлинка `/usr/local/bin/gotelegram` атомарно создаётся исполняемая обёртка `0755` (`exec bash /opt/gotelegram/install.sh "$@"`), чтобы бесплатный MTProxy (`cp "$0" /usr/local/bin/gotelegram`) не перезаписывал `/opt/gotelegram/install.sh`; в `/opt/gotelegram/.install-source` атомарно сохраняется `sha=` установленного коммита вместе с `branch=` и `repo=`.
+- Безопасный построчный разбор `/etc/os-release` (`awk`) в `install.sh`, `lib/common.sh` и `lib/warp_connector.sh` вместо `source`/`.` и устранение обхода проверки ОС на `;` в `preflight_os_gate`.
+- `check_port` и `port_occupant`: точная проверка локального адреса `$4` в `ss -H -tlnp` через `awk` без `grep | head` и ложного `SIGPIPE` (`141`) под `pipefail`.
+- Совместимость с соседями: добавлен [NEIGHBOURS.md](NEIGHBOURS.md); глобальные правки `/etc/systemd/journald.conf.d/99-gotelegram.conf` и `journalctl --vacuum-*` защищены при наличии соседних продуктов `go*` (`GOTELEGRAM_GLOBAL_JOURNAL=1` или явное подтверждение, собственный `logrotate` `goTelegram pro` сохраняется); `/etc/nginx/sites-enabled/default` сохраняется в `/opt/gotelegram/backup/` перед отключением и восстанавливается при удалении сайта, если порт `:80` свободен.
+- Интерактивные запросы: отличие конца ввода (`EOF`, отмена с ненулевым кодом) от пустого Enter в `install.sh`, `lib/common.sh` и `lib/metrics.sh`.
+- Команда установки в `README.md` переведена на `curl -K <(...)` (токен не попадает в `argv`), наименование продукта приведено к `goTelegram pro`.
+
 ## Документация
 
+- **[NEIGHBOURS.md](NEIGHBOURS.md)** — таблица портов (`must`/`soft`/`info`), режимы `pro`/`lite`, `shared-443`, `gotelegram-web-front.conf` и сосуществование с соседями и `mtproto-proxy` v1.
 - **[AUDIT.md](AUDIT.md)** — актуальное описание архитектуры и состояния.
   Начинать отсюда.
 - [AUDIT_TASK.md](AUDIT_TASK.md) — задание на внешний аудит: границы, области

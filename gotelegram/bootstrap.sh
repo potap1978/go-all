@@ -1,5 +1,5 @@
 #!/bin/bash
-# GoTelegram Pro — Bootstrap installer for private repo
+# goTelegram pro — Bootstrap installer for private repo
 # Downloads all files and launches install.sh
 
 set -euo pipefail
@@ -20,7 +20,7 @@ BOLD='\033[1m'
 
 echo ""
 echo -e "  ${YELLOW}╔══════════════════════════════════════════════════════╗${NC}"
-echo -e "  ${YELLOW}║${NC}  ${BOLD}GoTelegram Pro — Установка${NC}                          ${YELLOW}║${NC}"
+echo -e "  ${YELLOW}║${NC}  ${BOLD}goTelegram pro — Установка${NC}                          ${YELLOW}║${NC}"
 echo -e "  ${YELLOW}║${NC}                                                      ${YELLOW}║${NC}"
 echo -e "  ${YELLOW}║${NC}  MTProxy менеджер с Telegram-ботом                   ${YELLOW}║${NC}"
 echo -e "  ${YELLOW}║${NC}  Stealth-режим, 1800+ шаблонов сайтов                ${YELLOW}║${NC}"
@@ -75,10 +75,13 @@ auth_header() { [ -z "$PAT" ] || printf 'Authorization: token %s\n' "$PAT"; }
 # Запрос идёт после проверок root и токена: без них сеть трогать незачем.
 RESOLVED_REF="${BRANCH}"
 _api_json="$(curl -q -fsSL --connect-timeout 10 --max-time 30 -H @<(auth_header) \
-             "https://api.github.com/repos/${REPO}/commits/${BRANCH}?path=${SUBDIR%/}" 2>/dev/null || true)"
-_sha="$(printf '%s' "${_api_json}" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
-        | head -1 | grep -oE '[0-9a-f]{40}' || true)"
-if [ -n "${_sha}" ]; then RESOLVED_REF="${_sha}"; fi
+             "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null || true)"
+_sha="$(printf '%s' "${_api_json}" | awk 'match($0, /"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]+"/) { s = substr($0, RSTART, RLENGTH); sub(/.*"sha"[[:space:]]*:[[:space:]]*"/, "", s); sub(/"$/, "", s); if (length(s) == 40) { print s; exit } }' 2>/dev/null || true)"
+if [[ "${_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    RESOLVED_REF="${_sha}"
+else
+    _sha=""
+fi
 RAW="https://raw.githubusercontent.com/${REPO}/${RESOLVED_REF}/${SUBDIR}"
 
 # Как качаем. Живой случай 29.10.2026: каталог шаблонов (13,6 МБ) шёл из приватного
@@ -269,17 +272,44 @@ sed -i 's/\r$//' "${INSTALL_DIR}/install.sh" "${INSTALL_DIR}/install_gotelegram_
 sed -i 's/\r$//' "${INSTALL_DIR}"/gotelegram-bot/*.py "${INSTALL_DIR}"/gotelegram-bot/lang/*.json 2>/dev/null || true
 sed -i 's/\r$//' "${INSTALL_DIR}"/admin-web/*.py "${INSTALL_DIR}"/admin-web/static/* 2>/dev/null || true
 
-# Create symlink
-ln -sf "${INSTALL_DIR}/install.sh" /usr/local/bin/gotelegram
+# Команда gotelegram — атомарная исполняемая обёртка (0755), а не симлинк.
+# Бесплатный MTProxy (potap1978/go-all) при каждом запуске делает
+# `cp "$0" /usr/local/bin/gotelegram`: через симлинк cp перезаписывал бы
+# ${INSTALL_DIR}/install.sh, ломая установщик goTelegram pro.
+_gt_bin="/usr/local/bin/gotelegram"
+_gt_bin_tmp="$(mktemp "${_gt_bin}.tmp.XXXXXX")"
+if printf '#!/bin/bash\nexec bash %q "$@"\n' "${INSTALL_DIR}/install.sh" > "$_gt_bin_tmp" \
+   && chmod 755 "$_gt_bin_tmp" \
+   && rm -f "$_gt_bin" \
+   && mv -f "$_gt_bin_tmp" "$_gt_bin"; then
+    :
+else
+    rm -f "$_gt_bin_tmp"
+    exit 1
+fi
 echo -e "  ${GREEN}✓${NC} Команда ${CYAN}gotelegram${NC} доступна"
 
 echo ""
 echo -e "  ${GREEN}✓${NC} Установка завершена! Запуск..."
 echo ""
 
-# Запоминаем источник установки, чтобы пункт меню «Обновить goTelegram» знал,
-# из какой ветки тянуть обновление.
-printf 'branch=%s\nrepo=%s\n' "$BRANCH" "$REPO" > "${INSTALL_DIR}/.install-source" 2>/dev/null || true
+# Запоминаем источник установки (ветка, SHA коммита и репозиторий) атомарно,
+# чтобы обновление и goInstaller видели точную установленную ревизию.
+_src_tmp="$(mktemp "${INSTALL_DIR}/.install-source.tmp.XXXXXX" 2>/dev/null || true)"
+if [ -n "$_src_tmp" ]; then
+    if {
+        printf 'branch=%s\n' "$BRANCH"
+        if [[ "${_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'sha=%s\n' "$_sha"
+        fi
+        printf 'repo=%s\n' "$REPO"
+    } > "$_src_tmp" 2>/dev/null; then
+        chmod 644 "$_src_tmp" 2>/dev/null || true
+        mv -f "$_src_tmp" "${INSTALL_DIR}/.install-source" 2>/dev/null || rm -f "$_src_tmp" 2>/dev/null || true
+    else
+        rm -f "$_src_tmp" 2>/dev/null || true
+    fi
+fi
 
 # Launch
 # curl|bash кладёт ЭТОТ скрипт в stdin; перецепляем stdin дочернего install.sh на

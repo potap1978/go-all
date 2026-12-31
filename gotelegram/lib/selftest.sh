@@ -1043,7 +1043,7 @@ selftest_run() {
     local GT_CONFIG_LOCK="$tmp/lock"
     ST_TALLY="$tmp/tally"; : > "$ST_TALLY"
     trap 'rm -rf "$tmp" 2>/dev/null' RETURN
-    printf '\n\033[1;37m  goTelegram Pro — автопроверка (--selftest)\033[0m\n'
+    printf '\n\033[1;37m  goTelegram pro — автопроверка (--selftest)\033[0m\n'
     printf '\033[2m  Ничего не устанавливается и не меняется; всё в %s\033[0m\n' "$tmp"
 
     # ── 1. Синтаксис всех скриптов ─────────────────────────────────────────

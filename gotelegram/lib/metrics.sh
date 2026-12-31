@@ -665,8 +665,10 @@ EOF
 metrics_remove_timer() {
     local sdir="${MET_SYSTEMD_DIR:-/etc/systemd/system}"
     systemctl disable --now "${MET_TIMER}.timer" >/dev/null 2>&1 || true
+    systemctl stop "${MET_TIMER}.service" >/dev/null 2>&1 || true
     rm -f "${sdir}/${MET_TIMER}.timer" "${sdir}/${MET_TIMER}.service" 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "${MET_TIMER}.timer" "${MET_TIMER}.service" >/dev/null 2>&1 || true
 }
 
 # JSON качества (для бота/вебки при желании)
@@ -730,10 +732,19 @@ offer_warp_setup() {
     echo -e "  ${CYAN}2${NC}) $(t warp_offer_key)"
     echo -e "  ${CYAN}0${NC}) $(t warp_offer_skip)"
     echo -ne "  ${WHITE}$(t choose): ${NC}"
-    read -r ch || ch=0
+    if ! read -r ch; then
+        echo "" >&2
+        log_dim "$(t warp_offer_later)"
+        return 1
+    fi
     case "$ch" in
         1) warp_egress_enable "" || true ;;
-        2) echo -ne "  $(t warp_ask_key)"; read -r k || k=""
+        2) echo -ne "  $(t warp_ask_key)"
+           if ! read -r k; then
+               echo "" >&2
+               log_dim "$(t warp_offer_later)"
+               return 1
+           fi
            if [ -z "$k" ]; then log_warning "$(t warp_key_empty)"
            elif ! _warp_valid_key "$k"; then log_error "$(t warp_key_badfmt)"
            else warp_egress_enable "$k" || true; fi ;;

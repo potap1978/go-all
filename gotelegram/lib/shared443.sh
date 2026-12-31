@@ -507,7 +507,7 @@ shared443_enable() {
 
     [[ -n "$domain" ]] || domain="$(config_get domain 2>/dev/null || echo "")"
     [[ -n "$domain" ]] || {
-        log_error "Не указан домен goTelegram Pro для shared-443"
+        log_error "Не указан домен goTelegram pro для shared-443"
         return 1
     }
 

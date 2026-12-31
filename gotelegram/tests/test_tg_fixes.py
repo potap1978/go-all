@@ -3189,7 +3189,7 @@ class MetricsAndPeriodicLoadFixesTests(unittest.TestCase):
             gt_cfg = gt_dir / "config.json"
             # Same version as GOTELEGRAM_VERSION (dynamically read from lib/common.sh) to test Trap 2 early-return upgrade path!
             cur_ver = re.search(r'^GOTELEGRAM_VERSION="([^"]+)"', (ROOT / "lib" / "common.sh").read_text(encoding="utf-8"), re.M).group(1)
-            self.assertEqual(cur_ver, "2.10.66")
+            self.assertEqual(cur_ver, "2.10.68")
             gt_cfg.write_text(
                 json.dumps({"version": cur_ver, "mode": "pro", "domain": "example.com", "port": 443, "secret": "a" * 32}),
                 encoding="utf-8",
@@ -3466,6 +3466,477 @@ class MetricsAndPeriodicLoadFixesTests(unittest.TestCase):
             stop.set()
             srv.close()
             th.join(timeout=2)
+
+    # ── Release 2.10.67: B2-02, B2-04, B2-05, B2-06, B2-07, B2-08, B2-09, B2-10 ──
+    def test_release_2_10_67_os_release_port_and_neighbor_hardening(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            inst_funcs = install_sh_sourcer(tmp)
+
+            # B2-02: safe line-by-line /etc/os-release parsing (zero code exec, no `;` bypass)
+            pwn = tmp / "pwned"
+            bad_os_22 = tmp / "os_release_22"
+            bad_os_22.write_text(
+                f'ID=ubuntu\n'
+                f'VERSION_ID="22.04"\n'
+                f'VERSION_CODENAME=jammy\n'
+                f'PRETTY_NAME="Ubuntu 22.04 LTS; $(touch {pwn}) `touch {pwn}`"\n'
+                f'FOO=bar touch {pwn}\n',
+                encoding="utf-8",
+            )
+            good_os_24 = tmp / "os_release_24"
+            good_os_24.write_text(
+                'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nPRETTY_NAME="Ubuntu 24.04.1 LTS"\n',
+                encoding="utf-8",
+            )
+            res_os = run_bash(textwrap.dedent(f"""\
+                set -euo pipefail
+                source "{inst_funcs}"
+                source "{ROOT / 'lib' / 'warp_connector.sh'}"
+                export GT_OS_RELEASE="{bad_os_22}"
+                export WC_OS_RELEASE="{bad_os_22}"
+                check_os
+                wc_require_debianlike
+                codename=$(_wc_os_release_field VERSION_CODENAME)
+                [ "$codename" = "jammy" ] || exit 11
+                if preflight_os_gate; then
+                    echo "GATE_BYPASSED"
+                    exit 12
+                fi
+                export GT_OS_RELEASE="{good_os_24}"
+                preflight_os_gate || exit 13
+                echo "OS_RELEASE_OK"
+            """))
+            self.assertEqual(res_os.returncode, 0, res_os.stdout + res_os.stderr)
+            self.assertIn("OS_RELEASE_OK", res_os.stdout)
+            self.assertFalse(pwn.exists(), "/etc/os-release injection executed!")
+
+            # B2-04: check_port & port_occupant under pipefail with large ss output & decoy columns
+            mock_bin = tmp / "bin_ss"
+            mock_bin.mkdir()
+            (mock_bin / "ss").write_text(
+                textwrap.dedent("""\
+                    #!/usr/bin/env bash
+                    echo 'LISTEN 0 4096 127.0.0.1:8443 0.0.0.0:443 users:(("decoy:443",pid=11,fd=3))'
+                    echo 'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=4242,fd=6))'
+                    for i in $(seq 10000 12500); do
+                        echo "LISTEN 0 128 127.0.0.1:${i} 0.0.0.0:* users:((\\"extra\\",pid=${i},fd=3))"
+                    done
+                """),
+                encoding="utf-8",
+            )
+            (mock_bin / "ss").chmod(0o755)
+            res_ss = run_bash(textwrap.dedent(f"""\
+                set -euo pipefail
+                export PATH="{mock_bin}:$PATH"
+                source "{inst_funcs}"
+                c443=$(check_port 443)
+                echo "C443=$c443"
+                occ443=$(port_occupant 443)
+                echo "OCC443=$occ443"
+                if check_port 80; then exit 21; fi
+                if port_occupant 80; then exit 22; fi
+                echo "SS_OK"
+            """))
+            self.assertEqual(res_ss.returncode, 0, res_ss.stdout + res_ss.stderr)
+            self.assertIn("OCC443=nginx (pid 4242)", res_ss.stdout)
+            self.assertIn("0.0.0.0:443", res_ss.stdout)
+            self.assertNotIn("decoy:443", res_ss.stdout)
+            self.assertIn("SS_OK", res_ss.stdout)
+
+            # B2-06: logbudget guards global journald/vacuum when neighbor go* products exist
+            fs_root = tmp / "fsroot"
+            (fs_root / "usr/local/x-ui").mkdir(parents=True)
+            (fs_root / "usr/local/x-ui/x-ui").write_text("bin", encoding="utf-8")
+            (fs_root / "opt/govless").mkdir(parents=True)
+            (fs_root / "opt/govless/config.json").write_text('{"mode":"pro"}', encoding="utf-8")
+            jconf = tmp / "journald" / "99-gotelegram.conf"
+            jdir = tmp / "journal_dir"
+            jdir.mkdir()
+            (jdir / "big.journal").write_bytes(b"x" * 2048)
+            jlog = tmp / "journalctl.log"
+            jbin = tmp / "bin_j"
+            jbin.mkdir()
+            (jbin / "journalctl").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{jlog}"\n', encoding="utf-8")
+            (jbin / "journalctl").chmod(0o755)
+            (jbin / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (jbin / "systemctl").chmod(0o755)
+            marker = tmp / "gt" / ".global-journal-allowed"
+            res_lb = run_bash(textwrap.dedent(f"""\
+                set -euo pipefail
+                export PATH="{jbin}:$PATH"
+                export LOGB_FS_ROOT="{fs_root}"
+                export LOGB_JOURNALD_CONF="{jconf}"
+                export LOGB_JOURNAL_DIR="{jdir}"
+                export LOGB_GLOBAL_JOURNAL_MARKER="{marker}"
+                export LOGB_COMPONENT_MB=0
+                export GT_NONINTERACTIVE=1
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'logbudget.sh'}"
+                logb_apply_journald
+                [ ! -f "{jconf}" ] || exit 31
+                logb_enforce
+                [ ! -f "{jlog}" ] || exit 32
+                # Explicit env opt-in applies global journald + vacuum
+                GOTELEGRAM_GLOBAL_JOURNAL=1 logb_apply_journald || rc=$?
+                [ -f "{jconf}" ] || exit 33
+                [ -s "{jlog}" ] || exit 34
+                # Interactive confirmation persists opt-in marker
+                rm -f "{jconf}" "{jlog}" "{marker}"
+                export GT_NONINTERACTIVE=0
+                export LOGB_ALLOW_STDIN_PROMPT=1
+                confirm() {{ return 0; }}
+                logb_apply_journald || true
+                [ -f "{jconf}" ] && [ -f "{marker}" ] || exit 35
+                echo "LOGB_GUARD_OK"
+            """))
+            self.assertEqual(res_lb.returncode, 0, res_lb.stdout + res_lb.stderr)
+            self.assertIn("LOGB_GUARD_OK", res_lb.stdout)
+
+            # B2-07: backup & restore /etc/nginx/sites-enabled/default (symlink + file + :80 busy guard)
+            ng_dir = tmp / "nginx"
+            (ng_dir / "sites-available").mkdir(parents=True)
+            (ng_dir / "sites-enabled").mkdir(parents=True)
+            avail_def = ng_dir / "sites-available" / "default"
+            avail_def.write_text("server { listen 80 default_server; }\n", encoding="utf-8")
+            en_def = ng_dir / "sites-enabled" / "default"
+            en_def.symlink_to(avail_def)
+            bk_dir = tmp / "gt_backup"
+            ng_bin = tmp / "bin_ng"
+            ng_bin.mkdir()
+            (ng_bin / "nginx").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (ng_bin / "nginx").chmod(0o755)
+            (ng_bin / "ss").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (ng_bin / "ss").chmod(0o755)
+            res_ng = run_bash(textwrap.dedent(f"""\
+                set -euo pipefail
+                export PATH="{ng_bin}:$PATH"
+                export NGINX_DEFAULT_SITE="{en_def}"
+                export NGINX_DEFAULT_BACKUP_DIR="{bk_dir}"
+                source "{ROOT / 'lib' / 'common.sh'}"
+                source "{ROOT / 'lib' / 'website.sh'}"
+                _nginx_backup_and_disable_default
+                [ ! -e "{en_def}" ] && [ ! -L "{en_def}" ] || exit 41
+                [ -f "{bk_dir}/nginx-default.symlink" ] || exit 42
+                # While :80 is occupied by a neighbor vhost, restore must skip
+                printf 'server {{ listen 80; }}\\n' > "{ng_dir}/sites-enabled/neighbor.conf"
+                _nginx_restore_default_if_port80_free
+                [ ! -L "{en_def}" ] || exit 43
+                # Once :80 is free, restore symlink cleanly
+                rm -f "{ng_dir}/sites-enabled/neighbor.conf"
+                _nginx_restore_default_if_port80_free
+                [ -L "{en_def}" ] || exit 44
+                [ "$(readlink "{en_def}")" = "{avail_def}" ] || exit 45
+                # File-copy default backup & restore
+                rm -f "{en_def}"
+                printf 'regular-default\\n' > "{en_def}"
+                _nginx_backup_and_disable_default
+                [ -f "{bk_dir}/nginx-default.file" ] || exit 46
+                _nginx_restore_default_if_port80_free
+                [ -f "{en_def}" ] && [ ! -L "{en_def}" ] || exit 47
+                [ "$(cat "{en_def}")" = "regular-default" ] || exit 48
+                echo "NGINX_DEFAULT_OK"
+            """))
+            self.assertEqual(res_ng.returncode, 0, res_ng.stdout + res_ng.stderr)
+            self.assertIn("NGINX_DEFAULT_OK", res_ng.stdout)
+
+            # B2-08: EOF returns non-zero (cancel) instead of substituting empty Enter
+            bot_dir = tmp / "bot"
+            bot_dir.mkdir()
+            (bot_dir / ".env").write_text("BOT_TOKEN=123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nALLOWED_IDS=111,222\n", encoding="utf-8")
+            (bot_dir / ".admin_claimed").write_text("111\n", encoding="utf-8")
+            bash_bin = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+            res_eof = subprocess.run(
+                [bash_bin, "-u", "-c", textwrap.dedent(f"""\
+                set -uo pipefail
+                source "{inst_funcs}"
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                BOT_DIR="{bot_dir}"
+                BOT_SERVICE="gotelegram-bot"
+                systemctl() {{ return 0; }}
+                # EOF on second read of bot_edit_config option 2 must cancel and preserve ALLOWED_IDS & .admin_claimed
+                if printf '2\\n' | bot_edit_config >/dev/null 2>&1; then exit 51; fi
+                grep -q '^ALLOWED_IDS=111,222$' "{bot_dir}/.env" || exit 52
+                [ -f "{bot_dir}/.admin_claimed" ] || exit 53
+                # EOF on offer_mekofix_setup, offer_warp_setup, show_disclaimer must return non-zero
+                mekofix_apply() {{ echo SHOULD_NOT_RUN; return 0; }}
+                mekofix_is_active() {{ return 1; }}
+                mekofix_plan() {{ return 0; }}
+                if offer_mekofix_setup </dev/null >/dev/null 2>&1; then exit 54; fi
+                warp_egress_enable() {{ echo SHOULD_NOT_RUN; return 0; }}
+                if offer_warp_setup </dev/null >/dev/null 2>&1; then exit 55; fi
+                GOTELEGRAM_DIR="{tmp}/disc"
+                mkdir -p "$GOTELEGRAM_DIR"
+                if show_disclaimer --gate </dev/null >/dev/null 2>&1; then exit 56; fi
+                [ ! -f "$GOTELEGRAM_DIR/.disclaimer-accepted" ] || exit 57
+                # EOF on web_menu must return non-zero without looping
+                if web_menu </dev/null >/dev/null 2>&1; then exit 58; fi
+                echo "EOF_CANCEL_OK"
+            """)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                start_new_session=True,
+            )
+            self.assertEqual(res_eof.returncode, 0, res_eof.stdout + res_eof.stderr)
+            self.assertIn("EOF_CANCEL_OK", res_eof.stdout)
+
+            # B2-05, B2-09, B2-10: NEIGHBOURS.md, README token-free curl -K, lowercase pro, no CR
+            nb = (ROOT / "NEIGHBOURS.md").read_text(encoding="utf-8")
+            for port in ("443", "80", "8443", "9090", "9091", "1984", "18080", "8444"):
+                self.assertIn(port, nb)
+            for tok in ("must", "soft", "info", "pro", "lite", "shared-443", "gotelegram-web-front.conf", "mtproto-proxy"):
+                self.assertIn(tok, nb)
+            self.assertNotIn("goTelegram Pro", nb)
+            self.assertNotIn("GoTelegram Pro", nb)
+
+            readme = (ROOT / "README.md").read_text(encoding="utf-8")
+            self.assertIn('curl -K <(printf \'header = "Authorization: token %s"\\n\' "$GOTELEGRAM_PAT")', readme)
+            self.assertNotIn('-H "Authorization: token $GOTELEGRAM_PAT"', readme)
+            self.assertTrue(readme.startswith("# goTelegram pro\n"))
+            self.assertIn("### 2.10.67", readme)
+
+            common_bytes = (ROOT / "lib" / "common.sh").read_bytes()
+            self.assertNotIn(b"\r", common_bytes)
+            common_txt = common_bytes.decode("utf-8")
+            self.assertIn('GOTELEGRAM_VERSION="2.10.68"', common_txt)
+            self.assertIn('GOTELEGRAM_NAME="goTelegram pro"', common_txt)
+            self.assertIn("goTelegram pro — Установка", (ROOT / "bootstrap.sh").read_text(encoding="utf-8"))
+
+
+
+# ── Release 2.10.68: systemd unit status, logbudget timer re-arm, teardown hygiene ──
+class SystemdUnitHygiene21068Tests(unittest.TestCase):
+    """list-unit-files exit code, logbudget timer re-arm, stop+reset-failed on teardown."""
+
+    BASH = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "bash"
+
+    def _run(self, script: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [self.BASH, "-u", "-c", script],
+            cwd=ROOT, text=True, capture_output=True, check=False, timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+
+    @staticmethod
+    def _calls(path: Path) -> list[str]:
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def test_service_status_returns_not_installed_on_empty_list_unit_files(self):
+        """systemd prints «0 unit files listed.» and exits 0 for a missing unit."""
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            inst_funcs = install_sh_sourcer(tmp)
+            res = self._run(textwrap.dedent(f"""\
+                source "{inst_funcs}"
+                LISTED=""; ACTIVE=1
+                systemctl() {{
+                    case "$1" in
+                        list-unit-files)
+                            # real systemd: exit 0 whether or not anything matched
+                            local u; for u in "$@"; do
+                                case "$u" in *.service) [ -n "$LISTED" ] && printf '%s enabled enabled\\n' "$u" ;; esac
+                            done
+                            [ -z "$LISTED" ] && [[ " $* " != *" --no-legend "* ]] && echo "0 unit files listed."
+                            return 0 ;;
+                        is-active) [ "$ACTIVE" = 1 ] && return 0; return 3 ;;
+                    esac
+                    return 0
+                }}
+                [ "$(bot_service_status)" = not_installed ] || exit 11
+                [ "$(admin_web_service_status)" = not_installed ] || exit 12
+                LISTED=1; ACTIVE=0
+                [ "$(bot_service_status)" = stopped ] || exit 13
+                [ "$(admin_web_service_status)" = stopped ] || exit 14
+                ACTIVE=1
+                [ "$(bot_service_status)" = running ] || exit 15
+                [ "$(admin_web_service_status)" = running ] || exit 16
+                echo STATUS_OK
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("STATUS_OK", res.stdout)
+        src = (ROOT / "install.sh").read_text(encoding="utf-8")
+        # exit-code-only form must not come back
+        self.assertNotRegex(src, r'if ! systemctl list-unit-files "\$(BOT_SERVICE|ADMIN_WEB_SERVICE)\.service" &>/dev/null')
+        for svc in ("ADMIN_WEB_SERVICE", "BOT_SERVICE"):
+            self.assertIn(f'[ -z "$(systemctl list-unit-files --no-legend "${svc}.service" 2>/dev/null)" ]', src)
+
+    def test_logbudget_timer_rearmed_when_unchanged_but_disabled_or_stopped(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            sdir = tmp / "systemd"
+            sdir.mkdir()
+            calls = tmp / "calls.log"
+
+            def run(enabled: int, active: int) -> list[str]:
+                calls.write_text("", encoding="utf-8")
+                res = self._run(textwrap.dedent(f"""\
+                    source "{ROOT / 'lib' / 'logbudget.sh'}"
+                    LOGB_SYSTEMD_DIR="{sdir}"
+                    systemctl() {{
+                        echo "$*" >> "{calls}"
+                        case "$1" in
+                            is-enabled) [ "{enabled}" = 1 ] && return 0; return 1 ;;
+                            is-active)  [ "{active}" = 1 ] && return 0; return 3 ;;
+                        esac
+                        return 0
+                    }}
+                    logb_install_timer || exit 21
+                """))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                return self._calls(calls)
+
+            enable = "enable --now gotelegram-logbudget.timer"
+            first = run(enabled=1, active=1)  # fresh files → changed=1
+            self.assertTrue((sdir / "gotelegram-logbudget.timer").is_file())
+            self.assertTrue((sdir / "gotelegram-logbudget.service").is_file())
+            self.assertIn("daemon-reload", first)
+            self.assertIn(enable, first)
+
+            healthy = run(enabled=1, active=1)  # unchanged, enabled and running → no-op
+            self.assertNotIn(enable, healthy)
+            self.assertNotIn("daemon-reload", healthy)
+
+            disabled = run(enabled=0, active=1)  # unchanged but disabled → re-arm
+            self.assertIn(enable, disabled)
+            self.assertNotIn("daemon-reload", disabled)
+
+            stopped = run(enabled=1, active=0)  # unchanged, enabled but stopped → re-arm
+            self.assertIn(enable, stopped)
+
+    def _assert_order(self, lines: list[str], *needles: str) -> None:
+        idx = []
+        for n in needles:
+            hits = [i for i, l in enumerate(lines) if l.startswith(n)]
+            self.assertTrue(hits, f"{n!r} not called; calls={lines}")
+            idx.append(hits[0])
+        self.assertEqual(idx, sorted(idx), f"wrong order {needles}; calls={lines}")
+
+    def test_metrics_remove_timer_stops_service_before_unlink_and_resets_failed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            sdir = tmp / "systemd"
+            sdir.mkdir()
+            (sdir / "gotelegram-metrics.service").write_text("[Service]\n", encoding="utf-8")
+            (sdir / "gotelegram-metrics.timer").write_text("[Timer]\n", encoding="utf-8")
+            calls = tmp / "calls.log"
+            res = self._run(textwrap.dedent(f"""\
+                source "{ROOT / 'lib' / 'metrics.sh'}"
+                MET_SYSTEMD_DIR="{sdir}"
+                systemctl() {{
+                    local f=0; [ -f "{sdir}/gotelegram-metrics.service" ] && f=1
+                    echo "$* file=$f" >> "{calls}"; return 0
+                }}
+                metrics_remove_timer
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = self._calls(calls)
+            self.assertIn("stop gotelegram-metrics.service file=1", lines)
+            self.assertIn("reset-failed gotelegram-metrics.timer gotelegram-metrics.service file=0", lines)
+            self._assert_order(lines, "disable --now gotelegram-metrics.timer", "stop gotelegram-metrics.service",
+                               "daemon-reload", "reset-failed")
+            self.assertFalse((sdir / "gotelegram-metrics.service").exists())
+
+    def test_backup_schedule_off_stops_service_before_unlink_and_resets_failed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            calls = tmp / "calls.log"
+            res = self._run(textwrap.dedent(f"""\
+                source "{ROOT / 'lib' / 'backup.sh'}"
+                GOTELEGRAM_DIR="{tmp}/gt"; BACKUP_DIR="{tmp}/gt/backup"
+                log_error() {{ echo "ERR $*" >&2; }}
+                systemctl() {{ echo "systemctl $*" >> "{calls}"; return 0; }}
+                # never touch the real /etc/systemd/system from a test
+                rm() {{ echo "rm $*" >> "{calls}"; return 0; }}
+                set_backup_schedule off || exit 31
+                grep -q '"frequency": "off"' "{tmp}/gt/backup_schedule.json" || exit 32
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = self._calls(calls)
+            self._assert_order(lines, "systemctl disable --now gotelegram-backup.timer",
+                               "systemctl stop gotelegram-backup.service",
+                               "rm -f /etc/systemd/system/gotelegram-backup.timer",
+                               "systemctl daemon-reload",
+                               "systemctl reset-failed gotelegram-backup.timer gotelegram-backup.service")
+
+    def test_mekofix_remove_stops_tuner_service_and_resets_failed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            calls = tmp / "calls.log"
+            res = self._run(textwrap.dedent(f"""\
+                source "{ROOT / 'lib' / 'mekofix.sh'}"
+                MEKOFIX_RULES="{tmp}/absent-rules.sh"; MEKOFIX_STATE="{tmp}/state.conf"
+                systemctl() {{ echo "systemctl $*" >> "{calls}"; return 0; }}
+                rm() {{ echo "rm $*" >> "{calls}"; return 0; }}
+                nft() {{ return 1; }}
+                iptables() {{ return 1; }}
+                _mf_cfg_set() {{ return 0; }}
+                _mf_log() {{ return 0; }}
+                mekofix_remove || exit 41
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = self._calls(calls)
+            self._assert_order(lines, "systemctl disable --now gotelegram-mekofix-tune.timer",
+                               "systemctl stop gotelegram-mekofix-tune.service",
+                               "rm -f /etc/systemd/system/gotelegram-mekofix-tune.timer",
+                               "systemctl daemon-reload",
+                               "systemctl reset-failed gotelegram-mekofix.service gotelegram-mekofix-tune.timer gotelegram-mekofix-tune.service")
+
+    def test_warp_remove_units_resets_failed_after_daemon_reload(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            sdir = tmp / "systemd"
+            sdir.mkdir()
+            calls = tmp / "calls.log"
+            res = self._run(textwrap.dedent(f"""\
+                source "{ROOT / 'lib' / 'warp_egress.sh'}"
+                WARP_SYSTEMD_DIR="{sdir}"
+                systemctl() {{ echo "$*" >> "{calls}"; return 0; }}
+                _warp_remove_units
+            """))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = self._calls(calls)
+            self._assert_order(lines, "stop gotelegram-warp-watch.service", "daemon-reload",
+                               "reset-failed gotelegram-warp-watch.timer gotelegram-warp-watch.service "
+                               "gotelegram-warp-egress.service wg-quick@gtwarp.service")
+
+    def test_full_removal_resets_failed_units_after_daemon_reload(self):
+        src = (ROOT / "install.sh").read_text(encoding="utf-8")
+        start = src.index("gotelegram-logbudget.timer gotelegram-logbudget.service; do")
+        block = src[start:start + 1200]
+        reload_at = block.index("systemctl daemon-reload")
+        reset_at = block.index("systemctl reset-failed")
+        self.assertLess(reload_at, reset_at)
+        for unit in ("gotelegram-backup.timer", "gotelegram-backup.service",
+                     "gotelegram-logrotate.timer", "gotelegram-logrotate.service",
+                     "gotelegram-logbudget.timer", "gotelegram-logbudget.service"):
+            self.assertIn(unit, block[reset_at:])
+        rm_admin = src[src.index("remove_admin_web() {"):]
+        rm_admin = rm_admin[:rm_admin.index("\n}\n")]
+        self.assertLess(rm_admin.index("daemon-reload"), rm_admin.index('reset-failed "${ADMIN_WEB_SERVICE}.service"'))
+
+    def test_neighbours_unit_list_matches_code(self):
+        nb = (ROOT / "NEIGHBOURS.md").read_text(encoding="utf-8")
+        line = next(l for l in nb.splitlines() if l.startswith("- **Системные юниты:**"))
+        units = set(re.findall(r"`([A-Za-z0-9@_.-]+\.(?:service|timer))`", line))
+        self.assertNotIn("gotelegram-stats.timer", units)
+        for must in ("gotelegram-mekofix.service", "gotelegram-mekofix-tune.service",
+                     "gotelegram-mekofix-tune.timer", "wg-quick@gtwarp.service",
+                     "gotelegram-stats.service", "gotelegram-warp-watch.timer"):
+            self.assertIn(must, units)
+        code = "\n".join(
+            f.read_text(encoding="utf-8", errors="replace")
+            for f in [ROOT / "install.sh", ROOT / "install_gotelegram_bot.sh", *sorted((ROOT / "lib").glob("*.sh"))]
+        )
+        # every listed product stem is really created somewhere in the code
+        for unit in units:
+            stem = unit.rsplit(".", 1)[0]
+            if stem.startswith("wg-quick@"):
+                self.assertIn('WARP_IFACE="${WARP_IFACE:-gtwarp}"', code)
+                continue
+            self.assertIn(stem, code, unit)
+        self.assertNotIn("gotelegram-stats.timer", code)
 
 
 if __name__ == "__main__":
