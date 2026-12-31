@@ -2,12 +2,14 @@
 set -o pipefail
 
 # ══════════════════════════════════════════════════════════════
-#  KASKAD PRO v2.11 — Cascading VPN / Proxy Manager
+#  goKaskad pro v2.13.4 — Cascading VPN / Proxy Manager
 #  Telegram Bot · Live Ping · Monitoring · Alerts · GeoIP · System Stats
 #  Channel: https://www.youtube.com/
 # ══════════════════════════════════════════════════════════════
 
-KASKAD_VERSION="2.13.2"
+KASKAD_VERSION="2.13.4"
+KASKAD_REPO="${KASKAD_REPO:-potap1978/go-all}"
+KASKAD_ENV_COMMIT="${KASKAD_COMMIT:-}"
 KASKAD_DIR="/etc/kaskad"
 KASKAD_CONF="$KASKAD_DIR/config"
 KASKAD_LOG="/var/log/kaskad.log"
@@ -365,6 +367,118 @@ check_root() {
     fi
 }
 
+_is_bash_shebang() {
+    local first=""
+    [ -f "$1" ] && [ -r "$1" ] || return 1
+    IFS= read -r first < "$1" 2>/dev/null || true
+    case "$first" in '#!/bin/bash'*) return 0 ;; *) return 1 ;; esac
+}
+
+# Parse /etc/os-release line-by-line (never source!) and require Ubuntu 22.04+ or Debian 12+ on x86_64/aarch64.
+check_os_arch() {
+    local osf="${KASKAD_OS_RELEASE:-/etc/os-release}" arch="${KASKAD_UNAME_M:-}" line k v os_id="" os_ver=""
+    [ -n "$arch" ] || arch=$(uname -m 2>/dev/null || echo "")
+    case "$arch" in
+        x86_64|amd64|aarch64|arm64) ;;
+        *)
+            echo -e "\n${RED}[ERROR] Неподдерживаемая архитектура: ${arch:-unknown} (требуется x86_64 / amd64 или aarch64 / arm64).${NC}" >&2
+            return 1 ;;
+    esac
+    if [ ! -r "$osf" ]; then
+        echo -e "\n${RED}[ERROR] Не найден ${osf}: поддерживаются Ubuntu 22.04+ и Debian 12+.${NC}" >&2
+        return 1
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+        k="${line%%=*}"; v="${line#*=}"
+        case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+        case "$k" in
+            ID) os_id="$v" ;;
+            VERSION_ID) os_ver="$v" ;;
+        esac
+    done < "$osf"
+    case "$os_id" in
+        ubuntu)
+            if [[ "$os_ver" =~ ^([0-9]+)\.([0-9]+) ]] && { [ "${BASH_REMATCH[1]}" -gt 22 ] || { [ "${BASH_REMATCH[1]}" -eq 22 ] && [ "${BASH_REMATCH[2]}" -ge 4 ]; }; }; then
+                return 0
+            fi ;;
+        debian)
+            if [[ "$os_ver" =~ ^([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 12 ]; then
+                return 0
+            fi ;;
+    esac
+    echo -e "\n${RED}[ERROR] Неподдерживаемая ОС: ${os_id:-unknown} ${os_ver:-unknown} (требуется Ubuntu 22.04+ или Debian 12+).${NC}" >&2
+    return 1
+}
+
+write_install_source() {
+    local br="${1:-main}" sha="${2:-${KASKAD_ENV_COMMIT:-${KASKAD_COMMIT:-}}}" src_f="$KASKAD_DIR/.install-source" cur_sha="" tmp
+    [ -L "$KASKAD_DIR" ] && return 1
+    mkdir -p "$KASKAD_DIR" 2>/dev/null || return 0
+    [ -L "$src_f" ] && rm -f "$src_f" 2>/dev/null
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [ -f "$src_f" ] && [ ! -L "$src_f" ]; then
+        cur_sha=$(sed -n 's/^sha=\([0-9a-f]\{40\}\)$/\1/p' "$src_f" 2>/dev/null | head -1)
+        [[ "$cur_sha" =~ ^[0-9a-f]{40}$ ]] && sha="$cur_sha" || sha=""
+    fi
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
+    if [ -n "$sha" ] && [ -f "$KASKAD_CONF" ] && [ ! -L "$KASKAD_CONF" ]; then
+        save_config_val "KASKAD_COMMIT" "$sha" 2>/dev/null || true
+    fi
+    tmp=$(mktemp "${KASKAD_DIR}/.src.XXXXXX" 2>/dev/null) || tmp=$(mktemp) || return 0
+    {
+        printf 'branch=%s\n' "$br"
+        [ -n "$sha" ] && printf 'sha=%s\n' "$sha"
+        printf 'repo=%s\n' "${KASKAD_REPO:-potap1978/go-all}"
+    } > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$src_f" || rm -f "$tmp"
+    return 0
+}
+
+KASKAD_PORT_BUSY_ERR=""
+kaskad_port_busy() {
+    [ -z "${KASKAD_SKIP_PORT_CHECK:-}" ] || return 1
+    local proto="$1" port="$2" ss_flag="-lnt" line local_col host holder=""
+    KASKAD_PORT_BUSY_ERR=""
+    [ "$proto" = "udp" ] && ss_flag="-lnu"
+    if iptables -t nat -S PREROUTING 2>/dev/null | grep "DNAT" | grep -q -- "kaskad:${port}:${proto}"; then
+        return 1
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            local_col=$(printf '%s\n' "$line" | awk '{print $4}')
+            case "$local_col" in
+                *":${port}") ;;
+                *) continue ;;
+            esac
+            host="${local_col%:*}"
+            host="${host%%%*}"
+            case "$host" in
+                127.*|'[::1]'|'::1'|'[::ffff:127.'*) continue ;;
+            esac
+            holder=$(printf '%s\n' "$line" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
+            KASKAD_PORT_BUSY_ERR="порт ${proto}/${port} уже занят службой на этом сервере${holder:+ (${holder})}"
+            return 0
+        done < <(ss -H "$ss_flag" -p 2>/dev/null || ss -H "$ss_flag" 2>/dev/null)
+    fi
+    if command -v docker >/dev/null 2>&1; then
+        holder=$(docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null | awk -F'\t' -v p="${port}" -v pr="${proto}" '
+            $2 != "" {
+                n = split($2, arr, ", ")
+                for (i = 1; i <= n; i++) {
+                    if (arr[i] ~ (":" p "->[0-9]+/" pr "($|[^a-z])") && arr[i] !~ /^(127\.|\[::1\]:)/) {
+                        print $1; exit
+                    }
+                }
+            }')
+        if [ -n "$holder" ]; then
+            KASKAD_PORT_BUSY_ERR="порт ${proto}/${port} уже занят контейнером Docker (${holder})"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 detect_interface() {
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -477,6 +591,11 @@ remove_rules_for_port() {
 
 apply_iptables_rules() {
     local proto="$1" in_port="$2" out_port="$3" target_ip="$4" name="$5"
+    if kaskad_port_busy "$proto" "$in_port"; then
+        echo -e "${RED}[ERROR] Отказ: ${KASKAD_PORT_BUSY_ERR}. Выберите другой порт.${NC}"
+        log_action "ADD rule REFUSED (port busy): $proto :$in_port (${KASKAD_PORT_BUSY_ERR})"
+        return 1
+    fi
     echo -e "${YELLOW}[*] Применение правил...${NC}"
     log_action "ADD rule: $proto :$in_port -> $target_ip:$out_port ($name)"
     remove_rules_for_port "$proto" "$in_port"
@@ -678,7 +797,7 @@ adopt_free_kaskad_rules() {
     done
     for rec in "${found[@]}"; do
         IFS='|' read -r proto inport target outport dr <<<"$rec"
-        apply_iptables_rules "$proto" "$inport" "$outport" "$target" "Каскад из бесплатной версии" && n=$((n+1))
+        KASKAD_SKIP_PORT_CHECK=1 apply_iptables_rules "$proto" "$inport" "$outport" "$target" "Каскад из бесплатной версии" && n=$((n+1))
     done
     log_action "ADOPT free kaskad rules: ${n} of ${#found[@]}"
 }
@@ -707,7 +826,7 @@ flush_rules() {
 full_uninstall() {
     clear
     echo -e "\n${RED}╔══════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${RED}║            ⚠  ПОЛНОЕ УДАЛЕНИЕ KASKAD PRO  ⚠               ║${NC}"
+    echo -e "${RED}║            ⚠  ПОЛНОЕ УДАЛЕНИЕ goKaskad pro  ⚠               ║${NC}"
     echo -e "${RED}╚══════════════════════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "${WHITE}Будут удалены:${NC}"
@@ -722,7 +841,8 @@ full_uninstall() {
     echo -e "  ${GREEN}•${NC} Ваши VPN / прокси (WireGuard, XRay и т.д.)"
     echo -e "  ${GREEN}•${NC} Настройки sysctl (ip_forward, bbr)"
     echo ""
-    read -p "$(echo -e "${RED}Удалить Kaskad PRO полностью? (y/n): ${NC}")" confirm1
+    printf '%b' "${RED}Удалить goKaskad pro полностью? (y/n): ${NC}"
+    IFS= read -r confirm1 || confirm1=""
     [[ "$confirm1" != "y" ]] && { echo -e "\n${CYAN}Отменено.${NC}"; read -p "Нажмите Enter..."; return; }
     local words=("УДАЛИТЬ" "СТЕРЕТЬ" "СНЕСТИ" "УНИЧТОЖИТЬ" "ПРОЩАЙ")
     local word="${words[$((RANDOM % ${#words[@]}))]}"
@@ -735,19 +855,31 @@ full_uninstall() {
         return
     fi
     echo ""
-    echo -e "${YELLOW}Удаление Kaskad PRO...${NC}\n"
-    if systemctl is-active kaskad-bot &>/dev/null; then
-        systemctl stop kaskad-bot 2>/dev/null; systemctl disable kaskad-bot 2>/dev/null
-    fi
+    echo -e "${YELLOW}Удаление goKaskad pro...${NC}\n"
+    # «Прокси для API Telegram» снимается ДО удаления $KASKAD_DIR и /usr/local/bin/gokaskad:
+    # иначе таймер пробы раз в 10 секунд запускает удалённый gokaskad (203/EXEC),
+    # а kaskad-egress (Restart=always) и интерфейсы kawgN остаются жить.
+    # Таймер — первым, затем его разовая служба, затем сам выход и ноги AmneziaWG.
+    systemctl disable --now "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
+    systemctl stop "${EGRESS_PROBE_SVC}.service" 2>/dev/null || true
+    systemctl disable --now "${EGRESS_SERVICE}.service" 2>/dev/null || true
+    egress_awg_teardown
+    rm -f "/etc/systemd/system/${EGRESS_PROBE_SVC}.timer" "/etc/systemd/system/${EGRESS_PROBE_SVC}.service" \
+          "/etc/systemd/system/${EGRESS_SERVICE}.service"
+    echo -e "  ${GREEN}✓${NC}  Прокси для API Telegram отключён"
+    # disable --now без проверки is-active: упавшая или остановленная, но включённая
+    # служба тоже оставляет ссылку в multi-user.target.wants.
+    systemctl disable --now kaskad-bot.service 2>/dev/null || true
     [ -f "$BOT_PID_FILE" ] && { kill "$(cat "$BOT_PID_FILE")" 2>/dev/null; rm -f "$BOT_PID_FILE"; }
     rm -f /etc/systemd/system/kaskad-bot.service
     echo -e "  ${GREEN}✓${NC}  Telegram-бот остановлен"
-    if systemctl is-active kaskad-monitor &>/dev/null; then
-        systemctl stop kaskad-monitor 2>/dev/null; systemctl disable kaskad-monitor 2>/dev/null
-    fi
+    systemctl disable --now kaskad-monitor.service 2>/dev/null || true
     [ -f "$MONITOR_PID_FILE" ] && { kill "$(cat "$MONITOR_PID_FILE")" 2>/dev/null; rm -f "$MONITOR_PID_FILE"; }
     rm -f /etc/systemd/system/kaskad-monitor.service
-    systemctl daemon-reload 2>/dev/null
+    systemctl daemon-reload 2>/dev/null || true
+    # Удалённая служба в состоянии failed висит в systemctl --failed до перезагрузки.
+    systemctl reset-failed kaskad-bot.service kaskad-monitor.service "${EGRESS_SERVICE}.service" \
+        "${EGRESS_PROBE_SVC}.service" "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
     echo -e "  ${GREEN}✓${NC}  Мониторинг остановлен"
     if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
         iptables -S INPUT 2>/dev/null | grep "kaskad" | while read -r ul; do
@@ -769,7 +901,7 @@ full_uninstall() {
     echo -e "  ${GREEN}✓${NC}  Команда gokaskad удалена"
     echo ""
     echo -e "${GREEN}══════════════════════════════════════════${NC}"
-    echo -e "${GREEN}  Kaskad PRO полностью удалён.${NC}"
+    echo -e "${GREEN}  goKaskad pro полностью удалён.${NC}"
     echo -e "${WHITE}  Спасибо, что пользовались!${NC}"
     echo -e "${GREEN}══════════════════════════════════════════${NC}"
     echo ""
@@ -808,20 +940,24 @@ manage_aliases_menu() {
 self_update() {
     local repo_url="https://raw.githubusercontent.com/potap1978/go-all/main/gokaskad/install.sh"
     source "$KASKAD_CONF" 2>/dev/null
-    local update_token; update_token=$(kaskad_gh_token)
+    local update_token sha="" repo_url
+    update_token=$(kaskad_gh_token)
+    sha=$(kaskad_resolve_sha "${KASKAD_REPO:-potap1978/go-all}" "main" "$update_token" 2>/dev/null || true)
+    repo_url="https://raw.githubusercontent.com/${KASKAD_REPO:-potap1978/go-all}/${sha:-main}/gokaskad/install.sh"
     echo -e "${YELLOW}[*] Загрузка обновления...${NC}"
     local upd hdr; upd=$(mktemp /tmp/kaskad_update.XXXXXX) || { echo -e "${RED}mktemp error${NC}"; read -p "Enter..."; return; }
     hdr=$(mktemp /tmp/kaskad_hdr.XXXXXX); chmod 600 "$hdr"
     trap 'rm -f "$upd" "$hdr"' RETURN
     local ok=0 tok
     for tok in "$update_token" ""; do
+        : > "$upd"
         if [ -n "$tok" ]; then
-            printf 'header = "Authorization: token %s"\n' "$tok" > "$hdr"
-            curl -fsSL --config "$hdr" "$repo_url" -o "$upd" 2>/dev/null
+            printf 'header = "Authorization: token %s"\n' "$(kaskad_curl_escape "$tok")" > "$hdr"
+            curl -fsSL --proto-redir =https --config "$hdr" "$repo_url" -o "$upd" 2>/dev/null
         else
-            curl -fsSL "$repo_url" -o "$upd" 2>/dev/null
+            curl -fsSL --proto-redir =https "$repo_url" -o "$upd" 2>/dev/null
         fi
-        head -1 "$upd" 2>/dev/null | grep -q "#!/bin/bash" && { ok=1; break; }
+        _is_bash_shebang "$upd" && { ok=1; break; }
     done
     if [ "$ok" -eq 0 ]; then
         echo -e "${RED}Не удалось скачать. Репозиторий приватный.${NC}"
@@ -829,9 +965,11 @@ self_update() {
         echo -e "${CYAN}(Создать: GitHub → Settings → Developer settings → Personal access tokens)${NC}"
         read -p "> " new_token
         if [ -n "$new_token" ]; then
-            printf 'header = "Authorization: token %s"\n' "$new_token" > "$hdr"
-            curl -fsSL --config "$hdr" "$repo_url" -o "$upd" 2>/dev/null
-            head -1 "$upd" 2>/dev/null | grep -q "#!/bin/bash" && ok=1
+            sha=$(kaskad_resolve_sha "${KASKAD_REPO:-potap1978/go-all}" "main" "$new_token" 2>/dev/null || true)
+            repo_url="https://raw.githubusercontent.com/${KASKAD_REPO:-potap1978/go-all}/${sha:-main}/gokaskad/install.sh"
+            printf 'header = "Authorization: token %s"\n' "$(kaskad_curl_escape "$new_token")" > "$hdr"
+            curl -fsSL --proto-redir =https --config "$hdr" "$repo_url" -o "$upd" 2>/dev/null
+            _is_bash_shebang "$upd" && ok=1
             if [ "$ok" -eq 1 ]; then
                 mkdir -p "$BOT_STATE_DIR"
                 bot_set_state "system" "UPDATE_TOKEN=$new_token"
@@ -866,6 +1004,7 @@ self_update() {
             fi
         fi
         systemctl is-active --quiet kaskad-monitor 2>/dev/null && { systemctl restart kaskad-monitor 2>/dev/null; restarted+=" monitor"; }
+        write_install_source "main" "$sha"
         log_action "Self-update -> v${new_ver:-?} (restarted:${restarted:- none})"
         echo -e "${GREEN}[OK] Обновлено до v${new_ver:-?}.${NC}"
         [ -n "$restarted" ] && echo -e "${GREEN}Перезапущено:${restarted}${NC}"
@@ -1136,9 +1275,29 @@ monitoring_menu() {
 #  TELEGRAM BOT
 # ═══════════════════════════════════════════════════════════════
 
+kaskad_curl_escape() {
+    local s="${1//$'\r'/}"; s="${s//$'\n'/}"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+    printf '%s' "$s"
+}
+
+# Execute Telegram Bot API calls via a 0600 curl --config file so BOT_TOKEN never appears in argv.
+_tg_curl() {
+    local ep="$1" tok="${2:-${BOT_TOKEN:-}}" cfg rc=0
+    shift 2 2>/dev/null || shift
+    cfg=$(mktemp "${KASKAD_DIR:-/tmp}/.tg.XXXXXX" 2>/dev/null) || cfg=$(mktemp) || return 1
+    chmod 600 "$cfg"
+    {
+        printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$(kaskad_curl_escape "$tok")" "$(kaskad_curl_escape "$ep")"
+        [ -n "${BOT_PROXY:-}" ] && printf 'proxy = "%s"\n' "$(kaskad_curl_escape "$BOT_PROXY")"
+    } > "$cfg"
+    curl -s --config "$cfg" "$@" 2>/dev/null || rc=$?
+    rm -f "$cfg"
+    return "$rc"
+}
+
 tg_api() {
-    local px=(); [ -n "${BOT_PROXY:-}" ] && px=(--proxy "$BOT_PROXY")
-    curl -s "${px[@]}" -X POST "https://api.telegram.org/bot${BOT_TOKEN}/$1" -H "Content-Type: application/json" -d "$2" 2>/dev/null
+    _tg_curl "$1" "${BOT_TOKEN:-}" -X POST -H "Content-Type: application/json" -d "$2"
 }
 
 tg_send() {
@@ -1216,15 +1375,47 @@ kaskad_gh_token() {
 }
 # curl с ключом: заголовок уходит через конфиг-файл 0600, а не аргументом —
 # argv любого процесса читается всеми локальными пользователями (/proc/<pid>/cmdline).
+kaskad_resolve_sha() {
+    [ -z "${KASKAD_NO_SHA_API:-}" ] || return 1
+    local repo="$1" br="$2" tok="${3:-}" api cfg body tk
+    [[ "$br" =~ ^[0-9a-f]{40}$ ]] && { printf '%s' "$br"; return 0; }
+    local LC_ALL=C
+    [[ "$br" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$ ]] || return 1
+    case "$br" in *..*|*//*|*/|*.|*.lock|*/.*|*/-*) return 1 ;; esac
+    if [ $# -lt 3 ] && declare -F kaskad_gh_token >/dev/null 2>&1; then
+        tok=$(kaskad_gh_token 2>/dev/null || true)
+    fi
+    api="https://api.github.com/repos/${repo}/commits/${br}"
+    local -a toks=("")
+    [ -n "$tok" ] && toks=("$tok" "")
+    for tk in "${toks[@]}"; do
+        body=""
+        if [ -n "$tk" ]; then
+            cfg=$(mktemp "${KASKAD_DIR:-/tmp}/.hdr.XXXXXX" 2>/dev/null) || cfg=$(mktemp) || return 1
+            chmod 600 "$cfg"; printf 'header = "Authorization: token %s"\n' "$(kaskad_curl_escape "$tk")" > "$cfg"
+            body=$(curl -fsSL --connect-timeout 5 --max-time 10 --proto-redir =https --config "$cfg" -H "Accept: application/vnd.github.sha" "$api" </dev/null 2>/dev/null) || body=""
+            rm -f "$cfg"
+        else
+            body=$(curl -fsSL --connect-timeout 5 --max-time 10 --proto-redir =https -H "Accept: application/vnd.github.sha" "$api" </dev/null 2>/dev/null) || body=""
+        fi
+        body="${body//$'\r'/}"; body="${body//$'\n'/}"; body="${body//[[:space:]]/}"
+        if [[ "$body" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s' "$body"
+            return 0
+        fi
+    done
+    return 1
+}
+
 kaskad_gh_curl() {   # <ключ|""> <url> <файл> [max-time]; 0 = скачан непустой файл
     local tok="$1" url="$2" out="$3" mt="${4:-90}" cfg="" rc
     if [ -n "$tok" ]; then
         cfg=$(mktemp "${KASKAD_DIR}/.hdr.XXXXXX" 2>/dev/null) || cfg=$(mktemp) || return 1
-        chmod 600 "$cfg"; printf 'header = "Authorization: token %s"\n' "$tok" > "$cfg"
-        curl -fsSL --config "$cfg" --connect-timeout 10 --max-time "$mt" -o "$out" "$url" 2>/dev/null; rc=$?
+        chmod 600 "$cfg"; printf 'header = "Authorization: token %s"\n' "$(kaskad_curl_escape "$tok")" > "$cfg"
+        curl -fsSL --proto-redir =https --config "$cfg" --connect-timeout 10 --max-time "$mt" -o "$out" "$url" 2>/dev/null; rc=$?
         rm -f "$cfg"
     else
-        curl -fsSL --connect-timeout 10 --max-time "$mt" -o "$out" "$url" 2>/dev/null; rc=$?
+        curl -fsSL --proto-redir =https --connect-timeout 10 --max-time "$mt" -o "$out" "$url" 2>/dev/null; rc=$?
     fi
     [ "$rc" = "0" ] && [ -s "$out" ]
 }
@@ -1314,7 +1505,7 @@ bot_main_menu() {
     local chat_id="$1" msg_id="${2:-}"
     bot_clear_state "$chat_id"
     local style; style=$(get_menu_style)
-    local text="<b>Kaskad PRO v${KASKAD_VERSION}</b>\nIP: <code>${MY_IP:-N/A}</code>\nВыберите действие:"
+    local text="<b>goKaskad pro v${KASKAD_VERSION}</b>\nIP: <code>${MY_IP:-N/A}</code>\nВыберите действие:"
 
     if [ "$style" = "reply" ]; then
         tg_send_reply_kb "$chat_id" "$text" "$(reply_kb_json)" > /dev/null
@@ -1533,7 +1724,7 @@ bot_handle_message() {
 
     if [ "$text" = "/start" ] || [ "$text" = "/menu" ]; then bot_main_menu "$chat_id"; return; fi
     if [ "$text" = "/id" ]; then tg_send "$chat_id" "Ваш Chat ID: <code>$chat_id</code>" "" > /dev/null; return; fi
-    if [ "$text" = "/help" ]; then tg_send "$chat_id" "<b>Kaskad PRO — команды</b>\n/start, /menu — меню\n/inline — inline-кнопки\n/id — ваш Chat ID\n/help — справка\n\nКаскады, ping, мониторинг и система — через кнопки." "$(kbd_back)" > /dev/null; return; fi
+    if [ "$text" = "/help" ]; then tg_send "$chat_id" "<b>goKaskad pro — команды</b>\n/start, /menu — меню\n/inline — inline-кнопки\n/id — ваш Chat ID\n/help — справка\n\nКаскады, ping, мониторинг и система — через кнопки." "$(kbd_back)" > /dev/null; return; fi
     if [ "$text" = "/inline" ]; then
         save_config_val "MENU_STYLE" "inline"
         tg_remove_reply_kb "$chat_id" "Переключено на inline-кнопки." > /dev/null
@@ -1593,13 +1784,19 @@ bot_handle_message() {
                 local in_port out_port
                 in_port=$(bot_get_state "$chat_id" "IN_PORT"); out_port=$(bot_get_state "$chat_id" "OUT_PORT")
                 bot_clear_state "$chat_id"
-                apply_iptables_rules "$proto" "$in_port" "$out_port" "$target_ip" "$name"
-                tg_send "$chat_id" "✅ <b>Custom</b>\n<code>$proto ${MY_IP:-*}:$in_port → $target_ip:$out_port</code>\n$(fmt_ip_tg "$target_ip")" "$(kbd_back)" > /dev/null
+                if apply_iptables_rules "$proto" "$in_port" "$out_port" "$target_ip" "$name"; then
+                    tg_send "$chat_id" "✅ <b>Custom</b>\n<code>$proto ${MY_IP:-*}:$in_port → $target_ip:$out_port</code>\n$(fmt_ip_tg "$target_ip")" "$(kbd_back)" > /dev/null
+                else
+                    tg_send "$chat_id" "❌ Отказ: $(html_escape "${KASKAD_PORT_BUSY_ERR:-ошибка применения правил}")." "$(kbd_back)" > /dev/null
+                fi
             else
                 port=$(bot_get_state "$chat_id" "PORT")
                 bot_clear_state "$chat_id"
-                apply_iptables_rules "$proto" "$port" "$port" "$target_ip" "$name"
-                tg_send "$chat_id" "✅ <b>$name</b>\n<code>$proto ${MY_IP:-*}:$port → $target_ip:$port</code>\n$(fmt_ip_tg "$target_ip")" "$(kbd_back)" > /dev/null
+                if apply_iptables_rules "$proto" "$port" "$port" "$target_ip" "$name"; then
+                    tg_send "$chat_id" "✅ <b>$name</b>\n<code>$proto ${MY_IP:-*}:$port → $target_ip:$port</code>\n$(fmt_ip_tg "$target_ip")" "$(kbd_back)" > /dev/null
+                else
+                    tg_send "$chat_id" "❌ Отказ: $(html_escape "${KASKAD_PORT_BUSY_ERR:-ошибка применения правил}")." "$(kbd_back)" > /dev/null
+                fi
             fi ;;
         awaiting_in_port)
             if ! validate_port "$text"; then tg_send "$chat_id" "❌ Порт." "" > /dev/null; return; fi
@@ -1645,7 +1842,7 @@ bot_daemon() {
     [ -f "$offset_file" ] && offset=$(cat "$offset_file" 2>/dev/null)
     [[ "$offset" =~ ^[0-9]+$ ]] || offset=0
     while true; do
-        local response; response=$(curl -s "${_px[@]}" --max-time 35 "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=${offset}&timeout=30" 2>/dev/null)
+        local response; response=$(_tg_curl "getUpdates?offset=${offset}&timeout=30" "${BOT_TOKEN:-}" --max-time 35)
         [ -z "$response" ] && sleep 2 && continue
         local ok; ok=$(echo "$response" | jq -r '.ok // "false"')
         [ "$ok" != "true" ] && sleep 5 && continue
@@ -2894,9 +3091,12 @@ U
     systemctl enable --now "${EGRESS_PROBE_SVC}.timer" >/dev/null 2>&1 || true
 }
 egress_probe_remove() {
+    # Таймер — первым (иначе он успеет запустить пробу ещё раз), затем идущая проба.
     systemctl disable --now "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
+    systemctl stop "${EGRESS_PROBE_SVC}.service" 2>/dev/null || true
     rm -f "/etc/systemd/system/${EGRESS_PROBE_SVC}.service" "/etc/systemd/system/${EGRESS_PROBE_SVC}.timer" "$EGRESS_LOSS" "$EGRESS_DIR/.lossnap"
     systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "${EGRESS_PROBE_SVC}.service" "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
 }
 
 # ── Live htop-style dashboard: ↑/↓ select a key, F-keys act on it ────────────
@@ -3014,9 +3214,8 @@ bot_proxy_menu() {
            [ -n "$px" ] && save_config_val "BOT_PROXY" "$px" && echo -e "${GREEN}Сохранено. Перезапустите бота: меню 8 → 5, затем 4.${NC}" ;;
         2) save_config_val "BOT_PROXY" ""; echo -e "${GREEN}Очищено — прямой выход. Перезапустите бота.${NC}" ;;
         3) source "$KASKAD_CONF" 2>/dev/null
-           local pxa=(); [ -n "${BOT_PROXY:-}" ] && pxa=(--proxy "$BOT_PROXY")
            echo -e "${YELLOW}[*] Проверяю api.telegram.org${BOT_PROXY:+ через прокси}...${NC}"
-           local code; code=$(curl -s "${pxa[@]}" --max-time 15 -o /dev/null -w '%{http_code}' "https://api.telegram.org/bot${BOT_TOKEN:-0:x}/getMe" 2>/dev/null)
+           local code; code=$(_tg_curl "getMe" "${BOT_TOKEN:-0:x}" --max-time 15 -o /dev/null -w '%{http_code}')
            if [ "$code" = "200" ]; then echo -e "${GREEN}✓ Telegram доступен, токен валиден (HTTP 200).${NC}"
            elif [ -n "$code" ] && [ "$code" != "000" ]; then echo -e "${GREEN}✓ Telegram доступен (HTTP $code; 401/404 = связь есть, проверьте токен).${NC}"
            else echo -e "${RED}✗ Нет связи с Telegram${BOT_PROXY:+ через прокси}.${NC}"; fi ;;
@@ -3038,7 +3237,7 @@ bot_menu() {
             1) echo "Токен:"; read -p "> " t; [ -n "$t" ] && save_config_val "BOT_TOKEN" "$t" && echo -e "${GREEN}OK${NC}"; read -p "Enter..." ;;
             2) [ -z "${BOT_TOKEN:-}" ] && echo -e "${RED}Токен!${NC}" && read -p "" && continue
                echo -e "${YELLOW}Отправьте боту сообщение, затем Enter.${NC}"; read -p ""
-               local c; c=$(curl -s ${BOT_PROXY:+--proxy "$BOT_PROXY"} "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?limit=1&offset=-1" | jq -r '.result[0].message.chat.id // empty')
+               local c; c=$(_tg_curl "getUpdates?limit=1&offset=-1" "${BOT_TOKEN:-}" --max-time 15 | jq -r '.result[0].message.chat.id // empty')
                [ -n "$c" ] && save_config_val "BOT_CHAT_ID" "$c" && echo -e "${GREEN}$c${NC}" || echo -e "${RED}Нет.${NC}"; read -p "Enter..." ;;
             3) echo "ID:"; read -p "> " c; [ -n "$c" ] && save_config_val "BOT_CHAT_ID" "$c" && echo -e "${GREEN}OK${NC}"; read -p "Enter..." ;;
             4) start_bot; read -p "Enter..." ;; 5) stop_bot; read -p "Enter..." ;;
@@ -3062,7 +3261,7 @@ show_instructions() {
     while true; do
         clear; echo -e "${MAGENTA}╔══════════════════════════════════════════════════════════════╗${NC}"
         # ширина рамки — 62: отступ по длине версии (2.13 → 34 пробела; 2.13.2 — на два меньше)
-        printf '%b║  📚 KASKAD PRO v%s  (%s/%s)%*s║%b\n' "$MAGENTA" "$KASKAD_VERSION" "$p" "$tp" "$((38 - ${#KASKAD_VERSION} - ${#p} - ${#tp} + 2))" "" "$NC"
+        printf '%b║  📚 goKaskad pro v%s  (%s/%s)%*s║%b\n' "$MAGENTA" "$KASKAD_VERSION" "$p" "$tp" "$((38 - ${#KASKAD_VERSION} - ${#p} - ${#tp} + 2))" "" "$NC"
         echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}\n"
         case $p in
         1) echo -e "${CYAN}═══ ЧТО ТАКОЕ КАСКАД ═══${NC}\n\nМост: Клиент → Этот сервер → Зарубежный VPN → Интернет\nПровайдер видит только РФ IP.\n\nНужно: VPS в РФ + зарубежный VPN + IP:Порт" ;;
@@ -3109,7 +3308,7 @@ show_menu() {
         echo -e "12) ${YELLOW}PROMO${NC}"
         echo -e "13) ${MAGENTA}📚 Инструкция${NC}"
         echo -e "14) ${WHITE}Имена серверов${NC}"
-        echo -e "15) ${RED}⚠  Удалить Kaskad PRO${NC}"
+        echo -e "15) ${RED}⚠  Удалить goKaskad pro${NC}"
         echo -e " 0) Выход"
         echo -e "------------------------------------------------------"
         read -p "Выбор: " ch || exit 0
@@ -3131,14 +3330,15 @@ run_startup() {
 
     clear; echo ""
     echo -e "${MAGENTA}╔══════════════════════════════════════════════════════════════╗${NC}"
-    printf '%b║              KASKAD PRO v%s — Загрузка%*s║%b\n' "$MAGENTA" "$KASKAD_VERSION" "$((25 - ${#KASKAD_VERSION}))" "" "$NC"
+    printf '%b║              goKaskad pro v%s — Загрузка%*s║%b\n' "$MAGENTA" "$KASKAD_VERSION" "$((25 - ${#KASKAD_VERSION}))" "" "$NC"
     echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${NC}"
     echo ""
 
     ((s++))
-    printf "  ${CYAN}[%d/%d]${NC}  ${YELLOW}⏳${NC}  Проверка прав root..." "$s" "$total"
+    printf "  ${CYAN}[%d/%d]${NC}  ${YELLOW}⏳${NC}  Проверка прав root и ОС..." "$s" "$total"
     check_root
-    printf "\r  ${CYAN}[%d/%d]${NC}  ${GREEN}✓${NC}   Права root подтверждены                    \n" "$s" "$total"
+    check_os_arch || exit 1
+    printf "\r  ${CYAN}[%d/%d]${NC}  ${GREEN}✓${NC}   Права root и ОС подтверждены               \n" "$s" "$total"
 
     ((s++))
     printf "  ${CYAN}[%d/%d]${NC}  ${YELLOW}⏳${NC}  Загрузка конфигурации..." "$s" "$total"
@@ -3147,12 +3347,19 @@ run_startup() {
 
     ((s++))
     printf "  ${CYAN}[%d/%d]${NC}  ${YELLOW}⏳${NC}  Установка gokaskad..." "$s" "$total"
+    local _inst_sha="${KASKAD_ENV_COMMIT:-}"
     if [ "$(readlink -f "$0" 2>/dev/null)" != "/usr/local/bin/gokaskad" ]; then
         if [ -f "$0" ] && [ -r "$0" ]; then
             cp -f "$0" "/usr/local/bin/gokaskad"; chmod +x "/usr/local/bin/gokaskad"
+            if ! [[ "$_inst_sha" =~ ^[0-9a-f]{40}$ ]] && command -v curl >/dev/null 2>&1; then
+                _inst_sha=$(kaskad_resolve_sha "${KASKAD_REPO:-potap1978/go-all}" "main" 2>/dev/null || true)
+            fi
+            write_install_source "main" "$_inst_sha"
         else
             echo -e "${YELLOW}[!] Установите документированной командой: curl -o install.sh ... && ./install.sh${NC}"
         fi
+    elif [ ! -f "$KASKAD_DIR/.install-source" ]; then
+        write_install_source "main" "$_inst_sha"
     fi
     printf "\r  ${CYAN}[%d/%d]${NC}  ${GREEN}✓${NC}   Команда gokaskad                            \n" "$s" "$total"
 
@@ -3210,7 +3417,7 @@ run_startup() {
     for ((i=0; i<w; i++)); do bar+="█"; done
     echo -e "  ${CYAN}[${GREEN}${bar}${CYAN}]${NC} ${GREEN}100%${NC}"
     echo ""
-    echo -e "  ${GREEN}✅  Kaskad PRO v${KASKAD_VERSION} готов к работе!${NC}"
+    echo -e "  ${GREEN}✅  goKaskad pro v${KASKAD_VERSION} готов к работе!${NC}"
     echo ""
     sleep 2
 
