@@ -1434,7 +1434,9 @@ def _gh_candidates():
         k = gh_key()
         return [k] if k else [""]
     cands = [k for k, _src in ghkey.ordered_candidates()]
-    return cands if cands else [""]
+    # B+ monorepo: potap1978/go-all is public, so anonymous access is always the final fallback
+    # even if an obsolete/revoked PAT is stored in the settings.
+    return cands + [""] if cands else [""]
 
 
 def default_ref():
@@ -1645,7 +1647,7 @@ def add(opts, ui, runner=None, net=None, follow=True):
                                                  "error": tr("ghkey.no_repo", repo=ghkey.REPO)})
                     except OSError:
                         pass
-                if idx > 0 or (gh_key is _ORIG_GH_KEY and ghkey.valid(tok) and ghkey._bad_fps()):
+                if tok and (idx > 0 or (gh_key is _ORIG_GH_KEY and ghkey.valid(tok) and ghkey._bad_fps())):
                     try:
                         ghkey.remember(tok, {"ok": True, "ref": base_ref})
                     except OSError:

@@ -130,9 +130,9 @@ def _commit(net, repo, ref, key):
 
 
 def _members(fileobj, limit_files=20000):
-    """{relative path without the top directory: bytes} of the regular files of a tar.gz of GitHub; links, devices,
-    absolute paths, «..» — dropped (never followed). Also -> the pax comment (the commit of ``git archive``).
-    ``fileobj`` — a file-like object open for binary reading (e.g. a streaming HTTP response)."""
+    """The dict of regular files of a GitHub tar.gz (bytes or a file-like object)."""
+    if isinstance(fileobj, (bytes, bytearray)):
+        fileobj = io.BytesIO(fileobj)
     out = {}
     try:
         tf = tarfile.open(fileobj=fileobj, mode="r|gz")
@@ -173,7 +173,17 @@ def _subtree(tree, prefix):
     return dict((p[len(pre):], v) for p, v in tree.items() if p.startswith(pre))
 
 
-def _tar(files):
+def _parallel(items, fn, max_workers=3):
+    """Run fn(item) across items (parallel up to max_workers when len(items) > 1),
+    preserving input order and re-raising the first failure in input order."""
+    if len(items) <= 1:
+        return [fn(x) for x in items]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as ex:
+        futs = [ex.submit(fn, x) for x in items]
+        return [f.result() for f in futs]
+
+
+def _tar(files, compresslevel=1):
     """{relative path: (bytes, mode)} -> tar.gz bytes: regular files only, owner root, sorted."""
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=compresslevel, mtime=0) as gz:
@@ -423,29 +433,34 @@ def site_template(net, cat, want):
 
 # ── the whole package ─────────────────────────────────────────────────────
 
+
 def plan(products, refs, gh_key, net=None):
     """The components at their refs (``refs`` {id: "main"|"dev"|"test"}) -> {"commits", "trees", "gopacks",
     "versions", "terms"}. A commit is asked before its tree: a refused key is E_GH_KEY before any download, and
     without a key the public monorepo answers anonymously."""
     net = net or Net()
-    if not gh_key:
-        raise PkgError("E_GH_KEY", {})
-    names = ["goinstaller"] + [p for p in products]
-    # Check the first repo commit synchronously so a bad GitHub key fails with E_GH_KEY on 1 request.
-    commits = {names[0]: _commit(net, REPOS[names[0]], refs.get(names[0], "main"), gh_key)}
-    rest = names[1:]
-    if rest:
-        shas = _parallel(rest, lambda n: _commit(net, REPOS[n], refs.get(n, "main"), gh_key), max_workers=3)
-        for n, sha in zip(rest, shas):
-            commits[n] = sha
-    blobs = _parallel(
-        names,
-        lambda n: net.get("https://api.github.com/repos/%s/tarball/%s" % (REPOS[n], commits[n]), gh_key, REPO_MAX),
-        max_workers=3,
-    )
-    trees, gopacks = {}, {}
-    for n, blob in zip(names, blobs):
-        tree, _c = _members(blob)
+    names = ["goinstaller"] + list(products)
+    commits, trees, gopacks, fetched = {}, {}, {}, {}
+    for n in names:
+        ref = refs.get(n, "main")
+        if not isinstance(ref, str) or not _REF.match(ref):
+            raise PkgError("E_PKG_FETCH", {"name": n})
+        try:
+            commit = _commit(net, REPO, ref, gh_key)
+        except PkgError as e:
+            e.detail.setdefault("name", n)
+            raise
+        if commit not in fetched:                 # один коммит — один архив, сколько бы компонентов в нём ни было
+            url = "https://api.github.com/repos/%s/tarball/%s" % (REPO, commit)
+            if hasattr(net, "get_stream"):
+                r = net.get_stream(url, gh_key)
+                try:
+                    fetched[commit] = _members(r)[0]
+                finally:
+                    r.close()
+            else:
+                fetched[commit] = _members(net.get(url, gh_key, REPO_MAX))[0]
+        tree = _subtree(fetched[commit], _subdir(n, ref))
         g = gopack(tree, n)
         if ENTRY[n] not in tree:
             raise PkgError("E_PKG_CHECKSUM", {"name": n, "file": ENTRY[n]})
