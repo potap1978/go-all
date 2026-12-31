@@ -5,7 +5,7 @@ mon_item_stats	Статистика запросов	Query stats
 mon_item_follow	Хвост журнала	Follow log
 mon_qlog_label	Подробный лог:	Verbose log:
 # ── экран наблюдения ────────────────────────────────────────────────
-mon_title	goDNS Pro · монитор	goDNS Pro · monitor
+mon_title	goDNS pro · монитор	goDNS pro · monitor
 mon_hint	шаг %s с · любая клавиша — выход	every %s s · any key exits
 mon_st_queries	запросов	queries
 mon_st_responses	ответов	answers

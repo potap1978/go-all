@@ -369,11 +369,11 @@ head_ "wizard_bind_ip и wizard_ports: карта соседей, выделен
     _TEST_STATE_PRESENT="no"
     godns_ip_map_tsv() {
         cat <<'TSV'
-C	govless	goVLESS Pro	yes	vless.example.test	203.0.113.10 (:443 xray, :80 nginx)
+C	govless	goVLESS pro	yes	vless.example.test	203.0.113.10 (:443 xray, :80 nginx)
 C	gowarp	goWARP	yes	-	127.0.0.1:40000
 I	203.0.113.20	4	no	free	-	-	-	443
-I	203.0.113.10	4	yes	ip_busy	goVLESS Pro (xray)	-	nginx	4443
-A	all	0	no	ip_busy	goVLESS Pro (xray)	-	nginx	4443
+I	203.0.113.10	4	yes	ip_busy	goVLESS pro (xray)	-	nginx	4443
+A	all	0	no	ip_busy	goVLESS pro (xray)	-	nginx	4443
 TSV
     }
     config_get() {
@@ -419,7 +419,7 @@ TSV
     rc_enter=$?
     scr_out=$(sed 's/\x1b\[[0-9;]*m//g' "${SB}/wiz_ip_scr.raw")
     if [ "$rc_enter" -eq 0 ] && [ "$_BIP" = "203.0.113.20" ] \
-       && printf '%s' "$scr_out" | grep -q "goVLESS Pro" \
+       && printf '%s' "$scr_out" | grep -q "goVLESS pro" \
        && printf '%s' "$scr_out" | grep -q "203.0.113.20"; then
         echo "OK_ENTER"
     else
@@ -738,10 +738,10 @@ head_ "v1.3.1: wizard_bind_ip 443 upgrade/downgrade, IP-cert sync, wizard_cert I
     _CPATH="" _KPATH="" _CSRC="" _ISSUED_ARGS=""
     godns_ip_map_tsv() {
         cat <<'TSV'
-C	gokaskad	goKaskad Pro	yes	k3.example.test	203.0.113.10 (:443 nginx)
+C	gokaskad	goKaskad pro	yes	k3.example.test	203.0.113.10 (:443 nginx)
 I	203.0.113.20	4	no	free	-	-	-	443
-I	203.0.113.10	4	yes	ip_busy	goKaskad Pro (nginx)	-	nginx	4443
-A	all	0	no	ip_busy	goKaskad Pro (nginx)	-	nginx	4443
+I	203.0.113.10	4	yes	ip_busy	goKaskad pro (nginx)	-	nginx	4443
+A	all	0	no	ip_busy	goKaskad pro (nginx)	-	nginx	4443
 TSV
     }
     config_get() {
@@ -790,11 +790,11 @@ TSV
     [ "$_BIP" = "203.0.113.20" ] && [ "$_DOH" = "443" ] \
         && echo "OK_UPGRADE_443" || echo "BAD_UPGRADE_443:$_BIP:$_DOH"
 
-    # 2) Moving from doh_port=443 onto busy IP #2 (goKaskad Pro) + 'y' warns naming neighbour & switches -> 4443
+    # 2) Moving from doh_port=443 onto busy IP #2 (goKaskad pro) + 'y' warns naming neighbour & switches -> 4443
     _BIP="203.0.113.20"; _DOH="443"; _CMODE="domain"
     wizard_bind_ip < <(printf '2\ny\n') > "${SB}/v131_down.raw" 2>&1
     _down_scr=$(sed 's/\x1b\[[0-9;]*m//g' "${SB}/v131_down.raw")
-    [ "$_BIP" = "203.0.113.10" ] && [ "$_DOH" = "4443" ] && printf '%s' "$_down_scr" | grep -q "goKaskad Pro" \
+    [ "$_BIP" = "203.0.113.10" ] && [ "$_DOH" = "4443" ] && printf '%s' "$_down_scr" | grep -q "goKaskad pro" \
         && echo "OK_DOWNGRADE_4443" || echo "BAD_DOWNGRADE_4443:$_BIP:$_DOH"
 
     # 3) Moving from doh_port=443 onto All interfaces (#3, busy) + 'y' switches -> 4443
@@ -918,7 +918,7 @@ _dash_mip=$(
     domain_date_human() { echo "01.02.2027"; }
     domain_expiry_cached() { printf 'pending\t\n'; }
     godns_ip_map_json() {
-        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.88"],"primary_443_busy":true,"primary_443_owner":"goKaskad Pro","recommended_dedicated_ip":"203.0.113.88"}}'
+        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.88"],"primary_443_busy":true,"primary_443_owner":"goKaskad pro","recommended_dedicated_ip":"203.0.113.88"}}'
     }
     config_get() {
         case "$1" in
@@ -943,10 +943,10 @@ head_ "v1.3.2: 80-col SSH alignment, pid/raw-path stripping, compact setup box &
     _BIP="" _BIP6="" _DOH="4443"
     godns_ip_map_tsv() {
         cat <<'TSV'
-C	govless	goVLESS Pro	yes	godns-1222.lol123.uk	45.88.183.244 (:443 xray-linux-amd6 (pid=1783012), :80 nginx (pid=991), :46148 x-ui, :39547 x-ui)
+C	govless	goVLESS pro	yes	godns-1222.lol123.uk	45.88.183.244 (:443 xray-linux-amd6 (pid=1783012), :80 nginx (pid=991), :46148 x-ui, :39547 x-ui)
 I	83.141.80.142	4	no	free	-	-	-	443
 I	45.88.183.244	4	yes	wildcard_busy	0.0.0.0 · xray-linux-amd6 (pid=1783012)	-	nginx (pid=991)	4443
-A	all	0	no	wildcard_busy	goVLESS Pro (xray-linux-amd6)	-	nginx (pid=991)	4443
+A	all	0	no	wildcard_busy	goVLESS pro (xray-linux-amd6)	-	nginx (pid=991)	4443
 TSV
     }
     config_get() {
@@ -967,7 +967,7 @@ TSV
     if ! grep -q '(pid=' "${SB}/v132_bip.txt" \
        && ! grep -q 'xray-linux-amd6' "${SB}/v132_bip.txt" \
        && grep -q 'Xray' "${SB}/v132_bip.txt" \
-       && grep -q 'goVLESS Pro' "${SB}/v132_bip.txt"; then
+       && grep -q 'goVLESS pro' "${SB}/v132_bip.txt"; then
         echo "OK_BIP_CLEAN_OWNERS"
     else
         echo "BAD_BIP_CLEAN_OWNERS"
@@ -995,7 +995,7 @@ PY
     _certs_render_label() {
         case "$1" in
             certs_src_letsencrypt\|*) printf "Let's Encrypt, линия %s" "${1#*|}" ;;
-            certs_src_gokaskad\|*)    printf "goKaskad Pro (%s)" "${1#*|}" ;;
+            certs_src_gokaskad\|*)    printf "goKaskad pro (%s)" "${1#*|}" ;;
             *)                        printf '%s' "$1" ;;
         esac
     }
@@ -1015,7 +1015,7 @@ PY
        && ! grep -q 'fullchain.pem' "${SB}/v132_cert.txt" \
        && [ "$_cert_dup" = "OK" ] \
        && grep -q "godns-ip2-1222.lol123.uk · Let's Encrypt · 83" "${SB}/v132_cert.txt" \
-       && grep -q "godns-ip2-1222.lol123.uk · goKaskad Pro · 83" "${SB}/v132_cert.txt"; then
+       && grep -q "godns-ip2-1222.lol123.uk · goKaskad pro · 83" "${SB}/v132_cert.txt"; then
         echo "OK_WCERT_CLEAN_ROW"
     else
         echo "BAD_WCERT_CLEAN_ROW:${_cert_dup}"
@@ -1055,7 +1055,7 @@ PY
     for _lc in ru en; do
         load_language "$_lc" >/dev/null 2>&1
         _t1="  ★ $(tf multi_ip_443_tip "255.255.255.255")"
-        _t2="       └ $(tf ipmap_rec_wild "goVLESS Pro" "4443")"
+        _t2="       └ $(tf ipmap_rec_wild "goVLESS pro" "4443")"
         [ "$(str_width "$_t1")" -le 76 ] || _w_ok="no:${_lc}:tip:$(str_width "$_t1")"
         [ "$(str_width "$_t2")" -le 76 ] || _w_ok="no:${_lc}:wild:$(str_width "$_t2")"
     done

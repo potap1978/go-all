@@ -1932,7 +1932,7 @@ EOF
         printf "%s" "$_cl_body" | grep -qF "$GODNS_BIN_LINK" || { echo "CLEANUP_NO_BIN_LINK"; exit 0; }
         printf "%s" "$_cl_body" | grep -qF "$GODNS_UPDATE_STATUS_FILE" || { echo "CLEANUP_NO_UPD_STAT"; exit 0; }
 
-        # Re-run when goWARP PRO IS installed: must preserve godns-cloudflare-warp.{list,gpg}
+        # Re-run when goWARP pro IS installed: must preserve godns-cloudflare-warp.{list,gpg}
         mkdir -p "$SB/opt" "$SB/etc" "$SB/apt/sources.list.d" "$SB/apt/keyrings" "$SB/usrbin"
         printf "{\"domain\":\"dns.example.test\"}\n" > "$GODNS_CONFIG"
         printf "#!/bin/sh\nexit 0\n" > "$SB/usrbin/gowarp"

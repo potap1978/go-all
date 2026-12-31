@@ -1,5 +1,5 @@
 // Encrypted Upstreams Catalogue, Balancing Policy, Latency Benchmark & Custom Upstreams
-// page for goDNS Pro v1.1.0. Preserves the mandatory pre-save probe and explicit plain-DNS
+// page for goDNS pro v1.1.0. Preserves the mandatory pre-save probe and explicit plain-DNS
 // public-IP acknowledgement workflow.
 
 import { t } from '../i18n.js';
@@ -576,7 +576,7 @@ export default {
       t('ui_ups_set_title'),
       t('ui_ups_set_note'),
       [
-        el('div', { class: 'gx-split' }, catSeg, el('div', { style: 'flex:0 1 280px;min-width:min(240px,100%);max-width:100%' }, policySlide)),
+        el('div', { class: 'gx-split' }, catSeg, el('div', { class: 'gx-ups-policy' }, policySlide)),
         tableNode,
         el('div', { class: 'gx-small', text: t('ui_ups_lat_hint') }),
       ],

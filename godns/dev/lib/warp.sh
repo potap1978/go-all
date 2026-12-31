@@ -1,14 +1,14 @@
 #!/bin/bash
 # goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
-# goDNS Pro — Cloudflare WARP SOCKS5 egress lifecycle & goWARP PRO coexistence.
+# goDNS pro — Cloudflare WARP SOCKS5 egress lifecycle & goWARP pro coexistence.
 #
 # Bash 3.2+ compatible. Key invariants:
 #   1. https://www.cloudflare.com/cdn-cgi/trace via --socks5-hostname 127.0.0.1:<port>
 #      is the ONLY truth for warp=plus|on|off and egress IP.
-#   2. Coexists with goWARP PRO (/usr/local/bin/gowarp or /etc/warp-manager/config):
+#   2. Coexists with goWARP pro (/usr/local/bin/gowarp or /etc/warp-manager/config):
 #      line-parses config read-only (never sources it) and never overwrites an
-#      existing registration.
+#      existing registration or creates foreign goWARP pro files.
 #   3. Zero plaintext WARP+ key leaks: installs /etc/rsyslog.d/99-godns-warp-silence.conf
 #      and scrubs /var/log/cloudflare-warp/*.txt + syslog sinks immediately after
 #      applying any license key; never prints raw keys to stdout/stderr/logs or
@@ -180,7 +180,7 @@ _warp_install_rsyslog_filter() {
         return 0
     fi
     {
-        printf '%s\n' '# Managed by goDNS Pro — silence warp-svc syslog key leaks.'
+        printf '%s\n' '# Managed by goDNS pro — silence warp-svc syslog key leaks.'
         printf '%s\n' ':programname, isequal, "warp-svc" stop'
     } > "$f" 2>/dev/null || return 0
     chmod 0644 "$f" 2>/dev/null || true
@@ -327,44 +327,6 @@ _warp_install_cli() {
         i=$((i + 1))
         sleep 1
     done
-    return 0
-}
-
-# Best-effort download of goWARP PRO CLI (warp.sh -> /usr/local/bin/gowarp)
-# when a valid GitHub token is present; uses 0600 curl config (never argv).
-_warp_maybe_install_gowarp_cli() {
-    local tok="" cfg_f="" out_tmp="" first="" bdir=""
-    [ -x "$GODNS_GOWARP_BIN" ] && return 0
-    _warp_ensure_gh_helpers || return 0
-    tok=$(godns_gh_token_read 2>/dev/null) || tok=""
-    [ -n "$tok" ] || return 0
-
-    bdir=$(dirname "$GODNS_GOWARP_BIN")
-    [ -d "$bdir" ] && [ -w "$bdir" ] || return 0
-
-    cfg_f=$(mktemp "${TMPDIR:-/tmp}/godns-gw-cfg.XXXXXX" 2>/dev/null) || return 0
-    out_tmp=$(mktemp "${TMPDIR:-/tmp}/godns-gw-sh.XXXXXX" 2>/dev/null) || { rm -f "$cfg_f"; return 0; }
-    chmod 0600 "$cfg_f" "$out_tmp" 2>/dev/null || true
-    {
-        printf 'silent\nfail\nlocation\nmax-time = 20\n'
-        printf 'header = "Authorization: Bearer %s"\n' "$tok"
-        printf 'header = "User-Agent: goDNS-Pro"\n'
-    } > "$cfg_f"
-    if curl --config "$cfg_f" -o "$out_tmp" "$GODNS_GOWARP_RAW_URL" 2>/dev/null; then
-        first=$(head -n1 "$out_tmp" 2>/dev/null) || first=""
-        case "$first" in
-            '#!'*)
-                chmod 0755 "$out_tmp" 2>/dev/null || true
-                mv -f "$out_tmp" "$GODNS_GOWARP_BIN" 2>/dev/null || rm -f "$out_tmp" 2>/dev/null || true
-                ;;
-            *)
-                rm -f "$out_tmp" 2>/dev/null || true
-                ;;
-        esac
-    else
-        rm -f "$out_tmp" 2>/dev/null || true
-    fi
-    rm -f "$cfg_f" 2>/dev/null || true
     return 0
 }
 
@@ -694,7 +656,7 @@ PY
     return 0
 }
 
-# One-click Cloudflare WARP setup (coexists with goWARP PRO; installs fresh if absent).
+# One-click Cloudflare WARP setup (coexists with goWARP pro; installs fresh if absent).
 # Usage: warp_oneclick_setup [plus_key] [activate_sni=yes|no]
 # Outputs compact JSON summary to stdout.
 warp_oneclick_setup() {
@@ -724,7 +686,7 @@ warp_oneclick_setup() {
     _warp_is_gowarp_managed && managed="yes"
 
     if [ "$managed" = "yes" ] && command -v warp-cli >/dev/null 2>&1; then
-        # Coexist with goWARP PRO: never overwrite registration, reuse SOCKS_PORT.
+        # Coexist with goWARP pro: never overwrite registration, reuse SOCKS_PORT.
         if command -v systemctl >/dev/null 2>&1; then
             systemctl enable --now warp-svc >/dev/null 2>&1 || true
         fi
@@ -755,7 +717,6 @@ print(json.dumps({"ok": False, "tier": "off", "socks_port": int(sys.argv[1]), "e
 PY
             return 1
         fi
-        _warp_maybe_install_gowarp_cli || true
         if ! _warp_ensure_registered; then
             reason="${GODNS_WARP_LAST_REASON:-register-failed}"
             _warp_lock_release
@@ -780,15 +741,14 @@ PY
             _warp_apply_key_inner "$plus_key" "$port" || key_rc=$?
             reason="${GODNS_WARP_LAST_REASON:-ok}"
         fi
-        # Write goWARP-compatible /etc/warp-manager/config (0600) if absent.
-        if [ ! -e "$GODNS_WARP_MANAGER_CONF" ] && [ ! -L "$GODNS_WARP_MANAGER_CONF" ]; then
-            mkdir -p "$GODNS_WARP_MANAGER_DIR" 2>/dev/null || true
-            chmod 0700 "$GODNS_WARP_MANAGER_DIR" 2>/dev/null || true
-            (
-                umask 077
-                printf 'MODE="3xui"\nSOCKS_PORT="%s"\n' "$port" > "$GODNS_WARP_MANAGER_CONF"
-            ) 2>/dev/null || true
-            chmod 0600 "$GODNS_WARP_MANAGER_CONF" 2>/dev/null || true
+        # goDNS pro manages warp-cli directly without creating foreign
+        # /usr/local/bin/gowarp or /etc/warp-manager/config files.
+        if declare -F log_info >/dev/null 2>&1; then
+            if declare -F t >/dev/null 2>&1 && [ "$(t warp_c_gowarp_hint)" != "warp_c_gowarp_hint" ]; then
+                log_info "$(t warp_c_gowarp_hint)"
+            else
+                log_info "warp: managed directly by goDNS pro; for full goWARP pro, install it via goinstall"
+            fi
         fi
     fi
 

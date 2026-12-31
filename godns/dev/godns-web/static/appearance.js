@@ -1,4 +1,4 @@
-// Appearance engine & "Вид" (Appearance) customizer for goDNS Pro.
+// Appearance engine & "Вид" (Appearance) customizer for goDNS pro.
 // Supports light/dark/system/Telegram themes, Ocean cyan-blue default accent ('dns') plus
 // curated presets ('ga', 'blue', 'sky', 'lavender', 'mint', 'coral', 'graphite', 'custom' hue),
 // density, card styles, button radius, font scale, and persists to /api/appearance + localStorage.
@@ -511,7 +511,7 @@ export function renderAppearanceControls({ wide = false } = {}) {
 
   const densGrid = el('div', { class: `gx-dens${wide ? ' gx-dens--wide' : ''}` });
   DENS.forEach(([k, nm, desc, cellsSpec]) => {
-    const cells = el('span', { class: 'gx-dens__cells', style: 'gap:3px' });
+    const cells = el('span', { class: 'gx-dens__cells gx-dens__cells--tight' });
     cellsSpec.forEach(([col, hPx]) => {
       const bar = el('i');
       bar.style.gridColumn = col;

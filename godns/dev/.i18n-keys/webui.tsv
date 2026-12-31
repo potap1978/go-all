@@ -142,5 +142,5 @@ webui_cert_not_usable	Сертификат непригоден (%s)	Certificate
 webui_cert_not_found	Сертификат %s не найден	Certificate %s not found
 webui_cert_selected_ok	Сертификат: %s (%s)	Certificate: %s (%s)
 webui_pwd_save_enter	Сохраните пароль и нажмите Enter…	Save password and press Enter…
-webui_setup_deploy_ok	Сервер goDNS Pro развёрнут и запущен.	goDNS Pro server deployed and running.
+webui_setup_deploy_ok	Сервер goDNS pro развёрнут и запущен.	goDNS pro server deployed and running.
 webui_setup_deploy_failed	Не удалось развернуть dnsdist.	Failed to deploy dnsdist.

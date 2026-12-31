@@ -148,7 +148,7 @@ ipcert_install_timer() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' "Description=goDNS Pro: Let's Encrypt shortlived IP certificate renewal"
+        printf '%s\n' "Description=goDNS pro: Let's Encrypt shortlived IP certificate renewal"
         printf '%s\n' 'After=network-online.target'
         printf '%s\n' 'Wants=network-online.target'
         printf '%s\n' ''
@@ -163,7 +163,7 @@ ipcert_install_timer() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' 'Description=goDNS Pro: check shortlived IP certificate every 12 hours'
+        printf '%s\n' 'Description=goDNS pro: check shortlived IP certificate every 12 hours'
         printf '%s\n' ''
         printf '%s\n' '[Timer]'
         printf '%s\n' 'OnCalendar=*-*-* 00/12:00:00'
@@ -201,6 +201,7 @@ ipcert_remove_timer() {
         rm -f "$sfile" "$tfile" 2>/dev/null || true
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl reset-failed "${unit}.timer" "${unit}.service" >/dev/null 2>&1 || true
         fi
     fi
     return 0

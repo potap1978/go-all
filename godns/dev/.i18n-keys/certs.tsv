@@ -7,8 +7,8 @@ certs_govless_lite_no_cert	goVLESS Lite: только IP-сертификат (�
 certs_govless_cert_absent	goVLESS: нет файла %s	goVLESS: missing %s
 certs_lite_no_cert	goTelegram Lite: нет своего сертификата	goTelegram Lite: no own cert
 certs_gotelegram_cert_absent	goTelegram: нет файла %s	goTelegram: missing %s
-certs_src_govless	goVLESS Pro, режим %s	goVLESS Pro, mode %s
-certs_src_gotelegram	goTelegram Pro, домен %s	goTelegram Pro, domain %s
+certs_src_govless	goVLESS pro, режим %s	goVLESS pro, mode %s
+certs_src_gotelegram	goTelegram pro, домен %s	goTelegram pro, domain %s
 certs_src_letsencrypt	Let's Encrypt, линия %s	Let's Encrypt, lineage %s
 certs_src_xui_web	3X-UI: сертификат панели	3X-UI: panel certificate
 certs_src_xui_sub	3X-UI: сервер подписок	3X-UI: subscription server

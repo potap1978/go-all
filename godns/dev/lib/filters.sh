@@ -610,7 +610,7 @@ _filters_render_units() {
 
     cat > "$svc" <<SVC
 [Unit]
-Description=goDNS Pro: scheduled DNS filter lists update
+Description=goDNS pro: scheduled DNS filter lists update
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=${inst}/lib/filters.sh
@@ -624,7 +624,7 @@ SVC
 
     cat > "$tmr" <<TMR
 [Unit]
-Description=goDNS Pro: scheduled DNS filter lists update (${freq})
+Description=goDNS pro: scheduled DNS filter lists update (${freq})
 
 [Timer]
 OnCalendar=${calendar}
@@ -664,6 +664,8 @@ filters_schedule_set() {
         systemctl stop "${GODNS_FILTERS_UNIT}.service" >/dev/null 2>&1 || true
         rm -f "$tmr" "$svc" 2>/dev/null || true
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_FILTERS_UNIT}.timer" \
+            "${GODNS_FILTERS_UNIT}.service" >/dev/null 2>&1 || true
         config_set filters_schedule "off" || return 1
         log_success "$(t filters_sched_off)"
         return 0
@@ -699,6 +701,8 @@ filters_remove_units() {
     done
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_FILTERS_UNIT}.timer" \
+            "${GODNS_FILTERS_UNIT}.service" >/dev/null 2>&1 || true
     fi
     return 0
 }

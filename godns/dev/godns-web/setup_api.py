@@ -857,7 +857,7 @@ _LINK_PAGE_HTML = """<!doctype html>
             <circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
           </svg>
         </span>
-        <span>goDNS Pro</span>
+        <span>goDNS pro</span>
       </div>
       <h1>{title}</h1>
       <p>{desc}</p>
@@ -874,7 +874,7 @@ _LINK_PAGE_HTML = """<!doctype html>
 
 def render_link_page(token: str, *, auto: bool = False, lang: str = "ru") -> bytes:
     is_en = str(lang).lower().startswith("en")
-    title = "goDNS Pro Quick Setup" if is_en else "Быстрая настройка goDNS Pro"
+    title = "goDNS pro Quick Setup" if is_en else "Быстрая настройка goDNS pro"
     desc = (
         "One-time setup link verified. Click below to start the setup wizard."
         if is_en
@@ -946,13 +946,13 @@ def _setup_ip_map(srv: Any) -> dict[str, Any]:
 def _cert_product_badge(item: dict[str, Any]) -> str:
     blob = f"{item.get('source', '')} {item.get('cert_path', '')}".lower()
     if "kaskad" in blob:
-        return "goKaskad Pro"
+        return "goKaskad pro"
     if "amnezia" in blob:
-        return "goAmnezia Pro"
+        return "goAmnezia pro"
     if "gotelegram" in blob or "telegram" in blob:
-        return "goTelegram Pro"
+        return "goTelegram pro"
     if "govless" in blob or "3x-ui" in blob or "x-ui" in blob:
-        return "goVLESS Pro"
+        return "goVLESS pro"
     if "letsencrypt" in blob or "certbot" in blob or "acme" in blob:
         return "Let's Encrypt"
     return str(item.get("source") or "TLS")

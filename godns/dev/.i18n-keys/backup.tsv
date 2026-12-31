@@ -1,4 +1,4 @@
-# goDNS Pro — резервные копии и обновление. ключ<TAB>русский<TAB>english
+# goDNS pro — резервные копии и обновление. ключ<TAB>русский<TAB>english
 bk_m_create	Создать копию	Create a backup
 bk_m_list	Список копий	List backups
 bk_m_restore	Восстановить	Restore
@@ -41,7 +41,7 @@ bk_sha_mismatch	Ошибка SHA-256 — архив повреждён.	SHA-256 
 bk_sha_detail	ожидалось %s, получено %s	expected %s, got %s
 bk_bad_pass	Неверный пароль или повреждённый архив.	Wrong password, or a damaged archive.
 bk_extract_failed	Ошибка распаковки.	Extraction failed.
-bk_no_config_inside	Нет config.json — это не архив goDNS Pro.	Missing config.json — not a goDNS Pro backup.
+bk_no_config_inside	Нет config.json — это не архив goDNS pro.	Missing config.json — not a goDNS pro backup.
 bk_config_unreadable	Повреждённый config.json в архиве.	Corrupted config.json in archive.
 bk_restore_title	Восстановление	Restore backup
 bk_f_file	Файл	File
@@ -84,7 +84,7 @@ bk_sched_bad	Неизвестная периодичность: %s	Unknown frequ
 bk_sched_no_systemd	Нет systemd.	systemd missing.
 bk_sched_write_failed	Ошибка записи таймера.	Failed to write timer units.
 bk_sched_enable_failed	Ошибка включения таймера.	Failed to enable timer.
-upd_title	Обновление goDNS Pro	goDNS Pro update
+upd_title	Обновление goDNS pro	goDNS pro update
 upd_fresh	Чистая установка.	Fresh install.
 upd_same	Версия %s — переустановка.	Version %s — reinstall.
 upd_detected	Обновление: %s → %s	Update: %s → %s
@@ -122,7 +122,7 @@ upd_ch_010_backup	Резервные копии и расписание.	Backups
 upd_ch_010_update	Обновление без сброса настроек.	In-place updates preserving config.
 upd_ch_050_stats	Статистика запросов (1м–7д).	Query statistics (1m–7d).
 upd_ch_101_ratelimit	Мягкий лимит QPS на IP без минутной блокировки роутеров.	Per-second QPS rate limiting without banning home routers.
-upd_ch_101_brand	Обновлено имя продукта: goDNS Pro.	Renamed to goDNS Pro.
+upd_ch_101_brand	Обновлено имя продукта: goDNS pro.	Renamed to goDNS pro.
 upd_ch_101_main	Ветка обновлений управляется через GODNS_REF.	Update branch controlled via GODNS_REF.
 bk_kept_after_uninstall	Архивы сохранены в %s.	Backups kept in %s.
 bk_pre_uninstall_failed	Не удалось снять финальную копию.	Pre-uninstall backup failed.
@@ -147,7 +147,7 @@ upd_ch_130_quicksetup	Быстрый старт в браузере (Квик-с
 upd_ch_130_ipcert	Сертификат Let's Encrypt на IP (shortlived) и DoH по IP.	Let's Encrypt IP certificate (shortlived) and IP DoH mode.
 upd_ch_130_selfupdate	Обновление в 1 клик (веб, SSH, бот) и хранилище ключа GitHub.	1-click self-update (web, SSH, bot) and GitHub key store.
 upd_ch_131_multiip	Мульти-IP: умный выбор свободного IP для :443, проверка A/AAAA и переключение портов.	Multi-IP: smart free-:443 IP selection, bind-IP DNS check, and port switching.
-upd_ch_131_neighbours	Соседи goKaskad K-3 и goAmnezia Pro: карта портов, чтение сертификатов и изоляция :80.	goKaskad K-3 & goAmnezia Pro neighbours: port map, read-only cert reuse, and per-IP :80 ACME.
+upd_ch_131_neighbours	Соседи goKaskad K-3 и goAmnezia pro: карта портов, чтение сертификатов и изоляция :80.	goKaskad K-3 & goAmnezia pro neighbours: port map, read-only cert reuse, and per-IP :80 ACME.
 upd_ch_131_goinstaller	Интеграция goInstaller: общий ключ GitHub (/opt/go-installer/token) и наследование языка.	goInstaller integration: shared GitHub token (/opt/go-installer/token) and language inheritance.
 upd_ch_132_ui	Веб-панель: ровные сетки карточек, чистые метки соседей и компактная таблица пользователей.	Web panel: equal-height cards, clean neighbour labels, and compact users table.
 upd_ch_132_setup	Квик-старт: компактный шаг сети без обрыва связи при смене IP панели и аккуратная SVG-схема.	Quick-Setup: compact network step with deferred panel IP bind and clean SVG diagram.
@@ -169,6 +169,11 @@ upd_ch_138_ttl	Выбор времени жизни сессии (cookie) на �
 upd_ch_138_login	Редирект секретного пути панели на завершающий / и очистка устаревших path-cookie без цикла возврата на экран входа.	Automatic trailing-slash redirect for secret panel URLs and stale path-cookie cleanup preventing login redirect loops.
 upd_ch_139_blocks	Свои блоки сервисов в SNI Proxy (#sni): настраиваемые карточки доменов с живым трафиком, инспектором и выборочным WARP.	Custom SNI Proxy service blocks (#sni): custom domain cards with live telemetry, domain inspector, and selective WARP routing.
 upd_ch_139_deploy	Авто-фоллбэк IPv4/dpkg/universe при установке dnsdist и видимый журнал ошибок на 4-м шаге браузерного Квик-старта.	Hardened dnsdist installation with IPv4/dpkg/universe auto-heal and visible deploy log on Quick-Setup Stage 4 failures.
+upd_ch_1310_gemini	Полный паритет доменов Google Gemini / Android Assistant / NotebookLM / Flow + перекомпиляция sni-domains.list при каждом обновлении.	Full Google Gemini / Android Assistant / NotebookLM / Flow domain parity + automatic sni-domains.list recompile & dnsdist reload on updates.
+upd_ch_1310_cgnat	Широкий операторский CGNAT /16, сохранение атрибуции пользователей в открытом ACL и безопасный UFW reject QUIC UDP :443.	Wide carrier CGNAT /16 fallback, preserved user attribution in open ACL mode, and multi-IP-safe UFW QUIC UDP :443 fast-reject.
+upd_ch_1310_geo	Проверка гео-доступности Gemini в #sni с переводом на WARP в 1 клик, баннер ACL-отказов и включённый по умолчанию SNI Proxy в мастере.	Zero-SSRF Gemini Geo-IP readiness probe in #sni with 1-click WARP routing, ACL drop rescue banner, and SNI Proxy enabled by default on eligible :443 installs.
+upd_ch_1312_warp	Изоляция Cloudflare WARP: убрана скрытая загрузка /usr/local/bin/gowarp и запись чужого конфига; прямое управление warp-cli + подсказка goinstall.	Cloudflare WARP isolation: removed silent /usr/local/bin/gowarp download and foreign config writes; manage warp-cli directly with a goinstall hint.
+upd_ch_1312_audit	Точные маркеры соседей (как в goInstaller), отмена по EOF в диалогах, curl --config в README и единое имя goDNS pro.	Exact goInstaller-aligned neighbour markers, EOF cancel on prompts, curl --config in README, and lowercase goDNS pro naming.
 upd_check_title	Проверка обновлений	Update check
 upd_check_current	Установлено	Installed
 upd_check_remote	Доступно	Available
@@ -179,13 +184,13 @@ upd_err_token_needed	Нужен ключ GitHub (репозиторий закр
 upd_err_token_invalid	Ключ GitHub отклонён (401/403). Проверьте права чтения репозитория.	GitHub token rejected (401/403). Check repository read permissions.
 upd_err_rate_limit	Превышен лимит запросов GitHub API. Попробуйте позже или добавьте ключ.	GitHub API rate limit exceeded. Try again later or add a token.
 upd_err_network	Нет связи с GitHub. Проверьте сеть сервера.	Cannot reach GitHub. Check server network.
-upd_self_confirm	Обновить goDNS Pro %s → %s (ветка %s)?	Update goDNS Pro %s → %s (branch %s)?
+upd_self_confirm	Обновить goDNS pro %s → %s (ветка %s)?	Update goDNS pro %s → %s (branch %s)?
 upd_self_force_confirm	Переустановить текущую версию %s (ветка %s)?	Reinstall current version %s (branch %s)?
 upd_self_busy	Обновление уже запущено в другом процессе.	Another update is already running.
 upd_self_syntax_fail	Проверка синтаксиса новой версии не прошла — обновление отменено.	Syntax check failed for the new version — update aborted.
 upd_self_rolled_back	Новая версия не поднялась — выполнен автоматический откат к %s.	New version failed verification — automatically rolled back to %s.
-upd_self_done	goDNS Pro обновлён до %s (ветка %s).	goDNS Pro updated to %s (branch %s).
-upd_self_downloading	Скачиваю goDNS Pro (%s, %s)…	Downloading goDNS Pro (%s, %s)…
+upd_self_done	goDNS pro обновлён до %s (ветка %s).	goDNS pro updated to %s (branch %s).
+upd_self_downloading	Скачиваю goDNS pro (%s, %s)…	Downloading goDNS pro (%s, %s)…
 upd_self_validating	Проверяю синтаксис файлов…	Validating script syntax…
 upd_self_restarting	Перезапускаю бота и веб-панель…	Restarting Telegram bot and web panel…
 gh_title	Ключ GitHub и ветка обновлений	GitHub key & update branch

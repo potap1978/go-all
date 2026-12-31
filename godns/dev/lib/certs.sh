@@ -3,8 +3,8 @@
 #
 # goDNS — Обнаружение, проверка и перезагрузка TLS-сертификатов.
 #
-# Главная задача модуля: НАЙТИ сертификат, который сосед (goVLESS Pro или
-# goTelegram Pro) уже выпустил на этом сервере, и предложить оператору
+# Главная задача модуля: НАЙТИ сертификат, который сосед (goVLESS pro или
+# goTelegram pro) уже выпустил на этом сервере, и предложить оператору
 # переиспользовать его — не выпуская второй, не трогая чужой ACME-конфиг и
 # не копируя приватный ключ никуда.
 #
@@ -602,7 +602,7 @@ _certs_fp_seen() {
 }
 
 # Read-only fallback candidate check for neighbour non-LE cert copies
-# (e.g. Kaskad K-3 site/tls/current or goAmnezia Pro site.crt).
+# (e.g. Kaskad K-3 site/tls/current or goAmnezia pro site.crt).
 # Strictly accepts ONLY CA-signed, non-self-signed, valid certs with matching
 # key and DNS SAN, deduplicated against /etc/letsencrypt/live/* by path & SHA-256.
 _certs_try_add_fallback() {
@@ -639,7 +639,7 @@ certs_discover() {
         log_warning "$(t certs_openssl_missing)"
     fi
 
-    # 1. goVLESS Pro — единственный достоверный источник его домена.
+    # 1. goVLESS pro — единственный достоверный источник его домена.
     #    config.json.mask_domain — цель маскировки Reality (google.com),
     #    НЕ наш домен; читать её здесь нельзя.
     domain=$(json_get "$GOVLESS_CONFIG_PATH" domain "") || domain=""
@@ -656,7 +656,7 @@ certs_discover() {
         log_dim "$(t certs_govless_lite_no_cert)"
     fi
 
-    # 2. goTelegram Pro.
+    # 2. goTelegram pro.
     domain=$(certs_gotelegram_domain) || domain=""
     if [ -n "$domain" ]; then
         cert="${LE_ROOT}/live/${domain}/fullchain.pem"
@@ -670,7 +670,7 @@ certs_discover() {
         log_dim "$(t certs_lite_no_cert)"
     fi
 
-    # 2b. goAmnezia Pro.
+    # 2b. goAmnezia pro.
     ga_dom=$(certs_goamnezia_domain) || ga_dom=""
     if [ -n "$ga_dom" ]; then
         cert="${LE_ROOT}/live/${ga_dom}/fullchain.pem"
@@ -680,7 +680,7 @@ certs_discover() {
         fi
     fi
 
-    # 2c. goKaskad Pro (2.x & 3.x — primary & secondary_domain).
+    # 2c. goKaskad pro (2.x & 3.x — primary & secondary_domain).
     gk_dom=$(certs_gokaskad_domain) || gk_dom=""
     if [ -n "$gk_dom" ]; then
         cert="${LE_ROOT}/live/${gk_dom}/fullchain.pem"
@@ -726,7 +726,7 @@ certs_discover() {
     # 3b. Read-only fallback copies outside /etc/letsencrypt/live/* (deduplicated
     #     by realpath & SHA-256 against LE lines above; strictly CA-signed + valid):
     #     • Kaskad K-3 verified domain cert copy (/etc/kaskad/site/tls/current)
-    #     • goAmnezia Pro site TLS cert (/opt/goamnezia/tls/site.{crt,key})
+    #     • goAmnezia pro site TLS cert (/opt/goamnezia/tls/site.{crt,key})
     k3_tls_dir="${GODNS_KASKAD_TLS_DIR:-/etc/kaskad/site/tls/current}"
     if [ -d "$k3_tls_dir" ]; then
         _certs_try_add_fallback \
@@ -851,8 +851,8 @@ _certs_render_label() {
             probe=$(t "$key") || probe="$key"
             if [ "$probe" = "$key" ]; then
                 case "$key" in
-                    certs_src_goamnezia) printf 'goAmnezia Pro (%s)' "$arg"; return 0 ;;
-                    certs_src_gokaskad)  printf 'goKaskad Pro (%s)' "$arg"; return 0 ;;
+                    certs_src_goamnezia) printf 'goAmnezia pro (%s)' "$arg"; return 0 ;;
+                    certs_src_gokaskad)  printf 'goKaskad pro (%s)' "$arg"; return 0 ;;
                     certs_src_gocdn)     printf 'goCDN (%s)' "$arg"; return 0 ;;
                 esac
             fi
@@ -1198,6 +1198,7 @@ _certs_remove_watch_path_unit() {
         rm -f "$pfile" "$sfile" 2>/dev/null || true
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl reset-failed "${unit}.path" "${unit}.service" >/dev/null 2>&1 || true
         fi
     fi
     return 0
@@ -1259,7 +1260,7 @@ certs_install_renewal_hook() {
     tmp="${LE_HOOK_FILE}.tmp.$$"
     if ! {
         printf '%s\n' '#!/bin/sh'
-        printf '%s\n' '# goDNS Pro — deploy hook for certbot. Managed by goDNS Pro.'
+        printf '%s\n' '# goDNS pro — deploy hook for certbot. Managed by goDNS pro.'
         printf '%s\n' '# certbot exports RENEWED_LINEAGE and RENEWED_DOMAINS per renewed cert.'
         printf '%s\n' '# This directory is additive: certbot runs every file in it, so this'
         printf '%s\n' "# file never clobbers goVLESS's govless-restart.sh or goTelegram hooks."
@@ -1352,7 +1353,7 @@ certs_watch_path_unit() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' 'Description=goDNS Pro: reload the resolver when its TLS certificate changes'
+        printf '%s\n' 'Description=goDNS pro: reload the resolver when its TLS certificate changes'
         printf '%s\n' ''
         printf '%s\n' '[Service]'
         printf '%s\n' 'Type=oneshot'
@@ -1364,7 +1365,7 @@ certs_watch_path_unit() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' 'Description=goDNS Pro: watch the TLS certificate file'
+        printf '%s\n' 'Description=goDNS pro: watch the TLS certificate file'
         printf '%s\n' ''
         printf '%s\n' '[Path]'
         printf 'PathChanged=%s\n'  "$cert"

@@ -82,7 +82,7 @@ warn() { echo -e "  ${YELLOW}!${NC}  $*" >&2; }
 die()  { echo -e "  ${RED}✗${NC}  $*" >&2; exit 1; }
 
 echo ""
-echo -e "  ${CYAN}${BOLD}goDNS Pro${NC} ${DIM}$(bi "— шифрованный DoH/DoT-резолвер" "— encrypted DoH/DoT resolver")${NC}"
+echo -e "  ${CYAN}${BOLD}goDNS pro${NC} ${DIM}$(bi "— шифрованный DoH/DoT-резолвер" "— encrypted DoH/DoT resolver")${NC}"
 echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"
 
 # ── root ────────────────────────────────────────────────────────────────
@@ -336,9 +336,9 @@ fi
 rm -f "$SHA_CFG" "$SHA_OUT"
 
 if [ -n "$RESOLVED_SHA" ]; then
-    say "$(bi "Скачиваю goDNS Pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…" "Downloading goDNS Pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…")"
+    say "$(bi "Скачиваю goDNS pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…" "Downloading goDNS pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…")"
 else
-    say "$(bi "Скачиваю goDNS Pro (${REPO_REF})…" "Downloading goDNS Pro (${REPO_REF})…")"
+    say "$(bi "Скачиваю goDNS pro (${REPO_REF})…" "Downloading goDNS pro (${REPO_REF})…")"
 fi
 http_code=""
 curl_rc=0
@@ -388,7 +388,7 @@ IS_FRESH_INSTALL="no"
 [ ! -f "$GODNS_STATE_CONFIG" ] && IS_FRESH_INSTALL="yes"
 UPDATE_SNAPSHOT="no"
 if [ -f "$GODNS_STATE_CONFIG" ]; then
-    say "$(bi "Найдена установка goDNS Pro — сохраняю настройки перед обновлением…" "goDNS Pro is already installed — saving the settings before the upgrade…")"
+    say "$(bi "Найдена установка goDNS pro — сохраняю настройки перед обновлением…" "goDNS pro is already installed — saving the settings before the upgrade…")"
     if (
         set +e
         # shellcheck source=/dev/null

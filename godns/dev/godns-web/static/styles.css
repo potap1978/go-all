@@ -1,5 +1,5 @@
-/* goDNS Pro v1.1.0 — Web Control Panel Design System (.gx-* / .ga-*)
-   Adapted from goAmnezia Pro (HeroUI v3 oklch color tokens, Apache-2.0).
+/* goDNS pro v1.1.0 — Web Control Panel Design System (.gx-* / .ga-*)
+   Adapted from goAmnezia pro (HeroUI v3 oklch color tokens, Apache-2.0).
    Zero external fonts or CDN dependencies: strictly system --font and --mono stacks.
    Appearance state lives on <html data-hero> attributes (data-theme, data-tint, data-density,
    data-btn, data-cards, data-fs, data-vibrant, data-motion, data-device, data-nav, data-tgc)
@@ -607,7 +607,7 @@ select.gx-input { padding-right: 32px; appearance: none; -webkit-appearance: non
 .gx-tbl__r.is-dim { opacity: .62; }
 .gx-tbl__r.is-click { cursor: pointer; border-radius: var(--r-sm); transition: background var(--dur); }
 .gx-tbl__r.is-click:hover { background: var(--background-secondary); }
-.gx-tbl__c { display: grid; gap: 3px; min-width: 0; justify-items: start; text-align: left; }
+.gx-tbl__c { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; justify-items: start; text-align: left; }
 .gx-tbl__c--r { justify-items: end; text-align: right; }
 .gx-tbl__c--c { justify-items: center; text-align: center; }
 .gx-tbl__t { font: 400 calc(var(--fs) - 1px)/1.38 var(--font); overflow-wrap: anywhere; max-width: 100%; font-variant-numeric: tabular-nums; }
@@ -717,7 +717,7 @@ select.gx-input { padding-right: 32px; appearance: none; -webkit-appearance: non
 .gx-open__i { display: grid; gap: 6px; }
 .gx-open__l { font-size: 13px; line-height: 18px; color: var(--muted); }
 
-/* ════ goDNS Pro Specific Widgets: Neighbours, Bind IP Cards, Charts, QR, Terminal ════ */
+/* ════ goDNS pro Specific Widgets: Neighbours, Bind IP Cards, Charts, QR, Terminal ════ */
 .gx-nbrs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px; align-items: stretch; }
 .gx-nbr { display: flex; flex-direction: column; gap: 6px; height: 100%; padding: 12px 14px; border-radius: var(--r-field); background: var(--tile-bg); min-width: 0; border: 1px solid transparent; }
 .gx-nbr--self { border-color: color-mix(in oklab, var(--accent) 45%, transparent); background: color-mix(in oklab, var(--accent) 8%, var(--tile-bg)); }
@@ -1309,13 +1309,13 @@ html[data-api-busy="1"] .gx-dlg::before {
   white-space: nowrap;
 }
 .gx-qtbl thead th.is-r { text-align: right; }
-.gx-qcol-when { width: 110px; }
+.gx-qcol-when { width: 118px; }
 .gx-qcol-who { width: 204px; }
-.gx-qcol-ip { width: 158px; }
+.gx-qcol-ip { width: 186px; }
 .gx-qcol-where { width: auto; }
-.gx-qcol-res { width: 214px; }
+.gx-qcol-res { width: 248px; }
 .gx-qcol-ttl { width: 90px; }
-.gx-qcol-lat { width: 72px; }
+.gx-qcol-lat { width: 82px; }
 
 .gx-qrow {
   cursor: pointer;
@@ -1343,7 +1343,14 @@ html[data-api-busy="1"] .gx-dlg::before {
   overflow: hidden;
 }
 .gx-qcell-when { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
-.gx-q-ago { font: 500 12px/1.2 var(--font); color: var(--foreground); white-space: nowrap; }
+.gx-q-ago {
+  display: inline-block;
+  min-width: 44px;
+  font: 500 12px/1.2 var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+}
 .gx-q-clock { font: 400 10.5px/1.2 var(--mono); color: var(--muted); white-space: nowrap; }
 
 .gx-qcell-who { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
@@ -1380,8 +1387,17 @@ html[data-api-busy="1"] .gx-dlg::before {
   min-width: 0;
   flex: 1 1 auto;
 }
+.gx-q-sub--ip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 6px;
+}
 .gx-q-ip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .gx-q-proto {
+  display: inline-block;
+  min-width: 32px;
+  text-align: center;
   flex: none;
   padding: 0 4px;
   border-radius: 4px;
@@ -1406,6 +1422,12 @@ html[data-api-busy="1"] .gx-dlg::before {
   flex: 1 1 auto;
 }
 .gx-q-type {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
   flex: none;
   padding: 0 5px;
   border-radius: 4px;
@@ -1415,17 +1437,17 @@ html[data-api-busy="1"] .gx-dlg::before {
 }
 
 .gx-qcell-res {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
   align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
 }
 .gx-q-out {
   display: inline-block;
   vertical-align: middle;
-  flex: 0 1 auto;
+  justify-self: start;
   min-width: 0;
   max-width: 100%;
   padding: 1px 7px;
@@ -1448,6 +1470,11 @@ html[data-api-busy="1"] .gx-dlg::before {
 .gx-q-out--error { background: var(--danger-soft); color: var(--danger-soft-foreground); }
 
 .gx-q-rc {
+  display: inline-block;
+  width: 68px;
+  text-align: center;
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
   flex: none;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1495,6 +1522,8 @@ html[data-api-busy="1"] .gx-dlg::before {
     padding: 9px 11px;
   }
   .gx-qcell-when { justify-content: flex-end; }
+  .gx-q-sub--ip { display: flex; }
+  .gx-q-ago { min-width: 0; }
   .gx-qtbl--cockpit .gx-qrow td:nth-child(3) { grid-column: 1 / -1; order: 1; }
   .gx-qtbl--cockpit .gx-qrow td:nth-child(4) { grid-column: 1 / 2; order: 2; }
   .gx-qtbl--cockpit .gx-qrow td:nth-child(5) { display: block; grid-column: 2 / 3; order: 2; align-self: center; }
@@ -1511,11 +1540,12 @@ html[data-api-busy="1"] .gx-dlg::before {
   .gx-qselect, .gx-qselect--sm { max-width: none; flex: 1 1 130px; }
 }
 @media (max-width: 1120px) and (min-width: 701px) {
-  .gx-qcol-when { width: 86px; }
+  .gx-qcol-when { width: 92px; }
   .gx-qcol-who { width: 146px; }
-  .gx-qcol-res { width: 210px; }
+  .gx-qcol-ip { width: 168px; }
+  .gx-qcol-res { width: 232px; }
   .gx-qcol-ttl { width: 90px; }
-  .gx-qcol-lat { width: 74px; }
+  .gx-qcol-lat { width: 78px; }
 }
 
 /* Storage & Quota Manager */
@@ -2278,6 +2308,7 @@ html[data-api-busy="1"] .gx-dlg::before {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  contain: layout style;
   gap: 10px;
   width: 100%;
   height: 100%;
@@ -2736,11 +2767,14 @@ html[data-api-busy="1"] .gx-dlg::before {
   flex: none;
 }
 .gx-rank__val {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: auto 38px;
   align-items: baseline;
   gap: 6px;
   flex: none;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 .gx-rank__val b { font: 600 12.5px/16px var(--font); color: var(--foreground); }
 .gx-rank__val span { font-size: 11.5px; color: var(--muted); min-width: 32px; text-align: right; }
@@ -3256,14 +3290,19 @@ html[data-api-busy="1"] .gx-dlg::before {
 /* Balanced full-width Users table + nowrap clocks + paused state */
 .gx-usr-tbl .gx-tbl__h,
 .gx-usr-tbl .gx-tbl__r {
-  column-gap: 12px;
+  column-gap: 10px;
 }
 .gx-usr-tbl .gx-tbl__h > span {
   white-space: nowrap;
 }
-.gx-usr-live__ago,
-.gx-usr-live [data-ago-ts],
 .gx-udev-card__ago {
+  min-width: 46px;
+  white-space: nowrap;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.gx-usr-live__ago,
+.gx-usr-live [data-ago-ts] {
   white-space: nowrap;
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -3336,6 +3375,7 @@ html[data-api-busy="1"] .gx-dlg::before {
   border: 1px solid var(--separator);
   background: var(--tile-bg);
   min-width: 0;
+  contain: layout style;
   transition: border-color var(--dur), opacity var(--dur);
 }
 .gx-udev-card.is-dim { opacity: .68; }
@@ -3399,11 +3439,27 @@ html[data-api-busy="1"] .gx-dlg::before {
   min-width: 0;
 }
 .gx-udev-card__pills {
-  display: flex;
+  display: grid;
+  grid-template-columns: 112px 140px;
+  gap: 6px;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
   flex: none;
+}
+.gx-udev-card__pills > .gx-chip {
+  width: 100%;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 520px) {
+  .gx-udev-card__pills {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .gx-udev-card__pills > .gx-chip {
+    width: auto;
+  }
 }
 
 /* Full-Screen Per-User Live Cockpit (#users?user=<uid>) */
@@ -4369,6 +4425,28 @@ html[data-api-busy="1"] .gx-dlg::before {
   flex-wrap: wrap;
   min-width: 0;
 }
+.gx-sni-devbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.gx-sni-devsearch {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.gx-ext-ipcell {
+  flex: 1 1 200px;
+}
+.gx-sni-diag {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.gx-sni-diag:empty {
+  display: none;
+}
 @media (max-width: 420px) {
   .gx-iconpick {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4433,6 +4511,136 @@ html[data-api-busy="1"] .gx-dlg::before {
   background: var(--card-bg);
   min-width: 0;
 }
+
+/* v1.3.11 Pixel-Exact #sni CGNAT /24 5-Column Alignment & Panel-Wide Hygiene Helpers */
+.gx-sni-devstack {
+  --sni-dev-cols: minmax(120px, 1.1fr) minmax(172px, 1.35fr) minmax(146px, 1.35fr) 156px 108px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+}
+.gx-sni-devhead {
+  display: grid;
+  grid-template-columns: var(--sni-dev-cols);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  min-width: 702px;
+}
+.gx-sni-devhead > .gx-tbl__c--r {
+  text-align: right;
+  justify-self: end;
+}
+.gx-cgnat-grp__head--sni {
+  display: grid;
+  grid-template-columns: var(--sni-dev-cols);
+  gap: 8px;
+  align-items: center;
+  justify-content: stretch;
+  padding: 8px 10px;
+  min-width: 702px;
+}
+.gx-cgnat-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gx-cgnat-cell--user .gx-cgnat-grp__chev {
+  width: 16px;
+  justify-content: center;
+  flex: none;
+}
+.gx-cgnat-cell__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-weight: 600;
+}
+.gx-cgnat-cell--net,
+.gx-cgnat-cell--cnt {
+  justify-self: start;
+}
+.gx-cgnat-cell--traf {
+  justify-self: start;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.gx-cgnat-cell--traf.is-idle {
+  color: var(--muted);
+}
+.gx-cgnat-cell--age {
+  justify-self: end;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gx-cgnat-grp__body--sni {
+  padding: 0;
+  gap: 0;
+}
+.gx-sni-devstack > .gx-cgnat-grp {
+  min-width: 702px;
+}
+.gx-sni-devtbl--nohead {
+  min-width: 702px;
+}
+.gx-sni-devstack > .gx-sni-devtbl--nohead {
+  border: 1px solid transparent;
+}
+.gx-sni-devtbl--nohead .gx-tbl__r {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+@media (max-width: 700px) {
+  .gx-sni-devstack { overflow-x: visible; }
+  .gx-sni-devstack > .gx-cgnat-grp { min-width: 0; }
+  .gx-sni-devhead { display: none; }
+  .gx-sni-devtbl--nohead { min-width: 0; }
+  .gx-cgnat-grp__body--sni .gx-ptbl { padding: 0 10px; }
+  .gx-cgnat-grp__head--sni {
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-width: 0;
+    gap: 5px 8px;
+    padding: 9px 10px;
+  }
+  .gx-cgnat-cell--user { grid-column: 1 / 2; }
+  .gx-cgnat-cell--age { grid-column: 2 / 3; grid-row: 1; }
+  .gx-cgnat-cell--net { grid-column: 1 / 2; }
+  .gx-cgnat-cell--cnt { grid-column: 2 / 3; justify-self: end; }
+  .gx-cgnat-cell--traf { grid-column: 1 / -1; }
+}
+
+.gx-minw0 { min-width: 0; }
+.gx-mt-8 { margin-top: 8px; }
+.gx-gap-8 { gap: 8px; }
+.gx-chklabel--btn {
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  color: var(--foreground);
+  text-align: left;
+}
+.gx-dens__cells--tight { gap: 3px; }
+.gx-flt-matchchips { margin-top: 6px; gap: 6px; }
+.gx-flt-cheatdesc { opacity: .75; margin-left: 5px; }
+.gx-ipcard__chips { gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.gx-svcdot--accent {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--accent) 22%, transparent);
+}
+.gx-svcunit__s--accent {
+  color: var(--accent);
+  font-weight: 500;
+}
+.gx-set-langwrap { max-width: 360px; }
+.gx-ups-policy { flex: 0 1 280px; min-width: min(240px, 100%); max-width: 100%; }
 
 /* Wave 7 Logs Scrollable Table with Sticky Header */
 .gx-qwrap--scroll {

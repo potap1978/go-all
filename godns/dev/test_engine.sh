@@ -3230,6 +3230,54 @@ else
     bad "v1.3.9 Wave A: dnsdist_install hardening failed: $_w139_res"
 fi
 
+# 26.8 v1.3.10 Wave 1B: dnsdist_config_is_current returns 1 when sni_proxy_enabled=yes and sni-domains.list is missing/empty
+_w1310_res=$(
+    W1310="$WORK/v1310_cur"
+    mkdir -p "$W1310/certs"
+    cp "$WORK/certs_wc/fullchain.pem" "$W1310/certs/fullchain.pem" 2>/dev/null || : > "$W1310/certs/fullchain.pem"
+    cp "$WORK/certs_wc/privkey.pem" "$W1310/certs/privkey.pem" 2>/dev/null || : > "$W1310/certs/privkey.pem"
+    cat > "$W1310/config.json" <<EOF
+{
+  "domain": "sni1310.example.invalid",
+  "cert_path": "${W1310}/certs/fullchain.pem",
+  "key_path": "${W1310}/certs/privkey.pem",
+  "doh_port": "443",
+  "dot_port": "853",
+  "dot_enabled": "no",
+  "doh_path": "/secret-sni1310-path",
+  "bind_ip": "203.0.113.55",
+  "bind_ip6": "none",
+  "upstreams": "cloudflare|dot|1.1.1.1|853|one.one.one.one|",
+  "policy": "fastest",
+  "console": "no",
+  "sni_proxy_enabled": "yes",
+  "sni_internal_doh_port": "10443",
+  "sni_spoof_ipv4": "203.0.113.55",
+  "sni_spoof_ipv6": ""
+}
+EOF
+    export GODNS_CONFIG="$W1310/config.json"
+    export GODNS_USERS_FILE="$W1310/no_users.json"
+    export GODNS_SNI_CONF="$W1310/no_sni_conf.json"
+    export GODNS_SNI_DOMAINS="$W1310/sni-domains.list"
+    export DNSDIST_CONF="$W1310/dnsdist.conf"
+    printf 'gemini.google.com\n' > "$GODNS_SNI_DOMAINS"
+    dnsdist_render_config "$DNSDIST_CONF" >/dev/null || exit 11
+    dnsdist_config_is_current || exit 12
+    # Empty sni-domains.list -> must return 1 (not current)
+    : > "$GODNS_SNI_DOMAINS"
+    if dnsdist_config_is_current; then exit 13; fi
+    # Missing sni-domains.list -> must return 1 (not current)
+    rm -f "$GODNS_SNI_DOMAINS"
+    if dnsdist_config_is_current; then exit 14; fi
+    echo "OK"
+) || _w1310_res="ERR:$?"
+if [ "$_w1310_res" = "OK" ]; then
+    ok "v1.3.10 Wave 1B: dnsdist_config_is_current rejects missing/empty sni-domains.list when sni_proxy_enabled=yes"
+else
+    bad "v1.3.10 Wave 1B: dnsdist_config_is_current SNI domains check failed: $_w1310_res"
+fi
+
 echo
 echo "================= ИТОГОВЫЙ КОНФИГ (политика «по кругу») ================="
 cat "$WORK/b.conf"

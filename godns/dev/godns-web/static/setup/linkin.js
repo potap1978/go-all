@@ -1,4 +1,4 @@
-/* goDNS Pro — One-time setup link redeem script (CSP: script-src 'self').
+/* goDNS pro — One-time setup link redeem script (CSP: script-src 'self').
  *
  * Security invariants (HUNT-security S-1):
  *  - GET /setup-<secret>/?t=<token> NEVER redeems a token (immune to preview bots).

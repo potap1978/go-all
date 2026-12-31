@@ -447,10 +447,10 @@ godns_logs_render_logrotate() {
     if getent group adm >/dev/null 2>&1; then grp="adm"; fi
     sweep="${GODNS_INSTALLER_DIR:-/opt/godns-installer}/lib/logs.sh"
 
-    printf '%s\n' "# goDNS Pro ${GODNS_VERSION:-?} — бюджет логов. Файл принадлежит goDNS Pro."
+    printf '%s\n' "# goDNS pro ${GODNS_VERSION:-?} — бюджет логов. Файл принадлежит goDNS pro."
     printf '%s\n' "# Правки будут ПОТЕРЯНЫ: файл перезаписывается целиком."
     printf '%s\n' "# Потолок ${GODNS_LOG_CAP_MB:-200} МБ, из них ${GODNS_LOG_LIVE_MB:-150} МБ несжатыми."
-    printf '%s\n' "# Чужие конфиги в /etc/logrotate.d/ goDNS Pro не читает и не трогает."
+    printf '%s\n' "# Чужие конфиги в /etc/logrotate.d/ goDNS pro не читает и не трогает."
     printf '%s\n' "${dir}/*.log {"
     printf '    su root %s\n' "$grp"
     printf '    size %sM\n'   "$file"
@@ -503,7 +503,7 @@ godns_logs_apply_logrotate() {
 godns_logs_apply_tmpfiles() {
     local dir="${GODNS_LOG_DIR:-/var/log/godns}" grp="root" want rc=0
     if getent group adm >/dev/null 2>&1; then grp="adm"; fi
-    want="# goDNS Pro — каталог логов. Файл принадлежит goDNS Pro.
+    want="# goDNS pro — каталог логов. Файл принадлежит goDNS pro.
 d ${dir} 0750 root ${grp} -"
     _logs_put "$GODNS_LOG_TMPFILES" "$want" || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -534,7 +534,7 @@ godns_logs_install_timers() {
     sweep="${GODNS_INSTALLER_DIR:-/opt/godns-installer}/lib/logs.sh"
 
     want="[Unit]
-Description=goDNS Pro: log rotation by size
+Description=goDNS pro: log rotation by size
 ConditionPathExists=${GODNS_LOGROTATE_CONF}
 
 [Service]
@@ -545,7 +545,7 @@ ExecStart=${lr} --state ${GODNS_LOGROTATE_STATE} ${GODNS_LOGROTATE_CONF}"
     if [ "$rc" -eq 0 ]; then changed=1; fi
 
     want="[Unit]
-Description=goDNS Pro: hourly log rotation by size
+Description=goDNS pro: hourly log rotation by size
 
 [Timer]
 OnBootSec=10min
@@ -561,7 +561,7 @@ WantedBy=timers.target"
     # ConditionPathExists — чтобы полуснятый goDNS не сыпал отказами юнита
     # каждые 15 минут: без файла таймер просто ничего не делает.
     want="[Unit]
-Description=goDNS Pro: log budget watchdog
+Description=goDNS pro: log budget watchdog
 ConditionPathExists=${sweep}
 
 [Service]
@@ -572,7 +572,7 @@ ExecStart=/bin/bash -c '. ${sweep} && godns_logs_enforce'"
     if [ "$rc" -eq 0 ]; then changed=1; fi
 
     want="[Unit]
-Description=goDNS Pro: log budget watchdog every 15 minutes
+Description=goDNS pro: log budget watchdog every 15 minutes
 
 [Timer]
 OnBootSec=5min
@@ -844,6 +844,8 @@ godns_logs_remove() {
     done
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_LOG_ROT_UNIT}.timer" "${GODNS_LOG_ROT_UNIT}.service" \
+            "${GODNS_LOG_SWEEP_UNIT}.timer" "${GODNS_LOG_SWEEP_UNIT}.service" >/dev/null 2>&1 || true
     fi
     if [ -n "$removed" ]; then
         log_dim "$(tf logs_remove_done "$removed")"

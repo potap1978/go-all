@@ -161,8 +161,8 @@ find_rec() {  # find_rec <подстрока источника> <номер п�
     printf ''
 }
 
-is "goVLESS Pro: домен"        "$(find_rec certs_src_govless 1)" "vpn.example.com"
-is "goVLESS Pro: годен"        "$(find_rec certs_src_govless 7)" "yes"
+is "goVLESS pro: домен"        "$(find_rec certs_src_govless 1)" "vpn.example.com"
+is "goVLESS pro: годен"        "$(find_rec certs_src_govless 7)" "yes"
 is "чужой ключ: не годен"      "$(find_rec mismatch 7)" "no"
 is "чужой ключ: причина"       "$(find_rec mismatch 8)" "certs_why_key_mismatch"
 is "самоподписанный: не годен" "$(find_rec self.example.com 7)" "no"
@@ -284,14 +284,14 @@ printf '{"site":{"domain":"kaskad.example.com","mode":"pro"}}\n' > "$GOKASKAD_ST
 certs_discover >/dev/null 2>&1
 if printf '%s\n' "${CERT_CANDIDATES[@]}" | grep -q 'certs_src_goamnezia|awg.example.com' \
    && printf '%s\n' "${CERT_CANDIDATES[@]}" | grep -q 'certs_src_gokaskad|kaskad.example.com'; then
-    ok "certs_discover атрибутирует сертификаты goAmnezia Pro и goKaskad Pro"
+    ok "certs_discover атрибутирует сертификаты goAmnezia pro и goKaskad pro"
 else
     bad "certs_discover не нашёл метки goAmnezia/goKaskad" "$(printf '%s\n' "${CERT_CANDIDATES[@]}")"
 fi
 is "_certs_render_label для goAmnezia без сырого ключа" \
-   "$(_certs_render_label 'certs_src_goamnezia|awg.example.com')" "goAmnezia Pro (awg.example.com)"
+   "$(_certs_render_label 'certs_src_goamnezia|awg.example.com')" "goAmnezia pro (awg.example.com)"
 is "_certs_render_label для goKaskad без сырого ключа" \
-   "$(_certs_render_label 'certs_src_gokaskad|kaskad.example.com')" "goKaskad Pro (kaskad.example.com)"
+   "$(_certs_render_label 'certs_src_gokaskad|kaskad.example.com')" "goKaskad pro (kaskad.example.com)"
 
 # 2) certs_dns_points_here: secondary local IP2 accepted when bind_ip="", and unbound AAAA rejected when bind_ip=IP2
 ADDR_DUAL_FX=$(printf '%s\n' \
@@ -749,12 +749,12 @@ ips = {i["ip"]: i for i in d["ips"]}
 gv = comps["govless"]
 ip1 = ips["203.0.113.10"]
 ip2 = ips["203.0.113.20"]
-# 1) xray-linux-amd6 attributed cleanly to govless ("goVLESS Pro") without (xray-linux-amd6) suffix
+# 1) xray-linux-amd6 attributed cleanly to govless ("goVLESS pro") without (xray-linux-amd6) suffix
 assert ip1["ports"]["443"]["component_id"] == "govless", ip1["ports"]["443"]
-assert ip1["ports"]["443"]["owner"] == "goVLESS Pro", ip1["ports"]["443"]
+assert ip1["ports"]["443"]["owner"] == "goVLESS pro", ip1["ports"]["443"]
 assert "(" not in ip1["ports"]["443"]["owner"], ip1["ports"]["443"]
-assert d["multi_ip_hint"]["primary_443_owner"] == "goVLESS Pro", d["multi_ip_hint"]
-assert ip1["ports"]["80"]["owner"] == "goVLESS Pro", ip1["ports"]["80"]
+assert d["multi_ip_hint"]["primary_443_owner"] == "goVLESS pro", d["multi_ip_hint"]
+assert ip1["ports"]["80"]["owner"] == "goVLESS pro", ip1["ports"]["80"]
 # 2) Unattributed foreign process keeps proc (pid=...)
 assert ip2["ports"]["853"]["component_id"] == "" and ip2["ports"]["853"]["owner"] == "custom-daemon (pid=9999)", ip2["ports"]["853"]
 # 3) Clean deduplicated summary: single :80 (collapsed 0.0.0.0 + [::]), no loopback, no raw proc/wildcard clutter
@@ -766,7 +766,7 @@ assert "0.0.0.0" not in s and "[::]" not in s and "x-ui" not in s and "xray" not
 print("OK")
 '
 ) || _v132_ipm="ERR:$?"
-is "v1.3.2: ipmap.py maps xray-linux-amd6 -> goVLESS Pro, clean owner labels & deduplicated dual-stack summary" "$_v132_ipm" "OK"
+is "v1.3.2: ipmap.py maps xray-linux-amd6 -> goVLESS pro, clean owner labels & deduplicated dual-stack summary" "$_v132_ipm" "OK"
 
 # 2) certs.sh read-only discovery: K-3 site/tls/current + secondary_domain + goAmnezia site.crt
 #    (CA-signed accepted, self-signed rejected, SHA-256 deduplicated against LE live, .path watcher)
@@ -995,6 +995,44 @@ if [ "$_v136_ngx" = "OK" ] \
     ok "v1.3.6: 2-IP with 0.0.0.0:80 neighbour nginx uses additive godns-acme.conf webroot, rolls back on nginx -t failure & leaves neighbour configs untouched"
 else
     bad "v1.3.6: 2-IP additive nginx webroot check failed: $_v136_ngx"
+fi
+
+# v1.3.14: certbot.timer presence is NOT judged by `systemctl list-unit-files`
+# exit code (0 even for "0 unit files listed"). An absent timer must report
+# issue_timer_absent and never try `enable --now certbot.timer`; a present one
+# is enabled and reported as issue_timer_ok.
+_v1314_timer=$(
+    _calls="$FIX/v1314-systemctl.calls"; : > "$_calls"
+    _log="$FIX/v1314-log.txt"; : > "$_log"
+    export GODNS_SKIP_RENEW_DRYRUN=1
+    _timer_present=0
+    systemctl() {
+        printf '%s\n' "$*" >> "$_calls"
+        if [ "${1:-}" = "list-unit-files" ]; then return 0; fi
+        if [ "${1:-}" = "cat" ] && [ "${2:-}" = "certbot.timer" ]; then
+            [ "$_timer_present" = "1" ]; return
+        fi
+        return 0
+    }
+    crontab() { return 1; }
+    certs_install_renewal_hook() { return 0; }
+    _certs_install_ufw_renewal_hooks() { return 0; }
+    certs_enable_autorenew "absent.example.com" >/dev/null 2>>"$_log" || exit 21
+    grep -qx "cat certbot.timer" "$_calls" || exit 22
+    ! grep -q "enable --now certbot.timer" "$_calls" || exit 23
+    grep -qF "$(t issue_timer_absent)" "$_log" || exit 24
+    ! grep -qF "$(t issue_timer_failed)" "$_log" || exit 25
+    : > "$_calls"; : > "$_log"
+    _timer_present=1
+    certs_enable_autorenew "present.example.com" >/dev/null 2>>"$_log" || exit 26
+    grep -q "enable --now certbot.timer" "$_calls" || exit 27
+    grep -qF "$(t issue_timer_ok)" "$_log" || exit 28
+    echo "OK"
+) || _v1314_timer="ERR:$?"
+if [ "$_v1314_timer" = "OK" ]; then
+    ok "v1.3.14: certs_enable_autorenew detects a missing certbot.timer via systemctl cat (issue_timer_absent, no enable) and enables a present one"
+else
+    bad "v1.3.14: certbot.timer presence check failed: $_v1314_timer"
 fi
 
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"

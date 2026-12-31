@@ -1275,7 +1275,7 @@ async def _refresh_chat_menu_button(bot, user_id: int, force: bool = False) -> N
         if url:
             await bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(
-                    text="goDNS Pro", web_app=WebAppInfo(url=url)))
+                    text="goDNS pro", web_app=WebAppInfo(url=url)))
         else:
             await bot.set_chat_menu_button(
                 menu_button=MenuButtonCommands())

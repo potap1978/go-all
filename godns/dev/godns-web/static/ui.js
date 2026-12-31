@@ -1,5 +1,5 @@
 // Reusable UI component kit (.gx-* / .ga-*), SVG charts, drawers, modals, typed confirmations,
-// and ⌘K command palette for goDNS Pro v1.1.0.
+// and ⌘K command palette for goDNS pro v1.1.0.
 // Gravity UI Icons — Copyright (c) 2022 YANDEX LLC (MIT License).
 
 import { t, getLang } from './i18n.js';
@@ -758,11 +758,10 @@ export const U = {
     const box = el('span', { class: `gx-box${checked ? ' is-on' : ''}`, html: checked ? ic('check', 13) : '' });
     const btn = el('button', {
       type: 'button',
-      class: 'gx-chklabel',
+      class: 'gx-chklabel gx-chklabel--btn',
       role: 'checkbox',
       'aria-checked': String(Boolean(checked)),
       disabled: o.dis ? true : null,
-      style: 'border:0;background:none;padding:4px 0;color:var(--foreground);text-align:left',
     }, box, el('span', { text: label }));
     if (onChange && !o.dis) {
       btn.addEventListener('click', (ev) => {
@@ -974,14 +973,16 @@ export const U = {
       return n;
     }
 
-    const n = el('div', { class: `gx-tbl${o.compact ? ' gx-tbl--compact' : ''}` });
+    const n = el('div', { class: `gx-tbl${o.compact ? ' gx-tbl--compact' : ''}${o.cls ? ` ${o.cls}` : ''}` });
     n.style.setProperty('--cols', o.cols || `repeat(${H.length}, minmax(0, 1fr))`);
     if (o.minW) n.style.setProperty('--minw', o.minW);
-    n.append(el('div', { class: 'gx-tbl__h' }, H.map((hCol) => {
-      const s = el('span', { text: hCol.label });
-      s.style.textAlign = hCol.al;
-      return s;
-    })));
+    if (!o.noHead) {
+      n.append(el('div', { class: 'gx-tbl__h' }, H.map((hCol) => {
+        const s = el('span', { text: hCol.label });
+        s.style.textAlign = hCol.al;
+        return s;
+      })));
+    }
     rows.filter(Boolean).forEach((r) => {
       const row = el('div', { class: `gx-tbl__r${r.dim ? ' is-dim' : ''}${r.click ? ' is-click' : ''}` });
       r.cells.forEach((c0, j) => {

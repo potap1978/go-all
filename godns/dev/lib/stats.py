@@ -109,7 +109,7 @@ def save(path, st):
     # Заголовок по-английски: это машинный файл, и его читают рядом с
     # английскими именами полей. Всё, что видит оператор, живёт в меню и
     # панели — они переведены.
-    out = ["# goDNS Pro — query statistics. Machine file, do not edit by hand.",
+    out = ["# goDNS pro — query statistics. Machine file, do not edit by hand.",
            "# M/H: timestamp  slices  d_queries  d_cache  d_servfail  gap",
            "V\t1"]
     if st.raw:
@@ -543,7 +543,7 @@ def user_save(path, ust):
     d = os.path.dirname(path) or "."
     os.makedirs(d, mode=0o751, exist_ok=True)
     out = [
-        "# goDNS Pro — per-user query statistics. Machine file, do not edit by hand.",
+        "# goDNS pro — per-user query statistics. Machine file, do not edit by hand.",
         "# K: key  raw_ts  svcmark  raw_q  raw_b  total_q  total_b  last_seen",
         "# P/Q: packed minute (1h) / hour (7d) delta buckets per key",
         "V\t1",

@@ -1162,6 +1162,89 @@ else
     fail "runtime test suite missing top-level live-server sandbox variable ($sb_bad violation(s))"
 fi
 
+# ── v1.3.14: no `systemctl list-unit-files X` used as an existence check ──
+# systemd exits 0 for "0 unit files listed", so `if systemctl list-unit-files
+# certbot.timer >/dev/null` always took the "present" branch and a missing
+# timer was reported as an enable failure. Existence = `systemctl cat`, or a
+# non-empty `--no-legend` stdout.
+luf_checked=0
+luf_hits=""
+for f in "$ROOT"/godns.sh "$ROOT"/install.sh "$ROOT"/lib/*.sh "$ROOT"/lib/engines/*.sh \
+         "$ROOT"/godns-bot/*.sh "$ROOT"/godns-web/*.sh; do
+    [ -f "$f" ] || continue
+    luf_checked=$((luf_checked + 1))
+    h=$(grep -nE 'systemctl[[:space:]]+list-unit-files' "$f" 2>/dev/null \
+        | grep -vE '^[0-9]+:[[:space:]]*#' \
+        | grep -vE -- '--no-legend' \
+        | grep -E '(>[[:space:]]*/dev/null|&>[[:space:]]*/dev/null|^[0-9]+:[[:space:]]*(if|elif|!)[[:space:]]|\|\||&&)' || true)
+    [ -n "$h" ] && luf_hits="${luf_hits}$(basename "$f"): ${h}
+"
+done
+if [ "$luf_checked" -lt 10 ]; then
+    fail "list-unit-files exit-code guard inspected only ${luf_checked} file(s) (expected >= 10)"
+elif [ -z "$luf_hits" ]; then
+    pass "no 'systemctl list-unit-files' exit-code existence checks (${luf_checked} files)"
+else
+    fail "'systemctl list-unit-files' used as an exit-code existence check (always 0)" "$luf_hits"
+fi
+
+# ── v1.3.14: web health strip names the real filters timer ───────────────
+# SERVICE_HEALTH_UNITS asked for godns-filters-sync.timer, a unit nothing
+# creates, so the Services strip showed Filters as not_installed forever.
+flt_unit=$(sed -nE 's/^GODNS_FILTERS_UNIT="\$\{GODNS_FILTERS_UNIT:-([a-z0-9-]+)\}".*/\1/p' "$ROOT/lib/filters.sh" | head -1)
+if [ -z "$flt_unit" ]; then
+    fail "could not read GODNS_FILTERS_UNIT default from lib/filters.sh"
+elif grep -qF "(\"${flt_unit}.timer\", \"${flt_unit}.timer\")" "$ROOT/godns-web/server.py" \
+     && grep -qF "'${flt_unit}.timer': 'ui_svc_unit_filters'" "$ROOT/godns-web/static/pages/settings.js" \
+     && ! grep -rqF "godns-filters-sync." "$ROOT/godns-web" "$ROOT/lib" "$ROOT/godns.sh" "$ROOT/godns-bot" "$ROOT/NEIGHBOURS.md"; then
+    pass "web health strip and NEIGHBOURS.md use ${flt_unit}.timer (no phantom godns-filters-sync.*)"
+else
+    fail "web health strip / NEIGHBOURS.md disagree with GODNS_FILTERS_UNIT=${flt_unit}"
+fi
+
+# ── v1.3.14: timer/path teardown stops the oneshot and resets failed ──────
+# Every function that disables a .timer/.path and then unlinks unit files must
+# (a) stop the companion .service, or a run already in flight writes its files
+# after our rm, and (b) call `systemctl reset-failed`, or a oneshot that failed
+# before removal stays a `not-found failed` phantom in `systemctl --failed`.
+td_checked=0
+td_bad=""
+for f in "$ROOT"/godns.sh "$ROOT"/lib/*.sh "$ROOT"/godns-bot/actions.sh; do
+    [ -f "$f" ] || continue
+    out=$(awk -v F="$(basename "$f")" '
+        function flush() {
+            if (name != "" && dis && unit && rmu && reload) {
+                checked++
+                if (!rf) printf "%s:%s: no reset-failed\n", F, name
+                if (!stp) printf "%s:%s: companion .service not stopped\n", F, name
+            }
+            name=""; dis=0; unit=0; rmu=0; reload=0; rf=0; stp=0
+        }
+        /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{]/ { flush(); name=$1; sub(/[(].*/, "", name); next }
+        /^[}]/ { flush(); next }
+        name != "" && /^[[:space:]]*#/ { next }
+        name != "" && /systemctl disable --now/ { dis=1 }
+        name != "" && /[.](timer|path)/ { unit=1 }
+        name != "" && /rm -f/ { rmu=1 }
+        name != "" && /systemctl daemon-reload/ { reload=1 }
+        name != "" && /systemctl reset-failed/ { rf=1 }
+        name != "" && /systemctl stop/ { stp=1 }
+        END { flush(); printf "#checked=%d\n", checked }
+    ' "$f")
+    n=$(printf '%s\n' "$out" | sed -n 's/^#checked=//p')
+    td_checked=$((td_checked + ${n:-0}))
+    b=$(printf '%s\n' "$out" | grep -v '^#checked=' || true)
+    [ -n "$b" ] && td_bad="${td_bad}${b}
+"
+done
+if [ "$td_checked" -lt 8 ]; then
+    fail "timer teardown guard inspected only ${td_checked} function(s) (expected >= 8)"
+elif [ -z "$td_bad" ]; then
+    pass "all ${td_checked} timer/path teardown functions stop the oneshot and call reset-failed"
+else
+    fail "timer/path teardown without companion stop or reset-failed" "$td_bad"
+fi
+
 # ═══════════════════════════════════════════════════════════════════════
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$GUARD_FAIL" -eq 0 ]; then

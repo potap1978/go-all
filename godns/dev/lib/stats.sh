@@ -433,7 +433,7 @@ _stats_render_service() {
     # ConditionPathExists — чтобы полуснятый goDNS не сыпал отказами юнита
     # каждую минуту: без файла таймер просто ничего не делает.
     printf '%s' "[Unit]
-Description=goDNS Pro: query counter sample
+Description=goDNS pro: query counter sample
 ConditionPathExists=${lib}
 
 [Service]
@@ -448,7 +448,7 @@ _stats_render_timer() {
     # консоли), и минутные корзины постепенно съезжали бы с календарной
     # сетки. OnBootSec даёт раннюю точку отсчёта после перезагрузки.
     printf '%s' "[Unit]
-Description=goDNS Pro: query counter sample every minute
+Description=goDNS pro: query counter sample every minute
 
 [Timer]
 OnBootSec=90s
@@ -483,7 +483,7 @@ godns_stats_install() {
     mkdir -p "$GODNS_STATS_DIR" 2>/dev/null || true
     chmod 0751 "$GODNS_STATS_DIR" 2>/dev/null || true
     local want rc=0 changed=0 f=""
-    want="# goDNS Pro — статистика запросов. Файл принадлежит goDNS Pro.
+    want="# goDNS pro — статистика запросов. Файл принадлежит goDNS pro.
 d ${GODNS_STATS_DIR} 0751 root root -"
     rc=0; _stats_put "$GODNS_STATS_TMPFILES" "$want" || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -534,6 +534,8 @@ godns_stats_remove() {
     done
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_STATS_UNIT}.timer" \
+            "${GODNS_STATS_UNIT}.service" >/dev/null 2>&1 || true
     fi
     if [ -n "$removed" ]; then
         log_dim "$(tf stats_remove_done "$removed")"

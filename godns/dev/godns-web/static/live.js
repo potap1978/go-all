@@ -1,4 +1,4 @@
-// Shared Server-Sent Events (SSE) live stream client for goDNS Pro Query Explorer.
+// Shared Server-Sent Events (SSE) live stream client for goDNS pro Query Explorer.
 // Single EventSource to ./api/logs/stream with exponential backoff, tab-visibility pause/resume,
 // sequence tracking (since_seq), and zero-thrash 1s relative clock updates.
 

@@ -1,4 +1,4 @@
-// Overview dashboard page for goDNS Pro v1.1.0.
+// Overview dashboard page for goDNS pro v1.1.0.
 // Displays resolver health & version, active Bind IP & DoH/DoT ports, detected VPS Neighbours
 // strip, 4 KPI cards (Queries 24h/1h, Blocked by filters + %, Cache hit %, Active personal users),
 // SVG traffic chart, Upstream warm-RTT table, Domain & TLS Certificate expiry, and "How to Open Panel".
@@ -1141,7 +1141,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.9'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.14'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive

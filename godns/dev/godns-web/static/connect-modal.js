@@ -1,4 +1,4 @@
-// Kaskad K-3 style centered "Connect" popup modal for goDNS Pro.
+// Kaskad K-3 style centered "Connect" popup modal for goDNS pro.
 // Single fixed-frame 248x248 QR card on the right, structured step-by-step instructions on the left,
 // 2-tab mode switch (Auto Profile | Manual DoH/DoT), platform + router dropdown selector,
 // Esc layered dismissal, and zero scroll/focus/width jitter across every switch.

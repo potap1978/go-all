@@ -1,4 +1,4 @@
-// HTTP API client & async job poller for goDNS Pro web panel.
+// HTTP API client & async job poller for goDNS pro web panel.
 // Relative BASE ensures requests work both on localhost (/) and under the secret HTTPS path (/<webui_path>/).
 
 import { t, getLang } from './i18n.js';

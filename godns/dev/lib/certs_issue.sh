@@ -295,7 +295,7 @@ _certs_setup_nginx_acme_dropin() {
 
     if [ "$want_v6" = "yes" ]; then
         cat > "$GODNS_NGINX_ACME_CONF" <<NGX 2>/dev/null || return 1
-# Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.
+# Managed by goDNS pro — additive HTTP-01 ACME challenge vhost.
 server {
     listen 80;
     listen [::]:80;
@@ -319,7 +319,7 @@ NGX
     if [ "$wrote_ok" != "yes" ]; then
         # IPv4-only listen 80 (used on IPv4-only bind_ip or when IPv6 is disabled/unavailable).
         cat > "$GODNS_NGINX_ACME_CONF" <<NGX4 2>/dev/null || { rm -f "$GODNS_NGINX_ACME_CONF" 2>/dev/null || true; return 1; }
-# Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.
+# Managed by goDNS pro — additive HTTP-01 ACME challenge vhost.
 server {
     listen 80;
     server_name ${domain};
@@ -432,7 +432,7 @@ _certs_install_ufw_renewal_hooks() {
 
     cat > "$pre_tmp" <<PRE 2>/dev/null || { rm -f "$pre_tmp" 2>/dev/null || true; return 1; }
 #!/bin/sh
-# goDNS Pro — additive certbot pre-hook for standalone HTTP-01 behind UFW.
+# goDNS pro — additive certbot pre-hook for standalone HTTP-01 behind UFW.
 set -eu
 CERT_FILE='${cert_file}'
 UFW_CONF='${ufw_conf}'
@@ -495,7 +495,7 @@ PRE
 
     cat > "$post_tmp" <<POST 2>/dev/null || { rm -f "$pre_tmp" "$post_tmp" 2>/dev/null || true; return 1; }
 #!/bin/sh
-# goDNS Pro — additive certbot post-hook closing only what 50-godns-fw pre-hook opened.
+# goDNS pro — additive certbot post-hook closing only what 50-godns-fw pre-hook opened.
 set -eu
 STATE_FILE='${GODNS_ACME_UFW_STATE}'
 [ -f "\$STATE_FILE" ] || exit 0
@@ -858,7 +858,7 @@ _certs_issue_execute() {
     config_set domain "$domain"
     config_set cert_path "$cert"
     config_set key_path "$key"
-    config_set cert_source "goDNS Pro (Let's Encrypt)"
+    config_set cert_source "goDNS pro (Let's Encrypt)"
     config_set cert_owned_by_godns "yes"
     config_set cert_mode "domain"
     config_set cert_host ""
@@ -1032,7 +1032,10 @@ certs_enable_autorenew() {
         renew_cmd=(timeout 180 "${renew_cmd[@]}")
     fi
 
-    if systemctl list-unit-files certbot.timer >/dev/null 2>&1; then
+    # `systemctl list-unit-files X` exits 0 even with "0 unit files listed",
+    # so the timer looked present everywhere and a missing certbot.timer was
+    # reported as issue_timer_failed. `systemctl cat` fails for an absent unit.
+    if systemctl cat certbot.timer >/dev/null 2>&1; then
         systemctl enable --now certbot.timer >/dev/null 2>&1 && ok=0
         if [ "$ok" -eq 0 ]; then
             log_success "$(t issue_timer_ok)"

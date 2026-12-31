@@ -1,4 +1,4 @@
-// DNS Filtering Lists & Custom Rules page for goDNS Pro.
+// DNS Filtering Lists & Custom Rules page for goDNS pro.
 // Implements global enable switch, block response selector (NXDOMAIN / 0.0.0.0 & :: / REFUSED),
 // auto-update schedule + "Update Lists Now" async job (#progress), 1-click Curated Presets grid,
 // Custom GitHub/HTTPS URLs table, Custom Rules Editor with syntax cheat-sheet, and interactive
@@ -381,7 +381,7 @@ function localizeFilterReason(reason) {
         });
       }
       const matchedSources = chipsList.length
-        ? el('div', { class: 'gx-btns__row', style: 'margin-top:6px;gap:6px' }, chipsList)
+        ? el('div', { class: 'gx-btns__row gx-flt-matchchips' }, chipsList)
         : null;
       const detailParts = [];
       if (r.matched_domain) detailParts.push(`${t('ui_flt_matched_rule')}: ${r.matched_domain}`);
@@ -513,7 +513,7 @@ function localizeFilterReason(reason) {
               },
             ],
           })),
-          { cols: 'minmax(220px, 2.2fr) 135px 110px 150px 185px', minW: '760px' },
+          { cols: 'minmax(210px, 2.2fr) 135px 110px 150px 194px', minW: '760px' },
         )
       : U.empty('link', t('ui_flt_custom_empty'), t('ui_flt_custom_empty_d'), {
           btns: [U.btn(t('ui_flt_btn_add_list'), 'tertiary', () => openAddSourceDrawer(ctx), { icon: 'plus', md: true })],
@@ -599,7 +599,7 @@ function localizeFilterReason(reason) {
           syncRulesDirtyUi();
           rulesTa.focus();
         },
-      }, el('b', { text: ex.syntax }), el('span', { style: 'opacity:.75;margin-left:5px', text: `— ${ex.desc()}` }))));
+      }, el('b', { text: ex.syntax }), el('span', { class: 'gx-flt-cheatdesc', text: `— ${ex.desc()}` }))));
 
     host.append(U.sec(
       t('ui_flt_editor_title'),

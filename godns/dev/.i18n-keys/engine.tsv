@@ -112,7 +112,7 @@ eng_prov_no_doh	«%s»: нет адреса DoH	'%s': no DoH URL
 eng_prov_no_sni	«%s»: нет SNI — пропуск	'%s': no SNI — skipped
 eng_prov_bad_proto	Неизвестный протокол апстрима: «%s»	Unknown upstream protocol: '%s'
 eng_prov_bad_template	Незаполненный шаблон в «%s».	Unsubstituted template in '%s'.
-eng_uninstall_start	Удаление компонентов goDNS Pro…	Removing goDNS Pro components…
+eng_uninstall_start	Удаление компонентов goDNS pro…	Removing goDNS pro components…
 eng_uninstall_removed	удалено: %s	removed: %s
 eng_uninstall_kept	конфигурация сохранена как %s	configuration kept as %s
 eng_uninstall_pkg_kept	Пакет dnsdist оставлен.	dnsdist package kept.

@@ -1,4 +1,4 @@
-# goDNS Pro — DNS filter lists and custom rules. key<TAB>russian<TAB>english
+# goDNS pro — DNS filter lists and custom rules. key<TAB>russian<TAB>english
 filters_init_failed	Ошибка создания каталога списков.	Filter directory init failed.
 filters_compile_failed	Ошибка компиляции правил.	Rule compilation failed.
 filters_curl_missing	Нет curl — загрузка невозможна.	curl missing — cannot download.

@@ -12,7 +12,7 @@
 #   • Every menu action goes through run_action.
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GODNS_VERSION="1.3.9"
+GODNS_VERSION="1.3.14"
 GODNS_SCHEMA="2"
 GODNS_DIR="${GODNS_DIR:-/opt/godns}"
 GODNS_ETC="${GODNS_ETC:-/etc/godns}"
@@ -214,7 +214,7 @@ typed_confirm() {
 # ── Root check ──────────────────────────────────────────────────────────
 require_root() {
     if [ "$(id -u)" -ne 0 ]; then
-        log_error "goDNS Pro must be run as root / запустите от root"
+        log_error "goDNS pro must be run as root / запустите от root"
         return 1
     fi
     return 0
@@ -1824,22 +1824,41 @@ godns_first_free_port() {
 
 godns_neighbour_present() {
     local found=""
-    if [ -d "${GOVLESS_DIR:-/opt/govless}" ]; then
-        found="goVLESS"
+    local govless_cfg="${GOVLESS_DIR:-/opt/govless}/config.json"
+    local govless_bin="${GOVLESS_XUI_BIN:-/usr/local/x-ui/x-ui}"
+    local gotelegram_cfg="${GOTELEGRAM_DIR:-/opt/gotelegram}/config.json"
+    local gotelegram_bin="${GOTELEGRAM_TELEMT_BIN:-/usr/local/bin/telemt}"
+    local goamnezia_cfg="${GOAMNEZIA_DIR:-/opt/goamnezia}/config.json"
+    local gokaskad_bin="${GOKASKAD_BIN:-/usr/local/bin/gokaskad}"
+    local gokaskad_cfg="${GOKASKAD_ETC_DIR:-/etc/kaskad}/config"
+    local gowarp_cfg="${GODNS_WARP_MANAGER_CONF:-/etc/warp-manager/config}"
+    local sd_dir="${GODNS_SYSTEMD_DIR:-/etc/systemd/system}"
+    local gocdn_cfg="${GOCDN_DIR:-/opt/gocdn}/config.json"
+    local gocdn_home_cfg="${GOCDN_HOME_DIR:-/root/goCDN}/config.json"
+    local ngx_conf_d="${GODNS_NGINX_CONF_D:-/etc/nginx/conf.d}"
+    local gocdn_ngx_dump="${ngx_conf_d}/gocdn-dumplog.conf"
+    local gocdn_ngx_ws="${ngx_conf_d}/gocdn-ws.conf"
+
+    if [ -f "$govless_bin" ] && [ -f "$govless_cfg" ]; then
+        found="goVLESS pro"
     fi
-    if [ -d "${GOTELEGRAM_DIR:-/opt/gotelegram}" ]; then
-        found="${found}${found:+, }goTelegram"
+    if [ -x "$gotelegram_bin" ] && [ -f "$gotelegram_cfg" ]; then
+        found="${found}${found:+, }goTelegram pro"
     fi
-    if [ -d "${GOAMNEZIA_DIR:-/opt/goamnezia}" ]; then
-        found="${found}${found:+, }goAmnezia"
+    if [ -f "$goamnezia_cfg" ] \
+       && grep -qE '"installed"[[:space:]]*:[[:space:]]*true' "$goamnezia_cfg" 2>/dev/null; then
+        found="${found}${found:+, }goAmnezia pro"
     fi
-    if [ -d "${GOKASKAD_DIR:-/opt/kaskad}" ] \
-       || [ -d "${GOKASKAD_V2_DIR:-/opt/gokaskad}" ] \
-       || [ -d "${GOKASKAD_ETC_DIR:-/etc/kaskad}" ] \
-       || [ -x "${GOKASKAD_BIN:-/usr/local/bin/gokaskad}" ]; then
-        found="${found}${found:+, }goKaskad"
+    if [ -x "$gokaskad_bin" ] || [ -f "$gokaskad_cfg" ]; then
+        found="${found}${found:+, }goKaskad pro"
     fi
-    if [ -d "${GOCDN_DIR:-/opt/gocdn}" ] || [ -d "${GOCDN_HOME_DIR:-/root/goCDN}" ]; then
+    if [ -f "$gowarp_cfg" ] \
+       || [ -f "${sd_dir}/gowarp-health.service" ] \
+       || [ -f "${sd_dir}/gowarp-bot.service" ]; then
+        found="${found}${found:+, }goWARP pro"
+    fi
+    if [ -f "$gocdn_cfg" ] || [ -f "$gocdn_home_cfg" ] \
+       || [ -f "$gocdn_ngx_dump" ] || [ -f "$gocdn_ngx_ws" ]; then
         found="${found}${found:+, }goCDN"
     fi
     [ -n "$found" ] || return 1
@@ -2098,10 +2117,10 @@ godns_fw_open() {
     if command -v ufw >/dev/null 2>&1 && [ -r "$ufw_conf" ] \
        && grep -qE '^[[:space:]]*ENABLED=yes[[:space:]]*$' "$ufw_conf"; then
         if [ -n "$bip" ]; then
-            ufw allow to "$bip" port "$p" proto tcp comment "goDNS Pro" >/dev/null 2>&1 \
+            ufw allow to "$bip" port "$p" proto tcp comment "goDNS pro" >/dev/null 2>&1 \
                 && log_dim "$(tf fw_opened "${bip}:${p}")"
         else
-            ufw allow "${p}/tcp" comment "goDNS Pro" >/dev/null 2>&1 \
+            ufw allow "${p}/tcp" comment "goDNS pro" >/dev/null 2>&1 \
                 && log_dim "$(tf fw_opened "$p")"
         fi
         return 0

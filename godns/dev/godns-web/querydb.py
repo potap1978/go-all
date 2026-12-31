@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""goDNS Pro — Compact SQLite WAL Query History & Live SSE Event Bus.
+"""goDNS pro — Compact SQLite WAL Query History & Live SSE Event Bus.
 
 100% Python 3 stdlib. Receives high-throughput non-blocking v1 TSV datagrams
 from dnsdist over AF_UNIX SOCK_DGRAM, fans them out in real time via QueryBus
@@ -624,6 +624,50 @@ _DOMAIN_CATEGORY_BASE: dict[str, str] = {
     "aisandbox-pa.googleapis.com": "ai",
     "idx.google.com": "ai",
     "studio.firebase.google.com": "ai",
+    "gemini.gstatic.com": "ai",
+    "speechs3proto2-pa.googleapis.com": "ai",
+    "taskassist-pa.googleapis.com": "ai",
+    "optimizationguide-pa.googleapis.com": "ai",
+    "searchlabspartnerservice-pa.googleapis.com": "ai",
+    "scone-pa.googleapis.com": "ai",
+    "firebaseinstallations.googleapis.com": "ai",
+    "geminiweb-pa.clients.google.com": "ai",
+    "alkalimakersuite-pa.clients.google.com": "ai",
+    "webchannel-alkalimakersuite-pa.clients.google.com": "ai",
+    "alkalicore-pa.clients6.google.com": "ai",
+    "alkalicore-pa.clients.google.com": "ai",
+    "alkalimakersuiteapplets.pa.clients6.google.com": "ai",
+    "alkalimakersuiteapplets.pa.clients.google.com": "ai",
+    "appsgenaiserver-pa.googleapis.com": "ai",
+    "appsgenaiserver-pa.clients6.google.com": "ai",
+    "appsgenaiserver-pa.clients.google.com": "ai",
+    "notebook.google.com": "ai",
+    "notebook.google": "ai",
+    "notebooklm-pa.googleapis.com": "ai",
+    "notebooklm.googleapis.com": "ai",
+    "labstailwind.pa.googleapis.com": "ai",
+    "flow.google.com": "ai",
+    "flow.google": "ai",
+    "labs.google.com": "ai",
+    "opal.google.com": "ai",
+    "opal.google": "ai",
+    "stitch.google.com": "ai",
+    "stitch.googleapis.com": "ai",
+    "antigravity.google.com": "ai",
+    "antigravity-pa.googleapis.com": "ai",
+    "antigravity.googleapis.com": "ai",
+    "antigravity.static.usercontent.goog": "ai",
+    "cloudaicompanion.googleapis.com": "ai",
+    "aicode.googleapis.com": "ai",
+    "aicode.clients6.google.com": "ai",
+    "aicode.clients.google.com": "ai",
+    "aida.googleapis.com": "ai",
+    "ai.dev": "ai",
+    "ai.studio": "ai",
+    "generativeai.google": "ai",
+    "gemma.ai": "ai",
+    "g.ai": "ai",
+    "google.ai": "ai",
     "anthropic.com": "ai",
     "claude.ai": "ai",
     "claude.com": "ai",
@@ -1610,14 +1654,16 @@ class QueryDB:
         s = (raw_user or "").strip()
         if not s:
             return ""
+        sl = s.lower()
+        if sl in ("_admin_all", "admin_all"):
+            return "_admin_all"
         now = time.monotonic()
         with self._users_lock:
             if (now - self._users_checked_at) >= 1.0:
                 self._refresh_users_locked(now)
-            mapped = self._users_by_alias.get(s.lower())
+            mapped = self._users_by_alias.get(sl)
         if mapped:
             return mapped
-        sl = s.lower()
         if sl == "admin":
             return "_admin"
         if sl == "dot":
@@ -3235,8 +3281,13 @@ class QueryDB:
             return False
         if since_ms > 0 and int(ev["ts_ms"]) < since_ms:
             return False
-        if user_norm and ev.get("user_id") != user_norm:
-            return False
+        if user_norm:
+            ev_uid = ev.get("user_id")
+            if user_norm == "_admin_all":
+                if ev_uid not in ("_admin", "_dot"):
+                    return False
+            elif ev_uid != user_norm:
+                return False
         if ip_norm:
             ev_ip = str(ev.get("ip") or "")
             if ip_norm != ev_ip and ip_norm not in ev_ip:
@@ -3637,8 +3688,12 @@ class QueryDB:
             c_where: list[str] = []
             c_params: list[Any] = []
             if user_norm:
-                c_where.append("user_id = ?")
-                c_params.append(user_norm)
+                if user_norm == "_admin_all":
+                    c_where.append("user_id IN (?, ?)")
+                    c_params.extend(("_admin", "_dot"))
+                else:
+                    c_where.append("user_id = ?")
+                    c_params.append(user_norm)
             if ip_norm:
                 try:
                     ipaddress.ip_address(ip_norm)
@@ -3926,8 +3981,12 @@ class QueryDB:
             c_where: list[str] = []
             c_params: list[Any] = []
             if user_norm:
-                c_where.append("user_id = ?")
-                c_params.append(user_norm)
+                if user_norm == "_admin_all":
+                    c_where.append("user_id IN (?, ?)")
+                    c_params.extend(("_admin", "_dot"))
+                else:
+                    c_where.append("user_id = ?")
+                    c_params.append(user_norm)
             if ip_norm:
                 try:
                     ipaddress.ip_address(ip_norm)
@@ -4104,10 +4163,19 @@ class QueryDB:
 
         cids: list[int] | None = None
         if user_norm:
-            cids = [
-                int(r[0])
-                for r in conn.execute("SELECT id FROM q_clients WHERE user_id = ?", (user_norm,)).fetchall()
-            ]
+            if user_norm == "_admin_all":
+                cids = [
+                    int(r[0])
+                    for r in conn.execute(
+                        "SELECT id FROM q_clients WHERE user_id IN (?, ?)",
+                        ("_admin", "_dot"),
+                    ).fetchall()
+                ]
+            else:
+                cids = [
+                    int(r[0])
+                    for r in conn.execute("SELECT id FROM q_clients WHERE user_id = ?", (user_norm,)).fetchall()
+                ]
             if not cids:
                 return {"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"}
 
@@ -4216,8 +4284,12 @@ class QueryDB:
             if since_ms > 0 and ts < since_ms:
                 continue
             uid = str(ev.get("user_id") or "_admin")
-            if user_norm and uid != user_norm:
-                continue
+            if user_norm:
+                if user_norm == "_admin_all":
+                    if uid not in ("_admin", "_dot"):
+                        continue
+                elif uid != user_norm:
+                    continue
             oc = int(ev.get("outcome_code", OUTCOME_UPSTREAM))
             is_blk = oc in (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM)
             is_cache = oc == OUTCOME_CACHE

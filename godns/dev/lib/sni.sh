@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
-# goDNS Pro — Zero-MITM :443 SNI Proxy lifecycle manager (godns-sni.service).
+# goDNS pro — Zero-MITM :443 SNI Proxy lifecycle manager (godns-sni.service).
 #
 # Soft opt-in architecture:
 #   - When sni_proxy_enabled != "yes", dnsdist binds external :443 directly
@@ -23,6 +23,7 @@ GODNS_SNI_DOMAINS="${GODNS_SNI_DOMAINS:-${GODNS_ETC:-/etc/godns}/sni-domains.lis
 GODNS_SNI_RUN_DIR="${GODNS_SNI_RUN_DIR:-/run/godns-sni}"
 GODNS_SNI_STATS_PERSIST="${GODNS_SNI_STATS_PERSIST:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-stats.json}"
 GODNS_SNI_LISTS_DIR="${GODNS_SNI_LISTS_DIR:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-lists}"
+GODNS_SNI_UFW_MARKER="${GODNS_SNI_UFW_MARKER:-${GODNS_ETC:-/etc/godns}/.sni-ufw-udp443}"
 GODNS_SNI_APP_DIR="${GODNS_SNI_APP_DIR:-${GODNS_DIR:-/opt/godns}/sni}"
 GODNS_SNI_SRC_DIR="${GODNS_SNI_SRC_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/godns-web}"
 GODNS_WEBUI_DIR="${GODNS_WEBUI_DIR:-${GODNS_DIR:-/opt/godns}/web}"
@@ -207,9 +208,9 @@ sni_write_unit() {
     }
 
     if ! cat > "$tmp_unit" <<UNIT
-# goDNS Pro — Zero-MITM :443 SNI Proxy (auto-generated, do not edit manually)
+# goDNS pro — Zero-MITM :443 SNI Proxy (auto-generated, do not edit manually)
 [Unit]
-Description=goDNS Pro Zero-MITM SNI Proxy
+Description=goDNS pro Zero-MITM SNI Proxy
 After=network-online.target dnsdist.service
 Wants=network-online.target dnsdist.service
 
@@ -506,6 +507,186 @@ _sni_apply_engine() {
     return 1
 }
 
+# Recompile sni-domains.list from current sni-config.json & sni_catalog.py,
+# atomically replacing the live file only when compiled output changed.
+# Prints "changed" or "unchanged" on stdout.
+sni_refresh_compiled_domains() {
+    local enabled="" catalog_py="" dom_dir="" tmp_dom=""
+    enabled=$(config_get sni_proxy_enabled "no" 2>/dev/null) || enabled="no"
+    case "$enabled" in
+        yes|true|1|YES|TRUE) enabled="yes" ;;
+        *)                   enabled="no" ;;
+    esac
+    if [ "$enabled" != "yes" ] || [ ! -f "$GODNS_SNI_CONF" ] || [ -L "$GODNS_SNI_CONF" ]; then
+        printf 'unchanged\n'
+        return 0
+    fi
+    if [ -L "$GODNS_SNI_DOMAINS" ]; then
+        log_warning "sni_refresh_compiled_domains: refusing symlink ${GODNS_SNI_DOMAINS}"
+        printf 'unchanged\n'
+        return 0
+    fi
+    if [ -r "${GODNS_SNI_APP_DIR}/sni_catalog.py" ] && [ ! -L "${GODNS_SNI_APP_DIR}/sni_catalog.py" ]; then
+        catalog_py="${GODNS_SNI_APP_DIR}/sni_catalog.py"
+    elif [ -r "${GODNS_WEBUI_DIR}/sni_catalog.py" ] && [ ! -L "${GODNS_WEBUI_DIR}/sni_catalog.py" ]; then
+        catalog_py="${GODNS_WEBUI_DIR}/sni_catalog.py"
+    fi
+    if [ -z "$catalog_py" ]; then
+        printf 'unchanged\n'
+        return 0
+    fi
+    dom_dir=$(dirname "$GODNS_SNI_DOMAINS")
+    if [ -L "$dom_dir" ]; then
+        log_warning "sni_refresh_compiled_domains: refusing symlinked dir ${dom_dir}"
+        printf 'unchanged\n'
+        return 0
+    fi
+    mkdir -p "$dom_dir" 2>/dev/null || { printf 'unchanged\n'; return 0; }
+    tmp_dom=$(mktemp "${dom_dir}/.sni-domains.tmp.XXXXXX" 2>/dev/null) || { printf 'unchanged\n'; return 0; }
+    if ! python3 "$catalog_py" --compile --config "$GODNS_SNI_CONF" --out "$tmp_dom" >/dev/null 2>&1; then
+        rm -f "$tmp_dom" 2>/dev/null || true
+        printf 'unchanged\n'
+        return 0
+    fi
+    if [ ! -f "$GODNS_SNI_DOMAINS" ] || ! cmp -s "$tmp_dom" "$GODNS_SNI_DOMAINS" 2>/dev/null; then
+        if ! mv -f "$tmp_dom" "$GODNS_SNI_DOMAINS" 2>/dev/null; then
+            rm -f "$tmp_dom" 2>/dev/null || true
+            printf 'unchanged\n'
+            return 0
+        fi
+        _sni_ensure_domains_perms "$GODNS_SNI_DOMAINS" >/dev/null 2>&1 || true
+        printf 'changed\n'
+        return 0
+    fi
+    rm -f "$tmp_dom" 2>/dev/null || true
+    printf 'unchanged\n'
+    return 0
+}
+
+# Check whether ufw is installed and active (read-only probe).
+_sni_ufw_is_active() {
+    command -v ufw >/dev/null 2>&1 || return 1
+    LC_ALL=C ufw status 2>/dev/null | grep -qi '^Status:[[:space:]]*active'
+}
+
+# Apply or delete one neighbour-safe QUIC UDP :443 fast-reject ufw spec:
+#   any       -> ufw [delete] reject 443/udp
+#   v4:<ip4>  -> ufw [delete] reject proto udp from any to <ip4> port 443
+#   v6:<ip6>  -> ufw [delete] reject proto udp from any to <ip6> port 443
+_sni_ufw_apply_spec() {
+    local op="${1:-}" spec="${2:-}" addr=""
+    case "$spec" in
+        any)
+            if [ "$op" = "delete" ]; then
+                ufw delete reject 443/udp >/dev/null 2>&1 || true
+            else
+                ufw reject 443/udp >/dev/null 2>&1 || true
+            fi
+            ;;
+        v4:*)
+            addr="${spec#v4:}"
+            valid_ip4 "$addr" || return 0
+            if [ "$op" = "delete" ]; then
+                ufw delete reject proto udp from any to "$addr" port 443 >/dev/null 2>&1 || true
+            else
+                ufw reject proto udp from any to "$addr" port 443 >/dev/null 2>&1 || true
+            fi
+            ;;
+        v6:*)
+            addr="${spec#v6:}"
+            valid_ip6 "$addr" || return 0
+            if [ "$op" = "delete" ]; then
+                ufw delete reject proto udp from any to "$addr" port 443 >/dev/null 2>&1 || true
+            else
+                ufw reject proto udp from any to "$addr" port 443 >/dev/null 2>&1 || true
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# Remove previously applied SNI QUIC UDP :443 reject ufw rule(s) recorded in marker.
+_sni_ufw_remove_quic_reject() {
+    local marker="${GODNS_SNI_UFW_MARKER:-${GODNS_ETC:-/etc/godns}/.sni-ufw-udp443}"
+    local spec=""
+    if [ -L "$marker" ] || [ ! -f "$marker" ]; then
+        return 0
+    fi
+    if _sni_ufw_is_active; then
+        while IFS= read -r spec; do
+            [ -n "$spec" ] || continue
+            _sni_ufw_apply_spec delete "$spec"
+        done < "$marker"
+    fi
+    rm -f "$marker" 2>/dev/null || true
+    return 0
+}
+
+# Synchronize multi-IP-safe ufw reject rule(s) for UDP :443 (QUIC fast-fallback to TCP)
+# strictly scoped to goDNS's effective bind IP(s) so neighbours on other IPs are untouched.
+_sni_ufw_sync_quic_reject() {
+    local marker="${GODNS_SNI_UFW_MARKER:-${GODNS_ETC:-/etc/godns}/.sni-ufw-udp443}"
+    local marker_dir="" bip="" eff_ip6="" doh_port="" dot_port="" desired="" prev="" spec="" tmp_m=""
+    if ! _sni_ufw_is_active; then
+        return 0
+    fi
+    marker_dir=$(dirname "$marker")
+    if [ -L "$marker" ] || [ -L "$marker_dir" ]; then
+        return 0
+    fi
+    doh_port=$(config_get doh_port "443" 2>/dev/null) || doh_port="443"
+    dot_port=$(config_get dot_port "853" 2>/dev/null) || dot_port="853"
+    if declare -F godns_bind_ip >/dev/null 2>&1; then
+        bip=$(godns_bind_ip 2>/dev/null) || bip=""
+    else
+        bip=$(config_get bind_ip "" 2>/dev/null) || bip=""
+    fi
+    if declare -F godns_effective_bind_ip6 >/dev/null 2>&1; then
+        eff_ip6=$(godns_effective_bind_ip6 "$doh_port" "$dot_port" 2>/dev/null) || eff_ip6=""
+    else
+        eff_ip6=$(config_get bind_ip6 "" 2>/dev/null) || eff_ip6=""
+    fi
+
+    if [ -n "$bip" ] && [ "$bip" != "none" ] && [ "$bip" != "0.0.0.0" ] && [ "$bip" != "all" ] && valid_ip4 "$bip"; then
+        desired="v4:${bip}"
+    elif [ -z "$bip" ] || [ "$bip" = "0.0.0.0" ] || [ "$bip" = "all" ]; then
+        desired="any"
+    fi
+    if [ -n "$eff_ip6" ] && [ "$eff_ip6" != "none" ] && [ "$eff_ip6" != "all" ] && [ "$eff_ip6" != "::" ] && valid_ip6 "$eff_ip6"; then
+        if [ -n "$desired" ]; then
+            desired="${desired}"$'\n'"v6:${eff_ip6}"
+        else
+            desired="v6:${eff_ip6}"
+        fi
+    fi
+    [ -n "$desired" ] || return 0
+
+    if [ -f "$marker" ]; then
+        prev=$(cat "$marker" 2>/dev/null) || prev=""
+        if [ "$prev" != "$desired" ]; then
+            while IFS= read -r spec; do
+                [ -n "$spec" ] || continue
+                _sni_ufw_apply_spec delete "$spec"
+            done <<< "$prev"
+        fi
+    fi
+
+    while IFS= read -r spec; do
+        [ -n "$spec" ] || continue
+        _sni_ufw_apply_spec add "$spec"
+    done <<< "$desired"
+
+    mkdir -p "$marker_dir" 2>/dev/null || return 0
+    tmp_m=$(mktemp "${marker_dir}/.sni-ufw.tmp.XXXXXX" 2>/dev/null) || return 0
+    chmod 0600 "$tmp_m" 2>/dev/null || true
+    if ! printf '%s\n' "$desired" > "$tmp_m" 2>/dev/null; then
+        rm -f "$tmp_m" 2>/dev/null || true
+        return 0
+    fi
+    mv -f "$tmp_m" "$marker" 2>/dev/null || rm -f "$tmp_m" 2>/dev/null || true
+    return 0
+}
+
 # Automatic rollback: disable SNI proxy, stop godns-sni.service, and restore
 # dnsdist directly on external :443 so DNS stays online.
 _sni_rollback() {
@@ -516,6 +697,7 @@ _sni_rollback() {
         systemctl disable --now "$GODNS_SNI_UNIT" >/dev/null 2>&1 \
             || systemctl stop "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
     fi
+    _sni_ufw_remove_quic_reject || true
     _sni_apply_engine >&2 || log_error "sni_apply: rollback dnsdist apply also failed"
     return 1
 }
@@ -553,6 +735,7 @@ sni_apply() {
             systemctl disable --now "$GODNS_SNI_UNIT" >/dev/null 2>&1 \
                 || systemctl stop "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
         fi
+        _sni_ufw_remove_quic_reject || true
         _sni_apply_engine >&2
         return $?
     fi
@@ -675,6 +858,7 @@ sni_apply() {
         return 1
     fi
 
+    _sni_ufw_sync_quic_reject || true
     log_success "SNI proxy active on :443 (internal DoH 127.0.0.1:${int_port})"
     return 0
 }
@@ -707,6 +891,7 @@ sni_sync_after_reconfigure() {
             systemctl disable --now "$GODNS_SNI_UNIT" >/dev/null 2>&1 \
                 || systemctl stop "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
         fi
+        _sni_ufw_remove_quic_reject || true
         _sni_apply_engine
         return $?
     fi
@@ -716,6 +901,7 @@ sni_sync_after_reconfigure() {
         systemctl disable --now "$GODNS_SNI_UNIT" >/dev/null 2>&1 \
             || systemctl stop "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
     fi
+    _sni_ufw_remove_quic_reject || true
     _sni_apply_engine
     return $?
 }
@@ -893,6 +1079,7 @@ sni_status() {
 # SNI runtime/config/domain/stats artifacts.
 sni_remove() {
     local unit_file="${GODNS_SNI_UNIT_DIR}/${GODNS_SNI_UNIT}.service"
+    _sni_ufw_remove_quic_reject || true
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now "$GODNS_SNI_UNIT" >/dev/null 2>&1 || true
     fi

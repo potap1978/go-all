@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""goDNS Pro — Let's Encrypt shortlived IP certificate engine (RFC 8555 / 8738).
+"""goDNS pro — Let's Encrypt shortlived IP certificate engine (RFC 8555 / 8738).
 
 Zero-dependency stdlib Python + openssl CLI:
   - Pure DER CertificationRequestInfo (empty Subject, EC P-256 key,
@@ -1361,8 +1361,8 @@ def _nginx_reload(nginx_bin):
 class AdditiveNginxWebrootResponder:
     """Additive nginx HTTP-01 webroot drop-in (/etc/nginx/conf.d/godns-acme.conf).
 
-    Used when local nginx holds 0.0.0.0:80 or <target_ip>:80 (e.g. goVLESS Pro,
-    goTelegram Pro, goAmnezia Pro, goKaskad, goCDN) and no existing read-only
+    Used when local nginx holds 0.0.0.0:80 or <target_ip>:80 (e.g. goVLESS pro,
+    goTelegram pro, goAmnezia pro, goKaskad, goCDN) and no existing read-only
     webroot already responds for <target_ip>. Never edits any neighbour nginx
     config; validates with `nginx -t` before reloading and rolls back immediately
     on any failure or on cleanup in stop().
@@ -1407,7 +1407,7 @@ class AdditiveNginxWebrootResponder:
         configs = []
         for l_dir in listens:
             configs.append(
-                "# Managed by goDNS Pro — additive HTTP-01 ACME challenge vhost.\n"
+                "# Managed by goDNS pro — additive HTTP-01 ACME challenge vhost.\n"
                 "server {\n"
                 "    listen %s;\n"
                 "    server_name %s;\n"
@@ -2178,7 +2178,7 @@ def _emit(doc, as_json=True, quiet=False):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="ipcert.py", description="goDNS Pro IP certificate manager")
+    p = argparse.ArgumentParser(prog="ipcert.py", description="goDNS pro IP certificate manager")
     sub = p.add_subparsers(dest="cmd")
 
     p_st = sub.add_parser("status")

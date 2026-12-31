@@ -530,7 +530,7 @@ _upd_sync_and_restart_sni() {
     local sni_unit="${GODNS_SNI_UNIT:-godns-sni}"
     local sni_unit_f="${GODNS_SNI_UNIT_DIR:-/etc/systemd/system}/${sni_unit}.service"
     local sni_en="no" sni_before="" sni_after="" sni_lib="" need_restart="no"
-    local att=0 sni_up="no"
+    local att=0 sni_up="no" dom_state="unchanged"
 
     sni_en=$(config_get sni_proxy_enabled no 2>/dev/null) || sni_en="no"
     [ -d "$sni_dir" ] || [ "$sni_en" = "yes" ] || return 0
@@ -546,6 +546,18 @@ _upd_sync_and_restart_sni() {
     fi
     if [ "$sni_en" = "yes" ] && declare -F sni_write_unit >/dev/null 2>&1; then
         sni_write_unit >/dev/null 2>&1 || true
+    fi
+    if [ "$sni_en" = "yes" ] && declare -F sni_refresh_compiled_domains >/dev/null 2>&1; then
+        dom_state=$(sni_refresh_compiled_domains 2>/dev/null) || dom_state="unchanged"
+        dom_state="${dom_state%%$'\n'*}"
+        if [ "$dom_state" = "changed" ]; then
+            need_restart="yes"
+            if declare -F _sni_apply_engine >/dev/null 2>&1; then
+                _sni_apply_engine >/dev/null 2>&1 || true
+            elif declare -F engine_apply >/dev/null 2>&1; then
+                engine_apply >/dev/null 2>&1 || true
+            fi
+        fi
     fi
     sni_after=$(_upd_sni_digest "$sni_dir" "$sni_unit_f")
     if [ "$force_restart" = "yes" ] || [ "$sni_before" != "$sni_after" ]; then
@@ -836,6 +848,19 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.3.12"; then
+        echo -e "  ${DIM}1.3.12${NC}"
+        echo -e "    • $(t upd_ch_1312_warp)"
+        echo -e "    • $(t upd_ch_1312_audit)"
+        shown=$((shown + 1))
+    fi
+    if godns_migrated_from_before "1.3.10"; then
+        echo -e "  ${DIM}1.3.10${NC}"
+        echo -e "    • $(t upd_ch_1310_gemini)"
+        echo -e "    • $(t upd_ch_1310_cgnat)"
+        echo -e "    • $(t upd_ch_1310_geo)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.3.9"; then
         echo -e "  ${DIM}1.3.9${NC}"
         echo -e "    • $(t upd_ch_139_blocks)"
@@ -1421,10 +1446,10 @@ def strip_md(s):
 
 def parse_whats_new(txt, cur_ver, want_lang):
     lines = txt.splitlines()
-    # Matches BOTH real repo README.md headings ("## Новое в goDNS Pro 1.3.0" /
+    # Matches BOTH real repo README.md headings ("## Новое в goDNS pro 1.3.0" /
     # "### Что нового (1.3.0)") AND classic K-3 "## Что нового" + "**1.4.0 — ...**" blocks.
     sec_ver_re = re.compile(
-        r"^#{2,4}\s+.*?(?:Новое в goDNS Pro|What['’]s new in goDNS Pro|Что нового|What['’]s new|История версий|Changelog)"
+        r"^#{2,4}\s+.*?(?:Новое в goDNS pro|What['’]s new in goDNS pro|Что нового|What['’]s new|История версий|Changelog)"
         r"(?:.*?\(?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)\)?)?\s*$",
         re.I,
     )

@@ -228,7 +228,7 @@ test_snip_android_where	Samsung: Подключения → Другие нас�
 test_snip_android_vpn	При работе VPN системный «Частный DNS» лучше ставить в «Авто».	With a VPN app active, set Private DNS to Automatic.
 snip_undo	Как отключить:	Undo:
 snip_undo_browsers	Выключите «Безопасный DNS» в том же меню.	Turn off Secure DNS in the same menu.
-snip_undo_apple_ios	iOS: Настройки → Основные → VPN и управление устройством → goDNS Pro → Удалить.	iOS: Settings → General → VPN & Device Management → goDNS Pro → Remove.
+snip_undo_apple_ios	iOS: Настройки → Основные → VPN и управление устройством → goDNS pro → Удалить.	iOS: Settings → General → VPN & Device Management → goDNS pro → Remove.
 snip_undo_apple_mac	macOS: Системные настройки → Управление устройством → удалить профиль.	macOS: System Settings → Device Management → remove profile.
 snip_undo_android	«Частный DNS» → Авто/Выкл (в приложении — отключить сервер).	Private DNS → Auto/Off (in app — remove server).
 snip_undo_keenetic	Интернет → DNS-серверы → Удалить.	Internet → DNS servers → Delete.

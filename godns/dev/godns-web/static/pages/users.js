@@ -39,6 +39,8 @@ let cockpitDestTab = 'top'; // 'top' | 'sni' | 'categories' | 'blocked'
 let unsubUsersLive = null;
 let usersClockTimer = null;
 let cockpitResyncTimer = null;
+let usrSearchTimer = null;
+let feedSearchTimer = null;
 let activeUsersHost = null;
 let usersLiveCtrl = null;
 
@@ -1000,7 +1002,7 @@ export async function openManageDrawer(ctx, userId, meta = {}) {
         ? el('span', { class: 'gx-sheet__ic', html: ic('shield-check', 18) })
         : el('span', { class: 'gx-uav gx-uav--lg', style: avatarStyle(displayName), text: initials(displayName) }),
       el('div', { class: 'gx-sheet__tt' },
-        el('div', { class: 'gx-btns__row', style: 'gap:8px' },
+        el('div', { class: 'gx-btns__row gx-gap-8' },
           el('h2', { class: 'gx-sheet__title', text: displayName }),
           !isAdmin && userObj
             ? U.chip(userObj.enabled !== false ? t('ui_usr_state_active') : t('ui_usr_state_paused'), userObj.enabled !== false ? 'success' : 'warning', { tiny: true })
@@ -1396,7 +1398,7 @@ function attachLocalVpnTab(dlg, resolveDohUrl) {
       : '';
     const awgConfSnippet = '[Interface]\nDNS = 127.0.0.1\n# Local VPS loopback DNS (never exposed externally)';
     const kaskadSnippet = [
-      '# On the same VPS as goDNS Pro (Xray / 3X-UI exit or relay):',
+      '# On the same VPS as goDNS pro (Xray / 3X-UI exit or relay):',
       '"dns": { "servers": ["127.0.0.1"], "queryStrategy": "UseIP" }',
       dohUrl ? `# From another VPS (encrypted DoH):\n"dns": { "servers": ["${dohUrl.replace(/^https:\/\//i, 'https+local://')}"] }` : '',
     ].filter(Boolean).join('\n');
@@ -1405,7 +1407,7 @@ function attachLocalVpnTab(dlg, resolveDohUrl) {
 
     const stacks = [
       { id: '3xui', label: 'goVLESS / 3X-UI' },
-      { id: 'awg', label: 'goAmnezia Pro (AWG)' },
+      { id: 'awg', label: 'goAmnezia pro (AWG)' },
       { id: 'kaskad', label: 'goKaskad K-3' },
     ];
     leftCol.append(el('div', { class: 'gs-subchips', role: 'group', 'aria-label': t('ui_cm_plat_localvpn_full') },
@@ -1714,7 +1716,7 @@ function buildCockpitQueryRow(item, flash = false) {
 
   // 2. IP & Proto
   const tdIp = document.createElement('td');
-  tdIp.append(el('div', { class: 'gx-q-sub' },
+  tdIp.append(el('div', { class: 'gx-q-sub gx-q-sub--ip' },
     el('span', { class: 'gx-q-ip', text: item.ip, title: item.ip }),
     item.proto ? el('span', { class: 'gx-q-proto', text: item.proto }) : null));
 
@@ -2364,7 +2366,11 @@ function renderUserCockpit(host, initialData, ctx, rawUserId) {
     ph: t('ui_usr_cockpit_feed_search'),
     onInput: (val) => {
       feedSearch = val;
-      paintFeedFull();
+      if (feedSearchTimer) clearTimeout(feedSearchTimer);
+      feedSearchTimer = setTimeout(() => {
+        feedSearchTimer = null;
+        paintFeedFull();
+      }, 80);
     },
   });
   feedSearchInp.classList.add('gx-ucock-search');
@@ -2564,6 +2570,14 @@ export default {
 
   unmount() {
     cleanupUsersLive(true);
+    if (usrSearchTimer) {
+      clearTimeout(usrSearchTimer);
+      usrSearchTimer = null;
+    }
+    if (feedSearchTimer) {
+      clearTimeout(feedSearchTimer);
+      feedSearchTimer = null;
+    }
     activeUsersHost = null;
   },
 
@@ -3265,8 +3279,8 @@ export default {
         ],
         rows,
         {
-          cols: 'minmax(160px, 1.25fr) minmax(108px, 0.68fr) minmax(126px, 0.88fr) 92px minmax(122px, 0.78fr) 186px',
-          minW: '858px',
+          cols: 'minmax(138px, 1.35fr) minmax(122px, 0.72fr) minmax(114px, 0.9fr) 86px minmax(108px, 0.75fr) 208px',
+          minW: '846px',
           compact: true,
         },
       );
@@ -3303,7 +3317,11 @@ export default {
         ph: t('ui_usr_search_ph'),
         onInput: (val) => {
           searchQuery = val;
-          paintList();
+          if (usrSearchTimer) clearTimeout(usrSearchTimer);
+          usrSearchTimer = setTimeout(() => {
+            usrSearchTimer = null;
+            paintList();
+          }, 80);
         },
       });
       searchInp.style.width = 'auto';

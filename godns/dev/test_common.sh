@@ -1155,13 +1155,27 @@ EOF
     _lang_mode=$(file_mode "${GODNS_DIR}/.language") || _lang_mode=""
     eq "language marker is world-readable (bot runs as its own user)" "644" "$_lang_mode"
 
-    # pick_language_interactive: prompt on stderr, code on stdout, ru default.
+    # pick_language_interactive: prompt on stderr, code on stdout, ru default on Enter, non-zero cancel on EOF (B3-06).
     eq "picker: 1 → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< '1')"
     eq "picker: 2 → en" "en" "$(pick_language_interactive 2>/dev/null <<< '2')"
     eq "picker: 'ru' → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< 'ru')"
     eq "picker: garbage → ru (project default)" "ru" \
        "$(pick_language_interactive 2>/dev/null <<< 'zzz')"
-    eq "picker: empty → ru" "ru" "$(pick_language_interactive 2>/dev/null </dev/null)"
+    eq "picker: empty Enter → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< '')"
+    _pick_eof_rc=0
+    _pick_eof_out=$(pick_language_interactive 2>/dev/null </dev/null) || _pick_eof_rc=$?
+    eq "picker: EOF returns non-zero cancel" "1" "$_pick_eof_rc"
+    eq "picker: EOF prints no language on stdout" "" "$_pick_eof_out"
+    _pick_nofn_rc=0
+    _pick_nofn_out=$(
+        unset -f godns_read_line
+        pick_language_interactive 2>/dev/null </dev/null
+    ) || _pick_nofn_rc=$?
+    eq "picker: fallback EOF returns non-zero cancel" "1" "$_pick_nofn_rc"
+    eq "picker: fallback EOF prints nothing" "" "$_pick_nofn_out"
+    _lm_eof_rc=0
+    language_menu >/dev/null 2>&1 </dev/null || _lm_eof_rc=$?
+    eq "language_menu: EOF returns non-zero cancel" "1" "$_lm_eof_rc"
 
     load_language ru >/dev/null 2>&1
 fi
@@ -1205,34 +1219,69 @@ section "сосед на диске меняет выбор порта"
 _nb_root="${TEST_DIR}/nb"
 mkdir -p "$_nb_root"
 GOVLESS_DIR="${_nb_root}/govless"
+GOVLESS_XUI_BIN="${_nb_root}/x-ui"
 GOTELEGRAM_DIR="${_nb_root}/gotelegram"
+GOTELEGRAM_TELEMT_BIN="${_nb_root}/telemt"
 GOAMNEZIA_DIR="${_nb_root}/goamnezia"
 GOKASKAD_DIR="${_nb_root}/kaskad"
 GOKASKAD_V2_DIR="${_nb_root}/gokaskad"
 GOKASKAD_ETC_DIR="${_nb_root}/etc_kaskad"
 GOKASKAD_BIN="${_nb_root}/bin_gokaskad"
+GODNS_WARP_MANAGER_CONF="${_nb_root}/warp_manager_config"
+GODNS_SYSTEMD_DIR="${_nb_root}/systemd"
 GOCDN_DIR="${_nb_root}/gocdn"
 GOCDN_HOME_DIR="${_nb_root}/root_gocdn"
+GODNS_NGINX_CONF_D="${_nb_root}/nginx_conf_d"
 
-rm -rf "$GOVLESS_DIR" "$GOTELEGRAM_DIR" "$GOAMNEZIA_DIR" "$GOKASKAD_DIR" \
-       "$GOKASKAD_V2_DIR" "$GOKASKAD_ETC_DIR" "$GOCDN_DIR" "$GOCDN_HOME_DIR" "$GOKASKAD_BIN"
+rm -rf "$GOVLESS_DIR" "$GOVLESS_XUI_BIN" "$GOTELEGRAM_DIR" "$GOTELEGRAM_TELEMT_BIN" \
+       "$GOAMNEZIA_DIR" "$GOKASKAD_DIR" "$GOKASKAD_V2_DIR" "$GOKASKAD_ETC_DIR" \
+       "$GOKASKAD_BIN" "$GODNS_WARP_MANAGER_CONF" "$GODNS_SYSTEMD_DIR" \
+       "$GOCDN_DIR" "$GOCDN_HOME_DIR" "$GODNS_NGINX_CONF_D"
 if godns_neighbour_present >/dev/null 2>&1; then
     eq "чистая машина: соседей нет" "нет" "нашёл: $(godns_neighbour_present)"
 else
     eq "чистая машина: соседей нет" "нет" "нет"
 fi
 
-mkdir -p "$GOTELEGRAM_DIR"
-eq "goTelegram виден"              "goTelegram" "$(godns_neighbour_present)"
-mkdir -p "$GOVLESS_DIR"
-eq "видны оба, goVLESS первым"     "goVLESS, goTelegram" "$(godns_neighbour_present)"
-mkdir -p "$GOAMNEZIA_DIR" "$GOKASKAD_ETC_DIR" "$GOCDN_HOME_DIR"
-eq "видны все 5 соседей"           "goVLESS, goTelegram, goAmnezia, goKaskad, goCDN" "$(godns_neighbour_present)"
-rm -rf "$GOTELEGRAM_DIR" "$GOAMNEZIA_DIR" "$GOKASKAD_ETC_DIR" "$GOCDN_HOME_DIR"
-eq "остался один goVLESS"          "goVLESS" "$(godns_neighbour_present)"
-rm -rf "$GOVLESS_DIR"
-unset GOVLESS_DIR GOTELEGRAM_DIR GOAMNEZIA_DIR GOKASKAD_DIR GOKASKAD_V2_DIR \
-      GOKASKAD_ETC_DIR GOKASKAD_BIN GOCDN_DIR GOCDN_HOME_DIR
+# B3-05: bare leftover directories and incomplete markers must be ignored
+mkdir -p "$GOVLESS_DIR" "$GOTELEGRAM_DIR" "$GOAMNEZIA_DIR" "$GOKASKAD_DIR" \
+         "$GOKASKAD_V2_DIR" "$GOKASKAD_ETC_DIR" "$GOCDN_DIR" "$GOCDN_HOME_DIR" "$GODNS_SYSTEMD_DIR"
+printf '{"mode":"pro"}\n' > "${GOVLESS_DIR}/config.json"
+printf '{"mode":"pro"}\n' > "${GOTELEGRAM_DIR}/config.json"
+printf '#!/bin/sh\n' > "$GOTELEGRAM_TELEMT_BIN"
+chmod 0644 "$GOTELEGRAM_TELEMT_BIN"
+printf '{"installed": false}\n' > "${GOAMNEZIA_DIR}/config.json"
+if godns_neighbour_present >/dev/null 2>&1; then
+    eq "B3-05: пустые каталоги и неполные маркеры игнорируются" "нет" "нашёл: $(godns_neighbour_present)"
+else
+    eq "B3-05: пустые каталоги и неполные маркеры игнорируются" "нет" "нет"
+fi
+
+# Real installed markers (matching goInstaller)
+chmod 0755 "$GOTELEGRAM_TELEMT_BIN"
+eq "goTelegram pro виден по telemt+config.json" "goTelegram pro" "$(godns_neighbour_present)"
+: > "$GOVLESS_XUI_BIN"
+eq "видны оба, goVLESS pro первым" "goVLESS pro, goTelegram pro" "$(godns_neighbour_present)"
+printf '{"installed": true}\n' > "${GOAMNEZIA_DIR}/config.json"
+: > "${GOKASKAD_ETC_DIR}/config"
+: > "${GODNS_SYSTEMD_DIR}/gowarp-health.service"
+: > "${GOCDN_DIR}/config.json"
+eq "видны все 6 соседей" \
+   "goVLESS pro, goTelegram pro, goAmnezia pro, goKaskad pro, goWARP pro, goCDN" \
+   "$(godns_neighbour_present)"
+rm -f "${GODNS_SYSTEMD_DIR}/gowarp-health.service"
+: > "$GODNS_WARP_MANAGER_CONF"
+eq "goWARP pro виден по /etc/warp-manager/config" \
+   "goVLESS pro, goTelegram pro, goAmnezia pro, goKaskad pro, goWARP pro, goCDN" \
+   "$(godns_neighbour_present)"
+rm -f "$GOTELEGRAM_TELEMT_BIN" "${GOAMNEZIA_DIR}/config.json" "${GOKASKAD_ETC_DIR}/config" \
+      "$GODNS_WARP_MANAGER_CONF" "${GOCDN_DIR}/config.json"
+eq "остался один goVLESS pro" "goVLESS pro" "$(godns_neighbour_present)"
+rm -rf "$_nb_root"
+unset GOVLESS_DIR GOVLESS_XUI_BIN GOTELEGRAM_DIR GOTELEGRAM_TELEMT_BIN \
+      GOAMNEZIA_DIR GOKASKAD_DIR GOKASKAD_V2_DIR GOKASKAD_ETC_DIR GOKASKAD_BIN \
+      GODNS_WARP_MANAGER_CONF GODNS_SYSTEMD_DIR GOCDN_DIR GOCDN_HOME_DIR \
+      GODNS_NGINX_CONF_D
 
 section "порты соседа не предлагаются, даже когда свободны"
 port_in_use() { return 1; }   # ничего не занято ПРЯМО СЕЙЧАС
@@ -1390,13 +1439,13 @@ GODNS_UFW_CONF="$UFW_FAKE" godns_fw_open 4443
 GODNS_UFW_CONF="$UFW_FAKE" godns_fw_close 4443
 GODNS_UFW_CONF="$UFW_FAKE" godns_fw_open 443 "203.0.113.20"
 GODNS_UFW_CONF="$UFW_FAKE" godns_fw_close 443 "203.0.113.20"
-grep -q '^ufw allow 4443/tcp comment goDNS Pro$' "$SYS_CALLS" \
+grep -q '^ufw allow 4443/tcp comment goDNS pro$' "$SYS_CALLS" \
     && ok "fw_open without bind_ip opens global port" \
     || bad "fw_open without bind_ip" "ufw allow 4443/tcp..." "$(cat "$SYS_CALLS")"
 grep -q '^ufw delete allow 4443/tcp$' "$SYS_CALLS" \
     && ok "fw_close without bind_ip closes global port" \
     || bad "fw_close without bind_ip" "ufw delete allow 4443/tcp" "$(cat "$SYS_CALLS")"
-grep -q '^ufw allow to 203.0.113.20 port 443 proto tcp comment goDNS Pro$' "$SYS_CALLS" \
+grep -q '^ufw allow to 203.0.113.20 port 443 proto tcp comment goDNS pro$' "$SYS_CALLS" \
     && ok "fw_open with bind_ip scopes rule to destination IP" \
     || bad "fw_open with bind_ip" "ufw allow to 203.0.113.20..." "$(cat "$SYS_CALLS")"
 grep -q '^ufw delete allow to 203.0.113.20 port 443 proto tcp$' "$SYS_CALLS" \
@@ -1415,8 +1464,8 @@ config_set bind_ip_prev "all"
 _real_port_owner_on_ip=$(declare -f port_owner_on_ip)
 port_owner_on_ip() { printf ''; }
 GODNS_UFW_CONF="$UFW_FAKE" godns_fw_apply_ports
-grep -q '^ufw allow 4443/tcp comment goDNS Pro$' "$SYS_CALLS" \
-    && grep -q '^ufw allow 853/tcp comment goDNS Pro$' "$SYS_CALLS" \
+grep -q '^ufw allow 4443/tcp comment goDNS pro$' "$SYS_CALLS" \
+    && grep -q '^ufw allow 853/tcp comment goDNS pro$' "$SYS_CALLS" \
     && ok "fw_apply_ports opens 4443 and 853 when bind_ip=all" \
     || bad "fw_apply_ports open on bind_ip=all" "ufw allow 4443 & 853" "$(cat "$SYS_CALLS")"
 if grep -q '^ufw delete ' "$SYS_CALLS"; then
@@ -1446,7 +1495,7 @@ config_set bind_ip "203.0.113.20"
 config_set bind_ip_prev "all"
 : > "$SYS_CALLS"
 GODNS_UFW_CONF="$UFW_FAKE" godns_fw_apply_ports
-grep -q '^ufw allow to 203.0.113.20 port 443 proto tcp comment goDNS Pro$' "$SYS_CALLS" \
+grep -q '^ufw allow to 203.0.113.20 port 443 proto tcp comment goDNS pro$' "$SYS_CALLS" \
     && ok "fw_apply_ports opens new 203.0.113.20:443 rule" \
     || bad "fw_apply_ports open 203.0.113.20:443" "ufw allow to 203.0.113.20 port 443" "$(cat "$SYS_CALLS")"
 grep -q '^ufw delete allow 4443/tcp$' "$SYS_CALLS" \
@@ -1460,12 +1509,19 @@ fi
 
 # 3) Migrating all:443 -> 203.0.113.20:443 with a neighbour present protects global 443/tcp.
 mkdir -p "${TEST_DIR}/fw_govless"
+printf '{"mode":"pro"}\n' > "${TEST_DIR}/fw_govless/config.json"
+: > "${TEST_DIR}/fw_xui"
 config_set doh_port "443"
 config_set doh_port_prev "443"
 config_set bind_ip "203.0.113.20"
 config_set bind_ip_prev "all"
 : > "$SYS_CALLS"
-GOVLESS_DIR="${TEST_DIR}/fw_govless" GOTELEGRAM_DIR="${TEST_DIR}/fw_absent" \
+GOVLESS_DIR="${TEST_DIR}/fw_govless" GOVLESS_XUI_BIN="${TEST_DIR}/fw_xui" \
+    GOTELEGRAM_DIR="${TEST_DIR}/fw_absent" GOTELEGRAM_TELEMT_BIN="${TEST_DIR}/fw_absent" \
+    GOAMNEZIA_DIR="${TEST_DIR}/fw_absent" GOKASKAD_BIN="${TEST_DIR}/fw_absent" \
+    GOKASKAD_ETC_DIR="${TEST_DIR}/fw_absent" GODNS_WARP_MANAGER_CONF="${TEST_DIR}/fw_absent" \
+    GODNS_SYSTEMD_DIR="${TEST_DIR}/fw_absent" GOCDN_DIR="${TEST_DIR}/fw_absent" \
+    GOCDN_HOME_DIR="${TEST_DIR}/fw_absent" GODNS_NGINX_CONF_D="${TEST_DIR}/fw_absent" \
     GODNS_UFW_CONF="$UFW_FAKE" godns_fw_apply_ports
 if grep -q '^ufw delete allow 443/tcp$' "$SYS_CALLS"; then
     bad "fw_apply_ports deleted neighbour global 443/tcp on all:443 -> IP2:443" "protected" "$(cat "$SYS_CALLS")"
@@ -1593,7 +1649,7 @@ eq "ipmap: all_interfaces verdict=ip_busy" "ip_busy" "$(_ipm_q 'd["all_interface
 eq "ipmap: detects goVLESS domain"     "vless.example.com" "$(_ipm_q 'comps["govless"]["domain"]')"
 eq "ipmap: reads x-ui.db webPort 2053" "True"    "$(_ipm_q '2053 in comps["govless"]["reserved_ports"]')"
 eq "ipmap: detects goTelegram domain (ignores mask_host)" "tg.example.com" "$(_ipm_q 'comps["gotelegram"]["domain"]')"
-eq "ipmap: detects goAmnezia Pro"      "awg.example.com" "$(_ipm_q 'comps["goamnezia"]["domain"]')"
+eq "ipmap: detects goAmnezia pro"      "awg.example.com" "$(_ipm_q 'comps["goamnezia"]["domain"]')"
 eq "ipmap: detects goWARP active"      "True"    "$(_ipm_q 'comps["gowarp"]["active"]')"
 eq "ipmap: detects goKaskad active"    "True"    "$(_ipm_q 'comps["gokaskad"]["active"]')"
 eq "ipmap: detects gocdn active"       "True"    "$(_ipm_q 'comps["gocdn"]["active"]')"
@@ -2136,7 +2192,7 @@ section "v1.3.1: godns_multi_ip_free_443() hint & defensive fallback"
     config_set bind_ip ""
     # 1) Explicit multi_ip_hint object from ipmap.py
     godns_ip_map_json() {
-        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.20"],"primary_443_busy":true,"primary_443_owner":"goKaskad Pro","recommended_dedicated_ip":"203.0.113.20"},"ips":[]}'
+        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.20"],"primary_443_busy":true,"primary_443_owner":"goKaskad pro","recommended_dedicated_ip":"203.0.113.20"},"ips":[]}'
     }
     [ "$(godns_multi_ip_free_443)" = "203.0.113.20" ] || exit 1
 

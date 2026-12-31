@@ -38,14 +38,14 @@ web_2fa_cooldown	код отправлен, повторите через {0} с
 web_2fa_hourly	лимит кодов, повторите через час	rate limit, retry in an hour
 web_2fa_msg_ttl	На 5 мин.	Valid 5 min.
 web_2fa_msg_ttl_ip	На 5 мин. IP: {0}.	Valid 5 min. IP: {0}.
-web_2fa_msg_head	Код входа goDNS Pro: {0}	goDNS Pro login code: {0}
+web_2fa_msg_head	Код входа goDNS pro: {0}	goDNS pro login code: {0}
 web_2fa_msg_tail	Не вы — проигнорируйте.	Not you? Ignore it.
 web_2fa_not_sent	ошибка отправки в бот	failed to send via bot
 web_2fa_sent	код в Telegram	code sent to Telegram
 web_2fa_expired	код истёк — запросите новый	code expired — request new
 web_2fa_too_many	лимит попыток — запросите новый код	too many attempts — request new code
 web_2fa_wrong	неверный код, попыток: {0}	wrong code, left: {0}
-web_login_title	goDNS Pro · Вход	goDNS Pro · Sign in
+web_login_title	goDNS pro · Вход	goDNS pro · Sign in
 web_login_hint	Одноразовый код в Telegram админу (5 мин).	One-time code sent to bot admin in Telegram (5 min).
 web_login_sub_both	Войдите по паролю администратора или одноразовому коду из Telegram-бота.	Sign in with your administrator password or a one-time Telegram bot code.
 web_login_sub_pwd	Введите логин и пароль администратора веб-панели.	Enter the web panel administrator login and password.
@@ -101,7 +101,7 @@ web_ssh_tunnel	[web] SSH-туннель:     ssh -L {0}:127.0.0.1:{0} root@СЕ�
 web_public_entry	[web] публичный вход: https://{0}:{1}/{2}/	[web] public entry:  https://{0}:{1}/{2}/
 web_no_cert_listener	[web] нет сертификата — только SSH-туннель	[web] no cert — SSH tunnel only
 web_no_ports	порты панели не заданы	no panel ports set
-web_started	[web] goDNS Pro web v{0} запущен ({1} слушателя)	[web] goDNS Pro web v{0} started ({1} listeners)
+web_started	[web] goDNS pro web v{0} запущен ({1} слушателя)	[web] goDNS pro web v{0} started ({1} listeners)
 web_server_placeholder	СЕРВЕР	SERVER
 ui_err_http	сервер ответил {0}	the server answered {0}
 ui_cn_tab_phones	Телефоны	Phones

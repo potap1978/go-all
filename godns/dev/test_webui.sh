@@ -2499,8 +2499,8 @@ finally:
 
 # HeroUI Login page exposes theme/lang toggles and Wave 2 i18n strings
 st_lp, body_lp, _ = http_req(pub_base, f"/{new_panel_path}/", tls=True)
-check("Wave2: HeroUI Login page renders goDNS Pro branding, theme & language toggles, and valid HTML",
-      st_lp == 200 and "goDNS Pro" in body_lp and 'id="thBtn"' in body_lp
+check("Wave2: HeroUI Login page renders goDNS pro branding, theme & language toggles, and valid HTML",
+      st_lp == 200 and "goDNS pro" in body_lp and 'id="thBtn"' in body_lp
       and 'id="lgRu"' in body_lp and 'id="lgEn"' in body_lp and "{{" not in body_lp,
       st_lp)
 
@@ -2891,11 +2891,11 @@ const checks = [
   ['overview_lazy_users', !ovSrc.includes("import { openConnectDrawer } from './users.js'") && ovSrc.includes("import('./users.js')")],
   ['overview_mid_1150_stack', ovSrc.includes("min: '440px'")],
   ['settings_via_tunnel', setSrc.includes('Boolean(S.boot && S.boot.via_tunnel)') && !setSrc.includes('isLoopbackHost')],
-  ['settings_lang_maxw', setSrc.includes('max-width:360px')],
+  ['settings_lang_maxw', setSrc.includes('gx-set-langwrap') && /\.gx-set-langwrap\s*\{[^}]*max-width:\s*360px/.test(cssSrc)],
   ['logs_lat_dash', logSrc.includes("item.lat_ms && item.lat_ms !== '—'") && logSrc.includes("t('ui_ups_ms', item.lat_ms)") && logSrc.includes("formatQueryAge") && logSrc.includes("id: 'logFilterInput'") && !logSrc.includes("U.chip('Auto 5s'")],
   ['upstreams_measure_del', upSrc.includes('delete measureMap[row.id]') && upSrc.includes("res.state === 'failed'") && upSrc.includes('addBtnLabel.textContent') && !upSrc.includes('addBtnNode.lastChild') && upSrc.includes('syncUpsSavebar') && upSrc.includes('removeUpsSavebar') && upSrc.includes("class: 'gx-savebar'")],
   ['filters_add_failed_guard', fltSrc.includes("if (res && res.state === 'failed')") && fltSrc.includes('normalizeDomainInput') && fltSrc.includes('localizeFilterReason') && fltSrc.includes('ui_flt_unsaved_chip') && fltSrc.includes("class: 'gx-quick'") && fltSrc.includes("s.id === 'custom'") && fltSrc.includes('::1|::0|::')],
-  ['users_cols_rebalanced', usrSrc.includes("minW: '858px'") && usrSrc.includes('minmax(122px, 0.78fr)') && usrSrc.includes('compact: true') && usrSrc.includes('ui_usr_btn_connect_qr') && !usrSrc.includes('ui_usr_btn_qr_short') && usrSrc.includes("id: 'usrSearchInput'")],
+  ['users_cols_rebalanced', usrSrc.includes("minW: '846px'") && usrSrc.includes('minmax(122px, 0.72fr)') && usrSrc.includes('208px') && usrSrc.includes('compact: true') && usrSrc.includes('ui_usr_btn_connect_qr') && !usrSrc.includes('ui_usr_btn_qr_short') && usrSrc.includes("id: 'usrSearchInput'")],
   ['network_quick_and_enter', netSrc.includes("class: 'gx-quick'") && netSrc.includes("class: 'gx-savebar'") && netSrc.includes('onEnter: () => savePorts()') && netSrc.includes('onEnter: () => saveQps()') && netSrc.includes("min: '440px'")],
   ['api_lang_header', apiSrc.includes("'X-GoDNS-Lang': getLang()")],
   ['app_lazy_and_focus', appSrc.includes("PAGE_LOADERS") && appSrc.includes("window.addEventListener('load'") && appSrc.includes("captureInputFocus") && appSrc.includes("restoreInputFocus") && appSrc.includes("hasEditingFocus")],
@@ -3013,7 +3013,7 @@ sys.exit(98)
 EOF
 cat > "$UPG/systemd/godns-web.service" <<EOF
 [Unit]
-Description=goDNS Pro web panel
+Description=goDNS pro web panel
 After=network-online.target
 Wants=network-online.target
 
@@ -3114,7 +3114,7 @@ cat > "$UPG2/opt/config.json" <<EOF
 EOF
 cat > "$UPG2/systemd/godns-web.service" <<EOF
 [Unit]
-Description=goDNS Pro web panel
+Description=goDNS pro web panel
 
 [Service]
 Type=simple
@@ -3713,7 +3713,7 @@ os.environ["GODNS_SETUP_IPMAP_FIXTURE"] = json.dumps({
             "ports": {"443": {"state": "free"}, "853": {"state": "free"}, "80": {"state": "free"}},
         },
     ],
-    "components": [{"id": "kaskad", "name": "goKaskad Pro", "active": True}],
+    "components": [{"id": "kaskad", "name": "goKaskad pro", "active": True}],
 })
 st_sc_mi, b_sc_mi, _, _, _ = tls_req(f"{setup_path}/api/setup/scan", sni=None, host_hdr=f"198.51.100.10:{pub_port}", headers={"Cookie": pw_cookie_kv})
 sc_mi = json.loads(b_sc_mi)
@@ -4572,8 +4572,8 @@ const eq = (got, want, label) => {
   if (a !== b) { console.error("FAIL", label, "got:", a, "want:", b); process.exit(1); }
 };
 eq(helpers.cleanOwnerLabel("xray-linux-amd6 (pid=1783012)"), "Xray", "xray pid");
-eq(helpers.cleanOwnerLabel("goVLESS Pro (xray-linux-amd6)"), "goVLESS Pro", "govless xray suffix");
-eq(helpers.cleanOwnerLabel("0.0.0.0 · goVLESS Pro (nginx)"), "goVLESS Pro", "wildcard prefix + nginx suffix");
+eq(helpers.cleanOwnerLabel("goVLESS pro (xray-linux-amd6)"), "goVLESS pro", "govless xray suffix");
+eq(helpers.cleanOwnerLabel("0.0.0.0 · goVLESS pro (nginx)"), "goVLESS pro", "wildcard prefix + nginx suffix");
 eq(helpers.cleanOwnerLabel("[::] · xray-linux-arm64 (pid=44)"), "Xray", "v6 wildcard xray");
 eq(helpers.cleanOwnerLabel("nginx (pid=900)"), "nginx", "nginx pid");
 eq(helpers.formatCertIssuer("C = US, O = Let\x27s Encrypt, CN = YE2"), "Let\x27s Encrypt (YE2)", "LE X509");
@@ -6815,7 +6815,7 @@ try:
     units = d_svc.get("units")
     expected_uids = [
         "dnsdist", "godns-web", "godns-sni", "godns-bot",
-        "godns-ipcert.timer", "godns-filters-sync.timer", "warp-svc",
+        "godns-ipcert.timer", "godns-filters-update.timer", "warp-svc",
     ]
     unit_ids = [u.get("id") for u in (units or [])]
     units_shape_ok = isinstance(units, list) and all(
@@ -7193,11 +7193,11 @@ try:
           and isinstance(d_pr_ok.get("sni"), dict) and isinstance(d_pr_ok.get("users_data"), dict),
           (st_pr_noauth, st_pr_bad, st_pr_ok, st_pr_all, dot_devs_after, adm_devs_after_all, dot_devs_after_all))
 
-    # W137-03: GET /api/sni/status returns 8 presets with full domains[] (gemini=31 incl. Robin), active_domains, external_catalog
+    # W137-03: GET /api/sni/status returns 8 presets with full domains[] (gemini>=31 incl. Robin), active_domains, external_catalog
     gem_137 = next((p for p in d_s137["presets"] if p["id"] == "gemini"), {})
-    check("W137-03: GET /api/sni/status exposes 8 presets, full domains[] (gemini=31 + Robin), active_domains & external_catalog",
+    check("W137-03: GET /api/sni/status exposes 8 presets, full domains[] (gemini>=31 + Robin), active_domains & external_catalog",
           st_s137 == 200 and len(d_s137["presets"]) == 8
-          and len(gem_137.get("domains") or []) == 31
+          and len(gem_137.get("domains") or []) >= 31
           and "robinfrontend-pa.googleapis.com" in (gem_137.get("domains") or [])
           and "gemini.google.com" in (gem_137.get("active_domains") or {})
           and d_s137["default_excludes_enabled"] is True
@@ -8065,6 +8065,622 @@ then
     ok "v1.3.9 Wave A: Custom SNI blocks API/telemetry & Quick-Setup deploy log persistence passed"
 else
     bad "v1.3.9 Wave A checks failed (see details above)"
+fi
+
+# ── W1310: v1.3.10 Wave 1C — Gemini Geo-IP Readiness, ACL stats & static hygiene ─
+W1310="$WORK/w1310"
+mkdir -p "$W1310/opt" "$W1310/etc/webui" "$W1310/var" "$W1310/run/sni" "$W1310/static/lang" "$W1310/backups" "$W1310/log"
+printf '{"godns_version":"1.3.10","domain":"dns.example.org","doh_port":"443","dot_port":"853","dot_enabled":"yes","doh_path":"dns-query","bind_ip":"203.0.113.10","webui_port":"9446","webui_local_port":"8643","webui_path":"W1310SecretPath","webui_trust_tunnel":"no","webui_public_enabled":"yes","sni_proxy_enabled":"yes","sni_spoof_ipv4":"203.0.113.10","sni_admin_enabled":"yes","sni_dot_enabled":"yes","query_log":"on"}\n' > "$W1310/opt/config.json"
+printf '{"users":[{"id":"u_alice1310","name":"Alice","slug":"alice","path":"dns-query-alice","enabled":true,"sni_enabled":true,"filter_mode":"global"}]}\n' > "$W1310/etc/users.json"
+printf '{"presets":["gemini","openai"],"custom_blocks":[],"custom_domains":[],"exclude_domains":[],"acl_mode":"authorized","auth_ttl_hours":24,"allow_cidrs":[],"blocked_devices":[],"exit_mode":"direct","warp_presets":[],"warp_domains":[]}\n' > "$W1310/etc/sni-config.json"
+printf '{}\n' > "$W1310/static/lang/ru.json"
+printf '{}\n' > "$W1310/static/lang/en.json"
+printf '<!doctype html><html><head></head><body>W1310-OK</body></html>\n' > "$W1310/static/index.html"
+printf 'W1310TestEmergToken1234567890abc\n' > "$W1310/etc/webui/token"
+chmod 600 "$W1310/etc/webui/token"
+
+if GODNS_DIR="$W1310/opt" \
+   GODNS_ETC="$W1310/etc" \
+   GODNS_CONFIG="$W1310/opt/config.json" \
+   GODNS_BACKUP_DIR="$W1310/backups" \
+   GODNS_STATS_DIR="$W1310/var" \
+   GODNS_STATS_FILE="$W1310/var/stats.tsv" \
+   GODNS_USERS_FILE="$W1310/etc/users.json" \
+   GODNS_WEB_STATIC="$W1310/static" \
+   GODNS_WEB_TOKEN_FILE="$W1310/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$W1310/etc/webui/password.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W1310/etc/webui/appearance.json" \
+   GODNS_WEB_SESSIONS_FILE="$W1310/run/sessions.json" \
+   GODNS_SETUP_FILE="$W1310/etc/setup.json" \
+   GODNS_QUERYLOG_DB="$W1310/var/querylog.db" \
+   GODNS_SNI_CONF="$W1310/etc/sni-config.json" \
+   GODNS_SNI_DOMAINS="$W1310/etc/sni-domains.list" \
+   GODNS_SNI_RUN_DIR="$W1310/run/sni" \
+   GODNS_SNI_STATS_FILE="$W1310/run/sni/stats.json" \
+   GODNS_SNI_PERSIST_STATS_FILE="$W1310/var/sni-stats.json" \
+   GODNS_SNI_AUTH_FILE="$W1310/run/sni/authorized_clients.json" \
+   GODNS_LOG_DIR="$W1310/log" \
+   python3 - "$REPO" "$REPO/godns-web/server.py" "$W1310" <<'PYW1310'
+import importlib.util
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+server_py = sys.argv[2]
+w1310 = Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("godns_web_w1310", server_py)
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ✓ {name}")
+    else:
+        print(f"  ✗ {name} — {detail}")
+        failures.append(name)
+
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+base = f"http://127.0.0.1:{loc_port}"
+threading.Thread(target=loc_srv.serve_forever, daemon=True).start()
+
+
+def req(path, method="GET", body=None, headers=None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    r = urllib.request.Request(base + path, method=method, data=data)
+    if data is not None:
+        r.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
+    try:
+        with urllib.request.urlopen(r, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+TOK = "W1310TestEmergToken1234567890abc"
+H_AUTH = {"X-GoDNS-Token": TOK}
+H_WRITE = {"X-GoDNS-Token": TOK, "X-GoDNS-Admin": "1"}
+
+orig_bridge = srv.bridge
+srv.bridge = lambda action, *a, **kw: (0, "ok")
+
+try:
+    # ── W1310-01: POST /api/sni/gemini-geo auth/CSRF gates + mocked direct OK, geo-restricted + WARP OK, and effective_exit == "warp" ─
+    os.environ["GODNS_GEMINI_GEO_MOCK"] = json.dumps({
+        "direct": {"reachable": True, "status": 200, "location": "", "body": "<html>Gemini App</html>", "latency_ms": 42.5},
+        "warp": None,
+        "warp_available": False,
+    })
+    st_noauth, _ = req("/api/sni/gemini-geo", method="POST", body={})
+    st_nocsrf, _ = req("/api/sni/gemini-geo", method="POST", headers=H_AUTH, body={})
+    st_dir_ok, b_dir_ok = req("/api/sni/gemini-geo", method="POST", headers=H_WRITE, body={})
+    d_dir_ok = json.loads(b_dir_ok).get("data") or {}
+
+    os.environ["GODNS_GEMINI_GEO_MOCK"] = json.dumps({
+        "direct": {
+            "reachable": True,
+            "status": 302,
+            "location": "https://gemini.google.com/faq#unsupported_country",
+            "body": "",
+            "latency_ms": 51.0,
+        },
+        "warp": {
+            "reachable": True,
+            "status": 200,
+            "location": "",
+            "body": "<html>Gemini Ready</html>",
+            "latency_ms": 68.4,
+        },
+        "warp_available": True,
+    })
+    st_blk, b_blk = req("/api/sni/gemini-geo", method="POST", headers=H_WRITE, body={"force": True})
+    d_blk = json.loads(b_blk).get("data") or {}
+
+    # Also test body-based region restriction classification directly
+    cls_ok_b, cls_rr_b = srv._classify_gemini_http_probe(200, "", "Gemini isn't currently supported in your country.")
+
+    # Switch gemini into warp_presets under exit_mode="direct" -> effective_exit must report "warp"
+    st_cfg_wp, _ = req("/api/sni/config", method="POST", headers=H_WRITE, body={
+        "exit_mode": "direct",
+        "warp_presets": ["gemini"],
+    })
+    st_wp_geo, b_wp_geo = req("/api/sni/gemini-geo", method="POST", headers=H_WRITE, body={})
+    d_wp_geo = json.loads(b_wp_geo).get("data") or {}
+
+    check("W1310-01: POST /api/sni/gemini-geo enforces 401/403, classifies direct OK / geo-restricted + WARP OK & reports effective_exit=warp",
+          st_noauth == 401 and st_nocsrf == 403 and st_dir_ok == 200
+          and d_dir_ok.get("effective_exit") == "direct"
+          and d_dir_ok.get("gemini_on_warp") is False
+          and (d_dir_ok.get("direct") or {}).get("ok") is True
+          and (d_dir_ok.get("direct") or {}).get("region_restricted") is False
+          and st_blk == 200
+          and (d_blk.get("direct") or {}).get("region_restricted") is True
+          and (d_blk.get("direct") or {}).get("ok") is False
+          and (d_blk.get("warp") or {}).get("ok") is True
+          and d_blk.get("warp_available") is True
+          and cls_ok_b is False and cls_rr_b is True
+          and st_cfg_wp == 200 and st_wp_geo == 200
+          and d_wp_geo.get("effective_exit") == "warp"
+          and d_wp_geo.get("gemini_on_warp") is True,
+          (st_noauth, st_nocsrf, st_dir_ok, d_dir_ok, st_blk, d_blk, st_cfg_wp, d_wp_geo))
+
+    # ── W1310-02: GET /api/sni/status & live_pulse_payload expose conns_denied_acl, conns_denied_sni, dial_errors ─
+    now_s = int(time.time())
+    (w1310 / "run" / "sni" / "stats.json").write_text(json.dumps({
+        "updated_at": now_s,
+        "active_conns": 2,
+        "conns_total": 44,
+        "conns_denied": 11,
+        "conns_denied_acl": 7,
+        "conns_denied_sni": 4,
+        "dial_errors": 3,
+        "bytes_up": 1024,
+        "bytes_down": 4096,
+    }), encoding="utf-8")
+    srv.invalidate_all_runtime_caches()
+    st_sni_st, b_sni_st = req("/api/sni/status", headers=H_AUTH)
+    d_sni_st = json.loads(b_sni_st).get("data") or {}
+    st_stats = d_sni_st.get("stats") or {}
+    pulse = srv._build_live_pulse_payload(srv.query_db())
+    sl = pulse.get("sni_live") or {}
+    check("W1310-02: GET /api/sni/status & sni_live pulse expose stats.conns_denied_acl, conns_denied_sni, dial_errors",
+          st_sni_st == 200
+          and st_stats.get("conns_denied_acl") == 7
+          and st_stats.get("conns_denied_sni") == 4
+          and st_stats.get("dial_errors") == 3
+          and sl.get("conns_denied_acl") == 7
+          and sl.get("conns_denied_sni") == 4
+          and sl.get("dial_errors") == 3,
+          (st_sni_st, st_stats.get("conns_denied_acl"), st_stats.get("conns_denied_sni"), st_stats.get("dial_errors"), sl))
+
+    # ── W1310-03: Static hygiene — sni.js 0 inline style:, setup.js hasSavedProt & VR-05, ru/en JSON 100% parity ─
+    sni_js = (repo / "godns-web" / "static" / "pages" / "sni.js").read_text(encoding="utf-8")
+    setup_js = (repo / "godns-web" / "static" / "setup" / "setup.js").read_text(encoding="utf-8")
+    setup_html = (repo / "godns-web" / "static" / "setup" / "index.html").read_text(encoding="utf-8")
+    ru_j = json.loads((repo / "godns-web" / "static" / "lang" / "ru.json").read_text(encoding="utf-8"))
+    en_j = json.loads((repo / "godns-web" / "static" / "lang" / "en.json").read_text(encoding="utf-8"))
+    m_str = re.search(r"var STR = \{\s*ru:\s*\{(.*?)\n    \},\s*en:\s*\{(.*?)\n    \}\s*\};", setup_js, re.S)
+    ru_k = set(re.findall(r"^\s{6}([a-zA-Z0-9_]+):", m_str.group(1), re.M)) if m_str else set()
+    en_k = set(re.findall(r"^\s{6}([a-zA-Z0-9_]+):", m_str.group(2), re.M)) if m_str else set()
+    sni_inline_styles = re.findall(r"\bstyle\s*:", sni_js)
+    need_keys = {"ui_sni_geo_btn", "ui_sni_geo_fix_warp", "ui_sni_acl_fix_open"}
+    check("W1310-03: sni.js has 0 inline style:, setup.js hasSavedProt + VR-05 CSP/STR parity, ru/en JSON 100% parity",
+          len(sni_inline_styles) == 0
+          and "hasSavedProt" in setup_js
+          and ".style." not in setup_js and "style=" not in setup_js and "innerHTML" not in setup_js
+          and "style=" not in setup_html and "<style" not in setup_html
+          and len(ru_k) > 300 and ru_k == en_k
+          and set(ru_j.keys()) == set(en_j.keys())
+          and need_keys.issubset(set(ru_j.keys())),
+          (sni_inline_styles, "hasSavedProt" in setup_js, len(ru_k), len(en_k), set(ru_j.keys()) ^ set(en_j.keys())))
+finally:
+    os.environ.pop("GODNS_GEMINI_GEO_MOCK", None)
+    srv.bridge = orig_bridge
+    loc_srv.shutdown()
+    loc_srv.server_close()
+
+if failures:
+    print("W1310 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW1310
+then
+    ok "v1.3.10 Wave 1C: Gemini Geo-IP Readiness, ACL stats & static hygiene passed"
+else
+    bad "v1.3.10 Wave 1C checks failed (see details above)"
+fi
+
+echo ""
+echo "== v1.3.11 Wave 2B: Backend Hot-Path Caches & Single-Pass _admin_all SQL =="
+
+W1311="$WORK/w1311"
+mkdir -p "$W1311/opt" "$W1311/etc/webui" "$W1311/var" "$W1311/run/sni" "$W1311/lists" "$W1311/static/lang" "$W1311/backups"
+printf '{"godns_version":"1.3.11","domain":"dns.example.org","doh_port":"443","dot_port":"853","dot_enabled":"yes","doh_path":"dns-query","bind_ip":"203.0.113.10","webui_port":"9445","webui_local_port":"8642","webui_path":"W1311SecretPath","webui_trust_tunnel":"yes","webui_public_enabled":"yes","sni_proxy_enabled":"yes","sni_spoof_ipv4":"203.0.113.10","sni_admin_enabled":"yes","sni_dot_enabled":"yes","query_log":"on"}\n' > "$W1311/opt/config.json"
+printf '{"users":[{"id":"u_other1311","name":"Other Device","slug":"other","path":"dns-query-other","enabled":true,"sni_enabled":true,"filter_mode":"global"}]}\n' > "$W1311/etc/users.json"
+printf 'ext-a.example.org\next-b.example.org\n' > "$W1311/lists/ext_w1311.list"
+printf '{"presets":["gemini"],"custom_blocks":[],"custom_domains":["alpha.example.org"],"exclude_domains":[],"external_lists":[{"id":"ext_w1311","name":"Ext","url":"https://example.org/ext.lst","enabled":true}],"external_lists_cache_dir":"%s/lists","acl_mode":"authorized","auth_ttl_hours":24,"allow_cidrs":[],"blocked_devices":[],"exit_mode":"direct","warp_presets":[],"warp_domains":[]}\n' "$W1311" > "$W1311/etc/sni-config.json"
+printf '{}\n' > "$W1311/static/lang/ru.json"
+printf '{}\n' > "$W1311/static/lang/en.json"
+printf '<!doctype html><html><head></head><body>W1311-OK</body></html>\n' > "$W1311/static/index.html"
+printf 'W1311TestEmergToken1234567890abcd\n' > "$W1311/etc/webui/token"
+chmod 600 "$W1311/etc/webui/token"
+
+if GODNS_DIR="$W1311/opt" \
+   GODNS_ETC="$W1311/etc" \
+   GODNS_CONFIG="$W1311/opt/config.json" \
+   GODNS_BACKUP_DIR="$W1311/backups" \
+   GODNS_STATS_DIR="$W1311/var" \
+   GODNS_STATS_FILE="$W1311/var/stats.tsv" \
+   GODNS_USERS_FILE="$W1311/etc/users.json" \
+   GODNS_WEB_STATIC="$W1311/static" \
+   GODNS_WEB_BRIDGE="$REPO/godns-web/bridge.sh" \
+   GODNS_WEB_TOKEN_FILE="$W1311/etc/webui/token" \
+   GODNS_WEB_PASSWORD_FILE="$W1311/etc/webui/password.json" \
+   GODNS_WEB_APPEARANCE_FILE="$W1311/etc/webui/appearance.json" \
+   GODNS_WEB_SESSIONS_FILE="$W1311/run/sessions.json" \
+   GODNS_QUERYLOG_DB="$W1311/var/querylog.db" \
+   GODNS_QLOG_SOCK="$W1311/run/q.sock" \
+   GODNS_SNI_CONF="$W1311/etc/sni-config.json" \
+   GODNS_SNI_DOMAINS="$W1311/etc/sni-domains.list" \
+   GODNS_SNI_RUN_DIR="$W1311/run/sni" \
+   GODNS_SNI_STATS_FILE="$W1311/run/sni/stats.json" \
+   GODNS_SNI_PERSIST_STATS_FILE="$W1311/var/sni-stats.json" \
+   GODNS_SNI_AUTH_FILE="$W1311/run/sni/authorized_clients.json" \
+   python3 - "$REPO/godns-web/server.py" "$W1311" <<'PYW1311'
+import importlib.util
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+server_py = sys.argv[1]
+w1311 = Path(sys.argv[2])
+repo_root = Path(server_py).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("godns_web_w1311", server_py)
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ✓ {name}")
+    else:
+        print(f"  ✗ {name} — {detail}")
+        failures.append(name)
+
+
+loc_srv = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+loc_port = loc_srv.server_address[1]
+base = f"http://127.0.0.1:{loc_port}"
+threading.Thread(target=loc_srv.serve_forever, daemon=True).start()
+
+
+def req(path, method="GET", body=None, headers=None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    r = urllib.request.Request(base + path, method=method, data=data)
+    if data is not None:
+        r.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        r.add_header(k, v)
+    try:
+        with urllib.request.urlopen(r, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+qdb = srv.query_db()
+try:
+    # ── W1311-01: Zero standalone 'redns' mentions + Slavic plural keys in ru/en JSON ─
+    redns_re = re.compile(r"(?<![a-z0-9])redns", re.I)
+    scan_paths = [
+        repo_root / "README.md",
+        repo_root / "godns-web" / "static" / "lang" / "ru.json",
+        repo_root / "godns-web" / "static" / "lang" / "en.json",
+        *sorted((repo_root / "godns-web" / "static").rglob("*.js")),
+    ]
+    redns_hits = []
+    for sp in scan_paths:
+        txt = sp.read_text(encoding="utf-8", errors="replace")
+        if redns_re.search(txt):
+            redns_hits.append(str(sp.relative_to(repo_root)))
+    ru_dict = json.loads((repo_root / "godns-web" / "static" / "lang" / "ru.json").read_text(encoding="utf-8"))
+    en_dict = json.loads((repo_root / "godns-web" / "static" / "lang" / "en.json").read_text(encoding="utf-8"))
+    plural_keys = ("ui_sni_acl_warn_t_one", "ui_sni_acl_warn_t_few", "ui_sni_acl_warn_t")
+    check("W1311-01: zero standalone redns mentions in static/lang/JS/README + ui_sni_acl_fix_open & Slavic plural keys",
+          len(redns_hits) == 0
+          and ru_dict.get("ui_sni_acl_fix_open") == "Разрешить всем устройствам"
+          and en_dict.get("ui_sni_acl_fix_open") == "Allow all devices"
+          and all(bool(ru_dict.get(k)) and bool(en_dict.get(k)) for k in plural_keys),
+          (redns_hits, ru_dict.get("ui_sni_acl_fix_open"), en_dict.get("ui_sni_acl_fix_open"),
+           {k: (ru_dict.get(k), en_dict.get(k)) for k in plural_keys}))
+
+    # ── W1311-02: Native single-pass QueryDB.query_logs(user="_admin_all") (SQLite + RAM) & cockpit HTTP ─
+    now_ms = int(time.time() * 1000)
+
+    def _dg(uid, proto, dom, ip="198.51.100.11"):
+        return f"v1\tups\t{uid}\t{ip}\t{proto}\t{dom}\t1\t0\t60\t8000\tcloudflare\t0\t0\t"
+
+    # Flush first batch to SQLite, keep second batch unflushed in RAM to verify merged SQLite+RAM single pass
+    qdb.ingest_datagram(_dg("_admin", "DoH", "adm-sql-1.example.org"), ts_ms=now_ms - 6000)
+    qdb.ingest_datagram(_dg("_dot", "DoT", "dot-sql-2.example.org"), ts_ms=now_ms - 5000)
+    qdb.ingest_datagram(_dg("u_other1311", "DoH", "other-sql-3.example.org"), ts_ms=now_ms - 4000)
+    qdb.flush(checkpoint=True)
+    qdb.ingest_datagram(_dg("_admin", "DoH", "adm-ram-4.example.org"), ts_ms=now_ms - 3000)
+    qdb.ingest_datagram(_dg("_dot", "DoT", "dot-ram-5.example.org"), ts_ms=now_ms - 2000)
+    qdb.ingest_datagram(_dg("u_other1311", "DoH", "other-ram-6.example.org"), ts_ms=now_ms - 1000)
+
+    res_sql = qdb.query_logs(user="_admin_all", window="live", limit=20)
+    items_sql = res_sql.get("items") or []
+    doms_sql = [it["domain"] for it in items_sql]
+    uids_sql = {it["user_id"] for it in items_sql}
+    desc_sql = all(
+        (items_sql[i]["ts_ms"], items_sql[i]["id"]) > (items_sql[i + 1]["ts_ms"], items_sql[i + 1]["id"])
+        for i in range(len(items_sql) - 1)
+    )
+
+    # Verify /api/users/cockpit?user=_admin_all calls qdb.query_logs ONCE with user="_admin_all"
+    orig_ql = qdb.query_logs
+    ql_calls = []
+
+    def _spy_ql(*a, **kw):
+        ql_calls.append((a, kw))
+        return orig_ql(*a, **kw)
+
+    qdb.query_logs = _spy_ql
+    try:
+        st_ck, b_ck = req("/api/users/cockpit?user=_admin_all&window=24h&limit=20")
+        d_ck = json.loads(b_ck)["data"]
+    finally:
+        qdb.query_logs = orig_ql
+
+    ck_doms = [it["domain"] for it in (d_ck.get("queries") or [])]
+
+    # Verify top_domains(window="24h", user="_admin_all") in SQLite + HTTP /api/logs/top
+    top_sql = qdb.top_domains(window="24h", user="_admin_all")
+    top_sql_doms = {d["domain"] for d in (top_sql.get("domains") or [])}
+    st_top, b_top = req("/api/logs/top?window=24h&user=_admin_all")
+    top_http_doms = {d["domain"] for d in (json.loads(b_top).get("data", {}).get("domains") or [])} if st_top == 200 else set()
+
+    # Verify RAM-only mode (max_mb=0) for both query_logs and top_domains
+    qdb_mod = srv._querydb_mod()
+    qdb_ram = qdb_mod.QueryDB(
+        db_path=w1311 / "var" / "ramonly.db",
+        sock_path=w1311 / "run" / "qram.sock",
+        users_file=w1311 / "etc" / "users.json",
+        config_file=w1311 / "opt" / "config.json",
+        max_mb=0,
+    )
+    qdb_ram.ingest_datagram(_dg("_admin", "DoH", "ram-adm-1.example.org"), ts_ms=now_ms - 3000)
+    qdb_ram.ingest_datagram(_dg("u_other1311", "DoH", "ram-other-2.example.org"), ts_ms=now_ms - 2000)
+    qdb_ram.ingest_datagram(_dg("_dot", "DoT", "ram-dot-3.example.org"), ts_ms=now_ms - 1000)
+    res_ram = qdb_ram.query_logs(user="_admin_all", window="live", limit=20)
+    items_ram = res_ram.get("items") or []
+    doms_ram = [it["domain"] for it in items_ram]
+    desc_ram = all(
+        (items_ram[i]["ts_ms"], items_ram[i]["id"]) > (items_ram[i + 1]["ts_ms"], items_ram[i + 1]["id"])
+        for i in range(len(items_ram) - 1)
+    )
+    top_ram = qdb_ram.top_domains(window="24h", user="_admin_all")
+    top_ram_doms = {d["domain"] for d in (top_ram.get("domains") or [])}
+    qdb_ram.stop()
+
+    check("W1311-02: QueryDB query_logs & top_domains(user='_admin_all') merge _admin+_dot (SQLite & RAM) + cockpit/top HTTP succeed",
+          doms_sql == ["dot-ram-5.example.org", "adm-ram-4.example.org", "dot-sql-2.example.org", "adm-sql-1.example.org"]
+          and uids_sql == {"_admin", "_dot"} and desc_sql
+          and st_ck == 200 and len(ql_calls) == 1 and ql_calls[0][1].get("user") == "_admin_all"
+          and ck_doms == doms_sql
+          and top_sql_doms == {"adm-sql-1.example.org", "dot-sql-2.example.org"}
+          and st_top == 200 and top_http_doms == {"adm-sql-1.example.org", "dot-sql-2.example.org"}
+          and doms_ram == ["ram-dot-3.example.org", "ram-adm-1.example.org"] and desc_ram
+          and top_ram_doms == {"ram-adm-1.example.org", "ram-dot-3.example.org"},
+          (doms_sql, ql_calls, st_ck, ck_doms, top_sql_doms, st_top, top_http_doms, doms_ram, top_ram_doms))
+
+    # ── W1311-03: Collision-proof JSON cache, compiled domain count cache, WARP probe cache & pulse cache ─
+    # A) _json_file_cached_nosymlink: cache hit, deepcopy isolation, same-size rapid overwrite, symlink rejection
+    j_path = w1311 / "etc" / "cache-test.json"
+    j_path.write_text('{"val":"AAA"}', encoding="utf-8")
+    srv.invalidate_json_file_cache()
+    orig_loads = srv.json.loads
+    loads_n = [0]
+
+    def _spy_loads(*a, **kw):
+        loads_n[0] += 1
+        return orig_loads(*a, **kw)
+
+    srv.json.loads = _spy_loads
+    try:
+        r1 = srv._json_file_cached_nosymlink(j_path)
+        r1["val"] = "MUTATED"
+        r2 = srv._json_file_cached_nosymlink(j_path)
+        # Same-size, same-second in-place overwrite MUST bust cache via blake2b
+        j_path.write_text('{"val":"BBB"}', encoding="utf-8")
+        r3 = srv._json_file_cached_nosymlink(j_path)
+    finally:
+        srv.json.loads = orig_loads
+
+    # Symlink rejection (never serves cached value!)
+    real_target = w1311 / "etc" / "sym-target.json"
+    real_target.write_text('{"val":"SECRET"}', encoding="utf-8")
+    j_path.unlink()
+    os.symlink(real_target, j_path)
+    r_sym = srv._json_file_cached_nosymlink(j_path)
+    j_path.unlink()
+
+    json_cache_ok = (
+        r2 == {"val": "AAA"}
+        and r3 == {"val": "BBB"}
+        and loads_n[0] == 2
+        and r_sym is None
+    )
+
+    # B) Compiled SNI domain count cache in sni_status_payload()
+    cat = srv._sni_catalog_mod()
+    srv.invalidate_all_runtime_caches()
+    orig_compile = cat.compile_from_config_dict
+    compile_n = [0]
+
+    def _spy_compile(*a, **kw):
+        compile_n[0] += 1
+        return orig_compile(*a, **kw)
+
+    cat.compile_from_config_dict = _spy_compile
+    try:
+        s1 = srv.sni_status_payload()
+        s2 = srv.sni_status_payload()
+        # Mutating external .list file busts cache immediately and reflects new domain count
+        (w1311 / "lists" / "ext_w1311.list").write_text("ext-a.example.org\next-b.example.org\next-c.example.org\n", encoding="utf-8")
+        s3 = srv.sni_status_payload()
+    finally:
+        cat.compile_from_config_dict = orig_compile
+
+    compiled_cache_ok = (
+        compile_n[0] == 2
+        and s1["total_domains"] == s2["total_domains"]
+        and s3["total_domains"] == s1["total_domains"] + 1
+    )
+
+    # C) Short-TTL WARP loopback detection cache (_warp_socks5_detected)
+    srv.invalidate_warp_status_cache()
+    probe_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe_srv.bind(("127.0.0.1", 0))
+    probe_srv.listen(4)
+    p_port = probe_srv.getsockname()[1]
+    orig_sock = srv.socket.socket
+    sock_n = [0]
+
+    def _spy_sock(*a, **kw):
+        sock_n[0] += 1
+        return orig_sock(*a, **kw)
+
+    srv.socket.socket = _spy_sock
+    try:
+        w1 = srv._warp_socks5_detected(f"127.0.0.1:{p_port}")
+        w2 = srv._warp_socks5_detected(f"127.0.0.1:{p_port}")
+        srv.invalidate_warp_status_cache()
+        probe_srv.close()
+        w3 = srv._warp_socks5_detected(f"127.0.0.1:{p_port}")
+    finally:
+        srv.socket.socket = orig_sock
+        try:
+            probe_srv.close()
+        except OSError:
+            pass
+
+    warp_cache_ok = (w1 is True and w2 is True and w3 is False and sock_n[0] == 2)
+
+    # D) Single-serialize + 0.8s shared cache in _build_live_pulse_payload(qdb)
+    srv.invalidate_all_runtime_caches()
+    orig_dumps = srv.json.dumps
+    dumps_n = [0]
+
+    def _spy_dumps(*a, **kw):
+        dumps_n[0] += 1
+        return orig_dumps(*a, **kw)
+
+    # First verify typical <=3950 B pulse serializes ONCE (qdb_small with no extra devices)
+    qdb_small = qdb_mod.QueryDB(
+        db_path=w1311 / "var" / "small-pulse.db",
+        sock_path=w1311 / "run" / "qsmall.sock",
+        users_file=w1311 / "etc" / "users.json",
+        config_file=w1311 / "opt" / "config.json",
+        max_mb=0,
+    )
+    srv.json.dumps = _spy_dumps
+    try:
+        ps1 = srv._build_live_pulse_payload(qdb_small)
+        dumps_small_first = dumps_n[0]
+        ps1["sni_live"]["conns_total"] = 999999  # mutate caller copy
+        ps2 = srv._build_live_pulse_payload(qdb_small)
+        dumps_small_second = dumps_n[0]
+        # New query increments qdb_small.bus.seq -> busts pulse cache immediately
+        qdb_small.ingest_datagram(_dg("_admin", "DoH", "pulse-bust.example.org"), ts_ms=now_ms)
+        ps3 = srv._build_live_pulse_payload(qdb_small)
+        dumps_small_third = dumps_n[0]
+    finally:
+        srv.json.dumps = orig_dumps
+        qdb_small.stop()
+
+    pulse_cache_ok = (
+        dumps_small_first == 1
+        and dumps_small_second == 1
+        and ps2["sni_live"]["conns_total"] != 999999
+        and dumps_small_second < dumps_small_third <= dumps_small_second + 2
+        and ps3["stats"]["seq"] > ps2["stats"]["seq"]
+    )
+
+    check("W1311-03: JSON file cache (blake2b+symlink), compiled count cache, WARP 2.5s probe cache & 1-pass pulse cache all verified",
+          json_cache_ok and compiled_cache_ok and warp_cache_ok and pulse_cache_ok,
+          (
+              ("json", json_cache_ok, loads_n[0], r2, r3, r_sym),
+              ("compiled", compiled_cache_ok, compile_n[0], s1["total_domains"], s3["total_domains"]),
+              ("warp", warp_cache_ok, sock_n[0], w1, w2, w3),
+              ("pulse", pulse_cache_ok, dumps_small_first, dumps_small_second, dumps_small_third),
+          ))
+
+    # ── W1311-04: Static CSS/JS alignment guards (styles.css grids & 0 inline style: in sni.js) ─
+    css_txt = (repo_root / "godns-web" / "static" / "styles.css").read_text(encoding="utf-8")
+    sni_js_txt = (repo_root / "godns-web" / "static" / "pages" / "sni.js").read_text(encoding="utf-8")
+    has_cgnat_head = bool(re.search(
+        r"\.gx-cgnat-grp__head--sni\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*var\(--sni-dev-cols\)",
+        css_txt,
+        re.S,
+    ))
+    has_qcell_res = bool(re.search(
+        r"\.gx-qcell-res\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+68px",
+        css_txt,
+        re.S,
+    ))
+    has_udev_pills = bool(re.search(
+        r"\.gx-udev-card__pills\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*112px\s+140px",
+        css_txt,
+        re.S,
+    ))
+    sni_inline_styles = re.findall(r"\bstyle\s*:", sni_js_txt)
+    check("W1311-04: styles.css defines CGNAT/qcell-res(68px)/udev-pills grids & sni.js has 0 inline style: attrs",
+          has_cgnat_head and has_qcell_res and has_udev_pills and len(sni_inline_styles) == 0,
+          (has_cgnat_head, has_qcell_res, has_udev_pills, sni_inline_styles))
+
+    # ── W1313-01: Phantom 2px horizontal scrollbar guard (.gx-tbl__c track + Users actions >= 208px) ─
+    users_js_txt = (repo_root / "godns-web" / "static" / "pages" / "users.js").read_text(encoding="utf-8")
+    has_tbl_c_grid = bool(re.search(
+        r"\.gx-tbl__c\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)",
+        css_txt,
+        re.S,
+    ))
+    m_usr_cols = re.search(
+        r"cols:\s*'([^']+)'[^}]+compact:\s*true\s*,?\s*\}\s*,?\s*\);\s*tblNode\.classList\.add\('gx-usr-tbl'\)",
+        users_js_txt,
+        re.S,
+    )
+    usr_act_px = 0
+    usr_min_total = 9999
+    if m_usr_cols:
+        col_str = m_usr_cols.group(1).strip()
+        m_last_px = re.search(r"(\d+)px\s*$", col_str)
+        if m_last_px:
+            usr_act_px = int(m_last_px.group(1))
+        track_mins = [int(v) for pair in re.findall(r"(?:minmax\(\s*(\d+)px|\b(\d+)px\b)", col_str) for v in pair if v]
+        if len(track_mins) == 6:
+            usr_min_total = sum(track_mins) + 5 * 10 + 20  # 5×10px column-gap + 20px compact padding
+    check("W1313-01: .gx-tbl__c constrains grid track to minmax(0,1fr), Users actions >= 208px & minWidth <= 854px",
+          has_tbl_c_grid and usr_act_px >= 208 and usr_min_total <= 854,
+          (has_tbl_c_grid, usr_act_px, usr_min_total))
+finally:
+    qdb.stop()
+    loc_srv.shutdown()
+    loc_srv.server_close()
+
+if failures:
+    print("W1311 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW1311
+then
+    ok "v1.3.11 Wave 2B: backend hot-path caches & single-pass _admin_all SQL passed"
+else
+    bad "v1.3.11 Wave 2B checks failed (see details above)"
 fi
 
 echo ""

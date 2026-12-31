@@ -1,0 +1,17 @@
+ui_sni_geo_btn	Проверить Gemini (Geo-IP)	Check Gemini (Geo-IP)
+ui_sni_geo_checking	Проверяем доступность Gemini…	Checking Gemini Geo-IP readiness…
+ui_sni_geo_warn_t	Google ограничивает Gemini на прямом IP этого сервера	Google restricts Gemini on this server's direct IP
+ui_sni_geo_warn_d	Сервис gemini.google.com вернул гео-ограничение с прямого адреса VPS (ChatGPT и Claude при этом работают напрямую). Направьте только Gemini через Cloudflare WARP в 1 клик.	gemini.google.com returned a region restriction from this VPS's direct IP (ChatGPT and Claude still work directly). Route only Gemini via Cloudflare WARP in 1 click.
+ui_sni_geo_fix_warp	⚡ Пустить Gemini через WARP	⚡ Route Gemini via WARP
+ui_sni_geo_fix_warp_ok	Gemini переведён на Cloudflare WARP (остальные сервисы — напрямую)	Gemini routed via Cloudflare WARP (other services remain Direct)
+ui_sni_geo_res_direct_ok	Gemini доступен напрямую с этого сервера · {0} мс	Gemini is reachable directly from this server · {0} ms
+ui_sni_geo_res_warp_ok	Gemini доступен через Cloudflare WARP · {0} мс	Gemini is reachable via Cloudflare WARP · {0} ms
+ui_sni_geo_res_blocked	Прямой IP сервера ограничен для Gemini (Geo-IP)	Direct server IP is region-restricted for Gemini (Geo-IP)
+ui_sni_geo_res_warp_ready	Cloudflare WARP уже готов и открывает Gemini ({0} мс) — переключите Gemini на WARP в 1 клик.	Cloudflare WARP is already ready and opens Gemini ({0} ms) — switch Gemini to WARP in 1 click.
+ui_sni_geo_res_err	Не удалось проверить gemini.google.com: {0}	Could not reach gemini.google.com: {0}
+ui_sni_acl_warn_t	Строгий ACL отклонил {0} TLS-соединений	Strict ACL rejected {0} TLS connections
+ui_sni_acl_warn_t_one	Строгий ACL отклонил {0} TLS-соединение	Strict ACL rejected {0} TLS connection
+ui_sni_acl_warn_t_few	Строгий ACL отклонил {0} TLS-соединения	Strict ACL rejected {0} TLS connections
+ui_sni_acl_warn_d	Это часто бывает при Dual-Stack (IPv6 DNS + IPv4 HTTPS), Android DoT :853 или широком мобильном CGNAT. Переключите ACL на режим «Все устройства».	This commonly happens with Dual-Stack (IPv6 DNS + IPv4 HTTPS), Android DoT :853, or wide mobile CGNAT. Switch ACL to allow all devices.
+ui_sni_acl_fix_open	Разрешить всем устройствам	Allow all devices
+ui_sni_acl_fix_open_ok	Режим ACL переключён на «Все устройства» и применён	ACL switched to Allow All Devices and applied

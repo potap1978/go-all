@@ -1,4 +1,4 @@
-// SNI Proxy & Cloudflare WARP page (#sni) for goDNS Pro v1.3.7.
+// SNI Proxy & Cloudflare WARP page (#sni) for goDNS pro v1.3.7.
 // Features: live SSE status & windowed traffic hero, all 8 curated service presets with
 // Preset Domains Inspector Drawer and selective per-preset WARP pills, Authorized Devices
 // with user filter chips + search + CGNAT (/24) grouping + inactive pruning wrapped in U.fogBox,
@@ -6,7 +6,7 @@
 // Access Security & Egress Route (WARP card hidden in pure Direct mode),
 // standalone Route Tester card, and floating sticky .gx-savebar.
 
-import { t } from '../i18n.js';
+import { t, getLang } from '../i18n.js';
 import {
   el, icon, U, toast, openDialog, openSheet, copyText, fmtNum, fmtShort, fmtBytes, humanDate,
 } from '../ui.js';
@@ -23,6 +23,10 @@ let warpFeedback = null;
 let warpJobLogLine = '';
 let warpActionBusy = false;
 
+let sniGeoResult = null;
+let sniGeoBusy = false;
+let sniGeoAutoChecked = false;
+
 let devUserFilter = 'all';
 let devSearchQuery = '';
 let devGroupCgnat = false;
@@ -32,6 +36,7 @@ const expandedCgnatGroups = new Set();
 let activeSavebarEl = null;
 let unsubSniLive = null;
 let sniClockTimer = null;
+let devSearchTimer = null;
 let activeSniHost = null;
 let sniLiveState = null;
 
@@ -99,6 +104,10 @@ function cleanupSniLive(releaseBus = false) {
   if (sniClockTimer) {
     clearInterval(sniClockTimer);
     sniClockTimer = null;
+  }
+  if (devSearchTimer) {
+    clearTimeout(devSearchTimer);
+    devSearchTimer = null;
   }
   sniLiveState = null;
   if (releaseBus) {
@@ -806,6 +815,188 @@ export default {
     let warpCardHost = null;
     let syncWarpSummaryChips = () => {};
     let syncWarpPillsVisibility = () => {};
+    let paintGeoResult = () => {};
+    let geoCheckBtn = null;
+
+    const diagBannersSlot = el('div', { class: 'gx-sni-diag' });
+
+    const runGeminiGeoProbe = async ({ force = false, quiet = false } = {}) => {
+      if (sniGeoBusy) return null;
+      sniGeoBusy = true;
+      if (geoCheckBtn) geoCheckBtn.disabled = true;
+      try {
+        const opts = quiet
+          ? { noReloadOn401: true }
+          : { busy: t('ui_sni_geo_checking') };
+        const res = await ctx.api.post('/sni/gemini-geo', force ? { force: true } : {}, opts);
+        if (res && res.data) {
+          sniGeoResult = { ...res.data };
+        }
+        return sniGeoResult;
+      } catch (err) {
+        if (!quiet) {
+          toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+        }
+        return null;
+      } finally {
+        sniGeoBusy = false;
+        if (geoCheckBtn) geoCheckBtn.disabled = false;
+        if (activeSniHost === host) {
+          paintDiagBanners();
+          paintGeoResult();
+        }
+      }
+    };
+
+    const fixGeminiViaWarp = async (btn = null) => {
+      if (warpActionBusy || sniGeoBusy) return;
+      warpActionBusy = true;
+      if (btn) btn.disabled = true;
+      try {
+        const warpReadyNow = Boolean(
+          warpData.connected
+          || liveSni.warp_detected
+          || (sniGeoResult && sniGeoResult.warp_available),
+        );
+        if (!warpReadyNow) {
+          const jobRes = await ctx.api.runJob(
+            '/warp/setup',
+            { activate_sni: false },
+            { label: t('ui_sni_warp_setup_running') },
+          );
+          if (jobRes && jobRes.state === 'failed') {
+            const detail = String(jobRes.output || '').split('\n').map((x) => x.trim()).filter(Boolean).pop() || '';
+            toast(detail || t('ui_sni_warp_setup_fail'), '', 'danger');
+            return;
+          }
+          const freshWarp = await ctx.api.getQuiet('/warp/status?probe=1');
+          if (freshWarp && freshWarp.data) {
+            warpData = { ...freshWarp.data };
+            liveSni.warp_detected = Boolean(warpData.connected);
+          }
+        }
+        sniDraft.exit_mode = 'direct';
+        if (!sniDraft.presets.includes('gemini')) {
+          sniDraft.presets = [...sniDraft.presets, 'gemini'];
+        }
+        if (!Array.isArray(sniDraft.warp_presets)) sniDraft.warp_presets = [];
+        if (!sniDraft.warp_presets.includes('gemini')) {
+          sniDraft.warp_presets = [...sniDraft.warp_presets, 'gemini'];
+        }
+        const built = buildPayload(isEnabled);
+        if (built.error) {
+          toast(built.error, '', 'danger');
+          return;
+        }
+        await ctx.api.post('/sni/config', built.payload, { busy: t('ui_svc_applying') });
+        sni.warp_presets = [...built.payload.warp_presets];
+        liveSni.warp_presets = [...built.payload.warp_presets];
+        sniTestResult = null;
+        warpActionBusy = false;
+        await runGeminiGeoProbe({ force: true, quiet: true });
+        sniDirty = false;
+        sniDraft = null;
+        removeSavebar();
+        toast(t('ui_sni_geo_fix_warp_ok'));
+        await ctx.refresh();
+        if (ctx.refreshShell) ctx.refreshShell();
+      } catch (err) {
+        toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+      } finally {
+        warpActionBusy = false;
+        if (btn) btn.disabled = false;
+        if (activeSniHost === host) {
+          paintDiagBanners();
+          paintGeoResult();
+        }
+      }
+    };
+
+    const fixAclOpenMode = async (btn = null) => {
+      sniDraft.acl_mode = 'all';
+      if (btn) btn.disabled = true;
+      try {
+        const built = buildPayload(isEnabled);
+        if (built.error) {
+          toast(built.error, '', 'danger');
+          return;
+        }
+        await ctx.api.post('/sni/config', built.payload, { busy: t('ui_svc_applying') });
+        sniDirty = false;
+        sniDraft = null;
+        removeSavebar();
+        toast(t('ui_sni_acl_fix_open_ok'));
+        await ctx.refresh();
+        if (ctx.refreshShell) ctx.refreshShell();
+      } catch (err) {
+        toast((err && err.message) || t('ui_err_http', 500), '', 'danger');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    const paintDiagBanners = () => {
+      diagBannersSlot.textContent = '';
+      const geoBlocked = Boolean(
+        sniGeoResult
+        && sniGeoResult.direct
+        && sniGeoResult.direct.reachable
+        && sniGeoResult.direct.region_restricted
+        && !sniGeoResult.gemini_on_warp
+        && sniGeoResult.effective_exit === 'direct',
+      );
+      if (geoBlocked) {
+        diagBannersSlot.append(U.al(
+          'warning',
+          t('ui_sni_geo_warn_t'),
+          t('ui_sni_geo_warn_d'),
+          {
+            btns: [
+              U.btn(
+                t('ui_sni_geo_fix_warp'),
+                'primary',
+                (_ev, btn) => fixGeminiViaWarp(btn),
+                { icon: 'shield-check', dis: warpActionBusy || sniGeoBusy },
+              ),
+            ],
+          },
+        ));
+      }
+
+      const deniedAcl = Number((liveSni.stats && liveSni.stats.conns_denied_acl) || 0);
+      if (liveSni.acl_mode === 'authorized' && deniedAcl > 0) {
+        const absN = Math.abs(Math.trunc(deniedAcl));
+        let aclWarnTitle = '';
+        if (getLang() === 'en') {
+          aclWarnTitle = absN === 1
+            ? t('ui_sni_acl_warn_t_one', fmtNum(deniedAcl))
+            : t('ui_sni_acl_warn_t', fmtNum(deniedAcl));
+        } else {
+          const mod10 = absN % 10;
+          const mod100 = absN % 100;
+          aclWarnTitle = (mod10 === 1 && mod100 !== 11)
+            ? t('ui_sni_acl_warn_t_one', fmtNum(deniedAcl))
+            : ((mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14))
+              ? t('ui_sni_acl_warn_t_few', fmtNum(deniedAcl))
+              : t('ui_sni_acl_warn_t', fmtNum(deniedAcl)));
+        }
+        diagBannersSlot.append(U.al(
+          'warning',
+          aclWarnTitle,
+          t('ui_sni_acl_warn_d'),
+          {
+            btns: [
+              U.btn(
+                t('ui_sni_acl_fix_open'),
+                'tertiary',
+                (_ev, btn) => fixAclOpenMode(btn),
+                { icon: 'shield-check' },
+              ),
+            ],
+          },
+        ));
+      }
+    };
 
     // 1. Hero Status, Live Chip, Window Switcher & Master Switch Card
     let statusChip = U.chip(t('ui_sni_st_off'), 'default');
@@ -952,6 +1143,14 @@ export default {
     heroBlocks.push(el('div', { class: 'gx-sni-note' },
       icon('circle-info', 15),
       el('span', { text: t('ui_sni_boundary_note') })));
+
+    paintDiagBanners();
+    heroBlocks.push(diagBannersSlot);
+
+    if (isEnabled && isRunning && sniDraft.presets.includes('gemini') && !sniGeoAutoChecked && !sniGeoBusy) {
+      sniGeoAutoChecked = true;
+      runGeminiGeoProbe({ force: false, quiet: true });
+    }
 
     host.append(U.sec(
       t('ui_sni_title'),
@@ -1687,6 +1886,7 @@ export default {
         const res = await ctx.api.post('/users/sni', { id: uItem.id, sni_enabled: nextOn }, { busy: t('ui_svc_applying') });
         toast(nextOn ? t('ui_usr_sni_on_toast', uItem.name || uItem.id) : t('ui_usr_sni_off_toast', uItem.name || uItem.id));
         const nextSni = res && res.data && res.data.sni;
+        inFlightUsers.delete(uItem.id);
         if (nextSni && sniLiveState) {
           sniLiveState.applyStatus(nextSni);
         } else {
@@ -1711,6 +1911,7 @@ export default {
         const res = await ctx.api.post('/sni/devices/toggle', { prefix: dev.prefix, enabled: nextOn }, { busy: t('ui_svc_applying') });
         toast(nextOn ? t('ui_usr_dev_toggled_on', dev.ip || dev.prefix) : t('ui_usr_dev_toggled_off', dev.ip || dev.prefix));
         const nextSni = res && res.data;
+        inFlightPrefixes.delete(dev.prefix);
         if (nextSni && sniLiveState) {
           sniLiveState.applyStatus(nextSni);
         } else {
@@ -1798,20 +1999,45 @@ export default {
       devUserChipsSlot.append(U.seg(segItems, { wrap: true }));
     };
 
+    const SNI_DEV_COLS = 'minmax(120px, 1.1fr) minmax(172px, 1.35fr) minmax(146px, 1.35fr) 156px 108px';
+    const getDevTableOpts = () => ({
+      cols: SNI_DEV_COLS,
+      minW: '702px',
+      compact: true,
+      keepGrid: typeof window !== 'undefined' ? window.innerWidth > 700 : true,
+    });
+    const devTableHeaders = () => [
+      t('ui_sni_auth_th_user'),
+      t('ui_usr_dev_th_ip'),
+      t('ui_usr_dev_th_act'),
+      t('ui_usr_dev_th_sni'),
+      { label: t('ui_usr_th_sni'), al: 'right' },
+    ];
+
+    let devStructSig = '';
+    const devRowRefs = new Map();
+    const cgnatGroupRefs = new Map();
+
+    const deviceRefKey = (dev) => `${(dev && dev.user_id) || ''}::${(dev && (dev.prefix || dev.ip)) || ''}`;
+
     const buildDeviceRowObj = (dev) => {
       const uLabel = userDisplayName(dev.user_id, dev.user_name);
       const userSniOn = dev.user_sni_enabled !== false;
       const devSniOn = dev.device_sni_enabled !== false;
       const lastMs = Number(dev.last_seen_ms) || (Number(dev.last_seen) ? Number(dev.last_seen) * 1000 : 0);
+      const isActNow = Number(dev.active_conns) > 0;
+      const dotAct = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: !isActNow });
       const agoEl = el('span', { text: lastMs > 0 ? live.formatAgeMs(lastMs) : '—' });
       if (lastMs > 0) agoEl.dataset.agoTs = String(lastMs);
+      const hostEl = el('span', {
+        class: 'gx-usr-live__dom gx-mono',
+        text: dev.last_host || '',
+        title: dev.last_host || '',
+        hidden: !dev.last_host,
+      });
       const actNode = el('div', { class: 'gx-dev-ipcell' },
-        el('div', { class: 'gx-usr-live' },
-          Number(dev.active_conns) > 0 ? el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' }) : null,
-          agoEl),
-        dev.last_host
-          ? el('span', { class: 'gx-usr-live__dom gx-mono', text: dev.last_host, title: dev.last_host })
-          : null);
+        el('div', { class: 'gx-usr-live' }, dotAct, agoEl),
+        hostEl);
 
       const ipNode = el('div', { class: 'gx-dev-ipcell' },
         el('div', { class: 'gx-dev-iprow' },
@@ -1821,11 +2047,16 @@ export default {
       const sniDown = Number(dev.bytes_down) || 0;
       const sniUp = Number(dev.bytes_up) || 0;
       const sniConns = Number(dev.conns) || 0;
-      const trafNode = el('div', { class: `gx-usr-snitraf${(sniDown + sniUp) === 0 ? ' is-idle' : ''}` },
-        el('div', { class: 'gx-usr-snitraf__top' },
-          Number(dev.active_conns) > 0 ? el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' }) : null,
-          el('span', { text: (sniDown + sniUp) > 0 ? `↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}` : fmtBytes(0) })),
-        sniConns > 0 ? el('div', { class: 'gx-usr-snitraf__sub', text: t('ui_sni_conns_short', fmtNum(sniConns)) }) : null);
+      const dotTraf = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: !isActNow });
+      const trafTxt = el('span', { text: (sniDown + sniUp) > 0 ? `↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}` : fmtBytes(0) });
+      const connsEl = el('div', {
+        class: 'gx-usr-snitraf__sub',
+        text: sniConns > 0 ? t('ui_sni_conns_short', fmtNum(sniConns)) : '',
+        hidden: !(sniConns > 0),
+      });
+      const trafWrap = el('div', { class: `gx-usr-snitraf${(sniDown + sniUp) === 0 ? ' is-idle' : ''}` },
+        el('div', { class: 'gx-usr-snitraf__top' }, dotTraf, trafTxt),
+        connsEl);
 
       const sw = buildInlineSwitch(
         devSniOn,
@@ -1837,34 +2068,97 @@ export default {
         sw,
         !userSniOn ? el('span', { class: 'gx-dev-hint', text: t('ui_usr_dev_user_off') }) : null);
 
+      devRowRefs.set(deviceRefKey(dev), {
+        dotAct,
+        agoEl,
+        hostEl,
+        trafWrap,
+        dotTraf,
+        trafTxt,
+        connsEl,
+      });
+
       return {
         dim: !userSniOn || !devSniOn,
         cells: [
           { text: uLabel, b: true },
           { node: ipNode },
           { node: actNode },
-          { node: trafNode },
+          { node: trafWrap },
           { node: swCell, al: 'right' },
         ],
       };
     };
 
-    const devTableOpts = {
-      cols: 'minmax(110px, 1.1fr) minmax(150px, 1.35fr) minmax(140px, 1.4fr) 136px 120px',
-      minW: '680px',
-      compact: true,
-    };
-    const devTableHeaders = () => [
-      t('ui_sni_auth_th_user'),
-      t('ui_usr_dev_th_ip'),
-      t('ui_usr_dev_th_act'),
-      t('ui_usr_dev_th_sni'),
-      { label: t('ui_usr_th_sni'), al: 'right' },
-    ];
+    const patchDeviceRowInPlace = (dev) => {
+      const ref = devRowRefs.get(deviceRefKey(dev));
+      if (!ref) return;
+      const isActNow = Number(dev.active_conns) > 0;
+      const lastMs = Number(dev.last_seen_ms) || (Number(dev.last_seen) ? Number(dev.last_seen) * 1000 : 0);
+      ref.dotAct.hidden = !isActNow;
+      ref.agoEl.textContent = lastMs > 0 ? live.formatAgeMs(lastMs) : '—';
+      if (lastMs > 0) ref.agoEl.dataset.agoTs = String(lastMs);
+      else delete ref.agoEl.dataset.agoTs;
+      const nextHost = String(dev.last_host || '');
+      if (ref.hostEl.textContent !== nextHost) {
+        ref.hostEl.textContent = nextHost;
+        ref.hostEl.title = nextHost;
+      }
+      ref.hostEl.hidden = !nextHost;
 
-    const paintAuthorizedDevices = () => {
-      devicesSlot.innerHTML = '';
+      const sniDown = Number(dev.bytes_down) || 0;
+      const sniUp = Number(dev.bytes_up) || 0;
+      const sniTot = sniDown + sniUp;
+      const sniConns = Number(dev.conns) || 0;
+      ref.trafWrap.classList.toggle('is-idle', sniTot === 0);
+      ref.dotTraf.hidden = !isActNow;
+      const nextTraf = sniTot > 0 ? `↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}` : fmtBytes(0);
+      if (ref.trafTxt.textContent !== nextTraf) ref.trafTxt.textContent = nextTraf;
+      const nextConns = sniConns > 0 ? t('ui_sni_conns_short', fmtNum(sniConns)) : '';
+      if (ref.connsEl.textContent !== nextConns) ref.connsEl.textContent = nextConns;
+      ref.connsEl.hidden = !(sniConns > 0);
+    };
+
+    const computeGroupMetrics = (g) => {
+      let sumDown = 0;
+      let sumUp = 0;
+      let sumActive = 0;
+      let maxLastMs = 0;
+      g.items.forEach((it) => {
+        sumDown += Number(it.bytes_down) || 0;
+        sumUp += Number(it.bytes_up) || 0;
+        sumActive += Number(it.active_conns) || 0;
+        const lm = Number(it.last_seen_ms) || (Number(it.last_seen) ? Number(it.last_seen) * 1000 : 0);
+        if (lm > maxLastMs) maxLastMs = lm;
+      });
+      return { sumDown, sumUp, sumActive, maxLastMs };
+    };
+
+    const patchCgnatGroupInPlace = (g) => {
+      const ref = cgnatGroupRefs.get(g.key);
+      if (!ref) return;
+      const { sumDown, sumUp, sumActive, maxLastMs } = computeGroupMetrics(g);
+      const sumTot = sumDown + sumUp;
+      const nextCnt = t('ui_sni_dev_cgnat_cnt', fmtNum(g.items.length));
+      if (ref.cntTxt.textContent !== nextCnt) ref.cntTxt.textContent = nextCnt;
+      ref.liveDot.hidden = !(sumActive > 0);
+      const nextTraf = sumTot > 0 ? `↓ ${fmtBytes(sumDown)} · ↑ ${fmtBytes(sumUp)}` : fmtBytes(0);
+      if (ref.trafEl.textContent !== nextTraf) ref.trafEl.textContent = nextTraf;
+      ref.trafEl.classList.toggle('is-idle', sumTot === 0);
+      ref.agoEl.textContent = maxLastMs > 0 ? live.formatAgeMs(maxLastMs) : '—';
+      if (maxLastMs > 0) ref.agoEl.dataset.agoTs = String(maxLastMs);
+      else delete ref.agoEl.dataset.agoTs;
+    };
+
+    const devItemSig = (d) => `${deviceRefKey(d)}:${d.user_sni_enabled !== false ? 1 : 0}:${d.device_sni_enabled !== false ? 1 : 0}:${inFlightPrefixes.has(d.prefix) ? 1 : 0}:${d.proto || ''}:${d.user_name || ''}`;
+
+    const paintAuthorizedDevices = (forceRebuild = false) => {
       if (!authDevicesList.length) {
+        if (!forceRebuild && devStructSig === 'empty-all' && devicesSlot.childElementCount > 0) return;
+        devRowRefs.clear();
+        cgnatGroupRefs.clear();
+        devStructSig = 'empty-all';
+        devicesSlot.innerHTML = '';
         lastDevicesVisibleCount = 0;
         devicesSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_sni_auth_empty') }));
         if (devicesFog) devicesFog.sync(0);
@@ -1886,15 +2180,22 @@ export default {
       });
 
       if (!filtered.length) {
+        const emptySig = `empty-flt|${devUserFilter}|${q}`;
+        if (!forceRebuild && devStructSig === emptySig && devicesSlot.childElementCount > 0) return;
+        devRowRefs.clear();
+        cgnatGroupRefs.clear();
+        devStructSig = emptySig;
+        devicesSlot.innerHTML = '';
         lastDevicesVisibleCount = 0;
         devicesSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_sni_dev_flt_empty') }));
         if (devicesFog) devicesFog.sync(0);
         return;
       }
 
+      let groups = [];
+      let ungrouped = [];
       if (devGroupCgnat) {
         const buckets = new Map();
-        const ungrouped = [];
         filtered.forEach((dev) => {
           const sub = ipv4Subnet24(dev.ip || dev.prefix);
           if (!sub) {
@@ -1913,74 +2214,118 @@ export default {
           }
           buckets.get(gKey).items.push(dev);
         });
-
-        const groups = [];
         buckets.forEach((g) => {
           if (g.items.length >= 2) groups.push(g);
           else ungrouped.push(g.items[0]);
         });
-
-        if (groups.length > 0) {
-          const stack = el('div', { class: 'gx-plain' });
-          groups.forEach((g) => {
-            const isOpen = expandedCgnatGroups.has(g.key);
-            let sumDown = 0;
-            let sumUp = 0;
-            let sumActive = 0;
-            let maxLastMs = 0;
-            g.items.forEach((it) => {
-              sumDown += Number(it.bytes_down) || 0;
-              sumUp += Number(it.bytes_up) || 0;
-              sumActive += Number(it.active_conns) || 0;
-              const lm = Number(it.last_seen_ms) || (Number(it.last_seen) ? Number(it.last_seen) * 1000 : 0);
-              if (lm > maxLastMs) maxLastMs = lm;
-            });
-            const uLabel = userDisplayName(g.user_id, g.user_name);
-            const agoEl = el('span', { class: 'gx-dev-hint', text: maxLastMs > 0 ? live.formatAgeMs(maxLastMs) : '—' });
-            if (maxLastMs > 0) agoEl.dataset.agoTs = String(maxLastMs);
-
-            const bodyEl = el('div', { class: 'gx-cgnat-grp__body', hidden: !isOpen },
-              U.table(devTableHeaders(), g.items.map(buildDeviceRowObj), devTableOpts));
-
-            const chevWrap = el('span', { 'aria-hidden': 'true' }, icon(isOpen ? 'chevron-down' : 'chevron-right', 14));
-            const headBtn = el('button', {
-              type: 'button',
-              class: 'gx-cgnat-grp__head',
-              'aria-expanded': String(isOpen),
-              onclick: () => {
-                const next = !expandedCgnatGroups.has(g.key);
-                if (next) expandedCgnatGroups.add(g.key);
-                else expandedCgnatGroups.delete(g.key);
-                bodyEl.hidden = !next;
-                headBtn.setAttribute('aria-expanded', String(next));
-                chevWrap.textContent = '';
-                chevWrap.append(icon(next ? 'chevron-down' : 'chevron-right', 14));
-              },
-            },
-            chevWrap,
-            el('strong', { text: uLabel }),
-            U.chip(g.subnet, 'accent', { tiny: true, mono: true, nodot: true }),
-            U.chip(t('ui_sni_dev_cgnat_cnt', fmtNum(g.items.length)), 'default', { tiny: true, nodot: true }),
-            sumActive > 0 ? el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true' }) : null,
-            (sumDown + sumUp) > 0
-              ? el('span', { class: 'gx-sni-card__stats', text: `↓ ${fmtBytes(sumDown)} · ↑ ${fmtBytes(sumUp)}` })
-              : null,
-            agoEl);
-
-            stack.append(el('div', { class: 'gx-cgnat-grp' }, headBtn, bodyEl));
-          });
-
-          if (ungrouped.length) {
-            stack.append(U.table(devTableHeaders(), ungrouped.map(buildDeviceRowObj), devTableOpts));
-          }
-          devicesSlot.append(stack);
-          lastDevicesVisibleCount = groups.length + ungrouped.length;
-          if (devicesFog) devicesFog.sync(lastDevicesVisibleCount);
-          return;
-        }
       }
 
-      devicesSlot.append(U.table(devTableHeaders(), filtered.map(buildDeviceRowObj), devTableOpts));
+      const curDevTableOpts = getDevTableOpts();
+      const kgFlag = curDevTableOpts.keepGrid ? 1 : 0;
+      const useGrouped = groups.length > 0;
+      const nextStructSig = useGrouped
+        ? `g|${kgFlag}|${devUserFilter}|${q}|${groups.map((g) => `${g.key}[${g.items.map(devItemSig).join(',')}]`).join(';')}|${ungrouped.map(devItemSig).join(',')}`
+        : `t|${kgFlag}|${devUserFilter}|${q}|${filtered.map(devItemSig).join(',')}`;
+
+      if (!forceRebuild && nextStructSig === devStructSig && devicesSlot.childElementCount > 0) {
+        if (useGrouped) {
+          groups.forEach((g) => {
+            patchCgnatGroupInPlace(g);
+            g.items.forEach(patchDeviceRowInPlace);
+          });
+          ungrouped.forEach(patchDeviceRowInPlace);
+        } else {
+          filtered.forEach(patchDeviceRowInPlace);
+        }
+        return;
+      }
+
+      devRowRefs.clear();
+      cgnatGroupRefs.clear();
+      devStructSig = nextStructSig;
+      devicesSlot.innerHTML = '';
+
+      if (useGrouped) {
+        const stack = el('div', { class: 'gx-sni-devstack' });
+        const sharedHead = el('div', { class: 'gx-tbl__h gx-sni-devhead' },
+          devTableHeaders().map((hCol) => {
+            const lbl = typeof hCol === 'string' ? hCol : hCol.label;
+            const isR = typeof hCol === 'object' && hCol.al === 'right';
+            return el('span', { class: isR ? 'gx-tbl__c--r' : null, text: lbl });
+          }));
+        stack.append(sharedHead);
+
+        groups.forEach((g) => {
+          const isOpen = expandedCgnatGroups.has(g.key);
+          const { sumDown, sumUp, sumActive, maxLastMs } = computeGroupMetrics(g);
+          const sumTot = sumDown + sumUp;
+          const uLabel = userDisplayName(g.user_id, g.user_name);
+
+          const bodyEl = el('div', { class: 'gx-cgnat-grp__body gx-cgnat-grp__body--sni', hidden: !isOpen },
+            U.table(devTableHeaders(), g.items.map(buildDeviceRowObj), {
+              ...curDevTableOpts,
+              noHead: true,
+              cls: 'gx-sni-devtbl--nohead',
+            }));
+
+          const chevWrap = el('span', { class: 'gx-cgnat-grp__chev', 'aria-hidden': 'true' }, icon(isOpen ? 'chevron-down' : 'chevron-right', 14));
+          const cntChip = U.chip(t('ui_sni_dev_cgnat_cnt', fmtNum(g.items.length)), 'default', { tiny: true, nodot: true });
+          const cntTxt = cntChip.querySelector('.gx-chip__t') || cntChip;
+          const liveDot = el('span', { class: 'gx-snidot gx-snidot--pulse', 'aria-hidden': 'true', hidden: !(sumActive > 0) });
+          const trafEl = el('span', {
+            class: `gx-cgnat-cell gx-cgnat-cell--traf${sumTot === 0 ? ' is-idle' : ''}`,
+            text: sumTot > 0 ? `↓ ${fmtBytes(sumDown)} · ↑ ${fmtBytes(sumUp)}` : fmtBytes(0),
+          });
+          const agoEl = el('span', {
+            class: 'gx-cgnat-cell gx-cgnat-cell--age gx-dev-hint',
+            text: maxLastMs > 0 ? live.formatAgeMs(maxLastMs) : '—',
+          });
+          if (maxLastMs > 0) agoEl.dataset.agoTs = String(maxLastMs);
+
+          cgnatGroupRefs.set(g.key, { cntTxt, liveDot, trafEl, agoEl });
+
+          const headBtn = el('button', {
+            type: 'button',
+            class: 'gx-cgnat-grp__head gx-cgnat-grp__head--sni',
+            'aria-expanded': String(isOpen),
+            onclick: () => {
+              const next = !expandedCgnatGroups.has(g.key);
+              if (next) expandedCgnatGroups.add(g.key);
+              else expandedCgnatGroups.delete(g.key);
+              bodyEl.hidden = !next;
+              headBtn.setAttribute('aria-expanded', String(next));
+              chevWrap.textContent = '';
+              chevWrap.append(icon(next ? 'chevron-down' : 'chevron-right', 14));
+            },
+          },
+          el('span', { class: 'gx-cgnat-cell gx-cgnat-cell--user' },
+            chevWrap,
+            el('strong', { class: 'gx-cgnat-cell__name', text: uLabel, title: uLabel })),
+          el('span', { class: 'gx-cgnat-cell gx-cgnat-cell--net' },
+            U.chip(g.subnet, 'accent', { tiny: true, mono: true, nodot: true })),
+          el('span', { class: 'gx-cgnat-cell gx-cgnat-cell--cnt' },
+            cntChip,
+            liveDot),
+          trafEl,
+          agoEl);
+
+          stack.append(el('div', { class: 'gx-cgnat-grp' }, headBtn, bodyEl));
+        });
+
+        if (ungrouped.length) {
+          stack.append(U.table(devTableHeaders(), ungrouped.map(buildDeviceRowObj), {
+            ...curDevTableOpts,
+            noHead: true,
+            cls: 'gx-sni-devtbl--nohead',
+          }));
+        }
+        devicesSlot.append(stack);
+        lastDevicesVisibleCount = groups.length + ungrouped.length;
+        if (devicesFog) devicesFog.sync(lastDevicesVisibleCount);
+        return;
+      }
+
+      devicesSlot.append(U.table(devTableHeaders(), filtered.map(buildDeviceRowObj), curDevTableOpts));
       lastDevicesVisibleCount = filtered.length;
       if (devicesFog) devicesFog.sync(lastDevicesVisibleCount);
     };
@@ -1990,7 +2335,11 @@ export default {
       ph: t('ui_sni_dev_search_ph'),
       onInput: (val) => {
         devSearchQuery = String(val || '');
-        paintAuthorizedDevices();
+        if (devSearchTimer) clearTimeout(devSearchTimer);
+        devSearchTimer = setTimeout(() => {
+          devSearchTimer = null;
+          paintAuthorizedDevices();
+        }, 80);
       },
     });
     devSearchInp.dataset.focusKey = 'sni-dev-search';
@@ -2033,8 +2382,8 @@ export default {
 
     const devToolbar = el('div', { class: 'gx-plain' },
       devUserChipsSlot,
-      el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0' },
-        el('div', { style: 'flex:1 1 220px;min-width:0' }, devSearchInp),
+      el('div', { class: 'gx-sni-devbar' },
+        el('div', { class: 'gx-sni-devsearch' }, devSearchInp),
         cgnatTogglePill,
         U.btn(t('ui_sni_dev_prune_btn'), 'tertiary', runPruneDevices, { icon: 'trash-bin', md: true })));
 
@@ -2117,6 +2466,7 @@ export default {
         paintAuthorizedDevices();
       }
       paintHeroMetrics();
+      paintDiagBanners();
     };
 
     const applyPulseEvent = (ev) => {
@@ -2133,14 +2483,27 @@ export default {
         if (sl.authorized_clients_count !== undefined) {
           liveSni.authorized_clients_count = Number(sl.authorized_clients_count) || 0;
         }
+        const prevDeniedAcl = Number((liveSni.stats && liveSni.stats.conns_denied_acl) || 0);
         liveSni.stats = {
           ...(liveSni.stats || {}),
           active_conns: Number(sl.active_conns) || 0,
           conns_total: Number(sl.conns_total) || 0,
+          conns_denied_acl: sl.conns_denied_acl !== undefined
+            ? (Number(sl.conns_denied_acl) || 0)
+            : prevDeniedAcl,
+          conns_denied_sni: sl.conns_denied_sni !== undefined
+            ? (Number(sl.conns_denied_sni) || 0)
+            : Number((liveSni.stats && liveSni.stats.conns_denied_sni) || 0),
+          dial_errors: sl.dial_errors !== undefined
+            ? (Number(sl.dial_errors) || 0)
+            : Number((liveSni.stats && liveSni.stats.dial_errors) || 0),
           bytes_down: Number(sl.bytes_down) || 0,
           bytes_up: Number(sl.bytes_up) || 0,
           windows: sl.windows || (liveSni.stats && liveSni.stats.windows) || {},
         };
+        if (liveSni.stats.conns_denied_acl !== prevDeniedAcl) {
+          paintDiagBanners();
+        }
         if (sl.presets && typeof sl.presets === 'object') {
           Object.entries(sl.presets).forEach(([pid, pPatch]) => {
             if (!pPatch || typeof pPatch !== 'object') return;
@@ -2371,7 +2734,7 @@ export default {
         const extTitle = item.name || hostFromUrl(item.url);
         listBox.append(el('div', { class: `gx-domrow${isOn ? '' : ' is-excluded'}` },
           sw,
-          el('div', { class: 'gx-dev-ipcell', style: 'flex:1 1 200px' },
+          el('div', { class: 'gx-dev-ipcell gx-ext-ipcell' },
             el('span', { class: 'gx-domrow__name', text: extTitle, title: extTitle }),
             el('span', { class: 'gx-dev-hint gx-mono', text: hostFromUrl(item.url), title: item.url }),
             syncedStr ? el('span', { class: 'gx-dev-hint', text: syncedStr }) : null),
@@ -3029,6 +3392,54 @@ export default {
 
     // 6. Standalone Route Tester Card
     const testResultSlot = el('div', { class: 'gx-sni-testres' });
+    const geoResultSlot = el('div', { class: 'gx-sni-testres' });
+
+    paintGeoResult = () => {
+      geoResultSlot.innerHTML = '';
+      if (!sniGeoResult) return;
+      const g = sniGeoResult;
+      const dRes = g.direct || null;
+      const wRes = g.warp || null;
+      if (g.effective_exit === 'warp' && wRes && wRes.ok) {
+        geoResultSlot.append(U.al(
+          'success',
+          t('ui_sni_geo_res_warp_ok', fmtNum(Math.round(Number(wRes.latency_ms) || 0))),
+          '',
+        ));
+      } else if (dRes && dRes.reachable && dRes.region_restricted) {
+        const subDesc = (wRes && wRes.ok)
+          ? t('ui_sni_geo_res_warp_ready', fmtNum(Math.round(Number(wRes.latency_ms) || 0)))
+          : t('ui_sni_geo_warn_d');
+        geoResultSlot.append(U.al(
+          'warning',
+          t('ui_sni_geo_res_blocked'),
+          subDesc,
+          {
+            btns: !g.gemini_on_warp ? [
+              U.btn(
+                t('ui_sni_geo_fix_warp'),
+                'primary',
+                (_ev, btn) => fixGeminiViaWarp(btn),
+                { icon: 'shield-check', dis: warpActionBusy || sniGeoBusy },
+              ),
+            ] : [],
+          },
+        ));
+      } else if (dRes && dRes.ok) {
+        geoResultSlot.append(U.al(
+          'success',
+          t('ui_sni_geo_res_direct_ok', fmtNum(Math.round(Number(dRes.latency_ms) || 0))),
+          '',
+        ));
+      } else {
+        const errMsg = (wRes && g.effective_exit === 'warp' && wRes.error)
+          || (dRes && dRes.error)
+          || 'timeout';
+        geoResultSlot.append(U.al('warning', t('ui_sni_geo_res_err', errMsg), ''));
+      }
+    };
+    paintGeoResult();
+
     const paintSniTest = () => {
       testResultSlot.innerHTML = '';
       if (!sniTestResult) return;
@@ -3082,8 +3493,20 @@ export default {
       onEnter: () => { if (sniTestBtn) sniTestBtn.click(); else runSniTest(); },
     });
     sniTestBtn = U.btn(t('ui_sni_btn_test'), 'tertiary', () => runSniTest(), { icon: 'magnifier', md: true });
+    geoCheckBtn = U.btn(
+      t('ui_sni_geo_btn'),
+      'tertiary',
+      () => runGeminiGeoProbe({ force: true, quiet: false }),
+      { icon: 'globe', md: true, dis: sniGeoBusy },
+    );
 
-    const quickTestDomains = ['gemini.google.com', 'robinfrontend-pa.googleapis.com', 'chatgpt.com', 'claude.ai'];
+    const quickTestDomains = [
+      'gemini.google.com',
+      'robinfrontend-pa.googleapis.com',
+      'optimizationguide-pa.googleapis.com',
+      'chatgpt.com',
+      'claude.ai',
+    ];
     const quickTestRow = el('div', { class: 'gx-quick' },
       quickTestDomains.map((dom) => el('button', {
         type: 'button',
@@ -3094,9 +3517,10 @@ export default {
       t('ui_sni_test_title'),
       t('ui_sni_test_desc'),
       [
-        el('div', { class: 'gx-sni-foot__test' }, sniTestInp, sniTestBtn),
+        el('div', { class: 'gx-sni-foot__test' }, sniTestInp, sniTestBtn, geoCheckBtn),
         quickTestRow,
         testResultSlot,
+        geoResultSlot,
       ],
       { icon: 'magnifier' },
     ));

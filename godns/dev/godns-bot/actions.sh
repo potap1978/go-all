@@ -31,7 +31,7 @@ set -euo pipefail
 GODNS_BOT_LIB="${GODNS_BOT_LIB:-/opt/godns-installer/lib}"
 
 if [ ! -f "${GODNS_BOT_LIB}/common.sh" ]; then
-    echo "goDNS Pro library not found at ${GODNS_BOT_LIB}" >&2
+    echo "goDNS pro library not found at ${GODNS_BOT_LIB}" >&2
     exit 3
 fi
 
@@ -1843,13 +1843,14 @@ bot_act_uninstall() {
     if [ "$_gowarp_managed" != "yes" ]; then
         rm -f "$_warp_apt_list" "$_warp_apt_key" 2>/dev/null || true
     fi
-    if systemctl list-unit-files godns-cert-reload.path >/dev/null 2>&1; then
-        systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
-    fi
+    # Unconditional: `list-unit-files` exits 0 even with zero matches.
+    systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
+    systemctl stop godns-cert-reload.service >/dev/null 2>&1 || true
     rm -f "${_sd_dir}/godns-cert-reload.path" \
           "${_sd_dir}/godns-cert-reload.service" 2>/dev/null || true
 
     systemctl disable --now "${GODNS_BACKUP_TIMER}.timer" >/dev/null 2>&1 || true
+    systemctl stop "${GODNS_BACKUP_TIMER}.service" >/dev/null 2>&1 || true
     rm -f "${_sd_dir}/${GODNS_BACKUP_TIMER}.timer" \
           "${_sd_dir}/${GODNS_BACKUP_TIMER}.service" 2>/dev/null || true
 
@@ -1857,12 +1858,16 @@ bot_act_uninstall() {
         IPCERT_UNIT_DIR="${IPCERT_UNIT_DIR:-$_sd_dir}" ipcert_remove || true
     else
         systemctl disable --now godns-ipcert.timer >/dev/null 2>&1 || true
+        systemctl stop godns-ipcert.service >/dev/null 2>&1 || true
         rm -f "${_sd_dir}/godns-ipcert.timer" \
               "${_sd_dir}/godns-ipcert.service" 2>/dev/null || true
     fi
     rm -f "${_sd_dir}/godns-ipcert.timer" \
           "${_sd_dir}/godns-ipcert.service" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed godns-cert-reload.path godns-cert-reload.service \
+        "${GODNS_BACKUP_TIMER}.timer" "${GODNS_BACKUP_TIMER}.service" \
+        godns-ipcert.timer godns-ipcert.service >/dev/null 2>&1 || true
 
     godns_logs_remove || true
     godns_stats_remove || true

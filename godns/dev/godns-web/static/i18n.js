@@ -1,4 +1,4 @@
-// Bilingual i18n runtime for goDNS Pro web panel.
+// Bilingual i18n runtime for goDNS pro web panel.
 // Initial dictionary is injected inline by server.py (`window.__GODNS_I18N__` and `window.__GODNS_LANG__`)
 // so the first paint needs zero network requests. Switching RU/EN dynamically loads `./lang/<code >.json`
 // on demand and caches it in memory.

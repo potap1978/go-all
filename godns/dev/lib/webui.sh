@@ -613,7 +613,7 @@ _webui_render_unit() {
     local prog_dir="$1"
     cat <<UNIT
 [Unit]
-Description=goDNS Pro web panel
+Description=goDNS pro web panel
 After=network-online.target
 Wants=network-online.target
 
@@ -1789,7 +1789,7 @@ webui_cert_issue() {
         config_set domain "$domain" || return 1
         config_set cert_path "$cert" || return 1
         config_set key_path "$key" || return 1
-        config_set cert_source "goDNS Pro (Let's Encrypt)" || true
+        config_set cert_source "goDNS pro (Let's Encrypt)" || true
         config_set cert_owned_by_godns "yes" || true
         config_set cert_mode "domain" || return 1
         config_set cert_host "" || true
@@ -2937,7 +2937,7 @@ webui_setup_deploy() {
             printf '@STEP:selftest:warn:Quick self-test reported warnings\n'
         fi
     fi
-    log_success "$(_webui_t webui_setup_deploy_ok "Сервер goDNS Pro развёрнут и запущен." "goDNS Pro server deployed and running.")"
+    log_success "$(_webui_t webui_setup_deploy_ok "Сервер goDNS pro развёрнут и запущен." "goDNS pro server deployed and running.")"
     return 0
 }
 

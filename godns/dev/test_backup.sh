@@ -1273,7 +1273,7 @@ done
 export GODNS_STATS_TMPFILES="$FIX/etc/tmpfiles.d/godns-stats.conf"
 mkdir -p "$GODNS_STATS_DIR" "$(dirname "$GODNS_STATS_TMPFILES")"
 chmod 0750 "$GODNS_STATS_DIR"
-printf '# goDNS Pro\nd %s 0750 root root -\n' "$GODNS_STATS_DIR" > "$GODNS_STATS_TMPFILES"
+printf '# goDNS pro\nd %s 0750 root root -\n' "$GODNS_STATS_DIR" > "$GODNS_STATS_TMPFILES"
 godns_migrate_normalize >/dev/null 2>&1
 is "godns_migrate_normalize upgrades stats dir 0750 -> 0751" \
    "$(ls -ld "$GODNS_STATS_DIR" 2>/dev/null | cut -c1-10)" "drwxr-x--x"
@@ -1822,7 +1822,7 @@ port_file = sys.argv[2]
 SHA = "deadbeef1234567890abcdef1234567890abcdef"
 COMMON_SH = b'#!/bin/bash\nGODNS_VERSION="1.4.0"\n'
 README_MD = (
-    "# goDNS Pro\n\n## Что нового\n\n"
+    "# goDNS pro\n\n## Что нового\n\n"
     "**1.4.0 — Big release**\n"
     "- Feature alpha for 1.4.0\n"
     "- Feature beta for 1.4.0\n\n"
@@ -2451,7 +2451,7 @@ _w131_tip=$(
     write_state "$SECRET" 4443 853 >/dev/null 2>&1
     config_set bind_ip "" >/dev/null 2>&1
     godns_ip_map_json() {
-        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.77"],"primary_443_busy":true,"primary_443_owner":"goKaskad Pro","recommended_dedicated_ip":"203.0.113.77"}}'
+        printf '%s\n' '{"multi_ip_hint":{"has_multiple_public_v4":true,"free_dedicated_ips":["203.0.113.77"],"primary_443_busy":true,"primary_443_owner":"goKaskad pro","recommended_dedicated_ip":"203.0.113.77"}}'
     }
     godns_update_report "1.3.0" "1.3.1" 2>&1
 )

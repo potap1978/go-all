@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone unit & integration tests for goDNS Pro v1.3.5 Wave 1A:
+"""Standalone unit & integration tests for goDNS pro v1.3.5 Wave 1A:
   - godns-web/sni_proxy.py: 0.5s live flush, idle zero-write, updated_at_ms,
     active_by_{user,preset,device} gauges, by_preset_users, by_device,
     dim_1m/dim_1h/buckets_1h rollups, summarize_windows() (+ v1.3.4 fallback),
@@ -1851,7 +1851,7 @@ def test_wave9b_cgnat_and_acl_retry() -> None:
                     "last_seen": int(now - 60),
                     "expires_at": int(now + 86400),
                 },
-                "105.235.200.10/32": {
+                "105.236.200.10/32": {
                     "user_id": "stale_u",
                     "user_name": "StalePhone",
                     "last_seen": int(now - 5 * 3600),  # > 4h CGNAT freshness cap, still within 24h exact TTL
@@ -1879,12 +1879,16 @@ def test_wave9b_cgnat_and_acl_retry() -> None:
         ok_v6m, uid_v6m, _ = acl.check("::ffff:105.235.146.255", now=now)
         assert ok_v6m is True and uid_v6m == "_dot"
 
-        # Outside /24 DENIED
-        assert acl.check("105.235.147.10", now=now)[0] is False
+        # Outside /24 but inside same /16: allowed within 30m wide CGNAT cap, denied after >30m while /24 stays allowed
+        assert acl.check("105.235.147.10", now=now) == (True, "_dot", "DoT")
+        assert acl.check("105.235.147.10", now=now + 1900)[0] is False
+        assert acl.check("105.235.146.210", now=now + 1900) == (True, "_dot", "DoT")
+        # Different global /16 DENIED
+        assert acl.check("41.136.62.9", now=now)[0] is False
 
         # Stale last_seen (> 4h): exact /32 still allowed within 24h TTL, but /24 sibling DENIED
-        assert acl.check("105.235.200.10", now=now)[0] is True
-        assert acl.check("105.235.200.99", now=now)[0] is False
+        assert acl.check("105.236.200.10", now=now)[0] is True
+        assert acl.check("105.236.200.99", now=now)[0] is False
 
         # RFC 1918 private IP: exact /32 allowed, but /24 sibling DENIED (ip.is_global guard)
         assert acl.check("10.0.0.5", now=now)[0] is True
@@ -2155,7 +2159,7 @@ def test_v137_phase_a_catalog_hybrid_isolate_series() -> None:
 
     cat = sni_proxy.sni_catalog
 
-    # 1) 8 presets, >= 260 unique valid domains, exact Android Gemini "Robin" & redns parity
+    # 1) 8 presets, >= 260 unique valid domains, exact Android Gemini "Robin" & extended Gemini catalog
     assert cat.PRESET_ORDER == (
         "gemini", "openai", "claude", "dev_ai",
         "dev_vendors", "media_work", "games", "streaming",
@@ -2169,7 +2173,7 @@ def test_v137_phase_a_catalog_hybrid_isolate_series() -> None:
         all_doms.extend(doms)
     assert len(all_doms) >= 260, f"expected >=260 preset rules, got {len(all_doms)}"
     assert len(all_doms) == len(set(all_doms)), "duplicate domain across presets"
-    assert len(cat.PRESETS["gemini"]["domains"]) == 31
+    assert len(cat.PRESETS["gemini"]["domains"]) == 75
     assert len(cat.PRESETS["openai"]["domains"]) == 21
     assert len(cat.PRESETS["claude"]["domains"]) == 8
 
@@ -2615,6 +2619,162 @@ def test_v139_custom_blocks() -> None:
     print("  ✓ v1.3.9 Wave A: custom_blocks normalization, matcher precedence, compile, TrafficStats & hybrid WARP")
 
 
+def test_v1310_gemini_wide_cgnat_open_attribution() -> None:
+    """v1.3.10 Wave 1A: 75-domain Gemini parity, wide /16 carrier CGNAT (30m) & open-mode user attribution."""
+    cat = sni_proxy.sni_catalog
+
+    # 1) All 44 newly added Gemini/Assistant/Voice/Chrome AI/Workspace/Mobile endpoints match "gemini"
+    new_gemini_domains = (
+        "gemini.gstatic.com",
+        "speechs3proto2-pa.googleapis.com",
+        "taskassist-pa.googleapis.com",
+        "optimizationguide-pa.googleapis.com",
+        "searchlabspartnerservice-pa.googleapis.com",
+        "scone-pa.googleapis.com",
+        "firebaseinstallations.googleapis.com",
+        "geminiweb-pa.clients.google.com",
+        "alkalimakersuite-pa.clients.google.com",
+        "webchannel-alkalimakersuite-pa.clients.google.com",
+        "alkalicore-pa.clients6.google.com",
+        "alkalicore-pa.clients.google.com",
+        "alkalimakersuiteapplets.pa.clients6.google.com",
+        "alkalimakersuiteapplets.pa.clients.google.com",
+        "appsgenaiserver-pa.googleapis.com",
+        "appsgenaiserver-pa.clients6.google.com",
+        "appsgenaiserver-pa.clients.google.com",
+        "notebook.google.com",
+        "notebook.google",
+        "notebooklm-pa.googleapis.com",
+        "notebooklm.googleapis.com",
+        "labstailwind.pa.googleapis.com",
+        "flow.google.com",
+        "flow.google",
+        "labs.google.com",
+        "opal.google.com",
+        "opal.google",
+        "stitch.google.com",
+        "stitch.googleapis.com",
+        "antigravity.google.com",
+        "antigravity-pa.googleapis.com",
+        "antigravity.googleapis.com",
+        "antigravity.static.usercontent.goog",
+        "cloudaicompanion.googleapis.com",
+        "aicode.googleapis.com",
+        "aicode.clients6.google.com",
+        "aicode.clients.google.com",
+        "aida.googleapis.com",
+        "ai.dev",
+        "ai.studio",
+        "generativeai.google",
+        "gemma.ai",
+        "g.ai",
+        "google.ai",
+    )
+    m_gem = cat.DomainMatcher(presets=["gemini"])
+    for dom in new_gemini_domains:
+        assert m_gem.match(dom) == (True, "gemini"), f"missing gemini match for {dom}"
+        assert querydb.categorize_domain(dom) == "ai", f"missing querydb ai category for {dom}"
+    # Broad consumer / shared Google domains MUST NEVER match
+    for forbidden in (
+        "google.com",
+        "www.google.com",
+        "accounts.google.com",
+        "play.google.com",
+        "youtube.com",
+        "gstatic.com",
+        "googleapis.com",
+        "clients6.google.com",
+    ):
+        assert m_gem.match(forbidden) == (False, ""), f"broad domain matched unexpectedly: {forbidden}"
+
+    # 2) Wide /16 carrier CGNAT fallback (30m cap) + RFC 5737 / private non-global guards + open-mode attribution
+    assert sni_proxy.DEFAULT_CGNAT_V4_PREFIXLEN == 24
+    assert sni_proxy.DEFAULT_CGNAT_WIDE_PREFIXLEN == 16
+    assert sni_proxy.DEFAULT_CGNAT_WIDE_MAX_AGE_S == 1800.0
+
+    with tempfile.TemporaryDirectory() as td:
+        auth_p = Path(td) / "authorized_clients.json"
+        now = 1_767_200_000.0
+        auth_p.write_text(json.dumps({
+            "version": 1,
+            "clients": {
+                "105.235.146.124/32": {
+                    "user_id": "u_5a4d78a0",
+                    "user_name": "Router",
+                    "last_seen": int(now - 60),
+                    "expires_at": int(now + 86400),
+                },
+                "198.51.100.10/32": {
+                    "user_id": "u_doc1",
+                    "user_name": "DocNet1",
+                    "last_seen": int(now - 30),
+                    "expires_at": int(now + 86400),
+                },
+                "203.0.113.10/32": {
+                    "user_id": "u_doc2",
+                    "user_name": "DocNet2",
+                    "last_seen": int(now - 30),
+                    "expires_at": int(now + 86400),
+                },
+                "192.0.2.10/32": {
+                    "user_id": "u_doc3",
+                    "user_name": "DocNet3",
+                    "last_seen": int(now - 30),
+                    "expires_at": int(now + 86400),
+                },
+                "192.168.10.5/32": {
+                    "user_id": "u_lan",
+                    "user_name": "PrivateLAN",
+                    "last_seen": int(now - 30),
+                    "expires_at": int(now + 86400),
+                },
+            },
+        }), encoding="utf-8")
+
+        acl = sni_proxy.ClientACL(
+            mode="authorized",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_loopback=False,
+        )
+        # Wide /16 sibling allowed within 30m and attributed to u_5a4d78a0
+        assert acl.check("105.235.158.62", now=now) == (True, "u_5a4d78a0", "Router")
+        # Denied after >30m (now + 1900 -> age = 1960s > 1800s), while /24 sibling still allowed within 4h
+        assert acl.check("105.235.158.62", now=now + 1900)[0] is False
+        assert acl.check("105.235.146.200", now=now + 1900) == (True, "u_5a4d78a0", "Router")
+        # Different global /16 denied
+        assert acl.check("41.136.62.9", now=now)[0] is False
+        # RFC 5737 doc nets and private IPs NEVER cross-match via CGNAT (exact /32 only)
+        assert acl.check("198.51.100.10", now=now) == (True, "u_doc1", "DocNet1")
+        assert acl.check("198.51.100.99", now=now)[0] is False
+        assert acl.check("203.0.113.99", now=now)[0] is False
+        assert acl.check("192.0.2.99", now=now)[0] is False
+        assert acl.check("192.168.10.99", now=now)[0] is False
+        assert acl.check("192.168.20.99", now=now)[0] is False
+
+        # Open mode ("open" / acl_mode="all") preserves user attribution across exact /32, /24, /16,
+        # allows unknown global IPs with pref, and still enforces blocked_devices
+        acl_open = sni_proxy.ClientACL(
+            mode="open",
+            authorized_path=auth_p,
+            auth_ttl_hours=24.0,
+            allow_loopback=False,
+            blocked_devices=["105.235.158.99/32", "41.136.62.77/32"],
+        )
+        assert acl_open.check("105.235.146.124", now=now) == (True, "u_5a4d78a0", "Router")
+        assert acl_open.check("105.235.146.200", now=now) == (True, "u_5a4d78a0", "Router")
+        assert acl_open.check("105.235.158.62", now=now) == (True, "u_5a4d78a0", "Router")
+        # After wide /16 expiry (>30m), open mode still allows .158.62 as unattributed pref
+        assert acl_open.check("105.235.158.62", now=now + 1900) == (True, "105.235.158.62/32", "105.235.158.62/32")
+        # Unknown global IP allowed with pref
+        assert acl_open.check("41.136.62.9", now=now) == (True, "41.136.62.9/32", "41.136.62.9/32")
+        # blocked_devices still rejected in open mode (both within authorized /16 and arbitrary IP)
+        assert acl_open.check("105.235.158.99", now=now) == (False, "", "")
+        assert acl_open.check("41.136.62.77", now=now) == (False, "", "")
+
+    print("  ✓ v1.3.10 Wave 1A: 75-domain Gemini parity, wide /16 CGNAT (30m) & open-mode user attribution")
+
+
 def main() -> int:
     print("== v1.3.5 Wave 1A: sni_proxy.py & querydb.py unit/integration tests ==")
     test_blocked_devices_acl()
@@ -2631,7 +2791,8 @@ def main() -> int:
     test_wave9b_cgnat_and_acl_retry()
     test_v137_phase_a_catalog_hybrid_isolate_series()
     test_v139_custom_blocks()
-    print("  ✓ test_sni_proxy.py: all 14 sections passed")
+    test_v1310_gemini_wide_cgnat_open_attribution()
+    print("  ✓ test_sni_proxy.py: all 15 sections passed")
     return 0
 
 

@@ -1,4 +1,4 @@
-# goDNS Pro — Personal per-user DoH/DoT resolvers. key<TAB>russian<TAB>english
+# goDNS pro — Personal per-user DoH/DoT resolvers. key<TAB>russian<TAB>english
 users_err_argv_token	Передавайте токен через GODNS_USER_TOKEN, не аргументом.	Pass token via GODNS_USER_TOKEN, not argv.
 users_err_name_empty	Укажите имя.	Name required.
 users_err_name_long	Имя длиннее 64 знаков.	Name max 64 chars.

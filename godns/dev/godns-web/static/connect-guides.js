@@ -1,4 +1,4 @@
-// Declarative device & router setup guide view-models for goDNS Pro Connect Modal.
+// Declarative device & router setup guide view-models for goDNS pro Connect Modal.
 // Pure data builders (zero DOM dependencies) producing structured steps, UI breadcrumb paths,
 // copyable fields, escaped CLI commands, downloadable files, Undo instructions, and QR options.
 
@@ -101,17 +101,17 @@ export function buildMikrotikRsc(conn) {
   const srvIp = safeIpLiteral(conn && conn.server_ip);
   const srvIp6 = safeIpLiteral(conn && conn.server_ip6);
   const lines = [
-    '# goDNS Pro — MikroTik RouterOS 7.23+ DNS-over-HTTPS',
+    '# goDNS pro — MikroTik RouterOS 7.23+ DNS-over-HTTPS',
     '/tool/fetch url="https://letsencrypt.org/certs/isrgrootx1.pem"',
     '/certificate/import file-name=isrgrootx1.pem passphrase=""',
   ];
   if (host && !isIpLiteral(host) && (srvIp || srvIp6)) {
     lines.push(`/ip/dns/static remove [find name="${escapeRouterOsStr(host)}"]`);
     if (srvIp) {
-      lines.push(`/ip/dns/static add name="${escapeRouterOsStr(host)}" address="${srvIp}" comment="goDNS Pro bootstrap"`);
+      lines.push(`/ip/dns/static add name="${escapeRouterOsStr(host)}" address="${srvIp}" comment="goDNS pro bootstrap"`);
     }
     if (srvIp6) {
-      lines.push(`/ip/dns/static add name="${escapeRouterOsStr(host)}" type=AAAA address="${srvIp6}" comment="goDNS Pro bootstrap"`);
+      lines.push(`/ip/dns/static add name="${escapeRouterOsStr(host)}" type=AAAA address="${srvIp6}" comment="goDNS pro bootstrap"`);
     }
   }
   lines.push(`/ip/dns set servers="" use-doh-server="${escapeRouterOsStr(dohUrl)}" verify-doh-cert=yes allow-remote-requests=yes`);
@@ -317,8 +317,8 @@ export function buildGuideModel(platform, mode, rawConn, opts = {}) {
           title: t('ui_cm_ios_s3_t'),
           sub: t('ui_cm_ios_s3_d'),
           path: en
-            ? ['Settings', 'General', 'VPN & Device Management', 'DNS', 'goDNS Pro']
-            : ['Настройки', 'Основные', 'VPN и управление устройством', 'DNS', 'goDNS Pro'],
+            ? ['Settings', 'General', 'VPN & Device Management', 'DNS', 'goDNS pro']
+            : ['Настройки', 'Основные', 'VPN и управление устройством', 'DNS', 'goDNS pro'],
         },
       ];
       if (profileUrl) {
@@ -367,8 +367,8 @@ export function buildGuideModel(platform, mode, rawConn, opts = {}) {
           title: t('ui_cm_mac_s2_t'),
           sub: t('ui_cm_mac_s2_d'),
           path: en
-            ? ['System Settings', 'General', 'Device Management', 'goDNS Pro', 'Install']
-            : ['Системные настройки', 'Основные', 'Управление устройством', 'goDNS Pro', 'Установить'],
+            ? ['System Settings', 'General', 'Device Management', 'goDNS pro', 'Install']
+            : ['Системные настройки', 'Основные', 'Управление устройством', 'goDNS pro', 'Установить'],
           note: t('ui_cm_apple_unverified_note'),
         },
         { title: t('ui_cm_mac_s3_t'), sub: t('ui_cm_mac_s3_d') },
@@ -703,7 +703,7 @@ export function buildGuideModel(platform, mode, rawConn, opts = {}) {
       items: [
         t('ui_cm_rt_mt_undo'),
         '/ip/dns set use-doh-server="" verify-doh-cert=no',
-        '/ip/dns/static remove [find comment="goDNS Pro bootstrap"]',
+        '/ip/dns/static remove [find comment="goDNS pro bootstrap"]',
         '/ip/dns/cache flush',
       ],
     };

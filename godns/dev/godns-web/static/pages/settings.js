@@ -1,4 +1,4 @@
-// Settings & Backups page for goDNS Pro v1.1.0.
+// Settings & Backups page for goDNS pro v1.1.0.
 // Sub-tabs:
 //   1. Panel Access ("Вход в панель") — External HTTPS Domain card (URL, Copy, QR, toggle, rotate path),
 //      Local SSH Tunnel card (ssh -L command, local URL, /etc/godns/webui/token path note, trust tunnel toggle),
@@ -267,7 +267,7 @@ const SVC_UNIT_LABEL_KEY = {
   'godns-sni': 'ui_svc_unit_sni',
   'godns-bot': 'ui_svc_unit_bot',
   'godns-ipcert.timer': 'ui_svc_unit_ipcert',
-  'godns-filters-sync.timer': 'ui_svc_unit_filters',
+  'godns-filters-update.timer': 'ui_svc_unit_filters',
   'warp-svc': 'ui_svc_unit_warp',
 };
 
@@ -301,21 +301,19 @@ function renderServiceUnitsStrip(units, ov = null) {
       ? t('ui_svc_unit_active')
       : (isInst ? t('ui_svc_unit_stopped') : t('ui_svc_unit_not_inst'));
     let unitCls = `gx-svcunit${isAct ? ' is-on' : (!isInst ? ' is-off' : ' is-warn')}`;
-    let dotStyle = null;
-    let statusStyle = null;
+    let statusCls = 'gx-svcunit__s';
     if (isStandby) {
-      dotCls = 'gx-svcdot--on';
+      dotCls = 'gx-svcdot--on gx-svcdot--accent';
       stLbl = t('ui_svc_warp_ready_standby', warpPort);
       unitCls = 'gx-svcunit is-on';
-      dotStyle = 'background:var(--accent);box-shadow:0 0 0 3px color-mix(in oklch, var(--accent) 22%, transparent)';
-      statusStyle = 'color:var(--accent);font-weight:500';
+      statusCls = 'gx-svcunit__s gx-svcunit__s--accent';
     }
     const tipTxt = `${u.unit || u.id} · ${isStandby ? 'standby' : (u.state || (isAct ? 'active' : 'inactive'))}`;
     grid.append(el('div', { class: unitCls, title: tipTxt, 'data-tone': isStandby ? 'accent' : null },
-      el('span', { class: `gx-svcdot ${dotCls}`, style: dotStyle, 'aria-hidden': 'true' }),
+      el('span', { class: `gx-svcdot ${dotCls}`, 'aria-hidden': 'true' }),
       el('div', { class: 'gx-svcunit__t' },
         el('span', { class: 'gx-svcunit__n', text: nameTxt }),
-        el('span', { class: 'gx-svcunit__s', style: statusStyle, text: stLbl }))));
+        el('span', { class: statusCls, text: stLbl }))));
   });
   return grid;
 }
@@ -736,7 +734,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.9';
+      const curVer = upd.version || ov.version || '1.3.14';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -1249,7 +1247,7 @@ export default {
                         },
                       ],
                     })),
-                    { cols: 'minmax(190px, 2.2fr) 76px 142px 86px 226px', minW: '740px' },
+                    { cols: 'minmax(180px, 2.2fr) 76px 142px 86px 246px', minW: '740px' },
                   ),
                   { limit: 5, totalCount: items.length, surface: 'card', collapsedHeight: '248px' },
                 )
@@ -1288,7 +1286,7 @@ export default {
 
     // ── SUB-TAB 4: LANGUAGE, SERVICES & ABOUT ("О программе") ───────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.9';
+    const ver = ov.version || '1.3.14';
     const svc = (payload && payload.service) || {};
     const svcUnits = Array.isArray(svc.units) ? svc.units : [];
     const svcActiveCnt = svcUnits.filter((u) => u && (u.active || isWarpStandbyUnit(u, ov))).length;
@@ -1298,7 +1296,7 @@ export default {
         t('ui_set_lang_title'),
         '',
         [
-          el('div', { style: 'max-width:360px' }, U.slide([
+          el('div', { class: 'gx-set-langwrap' }, U.slide([
             { label: 'Русский (RU)', icon: 'globe', on: curLang === 'ru', pick: () => setLang('ru') },
             { label: 'English (EN)', icon: 'globe', on: curLang === 'en', pick: () => setLang('en') },
           ])),
@@ -1318,11 +1316,11 @@ export default {
           )
         : null,
       U.sec(
-        `goDNS Pro v${ver}`,
+        `goDNS pro v${ver}`,
         t('ui_set_about_desc'),
         [
           U.kv([
-            { k: t('ui_set_about_ver'), v: `v${ver}`, mono: true, chip: U.chip('goDNS Pro', 'accent', { tiny: true }) },
+            { k: t('ui_set_about_ver'), v: `v${ver}`, mono: true, chip: U.chip('goDNS pro', 'accent', { tiny: true }) },
             { k: t('ui_svc_row_engine'), v: ov.engine ? `${ov.engine} (PowerDNS)` : 'dnsdist (PowerDNS)', mono: true },
             { k: t('ui_set_about_proto'), v: 'DNS-over-HTTPS (DoH) · DNS-over-TLS (DoT)' },
             { k: t('ui_set_about_certs'), v: t('ui_set_about_certs_v') },

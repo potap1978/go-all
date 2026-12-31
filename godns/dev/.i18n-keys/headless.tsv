@@ -19,4 +19,4 @@ hl_err_no_cert	Подходящий существующий сертифика�
 hl_err_ipcert_ip	Не удалось определить IP-адрес для выпуска IP-сертификата.	Could not determine target IP address for IP certificate issuance.
 hl_err_ipcert_fail	Не удалось выпустить IP-сертификат для %s.	Failed to issue IP certificate for %s.
 hl_err_sni_inelig	SNI Proxy недоступен для выбранной конфигурации (%s).	SNI Proxy is not eligible for the selected configuration (%s).
-hl_done	Безголовая установка goDNS Pro завершена.	Headless goDNS Pro installation complete.
+hl_done	Безголовая установка goDNS pro завершена.	Headless goDNS pro installation complete.

@@ -980,7 +980,7 @@ def cmd_ensure_init(_args):
         with _FileLock(p["custom"]):
             if not os.path.isfile(p["custom"]):
                 header = (
-                    "# goDNS Pro — custom DNS filter rules\n"
+                    "# goDNS pro — custom DNS filter rules\n"
                     "# Supported: AdGuard (||example.com^, @@||safe.example.com^, |exact.com^),\n"
                     "# /etc/hosts (0.0.0.0 host.com), wildcards (*.example.com), plain domains.\n"
                 ).encode("utf-8")

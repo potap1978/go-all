@@ -18,21 +18,21 @@ ui_bk_up_title	Загрузить и восстановить копию	Upload 
 ui_bk_up_uploading	Загружаю и восстанавливаю {0}…	Uploading and restoring {0}…
 ui_cm_plat_localvpn	VPN на сервере	Local VPN
 ui_cm_plat_localvpn_full	VPN на сервере (goVLESS / goAmnezia / goKaskad)	Local VPN on this VPS (goVLESS / goAmnezia / goKaskad)
-ui_cm_vpn_3xui_d	Вставьте JSON-блок DNS в конфиг Xray и перезапустите ядро — весь трафик клиентов пойдёт через фильтры goDNS Pro без лишнего TLS.	Paste this DNS JSON block into your Xray config and restart the core — all VPN clients get goDNS Pro filtering with zero extra TLS overhead.
+ui_cm_vpn_3xui_d	Вставьте JSON-блок DNS в конфиг Xray и перезапустите ядро — весь трафик клиентов пойдёт через фильтры goDNS pro без лишнего TLS.	Paste this DNS JSON block into your Xray config and restart the core — all VPN clients get goDNS pro filtering with zero extra TLS overhead.
 ui_cm_vpn_3xui_doh_note	Если 3X-UI стоит на другом VPS, вместо 127.0.0.1 укажите ваш DoH-адрес выше в формате https+local://…	If 3X-UI runs on a different VPS, use your DoH URL above as https+local://… instead of 127.0.0.1.
 ui_cm_vpn_3xui_t	Подключите DNS в 3X-UI / goVLESS	Configure DNS in 3X-UI / goVLESS
-ui_cm_vpn_awg_d	Для локального резолвера на том же сервере укажите 127.0.0.1 (или DoH-адрес goDNS Pro на устройствах-клиентах AmneziaWG).	Use 127.0.0.1 for server-side resolution on the same VPS, or configure the goDNS Pro DoH URL directly on AmneziaWG clients.
+ui_cm_vpn_awg_d	Для локального резолвера на том же сервере укажите 127.0.0.1 (или DoH-адрес goDNS pro на устройствах-клиентах AmneziaWG).	Use 127.0.0.1 for server-side resolution on the same VPS, or configure the goDNS pro DoH URL directly on AmneziaWG clients.
 ui_cm_vpn_awg_note	Убедитесь, что трафик на порт 53 не пробрасывается на внешний интерфейс: dnsdist принимает plain DNS строго на 127.0.0.1:53.	Never expose port 53 externally: dnsdist binds plain DNS strictly to 127.0.0.1:53 loopback.
-ui_cm_vpn_awg_t	Подключите DNS в goAmnezia Pro (AmneziaWG)	Configure DNS in goAmnezia Pro (AmneziaWG)
+ui_cm_vpn_awg_t	Подключите DNS в goAmnezia pro (AmneziaWG)	Configure DNS in goAmnezia pro (AmneziaWG)
 ui_cm_vpn_cta_3xui	Копировать 3X-UI JSON	Copy 3X-UI JSON
 ui_cm_vpn_cta_loop	Копировать 127.0.0.1:53	Copy 127.0.0.1:53
 ui_cm_vpn_fld_loop	Локальный DNS (loopback)	Local DNS (loopback)
-ui_cm_vpn_kaskad_d	На выходном узле с goDNS Pro укажите 127.0.0.1 в Xray/DNS-секции; с удалённого релея РФ используйте зашифрованный DoH-адрес.	On an exit node co-located with goDNS Pro, point Xray DNS to 127.0.0.1; from a remote relay node, use the encrypted DoH URL.
+ui_cm_vpn_kaskad_d	На выходном узле с goDNS pro укажите 127.0.0.1 в Xray/DNS-секции; с удалённого релея РФ используйте зашифрованный DoH-адрес.	On an exit node co-located with goDNS pro, point Xray DNS to 127.0.0.1; from a remote relay node, use the encrypted DoH URL.
 ui_cm_vpn_kaskad_note	Общие списки блокировки рекламы и SNI Proxy сразу работают для всего каскада без повторной настройки.	Shared ad-blocking lists and SNI Proxy apply across the cascade automatically without duplicate setup.
 ui_cm_vpn_kaskad_t	Подключите DNS в goKaskad K-3	Configure DNS in goKaskad K-3
 ui_cm_vpn_loop_d	Порт :53 слушает строго на локальном интерфейсе 127.0.0.1 и никогда не открывается наружу — риска открытого резолвера нет.	Port :53 binds strictly to 127.0.0.1 loopback and is never exposed externally — zero open-resolver risk.
 ui_cm_vpn_loop_t	Безопасный локальный loopback 127.0.0.1:53	Safe loopback-only 127.0.0.1:53
-ui_cm_vpn_s1_d	На одном VPS с goDNS Pro используйте мгновенный 127.0.0.1:53, а для удалённых VPN-узлов — зашифрованный DoH-адрес.	Use instant 127.0.0.1:53 on the same VPS as goDNS Pro, or the encrypted DoH URL from remote VPN nodes.
+ui_cm_vpn_s1_d	На одном VPS с goDNS pro используйте мгновенный 127.0.0.1:53, а для удалённых VPN-узлов — зашифрованный DoH-адрес.	Use instant 127.0.0.1:53 on the same VPS as goDNS pro, or the encrypted DoH URL from remote VPN nodes.
 ui_cm_vpn_s1_t	Выберите адрес для VPN-соседа	Choose address for your VPN neighbour
 ui_cm_vpn_side_d	Мгновенный отклик 0 мс по 127.0.0.1:53, общие списки фильтрации рекламы и закрытый снаружи порт 53.	Sub-millisecond 127.0.0.1:53 resolution, shared ad-block lists, and port 53 strictly closed externally.
 ui_cm_vpn_side_t	Локальный DNS для VPN	Local DNS for VPN
@@ -66,7 +66,7 @@ ui_sni_warp_card_d	Скрывает датацентровый IP сервера
 ui_sni_warp_card_t	Cloudflare WARP / goWARP	Cloudflare WARP / goWARP
 ui_sni_warp_gh_avail	GitHub-токен готов	GitHub token ready
 ui_sni_warp_gh_avail_src	GitHub-токен ({0})	GitHub token ({0})
-ui_sni_warp_gowarp_badge	goWARP PRO	goWARP PRO
+ui_sni_warp_gowarp_badge	goWARP pro	goWARP pro
 ui_sni_warp_key_hint	Необязательно: вставьте ключ WARP+ из 1.1.1.1 — ключ передаётся только через защищённый временный файл 0600 и не попадает в логи.	Optional: paste a 1.1.1.1 WARP+ license key — passed strictly via a 0600 temp file and never written to logs.
 ui_sni_warp_key_lbl	Лицензионный ключ WARP+	WARP+ license key
 ui_sni_warp_key_reveal	Показать / скрыть ключ	Show / hide key
@@ -100,7 +100,7 @@ ui_svc_unit_stopped	Остановлена	Stopped
 ui_svc_unit_warp	Cloudflare WARP	Cloudflare WARP
 ui_svc_unit_web	Веб-панель	Web Panel
 ui_svc_units_desc	Текущее состояние всех системных служб и таймеров резолвера	Live status of all resolver systemd services and timers
-ui_svc_units_title	Службы goDNS Pro	goDNS Pro Services
+ui_svc_units_title	Службы goDNS pro	goDNS pro Services
 ui_upd_reason_engine_failed	Служба dnsdist не запустилась после обновления — выполнен откат.	dnsdist failed to start after update — rolled back.
 ui_upd_reason_sni_failed	SNI Proxy не прошёл проверку живости после обновления — выполнен откат.	SNI Proxy failed liveness check after update — rolled back.
 ui_upd_reason_validate_failed	Проверка синтаксиса новых файлов не прошла.	Syntax validation of new files failed.

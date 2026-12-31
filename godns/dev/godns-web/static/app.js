@@ -1,4 +1,4 @@
-// Main application shell & router for goDNS Pro web panel.
+// Main application shell & router for goDNS pro web panel.
 // Coordinates the 8 pages, desktop sidebar / top nav / mobile tabs, drift & stale banners,
 // RU/EN live switch, Appearance drawer, ⌘K command palette, and smart background polling.
 
@@ -26,7 +26,7 @@ const PAGE_LOADERS = {
 const LOADED_PAGES = {};
 const PAGE_PROMISES = {};
 const PREWARM_PROMISES = {};
-const PREWARM_ORDER = ['overview', 'users', 'filters', 'sni', 'upstreams', 'network', 'logs', 'settings'];
+const PREWARM_ORDER = ['overview', 'users', 'sni', 'filters'];
 const SWR_FRESH_MS = 4000;
 let prefetchScheduled = false;
 let prewarmStarted = false;
@@ -90,8 +90,7 @@ function scheduleDataPrewarm() {
       }
     };
     worker();
-    worker();
-  }, 250);
+  }, 900);
 }
 
 function schedulePagePrefetch() {
@@ -232,7 +231,7 @@ export function navigate(pageId, paramsObj = null) {
 
 function hostSubtitle() {
   const ov = appState.overviewSnap;
-  return (ov && ov.domain) || location.hostname || 'goDNS Pro';
+  return (ov && ov.domain) || location.hostname || 'goDNS pro';
 }
 
 function serviceChip() {
@@ -410,7 +409,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.9';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.14';
 
   if (mode === 'icons') {
     side.append(
@@ -448,13 +447,13 @@ function renderSidebar(mode) {
       }, icon('arrow-right-from-square', 13), t('ui_logout')) : null),
     el('div', { class: 'gx-sess__who', text: tg.inside ? 'Telegram Mini App' : hostSubtitle() }),
     el('div', { class: 'gx-sess__sys' },
-      el('span', {}, icon('shield-check', 13), `goDNS Pro v${ver} · dnsdist`)));
+      el('span', {}, icon('shield-check', 13), `goDNS pro v${ver} · dnsdist`)));
 
   side.append(
     el('div', { class: 'gx-brand' },
       el('div', { class: 'gx-logo', 'aria-hidden': 'true', text: 'DNS' }),
-      el('div', { style: 'min-width:0' },
-        el('div', { class: 'gx-brand__name', text: 'goDNS Pro' }),
+      el('div', { class: 'gx-minw0' },
+        el('div', { class: 'gx-brand__name', text: 'goDNS pro' }),
         el('div', { class: 'gx-brand__host', text: hostSubtitle() }))),
     el('nav', { class: 'gx-nav', 'aria-label': t('ui_burger') },
       el('div', { class: 'gx-nav__cap', text: t('ui_nav_group_resolver') }),
@@ -658,7 +657,7 @@ export function renderShell() {
   const appEl = document.getElementById('app');
   if (appEl) appEl.classList.toggle('has-side', mode === 'full' || mode === 'icons');
   const navMeta = NAV_ITEMS.find((n) => n.id === appState.page) || NAV_ITEMS[0];
-  document.title = `${navMeta.label()} · goDNS Pro`;
+  document.title = `${navMeta.label()} · goDNS pro`;
   renderSidebar(mode);
   renderHeader(mode);
   renderMobileTabs(mode);
@@ -793,10 +792,13 @@ async function loadCurrentPage(manual = false, opts = {}) {
     const data = inflight ? await inflight : await mod.load(makeCtx(), { manual });
     if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
     const prevSig = appState.pageDataSig[pageId] || '';
-    const nextSig = stableSig(data);
+    const liveSelfManaged = !manual && typeof mod.isLiveManaged === 'function' && mod.isLiveManaged();
+    const nextSig = liveSelfManaged ? '' : stableSig(data);
     appState.pageData[pageId] = data;
     appState.pageDataAt[pageId] = Date.now();
-    appState.pageDataSig[pageId] = nextSig;
+    if (!liveSelfManaged) {
+      appState.pageDataSig[pageId] = nextSig;
+    }
     if (pageId === 'overview' && data && data.overview) {
       appState.overviewSnap = data.overview;
     } else if (pageId === 'overview' && data && data.service) {
@@ -818,7 +820,6 @@ async function loadCurrentPage(manual = false, opts = {}) {
     }
     appState.staleError = '';
     if (loader) loader.hidden = true;
-    const liveSelfManaged = !manual && typeof mod.isLiveManaged === 'function' && mod.isLiveManaged();
     const shouldRender = manual || !hasRenderedDom || (!liveSelfManaged && (!silent || nextSig !== prevSig));
     if (shouldRender) {
       renderShell();
@@ -1017,7 +1018,7 @@ async function start() {
   });
 
   let resizeTimer = null;
-  const layoutTier = () => (window.innerWidth <= 1024 ? 1 : (window.innerWidth <= 1260 ? 2 : 3));
+  const layoutTier = () => (window.innerWidth <= 700 ? 0 : (window.innerWidth <= 1024 ? 1 : (window.innerWidth <= 1260 ? 2 : 3)));
   let lastTier = layoutTier();
   window.addEventListener('resize', () => {
     applyLookToDom();

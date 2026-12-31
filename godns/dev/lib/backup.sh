@@ -1302,7 +1302,7 @@ _bk_render_units() {
     # `systemctl enable` на ней означал бы ещё один запуск при загрузке.
     cat > "$svc" <<SVC
 [Unit]
-Description=goDNS Pro scheduled backup
+Description=goDNS pro scheduled backup
 After=network-online.target
 
 [Service]
@@ -1312,7 +1312,7 @@ SVC
 
     cat > "$tmr" <<TMR
 [Unit]
-Description=goDNS Pro scheduled backup
+Description=goDNS pro scheduled backup
 
 [Timer]
 OnCalendar=${calendar}
@@ -1349,8 +1349,13 @@ godns_backup_schedule_set() {
 
     if [ "$freq" = "off" ]; then
         systemctl disable --now "${GODNS_BACKUP_TIMER}.timer" >/dev/null 2>&1 || true
+        # A copy already started by the timer keeps running after the timer
+        # is gone; stop it before the unit files disappear under it.
+        systemctl stop "${GODNS_BACKUP_TIMER}.service" >/dev/null 2>&1 || true
         rm -f "$tmr" "$svc" 2>/dev/null || true
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_BACKUP_TIMER}.timer" \
+            "${GODNS_BACKUP_TIMER}.service" >/dev/null 2>&1 || true
         config_set backup_schedule "off" || true
         log_success "$(t bk_sched_off)"
         return 0

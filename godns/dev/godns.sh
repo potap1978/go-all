@@ -15,8 +15,8 @@ set -euo pipefail
 # Таблица строк — ассоциативный массив. На bash 3.2 I18N[ключ] молча пишет
 # в индекс 0, и весь интерфейс превращается в кашу. Не убирать.
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-    echo "goDNS Pro требует bash 4.0+ (найден ${BASH_VERSION:-неизвестно})" >&2
-    echo "goDNS Pro requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
+    echo "goDNS pro требует bash 4.0+ (найден ${BASH_VERSION:-неизвестно})" >&2
+    echo "goDNS pro requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
     exit 1
 fi
 
@@ -1612,7 +1612,7 @@ wizard_ratelimit() {
 # ═══════════════════════════════════════════════════════════════════════
 # ШАГ 4 — ПОРТЫ И СЕКРЕТНЫЙ ПУТЬ
 # ═══════════════════════════════════════════════════════════════════════
-# У обоих соседей :443 занят: goVLESS Pro отдаёт его xray, goTelegram Pro —
+# У обоих соседей :443 занят: goVLESS pro отдаёт его xray, goTelegram pro —
 # nginx-диспетчеру ssl_preread. Поэтому свой порт здесь не прихоть, а
 # единственный рабочий вариант.
 wizard_ports() {
@@ -1822,7 +1822,7 @@ _ask_port() {
 # OPTIONAL STEP — ZERO-MITM SNI PROXY (:443)
 # ═══════════════════════════════════════════════════════════════════════
 wizard_sni() {
-    local cur_def="n" csv="" id="" n_sel=0 warp_def="n"
+    local cur_def="n" raw_sni_cfg="" csv="" id="" n_sel=0 warp_def="n"
     if ! declare -F sni_check_eligible >/dev/null 2>&1 \
        || ! sni_check_eligible >/dev/null 2>&1; then
         return 0
@@ -1833,7 +1833,12 @@ wizard_sni() {
     echo -e "  ${DIM}$(t sni_wiz_desc_2)${NC}"
     echo ""
 
-    [ "$(config_get sni_proxy_enabled "no")" = "yes" ] && cur_def="y"
+    raw_sni_cfg=$(config_get sni_proxy_enabled "") || raw_sni_cfg=""
+    if [ -z "$raw_sni_cfg" ] || [ "$raw_sni_cfg" = "yes" ]; then
+        cur_def="y"
+    else
+        cur_def="n"
+    fi
     if ! confirm "$(t sni_wiz_ask)" "$cur_def"; then
         config_set sni_proxy_enabled "no" || return 1
         log_dim "$(t sni_wiz_disabled)"
@@ -3838,13 +3843,16 @@ PY
     kv_row "$(t warp_c_st_socks)"     "${WHITE}127.0.0.1:${port}${NC}" 22
     kv_row "$(t warp_c_st_egress)"    "$eip_txt" 22
     kv_row "$(t warp_c_st_key)"       "${WHITE}${mkey:-—}${NC}" 22
+    if [ "$gw_mgr" != "yes" ]; then
+        echo -e "  ${DIM}$(t warp_c_gowarp_hint)${NC}"
+    fi
     echo ""
     echo -e "  ${CYAN}1)${NC} $(t warp_c_act_setup)"
     echo -e "  ${CYAN}2)${NC} $(t warp_c_act_key)"
     echo -e "  ${CYAN}3)${NC} $(t warp_c_act_toggle)"
     echo -e "  ${CYAN}0)${NC} $(t back)"
     echo -ne "  ▸ " >&2
-    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+    godns_read_line || { echo "" >&2; log_info "$(t startup_cancelled)"; return 1; }
     act=$(printf '%s' "$GODNS_REPLY" | tr -d '[:space:]')
     case "$act" in
         ''|0)
@@ -3854,7 +3862,11 @@ PY
         1)
             echo -ne "  $(t warp_c_key_opt_ask) " >&2
             raw_key=""
-            read -rs raw_key || raw_key=""
+            if ! IFS= read -rs raw_key && [ -z "$raw_key" ]; then
+                echo "" >&2
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
             echo "" >&2
             kf=""
             if [ -n "$raw_key" ]; then
@@ -3897,7 +3909,11 @@ PY
         2)
             echo -ne "  $(t warp_c_key_ask) " >&2
             raw_key=""
-            read -rs raw_key || { echo "" >&2; log_info "$(t startup_cancelled)"; return 0; }
+            if ! IFS= read -rs raw_key && [ -z "$raw_key" ]; then
+                echo "" >&2
+                log_info "$(t startup_cancelled)"
+                return 1
+            fi
             echo "" >&2
             if [ -z "$raw_key" ]; then
                 log_info "$(t startup_cancelled)"
@@ -4590,9 +4606,11 @@ uninstall_godns() {
         rm -f "${GODNS_WARP_APT_LIST:-/etc/apt/sources.list.d/godns-cloudflare-warp.list}" \
               "${GODNS_WARP_APT_KEYRING:-/etc/apt/keyrings/godns-cloudflare-warp.gpg}" 2>/dev/null || true
     fi
-    if systemctl list-unit-files godns-cert-reload.path >/dev/null 2>&1; then
-        systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
-    fi
+    # Unconditional: `list-unit-files` exits 0 even with zero matches, so the
+    # old gate never skipped anything. Stop the companion oneshot too, or a
+    # reload already triggered by the path unit outlives its unit file.
+    systemctl disable --now godns-cert-reload.path >/dev/null 2>&1 || true
+    systemctl stop godns-cert-reload.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/godns-cert-reload.path \
           /etc/systemd/system/godns-cert-reload.service 2>/dev/null || true
 
@@ -4601,9 +4619,14 @@ uninstall_godns() {
     # ExecStart сорсит lib/*.sh из каталога, которого больше нет, — и
     # systemd копил бы failed-юниты на «чистой» машине.
     systemctl disable --now "${GODNS_BACKUP_TIMER}.timer" >/dev/null 2>&1 || true
+    systemctl stop "${GODNS_BACKUP_TIMER}.service" >/dev/null 2>&1 || true
     rm -f "${GODNS_SYSTEMD_DIR}/${GODNS_BACKUP_TIMER}.timer" \
           "${GODNS_SYSTEMD_DIR}/${GODNS_BACKUP_TIMER}.service" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
+    # A oneshot that failed before removal stays as a `not-found failed`
+    # phantom in `systemctl --failed` until reset.
+    systemctl reset-failed godns-cert-reload.path godns-cert-reload.service \
+        "${GODNS_BACKUP_TIMER}.timer" "${GODNS_BACKUP_TIMER}.service" >/dev/null 2>&1 || true
 
     # Правила ротации, таймеры и tmpfiles — наши файлы, снимаем их сами.
     # Чужие конфиги в /etc/logrotate.d/ и /etc/tmpfiles.d/ не читаем и не
@@ -4617,8 +4640,11 @@ uninstall_godns() {
         ipcert_remove || true
     else
         systemctl disable --now godns-ipcert.timer >/dev/null 2>&1 || true
+        systemctl stop godns-ipcert.service >/dev/null 2>&1 || true
         rm -f /etc/systemd/system/godns-ipcert.timer \
               /etc/systemd/system/godns-ipcert.service 2>/dev/null || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed godns-ipcert.timer godns-ipcert.service >/dev/null 2>&1 || true
     fi
 
     _uninstall_firewall
@@ -5340,7 +5366,7 @@ submenu_remote() {
 
 submenu_about() {
     print_header "$(t submenu_about_title)"
-    echo -e "  ${BOLD}goDNS Pro${NC} v${GODNS_VERSION}"
+    echo -e "  ${BOLD}goDNS pro${NC} v${GODNS_VERSION}"
     echo -e "  ${DIM}$(t about_engine): $(engine_name)${NC}"
     echo -e "  ${DIM}$(t about_os): ${OS_PRETTY:-?}${NC}"
     echo ""
@@ -5921,7 +5947,7 @@ PY
             config_set cert_host "${ip_host:-$target_ip}" || return 1
             config_set cert_path "$ip_cert" || return 1
             config_set key_path "$ip_key" || return 1
-            config_set cert_source "goDNS Pro (Let's Encrypt IP)" || return 1
+            config_set cert_source "goDNS pro (Let's Encrypt IP)" || return 1
             config_set cert_owned_by_godns "yes" || return 1
             ;;
         domain)
@@ -5978,7 +6004,7 @@ main() {
     # интерактивный экран на сервере без терминала.
     case "${1:-}" in
         -v|--version)
-            printf 'goDNS Pro %s\n' "$GODNS_VERSION"
+            printf 'goDNS pro %s\n' "$GODNS_VERSION"
             exit 0
             ;;
         --ip-map)
@@ -6020,7 +6046,7 @@ main() {
             exit 1
             ;;
         -h|--help)
-            printf 'goDNS Pro %s\n\n' "$GODNS_VERSION"
+            printf 'goDNS pro %s\n\n' "$GODNS_VERSION"
             printf '  godns                 %s\n' "$(t cli_help_menu)"
             printf '  godns --setup-link    %s\n' "$(t cli_help_setup_link)"
             printf '  godns --install-headless %s\n' "$(t cli_help_headless)"

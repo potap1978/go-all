@@ -574,7 +574,7 @@ ui_usr_tip_pause	Пауза	Pause
 ui_usr_tip_resume	Включить	Resume
 ui_usr_token_auto_ph	Авто (16 знаков)	Auto (16 chars)
 ui_usr_undo_android	Настройки → Сеть → Частный DNS → Авто/Выкл (в приложении — отключить сервер).	Settings → Network → Private DNS → Auto/Off (in app — disable server).
-ui_usr_undo_apple_ios	iOS: Настройки → Основные → VPN и управление устройством → goDNS Pro → Удалить.	iOS: Settings → General → VPN & Device Management → goDNS Pro → Remove.
+ui_usr_undo_apple_ios	iOS: Настройки → Основные → VPN и управление устройством → goDNS pro → Удалить.	iOS: Settings → General → VPN & Device Management → goDNS pro → Remove.
 ui_usr_undo_apple_mac	macOS: Системные настройки → Конфиденциальность и безопасность → Профили → удалить.	macOS: System Settings → Privacy & Security → Profiles → remove.
 ui_usr_undo_title	Как отключить	How to undo
 ui_usr_wildcard_dot_hint	Личный DoT по сертификату *.domain	Per-user DoT via *.domain cert

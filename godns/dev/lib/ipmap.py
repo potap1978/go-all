@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
-# Read-only host IP, active listener, and VPS neighbour scanner for goDNS Pro.
+# Read-only host IP, active listener, and VPS neighbour scanner for goDNS pro.
 # Stdlib only (Python 3.8+, Ubuntu 22.04/24.04/26.04 and macOS test hosts).
 #
 # Environment overrides for offline / sandbox tests:
@@ -1090,7 +1090,7 @@ def _format_ports_summary(port_entries: List[Dict[str, Any]]) -> str:
 
 
 def _sni_proxy_pids(listeners: List[Dict[str, Any]]) -> Set[int]:
-    """Identify PIDs belonging to goDNS Pro's SNI Proxy (`godns-sni.service` / `sni_proxy.py`)."""
+    """Identify PIDs belonging to goDNS pro's SNI Proxy (`godns-sni.service` / `sni_proxy.py`)."""
     pids: Set[int] = set()
     env_pids = os.environ.get("GODNS_IPMAP_SNI_PIDS", "").strip()
     if env_pids:
@@ -1201,7 +1201,7 @@ def detect_components(
         if gv_domain == "null":
             gv_domain = ""
         gv_mode = str(gv_cfg.get("mode") or ("pro" if gv_domain else "")).strip().lower()
-        gv_name = "goVLESS Lite" if gv_mode == "lite" and not gv_domain else "goVLESS Pro"
+        gv_name = "goVLESS Lite" if gv_mode == "lite" and not gv_domain else "goVLESS pro"
         gv_ports: List[Dict[str, Any]] = []
         for idx, l in enumerate(listeners):
             if _is_self_listener(l):
@@ -1276,7 +1276,7 @@ def detect_components(
                 gt_mode = "pro"
         if not gt_domain and gt_mode == "pro":
             gt_domain = str(telemt_cfg.get("tls_domain") or "").strip()
-        gt_name = "goTelegram Lite" if gt_mode == "lite" and not gt_domain else "goTelegram Pro"
+        gt_name = "goTelegram Lite" if gt_mode == "lite" and not gt_domain else "goTelegram pro"
         telemt_port = (
             int(telemt_cfg["port"])
             if str(telemt_cfg.get("port", "")).isdigit()
@@ -1334,7 +1334,7 @@ def detect_components(
             }
         )
 
-    # 3. goAmnezia Pro (nested profiles.*.port, panel/mcp/pages, site.domain, Docker amnezia-awg*)
+    # 3. goAmnezia pro (nested profiles.*.port, panel/mcp/pages, site.domain, Docker amnezia-awg*)
     ga_cfg_path = _env_path("GOAMNEZIA_CONFIG_PATH", "/opt/goamnezia/config.json")
     ga_dir = _env_path("GOAMNEZIA_DIR", "/opt/goamnezia")
     ga_admin_dir = _root_path("/opt/goamnezia-admin")
@@ -1404,7 +1404,7 @@ def detect_components(
                 or p_low.startswith("docker:goamnezia")
                 or (l["port"] in ga_cfg_ports and idx not in attrib)
             ):
-                attrib[idx] = ("goamnezia", "goAmnezia Pro")
+                attrib[idx] = ("goamnezia", "goAmnezia pro")
                 ga_ports.append(l)
         ga_active = ga_unit_active or ga_docker_active or bool(awg_ifaces) or bool(ga_ports)
         ga_summary = _format_ports_summary(ga_ports)
@@ -1413,7 +1413,7 @@ def detect_components(
         components.append(
             {
                 "id": "goamnezia",
-                "name": "goAmnezia Pro",
+                "name": "goAmnezia pro",
                 "kind": "neighbour",
                 "installed": True,
                 "active": ga_active,
@@ -1846,14 +1846,14 @@ def detect_components(
             if merged_ls:
                 target_comp["summary"] = _format_ports_summary(merged_ls)
 
-    # 7. Our own goDNS Pro (dnsdist / godns-web / godns-sni)
+    # 7. Our own goDNS pro (dnsdist / godns-web / godns-sni)
     gd_ports: List[Dict[str, Any]] = []
     for idx, l in enumerate(listeners):
         if _is_self_listener(l):
             if _is_sni_listener(l):
-                attrib[idx] = ("godns", "goDNS Pro (SNI Proxy)")
+                attrib[idx] = ("godns", "goDNS pro (SNI Proxy)")
             else:
-                attrib[idx] = ("godns", "goDNS Pro")
+                attrib[idx] = ("godns", "goDNS pro")
             gd_ports.append(l)
     gd_unit_active = ("dnsdist" in units) or ("godns-web" in units) or ("godns-sni" in units)
     gd_configured = bool(
@@ -1865,7 +1865,7 @@ def detect_components(
         components.append(
             {
                 "id": "godns",
-                "name": "goDNS Pro",
+                "name": "goDNS pro",
                 "kind": "self",
                 "installed": True,
                 "active": bool(gd_ports) or gd_unit_active,

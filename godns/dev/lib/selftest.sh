@@ -2458,11 +2458,11 @@ else:
     kind = "DoT"
 
 if user_label:
-    payload_disp = "goDNS Pro %s — %s (%s)" % (kind, user_label, domain)
-    profile_disp = "goDNS Pro — %s (%s)" % (user_label, domain)
+    payload_disp = "goDNS pro %s — %s (%s)" % (kind, user_label, domain)
+    profile_disp = "goDNS pro — %s (%s)" % (user_label, domain)
 else:
-    payload_disp = "goDNS Pro %s (%s)" % (kind, domain)
-    profile_disp = "goDNS Pro (" + domain + ")"
+    payload_disp = "goDNS pro %s (%s)" % (kind, domain)
+    profile_disp = "goDNS pro (" + domain + ")"
 
 payload = {
     "DNSSettings": dns,
@@ -2475,7 +2475,7 @@ payload = {
 }
 profile = {
     "PayloadContent": [payload],
-    "PayloadDescription": "goDNS Pro encrypted DNS resolver",
+    "PayloadDescription": "goDNS pro encrypted DNS resolver",
     "PayloadDisplayName": profile_disp,
     "PayloadIdentifier": "org.godns.profile." + id_suffix,
     "PayloadRemovalDisallowed": False,

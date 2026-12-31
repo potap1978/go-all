@@ -2,8 +2,8 @@
 ui_set_tab_updates	Обновление и GitHub	Updates & GitHub
 ui_upd_pill	v{0} ↑	v{0} ↑
 ui_upd_pill_running	Обновление…	Updating…
-ui_upd_pill_tip	Доступно обновление goDNS Pro v{0}	goDNS Pro v{0} update available
-ui_upd_card_title	Обновление goDNS Pro	goDNS Pro Updates
+ui_upd_pill_tip	Доступно обновление goDNS pro v{0}	goDNS pro v{0} update available
+ui_upd_card_title	Обновление goDNS pro	goDNS pro Updates
 ui_upd_card_desc	Проверка версий на GitHub и обновление в один клик.	Check GitHub releases and update in one click.
 ui_upd_cur_ver	Текущая версия	Current version
 ui_upd_branch_lbl	Ветка обновлений	Update channel
@@ -19,7 +19,7 @@ ui_upd_avail_meta	Ветка {0} · коммит {1}	Branch {0} · commit {1}
 ui_upd_uptodate_title	Установлена актуальная версия v{0}	Already up to date (v{0})
 ui_upd_changelog_title	Что нового	What's new
 ui_upd_started	Обновление запущено в фоне	Update started in background
-ui_upd_running_title	Идёт обновление goDNS Pro	Updating goDNS Pro
+ui_upd_running_title	Идёт обновление goDNS pro	Updating goDNS pro
 ui_upd_reconnecting	Веб-панель перезапускается… переподключаемся ({0})	Web panel restarting… reconnecting ({0})
 ui_upd_done_title	Обновление до v{0} завершено	Updated to v{0}
 ui_upd_done_desc	Службы перезапущены, обновляем страницу…	Services restarted, reloading interface…
@@ -144,16 +144,16 @@ ui_cm_ios_s1_dl	Нажмите «Скачать .mobileconfig» и перене�
 ui_cm_ios_s2_t	Установите загруженный профиль	Install the downloaded profile
 ui_cm_ios_s2_d	Откройте настройки и подтвердите установку паролем экрана.	Open Settings and confirm installation with your passcode.
 ui_cm_ios_s3_t	Проверьте, что goDNS активен	Verify goDNS is active
-ui_cm_ios_s3_d	Убедитесь, что в разделе DNS выбран goDNS Pro.	Make sure goDNS Pro is selected under DNS.
+ui_cm_ios_s3_d	Убедитесь, что в разделе DNS выбран goDNS pro.	Make sure goDNS pro is selected under DNS.
 ui_cm_ios_man_s1_t	Установите DNS-клиент с поддержкой DoH	Install a DoH-capable DNS app
 ui_cm_ios_man_s1_d	Подойдут AdGuard, NextDNS или DNSCloak, а также встроенный DoH в Firefox / Safari.	Use AdGuard, NextDNS, or DNSCloak, or configure custom DoH in Firefox.
 ui_cm_ios_man_s2_t	Вставьте адрес DoH	Paste the DoH address
 ui_cm_mac_s1_t	Скачайте профиль .mobileconfig	Download the .mobileconfig profile
 ui_cm_mac_s1_d	Откройте скачанный файл двойным кликом — macOS добавит его в очередь установки.	Double-click the downloaded file to queue it in System Settings.
 ui_cm_mac_s2_t	Подтвердите установку профиля	Confirm profile installation
-ui_cm_mac_s2_d	Откройте раздел профилей, выберите goDNS Pro и нажмите «Установить».	Open Profiles, pick goDNS Pro, and click Install.
+ui_cm_mac_s2_d	Откройте раздел профилей, выберите goDNS pro и нажмите «Установить».	Open Profiles, pick goDNS pro, and click Install.
 ui_cm_mac_s3_t	Готово — все приложения защищены	Done — all apps are protected
-ui_cm_mac_s3_d	Системный резолвер macOS сразу начнёт отправлять запросы через goDNS Pro.	macOS starts routing DNS through goDNS Pro immediately.
+ui_cm_mac_s3_d	Системный резолвер macOS сразу начнёт отправлять запросы через goDNS pro.	macOS starts routing DNS through goDNS pro immediately.
 ui_cm_mac_man_s1_t	Укажите DoH в браузере или клиенте	Enter DoH in a browser or DNS client
 ui_cm_mac_man_s1_d	Подходит для Chrome, Firefox, Edge, Brave, AdGuard for Mac или dnscrypt-proxy.	Works with Chrome, Firefox, Edge, Brave, AdGuard for Mac, or dnscrypt-proxy.
 ui_cm_and_s1_t	Откройте настройки «Частный DNS»	Open Private DNS settings
@@ -229,7 +229,7 @@ ui_cm_br_ch_note	В Edge, Brave, Opera и Яндекс Браузере пунк
 ui_cm_br_ff_s2_t	Вставьте ссылку DoH и сохраните	Paste your DoH URL and save
 ui_cm_br_ff_undo	Настройки › Приватность и защита › DNS через HTTPS › Защита по умолчанию (или Выкл.).	Settings › Privacy & Security › DNS over HTTPS › Default Protection (or Off).
 ui_cm_br_sf_note_t	Safari использует системный DNS Apple	Safari uses Apple system DNS
-ui_cm_br_sf_note_d	В Safari нет отдельного поля DoH — установите системный профиль .mobileconfig ниже, и Safari сразу начнёт работать через goDNS Pro.	Safari has no separate DoH field — install the .mobileconfig system profile below and Safari routes through goDNS Pro automatically.
+ui_cm_br_sf_note_d	В Safari нет отдельного поля DoH — установите системный профиль .mobileconfig ниже, и Safari сразу начнёт работать через goDNS pro.	Safari has no separate DoH field — install the .mobileconfig system profile below and Safari routes through goDNS pro automatically.
 ui_cm_br_sf_s1_t	Установите системный профиль .mobileconfig	Install the .mobileconfig system profile
 ui_cm_br_sf_s1_d	Скачайте файл или отсканируйте QR справа — профиль работает для Safari на iPhone, iPad и Mac.	Download the file or scan the QR on the right — works for Safari on iPhone, iPad, and Mac.
 ui_cm_br_sf_s2_t	Проверьте iCloud Private Relay	Check iCloud Private Relay
@@ -306,7 +306,7 @@ ui_sni_test_miss	{0} не входит в активный список SNI Prox
 ui_sni_test_stopped	{0} в списке ({1}), но демон godns-sni сейчас не запущен	{0} matched ({1}), but godns-sni daemon is currently stopped
 ui_sni_saved_toast	Настройки SNI Proxy применены	SNI Proxy settings applied
 ui_sni_unavail_title	SNI Proxy пока недоступен на сервере	SNI Proxy API is unavailable on this server
-ui_sni_unavail_desc	Обновите панель goDNS Pro до v1.3.4+, чтобы управлять SNI Proxy из интерфейса.	Upgrade goDNS Pro to v1.3.4+ to manage SNI Proxy from the panel.
+ui_sni_unavail_desc	Обновите панель goDNS pro до v1.3.4+, чтобы управлять SNI Proxy из интерфейса.	Upgrade goDNS pro to v1.3.4+ to manage SNI Proxy from the panel.
 ui_ov_kpi_qpm	~{0} запр/мин	~{0} q/min
 ui_ov_kpi_speed_cache	Скорость и кэш	Speed & Cache
 ui_ov_kpi_lat_sub	Медиана ~{0} мс	Median ~{0} ms

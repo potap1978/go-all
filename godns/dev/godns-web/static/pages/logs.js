@@ -1,5 +1,5 @@
 // Real-Time DNS Query Explorer, Visited-Sites Analytics, History Storage Quota Manager,
-// Self-Tests & Service Diagnostics page for goDNS Pro.
+// Self-Tests & Service Diagnostics page for goDNS pro.
 
 import { t, getLang } from '../i18n.js';
 import { BASE } from '../api.js';

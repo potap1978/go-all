@@ -1,4 +1,4 @@
-/* goDNS Pro v1.3.0 — K-3 Browser Quick-Setup SPA (CSP: script-src 'self', style-src 'self').
+/* goDNS pro v1.3.0 — K-3 Browser Quick-Setup SPA (CSP: script-src 'self', style-src 'self').
  * Zero inline scripts/styles, zero external CDN dependencies, never shadows `t`.
  */
 (function () {
@@ -36,7 +36,7 @@
       arch_cap: "Схема подключения",
       arch_dev: "Устройства",
       arch_proto: "DoH / DoT",
-      arch_srv: "goDNS Pro",
+      arch_srv: "goDNS pro",
       arch_ups: "Апстримы",
 
       st_password: "Пароль панели",
@@ -67,7 +67,7 @@
       sign_in: "Войти",
 
       s0_h1: "Задайте пароль администратора",
-      s0_why: "Этот пароль защитит веб-панель goDNS Pro. Одноразовая ссылка станет недействительной сразу после сохранения.",
+      s0_why: "Этот пароль защитит веб-панель goDNS pro. Одноразовая ссылка станет недействительной сразу после сохранения.",
       s0_trust_ip: "Let's Encrypt IP · соединение защищено",
       s0_trust_ip_d: "Доверенный сертификат на IP (≈ {0} ч осталось, автопродление каждые 12 ч).",
       s0_trust_dom: "HTTPS-сертификат домена · соединение защищено",
@@ -217,7 +217,7 @@
       s4_sni_inelig_443: "SNI Proxy станет доступен, когда DoH работает на порту :443.",
       s4_sni_inelig_ip: "SNI Proxy требует публичный IPv4-адрес сервера.",
       s4_deploy_btn: "Применить и запустить goDNS",
-      s4_deploying: "Развёртывание goDNS Pro…",
+      s4_deploying: "Развёртывание goDNS pro…",
       s4_deployed: "dnsdist развёрнут и работает!",
       s4_helper_t: "Безопасное развёртывание",
       s4_helper_p: "dnsdist проверяет конфигурацию до перезапуска, открывает только нужные порты и оставляет порт 53 закрытым снаружи.",
@@ -256,9 +256,9 @@
       s5_apple_unsigned: "Профиль не подписан Apple — предупреждение «Не проверено» нормально, это ваш личный сервер.",
       s5_apple_no_prof: "Профиль .mobileconfig требует DoH на порту 443 (или домен с DoT :853). Используйте ссылку DoH в приложении или переведите DoH на порт 443.",
       s5_apple_s1: "Наведите камеру iPhone/iPad на QR-код или нажмите «Скачать .mobileconfig» и разрешите загрузку профиля.",
-      s5_apple_s2: "На iPhone / iPad откройте раздел и выберите goDNS Pro → Установить:",
-      s5_apple_s3: "На Mac откройте раздел и установите загруженный профиль goDNS Pro:",
-      s5_apple_undo: "Удалите профиль goDNS Pro в системных настройках:",
+      s5_apple_s2: "На iPhone / iPad откройте раздел и выберите goDNS pro → Установить:",
+      s5_apple_s3: "На Mac откройте раздел и установите загруженный профиль goDNS pro:",
+      s5_apple_undo: "Удалите профиль goDNS pro в системных настройках:",
       s5_and_s1: "Откройте раздел настроек частного DNS (на Samsung: Подключения › Другие настройки › Персональный DNS-сервер):",
       s5_and_s2: "Выберите «Имя хоста поставщика частного DNS», вставьте адрес ниже и нажмите «Сохранить»:",
       s5_and_s3: "Для браузера Chrome или приложения Intra / AdGuard можно также использовать DoH:",
@@ -300,14 +300,14 @@
       s5_rt_tpl_s2: "Для защиты всей домашней сети перепрошейте роутер на OpenWrt (если поддерживается модель) или поднимите локальный DoH-пересыльщик в сети и укажите его IP в DHCP TP-Link.",
       s5_rt_tpl_undo: "Оставьте в настройках TP-Link получение DNS автоматически от провайдера:",
       s5_hs_wait: "Ожидаем первый DNS-запрос… Подключите устройство или нажмите «Проверить сейчас».",
-      s5_hs_ok: "Подключено! Запросы успешно проходят через goDNS Pro.",
+      s5_hs_ok: "Подключено! Запросы успешно проходят через goDNS pro.",
       s5_probe_btn: "Проверить сейчас",
       s5_probe_ok: "Живая DoH-проба пройдена ({0} мс, RCODE=0)",
       s5_probe_fail: "Проба не прошла: {0}",
       s5_helper_t: "Персональные профили",
       s5_helper_p: "У каждого устройства своя персональная ссылка DoH, отдельная статистика и свой режим фильтрации рекламы.",
 
-      s6_h1: "goDNS Pro готов к работе!",
+      s6_h1: "goDNS pro готов к работе!",
       s6_why: "Сервер настроен, защищён и принимает зашифрованные DNS-запросы. Можно переходить в панель управления.",
       s6_ready_badge: "Резолвер запущен и отвечает",
       s6_flt_on: "Вкл · {0}",
@@ -373,7 +373,7 @@
       arch_cap: "Live architecture",
       arch_dev: "Devices",
       arch_proto: "DoH / DoT",
-      arch_srv: "goDNS Pro",
+      arch_srv: "goDNS pro",
       arch_ups: "Upstreams",
 
       st_password: "Admin password",
@@ -404,7 +404,7 @@
       sign_in: "Sign in",
 
       s0_h1: "Set your admin password",
-      s0_why: "This password protects the goDNS Pro web panel. The one-time link is burned immediately once saved.",
+      s0_why: "This password protects the goDNS pro web panel. The one-time link is burned immediately once saved.",
       s0_trust_ip: "Let's Encrypt IP · trusted connection",
       s0_trust_ip_d: "Trusted IP certificate (≈ {0} h left, auto-renews every 12 h).",
       s0_trust_dom: "Domain HTTPS certificate · trusted",
@@ -554,7 +554,7 @@
       s4_sni_inelig_443: "SNI Proxy becomes available when DoH runs on port :443.",
       s4_sni_inelig_ip: "SNI Proxy requires a public IPv4 server address.",
       s4_deploy_btn: "Apply & launch goDNS",
-      s4_deploying: "Deploying goDNS Pro…",
+      s4_deploying: "Deploying goDNS pro…",
       s4_deployed: "dnsdist deployed and running!",
       s4_helper_t: "Safe deployment",
       s4_helper_p: "dnsdist validates syntax before restarting, opens only configured encrypted ports, and keeps port 53 closed externally.",
@@ -593,9 +593,9 @@
       s5_apple_unsigned: "The profile is self-generated — Apple's «Not Verified» label is normal for your private server.",
       s5_apple_no_prof: "Apple .mobileconfig requires DoH on port 443 (or a domain with DoT :853). Use the DoH URL in an app or switch DoH to port 443.",
       s5_apple_s1: "Point your iPhone/iPad camera at the QR code (or tap «Download .mobileconfig») and allow the profile download.",
-      s5_apple_s2: "On iPhone / iPad, open the menu below and tap goDNS Pro → Install:",
-      s5_apple_s3: "On Mac, open the menu below and install the downloaded goDNS Pro profile:",
-      s5_apple_undo: "Remove the goDNS Pro profile in system settings:",
+      s5_apple_s2: "On iPhone / iPad, open the menu below and tap goDNS pro → Install:",
+      s5_apple_s3: "On Mac, open the menu below and install the downloaded goDNS pro profile:",
+      s5_apple_undo: "Remove the goDNS pro profile in system settings:",
       s5_and_s1: "Open Private DNS settings (on Samsung: Connections › More connection settings › Private DNS):",
       s5_and_s2: "Select «Private DNS provider hostname», paste the hostname below, and tap Save:",
       s5_and_s3: "For Chrome or Intra / AdGuard, you can also use your DoH URL:",
@@ -637,14 +637,14 @@
       s5_rt_tpl_s2: "For whole-home router protection, flash OpenWrt (if supported) or run a local DoH forwarder on your LAN and point TP-Link DHCP DNS to it.",
       s5_rt_tpl_undo: "Leave TP-Link DNS on «Get Dynamically from ISP»:",
       s5_hs_wait: "Waiting for first DNS query… Connect a device or click «Test now».",
-      s5_hs_ok: "Connected! Encrypted DNS queries are flowing through goDNS Pro.",
+      s5_hs_ok: "Connected! Encrypted DNS queries are flowing through goDNS pro.",
       s5_probe_btn: "Test now",
       s5_probe_ok: "Live DoH probe passed ({0} ms, RCODE=0)",
       s5_probe_fail: "Probe failed: {0}",
       s5_helper_t: "Personal profiles",
       s5_helper_p: "Each device gets its own personal DoH link, separate stats, and independent ad-filter toggle.",
 
-      s6_h1: "goDNS Pro is ready!",
+      s6_h1: "goDNS pro is ready!",
       s6_why: "Your private encrypted DNS server is live and verified. Open the full control panel anytime.",
       s6_ready_badge: "Resolver online and verified",
       s6_flt_on: "ON · {0}",
@@ -1331,7 +1331,7 @@
       h("div", { class: "qs-brand" },
         h("span", { class: "qs-brand__mark", text: "DNS" }),
         h("div", { class: "qs-brand__meta" },
-          h("span", { class: "qs-brand__name", text: "goDNS Pro" }),
+          h("span", { class: "qs-brand__name", text: "goDNS pro" }),
           h("span", { class: "qs-brand__host", text: location.host })
         )
       ),
@@ -2593,15 +2593,19 @@
     var sniCatalog = Array.isArray(doc.sni_presets_catalog) && doc.sni_presets_catalog.length
       ? doc.sni_presets_catalog
       : [
-          { id: "gemini", name: "Google Gemini", domain_count: 14 },
-          { id: "openai", name: "ChatGPT & OpenAI", domain_count: 7 },
-          { id: "claude", name: "Claude", domain_count: 5 },
-          { id: "dev_ai", name: "Cursor & AI IDE", domain_count: 15 },
-          { id: "media_work", name: "Spotify / Notion", domain_count: 12 }
+          { id: "gemini", name: "Google Gemini", domain_count: 75 },
+          { id: "openai", name: "ChatGPT & OpenAI", domain_count: 21 },
+          { id: "claude", name: "Claude", domain_count: 8 },
+          { id: "dev_ai", name: "Cursor & AI IDE", domain_count: 67 },
+          { id: "dev_vendors", name: "JetBrains, Docker & GitHub", domain_count: 51 },
+          { id: "media_work", name: "Spotify / Notion", domain_count: 55 },
+          { id: "games", name: "Games", domain_count: 27 },
+          { id: "streaming", name: "Streaming", domain_count: 16 }
         ];
     if (!pr.sniInit && state.doc) {
       pr.sniInit = true;
-      pr.sni_enabled = Boolean(doc.sni_enabled && sniEligible);
+      var hasSavedProt = Boolean(doc.answers && doc.answers.protection && typeof doc.answers.protection.sni_enabled === "boolean");
+      pr.sni_enabled = Boolean(sniEligible && (hasSavedProt ? doc.sni_enabled : true));
       pr.sni_exit_mode = doc.sni_exit_mode === "warp" ? "warp" : "direct";
       if (Array.isArray(doc.sni_presets) && doc.sni_presets.length) {
         pr.sni_presets = doc.sni_presets.slice();
@@ -3031,21 +3035,21 @@
         {
           text: msg("s5_apple_s2"),
           path: isEn
-            ? ["Settings", "General", "VPN & Device Management", "goDNS Pro", "Install"]
-            : ["Настройки", "Основные", "VPN и управление устройством", "goDNS Pro", "Установить"]
+            ? ["Settings", "General", "VPN & Device Management", "goDNS pro", "Install"]
+            : ["Настройки", "Основные", "VPN и управление устройством", "goDNS pro", "Установить"]
         },
         {
           text: msg("s5_apple_s3"),
           path: isEn
-            ? ["System Settings", "General", "Device Management", "goDNS Pro"]
-            : ["Системные настройки", "Основные", "Управление устройством", "goDNS Pro"]
+            ? ["System Settings", "General", "Device Management", "goDNS pro"]
+            : ["Системные настройки", "Основные", "Управление устройством", "goDNS pro"]
         }
       ];
       undoSpec = {
         text: msg("s5_apple_undo"),
         path: isEn
-          ? ["Settings", "General", "VPN & Device Management", "goDNS Pro", "Remove Profile"]
-          : ["Настройки", "Основные", "VPN и управление устройством", "goDNS Pro", "Удалить профиль"]
+          ? ["Settings", "General", "VPN & Device Management", "goDNS pro", "Remove Profile"]
+          : ["Настройки", "Основные", "VPN и управление устройством", "goDNS pro", "Удалить профиль"]
       };
       if (hasProfile) {
         qrActions.push(h("a", {
@@ -3669,7 +3673,7 @@
       h("div", { class: "qs-brand" },
         h("span", { class: "qs-brand__mark", text: "DNS" }),
         h("div", { class: "qs-brand__meta" },
-          h("span", { class: "qs-brand__name", text: "goDNS Pro" }),
+          h("span", { class: "qs-brand__name", text: "goDNS pro" }),
           h("span", { class: "qs-brand__host", text: hostTxt })
         )
       ),

@@ -3,7 +3,7 @@ exit	Выход	Exit
 back	« Назад	« Back
 bye	До встречи.	Bye.
 menu_again_hint	Меню:	Menu:
-wiz_menu_label	Меню goDNS Pro:	The goDNS Pro menu:
+wiz_menu_label	Меню goDNS pro:	The goDNS pro menu:
 wiz_menu_note	Открыть меню в любой момент.	Open the menu anytime.
 invalid_choice	Неверный выбор.	Invalid choice.
 press_enter_return	Enter — назад…	Enter — back…
@@ -36,7 +36,7 @@ menu_remote	Удалённое управление	Remote control
 menu_remote_bot	Telegram-бот	Telegram bot
 menu_remote_web	Веб-панель	Web panel
 menu_about	О программе	About
-wiz_title	Установка goDNS Pro	goDNS Pro installation
+wiz_title	Установка goDNS pro	goDNS pro installation
 wiz_intro	6 шагов: IP → сертификат → апстримы → политика → порты → запуск.	6 steps: IP → cert → upstreams → policy → ports → deploy.
 wiz_aborted	Мастер прерван.	Wizard aborted.
 wiz_ip_title	Шаг 1/6 — IP и порты	Step 1/6 — IP & ports
@@ -101,7 +101,7 @@ ports_newpath_word	СМЕНИТЬ	ROTATE
 ports_newpath_warn	Старый адрес вернёт 404 — ВСЕ текущие клиенты отключатся. Введите	Old URL will return 404 — ALL current clients disconnect. Type
 deploy_cert_access_failed	Нет доступа службы к приватному ключу.	Service cannot read private key.
 deploy_hook_failed	Хук продления не установлен.	Renewal hook not installed.
-deploy_ok	goDNS Pro запущен.	goDNS Pro is running.
+deploy_ok	goDNS pro запущен.	goDNS pro is running.
 deploy_failed	Служба не поднялась.	The service did not start.
 fw_opened	Порт %s открыт в ufw.	Port %s opened in ufw.
 fw_manual_nft	nftables без ufw — откройте порт %s вручную.	nftables without ufw — open port %s manually.
@@ -125,12 +125,12 @@ svc_status	Состояние	Status
 svc_restart	Перезапустить	Restart
 svc_reload_certs	Перечитать TLS	Reload TLS
 svc_showconf	Показать конфиг	Show config
-svc_uninstall	Удалить goDNS Pro	Uninstall goDNS Pro
-uninstall_title	Удаление goDNS Pro	Removing goDNS Pro
+svc_uninstall	Удалить goDNS pro	Uninstall goDNS pro
+uninstall_title	Удаление goDNS pro	Removing goDNS pro
 uninstall_warn	Удалятся служба, конфиг и хук продления.	Removes service, config, and renewal hook.
 uninstall_keeps_cert	Чужие сертификаты НЕ затрагиваются.	Neighbour certificates are NOT touched.
 uninstall_type	Введите	Type
-uninstall_done	goDNS Pro удалён.	goDNS Pro removed.
+uninstall_done	goDNS pro удалён.	goDNS pro removed.
 uninstall_config_kept	Настройки оставлены в %s.	Settings kept in %s.
 submenu_about_title	О программе	About
 about_engine	Движок	Engine
@@ -174,7 +174,7 @@ uninstall_group_restored	права Let's Encrypt возвращены	Let's Enc
 uninstall_group_kept	в ssl-cert остались участники (%s) — права не меняем	ssl-cert still has members (%s) — permissions kept
 fw_closed	порт %s закрыт в ufw	port %s closed in ufw
 ports_443_free	:443 свободен — используем его (чистый DoH без порта).	:443 is free — using it for clean portless DoH.
-ports_443_future	Установка goVLESS Pro позже займёт :443.	Installing goVLESS Pro later will claim :443.
+ports_443_future	Установка goVLESS pro позже займёт :443.	Installing goVLESS pro later will claim :443.
 ports_443_neighbour	:443 свободен, но установлен %s.	:443 is free now, but %s is installed.
 ports_443_neighbour_why	Берём отдельный порт, чтобы не конфликтовать с соседом.	Using a custom port to avoid conflict.
 ports_dot_ask	Включить DoT?	Enable DoT?
@@ -312,7 +312,7 @@ ipmap_badge_wild	WILDCARD :443	WILDCARD :443
 ipmap_badge_cur	ТЕКУЩИЙ	CURRENT
 ipmap_port_free	свободен	free
 ipmap_rec_free	Чистый DoH на :443 без порта	Clean portless DoH on :443
-ipmap_rec_ours	Занят этим goDNS Pro (:443)	Used by goDNS Pro (:443)
+ipmap_rec_ours	Занят этим goDNS pro (:443)	Used by goDNS pro (:443)
 ipmap_rec_coloc	Рядом с соседом: общий TLS, DoH :%s	Co-located: shared TLS, DoH :%s
 ipmap_rec_wild	:443 на 0.0.0.0 (%s) → отвяжите соседа или :%s	:443 on 0.0.0.0 (%s) → pin neighbour or use :%s
 ipmap_all_label	Все интерфейсы (0.0.0.0 / ::)	All interfaces (0.0.0.0 / ::)

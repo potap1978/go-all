@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import contextlib
+import copy
 import csv
 import errno
 import fcntl
@@ -46,6 +47,7 @@ import signal
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -110,7 +112,7 @@ _SNI_STATS_CACHE_LOCK = threading.Lock()
 _SNI_STATS_CACHE: dict[str, Any] = {"sig": None, "has_rt": False, "doc": {}}
 _SNI_WIN_CACHE: dict[str, Any] = {"key": None, "data": None}
 _WARP_PROBE_LOCK = threading.Lock()
-_WARP_PROBE_CACHE: dict[tuple[str, int], tuple[float, bool]] = {}
+_WARP_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
 _QUERY_DB_LOCK = threading.Lock()
 _QUERY_DB_INST: Any = None
 _SSE_SEM = threading.BoundedSemaphore(16)
@@ -198,33 +200,35 @@ def _sni_proxy_mod() -> Any:
     return mod
 
 
-def _file_stat_sig(path: Path) -> tuple[str, int, int]:
+def _file_stat_sig(path: Path) -> tuple[str, int, int, int]:
     try:
         if path.is_symlink() or path.parent.is_symlink():
-            return ("symlink", 0, 0)
-        st = path.stat()
-        return (str(path), int(st.st_mtime_ns), int(st.st_size))
+            return ("symlink", 0, 0, 0)
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return ("symlink", 0, 0, 0)
+        return (str(path), int(st.st_ino), int(st.st_mtime_ns), int(st.st_size))
     except OSError:
-        return ("", 0, 0)
+        return ("", 0, 0, 0)
 
 
 def _sni_stats_doc_cached() -> tuple[dict[str, Any], bool, tuple[Any, ...]]:
     """Read SNI runtime stats (fallback persistent stats) with symlink-safe mtime caching."""
     rt_sig = _file_stat_sig(SNI_STATS_FILE)
-    if rt_sig[0] and SNI_STATS_FILE.is_file():
+    if rt_sig[0] and rt_sig[0] != "symlink" and SNI_STATS_FILE.is_file():
         chosen = SNI_STATS_FILE
         has_rt = True
-        sig: tuple[Any, ...] = ("rt", rt_sig[0], rt_sig[1], rt_sig[2])
+        sig: tuple[Any, ...] = ("rt", rt_sig[0], rt_sig[1], rt_sig[2], rt_sig[3])
     else:
         ps_sig = _file_stat_sig(SNI_PERSIST_STATS_FILE)
-        if ps_sig[0] and SNI_PERSIST_STATS_FILE.is_file():
+        if ps_sig[0] and ps_sig[0] != "symlink" and SNI_PERSIST_STATS_FILE.is_file():
             chosen = SNI_PERSIST_STATS_FILE
             has_rt = False
-            sig = ("ps", ps_sig[0], ps_sig[1], ps_sig[2])
+            sig = ("ps", ps_sig[0], ps_sig[1], ps_sig[2], ps_sig[3])
         else:
             with _SNI_STATS_CACHE_LOCK:
-                _SNI_STATS_CACHE.update({"sig": ("none", "", 0, 0), "has_rt": False, "doc": {}})
-            return {}, False, ("none", "", 0, 0)
+                _SNI_STATS_CACHE.update({"sig": ("none", "", 0, 0, 0), "has_rt": False, "doc": {}})
+            return {}, False, ("none", "", 0, 0, 0)
 
     with _SNI_STATS_CACHE_LOCK:
         if _SNI_STATS_CACHE["sig"] == sig:
@@ -255,16 +259,63 @@ def _sni_windows_summary_cached(
     return sp.summarize_windows(stats_doc, now=now)
 
 
-def _sni_read_json_nosymlink(path: Path) -> dict[str, Any]:
+_JSON_FILE_CACHE_LOCK = threading.Lock()
+_JSON_FILE_CACHE_MAX = 32
+_JSON_FILE_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_JSON_FILE_CACHE: dict[str, tuple[tuple[str, int, int, int, bytes], Any]] = {}
+
+
+def invalidate_json_file_cache() -> None:
+    with _JSON_FILE_CACHE_LOCK:
+        _JSON_FILE_CACHE.clear()
+
+
+def _json_file_cached_nosymlink(path: Path) -> Any:
+    """Thread-safe, symlink-guarded JSON reader with collision-proof blake2b cache and deep-copied returns."""
     try:
-        if path.is_symlink() or path.parent.is_symlink():
-            return {}
-        if not path.is_file():
-            return {}
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        return loaded if isinstance(loaded, dict) else {}
+        if path.parent.is_symlink():
+            return None
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_size > _JSON_FILE_CACHE_MAX_BYTES:
+            return None
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(path), open_flags)
+        try:
+            fh = os.fdopen(fd, "rb")
+        except Exception:
+            os.close(fd)
+            return None
+        with fh:
+            raw = fh.read(_JSON_FILE_CACHE_MAX_BYTES + 1)
+        if len(raw) > _JSON_FILE_CACHE_MAX_BYTES:
+            return None
+        path_s = str(path)
+        sig = (
+            path_s,
+            int(st.st_ino),
+            int(st.st_mtime_ns),
+            len(raw),
+            hashlib.blake2b(raw, digest_size=8).digest(),
+        )
+        with _JSON_FILE_CACHE_LOCK:
+            entry = _JSON_FILE_CACHE.get(path_s)
+            if entry is not None and entry[0] == sig:
+                return copy.deepcopy(entry[1])
+        parsed = json.loads(raw.decode("utf-8"))
+        with _JSON_FILE_CACHE_LOCK:
+            if len(_JSON_FILE_CACHE) >= _JSON_FILE_CACHE_MAX and path_s not in _JSON_FILE_CACHE:
+                _JSON_FILE_CACHE.pop(next(iter(_JSON_FILE_CACHE)), None)
+            _JSON_FILE_CACHE[path_s] = (sig, parsed)
+        return copy.deepcopy(parsed)
     except Exception:
-        return {}
+        return None
+
+
+def _sni_read_json_nosymlink(path: Path) -> dict[str, Any]:
+    loaded = _json_file_cached_nosymlink(path)
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def _sni_configured_auth_ttl_s() -> float:
@@ -395,7 +446,7 @@ def reset_query_db(**kwargs: Any) -> Any:
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.3.9"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.14"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -2122,7 +2173,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
   <div class="top">
     <div class="brand">
       <span class="brand-badge" aria-hidden="true">DNS</span>
-      <h1>goDNS Pro <span>· <em style="font-style:normal" data-i18n="panel">{{ui_title_panel}}</em></span></h1>
+      <h1>goDNS pro <span>· <em style="font-style:normal" data-i18n="panel">{{ui_title_panel}}</em></span></h1>
     </div>
     <div class="ctrls">
       <button type="button" class="icbtn" id="thBtn" data-i18n-aria="theme" aria-label="{{ui_lk_theme}}" title="{{ui_lk_theme}}">
@@ -2596,7 +2647,7 @@ SERVICE_HEALTH_UNITS: tuple[tuple[str, str], ...] = (
     ("godns-sni", "godns-sni.service"),
     ("godns-bot", "godns-bot.service"),
     ("godns-ipcert.timer", "godns-ipcert.timer"),
-    ("godns-filters-sync.timer", "godns-filters-sync.timer"),
+    ("godns-filters-update.timer", "godns-filters-update.timer"),
     ("warp-svc", "warp-svc.service"),
 )
 
@@ -3423,6 +3474,12 @@ def invalidate_all_runtime_caches(*, include_expiry: bool = False) -> None:
     invalidate_snippets_cache()
     invalidate_logs_status_cache()
     invalidate_overview_analytics_cache()
+    invalidate_json_file_cache()
+    invalidate_sni_compiled_count_cache()
+    invalidate_pulse_cache()
+    with _SNI_STATS_CACHE_LOCK:
+        _SNI_STATS_CACHE.update({"sig": None, "has_rt": False, "doc": {}})
+        _SNI_WIN_CACHE.update({"key": None, "data": None})
     invalidate_html_cache()
     if _QUERY_DB_INST is not None:
         try:
@@ -4420,13 +4477,8 @@ def _enrich_user_direct(raw_u: dict[str, Any], dom: str, doh_p: str,
 
 
 def _read_users_store_direct() -> list[dict[str, Any]] | None:
-    """Fast direct read of USERS_FILE; returns None if missing/malformed so caller falls back."""
-    if not USERS_FILE.is_file():
-        return None
-    try:
-        doc = json.loads(USERS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    """Fast direct read of USERS_FILE via symlink-safe JSON cache; returns None if missing/malformed."""
+    doc = _json_file_cached_nosymlink(USERS_FILE)
     if not isinstance(doc, dict) or not isinstance(doc.get("users"), list):
         return None
     return [u for u in doc["users"] if isinstance(u, dict)]
@@ -4990,24 +5042,7 @@ def users_cockpit_payload(user: str = "_admin_all", window: str = "24h", limit: 
     u_data = users_payload()
     a_data = overview_analytics_payload(window=win, user=uid_f)
     qdb = query_db()
-    if uid_f == "_admin_all":
-        q_adm = (qdb.query_logs(user="_admin", window="live", limit=lim) or {}).get("items") or []
-        q_dot = (qdb.query_logs(user="_dot", window="live", limit=lim) or {}).get("items") or []
-        merged: list[dict[str, Any]] = []
-        seen_ids: set[int] = set()
-        for item in (*q_adm, *q_dot):
-            if not isinstance(item, dict):
-                continue
-            iid = int(item.get("id") or 0)
-            if iid > 0:
-                if iid in seen_ids:
-                    continue
-                seen_ids.add(iid)
-            merged.append(item)
-        merged.sort(key=lambda x: (-int(x.get("ts_ms") or 0), -int(x.get("id") or 0)))
-        q_items = merged[:lim]
-    else:
-        q_items = (qdb.query_logs(user=uid_f, window="live", limit=lim) or {}).get("items") or []
+    q_items = (qdb.query_logs(user=uid_f, window="live", limit=lim) or {}).get("items") or []
     return {
         "users": u_data,
         "analytics": a_data,
@@ -5166,11 +5201,11 @@ def _build_mobileconfig_bytes(uid: str, user_label: str, eff_path: str, dot_host
 
     lbl = (user_label or "").strip() if is_custom else ""
     if lbl:
-        payload_disp = f"goDNS Pro {kind} — {lbl} ({eff_host})"
-        profile_disp = f"goDNS Pro — {lbl} ({eff_host})"
+        payload_disp = f"goDNS pro {kind} — {lbl} ({eff_host})"
+        profile_disp = f"goDNS pro — {lbl} ({eff_host})"
     else:
-        payload_disp = f"goDNS Pro {kind} ({eff_host})"
-        profile_disp = f"goDNS Pro ({eff_host})"
+        payload_disp = f"goDNS pro {kind} ({eff_host})"
+        profile_disp = f"goDNS pro ({eff_host})"
 
     payload = {
         "DNSSettings": dns_dict,
@@ -5183,7 +5218,7 @@ def _build_mobileconfig_bytes(uid: str, user_label: str, eff_path: str, dot_host
     }
     profile = {
         "PayloadContent": [payload],
-        "PayloadDescription": "goDNS Pro encrypted DNS resolver",
+        "PayloadDescription": "goDNS pro encrypted DNS resolver",
         "PayloadDisplayName": profile_disp,
         "PayloadIdentifier": "org.godns.profile." + id_suffix,
         "PayloadRemovalDisallowed": False,
@@ -5802,6 +5837,8 @@ def invalidate_warp_status_cache() -> None:
         _WARP_STATUS_CACHE.update({"at": 0.0, "data": None})
     with _WARP_PROBE_LOCK:
         _WARP_PROBE_CACHE.clear()
+    with _GEMINI_GEO_CACHE_LOCK:
+        _GEMINI_GEO_CACHE.update({"at": 0.0, "direct": None, "warp": None, "checked_at": 0})
 
 
 def _warp_manager_socks_port() -> int | None:
@@ -5933,16 +5970,20 @@ def warp_status_payload(*, probe: bool = False) -> dict[str, Any]:
     return res
 
 
+WARP_PROBE_TTL = 2.5
+
+
 def _warp_socks5_detected(addr: str = "") -> bool:
     raw = (addr or _warp_configured_addr()).strip()
     parsed = _sni_parse_socks5_addr(raw)
     if not parsed:
         return False
     host, port = parsed
+    cache_key = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     now = time.monotonic()
     with _WARP_PROBE_LOCK:
-        cached = _WARP_PROBE_CACHE.get((host, port))
-        if cached is not None and (now - cached[0]) < 10.0:
+        cached = _WARP_PROBE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < WARP_PROBE_TTL:
             return cached[1]
     ok = False
     sock = None
@@ -5963,7 +6004,7 @@ def _warp_socks5_detected(addr: str = "") -> bool:
     with _WARP_PROBE_LOCK:
         if len(_WARP_PROBE_CACHE) > 16:
             _WARP_PROBE_CACHE.clear()
-        _WARP_PROBE_CACHE[(host, port)] = (now, ok)
+        _WARP_PROBE_CACHE[cache_key] = (now, ok)
     return ok
 
 
@@ -6723,6 +6764,62 @@ def _sni_validate_custom_blocks(raw_blocks: Any, cat: Any) -> tuple[list[dict[st
     return out, ""
 
 
+_SNI_COMPILED_COUNT_LOCK = threading.Lock()
+_SNI_COMPILED_COUNT_CACHE: dict[str, Any] = {"key": None, "count": 0}
+
+
+def invalidate_sni_compiled_count_cache() -> None:
+    with _SNI_COMPILED_COUNT_LOCK:
+        _SNI_COMPILED_COUNT_CACHE.update({"key": None, "count": 0})
+
+
+def _sni_ext_lists_dir_sig(lists_cache_dir: Path, external_lists_view: list[dict[str, Any]]) -> tuple[Any, ...]:
+    dir_sig = _file_stat_sig(lists_cache_dir)
+    list_sigs = tuple(
+        (str(xl.get("id") or ""), _file_stat_sig(lists_cache_dir / f"{xl['id']}.list"))
+        for xl in external_lists_view
+        if xl.get("enabled", True) and xl.get("id")
+    )
+    return (dir_sig, list_sigs)
+
+
+def _sni_compiled_domain_count_cached(
+    cat: Any,
+    active_presets: list[str],
+    custom_blocks: list[dict[str, Any]],
+    custom_domains: list[str],
+    exclude_domains: list[str],
+    default_excludes_enabled: bool,
+    external_lists_view: list[dict[str, Any]],
+    lists_cache_dir: Path,
+) -> int:
+    sni_cfg_sig = (
+        tuple(active_presets),
+        tuple((cb["id"], bool(cb["enabled"]), tuple(cb["domains"])) for cb in custom_blocks),
+        tuple(custom_domains),
+        tuple(exclude_domains),
+        bool(default_excludes_enabled),
+        tuple((str(xl.get("id") or ""), bool(xl.get("enabled", True))) for xl in external_lists_view),
+    )
+    ext_dir_sig = _sni_ext_lists_dir_sig(lists_cache_dir, external_lists_view)
+    cache_key = (sni_cfg_sig, ext_dir_sig)
+    with _SNI_COMPILED_COUNT_LOCK:
+        if _SNI_COMPILED_COUNT_CACHE["key"] == cache_key:
+            return int(_SNI_COMPILED_COUNT_CACHE["count"])
+    count = len(cat.compile_from_config_dict({
+        "presets": active_presets,
+        "custom_blocks": custom_blocks,
+        "custom_domains": custom_domains,
+        "exclude_domains": exclude_domains,
+        "default_excludes_enabled": default_excludes_enabled,
+        "external_lists": external_lists_view,
+        "external_lists_cache_dir": str(lists_cache_dir),
+    }))
+    with _SNI_COMPILED_COUNT_LOCK:
+        _SNI_COMPILED_COUNT_CACHE.update({"key": cache_key, "count": count})
+    return count
+
+
 def sni_status_payload() -> dict[str, Any]:
     """Zero-fork steady-state SNI Proxy status, preset catalog, config & live traffic stats."""
     cat = _sni_catalog_mod()
@@ -6767,15 +6864,16 @@ def sni_status_payload() -> dict[str, Any]:
     lists_cache_dir = _sni_lists_cache_dir(sni_cfg)
     external_lists_view = _sni_external_lists_view(sni_cfg, cat)
 
-    compiled = cat.compile_from_config_dict({
-        "presets": active_presets,
-        "custom_blocks": custom_blocks,
-        "custom_domains": custom_domains,
-        "exclude_domains": exclude_domains,
-        "default_excludes_enabled": default_excludes_enabled,
-        "external_lists": external_lists_view,
-        "external_lists_cache_dir": str(lists_cache_dir),
-    })
+    total_domains = _sni_compiled_domain_count_cached(
+        cat,
+        active_presets,
+        custom_blocks,
+        custom_domains,
+        exclude_domains,
+        default_excludes_enabled,
+        external_lists_view,
+        lists_cache_dir,
+    )
 
     raw_acl = str(sni_cfg.get("acl_mode") or "authorized").strip().lower()
     acl_mode = "all" if raw_acl in ("all", "open") else "authorized"
@@ -6932,7 +7030,7 @@ def sni_status_payload() -> dict[str, Any]:
         "custom_blocks": custom_blocks_out,
         "custom_domains": custom_domains,
         "exclude_domains": exclude_domains,
-        "total_domains": len(compiled),
+        "total_domains": total_domains,
         "stats": stats_out,
     }
 
@@ -7247,6 +7345,7 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
     try:
         _sni_atomic_write_json(SNI_CONFIG_FILE, next_cfg, mode=0o640)
         cat.compile_from_config_file(SNI_CONFIG_FILE, SNI_DOMAINS_FILE)
+        invalidate_sni_compiled_count_cache()
         _config_set_many({
             "sni_proxy_enabled": "yes" if new_enabled else "no",
             "sni_spoof_ipv4": spoof_v4,
@@ -7321,6 +7420,8 @@ def _sni_apply_config_update(body: dict[str, Any]) -> tuple[int, dict[str, Any]]
                 })
         except OSError:
             pass
+        invalidate_sni_compiled_count_cache()
+        invalidate_json_file_cache()
         err_msg = out.strip() or f"sni-apply exited with code {code}"
         try:
             parsed_out = json.loads(out)
@@ -7479,6 +7580,7 @@ def _sni_sync_external_lists(body: dict[str, Any] | None = None) -> tuple[int, d
 
     try:
         cat.compile_from_config_file(SNI_CONFIG_FILE, SNI_DOMAINS_FILE)
+        invalidate_sni_compiled_count_cache()
     except OSError as exc:
         return 500, {"ok": False, "error": f"failed compiling SNI domain list: {exc}"}
 
@@ -7668,13 +7770,18 @@ def _users_toggle_sni(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     }
 
 
-def _pulse_change_sig(qdb: Any) -> tuple[Any, ...]:
-    """Ultra-cheap (<0.05ms) state fingerprint driving SSE event: pulse emissions."""
+_PULSE_CACHE_LOCK = threading.Lock()
+_PULSE_CACHE_TTL = 0.8
+_PULSE_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "payload": None}
+
+
+def invalidate_pulse_cache() -> None:
+    with _PULSE_CACHE_LOCK:
+        _PULSE_CACHE.update({"at": 0.0, "key": None, "payload": None})
+
+
+def _sni_files_sig() -> tuple[Any, ...]:
     return (
-        int(qdb.bus.seq),
-        int(qdb.clear_generation),
-        _file_stat_sig(SNI_STATS_FILE),
-        _file_stat_sig(SNI_PERSIST_STATS_FILE),
         _file_stat_sig(SNI_AUTH_FILE),
         _file_stat_sig(SNI_CONFIG_FILE),
         _file_stat_sig(USERS_FILE),
@@ -7682,14 +7789,41 @@ def _pulse_change_sig(qdb: Any) -> tuple[Any, ...]:
     )
 
 
+def _pulse_change_sig(qdb: Any) -> tuple[Any, ...]:
+    """Ultra-cheap (<0.05ms) state fingerprint driving SSE event: pulse emissions."""
+    return (
+        int(qdb.bus.seq),
+        int(qdb.clear_generation),
+        _file_stat_sig(SNI_STATS_FILE),
+        _file_stat_sig(SNI_PERSIST_STATS_FILE),
+        *_sni_files_sig(),
+    )
+
+
 def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
-    """Compact (<4 KB) real-time pulse payload for /api/logs/stream (zero subprocess forks)."""
+    """Compact (<4 KB) real-time pulse payload for /api/logs/stream (zero subprocess forks, 0.8s shared cache)."""
+    stats_doc, has_rt, stats_sig = _sni_stats_doc_cached()
+    cache_key = (
+        id(qdb),
+        int(qdb.bus.seq),
+        int(getattr(qdb, "clear_generation", 0)),
+        stats_sig,
+        _sni_files_sig(),
+    )
+    now_m = time.monotonic()
+    with _PULSE_CACHE_LOCK:
+        if (
+            _PULSE_CACHE["key"] == cache_key
+            and _PULSE_CACHE["payload"] is not None
+            and (now_m - float(_PULSE_CACHE["at"])) < _PULSE_CACHE_TTL
+        ):
+            return copy.deepcopy(_PULSE_CACHE["payload"])
+
     cat = _sni_catalog_mod()
     ts_ms = int(time.time() * 1000)
     bus_stats = qdb.bus.stats()
 
     sni_en = cfg("sni_proxy_enabled", "no") == "yes"
-    stats_doc, has_rt, stats_sig = _sni_stats_doc_cached()
     sni_run = bool(sni_en and has_rt and _sni_stats_is_fresh(stats_doc))
     sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
     sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
@@ -7821,6 +7955,9 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
             "active_conns": int(stats_doc.get("active_conns") or 0) if sni_run else 0,
             "authorized_clients_count": _sni_authorized_clients_count(),
             "conns_total": int(stats_doc.get("conns_total") or 0),
+            "conns_denied_acl": int(stats_doc.get("conns_denied_acl") or 0),
+            "conns_denied_sni": int(stats_doc.get("conns_denied_sni") or 0),
+            "dial_errors": int(stats_doc.get("dial_errors") or 0),
             "bytes_down": int(stats_doc.get("bytes_down") or 0),
             "bytes_up": int(stats_doc.get("bytes_up") or 0),
             "windows": sni_win.get("totals") or _empty_sni_win_map(),
@@ -7830,11 +7967,12 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
     }
 
     # Keep pulse compact (~2-4 KB typical, hard-bounded <= 8 KB on large deployments)
-    # without silently dropping active users, per-window user chips, or devices.
+    # with a single json.dumps() pass in the common <= 3950 B path.
     def _pbytes() -> int:
         return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
-    if _pbytes() > 3950:
+    p_len = _pbytes()
+    if p_len > 3950:
         for pdata in payload["sni_live"]["presets"].values():
             pdata["users"] = pdata["users"][:3]
             for wk in ("1h", "24h", "7d", "30d"):
@@ -7854,13 +7992,21 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
             for pid, pdata in payload["sni_live"]["presets"].items()
             if pdata["active_conns"] > 0 or pdata["conns"] > 0 or pdata["windows"]["30d"]["conns"] > 0
         }
-    if _pbytes() > 8192:
-        payload["sni_live"]["devices"] = authorized_devices[:8]
-    if _pbytes() > 8192:
-        for urec in payload["users_live"].values():
-            if isinstance(urec, dict) and urec.get("active_conns", 0) == 0 and urec.get("windows", {}).get("30d", {}).get("sni_conns", 0) == 0:
-                urec.pop("sni_series", None)
-    return payload
+        p_len = _pbytes()
+        if p_len > 8192:
+            payload["sni_live"]["devices"] = authorized_devices[:8]
+            p_len = _pbytes()
+            if p_len > 8192:
+                for urec in payload["users_live"].values():
+                    if isinstance(urec, dict) and urec.get("active_conns", 0) == 0 and urec.get("windows", {}).get("30d", {}).get("sni_conns", 0) == 0:
+                        urec.pop("sni_series", None)
+    with _PULSE_CACHE_LOCK:
+        # Re-read _sni_files_sig() after build so first-call lazy materialization of
+        # authorized_clients.json doesn't cause an immediate false miss on the next caller,
+        # while keeping initial qdb seq/clear_generation so mid-build ingests still bust cache.
+        post_key = (cache_key[0], cache_key[1], cache_key[2], cache_key[3], _sni_files_sig())
+        _PULSE_CACHE.update({"at": time.monotonic(), "key": post_key, "payload": payload})
+    return copy.deepcopy(payload)
 
 
 def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -7993,6 +8139,363 @@ def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             "exit_used": exit_used,
             "warp_detected": warp_detected,
             "latency_ms": latency_ms,
+        },
+    }
+
+
+_GEMINI_GEO_HOST = "gemini.google.com"
+_GEMINI_GEO_PORT = 443
+_GEMINI_GEO_PATH = "/app"
+_GEMINI_GEO_CACHE_TTL_S = 60.0
+_GEMINI_GEO_CACHE_LOCK = threading.Lock()
+_GEMINI_GEO_CACHE: dict[str, Any] = {"at": 0.0, "direct": None, "warp": None, "checked_at": 0}
+_GEMINI_GEO_LOC_TOKENS = (
+    "unsupported_country",
+    "p=gemini_",
+    "/faq",
+    "country_not_supported",
+    "unsupported_region",
+)
+_GEMINI_GEO_BODY_TOKENS = (
+    "isn't currently supported in your country",
+    "isn&#39;t currently supported in your country",
+    "not supported in your country",
+    "unsupported_country",
+    "не поддерживается в вашей стране",
+)
+
+
+def _classify_gemini_http_probe(status: int, location: str, body_text: str) -> tuple[bool, bool]:
+    """Classify a gemini.google.com /app HTTP response -> (ok, region_restricted)."""
+    loc_l = (location or "").lower()
+    body_l = (body_text or "").lower()
+    region_restricted = bool(
+        (status in (301, 302, 303, 307, 308) and any(tok in loc_l for tok in _GEMINI_GEO_LOC_TOKENS))
+        or any(tok in body_l for tok in _GEMINI_GEO_BODY_TOKENS)
+    )
+    ok = bool((200 <= status < 400) and not region_restricted)
+    return ok, region_restricted
+
+
+def _read_gemini_http_response(tls_sock: ssl.SSLSocket, max_bytes: int = 32768) -> tuple[int, str, str]:
+    """Send hardcoded GET /app HTTP/1.1 to gemini.google.com and parse status, Location, and body."""
+    req_bytes = (
+        f"GET {_GEMINI_GEO_PATH} HTTP/1.1\r\n"
+        f"Host: {_GEMINI_GEO_HOST}\r\n"
+        "User-Agent: Mozilla/5.0\r\n"
+        "Accept-Language: en-US,en;q=0.9\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+    tls_sock.sendall(req_bytes)
+    chunks: list[bytes] = []
+    total = 0
+    while total < max_bytes:
+        try:
+            chunk = tls_sock.recv(min(8192, max_bytes - total))
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        # Early stop once headers arrive for 3xx redirects without needing full body
+        if total >= 256 and b"\r\n\r\n" in b"".join(chunks[:2]):
+            head_preview = b"".join(chunks).split(b"\r\n\r\n", 1)[0]
+            first_ln = head_preview.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+            parts = first_ln.split()
+            if len(parts) >= 2 and parts[1].isdigit() and 300 <= int(parts[1]) < 400:
+                break
+    raw = b"".join(chunks)
+    if not raw:
+        return 0, "", ""
+    sep = b"\r\n\r\n" if b"\r\n\r\n" in raw else (b"\n\n" if b"\n\n" in raw else None)
+    if sep is not None:
+        head_b, body_b = raw.split(sep, 1)
+    else:
+        head_b, body_b = raw, b""
+    head_lines = head_b.decode("latin-1", "replace").splitlines()
+    status = 0
+    if head_lines:
+        parts = head_lines[0].split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            status = int(parts[1])
+    location = ""
+    for ln in head_lines[1:]:
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        if k.strip().lower() == "location":
+            location = v.strip()[:512]
+            break
+    body_text = body_b.decode("utf-8", "replace")
+    return status, location, body_text
+
+
+def _recv_exact_bytes(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        part = sock.recv(n - len(buf))
+        if not part:
+            raise OSError("unexpected EOF from SOCKS5 proxy")
+        buf.extend(part)
+    return bytes(buf)
+
+
+def _probe_gemini_direct(cat: Any, spoof_v4: str) -> dict[str, Any]:
+    """Zero-SSRF direct HTTPS probe strictly targeting hardcoded gemini.google.com:443/app."""
+    t0 = time.monotonic()
+    raw_sock: socket.socket | None = None
+    tls_sock: ssl.SSLSocket | None = None
+    try:
+        try:
+            infos = socket.getaddrinfo(_GEMINI_GEO_HOST, _GEMINI_GEO_PORT, socket.AF_INET, socket.SOCK_STREAM)
+        except OSError:
+            infos = []
+        if not infos:
+            infos = socket.getaddrinfo(_GEMINI_GEO_HOST, _GEMINI_GEO_PORT, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        chosen: tuple[int, tuple[Any, ...], str] | None = None
+        for fam, _stype, _proto, _canon, sockaddr in infos:
+            ip_s = str(sockaddr[0])
+            if cat._is_public_global_ip(ip_s):
+                chosen = (fam, sockaddr, ip_s)
+                break
+        if chosen is None:
+            return {
+                "reachable": False,
+                "ok": False,
+                "region_restricted": False,
+                "status": 0,
+                "location": "",
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                "error": "non-global-resolved-ip",
+            }
+        fam, sockaddr, _ip_s = chosen
+        own_ips = _server_own_ips_set()
+        use_src = bool(spoof_v4 and fam == socket.AF_INET and spoof_v4 in own_ips)
+        raw_sock = socket.socket(fam, socket.SOCK_STREAM)
+        raw_sock.settimeout(4.0)
+        if use_src:
+            try:
+                raw_sock.bind((spoof_v4, 0))
+            except OSError:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+                raw_sock = socket.socket(fam, socket.SOCK_STREAM)
+                raw_sock.settimeout(4.0)
+        raw_sock.connect(sockaddr)
+        tls_ctx = ssl.create_default_context()
+        tls_sock = tls_ctx.wrap_socket(raw_sock, server_hostname=_GEMINI_GEO_HOST)
+        tls_sock.settimeout(4.0)
+        status, location, body_text = _read_gemini_http_response(tls_sock, max_bytes=32768)
+        ok, region_restricted = _classify_gemini_http_probe(status, location, body_text)
+        return {
+            "reachable": bool(status > 0),
+            "ok": ok,
+            "region_restricted": region_restricted,
+            "status": status,
+            "location": location,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "error": "" if status > 0 else "empty-http-response",
+        }
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        return {
+            "reachable": False,
+            "ok": False,
+            "region_restricted": False,
+            "status": 0,
+            "location": "",
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "error": str(exc)[:180],
+        }
+    finally:
+        for sk in (tls_sock, raw_sock):
+            if sk is not None:
+                try:
+                    sk.close()
+                except OSError:
+                    pass
+
+
+def _probe_gemini_via_warp(warp_addr: str) -> dict[str, Any]:
+    """Zero-SSRF HTTPS probe strictly targeting gemini.google.com:443/app through local WARP SOCKS5."""
+    t0 = time.monotonic()
+    parsed = _sni_parse_socks5_addr(warp_addr) or ("127.0.0.1", 40000)
+    wh, wp = parsed
+    raw_sock: socket.socket | None = None
+    tls_sock: ssl.SSLSocket | None = None
+    try:
+        fam = socket.AF_INET6 if ":" in wh else socket.AF_INET
+        raw_sock = socket.socket(fam, socket.SOCK_STREAM)
+        raw_sock.settimeout(4.5)
+        raw_sock.connect((wh, wp))
+        raw_sock.sendall(b"\x05\x01\x00")
+        greeting = _recv_exact_bytes(raw_sock, 2)
+        if greeting[0] != 5 or greeting[1] != 0:
+            raise OSError(f"SOCKS5 auth rejected ({greeting!r})")
+        host_b = _GEMINI_GEO_HOST.encode("ascii")
+        req = b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b + struct.pack("!H", _GEMINI_GEO_PORT)
+        raw_sock.sendall(req)
+        rep = _recv_exact_bytes(raw_sock, 4)
+        if rep[0] != 5 or rep[1] != 0:
+            raise OSError(f"SOCKS5 connect failed (rep={rep[1]})")
+        atyp = rep[3]
+        if atyp == 1:
+            _recv_exact_bytes(raw_sock, 6)
+        elif atyp == 4:
+            _recv_exact_bytes(raw_sock, 18)
+        elif atyp == 3:
+            dlen = _recv_exact_bytes(raw_sock, 1)[0]
+            _recv_exact_bytes(raw_sock, dlen + 2)
+        else:
+            raise OSError(f"SOCKS5 unknown atyp={atyp}")
+        tls_ctx = ssl.create_default_context()
+        tls_sock = tls_ctx.wrap_socket(raw_sock, server_hostname=_GEMINI_GEO_HOST)
+        tls_sock.settimeout(4.5)
+        status, location, body_text = _read_gemini_http_response(tls_sock, max_bytes=32768)
+        ok, region_restricted = _classify_gemini_http_probe(status, location, body_text)
+        return {
+            "reachable": bool(status > 0),
+            "ok": ok,
+            "region_restricted": region_restricted,
+            "status": status,
+            "location": location,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "error": "" if status > 0 else "empty-http-response",
+        }
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        return {
+            "reachable": False,
+            "ok": False,
+            "region_restricted": False,
+            "status": 0,
+            "location": "",
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "error": str(exc)[:180],
+        }
+    finally:
+        for sk in (tls_sock, raw_sock):
+            if sk is not None:
+                try:
+                    sk.close()
+                except OSError:
+                    pass
+
+
+def _normalize_gemini_geo_mock_entry(raw: Any) -> dict[str, Any] | None:
+    if raw is None or not isinstance(raw, dict):
+        return None
+    status = int(raw.get("status") or 0)
+    location = str(raw.get("location") or "")[:512]
+    body_text = str(raw.get("body") or raw.get("body_text") or "")
+    cls_ok, cls_rr = _classify_gemini_http_probe(status, location, body_text)
+    if "region_restricted" in raw:
+        region_restricted = bool(raw.get("region_restricted"))
+    else:
+        region_restricted = cls_rr
+    if "ok" in raw:
+        ok = bool(raw.get("ok"))
+    else:
+        ok = bool((200 <= status < 400) and not region_restricted)
+    reachable = bool(raw.get("reachable", status > 0 or ok or region_restricted))
+    return {
+        "reachable": reachable,
+        "ok": ok,
+        "region_restricted": region_restricted,
+        "status": status,
+        "location": location,
+        "latency_ms": float(raw.get("latency_ms") or 0.0),
+        "error": str(raw.get("error") or ""),
+    }
+
+
+def _sni_gemini_geo_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Zero-SSRF Gemini Geo-IP Readiness check strictly targeting gemini.google.com:443/app."""
+    cat = _sni_catalog_mod()
+    sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    _el, _rsn, _dp, spoof_v4, _spoof_v6 = _sni_eligibility()
+    custom_blocks = cat.normalize_custom_blocks(sni_cfg.get("custom_blocks"))
+    exit_mode = str(sni_cfg.get("exit_mode") or "direct").strip().lower()
+    if exit_mode not in ("direct", "warp", "socks5"):
+        exit_mode = "direct"
+    allowed_wp_ids = set(cat.PRESETS) | {b["id"] for b in custom_blocks}
+    warp_presets = [
+        p for p in (sni_cfg.get("warp_presets") if isinstance(sni_cfg.get("warp_presets"), list) else [])
+        if isinstance(p, str) and p in allowed_wp_ids
+    ]
+    gemini_on_warp = bool(exit_mode == "warp" or (exit_mode == "direct" and "gemini" in warp_presets))
+    eff_exit = "warp" if gemini_on_warp else exit_mode
+    warp_addr = _warp_configured_addr(sni_cfg)
+    force = bool(isinstance(body, dict) and body.get("force") is True)
+
+    mock_raw = os.getenv("GODNS_GEMINI_GEO_MOCK", "").strip()
+    if mock_raw:
+        try:
+            mock_doc = json.loads(mock_raw)
+        except Exception:
+            mock_doc = {}
+        if not isinstance(mock_doc, dict):
+            mock_doc = {}
+        direct_res = _normalize_gemini_geo_mock_entry(mock_doc.get("direct")) or {
+            "reachable": False, "ok": False, "region_restricted": False,
+            "status": 0, "location": "", "latency_ms": 0.0, "error": "mock-missing-direct",
+        }
+        warp_res = _normalize_gemini_geo_mock_entry(mock_doc.get("warp")) if "warp" in mock_doc else None
+        warp_avail = bool(mock_doc.get("warp_available", warp_res is not None or _warp_socks5_detected(warp_addr)))
+        return 200, {
+            "ok": True,
+            "data": {
+                "effective_exit": eff_exit,
+                "gemini_on_warp": gemini_on_warp,
+                "warp_available": warp_avail,
+                "direct": direct_res,
+                "warp": warp_res,
+                "checked_at": int(time.time()),
+            },
+        }
+
+    warp_avail = _warp_socks5_detected(warp_addr)
+    now_m = time.monotonic()
+    if not force:
+        with _GEMINI_GEO_CACHE_LOCK:
+            if (
+                _GEMINI_GEO_CACHE.get("direct") is not None
+                and (now_m - float(_GEMINI_GEO_CACHE.get("at") or 0.0)) < _GEMINI_GEO_CACHE_TTL_S
+            ):
+                cached_direct = dict(_GEMINI_GEO_CACHE["direct"])
+                cached_warp = dict(_GEMINI_GEO_CACHE["warp"]) if isinstance(_GEMINI_GEO_CACHE.get("warp"), dict) else None
+                cached_at = int(_GEMINI_GEO_CACHE.get("checked_at") or int(time.time()))
+                return 200, {
+                    "ok": True,
+                    "data": {
+                        "effective_exit": eff_exit,
+                        "gemini_on_warp": gemini_on_warp,
+                        "warp_available": warp_avail,
+                        "direct": cached_direct,
+                        "warp": cached_warp,
+                        "checked_at": cached_at,
+                    },
+                }
+
+    direct_res = _probe_gemini_direct(cat, spoof_v4)
+    warp_res = _probe_gemini_via_warp(warp_addr) if warp_avail else None
+    checked_at = int(time.time())
+    with _GEMINI_GEO_CACHE_LOCK:
+        _GEMINI_GEO_CACHE["at"] = time.monotonic()
+        _GEMINI_GEO_CACHE["direct"] = dict(direct_res)
+        _GEMINI_GEO_CACHE["warp"] = dict(warp_res) if isinstance(warp_res, dict) else None
+        _GEMINI_GEO_CACHE["checked_at"] = checked_at
+
+    return 200, {
+        "ok": True,
+        "data": {
+            "effective_exit": eff_exit,
+            "gemini_on_warp": gemini_on_warp,
+            "warp_available": warp_avail,
+            "direct": direct_res,
+            "warp": warp_res,
+            "checked_at": checked_at,
         },
     }
 
@@ -10861,6 +11364,9 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/sni/test":
             st_t, res_t = _sni_test_payload(body)
             self.send_json(res_t, status=st_t)
+        elif path == "/api/sni/gemini-geo":
+            st_g, res_g = _sni_gemini_geo_payload(body)
+            self.send_json(res_g, status=st_g)
         elif path == "/api/warp/setup":
             raw_pk = body.get("plus_key")
             plus_key = ""
@@ -12024,7 +12530,7 @@ def _parse_readme_changelog(readme: str, current_ver: str) -> list[dict[str, Any
     sections: list[dict[str, Any]] = []
     cur_sec: dict[str, Any] | None = None
     for raw_line in (readme or "").splitlines():
-        m_hdr = re.match(r"^#{2,4}\s+.*?(?:Что нового|What's new|Новое в goDNS Pro).*?\(?(\d+\.\d+(?:\.\d+)?)\)?", raw_line.strip(), re.I)
+        m_hdr = re.match(r"^#{2,4}\s+.*?(?:Что нового|What's new|Новое в goDNS pro).*?\(?(\d+\.\d+(?:\.\d+)?)\)?", raw_line.strip(), re.I)
         if m_hdr:
             ver = m_hdr.group(1)
             if _ver_tuple(ver) > cur_t:

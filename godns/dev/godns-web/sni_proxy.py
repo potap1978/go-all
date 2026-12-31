@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""goDNS Pro — Zero-MITM :443 Async SNI Multiplexer & Proxy Daemon.
+"""goDNS pro — Zero-MITM :443 Async SNI Multiplexer & Proxy Daemon.
 
 100% Python 3 stdlib (`asyncio`). Inspects only the cleartext TLS ClientHello
 SNI extension (never terminates or decrypts user TLS):
@@ -80,6 +80,8 @@ DEFAULT_RATE_LIMIT_PER_MIN = 120
 RATE_LIMIT_MAX_IPS = 8192
 DEFAULT_CGNAT_V4_PREFIXLEN = 24
 DEFAULT_CGNAT_MAX_AGE_S = 14400.0
+DEFAULT_CGNAT_WIDE_PREFIXLEN = 16
+DEFAULT_CGNAT_WIDE_MAX_AGE_S = 1800.0
 
 DNS_CACHE_MAX = 4096
 DNS_TTL_MIN = 30.0
@@ -859,6 +861,7 @@ class ClientACL:
         self._file_stamp: tuple[int, int, int] = (-1, -1, -1)
         self._entries: dict[str, dict[str, Any]] = {}
         self._cgnat_v4: dict[str, list[dict[str, Any]]] = {}
+        self._cgnat_v4_wide: dict[str, list[dict[str, Any]]] = {}
 
     @staticmethod
     def _norm_cgnat_prefixlen(val: Any) -> int:
@@ -962,10 +965,12 @@ class ClientACL:
         if self.authorized_path is None:
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             return
         if self.authorized_path.parent.is_symlink():
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             self._file_stamp = (-1, -1, -1)
             return
         try:
@@ -973,11 +978,13 @@ class ClientACL:
         except OSError:
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             self._file_stamp = (-1, -1, -1)
             return
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             self._file_stamp = (-1, -1, -1)
             return
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -989,11 +996,13 @@ class ClientACL:
             # Fail CLOSED on corrupt/truncated JSON (never retain stale authorized entries)
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             self._file_stamp = stamp
             return
         if not isinstance(doc, dict):
             self._entries = {}
             self._cgnat_v4 = {}
+            self._cgnat_v4_wide = {}
             self._file_stamp = stamp
             return
         entries: dict[str, dict[str, Any]] = {}
@@ -1021,7 +1030,9 @@ class ClientACL:
                 if norm_k:
                     entries[norm_k] = v
         cgnat_v4: dict[str, list[dict[str, Any]]] = {}
+        cgnat_v4_wide: dict[str, list[dict[str, Any]]] = {}
         if 16 <= self.cgnat_v4_prefixlen < 32:
+            build_wide = self.cgnat_v4_prefixlen > DEFAULT_CGNAT_WIDE_PREFIXLEN
             for norm_k, v in entries.items():
                 try:
                     net = ipaddress.ip_network(norm_k, strict=False)
@@ -1030,14 +1041,17 @@ class ClientACL:
                 if not isinstance(net, ipaddress.IPv4Network) or net.prefixlen != 32:
                     continue
                 ip4 = net.network_address
-                # Never bucket private, loopback, link-local, RFC 6598, multicast, reserved or blocked IPs
+                # Never bucket private, loopback, link-local, RFC 6598, doc nets, multicast, reserved or blocked IPs
                 if not ip4.is_global:
                     continue
                 if any(bnet.version == 4 and ip4 in bnet for bnet in self._blocked_devices):
                     continue
                 bucket = str(ipaddress.IPv4Network((ip4, self.cgnat_v4_prefixlen), strict=False))
                 cgnat_v4.setdefault(bucket, []).append(v)
-            if cgnat_v4:
+                if build_wide:
+                    wide_bucket = str(ipaddress.IPv4Network((ip4, DEFAULT_CGNAT_WIDE_PREFIXLEN), strict=False))
+                    cgnat_v4_wide.setdefault(wide_bucket, []).append(v)
+            if cgnat_v4 or cgnat_v4_wide:
                 def _freshness(rec: Mapping[str, Any]) -> float:
                     ls = self._parse_finite_ts(rec.get("last_seen"))
                     if ls is not None:
@@ -1048,8 +1062,12 @@ class ClientACL:
                 for bucket_recs in cgnat_v4.values():
                     if len(bucket_recs) > 1:
                         bucket_recs.sort(key=_freshness, reverse=True)
+                for bucket_recs in cgnat_v4_wide.values():
+                    if len(bucket_recs) > 1:
+                        bucket_recs.sort(key=_freshness, reverse=True)
         self._entries = entries
         self._cgnat_v4 = cgnat_v4
+        self._cgnat_v4_wide = cgnat_v4_wide
         self._file_stamp = stamp
 
     @staticmethod
@@ -1112,6 +1130,51 @@ class ClientACL:
                 return False
         return True
 
+    def _match_authorized_entry(
+        self,
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+        pref: str,
+        ts: float,
+    ) -> tuple[bool, str, str]:
+        """Match `ip`/`pref` against exact entries, primary CGNAT (/24, 4h), or wide carrier CGNAT (/16, 30m)."""
+        rec = self._entries.get(pref)
+        if rec is not None and self._entry_valid(rec, ts):
+            uid = str(rec.get("user_id") or pref)
+            uname = str(rec.get("user_name") or uid)
+            return True, uid, uname
+        if (
+            isinstance(ip, ipaddress.IPv4Address)
+            and 16 <= self.cgnat_v4_prefixlen < 32
+            and ip.is_global
+        ):
+            # Primary CGNAT sibling (/24 default, <=4h freshness cap)
+            bucket = str(ipaddress.IPv4Network((ip, self.cgnat_v4_prefixlen), strict=False))
+            cgnat_max_age = (
+                min(self.auth_ttl_s, DEFAULT_CGNAT_MAX_AGE_S)
+                if self.auth_ttl_s > 0
+                else DEFAULT_CGNAT_MAX_AGE_S
+            )
+            for cand in self._cgnat_v4.get(bucket, ()):
+                if self._entry_valid(cand, ts, max_age_s=cgnat_max_age):
+                    uid = str(cand.get("user_id") or pref)
+                    uname = str(cand.get("user_name") or uid)
+                    return True, uid, uname
+            # Wide carrier CGNAT sibling (/16, <=30m freshness cap) for ISP/mobile NAT pools
+            # where DoT :853 and HTTPS :443 egress across adjacent /24 subnets.
+            if self.cgnat_v4_prefixlen > DEFAULT_CGNAT_WIDE_PREFIXLEN:
+                wide_bucket = str(ipaddress.IPv4Network((ip, DEFAULT_CGNAT_WIDE_PREFIXLEN), strict=False))
+                wide_max_age = (
+                    min(self.auth_ttl_s, DEFAULT_CGNAT_WIDE_MAX_AGE_S)
+                    if self.auth_ttl_s > 0
+                    else DEFAULT_CGNAT_WIDE_MAX_AGE_S
+                )
+                for cand in self._cgnat_v4_wide.get(wide_bucket, ()):
+                    if self._entry_valid(cand, ts, max_age_s=wide_max_age):
+                        uid = str(cand.get("user_id") or pref)
+                        uname = str(cand.get("user_name") or uid)
+                        return True, uid, uname
+        return False, "", ""
+
     def check(self, raw_ip: str, now: float | None = None) -> tuple[bool, str, str]:
         """Check whether `raw_ip` is authorized; returns `(allowed, user_id, user_name)`."""
         try:
@@ -1132,37 +1195,14 @@ class ClientACL:
             if ip.version == net.version and ip in net:
                 return True, f"cidr:{net}", str(net)
 
-        if self.mode == "open":
-            return True, pref, pref
-
-        if self.mode == "authorized":
+        if self.mode in ("authorized", "open"):
             self._maybe_reload_file()
             ts = now if now is not None else time.time()
-            rec = self._entries.get(pref)
-            if rec is not None and self._entry_valid(rec, ts):
-                uid = str(rec.get("user_id") or pref)
-                uname = str(rec.get("user_name") or uid)
+            ok_auth, uid, uname = self._match_authorized_entry(ip, pref, ts)
+            if ok_auth:
                 return True, uid, uname
-            # Mobile cellular CGNAT /24 IPv4 sibling fallback: carriers often map
-            # :853 (DoT) and :443 (HTTPS) onto different public /32 IPs inside the
-            # same /24 pool. Only applies to globally routable IPv4 with a tighter
-            # freshness window; blocked_devices above still denies individual /32 IPs.
-            if (
-                isinstance(ip, ipaddress.IPv4Address)
-                and 16 <= self.cgnat_v4_prefixlen < 32
-                and ip.is_global
-            ):
-                bucket = str(ipaddress.IPv4Network((ip, self.cgnat_v4_prefixlen), strict=False))
-                cgnat_max_age = (
-                    min(self.auth_ttl_s, DEFAULT_CGNAT_MAX_AGE_S)
-                    if self.auth_ttl_s > 0
-                    else DEFAULT_CGNAT_MAX_AGE_S
-                )
-                for cand in self._cgnat_v4.get(bucket, ()):
-                    if self._entry_valid(cand, ts, max_age_s=cgnat_max_age):
-                        uid = str(cand.get("user_id") or pref)
-                        uname = str(cand.get("user_name") or uid)
-                        return True, uid, uname
+            if self.mode == "open":
+                return True, pref, pref
             return False, "", ""
 
         return False, "", ""
@@ -2863,7 +2903,7 @@ class SNIProxyServer:
                  self.matcher.rule_count, self.acl.mode, self.config.get("exit_mode"))
 
     def is_own_sni(self, sni: str) -> bool:
-        """Return True if SNI belongs to our own goDNS Pro DoH endpoint."""
+        """Return True if SNI belongs to our own goDNS pro DoH endpoint."""
         if not sni:
             return True
         clean = sni.strip().lower().rstrip(".")
@@ -3001,7 +3041,7 @@ class SNIProxyServer:
             if not allowed and self.acl.mode == "authorized" and not self.acl.is_blocked(src_ip_raw):
                 # DoT SpoofAction replies in <0.1 ms, which can outrun the async
                 # querydb socket / Ubuntu 26.04 250 ms TSV drain updating authorized_clients.json.
-                for retry_delay in (0.05, 0.22):
+                for retry_delay in (0.05, 0.18, 0.35):
                     await asyncio.sleep(retry_delay)
                     allowed, user_id, user_name = self.acl.check(src_ip_raw)
                     if allowed or self.acl.is_blocked(src_ip_raw):
@@ -3368,7 +3408,7 @@ class SNIProxyServer:
 
 
 def _cli(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="goDNS Pro Zero-MITM :443 SNI Multiplexer Daemon")
+    parser = argparse.ArgumentParser(description="goDNS pro Zero-MITM :443 SNI Multiplexer Daemon")
     parser.add_argument("--config", default="/etc/godns/sni-config.json", help="Path to SNI JSON config")
     parser.add_argument("--log-level", default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
     args = parser.parse_args(list(argv) if argv is not None else None)

@@ -1,5 +1,5 @@
-// Network, Interactive Bind IP / Port Map, Rate Limiting & TLS Certificate page for goDNS Pro v1.1.0.
-// Displays detected VPS Neighbours (goVLESS Pro, goTelegram Pro, goAmnezia Pro, etc.), interactive
+// Network, Interactive Bind IP / Port Map, Rate Limiting & TLS Certificate page for goDNS pro v1.1.0.
+// Displays detected VPS Neighbours (goVLESS pro, goTelegram pro, goAmnezia pro, etc.), interactive
 // per-IP bind cards with port conflict pills (:443, :853, :80, :53), live impact preview banner,
 // DoH/DoT port controls, MaxQPSIPRule flood limit, root DoH path rotation, and TLS certificate management.
 
@@ -74,11 +74,11 @@ function portPillFor443(p) {
   if (isPortOurs(p)) {
     const rawOwn = String(p.owner || '');
     const isSni = /sni\s*proxy/i.test(rawOwn);
-    return U.chip(isSni ? ':443 goDNS · SNI' : ':443 goDNS Pro', 'accent', {
+    return U.chip(isSni ? ':443 goDNS · SNI' : ':443 goDNS pro', 'accent', {
       tiny: true,
       mono: true,
       nodot: true,
-      tip: rawOwn || 'goDNS Pro',
+      tip: rawOwn || 'goDNS pro',
     });
   }
   const rawOwner = p.owner || p.process || t('ui_net_port_busy');
@@ -399,7 +399,7 @@ export default {
     // 1. Detected VPS Neighbours Strip
     const nbrBlocks = [U.neighboursStrip(visibleComps)];
     if (hasActiveNeighbours && ipv4List.length > 1) {
-      nbrBlocks.push(el('div', { class: 'gx-small', style: 'margin-top:8px', text: t('ui_net_nbr_coexist_note') }));
+      nbrBlocks.push(el('div', { class: 'gx-small gx-mt-8', text: t('ui_net_nbr_coexist_note') }));
     }
     host.append(U.sec(
       t('ui_net_nbr_title'),
@@ -494,7 +494,7 @@ export default {
           const isCurrent = activeBind === entry.ip;
           const isPrivate = entry.is_public === false;
           const isRecDed = Boolean(multiHint.recommended_dedicated_ip && multiHint.recommended_dedicated_ip === entry.ip);
-          const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
+          const topChips = el('div', { class: 'gx-btns__row gx-ipcard__chips' });
           if (isPrivate) {
             topChips.append(U.chip(t('ui_net_private_nat'), 'warning', { tiny: true, nodot: true }));
           }
@@ -528,7 +528,7 @@ export default {
           const isPaired = pickedBindIp6 === entry.ip;
           const isCurrent = activeBind6 === entry.ip;
           const isV6Off = pickedBindIp6 === 'none';
-          const topChips = el('div', { class: 'gx-btns__row', style: 'gap:4px;flex-wrap:wrap;justify-content:flex-end' });
+          const topChips = el('div', { class: 'gx-btns__row gx-ipcard__chips' });
           if (isCurrent && isPaired) {
             topChips.append(U.chip(t('ui_net_bind_current'), 'accent', { tiny: true }));
           } else if (isPaired) {

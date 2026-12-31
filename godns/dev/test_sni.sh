@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # goDNS — Copyright (c) 2026 potap1978. All rights reserved.
 #
-# Sandboxed unit & integration test suite for the goDNS Pro Zero-MITM SNI Proxy:
+# Sandboxed unit & integration test suite for the goDNS pro Zero-MITM SNI Proxy:
 #   1. sni_catalog.py: curated presets, strict validator, exclude-wins matcher & CLI --compile
 #   2. sni_proxy.py: ClientHello parser (fragmented, ALPN/ECH, RFC 8446 duplicate rejection),
 #      PROXYv2 IPv4/IPv6/mapped encoder, strict SSRF & :443 lock, fail-closed ClientACL,
@@ -9,7 +9,7 @@
 #   3. querydb.py: OUTCOME_SNI_PROXY=7 mapping & zero-race authorized_clients.json Auto-ACL
 #   4. server.py: GET /api/sni/status (zero forks), POST /api/sni/config (auth/CSRF/validation/409/rollback),
 #      POST /api/sni/test (local-only, zero SSRF)
-#   5. lib/ipmap.py: godns-sni / sni_proxy.py on :443 attributed as `ours` ("goDNS Pro (SNI Proxy)")
+#   5. lib/ipmap.py: godns-sni / sni_proxy.py on :443 attributed as `ours` ("goDNS pro (SNI Proxy)")
 
 set -u
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +28,7 @@ export GODNS_FILTERS_VAR="$WORK/var/filters"
 export DNSDIST_CONF="$WORK/etc/dnsdist.conf"
 export GODNS_SNI_CONF="$WORK/etc/sni-config.json"
 export GODNS_SNI_DOMAINS="$WORK/etc/sni-domains.list"
+export GODNS_SNI_UFW_MARKER="$WORK/etc/.sni-ufw-udp443"
 export GODNS_SNI_RUN_DIR="$WORK/run-sni"
 export GODNS_SNI_STATS_FILE="$WORK/run-sni/stats.json"
 export GODNS_SNI_PERSIST_STATS_FILE="$WORK/var/sni-stats.json"
@@ -39,6 +40,7 @@ mkdir -p "$GODNS_ETC/webui" "$GODNS_DIR" "$GODNS_STATS_DIR" "$GODNS_FILTERS_ETC"
 systemctl() { return 0; }
 userdel() { return 0; }
 useradd() { return 0; }
+ufw() { return 0; }
 
 pass=0
 fail=0
@@ -696,7 +698,7 @@ p443_other = ip_other["ports"]["443"]
 assert p443_other["state"] != "ours" and p443_other["component_id"] != "godns", p443_other
 PY5
 then
-    ok "lib/ipmap.py: godns-sni / sni_proxy.py on :443 attributed as ours (goDNS Pro (SNI Proxy)) with zero false conflict"
+    ok "lib/ipmap.py: godns-sni / sni_proxy.py on :443 attributed as ours (goDNS pro (SNI Proxy)) with zero false conflict"
 else
     bad "lib/ipmap.py SNI recognition test failed"
 fi
@@ -1504,7 +1506,7 @@ PY9A2
     [ "$GODNS_WARP_LAST_REASON" = "proxy-mode-failed" ]
     ! grep -qE 'warp-cli .* connect($| )' "$S9_LOG"
 
-    # 9e. goWARP PRO coexistence: reuses port 40123, never re-registers, activates SNI egress
+    # 9e. goWARP pro coexistence: reuses port 40123, never re-registers, activates SNI egress
     sni_sync_after_reconfigure() { printf 'synced\n' >> "$S9_SYNC_CALLS"; return 0; }
     : > "$S9_LOG"
     : > "$S9_SYNC_CALLS"
@@ -1649,6 +1651,276 @@ then
     ok "v1.3.6 Wave 3A: WARP egress, goWARP coexistence, 26.04 probe, SSH-safety guard, log scrub & webui_warp_* wrappers passed"
 else
     bad "v1.3.6 Wave 3A: WARP egress / sni hardening tests failed"
+fi
+
+echo "== 10. v1.3.10 Wave 1B: sni_refresh_compiled_domains, multi-IP UFW QUIC reject & wizard_sni default ON =="
+if (
+    set -euo pipefail
+    S10="$WORK/s10"
+    mkdir -p "$S10/etc" "$S10/opt/sni" "$S10/src" "$S10/var" "$S10/run-sni" "$S10/units"
+    export GODNS_ETC="$S10/etc"
+    export GODNS_DIR="$S10/opt"
+    export GODNS_CONFIG="$S10/opt/config.json"
+    export GODNS_STATS_DIR="$S10/var"
+    export GODNS_SNI_CONF="$S10/etc/sni-config.json"
+    export GODNS_SNI_DOMAINS="$S10/etc/sni-domains.list"
+    export GODNS_SNI_UFW_MARKER="$S10/etc/.sni-ufw-udp443"
+    export GODNS_SNI_RUN_DIR="$S10/run-sni"
+    export GODNS_SNI_APP_DIR="$S10/opt/sni"
+    export GODNS_SNI_SRC_DIR="$S10/src"
+    export GODNS_SNI_UNIT_DIR="$S10/units"
+    export GODNS_SNI_SKIP_LO_CHECK=1
+
+    . "$REPO/lib/common.sh"
+    t()  { printf '%s' "${1:-}"; }
+    tf() { local k="${1:-}"; shift || true; printf '%s:%s' "$k" "$*"; }
+    . "$REPO/lib/sni.sh"
+    . "$REPO/lib/update.sh"
+
+    eval "$(sed -n '/^wizard_sni()/,/^}/p' "$REPO/godns.sh")"
+
+    # 10a. sni_refresh_compiled_domains + _upd_sync_and_restart_sni recompile & reload engine on same-version update
+    cat > "$S10/src/sni_proxy.py" <<'PYP'
+# stub proxy v1
+PYP
+    cat > "$S10/src/sni_catalog.py" <<'PYC'
+import sys
+out = sys.argv[sys.argv.index("--out") + 1]
+with open(out, "w", encoding="utf-8") as fh:
+    fh.write("# v1\ngemini.google.com\n")
+PYC
+    cp "$S10/src/sni_proxy.py" "$S10/opt/sni/sni_proxy.py"
+    cp "$S10/src/sni_catalog.py" "$S10/opt/sni/sni_catalog.py"
+    printf '{"presets":["gemini"]}\n' > "$GODNS_SNI_CONF"
+    printf '# v1\ngemini.google.com\n' > "$GODNS_SNI_DOMAINS"
+    config_set domain "dns.example.org"
+    config_set doh_port "443"
+    config_set bind_ip "203.0.113.55"
+    config_set bind_ip6 "none"
+    config_set sni_proxy_enabled "yes"
+
+    # Unchanged catalog -> returns "unchanged"
+    [ "$(sni_refresh_compiled_domains)" = "unchanged" ]
+
+    # Updated catalog in $GODNS_SNI_SRC_DIR -> _upd_sync_and_restart_sni recompiles & calls _sni_apply_engine + restarts unit
+    cat > "$S10/src/sni_catalog.py" <<'PYC2'
+import sys
+out = sys.argv[sys.argv.index("--out") + 1]
+with open(out, "w", encoding="utf-8") as fh:
+    fh.write("# v2\ngemini.google.com\noptimizationguide-pa.googleapis.com\n")
+PYC2
+    _s10_apply_log="$S10/apply.log"
+    _s10_sc_log="$S10/sc.log"
+    : > "$_s10_apply_log"; : > "$_s10_sc_log"
+    _sni_apply_engine() { printf 'apply\n' >> "$_s10_apply_log"; return 0; }
+    systemctl() {
+        printf 'sc:%s\n' "$*" >> "$_s10_sc_log"
+        return 0
+    }
+    sni_status() { printf 'running\n'; return 0; }
+    _upd_sync_and_restart_sni "no"
+    grep -qx 'optimizationguide-pa.googleapis.com' "$GODNS_SNI_DOMAINS"
+    grep -qx 'apply' "$_s10_apply_log"
+    grep -q '^sc:restart godns-sni$' "$_s10_sc_log"
+    # Second run with same catalog -> unchanged & zero extra engine apply
+    : > "$_s10_apply_log"
+    [ "$(sni_refresh_compiled_domains)" = "unchanged" ]
+    [ ! -s "$_s10_apply_log" ]
+
+    # 10b. Multi-IP-safe _sni_ufw_sync_quic_reject / _sni_ufw_remove_quic_reject
+    _ufw_log="$S10/ufw.log"
+    _ufw_active="yes"
+    ufw() {
+        if [ "${1:-}" = "status" ]; then
+            if [ "$_ufw_active" = "yes" ]; then
+                printf 'Status: active\n'
+            else
+                printf 'Status: inactive\n'
+            fi
+            return 0
+        fi
+        printf 'ufw %s\n' "$*" >> "$_ufw_log"
+        return 0
+    }
+
+    # Inactive ufw -> 0 modifying calls, no marker created
+    : > "$_ufw_log"
+    _ufw_active="no"
+    _sni_ufw_sync_quic_reject
+    [ ! -s "$_ufw_log" ]
+    [ ! -f "$GODNS_SNI_UFW_MARKER" ]
+
+    # Concrete IPv4 bind_ip=203.0.113.55 -> scoped rule ONLY, never bare 443/udp!
+    _ufw_active="yes"
+    config_set bind_ip "203.0.113.55"
+    config_set bind_ip6 "none"
+    _sni_ufw_sync_quic_reject
+    grep -qx 'ufw reject proto udp from any to 203.0.113.55 port 443' "$_ufw_log"
+    ! grep -qx 'ufw reject 443/udp' "$_ufw_log"
+    [ -f "$GODNS_SNI_UFW_MARKER" ]
+    grep -qx 'v4:203.0.113.55' "$GODNS_SNI_UFW_MARKER"
+    [ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$GODNS_SNI_UFW_MARKER")" = "0o600" ]
+
+    # Switching to wildcard bind_ip="" deletes old IPv4 rule and adds 443/udp
+    : > "$_ufw_log"
+    config_set bind_ip ""
+    config_set bind_ip6 "none"
+    _sni_ufw_sync_quic_reject
+    grep -qx 'ufw delete reject proto udp from any to 203.0.113.55 port 443' "$_ufw_log"
+    grep -qx 'ufw reject 443/udp' "$_ufw_log"
+    grep -qx 'any' "$GODNS_SNI_UFW_MARKER"
+
+    # Concrete dual-stack (v4 + v6) deletes old any and adds both scoped rules
+    : > "$_ufw_log"
+    config_set bind_ip "203.0.113.55"
+    config_set bind_ip6 "2001:db8::55"
+    godns_effective_bind_ip6() { printf '2001:db8::55'; }
+    _sni_ufw_sync_quic_reject
+    grep -qx 'ufw delete reject 443/udp' "$_ufw_log"
+    grep -qx 'ufw reject proto udp from any to 203.0.113.55 port 443' "$_ufw_log"
+    grep -qx 'ufw reject proto udp from any to 2001:db8::55 port 443' "$_ufw_log"
+
+    # Disable / rollback deletes exact rules and removes marker
+    : > "$_ufw_log"
+    _sni_rollback "test rollback" >/dev/null 2>&1 || true
+    grep -qx 'ufw delete reject proto udp from any to 203.0.113.55 port 443' "$_ufw_log"
+    grep -qx 'ufw delete reject proto udp from any to 2001:db8::55 port 443' "$_ufw_log"
+    [ ! -f "$GODNS_SNI_UFW_MARKER" ]
+
+    # 10c. wizard_sni fresh-config default cur_def="y" vs explicit sni_proxy_enabled="no" default "n"
+    rm -f "$GODNS_CONFIG"
+    config_set domain "dns.example.org"
+    config_set doh_port "443"
+    config_set bind_ip "203.0.113.55"
+    config_set bind_ip6 "none"
+    sni_check_eligible() { return 0; }
+    # Empty Enter on fresh install (sni_proxy_enabled unset) -> defaults Y -> enables SNI
+    printf '\n\n' | wizard_sni >/dev/null 2>&1
+    [ "$(config_get sni_proxy_enabled no)" = "yes" ]
+
+    # Explicitly saved sni_proxy_enabled="no" + empty Enter -> stays "no"
+    config_set sni_proxy_enabled "no"
+    printf '\n' | wizard_sni >/dev/null 2>&1
+    [ "$(config_get sni_proxy_enabled yes)" = "no" ]
+)
+then
+    ok "v1.3.10 Wave 1B: sni_refresh_compiled_domains, multi-IP UFW QUIC reject & wizard_sni default ON passed"
+else
+    bad "v1.3.10 Wave 1B: sni_refresh_compiled_domains / UFW QUIC reject / wizard_sni tests failed"
+fi
+
+echo "== 11. v1.3.12 B3-01 & B3-06: no /usr/local/bin/gowarp download, goinstall hint & cli_sni_warp EOF cancel =="
+if (
+    set -euo pipefail
+    S11="$WORK/s11"
+    mkdir -p "$S11/etc" "$S11/opt" "$S11/var" "$S11/bin" "$S11/warp-manager" \
+             "$S11/rsyslog.d" "$S11/cf-logs" "$S11/apt"
+
+    export GODNS_DIR="$S11/opt"
+    export GODNS_ETC="$S11/etc"
+    export GODNS_CONFIG="$S11/opt/config.json"
+    export GODNS_STATS_DIR="$S11/var"
+    export GODNS_LIB_DIR="$REPO/lib"
+    export GODNS_SNI_CONF="$S11/etc/sni-config.json"
+    export GODNS_WARP_LOCK="$S11/warp.lock"
+    export GODNS_WARP_MANAGER_DIR="$S11/warp-manager"
+    export GODNS_WARP_MANAGER_CONF="$S11/warp-manager/config"
+    export GODNS_GOWARP_BIN="$S11/bin/gowarp"
+    export GODNS_WARP_RSYSLOG_CONF="$S11/rsyslog.d/99-godns-warp-silence.conf"
+    export GODNS_WARP_LOG_DIR="$S11/cf-logs"
+    export GODNS_WARP_CONNECT_WAIT=2
+    export GH_TOKEN="ghp_fake_example_token_1234567890"
+
+    S11_CURL_LOG="$S11/curl.log"
+    : > "$S11_CURL_LOG"
+    export S11_CURL_LOG
+
+    cat > "$S11/bin/warp-cli" <<'SH'
+#!/bin/sh
+[ "${1:-}" = "--accept-tos" ] && shift
+case "${1:-}" in
+    status) printf 'Status update: Connected\n'; exit 0 ;;
+    mode|set-mode|proxy|set-proxy-port|connect|disconnect) exit 0 ;;
+    settings) printf 'Mode: WarpWithDnsOverHttpsProxy\n'; exit 0 ;;
+    registration)
+        case "${2:-}" in
+            show) printf 'Account type: Free\n'; exit 0 ;;
+            new) exit 0 ;;
+        esac
+        ;;
+esac
+exit 0
+SH
+    chmod +x "$S11/bin/warp-cli"
+
+    cat > "$S11/bin/curl" <<'SH'
+#!/bin/sh
+printf 'curl %s\n' "$*" >> "${S11_CURL_LOG:-/dev/null}"
+case "$*" in
+    *"/cdn-cgi/trace"*)
+        printf 'fl=1f1\nh=www.cloudflare.com\nip=104.28.1.9\nwarp=on\n__GODNS_RTT__=0.025\n'
+        exit 0
+        ;;
+esac
+exit 0
+SH
+    chmod +x "$S11/bin/curl"
+    export PATH="$S11/bin:$PATH"
+
+    systemctl() { return 0; }
+    userdel() { return 0; }
+    useradd() { return 0; }
+    sleep() { return 0; }
+
+    . "$REPO/lib/common.sh"
+    t()  { printf '%s' "${1:-}"; }
+    tf() { local k="${1:-}"; shift || true; printf '%s:%s' "$k" "$*"; }
+    . "$REPO/lib/warp.sh"
+    eval "$(sed -n '/^cli_sni_warp()/,/^}/p' "$REPO/godns.sh")"
+
+    # 11a. Static & runtime B3-01 checks: _warp_maybe_install_gowarp_cli removed, no go_warp_pro download
+    ! declare -F _warp_maybe_install_gowarp_cli >/dev/null 2>&1
+    ! grep -q 'raw\.githubusercontent\.com/potap1978/go-all/main/gowarp/warp.sh' "$REPO/lib/warp.sh"
+
+    sni_sync_after_reconfigure() { return 0; }
+    S11_STDERR="$S11/setup.err"
+    setup_out=$(warp_oneclick_setup "" "yes" 2>"$S11_STDERR")
+    python3 - "$setup_out" <<'PY11'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True, d
+assert d["tier"] == "free", d
+assert d["gowarp_cli"] is False, d
+assert d["sni_activated"] is True, d
+PY11
+    [ ! -e "$GODNS_GOWARP_BIN" ]
+    [ ! -e "$GODNS_WARP_MANAGER_CONF" ]
+    ! grep -q 'go_warp_pro' "$S11_CURL_LOG"
+    grep -q 'goinstall' "$S11_STDERR"
+
+    # 11b. B3-06: cli_sni_warp action 1 + EOF on WARP+ key prompt cancels (non-zero, no setup invoked)
+    S11_CALLED="$S11/setup_called"
+    : > "$S11_CALLED"
+    warp_oneclick_setup() {
+        printf 'called\n' >> "$S11_CALLED"
+        printf '{"ok":true,"tier":"free","socks_port":40000,"egress_ip":"104.28.1.9","reason":"ok"}\n'
+        return 0
+    }
+    rc_eof=0
+    printf '1\n' | cli_sni_warp >/dev/null 2>&1 || rc_eof=$?
+    [ "$rc_eof" -ne 0 ]
+    [ ! -s "$S11_CALLED" ]
+
+    # Action 1 + empty Enter proceeds with Free tier setup
+    rc_enter=0
+    printf '1\n\n' | cli_sni_warp >/dev/null 2>&1 || rc_enter=$?
+    [ "$rc_enter" -eq 0 ]
+    [ -s "$S11_CALLED" ]
+)
+then
+    ok "v1.3.12 B3-01 & B3-06: no /usr/local/bin/gowarp download, goinstall hint & cli_sni_warp EOF cancel passed"
+else
+    bad "v1.3.12 B3-01 & B3-06 checks failed"
 fi
 
 echo ""

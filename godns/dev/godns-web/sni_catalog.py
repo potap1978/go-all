@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""goDNS Pro — Curated SNI Proxy Service Catalog, Validator & Domain Matcher.
+"""goDNS pro — Curated SNI Proxy Service Catalog, Validator & Domain Matcher.
 
 100% Python 3 stdlib, zero side effects on import.
 Provides turnkey service presets (AI assistants, developer IDEs & vendors,
@@ -92,6 +92,51 @@ PRESETS: dict[str, dict[str, Any]] = {
             "bard.google.com",
             "deepmind.google",
             "deepmind.com",
+            # Android built-in Assistant / Voice / Chrome AI / Workspace / Mobile Gemini endpoints
+            "gemini.gstatic.com",
+            "speechs3proto2-pa.googleapis.com",
+            "taskassist-pa.googleapis.com",
+            "optimizationguide-pa.googleapis.com",
+            "searchlabspartnerservice-pa.googleapis.com",
+            "scone-pa.googleapis.com",
+            "firebaseinstallations.googleapis.com",
+            "geminiweb-pa.clients.google.com",
+            "alkalimakersuite-pa.clients.google.com",
+            "webchannel-alkalimakersuite-pa.clients.google.com",
+            "alkalicore-pa.clients6.google.com",
+            "alkalicore-pa.clients.google.com",
+            "alkalimakersuiteapplets.pa.clients6.google.com",
+            "alkalimakersuiteapplets.pa.clients.google.com",
+            "appsgenaiserver-pa.googleapis.com",
+            "appsgenaiserver-pa.clients6.google.com",
+            "appsgenaiserver-pa.clients.google.com",
+            "notebook.google.com",
+            "notebook.google",
+            "notebooklm-pa.googleapis.com",
+            "notebooklm.googleapis.com",
+            "labstailwind.pa.googleapis.com",
+            "flow.google.com",
+            "flow.google",
+            "labs.google.com",
+            "opal.google.com",
+            "opal.google",
+            "stitch.google.com",
+            "stitch.googleapis.com",
+            "antigravity.google.com",
+            "antigravity-pa.googleapis.com",
+            "antigravity.googleapis.com",
+            "antigravity.static.usercontent.goog",
+            "cloudaicompanion.googleapis.com",
+            "aicode.googleapis.com",
+            "aicode.clients6.google.com",
+            "aicode.clients.google.com",
+            "aida.googleapis.com",
+            "ai.dev",
+            "ai.studio",
+            "generativeai.google",
+            "gemma.ai",
+            "g.ai",
+            "google.ai",
         ),
     },
     "openai": {
@@ -1391,7 +1436,7 @@ def format_domain_list_text(
     """Format compiled rules as a clean comment-headed file for `/etc/godns/sni-domains.list`."""
     active_presets = [p for p in presets if isinstance(p, str) and p in PRESETS]
     lines = [
-        "# goDNS Pro SNI Proxy — compiled domain list",
+        "# goDNS pro SNI Proxy — compiled domain list",
         f"# Active presets: {', '.join(active_presets) if active_presets else 'none'}",
         f"# Total rules: {len(rules)}",
         "# Format: <domain> (suffix match) or full:<domain> (exact match)",
@@ -1473,7 +1518,7 @@ def compile_from_config_file(config_path: str | Path, out_path: str | Path) -> l
 
 
 def _cli(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="goDNS Pro SNI Proxy service catalog & list compiler")
+    parser = argparse.ArgumentParser(description="goDNS pro SNI Proxy service catalog & list compiler")
     parser.add_argument("--compile", action="store_true", help="Compile sni-config.json into sni-domains.list")
     parser.add_argument("--config", default="/etc/godns/sni-config.json", help="Path to SNI JSON config")
     parser.add_argument("--out", default="/etc/godns/sni-domains.list", help="Output domain list path")

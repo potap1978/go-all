@@ -1077,7 +1077,7 @@ def run_ipmap(root_dir, addr_out, ss_out, units_out=""):
     out = subprocess.check_output([sys.executable, ipmap_py, "json"], env=env, text=True)
     return json.loads(out)
 
-# Case A: goTelegram Pro via gotelegram-shared443.conf alone + goWARP custom SOCKS_PORT + IP2 acme_webroot_available
+# Case A: goTelegram pro via gotelegram-shared443.conf alone + goWARP custom SOCKS_PORT + IP2 acme_webroot_available
 r1 = os.path.join(tdir, "ipmap-w2a-a")
 os.makedirs(os.path.join(r1, "etc/nginx/stream-conf.d"), exist_ok=True)
 os.makedirs(os.path.join(r1, "etc/warp-manager"), exist_ok=True)
@@ -1103,7 +1103,7 @@ ss_2ip = (
 )
 doc_a = run_ipmap(r1, addr_2ip, ss_2ip)
 comps = {c["id"]: c for c in doc_a["components"]}
-assert "gotelegram" in comps and comps["gotelegram"]["name"] == "goTelegram Pro" and comps["gotelegram"]["mode"] == "pro", comps
+assert "gotelegram" in comps and comps["gotelegram"]["name"] == "goTelegram pro" and comps["gotelegram"]["mode"] == "pro", comps
 assert any(p["port"] == 443 for p in comps["gotelegram"]["ports"]), comps["gotelegram"]
 
 warp = doc_a["warp"]

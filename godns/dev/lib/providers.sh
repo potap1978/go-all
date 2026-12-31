@@ -77,8 +77,8 @@
 # bash 4.0+ — ассоциативный массив. На bash 3.2 `PROVIDERS[ключ]=…` молча
 # пишет в индекс 0 и превращает каталог в один мусорный элемент.
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-    echo "goDNS Pro: lib/providers.sh требует bash 4.0+ (найден ${BASH_VERSION:-unknown})" >&2
-    echo "goDNS Pro: lib/providers.sh requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
+    echo "goDNS pro: lib/providers.sh требует bash 4.0+ (найден ${BASH_VERSION:-unknown})" >&2
+    echo "goDNS pro: lib/providers.sh requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
     return 1 2>/dev/null || exit 1
 fi
 
