@@ -100,7 +100,8 @@ ga_upd_units_restore() {
     prev=$(ga_upd_prev_dir)
     if [ ! -f "$prev/units.list" ] || ! _ga_upd_units_ok; then echo 0; return 0; fi
     dir=$(_ga_upd_units_dir)
-    for f in "$dir"/goamnezia-*.service "$dir"/goamnezia-*.timer; do
+    # Таймеры — раньше служб: снятая первой служба иначе успевала подняться по ещё живому таймеру (1.0.18).
+    for f in "$dir"/goamnezia-*.timer "$dir"/goamnezia-*.service; do
         [ -f "$f" ] || continue
         name="${f##*/}"
         grep -qxF -- "$name" "$prev/units.list" && continue
@@ -113,7 +114,11 @@ ga_upd_units_restore() {
         cp -p "$prev/units/$name" "$dir/.$name.ga-rb" 2>/dev/null \
             && mv -f "$dir/.$name.ga-rb" "$dir/$name" 2>/dev/null && n=$((n + 1))
     done <"$prev/units.list"
-    [ "$n" -gt 0 ] && _ga_upd_systemctl daemon-reload
+    if [ "$n" -gt 0 ]; then
+        _ga_upd_systemctl daemon-reload
+        # Снятые юниты, упавшие до отката, иначе остаются в «systemctl --failed» как not-found failed.
+        _ga_upd_systemctl reset-failed 'goamnezia-*' 2>/dev/null || true
+    fi
     echo "$n"
 }
 

@@ -21,7 +21,7 @@ HTTP](#подключение-по-http)), протокол MCP `2025-06-18` (с
 Claude Code / Claude Desktop / Cursor / любой MCP-клиент
         │  stdio: JSON-RPC 2.0, по одному сообщению на строку
         ▼
-ssh root@HOST goamnezia-mcp  ──►  /opt/goamnezia-mcp/server.py
+ssh root@HOST goamnezia-mcp  ──►  /usr/local/bin/goamnezia-mcp (/opt/goamnezia/goamnezia-mcp/server.py)
         аутентификация — ключ SSH        │  install.sh --action=user-add --json --name=anna --quota-gb=50
         никаких открытых портов          ▼
                                    /opt/goamnezia/install.sh (мост)  →  config.json · users.json · docker
@@ -35,8 +35,8 @@ ssh root@HOST goamnezia-mcp  ──►  /opt/goamnezia-mcp/server.py
 
 ## Быстрый старт
 
-1. На сервере (ставится вместе с goAmnezia: `/opt/goamnezia-mcp/server.py`, команда
-   `/usr/local/bin/goamnezia-mcp`) убедитесь, что переходник видит каталог действий и мост:
+1. На сервере (ставится вместе с goAmnezia: команда `/usr/local/bin/goamnezia-mcp` →
+   `/opt/goamnezia/goamnezia-mcp/server.py`, рабочая копия `/opt/goamnezia-mcp/server.py`) убедитесь, что переходник видит каталог действий и мост:
 
    ```bash
    goamnezia-mcp --check

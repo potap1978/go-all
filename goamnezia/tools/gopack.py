@@ -22,9 +22,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # из <pkg_dir>/site-template, домен, сертификат, панель).
 MODES = ["lite", "lite_site", "pro"]
 FEATURES = ["family6"]
-# Действия моста сверх установки и отката (ТЗ U1): выдача и удаление выходов на стоящем продукте. Список статический:
-# gopack.json — неизменяемый файл поставки с суммами, продукт в него не пишет.
-CAPS = ["key-user-add", "key-user-del"]
+# Действия моста сверх установки и отката (ТЗ U1 + безголовое обновление goinstall-mcp): выдача и удаление выходов
+# на стоящем продукте и --action=upgrade. Список статический: gopack.json — неизменяемый файл поставки с суммами.
+CAPS = ["key-user-add", "key-user-del", "upgrade"]
 CONTRACT = [1]
 TERMS = {"ru": "docs/terms.ru.txt", "en": "docs/terms.en.txt"}
 

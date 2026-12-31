@@ -9880,6 +9880,8 @@ _wipe_everything() {
         log_warning "$(_ui_w "$(tf se_wipe_nginx_default_left "$ndf" "$ndc" \
             "${GOAMNEZIA_DIR#/}/.key-install.nginx-default")")"
     fi
+    type ga_site_nginx_default_restore >/dev/null 2>&1 && { ga_site_nginx_default_restore >/dev/null 2>&1 || true; }
+    type ga_mcp_dropin_remove >/dev/null 2>&1 && { ga_mcp_dropin_remove >/dev/null 2>&1 || true; }
     # Следы установки по ключу вне каталога продукта (R14-1, К11.2): свой файл реестра портов /etc/go-ports.d, каталог
     # реестра — если его создала установка и он пуст, снимки неудачных попыток /var/lib/goamnezia-key. До сноса
     # каталога продукта: кто создал каталог реестра — в отметке установки. Иначе новая установка по ключу упиралась бы
@@ -9918,12 +9920,16 @@ _wipe_everything() {
         rm -f "${GOAMNEZIA_SYSTEMD_DIR:-/etc/systemd/system}/$unit" 2>/dev/null || true
     done
     type timers_remove >/dev/null 2>&1 && timers_remove >/dev/null 2>&1
-    for unit in goamnezia-backup.timer goamnezia-backup.service goamnezia-logbudget.timer goamnezia-logbudget.service \
-                goamnezia-logrotate.timer goamnezia-logrotate.service; do
+    # Таймеры — раньше своих служб: иначе таймер успевает поднять только что остановленную службу. reset-failed — после
+    # daemon-reload и в самом конце: timers_remove делает его раньше, и упавшая служба резервной копии, бюджета журнала
+    # или ротации оставалась в «systemctl --failed» как not-found failed (1.0.18).
+    for unit in goamnezia-backup.timer goamnezia-logbudget.timer goamnezia-logrotate.timer \
+                goamnezia-backup.service goamnezia-logbudget.service goamnezia-logrotate.service; do
         systemctl disable --now "$unit" >/dev/null 2>&1 || true
         rm -f "${GOAMNEZIA_SYSTEMD_DIR:-/etc/systemd/system}/$unit" 2>/dev/null || true
     done
     systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed 'goamnezia-*' >/dev/null 2>&1 || true
     # Правила ротации: наши конфиги снимаем, а чужой (штатный nginx, который мы
     # унесли к себе в состояние) возвращаем на место — ОБЯЗАТЕЛЬНО до rm -rf
     # каталога продукта, иначе копия уедет вместе с ним и /var/log/nginx
@@ -12554,6 +12560,9 @@ _ga_mark_installed() {
     type ga_config_merge >/dev/null 2>&1 || return 0
     ga_config_merge '{"installed":true}' >/dev/null 2>&1 || return 0
     _timers_apply
+    if [ ! -f "$GOAMNEZIA_DIR/.key-install.json" ] && type ga_mcp_dropin_write >/dev/null 2>&1; then
+        ga_mcp_dropin_write >/dev/null 2>&1 || true
+    fi
     return 0
 }
 
@@ -12644,6 +12653,7 @@ auto_update_components() {
     # ищет рядом с собой (realpath), и оба файла обязаны быть одной версии.
     auto_update_component "$SCRIPT_DIR/goamnezia-mcp"  "$MCP_DIR"   "" create "$(t upd_done_mcp)"
     _mcp_ensure_symlink
+    type ga_mcp_dropin_write >/dev/null 2>&1 && { ga_mcp_dropin_write >/dev/null 2>&1 || true; }
     # Долгоживущие службы, которые исполняют код прямо с диска, после обновления подхватывают его только
     # перезапуском: страницы подключения (lib/pages_server.py из эталона) и HTTP-транспорт MCP (рабочая копия
     # server.py). Раньше новый код начинал работать лишь после перезагрузки сервера — вместе с исправлениями
@@ -13768,6 +13778,11 @@ _action_dispatch_locked() {
         # только если модуля нет.
         key-install|key-rollback|key-user-add|key-user-del)
             _require_fn ga_key_main || return 1
+            ;;
+
+        upgrade)
+            ga_upgrade_main "$@"
+            return $?
             ;;
 
         # Починка пропавшего контейнера из копии состояния. Функция жила в
@@ -15317,6 +15332,356 @@ _dash_update_notice() {
     fi
 }
 
+# ── Безголовое обновление (--action=upgrade --expect-version=<v> --branch=<br> --json) ──
+# Договор goInstaller / goinstall-mcp (Contract v1): закрывает stdin, проверяет ветку, SHA, контрольные суммы
+# gopack.sha256 (если есть) и ожидаемую версию в изолированном каталоге 0700 ДО прикосновения к /opt/goamnezia,
+# затем атомарно раскладывает через bootstrap.sh (GOAMNEZIA_HEADLESS_UPGRADE=1) с откатом при сбое миграции.
+_ga_upgrade_emit_err() {
+    local code="$1" msg="$2" upg_extra="${3:-}"
+    python3 -I - "$code" "$msg" "$upg_extra" <<'UPGEPY'
+import json, sys
+out = {
+    "status": "error",
+    "contract": 1,
+    "product": "goamnezia",
+    "code": sys.argv[1],
+    "message": sys.argv[2],
+}
+if sys.argv[3]:
+    try:
+        out.update(json.loads(sys.argv[3]))
+    except Exception:
+        pass
+sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+UPGEPY
+}
+
+_ga_upgrade_verify_gopack() {
+    local tree="$1"
+    [ ! -L "$tree/gopack.sha256" ] || return 1
+    [ -f "$tree/gopack.sha256" ] || return 0
+    python3 -I - "$tree" <<'UPGSPY'
+import hashlib, os, re, sys
+tree = sys.argv[1]
+lst = os.path.join(tree, "gopack.sha256")
+if os.path.islink(lst):
+    sys.exit(1)
+raw = open(lst, "rb").read(4 * 1024 * 1024 + 1)
+if len(raw) > 4 * 1024 * 1024:
+    sys.exit(1)
+text = raw.decode("ascii", "strict")
+seen = set()
+for line in text.splitlines():
+    m = re.match(r"\A([0-9a-f]{64})  ([A-Za-z0-9._/+-]{1,255})\Z", line)
+    if not m:
+        sys.exit(1)
+    want, rel = m.group(1), m.group(2)
+    if rel.startswith("/") or any(p in ("", ".", "..") for p in rel.split("/")) or rel in seen or rel == "gopack.sha256":
+        sys.exit(1)
+    seen.add(rel)
+    fp = os.path.join(tree, rel)
+    if os.path.islink(fp) or not os.path.isfile(fp):
+        sys.exit(1)
+    h = hashlib.sha256()
+    with open(fp, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    if h.hexdigest() != want:
+        sys.exit(1)
+if not seen:
+    sys.exit(1)
+UPGSPY
+}
+
+ga_upgrade_main() {
+    exec </dev/null
+    local br="" expect_ver="" js=0 br_set=0 exp_set=0
+    local from_ver="" repo="" pat="" tok_file="" stage_work="" staged="" sha="" staged_ver="" installed_ver=""
+    local code="" body="" cand="" brc=0 upg_extra=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --action=upgrade) ;;
+            --json) js=1 ;;
+            --branch=*) br="${1#--branch=}"; br_set=1 ;;
+            --branch)
+                shift
+                [ "$#" -gt 0 ] || { _ga_upgrade_emit_err "bad_arg" "Missing value for --branch"; return 2; }
+                br="$1"; br_set=1 ;;
+            --expect-version=*) expect_ver="${1#--expect-version=}"; exp_set=1 ;;
+            --expect-version)
+                shift
+                [ "$#" -gt 0 ] || { _ga_upgrade_emit_err "bad_arg" "Missing value for --expect-version"; return 2; }
+                expect_ver="$1"; exp_set=1 ;;
+            *)
+                _ga_upgrade_emit_err "bad_arg" "Unknown argument for --action=upgrade: $1"
+                return 2 ;;
+        esac
+        shift
+    done
+    if [ "$js" -ne 1 ]; then
+        _ga_upgrade_emit_err "usage" "Usage: goamnezia --action=upgrade [--branch=<br>] [--expect-version=<v>] --json"
+        return 2
+    fi
+    if [ "${GOAMNEZIA_DRY_RUN:-0}" != "1" ] && [ "$(id -u)" -ne 0 ]; then
+        _ga_upgrade_emit_err "need_root" "Root privileges required"
+        return 1
+    fi
+    if [ -f "$GOAMNEZIA_DIR/lib/common.sh" ]; then
+        from_ver=$(sed -n -E 's/^GOAMNEZIA_VERSION="([0-9][0-9A-Za-z.+-]*)".*/\1/p' "$GOAMNEZIA_DIR/lib/common.sh" 2>/dev/null | head -n 1) || from_ver=""
+    fi
+    [ -n "$from_ver" ] || from_ver="${GOAMNEZIA_VERSION:-}"
+
+    if [ "$br_set" -eq 0 ] || [ -z "$br" ]; then
+        if [ -f "$GOAMNEZIA_DIR/.install-source" ]; then
+            br=$(sed -n -E '/^[[:space:]]*branch=.+/{s/^[[:space:]]*branch=[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\1/p;q;}' \
+                "$GOAMNEZIA_DIR/.install-source" 2>/dev/null) || br=""
+            br="${br%$'\r'}"
+        fi
+        [ -n "$br" ] || br="main"
+    fi
+    if ! [[ "$br" =~ ^[A-Za-z0-9._/-]{1,64}$ ]] || [[ "$br" == *..* ]] || [[ "$br" == /* ]] || [[ "$br" == */ ]]; then
+        _ga_upgrade_emit_err "invalid_branch" "Invalid branch name"
+        return 2
+    fi
+    if [ "$exp_set" -eq 1 ] && [ -n "$expect_ver" ] && ! [[ "$expect_ver" =~ ^[0-9][0-9A-Za-z.+-]{0,31}$ ]]; then
+        _ga_upgrade_emit_err "bad_arg" "Invalid --expect-version format"
+        return 2
+    fi
+
+    repo=""
+    if [ -f "$GOAMNEZIA_DIR/.install-source" ]; then
+        repo=$(sed -n -E '/^[[:space:]]*repo=.+/{s/^[[:space:]]*repo=[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\1/p;q;}' \
+            "$GOAMNEZIA_DIR/.install-source" 2>/dev/null) || repo=""
+        repo="${repo%$'\r'}"
+    fi
+    _su_repo_ok "$repo" || repo="potap1978/go-all"
+
+    stage_work=$(mktemp -d "${TMPDIR:-/tmp}/goamnezia-upg.XXXXXX" 2>/dev/null) || stage_work=""
+    if [ -z "$stage_work" ] || ! chmod 700 "$stage_work" 2>/dev/null; then
+        [ -n "$stage_work" ] && rm -rf "$stage_work" 2>/dev/null || true
+        _ga_upgrade_emit_err "staging_failed" "Failed to create isolated 0700 staging directory"
+        return 1
+    fi
+
+    if [ -n "${GOAMNEZIA_UPGRADE_LOCAL_TREE:-}" ]; then
+        if [ ! -d "$GOAMNEZIA_UPGRADE_LOCAL_TREE" ]; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "source_missing" "GOAMNEZIA_UPGRADE_LOCAL_TREE directory not found"
+            return 1
+        fi
+        staged="$stage_work/tree"
+        if ! mkdir -p "$staged" 2>/dev/null || ! cp -R "$GOAMNEZIA_UPGRADE_LOCAL_TREE/." "$staged/" 2>/dev/null; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "staging_failed" "Failed to stage local upgrade tree"
+            return 1
+        fi
+        sha="${GOAMNEZIA_UPGRADE_SHA:-}"
+        if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && command -v git >/dev/null 2>&1; then
+            sha=$(git -C "$GOAMNEZIA_UPGRADE_LOCAL_TREE" rev-parse HEAD 2>/dev/null) || sha=""
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
+        fi
+    elif [ -n "${GOAMNEZIA_UPGRADE_TARBALL:-}" ]; then
+        if [ ! -f "$GOAMNEZIA_UPGRADE_TARBALL" ]; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "source_missing" "GOAMNEZIA_UPGRADE_TARBALL archive not found"
+            return 1
+        fi
+        if ! mkdir -p "$stage_work/x" 2>/dev/null || ! tar xzf "$GOAMNEZIA_UPGRADE_TARBALL" -C "$stage_work/x" 2>/dev/null; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "corrupt_package" "Failed to extract upgrade tarball"
+            return 1
+        fi
+        if [ -f "$stage_work/x/install.sh" ]; then
+            staged="$stage_work/x"
+        else
+            for cand in "$stage_work/x"/*/; do
+                [ -d "$cand" ] || continue
+                cand="${cand%/}"
+                if [ -f "$cand/install.sh" ]; then staged="$cand"; break; fi
+            done
+        fi
+        sha="${GOAMNEZIA_UPGRADE_SHA:-}"
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha=""
+    else
+        pat="${GOAMNEZIA_PAT:-${GH_TOKEN:-}}"
+        if [ -z "$pat" ]; then
+            tok_file="${GOAMNEZIA_TOKEN_FILE:-/opt/go-installer/token}"
+            if [ -f "$tok_file" ] && [ ! -L "$tok_file" ]; then
+                IFS= read -r pat <"$tok_file" 2>/dev/null || pat=""
+                pat="${pat%$'\r'}"
+                pat="${pat#"${pat%%[![:space:]]*}"}"
+                pat="${pat%"${pat##*[![:space:]]}"}"
+            fi
+        fi
+        if [ -z "$pat" ]; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "missing_token" "GitHub PAT not found in GOAMNEZIA_PAT, GH_TOKEN, or /opt/go-installer/token"
+            return 1
+        fi
+        if ! ( umask 077; printf 'header = "Authorization: token %s"\n' "$pat" >"$stage_work/curl.cfg" ) 2>/dev/null \
+           || ! chmod 600 "$stage_work/curl.cfg" 2>/dev/null; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "staging_failed" "Failed to create 0600 curl auth config"
+            return 1
+        fi
+        code=$(curl -sSL --max-time 30 --config "$stage_work/curl.cfg" \
+            -H "Accept: application/vnd.github.sha" \
+            -o "$stage_work/sha.out" -w '%{http_code}' \
+            "https://api.github.com/repos/${repo}/commits/${br}" 2>/dev/null) || code="000"
+        body=$(head -c 65536 "$stage_work/sha.out" 2>/dev/null) || body=""
+        case "$code" in
+            200) ;;
+            422)
+                rm -rf "$stage_work" 2>/dev/null || true
+                _ga_upgrade_emit_err "no_branch" "Branch not found in ${repo}: ${br}"
+                return 1 ;;
+            401|403|404)
+                rm -rf "$stage_work" 2>/dev/null || true
+                _ga_upgrade_emit_err "auth_failed" "GitHub API rejected access to ${repo} (HTTP ${code})"
+                return 1 ;;
+            *)
+                rm -rf "$stage_work" 2>/dev/null || true
+                _ga_upgrade_emit_err "network_error" "Failed to query GitHub commit SHA for ${br} (HTTP ${code})"
+                return 1 ;;
+        esac
+        local sha_re='"sha"[[:space:]]*:[[:space:]]*"([0-9a-f]{40})"'
+        if [[ "$body" =~ ^[[:space:]]*([0-9a-f]{40})[[:space:]]*$ ]] || [[ "$body" =~ $sha_re ]]; then
+            sha="${BASH_REMATCH[1]}"
+        else
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "sha_resolve_failed" "GitHub API did not return a valid 40-hex commit SHA for ${br}"
+            return 1
+        fi
+        code=$(curl -sSL --max-time 300 --config "$stage_work/curl.cfg" \
+            -H "Accept: application/vnd.github+json" \
+            -o "$stage_work/pkg.tar.gz" -w '%{http_code}' \
+            "https://api.github.com/repos/${repo}/tarball/${sha}" 2>/dev/null) || code="000"
+        rm -f "$stage_work/curl.cfg" 2>/dev/null || true
+        if [ "$code" != "200" ] || [ ! -s "$stage_work/pkg.tar.gz" ]; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "download_failed" "Failed to download tarball for ${repo}@${sha:0:12} (HTTP ${code})"
+            return 1
+        fi
+        if ! mkdir -p "$stage_work/x" 2>/dev/null || ! tar xzf "$stage_work/pkg.tar.gz" -C "$stage_work/x" 2>/dev/null; then
+            rm -rf "$stage_work" 2>/dev/null || true
+            _ga_upgrade_emit_err "corrupt_package" "Downloaded tarball could not be extracted"
+            return 1
+        fi
+        for cand in "$stage_work/x"/*/; do
+            [ -d "$cand" ] || continue
+            cand="${cand%/}"
+            if [ -f "$cand/install.sh" ]; then staged="$cand"; break; fi
+        done
+    fi
+
+    if [ -z "$staged" ] || [ ! -f "$staged/bootstrap.sh" ] || [ ! -f "$staged/install.sh" ] || [ ! -f "$staged/lib/common.sh" ]; then
+        rm -rf "$stage_work" 2>/dev/null || true
+        _ga_upgrade_emit_err "corrupt_package" "Staged upgrade tree is missing bootstrap.sh, install.sh, or lib/common.sh"
+        return 1
+    fi
+
+    if ! _ga_upgrade_verify_gopack "$staged"; then
+        rm -rf "$stage_work" 2>/dev/null || true
+        _ga_upgrade_emit_err "checksum_mismatch" "gopack.sha256 checksum verification failed on staged tree"
+        return 1
+    fi
+
+    staged_ver=$(sed -n -E 's/^GOAMNEZIA_VERSION="([0-9][0-9A-Za-z.+-]*)".*/\1/p' "$staged/lib/common.sh" 2>/dev/null | head -n 1) || staged_ver=""
+    if [ -z "$staged_ver" ]; then
+        rm -rf "$stage_work" 2>/dev/null || true
+        _ga_upgrade_emit_err "corrupt_package" "Could not extract GOAMNEZIA_VERSION from staged lib/common.sh"
+        return 1
+    fi
+
+    if [ -n "$expect_ver" ] && [ "$staged_ver" != "$expect_ver" ]; then
+        rm -rf "$stage_work" 2>/dev/null || true
+        upg_extra=$(python3 -I - "$expect_ver" "$staged_ver" "$br" <<'UPGVPY'
+import json, sys
+sys.stdout.write(json.dumps({
+    "expected_version": sys.argv[1],
+    "actual_version": sys.argv[2],
+    "branch": sys.argv[3],
+}, ensure_ascii=False))
+UPGVPY
+        )
+        _ga_upgrade_emit_err "version_mismatch" \
+            "Expected goAmnezia pro ${expect_ver} on branch ${br}, but staged commit has ${staged_ver}" "$upg_extra"
+        return 1
+    fi
+
+    brc=0
+    if grep -q 'GOAMNEZIA_HEADLESS_UPGRADE' "$staged/bootstrap.sh" 2>/dev/null; then
+        GOAMNEZIA_DIR="$GOAMNEZIA_DIR" \
+        GOAMNEZIA_LOCAL_TREE="$staged" \
+        GOAMNEZIA_BRANCH="$br" \
+        GOAMNEZIA_RESOLVED_SHA="$sha" \
+        GOAMNEZIA_EXPECT_VERSION="$staged_ver" \
+        GOAMNEZIA_HEADLESS_UPGRADE=1 \
+        "${BASH:-bash}" "$staged/bootstrap.sh" </dev/null >&2 || brc=$?
+    else
+        GOAMNEZIA_DIR="$GOAMNEZIA_DIR" \
+        GOAMNEZIA_LOCAL_TREE="$staged" \
+        GOAMNEZIA_BRANCH="$br" \
+        GOAMNEZIA_REF="$sha" \
+        GOAMNEZIA_EXPECT_VERSION="$staged_ver" \
+        GOAMNEZIA_BS_LAYOUT_ONLY=1 \
+        "${BASH:-bash}" "$staged/bootstrap.sh" </dev/null >&2 || brc=$?
+    fi
+    rm -rf "$stage_work" 2>/dev/null || true
+
+    if [ "$brc" -ne 0 ]; then
+        _ga_upgrade_emit_err "upgrade_failed" "Atomic headless upgrade failed (exit ${brc}); previous installation preserved"
+        return 1
+    fi
+
+    installed_ver=$(sed -n -E 's/^GOAMNEZIA_VERSION="([0-9][0-9A-Za-z.+-]*)".*/\1/p' "$GOAMNEZIA_DIR/lib/common.sh" 2>/dev/null | head -n 1) || installed_ver=""
+    if [ -z "$installed_ver" ] || [ "$installed_ver" != "$staged_ver" ]; then
+        _ga_upgrade_emit_err "postcheck_failed" "Installed version (${installed_ver:-none}) does not match staged version (${staged_ver})"
+        return 1
+    fi
+
+    python3 -I - "$br" "$from_ver" "$installed_ver" <<'UPGOKPY'
+import json, sys
+sys.stdout.write(json.dumps({
+    "status": "success",
+    "contract": 1,
+    "product": "goamnezia",
+    "branch": sys.argv[1],
+    "from_version": sys.argv[2],
+    "installed_version": sys.argv[3],
+}, ensure_ascii=False, separators=(",", ":")) + "\n")
+UPGOKPY
+    return 0
+}
+
+_ga_post_upgrade() {
+    exec </dev/null
+    _ga_preflight >&2 || return 1
+    _ga_ensure_deps >&2 || return 1
+    if [ -f "$CONFIG_FILE" ]; then
+        if ! jq -e . "$CONFIG_FILE" >/dev/null 2>&1; then
+            log_error "$(tf mn_config_broken "$CONFIG_FILE")"
+            return 1
+        fi
+        local mig_rc=0
+        auto_migrate_state >&2 || mig_rc=$?
+        if [ "${GA_UPDATE_ROLLED_BACK:-0}" = "1" ] || [ "$mig_rc" -ne 0 ]; then
+            return 1
+        fi
+    fi
+    auto_update_components >&2 || true
+    if [ "$(_cfg '.installed')" = "true" ]; then
+        _timers_apply >&2 || true
+    fi
+    if [ ! -f "$GOAMNEZIA_DIR/.key-install.json" ] && type ga_mcp_dropin_write >/dev/null 2>&1; then
+        ga_mcp_dropin_write >&2 || true
+    fi
+    return 0
+}
+
 main() {
     local a has_action=0 action_name="" choice="" rc=0
 
@@ -15334,6 +15699,10 @@ main() {
                 ga_key_main "$@"
                 exit $?
             fi
+            ;;
+        upgrade)
+            ga_upgrade_main "$@"
+            exit $?
             ;;
     esac
     if [ "$has_action" = "1" ]; then
@@ -15404,6 +15773,10 @@ main() {
             # не выносится. Ни баннера, ни миграций: ключ и две строки, как у пункта меню.
             _ga_preflight || exit 1
             _panel_emergency_key
+            exit $?
+            ;;
+        --post-upgrade)
+            _ga_post_upgrade
             exit $?
             ;;
         --help|-h)

@@ -182,6 +182,49 @@ _agents_freeze_failed_json() {
     printf '%s' "$out"
 }
 ga_agents_fs_systemd_ok() { ! ga_dry || [ -n "${GOAMNEZIA_SYSTEMD_DIR:-}" ]; }
+ga_mcp_dropin_dir()       { printf '%s' "${GOAMNEZIA_MCP_DROPIN_DIR:-/etc/go-mcp.d}"; }
+ga_mcp_dropin_path()      { printf '%s/goamnezia.json' "$(ga_mcp_dropin_dir)"; }
+ga_mcp_dropin_fs_ok()     { ! ga_dry || [ -n "${GOAMNEZIA_MCP_DROPIN_DIR:-}" ]; }
+
+# Write /etc/go-mcp.d/goamnezia.json (0644, zero secrets) for goinstall-mcp discovery.
+ga_mcp_dropin_write() {
+    ga_mcp_dropin_fs_ok || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    local ddir path tmp js http_act=false lp="null" ustate=""
+    ddir=$(ga_mcp_dropin_dir)
+    path=$(ga_mcp_dropin_path)
+    if ga_agents_http_enabled && [ -n "$(ga_agents_listen_plan)" ]; then
+        ustate=$(ga_agents_unit_state)
+        if [ "$ustate" = "active" ] || [ "$ustate" = "dry" ]; then
+            http_act=true
+            lp=$(ga_agents_loopback_port)
+            [[ "$lp" =~ ^[0-9]+$ ]] || lp=1986
+        fi
+    fi
+    js=$(jq -cn \
+        --arg ver "${GOAMNEZIA_VERSION:-}" \
+        --argjson he "$http_act" \
+        --argjson hp "$lp" \
+        '{contract:1,owner:"goamnezia",product_name:"goAmnezia pro",version:$ver,stdio_bin:"/usr/local/bin/goamnezia-mcp",guide_resource:"goamnezia://guide",http_enabled:$he,http_port:$hp}' 2>/dev/null) || return 1
+    mkdir -p "$ddir" 2>/dev/null || return 1
+    chmod 755 "$ddir" 2>/dev/null || true
+    tmp=$(mktemp "${path}.XXXXXX" 2>/dev/null) || return 1
+    if ! printf '%s\n' "$js" >"$tmp" || ! chmod 644 "$tmp" || ! mv -f "$tmp" "$path"; then
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
+ga_mcp_dropin_remove() {
+    ga_mcp_dropin_fs_ok || return 0
+    local ddir path
+    ddir=$(ga_mcp_dropin_dir)
+    path=$(ga_mcp_dropin_path)
+    rm -f "$path" 2>/dev/null || true
+    rmdir "$ddir" 2>/dev/null || true
+    return 0
+}
 # Системные команды (systemctl): в dry-run печатаются и считаются выполненными.
 ga_agents_run() {
     if ga_dry; then ga_dry_echo "$*"; return 0; fi
@@ -1201,6 +1244,7 @@ _agents_unit_reconcile_locked() {
     ga_agents_http_enabled || return 0
     if [ -z "$(ga_agents_listen_plan)" ]; then
         _agents_unit_ctl disable --now || true
+        ga_mcp_dropin_write || true
         log_warning "$(t agents_warn_nothing_to_listen)"
         return 0
     fi
@@ -1218,6 +1262,7 @@ _agents_unit_reconcile_locked() {
         _agents_unit_ctl restart || { ga_err unit_failed "$(tf agents_err_unit_start "$GA_AGENTS_UNIT")"; return 1; }
         log_dim "$(t agents_unit_restarted)"
     fi
+    ga_mcp_dropin_write || true
     return 0
 }
 agents_http_reconcile() { ga_with_config_lock _agents_unit_reconcile_locked "$@"; }
@@ -1367,6 +1412,7 @@ _agents_http_on_locked() {
     # Юнит мог работать со старой командой (другой режим) — перезапуск применяет новую
     _agents_unit_ctl restart || { ga_err unit_failed "$(tf agents_err_unit_start "$GA_AGENTS_UNIT")"; return 1; }
     ga_agents_audit "mcp-http-on" "mode=${mode} listen=$(ga_agents_listen_plan | tr ' ' ':')"
+    ga_mcp_dropin_write || true
     log_success "$(t agents_http_enabled)"
     agents_http_status
 }
@@ -1392,6 +1438,7 @@ _agents_http_off_locked() {
     _agents_unit_remove_locked || return 1
     ga_config_set .mcp.http_enabled false || { ga_err config_write_failed "$(t agents_err_config)"; return 1; }
     ga_agents_audit "mcp-http-off" "mode=${mode}"
+    ga_mcp_dropin_write || true
     log_success "$(t agents_http_disabled)"
     agents_http_status
 }

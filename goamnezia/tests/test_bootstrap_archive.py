@@ -375,7 +375,7 @@ exit 0
             # Права — как у других файлов без секретов (lib/actions.json): не исполняемый, не 0600.
             self.assertEqual(os.stat(str(self.install / rel)).st_mode & 0o7777,
                              os.stat(str(self.install / 'lib/actions.json')).st_mode & 0o7777, rel)
-        self.assertEqual(self.caps(), '["key-user-add","key-user-del"]')
+        self.assertEqual(self.caps(), '["key-user-add","key-user-del","upgrade"]')
         self.assert_state_untouched()
 
     def test_tree_without_gopack_installs_and_update_brings_it(self):
@@ -396,7 +396,7 @@ exit 0
         manifest = (self.install / '.prev_code' / 'manifest').read_text(encoding='utf-8').splitlines()
         for rel in GOPACK:
             self.assertIn('new %s' % rel, manifest)
-        self.assertEqual(self.caps(), '["key-user-add","key-user-del"]')
+        self.assertEqual(self.caps(), '["key-user-add","key-user-del","upgrade"]')
         self.assert_state_untouched()
 
     def test_missing_required_file_everywhere_is_an_error(self):

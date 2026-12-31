@@ -649,6 +649,7 @@
       ovSvcSite: "Сайт",
       ovSvcAgents: "Агенты",
       ovSvcPages: "Страницы подключения",
+      ovSvcIsolation: "Изоляция клиентов",
       // Состояние служб — в роде и числе имени (NC-14): «Бот: не установлен», «Панель: остановлена», «Агенты: работают».
       // Формы через «|»: мужской, женский, множественное (overviewServices).
       ovSvcRunning: "работает|работает|работают",
@@ -3616,6 +3617,7 @@
       ovSvcSite: "Site",
       ovSvcAgents: "Agents",
       ovSvcPages: "Connection pages",
+      ovSvcIsolation: "Client isolation",
       ovSvcRunning: "running",
       ovSvcStopped: "stopped",
       ovSvcFailed: "error",
@@ -9061,6 +9063,7 @@
     const defs = [
       ["ovSvcBot", "goamnezia-bot", 0], ["ovSvcPanel", "goamnezia-admin", 1], ["ovSvcSite", "nginx", 0],
       ["Docker", "docker", 0], ["ovSvcAgents", "goamnezia-mcp-http", 2], ["ovSvcPages", "goamnezia-pages", 2],
+      ["ovSvcIsolation", "goamnezia-isolation", 1],
     ];
     const grid = el("div", { class: "gx-svcs" });
     defs.forEach(([nk, unit, g]) => {

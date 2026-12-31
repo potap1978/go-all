@@ -1171,6 +1171,7 @@ _gk_remove_all() {
             fi
         fi
     fi
+    type ga_mcp_dropin_remove >/dev/null 2>&1 && { ga_mcp_dropin_remove >/dev/null 2>&1 || true; }
     if ! ga_dry; then
         # Н-24, Р5-2: в конце снятия, после всех юнитов (и goamnezia-cert-renew из website_wipe): daemon-reload, и
         # снятые юниты продукта не висят в failed (not-found failed до перезагрузки).

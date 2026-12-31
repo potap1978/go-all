@@ -653,6 +653,112 @@ _ga_site_onoff() { if [ "${1:-}" = "true" ]; then t website_on; else t website_o
 # ══════════════════════════════════════════════════════════════════════════════
 #  nginx: установка, проверка конфига, перезагрузка
 # ══════════════════════════════════════════════════════════════════════════════
+_ga_site_default_meta() { printf '%s/state/nginx-default.json' "$GOAMNEZIA_DIR"; }
+_ga_site_default_copy() { printf '%s/state/nginx-default.file' "$GOAMNEZIA_DIR"; }
+
+_ga_site_port80_unused() {
+    local ndir="${1:-$(ga_site_nginx_dir)}" f base ss_out=""
+    for f in "$ndir"/sites-enabled/* "$ndir"/conf.d/*.conf; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        base="${f##*/}"
+        case "$base" in default|goamnezia|goamnezia-acme) continue ;; esac
+        if grep -Eq '^[[:space:]]*listen[[:space:]]+(\[::\]:|[0-9.]+:)?80([[:space:];]|$)' "$f" 2>/dev/null; then
+            return 1
+        fi
+    done
+    if ! ga_dry && command -v ss >/dev/null 2>&1; then
+        ss_out=$(ss -H -lntp 'sport = :80' 2>/dev/null || true)
+        if [ -n "$ss_out" ] && printf '%s\n' "$ss_out" | grep -qv '"nginx"'; then
+            return 1
+        fi
+    fi
+    return 0
+}
+
+ga_site_nginx_default_backup() {
+    local ndir="${1:-$(ga_site_nginx_dir)}" def meta copy target mode="" uid="" gid="" st="" js=""
+    ga_site_fs_nginx_ok || return 0
+    if [ -n "${GK_W:-}" ] || [ -f "$GOAMNEZIA_DIR/.key-install.json" ]; then
+        return 0
+    fi
+    def="$ndir/sites-enabled/default"
+    meta=$(_ga_site_default_meta)
+    copy=$(_ga_site_default_copy)
+    { [ -e "$def" ] || [ -L "$def" ]; } || return 0
+    [ -f "$meta" ] && return 0
+    mkdir -p "$GOAMNEZIA_DIR/state" 2>/dev/null || return 0
+    chmod 700 "$GOAMNEZIA_DIR/state" 2>/dev/null || true
+    if [ -L "$def" ]; then
+        target=$(readlink "$def" 2>/dev/null) || target=""
+        [ -n "$target" ] || return 0
+        js=$(jq -cn --arg t "$target" '{kind:"symlink",target:$t}' 2>/dev/null) || return 0
+        ga_write_file "$meta" "$js"$'\n' 600 >/dev/null 2>&1 || true
+        return 0
+    fi
+    if [ -f "$def" ]; then
+        st=$(stat -c '%a %u %g' "$def" 2>/dev/null || stat -f '%Lp %u %g' "$def" 2>/dev/null) || st="644 0 0"
+        read -r mode uid gid <<<"$st"
+        [[ "$mode" =~ ^[0-7]{3}$ ]] && mode="0$mode"
+        [[ "$mode" =~ ^0[0-7]{3}$ ]] || mode="0644"
+        [[ "$uid" =~ ^[0-9]+$ ]] || uid=0
+        [[ "$gid" =~ ^[0-9]+$ ]] || gid=0
+        if ( umask 077; cp -- "$def" "${copy}.tmp" ) 2>/dev/null \
+           && chmod 600 "${copy}.tmp" 2>/dev/null && mv -f "${copy}.tmp" "$copy" 2>/dev/null; then
+            js=$(jq -cn --arg m "$mode" --argjson u "$uid" --argjson g "$gid" \
+                '{kind:"file",mode:$m,uid:$u,gid:$g}' 2>/dev/null) || js=""
+            if [ -n "$js" ]; then
+                ga_write_file "$meta" "$js"$'\n' 600 >/dev/null 2>&1 || rm -f "$copy" 2>/dev/null || true
+            else
+                rm -f "$copy" 2>/dev/null || true
+            fi
+        else
+            rm -f "${copy}.tmp" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
+ga_site_nginx_default_restore() {
+    local ndir="${1:-$(ga_site_nginx_dir)}" keep_meta="${2:-}" def meta copy kind="" target="" mode="" uid="" gid=""
+    ga_site_fs_nginx_ok || return 0
+    if [ -n "${GK_W:-}" ] || [ -f "$GOAMNEZIA_DIR/.key-install.json" ]; then
+        return 0
+    fi
+    meta=$(_ga_site_default_meta)
+    copy=$(_ga_site_default_copy)
+    [ -f "$meta" ] || return 0
+    def="$ndir/sites-enabled/default"
+    if [ -e "$def" ] || [ -L "$def" ]; then
+        [ "$keep_meta" = "--keep-meta" ] || rm -f "$meta" "$copy" 2>/dev/null || true
+        return 0
+    fi
+    _ga_site_port80_unused "$ndir" || return 0
+    [ -d "$ndir/sites-enabled" ] && [ ! -L "$ndir/sites-enabled" ] || return 0
+    kind=$(jq -r '.kind // empty' "$meta" 2>/dev/null) || kind=""
+    if [ "$kind" = "symlink" ]; then
+        target=$(jq -r '.target // empty' "$meta" 2>/dev/null) || target=""
+        if [ -n "$target" ] && ln -s "$target" "$def" 2>/dev/null; then
+            [ "$keep_meta" = "--keep-meta" ] || rm -f "$meta" "$copy" 2>/dev/null || true
+            return 0
+        fi
+        return 1
+    fi
+    if [ "$kind" = "file" ] && [ -f "$copy" ] && [ ! -L "$copy" ]; then
+        read -r mode uid gid < <(jq -r '"\(.mode // "0644") \(.uid // 0) \(.gid // 0)"' "$meta" 2>/dev/null)
+        [[ "$mode" =~ ^0[0-7]{3}$ ]] || mode="0644"
+        [[ "$uid" =~ ^[0-9]{1,10}$ ]] || uid=0
+        [[ "$gid" =~ ^[0-9]{1,10}$ ]] || gid=0
+        if cp -- "$copy" "$def" 2>/dev/null; then
+            if chmod "$mode" "$def" 2>/dev/null && { [ "$(id -u)" != 0 ] || chown "$uid:$gid" "$def" 2>/dev/null; }; then
+                [ "$keep_meta" = "--keep-meta" ] || rm -f "$meta" "$copy" 2>/dev/null || true
+                return 0
+            fi
+            rm -f "$def" 2>/dev/null || true
+        fi
+    fi
+    return 1
+}
+
 website_ensure_nginx() {
     if ! command -v nginx >/dev/null 2>&1 || { type _deps_check_cmd >/dev/null 2>&1 && ! _deps_check_cmd nginx; }; then
         log_info "$(t website_nginx_installing)"
@@ -676,6 +782,8 @@ website_ensure_nginx() {
             || { ga_err nginx_dir_failed "$(tf website_err_nginx_dir "$ndir")"; return 1; }
         # default-сайт Debian слушает 80 как default_server и перехватывал бы
         # проверку Let's Encrypt для домена, пока наш vhost ещё не записан.
+        # Сохраняем цель ссылки или копию файла, чтобы вернуть default при снятии сайта / сносе.
+        ga_site_nginx_default_backup "$ndir"
         rm -f "$ndir/sites-enabled/default" 2>/dev/null || true
     else
         ga_dry_echo "mkdir -p $ndir/sites-available $ndir/sites-enabled; rm -f $ndir/sites-enabled/default"
@@ -1486,9 +1594,10 @@ _ga_site_acme_vhost_off() {
 # 80/443 больше не отвечают», а nginx до первой удачной перезагрузки отдавал прежний сайт, панель и
 # маршрут агентов (находка SR-18). Снос и откат включения зовут без флага: там снять нужно всё равно.
 _website_remove_vhost_locked() {
-    local conf link keep=""
+    local conf link ndir keep="" restored_def=0 had_def=0
     conf=$(ga_site_conf_path)
     link=$(ga_site_link_path)
+    ndir=$(ga_site_nginx_dir)
     # Временный конфиг проверки сносим тем же движением: сорвавшийся выпуск мог
     # оставить его лежать, и «сайта нет» соседствовало бы с нашим же живым 80-м
     # портом — тем самым, который предполётная проверка принимает за чужой.
@@ -1496,24 +1605,41 @@ _website_remove_vhost_locked() {
         if [ "${1:-}" = "--or-refuse" ] && [ -f "$conf" ]; then
             keep=$(cat "$conf" 2>/dev/null) || keep=""
         fi
+        { [ -e "$ndir/sites-enabled/default" ] || [ -L "$ndir/sites-enabled/default" ]; } && had_def=1
         rm -f "$link" "$conf" "$(ga_site_acme_link_path)" "$(ga_site_acme_conf_path)" 2>/dev/null || true
+        if [ "$had_def" = 0 ] && ga_site_nginx_default_restore "$ndir" --keep-meta; then
+            { [ -e "$ndir/sites-enabled/default" ] || [ -L "$ndir/sites-enabled/default" ]; } && restored_def=1
+        fi
     else
         ga_dry_echo "rm -f $link $conf $(ga_site_acme_link_path) $(ga_site_acme_conf_path)"
     fi
     if ga_dry || command -v nginx >/dev/null 2>&1; then
         if ga_site_nginx_test; then
+            [ "$restored_def" = 1 ] && rm -f "$(_ga_site_default_meta)" "$(_ga_site_default_copy)" 2>/dev/null || true
             ga_site_nginx_reload || true
-        elif [ -n "$keep" ]; then
-            # Возвращаем тем же 0600, что и при записи (SR-20): файл к этому моменту удалён, и printf
-            # создавал его заново по umask — 0644, то есть секретный путь панели и маршруты агентов снова
-            # читал любой локальный пользователь (находка SEC46-05).
-            ( umask 077; { printf '%s\n' "$keep"; } 2>/dev/null >"$conf" ) && chmod 600 "$conf" 2>/dev/null \
-                && ln -sfn "$conf" "$link" 2>/dev/null
-            ga_err nginx_conf_invalid "$(t website_err_disable_nginx)"
-            return 3
         else
-            log_warning "$(t website_warn_nginx_after_disable)"
+            if [ "$restored_def" = 1 ]; then
+                rm -f "$ndir/sites-enabled/default" 2>/dev/null || true
+                restored_def=0
+                if ga_site_nginx_test; then
+                    ga_site_nginx_reload || true
+                    return 0
+                fi
+            fi
+            if [ -n "$keep" ]; then
+                # Возвращаем тем же 0600, что и при записи (SR-20): файл к этому моменту удалён, и printf
+                # создавал его заново по umask — 0644, то есть секретный путь панели и маршруты агентов снова
+                # читал любой локальный пользователь (находка SEC46-05).
+                ( umask 077; { printf '%s\n' "$keep"; } 2>/dev/null >"$conf" ) && chmod 600 "$conf" 2>/dev/null \
+                    && ln -sfn "$conf" "$link" 2>/dev/null
+                ga_err nginx_conf_invalid "$(t website_err_disable_nginx)"
+                return 3
+            else
+                log_warning "$(t website_warn_nginx_after_disable)"
+            fi
         fi
+    elif [ "$restored_def" = 1 ]; then
+        rm -f "$(_ga_site_default_meta)" "$(_ga_site_default_copy)" 2>/dev/null || true
     fi
     return 0
 }
@@ -1570,10 +1696,15 @@ website_wipe() {
         ga_dry_echo "rm -rf $(ga_site_root) $(ga_site_acme_root) $hook; disable goamnezia-cert-renew.timer"
         return 0
     fi
+    # Таймер — первым (иначе он успевает поднять службу продления), затем служба, файлы, daemon-reload и
+    # reset-failed: без последних двух упавшая служба продления висела в «systemctl --failed» как not-found (1.0.18).
+    systemctl disable --now goamnezia-cert-renew.timer >/dev/null 2>&1 || true
+    systemctl stop goamnezia-cert-renew.service >/dev/null 2>&1 || true
     for unit in goamnezia-cert-renew.timer goamnezia-cert-renew.service; do
-        systemctl disable --now "$unit" >/dev/null 2>&1 || true
         rm -f "$sdir/$unit" 2>/dev/null || true
     done
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed goamnezia-cert-renew.service goamnezia-cert-renew.timer >/dev/null 2>&1 || true
     rm -f "$hook" 2>/dev/null || true
     # Сертификаты остаются, но их проверка шла через наш веб-корень: без него продление
     # падало бы дважды в сутки (certbot.timer). Выключаем автопродление только у тех, чей
@@ -1984,8 +2115,10 @@ website_setup_auto_renew() {
         dup="$(ga_site_systemd_dir)/goamnezia-cert-renew.timer"
         if [ -f "$dup" ]; then
             ga_site_run_quiet systemctl disable --now goamnezia-cert-renew.timer || true
+            ga_site_run_quiet systemctl stop goamnezia-cert-renew.service || true
             rm -f "$dup" "$(ga_site_systemd_dir)/goamnezia-cert-renew.service" 2>/dev/null || true
             ga_site_run_quiet systemctl daemon-reload || true
+            ga_site_run_quiet systemctl reset-failed goamnezia-cert-renew.service goamnezia-cert-renew.timer 2>/dev/null || true
         fi
         log_dim "$(t website_renew_timer_certbot)"
         return 0

@@ -1599,9 +1599,13 @@ set_backup_schedule() {
     fi
 
     if [ "$frequency" = "off" ]; then
-        _ga_backup_systemctl disable --now goamnezia-backup.timer
+        # Таймер — первым, затем идущая копия (служба oneshot), файлы, daemon-reload и reset-failed: упавшая копия
+        # иначе оставалась в «systemctl --failed» как not-found failed (1.0.18).
+        _ga_backup_systemctl disable --now goamnezia-backup.timer || true
+        _ga_backup_systemctl stop goamnezia-backup.service || true
         rm -f "$sdir/goamnezia-backup.timer" "$sdir/goamnezia-backup.service"
-        _ga_backup_systemctl daemon-reload
+        _ga_backup_systemctl daemon-reload || true
+        _ga_backup_systemctl reset-failed goamnezia-backup.service goamnezia-backup.timer 2>/dev/null || true
     else
         # ExecStart собирает окружение сам: таймер стартует вне меню, и ни
         # common.sh, ни словарь в нём не загружены. Порядок source обязателен —

@@ -2667,7 +2667,7 @@ def unit_exists(unit: str) -> bool:
 
 _SERVICES_CACHE: Dict[str, Any] = {"at": 0.0, "data": {}, "mode": None, "refreshing": False}
 _SERVICES_LOCK = threading.Lock()
-# Здоровье служб — до девяти вызовов systemctl; живёт столько же, сколько снимок status (READ_CACHE_TTL).
+# Здоровье служб — до одиннадцати вызовов systemctl; живёт столько же, сколько снимок status (READ_CACHE_TTL).
 SERVICES_TTL = READ_CACHE_TTL["status"]
 
 
@@ -2708,7 +2708,9 @@ def _services_collect(mode: str, now: float) -> Dict[str, str]:
     # Транспорт агентов и страницы подключения — по факту наличия юнита: их
     # ставят по требованию, и «inactive» на установке без них читалось бы как
     # поломка.
-    for unit in ("goamnezia-mcp-http", "goamnezia-pages"):
+    # Служба изоляции клиентов (lib/timers.sh) — тоже по наличию юнита: без неё остановленный или упавший
+    # слушатель событий Docker панель не видела (1.0.18).
+    for unit in ("goamnezia-mcp-http", "goamnezia-pages", "goamnezia-isolation"):
         if unit_exists(unit):
             units.append(unit)
     data = {u: service_state(u) for u in units}

@@ -10,6 +10,22 @@
         "en": "User id (ASCII letters, digits, _ and -)"
       }
     },
+    "upgrade_branch": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]{1,64}$",
+      "description": {
+        "ru": "Ветка репозитория для безголового обновления (по умолчанию из .install-source или main)",
+        "en": "Repository branch for headless upgrade (defaults to .install-source branch= or main)"
+      }
+    },
+    "expect_version": {
+      "type": "string",
+      "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$",
+      "description": {
+        "ru": "Ожидаемая версия целевого коммита (TOCTOU-защита: не совпала — отказ version_mismatch до раскладки)",
+        "en": "Expected version of the target commit (TOCTOU pin: mismatch returns version_mismatch before touching /opt/goamnezia)"
+      }
+    },
     "label": {
       "type": "string",
       "pattern": "^[^\\x00-\\x1f\\x7f\\\\]{1,48}$",
@@ -2584,6 +2600,26 @@
       "description": {
         "ru": "Удалить выходы, выданные по ключу (goInstaller, ТЗ U1): задание {contract, names} в stdin до 4 КиБ, ответ — одна строка {ok, code, message, detail, removed, missing}. Только имена К15 (k-…); другое имя — отказ E_NOT_ALLOWED, ничего не тронуто. Снимает тот же users_del, что у панели и бота. Зовёт goInstaller, не панель и не бот",
         "en": "Remove exits issued by key (goInstaller, spec U1): the {contract, names} task on stdin up to 4 KiB, the answer is one {ok, code, message, detail, removed, missing} line. Only K15 names (k-…); any other name is refused with E_NOT_ALLOWED and nothing is touched. Removed by the same users_del as the panel and the bot. Called by goInstaller, not by the panel or the bot"
+      }
+    },
+    "upgrade": {
+      "mcp": null,
+      "readonly": false,
+      "secret": false,
+      "destructive": false,
+      "params": {
+        "branch": {
+          "ref": "upgrade_branch",
+          "required": false
+        },
+        "expect_version": {
+          "ref": "expect_version",
+          "required": false
+        }
+      },
+      "description": {
+        "ru": "Безголовое обновление goAmnezia pro из выбранной ветки GitHub (договор goInstaller / goinstall-mcp): проверяет ожидаемую версию до раскладки, атомарно обновляет /opt/goamnezia с откатом при сбое миграции и освежает службы без интерактивного меню. Зовёт goInstaller, не панель и не бот",
+        "en": "Headless upgrade of goAmnezia pro from the selected GitHub branch (goInstaller / goinstall-mcp contract): verifies --expect-version before layout, swaps /opt/goamnezia atomically with rollback on failure, and refreshes services without launching the interactive menu. Called by goInstaller, not by the panel or the bot"
       }
     }
   },

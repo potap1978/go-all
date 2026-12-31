@@ -2649,10 +2649,10 @@ class PanelClickNavDomTests(unittest.TestCase):
         «Бот: не установлена» у всех подряд; по-английски форма одна."""
         self.assertEqual(self.scen("services_ru")["rows"], [
             "Бот: не установлен", "Панель: остановлена", "Сайт: не настроен", "Docker: работает",
-            "Агенты: не установлены", "Страницы подключения: остановлены"])
+            "Агенты: не установлены", "Страницы подключения: остановлены", "Изоляция клиентов: не настроена"])
         self.assertEqual(self.scen("services_en")["rows"], [
             "Bot: not installed", "Panel: stopped", "Site: not set up", "Docker: running",
-            "Agents: not installed", "Connection pages: stopped"])
+            "Agents: not installed", "Connection pages: stopped", "Client isolation: not set up"])
 
     def test_heat_map_says_installation_on_a_fresh_install(self):
         """NC-14: часы копятся с установки — «через 7 дней после установки»; профили стоят давно — «после обновления»."""

@@ -10,7 +10,7 @@
 # Единственная константа версии продукта. Всё остальное (config.json, баннер,
 # metadata бэкапа, MCP serverInfo) берёт значение отсюда — в goTelegram версия
 # была продублирована в четырёх местах и трижды разъезжалась.
-GOAMNEZIA_VERSION="1.0.16"
+GOAMNEZIA_VERSION="1.0.18"
 GOAMNEZIA_NAME="goAmnezia pro"
 
 # ── Пути (контракт §1) ────────────────────────────────────────────────────────
@@ -848,33 +848,76 @@ check_root() {
     return 0
 }
 
+# Line-by-line /etc/os-release field extractor (goinstaller-ready §12: never source /etc/os-release).
+_ga_os_release_field() {
+    local file="$1" key="$2"
+    awk -v k="$key" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            eq = index(line, "=")
+            if (eq <= 1) next
+            name = substr(line, 1, eq - 1)
+            if (name != k) next
+            val = substr(line, eq + 1)
+            sub(/[[:space:]]+$/, "", val)
+            if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+                (substr(val, 1, 1) == "\047" && substr(val, length(val), 1) == "\047")) {
+                q = substr(val, 1, 1)
+                val = substr(val, 2, length(val) - 2)
+                if (q == "\"") {
+                    gsub(/\\"/, "\"", val)
+                    gsub(/\\\\/, "\\", val)
+                }
+            }
+            gsub(/[[:cntrl:]]/, "", val)
+            res = val
+        }
+        END { if (res != "") printf "%s", res }
+    ' "$file" 2>/dev/null || true
+}
+
+ga_parse_os_release() {
+    local os_file="${1:-/etc/os-release}"
+    if [ "$#" -eq 0 ] && [ "${GOAMNEZIA_DRY_RUN:-0}" = "1" ] && [ -n "${GOAMNEZIA_OS_RELEASE:-}" ]; then
+        os_file="$GOAMNEZIA_OS_RELEASE"
+    fi
+    GA_OS_ID=""
+    GA_OS_VERSION_ID=""
+    GA_OS_PRETTY_NAME=""
+    GA_OS_VERSION_CODENAME=""
+    [ -f "$os_file" ] || return 1
+    GA_OS_ID=$(_ga_os_release_field "$os_file" "ID")
+    GA_OS_VERSION_ID=$(_ga_os_release_field "$os_file" "VERSION_ID")
+    GA_OS_PRETTY_NAME=$(_ga_os_release_field "$os_file" "PRETTY_NAME")
+    GA_OS_VERSION_CODENAME=$(_ga_os_release_field "$os_file" "VERSION_CODENAME")
+    return 0
+}
+
 check_os() {
-    if [ ! -f /etc/os-release ]; then
+    local os_file="/etc/os-release"
+    if [ "${GOAMNEZIA_DRY_RUN:-0}" = "1" ] && [ -n "${GOAMNEZIA_OS_RELEASE:-}" ]; then
+        os_file="$GOAMNEZIA_OS_RELEASE"
+    fi
+    if ! ga_parse_os_release "$os_file"; then
         ga_set_error os_unknown
         log_error "$(t err_os_unknown)"
         return 1
     fi
-    # /etc/os-release мы source-им от root. Файл теоретически правится хостером
-    # или образом провайдера, поэтому сначала отвергаем инъекции (;, backtick, $()).
-    if grep -qE '(;|`|\$\(|\$\{)' /etc/os-release 2>/dev/null; then
-        log_warning "$(t err_os_release_suspicious)"
-        return 0
-    fi
-    # shellcheck disable=SC1091
-    . /etc/os-release
-    case "${ID:-}" in
+    case "${GA_OS_ID:-}" in
         ubuntu|debian)
-            log_dim "$(tf os_detected "${PRETTY_NAME:-${ID:-}}")"
+            log_dim "$(tf os_detected "${GA_OS_PRETTY_NAME:-${GA_OS_ID:-}}")"
             return 0
             ;;
         centos|rocky|almalinux|fedora|rhel)
             # Docker и официальные скрипты Amnezia на RHEL-семействе не проверялись:
             # предупреждаем, но не блокируем — установка сама покажет, чего не хватает.
-            log_warning "$(tf os_may_be_incompatible "${ID:-}")"
+            log_warning "$(tf os_may_be_incompatible "${GA_OS_ID:-}")"
             return 0
             ;;
         *)
-            log_warning "$(tf os_may_be_incompatible "${ID:-}")"
+            log_warning "$(tf os_may_be_incompatible "${GA_OS_ID:-}")"
             return 0
             ;;
     esac

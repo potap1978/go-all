@@ -669,8 +669,8 @@ else
     check "обновление $N73_VER → $GA_VER: оба файла легли байт в байт, в снимке прежнего кода — «new»" \
         '[ "$rc" = 0 ] && gopack_same "$ROOT" && gopack_new && [ "$(prev_kv meta from)" = "$N73_VER" ] && [ "$(prev_kv meta to)" = "$GA_VER" ]' \
         "rc=$rc $(tail -n 4 "$OUT") $(cat "$GOAMNEZIA_DIR/.prev_code/manifest" 2>/dev/null | grep gopack)"
-    check "jq -c .caps gopack.json → [\"key-user-add\",\"key-user-del\"]" \
-        '[ "$(jq -c .caps "$GOAMNEZIA_DIR/gopack.json")" = "[\"key-user-add\",\"key-user-del\"]" ]' \
+    check "jq -c .caps gopack.json → [\"key-user-add\",\"key-user-del\",\"upgrade\"]" \
+        '[ "$(jq -c .caps "$GOAMNEZIA_DIR/gopack.json")" = "[\"key-user-add\",\"key-user-del\",\"upgrade\"]" ]' \
         "$(jq -c .caps "$GOAMNEZIA_DIR/gopack.json" 2>&1)"
     act lang-set --lang=ru
     expect "первый пишущий вызов нового кода — success" success

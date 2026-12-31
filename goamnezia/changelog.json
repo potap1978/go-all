@@ -1,0 +1,443 @@
+{
+  "branch": "dev",
+  "latest_sha": "fb709756",
+  "latest_version": "1.0.18",
+  "product": "goamnezia",
+  "product_name": "goAmnezia pro",
+  "releases": [
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-12-31",
+          "scope": "core",
+          "sha": "fb709756",
+          "subject": "Release 1.0.18: timer-before-service teardown, reset-failed after daemon-reload, goamnezia-isolation in panel health",
+          "type": "fix"
+        }
+      ],
+      "commits_total": 1,
+      "date": "2026-12-31",
+      "head_sha": "fb709756",
+      "highlights": {
+        "added": [
+          {
+            "en": "The web panel's service health now checks goamnezia-isolation (the Docker-event client isolation watcher) when its unit exists, so a stopped or failed watcher is visible on the overview",
+            "ru": "Здоровье служб в веб-панели проверяет goamnezia-isolation (слушатель событий Docker, изолирующий клиентов), если юнит есть: остановленный или упавший слушатель виден на обзоре"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "Update rollback (ga_upd_units_restore) disables and removes goamnezia-*.timer units before goamnezia-*.service units and runs systemctl reset-failed 'goamnezia-*' after daemon-reload",
+            "ru": "Откат обновления (ga_upd_units_restore) выключает и убирает goamnezia-*.timer раньше goamnezia-*.service и после daemon-reload выполняет systemctl reset-failed 'goamnezia-*'"
+          }
+        ],
+        "fixed": [
+          {
+            "en": "Full uninstall disables the backup, logbudget and logrotate timers before their services and runs systemctl reset-failed 'goamnezia-*' after the final daemon-reload, so a failed oneshot no longer lingers as not-found failed in systemctl --failed",
+            "ru": "Полное удаление выключает таймеры резервной копии, бюджета журнала и ротации раньше их служб и выполняет systemctl reset-failed 'goamnezia-*' после последнего daemon-reload: упавшая oneshot-служба больше не висит в systemctl --failed как not-found failed"
+          },
+          {
+            "en": "Site removal and the certbot.timer de-duplication disable goamnezia-cert-renew.timer first, stop goamnezia-cert-renew.service, remove both units, then daemon-reload and reset-failed",
+            "ru": "Снятие сайта и устранение дубля рядом с certbot.timer сначала выключают goamnezia-cert-renew.timer, затем останавливают goamnezia-cert-renew.service, удаляют оба юнита, выполняют daemon-reload и reset-failed"
+          },
+          {
+            "en": "Turning nightly backups off disables goamnezia-backup.timer, stops a running goamnezia-backup.service, removes both units, then daemon-reload and reset-failed",
+            "ru": "Выключение ночной копии выключает goamnezia-backup.timer, останавливает идущую goamnezia-backup.service, удаляет оба юнита, выполняет daemon-reload и reset-failed"
+          }
+        ],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.17",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.18.md",
+      "requires_tty": false,
+      "restarts": [
+        "goamnezia-bot.service",
+        "goamnezia-admin.service",
+        "goamnezia-pages.service",
+        "goamnezia-mcp-http.service"
+      ],
+      "summary": {
+        "en": "Fixes systemd unit teardown order: timers are disabled before their services, running services are stopped, and failed units are cleared with reset-failed after daemon-reload on uninstall, site removal, backup schedule off and update rollback; the web panel now reports goamnezia-isolation.",
+        "ru": "Исправляет порядок снятия юнитов systemd: таймер выключается раньше своей службы, идущая служба останавливается, а упавшие юниты снимаются через reset-failed после daemon-reload при удалении, снятии сайта, выключении ночной копии и откате обновления; веб-панель показывает goamnezia-isolation."
+      },
+      "title": {
+        "en": "Timer-before-service teardown, reset-failed cleanup, and goamnezia-isolation in panel health",
+        "ru": "Таймер раньше службы, очистка reset-failed и goamnezia-isolation в здоровье панели"
+      },
+      "urgency": "normal",
+      "version": "1.0.18"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-12-30",
+          "scope": "core",
+          "sha": "7cfd789d",
+          "subject": "Release 1.0.17: safe os-release parser, headless --action=upgrade, nginx default backup, go-mcp.d and changelog.json",
+          "type": "feat"
+        }
+      ],
+      "commits_total": 1,
+      "date": "2026-12-30",
+      "head_sha": "7cfd789d",
+      "highlights": {
+        "added": [
+          {
+            "en": "Added headless --action=upgrade (--expect-version, --branch, --json) with 0700 staging, 40-hex commit SHA pinning, gopack.sha256 verification, version_mismatch pre-check before touching /opt/goamnezia, and atomic bootstrap.sh rollback",
+            "ru": "Добавлено безголовое обновление --action=upgrade (--expect-version, --branch, --json) с изолированным каталогом 0700, закреплением по 40-значному SHA коммита, проверкой gopack.sha256, отказом version_mismatch до изменения /opt/goamnezia и атомарным откатом через bootstrap.sh"
+          },
+          {
+            "en": "Added /etc/go-mcp.d/goamnezia.json discovery drop-in (0644, zero secrets, active HTTP MCP loopback port) and canonical bilingual changelog.json, plus explicit must/soft/info port levels in NEIGHBOURS.md",
+            "ru": "Добавлена карточка обнаружения /etc/go-mcp.d/goamnezia.json (0644, без секретов, с портом HTTP MCP при активном транспорте), канонический двуязычный changelog.json и колонка уровней портов must/soft/info в NEIGHBOURS.md"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "Normalized product and mode casing across NEIGHBOURS.md and upgrade notes to lowercase pro and updated goamnezia-mcp documentation paths to /usr/local/bin/goamnezia-mcp",
+            "ru": "Приведены к строчному написанию pro названия продуктов и режимов в NEIGHBOURS.md и заметках обновления, уточнены пути запуска /usr/local/bin/goamnezia-mcp в документации MCP"
+          }
+        ],
+        "fixed": [
+          {
+            "en": "Interactive site setup now backs up /etc/nginx/sites-enabled/default (symlink target or file copy with mode and owner) before removal and restores it on site disable or uninstall when port 80 is otherwise unused",
+            "ru": "Интерактивная настройка сайта сохраняет /etc/nginx/sites-enabled/default (цель симлинка или копию файла с правами и владельцем) перед снятием и возвращает его при выключении сайта или удалении продукта, если порт 80 не занят другим сайтом"
+          }
+        ],
+        "security": [
+          {
+            "en": "Replaced root shell sourcing of /etc/os-release in check_os with a pure line-by-line awk parser extracting ID, VERSION_ID, PRETTY_NAME, and VERSION_CODENAME as inert data",
+            "ru": "Подключение /etc/os-release через source от root в check_os заменено безопасным построчным разбором через awk (извлекаются только ID, VERSION_ID, PRETTY_NAME и VERSION_CODENAME без исполнения shell-кода)"
+          }
+        ]
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.16",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.17.md",
+      "requires_tty": false,
+      "restarts": [
+        "goamnezia-bot.service",
+        "goamnezia-admin.service",
+        "goamnezia-pages.service",
+        "goamnezia-mcp-http.service"
+      ],
+      "summary": {
+        "en": "Adds Contract v1 headless --action=upgrade with atomic rollback and checksum verification, replaces /etc/os-release sourcing with a line-by-line parser, preserves nginx sites-enabled/default across interactive site setup/teardown, emits /etc/go-mcp.d/goamnezia.json, and ships canonical changelog.json.",
+        "ru": "Добавляет безголовое обновление --action=upgrade по контракту goInstaller с проверкой контрольных сумм и атомарным откатом, заменяет source /etc/os-release построчным разбором, сохраняет и возвращает nginx sites-enabled/default, пишет /etc/go-mcp.d/goamnezia.json и поставляет канонический changelog.json."
+      },
+      "title": {
+        "en": "Headless --action=upgrade, safe os-release parser, nginx default preservation, and go-mcp.d discovery",
+        "ru": "Безголовое обновление --action=upgrade, безопасный разбор os-release, сохранение nginx default и карточка go-mcp.d"
+      },
+      "urgency": "normal",
+      "version": "1.0.17"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-12-24",
+          "scope": "keyinstall",
+          "sha": "1aed241c",
+          "subject": "Batch key-install apt deps, harden apt lock wait, propagate diagnostics, handle SIGTERM",
+          "type": "fix"
+        }
+      ],
+      "commits_total": 3,
+      "date": "2026-12-24",
+      "head_sha": "7cfd789d",
+      "highlights": {
+        "added": [],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "key-install now installs all missing packages (Docker, qrencode, nginx, certbot) in a single apt-get pass and reports granular lock/space/dns/package step diagnostics",
+            "ru": "Установка по ключу goInstaller ставит все нужные пакеты (Docker, qrencode, nginx, certbot) за один проход apt-get и отдаёт точные диагностические коды этапов (lock/space/dns/package)"
+          }
+        ],
+        "fixed": [
+          {
+            "en": "Hardened apt/dpkg lock waiting via /proc/locks without fuser dependency and ensured immediate secret temp directory wipe on SIGTERM",
+            "ru": "Ожидание блокировки apt/dpkg переведено на /proc/locks без зависимости от fuser, временные каталоги с секретами мгновенно очищаются при SIGTERM"
+          }
+        ],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.15",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.16.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Installs all key-install apt dependencies in one batch, detects apt/dpkg locks via /proc/locks without fuser, reports detailed step diagnostics, and wipes temp files cleanly on SIGTERM.",
+        "ru": "Ставит все пакеты при установке по ключу goInstaller за один проход apt, ждёт блокировки через /proc/locks без fuser, отдаёт точный код этапа и чисто убирает временные файлы при SIGTERM."
+      },
+      "title": {
+        "en": "Single-pass apt batching, /proc/locks detection, and SIGTERM cleanup in key-install",
+        "ru": "Единый пакет apt, ожидание блокировок без fuser и очистка по SIGTERM в key-install"
+      },
+      "urgency": "normal",
+      "version": "1.0.16"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-12-24",
+          "scope": "awg",
+          "sha": "3413a2fa",
+          "subject": "Release 1.0.15: Keenetic QUIC_I1 hotfix, b_first ordering nit, changelog and docs",
+          "type": "fix"
+        },
+        {
+          "date": "2026-12-24",
+          "scope": "awg",
+          "sha": "86a625a7",
+          "subject": "Fix Keenetic QUIC_I1 1000-byte random tag limit and scope b_first off AWG 3.1",
+          "type": "fix"
+        }
+      ],
+      "commits_total": 2,
+      "date": "2026-12-24",
+      "head_sha": "3413a2fa",
+      "highlights": {
+        "added": [
+          {
+            "en": "Enforced the 1000-byte per-tag random limit across I1-I5 and enabled custom CPS signature packets on AmneziaWG 3.1 (KeeneticOS 5.2+)",
+            "ru": "Добавлена проверка предела не более 1000 байт на случайный тег в I1–I5 и разрешены произвольные CPS-пакеты на AmneziaWG 3.1 (KeeneticOS 5.2+)"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [],
+        "fixed": [
+          {
+            "en": "Split quic preset I1 random padding into two tags (1000 + 182 bytes, auto-migrating without restart) so Keenetic and Netcraze routers accept 1.5, 2.0, and 3.1 quic keys",
+            "ru": "Случайный хвост I1 пресета quic разбит на два тега (1000 + 182 байта с автообновлением без рестарта), благодаря чему роутеры Keenetic и Netcraze принимают ключи quic на 1.5, 2.0 и 3.1"
+          }
+        ],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.14",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.15.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Fixes Keenetic and Netcraze router import for quic preset keys across AmneziaWG 1.5, 2.0, and 3.1, enforces the 1000-byte random tag ceiling in I1-I5, and enables custom CPS packets on 3.1.",
+        "ru": "Исправляет приём ключей пресета quic роутерами Keenetic и Netcraze на AmneziaWG 1.5, 2.0 и 3.1, проверяет предел 1000 байт в тегах I1–I5 и открывает произвольные пакеты на 3.1."
+      },
+      "title": {
+        "en": "Keenetic and Netcraze quic preset compatibility across AmneziaWG 1.5, 2.0, and 3.1",
+        "ru": "Совместимость пресета quic с роутерами Keenetic и Netcraze на AmneziaWG 1.5, 2.0 и 3.1"
+      },
+      "urgency": "normal",
+      "version": "1.0.15"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-12-20",
+          "scope": "ops",
+          "sha": "ef5cfcbd",
+          "subject": "Fix logrotate 203/EXEC without binary and warn on active WhiteVPN",
+          "type": "fix"
+        },
+        {
+          "date": "2026-11-12",
+          "scope": "keyinstall",
+          "sha": "39f9170f",
+          "subject": "EXIT-NODE-USER: key-user-add and key-user-del exit management on installed nodes",
+          "type": "feat"
+        }
+      ],
+      "commits_total": 9,
+      "date": "2026-12-21",
+      "head_sha": "8fbac441",
+      "highlights": {
+        "added": [
+          {
+            "en": "Added goInstaller key-based installation, rollback, and exit-user management on goKaskad pro exit nodes across Lite, Semi-pro, and pro modes, plus dual-stack IPv6 support for the domain site and panel",
+            "ru": "Добавлены установка, откат и выдача выходов по ключу goInstaller на выходных узлах goKaskad pro (режимы Lite, Semi-pro, pro), а также работа сайта и панели на домене по IPv6"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [],
+        "fixed": [
+          {
+            "en": "Guarded the logrotate systemd unit when /usr/sbin/logrotate is absent and added active WhiteVPN coexistence warnings",
+            "ru": "Защищён юнит logrotate на системах без /usr/sbin/logrotate и добавлена проверка совместимости с активным WhiteVPN"
+          }
+        ],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.13",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.14.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Adds goInstaller key-install, rollback, and exit-user provisioning across Lite, Semi-pro, and pro modes, enables IPv6 on the domain site and panel, guards logrotate, and detects WhiteVPN conflicts.",
+        "ru": "Добавляет установку, откат и выдачу выходов по ключу goInstaller (Lite, Semi-pro, pro), включает IPv6 для сайта и панели на домене, защищает юнит logrotate и проверяет совместимость с WhiteVPN."
+      },
+      "title": {
+        "en": "Exit-node key-install/rollback across all modes, domain IPv6, and logrotate/WhiteVPN guards",
+        "ru": "Установка и выдача выходов по ключу goInstaller во всех режимах, IPv6 сайта и защита logrotate"
+      },
+      "urgency": "normal",
+      "version": "1.0.14"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-10-29",
+          "scope": "kmod",
+          "sha": "9d8331c8",
+          "subject": "Optional AmneziaWG DKMS kernel module acceleration, TCP MSS clamping, Keenetic 5.1 universal I1, and missing 2.0 line recovery",
+          "type": "feat"
+        }
+      ],
+      "commits_total": 12,
+      "date": "2026-10-29",
+      "head_sha": "9d8331c8",
+      "highlights": {
+        "added": [
+          {
+            "en": "Added optional AmneziaWG DKMS kernel module acceleration with reversible switching and rollback, TCP MSS clamping in every profile, and one-step subscription/key rotation when revoking a connection page",
+            "ru": "Добавлены ускорение AmneziaWG модулем ядра DKMS по выбору с обратимым переходом и откатом, подгонка TCP MSS в каждом профиле и перевыпуск подписки/ключей при отзыве страницы подключения"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "Named .conf key downloads by user and AWG version (anna-2_0.conf), added subscription refresh hints in key reissue dialogs, and improved panel quick search (Ctrl+K)",
+            "ru": "Файлы ключей .conf именуются по пользователю и версии AWG (anna-2_0.conf), в окнах перевыпуска добавлены сроки обновления подписок, улучшен быстрый поиск в панели (Ctrl+K)"
+          }
+        ],
+        "fixed": [
+          {
+            "en": "Adopted universal leading-bytes I1 signature packet for KeeneticOS 5.1 compatibility on 1.5 and 2.0, detected and fixed duplicate 3.1 profiles missing AmneziaWG 2.0, and blocked disabled-user temporary file links",
+            "ru": "Сигнатурный пакет I1 по умолчанию переведён на совместимый с KeeneticOS 5.1 формат для 1.5 и 2.0, добавлено автообнаружение и исправление отсутствующей линии AmneziaWG 2.0, закрыта отдача временных ссылок выключенных пользователей"
+          }
+        ],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.12",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.13.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Introduces optional AmneziaWG kernel-module acceleration, TCP MSS clamping, KeeneticOS 5.1 1.5/2.0 key compatibility, automatic recovery of missing AmneziaWG 2.0 profiles, and connection-page key rotation.",
+        "ru": "Вводит ускорение AmneziaWG модулем ядра по выбору, подгонку TCP MSS, совместимость ключей 1.5 и 2.0 с KeeneticOS 5.1, исправление отсутствующей линии AmneziaWG 2.0 и ротацию ключей при отзыве страницы."
+      },
+      "title": {
+        "en": "Optional AmneziaWG kernel module, TCP MSS clamping, Keenetic 5.1 I1, and 2.0 profile recovery",
+        "ru": "Ускорение модулем ядра AmneziaWG, подгонка TCP MSS, ключи для Keenetic 5.1 и восстановление линии 2.0"
+      },
+      "urgency": "normal",
+      "version": "1.0.13"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-10-08",
+          "scope": "awg",
+          "sha": "7baa6294",
+          "subject": "Fix S4 action for large-S4 2.0 profiles, set MTU 1280 standard, warn on unpatched host kernel module, and validate I1-I5 tags",
+          "type": "fix"
+        }
+      ],
+      "commits_total": 4,
+      "date": "2026-10-08",
+      "head_sha": "7baa6294",
+      "highlights": {
+        "added": [
+          {
+            "en": "Added one-click Fix S4 action for AmneziaWG 2.0 profiles with oversized S4 padding and host diagnostics warning when an unpatched stock amneziawg kernel module is loaded",
+            "ru": "Добавлена кнопка «Исправить S4» для профилей AmneziaWG 2.0 с завышенным S4 и предупреждение при обнаружении на хосте непатченного модуля ядра amneziawg"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "Standardized default and minimum profile MTU at 1280 and restricted I1-I5 custom signature packets to safe validated tags",
+            "ru": "MTU 1280 закреплён стандартом и минимумом профилей, в сигнатурных пакетах I1–I5 разрешены только проверенные безопасные теги"
+          }
+        ],
+        "fixed": [],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.11",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.12.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Adds the Fix S4 repair action for AmneziaWG 2.0 profiles, sets MTU 1280 as standard and minimum, warns on unpatched host kernel modules, and enforces safe I1-I5 tag syntax.",
+        "ru": "Добавляет кнопку «Исправить S4» для профилей 2.0, закрепляет MTU 1280 стандартом и минимумом, предупреждает о непатченном модуле ядра на сервере и проверяет теги I1–I5."
+      },
+      "title": {
+        "en": "Fix S4 action, MTU 1280 standard, unpatched kernel-module warning, and safe I1-I5 validation",
+        "ru": "Кнопка «Исправить S4», стандарт MTU 1280, проверка модуля ядра и безопасные теги I1–I5"
+      },
+      "urgency": "normal",
+      "version": "1.0.12"
+    },
+    {
+      "breaking": false,
+      "commits": [
+        {
+          "date": "2026-10-08",
+          "scope": "subs",
+          "sha": "407c3653",
+          "subject": "Per-user subscriptions, 2FA short links via Telegram bot, bulk user removal, fast in-process panel reads, and shared-subnet adoption",
+          "type": "feat"
+        }
+      ],
+      "commits_total": 8,
+      "date": "2026-10-08",
+      "head_sha": "407c3653",
+      "highlights": {
+        "added": [
+          {
+            "en": "Added per-user subscription links for Clash/mihomo and routers, 2FA short links approved via the Telegram bot, and bulk user deletion with preview count confirmation",
+            "ru": "Добавлены персональные ссылки подписки для Clash/mihomo и роутеров, короткие ссылки с подтверждением 2FA через Telegram-бота и массовое удаление пользователей"
+          }
+        ],
+        "breaking_notes": [],
+        "changed": [
+          {
+            "en": "Accelerated web panel reads to a fraction of a second on 1-vCPU VPS nodes via in-process core_read.py and supported adopting Amnezia containers sharing a subnet",
+            "ru": "Чтения веб-панели ускорены до долей секунды на слабых серверах за счёт встроенного core_read.py, добавлен подхват контейнеров Amnezia на одной подсети"
+          }
+        ],
+        "fixed": [],
+        "security": []
+      },
+      "mirror_urls": [],
+      "prev_version": "1.0.8",
+      "release_url": "https://github.com/potap1978/go-all/blob/main/v1/notes/goamnezia/1.0.11.md",
+      "requires_tty": true,
+      "restarts": [],
+      "summary": {
+        "en": "Ships per-user subscriptions, 2FA short links via the Telegram bot, bulk user deletion, sub-second web panel reads via core_read.py, and shared-subnet Amnezia container adoption.",
+        "ru": "Включает подписку на пользователя, короткие ссылки с 2FA через бота, массовое удаление пользователей, мгновенные ответы панели на слабом сервере и подхват контейнеров на одной подсети."
+      },
+      "title": {
+        "en": "Per-user subscriptions, 2FA short links, bulk deletion, and sub-second panel reads",
+        "ru": "Подписки пользователей, короткие ссылки с 2FA, массовое удаление и быстрая панель"
+      },
+      "urgency": "normal",
+      "version": "1.0.11"
+    }
+  ],
+  "repo": "potap1978/go-all",
+  "schema_version": 1
+}

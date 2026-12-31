@@ -329,7 +329,7 @@ RESOLVED_REF="$BRANCH"
 # (качаем по имени ветки), missing — такой ветки в репозитории нет.
 REF_STATE="branch"
 LOADER_SELF=0
-_ref_given="${GOAMNEZIA_REF:-}"
+_ref_given="${GOAMNEZIA_RESOLVED_SHA:-${GOAMNEZIA_REF:-}}"
 if [[ "$_ref_given" =~ ^[0-9a-f]{40}$ ]]; then
     RESOLVED_REF="$_ref_given"
     REF_STATE="given"
@@ -689,6 +689,7 @@ FILES_OPTIONAL=(
     # в каталоге установки (Н-73). Необязательные: в main и dev до этого выпуска их нет, и дерево без них ставится. ──
     "gopack.json"
     "gopack.sha256"
+    "changelog.json"
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1143,10 +1144,14 @@ echo -e "  ${GREEN}✓${NC} $(bs on_disk): $(bs branch_w) ${BRANCH}, $(bs versio
 chmod 600 "${INSTALL_DIR}/config.json" "${INSTALL_DIR}/users.json" 2>/dev/null || true
 
 # ── Симлинки ─────────────────────────────────────────────────────────────────
-if [ "$DRY" != "1" ]; then
-    ln -sf "${INSTALL_DIR}/install.sh" /usr/local/bin/goamnezia
+if [ "$DRY" != "1" ] || [ -n "${GOAMNEZIA_BIN_DIR:-}" ]; then
+    _bs_bindir="/usr/local/bin"
+    [ "$DRY" = "1" ] && _bs_bindir="$GOAMNEZIA_BIN_DIR"
+    mkdir -p "$_bs_bindir" 2>/dev/null || true
+    ln -sf "${INSTALL_DIR}/install.sh" "${_bs_bindir}/goamnezia"
     [ -f "${INSTALL_DIR}/goamnezia-mcp/server.py" ] && \
-        ln -sf "${INSTALL_DIR}/goamnezia-mcp/server.py" /usr/local/bin/goamnezia-mcp
+        ln -sf "${INSTALL_DIR}/goamnezia-mcp/server.py" "${_bs_bindir}/goamnezia-mcp"
+    unset _bs_bindir
 fi
 
 # ── Дальше говорим уже словарём продукта ─────────────────────────────────────
@@ -1173,6 +1178,22 @@ if printf 'branch=%s\nrepo=%s\nref=%s\ndir=%s\n' "$BRANCH" "$REPO" "$RESOLVED_RE
     mv -f "${_src}.tmp" "$_src" 2>/dev/null || rm -f "${_src}.tmp" 2>/dev/null || true
 else
     rm -f "${_src}.tmp" 2>/dev/null || true
+fi
+
+# Безголовое обновление (--action=upgrade → GOAMNEZIA_HEADLESS_UPGRADE=1): код разложен, .install-source записан —
+# запускаем неинтерактивное доведение (миграция с откатом OPS-02, обновление рабочих копий и /etc/go-mcp.d) без меню.
+if [ "${GOAMNEZIA_HEADLESS_UPGRADE:-0}" = "1" ]; then
+    unset GOAMNEZIA_REF GOAMNEZIA_RESOLVED_SHA GOAMNEZIA_EXPECT_VERSION GOAMNEZIA_LOCAL_TREE \
+          GOAMNEZIA_BOOTSTRAP_CHECK GOAMNEZIA_HEADLESS_UPGRADE
+    _hu_rc=0
+    GOAMNEZIA_DIR="$INSTALL_DIR" "${BASH:-bash}" "${INSTALL_DIR}/install.sh" --post-upgrade </dev/null >&2 || _hu_rc=$?
+    if [ "$_hu_rc" -ne 0 ]; then
+        if [ -f "$PREV/manifest" ] && [ -n "$PREV_FROM" ]; then
+            _bs_prev_restore >/dev/null 2>&1 || true
+        fi
+        exit "$_hu_rc"
+    fi
+    exit 0
 fi
 
 # Сухой прогон проверок заканчивается здесь: раскладка сделана, источник

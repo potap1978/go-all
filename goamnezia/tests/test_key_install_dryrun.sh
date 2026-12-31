@@ -298,8 +298,8 @@ check "ни GitHub, ни сети: подставные curl, wget и git не �
 check "команда отката на месте: ссылка на install.sh продукта" \
     '[ -L "$S/bin/goamnezia" ] && [ "$(readlink "$S/bin/goamnezia")" = "$S/goamnezia/install.sh" ]' "$(ls -l "$S/bin" 2>&1 | tail -n +2)"
 # Н-73: goinstall --install-key caps читает caps из gopack.json каталога установки — без него caps:[].
-check "Н-73: gopack.json и gopack.sha256 — в каталоге установки, как в пакете; caps — key-user-add, key-user-del" \
-    'cmp -s "$PKG/gopack.json" "$S/goamnezia/gopack.json" && cmp -s "$PKG/gopack.sha256" "$S/goamnezia/gopack.sha256" && [ "$(jq -c .caps "$S/goamnezia/gopack.json")" = "[\"key-user-add\",\"key-user-del\"]" ]' \
+check "Н-73: gopack.json и gopack.sha256 — в каталоге установки, как в пакете; caps — key-user-add, key-user-del, upgrade" \
+    'cmp -s "$PKG/gopack.json" "$S/goamnezia/gopack.json" && cmp -s "$PKG/gopack.sha256" "$S/goamnezia/gopack.sha256" && [ "$(jq -c .caps "$S/goamnezia/gopack.json")" = "[\"key-user-add\",\"key-user-del\",\"upgrade\"]" ]' \
     "$(ls "$S/goamnezia" 2>&1 | tr '\n' ' ')"
 INSTALLED_A=$(snap)
 
