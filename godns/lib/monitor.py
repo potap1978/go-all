@@ -383,7 +383,7 @@ def main():
     # Подсказка «как выйти» живёт ВНИЗУ экрана, а не в заголовке: в 80
     # колонок заголовок вместе с ней не влезает, а обрезанная подсказка
     # про выход — худшее, что можно обрезать.
-    title = cut(lbl("title", "goDNS Pro"), width - 14)
+    title = cut(lbl("title", "goDNS pro"), width - 14)
     clock = time.strftime("%H:%M:%S")
     gap = width - 2 - len(title) - len(clock)
     if gap < 1:

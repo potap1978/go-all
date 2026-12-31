@@ -641,7 +641,11 @@ godns_backup_restore() {
         *.enc)
             if [ -z "$password" ]; then
                 echo -ne "  $(t bk_enter_pass): " >&2
-                read -rs password || password=""
+                if ! IFS= read -rs password && [ -z "$password" ]; then
+                    echo "" >&2
+                    rm -rf "$work"
+                    return 1
+                fi
                 echo "" >&2
             fi
             tar_file="${work}/plain.tar.gz"
@@ -907,7 +911,7 @@ _bk_render_units() {
     # `systemctl enable` на ней означал бы ещё один запуск при загрузке.
     cat > "$svc" <<SVC
 [Unit]
-Description=goDNS Pro scheduled backup
+Description=goDNS pro scheduled backup
 After=network-online.target
 
 [Service]
@@ -917,7 +921,7 @@ SVC
 
     cat > "$tmr" <<TMR
 [Unit]
-Description=goDNS Pro scheduled backup
+Description=goDNS pro scheduled backup
 
 [Timer]
 OnCalendar=${calendar}
@@ -1029,10 +1033,16 @@ godns_backup_interactive() {
     # сервера, и спрашивать об этом надо честно, а не подразумевать.
     if confirm "$(t bk_encrypt_ask)" n; then
         echo -ne "  $(t bk_enter_pass): " >&2
-        read -rs password || password=""
+        if ! IFS= read -rs password && [ -z "$password" ]; then
+            echo "" >&2
+            return 1
+        fi
         echo "" >&2
         echo -ne "  $(t bk_repeat_pass): " >&2
-        read -rs p2 || p2=""
+        if ! IFS= read -rs p2 && [ -z "$p2" ]; then
+            echo "" >&2
+            return 1
+        fi
         echo "" >&2
         if [ "$password" != "$p2" ]; then
             log_error "$(t bk_pass_mismatch)"

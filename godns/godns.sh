@@ -15,8 +15,8 @@ set -euo pipefail
 # Таблица строк — ассоциативный массив. На bash 3.2 I18N[ключ] молча пишет
 # в индекс 0, и весь интерфейс превращается в кашу. Не убирать.
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-    echo "goDNS Pro требует bash 4.0+ (найден ${BASH_VERSION:-неизвестно})" >&2
-    echo "goDNS Pro requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
+    echo "goDNS pro требует bash 4.0+ (найден ${BASH_VERSION:-неизвестно})" >&2
+    echo "goDNS pro requires bash 4.0+ (found ${BASH_VERSION:-unknown})" >&2
     exit 1
 fi
 
@@ -907,7 +907,7 @@ wizard_ratelimit() {
 # ═══════════════════════════════════════════════════════════════════════
 # ШАГ 4 — ПОРТЫ И СЕКРЕТНЫЙ ПУТЬ
 # ═══════════════════════════════════════════════════════════════════════
-# У обоих соседей :443 занят: goVLESS Pro отдаёт его xray, goTelegram Pro —
+# У обоих соседей :443 занят: goVLESS pro отдаёт его xray, goTelegram pro —
 # nginx-диспетчеру ssl_preread. Поэтому свой порт здесь не прихоть, а
 # единственный рабочий вариант.
 wizard_ports() {
@@ -2296,7 +2296,7 @@ submenu_remote() {
 
 submenu_about() {
     print_header "$(t submenu_about_title)"
-    echo -e "  ${BOLD}goDNS Pro${NC} v${GODNS_VERSION}"
+    echo -e "  ${BOLD}goDNS pro${NC} v${GODNS_VERSION}"
     echo -e "  ${DIM}$(t about_engine): $(engine_name)${NC}"
     echo -e "  ${DIM}$(t about_os): ${OS_PRETTY:-?}${NC}"
     echo ""
@@ -2325,11 +2325,11 @@ main() {
     # интерактивный экран на сервере без терминала.
     case "${1:-}" in
         -v|--version)
-            printf 'goDNS Pro %s\n' "$GODNS_VERSION"
+            printf 'goDNS pro %s\n' "$GODNS_VERSION"
             exit 0
             ;;
         -h|--help)
-            printf 'goDNS Pro %s\n\n' "$GODNS_VERSION"
+            printf 'goDNS pro %s\n\n' "$GODNS_VERSION"
             printf '  godns              %s\n' "$(t cli_help_menu)"
             printf '  godns --version    %s\n' "$(t cli_help_version)"
             printf '  godns --help       %s\n' "$(t cli_help_help)"

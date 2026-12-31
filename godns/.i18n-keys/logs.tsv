@@ -6,7 +6,7 @@ logs_menu_report	Объём логов и файлы	Log size and files
 logs_menu_sweep	Подчистить сейчас	Clean up now
 logs_menu_rate	Замерить, сколько логов пишется	Measure how fast logs are written
 logs_menu_install	Переустановить правила ротации	Reinstall the rotation rules
-logs_rep_title	Бюджет логов goDNS Pro	goDNS Pro log budget
+logs_rep_title	Бюджет логов goDNS pro	goDNS pro log budget
 logs_rep_dir	Каталог	Directory
 logs_rep_files	Файлов	Files
 logs_rep_files_val	%s (сжатых: %s)	%s (compressed: %s)
@@ -66,7 +66,7 @@ logs_cut_title	Слой 1 — что вообще пишется	Layer 1 — wha
 logs_cut_ok	Источник урезан: подробный режим и лог консольных подключений выключены.	Source is trimmed: verbose mode and console-connection logging are off.
 logs_cut_verbose	В %s включён подробный режим — это главный источник объёма.	Verbose mode is on in %s — that is the main source of volume.
 logs_cut_query	В %s включено логирование запросов — на нагрузке это гигабайты в сутки.	Query logging is on in %s — under load that is gigabytes per day.
-logs_cut_hint	«Настройки goDNS Pro» → «Перезапустить» перерисует конфигурацию и вернёт тихий режим.	“goDNS Pro settings” → “Restart” will re-render the configuration and restore quiet mode.
+logs_cut_hint	«Настройки goDNS pro» → «Перезапустить» перерисует конфигурацию и вернёт тихий режим.	“goDNS pro settings” → “Restart” will re-render the configuration and restore quiet mode.
 logs_cut_noconf	Конфигурация службы ещё не установлена — резать нечего.	The service configuration is not installed yet — nothing to trim.
 logs_deploy_failed	Бюджет логов настроить не удалось — логи останутся в журнале systemd.	Could not set up the log budget — logs will stay in the systemd journal.
 logs_install_rotate_fail	Не удалось записать правила ротации: %s — логи будут расти без ограничения.	Could not write the rotation rules: %s — logs will grow without a limit.

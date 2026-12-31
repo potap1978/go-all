@@ -60,7 +60,7 @@ BACKUP_DIR = Path(os.getenv("GODNS_BACKUP_DIR", "/root/godns-backups"))
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.0.1"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.0.2"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"

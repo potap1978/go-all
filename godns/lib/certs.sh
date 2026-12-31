@@ -3,8 +3,8 @@
 #
 # goDNS — Обнаружение, проверка и перезагрузка TLS-сертификатов.
 #
-# Главная задача модуля: НАЙТИ сертификат, который сосед (goVLESS Pro или
-# goTelegram Pro) уже выпустил на этом сервере, и предложить оператору
+# Главная задача модуля: НАЙТИ сертификат, который сосед (goVLESS pro или
+# goTelegram pro) уже выпустил на этом сервере, и предложить оператору
 # переиспользовать его — не выпуская второй, не трогая чужой ACME-конфиг и
 # не копируя приватный ключ никуда.
 #
@@ -549,7 +549,7 @@ certs_discover() {
         log_warning "$(t certs_openssl_missing)"
     fi
 
-    # 1. goVLESS Pro — единственный достоверный источник его домена.
+    # 1. goVLESS pro — единственный достоверный источник его домена.
     #    config.json.mask_domain — цель маскировки Reality (google.com),
     #    НЕ наш домен; читать её здесь нельзя.
     domain=$(json_get "$GOVLESS_CONFIG_PATH" domain "") || domain=""
@@ -566,7 +566,7 @@ certs_discover() {
         log_dim "$(t certs_govless_lite_no_cert)"
     fi
 
-    # 2. goTelegram Pro.
+    # 2. goTelegram pro.
     domain=$(certs_gotelegram_domain) || domain=""
     if [ -n "$domain" ]; then
         cert="${LE_ROOT}/live/${domain}/fullchain.pem"
@@ -972,7 +972,7 @@ certs_install_renewal_hook() {
     tmp="${LE_HOOK_FILE}.tmp.$$"
     if ! {
         printf '%s\n' '#!/bin/sh'
-        printf '%s\n' '# goDNS Pro — deploy hook for certbot. Managed by goDNS Pro.'
+        printf '%s\n' '# goDNS pro — deploy hook for certbot. Managed by goDNS pro.'
         printf '%s\n' '# certbot exports RENEWED_LINEAGE and RENEWED_DOMAINS per renewed cert.'
         printf '%s\n' '# This directory is additive: certbot runs every file in it, so this'
         printf '%s\n' "# file never clobbers goVLESS's govless-restart.sh or goTelegram hooks."
@@ -1044,7 +1044,7 @@ certs_watch_path_unit() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' 'Description=goDNS Pro: reload the resolver when its TLS certificate changes'
+        printf '%s\n' 'Description=goDNS pro: reload the resolver when its TLS certificate changes'
         printf '%s\n' ''
         printf '%s\n' '[Service]'
         printf '%s\n' 'Type=oneshot'
@@ -1056,7 +1056,7 @@ certs_watch_path_unit() {
 
     if ! {
         printf '%s\n' '[Unit]'
-        printf '%s\n' 'Description=goDNS Pro: watch the TLS certificate file'
+        printf '%s\n' 'Description=goDNS pro: watch the TLS certificate file'
         printf '%s\n' ''
         printf '%s\n' '[Path]'
         printf 'PathChanged=%s\n'  "$cert"

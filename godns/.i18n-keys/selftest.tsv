@@ -136,7 +136,7 @@ test_dnssec_no_flush	Кэш сбросить не удалось — резул�
 test_leak_resolvconf_culprit	В /etc/resolv.conf стоит открытый резолвер: %s	/etc/resolv.conf points at a plaintext resolver: %s
 test_leak_resolvconf_fix	Пока он там, любой процесс машины ходит на :53 мимо нас.	While it is there, any process on the host bypasses us to :53.
 test_leak_resolvconf_clean	В /etc/resolv.conf только loopback — открытых резолверов нет.	/etc/resolv.conf has loopback only — no plaintext resolver.
-test_leak_by_os	Это резолвер САМОГО сервера, а не клиенты goDNS Pro: их запросы идут только через DoH/DoT. Наблюдение, не поломка.	This is the HOST's own resolver, not goDNS Pro clients: their queries go over DoH/DoT only. An observation, not a fault.
+test_leak_by_os	Это резолвер САМОГО сервера, а не клиенты goDNS pro: их запросы идут только через DoH/DoT. Наблюдение, не поломка.	This is the HOST's own resolver, not goDNS pro clients: their queries go over DoH/DoT only. An observation, not a fault.
 test_leak_by_os_hint	Убрать утечку можно, направив резолвер сервера на 127.0.0.1 — но тогда при остановке dnsdist сервер останется без DNS. Решение за оператором.	You can close it by pointing the host resolver at 127.0.0.1 — but then a stopped dnsdist leaves the host with no DNS at all. The operator decides.
 test_leak_unexplained	Источник утечки не объясняется /etc/resolv.conf — разберитесь, кто ходит на :53.	The leak is not explained by /etc/resolv.conf — find out who talks to :53.
 test_leak_loopback_only	Пакеты на :53 не покидали машину: это обмен внутри loopback, наружу открытого DNS не ушло.	Packets to :53 never left the machine: that traffic stays on loopback, no plaintext DNS went out.
@@ -161,7 +161,7 @@ test_snip_keen_add2	«Добавить сервер», тип DNS-over-HTTPS, п
 test_snip_keen_port443	Часть прошивок ходит по DoH только на порт 443. Если сервер	Some firmware builds speak DoH to port 443 only. If a server
 test_snip_keen_port443b	на порту %s не отвечает — добавьте сервер DNS-over-TLS, адрес:	on port %s does not answer — add a DNS-over-TLS server instead:
 test_snip_keen_port443_off	на порту %s не отвечает — запасной путь один: включить DoT	on port %s does not answer, the only fallback is to enable DoT
-test_snip_keen_port443_off2	Включите DoT в goDNS Pro: «Настройки DNS» → «DoT: включить или выключить».	Enable DoT in goDNS Pro: “DNS settings” → “DoT: on or off”.
+test_snip_keen_port443_off2	Включите DoT в goDNS pro: «Настройки DNS» → «DoT: включить или выключить».	Enable DoT in goDNS pro: “DNS settings” → “DoT: on or off”.
 test_snip_owrt_pkg	Пакеты (SSH или Система → Software):	Packages (SSH or System → Software):
 test_snip_owrt_luci	LuCI: Службы → DNS HTTPS Proxy — удалите предустановленные	LuCI: Services → DNS HTTPS Proxy — remove the preset entries
 test_snip_owrt_luci2	записи (Google/Cloudflare) и добавьте свою, поле Resolver URL:	(Google/Cloudflare) and add your own, the Resolver URL field:
@@ -228,7 +228,7 @@ test_snip_android_where	Не нашли пункт? Samsung: Подключен�
 test_snip_android_vpn	Не включайте «Частный DNS» одновременно с VPN-приложением: DNS уедет в обход туннеля или перестанет работать вовсе.	Do not enable Private DNS together with a VPN app: DNS will either bypass the tunnel or stop working entirely.
 snip_undo	Отменить (вернуть прежний DNS):	To undo (restore the previous DNS):
 snip_undo_browsers	Там же снимите галочку «Использовать безопасный DNS» — браузер вернётся к системному.	Uncheck “Use secure DNS” in the same place — the browser falls back to the system resolver.
-snip_undo_apple_ios	iPhone/iPad: Настройки → Основные → VPN и управление устройством → goDNS Pro → Удалить профиль.	iPhone/iPad: Settings → General → VPN & Device Management → goDNS Pro → Remove Profile.
+snip_undo_apple_ios	iPhone/iPad: Настройки → Основные → VPN и управление устройством → goDNS pro → Удалить профиль.	iPhone/iPad: Settings → General → VPN & Device Management → goDNS pro → Remove Profile.
 snip_undo_apple_mac	Mac: Системные настройки → Основные → Управление устройством → выбрать профиль → «−».	Mac: System Settings → General → Device Management → select the profile → “−”.
 snip_undo_android	Системный путь: в «Частный DNS» выбрать «Выключено» или «Автоматически». Приложение — удалить сервер в его настройках.	System path: set Private DNS to “Off” or “Automatic”. In an app — delete the server in its settings.
 snip_undo_keenetic	Интернет → DNS-серверы → строка с адресом → «Удалить». Компонент «Прокси DNS-over-HTTPS» можно оставить.	Internet → DNS servers → the row with the address → “Delete”. The DNS-over-HTTPS proxy component may stay.

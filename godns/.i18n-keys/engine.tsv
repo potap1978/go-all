@@ -112,10 +112,10 @@ eng_prov_no_doh	У провайдера «%s» не указан адрес DoH	
 eng_prov_no_sni	У провайдера «%s» нет имени для проверки сертификата — пропускаю	Provider '%s' has no certificate name to verify against — skipping
 eng_prov_bad_proto	Неизвестный протокол апстрима: «%s»	Unknown upstream protocol: '%s'
 eng_prov_bad_template	В адресе «%s» остался незамещённый шаблон — запись каталога неверна.	The address for '%s' still contains an unsubstituted template — the catalogue entry is wrong.
-eng_uninstall_start	Снимаю то, что ставил goDNS Pro…	Removing what goDNS Pro installed…
+eng_uninstall_start	Снимаю то, что ставил goDNS pro…	Removing what goDNS pro installed…
 eng_uninstall_removed	удалено: %s	removed: %s
 eng_uninstall_kept	конфигурация сохранена как %s	configuration kept as %s
-eng_uninstall_pkg_kept	Пакет dnsdist оставлен: его мог поставить не goDNS Pro.	The dnsdist package was left in place: goDNS Pro may not have installed it.
+eng_uninstall_pkg_kept	Пакет dnsdist оставлен: его мог поставить не goDNS pro.	The dnsdist package was left in place: goDNS pro may not have installed it.
 eng_dnsdist_apt_updating	Обновление списка пакетов	Updating the package list
 eng_dnsdist_apt_installing	Установка dnsdist	Installing dnsdist
 eng_upreport_lat_ms	%s, мс	%s, ms

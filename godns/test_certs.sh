@@ -137,8 +137,8 @@ find_rec() {  # find_rec <подстрока источника> <номер п�
     printf ''
 }
 
-is "goVLESS Pro: домен"        "$(find_rec certs_src_govless 1)" "vpn.example.com"
-is "goVLESS Pro: годен"        "$(find_rec certs_src_govless 7)" "yes"
+is "goVLESS pro: домен"        "$(find_rec certs_src_govless 1)" "vpn.example.com"
+is "goVLESS pro: годен"        "$(find_rec certs_src_govless 7)" "yes"
 is "чужой ключ: не годен"      "$(find_rec mismatch 7)" "no"
 is "чужой ключ: причина"       "$(find_rec mismatch 8)" "certs_why_key_mismatch"
 is "самоподписанный: не годен" "$(find_rec self.example.com 7)" "no"

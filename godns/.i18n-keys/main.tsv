@@ -3,14 +3,14 @@ exit	Выход	Exit
 back	« Назад	« Back
 bye	До встречи.	Bye.
 menu_again_hint	Открыть меню снова:	To open the menu again:
-wiz_menu_label	Меню goDNS Pro:	The goDNS Pro menu:
+wiz_menu_label	Меню goDNS pro:	The goDNS pro menu:
 wiz_menu_note	Эта команда открывает меню в любой момент.	This command opens the menu at any time.
 invalid_choice	Неверный выбор.	Invalid choice.
 press_enter_return	Enter — назад в меню…	Press Enter to return to the menu…
 startup_os_ok	Система: %s	System: %s
 startup_os_newer	Система %s новее протестированных 22.04 / 24.04 / 26.04.	System %s is newer than the tested 22.04 / 24.04 / 26.04.
 startup_os_newer_ask	Продолжить всё равно?	Continue anyway?
-startup_os_refused	goDNS Pro ставится на Ubuntu 22.04, 24.04, 26.04 и новее.	goDNS Pro installs on Ubuntu 22.04, 24.04, 26.04 and newer.
+startup_os_refused	goDNS pro ставится на Ubuntu 22.04, 24.04, 26.04 и новее.	goDNS pro installs on Ubuntu 22.04, 24.04, 26.04 and newer.
 startup_cancelled	Отменено.	Cancelled.
 state_running	работает	running
 state_stopped	остановлен	stopped
@@ -36,7 +36,7 @@ menu_remote	Удалённое управление	Remote control
 menu_remote_bot	Telegram-бот	Telegram bot
 menu_remote_web	Веб-панель	Web panel
 menu_about	О программе	About
-wiz_title	Установка goDNS Pro	goDNS Pro installation
+wiz_title	Установка goDNS pro	goDNS pro installation
 wiz_intro	Пять шагов: сертификат → апстримы → политика → порты → развёртывание.	Five steps: certificate → upstreams → policy → ports → deploy.
 wiz_aborted	Мастер прерван.	Wizard aborted.
 wiz_cert_title	Шаг 1 из 5 — сертификат	Step 1 of 5 — certificate
@@ -87,7 +87,7 @@ ports_busy	Порт %s занят: %s	Port %s is busy: %s
 ports_unknown_owner	процесс неизвестен	unknown process
 ports_use_anyway	Всё равно занять этот порт?	Take this port anyway?
 ports_same	DoH и DoT не могут быть на одном порту.	DoH and DoT cannot share a port.
-ports_443_note	На :443 у goVLESS Pro — xray, у goTelegram Pro — telemt или nginx. Берём свой порт.	On :443 goVLESS Pro runs xray, goTelegram Pro runs telemt or nginx. Taking our own port.
+ports_443_note	На :443 у goVLESS pro — xray, у goTelegram pro — telemt или nginx. Берём свой порт.	On :443 goVLESS pro runs xray, goTelegram pro runs telemt or nginx. Taking our own port.
 ports_path_bad	В пути можно: латиница, цифры, дефис, подчёркивание, слэш.	The path allows latin letters, digits, hyphen, underscore, slash.
 ports_path_short	Слишком короткий путь: он и есть единственная защита резолвера. Нужно не меньше %s символов — оставляю предложенный.	Path too short: it is the resolver's only protection. At least %s characters are required — keeping the suggested one.
 ports_path_long	Слишком длинный путь (больше %s символов) — оставляю предложенный.	Path too long (over %s characters) — keeping the suggested one.
@@ -99,7 +99,7 @@ ports_newpath_word	СМЕНИТЬ	ROTATE
 ports_newpath_warn	Новый путь отвалит ВСЕХ клиентов разом: старый адрес начнёт отдавать 404. Для подтверждения введите	A new path disconnects ALL clients at once: the old address starts returning 404. To confirm, type
 deploy_cert_access_failed	Служба не смогла прочитать приватный ключ.	The service could not read the private key.
 deploy_hook_failed	Хук продления не установлен — перечитывать вручную.	The renewal hook was not installed — reload it by hand.
-deploy_ok	goDNS Pro развёрнут и работает.	goDNS Pro is deployed and running.
+deploy_ok	goDNS pro развёрнут и работает.	goDNS pro is deployed and running.
 deploy_failed	Служба не поднялась.	The service did not start.
 fw_opened	Порт %s открыт в ufw.	Port %s opened in ufw.
 fw_manual_nft	Найден nftables без ufw — откройте порт %s вручную.	nftables without ufw detected — open port %s manually.
@@ -123,12 +123,12 @@ svc_status	Состояние	Status
 svc_restart	Перезапустить	Restart
 svc_reload_certs	Перечитать сертификат	Reload the certificate
 svc_showconf	Показать конфигурацию	Show the configuration
-svc_uninstall	Удалить goDNS Pro	Remove goDNS Pro
-uninstall_title	Удаление goDNS Pro	Removing goDNS Pro
+svc_uninstall	Удалить goDNS pro	Remove goDNS pro
+uninstall_title	Удаление goDNS pro	Removing goDNS pro
 uninstall_warn	Будут удалены служба, её конфигурация и хук продления.	The service, its configuration and the renewal hook will be removed.
 uninstall_keeps_cert	Сертификат НЕ трогаем: он принадлежит goVLESS или goTelegram.	The certificate is NOT touched: it belongs to goVLESS or goTelegram.
 uninstall_type	Для подтверждения введите	To confirm, type
-uninstall_done	goDNS Pro удалён.	goDNS Pro removed.
+uninstall_done	goDNS pro удалён.	goDNS pro removed.
 uninstall_config_kept	Настройки оставлены в %s — удалите вручную, если нужно.	Settings left in %s — delete them by hand if you want.
 submenu_about_title	О программе	About
 about_engine	Движок	Engine
@@ -156,7 +156,7 @@ ports_newpath_rolled_back	Путь возвращён прежний — кли�
 ports_path_gen_failed	Не удалось сгенерировать новый путь — прежний оставлен без изменений.	Could not generate a new path — the previous one is left unchanged.
 cfg_write_failed	Не удалось записать настройки — изменение не применено.	Could not write the settings — the change has not been applied.
 wiz_config_restored	Настройки возвращены к тому, что было до мастера.	Settings restored to what they were before the wizard.
-dash_drift	есть непринятые изменения — «Настройки goDNS Pro» → «Перезапустить»	unapplied changes pending — “goDNS Pro settings” → “Restart”
+dash_drift	есть непринятые изменения — «Настройки goDNS pro» → «Перезапустить»	unapplied changes pending — “goDNS pro settings” → “Restart”
 uninstall_word	УДАЛИТЬ	DELETE
 test_external	Проверить доступность снаружи	Check reachability from outside
 menu_language	Язык / Language	Language / Язык
@@ -166,14 +166,14 @@ uninstall_will_remove_svc	служба dnsdist, её конфигурация, d
 uninstall_will_remove_bot	Telegram-бот: служба, демон и системный пользователь %s	Telegram bot: service, daemon and the system user %s
 uninstall_will_remove_web	веб-панель: служба и её каталог (адрес панели перестанет открываться)	web panel: service and its directory (the panel address stops working)
 uninstall_backup_ask	Сохранить копию настроек перед удалением?	Save a copy of the settings before removing?
-uninstall_bye	goDNS Pro удалён. Команда godns исчезнет через секунду.	goDNS Pro removed. The godns command will disappear in a second.
+uninstall_bye	goDNS pro удалён. Команда godns исчезнет через секунду.	goDNS pro removed. The godns command will disappear in a second.
 uninstall_cron_removed	снята крон-строка продления сертификата	the certificate renewal cron line was removed
 uninstall_group_ask	Вернуть каталогам Let's Encrypt прежние права (0700 root)?	Restore the original permissions (0700 root) on the Let's Encrypt directories?
 uninstall_group_restored	права на каталоги Let's Encrypt возвращены	permissions on the Let's Encrypt directories restored
 uninstall_group_kept	в группе ssl-cert есть другие участники (%s) — права оставлены как есть	the ssl-cert group has other members (%s) — permissions left as they are
 fw_closed	порт %s закрыт в ufw	port %s closed in ufw
 ports_443_free	Порт 443 свободен — беру его: тут DoH не отличить от HTTPS.	Port 443 is free — taking it: there DoH looks like plain HTTPS.
-ports_443_future	Если позже поставить goVLESS Pro, он снимет с 443 всех, кроме xray.	Installing goVLESS Pro later evicts everything but xray from 443.
+ports_443_future	Если позже поставить goVLESS pro, он снимет с 443 всех, кроме xray.	Installing goVLESS pro later evicts everything but xray from 443.
 ports_443_neighbour	Порт 443 сейчас свободен, но на этой машине стоит %s — он займёт его.	Port 443 is free right now, but %s is installed on this machine and will take it.
 ports_443_neighbour_why	Беру свой порт: иначе сосед не поднимется, либо резолвер отвалится у всех клиентов разом.	Taking our own port: otherwise the neighbour will fail to start, or the resolver drops for every client at once.
 ports_dot_ask	Включить DoT?	Enable DoT?
@@ -218,7 +218,7 @@ upd_service_down_fixed	Служба поднялась: обновление е�
 menu_connect	Как подключиться	How to connect
 menu_observe	Наблюдение и отладка	Monitoring and troubleshooting
 menu_dns	Настройки DNS	DNS settings
-menu_godns	Настройки goDNS Pro	goDNS Pro settings
+menu_godns	Настройки goDNS pro	goDNS pro settings
 menu_wizard_hint	мастер запустится сам — пять шагов до рабочего резолвера	the wizard walks you through five steps to a working resolver
 obs_grp_checks	Проверки	Checks
 obs_grp_live	Живое наблюдение	Live monitoring

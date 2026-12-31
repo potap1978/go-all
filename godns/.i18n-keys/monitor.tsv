@@ -5,7 +5,7 @@ mon_item_stats	Статистика запросов: окна и спаркла
 mon_item_follow	Хвост лога в реальном времени	Follow the log in real time
 mon_qlog_label	Подробный лог запросов:	Verbose query log:
 # ── экран наблюдения ────────────────────────────────────────────────
-mon_title	goDNS Pro · живое наблюдение	goDNS Pro · live monitor
+mon_title	goDNS pro · живое наблюдение	goDNS pro · live monitor
 mon_hint	обновление %s c · любая клавиша — выход	refresh every %s s · any key exits
 mon_st_queries	запросов	queries
 mon_st_responses	ответов	answers
@@ -40,9 +40,9 @@ mon_note2	мс в ленте — весь обмен; в таблице — ср
 mon_note3	лента — кольцо последних записей dnsdist, а не полный журнал	the feed is dnsdist's ring of recent entries, not a full log
 # ── наблюдение: отказы ──────────────────────────────────────────────
 mon_no_engine	Движок не установлен — смотреть нечего	Engine is not installed — nothing to watch
-mon_not_running	Служба не работает. Запустите: «Настройки goDNS Pro» → «Перезапустить».	The service is not running. Start it: “goDNS Pro settings” → “Restart”.
+mon_not_running	Служба не работает. Запустите: «Настройки goDNS pro» → «Перезапустить».	The service is not running. Start it: “goDNS pro settings” → “Restart”.
 mon_no_console	Консоль управления выключена, без неё живой экран невозможен	The control console is off; the live screen needs it
-mon_no_console_fix	Примените конфигурацию заново: «Настройки goDNS Pro» → «Перезапустить».	Apply the configuration again: “goDNS Pro settings” → “Restart”.
+mon_no_console_fix	Примените конфигурацию заново: «Настройки goDNS pro» → «Перезапустить».	Apply the configuration again: “goDNS pro settings” → “Restart”.
 mon_no_python	Нужен python3 — без него таблицу не собрать	python3 is required to lay out the table
 mon_no_helper	Нет помощника вёрстки: %s	Layout helper is missing: %s
 mon_console_failed	Консоль не отвечает — живой экран недоступен	The console does not answer — live screen unavailable

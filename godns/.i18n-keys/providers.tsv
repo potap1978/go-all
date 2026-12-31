@@ -37,7 +37,7 @@ prov_priv_dns4eu	Финансируется ЕС, работает по GDPR.	EU
 prov_measure_title	Задержка до резолверов	Resolver latency
 prov_measure_readonly	Это только замер: галочки показывают текущий выбор, здесь он не меняется.	This is a measurement only: the checkmarks show the current selection; nothing is changed here.
 prov_region_own	свой	own
-prov_flag_custom	добавлен вами: за его работу отвечаете вы, а не goDNS Pro	added by you: you are responsible for it, not goDNS Pro
+prov_flag_custom	добавлен вами: за его работу отвечаете вы, а не goDNS pro	added by you: you are responsible for it, not goDNS pro
 prov_priv_custom	Свой апстрим — политика приватности та, что у него.	Your own upstream — whatever privacy policy it has.
 prov_custom_dot	свой · DoT	own · DoT
 prov_custom_doh	свой · DoH	own · DoH

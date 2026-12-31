@@ -5,7 +5,7 @@ bot_menu_admins	Список админов	Admin list
 bot_menu_restart	Перезапустить бота	Restart the bot
 bot_menu_logs	Журнал бота	Bot journal
 bot_menu_remove	Снять бота	Remove the bot
-bot_wizard_title	Telegram-бот goDNS Pro — установка	goDNS Pro Telegram bot — setup
+bot_wizard_title	Telegram-бот goDNS pro — установка	goDNS pro Telegram bot — setup
 bot_wizard_intro	Бот работает БЕЗ root: привилегированные действия исполняет отдельный демон через локальный сокет.	The bot runs WITHOUT root: privileged work goes through a separate daemon over a local socket.
 bot_wizard_intro2	Понадобится токен от @BotFather. Соседи (goVLESS, goTelegram) не затрагиваются: свой юнит, свой токен, свой сокет.	You will need a token from @BotFather. Neighbours (goVLESS, goTelegram) are untouched: own unit, own token, own socket.
 bot_token_hint	Токен выдаёт @BotFather: /newbot → имя → @имя_bot. Вставьте его сюда.	@BotFather issues the token: /newbot → name → @name_bot. Paste it here.

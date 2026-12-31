@@ -38,14 +38,14 @@ web_2fa_cooldown	код уже отправлен, повторите через
 web_2fa_hourly	слишком много запросов кода, попробуйте через час	too many code requests, try again in an hour
 web_2fa_msg_ttl	Действует 5 минут.	Valid for 5 minutes.
 web_2fa_msg_ttl_ip	Действует 5 минут. Запрошен с адреса {0}.	Valid for 5 minutes. Requested from {0}.
-web_2fa_msg_head	Код входа в панель goDNS Pro: {0}	goDNS Pro panel sign-in code: {0}
+web_2fa_msg_head	Код входа в панель goDNS pro: {0}	goDNS pro panel sign-in code: {0}
 web_2fa_msg_tail	Если это не вы — просто не вводите его.	If this was not you, simply do not enter it.
 web_2fa_not_sent	не удалось отправить код через бота	could not send the code through the bot
 web_2fa_sent	код отправлен в Telegram	the code was sent to Telegram
 web_2fa_expired	код истёк — запросите новый	the code has expired — request a new one
 web_2fa_too_many	слишком много попыток — запросите новый код	too many attempts — request a new code
 web_2fa_wrong	неверный код, осталось попыток: {0}	wrong code, attempts left: {0}
-web_login_title	goDNS Pro · вход	goDNS Pro · sign in
+web_login_title	goDNS pro · вход	goDNS pro · sign in
 web_login_hint	Код придёт в Telegram администратору бота. Действует 5 минут, одноразовый.	The code goes to the bot admin in Telegram. Valid for 5 minutes, single use.
 web_login_send	прислать код	send the code
 web_login_go	войти	sign in
@@ -91,7 +91,7 @@ web_ssh_tunnel	[web] SSH-туннель:     ssh -L {0}:127.0.0.1:{0} root@СЕ�
 web_public_entry	[web] публичный вход: https://{0}:{1}/{2}/	[web] public entry:  https://{0}:{1}/{2}/
 web_no_cert_listener	[web] сертификата нет — публичный слушатель не поднят, остаётся вход по SSH-туннелю	[web] no certificate — the public listener is not up; the SSH tunnel remains
 web_no_ports	не задан ни один порт (webui_port / webui_local_port)	no port is set (webui_port / webui_local_port)
-web_started	[web] goDNS Pro web v{0} запущен ({1} слушателя)	[web] goDNS Pro web v{0} started ({1} listeners)
+web_started	[web] goDNS pro web v{0} запущен ({1} слушателя)	[web] goDNS pro web v{0} started ({1} listeners)
 web_server_placeholder	СЕРВЕР	SERVER
 ui_err_http	сервер ответил {0}	the server answered {0}
 ui_cn_tab_phones	Телефоны	Phones

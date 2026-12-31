@@ -1890,7 +1890,7 @@ async def _post_init(app: Application) -> None:
         if url:
             await app.bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(
-                    text="goDNS Pro", web_app=WebAppInfo(url=url)))
+                    text="goDNS pro", web_app=WebAppInfo(url=url)))
         else:
             await app.bot.set_chat_menu_button(
                 menu_button=MenuButtonCommands())

@@ -399,7 +399,7 @@ certs_issue_interactive() {
     config_set domain "$domain"
     config_set cert_path "$cert"
     config_set key_path "$key"
-    config_set cert_source "goDNS Pro (Let's Encrypt)"
+    config_set cert_source "goDNS pro (Let's Encrypt)"
     config_set cert_owned_by_godns "yes"
 
     echo ""

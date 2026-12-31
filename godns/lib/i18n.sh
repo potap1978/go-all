@@ -35,8 +35,8 @@
 # ═══════════════════════════════════════════════════════════════════════
 if [ -z "${BASH_VERSINFO+x}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
     echo "" >&2
-    echo "  goDNS Pro: нужен bash 4.0 или новее — сейчас ${BASH_VERSION:-не bash}." >&2
-    echo "  goDNS Pro: bash 4.0+ required — this is ${BASH_VERSION:-not bash}." >&2
+    echo "  goDNS pro: нужен bash 4.0 или новее — сейчас ${BASH_VERSION:-не bash}." >&2
+    echo "  goDNS pro: bash 4.0+ required — this is ${BASH_VERSION:-not bash}." >&2
     echo "" >&2
     echo "  Ubuntu 22.04/24.04 несёт bash 5.x, так что на целевой системе" >&2
     echo "  этого сообщения быть не должно. На macOS: brew install bash." >&2
@@ -107,8 +107,8 @@ load_language() {
             I18N_NO_LANG_WARNED=1
             # Двуязычно и без t(): таблицы строк здесь нет по определению —
             # именно её отсутствие мы и сообщаем.
-            echo "  goDNS Pro: файлы локалей не найдены в ${dir} — интерфейс покажет ключи." >&2
-            echo "  goDNS Pro: no locale files in ${dir} — the interface will show keys." >&2
+            echo "  goDNS pro: файлы локалей не найдены в ${dir} — интерфейс покажет ключи." >&2
+            echo "  goDNS pro: no locale files in ${dir} — the interface will show keys." >&2
         fi
         return 1
     fi
@@ -264,7 +264,18 @@ pick_language_interactive() {
     # у вызывающего. Случай «скрипт пришёл по трубе» решает install.sh,
     # перезапуская godns.sh файлом.
     local choice=""
-    read -r choice || choice=""
+    if declare -F godns_read_line >/dev/null 2>&1; then
+        if ! godns_read_line; then
+            echo "" >&2
+            return 1
+        fi
+        choice="$GODNS_REPLY"
+    else
+        if ! IFS= read -r choice && [ -z "$choice" ]; then
+            echo "" >&2
+            return 1
+        fi
+    fi
 
     case "$choice" in
         1|ru|RU|Ru|рус|Русский|русский) printf '%s\n' "ru" ;;
@@ -287,7 +298,18 @@ language_menu() {
     echo -n "  ▸ " >&2
 
     local choice=""
-    read -r choice || choice=""
+    if declare -F godns_read_line >/dev/null 2>&1; then
+        if ! godns_read_line; then
+            echo "" >&2
+            return 1
+        fi
+        choice="$GODNS_REPLY"
+    else
+        if ! IFS= read -r choice && [ -z "$choice" ]; then
+            echo "" >&2
+            return 1
+        fi
+    fi
 
     local lang=""
     case "$choice" in

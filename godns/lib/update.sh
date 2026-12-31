@@ -563,6 +563,12 @@ godns_update_changelog() {
 
     echo ""
     echo -e "  ${BOLD}${WHITE}$(t upd_changes_title)${NC}"
+    if godns_migrated_from_before "1.0.2"; then
+        echo -e "  ${DIM}1.0.2${NC}"
+        echo -e "    • $(t upd_ch_102_sha)"
+        echo -e "    • $(t upd_ch_102_eof)"
+        shown=$((shown + 1))
+    fi
     if godns_migrated_from_before "1.0.1"; then
         echo -e "  ${DIM}1.0.1${NC}"
         echo -e "    • $(t upd_ch_101_ratelimit)"

@@ -1121,13 +1121,20 @@ EOF
     _lang_mode=$(file_mode "${GODNS_DIR}/.language") || _lang_mode=""
     eq "language marker is world-readable (bot runs as its own user)" "644" "$_lang_mode"
 
-    # pick_language_interactive: prompt on stderr, code on stdout, ru default.
+    # pick_language_interactive: prompt on stderr, code on stdout, ru default on Enter, non-zero cancel on EOF (B3-06).
     eq "picker: 1 → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< '1')"
     eq "picker: 2 → en" "en" "$(pick_language_interactive 2>/dev/null <<< '2')"
     eq "picker: 'ru' → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< 'ru')"
     eq "picker: garbage → ru (project default)" "ru" \
        "$(pick_language_interactive 2>/dev/null <<< 'zzz')"
-    eq "picker: empty → ru" "ru" "$(pick_language_interactive 2>/dev/null </dev/null)"
+    eq "picker: empty Enter → ru" "ru" "$(pick_language_interactive 2>/dev/null <<< '')"
+    _pick_eof_rc=0
+    _pick_eof_out=$(pick_language_interactive 2>/dev/null </dev/null) || _pick_eof_rc=$?
+    eq "picker: EOF returns non-zero cancel" "1" "$_pick_eof_rc"
+    eq "picker: EOF prints nothing on stdout" "" "$_pick_eof_out"
+    _lm_eof_rc=0
+    language_menu >/dev/null 2>&1 </dev/null || _lm_eof_rc=$?
+    eq "language_menu: EOF returns non-zero cancel" "1" "$_lm_eof_rc"
 
     load_language ru >/dev/null 2>&1
 fi

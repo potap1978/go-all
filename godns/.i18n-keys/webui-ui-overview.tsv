@@ -57,7 +57,7 @@ ui_cert_hook_none	реакция не настроена	hook not set up
 ui_cert_renew_hint	после перевыпуска служба перечитает сертификат сама, без разрыва соединений	after renewal the service re-reads the certificate itself, without dropping connections
 ui_cert_btn_rehook	переустановить реакцию	reinstall hook
 ui_cert_btn_reload	перечитать сертификат в службе	reload the certificate
-ui_cert_sec_renew_note	чужие сертификаты goDNS Pro только читает — записи в /etc/letsencrypt нет	goDNS Pro only reads third-party certificates — no writes to /etc/letsencrypt
+ui_cert_sec_renew_note	чужие сертификаты goDNS pro только читает — записи в /etc/letsencrypt нет	goDNS pro only reads third-party certificates — no writes to /etc/letsencrypt
 ui_cert_done	готово	done
 ui_cert_rehook_ok	реакция на перевыпуск переустановлена	renewal hook reinstalled
 ui_cert_reload_ok	служба перечитала сертификат	the service re-read the certificate

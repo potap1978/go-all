@@ -113,7 +113,7 @@ _webui_write_unit() {
     mkdir -p "$GODNS_WEBUI_UNIT_DIR" 2>/dev/null || return 1
     cat > "$unit" <<UNIT || return 1
 [Unit]
-Description=goDNS Pro web panel
+Description=goDNS pro web panel
 After=network-online.target
 Wants=network-online.target
 

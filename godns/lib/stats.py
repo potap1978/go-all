@@ -109,7 +109,7 @@ def save(path, st):
     # Заголовок по-английски: это машинный файл, и его читают рядом с
     # английскими именами полей. Всё, что видит оператор, живёт в меню и
     # панели — они переведены.
-    out = ["# goDNS Pro — query statistics. Machine file, do not edit by hand.",
+    out = ["# goDNS pro — query statistics. Machine file, do not edit by hand.",
            "# M/H: timestamp  slices  d_queries  d_cache  d_servfail  gap",
            "V\t1"]
     if st.raw:

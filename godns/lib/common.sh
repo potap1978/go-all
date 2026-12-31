@@ -12,7 +12,7 @@
 #   • Every menu action goes through run_action.
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GODNS_VERSION="1.0.1"
+GODNS_VERSION="1.0.2"
 GODNS_SCHEMA="1"
 GODNS_DIR="${GODNS_DIR:-/opt/godns}"
 GODNS_ETC="${GODNS_ETC:-/etc/godns}"
@@ -189,7 +189,11 @@ confirm() {
 typed_confirm() {
     local word="$1" ans=""
     echo -ne "  ${YELLOW}$(printf '%s' "${2:-Type}")${NC} ${BOLD}${word}${NC}: " >&2
-    read -r ans || ans=""
+    if ! godns_read_line; then
+        echo "" >&2
+        return 1
+    fi
+    ans="$GODNS_REPLY"
     ans="${ans#"${ans%%[![:space:]]*}"}"
     ans="${ans%"${ans##*[![:space:]]}"}"
     if [ "$ans" = "$word" ]; then return 0; fi
@@ -199,7 +203,7 @@ typed_confirm() {
 # ── Root check ──────────────────────────────────────────────────────────
 require_root() {
     if [ "$(id -u)" -ne 0 ]; then
-        log_error "goDNS Pro must be run as root / запустите от root"
+        log_error "goDNS pro must be run as root / запустите от root"
         return 1
     fi
     return 0
@@ -1138,7 +1142,7 @@ godns_fw_open() {
     [ -n "$p" ] || return 0
     if command -v ufw >/dev/null 2>&1 && [ -r /etc/ufw/ufw.conf ] \
        && grep -qE '^[[:space:]]*ENABLED=yes[[:space:]]*$' /etc/ufw/ufw.conf; then
-        ufw allow "${p}/tcp" comment "goDNS Pro" >/dev/null 2>&1 \
+        ufw allow "${p}/tcp" comment "goDNS pro" >/dev/null 2>&1 \
             && log_dim "$(tf fw_opened "$p")"
         return 0
     fi

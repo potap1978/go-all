@@ -31,7 +31,7 @@ set -euo pipefail
 GODNS_BOT_LIB="${GODNS_BOT_LIB:-/opt/godns-installer/lib}"
 
 if [ ! -f "${GODNS_BOT_LIB}/common.sh" ]; then
-    echo "goDNS Pro library not found at ${GODNS_BOT_LIB}" >&2
+    echo "goDNS pro library not found at ${GODNS_BOT_LIB}" >&2
     exit 3
 fi
 

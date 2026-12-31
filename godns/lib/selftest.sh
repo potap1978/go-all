@@ -1927,7 +1927,7 @@ else:
 payload = {
     "DNSSettings": dns,
     "PayloadDescription": "Encrypted DNS (%s) via %s" % (label, domain),
-    "PayloadDisplayName": "goDNS Pro %s (%s)" % (label, domain),
+    "PayloadDisplayName": "goDNS pro %s (%s)" % (label, domain),
     "PayloadIdentifier": "org.godns.dnssettings." + domain,
     "PayloadType": "com.apple.dnsSettings.managed",
     "PayloadUUID": str(uuid.uuid5(ns, "payload")).upper(),
@@ -1935,8 +1935,8 @@ payload = {
 }
 profile = {
     "PayloadContent": [payload],
-    "PayloadDescription": "goDNS Pro encrypted DNS resolver",
-    "PayloadDisplayName": "goDNS Pro (" + domain + ")",
+    "PayloadDescription": "goDNS pro encrypted DNS resolver",
+    "PayloadDisplayName": "goDNS pro (" + domain + ")",
     "PayloadIdentifier": "org.godns.profile." + domain,
     "PayloadRemovalDisallowed": False,
     # System: без него macOS ставит профиль пользовательским.

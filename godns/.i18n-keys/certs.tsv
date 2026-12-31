@@ -7,8 +7,8 @@ certs_govless_lite_no_cert	goVLESS в режиме Lite: домена нет, т
 certs_govless_cert_absent	goVLESS указывает домен, но файла нет: %s	goVLESS names a domain, but the file is missing: %s
 certs_lite_no_cert	goTelegram в режиме Lite: своего сертификата нет (mask_host — чужой)	goTelegram is in Lite mode: no certificate of its own (mask_host)
 certs_gotelegram_cert_absent	goTelegram указывает домен, но файла нет: %s	goTelegram names a domain, but the file is missing: %s
-certs_src_govless	goVLESS Pro, режим %s	goVLESS Pro, mode %s
-certs_src_gotelegram	goTelegram Pro, домен %s	goTelegram Pro, domain %s
+certs_src_govless	goVLESS pro, режим %s	goVLESS pro, mode %s
+certs_src_gotelegram	goTelegram pro, домен %s	goTelegram pro, domain %s
 certs_src_letsencrypt	Let's Encrypt, линия %s	Let's Encrypt, lineage %s
 certs_src_xui_web	3X-UI: сертификат панели	3X-UI: panel certificate
 certs_src_xui_sub	3X-UI: сервер подписок	3X-UI: subscription server

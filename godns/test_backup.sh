@@ -1096,6 +1096,130 @@ else
     ok "пароль передаётся файлом, не в argv"
 fi
 
+# ═══════════════════════════════════════════════════════════════════════
+head_ "B3-02 & B3-06: install.sh SHA pinning, .install-source & password EOF cancel"
+_inst_sb="${FIX}/inst_sha_sb"
+mkdir -p "${_inst_sb}/bin" "${_inst_sb}/src/godns-pkg" "${_inst_sb}/opt" "${_inst_sb}/etc"
+cat > "${_inst_sb}/os-release" <<'OSR'
+ID=ubuntu
+VERSION_ID="24.04"
+PRETTY_NAME="Ubuntu 24.04 LTS"
+OSR
+printf '#!/bin/bash\nexit 0\n' > "${_inst_sb}/src/godns-pkg/godns.sh"
+tar czf "${_inst_sb}/pkg.tar.gz" -C "${_inst_sb}/src" godns-pkg
+_fake_sha="0123456789abcdef0123456789abcdef01234567"
+cat > "${_inst_sb}/bin/curl" <<'MOCKCURL'
+#!/bin/bash
+printf 'curl %s\n' "$*" >> "${MOCK_CURL_LOG}"
+cfg=""; out=""; url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --config) cfg="$2"; shift 2 ;;
+        -o)       out="$2"; shift 2 ;;
+        *)        url="$1"; shift ;;
+    esac
+done
+[ -n "$cfg" ] && [ -f "$cfg" ] && printf 'CFG:%s\n' "$(cat "$cfg")" >> "${MOCK_CURL_LOG}"
+case "$url" in
+    *"/commits/"*)
+        if [ "${MOCK_SHA_FAIL:-0}" = "1" ]; then
+            exit 22
+        fi
+        printf '%s\n' "${MOCK_SHA_VAL}" > "$out"
+        exit 0
+        ;;
+    *"/tarball/"*)
+        cp "${MOCK_TARBALL}" "$out"
+        exit 0
+        ;;
+esac
+exit 1
+MOCKCURL
+chmod 0755 "${_inst_sb}/bin/curl"
+
+_inst_log="${_inst_sb}/curl.log"
+: > "$_inst_log"
+if PATH="${_inst_sb}/bin:$PATH" \
+   MOCK_CURL_LOG="$_inst_log" \
+   MOCK_SHA_VAL="$_fake_sha" \
+   MOCK_TARBALL="${_inst_sb}/pkg.tar.gz" \
+   GH_TOKEN="ghp_fake_example_token_1234567890" \
+   OS_RELEASE_FILE="${_inst_sb}/os-release" \
+   GODNS_DIR="${_inst_sb}/opt/godns" \
+   GODNS_ETC="${_inst_sb}/etc/godns" \
+   GODNS_INSTALL_DIR="${_inst_sb}/opt/godns-installer" \
+   GODNS_BIN_LINK="${_inst_sb}/bin/godns-wrapper" \
+   GODNS_SKIP_ROOT_CHECK=1 \
+   GODNS_SKIP_EXEC=1 \
+   "${BASH:-bash}" "$SCRIPT_DIR/install.sh" >/dev/null 2>&1; then
+    _src_m="${_inst_sb}/opt/godns/.install-source"
+    if grep -q "tarball/${_fake_sha}" "$_inst_log" \
+       && ! grep -q "curl.*ghp_fake_example" "$_inst_log" \
+       && grep -q 'Accept: application/vnd.github.sha' "$_inst_log" \
+       && [ -f "$_src_m" ] \
+       && grep -qx 'branch=main' "$_src_m" \
+       && grep -qx "sha=${_fake_sha}" "$_src_m" \
+       && grep -qx 'repo=potap1978/go-all' "$_src_m"; then
+        ok "B3-02: install.sh resolves SHA via 0600 curl --config and atomically writes .install-source"
+    else
+        bad "B3-02: install.sh SHA resolution or .install-source content mismatch" "$(cat "$_src_m" 2>/dev/null || true)"
+    fi
+else
+    bad "B3-02: install.sh failed in SHA-pinning mock test"
+fi
+
+# Fallback when commits API fails: falls back to tarball/${REPO_REF} and still writes branch+repo
+_inst_log2="${_inst_sb}/curl2.log"
+: > "$_inst_log2"
+rm -rf "${_inst_sb}/opt/godns" "${_inst_sb}/opt/godns-installer"
+if PATH="${_inst_sb}/bin:$PATH" \
+   MOCK_CURL_LOG="$_inst_log2" \
+   MOCK_SHA_FAIL=1 \
+   MOCK_TARBALL="${_inst_sb}/pkg.tar.gz" \
+   GH_TOKEN="ghp_fake_example_token_1234567890" \
+   OS_RELEASE_FILE="${_inst_sb}/os-release" \
+   GODNS_DIR="${_inst_sb}/opt/godns" \
+   GODNS_ETC="${_inst_sb}/etc/godns" \
+   GODNS_INSTALL_DIR="${_inst_sb}/opt/godns-installer" \
+   GODNS_BIN_LINK="${_inst_sb}/bin/godns-wrapper" \
+   GODNS_SKIP_ROOT_CHECK=1 \
+   GODNS_SKIP_EXEC=1 \
+   "${BASH:-bash}" "$SCRIPT_DIR/install.sh" >/dev/null 2>&1; then
+    _src_m2="${_inst_sb}/opt/godns/.install-source"
+    if grep -q 'tarball/main' "$_inst_log2" \
+       && [ -f "$_src_m2" ] \
+       && grep -qx 'branch=main' "$_src_m2" \
+       && ! grep -q '^sha=' "$_src_m2" \
+       && grep -qx 'repo=potap1978/go-all' "$_src_m2"; then
+        ok "B3-02: install.sh falls back cleanly to REPO_REF when commits API fails"
+    else
+        bad "B3-02: install.sh fallback behavior mismatch"
+    fi
+else
+    bad "B3-02: install.sh failed on commits-API fallback"
+fi
+
+# B3-06: encrypted restore & interactive backup password prompts cancel (rc!=0) on EOF
+_enc_arc=$(godns_backup_create "eofpass" "SecretPass123" 2>/dev/null) || _enc_arc=""
+if [ -n "$_enc_arc" ] && [ -f "$_enc_arc" ]; then
+    _eof_rc=0
+    godns_backup_restore "$_enc_arc" "" yes >/dev/null 2>&1 </dev/null || _eof_rc=$?
+    if [ "$_eof_rc" -ne 0 ]; then
+        ok "B3-06: godns_backup_restore cancels (rc!=0) on password EOF"
+    else
+        bad "B3-06: godns_backup_restore did not cancel on password EOF"
+    fi
+    _eof_i_rc=0
+    printf 'y\n' | godns_backup_interactive >/dev/null 2>&1 || _eof_i_rc=$?
+    if [ "$_eof_i_rc" -ne 0 ]; then
+        ok "B3-06: godns_backup_interactive cancels (rc!=0) on password EOF"
+    else
+        bad "B3-06: godns_backup_interactive did not cancel on password EOF"
+    fi
+else
+    bad "B3-06: failed to create encrypted backup fixture for EOF test"
+fi
+
 printf "\n${D}%s${N}\n" "────────────────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
     printf "  ${G}✓ все %d проверок пройдены${N}\n\n" "$PASS"; exit 0

@@ -1,13 +1,13 @@
 issue_title	Выпуск нового сертификата	Issue a new certificate
-issue_intro	Сертификата по известным путям нет. Можно выпустить свой.	No certificate at the known paths. goDNS Pro can issue one via Let's Encrypt.
-issue_intro_have	Сертификат на этот домен уже есть — goDNS Pro его не тронет. Обычно выпускать новый не нужно.	There is already a certificate for this domain — goDNS Pro will not touch it. Issuing a new one is usually unnecessary.
+issue_intro	Сертификата по известным путям нет. Можно выпустить свой.	No certificate at the known paths. goDNS pro can issue one via Let's Encrypt.
+issue_intro_have	Сертификат на этот домен уже есть — goDNS pro его не тронет. Обычно выпускать новый не нужно.	There is already a certificate for this domain — goDNS pro will not touch it. Issuing a new one is usually unnecessary.
 issue_no_ip	Не удалось определить IP сервера.	Could not determine the server IP.
 issue_server_ip	IP этого сервера: %s	This server's IP: %s
 issue_ask_domain	Домен для сертификата:	Domain for the certificate:
 issue_ask_domain_sug	Домен для сертификата [%s]:	Domain for the certificate [%s]:
 issue_domain_required	Домен обязателен.	A domain is required.
 issue_domain_bad	'%s' не похож на домен.	'%s' does not look like a domain.
-issue_lineage_exists	Для '%s' сертификат уже существует — goDNS Pro его не перезапишет.	A certificate for '%s' already exists — goDNS Pro will not overwrite it.
+issue_lineage_exists	Для '%s' сертификат уже существует — goDNS pro его не перезапишет.	A certificate for '%s' already exists — goDNS pro will not overwrite it.
 issue_lineage_hint	Вернитесь на шаг назад и выберите его, либо укажите другой домен.	Go back a step and pick it, or use another domain (a dns.… subdomain).
 issue_try_other_domain	Ввести другой домен?	Enter a different domain?
 issue_dns_ok	%s резолвится в %s — верно.	%s resolves to %s — correct.

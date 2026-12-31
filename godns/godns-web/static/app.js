@@ -26,7 +26,7 @@ const shell = mountShell({
   sections: SECTIONS,
   api,
   storageKey: 'godns',
-  titleSuffix: 'goDNS Pro',
+  titleSuffix: 'goDNS pro',
   onRoute: (id, nested) => tg.back && tg.back(nested),
 });
 

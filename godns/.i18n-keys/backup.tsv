@@ -1,4 +1,4 @@
-# goDNS Pro — резервные копии и обновление. ключ<TAB>русский<TAB>english
+# goDNS pro — резервные копии и обновление. ключ<TAB>русский<TAB>english
 bk_m_create	Создать копию	Create a backup
 bk_m_list	Список копий	List backups
 bk_m_restore	Восстановить из копии	Restore from a backup
@@ -7,7 +7,7 @@ bk_m_schedule	Расписание	Schedule
 bk_create_title	Создание резервной копии	Creating a backup
 bk_create_note	В архив идут настройки: домен, порты, апстримы, СЕКРЕТНЫЙ путь DoH	The archive holds settings: domain, ports, upstreams, the SECRET DoH path
 bk_collecting	Собираю состояние…	Collecting the state…
-bk_nothing_to_save	Сохранять нечего: настроек goDNS Pro на диске нет.	Nothing to save: there is no goDNS Pro state on disk.
+bk_nothing_to_save	Сохранять нечего: настроек goDNS pro на диске нет.	Nothing to save: there is no goDNS pro state on disk.
 bk_unchanged_skip	С прошлой копии ничего не изменилось — новая не нужна.	Nothing changed since the last backup — a new one is not needed.
 bk_dir_failed	Не удалось создать каталог копий: %s	Could not create the backup directory: %s
 bk_tmp_failed	Не удалось создать временный каталог.	Could not create a temporary directory.
@@ -41,7 +41,7 @@ bk_sha_mismatch	Контрольная сумма архива не сошлас
 bk_sha_detail	ожидалось %s, получено %s	expected %s, got %s
 bk_bad_pass	Неверный пароль или повреждённый архив.	Wrong password, or a damaged archive.
 bk_extract_failed	Архив не распаковался.	The archive could not be extracted.
-bk_no_config_inside	В архиве нет config.json — это не копия goDNS Pro.	The archive has no config.json — it is not a goDNS Pro backup.
+bk_no_config_inside	В архиве нет config.json — это не копия goDNS pro.	The archive has no config.json — it is not a goDNS pro backup.
 bk_config_unreadable	config.json внутри архива не читается как JSON.	The config.json inside the archive is not readable as JSON.
 bk_restore_title	Восстановление из копии	Restoring from a backup
 bk_f_file	Файл	File
@@ -67,7 +67,7 @@ bk_migrate_failed	Конфиг восстановлен, но миграция �
 bk_cert_missing_now	Сертификата по пути из архива на этом сервере нет: %s	There is no certificate at the path from the archive on this server: %s
 bk_cert_missing_hint	Так бывает, когда архив приехал с другой машины.	This happens when the archive came from another machine.
 bk_restore_partial	Настройки восстановлены, служба не перезапускалась.	The settings are restored; the service was not restarted.
-bk_restore_done_noapply	Настройки восстановлены. Примените их: «Настройки goDNS Pro» → «Перезапустить».	The settings are restored. Apply them: “goDNS Pro settings” → “Restart”.
+bk_restore_done_noapply	Настройки восстановлены. Примените их: «Настройки goDNS pro» → «Перезапустить».	The settings are restored. Apply them: “goDNS pro settings” → “Restart”.
 bk_restore_done	Восстановлено и применено — служба работает.	Restored and applied — the service is running.
 bk_restore_doh	Адрес для клиентов: %s	Client address: %s
 bk_restore_apply_failed	Настройки восстановлены, но служба не поднялась.	The settings are restored, but the service did not start.
@@ -84,7 +84,7 @@ bk_sched_bad	Неизвестная периодичность: %s	Unknown frequ
 bk_sched_no_systemd	systemd не найден — расписание завести нечем.	systemd was not found — there is nothing to schedule with.
 bk_sched_write_failed	Не удалось записать юниты расписания.	Could not write the schedule units.
 bk_sched_enable_failed	Не удалось включить таймер расписания.	Could not enable the schedule timer.
-upd_title	Обновление goDNS Pro	goDNS Pro update
+upd_title	Обновление goDNS pro	goDNS pro update
 upd_fresh	Первая установка — переносить нечего.	First install — there is nothing to carry over.
 upd_same	Та же версия (%s) — это переустановка, а не обновление.	Same version (%s) — this is a reinstall, not an update.
 upd_detected	Обновление: %s → %s	Update: %s → %s
@@ -122,13 +122,15 @@ upd_ch_010_backup	Резервные копии: создание, список,
 upd_ch_010_update	Обновление поверх сохраняет домен, порты и секретный путь DoH.	Updating in place keeps the domain, ports and the secret DoH path.
 upd_ch_050_stats	Счётчик запросов в меню: окна 1м–7д, спарклайн, минутные срезы.	Query counter in the menu: 1m–7d windows, sparkline, minute slices.
 upd_ch_101_ratelimit	Лимит запросов на клиента считается поштучно: превышение больше не выключает адрес на минуту. Роутер, который приносит DNS всей квартиры, больше не «терял интернет».	The per-client query limit now drops only the excess: exceeding it no longer switches an address off for a minute. A router carrying a whole household's DNS no longer «loses the internet».
-upd_ch_101_brand	Продукт называется goDNS Pro — имя обновилось на всех экранах. Команда godns и пути прежние.	The product is now called goDNS Pro — the name is updated on every screen. The godns command and the paths are unchanged.
+upd_ch_101_brand	Продукт называется goDNS pro — имя обновилось на всех экранах. Команда godns и пути прежние.	The product is now called goDNS pro — the name is updated on every screen. The godns command and the paths are unchanged.
 upd_ch_101_main	Обновления приходят из ветки main; ветку по-прежнему выбирает GODNS_REF.	Updates now come from the main branch; GODNS_REF still selects the branch.
-bk_kept_after_uninstall	Копии остаются в %s — их goDNS Pro при удалении не трогает.	The backups stay in %s — goDNS Pro does not touch them when removing itself.
+upd_ch_102_sha	install.sh фиксирует точный SHA коммита ветки при загрузке и атомарно записывает /opt/godns/.install-source.	install.sh pins the exact branch commit SHA on download and atomically writes /opt/godns/.install-source.
+upd_ch_102_eof	Закрытый ввод (EOF) отменяет интерактивные запросы вместо подстановки умолчания; название приведено к goDNS pro.	Closed stdin (EOF) cancels interactive prompts instead of accepting defaults; naming normalized to goDNS pro.
+bk_kept_after_uninstall	Копии остаются в %s — их goDNS pro при удалении не трогает.	The backups stay in %s — goDNS pro does not touch them when removing itself.
 bk_pre_uninstall_failed	Копию перед удалением снять НЕ удалось — отката не будет.	The pre-removal backup could NOT be taken — there will be no way back.
 bk_create_note_2	и ключ консоли dnsdist. Сертификаты не копируются — они чужие.	and the dnsdist console key. Certificates are not copied — not ours.
 bk_cert_missing_hint_2	Выберите сертификат заново: «Настройки DNS» → «Пересканировать и выбрать».	Pick the certificate again: “DNS settings” → “Rescan and choose”.
-upd_rollback_code_2	Чтобы вернуть код версии %s, переустановите goDNS Pro с GODNS_REF на тег.	To get version %s back, reinstall goDNS Pro with GODNS_REF set to that tag.
+upd_rollback_code_2	Чтобы вернуть код версии %s, переустановите goDNS pro с GODNS_REF на тег.	To get version %s back, reinstall goDNS pro with GODNS_REF set to that tag.
 bk_restore_webui_absent	Копия помнит веб-панель, но на этой машине она не установлена — поставьте её заново: «Удалённое управление» → «Веб-панель».	The backup remembers the web panel, but it is not installed on this machine — reinstall it: “Remote control” → “Web panel”.
 bk_restore_bot_absent	Копия помнит Telegram-бота, но на этой машине он не установлен — поставьте его заново: «Удалённое управление» → «Telegram-бот».	The backup remembers the Telegram bot, but it is not installed on this machine — reinstall it: “Remote control” → “Telegram bot”.
 bk_prune_will_remove	Будет удалено копий: %s (останутся %s самых свежих)	Backups to delete: %s (the %s newest are kept)
