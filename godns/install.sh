@@ -25,6 +25,10 @@ REPO_OWNER="${GODNS_REPO_OWNER:-potap1978}"
 REPO_NAME="${GODNS_REPO_NAME:-go-all}"
 REPO_REF="${GODNS_REF:-main}"
 INSTALL_DIR="${GODNS_INSTALL_DIR:-/opt/godns-installer}"
+OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
+GODNS_BIN_LINK="${GODNS_BIN_LINK:-/usr/local/bin/godns}"
+GODNS_SKIP_ROOT_CHECK="${GODNS_SKIP_ROOT_CHECK:-0}"
+GODNS_SKIP_EXEC="${GODNS_SKIP_EXEC:-0}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 CYAN='\033[0;36m'; DIM='\033[2m'; BOLD='\033[1m'; NC='\033[0m'
@@ -73,11 +77,13 @@ warn() { echo -e "  ${YELLOW}!${NC}  $*" >&2; }
 die()  { echo -e "  ${RED}✗${NC}  $*" >&2; exit 1; }
 
 echo ""
-echo -e "  ${CYAN}${BOLD}goDNS Pro${NC} ${DIM}$(bi "— шифрованный DNS на сертификате goVLESS / goTelegram" "— encrypted DNS on the goVLESS / goTelegram certificate")${NC}"
+echo -e "  ${CYAN}${BOLD}goDNS pro${NC} ${DIM}$(bi "— шифрованный DNS на сертификате goVLESS / goTelegram" "— encrypted DNS on the goVLESS / goTelegram certificate")${NC}"
 echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"
 
 # ── root ────────────────────────────────────────────────────────────────
-[ "$(id -u)" -eq 0 ] || die "$(bi "Запустите от root: sudo bash …" "Run as root: sudo bash …")"
+if [ "$GODNS_SKIP_ROOT_CHECK" != "1" ]; then
+    [ "$(id -u)" -eq 0 ] || die "$(bi "Запустите от root: sudo bash …" "Run as root: sudo bash …")"
+fi
 
 # ── bash 4.0+ ───────────────────────────────────────────────────────────
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
@@ -88,7 +94,7 @@ fi
 # /etc/os-release не source-им: файл управляем извне и затрёт наши переменные.
 osr() {
     local v
-    v=$(sed -n -E "s/^[[:space:]]*$1=(.*)\$/\1/p" /etc/os-release 2>/dev/null) || v=""
+    v=$(sed -n -E "s/^[[:space:]]*$1=(.*)\$/\1/p" "$OS_RELEASE_FILE" 2>/dev/null) || v=""
     v="${v%%$'\n'*}"
     v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
 }
@@ -133,7 +139,10 @@ fi
 # ── скачивание ──────────────────────────────────────────────────────────
 # GH_TOKEN читается из окружения (приватный репозиторий). В аргументы curl
 # его не кладём: /proc/<pid>/cmdline читает любой локальный пользователь.
-TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${REPO_REF}"
+API_BASE="${GODNS_API_BASE:-https://api.github.com}"
+API_BASE="${API_BASE%/}"
+RESOLVED_SHA=""
+TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${REPO_REF}"
 TMP="$(mktemp -d /tmp/godns-dl.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -190,7 +199,63 @@ if [ -n "${GODNS_LOCAL_SRC:-}" ]; then
         die "$(bi "GODNS_LOCAL_SRC=${GODNS_LOCAL_SRC} — нет такого каталога или файла." "GODNS_LOCAL_SRC=${GODNS_LOCAL_SRC} — no such directory or file.")"
     fi
 else
-say "$(bi "Скачиваю goDNS Pro (${REPO_REF})…" "Downloading goDNS Pro (${REPO_REF})…")"
+# Resolve exact 40-hex commit SHA to bypass GitHub branch-ref caching; fall back
+# gracefully to REPO_REF if the commit lookup fails or returns a non-SHA body.
+SHA_CFG="${TMP}/curl-sha.cfg"
+SHA_OUT="${TMP}/commit.sha"
+(
+umask 077
+{
+    echo 'silent'
+    echo 'location'
+    echo 'fail'
+    echo 'connect-timeout = 10'
+    echo 'max-time = 15'
+    echo 'header = "Accept: application/vnd.github.sha"'
+    echo 'header = "User-Agent: goDNS-pro"'
+    if [ -n "${GH_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN"
+    fi
+} > "$SHA_CFG"
+)
+chmod 600 "$SHA_CFG"
+if curl --config "$SHA_CFG" -o "$SHA_OUT" "${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/commits/${REPO_REF}" 2>/dev/null; then
+    _cand_sha=""
+    _cand_sha=$(python3 - "$SHA_OUT" <<'PY' 2>/dev/null
+import json, re, sys
+try:
+    raw = open(sys.argv[1], "rb").read(65536).decode("utf-8", "ignore").strip()
+except OSError:
+    sys.exit(1)
+if re.fullmatch(r"[0-9a-f]{40}", raw):
+    print(raw)
+    sys.exit(0)
+try:
+    obj = json.loads(raw)
+    sha = str(obj.get("sha") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", sha):
+        print(sha)
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+PY
+    ) || _cand_sha=""
+    case "$_cand_sha" in
+        *[!0-9a-f]*) _cand_sha="" ;;
+    esac
+    if [ "${#_cand_sha}" -eq 40 ]; then
+        RESOLVED_SHA="$_cand_sha"
+        TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${RESOLVED_SHA}"
+    fi
+fi
+rm -f "$SHA_CFG" "$SHA_OUT"
+
+if [ -n "$RESOLVED_SHA" ]; then
+    say "$(bi "Скачиваю goDNS pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…" "Downloading goDNS pro (${REPO_REF} @ ${RESOLVED_SHA:0:7})…")"
+else
+    say "$(bi "Скачиваю goDNS pro (${REPO_REF})…" "Downloading goDNS pro (${REPO_REF})…")"
+fi
 if ! curl --config "$CURL_CFG" -o "${TMP}/src.tar.gz" "$TARBALL"; then
     rm -f "$CURL_CFG"
     die "$(bi "Не скачалось. Проверьте сеть и повторите попытку." "Download failed. Check the network and try again.")"
@@ -226,7 +291,7 @@ fi
 GODNS_STATE_CONFIG="${GODNS_DIR:-/opt/godns}/config.json"
 UPDATE_SNAPSHOT="no"
 if [ -f "$GODNS_STATE_CONFIG" ]; then
-    say "$(bi "Найдена установка goDNS Pro — сохраняю настройки перед обновлением…" "goDNS Pro is already installed — saving the settings before the upgrade…")"
+    say "$(bi "Найдена установка goDNS pro — сохраняю настройки перед обновлением…" "goDNS pro is already installed — saving the settings before the upgrade…")"
     if (
         set +e
         # shellcheck source=/dev/null
@@ -306,11 +371,53 @@ if ! mv "$NEW_DIR" "$INSTALL_DIR"; then
 fi
 rm -rf "$OLD_DIR"
 
-cat > /usr/local/bin/godns <<WRAP
+# Atomically record installation source for goInstaller branch & SHA tracking.
+INSTALL_SRC_MARKER="${GODNS_DIR:-/opt/godns}/.install-source"
+if [ -z "${GODNS_LOCAL_SRC:-}" ]; then
+    mkdir -p "${GODNS_DIR:-/opt/godns}"
+    chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
+    _src_tmp=$(mktemp "${GODNS_DIR:-/opt/godns}/.install-source.XXXXXX" 2>/dev/null) || _src_tmp=""
+    if [ -n "$_src_tmp" ]; then
+        (
+        umask 077
+        {
+            printf 'branch=%s\n' "$REPO_REF"
+            if [ -n "${RESOLVED_SHA:-}" ]; then
+                printf 'sha=%s\n' "$RESOLVED_SHA"
+            fi
+            printf 'repo=%s/%s\n' "$REPO_OWNER" "$REPO_NAME"
+        } > "$_src_tmp"
+        )
+        chmod 0600 "$_src_tmp" 2>/dev/null || true
+        mv -f "$_src_tmp" "$INSTALL_SRC_MARKER" || rm -f "$_src_tmp" 2>/dev/null || true
+    fi
+elif [ ! -f "$INSTALL_SRC_MARKER" ]; then
+    if [ -n "${GODNS_REF:-}" ]; then
+        mkdir -p "${GODNS_DIR:-/opt/godns}"
+        chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
+        _src_tmp=$(mktemp "${GODNS_DIR:-/opt/godns}/.install-source.XXXXXX" 2>/dev/null) || _src_tmp=""
+        if [ -n "$_src_tmp" ]; then
+            (
+            umask 077
+            printf 'branch=%s\nrepo=%s/%s\n' "$REPO_REF" "$REPO_OWNER" "$REPO_NAME" > "$_src_tmp"
+            )
+            chmod 0600 "$_src_tmp" 2>/dev/null || true
+            mv -f "$_src_tmp" "$INSTALL_SRC_MARKER" || rm -f "$_src_tmp" 2>/dev/null || true
+        fi
+    elif [ -f "${SRC}/.install-source" ]; then
+        mkdir -p "${GODNS_DIR:-/opt/godns}"
+        chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
+        cp -f "${SRC}/.install-source" "$INSTALL_SRC_MARKER" 2>/dev/null || true
+        chmod 0600 "$INSTALL_SRC_MARKER" 2>/dev/null || true
+    fi
+fi
+
+mkdir -p "$(dirname "$GODNS_BIN_LINK")" 2>/dev/null || true
+cat > "$GODNS_BIN_LINK" <<WRAP
 #!/bin/bash
 exec bash "${INSTALL_DIR}/godns.sh" "\$@"
 WRAP
-chmod 0755 /usr/local/bin/godns
+chmod 0755 "$GODNS_BIN_LINK"
 
 ok "$(bi "Установлено в ${INSTALL_DIR}" "Installed to ${INSTALL_DIR}")"
 ok "$(bi "Команда: ${BOLD}godns${NC}" "Command: ${BOLD}godns${NC}")"
@@ -325,5 +432,9 @@ echo ""
 # Убираем руками ДО exec.
 rm -rf "$TMP"
 trap - EXIT
+
+if [ "$GODNS_SKIP_EXEC" = "1" ]; then
+    exit 0
+fi
 
 exec bash "${INSTALL_DIR}/godns.sh"
