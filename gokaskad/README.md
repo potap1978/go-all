@@ -1,4 +1,4 @@
-# Kaskad PRO v2.2
+# goKaskad pro v2.13.4
 
 **Каскадный менеджер VPN / Proxy с Telegram-ботом, мониторингом, GeoIP и live ping.**
 
@@ -46,13 +46,36 @@ curl -sL -H "Authorization: token YOUR_GITHUB_PAT" https://raw.githubusercontent
 
 Далее скрипт установит зависимости, включит IP forwarding/BBR и создаст глобальную команду `gokaskad`.
 
+> **2.13.4 — полное удаление снимает «Прокси для API Telegram».** Пункт полного удаления теперь первым делом
+> выключает таймер `kaskad-egress-probe.timer`, его разовую службу `kaskad-egress-probe.service`, службу
+> `kaskad-egress.service` и интерфейсы `kawgN` — до удаления `/etc/kaskad` и команды `gokaskad`; раньше таймер
+> после удаления раз в 10 секунд запускал несуществующий `gokaskad`. Службы бота и мониторинга выключаются
+> (`disable --now`) и тогда, когда уже остановлены или упали; после удаления служб вызывается `systemctl reset-failed`.
+> Отключение проб выхода тоже останавливает идущую пробу и сбрасывает её состояние `failed`.
+> EN (`2.13.4`): full uninstall now stops and removes `kaskad-egress-probe.timer`, `kaskad-egress-probe.service`,
+> `kaskad-egress.service` and the `kawgN` AmneziaWG legs BEFORE deleting `/etc/kaskad` and `/usr/local/bin/gokaskad`
+> (no more 10-second `203/EXEC` loop), runs `systemctl disable --now` on `kaskad-bot` / `kaskad-monitor` even when they
+> are inactive or failed, and calls `systemctl reset-failed` on every removed unit; `egress_probe_remove` also stops an
+> in-flight probe and resets its failed state.
+
+> **2.13.3 — безопасность, проверка ОС и портов, загрузка по хешу коммита.** Токен Telegram-бота передаётся в `curl`
+> только через временный файл `--config` с правами `0600` (без утечки в `argv`), обновление и загрузка ядра `AmneziaWG`
+> разрешают 40-символьный SHA коммита через API GitHub до обращения к `raw.githubusercontent.com`, проверка заголовка
+> `#!/bin/bash` переведена на `IFS= read -r` без `SIGPIPE` под `pipefail`, добавлены проверка ОС/архитектуры
+> (`Ubuntu 22.04+` / `Debian 12+`, построчный разбор `/etc/os-release` без `source`), проверка занятости `tcp`/`udp`
+> порта перед созданием DNAT, запись `/etc/kaskad/.install-source` и таблица портов `NEIGHBOURS.md`.
+> EN (`2.13.3`): Telegram `BOT_TOKEN` removed from `curl` `argv` (`0600` `--config`), 40-hex commit-SHA resolution via
+> GitHub API before `raw.githubusercontent.com` downloads, pipe-free `IFS= read -r` shebang checks under `pipefail`,
+> safe line-by-line `/etc/os-release` OS/arch gate (`Ubuntu 22.04+` / `Debian 12+`), `tcp`/`udp` port-occupancy check
+> before DNAT, `/etc/kaskad/.install-source` persistence, `NEIGHBOURS.md` port table, and lowercase `goKaskad pro` naming.
+
 > **2.13.2 — исправление безопасности: всем, у кого 2.13, — обновиться.** Исправлена проверка адреса ключа в меню
 > «Прокси для API Telegram»: ключ, у которого адрес или порт сервера не разобран, не добавляется; имена ключей
 > показываются без служебных символов терминала. После обновления перезагрузите сервер (`reboot`).
 > EN: security fix — the key address check in the «Telegram API proxy» menu; update and then reboot the server.
 
 > Тот же PAT нужен пункту «Прокси для API Telegram» для ядра AmneziaWG (`bin/` репозитория приватный).
-> Ключам AmneziaWG 3.x (их по умолчанию выдаёт goAmnezia pro) нужно ядро 3.1 — Kaskad 2.13 сам меняет
+> Ключам AmneziaWG 3.x (их по умолчанию выдаёт goAmnezia pro) нужно ядро 3.1 — goKaskad pro 2.13 сам меняет
 > на него прежнее ядро; пока нового нет, ключи 1.x/2.0 работают на старом, а меню говорит, чего не хватает.
 > Скрипт ищет ключ сам: меню 8 → 6, `GITHUB_PAT` в `/etc/kaskad/config`, переменная `GH_TOKEN`,
 > ключ goInstaller (`/opt/go-installer/token`); если нигде нет — спросит при первом добавлении AWG-ключа.
