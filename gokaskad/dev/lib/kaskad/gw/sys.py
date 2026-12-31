@@ -232,9 +232,20 @@ def unit_stopped(runner, unit):
     return res.ok and (res.out or "").strip() in STOPPED_STATES
 
 
+# ``systemctl is-enabled`` exits 0 for ``static``/``indirect``/``generated``/``transient`` too: a static oneshot (no
+# [Install], run by its timer) is not «enabled to start at boot», and reading it as enabled made «enabled, inactive»
+# look like a unit that is down (3.5.10).
+ENABLED_STATES = ("enabled", "enabled-runtime", "alias")
+
+
 def unit_enabled(runner, unit):
     res = _run_systemctl(runner, ["systemctl", "is-enabled", unit])
-    return res.ok and res.out.strip() not in ("", "disabled", "masked")
+    return res.ok and res.out.strip() in ENABLED_STATES
+
+
+def timer_companion(name):
+    """``x.service`` for ``x.timer`` (the oneshot the timer starts), else None."""
+    return name[:-len(".timer")] + ".service" if name.endswith(".timer") else None
 
 
 def unit_path(name):
@@ -323,16 +334,23 @@ def ensure_unit(runner, name, text, restart=False):
     return out
 
 
-def remove_unit(runner, name):
-    """disable --now, delete the file, daemon-reload. Never fails if absent. True if a file was removed."""
+def remove_unit(runner, name, stop_companion=True):
+    """disable --now, delete the file, daemon-reload, reset-failed. Never fails if absent. True if a file was removed.
+    For an installed timer its oneshot is stopped too (``--no-block``: it may wait for the state lock the caller holds),
+    unless ``stop_companion=False`` (when the oneshot itself removes its own timer); reset-failed — a removed unit that
+    failed stays «not-found failed» in ``systemctl --failed`` until reboot otherwise (3.5.10)."""
     _run_systemctl(runner, ["systemctl", "disable", "--now", name])
     p = unit_path(name)
+    companion = timer_companion(name) if stop_companion else None
+    if companion and (os.path.lexists(p) or os.path.lexists(unit_path(companion))):
+        _run_systemctl(runner, ["systemctl", "stop", "--no-block", companion])
     if os.path.lexists(p):
         try:
             os.unlink(p)
         except OSError:
             return False
         _run_systemctl(runner, ["systemctl", "daemon-reload"])
+        _run_systemctl(runner, ["systemctl", "reset-failed", name] + ([companion] if companion else []))
         return True
     return False
 

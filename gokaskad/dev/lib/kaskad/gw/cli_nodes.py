@@ -149,7 +149,7 @@ def _opts(args, ui):
     prod = args.product
     if prod is None:
         # owner 14.11: both products are the answer by Enter — as the window of the panel and the wizard («Kaskad сам
-        # поставит goAmnezia Pro и goVLESS»). Without a terminal — goAmnezia Pro as before: goVLESS needs its mode
+        # поставит goAmnezia pro и goVLESS»). Without a terminal — goAmnezia pro as before: goVLESS needs its mode
         # said (--domain or --gv-mode lite), a scripted call is not to fail on a question it never heard
         prod = ("goamnezia", "govless", "both")[ui.choose(tr("gw_nodes.ui.product_q"), [
             tr("gw_nodes.ui.product_ga"), tr("gw_nodes.ui.product_gv"), tr("gw_nodes.ui.product_both")],
@@ -249,7 +249,7 @@ def _node_lines(n, i=None):
         out.append("    " + tr("gw_nodes.ui.left_line", what=x))
     if n.get("kept"):                                # Н-41: W_LEFT — not an unfinished rollback, the person should know
         out.append("    " + tr("gw_nodes.ui.kept_line", what=", ".join(n["kept"])))
-    if n.get("state") in RETRY_STATES:              # (stuck — the way back is said by show: gw_nodes.ui.rollback_left)
+    if n.get("state") in RETRY_STATES or n.get("code") == "E_LEGS_SOME":              # (stuck — the way back is said by show: gw_nodes.ui.rollback_left)
         out.append("    " + tr("gw_nodes.ui.retry_hint", node=n["id"]))
     return out
 
@@ -416,7 +416,7 @@ def _pick_exit(ui, n, ref):
 
 
 def _exit_profile(ui, n, product, profile):
-    """Н-92: the profile of goAmnezia Pro for «Добавить выход» — asked when the node is known to have more than one on
+    """Н-92: the profile of goAmnezia pro for «Добавить выход» — asked when the node is known to have more than one on
     and none is named (``--profile``); one or none known — that one / the product's first."""
     from .nodes import manage
     known = manage.profiles_of(n)

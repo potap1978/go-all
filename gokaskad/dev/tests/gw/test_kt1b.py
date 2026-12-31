@@ -116,7 +116,7 @@ class ConnectOneByOneTest(unittest.TestCase):
 
 # The model of the traffic of the probes ON THE WIRE (T-KT1 Н3: tcpdump of the legs of the stand, 2 min; the counters
 # of 40 min): ≈ 34 packets every 10 s on a leg AmneziaWG 2.0 (≈ 260 B each on the wire with the obfuscation of the key
-# of goAmnezia Pro) — 84 MB/day; 3.1 — the same packets, ≈ 450 B each — 143 MB/day. What makes them (the code of xray
+# of goAmnezia pro) — 84 MB/day; 3.1 — the same packets, ≈ 450 B each — 143 MB/day. What makes them (the code of xray
 # 26: the observatory keeps the connection of every probe open — no DisableKeepAlives — until connIdle; a TCP keepalive
 # every 45 s on every idle socket by default):
 OBS_PKTS = 10            # one probe of the observatory: connect 3, GET, the answer, the ACKs, the close at connIdle 4

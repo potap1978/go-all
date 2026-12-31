@@ -603,7 +603,8 @@ class Q41AgentDockerUserLockTest(unittest.TestCase):
             ])
             self.assertFalse(os.path.exists(agent.P(agent.DOCKER_LOCK_CONF)))
             self.assertFalse(os.path.exists(agent.P(agent.DOCKER_LOCK_UNIT)))
-            self.assertIn(["disable", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
+            self.assertIn(["disable", "--now", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
+            self.assertIn(["reset-failed", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
 
     def test_s2_reboot_persistence_restore_and_permissions_guard(self):
         ipt = _FakeIptables()
@@ -745,7 +746,8 @@ class Q41AgentDockerUserLockTest(unittest.TestCase):
             self.assertNotIn("KASKAD-Q41", ipt.tables["ip6tables"])
             self.assertFalse(os.path.exists(agent.P(agent.DOCKER_LOCK_CONF)))
             self.assertFalse(os.path.exists(agent.P(agent.DOCKER_LOCK_UNIT)))
-            self.assertIn(["disable", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
+            self.assertIn(["disable", "--now", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
+            self.assertIn(["reset-failed", agent.DOCKER_LOCK_SERVICE], ipt.systemctl)
 
 
 class Q41ManageSyncApiTest(FlowCase):

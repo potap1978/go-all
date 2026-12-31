@@ -46,7 +46,7 @@ class RetakeCase(FlowCase):
         self.first = self.base + "/g"
 
     def old_gateway(self, product=True):
-        """A Kaskad enrolled the node (goAmnezia Pro on it, goInstaller 1.3.2), then it was reinstalled: this gateway
+        """A Kaskad enrolled the node (goAmnezia pro on it, goInstaller 1.3.2), then it was reinstalled: this gateway
         knows nothing of the node (a new KASKAD_ROOT), the node keeps the management of the old one."""
         res, _ui = self.add(families=[4])
         if product:

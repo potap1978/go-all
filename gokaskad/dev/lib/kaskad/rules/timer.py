@@ -159,13 +159,21 @@ def after_restore(runner):
 
 
 def stop(runner):
-    """Both timers off (``gw disable``); the lists stay. True if they were there."""
-    found = False
+    """Both timers off (``gw disable``), then their oneshots: a run a timer has just started must not go on after
+    the gateway is off (``--no-block``: the load waits for the state lock the caller holds), and a failed run is
+    not left in ``systemctl --failed`` (3.5.10). The lists stay. True if they were there."""
+    found = []
     for name in TIMERS:
         if os.path.exists(gsys.unit_path(name)):
             runner.run(["systemctl", "disable", "--now", name])
-            found = True
-    return found
+            found.append(name)
+    for name in (SERVICE, LOAD_SERVICE):
+        if os.path.exists(gsys.unit_path(name)):
+            runner.run(["systemctl", "stop", "--no-block", name])
+            found.append(name)
+    if found:
+        runner.run(["systemctl", "reset-failed"] + found)
+    return any(n in TIMERS for n in found)
 
 
 def remove(runner):

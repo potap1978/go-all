@@ -165,9 +165,9 @@ class ExitNamesServerTest(unittest.TestCase):
         with use_lang("ru"):
             self.assertNotIn("192.0.2.10", flow.purged_pub(note)["lines"][0])
             self.assertIn("192.0.2.10", flow.purge_lines(note)[0])
-            self.assertTrue(flow.purged_pub(note)["lines"][0].startswith("Удалено: goAmnezia Pro"))
+            self.assertTrue(flow.purged_pub(note)["lines"][0].startswith("Удалено: goAmnezia pro"))
         with use_lang("en"):
-            self.assertTrue(flow.purged_pub(note)["lines"][0].startswith("Removed: goAmnezia Pro"))
+            self.assertTrue(flow.purged_pub(note)["lines"][0].startswith("Removed: goAmnezia pro"))
 
 
 @unittest.skipUnless(HAS_NODE, "no node")
@@ -214,7 +214,7 @@ console.log(JSON.stringify(nodeUxRow(node, { exits: [] }).host));
         out = run_node(APP_STUBS.replace(APP_T, "") + dict_t("i18n-ru.js") + app_parts(("c", "ndPurgeOf"), ("f", "ndPurgedNotice"), ("c", "ndNamed"), ("c", "ndShown")) + """
 const said = [];
 const noticeDialog = (o) => said.push([o.title, o.sub]);
-const end = { lines: ["Удалено: goAmnezia Pro …"], kept: 0 };
+const end = { lines: ["Удалено: goAmnezia pro …"], kept: 0 };
 ndPurgedNotice(ndPurgeOf({ host: "192.0.2.10", name: "Хельсинки" }), end);
 ndPurgedNotice({ host: "192.0.2.11", name: "" }, end);
 ndPurgedNotice("192.0.2.12", end);                                      // a value of an older tab: the address
@@ -266,7 +266,7 @@ console.log(JSON.stringify([ndKeptText(%s), ndKeptText([])]));
     def test_h117_take_says_connecting_and_is_chosen_first(self):
         """Н-117: the window of «Взять выходы» while it runs — «Подключаем 2 выхода», «подключение продолжится», step 3
         «Подключение выходов» (it installs nothing); a node with goVLESS installed opens with the take chosen even when
-        the default choice was goAmnezia Pro."""
+        the default choice was goAmnezia pro."""
         out = run_node(WIN_STUBS + win_parts() + """
 ROWS = [];
 const node = (step) => ({ id: "n-1", step, exits: [{ id: "e1", name: "a" }, { id: "e2", name: "b" }], products: [] });
@@ -298,7 +298,7 @@ SM_ON = %s;
 const API = { nodes: { caps: () => Promise.resolve(%s) } };
 const shown = [];
 const U = { p: (x) => ({ p: x }), btn: () => ({ setAttribute() {} }), radio: (items) => ({ radio: items.map((x) => [x.title, !!x.dis]) }), al: (k, x) => ({ al: [k, x] }) };
-const ndErr = () => ({}), toast = () => {}, loadAll = () => {}, ndTitle = (x) => ({ goamnezia: "goAmnezia Pro", govless: "goVLESS" })[x] || x;
+const ndErr = () => ({}), toast = () => {}, loadAll = () => {}, ndTitle = (x) => ({ goamnezia: "goAmnezia pro", govless: "goVLESS" })[x] || x;
 let sub = null, body = [];
 const openDialog = (o) => { sub = o.sub; return { box: { isConnected: true }, body: { replaceChildren: (...k) => { body = k; } }, setFoot() {}, close() {} }; };
 (async () => {
@@ -309,13 +309,13 @@ const openDialog = (o) => { sub = o.sub; return { box: { isConnected: true }, bo
 """ % ("true" if sm else "false", json.dumps(caps), json.dumps(node)))
 
     def test_h114_nothing_to_add_says_why(self):
-        """Н-114: every address of goAmnezia Pro has its exit — one line why (and what to do), not only grey choices."""
+        """Н-114: every address of goAmnezia pro has its exit — one line why (and what to do), not only grey choices."""
         full = {"products": [{"id": "goamnezia", "version": "1.0.14", "can": True, "profiles": ["awg2"]}],
                 "addrs": [{"family": 4, "addr": "192.0.2.10", "have": {"goamnezia:awg2": True}},
                           {"family": 6, "addr": "2001:db8::10", "have": {"goamnezia:awg2": True}}]}
         node = {"id": "n-1", "host": "192.0.2.10", "name": "Хельсинки"}
         out = self.run_add(full, node)
-        self.assertEqual(out["al"], [["accent", 'nd.exitAllHave{"p":"goAmnezia Pro · ibt.awg2"}']])
+        self.assertEqual(out["al"], [["accent", 'nd.exitAllHave{"p":"goAmnezia pro · ibt.awg2"}']])
         free = json.loads(json.dumps(full))
         free["addrs"][1]["have"] = {}
         self.assertEqual(self.run_add(free, node)["al"], [])

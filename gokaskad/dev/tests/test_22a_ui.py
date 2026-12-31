@@ -1,7 +1,7 @@
 """Owner 14.11, the small bugs of 3.3.7.21 (k3/handoff/GOAL-2026-11-14-videos-tutorial.md, «fix the small bugs», wt-22a):
 
-1  the exit node: the wizard promises «Kaskad сам поставит goAmnezia Pro и goVLESS» — the window «Добавить ноду выхода»
-   chose goAmnezia Pro alone; both by default, the second product still goes off by one press, and the whole way of
+1  the exit node: the wizard promises «Kaskad сам поставит goAmnezia pro и goVLESS» — the window «Добавить ноду выхода»
+   chose goAmnezia pro alone; both by default, the second product still goes off by one press, and the whole way of
    two products (the answer of the window, the options of the installation, the exits and their levels) holds.
 2  the Kaskad server without IPv6 while a node's IPv6 exits are made: said at the window, at the wizard's stage and on
    the panel's page of the nodes — by the addresses and the route of this server, no call outside.
@@ -360,7 +360,7 @@ def win_parts():
 class NodeDefaultBothTest(unittest.TestCase):
 
     def test_the_window_chooses_both_products(self):
-        """The promise of the wizard («Kaskad сам поставит goAmnezia Pro и goVLESS»): a new window has both chosen, four
+        """The promise of the wizard («Kaskad сам поставит goAmnezia pro и goVLESS»): a new window has both chosen, four
         exits on a node with IPv6; goVLESS asks its domain (TLS first) and Reality is one press away — the button is
         not left switched off with the way out hidden under «Настроить»; one product is still one press."""
         out = run_node(WIN_STUBS + win_parts() + """
@@ -377,7 +377,7 @@ btns(b.body).find((x) => x.btn === "nw.haveDomain").act();   // back to TLS with
 const back = { gv: W.choice.gv_mode, domain: s2(W).domain };
 W.choice.domain = "vpn.example.com";
 const pro = { off: !!s2(W).go.disabled, value: whatValue(W.choice) };
-// one product: the radio of goAmnezia Pro — no domain, two exits
+// one product: the radio of goAmnezia pro — no domain, two exits
 const r = s2(W).body.find((x) => x && x.radio).radio;
 r[0].pick();
 const one = { products: W.choice.products.slice(), go: s2(W).go.btn, off: !!s2(W).go.disabled, domain: s2(W).domain };
@@ -424,9 +424,9 @@ console.log(JSON.stringify({ takeGa: pick({ goamnezia: "1.0.14" }), gaNo: pick({
         pru, pen = i18n("i18n-ru.js"), i18n("i18n-en.js")
         sru, sen = i18n("setup/setup-i18n-ru.js"), i18n("setup/setup-i18n-en.js")
         for text in (pru["nd.lead"], sru["ex.nodeS"], pru["ex.emptyTextNd"]):
-            self.assertIn("goAmnezia Pro и goVLESS", text)
+            self.assertIn("goAmnezia pro и goVLESS", text)
         for text in (pen["nd.lead"], sen["ex.nodeS"], pen["ex.emptyTextNd"]):
-            self.assertIn("goAmnezia Pro and goVLESS", text)
+            self.assertIn("goAmnezia pro and goVLESS", text)
 
 
 class NodeDefaultServerTest(unittest.TestCase):
@@ -452,14 +452,14 @@ class NodeDefaultServerTest(unittest.TestCase):
         self.assertEqual([(p["mode"], p["domain"]) for p in prods], [("lite", None), ("lite", None)])
         self.assertEqual(prods[1]["sni"], "auto")                               # Reality: its site — the product's choice
         names = [u["name"] for p in prods for u in p["users"]]
-        # owner 17.11: goAmnezia Pro of a new node — AmneziaWG 3.1 (awg3), one profile
+        # owner 17.11: goAmnezia pro of a new node — AmneziaWG 3.1 (awg3), one profile
         self.assertEqual([p["profiles"] for p in prods if p["id"] == "goamnezia"],
                          [[{"profile": "awg3", "line": "3.1", "port": 443, "preset": "default"}]])
         self.assertEqual(names, ["k-7f3a9c21-awg3-v4", "k-7f3a9c21-awg3-v6", "k-7f3a9c21-vless-v4", "k-7f3a9c21-vless-v6"])
-        # TLS with the node's own domain: the same four, goVLESS «pro» with the domain, goAmnezia Pro stays Lite
+        # TLS with the node's own domain: the same four, goVLESS «pro» with the domain, goAmnezia pro stays Lite
         o = self.opts(gv_mode="pro", domain="vpn.example.com")
         self.assertEqual((o["ga_mode"], o["gv_mode"], o["domain"]), ("lite", "pro", "vpn.example.com"))
-        # goVLESS never gets its mode by silence, both never with a site of goAmnezia Pro (one TCP 443)
+        # goVLESS never gets its mode by silence, both never with a site of goAmnezia pro (one TCP 443)
         from kaskad.errors import KaskadError
         for bad in ({"gv_mode": None}, {"ga_mode": "pro", "domain": "vpn.example.com"}, {"gv_mode": "pro"}):
             with self.assertRaises(KaskadError, msg=bad):
@@ -522,7 +522,7 @@ class NodeDefaultCliTest(unittest.TestCase):
         self.assertEqual(asked[0], (tr("gw_nodes.ui.product_q"), 3, 3, "--product"))
         self.assertEqual((o["products"], o["ga_mode"], o["gv_mode"], o["domain"]),
                          (["goamnezia", "govless"], None, "pro", "vpn.example.com"))
-        # without a terminal nothing is asked and nothing new is needed: goAmnezia Pro, as before
+        # without a terminal nothing is asked and nothing new is needed: goAmnezia pro, as before
         with unittest.mock.patch.object(cli_nodes, "_tty", lambda: False):
             o = cli_nodes._opts(self.parse("192.0.2.10", "--auth", "password"), Ui())
         self.assertEqual(o["products"], ["goamnezia"])
@@ -802,7 +802,7 @@ class ReviewCliTest(unittest.TestCase):
         ui, asked = self.ui(picks=[1], domains=["", "vpn.example.com"])
         o = self.opts(ui)
         self.assertEqual((o["gv_mode"], o["domain"]), ("pro", "vpn.example.com"))
-        # goAmnezia Pro alone in a mode with a site: its own way without a domain — Lite
+        # goAmnezia pro alone in a mode with a site: its own way without a domain — Lite
         ui, asked = self.ui(picks=[2])
         o = self.opts(ui, "--product", "goamnezia", "--ga-mode", "pro")
         self.assertEqual((o["products"], o["ga_mode"], o["domain"]), (["goamnezia"], "lite", None))

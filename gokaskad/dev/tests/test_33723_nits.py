@@ -98,8 +98,8 @@ class ProductPresentWordsTest(unittest.TestCase):
         """§5a: «На ноде уже стоит …» says what to do next — take its exits or pick another server (RU and EN)."""
         from kaskad.gw.nodes import flow
         from kaskad.i18n import use_lang
-        want = {"ru": ("На ноде уже стоит goAmnezia Pro 1.0.14.", "возьмите выходы", "другой сервер"),
-                "en": ("goAmnezia Pro 1.0.14 is already on the exit node.", "take the exits", "another server")}
+        want = {"ru": ("На ноде уже стоит goAmnezia pro 1.0.14.", "возьмите выходы", "другой сервер"),
+                "en": ("goAmnezia pro 1.0.14 is already on the exit node.", "take the exits", "another server")}
         for lang, words in want.items():
             with use_lang(lang):
                 text = flow.text("E_PRODUCT_PRESENT", {"product": "goamnezia", "version": "1.0.14", "mode": "?"})
@@ -134,10 +134,10 @@ class RecordRefusalTest(unittest.TestCase):
         from kaskad import cli
         from kaskad.gw import cli_nodes
         q = {"ru": "«%s»", "en": "“%s”"}
-        want = {"ru": ("goKaskad K-3 уже знает этот адрес — это нода выхода «Стокгольм»", "по его записи на ней goAmnezia Pro 1.0.14",
+        want = {"ru": ("goKaskad K-3 уже знает этот адрес — это нода выхода «Стокгольм»", "по его записи на ней goAmnezia pro 1.0.14",
                        "иначе выберите другой сервер"),
                 "en": ("goKaskad K-3 already knows this address — it is the exit node “Стокгольм”",
-                       "its record says goAmnezia Pro 1.0.14 is there", "otherwise pick another server")}
+                       "its record says goAmnezia pro 1.0.14 is there", "otherwise pick another server")}
         where = {"ru": "в панели («Выходы»)", "en": "in the panel (“Exits”)"}
         for lang, words in want.items():
             with use_lang(lang):
@@ -306,7 +306,7 @@ class NodeAnswerWordsTest(nodes_flow.FlowCase):
         st = {"step": "refused", "code": e.ncode, "detail": web._detail(e.detail), "record": getattr(e, "record", None)}
         n = store.load()["nodes"][0]
         for words in (str(e), web.public(st, "panel")["text"], web.public(st)["text"], flow.public(n)["text"]):
-            self.assertIn("На ноде уже стоит goAmnezia Pro 1.0.14", words)
+            self.assertIn("На ноде уже стоит goAmnezia pro 1.0.14", words)
             self.assertNotIn("goKaskad K-3 уже знает", words)
             self.assertNotIn("Удалить ноду", words)
         self.assertNotIn("record", web.public(st, "panel"))

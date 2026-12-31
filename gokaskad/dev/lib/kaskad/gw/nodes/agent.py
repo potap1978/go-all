@@ -103,7 +103,7 @@ R_IMAGE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,62}(?:/[a-z0-9][a-z0-9._-]{0,62})
 R_IMAGE_TAG = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
 R_IMAGE_USED = re.compile(r"is using its referenced image|is being used by|in use by a container")
 
-CHUNK = 1 << 20                     # pkg-put: at most 1 MiB per call
+CHUNK = 4 << 20                     # pkg-put: at most 4 MiB per call (negotiated via pkg-begin chunk field)
 FILE_MAX = 200 << 20                # К5.2: one file ≤ 200 MiB, the package ≤ 400 MiB
 PKG_MAX = 400 << 20
 UNPACK_MAX = 1 << 30                # what the archives of one package may unpack to (bytes)
@@ -259,14 +259,33 @@ def _json_file(path, limit=1 << 16):
         return None
 
 
+def _write_all(fd, data):
+    mv = memoryview(data)
+    written = 0
+    try:
+        while written < len(mv):
+            n = os.write(fd, mv[written:])
+            if n <= 0:
+                raise OSError("short write")
+            written += n
+    finally:
+        mv.release()
+
+
 def _write(path, data, mode=0o600):
     tmp = "%s.tmp.%d" % (path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
     try:
-        os.write(fd, data)
+        _write_all(fd, data)
         os.fsync(fd)
-    finally:
+    except Exception:
         os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
     os.chmod(tmp, mode)
     os.rename(tmp, path)
 
@@ -1064,7 +1083,8 @@ def act_pkg_begin(a, stdin):
             if free < need:
                 fail("E_PKG_SIZE", "not enough disk space", need_mb=need, free_mb=free)
             _write(d + "/manifest.json", data)
-        ok(files=[{"file": f["file"], "size": f["size"], "have": _size(d + "/" + f["file"])} for f in _files(m)])
+        ok(files=[{"file": f["file"], "size": f["size"], "have": _size(d + "/" + f["file"])} for f in _files(m)],
+           chunk=CHUNK)
     finally:
         os.close(fd)
 
@@ -1094,7 +1114,7 @@ def act_pkg_put(a, stdin):
             if not stat.S_ISREG(os.fstat(f).st_mode):
                 fail("E_INTERNAL", "not a regular file")
             os.lseek(f, have, os.SEEK_SET)
-            os.write(f, data)
+            _write_all(f, data)
             os.fsync(f)
         finally:
             os.close(f)
@@ -1617,33 +1637,43 @@ def _valid_src(x, fam):
     return str(net.network_address) if net.prefixlen == 128 else str(net)
 
 
+_Q41_DU_JUMP = ["-m", "comment", "--comment", DOCKER_LOCK_COMMENT, "-j", DOCKER_LOCK_CHAIN]
+_Q41_IN6_JUMP = ["!", "-i", "lo", "-m", "comment", "--comment", DOCKER_LOCK_COMMENT, "-j", DOCKER_LOCK_CHAIN]
+
+
 def _is_q41_jump(toks):
-    """True when ``toks`` (rule tokens after ``-A DOCKER-USER``) is our ``-j KASKAD-Q41`` jump."""
-    return any(toks[i] == "-j" and i + 1 < len(toks) and toks[i + 1] == DOCKER_LOCK_CHAIN
+    """True when ``toks`` (rule tokens after ``-A <chain>``) is our ``-j KASKAD-Q41`` jump."""
+    return any(toks[i] in ("-j", "--jump") and i + 1 < len(toks) and toks[i + 1] == DOCKER_LOCK_CHAIN
                for i in range(len(toks)))
 
 
-def _docker_user_rules(cmd):
-    """Inspect ``DOCKER-USER`` via ``<cmd> -S DOCKER-USER``. -> (chain_exists, [rule_tokens_of_kaskad_q41])."""
-    rc, out, _ = run([cmd, "-S", "DOCKER-USER"], timeout=15)
+def _chain_q41_rules(cmd, chain):
+    """Inspect ``chain`` via ``<cmd> -S <chain>``. -> (chain_exists, [rule_tokens_of_kaskad_q41])."""
+    rc, out, _ = run([cmd, "-S", chain], timeout=15)
     if rc != 0:
         return False, []
     found = []
+    prefix = "-A %s " % chain
     for line in out.splitlines()[:512]:
         s = line.strip()
-        if not s.startswith("-A DOCKER-USER "):
+        if not s.startswith(prefix):
             continue
         try:
             toks = shlex.split(s)
         except ValueError:
             continue
-        if toks[:2] != ["-A", "DOCKER-USER"]:
+        if toks[:2] != ["-A", chain]:
             continue
         has_comment = any(toks[i] == "--comment" and i + 1 < len(toks) and toks[i + 1] == DOCKER_LOCK_COMMENT
                           for i in range(2, len(toks)))
         if has_comment or _is_q41_jump(toks[2:]):
             found.append(toks[2:])
     return True, found
+
+
+def _docker_user_rules(cmd):
+    """Inspect ``DOCKER-USER`` via ``<cmd> -S DOCKER-USER``. -> (chain_exists, [rule_tokens_of_kaskad_q41])."""
+    return _chain_q41_rules(cmd, "DOCKER-USER")
 
 
 def _docker_user_subchain_lines(cmd):
@@ -1714,16 +1744,21 @@ def _docker_user_render_restore(want_rules=None, raw_lines=None):
     return ("\n".join(lines) + "\n").encode("ascii")
 
 
-def _docker_user_delete(cmd, rules):
-    """Delete rule token lists from ``DOCKER-USER``. -> (all_ok, removed_count)."""
+def _chain_q41_delete(cmd, chain, rules):
+    """Delete rule token lists from ``chain``. -> (all_ok, removed_count)."""
     all_ok, removed = True, 0
     for r in rules:
-        rc, _, _ = run([cmd, "-D", "DOCKER-USER"] + list(r), timeout=15)
+        rc, _, _ = run([cmd, "-D", chain] + list(r), timeout=15)
         if rc == 0:
             removed += 1
         else:
             all_ok = False
     return all_ok, removed
+
+
+def _docker_user_delete(cmd, rules):
+    """Delete rule token lists from ``DOCKER-USER``. -> (all_ok, removed_count)."""
+    return _chain_q41_delete(cmd, "DOCKER-USER", rules)
 
 
 def _docker_user_drop_subchain(cmd):
@@ -1742,71 +1777,104 @@ def _docker_user_rollback_family(cmd, restore_cmd, snap):
         if rc != 0:
             rb_ok = False
         if snap["inserted_jump"] and not snap["had_jump"]:
-            ok_d, _ = _docker_user_delete(cmd, [["-m", "comment", "--comment", DOCKER_LOCK_COMMENT,
-                                                 "-j", DOCKER_LOCK_CHAIN]])
+            ok_d, _ = _docker_user_delete(cmd, [_Q41_DU_JUMP])
             if not ok_d:
                 rb_ok = False
         elif snap.get("removed_jump") and snap["had_jump"]:
-            rc_j, _, _ = run([cmd, "-I", "DOCKER-USER", "1", "-m", "comment", "--comment", DOCKER_LOCK_COMMENT,
-                              "-j", DOCKER_LOCK_CHAIN], timeout=15)
+            rc_j, _, _ = run([cmd, "-I", "DOCKER-USER", "1"] + _Q41_DU_JUMP, timeout=15)
             if rc_j != 0:
+                rb_ok = False
+        if snap.get("inserted_in_jump") and not snap.get("had_in_jump"):
+            ok_di, _ = _chain_q41_delete(cmd, "INPUT", [_Q41_IN6_JUMP])
+            if not ok_di:
+                rb_ok = False
+        elif snap.get("removed_in_jump") and snap.get("had_in_jump"):
+            rc_ji, _, _ = run([cmd, "-I", "INPUT", "1"] + _Q41_IN6_JUMP, timeout=15)
+            if rc_ji != 0:
                 rb_ok = False
     else:
         if snap["inserted_jump"]:
-            ok_d, _ = _docker_user_delete(cmd, [["-m", "comment", "--comment", DOCKER_LOCK_COMMENT,
-                                                 "-j", DOCKER_LOCK_CHAIN]])
+            ok_d, _ = _docker_user_delete(cmd, [_Q41_DU_JUMP])
             if not ok_d:
                 rb_ok = False
-        if not _docker_user_drop_subchain(cmd):
+        if snap.get("inserted_in_jump"):
+            ok_di, _ = _chain_q41_delete(cmd, "INPUT", [_Q41_IN6_JUMP])
+            if not ok_di:
+                rb_ok = False
+        if snap.get("created_chain") and not _docker_user_drop_subchain(cmd):
             rb_ok = False
     return rb_ok
 
 
 def _docker_user_apply_family(cmd, restore_cmd, want_rules, old_du_rules):
-    """Atomically apply ``want_rules`` to ``KASKAD-Q41`` and keep/insert the single ``DOCKER-USER`` jump.
+    """Atomically apply ``want_rules`` to ``KASKAD-Q41`` and keep/insert the single ``DOCKER-USER`` jump
+    (plus ``ip6tables INPUT ! -i lo`` jump so host-proxied IPv6 UDP is also locked).
     -> (ok, applied_count, removed_count, snap)."""
     had_chain, old_lines = _docker_user_subchain_lines(cmd)
     jumps = [r for r in old_du_rules if _is_q41_jump(r)]
     legacy = [r for r in old_du_rules if not _is_q41_jump(r)]
-    snap = {"had_chain": had_chain, "old_lines": old_lines, "had_jump": bool(jumps),
-            "inserted_jump": False, "removed_jump": False}
+    in_exists, old_in = _chain_q41_rules(cmd, "INPUT") if cmd == "ip6tables" else (False, [])
+    in_jumps = [r for r in old_in if _is_q41_jump(r)]
+    in_legacy = [r for r in old_in if not _is_q41_jump(r)]
+    snap = {"had_chain": had_chain, "created_chain": False, "old_lines": old_lines, "had_jump": bool(jumps),
+            "inserted_jump": False, "removed_jump": False,
+            "had_in_jump": bool(in_jumps), "inserted_in_jump": False, "removed_in_jump": False}
 
     if not want_rules:
         ok_d, removed = _docker_user_delete(cmd, old_du_rules)
         snap["removed_jump"] = bool(jumps)
+        ok_di = True
+        if in_exists and old_in:
+            ok_di, rem_in = _chain_q41_delete(cmd, "INPUT", old_in)
+            removed += rem_in
+            snap["removed_in_jump"] = bool(in_jumps)
         ok_x = _docker_user_drop_subchain(cmd) if had_chain else True
-        return (ok_d and ok_x), 0, removed, snap
+        return (ok_d and ok_di and ok_x), 0, removed, snap
 
     # 1. Atomically populate/replace KASKAD-Q41 in one kernel transaction (zero gap while jump stays live!)
     rc, _, _ = run([restore_cmd, "--noflush"], stdin=_docker_user_render_restore(want_rules=want_rules), timeout=15)
     if rc != 0:
         return False, 0, 0, snap
+    snap["created_chain"] = not had_chain
 
     # 2. Insert the single DOCKER-USER jump at pos 1 only if absent (never drop it across IP updates)
     if not jumps:
-        rc_j, _, _ = run([cmd, "-I", "DOCKER-USER", "1", "-m", "comment", "--comment", DOCKER_LOCK_COMMENT,
-                          "-j", DOCKER_LOCK_CHAIN], timeout=15)
+        rc_j, _, _ = run([cmd, "-I", "DOCKER-USER", "1"] + _Q41_DU_JUMP, timeout=15)
         if rc_j != 0:
             _docker_user_rollback_family(cmd, restore_cmd, snap)
             return False, 0, 0, snap
         snap["inserted_jump"] = True
 
-    # 3. Clean up any legacy direct kaskad-q41 rules or duplicate jumps AFTER the subchain jump is active
+    # 2b. On ip6tables, also jump from INPUT (! -i lo) so host userland docker-proxy IPv6 UDP is locked
+    if in_exists and not in_jumps:
+        rc_ji, _, _ = run([cmd, "-I", "INPUT", "1"] + _Q41_IN6_JUMP, timeout=15)
+        if rc_ji != 0:
+            _docker_user_rollback_family(cmd, restore_cmd, snap)
+            return False, 0, 0, snap
+        snap["inserted_in_jump"] = True
+
+    # 3. Clean up any legacy direct kaskad-q41 rules or duplicate jumps AFTER the subchain jumps are active
     extra = list(legacy) + list(jumps[1:])
     removed = 0
     if extra:
         _, removed = _docker_user_delete(cmd, extra)
+    if in_exists:
+        extra_in = list(in_legacy) + list(in_jumps[1:])
+        if extra_in:
+            _, rem_in = _chain_q41_delete(cmd, "INPUT", extra_in)
+            removed += rem_in
     return True, len(want_rules), removed, snap
 
 
 def _docker_user_clear_all():
-    """Remove ``DOCKER-USER`` jump/legacy rules and delete ``KASKAD-Q41`` on both IPv4 and IPv6."""
+    """Remove ``DOCKER-USER`` and ``INPUT`` jump/legacy rules and delete ``KASKAD-Q41`` on both IPv4 and IPv6."""
     removed = 0
     for cmd in ("iptables", "ip6tables"):
-        exists, old = _docker_user_rules(cmd)
-        if exists and old:
-            _, r = _docker_user_delete(cmd, old)
-            removed += r
+        for chain in ("DOCKER-USER", "INPUT"):
+            exists, old = _chain_q41_rules(cmd, chain)
+            if exists and old:
+                _, r = _chain_q41_delete(cmd, chain, old)
+                removed += r
         had_chain, _ = _docker_user_subchain_lines(cmd)
         if had_chain:
             _docker_user_drop_subchain(cmd)
@@ -1823,7 +1891,7 @@ def _atomic_write_root(path, data, mode):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, data)
+        _write_all(fd, data)
         os.fsync(fd)
     except Exception:
         os.close(fd)
@@ -1853,12 +1921,15 @@ def _remove_docker_lock_persistence():
     unit_path = P(DOCKER_LOCK_UNIT)
     had_unit = os.path.lexists(unit_path)
     if had_unit:
-        run(["systemctl", "disable", DOCKER_LOCK_SERVICE], timeout=15)
+        # RemainAfterExit=yes keeps the unit "active (exited)": without --now it would linger in systemd as
+        # "not-found active" after the file is gone, until reboot.
+        run(["systemctl", "disable", "--now", DOCKER_LOCK_SERVICE], timeout=15)
         try:
             os.unlink(unit_path)
         except OSError:
             pass
         run(["systemctl", "daemon-reload"], timeout=15)
+        run(["systemctl", "reset-failed", DOCKER_LOCK_SERVICE], timeout=15)
     try:
         os.unlink(P(DOCKER_LOCK_CONF))
     except OSError:
@@ -1908,6 +1979,60 @@ def _parse_docker_lock_doc(doc):
             "allow_v6": allow_v6, "lock_v6_empty": lock_v6_empty}
 
 
+def _resync_compat_if_present(cfg=None):
+    """Best-effort re-sync of ``kaskad-compat`` & UFW rules after ``docker-user-lock`` toggles/updates.
+    When ``cfg`` is enabled, also sync updated gateway ``allow_v4``/``allow_v6`` into ``COMPAT_CONF``
+    (``ru_v4``/``ru_v6``) and prune stale ``whitevpn_allow`` ipset entries before re-applying compat rules."""
+    conf_path = P(COMPAT_CONF)
+    try:
+        st_dir = os.lstat(P("/etc/kaskad-node"))
+        st = os.lstat(conf_path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st_dir.st_mode) or st_dir.st_uid != OWNER_UID or (st_dir.st_mode & 0o022):
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != OWNER_UID or (st.st_mode & 0o077):
+        return
+    try:
+        raw_doc = _json_file(conf_path)
+        if not isinstance(raw_doc, dict):
+            return
+        compat_kw = _parse_heal_compat_doc(raw_doc)
+        if isinstance(cfg, dict) and cfg.get("enabled") is True:
+            old_v4, old_v6 = _norm_compat_addrs(compat_kw.get("ru_addrs"))
+            new_v4, new_v6 = _norm_compat_addrs({"v4": cfg.get("allow_v4") or [], "v6": cfg.get("allow_v6") or []})
+            if new_v4 != old_v4 or new_v6 != old_v6:
+                if old_v4 and not new_v4:
+                    _clear_whitevpn_allow_ipset(old_v4)
+                    rc_list, _, _ = run(["ipset", "list", "whitevpn_allow"], timeout=10)
+                    if rc_list == 0:
+                        rules_p = P(WHITEVPN_IPSET_RULES)
+                        if not os.path.islink(rules_p):
+                            rc_sv, sv_out, _ = run(["ipset", "save"], timeout=15)
+                            if rc_sv == 0 and sv_out:
+                                try:
+                                    _atomic_write_root(rules_p, sv_out.encode("utf-8"), 0o600)
+                                except OSError:
+                                    pass
+                else:
+                    for ip4 in old_v4:
+                        if ip4 not in new_v4:
+                            run(["ipset", "del", "whitevpn_allow", ip4, "-exist"], timeout=10)
+                compat_kw["ru_addrs"] = {"v4": new_v4, "v6": new_v6}
+                upd_doc = dict(raw_doc)
+                upd_doc.pop("ru_addrs", None)
+                upd_doc["ru_v4"] = new_v4
+                upd_doc["ru_v6"] = new_v6
+                _atomic_write_root(
+                    conf_path,
+                    (json.dumps(upd_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"),
+                    0o600,
+                )
+        heal_compat(**compat_kw, persist=False)
+    except (Done, Exception):
+        pass
+
+
 def _apply_docker_lock(cfg, persist=True):
     has_v4, old_v4 = _docker_user_rules("iptables")
     has_v6, old_v6 = _docker_user_rules("ip6tables")
@@ -1915,6 +2040,7 @@ def _apply_docker_lock(cfg, persist=True):
         rem = _docker_user_clear_all()
         if persist:
             _remove_docker_lock_persistence()
+            _resync_compat_if_present()
         return {"enabled": False, "applied_v4": 0, "applied_v6": 0, "removed": rem}
     if not has_v4 and not has_v6:
         fail("E_NO_DOCKER_USER", "DOCKER-USER chain not found")
@@ -1942,6 +2068,7 @@ def _apply_docker_lock(cfg, persist=True):
             rb6 = _docker_user_rollback_family("ip6tables", "ip6tables-restore", snap_v6) if (has_v6 and snap_v6) else True
             _remove_docker_lock_persistence()
             fail("E_INTERNAL", "failed to persist docker-user lock config", detail={"rollback_ok": rb4 and rb6})
+        _resync_compat_if_present(cfg)
     return {"enabled": True, "applied_v4": applied_v4, "applied_v6": applied_v6, "removed": removed_v4 + removed_v6}
 
 
@@ -1997,17 +2124,18 @@ COMPAT_SCRIPT_TEXT = (
 COMPAT_SERVICE_TEXT = (
     "[Unit]\n"
     "Description=Restore goKaskad K-3 exit-node compatibility rules (WhiteVPN/HostGuard/Docker/IPv6)\n"
-    "After=network-online.target docker.service whitevpn-firewall.service whitevpn-update.service "
-    "whitevpn.service hostguard.service ufw.service\n"
+    "After=network-online.target docker.service kaskad-node-docker-lock.service "
+    "whitevpn-firewall.service whitevpn-update.service whitevpn.service hostguard.service ufw.service\n"
     "Wants=network-online.target\n"
     "\n"
     "[Service]\n"
     "Type=oneshot\n"
     "ExecStart=/usr/local/libexec/kaskad-node-compat.sh\n"
-    "\n"
-    "[Install]\n"
-    "WantedBy=multi-user.target\n"
 )
+# No [Install] (3.5.10): the oneshot is static and runs only from kaskad-node-compat.timer (OnBootSec covers
+# the boot). An enabled oneshot without RemainAfterExit is "enabled + inactive" between runs, which monitors
+# read as "down". RemainAfterExit=yes is not an option: the unit would stay active (exited) and
+# OnUnitActiveSec would never fire again.
 
 COMPAT_TIMER_TEXT = (
     "[Unit]\n"
@@ -2103,6 +2231,37 @@ def _compat_chain_rules(cmd, chain):
     return exists, found
 
 
+def _pos_after_target(cmd, chain, target):
+    """Return 1-based insertion index right after the last non-compat rule jumping to ``target`` in ``chain``,
+    or 1 if ``chain`` is missing or has no such jump."""
+    rc, out, _ = run([cmd, "-S", chain], timeout=10)
+    if rc != 0:
+        return 1
+    prefix = "-A %s " % chain
+    idx = 0
+    last_idx = 0
+    for line in out.splitlines()[:512]:
+        s = line.strip()
+        if not s.startswith(prefix):
+            continue
+        try:
+            toks = shlex.split(s)
+        except ValueError:
+            idx += 1
+            continue
+        if toks[:2] != ["-A", chain]:
+            continue
+        has_marker = any(toks[i] == "--comment" and i + 1 < len(toks) and toks[i + 1] in COMPAT_COMMENTS
+                         for i in range(2, len(toks)))
+        if has_marker:
+            continue
+        idx += 1
+        if any(toks[i] in ("-j", "--jump") and i + 1 < len(toks) and toks[i + 1] == target
+               for i in range(2, len(toks))):
+            last_idx = idx
+    return last_idx + 1 if last_idx > 0 else 1
+
+
 def _compat_sync_chain(cmd, chain, want_rules, pos=1):
     """Idempotently replace ``kaskad-compat`` rules at top (``pos``) of ``chain`` if ``chain`` exists.
     Returns (exists, ok_all, applied_count)."""
@@ -2115,13 +2274,32 @@ def _compat_sync_chain(cmd, chain, want_rules, pos=1):
         return True, True, 0
     ok_all = True
     applied = 0
-    insert_pos = str(max(1, min(int(pos), non_compat_count + 1)))
-    for r in reversed(want_rules):
-        rc, _, _ = run([cmd, "-I", chain, insert_pos] + list(r), timeout=10)
-        if rc == 0:
-            applied += 1
+    if non_compat_count > 0 and int(pos) > non_compat_count:
+        rc0, _, _ = run([cmd, "-A", chain] + list(want_rules[0]), timeout=10)
+        if rc0 == 0:
+            applied = 1
+            for r in want_rules[1:]:
+                rc, _, _ = run([cmd, "-A", chain] + list(r), timeout=10)
+                if rc == 0:
+                    applied += 1
+                else:
+                    ok_all = False
         else:
-            ok_all = False
+            insert_pos = str(non_compat_count + 1)
+            for r in reversed(want_rules):
+                rc, _, _ = run([cmd, "-I", chain, insert_pos] + list(r), timeout=10)
+                if rc == 0:
+                    applied += 1
+                else:
+                    ok_all = False
+    else:
+        insert_pos = str(max(1, min(int(pos), non_compat_count + 1)))
+        for r in reversed(want_rules):
+            rc, _, _ = run([cmd, "-I", chain, insert_pos] + list(r), timeout=10)
+            if rc == 0:
+                applied += 1
+            else:
+                ok_all = False
     return True, (ok_all and applied == len(want_rules)), applied
 
 
@@ -2248,6 +2426,7 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     ct_est = ["-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED"]
 
     # 2a. IPv4 INPUT & WHITEVPN_HOSTGUARD (allow established + docker-proxy UDP replies while keeping TCP SSRF blocked)
+    in4_pos = _pos_after_target("iptables", "INPUT", DOCKER_LOCK_CHAIN)
     in4_rules = [ct_est + c_main + ["-j", "ACCEPT"]]
     for ip4 in v4_addrs:
         in4_rules.append(["-s", ip4] + c_main + ["-j", "ACCEPT"])
@@ -2256,7 +2435,7 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
             in4_rules.append(["-p", "udp", "--dport", str(pt)] + c_udp + ["-j", "ACCEPT"])
     for pt in tcp_p:
         in4_rules.append(["-p", "tcp", "--dport", str(pt)] + c_main + ["-j", "ACCEPT"])
-    _, ok_in4, _ = _compat_sync_chain("iptables", "INPUT", in4_rules, pos=1)
+    _, ok_in4, _ = _compat_sync_chain("iptables", "INPUT", in4_rules, pos=in4_pos)
     if ok_in4:
         fixed.append("iptables_input")
 
@@ -2272,8 +2451,8 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     if ex_wvhg and ok_wvhg:
         fixed.append("whitevpn_hostguard")
 
-    # 2b. IPv4 DOCKER-USER (insert after KASKAD-Q41 jump if docker_lock_on, else at position 1)
-    du4_pos = 2 if docker_lock_on else 1
+    # 2b. IPv4 DOCKER-USER (insert after KASKAD-Q41 jump if present, else at position 1)
+    du4_pos = _pos_after_target("iptables", "DOCKER-USER", DOCKER_LOCK_CHAIN)
     du4_rules = [ct_est + c_main + ["-j", "RETURN"]]
     for ip4 in v4_addrs:
         du4_rules.append(["-s", ip4] + c_main + ["-j", "RETURN"])
@@ -2289,7 +2468,8 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     if ex_du4 and ok_du4:
         fixed.append("docker_user")
 
-    # 2c. IPv4 FORWARD
+    # 2c. IPv4 FORWARD (ALWAYS after -j DOCKER-USER so DOCKER-USER -> KASKAD-Q41 runs first!)
+    fw4_pos = _pos_after_target("iptables", "FORWARD", "DOCKER-USER")
     fw4_rules = [ct_est + c_main + ["-j", "ACCEPT"]]
     for ifc in ("amnezia-awg+", "amn+", "docker0"):
         fw4_rules.append(["-i", ifc] + c_main + ["-j", "ACCEPT"])
@@ -2298,7 +2478,7 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     fw4_rules.append(["-o", "br+", "-p", "udp"] + c_udp + ["-j", "ACCEPT"])
     for ip4 in v4_addrs:
         fw4_rules.append(["-s", ip4] + c_main + ["-j", "ACCEPT"])
-    _, ok_fw4, _ = _compat_sync_chain("iptables", "FORWARD", fw4_rules, pos=1)
+    _, ok_fw4, _ = _compat_sync_chain("iptables", "FORWARD", fw4_rules, pos=fw4_pos)
     if ok_fw4:
         fixed.append("iptables_forward")
 
@@ -2310,6 +2490,8 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     ok_du6 = True
     ex_du6 = False
     if need_v6:
+        in6_pos = _pos_after_target("ip6tables", "INPUT", DOCKER_LOCK_CHAIN)
+        fw6_pos = _pos_after_target("ip6tables", "FORWARD", "DOCKER-USER")
         in6_rules = [ct_est + c_main + ["-j", "ACCEPT"]]
         out6_rules = [ct_est + c_main + ["-j", "ACCEPT"]]
         fw6_rules = [
@@ -2329,13 +2511,13 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
                 in6_rules.append(["-p", "udp", "--dport", str(pt)] + c_udp + ["-j", "ACCEPT"])
         for pt in tcp_p:
             in6_rules.append(["-p", "tcp", "--dport", str(pt)] + c_main + ["-j", "ACCEPT"])
-        _compat_sync_chain("ip6tables", "INPUT", in6_rules, pos=1)
+        _compat_sync_chain("ip6tables", "INPUT", in6_rules, pos=in6_pos)
         _compat_sync_chain("ip6tables", "OUTPUT", out6_rules, pos=1)
-        _, ok_fw6, _ = _compat_sync_chain("ip6tables", "FORWARD", fw6_rules, pos=1)
+        _, ok_fw6, _ = _compat_sync_chain("ip6tables", "FORWARD", fw6_rules, pos=fw6_pos)
         if ok_fw6:
             fixed.append("ip6tables_forward")
 
-        du6_pos = 2 if docker_lock_on else 1
+        du6_pos = _pos_after_target("ip6tables", "DOCKER-USER", DOCKER_LOCK_CHAIN)
         du6_rules = [ct_est + c_main + ["-j", "RETURN"]]
         for ip6 in v6_addrs:
             du6_rules.append(["-s", ip6] + c_main + ["-j", "RETURN"])
@@ -2350,15 +2532,32 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
 
     # 5. Fix 3 / q41(B): Automatic UFW port opening (ALWAYS open actual SSH port BEFORE ufw --force enable!)
     rc_ufw, out_ufw, _ = run(["ufw", "status"], timeout=15)
-    ufw_active = (rc_ufw != 127) and bool(re.search(r"^Status:\s*active", out_ufw or "", re.M))
+    if rc_ufw == 127 and ufw_enable:
+        apt_env = ["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l"]
+        apt_install = apt_env + [
+            "apt-get", "install", "-y", "--no-install-recommends",
+            "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold",
+            "ufw",
+        ]
+        rc_inst, _, _ = run(apt_install, timeout=60)
+        if rc_inst not in (0, 127):
+            rc_upd, _, _ = run(apt_env + ["apt-get", "update", "-q"], timeout=60)
+            if rc_upd == 0:
+                run(apt_install, timeout=90)
+        rc_ufw, out_ufw, _ = run(["ufw", "status"], timeout=15)
+    ufw_active = (rc_ufw == 0) and bool(re.search(r"^Status:\s*active", out_ufw or "", re.M))
     ufw_applied = False
-    if rc_ufw != 127 and (ufw_active or ufw_enable):
+    if rc_ufw == 0 and (ufw_active or ufw_enable):
         rc_ssh, _, _ = run(["ufw", "allow", "%d/tcp" % eff_ssh], timeout=15)
         if rc_ssh == 0:
             for pt in tcp_p:
                 run(["ufw", "allow", "%d/tcp" % pt], timeout=15)
             for pt in udp_p:
-                run(["ufw", "allow", "%d/udp" % pt], timeout=15)
+                if not docker_lock_on:
+                    run(["ufw", "allow", "%d/udp" % pt], timeout=15)
+                elif re.search(r"^%d/udp\b[^\n]*\bALLOW\b" % pt, out_ufw or "", re.M):
+                    run(["ufw", "--force", "delete", "allow", "%d/udp" % pt], timeout=15)
             if ufw_enable and not ufw_active:
                 rc_en, _, _ = run(["ufw", "--force", "enable"], timeout=20)
                 if rc_en == 0:
@@ -2392,10 +2591,14 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
             _atomic_write_root(P(COMPAT_UNIT), COMPAT_SERVICE_TEXT.encode("ascii"), 0o644)
             _atomic_write_root(P(COMPAT_TIMER_UNIT), COMPAT_TIMER_TEXT.encode("ascii"), 0o644)
             run(["systemctl", "daemon-reload"], timeout=15)
-            run(["systemctl", "enable", COMPAT_SERVICE], timeout=15)
-            if want_timer:
-                rc_t, _, _ = run(["systemctl", "enable", "--now", COMPAT_TIMER], timeout=15)
-                timer_on = (rc_t == 0)
+            # ≤3.5.9 enabled the oneshot itself (WantedBy=multi-user.target): drop that legacy symlink. The
+            # timer is now the only trigger (boot included), so it is enabled whenever the guard is persisted;
+            # want_timer only tells which conflicts asked for it.
+            run(["systemctl", "disable", COMPAT_SERVICE], timeout=15)
+            rc_t, _, _ = run(["systemctl", "enable", "--now", COMPAT_TIMER], timeout=15)
+            timer_on = (rc_t == 0)
+            # One run right now starts the OnUnitActiveSec chain without waiting for the boot-relative trigger.
+            run(["systemctl", "start", "--no-block", COMPAT_SERVICE], timeout=15)
             fixed.append("compat_service")
         except OSError:
             pass
@@ -2408,7 +2611,8 @@ def heal_compat(ru_addrs=None, ports=None, need_v6=True, ssh_port=None, ufw_enab
     return {
         "fixed": fixed,
         "sysctl": COMPAT_SYSCTL if sysctl_ok else None,
-        "ufw": {"active": ufw_active, "ssh_port": eff_ssh, "tcp_ports": tcp_p, "udp_ports": udp_p},
+        "ufw": {"active": ufw_active, "ssh_port": eff_ssh, "tcp_ports": tcp_p,
+                "udp_ports": [] if docker_lock_on else udp_p},
         "timer": timer_on,
         "all_healed": bool(du_healed and v6_healed and wv_healed),
         "healed_flags": {
@@ -2424,6 +2628,9 @@ def clear_compat():
     old_doc = _json_file(P(COMPAT_CONF))
     old_v4 = old_doc.get("ru_v4") if isinstance(old_doc, dict) and isinstance(old_doc.get("ru_v4"), list) else []
     had_units = False
+    # Timer first (it must not start the oneshot again), then the oneshot itself: disable --now also stops
+    # an in-flight run. After daemon-reload, reset-failed: a removed unit that failed stays listed as
+    # "not-found failed" until reboot otherwise.
     for unit_name, unit_path in ((COMPAT_TIMER, COMPAT_TIMER_UNIT), (COMPAT_SERVICE, COMPAT_UNIT)):
         p = P(unit_path)
         if os.path.lexists(p):
@@ -2435,6 +2642,7 @@ def clear_compat():
                 pass
     if had_units:
         run(["systemctl", "daemon-reload"], timeout=15)
+        run(["systemctl", "reset-failed", COMPAT_SERVICE, COMPAT_TIMER], timeout=15)
     for rel in (COMPAT_SCRIPT, COMPAT_CONF, COMPAT_SYSCTL):
         try:
             os.unlink(P(rel))

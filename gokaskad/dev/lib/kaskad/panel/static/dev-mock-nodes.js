@@ -5,16 +5,16 @@
    {product, addr}, DELETE /exits/<id>[?local=1], PATCH {name?, tags?} (NODE-W5: название и теги). Только для проверки вида без сервера (снимки, детектор). Пароль мок не хранит:
    «wrong» — отказ входа, любой другой — вход. Ход установки — по времени от «Поставить» (кольцо 5 этапов, web.stage).
    Сцены — параметром адреса nodes=:
-     1        две ноды: готовая (goAmnezia Pro + goVLESS, три выхода) и ставится сейчас (этап 3)
+     1        две ноды: готовая (goAmnezia pro + goVLESS, три выхода) и ставится сейчас (этап 3)
      fail     как 1, третья — «не поставилась» на этапе 2 (красный сегмент, «Проверить снова»)
      refuse   новая сессия: проба отказывает (мало памяти) — отказ с кодом на шаге «Что ставим»
      busy     добавление уже идёт из другого окна (POST add — 409 busy)
      ufw      на ноде включён ufw с limit 22 — предупреждения шага «Что ставим»
-     take     на ноде уже стоит goAmnezia Pro 1.0.14 — шаг «Что ставим» с «Взять выходы с установленного»
+     take     на ноде уже стоит goAmnezia pro 1.0.14 — шаг «Что ставим» с «Взять выходы с установленного»
      nov6     как 1, но у сервера goKaskad K-3 нет IPv6 (facts.kaskad_v6 и kaskad_v6 списка — false): предупреждение на шаге
               «Что ставим» с «Только IPv4», в блоке «Ноды выхода», в «Группах» и на этапе «Выходы» мастера
      retake   NODE-RETAKE: нода подключена к другому goKaskad K-3 — после входа вопрос «Забрать её?» («Забрать ноду» / «Отмена»)
-     u        как 1; у готовой ноды второй IPv6 (выдать выход goAmnezia Pro на нём — отказ feature:addr6), она взята
+     u        как 1; у готовой ноды второй IPv6 (выдать выход goAmnezia pro на нём — отказ feature:addr6), она взята
               с продукта (без «Удалить всё с ноды»), вход goKaskad K-3 не пускает (плашка Н-64), удаление выхода — нода не отвечает
      same     как 1; адрес готовой ноды (192.0.2.10) в окне «Добавить ноду выхода» — отказ по записи goKaskad K-3 до входа
               (E_PRODUCT_PRESENT, «Удалить ноду»; стенд r23 §5e)
@@ -51,6 +51,7 @@
   function ringOf(n) {
     var e = typeof n.freeze === 'number' ? n.freeze : now() - n.t0, ex = n.exits.length;
     if (n.fail) return { stage: 2, stage_part: 0.4, error: true, fact: ML('Установка остановилась', 'The installation stopped'), since: n.t0 };
+    if (n.legDown) return { stage: 5, stage_part: 1, error: true, fact: ML('Готово, выходов: ' + ex, 'Done, exits: ' + ex), since: n.t0 };
     if (e < 6) { var mb = Math.round(e / 6 * 38); return { stage: 2, stage_part: Math.round(e / 6 * 1000) / 1000, error: false, fact: ML('Передано ' + mb + ' из 38 МБ', 'Sent ' + mb + ' of 38 MB'), since: n.t0 }; }
     if (e < 14) { var i = Math.min(11, Math.floor((e - 6) / 8 * 12)); return { stage: 3, stage_part: Math.round(i / 12 * 1000) / 1000, error: false, fact: ML('шаг продукта ' + i + ' из 12', 'product step ' + i + ' of 12'), since: n.t0 }; }
     if (e < 17) return { stage: 4, stage_part: 0, error: false, fact: ML('Добавляю выходы в пул', 'Adding the exits to the pool'), since: n.t0 };
@@ -60,6 +61,7 @@
   function stepOf(n) {
     var r = ringOf(n);
     if (n.fail) return { step: 'failed', state: 'failed' };
+    if (n.legDown) return { step: n.shown ? 'done' : 'access', state: 'leg_down' };
     if (r.stage === 2) return { step: 'transfer', state: 'transfer' };
     if (r.stage === 3) return { step: 'wait', state: 'installing', progress: { index: Math.round(r.stage_part * 12), total: 12, name: 'install' } };
     if (r.stage === 4) return { step: 'exits', state: 'binding' };
@@ -68,6 +70,7 @@
   }
   var STATE_TEXT = { check: ['проверка', 'checking'], transfer: ['передача файлов', 'sending files'], installing: ['установка', 'installing'],
     binding: ['приём результата', 'taking the result'], legs: ['проверка выходов', 'checking the exits'], ready: ['работает', 'running'],
+    leg_down: ['выходы не отвечают', 'exits not answering'],
     failed: ['не поставилась', 'not installed'], purging: ['удаляется с ноды', 'being deleted from the node'] };
   var KIND = { goamnezia: 'awg', govless: 'vless' };
   // NODE-W5: название и теги — на языке страницы ([ru, en]); после PATCH — как ввели
@@ -92,11 +95,13 @@
       return { name: 'k-' + n.id.slice(2, 10) + '-' + (vl ? 'vless' : 'awg2') + '-v' + fam, where: e.name, id: e.id, family: fam, kind: vl ? 'vless' : 'awg', addr: a, profile: vl ? null : 'awg2' };
     });
     var hasXui = !n.taken && n.products.some(function (p) { return p.id === 'govless'; });
-    return { id: n.id, host: n.host, name: nameOf(n), tags: tagsOf(n), port: 22, state: s.state, code: n.fail ? 'E_TRANSFER' : null,
-      text: ML(tx[0], tx[1]) + (n.fail ? ML(': файлы не дошли до ноды', ': the files did not reach the exit node') : ''),
+    var text = n.text ? tr2(n.text) : (ML(tx[0], tx[1]) + (n.fail ? ML(': файлы не дошли до ноды', ': the files did not reach the exit node') : ''));
+    return { id: n.id, host: n.host, name: nameOf(n), tags: tagsOf(n), port: 22, state: s.state, code: n.fail ? 'E_TRANSFER' : (n.legDown ? 'E_LEG_DOWN' : (n.code || null)),
+      detail: n.detail || null,
+      text: text,
       products: n.products, exits: ex, fp: n.fp, key_type: 'ed25519', iid: n.id.replace('n-', 'i-'),
       left: [], kept: [], step: s.step, progress: s.progress || null, access: s.step === 'access' && !n.taken ? 'pending' : null,
-      running: !!n.purging || (!n.fail && !done), halted: !!n.fail, deleting: !!n.deleting, addr4: n.addr4, addr6: n.addr6 || null, group: 'main', created: n.t0, ring: n.purging ? null : r,
+      running: !!n.purging || (!n.fail && !n.legDown && !done), halted: !!n.fail || !!n.legDown, deleting: !!n.deleting, addr4: n.addr4, addr6: n.addr6 || null, group: 'main', created: n.t0, ring: n.purging ? null : r,
       installed_by_kaskad: !n.taken, managed: true, addrs: n.addrs || null,
       has_xui_access: hasXui, xui_panel_port: hasXui ? (n.xuiPort || 2096) : null,
       docker_user_lock: n.docker_user_lock === true, docker_user_ports: n.docker_user_lock ? [443] : [],
@@ -135,6 +140,32 @@
       nm: ['Амстердам · IPv4', 'Amsterdam · IPv4'], tg: ['NL', 'IPv4'], docker_user_lock: false,
       products: [{ id: 'goamnezia', version: '1.0.14', mode: 'lite', domain: null }, { id: 'govless', version: '1.5.0', mode: 'pro', domain: 'v4.example.com' }] }));
   }
+  function partialNode() {
+    return node('192.0.2.80', '192.0.2.80', now() - 3600, { shown: true, addr6: '2001:db8::80',
+      nm: ['Франкфурт · IPv6', 'Frankfurt · IPv6'], tg: ['DE', 'IPv6'],
+      docker_user_lock: true, code: 'E_LEGS_SOME', detail: { down: 2, total: 4 },
+      text: ['работают 2 из 4', '2 of 4 working'],
+      products: [{ id: 'goamnezia', version: '1.0.14', mode: 'lite', domain: null }, { id: 'govless', version: '1.5.0', mode: 'pro', domain: 'de.example.com' }],
+      exits: [
+        { id: 'e-p41a2b3c41', name: 'AmneziaWG · 192.0.2.80' },
+        { id: 'e-p61a2b3c42', name: 'AmneziaWG · 2001:db8::80' },
+        { id: 'e-p42a2b3c43', name: 'VLESS · 192.0.2.80' },
+        { id: 'e-p62a2b3c44', name: 'VLESS · 2001:db8::80' }
+      ],
+      down: ['e-p41a2b3c41', 'e-p42a2b3c43'] });
+  }
+  if (scene === 'partial') {
+    NODES.push(partialNode());
+  }
+  if (scene === 'legdown') {
+    var ld = partialNode();
+    ld.legDown = true;
+    ld.code = 'E_LEG_DOWN';
+    ld.detail = null;
+    ld.text = ['выходы не отвечают: ни один выход ноды не ответил', 'exits not answering: none of the exit node exits answered'];
+    ld.down = ld.exits.map(function (e) { return e.id; });
+    NODES.push(ld);
+  }
   if (scene === '12') {
     [['192.0.2.10', ['Хельсинки · основная', 'Helsinki · main'], ['FI', 'Aeza', ['стрим', 'stream']]], ['exit.example.com', null, []],
       ['192.0.2.21', ['Стокгольм', 'Stockholm'], ['SE', 'Aeza']], ['192.0.2.22', ['Варшава', 'Warsaw'], ['PL', 'AdminVPS']],
@@ -164,6 +195,14 @@
     } else if (S.step === 'check' && e > 2) set({ step: 'setup', phase: 'setup', waiting: false }, ML('Настраиваю вход goKaskad K-3 на ноде', 'Setting up goKaskad K-3’s access on the exit node'));
     else if (S.step === 'setup' && e > 1.5) {
       var n = node(S.host, S.facts.v4[0], S.taken ? now() - 30 : now(), { products: S.products, taken: !!S.taken, fams: S.fams, addr6: S.addr6, docker_user_lock: S.docker_user_lock === true });
+      if (scene === 'partial') {
+        var v4Down = n.exits.filter(function (x) { return !/:/.test(x.name); }).map(function (x) { return x.id; });
+        if (v4Down.length && v4Down.length < n.exits.length) {
+          n.down = v4Down;
+          n.code = 'E_LEGS_SOME';
+          n.detail = { down: v4Down.length, total: n.exits.length };
+        }
+      }
       NODES.push(n);
       set({ step: 'started', phase: 'setup', waiting: false, node: n.id, iid: n.id.replace('n-', 'i-') }, ML('Установка запущена', 'The installation started'));
     }
@@ -199,8 +238,8 @@
     var rec = scene === 'same' ? NODES.filter(function (n) { return n.host === host && !n.refused && !n.fail; })[0] : null;
     if (rec) set({ step: 'refused', code: 'E_PRODUCT_PRESENT', record: rec.id,
       // the words of the panel's window (flow.text rec="panel": the node by its name, else its address; the button below)
-      text: ML('goKaskad K-3 уже знает этот адрес — это нода выхода «' + (nameOf(rec) || rec.host) + '»; по его записи на ней goAmnezia Pro 1.0.14. Если сервер переустановили — нажмите «Удалить ноду» и добавьте его снова; иначе выберите другой сервер.',
-        'goKaskad K-3 already knows this address — it is the exit node “' + (nameOf(rec) || rec.host) + '”; its record says goAmnezia Pro 1.0.14 is there. If the server was reinstalled, press “Delete exit node” and add it again; otherwise pick another server.') }, null);
+      text: ML('goKaskad K-3 уже знает этот адрес — это нода выхода «' + (nameOf(rec) || rec.host) + '»; по его записи на ней goAmnezia pro 1.0.14. Если сервер переустановили — нажмите «Удалить ноду» и добавьте его снова; иначе выберите другой сервер.',
+        'goKaskad K-3 already knows this address — it is the exit node “' + (nameOf(rec) || rec.host) + '”; its record says goAmnezia pro 1.0.14 is there. If the server was reinstalled, press “Delete exit node” and add it again; otherwise pick another server.') }, null);
     return json(200, { ok: true, sid: S.sid, state: pub() });
   }
   function answer(b) {
@@ -276,7 +315,7 @@
             var up = (n.down || []).indexOf(e.id) < 0, vl = /VLESS/.test(e.name);
             doc.exits.push(Object.assign({}, tpl, { id: e.id, index: 900 + (k++), name: e.name, name_short: e.name, named: true, where: n.addr4, host: n.addr4, addr: /:/.test(e.name) ? e.name.split(' · ')[1] : n.addr4, ip: /:/.test(e.name) ? 'v6' : 'v4', country: '', city: '', label: '', kind: vl ? 'vless' : 'awg',
               version: vl ? '' : '2.0', source: { kind: 'node', id: n.id }, node: { id: n.id, name: nameOf(n) || n.host, managed: true, host: n.host, tags: tagsOf(n) }, enabled: true, problem: null, detail: null,
-              state: up ? 'alive' : 'dead', alive: up, usable: up }));
+              state: up ? 'alive' : 'dead', alive: up, usable: up, health: up ? 'ok' : 'off' }));
           });
         });
         return json(r.status, doc);
@@ -317,11 +356,12 @@
     if (what === 'done') NODES.push(node('192.0.2.10', '192.0.2.10', now() - 3600, { shown: true }));
     if (what === 'fail') NODES.push(node('192.0.2.30', '192.0.2.30', now() - 600, { fail: true }));
     if (what === 'refused') NODES.push(node('192.0.2.40', '192.0.2.40', now() - 30, { refused: true, products: [], exits: [] }));
+    if (what === 'partial') NODES.push(partialNode());
   };
   function find(id) { for (var i = 0; i < NODES.length; i++) if (NODES[i].id === id) return i; return -1; }
   // часть U: адреса и продукты ноды (caps), выдать выход, удалить выход
   function addrsOf(n) { return n.addrs || [{ family: 4, addr: n.addr4 }].concat(n.addr6 ? [{ family: 6, addr: n.addr6 }] : []); }
-  // Н-92: у goAmnezia Pro — профили 3.1 и 2.0 (как ставит её установщик); выход «уже есть» — по продукту и профилю
+  // Н-92: у goAmnezia pro — профили 3.1 и 2.0 (как ставит её установщик); выход «уже есть» — по продукту и профилю
   var PROFS = ['awg3', 'awg2'];
   function has(n, id, a, pf) { return n.exits.some(function (e) { return xaddr(e, n) === a && (/VLESS/.test(e.name) ? 'govless' : 'goamnezia') === id && (!pf || (e.profile || 'awg2') === pf); }); }
   function caps(id) {
@@ -459,7 +499,7 @@
       n.shown = true;
       return json(200, { ok: true, shown: true, has_xui: !!xui, xui: xui, lines: n.products.map(function (p) {
         if (p.id === 'govless' && xui) return '3X-UI: ' + xui.url + '  ' + xui.username + ' / ' + xui.password;
-        return (p.id === 'goamnezia' ? 'goAmnezia Pro' : 'goVLESS') + ': https://' + n.addr4 + ':' + (p.id === 'goamnezia' ? '8443' : '2096') + '/panel-' + hex(8) + '  admin / ' + ML('пароль-пример-', 'example-password-') + hex(6);
+        return (p.id === 'goamnezia' ? 'goAmnezia pro' : 'goVLESS') + ': https://' + n.addr4 + ':' + (p.id === 'goamnezia' ? '8443' : '2096') + '/panel-' + hex(8) + '  admin / ' + ML('пароль-пример-', 'example-password-') + hex(6);
       }) });
     }
     return base(url, init);

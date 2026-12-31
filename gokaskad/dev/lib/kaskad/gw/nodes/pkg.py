@@ -19,6 +19,7 @@ the open repository of goInstaller's ``deps`` — without the key: a foreign rep
 the service files out, broken pages refused, ``.template-id`` beside). Everything downloaded is foreign input: only
 regular files, relative paths, limits of size and number."""
 
+import concurrent.futures
 import gzip
 import hashlib
 import io
@@ -55,6 +56,7 @@ _GH_URL = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9_.-]{1,64})/([A-Za-z0-9_
 _SERVICE = re.compile(r"\A(readme|license|licence|changelog|contributing)(\..*)?\Z|\.md\Z|\Apackage(-lock)?\.json\Z",
                       re.I)
 _SKIP_DIRS = (".git", "node_modules", ".github")
+_PRECOMPRESSED = (".gz", ".tgz", ".xz", ".bz2", ".zst", ".zip")
 _rng = random.SystemRandom()
 
 
@@ -174,7 +176,7 @@ def _subtree(tree, prefix):
 def _tar(files):
     """{relative path: (bytes, mode)} -> tar.gz bytes: regular files only, owner root, sorted."""
     buf = io.BytesIO()
-    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=compresslevel, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
             for path in sorted(files):
                 data, mode = files[path]
@@ -271,10 +273,12 @@ def shield_lists(net, g):
                                                                          for n in names)):
         raise PkgError("E_PKG_CHECKSUM", {"name": SHIELD_DEP})
     commit = _commit(net, repo, ref, None)                    # a foreign repository: no key
-    files = {}
-    for n in names:
-        files[n] = (net.get("https://raw.githubusercontent.com/%s/%s/%s/%s" % (repo, commit, path, n), None,
-                            50 << 20), 0o644)
+    got = _parallel(
+        names,
+        lambda n: net.get("https://raw.githubusercontent.com/%s/%s/%s/%s" % (repo, commit, path, n), None, 50 << 20),
+        max_workers=3,
+    )
+    files = dict((n, (data, 0o644)) for n, data in zip(names, got))
     return _component(SHIELD_DEP, commit[:12], ref, commit, _tar(files))
 
 
@@ -288,11 +292,18 @@ def xui(net, g):
     want = sums.get(ARCH)
     if not _NAME.match(asset) or not isinstance(want, str) or not re.match(r"\A[0-9a-f]{64}\Z", want):
         raise PkgError("E_PKG_CHECKSUM", {"name": XUI_DEP})
-    commit = _commit(net, repo, tag, None)
-    data = net.get("https://github.com/%s/releases/download/%s/%s" % (repo, tag, asset), None, FILE_MAX)
+    commit, data = _parallel(
+        [
+            lambda: _commit(net, repo, tag, None),
+            lambda: net.get("https://github.com/%s/releases/download/%s/%s" % (repo, tag, asset), None, FILE_MAX),
+        ],
+        lambda fn: fn(),
+        max_workers=2,
+    )
     if hashlib.sha256(data).hexdigest() != want:
         raise PkgError("E_PKG_CHECKSUM", {"name": XUI_DEP})
-    return _component(XUI_DEP, tag, tag, commit, _tar({asset: (data, 0o644)}))
+    lvl = 0 if asset.lower().endswith(_PRECOMPRESSED) else 1
+    return _component(XUI_DEP, tag, tag, commit, _tar({asset: (data, 0o644)}, compresslevel=lvl))
 
 
 # ── the site of the masquerade (К0 п. 1, 5) ─────────────────────────────────
@@ -417,24 +428,24 @@ def plan(products, refs, gh_key, net=None):
     "versions", "terms"}. A commit is asked before its tree: a refused key is E_GH_KEY before any download, and
     without a key the public monorepo answers anonymously."""
     net = net or Net()
-    names = ["goinstaller"] + list(products)
-    commits, trees, gopacks, fetched = {}, {}, {}, {}
-    for n in names:
-        ref = refs.get(n, "main")
-        if not isinstance(ref, str) or not _REF.match(ref):
-            raise PkgError("E_PKG_FETCH", {"name": n})
-        try:
-            commit = _commit(net, REPO, ref, gh_key)
-        except PkgError as e:
-            e.detail.setdefault("name", n)
-            raise
-        if commit not in fetched:                 # один коммит — один архив, сколько бы компонентов в нём ни было
-            r = net.get_stream("https://api.github.com/repos/%s/tarball/%s" % (REPO, commit), gh_key)
-            try:
-                fetched[commit] = _members(r)[0]
-            finally:
-                r.close()
-        tree = _subtree(fetched[commit], _subdir(n, ref))
+    if not gh_key:
+        raise PkgError("E_GH_KEY", {})
+    names = ["goinstaller"] + [p for p in products]
+    # Check the first repo commit synchronously so a bad GitHub key fails with E_GH_KEY on 1 request.
+    commits = {names[0]: _commit(net, REPOS[names[0]], refs.get(names[0], "main"), gh_key)}
+    rest = names[1:]
+    if rest:
+        shas = _parallel(rest, lambda n: _commit(net, REPOS[n], refs.get(n, "main"), gh_key), max_workers=3)
+        for n, sha in zip(rest, shas):
+            commits[n] = sha
+    blobs = _parallel(
+        names,
+        lambda n: net.get("https://api.github.com/repos/%s/tarball/%s" % (REPOS[n], commits[n]), gh_key, REPO_MAX),
+        max_workers=3,
+    )
+    trees, gopacks = {}, {}
+    for n, blob in zip(names, blobs):
+        tree, _c = _members(blob)
         g = gopack(tree, n)
         if ENTRY[n] not in tree:
             raise PkgError("E_PKG_CHECKSUM", {"name": n, "file": ENTRY[n]})
@@ -455,8 +466,9 @@ def build(pl, key_products, shield, iid, created, refs, outdir, net=None):
     """The package of the key's products into ``outdir`` (created 0700). -> {"manifest_sha256", "files": [names],
     "template": the id of the site or None, "size"}."""
     net = net or Net()
-    comps = []
-    for n in ["goinstaller"] + [p["id"] for p in key_products]:
+    order = ["goinstaller"] + [p["id"] for p in key_products]
+    verified = {}
+    for n in order:
         prod = next((p for p in key_products if p["id"] == n), None)
         why = supports(pl["gopacks"][n], prod)
         if why:
@@ -464,15 +476,28 @@ def build(pl, key_products, shield, iid, created, refs, outdir, net=None):
         files = sums_files(pl["trees"][n], n)
         if n != "goinstaller" and pl["gopacks"][n]["version"] != prod["version"]:
             raise PkgError("E_PKG_CHECKSUM", {"name": n, "version": True})
-        comps.append(_component(n, pl["gopacks"][n]["version"], refs.get(n, "main"), pl["commits"][n], _tar(files)))
-        if n == "govless":
-            comps.append(xui(net, pl["gopacks"][n]))
+        verified[n] = files
+    fetch_jobs = []
+    if "govless" in verified:
+        fetch_jobs.append(("xui", lambda: xui(net, pl["gopacks"]["govless"])))
     if shield["scan"] or shield["vk"]:
-        comps.append(shield_lists(net, pl["gopacks"]["goinstaller"]))
-    template = None
+        fetch_jobs.append(("shield", lambda: shield_lists(net, pl["gopacks"]["goinstaller"])))
     site = next((p for p in key_products if p["site"] is not None), None)
     if site is not None:
-        comp, template = site_template(net, catalog(pl["trees"][site["id"]]), site["site"]["template"])
+        fetch_jobs.append(("site", lambda s=site: site_template(net, catalog(pl["trees"][s["id"]]),
+                                                                s["site"]["template"])))
+    fetched = dict(_parallel(fetch_jobs, lambda item: (item[0], item[1]()), max_workers=3))
+    comps = []
+    for n in order:
+        comps.append(_component(n, pl["gopacks"][n]["version"], refs.get(n, "main"), pl["commits"][n],
+                                _tar(verified[n])))
+        if n == "govless":
+            comps.append(fetched["xui"])
+    if "shield" in fetched:
+        comps.append(fetched["shield"])
+    template = None
+    if "site" in fetched:
+        comp, template = fetched["site"]
         comps.append(comp)
     if sum(c["size"] for c in comps) > 400 << 20:
         raise PkgError("E_PKG_FETCH", {"too_big": True})

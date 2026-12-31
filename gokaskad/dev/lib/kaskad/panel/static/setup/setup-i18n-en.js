@@ -341,7 +341,7 @@ window.KASKAD_SETUP_I18N_EN = {
   "ex.fDirect": "Go direct",
   "ex.fDirectH": "If all exits stop responding, traffic goes out from this server’s IP — sites will see its address.",
   "ex.nodeH": "Your own exit node",
-  "ex.nodeS": "goKaskad K-3 installs goAmnezia Pro and goVLESS on your own server abroad by itself — that is your exit node",
+  "ex.nodeS": "goKaskad K-3 installs goAmnezia pro and goVLESS on your own server abroad by itself — that is your exit node",
   "ex.k6T": "The goKaskad K-3 server has no IPv6",
   "ex.k6B": "The exit nodes’ IPv6 exits don’t work, so the IPv6 level is skipped and devices go over IPv4. Enable IPv6 at the hoster of the goKaskad K-3 server — the exits will start working on their own. Or do nothing: IPv4 stays.",
   "ex.keysT": "Already have a key or a subscription?",

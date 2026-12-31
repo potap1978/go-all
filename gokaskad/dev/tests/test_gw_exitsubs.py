@@ -35,7 +35,7 @@ def b64(lines):
 
 
 def amneziawg_link(conf, name):
-    """A line of the incy subscription of goAmnezia Pro (all.txt): amneziawg://<base64url .conf without =>#<name>."""
+    """A line of the incy subscription of goAmnezia pro (all.txt): amneziawg://<base64url .conf without =>#<name>."""
     return "amneziawg://%s#%s" % (base64.urlsafe_b64encode(conf.encode()).decode().rstrip("="),
                                   urllib.parse.quote(name))
 

@@ -665,7 +665,7 @@ html.is-busy .gx-main .ga-btn:not(.gx-copy):not(.gx-link):not([data-keep]) { opa
 .kk-ex__foldwrap { display: contents; }
 .kk-ex__fold { flex: 0 0 auto; white-space: nowrap; }
 .kk-exm2__p { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* версии продуктов ноды («goAmnezia Pro 1.0.14 · goVLESS 1.4.9») — по продукту, перенос между продуктами: на телефоне
+/* версии продуктов ноды («goAmnezia pro 1.0.14 · goVLESS 1.4.9») — по продукту, перенос между продуктами: на телефоне
    строка не режется (полного текста на касании не узнать — HUNT-design D-8) */
 .kk-exm2__p:has(> span) { display: flex; flex-wrap: wrap; column-gap: .3em; white-space: normal; }
 .kk-exm2__p > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

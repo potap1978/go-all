@@ -145,7 +145,7 @@ class TestTelegramExit(unittest.TestCase):
                      renewal="0.75", estimate="53.75", currency="EUR")
         self.job = _job(api_exit=True, provider="aeza", product="goamnezia", quote=quote, name=quote["name"])
         text, buttons = self.call()
-        for item in ("Auto-renewal", "0.50 EUR", "0.75 EUR", "72-hour", "53.75 EUR", "goAmnezia Pro Lite",
+        for item in ("Auto-renewal", "0.50 EUR", "0.75 EUR", "72-hour", "53.75 EUR", "goAmnezia pro Lite",
                      "IP:22", "iwtsy.com", "24 hours", "Each additional server"):
             self.assertIn(item, text)
         self.call(buttons[0])
@@ -209,7 +209,7 @@ class TestTelegramExit(unittest.TestCase):
                                     quote=dict(label="Helsinki", name="k3-" + KEY, os="Ubuntu 24.04", term="hour",
                                                price="0.50", renewal="0.75", estimate="53.75", currency="EUR"))
                 text, buttons = self.call()
-                for expected in (domain, "goVLESS Pro", "A-запись", "свободного", "нового VPS", clue):
+                for expected in (domain, "goVLESS pro", "A-запись", "свободного", "нового VPS", clue):
                     self.assertIn(expected, text)
                 self.assertNotIn(" Lite", text)
                 self.assertNotIn(domain, str(self.ctx.reply.call_args.kwargs["markup"]))
@@ -257,7 +257,7 @@ class TestTelegramExit(unittest.TestCase):
                             product="goamnezia", count=1, paid_risk=True, order_id="123",
                             domain="k3-test.example.com", mode="pro")
             text, buttons = self.call()
-            self.assertIn("goAmnezia Pro", text)
+            self.assertIn("goAmnezia pro", text)
             self.assertIn(self.job["host"], text)
             self.assertIn(self.job["domain"], text)
             self.assertIn("DNS", text)

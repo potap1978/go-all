@@ -26,7 +26,7 @@
     GET    /api/gw/nodes/<id>/caps             «Добавить выход» (U2): the addresses of the node and its products, asked
                                                of the node (``caps``); ``have`` — the address has an exit of the product
     POST   /api/gw/nodes/<id>/exits {product, addr[, profile]}   manage.exit_add — the key from the node straight into
-                                                     the pool (profile: goAmnezia Pro awg3|awg2|awg1, Н-92)
+                                                     the pool (profile: goAmnezia pro awg3|awg2|awg1, Н-92)
     DELETE /api/gw/nodes/<id>/exits/<exit>[?rev=N][&local=1]   manage.exit_del — on the node, then out of the pool;
                                                ``local`` — the person agreed the node is not asked
     PATCH  /api/gw/nodes/<id> {name?, tags?, docker_user_lock?}   NODE-W5 labels + [q41] opt-in DOCKER-USER UDP lock
@@ -94,7 +94,7 @@ def _plan(t):
 
 
 def _add_view():
-    st = web.active()
+    st = web.active(runner=api.runner())
     if st is None:
         return None
     return {"active": True, "step": st.get("step"), "host": (st.get("opts") or {}).get("host")}
@@ -120,7 +120,7 @@ def nodes_list(req):
 
 def _session(req, b):
     """The session of the request's id (403 ``sid`` — none, foreign, malformed)."""
-    st = web.read()
+    st = web.read(runner=api.runner())
     if st is None or not web.owns(st, b.get("sid")):
         raise HttpError(403, tr("gw_nodes.web.err.sid"), code="sid")
     return st
@@ -151,7 +151,7 @@ def nodes_add(req):
         raise HttpError(409, str(e), code="busy", data=e.data)
     except KaskadError as e:
         raise routes.core_error(e)
-    st = web.wait_change(sid, 0, 2.0)
+    st = web.wait_change(sid, 0, 2.0, runner=api.runner())
     return json_response({"ok": True, "sid": sid, "state": web.public(st, _place(req)) if st else None})
 
 
@@ -161,7 +161,7 @@ def nodes_add_state(req):
     st = _session(req, b)
     since = b.get("since")
     if isinstance(since, int) and not isinstance(since, bool) and st.get("step") not in web.FINAL:
-        st = web.wait_change(b["sid"], since, 4.0) or st
+        st = web.wait_change(b["sid"], since, 4.0, runner=api.runner()) or st
     return _state(req, st)
 
 
@@ -197,7 +197,7 @@ def nodes_add_answer(req):
     doc = web.send({"op": "answer", "sid": b["sid"], "step": step, "value": value})
     if not doc.get("ok"):
         _refusal(doc)
-    return _state(req, web.wait_change(b["sid"], st.get("updated") or 0, 2.0) or st)
+    return _state(req, web.wait_change(b["sid"], st.get("updated") or 0, 2.0, runner=api.runner()) or st)
 
 
 def _read_body(req):
@@ -211,8 +211,11 @@ def _read_body(req):
             if not got:
                 break
             n += got
-    finally:
+    except BaseException:
         mv.release()
+        web._zero(buf)
+        raise
+    mv.release()
     return buf, n
 
 
@@ -224,7 +227,7 @@ def nodes_add_password(req):
     try:
         i = bytes(buf[:min(n, 80)]).find(b"\n")
         sid = bytes(buf[:i]).decode("ascii", "replace") if i > 0 else ""
-        st = web.read()
+        st = web.read(runner=api.runner())
         if st is None or not web.owns(st, sid):
             raise HttpError(403, tr("gw_nodes.web.err.sid"), code="sid")
         if st.get("step") != "password" or not st.get("waiting"):
@@ -241,7 +244,7 @@ def nodes_add_password(req):
             _refusal(doc)
     finally:
         web._zero(buf)
-    return _state(req, web.wait_change(sid, st.get("updated") or 0, 2.0) or st)
+    return _state(req, web.wait_change(sid, st.get("updated") or 0, 2.0, runner=api.runner()) or st)
 
 
 @route("POST", r"/api/gw/nodes/add/cancel")
@@ -249,7 +252,7 @@ def nodes_add_cancel(req):
     b = req.json()
     other = b.get("other") is True
     if other:
-        st = web.active()
+        st = web.active(runner=api.runner())
         if st is None:
             return json_response({"ok": True, "state": None})
         doc = web.send({"op": "cancel", "force": True})
@@ -260,7 +263,7 @@ def nodes_add_cancel(req):
         doc = web.send({"op": "cancel", "sid": b.get("sid")})
     if not doc.get("ok") and doc.get("code") != "gone":
         _refusal(doc)
-    end = web.wait_end(10.0) or st                  # the undo of flow.add (_abort) — usually seconds
+    end = web.wait_end(10.0, runner=api.runner()) or st                  # the undo of flow.add (_abort) — usually seconds
     return json_response({"ok": True, "state": web.public(end, _place(req)) if not other else None})
 
 
@@ -356,10 +359,10 @@ def node_caps(req):
         raise HttpError(409, flow.text("E_NOT_MANAGED"), code="E_NOT_MANAGED")
     c = _do(ask)
     manage._refresh(n, c)
-    n = store.must(store.load(), n["id"])
+    n = _node(req)
     names = set(e.get("name") for e in n.get("exits") or [])
     prods = [p["id"] for p in n.get("products") or [] if p.get("id") in manage.KIND]
-    # Н-92: goAmnezia Pro — its profiles the node is known to have on (the choice of the window); «have» — by the key
+    # Н-92: goAmnezia pro — its profiles the node is known to have on (the choice of the window); «have» — by the key
     # «product» (the default profile) and «goamnezia:<profile>» (an exit of that profile on the address is there)
     profs = manage.profiles_of(n) if "goamnezia" in prods else []
 
@@ -388,7 +391,7 @@ def node_exit_add(req):
     if product not in manage.KIND:
         raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="product"), code="bad")
     addr = api._str(b, "addr", required=True, max_len=45)
-    profile = b.get("profile")                       # Н-92: goAmnezia Pro only, one of its profiles; none — the first
+    profile = b.get("profile")                       # Н-92: goAmnezia pro only, one of its profiles; none — the first
     if profile is not None and (product != "goamnezia" or profile not in manage.PROFILES):
         raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="profile"), code="bad")
     _node(req)
@@ -407,7 +410,9 @@ def node_exit_del(req):
         raise HttpError(400, tr("gw_nodes.web.err.bad_field", field="rev"), code="bad")
     res = _do(manage.exit_del, req.match.group("id"), req.match.group("exit"), local=local,
               rev=int(rev) if rev is not None else None)
-    return json_response({"ok": True, "exit": res["exit"], "id": res["id"], "on_node": res["on_node"]})
+    m = store.get(store.load(), res["node"])
+    return json_response({"ok": True, "exit": res["exit"], "id": res["id"], "on_node": res["on_node"],
+                          "node": _row(m) if m is not None else None})
 
 
 TAGS_IN_MAX = 32                                    # a list longer than this is no list of tags (store refuses > 5)
@@ -462,8 +467,10 @@ def node_label(req):
 class _Shown(flow.Ui):
     def __init__(self):
         self.lines = []
+        self.called = False
 
     def show_secret(self, lines):
+        self.called = True
         self.lines.extend(lines)
 
 
@@ -499,10 +506,18 @@ def node_access(req):
     try:
         shown = flow.show_access(t["iid"], ui)
     except flow.NodeError as e:
-        raise HttpError(409, str(e), code=e.ncode)
+        if ui.called:
+            shown = True
+        else:
+            raise HttpError(409, str(e), code=e.ncode)
     except sshc.SshError as e:
-        raise HttpError(409, flow.text(e.code), code=e.code)
+        if ui.called:
+            shown = True
+        else:
+            raise HttpError(409, flow.text(e.code), code=e.code)
     except KaskadError as e:
         raise routes.core_error(e)
+    finally:
+        api._changed()
     xui = store.get_xui_access(n["id"])
     return json_response({"ok": True, "shown": bool(shown), "has_xui": bool(xui), "xui": xui, "lines": ui.lines})

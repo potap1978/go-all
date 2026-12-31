@@ -1,5 +1,5 @@
 """VLESS inbound (``vless``): no daemon of its own — an inbound of the gateway xray (kaskad/gw/xray.py, service
-kaskad-gw-xray.service), like SOCKS5 (docs/k3/SPEC-vless-inbound.md). Two modes («маскировка», as goVLESS Pro):
+kaskad-gw-xray.service), like SOCKS5 (docs/k3/SPEC-vless-inbound.md). Two modes («маскировка», as goVLESS pro):
 
     reality   only an IP (or a domain without the site): VLESS + Reality + ``xtls-rprx-vision``, the node's X25519 key,
               one shortId, a cover site by the country of the server (vless_lists: Russia — Russian sites, else
@@ -86,7 +86,7 @@ PORTS = (443, 8443)                 # the port of a new inbound: 443 when free a
 CHECK_TIMEOUT = 5.0                 # s per site of the TLS 1.3 check
 PICK_TRIES = 8                      # sites of the list checked from the node when one is picked automatically
 SECURITIES = ("reality", "tls")
-ALPN_TLS = "http/1.1"               # VLESS + TLS: ALPN of the inbound and of the links (as goVLESS Pro over TCP)
+ALPN_TLS = "http/1.1"               # VLESS + TLS: ALPN of the inbound and of the links (as goVLESS pro over TCP)
 # ALPN of the links of VLESS TLS (``inbounds.vless.tls.alpn``, reserved by SPEC-R1 §0а): a NEW inbound gets ALPN_NEW
 # (решение владельца 06.11, опыт goTelegram — the ClientHello of the apps as of a browser: h2 and http/1.1; with
 # ``fp`` chrome and only «http/1.1» xray cuts the list to http/1.1); no field or another value — ALPN_TLS, as before
@@ -100,7 +100,7 @@ ALPN_NEW = "h2,http/1.1"
 ALPN_LINKS = (ALPN_TLS, ALPN_H2, ALPN_NEW)
 RULE_PREFIX = "vl-"                 # ruleTag of the per-user chains (gw/xray.py hot_plan removes them by it)
 TLS_DIR = "/opt/kaskad/gw/tls"      # the copy of the domain's certificate xray of the gateway reads (its user may)
-# Cover sites («маскировка»): by the country of the server (vless_lists, as goVLESS Pro). The node checks the chosen
+# Cover sites («маскировка»): by the country of the server (vless_lists, as goVLESS pro). The node checks the chosen
 # one (TLS 1.3 from here) before it is used: what answers from a test bench may not from a node.
 MASKS = tuple((s, s) for s in vless_lists.INT[:8])      # compatibility: the first international sites
 MASK_KINDS = ("list", "own", "custom")

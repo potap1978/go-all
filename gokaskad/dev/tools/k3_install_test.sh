@@ -1178,7 +1178,7 @@ o=$(KASKAD_LANG=en lib t_uc 2>/dev/null)
 printf '%s\n' "$o" | head -1 | python3 -c 'import json,sys; d=json.loads(sys.stdin.readline()); sys.exit(0 if d["reason"] == "fetch" and d["text"].startswith("Couldn’t download install.sh of the test branch: no network") else 1)' \
   && ok "--update-check по-английски: отказ «Couldn’t download install.sh of the test branch…» (стенд T-334)" || bad "--update-check: язык отказа" "$o"
 grep -q '^    --update-check) init_config >/dev/null 2>&1; k3_update_check; exit \$? ;;' "$S" \
-  && grep -q '^    --self-update) init_config; self_update </dev/null ;;' "$S" \
+  && grep -q '^    --self-update) shift; init_config; self_update "$@" </dev/null; exit \$? ;;' "$S" \
   && ok "режимы --update-check и --self-update (stdin пуст: ключ не спрашивается)" || bad "нет режимов обновления для kaskadctl update"
 
 echo "── 8b. ветка обновлений: запись при установке, цепочка main → test → dev (3.2.23) ──"
@@ -1230,7 +1230,7 @@ grep -q -- '-r 0-16383' "$CALLS/curl_argv.log" && grep -q -- '--max-time 10' "$C
 ! grep -- '--config' "$CALLS/curl_argv.log" | grep -qv -- '--proto-redir =https' \
   && ok "версии веток с ключом — curl с --proto-redir =https" || bad "версия ветки: нет --proto-redir" "$(cat "$CALLS/curl_argv.log")"
 n=$(grep -c 'curl .*--config "\$\(cfg\|hdr\)"' "$S"); m=$(grep 'curl .*--config "\$\(cfg\|hdr\)"' "$S" | grep -c -- '--proto-redir =https ')
-[ "$n" = 4 ] && [ "$m" = 4 ] && ok "все 4 вызова curl с ключом GitHub (--config) — с --proto-redir =https" \
+[ "$n" = 5 ] && [ "$m" = 5 ] && ok "все 5 вызовов curl с ключом GitHub (--config) — с --proto-redir =https" \
   || bad "curl с ключом без --proto-redir" "$(grep -n 'curl .*--config "\$\(cfg\|hdr\)"' "$S" | grep -v -- '--proto-redir =https ')"
 use_root gh-redir; mk_version 3.1.0 "$FAKE_DIR/gh/test.sh"; : > "$CALLS/curl_argv.log"
 t_ghr() { kaskad_gh_curl "ghp_REDIRKEY0123456789abcdef" "https://raw.githubusercontent.com/${K3_REPO}/test/install.sh" "$W/ghr.out"

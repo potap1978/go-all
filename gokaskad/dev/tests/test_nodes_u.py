@@ -3,7 +3,7 @@
 Н-64 («Проверить снова» checks for real), Н-65 (a node removed from Kaskad is added again), Н-66 (the people routed
 through the node named before the answer), Н-67 (the changed host key named; no wrong advice). The node — the sandbox
 of tests/nodes_world.py with the real mediator (kaskad-node 1.1.0) and the stub of goInstaller 1.3.2 (``caps``,
-``user-add``, ``user-del`` of the forms U1–U1.2); the products' answers — of the forms goVLESS 6a49428 and goAmnezia Pro
+``user-add``, ``user-del`` of the forms U1–U1.2); the products' answers — of the forms goVLESS 6a49428 and goAmnezia pro
 60c790a give. Secrets: the key of a new exit is nowhere but the pool."""
 # k3-select: files=!* — the files of the sandbox node and of the fakes (a temp root), none of the repository
 
@@ -166,7 +166,7 @@ class Answers(unittest.TestCase):
 class UCase(FlowCase):
 
     def ready(self, families=(4,), **gi):
-        """A node Kaskad installed (goAmnezia Pro), goInstaller 1.3.2 on it (the stub)."""
+        """A node Kaskad installed (goAmnezia pro), goInstaller 1.3.2 on it (the stub)."""
         res, ui = self.add(families=list(families))
         self.w.goinstall(**gi)
         n = self.node(res["node"])
@@ -242,7 +242,7 @@ class ExitAdd(UCase):
         with self.assertRaises(flow.NodeError) as cm:
             manage.exit_add(n["id"], "goamnezia", nw.HOST, "awg1")        # 1.5 is not on at the node
         self.assertEqual((cm.exception.ncode, cm.exception.detail["what"]), ("E_UNSUPPORTED", "feature:profile-awg1"))
-        self.assertIn("Профиль awg1 у goAmnezia Pro на ноде выключен", str(cm.exception))
+        self.assertIn("Профиль awg1 у goAmnezia pro на ноде выключен", str(cm.exception))
         with mock.patch("kaskad.gw.ops.exit_del"):                          # the 3.1 exits gone: 3.1 stays a choice
             for e in [x for x in self.node(n["id"])["exits"] if manage._profile_of(x) == "awg3"]:
                 manage.exit_del(n["id"], e["name"])
@@ -288,7 +288,7 @@ class ExitAdd(UCase):
         with self.assertRaises(flow.NodeError) as cm:
             manage.exit_add(n["id"], "goamnezia", nw.ADDR6)
         self.assertEqual(cm.exception.ncode, "E_CAPS_OLD")
-        self.assertEqual(str(cm.exception), "goAmnezia Pro на ноде не сообщает, что умеет выдавать выходы — обновите "
+        self.assertEqual(str(cm.exception), "goAmnezia pro на ноде не сообщает, что умеет выдавать выходы — обновите "
                                             "его через goInstaller (ветка test).")
 
     def test_a_refusal_of_the_product_is_not_an_installation(self):
@@ -298,12 +298,12 @@ class ExitAdd(UCase):
         with self.assertRaises(flow.NodeError) as cm:
             manage.exit_add(n["id"], "goamnezia", nw.ADDR6)
         self.assertEqual((cm.exception.ncode, cm.exception.detail["op"]), ("E_INSTALL_FAILED", "user-add"))
-        self.assertEqual(str(cm.exception), "goAmnezia Pro не выдал выход.")
+        self.assertEqual(str(cm.exception), "goAmnezia pro не выдал выход.")
         self.w.goinstall(uadd=None, udel="E_INSTALL_FAILED", detail={"step": "x-ui"})
         with mock.patch("kaskad.gw.ops.exit_del"):
             with self.assertRaises(flow.NodeError) as cm:
                 manage.exit_del(n["id"], n["exits"][0]["name"])
-        self.assertEqual(str(cm.exception), "goAmnezia Pro не удалил пользователя выхода. Шаг продукта: x-ui.")
+        self.assertEqual(str(cm.exception), "goAmnezia pro не удалил пользователя выхода. Шаг продукта: x-ui.")
         self.assertEqual(flow.text("E_INSTALL_FAILED", {"product": "govless", "step": "x-ui"}),
                          "goVLESS не поставился. Шаг продукта: x-ui.")
         self.assertEqual(flow.text("E_TIMEOUT", {"product": "goinstaller", "op": "user-add"}),
@@ -519,7 +519,7 @@ class DeleteNode(UCase):
         said = kept[:8] + ["image-used:amnezia-awg2"] + kept[9:]             # the image stayed — and why
         self.assertEqual((note["host"], note["products"], note["kept"]), (nw.HOST, ["goamnezia"], said))
         self.assertEqual(flow.purge_lines(note), [
-            "С ноды %s удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник goKaskad K-3." % nw.HOST,
+            "С ноды %s удалено: goAmnezia pro со всеми пользователями, пользователь kaskad и посредник goKaskad K-3." % nw.HOST,
             "На ноде осталось то, чем могут пользоваться и другие программы, — goKaskad K-3 это не трогает; удалите сами, "
             "если не нужно: пакеты docker.io, containerd, runc, nginx, certbot, sqlite3 и ещё 2 пакета, а также папки "
             "/opt/go-installer/install-key/x; odd thing.",
@@ -603,7 +603,7 @@ class Pinned(UCase):
 class TakeExisting(UCase):
 
     def test_take_the_exits_of_a_product_put_by_hand(self):
-        """U2: goAmnezia Pro put without Kaskad — Ш5 only, caps, user-add: no package, no installation."""
+        """U2: goAmnezia pro put without Kaskad — Ш5 only, caps, user-add: no package, no installation."""
         self.w.goinstall()
         res, ui = self.add(families=[4, 6], take=True)
         n = self.node(res["node"])
@@ -625,7 +625,7 @@ class TakeExisting(UCase):
             flow.delete(n["id"], purge=True)
 
     def test_take_every_profile_switched_on(self):
-        """Н-92: goAmnezia Pro with 3.1 and 2.0 on (its installer's default) — both taken, named by their profile; the
+        """Н-92: goAmnezia pro with 3.1 and 2.0 on (its installer's default) — both taken, named by their profile; the
         profile that is off (1.5) is not said; the words name the profiles; the record knows them (the choice of
         «Добавить выход»)."""
         self.w.goinstall(profiles=["awg3", "awg2"])
@@ -638,7 +638,7 @@ class TakeExisting(UCase):
         self.assertEqual(len(self.w.hooks.added), 4)
         self.assertEqual(sorted(self.w.users()["goamnezia"]), sorted(e["name"] for e in n["exits"]))
         self.assertIn("Выходы взяты с продукта на ноде: 4.", ui.said)
-        self.assertIn("Профили goAmnezia Pro: AmneziaWG 3.1, AmneziaWG 2.0.", ui.said)
+        self.assertIn("Профили goAmnezia pro: AmneziaWG 3.1, AmneziaWG 2.0.", ui.said)
         self.assertFalse(any("не взят" in x or "1.5" in x for x in ui.said), ui.said)
         self.assertEqual(manage.profiles_of(n), ["awg3", "awg2"])
         self.assertEqual(n["products"][0]["profiles"], ["awg3", "awg2"])
@@ -668,7 +668,7 @@ class TakeExisting(UCase):
         self.assertEqual([e["name"] for e in n["exits"]], ["k-%s-awg2-v4" % res["iid"][:8]])
         skip = [x for x in ui.said if "не взят" in x]
         self.assertEqual(len(skip), 1, ui.said)
-        self.assertTrue(skip[0].startswith("AmneziaWG 3.1 не взят: Этот выход выключен в goAmnezia Pro на ноде"), skip)
+        self.assertTrue(skip[0].startswith("AmneziaWG 3.1 не взят: Этот выход выключен в goAmnezia pro на ноде"), skip)
         self.assertEqual(list(self.w.users()["goamnezia"]), ["k-%s-awg2-v4" % res["iid"][:8]])
         self.assertEqual(manage.profiles_of(n), ["awg3", "awg2"])           # on at the node: still a choice
 
@@ -744,10 +744,10 @@ class CheckAgain(UCase):
     def test_product_gone(self):
         n, _ui = self.ready()
         flow.HOOKS.alive = False
-        self.w.goinstall(installed={})                                       # goAmnezia Pro taken off by hand
+        self.w.goinstall(installed={})                                       # goAmnezia pro taken off by hand
         m = flow.retry(n["id"])
         self.assertEqual((m["state"], m["code"]), ("leg_down", "E_PRODUCT_MISSING"))
-        self.assertIn("На ноде нет goAmnezia Pro", flow.public(m)["text"])
+        self.assertIn("На ноде нет goAmnezia pro", flow.public(m)["text"])
 
     def test_node_unreachable_and_key_changed(self):
         n, _ui = self.ready()
@@ -773,7 +773,7 @@ class CheckAgain(UCase):
         ids = [e["id"] for e in n["exits"]]
         flow.HOOKS.legs = lambda want: dict((i, i == ids[0]) for i in want)
         m = flow.retry(n["id"])
-        self.assertEqual((m["state"], m["code"], m["detail"]), ("leg_down", "E_LEGS_SOME", {"down": 1, "total": 2}))
+        self.assertEqual((m["state"], m["code"], m["detail"]), ("ready", "E_LEGS_SOME", {"down": 1, "total": 2}))
         self.assertIn("1 из 2", flow.public(m)["text"])
 
     def test_the_list_says_what_the_exits_do(self):

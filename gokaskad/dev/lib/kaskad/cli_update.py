@@ -43,7 +43,8 @@ WHATS_NEW_TIMEOUT = 5.0
 WHATS_NEW_MAX_BYTES = 262144        # 256 KiB: easily covers the top releases in README.md
 WHATS_NEW_REPO = "potap1978/go-all/gokaskad"
 WHATS_NEW_HOSTS = ("raw.githubusercontent.com", "objects.githubusercontent.com", "github.com")
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$")
+_EXPECT_VER_RE = re.compile(r"^[0-9]+\.[0-9A-Za-z.-]{0,31}$")
 _WHATS_NEW_HDR = re.compile(r"^#{2,3}\s+(?:Что нового|What['’]s new)\s*$", re.I)  # i18n: skip — README heading
 _REL_EN_RE = re.compile(r"^\*In English\.\*\s+\*\*([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?\*\*\s*$")
 _REL_RU_RE = re.compile(r"^\*\*([0-9][0-9A-Za-z._-]*)(?:\s*[—-]\s*(.+?))?\*\*\s*$")
@@ -196,10 +197,44 @@ def _by_marks(mk, lines, before, after):
             if notes:
                 text += " " + " ".join(notes)
             return {"ok": True, "updated": False, "from": before, "to": after or before, "text": text}
+    if "update_version_mismatch" in codes:
+        p = codes["update_version_mismatch"] + ["", "", ""]
+        exp_v, act_v, br_s = p[0], p[1], p[2] or "main"
+        raise KaskadError(
+            tr("cli.update.version_mismatch", branch=br_s, actual=act_v or "?", expected=exp_v or "?"),
+            data={
+                "from": before,
+                "reason": "version_mismatch",
+                "code": "version_mismatch",
+                "expected_version": exp_v,
+                "actual_version": act_v,
+                "branch": br_s,
+            },
+        )
     if "update_error" in codes or "update_fetch_failed" in codes:
         p = codes.get("update_error") or ["fetch"]
         kind = p[0] or "install"
         branch = (p[1] if len(p) > 1 else "") or (codes.get("update_fetch_failed") or [""])[0] or "main"
+        if kind == "version_mismatch":
+            exp_v = p[2] if len(p) > 2 else ""
+            act_v = p[3] if len(p) > 3 else ""
+            raise KaskadError(
+                tr("cli.update.version_mismatch", branch=branch, actual=act_v or "?", expected=exp_v or "?"),
+                data={
+                    "from": before,
+                    "reason": "version_mismatch",
+                    "code": "version_mismatch",
+                    "expected_version": exp_v,
+                    "actual_version": act_v,
+                    "branch": branch,
+                },
+            )
+        if kind == "bad_branch":
+            raise KaskadError(tr("cli.update.bad_branch", branch=branch), code=errors.USAGE,
+                              data={"from": before, "reason": "bad_branch", "branch": branch})
+        if kind == "bad_expect_version":
+            raise KaskadError(tr("cli.update.bad_expect_version", version=branch), code=errors.USAGE,
+                              data={"from": before, "reason": "bad_expect_version"})
         if kind == "network":
             raise KaskadError(tr("cli.update.network"), data={"from": before, "reason": "network"})
         if kind == "fetch" or ("update_fetch_failed" in codes and "update_error" not in codes):
@@ -209,10 +244,34 @@ def _by_marks(mk, lines, before, after):
     return None
 
 
-def run(runner):
+def _validate_run_opts(expect_version="", branch=""):
+    ev = ""
+    if expect_version is not None and str(expect_version).strip() != "":
+        ev = str(expect_version).strip()
+        if not _EXPECT_VER_RE.match(ev):
+            raise KaskadError(tr("cli.update.bad_expect_version", version=ev), code=errors.USAGE,
+                              data={"reason": "bad_expect_version", "expected_version": ev})
+    br = ""
+    if branch is not None and str(branch).strip() != "":
+        raw_br = str(branch).strip()
+        valid_br = _valid_branch(raw_br)
+        if not valid_br:
+            raise KaskadError(tr("cli.update.bad_branch", branch=raw_br), code=errors.USAGE,
+                              data={"reason": "bad_branch", "branch": raw_br})
+        br = valid_br
+    return ev, br
+
+
+def run(runner, expect_version="", branch=""):
+    ev, br = _validate_run_opts(expect_version=expect_version, branch=branch)
     path = paths.command()
     before = file_version(path) or file_version(paths.script_copy())
-    res = _run(runner, [script(), "--self-update"], RUN_TIMEOUT, env=MARKS_ENV)
+    argv = [script(), "--self-update"]
+    if ev:
+        argv.extend(["--expect-version", ev])
+    if br:
+        argv.extend(["--branch", br])
+    res = _run(runner, argv, RUN_TIMEOUT, env=MARKS_ENV)
     after = file_version(path) or file_version(paths.script_copy())
     lines = _lines(res)
     if res.rc == 124:
@@ -271,7 +330,10 @@ def _valid_branch(branch):
     if not isinstance(branch, str):
         return None
     b = branch.strip()
-    if not b or not _BRANCH_RE.match(b) or ".." in b or b.startswith(("/", "-")) or b.endswith("/"):
+    if not b or not _BRANCH_RE.match(b):
+        return None
+    if (".." in b or "//" in b or b.startswith(("/", "-")) or b.endswith(("/", "."))
+            or b.endswith(".lock") or "/." in b or "/-" in b):
         return None
     return b
 
@@ -577,21 +639,26 @@ def cmd_check(args):
 
 
 def cmd_run(args):
+    ev, br_arg = _validate_run_opts(
+        expect_version=getattr(args, "expect_version", ""),
+        branch=getattr(args, "branch", ""),
+    )
     if not getattr(args, "json", False) and not getattr(args, "yes", False) and _is_interactive():
         doc = None
-        try:
-            doc = check(_r())
-        except KaskadError:
-            doc = None
+        if not br_arg:
+            try:
+                doc = check(_r())
+            except KaskadError:
+                doc = None
         if isinstance(doc, dict) and not doc.get("available"):
             emit(args, doc, tr("cli.update.nothing", current=doc.get("current"), branch=branch_label(doc)))
             return errors.OK
-        br = doc.get("branch") if isinstance(doc, dict) and doc.get("branch") else _configured_branch()
-        wn = fetch_whats_new(branch=br, version=doc.get("latest") if isinstance(doc, dict) else None)
+        br = br_arg or (doc.get("branch") if isinstance(doc, dict) and doc.get("branch") else _configured_branch())
+        wn = fetch_whats_new(branch=br, version=ev or (doc.get("latest") if isinstance(doc, dict) else None))
         if not confirm_update(doc=doc, whats_new=wn):
             emit(args, {"ok": True, "updated": False, "cancelled": True}, tr("cli.update.cancelled"))
             return errors.OK
-    res = run(_r())
+    res = run(_r(), expect_version=ev, branch=br_arg)
     emit(args, res, res["text"])
     return errors.OK
 
@@ -663,6 +730,8 @@ def register(subparsers):
     add_json_flag(sub.add_parser("check", help=tr("cli.update.help.check"))).set_defaults(func=cmd_check)
     pr = add_json_flag(sub.add_parser("run", help=tr("cli.update.help.run")))
     pr.add_argument("--yes", action="store_true", help=tr("cli.update.help.yes"))
+    pr.add_argument("--expect-version", default="", help=tr("cli.update.help.expect_version"))
+    pr.add_argument("--branch", default="", help=tr("cli.update.help.branch"))
     pr.set_defaults(func=cmd_run)
     pu = add_json_flag(sub.add_parser("units", help=tr("cli.update.help.units")))
     pu.add_argument("--quiet", action="store_true", help=tr("cli.update.help.units_quiet"))

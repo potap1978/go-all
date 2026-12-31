@@ -102,7 +102,9 @@ class UnitsTest(RootCase):
         self.assertIn(["systemctl", "disable", "kaskad-net.service"], self.w.sysd.calls)
         self.assertNotIn(["systemctl", "stop", "kaskad-net.service"], self.w.sysd.calls)   # never a blocking stop
         self.assertIn(["systemctl", "stop", "--no-block", "kaskad-net.service"], self.w.sysd.calls)
-        self.assertEqual(self.w.sysd.calls[-1], ["systemctl", "daemon-reload"])
+        self.assertIn(["systemctl", "stop", "--no-block", "kaskad-net-watch.service"], self.w.sysd.calls)
+        self.assertEqual(self.w.sysd.calls[-2], ["systemctl", "daemon-reload"])
+        self.assertEqual(self.w.sysd.calls[-1], ["systemctl", "reset-failed"] + list(units.UNITS))
         self.assertEqual(self.w.sysd.units["kaskad-net-watch.timer"], {"enabled": False, "active": False})
         res = units.remove(self.w.runner)                       # absent: no error
         self.assertEqual(res["removed"], [])
@@ -123,4 +125,4 @@ class UnitsTest(RootCase):
         st = units.status(self.w.runner)
         self.assertEqual(st["kaskad-net.service"], {"enabled": True, "active": False})
         self.assertEqual(st["kaskad-net-watch.timer"], {"enabled": True, "active": True})
-        self.assertEqual(st["kaskad-net-watch.service"], {"enabled": True, "active": False})   # static
+        self.assertEqual(st["kaskad-net-watch.service"], {"enabled": False, "active": False})  # static != enabled (3.5.10)

@@ -290,12 +290,12 @@ class SourceTest(unittest.TestCase):
                       "ex.nodeSome", "ex.hintNodeRun"):
                 self.assertTrue(wiz.get(k), (lang, k))
             self.assertNotIn("ex.nodeT", wiz)                     # the old small row under the key field is gone
-            self.assertIn("goAmnezia Pro", wiz["ex.nodeS"])
+            self.assertIn("goAmnezia pro", wiz["ex.nodeS"])
             self.assertIn("goVLESS", wiz["ex.nodeS"])
             for k in ("nw.retry", "nw.accessPanel"):
                 self.assertTrue(nodes.get(k), (lang, k))
-        self.assertIn("goAmnezia Pro и goVLESS на нём goKaskad K-3 поставит сам", self.read("ux-i18n-ru.js"))
-        self.assertIn("goKaskad K-3 will install goAmnezia Pro and goVLESS on it by itself", self.read("ux-i18n-en.js"))
+        self.assertIn("goAmnezia pro и goVLESS на нём goKaskad K-3 поставит сам", self.read("ux-i18n-ru.js"))
+        self.assertIn("goKaskad K-3 will install goAmnezia pro and goVLESS on it by itself", self.read("ux-i18n-en.js"))
         self.assertNotIn("это и будет выход", self.read("ux-i18n-ru.js"))
 
 

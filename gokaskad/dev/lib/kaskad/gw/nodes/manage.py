@@ -16,7 +16,7 @@ the findings of the stand Н-64…Н-67). The person's words — RU/EN by the co
 The names of the exits (К15, U1.1, U1.2): ``k-<iid8>-<profile|vless>-v<4|6>`` on the main address of the family (that
 of the installation), ``…-<the first 4 hex of SHA-256 of the canonical address>`` on any other — the same request makes
 the same name, so a lost answer asked again gives the same key (``existed``), never a second user on the node. The
-profile of goAmnezia Pro (awg3 / awg2 / awg1) is in the name and in the request (Н-92): exits of one profile are named
+profile of goAmnezia pro (awg3 / awg2 / awg1) is in the name and in the request (Н-92): exits of one profile are named
 alike however they came (installation, «Взять выходы», «Добавить выход»), and two profiles on one address are two
 exits, not one key asked twice.
 
@@ -38,7 +38,7 @@ KIND = {"goamnezia": "awg", "govless": "vless"}
 PRODUCT_OF = {"awg": "goamnezia", "vless": "govless"}
 _NAME = re.compile(r"\Ak-[0-9a-f]{8}-([a-z0-9]{1,8})-v[46](?:-[0-9a-f]{4})?\Z")
 LEG_ROUNDS = 6
-# Н-92: the profiles of goAmnezia Pro an exit can be of — the order of the choice of «Добавить выход» and of «Взять
+# Н-92: the profiles of goAmnezia pro an exit can be of — the order of the choice of «Добавить выход» and of «Взять
 # выходы» (the newest first); a profile not switched on at the node is refused by the product (E_UNSUPPORTED
 # feature:profile-<p>) before it changes anything
 PROFILES = ("awg3", "awg2", "awg1")
@@ -69,7 +69,7 @@ def tail(addr):
 
 
 def _token(n, product, profile=None):
-    """The middle of a name: ``vless``; for goAmnezia Pro — its profile (Н-92); no profile given — the profile of the
+    """The middle of a name: ``vless``; for goAmnezia pro — its profile (Н-92); no profile given — the profile of the
     node's first exit of AmneziaWG (as the installation named it), else ``awg`` (a record that knows no profile: the
     product takes its first one, U2 «профиль — по умолчанию первый»)."""
     if product == "govless":
@@ -98,7 +98,7 @@ def name_of(n, product, fam, addr, profile=None):
 
 
 def profiles_of(n):
-    """The profiles of goAmnezia Pro the node is known to have switched on (Н-92: the choice of «Добавить выход»): those
+    """The profiles of goAmnezia pro the node is known to have switched on (Н-92: the choice of «Добавить выход»): those
     the record keeps (``products[].profiles``: «Взять выходы», a profile given out, an exit removed) and those of its
     exits of AmneziaWG (the installation) — in the order of PROFILES. [] — not known (a record of an older version)."""
     have = set()
@@ -121,7 +121,7 @@ def _profile_of(e):
 
 
 def _with_profiles(products, profiles):
-    """``products`` of the record with goAmnezia Pro remembering ``profiles`` too (its exits may go, the choice stays)."""
+    """``products`` of the record with goAmnezia pro remembering ``profiles`` too (its exits may go, the choice stays)."""
     out = []
     for p in products or []:
         if isinstance(p, dict) and p.get("id") == "goamnezia":
@@ -297,9 +297,112 @@ def addrs_of(n):
     return out
 
 
+def _snap_leg_status(ids):
+    """Best-effort {pool_id: True | False} from collector health snapshot (no network I/O)."""
+    if not ids:
+        return {}
+    try:
+        from .. import exits as gx
+        snap = flow.health_snapshot()
+        recs = snap.get("exits") if isinstance(snap, dict) else None
+        if not isinstance(recs, dict):
+            return {}
+        out = {}
+        for i in ids:
+            rec = recs.get(i)
+            if not isinstance(rec, dict):
+                continue
+            if gx.usable_rec(rec):
+                out[i] = True
+            elif gx.health_of(rec)[0] == "off":
+                out[i] = False
+        return out
+    except Exception:                                # noqa: BLE001 — snapshot only: never stops exit ops
+        return {}
+
+
+def _sync_task_legs(cur, state, code, detail):
+    """Keep active access/ack task legs_ok and legs_detail aligned with the node's reconciled leg state."""
+    iid = cur.get("iid") or ""
+    t = store.load_task(iid) if store.IID.match(iid) else None
+    if t is None or t.get("step") not in ("access", "access-show", "ack"):
+        return
+    if state == "ready" and code == "E_LEGS_SOME":
+        lok, ld = "some", dict(detail or {})
+    elif state == "ready":
+        lok, ld = True, {}
+    else:
+        lok, ld = False, {}
+    store.update_task(iid, legs_ok=lok, legs_detail=ld)
+
+
+_SSH_REACH_CODES = ("E_SSH_CONNECT", "E_SSH_AUTH", "E_SSH_HOSTKEY", "E_NOT_MANAGED")
+
+
+def _reconcile_exits_state(nid, known=None, ssh_ok=False):
+    """Reconcile node state/code/detail (and active access/ack task) after ``exit_add`` or ``exit_del``.
+    Uses freshly probed ``known`` states and collector snapshot first; falls back to a single-round probe
+    (``rounds=1``, zero sleeps) only for unknown exits on degraded/partial transitions."""
+    cur = store.get(store.load(), nid)
+    if cur is None:
+        return
+    prev_state = cur.get("state")
+    if prev_state not in ("ready", "leg_down", "exit_add_failed"):
+        return
+    prev_code = cur.get("code")
+    prev_detail = dict(cur.get("detail") or {}) if isinstance(cur.get("detail"), dict) else {}
+    known = dict(known or {})
+    ids = [e["id"] for e in cur.get("exits") or [] if isinstance(e, dict) and e.get("id")]
+    upd = {}
+    if ssh_ok and cur.get("reach") in _SSH_REACH_CODES:
+        upd["reach"] = None
+
+    if prev_state == "ready" and not prev_code and all(v is True for v in known.values()):
+        if upd:
+            store.update_node(nid, **upd)
+        _sync_task_legs(cur, "ready", None, {})
+        return
+
+    if not ids:
+        new_state, new_code, new_detail = "ready", None, {}
+    else:
+        status = {i: bool(v) for i, v in known.items() if i in ids and v is not None}
+        other_ids = [i for i in ids if i not in status]
+        if other_ids:
+            status.update(_snap_leg_status(other_ids))
+        missing = [i for i in ids if i not in status]
+        if missing:
+            probed = flow.legs_each([{"id": i} for i in missing], rounds=1)
+            for i in missing:
+                v = probed.get(i)
+                if v is True or v is False:
+                    status[i] = v
+                elif prev_state == "ready" and not prev_code:
+                    status[i] = True
+                else:
+                    status[i] = False
+        total = len(ids)
+        down = sum(1 for i in ids if status.get(i) is not True)
+        if down == 0:
+            new_state, new_code, new_detail = "ready", None, {}
+        elif down < total:
+            new_state, new_code, new_detail = "ready", "E_LEGS_SOME", {"down": down, "total": total}
+        else:
+            new_state = "leg_down"
+            if prev_state == "leg_down" and prev_code not in (None, "E_LEG_DOWN", "E_LEGS_SOME") \
+                    and not (ssh_ok and prev_code in _SSH_REACH_CODES):
+                new_code, new_detail = prev_code, prev_detail
+            else:
+                new_code, new_detail = "E_LEG_DOWN", {}
+
+    upd.update(state=new_state, code=new_code, detail=new_detail)
+    store.update_node(nid, **upd)
+    _sync_task_legs(cur, new_state, new_code, new_detail)
+
+
 def exit_add(ref, product, addr, profile=None):
     """«Выдать ещё выход» (U2): the product of the node, the address of the node (the family follows it), the profile of
-    goAmnezia Pro (Н-92; none — default_profile). -> {"node", "exit": the record (no key), "existed", "legs": True |
+    goAmnezia pro (Н-92; none — default_profile). -> {"node", "exit": the record (no key), "existed", "legs": True |
     False | None}."""
     n = store.must(store.load(), ref)
     _ready(n)
@@ -321,6 +424,12 @@ def exit_add(ref, product, addr, profile=None):
     if profile:
         user["profile"] = profile                    # the name says the profile: the product gives exactly it
     with store.node_op(n["id"], _busy):
+        n = store.must(store.load(), n["id"])
+        _ready(n)
+        if not managed(n):
+            raise flow.NodeError("E_NOT_MANAGED")
+        if any(e.get("name") == name for e in n.get("exits") or []):
+            raise flow.NodeError("E_EXIT_PRESENT", {"addr": a})
         sess = flow.kaskad_session(n)
         try:
             c = caps(sess)
@@ -341,6 +450,8 @@ def exit_add(ref, product, addr, profile=None):
                 store.drop_exit(n["id"], e["name"])
             raise
         store.add_exit(n["id"], rec)
+        if rec["id"] and [rec["id"]] != pend:
+            flow.HOOKS.replace([rec["id"]])
         if rec["kind"] == "awg" and rec.get("profile") in PROFILES:
             m = store.must(store.load(), n["id"])
             store.update_node(n["id"], products=_with_profiles(m.get("products"), [rec["profile"]]))
@@ -348,6 +459,9 @@ def exit_add(ref, product, addr, profile=None):
         legs = None
         if rec["id"]:
             legs = flow.check_legs([rec])
+            _reconcile_exits_state(n["id"], known={rec["id"]: legs}, ssh_ok=True)
+        else:
+            _reconcile_exits_state(n["id"], ssh_ok=True)
     return {"node": n["id"], "exit": rec, "existed": e["existed"], "legs": legs}
 
 
@@ -383,6 +497,10 @@ def exit_del(ref, exit_ref, local=False, rev=None):
     if n.get("state") in flow.RUNNING:
         raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
     with store.node_op(n["id"], _busy):
+        n = store.must(store.load(), n["id"])
+        if n.get("state") in flow.RUNNING:
+            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
+        e = find_exit(n, e["name"])
         if rev is not None and e.get("id"):
             _pool_del(e["id"], rev=rev, dry=True)
         on_node = "kept"
@@ -400,6 +518,7 @@ def exit_del(ref, exit_ref, local=False, rev=None):
         if e.get("kind") == "awg" and _profile_of(e):                     # Н-92: the profile stays in the choice
             store.update_node(n["id"], products=_with_profiles(n.get("products"), profiles_of(n)))
         store.drop_exit(n["id"], e["name"])
+        _reconcile_exits_state(n["id"], ssh_ok=not local)
         flow.log("exit-del", node=n["id"], name=e["name"], on_node=on_node)
     return {"node": n["id"], "exit": e["name"], "id": e.get("id"), "on_node": on_node}
 
@@ -429,16 +548,8 @@ def users_off(n):
 # ── «Проверить снова» of a node that works (Н-64) ───────────────────────────
 
 def legs_each(exits, rounds=LEG_ROUNDS):
-    """{pool id: True | False | None} of the legs of ``exits`` (the existing probe of the pool, flow.HOOKS.legs): looked
-    at until every one is known or ``rounds`` looks POLL s apart."""
-    ids = [e["id"] for e in exits if e.get("id")]
-    st = {}
-    for i in range(rounds):
-        st = flow.HOOKS.legs(ids)
-        if all(st.get(x) is True for x in ids) or (i >= 2 and all(st.get(x) is not None for x in ids)):
-            break
-        flow._sleep(flow.POLL)
-    return dict((x, st.get(x)) for x in ids)
+    """{pool id: True | False | None} of the legs of ``exits`` (delegates to ``flow.legs_each``)."""
+    return flow.legs_each(exits, rounds=rounds)
 
 
 def check(n):
@@ -447,58 +558,73 @@ def check(n):
     legs; the cause is said only when they fail. -> the node."""
     exits = [e for e in n.get("exits") or [] if e.get("id")]
     with store.node_op(n["id"], _busy):
+        cur = store.get(store.load(), n["id"]) or n
         legs = legs_each(exits) if exits else {}
         reach, missing, facts, conflicts = None, [], None, None
-        if not managed(n):
-            reach = "E_NOT_MANAGED"
-        else:
-            sess = flow.kaskad_session(n)
-            try:
-                doc = flow.agent_call(sess, "info")
-                facts = result.info(doc) if doc.get("ok") else None
-                if facts is None:
-                    reach = "E_RESULT_INVALID"
-                else:
-                    conflicts = flow.parse_conflicts(doc.get("conflicts"))
-            except sshc.SshError as err:
-                reach = err.code
-            except flow.NodeError as err:
-                reach = err.ncode
-            finally:
+        sess = None
+        try:
+            if not managed(cur):
+                reach = "E_NOT_MANAGED"
+            else:
+                sess = flow.kaskad_session(cur)
+                try:
+                    doc = flow.agent_call(sess, "info")
+                    facts = result.info(doc) if doc.get("ok") else None
+                    if facts is None:
+                        reach = "E_RESULT_INVALID"
+                    else:
+                        conflicts = flow.parse_conflicts(doc.get("conflicts"))
+                except sshc.SshError as err:
+                    reach = err.code
+                except flow.NodeError as err:
+                    reach = err.ncode
+            if facts is not None:
+                missing = [p["id"] for p in cur.get("products") or [] if not facts["products"].get(p.get("id"))]
+            if sess is not None and "docker_user_lock" not in cur and not reach and not missing:
+                iid = cur.get("iid") or ""
+                task = store.load_task(iid) if store.IID.match(iid) else None
+                if task is not None and task.get("docker_user_lock") is True:
+                    try:
+                        _apply_docker_user(cur, True, sess=sess)
+                    except (flow.NodeError, sshc.SshError, KaskadError) as err:
+                        flow.log("docker_user_check_failed", node=cur["id"],
+                                 code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
+        finally:
+            if sess is not None:
                 sess.close()
         upd = {}
         if facts is not None:
-            missing = [p["id"] for p in n.get("products") or [] if not facts["products"].get(p.get("id"))]
             pub = [{"family": a["family"], "addr": a["addr"]} for a in facts["addrs"]
                    if (kik.v4_pub(a["addr"]) if a["family"] == 4 else kik.v6_pub(a["addr"]))]
             if pub:
                 upd["addrs"] = pub
             has_v6 = bool(
-                n.get("addr6")
-                or any(isinstance(e, dict) and e.get("family") == 6 for e in n.get("exits") or [])
+                cur.get("addr6")
+                or any(isinstance(e, dict) and e.get("family") == 6 for e in cur.get("exits") or [])
             )
             warns = flow.conflict_warnings(conflicts, has_v6=has_v6)
             upd["warnings"] = warns
             if warns:
-                flow.log("check_conflicts", node=n["id"], kinds=",".join(warns))
+                flow.log("check_conflicts", node=cur["id"], kinds=",".join(warns))
         down = [i for i, v in legs.items() if v is not True]
         if not down and not missing and not reach:
             upd.update(state="ready", code=None, detail={}, reach=None)
         elif not down:                                # the exits work; Kaskad cannot manage the node (S5)
             upd.update(state="ready", code=None, detail={},
                        reach="E_PRODUCT_MISSING" if missing and not reach else reach)
+        elif legs and 0 < len(down) < len(legs) and not missing:
+            upd.update(state="ready", code="E_LEGS_SOME", detail={"down": len(down), "total": len(legs)}, reach=reach)
         else:
             if reach:
                 code, d = reach, {}
             elif missing:
                 code, d = "E_PRODUCT_MISSING", {"product": missing[0]}
-            elif len(down) < len(legs):
-                code, d = "E_LEGS_SOME", {"down": len(down), "total": len(legs)}
             else:
                 code, d = "E_LEG_DOWN", {}
             upd.update(state="leg_down", code=code, detail=d, reach=reach)
-        flow.log("check", node=n["id"], code=upd.get("code") or upd.get("reach") or "OK")
-        store.update_node(n["id"], **upd)
+        flow.log("check", node=cur["id"], code=upd.get("code") or upd.get("reach") or "OK")
+        store.update_node(cur["id"], **upd)
+        _sync_task_legs(cur, upd.get("state"), upd.get("code"), upd.get("detail"))
     return store.must(store.load(), n["id"])
 
 
@@ -558,7 +684,7 @@ def take(root, node, products, fams, iid, ui):
             _need_caps(c, p, "key-user-del")
         got, profs, skipped = [], [], []
         for p in products:
-            # Н-92: goAmnezia Pro — every profile switched on at the node (3.1 and 2.0 by default of its installer), one
+            # Н-92: goAmnezia pro — every profile switched on at the node (3.1 and 2.0 by default of its installer), one
             # call per profile: a profile that is off is refused by the product before any change and is not said; a
             # profile refused for another reason is named with it, the others are still taken
             for prof in (PROFILES if p == "goamnezia" else (None,)):
@@ -600,13 +726,15 @@ def take(root, node, products, fams, iid, ui):
             store.update_node(node["id"], exits=out + [_record(e, pend[0])])
         try:
             pid = _into_pool(e, node.get("group"))
-        except flow.NodeError:
+        except BaseException:
             for x in got:
                 x.pop("key", None)
             store.update_node(node["id"], exits=out)
             raise
         out.append(_record(e, pid))
         store.update_node(node["id"], exits=out)
+        if pid and [pid] != pend:
+            flow.HOOKS.replace([pid])
     ui.say(tr("gw_nodes.ui.taken", n=len(out)))
     if profs:
         ui.say(tr("gw_nodes.ui.taken_profiles", list=", ".join(ptitle(x) for x in profs)))
@@ -756,8 +884,12 @@ def node_tcp_ports(n, info_doc=None):
 
 def _run_heal_compat(n, sess, gw_ips=None, ufw_enable=False, domain_tls=None, need_v6=None, extra_tcp=None, extra_udp=None):
     v4, v6 = parse_gw_ips(gw_ips) if gw_ips is not None else gw_ips_default()
-    udp_ports = sorted(set(node_udp_ports(n)) | {p for p in (extra_udp or ()) if isinstance(p, int) and 1 <= p <= 65535})[:_DOCKER_LOCK_MAX]
-    tcp_ports = sorted(set(node_tcp_ports(n)) | {p for p in (extra_tcp or ()) if isinstance(p, int) and 1 <= p <= 65535})[:_DOCKER_LOCK_MAX]
+    udp_ports = sorted(set(node_udp_ports(n)) | {
+        p for p in (extra_udp or ()) if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535
+    })[:_DOCKER_LOCK_MAX]
+    tcp_ports = sorted(set(node_tcp_ports(n)) | {
+        p for p in (extra_tcp or ()) if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535
+    })[:_DOCKER_LOCK_MAX]
     raw_ssh = n.get("port")
     ssh_port = raw_ssh if isinstance(raw_ssh, int) and not isinstance(raw_ssh, bool) and 1 <= raw_ssh <= 65535 else 22
     if domain_tls is None:
@@ -789,9 +921,9 @@ def heal_node_compat(node_id, gw_ips=None, ufw_enable=False, domain_tls=None, ne
     if not managed(n):
         raise flow.NodeError("E_NOT_MANAGED")
 
-    def _do(active_sess):
+    def _do(cur, active_sess):
         doc = _run_heal_compat(
-            n, active_sess, gw_ips=gw_ips, ufw_enable=ufw_enable,
+            cur, active_sess, gw_ips=gw_ips, ufw_enable=ufw_enable,
             domain_tls=domain_tls, need_v6=need_v6, extra_tcp=extra_tcp, extra_udp=extra_udp,
         )
         fixed = [str(x) for x in (doc.get("fixed") or []) if isinstance(x, str)]
@@ -800,18 +932,19 @@ def heal_node_compat(node_id, gw_ips=None, ufw_enable=False, domain_tls=None, ne
         else:
             hf = doc.get("healed_flags") if isinstance(doc.get("healed_flags"), dict) else {}
             new_warns = []
-            for w in (n.get("warnings") or []):
+            for w in (cur.get("warnings") or []):
                 flag_key = "whitevpn_hostguard" if w in ("whitevpn", "hostguard", "whitevpn_hostguard") else w
                 if not hf.get(flag_key):
                     new_warns.append(w)
         upd = {"warnings": new_warns, "compat_healed": bool(doc.get("all_healed") or strict_clear)}
-        if ufw_enable:
-            upd["ufw_enabled"] = True
-        store.update_node(n["id"], **upd)
-        flow.log("heal-compat", node=n["id"], fixed=",".join(fixed) or "none")
+        ufw_doc = doc.get("ufw") if isinstance(doc.get("ufw"), dict) else {}
+        if ufw_enable or ufw_doc.get("active") is True:
+            upd["ufw_enabled"] = (ufw_doc.get("active") is True)
+        store.update_node(cur["id"], **upd)
+        flow.log("heal-compat", node=cur["id"], fixed=",".join(fixed) or "none")
         return {
             "ok": True,
-            "node": n["id"],
+            "node": cur["id"],
             "fixed": fixed,
             "sysctl": doc.get("sysctl"),
             "ufw": doc.get("ufw"),
@@ -820,34 +953,43 @@ def heal_node_compat(node_id, gw_ips=None, ufw_enable=False, domain_tls=None, ne
         }
 
     if sess is not None:
-        return _do(sess)
+        return _do(n, sess)
     with store.node_op(n["id"], _busy):
-        own_sess = flow.kaskad_session(n)
+        cur = store.must(store.load(), n["id"])
+        if not managed(cur):
+            raise flow.NodeError("E_NOT_MANAGED")
+        own_sess = flow.kaskad_session(cur)
         try:
-            return _do(own_sess)
+            return _do(cur, own_sess)
         finally:
             own_sess.close()
 
 
-def _apply_docker_user(n, enabled, gw_ips=None):
-    """Apply or remove ``--comment kaskad-q41`` DOCKER-USER rules on exit node ``n`` (caller holds node_op)."""
+def _nonneg_int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _apply_docker_user(n, enabled, gw_ips=None, sess=None):
+    """Apply or remove ``--comment kaskad-q41`` DOCKER-USER rules on exit node ``n`` (caller holds node_op or sess)."""
     if not managed(n):
         raise flow.NodeError("E_NOT_MANAGED")
     if not enabled:
-        sess = flow.kaskad_session(n)
+        own_sess = flow.kaskad_session(n) if sess is None else None
+        active_sess = sess if sess is not None else own_sess
         try:
-            doc = _call(sess, "docker-user-lock", [], json.dumps({"contract": 1, "enabled": False},
-                                                                 separators=(",", ":")).encode("ascii"))
+            doc = _call(active_sess, "docker-user-lock", [], json.dumps({"contract": 1, "enabled": False},
+                                                                        separators=(",", ":")).encode("ascii"))
         except flow.NodeError as err:
             if err.ncode == "E_NODE_OLD":
                 raise flow.NodeError("E_DOCKER_LOCK_OLD")
             raise
         finally:
-            sess.close()
+            if own_sess is not None:
+                own_sess.close()
         if not doc["ok"]:
             raise flow._agent_fail(doc)
         store.update_node(n["id"], docker_user_lock=False, docker_user_ports=[], docker_user_ips=None)
-        removed = int(doc.get("removed") or 0)
+        removed = _nonneg_int(doc.get("removed"))
         flow.log("docker-user", node=n["id"], enabled="false", removed=removed)
         return {"node": n["id"], "enabled": False, "ports": [], "v4": [], "v6": [],
                 "applied_v4": 0, "applied_v6": 0, "removed": removed}
@@ -855,11 +997,12 @@ def _apply_docker_user(n, enabled, gw_ips=None):
     if not v4 and not v6:
         raise flow.NodeError("E_NO_GW_IPS", {})
     ports = node_udp_ports(n)
-    sess = flow.kaskad_session(n)
+    own_sess = flow.kaskad_session(n) if sess is None else None
+    active_sess = sess if sess is not None else own_sess
     try:
         if not ports:
             try:
-                info_doc = flow.agent_call(sess, "info")
+                info_doc = flow.agent_call(active_sess, "info")
                 facts = result.info(info_doc) if info_doc.get("ok") else None
             except (sshc.SshError, flow.NodeError):
                 facts = None
@@ -870,32 +1013,45 @@ def _apply_docker_user(n, enabled, gw_ips=None):
         req_doc = {"contract": 1, "enabled": True, "ports": ports, "allow_v4": v4, "allow_v6": v6,
                    "lock_v6_empty": (not v6) and (not has_v6_exits)}
         try:
-            doc = _call(sess, "docker-user-lock", [], json.dumps(req_doc, separators=(",", ":")).encode("ascii"))
+            doc = _call(active_sess, "docker-user-lock", [], json.dumps(req_doc, separators=(",", ":")).encode("ascii"))
         except flow.NodeError as err:
             if err.ncode == "E_NODE_OLD":
                 raise flow.NodeError("E_DOCKER_LOCK_OLD")
             raise
     finally:
-        sess.close()
+        if own_sess is not None:
+            own_sess.close()
     if not doc["ok"]:
         raise flow._agent_fail(doc)
     store.update_node(n["id"], docker_user_lock=True, docker_user_ports=ports,
                       docker_user_ips={"v4": v4, "v6": v6})
-    applied_v4 = int(doc.get("applied_v4") or 0)
-    applied_v6 = int(doc.get("applied_v6") or 0)
-    removed = int(doc.get("removed") or 0)
+    applied_v4 = _nonneg_int(doc.get("applied_v4"))
+    applied_v6 = _nonneg_int(doc.get("applied_v6"))
+    removed = _nonneg_int(doc.get("removed"))
     flow.log("docker-user", node=n["id"], enabled="true", v4=len(v4), v6=len(v6), ports=len(ports))
     return {"node": n["id"], "enabled": True, "ports": ports, "v4": v4, "v6": v6,
             "applied_v4": applied_v4, "applied_v6": applied_v6, "removed": removed}
 
 
-def set_docker_user_lock(node_id, enabled, gw_ips=None):
+def set_docker_user_lock(node_id, enabled, gw_ips=None, *, sess=None, allow_running=False):
     """[q41] Enable or disable opt-in DOCKER-USER UDP port protection on exit node ``node_id``."""
     if not isinstance(enabled, bool):
         raise KaskadError(tr("gw_nodes.err.bad_bool"), code=USAGE)
     n = store.must(store.load(), node_id)
-    _ready(n)
+    if allow_running:
+        if n.get("state") in ("refused", "failed") or not n.get("bound"):
+            raise KaskadError(tr("gw_nodes.err.add_again"), code=USAGE)
+    else:
+        _ready(n)
+    if sess is not None:
+        return _apply_docker_user(n, enabled, gw_ips=gw_ips, sess=sess)
     with store.node_op(n["id"], _busy):
+        n = store.must(store.load(), n["id"])
+        if allow_running:
+            if n.get("state") in ("refused", "failed") or not n.get("bound"):
+                raise KaskadError(tr("gw_nodes.err.add_again"), code=USAGE)
+        else:
+            _ready(n)
         return _apply_docker_user(n, enabled, gw_ips=gw_ips)
 
 
@@ -903,8 +1059,10 @@ def sync_docker_user(node_id, gw_ips=None):
     """[q41] Sync DOCKER-USER rules on exit node ``node_id`` to its current ``docker_user_lock`` state and ``gw_ips``."""
     n = store.must(store.load(), node_id)
     _ready(n)
-    enabled = n.get("docker_user_lock") is True
     with store.node_op(n["id"], _busy):
+        n = store.must(store.load(), n["id"])
+        _ready(n)
+        enabled = n.get("docker_user_lock") is True
         return _apply_docker_user(n, enabled, gw_ips=gw_ips)
 
 

@@ -757,7 +757,7 @@ require(process.argv[2]); require(process.argv[3]);
 })();
 """)
         self.assertIn("Что такое подписка:", out["explain0"])              # no rows — the explanation is shown
-        self.assertIn("goAmnezia Pro", out["explain0"])
+        self.assertIn("goAmnezia pro", out["explain0"])
         self.assertTrue(out["dis0"])
         self.assertEqual(out["checking"], "Проверяем, что это за ключ…")      # T-3318 Б-1: the server decides
         self.assertFalse(out["disChecking"])
@@ -765,7 +765,7 @@ require(process.argv[2]); require(process.argv[3]);
         self.assertTrue(out["disBad"])
         self.assertEqual(out["known"], "Узнали: ключ VLESS · Vienna")
         self.assertEqual(out["cleared"], "")
-        self.assertEqual(out["subGa"], "Узнали: подписка goAmnezia Pro")        # its address: /s-<43>/…
+        self.assertEqual(out["subGa"], "Узнали: подписка goAmnezia pro")        # its address: /s-<43>/…
         self.assertEqual(out["sub"], "Узнали: ссылка подписки")                  # R-333 П1: any other one — neutral
         self.assertEqual(out["err"], "Сервер подписки ответил 404")
         self.assertEqual(out["kept"], "https://sub.example.net/s-abc/all")    # a failed add keeps the text in the field

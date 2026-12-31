@@ -125,7 +125,9 @@
         const b = el("button", { type: "button", class: "gx-kv__copy", title: t("c.copy"), "aria-label": t("c.copy") }, icon("copy", 14));
         b.addEventListener("click", async (ev) => {
           ev.stopPropagation();
-          if (!(await copyText(text))) return;
+          let value = "";
+          try { value = typeof text === "function" ? await text() : text; } catch (e) { return; }
+          if (!value || !(await copyText(value))) return;
           b.classList.add("is-done");
           b.replaceChildren(icon("check", 14));
           clearTimeout(b._t);
@@ -136,7 +138,9 @@
       copyBtn(text, label, opts = {}) {
         const base = label || t("c.copy");
         const b = U.btn(base, opts.kind || "copy", async () => {
-          if (!(await copyText(text))) return;
+          let value = "";
+          try { value = typeof text === "function" ? await text() : text; } catch (e) { return; }
+          if (!value || !(await copyText(value))) return;
           b.classList.add("is-done");
           b.replaceChildren(icon("check", 14), txt(t("c.copied")));
           clearTimeout(b._t);

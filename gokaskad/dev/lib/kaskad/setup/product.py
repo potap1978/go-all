@@ -72,7 +72,7 @@ EXTRAS = (                          # title and desc are keys of the catalog: ex
     {"id": "backup", "title": "setup.product.extraBackup", "desc": "setup.product.extraBackupDesc", "hl": "xbak"},
 )
 
-# Links of the wizard (3.3.3, UX-333): only real pages. «exit_guide» — the guide «goAmnezia Pro на зарубежном VPS» for
+# Links of the wizard (3.3.3, UX-333): only real pages. «exit_guide» — the guide «goAmnezia pro на зарубежном VPS» for
 # the line «Нет сервера за рубежом?» of the stage «Выходы»: None until the guide is published (the line goes without a
 # link). «Купить домен» is the partner address of AdminVPS from HOSTING (doc(): links.domain_buy, OWNER-FEEDBACK №47;
 # the page says the domains are in the section «Домены» of the site) — no second copy here.

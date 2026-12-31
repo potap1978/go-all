@@ -279,7 +279,7 @@ class EndToEnd(FlowCase):
 
     def test_the_window_default_installs_both_products(self):
         """Owner 14.11: the window «Добавить ноду выхода» has both products chosen (the wizard promises «Kaskad сам
-        поставит goAmnezia Pro и goVLESS»). Its answer by «Поставить» with nothing changed but «Нет домена» (Reality —
+        поставит goAmnezia pro и goVLESS»). Its answer by «Поставить» with nothing changed but «Нет домена» (Reality —
         the literal tests/test_22a_ui.py holds the window to) goes the whole way: the options, the key, goInstaller,
         four exits — an IPv4 and an IPv6 one of each product — in the pool and in the record of the node."""
         from kaskad.gw.nodes import web
@@ -360,7 +360,7 @@ class EndToEnd(FlowCase):
         with self.assertRaises(flow.NodeError) as cm:
             self.add()
         self.assertEqual(cm.exception.ncode, "E_PRODUCT_PRESENT")
-        self.assertIn("goAmnezia Pro", str(cm.exception))
+        self.assertIn("goAmnezia pro", str(cm.exception))
         with self.assertRaises(KaskadError) as cm:
             self.add(products=["govless"], gv_mode="pro", domain="vpn.example.com")
         self.assertIn(res["node"], str(cm.exception))

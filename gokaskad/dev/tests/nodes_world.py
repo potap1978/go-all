@@ -123,8 +123,8 @@ class FakeNet(object):
                                                    "files": ["blacklist-v4.txt", "blacklist-v6.txt"]}]}).encode()}
         self.xui = b"x-ui release " * 1000
         ga = {"bootstrap.sh": b"#!/bin/bash\necho ga\n", "lib/a.sh": b"echo a\n",
-              "docs/terms.ru.txt": "Условия goAmnezia Pro.\n<b>жирно</b>\x1b[31m".encode(),
-              "docs/terms.en.txt": b"Terms of goAmnezia Pro.\n",
+              "docs/terms.ru.txt": "Условия goAmnezia pro.\n<b>жирно</b>\x1b[31m".encode(),
+              "docs/terms.en.txt": b"Terms of goAmnezia pro.\n",
               "templates_catalog.json": json.dumps({"categories": [{"id": "b", "templates": [
                   {"id": "gh_test_site", "repo_url": "https://github.com/example/site", "sparse_path": ""},
                   {"id": "x" * 70, "repo_url": "https://github.com/example/long", "sparse_path": ""}]}]}).encode(),

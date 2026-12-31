@@ -1,4 +1,4 @@
-"""Cover sites of VLESS Reality by the country of the server (docs/k3/SPEC-vless-inbound.md §4.2), as goVLESS Pro
+"""Cover sites of VLESS Reality by the country of the server (docs/k3/SPEC-vless-inbound.md §4.2), as goVLESS pro
 (``lib/reality_domains.sh``): a server in Russia hides behind Russian sites, any other one behind international ones —
 a Russian mobile network that lets only «white» sites through still lets a Russian site through, and a foreign server
 that «talks» to a Russian site all day looks odd.

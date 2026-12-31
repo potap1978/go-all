@@ -161,7 +161,7 @@
         el("strong", { role: "status", text: info })];
       if (v.active && why) blocks.push(el("div", { class: "gx-hint", text: t(why) }));
       if (kind === "pilot") {
-        if (v.product) blocks.push(el("b", { text: v.mode === "pro" ? (v.product === "govless" ? "goVLESS Pro TLS" : "goAmnezia Pro") + " · " + (v.domain || "") : v.product === "govless" ? "goVLESS Lite" : "goAmnezia Pro Lite" }));
+        if (v.product) blocks.push(el("b", { text: v.mode === "pro" ? (v.product === "govless" ? "goVLESS pro TLS" : "goAmnezia pro") + " · " + (v.domain || "") : v.product === "govless" ? "goVLESS Lite" : "goAmnezia pro Lite" }));
         if (v.confirmed || v.paid_risk) blocks.push(el("div", { text: "✓ " + t("pt.approved") }));
         if (v.accepted) blocks.push(el("div", { text: "✓ " + t("pt.accepted") }));
         if (v.offer && v.has_frame) blocks.push(el("div", { text: [v.offer.label, v.offer.price + " " + v.offer.currency,

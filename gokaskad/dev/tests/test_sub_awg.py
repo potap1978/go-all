@@ -1,5 +1,5 @@
 """AmneziaWG and WireGuard in the subscription of /p/<токен>/sub (owner 24.10, docs/k3/SPEC-vless-inbound.md §8):
-the .conf of a device as a line «amneziawg://<base64url .conf, no =>#<name>» — the line of Incy and of goAmnezia Pro
+the .conf of a device as a line «amneziawg://<base64url .conf, no =>#<name>» — the line of Incy and of goAmnezia pro
 all.txt; after the links of VLESS and Hysteria2, which stay as they were (same text, same places); only the user's
 own enabled devices; the mark «ждут новых настроек» stays; old data (3.3.7.9) — the same token, the same address,
 nothing written by a fetch (3.3.7.9 reads the data back)."""
@@ -206,14 +206,14 @@ class AwgInTheSubscriptionTest(SubAwgCase):
 
 class LineFormatTest(SubAwgCase):
     def test_the_line_is_the_one_of_goamnezia_all_txt(self):
-        # goAmnezia Pro pages_server.amneziawg_link: base64url of the .conf with one line feed, no «=», the name quoted
+        # goAmnezia pro pages_server.amneziawg_link: base64url of the .conf with one line feed, no «=», the name quoted
         conf = awg_conf(3, line="2.0")
         name = "goKaskad K-3 · AmneziaWG 2.0 · iPhone Маши"
         ga = "amneziawg://%s#%s" % (base64.urlsafe_b64encode(conf.encode()).decode().rstrip("="),
                                     urllib.parse.quote(name, safe=""))
         self.assertEqual(userpage.amneziawg_link(conf, name), ga)
         self.assertEqual(userpage.amneziawg_link(conf + "\n\n", name), ga)          # one line feed at the end
-        # the parser of the egress pool of Kaskad reads all.txt of goAmnezia Pro (the format of Incy) — reads ours too
+        # the parser of the egress pool of Kaskad reads all.txt of goAmnezia pro (the format of Incy) — reads ours too
         install_parser()
         got = exits.load_parser().extract(ga)
         self.assertEqual(len(got), 1)

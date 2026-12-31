@@ -390,11 +390,47 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5, 3.5.6 и 3.5.7)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5, 3.5.6, 3.5.7, 3.5.8, 3.5.9 и 3.5.10)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.10 — службы systemd: таймеры, разовые службы и удаление без хвостов**
+
+- На ноде выхода разовая служба `kaskad-node-compat.service` больше не включается сама (`[Install]` убран, `RemainAfterExit` не добавлен): её запускает только `kaskad-node-compat.timer` (при загрузке и каждые 2 мин), лечение совместимости убирает старую ссылку включения и сразу делает один прогон; при снятии — `reset-failed`. `kaskad-node-docker-lock.service` (`RemainAfterExit=yes`) снимается через `disable --now` и `reset-failed`.
+- Ответ `static` / `indirect` от `systemctl is-enabled` больше не считается «включено» (`kaskadctl net status --json`, проверки шлюза): `kaskad-net-watch.service` не выглядит упавшей между прогонами таймера. Входящий протокол, который выключен, но остался включённым при загрузке, выключается (`disable --now`) и тогда, когда служба уже остановлена или упала.
+- Удаление таймера останавливает его разовую службу (`stop --no-block`), а после `daemon-reload` удалённые службы получают `systemctl reset-failed` (`kaskad-net*`, правила шлюза, проверки, сертификаты, `kaskad-exit-sub`, туннели); `gw disable` останавливает идущий прогон `kaskad-gw-rules.service` / `kaskad-gw-rules-load.service`.
+
+*In English.* **3.5.10 — systemd units: timers, oneshots, and removal without leftovers**
+
+- On exit nodes the oneshot `kaskad-node-compat.service` is no longer enabled by itself (`[Install]` removed, no `RemainAfterExit`): only `kaskad-node-compat.timer` (at boot and every 2 min) starts it; heal-compat drops the legacy enable symlink and runs it once right away, and removal calls `reset-failed`. `kaskad-node-docker-lock.service` (`RemainAfterExit=yes`) is removed with `disable --now` and `reset-failed`.
+- `static` / `indirect` from `systemctl is-enabled` no longer counts as enabled (`kaskadctl net status --json`, gateway checks): `kaskad-net-watch.service` no longer looks down between timer runs. An inbound switched off but still enabled at boot is disabled (`disable --now`) even when its service is already stopped or failed.
+- Removing a timer stops its oneshot (`stop --no-block`), and after `daemon-reload` the removed units get `systemctl reset-failed` (`kaskad-net*`, gateway rules, probes, certificates, `kaskad-exit-sub`, tunnels); `gw disable` stops an in-flight `kaskad-gw-rules.service` / `kaskad-gw-rules-load.service` run.
+
+**3.5.9 — безголовое обновление с проверкой версии и ветки, загрузка по хешу коммита, таблица портов и карточка MCP**
+
+- `kaskadctl update run` и `gokaskad --self-update` принимают `--expect-version` и `--branch`: отказ `version_mismatch` без замены программы, проверка заголовка без `head | grep` и запись `KASKAD_BRANCH`.
+- Загрузки из `raw.githubusercontent.com` разрешают 40-символьный SHA коммита через `api.github.com` (`Accept: application/vnd.github.sha`, ключ в `--config` `0600`) с откатом на ветку при сбое API.
+- Добавлены `NEIGHBOURS.md` (`must` / `soft` / `info`), `/etc/kaskad/.install-source` и `KASKAD_COMMIT`, карточка `/etc/go-mcp.d/gokaskad.json` (`0644`) и названия со строчной `pro` (`goAmnezia pro`, `goVLESS pro`).
+
+*In English.* **3.5.9 — TOCTOU-pinned headless updates, commit-SHA Raw fetches, port table, and MCP discovery drop-in**
+
+- `kaskadctl update run` and `gokaskad --self-update` accept `--expect-version` and `--branch`: staged `version_mismatch` rejection, pipe-free `IFS= read -r` shebang checks, and `KASKAD_BRANCH` persistence.
+- `raw.githubusercontent.com` downloads resolve the 40-hex commit SHA via `api.github.com` (`Accept: application/vnd.github.sha`, `0600` `--config`, zero `argv` token) with branch fallback on API failure.
+- Added `NEIGHBOURS.md` (`must` / `soft` / `info`), `/etc/kaskad/.install-source` + `KASKAD_COMMIT`, `/etc/go-mcp.d/gokaskad.json` (`0644`, cleaned up on uninstall), and lowercase `pro` (`goAmnezia pro`, `goVLESS pro`).
+
+**3.5.8 — завершение установки нод с одним рабочим стеком IPv4/IPv6, мастер нод в один клик, исправления жизненного цикла и ускорение установки**
+
+- Завершение установки dual-stack ноды выхода с предупреждением `E_LEGS_SOME` при работе хотя бы одного стека IPv4/IPv6 (без остановки шага 5 на `E_LEG_DOWN`), безусловный `DOCKER-USER` + неинтерактивная автоустановка `UFW` и порядок правил `FORWARD` / `ip6tables INPUT` `KASKAD-Q41`.
+- Мастер нод в один клик: умная вставка SSH (`root@host`, `ssh -p`, `[IPv6]:port`, URL), фокус и Enter с клавиатуры на компьютере, живая подсказка готовности и сводка режима на шаге 2, кнопка Reality, автовыбор подключённого партнёрского хостера и открытие карточки ноды в один клик.
+- Жизненный цикл и ускорение нод выхода: синхронизация `exit_add`/`exit_del` и IP `COMPAT_CONF`/WhiteVPN при переезде, сохранение одноразового доступа панели при временном сбое `install-ack`, фиксы утечки `ControlMaster`, ранней блокировки `web-session` до PID и замыканий `NODE-STILL`, строго монотонный `wait_change` (в 16,7 раза быстрее), один `ssh-keyscan`, параллельная сборка `pkg` с согласованным `pkg-put` 4 МиБ и `scripts.probe` через stdin без `E2BIG` (лимит Linux 128 КиБ `MAX_ARG_STRLEN`).
+
+*In English.* **3.5.8 — partial-legs exit-node completion, 1-click onboarding UX, lifecycle bug fixes, and setup latency optimizations**
+
+- Dual-stack exit-node onboarding completes with an `E_LEGS_SOME` warning when at least one IPv4/IPv6 family works (instead of halting Step 5 on `E_LEG_DOWN`), plus unconditional `DOCKER-USER`, non-interactive `UFW` auto-install, and `FORWARD` / `ip6tables INPUT` `KASKAD-Q41` firewall ordering.
+- Effortless 1-click exit-node onboarding UX: smart SSH paste (`root@host`, `ssh -p`, `[IPv6]:port`, URLs), desktop keyboard focus and Enter ergonomics, live Step 2 readiness hint and mode summary, prominent Reality fallback button, auto-selected connected partner hoster, and 1-click open node card after setup.
+- Exit-node lifecycle fixes and latency speedup: `exit_add`/`exit_del` node state sync, `COMPAT_CONF`/WhiteVPN IP sync on gateway migration, preserving once-only panel access on transient `install-ack` failure, SSH `ControlMaster` leak, `web-session` pre-PID lockout and `NODE-STILL` closure fixes, strictly monotonic `wait_change` (`16.7x` faster), single-call `ssh-keyscan`, parallel `pkg` build with negotiated `4 MiB` `pkg-put`, and stdin-piped `scripts.probe` fixing Linux `128 KiB` `MAX_ARG_STRLEN` (`E2BIG`).
 
 **3.5.7 — защита веб-панели от OOM при параллельных запросах MCP, встроенное чтение без форков и изоляция подпроцессов**
 
@@ -446,13 +482,13 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 
 - При настройке ноды выхода на Ubuntu/Debian с `needrestart` записывается собственный drop-in `/etc/needrestart/conf.d/99-kaskad-node.conf` (убирается при отключении и откате, чужие файлы и симлинки не трогаются), а юнит `kaskad-node-install-<iid>` защищён от повторного запуска (`ConditionPathExists` + `O_EXCL`), чтобы фоновые обновления ОС не обрывали и не перезапускали установку по кругу.
 - Если установка ноды всё же прервалась с собственным `E_ROLLBACK_PENDING`, K-3 автоматически откатывает её до отключения ноды, а проба заранее обнаруживает незавершённый откат (`goinstall --install-key rollback --iid <iid>`) и недоустановленные продукты (`E_PARTIAL_INSTALL`) вместо ложного `E_CAPS_OLD`.
-- Диагностика блокировок APT/dpkg (`E_INSTALL_LOCK`) и нехватки места на диске (`E_INSTALL_SPACE`) расширена с шага `docker` на остальные шаги установки (`cert`, `nginx`, `site` и др.) для goAmnezia Pro и goVLESS без утечки сырого журнала.
+- Диагностика блокировок APT/dpkg (`E_INSTALL_LOCK`) и нехватки места на диске (`E_INSTALL_SPACE`) расширена с шага `docker` на остальные шаги установки (`cert`, `nginx`, `site` и др.) для goAmnezia pro и goVLESS без утечки сырого журнала.
 
 *In English.* **3.5.3 — exit-node `needrestart` protection, self-rollback recovery, and APT/disk diagnostics**
 
 - During exit-node setup on Ubuntu/Debian systems with `needrestart`, K-3 installs an owned drop-in `/etc/needrestart/conf.d/99-kaskad-node.conf` (cleaned up on unenroll/undo while leaving foreign configs and symlinks untouched) and guards `kaskad-node-install-<iid>` against re-execution (`ConditionPathExists` + `O_EXCL`) so background OS upgrades cannot kill and re-trigger an installation.
 - Self-referential `E_ROLLBACK_PENDING` results now trigger automatic rollback before unenrolling the exit node, and probing detects unfinished rollbacks (`goinstall --install-key rollback --iid <iid>`) and interrupted product installs (`E_PARTIAL_INSTALL`) upfront instead of showing a misleading `E_CAPS_OLD`.
-- Safe APT/dpkg lock (`E_INSTALL_LOCK`) and disk-space (`E_INSTALL_SPACE`) failure diagnostics now cover non-docker installation steps (`cert`, `nginx`, `site`, etc.) for both goAmnezia Pro and goVLESS without exposing raw journal lines.
+- Safe APT/dpkg lock (`E_INSTALL_LOCK`) and disk-space (`E_INSTALL_SPACE`) failure diagnostics now cover non-docker installation steps (`cert`, `nginx`, `site`, etc.) for both goAmnezia pro and goVLESS without exposing raw journal lines.
 
 **3.5.2 — графики отклика и частота замеров выходов AmneziaWG**
 
@@ -490,14 +526,14 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 
 **3.4.11 — установка нод и проверка сервера**
 
-- При сбое Docker мастер показывает, на каком этапе остановилась установка goAmnezia Pro. Кнопка «Скопировать для поддержки» копирует код, номер попытки и пояснение без паролей и содержимого журнала. После завершённого отката можно заново проверить SSH по прежнему адресу и порту.
-- На канале `dev` К3 берёт goAmnezia Pro из `dev`. Установщик даёт Docker время на запуск и различает ошибки пакетов, службы, API и сети. Для goInstaller и goVLESS остаётся `test`. Явный выбор `--ref` действует на все компоненты.
+- При сбое Docker мастер показывает, на каком этапе остановилась установка goAmnezia pro. Кнопка «Скопировать для поддержки» копирует код, номер попытки и пояснение без паролей и содержимого журнала. После завершённого отката можно заново проверить SSH по прежнему адресу и порту.
+- На канале `dev` К3 берёт goAmnezia pro из `dev`. Установщик даёт Docker время на запуск и различает ошибки пакетов, службы, API и сети. Для goInstaller и goVLESS остаётся `test`. Явный выбор `--ref` действует на все компоненты.
 - При запуске проверки сервера видно, почему кнопка временно недоступна. Панель показывает ход проверки, обновляет результаты и поясняет, какие замеры не удалось получить.
 
 *In English.* **3.4.11 — node installation and server checks**
 
-- When Docker fails, the wizard shows where goAmnezia Pro setup stopped. Copy for support includes the error code, attempt ID and explanation without passwords or log contents. After rollback, you can check SSH again using the same address and port.
-- On the `dev` channel, K3 fetches goAmnezia Pro from `dev`. The installer waits for Docker to start and distinguishes package, service, API and network failures. goInstaller and goVLESS still use `test`. An explicit `--ref` applies to all components.
+- When Docker fails, the wizard shows where goAmnezia pro setup stopped. Copy for support includes the error code, attempt ID and explanation without passwords or log contents. After rollback, you can check SSH again using the same address and port.
+- On the `dev` channel, K3 fetches goAmnezia pro from `dev`. The installer waits for Docker to start and distinguishes package, service, API and network failures. goInstaller and goVLESS still use `test`. An explicit `--ref` applies to all components.
 - The panel explains why the server check button is temporarily unavailable. It shows progress, refreshes results and identifies missing measurements.
 
 **3.4.10 — мониторинг сети и схема подключений**
@@ -722,7 +758,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   поля `state.json` возвращают ошибку состояния.
 - Защита панели, подписок, журнала аудита MCP и установщика: добавление выходов и подписок в панели, мастере,
   `kaskadctl` и SSH-меню проверяет ссылки подписки одной строкой без управляющих строк `curl` и приводит ссылки
-  goAmnezia Pro к `/all.vpn`, а вызовы `curl` в установщике и боте экранируют заголовки и адреса. Веб-панель строго
+  goAmnezia pro к `/all.vpn`, а вызовы `curl` в установщике и боте экранируют заголовки и адреса. Веб-панель строго
   разбирает заголовок `Host` по RFC 9110 (отклоняя дубликаты `Host` и подмену адреса в одноразовой ссылке входа
   `POST /api/panel/link`), объединяет несколько заголовков `Cookie` и закрывает административные маршруты `GET`,
   запускающие проверки или загрузку каталога шаблонов, для запросов с чужих сайтов и соседних портов
@@ -762,7 +798,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   clean state error.
 - Hardening of the panel, subscriptions, MCP audit log and installer: adding exits and subscriptions in the panel, the
   wizard, `kaskadctl` and the SSH menu validates single-line subscription URLs without `curl` config injection and
-  normalizes goAmnezia Pro links to `/all.vpn`, while installer and bot `curl` helpers escape headers and URLs. The web
+  normalizes goAmnezia pro links to `/all.vpn`, while installer and bot `curl` helpers escape headers and URLs. The web
   panel strictly parses `Host` per RFC 9110 (rejecting duplicate `Host` headers and authority spoofing in one-time
   login links from `POST /api/panel/link`), joins multiple `Cookie` headers and restricts administrative `GET` routes
   that trigger checks or template catalog downloads against foreign sites and sibling ports (`Sec-Fetch-Site: same-site`).
@@ -771,7 +807,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   downgrades and bounds HTTP-01 connections and timeouts, and bot callbacks and installer temp files validate IP
   addresses and use `mktemp`.
 
-**3.3.7.27 — проверка IPv6 NDP и автоматический обход фильтра хостера; зарубежные выходы VLESS на домене только с AAAA; ноды выхода с goAmnezia Pro ставятся на AmneziaWG 3.1; поддержка ядер Linux 6.8.0-151 и 7.0.0-44+**
+**3.3.7.27 — проверка IPv6 NDP и автоматический обход фильтра хостера; зарубежные выходы VLESS на домене только с AAAA; ноды выхода с goAmnezia pro ставятся на AmneziaWG 3.1; поддержка ядер Linux 6.8.0-151 и 7.0.0-44+**
 
 - Проверка IPv6 NDP шлюза и автоматический обход фильтра хостера: если на внешнем интерфейсе сервера есть глобальный
   адрес IPv6 и шлюз IPv6 по умолчанию, goKaskad K-3 проверяет обнаружение соседей IPv6 — сравнивает адресный (unicast)
@@ -792,7 +828,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   есть только записи `AAAA` (без записей `A`), исходящее подключение xray шлюза теперь использует `ForceIPv6` вместо
   `ForceIPv4` — такой выход подключается и проходит проверку; домены, у которых есть и запись `A`, сохраняют
   `ForceIPv4`.
-- Новая нода выхода с goAmnezia Pro по умолчанию ставит AmneziaWG 3.1: добавление новой ноды выхода — в окне панели,
+- Новая нода выхода с goAmnezia pro по умолчанию ставит AmneziaWG 3.1: добавление новой ноды выхода — в окне панели,
   в мастере, в SSH-меню и командой `kaskadctl gw exit-node add` без `--ga-profile` — теперь устанавливает AmneziaWG 3.1
   (`awg3:3.1`) вместо 2.0 (`awg2:2.0`). Уже добавленные ноды выхода не меняются; флагом `--ga-profile` по-прежнему
   можно выбрать другой профиль.
@@ -804,7 +840,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   счётчики одиночных портов в наборах, а `kaskad-net.service` при загрузке заранее подгружает модули `nft_fib_ipv4`,
   `nft_fib_ipv6`, `nft_fib_inet`, `nft_tproxy`, `nf_tproxy_ipv4` и `nf_tproxy_ipv6`.
 
-*In English.* **3.3.7.27 — conditional IPv6 NDP check and automatic workaround; foreign VLESS exits on an AAAA-only domain; new exit nodes with goAmnezia Pro default to AmneziaWG 3.1; Linux kernels 6.8.0-151 and 7.0.0-44+ support**
+*In English.* **3.3.7.27 — conditional IPv6 NDP check and automatic workaround; foreign VLESS exits on an AAAA-only domain; new exit nodes with goAmnezia pro default to AmneziaWG 3.1; Linux kernels 6.8.0-151 and 7.0.0-44+ support**
 
 - Conditional gateway IPv6 NDP check and automatic workaround: when the server has an outer global IPv6 address and a
   default IPv6 gateway on its external interface, goKaskad K-3 probes IPv6 neighbor discovery — unicast Neighbor
@@ -823,7 +859,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 - A foreign VLESS exit on an IPv6-only (`AAAA`) domain: when an exit's server is written as a domain name that resolves
   only to `AAAA` records (no `A` records), the gateway's xray outbound now uses `ForceIPv6` instead of `ForceIPv4`, so
   such an exit connects and passes checks; domains that also have an `A` record keep `ForceIPv4`.
-- A new exit node with goAmnezia Pro defaults to AmneziaWG 3.1: adding a new exit node — in the panel window, the
+- A new exit node with goAmnezia pro defaults to AmneziaWG 3.1: adding a new exit node — in the panel window, the
   wizard, the SSH menu and `kaskadctl gw exit-node add` without `--ga-profile` — now installs AmneziaWG 3.1
   (`awg3:3.1`) instead of 2.0 (`awg2:2.0`). Existing exit nodes are not changed; `--ga-profile` still selects another
   profile when needed.
@@ -1208,9 +1244,9 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   reason shows too; with three protocols the reason may still be cut — the full text is in the tooltip. A mark at a
   device name is not cut while there is room next to it.
 
-**3.3.7.22 — исправления: нода выхода сразу с goAmnezia Pro и goVLESS, предупреждение «нет IPv6», подсказки DNS в мастере, ключ GitHub надёжнее, трафик проверок без двойного счёта; ещё пять видео-подсказок в мастере**
+**3.3.7.22 — исправления: нода выхода сразу с goAmnezia pro и goVLESS, предупреждение «нет IPv6», подсказки DNS в мастере, ключ GitHub надёжнее, трафик проверок без двойного счёта; ещё пять видео-подсказок в мастере**
 
-- Нода выхода — сразу два продукта. В окне «Добавить ноду выхода» на шаге «Что ставим» выбраны goAmnezia Pro и
+- Нода выхода — сразу два продукта. В окне «Добавить ноду выхода» на шаге «Что ставим» выбраны goAmnezia pro и
   goVLESS, как и обещает мастер; оставить один продукт — тем же выбором. goVLESS работает через TLS своим доменом и
   спрашивает домен ноды; домена нет — «Нет домена — поставить goVLESS с Reality» под полем. Reality — запасной
   вариант: такой трафик проще распознать и заблокировать. В SSH-меню и `kaskadctl gw exit-node add` ответ по Enter
@@ -1242,9 +1278,9 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   весь экран, на компьютере — окном справа внизу по размеру экрана: половина ширины на 1280–1440 px, 40% на 1920,
   треть на 2560. Окно можно двигать, менять размер и сворачивать; место запоминается для каждого монитора.
 
-*In English.* **3.3.7.22 — fixes: an exit node with goAmnezia Pro and goVLESS at once, a "no IPv6" warning, DNS hints in the wizard, a safer GitHub key, the probe traffic counted once; five more video hints in the wizard**
+*In English.* **3.3.7.22 — fixes: an exit node with goAmnezia pro and goVLESS at once, a "no IPv6" warning, DNS hints in the wizard, a safer GitHub key, the probe traffic counted once; five more video hints in the wizard**
 
-- An exit node gets two products at once. In the window "Add exit node", at "What to install", goAmnezia Pro and
+- An exit node gets two products at once. In the window "Add exit node", at "What to install", goAmnezia pro and
   goVLESS are chosen, as the wizard promises; one product is the same choice. goVLESS works over TLS with your own
   domain and asks for the domain of the exit node; no domain — "No domain — install goVLESS with Reality" under the
   field. Reality is the fallback: this traffic is easier to detect and block. In the SSH menu and `kaskadctl gw
@@ -1310,7 +1346,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   адресу, тег — фильтром. Ноды свёрнуты, раскрытые помнятся в браузере; нод больше трёх — «Развернуть все» и
   «Свернуть все». На телефоне строка ноды открывает нижний лист с её выходами. MCP название и теги не меняет.
 - Выдать и удалить выход ноды. «Добавить выход» (`kaskadctl gw exit-node exit-add <нода>`, `--product`, `--addr`,
-  `--profile`) — продукт, адрес ноды и у goAmnezia Pro профиль AmneziaWG (3.1, 2.0 или 1.5 — из тех, что есть на
+  `--profile`) — продукт, адрес ноды и у goAmnezia pro профиль AmneziaWG (3.1, 2.0 или 1.5 — из тех, что есть на
   ноде) на выбор, ключ сразу в пул; на адресе — один выход продукта и профиля: если он уже есть на ноде, Kaskad берёт
   его ключ снова, а не заводит второй; отказ продукта — с причиной. «Удалить выход» (корзина,
   `gw exit-node exit-del <нода>`) удаляет выход и его пользователя в продукте на ноде; нода не ответила — «Убрать
@@ -1326,7 +1362,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   снова». До подтверждения Kaskad называет, чьи маршруты идут через выходы ноды. В kaskadctl по умолчанию — «Отмена»,
   для скриптов — `--yes`. Войти на ноду нельзя (сменился ключ сервера, отказ входа) — Kaskad называет причину и что
   убрать на ноде руками, пароль не спрашивает.
-- Взять выходы уже стоящего продукта. На ноде уже стоит goAmnezia Pro или goVLESS (например, после «Убрать из
+- Взять выходы уже стоящего продукта. На ноде уже стоит goAmnezia pro или goVLESS (например, после «Убрать из
   Kaskad») — окно предлагает «Взять выходы с установленного», kaskadctl — `gw exit-node add --take`: Kaskad заводит в
   продукте своих пользователей и кладёт их ключи в пул, ничего не ставя; настройки продукта не меняются. У goAmnezia
   Pro берётся каждый включённый профиль AmneziaWG (3.1, 2.0, 1.5); профиль, от которого продукт отказался, Kaskad
@@ -1448,7 +1484,7 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   "Expand all" and "Collapse all". On a phone the row of an exit node opens a bottom sheet with its exits. MCP does
   not change the name or the tags.
 - Give and delete an exit of an exit node. "Add an exit" (`kaskadctl gw exit-node exit-add <node>`, `--product`,
-  `--addr`, `--profile`) — the product, an address of the exit node and for goAmnezia Pro the AmneziaWG profile (3.1,
+  `--addr`, `--profile`) — the product, an address of the exit node and for goAmnezia pro the AmneziaWG profile (3.1,
   2.0 or 1.5 — of those the exit node has) to choose, the key goes straight to the pool; one exit of a product and a
   profile per address: if it is on the exit node already, Kaskad takes its key again instead of creating a second
   one; a refusal of the product comes with its reason. "Delete exit" (the trash, `gw exit-node exit-del <node>`)
@@ -1466,10 +1502,10 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   and "Check again". Before you confirm Kaskad says whose routes go through the exits of the exit node. In kaskadctl
   the default is "Cancel", for scripts — `--yes`. No way to sign in to the exit node (the server key changed, the
   sign-in refused) — Kaskad names the cause and what to remove on the exit node by hand, and asks for no password.
-- Take the exits of a product already there. goAmnezia Pro or goVLESS is on the exit node already (for example, after
+- Take the exits of a product already there. goAmnezia pro or goVLESS is on the exit node already (for example, after
   "Remove from Kaskad") — the window offers "Take exits from the installed product", kaskadctl —
   `gw exit-node add --take`: Kaskad creates its users in the product and puts their keys into the pool, installing
-  nothing; the settings of the product do not change. Of goAmnezia Pro every AmneziaWG profile that is on (3.1, 2.0,
+  nothing; the settings of the product do not change. Of goAmnezia pro every AmneziaWG profile that is on (3.1, 2.0,
   1.5) is taken; a profile the product refuses Kaskad names with its reason and takes the others. The product
   on the exit node cannot do it — the choice is unavailable, with the reason. Such an exit node has no "Delete
   everything from the exit node". The exit node is connected to another Kaskad (or left by a reinstalled one) — the
@@ -1553,10 +1589,10 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
   10 minutes without a view and when the wizard is finished. No GitHub key or no network — simply no button, the
   wizard works as before.
 
-**3.3.7.19 — ноды выхода: goAmnezia Pro и goVLESS на ваш зарубежный сервер из Kaskad, IPv6 не уходит мимо выхода AmneziaWG, исправления панели**
+**3.3.7.19 — ноды выхода: goAmnezia pro и goVLESS на ваш зарубежный сервер из Kaskad, IPv6 не уходит мимо выхода AmneziaWG, исправления панели**
 
 - Ноды выхода. Нода выхода — ваш сервер за рубежом (от 2 ГБ памяти, amd64, Ubuntu 24.04 или Debian 12 и новее).
-  Kaskad сам входит на неё по SSH, ставит через goInstaller goAmnezia Pro, goVLESS или оба и кладёт их выходы в пул —
+  Kaskad сам входит на неё по SSH, ставит через goInstaller goAmnezia pro, goVLESS или оба и кладёт их выходы в пул —
   копировать ключи руками не нужно. Пока — из SSH: меню 17 → 3 → «Ноды выхода» или `kaskadctl gw exit-node add`;
   окно в панели будет позже. MCP ноды не добавляет: вход на сервер по SSH — только из SSH-меню или kaskadctl.
 - Вход на ноду. До пароля Kaskad показывает отпечаток ключа ноды и спрашивает, совпадает ли он с тем, что показывает
@@ -1590,10 +1626,10 @@ goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она з�
 - Телефон: в «Настройках» протокола метка «сейчас» больше не растягивается на всю ширину, подпись S4 на полосе MTU
   видна целиком.
 
-*In English.* **3.3.7.19 — exit nodes: goAmnezia Pro and goVLESS on your server abroad from Kaskad, IPv6 no longer goes past an AmneziaWG exit, panel fixes**
+*In English.* **3.3.7.19 — exit nodes: goAmnezia pro and goVLESS on your server abroad from Kaskad, IPv6 no longer goes past an AmneziaWG exit, panel fixes**
 
 - Exit nodes. An exit node is your server abroad (2 GB of memory or more, amd64, Ubuntu 24.04 or Debian 12 or newer).
-  Kaskad signs in to it over SSH itself, installs goAmnezia Pro, goVLESS or both through goInstaller and puts their
+  Kaskad signs in to it over SSH itself, installs goAmnezia pro, goVLESS or both through goInstaller and puts their
   exits into the pool — no keys to copy by hand. For now — from SSH: menu 17 → 3 → "Exit nodes" or
   `kaskadctl gw exit-node add`; a panel window comes later. MCP adds no exit nodes: signing in to a server over SSH is
   for the SSH menu or kaskadctl only.
@@ -3280,7 +3316,7 @@ When the choice arrives:
 
 **3.3.7 — проверка и группы выходов, пометка ⚠РФ, здоровье сервера**
 
-- **Внутри — всё из 3.3.6:** мобильная версия панели, поиск по всем настройкам, «Внешний вид» как у goAmnezia Pro и
+- **Внутри — всё из 3.3.6:** мобильная версия панели, поиск по всем настройкам, «Внешний вид» как у goAmnezia pro и
   исправление безопасности 3.3.5.1 (подробнее — в записях ниже).
 - **Проверка выходов.** Kaskad постоянно проверяет каждый выход: отклик и потери, по желанию — скорость и то,
   открываются ли сайты (например, YouTube). По итогам выход «годен», «ухудшен», «в запасе» или «снят». Когда выход
@@ -3329,7 +3365,7 @@ When the choice arrives:
 *In English.* **3.3.7 — exit checks and exit groups, the ⚠RU mark, server health**
 
 - **Includes everything of 3.3.6:** the mobile version of the panel, search across every setting, Appearance as in
-  goAmnezia Pro and the security fix of 3.3.5.1 (see the entries below).
+  goAmnezia pro and the security fix of 3.3.5.1 (see the entries below).
 - **Exit checks.** Kaskad keeps checking every exit: response time and losses, and if you like, speed and whether
   sites open (YouTube, for example). As a result an exit is “healthy”, “degraded”, “standby” or “out”. Conditions set
   when an exit counts as degraded, goes to standby or is taken out; each has a return threshold and the minutes the
@@ -3375,7 +3411,7 @@ When the choice arrives:
   levels can be renamed already), a Hysteria2 inbound on this server, Settings → Time, the server test with a score
   and a star, a schedule of its checks and sharing its result.
 
-**3.3.6 — панель на телефоне, поиск по всем настройкам, «Внешний вид» как у goAmnezia Pro**
+**3.3.6 — панель на телефоне, поиск по всем настройкам, «Внешний вид» как у goAmnezia pro**
 
 - **Уже содержит исправление безопасности 3.3.5.1:** адрес и порт ключа в «Прокси для API Telegram» всегда
   проверяются, имена ключей в SSH-меню — без служебных символов терминала (подробнее — в записи 3.3.5.1 ниже).
@@ -3408,8 +3444,8 @@ When the choice arrives:
   по названию, подсказке и похожим словам на русском и английском («пароль» → «Настройки → Доступ к панели →
   Пароль панели»), а также людей, устройства, выходы, протоколы и пробросы («порт 443»). У каждого результата виден
   путь; выбор открывает нужное место и на пару секунд подсвечивает его. Последние выборы — в «Недавних».
-- **«Внешний вид» — как у goAmnezia Pro.** Готовые темы, акцент, тема, оттенок фона, карточки, кнопки, скругление,
-  меню, размер текста, подробность, яркие статусы, анимации и язык — в том же порядке, что у goAmnezia Pro, и
+- **«Внешний вид» — как у goAmnezia pro.** Готовые темы, акцент, тема, оттенок фона, карточки, кнопки, скругление,
+  меню, размер текста, подробность, яркие статусы, анимации и язык — в том же порядке, что у goAmnezia pro, и
   одинаково в шторке, на телефоне и в «Настройках». Акцент «Каскад» — мятный в тёмной теме и фиолетовый в светлой;
   лишний двойной кружок в тёмной теме убран.
 - **Мелкие исправления:**
@@ -3424,7 +3460,7 @@ When the choice arrives:
   - ключ, добавленный дважды: если при удалении копии маршруты не перешли из-за сбоя шлюза, Kaskad больше не советует
     «повторите», а говорит, что повтор не поможет, и предлагает сначала проверить шлюз.
 
-*In English.* **3.3.6 — the panel on a phone, search across every setting, Appearance as in goAmnezia Pro**
+*In English.* **3.3.6 — the panel on a phone, search across every setting, Appearance as in goAmnezia pro**
 
 - **Includes the security fix of 3.3.5.1:** the address and port of a key in “Telegram API proxy” are always
   checked, and key names in the SSH menu come without terminal control characters (see 3.3.5.1 below). No reboot
@@ -3459,8 +3495,8 @@ When the choice arrives:
   setting and action — by name, hint and similar words in English and Russian (“password” → “Settings → Panel
   access → Panel password”) — and people, devices, exits, protocols and forwards (“port 443”). Every result shows its
   path; picking one opens the place and highlights it for a couple of seconds. Recent picks are under “Recent”.
-- **Appearance as in goAmnezia Pro.** Preset themes, accent, theme, background tint, cards, buttons, corner radius,
-  menu, text size, detail, vivid statuses, animations and language — in the same order as in goAmnezia Pro, and the
+- **Appearance as in goAmnezia pro.** Preset themes, accent, theme, background tint, cards, buttons, corner radius,
+  menu, text size, detail, vivid statuses, animations and language — in the same order as in goAmnezia pro, and the
   same in the drawer, on a phone and in Settings. The “Kaskad” accent is mint in the dark theme and violet in the
   light one; the extra double swatch of the dark theme is gone.
 - **Small fixes:**
@@ -3680,7 +3716,7 @@ When the choice arrives:
 
 - Таблица nftables `kaskad` вместо россыпи правил iptables. Проброс срабатывает только для адресов самого сервера: транзитный трафик (Docker, клиенты шлюза) он не перехватывает.
 - У каждого проброса виден трафик (меню 5 «Правила»). Занятый порт (SSH, служба сервера, Docker) — предупреждение и вопрос.
-- Переезд с бесплатного Kaskad и Kaskad PRO 2.x: предпросмотр, резервная копия в `/var/backups/kaskad`, проверка после переключения, автоматический откат.
+- Переезд с бесплатного Kaskad и goKaskad pro 2.x: предпросмотр, резервная копия в `/var/backups/kaskad`, проверка после переключения, автоматический откат.
 - Сторож раз в минуту возвращает таблицу, если правила сбросили (`iptables -F`, `nft flush ruleset`, `ufw reload`).
 - Меню 16 «Движок и перенос»: перевести на nftables, вернуть iptables, резервные копии, копия настроек файлом (перенос на другой сервер), вернуться на Kaskad 2.13.
 - Службы запускают копию программы в `/opt/kaskad` (бесплатный скрипт поверх их не ломает); обновление идёт по ветке и не понижает версию; `iptables-persistent` на Debian 12+ и Ubuntu 24.04+ не ставится (он удаляет ufw); `ip_forward` и BBR — в `/etc/sysctl.d/90-kaskad-tuning.conf`.
@@ -4022,7 +4058,7 @@ done
 ```
 
 **Откат с 3.3.7.22 на 3.3.7.21** — шагов нет: данные, записи нод и настройки у этих версий одни и те же. После
-отката всё как в 3.3.7.21: окно ноды выбирает один продукт — goAmnezia Pro, предупреждения «нет IPv6» и названий
+отката всё как в 3.3.7.21: окно ноды выбирает один продукт — goAmnezia pro, предупреждения «нет IPv6» и названий
 лишних записей DNS нет, перенаправления запросов с ключом GitHub проверяются по-старому (только имя сайта). Сам откат
 — 3.3.7.21 поверх: скачайте её `install.sh` по коммиту выпуска и запустите (нужен ключ GitHub из клуба). Ветку
 обновлений не меняйте: меню 11 потом снова предложит 3.3.7.22.
@@ -4445,7 +4481,7 @@ done
 
 *In English.* **Rolling back from 3.3.7.22 to 3.3.7.21** — no steps: the data, the records of the exit nodes and
 the settings of these versions are the same. After the rollback all is as in 3.3.7.21: the exit node window chooses
-one product — goAmnezia Pro, there is no "no IPv6" warning and no naming of leftover DNS records, redirects of
+one product — goAmnezia pro, there is no "no IPv6" warning and no naming of leftover DNS records, redirects of
 requests with the GitHub key are checked the old way (the site name only). The rollback itself is 3.3.7.21 installed
 over it: download its `install.sh` by the commit of the release and run it (the GitHub key of the club is needed). Do
 not change the update branch: menu 11 offers 3.3.7.22 again later.

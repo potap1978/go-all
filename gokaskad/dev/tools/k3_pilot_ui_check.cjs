@@ -186,7 +186,7 @@ async function check(browser, lang, width) {
   assert.ok(await pay.isDisabled());
   await page.evaluate(() => openJob({ ...job, mode: "pro", domain: "tls.example.com" }));
   await wizard.getByText("tls.example.com", { exact: true }).waitFor();
-  assert.match(await wizard.innerText(), /goVLESS Pro TLS/);
+  assert.match(await wizard.innerText(), /goVLESS pro TLS/);
   assert.equal(await checks.count(), 4);
   await checks.nth(0).click();
   await checks.nth(2).click();

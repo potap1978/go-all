@@ -5,7 +5,7 @@ pieces of the scripts (tests/jsparts) run in node with the components stubbed, p
       until the checks decide (health «unknown»), «не отвечает» only for «off»; the window waits for the checks; the wizard's
       exits carry ``health`` and its node row says «выходы проверяются».
 Н-102 the exits of a node: «VLESS · адрес» like «AmneziaWG 2.0 · адрес» (the inner name k-…-vless-v4 is not a label).
-Н-103 «Взять 2 выхода» took 4 (goAmnezia Pro gives one per profile switched on): no number is promised for it.
+Н-103 «Взять 2 выхода» took 4 (goAmnezia pro gives one per profile switched on): no number is promised for it.
 Н-104 a node installing with the window closed had no row in «Все выходы»: «ставится… N из 5».
 Н-105 the search field of «Все выходы» had two focus rings (in real Chrome: tests/test_node_w5_tree.py).
 Н-106 «Добавить выход» right after «Удалить выход» said «выход уже есть»: the window waits for the deletion.
@@ -151,7 +151,7 @@ const race = (p, ms) => Promise.race([p.then(() => "ended"), new Promise((r) => 
         self.assertEqual(jsparts.const(read("pages/nodes.js"), "NODE_SETTLE_MS"), "const NODE_SETTLE_MS = 180000;")
 
     def test_h103_take_promises_no_number_for_goamnezia(self):
-        """Н-103: «Взять выходы с установленного» of goAmnezia Pro — one exit per profile switched on (the node tells how
+        """Н-103: «Взять выходы с установленного» of goAmnezia pro — one exit per profile switched on (the node tells how
         many only when it gives them): «Взять выходы» and «по выходу на адрес и на каждый профиль AmneziaWG», not «Взять 2
         выхода»; goVLESS alone — the number (it has no profiles); step 3 before the exits — «Берём выходы»."""
         out = run_node(WIN_STUBS + win_parts() + """

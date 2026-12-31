@@ -108,7 +108,7 @@ def progress(root, o, step, index, state="running"):
 # The scenario: "installed": {id: {"version", "mode", "caps": [...]}} (what stands; goInstaller 1.3.2), "gi_old": true
 # (goInstaller 1.3.1: no caps), "extra_addrs": [...] (more public addresses of the node), "docker_old": true (goAmnezia
 # Pro: no second IPv6), "uadd": "<code>" / "udel": "<code>" (the product refuses; "detail": {...}), "profiles": [...]
-# (the profiles of goAmnezia Pro switched on; if not said — those its installation by key put (<root>/.gi-profiles.json,
+# (the profiles of goAmnezia pro switched on; if not said — those its installation by key put (<root>/.gi-profiles.json,
 # as the product: the profiles it installed are on), else ["awg2"] (a product put by hand): a user may name one, none —
 # the first of awg1, awg2, awg3; one off — E_UNSUPPORTED feature:profile-<p> before any change, as goAmnezia 1.0.14), "disabled": [names or
 # profiles] (those users are off in the product — E_NOT_ALLOWED disabled). The users the products hold — <root>/.gi-users.json {id: {name:
@@ -133,7 +133,7 @@ def _save(path, st):
 
 
 def _profiles_on(sc):
-    """The profiles of goAmnezia Pro switched on: the scenario's, else those of its installation by key, else awg2."""
+    """The profiles of goAmnezia pro switched on: the scenario's, else those of its installation by key, else awg2."""
     if sc.get("profiles"):
         return list(sc["profiles"])
     try:

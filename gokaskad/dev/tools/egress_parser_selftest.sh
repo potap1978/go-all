@@ -228,7 +228,7 @@ norm() { python3 -c 'import json,sys; c=json.load(sys.stdin); c["log"]["access"]
 [ "$(V6PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" = "$(PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" ] && ok "list: имя, узел, сеть — как у v6 (меняется только подпись линии)" || no "list отличается не только подписью"
 a=$(PY awginfo < "$TMP/pool_v6.txt" | tr '\n' ' '); [ "$a" = "1	1.0	ok 2	1.5	ok 3	2.0	ok 4	2.0	ok 6	1.0	ok " ] && ok "awginfo старого пула: 1.0/1.5/2.0, без lost3x, VLESS пропущен" || no "awginfo старого пула" "$a"
 
-echo "── 5b. подписка goAmnezia Pro: all.txt (amneziawg://), all.vpn (vpn://), base64 ──"
+echo "── 5b. подписка goAmnezia pro: all.txt (amneziawg://), all.vpn (vpn://), base64 ──"
 ga=$(python3 - "$F/c31.conf" "$F/c20.conf" <<'PYGA'
 import base64, sys, urllib.parse
 for p, name in zip(sys.argv[1:], ("Аня · AmneziaWG 3.1", "Аня · AmneziaWG 2.0")):

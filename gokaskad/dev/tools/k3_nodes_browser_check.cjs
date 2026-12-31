@@ -148,7 +148,7 @@ async function check(browser, lang, width) {
   await button("vSelect").click();
   const monthly = dlg.getByRole("button", { name: /7[.,]90 EUR/ });
   await monthly.waitFor();
-  await dlg.getByText(dict["nw.terms"].replace("{names}", "goAmnezia Pro"), {exact:true}).click();
+  await dlg.getByText(dict["nw.terms"].replace("{names}", "goAmnezia pro"), {exact:true}).click();
   assert.equal(await monthly.isDisabled(), true);
   await dlg.getByText(dict["nw.dnsAllow"].replace("{domain}", "test.example.com"), {exact:true}).click();
   assert.equal(await monthly.isDisabled(), false);
@@ -213,7 +213,7 @@ async function check(browser, lang, width) {
   assert.ok(await page.evaluate(() => readIds.includes(reviewJob.job_id)));
   assert.match(await dlg.locator(".nw-pilot-name").innerText(), /default/);
   const consent = dlg.getByRole("checkbox");
-  const ipTerms = dlg.getByText(dict["nw.termsWithIp"].replace("{names}", "goAmnezia Pro"), {exact:true});
+  const ipTerms = dlg.getByText(dict["nw.termsWithIp"].replace("{names}", "goAmnezia pro"), {exact:true});
   await ipTerms.waitFor();
   assert.equal(await consent.nth(0).getAttribute("aria-checked"), "false");
   assert.equal(await consent.nth(1).getAttribute("aria-checked"), "true");

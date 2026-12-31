@@ -227,8 +227,7 @@ def probe(agent_src, root=None, path=None):
         "command -v python3 >/dev/null 2>&1 || { %s; exit 0; }" % _out(False, "E_OS_UNSUPPORTED", "no python3"),
     ] + _who() + [
         "printf 'KASKAD-WHO %s\\n' \"$W\"",
-        "SRC=$(base64 -d %s\n)" % _heredoc(agent_src),
-        'exec python3 -I -c "$SRC" probe',
+        "base64 -d <<'%s' | python3 -I - probe\n%s\n%s" % (EOF_MARK, _b64(agent_src), EOF_MARK),
     ]
     return "\n".join(lines) + "\n"
 

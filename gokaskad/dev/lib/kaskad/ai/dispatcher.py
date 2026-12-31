@@ -222,7 +222,7 @@ def _provider_schema(readonly, *, ticket_turn=False, setup=True):
     if not readonly:
         props.update({
             "product": {"type": "string", "enum": ["goamnezia", "govless"],
-                        "description": "create_exit: goAmnezia Pro (default) or goVLESS. Use mode to select Lite or Pro."},
+                        "description": "create_exit: goAmnezia pro (default) or goVLESS. Use mode to select Lite or Pro."},
             "mode": {"type": "string", "enum": ["lite", "pro"],
                      "description": "create_exit only. Pro requires one VPS and a free subdomain chosen by its owner. Lite uses no domain."},
             "country": {"type": "string", "description": "create_exit: required location, if specified."},
@@ -1444,7 +1444,7 @@ def chat_turn(text, source="text", channel="web", lang="ru", context_hint=None):
     trace = []
     browser_tabs = []
     exit_task = None
-    # A named product such as goAmnezia Pro Lite can still be a Lite exit.
+    # A named product such as goAmnezia pro Lite can still be a Lite exit.
     # Only explicit requests for the Pro operating mode restrict the first call.
     pro_requested = bool(re.search(
         r"\b(?:mode|режим\w*|выход\w*|exit|vps)\s*(?:=|:)?\s*pro\b|\bpro\s+(?:exit|выход\w*|vps)\b"  # i18n: skip

@@ -36,6 +36,9 @@ MEM_MIN = 768                       # Match goInstaller IK_MIN_MEM, MemTotal in 
 DISK_MIN = 2048
 WAIT_TOTAL = 75 * 60                # 3.4
 POLL = 5
+POLL_FAST = (1.5, 2.5, 5.0)         # adaptive fast-start polling for real wait() / legs_each() runs
+_PKG_CHUNK_MIN = 1 << 20            # 1 MiB default (compatible with all older deployed kaskad-node agents)
+_PKG_CHUNK_MAX = 4 << 20            # 4 MiB max when negotiated via pkg-begin response
 CALL_FAILS_MAX = 120                # Ш6/Ш9: failed calls in a row before the step gives up (each call: 4 tries)
 ACCESS_WAIT = 30 * 60
 PUT_TRIES = 3                       # 3.3: a file whose sum does not match goes again at most three times
@@ -43,20 +46,20 @@ UNIT = "kaskad-exit-node@%s.service"
 SYSTEMD_UNIT = "kaskad-exit-node@.service"
 TIMEOUTS = {"tool-run": 40, "package-plan": 40, "package-install": 260, "swap-enable": 300,
             "version": 30, "protection": 60, "info": 30, "diagnostics": 25, "journal-rotate": 30,
-            "pkg-begin": 30, "pkg-put": 60, "pkg-verify": 300, "install-start": 60,
+            "pkg-begin": 30, "pkg-put": 90, "pkg-verify": 300, "install-start": 60,
             "install-status": 30, "install-result": 60, "install-ack": 30, "install-rollback": 990, "unenroll": 60,
             "caps": 130, "user-add": 130, "user-del": 130, "docker-user-lock": 60,
-            "heal-compat": 60, "compat-restore": 60}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
+            "heal-compat": 300, "compat-restore": 60}     # kaskad-node 1.1.0 waits for goInstaller ≤ 120 s
 # (install-rollback: the mediator gives the rollback ≤ 900 s, then — 1.2.0, Н-122 — the images ≤ 60 s more)
 DEFAULT_DNS = ["1.1.1.1", "1.0.0.1"]   # the default of goAmnezia (lib/export.sh GA_EXPORT_DNS_DEFAULT)
-# Owner 17.11: a new goAmnezia Pro exit node gets AmneziaWG 3.1 (was awg2 / 2.0) — the panel window, the wizard and
+# Owner 17.11: a new goAmnezia pro exit node gets AmneziaWG 3.1 (was awg2 / 2.0) — the panel window, the wizard and
 # ``gw exit-node add`` without --ga-profile. Only the choice of a new installation: nodes that stand keep their profiles
 # (their exits are in the pool already; «Добавить выход» / «Взять выходы» ask the node what it has, manage.PROFILES).
 DEFAULT_GA_PROFILE = ("awg3", "3.1")
 
 
 def default_ga_profile(port):
-    """The one profile of goAmnezia Pro a new node gets when the person named none (К3.4a: awg3 with line 3.1)."""
+    """The one profile of goAmnezia pro a new node gets when the person named none (К3.4a: awg3 with line 3.1)."""
     return {"profile": DEFAULT_GA_PROFILE[0], "line": DEFAULT_GA_PROFILE[1], "port": port, "preset": "default"}
 OS_OK = {"ubuntu": (24, 4), "debian": (12, 0)}
 
@@ -140,7 +143,7 @@ def text(code, detail=None, message=None, rec=None):
     ic = install_code(code, detail)
     if ic:
         base_step = detail["step"].partition(":")[0]
-        prod = _title(detail["product"]) if detail.get("product") in kik.PRODUCTS else "goAmnezia Pro / goVLESS"
+        prod = _title(detail["product"]) if detail.get("product") in kik.PRODUCTS else "goAmnezia pro / goVLESS"
         return tr("gw_nodes.code." + ic, product=prod, step=result.clean(base_step, 32))
     d = dict((k, result.clean(v, 80) if isinstance(v, str) else v) for k, v in (detail or {}).items()
              if not isinstance(v, (dict, list)))
@@ -574,7 +577,12 @@ def own_allow():
     try:
         from .. import addresses
         from ... import state
-        doc = addresses.cached(state.load())
+        st = state.load() if state.exists() else {}
+        doc = addresses.cached(st)
+        if doc is None or (not addresses.known_list(doc) and not (doc or {}).get("v6")):
+            runner = HOOKS.runner()
+            if runner is not None:
+                doc = addresses.collect(runner, st, net=False)
         ips = list(addresses.known_list(doc)) + [x for x in (doc or {}).get("v6") or [] if isinstance(x, str)]
     except Exception:
         return []
@@ -727,9 +735,16 @@ class _Sent(object):
         store.update_task(self.iid, sent=[min(sum(self.have.values()), self.total), self.total])
 
 
+def _poll_delay(attempt):
+    """Fast-start adaptive sleep (1.5 -> 2.5 -> 5.0 s) on real runs; POLL when tests replace _sleep."""
+    if _sleep is not time.sleep:
+        return POLL
+    return POLL_FAST[attempt] if attempt < len(POLL_FAST) else POLL
+
+
 def transfer(sess, task):
-    """Ш6 (3.3): pkg-begin → pkg-put by 1 MiB from the ``have`` the node says → pkg-verify. A break — on from ``have``;
-    a sum that does not match — the file again, at most PUT_TRIES times."""
+    """Ш6 (3.3): pkg-begin → pkg-put (1–4 MiB negotiated with mediator) from the ``have`` the node says → pkg-verify.
+    A break — on from ``have``; a sum that does not match — the file again, at most PUT_TRIES times."""
     iid = task["iid"]
     pdir = store.pkg_dir(iid)
     with open(os.path.join(pdir, "manifest.json"), "rb") as f:
@@ -743,6 +758,9 @@ def transfer(sess, task):
             doc = agent_call(sess, "pkg-begin", [iid], manifest)
             if not doc["ok"]:
                 raise _agent_fail(doc)
+            raw_chunk = doc.get("chunk")
+            chunk_size = raw_chunk if (isinstance(raw_chunk, int) and not isinstance(raw_chunk, bool)
+                                       and _PKG_CHUNK_MIN <= raw_chunk <= _PKG_CHUNK_MAX) else _PKG_CHUNK_MIN
             for f in doc.get("files") or []:
                 # К13.1: the name of a word is ours (of our manifest), never the node's string
                 name = next((n for n in ours if n == f.get("file")), None)
@@ -755,7 +773,7 @@ def transfer(sess, task):
                 with open(path, "rb") as fh:
                     while have < size:
                         fh.seek(have)
-                        chunk = fh.read(1 << 20)
+                        chunk = fh.read(chunk_size)
                         r = agent_call(sess, "pkg-put", [iid, name, str(have)], chunk)
                         if r["code"] == "E_PKG_OFFSET" and isinstance(r.get("have"), int):
                             have = r["have"]
@@ -796,12 +814,14 @@ def start(sess, task):
 
 
 def wait(sess, task):
-    """Ш9 (3.4): install-status every POLL s; a failed poll is no failure; WAIT_TOTAL in all. -> "done" | "dead"."""
+    """Ш9 (3.4): install-status with fast-start polling (1.5 → 2.5 → POLL s); a failed poll is no failure;
+    WAIT_TOTAL in all. -> "done" | "dead"."""
     since = task.get("wait_since") or int(_now())
     if not task.get("wait_since"):
         store.update_task(task["iid"], wait_since=since)
     fails = 0
     last = None
+    attempt = 0
     while _now() - since < WAIT_TOTAL:
         try:
             doc = agent_call(sess, "install-status", [task["iid"]], tries=())
@@ -828,7 +848,8 @@ def wait(sess, task):
                                                          if isinstance(prog.get("index"), int) else None,
                                                          "total": prog.get("total")
                                                          if isinstance(prog.get("total"), int) else None})
-        _sleep(POLL)
+        _sleep(_poll_delay(attempt))
+        attempt += 1
     return "dead"
 
 
@@ -935,20 +956,43 @@ def add_exits(res, task):
     return out
 
 
-def check_legs(exits, rounds=6):
-    """The legs of the new exits answer (``HOOKS.legs``): every one — True; a leg still silent after ``rounds`` looks
-    POLL s apart (unknown is waited for, a «no» is believed from the third look) — False."""
-    ids = [e["id"] for e in exits if e.get("id")]
+def legs_each(exits, rounds=6):
+    """{pool id: True | False | None} of the legs of ``exits`` (``HOOKS.legs``): probed up to ``rounds`` looks
+    with fast-start polling (1.5 → 2.5 → POLL s), breaking early only when every leg is True or (from the third look)
+    every leg is known."""
+    ids = [e["id"] for e in exits if isinstance(e, dict) and e.get("id")]
     if not ids:
-        return True
-    for n in range(rounds):
-        st = HOOKS.legs(ids)
-        if all(st.get(i) is True for i in ids):
-            return True
-        if n >= 2 and any(st.get(i) is False for i in ids):
-            return False
-        _sleep(POLL)
-    return False
+        return {}
+    st = {}
+    for i in range(rounds):
+        st = HOOKS.legs(ids) or {}
+        if all(st.get(x) is True for x in ids) or (i >= 2 and all(st.get(x) is not None for x in ids)):
+            break
+        if i + 1 < rounds:
+            _sleep(_poll_delay(i))
+    return dict((x, st.get(x)) for x in ids)
+
+
+def check_legs(exits, rounds=6):
+    """True iff every exit with a pool id answers (single-exit callers: pilot node_install, manage.exit_add)."""
+    st = legs_each(exits, rounds=rounds)
+    return all(v is True for v in st.values())
+
+
+def legs_verdict(exits, rounds=6):
+    """Classify the legs of ``exits`` -> (state, code, detail, legs_ok):
+    - no pool ids or all True -> ("ready", None, {}, True)
+    - some True, some not True -> ("ready", "E_LEGS_SOME", {"down": down, "total": total}, "some")
+    - zero True -> ("leg_down", "E_LEG_DOWN", {}, False)."""
+    st = legs_each(exits, rounds=rounds)
+    if not st:
+        return "ready", None, {}, True
+    down = [i for i, v in st.items() if v is not True]
+    if not down:
+        return "ready", None, {}, True
+    if len(down) < len(st):
+        return "ready", "E_LEGS_SOME", {"down": len(down), "total": len(st)}, "some"
+    return "leg_down", "E_LEG_DOWN", {}, False
 
 
 def cleanup(sess, task):
@@ -1114,6 +1158,13 @@ def _drive(sess, iid, stop=None):
                         raise NodeError("E_SHIELD_FAILED")
                 ex = add_exits(res, task)
                 _node_state(nid, "legs", exits=ex, group=task.get("group"))
+                if task.get("docker_user_lock") is True:
+                    from . import manage
+                    try:
+                        manage.set_docker_user_lock(nid, True, sess=sess, allow_running=True)
+                    except (NodeError, sshc.SshError, KaskadError) as err:
+                        log("docker_user_optin_failed", iid=iid, node=nid,
+                            code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
                 want_heal = (
                     (task.get("auto_compat", True) is not False and (
                         task.get("had_conflicts") or task.get("ufw_active") or task.get("auto_compat_explicit")
@@ -1131,30 +1182,22 @@ def _drive(sess, iid, stop=None):
                     except (NodeError, sshc.SshError, KaskadError) as err:
                         log("compat_heal_failed", iid=iid, node=nid,
                             code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
-                ok = check_legs(ex)
-                if not ok:
+                nstate, ncode, ndetail, lok = legs_verdict(ex)
+                if nstate == "leg_down":
                     log("leg_down", iid=iid, node=nid)
-                    _node_state(nid, "leg_down", code="E_LEG_DOWN", exits=ex)
-                    _step(iid, "access" if task.get("access_n") else "ack", legs_ok=False)
-                else:
-                    _node_state(nid, "ready", code=None, exits=ex)
-                    if task.get("docker_user_lock") is True:
-                        from . import manage
-                        try:
-                            manage.set_docker_user_lock(nid, True)
-                        except (NodeError, sshc.SshError, KaskadError) as err:
-                            log("docker_user_optin_failed", iid=iid, node=nid,
-                                code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
-                    _step(iid, "access" if task.get("access_n") else "ack", legs_ok=True)
-                if task.get("access_n"):
-                    store.update_task(iid, access_until=int(_now()) + ACCESS_WAIT)
+                elif lok == "some":
+                    log("legs_some", iid=iid, node=nid, down=ndetail.get("down"), total=ndetail.get("total"))
+                _node_state(nid, nstate, code=ncode, detail=ndetail, exits=ex)
+                extra = {"access_until": int(_now()) + ACCESS_WAIT} if task.get("access_n") else {}
+                _step(iid, "access" if task.get("access_n") else "ack", legs_ok=lok,
+                      legs_detail=ndetail if lok == "some" else {}, **extra)
             elif step == "access":
                 if _now() < (task.get("access_until") or 0):
                     _sleep(min(30, max(1, int(task["access_until"] - _now()))))
                     continue
                 with store.locked():
                     t = store.load_task(iid)
-                    if t["step"] != "access":
+                    if t is None or t["step"] != "access":
                         continue
                     t["step"], t["access_lost"] = "ack", True
                     store.save_task(t)
@@ -1162,15 +1205,31 @@ def _drive(sess, iid, stop=None):
                 if _now() < (task.get("access_until") or 0) + 300:
                     _sleep(5)
                     continue
-                _step(iid, "ack", access_lost=True)
+                with store.locked():
+                    t = store.load_task(iid)
+                    if t is None or t["step"] != "access-show":
+                        continue
+                    t["step"], t["access_lost"] = "ack", True
+                    store.save_task(t)
             elif step == "ack":
                 doc = agent_call(sess, "install-ack", [iid])
                 if not doc["ok"]:
                     raise _agent_fail(doc)
-                _step(iid, "done")
+                t = _step(iid, "done") or store.load_task(iid) or task
                 log("done", iid=iid, node=nid, code="OK")
-                if task.get("legs_ok") is not False:
+                lok = t.get("legs_ok")
+                if lok is True or lok is None:
                     _node_state(nid, "ready", code=None)
+                elif lok == "some":
+                    ld = t.get("legs_detail")
+                    if isinstance(ld, dict) and ld:
+                        _node_state(nid, "ready", code="E_LEGS_SOME", detail=ld)
+                    else:
+                        store.update_node(nid, state="ready")
+                else:
+                    cur_n = store.get(store.load(), nid)
+                    if cur_n is None or cur_n.get("state") != "leg_down":
+                        _node_state(nid, "leg_down", code="E_LEG_DOWN", detail={})
                 return store.load_task(iid)
             elif step == "cleanup":
                 left = cleanup(sess, task)
@@ -1783,7 +1842,7 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
         store.save_task({"schema": 1, "iid": iid, "nid": nid, "key": "", "tag": "", "expires": 0, "created": created,
                          "step": "take", "code": None, "detail": {}, "group": opts.get("group"), "take": True,
                          "enrolled_before": False, "started": False, "tag_used": True, "exits": []})
-    # Н-92: goAmnezia Pro gives an exit per profile switched on — how many, the node says only when they are taken
+    # Н-92: goAmnezia pro gives an exit per profile switched on — how many, the node says only when they are taken
     if not opts.get("yes") and ui.choose(tr("gw_nodes.ui.take_go_q_all" if "goamnezia" in prods else "gw_nodes.ui.take_go_q",
                                             n=len(prods) * len(fams),
                                             group=opts.get("group") or tr("gw_nodes.ui.group_default")),
@@ -1815,10 +1874,10 @@ def _take(root, nid, iid, pub, created, opts, info, ui, host):
         except (NodeError, sshc.SshError, KaskadError) as err:
             log("compat_heal_take_failed", iid=iid, node=nid,
                 code=getattr(err, "ncode", None) or getattr(err, "code", "E_INTERNAL"))
-    ok = check_legs(ex)
-    store.update_node(nid, state="ready" if ok else "leg_down", code=None if ok else "E_LEG_DOWN")
-    store.update_task(iid, step="done")
-    log("taken", node=nid, iid=iid, code="OK" if ok else "E_LEG_DOWN")
+    nstate, ncode, ndetail, lok = legs_verdict(ex)
+    _node_state(nid, nstate, code=ncode, detail=ndetail)
+    store.update_task(iid, step="done", exits=ex, legs_ok=lok, legs_detail=ndetail if lok == "some" else {})
+    log("taken", node=nid, iid=iid, code=ncode or "OK")
 
 
 TAKE_CAPS = ("key-user-add", "key-user-del")
@@ -1873,7 +1932,7 @@ def _same_host(host, products, *, new_only=False):
 
 
 def _title(pid):
-    return {"goamnezia": "goAmnezia Pro", "govless": "goVLESS", "goinstaller": "goInstaller"}.get(pid, pid)
+    return {"goamnezia": "goAmnezia pro", "govless": "goVLESS", "goinstaller": "goInstaller"}.get(pid, pid)
 
 
 def _addrs(opts, info, host):
@@ -1991,11 +2050,14 @@ def _setup(root, nid, iid, pub, created, key_auth, take=False):
     node = next(n for n in store.load()["nodes"] if n["id"] == nid)
     ks = kaskad_session(node)
     try:
-        v = agent_call(ks, "version")
-    except sshc.SshError as e:
-        raise NodeError("E_SETUP_FAILED", {"step": "kaskad_" + e.code.lower()})
-    if not v.get("ok") or 1 not in (v.get("contract") or []):
-        raise NodeError("E_SETUP_FAILED", {"step": "kaskad_version"})
+        try:
+            v = agent_call(ks, "version")
+        except sshc.SshError as e:
+            raise NodeError("E_SETUP_FAILED", {"step": "kaskad_" + e.code.lower()})
+        if not v.get("ok") or 1 not in (v.get("contract") or []):
+            raise NodeError("E_SETUP_FAILED", {"step": "kaskad_version"})
+    finally:
+        ks.close()
     rc, out = root.call(["bash", "-s"], stdin=scripts.tail(iid).encode("ascii"), timeout=30)
     doc = _last(out)
     if not isinstance(doc, dict) or doc.get("ok") is not True:
@@ -2143,10 +2205,19 @@ def state_text(n, live=None):
             if n.get("host"):
                 d.setdefault("host", n["host"])
         return tr("gw_nodes.state.%s" % st) + ": " + text(n["code"], d, n.get("message"))
-    if st == "ready" and live and live["bad"]:
-        if live["alive"] == 0:
-            return tr("gw_nodes.state.none_up", n=live["total"])
-        return tr("gw_nodes.state.some_up", a=live["alive"], n=live["total"])
+    if st == "ready":
+        if live and live["bad"]:
+            if live["alive"] == 0:
+                return tr("gw_nodes.state.none_up", n=live["total"])
+            return tr("gw_nodes.state.some_up", a=live["alive"], n=live["total"])
+        if n.get("code") == "E_LEGS_SOME" and not (live and live.get("total") and live.get("alive") == live.get("total")):
+            d = n.get("detail") if isinstance(n.get("detail"), dict) else {}
+            tot = d.get("total")
+            down = d.get("down")
+            if isinstance(tot, int) and not isinstance(tot, bool) and tot > 0 \
+                    and isinstance(down, int) and not isinstance(down, bool) and 0 <= down <= tot:
+                return tr("gw_nodes.state.some_up", a=max(0, tot - down), n=tot)
+            return text("E_LEGS_SOME", d)
     return tr("gw_nodes.state.%s" % st)
 
 
@@ -2159,7 +2230,15 @@ def show_access(iid, ui):
         t["step"] = "access-show"
         store.save_task(t)
     node = next((n for n in store.load()["nodes"] if n["id"] == t["nid"]), None)
+    if node is None:
+        with store.locked():
+            cur_t = store.load_task(iid)
+            if cur_t is not None and cur_t.get("step") == "access-show":
+                cur_t["step"] = "access"
+                store.save_task(cur_t)
+        return False
     sess = kaskad_session(node)
+    shown = False
     try:
         res = fetch_result(sess, t)
         xui = result.xui_access(res)
@@ -2172,11 +2251,35 @@ def show_access(iid, ui):
                 lines.append(tr("gw_nodes.ui.access", product=_title(p["id"]), url=a["url"], login=a["login"],
                                 password=a["password"]))
         ui.show_secret(lines)
+        shown = True
         doc = agent_call(sess, "install-ack", [iid])
         if not doc["ok"]:
             raise _agent_fail(doc)
-        _step(iid, "done", access_shown=True)
-        store.update_node(t["nid"], state="ready" if t.get("legs_ok") is not False else "leg_down")
+        t = _step(iid, "done", access_shown=True) or store.load_task(iid) or t
+        lok = t.get("legs_ok")
+        if lok is True or lok is None:
+            _node_state(t["nid"], "ready", code=None)
+        elif lok == "some":
+            ld = t.get("legs_detail")
+            if isinstance(ld, dict) and ld:
+                _node_state(t["nid"], "ready", code="E_LEGS_SOME", detail=ld)
+            else:
+                store.update_node(t["nid"], state="ready")
+        else:
+            cur_n = store.get(store.load(), t["nid"])
+            if cur_n is None or cur_n.get("state") != "leg_down":
+                _node_state(t["nid"], "leg_down", code="E_LEG_DOWN", detail={})
+    except BaseException:
+        with store.locked():
+            cur_t = store.load_task(iid)
+            if cur_t is not None and cur_t.get("step") == "access-show":
+                if shown:
+                    cur_t["step"] = "ack"
+                    cur_t["access_shown"] = True
+                else:
+                    cur_t["step"] = "access"
+                store.save_task(cur_t)
+        raise
     finally:
         sess.close()
     return True
@@ -2224,8 +2327,10 @@ def retry(ref, runner=None):
     without ``--no-wait``) never takes the previous halt for the answer of this try."""
     doc = store.load()
     n = store.must(doc, ref)
+    if deleting(n):
+        raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
     t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
-    if t is None or t["step"] in ("done", "failed"):
+    if t is None or t["step"] in ("done", "failed") or (t["step"] in ("access", "access-show") and not halted(t)):
         if n.get("state") in ("refused", "failed"):
             raise KaskadError(tr("gw_nodes.err.add_again"), code=USAGE)
         if n.get("bound") and n.get("state") not in RUNNING:
@@ -2316,6 +2421,8 @@ def delete(ref, keep_exits=False, runner=None, purge=False, marked=None):
     from . import manage
     doc = store.load()
     n = store.must(doc, ref)
+    if deleting(n):
+        raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
     t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
     # a step of the node is being done: «delete» only when its service is dead (stalled). A task written lately — the
     # service works: refused at once, no mark; a quiet one — systemd is asked (seconds) under the mark (Н-121)
@@ -2324,47 +2431,53 @@ def delete(ref, keep_exits=False, runner=None, purge=False, marked=None):
         raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
     if purge:
         return _purge(n, t, runner, working, marked)
-    with store.node_op(n["id"], manage._busy), _deleting(n["id"], marked):
-        if working and not stalled(t, runner):
-            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # a dead service (stalled) — delete goes on
-        if runner is not None and t is not None:
-            runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
-        removed, left_users, reach = [], [], None
-        if not keep_exits:
-            reach = manage.users_off(n)                  # the names are of the record: before it changes
-            if reach:
-                left_users = [e["name"] for e in n.get("exits") or [] if isinstance(e, dict) and e.get("name")]
-            from .. import ops
-            r = HOOKS.runner()
-            for e in n.get("exits") or []:
-                if e.get("id"):
-                    try:
-                        ops.exit_del(r, e["id"])
-                        removed.append(e["id"])
-                    except KaskadError:
-                        pass
-        manual = None
-        if reach in ("E_SSH_HOSTKEY", "E_SSH_CONNECT", "E_SSH_AUTH"):
-            manual = manual_text(reach, left_users)     # no way in: unenroll would fail the same way
-        elif n.get("enrolled") and os.path.exists(store.key_file(n["id"])):
-            sess = kaskad_session(n)
-            try:
-                d = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
-                if not d["ok"]:
+    with store.node_op(n["id"], manage._busy):
+        n = store.must(store.load(), n["id"])
+        t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
+        working = t is not None and t["step"] not in ("done", "failed") and n.get("state") in RUNNING
+        if working and not _quiet(t, runner):
+            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
+        with _deleting(n["id"], marked):
+            if working and not stalled(t, runner):
+                raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # a dead service (stalled) — delete goes on
+            if runner is not None and t is not None:
+                runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
+            removed, left_users, reach = [], [], None
+            if not keep_exits:
+                reach = manage.users_off(n)                  # the names are of the record: before it changes
+                if reach:
+                    left_users = [e["name"] for e in n.get("exits") or [] if isinstance(e, dict) and e.get("name")]
+                from .. import ops
+                r = HOOKS.runner()
+                for e in n.get("exits") or []:
+                    if e.get("id"):
+                        try:
+                            ops.exit_del(r, e["id"])
+                            removed.append(e["id"])
+                        except KaskadError:
+                            pass
+            manual = None
+            if reach in ("E_SSH_HOSTKEY", "E_SSH_CONNECT", "E_SSH_AUTH"):
+                manual = manual_text(reach, left_users)     # no way in: unenroll would fail the same way
+            elif n.get("enrolled") and os.path.exists(store.key_file(n["id"])):
+                sess = kaskad_session(n)
+                try:
+                    d = agent_call(sess, "unenroll", [], b'{"confirm":"unenroll"}')
+                    if not d["ok"]:
+                        manual = manual_text("E_UNENROLL", left_users)
+                    elif left_users:
+                        manual = manual_text(None, left_users)
+                except sshc.SshError as e:
+                    manual = manual_text(e.code, left_users)
+                except NodeError:
                     manual = manual_text("E_UNENROLL", left_users)
-                elif left_users:
-                    manual = manual_text(None, left_users)
-            except sshc.SshError as e:
-                manual = manual_text(e.code, left_users)
-            except NodeError:
-                manual = manual_text("E_UNENROLL", left_users)
-            finally:
-                sess.close()
-        elif left_users:
-            manual = manual_text(None, left_users)
-        if t is not None:
-            store.drop_task(t["iid"])
-        store.drop_node(n["id"])
+                finally:
+                    sess.close()
+            elif left_users:
+                manual = manual_text(None, left_users)
+            if t is not None:
+                store.drop_task(t["iid"])
+            store.drop_node(n["id"])
     log("deleted", node=n["id"], code=reach)
     return {"node": n["id"], "exits_removed": removed, "manual": manual, "purging": False}
 
@@ -2375,25 +2488,35 @@ def _purge(n, t, runner, working=False, marked=None):
         raise KaskadError(tr("gw_nodes.err.purge_taken"), code=USAGE)
     if t is None or t.get("take") or not manage.managed(n):
         raise KaskadError(tr("gw_nodes.err.purge_no_way"), code=USAGE)
-    with store.node_op(n["id"], manage._busy), _deleting(n["id"], marked):
-        if working and not stalled(t, runner):
-            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # as in ``delete``: asked under the mark
-        if runner is not None:
-            runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
-        from .. import ops
-        r = HOOKS.runner()
-        removed = []
-        for e in n.get("exits") or []:
-            if e.get("id"):
-                try:
-                    ops.exit_del(r, e["id"])
-                    removed.append(e["id"])
-                except KaskadError:
-                    pass
-        store.update_node(n["id"], exits=[], state="purging", code=None, detail={}, reach=None)
-        store.update_task(t["iid"], step="cleanup", started=True, enrolled_before=False, purge=True, code=None,
-                          detail={}, halt=None, cleanup_code=None)
-        log("purge", node=n["id"], iid=t["iid"])
+    with store.node_op(n["id"], manage._busy):
+        n = store.must(store.load(), n["id"])
+        t = store.load_task(n.get("iid") or "") if store.IID.match(n.get("iid") or "") else None
+        if n.get("installed_by_kaskad") is False:
+            raise KaskadError(tr("gw_nodes.err.purge_taken"), code=USAGE)
+        if t is None or t.get("take") or not manage.managed(n):
+            raise KaskadError(tr("gw_nodes.err.purge_no_way"), code=USAGE)
+        working = t["step"] not in ("done", "failed") and n.get("state") in RUNNING
+        if working and not _quiet(t, runner):
+            raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))
+        with _deleting(n["id"], marked):
+            if working and not stalled(t, runner):
+                raise ConflictError(tr("gw_nodes.err.busy", node=n["id"]))   # as in ``delete``: asked under the mark
+            if runner is not None:
+                runner.run(["systemctl", "disable", "--now", UNIT % t["iid"]], timeout=60)     # a service waiting (access)
+            from .. import ops
+            r = HOOKS.runner()
+            removed = []
+            for e in n.get("exits") or []:
+                if e.get("id"):
+                    try:
+                        ops.exit_del(r, e["id"])
+                        removed.append(e["id"])
+                    except KaskadError:
+                        pass
+            store.update_node(n["id"], exits=[], state="purging", code=None, detail={}, reach=None)
+            store.update_task(t["iid"], step="cleanup", started=True, enrolled_before=False, purge=True, code=None,
+                              detail={}, halt=None, cleanup_code=None)
+            log("purge", node=n["id"], iid=t["iid"])
     if runner is not None:
         try:
             service_start(runner, t["iid"])

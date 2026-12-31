@@ -282,7 +282,7 @@ class NodeCli(CliGwCase):
         self.assertEqual(store.load()["nodes"][0]["exits"], [])
 
     def test_exit_add_with_a_profile(self):
-        """Н-92: ``--profile`` — the exit of that profile of goAmnezia Pro, named by it; a profile off at the node — the
+        """Н-92: ``--profile`` — the exit of that profile of goAmnezia pro, named by it; a profile off at the node — the
         product's refusal by its words; in a terminal with two profiles known — asked which."""
         # owner 17.11: the node is installed with awg3 (3.1) — the exits of the installation are of awg3
         n = self.ready_node(extra_addrs=["192.0.2.20"], profiles=["awg3", "awg2"])
@@ -292,7 +292,7 @@ class NodeCli(CliGwCase):
         self.assertEqual((doc["exit"]["profile"], doc["exit"]["name"].split("-")[2]), ("awg2", "awg2"))
         rc, out, err = self.cli("gw", "exit-node", "exit-add", n["id"], "--addr", "192.0.2.20", "--profile", "awg1")
         self.assertNotEqual(rc, 0)
-        self.assertIn("Профиль awg1 у goAmnezia Pro на ноде выключен", out + err)
+        self.assertIn("Профиль awg1 у goAmnezia pro на ноде выключен", out + err)
         with mock.patch.object(cli_nodes, "_tty", lambda: True):             # 3.1 and 2.0 known: «Какой профиль?»
             rc, out, err = self.cli("gw", "exit-node", "exit-add", n["id"], stdin="1\n3\n")
         self.assertEqual(rc, 0, out + err)
@@ -311,7 +311,7 @@ class NodeCli(CliGwCase):
         self.assertEqual((rc, dl.call_count), (0, 1), out + err)
         self.assertIn(tr("gw_nodes.ui.purged", node=n["id"], n=1), out)
         # Н-78: what went and what stayed on the node — said, not «всё удалено»
-        self.assertIn("удалено: goAmnezia Pro со всеми пользователями, пользователь kaskad и посредник goKaskad K-3.", out)
+        self.assertIn("удалено: goAmnezia pro со всеми пользователями, пользователь kaskad и посредник goKaskad K-3.", out)
         self.assertIn("удалите сами, если не нужно: пакеты docker.io, nginx.\n", out)       # REV-RC-33721 N2: the tried
         self.assertIn("\nОбразы Docker этой установки goKaskad K-3 удалить не смог — удалите сами, если не нужны: "  # image — a
                       "amneziavpn/amneziawg-go (заняты контейнером на ноде).", out)              # line of its own

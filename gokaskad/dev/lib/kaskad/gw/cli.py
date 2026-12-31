@@ -38,7 +38,7 @@
                | restore <sub> | auto <sub> on|off             subscriptions of the exits (gw/exitsubs.py): the address on STDIN (a
                                                secret), the daily timer kaskad-exit-sub, only the keys of the
                                                subscription change; <sub> — s-xxxxxx, its number or its domain
-    gw exit-node add | list | show | retry | del   exit nodes: goAmnezia Pro / goVLESS installed on a foreign server by
+    gw exit-node add | list | show | retry | del   exit nodes: goAmnezia pro / goVLESS installed on a foreign server by
                                                an install key over SSH, their exits into the pool (gw/cli_nodes.py)
     gw scheme                                  people → devices → inbounds → rules → routes → exits, compact (read-only)
     gw route <via> | --via V [--fail block|direct] [--direct-ok]   the default route (pool, group:<group id>,

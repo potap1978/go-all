@@ -35,6 +35,8 @@ TRIES_PAUSES = (2, 5, 15)            # 4 tries
 PASSWORD_TTL = 30 * 60
 ASK_MAX = 8                          # answers of the askpass socket per session (one per connection attempt)
 KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa")
+_SCAN_ARG = {"ssh-ed25519": "ed25519", "ecdsa-sha2-nistp256": "ecdsa", "ssh-rsa": "rsa"}
+_KEYSCAN_BAD_TYPE = re.compile(r"unknown key type|invalid.*key type|unsupported.*type|usage:", re.I)
 _HOSTKEY_ALGS = {"ssh-rsa": "rsa-sha2-512,rsa-sha2-256"}     # the signatures of an RSA host key (SHA-1 is off)
 _SCAN_LINE = re.compile(r"\A(\S+) (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za-z0-9+/]{20,1200}={0,3})\Z")
 _HOSTKEY_ERR = re.compile(r"Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|"
@@ -90,29 +92,65 @@ def _known_host(host, port):
     return host if int(port) == 22 else "[%s]:%d" % (host, int(port))
 
 
+def _parse_scan(stdout, host, port, allowed=KEY_TYPES):
+    """Parse ssh-keyscan stdout and return the highest-priority valid host key in ``KEY_TYPES`` order."""
+    found = {}
+    for line in stdout.decode("ascii", "replace").splitlines():
+        m = _SCAN_LINE.match(line.strip())
+        if not m:
+            continue
+        kt = m.group(2)
+        if kt not in allowed or kt in found:
+            continue
+        try:
+            blob = base64.b64decode(m.group(3), validate=True)
+        except ValueError:
+            continue
+        if _blob_type(blob) != kt:
+            continue
+        found[kt] = {"type": kt, "blob": m.group(3), "fp": fingerprint(blob),
+                     "line": "%s %s %s" % (_known_host(host, port), kt, m.group(3))}
+    for kt in KEY_TYPES:
+        if kt in found:
+            return found[kt]
+    return None
+
+
 def scan(host, port, timeout=10):
     """The host key without signing in. -> {"type", "blob" (base64), "fp", "line"}; nothing answered —
     SshError(E_SSH_CONNECT)."""
-    for kt in KEY_TYPES:
-        try:
-            p = subprocess.run([KEYSCAN, "-T", str(timeout), "-p", str(int(port)), "-t", kt.replace("ssh-", "")
-                                if kt != "ecdsa-sha2-nistp256" else "ecdsa", "--", host],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               env=_env(), timeout=timeout + 10, start_new_session=True)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        for line in p.stdout.decode("ascii", "replace").splitlines():
-            m = _SCAN_LINE.match(line.strip())
-            if not m or m.group(2) != kt:
-                continue
+    t0 = _mono()
+    try:
+        p = subprocess.run([KEYSCAN, "-T", str(timeout), "-p", str(int(port)), "-t",
+                            ",".join(_SCAN_ARG[kt] for kt in KEY_TYPES), "--", host],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=_env(), timeout=timeout + 10, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SshError("E_SSH_CONNECT", "no host key")
+    elapsed = _mono() - t0
+    got = _parse_scan(p.stdout, host, port)
+    if got is not None:
+        return got
+    # Fallback to sequential per-type scans only for stubs or legacy ssh-keyscan that do not accept
+    # comma-separated -t lists (never after a timeout or network/connection error).
+    err_s = (p.stderr or b"").decode("ascii", "replace").strip()
+    timed_out = timeout > 0 and elapsed >= timeout * 0.75
+    need_fallback = not timed_out and (
+        (p.returncode == 0 and not err_s)
+        or (p.returncode != 0 and bool(_KEYSCAN_BAD_TYPE.search(err_s)))
+    )
+    if need_fallback:
+        for kt in KEY_TYPES:
             try:
-                blob = base64.b64decode(m.group(3), validate=True)
-            except ValueError:
+                p = subprocess.run([KEYSCAN, "-T", str(timeout), "-p", str(int(port)), "-t", _SCAN_ARG[kt],
+                                    "--", host],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=_env(), timeout=timeout + 10, start_new_session=True)
+            except (OSError, subprocess.TimeoutExpired):
                 continue
-            if _blob_type(blob) != kt:
-                continue
-            return {"type": kt, "blob": m.group(3), "fp": fingerprint(blob),
-                    "line": "%s %s %s" % (_known_host(host, port), kt, m.group(3))}
+            got = _parse_scan(p.stdout, host, port, allowed=(kt,))
+            if got is not None:
+                return got
     raise SshError("E_SSH_CONNECT", "no host key")
 
 

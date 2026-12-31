@@ -4,7 +4,7 @@
     * one server once in the pool: vpn:// and .conf of one peer (the public key of the peer + host:port) are not added
       twice; repeats already there — a warning of «Проверка сервера»;
     * a subscription by https://IP whose certificate a CA issued to a domain — the reason in words, the domain named;
-    * the formats of goAmnezia Pro (all.txt — amneziawg:// lines as its pages_server writes them, all.yaml — mihomo);
+    * the formats of goAmnezia pro (all.txt — amneziawg:// lines as its pages_server writes them, all.yaml — mihomo);
     * «gw collect --help» says «--once»; exits of a gateway that is off — «включите шлюз».
 """
 
@@ -31,7 +31,7 @@ from tests.test_gw_ops import CliGwCase
 
 
 def ga_txt_line(conf, name):
-    """A line of all.txt exactly as goAmnezia Pro writes it (lib/pages_server.py amneziawg_link)."""
+    """A line of all.txt exactly as goAmnezia pro writes it (lib/pages_server.py amneziawg_link)."""
     body = (conf.rstrip("\n") + "\n").encode("utf-8")
     return "amneziawg://%s#%s" % (base64.urlsafe_b64encode(body).decode("ascii").rstrip("="),
                                   urllib.parse.quote(name, safe=""))
@@ -327,7 +327,7 @@ class CertDomainTest(GwCase):
         self.assertNotIn("203.0.113.5", str(err))
 
 
-# ── 1. the formats of goAmnezia Pro ────────────────────────────────────────
+# ── 1. the formats of goAmnezia pro ────────────────────────────────────────
 
 class GoAmneziaFormatsTest(SubsCase):
     def test_all_txt_as_goamnezia_writes_it(self):

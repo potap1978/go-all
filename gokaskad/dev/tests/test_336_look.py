@@ -1,9 +1,9 @@
-"""Kaskad 3.3.6, BACKLOG-3.3.6 п. 4: «Вид» панели выровнен с goAmnezia Pro.
+"""Kaskad 3.3.6, BACKLOG-3.3.6 п. 4: «Вид» панели выровнен с goAmnezia pro.
 
 One list of axes in one order (LOOK_AXES) in the drawer, in the bottom sheet of a phone and in the card of «Настройки»:
-the axes shared with goAmnezia Pro in its order, the own ones of Kaskad next to them by meaning, the language of the
+the axes shared with goAmnezia pro in its order, the own ones of Kaskad next to them by meaning, the language of the
 server last; the menu is not on a phone. The accent «Каскад» (auto — mint in the dark theme, violet in the light) is a
-circle of two halves: in the dark theme it no longer repeats «Мята». The labels are the ones of goAmnezia Pro where the
+circle of two halves: in the dark theme it no longer repeats «Мята». The labels are the ones of goAmnezia pro where the
 meaning is the same. The model of «Вид» (the key, the version, the fields, the migration) does not change.
 
 In a real Chrome (tools/k3_look_check.mjs, ?mock=1): 390 (phone), 768 and 1440, dark and light, RU and EN."""
@@ -37,7 +37,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn("const LOOK_AXES = %s;" % json.dumps(AXES), js)
         self.assertIn("return LOOK_AXES.map((id) => lookAxis(id, wide)).filter(Boolean);", js)
         self.assertNotIn("function lookSegs(", js)                               # no second list
-        # the shared axes go in the order of goAmnezia Pro
+        # the shared axes go in the order of goAmnezia pro
         shared = [a for a in AXES if a in ("presets", "accent", "theme", "tint", "cards", "btn", "nav", "fs", "density")]
         self.assertEqual(shared, ["presets", "accent", "theme", "tint", "cards", "btn", "nav", "fs", "density"])
         self.assertIn('nav: () => (isPhone() ? null : lookSeg(t("lk.menu"), "nav"', js)

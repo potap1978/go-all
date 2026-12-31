@@ -625,7 +625,7 @@ class PartUTest(NodesWebCase):
         sid = self.start()
         st = self.to_what(sid)
         self.assertEqual(st["facts"]["take_no"]["code"], "E_CAPS_OLD")
-        self.assertEqual(st["facts"]["take_no"]["text"], "goAmnezia Pro на ноде не сообщает, что умеет выдавать "
+        self.assertEqual(st["facts"]["take_no"]["text"], "goAmnezia pro на ноде не сообщает, что умеет выдавать "
                                                          "выходы — обновите его через goInstaller (ветка test).")
         doc = self.answer(sid, "what", {"take": True, "families": [4]}, status=400)
         self.assertEqual(doc["error"], st["facts"]["take_no"]["text"])
@@ -642,7 +642,7 @@ class PartUTest(NodesWebCase):
         sid = self.start()
         self.to_what(sid)
         doc = self.answer(sid, "what", dict(WHAT), status=400)             # the window checks it before the node
-        self.assertIn("уже стоит goAmnezia Pro 1.0.14", doc["error"])
+        self.assertIn("уже стоит goAmnezia pro 1.0.14", doc["error"])
         self.answer(sid, "what", {"take": True, "families": [4], "ga_mode": "lite"}, status=400)   # take: nothing else
 
     def test_pending_rollback_refuses_window_before_what(self):
@@ -885,15 +885,15 @@ const ndCanAdd = () => false;
 %s
 const base = { exits: [], left: [], kept: [], access: "", running: false, halted: false, reachText: "" };
 const refused = ndSub(Object.assign({}, base, { state: "refused", code: "E_CAPS_OLD",
-  text: "отказ, на ноде ничего не менялось: goAmnezia Pro на ноде не сообщает, что умеет выдавать выходы" }));
+  text: "отказ, на ноде ничего не менялось: goAmnezia pro на ноде не сообщает, что умеет выдавать выходы" }));
 const purging = ndSub(Object.assign({}, base, { state: "purging", running: true, text: "удаляется с ноды" }));
 console.log(JSON.stringify([refused[0].u, refused[0].args.slice(0, 2), purging.map((x) => x.u + ":" + x.args[0])]));
 """ % src)
-        self.assertEqual(out, ["al", ["danger", "goAmnezia Pro на ноде не сообщает, что умеет выдавать выходы"],
+        self.assertEqual(out, ["al", ["danger", "goAmnezia pro на ноде не сообщает, что умеет выдавать выходы"],
                                ["p:nd.purgingD"]])
 
     def test_add_exit_offers_the_profiles_of_the_node(self):
-        """Н-92: «Добавить выход» of goAmnezia Pro with 3.1 and 2.0 on — a choice of the profile (titles AmneziaWG 3.1 /
+        """Н-92: «Добавить выход» of goAmnezia pro with 3.1 and 2.0 on — a choice of the profile (titles AmneziaWG 3.1 /
         2.0, the first chosen); the address where an exit of THAT profile is — not chosen; the request carries the
         profile; goVLESS — no profile in the request; one profile — no choice."""
         src = self.app_parts("ND_XDEL", "ndExitAdd", "ndNamed", "ndShown")
@@ -1060,7 +1060,7 @@ setTimeout(() => console.log(JSON.stringify(body)), 20);
         got = items(self.run_window(st))
         self.assertEqual(got["nw.take"], (False, True, "WHY"))
         self.assertEqual(got["goVLESS"][0:2], (True, False))
-        self.assertEqual(got["goAmnezia Pro"][0:2], (False, True))
+        self.assertEqual(got["goAmnezia pro"][0:2], (False, True))
         st["facts"]["take_no"] = None
         got = items(self.run_window(st))
         self.assertEqual(got["nw.take"][0:2], (True, False))                # can: chosen as before

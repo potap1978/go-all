@@ -69,7 +69,7 @@ class TextTest(unittest.TestCase):
             d = r15._js(lang)
             text = d["ex.emptyTextNd"]
             self.assertLess(text.index(d["nd.add"]), text.index(d["ex.add"]), lang)    # the node first, the key after
-            self.assertIn("goAmnezia Pro", text)
+            self.assertIn("goAmnezia pro", text)
             self.assertIn("goVLESS", text)
 
 

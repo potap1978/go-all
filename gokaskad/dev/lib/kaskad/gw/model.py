@@ -69,7 +69,7 @@ CLIENT_HOST_KINDS = ("wg", "awg1", "awg2", "awg3", "openvpn", "l2tp", "pptp", "s
 # «Имя обновится … при следующем обновлении подписки» of gw/rename.py — REV-3371 З-2). SOCKS5 gives no link apps take.
 SUB_KINDS = {"vless": ("vless://",), "hy2": ("hysteria2://",)}
 # Inbounds of the WireGuard family in the same subscription: the .conf of the device as a line
-# «amneziawg://<base64url .conf>#<name>» — the line of Incy (docs.incy.cc «subscription format»), as goAmnezia Pro all.txt;
+# «amneziawg://<base64url .conf>#<name>» — the line of Incy (docs.incy.cc «subscription format»), as goAmnezia pro all.txt;
 # after the links of SUB_KINDS, within a device 3.1 → 2.0 → 1.5 → WireGuard (owner 24.10, panel/userpage.py).
 SUB_CONF_KINDS = ("awg3", "awg2", "awg1", "wg")
 SUB_CONF_SCHEME = "amneziawg://"

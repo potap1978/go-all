@@ -1,5 +1,5 @@
 """goKaskad K-3 3.3.7.27 — conditional WAN IPv6 unicast-NDP check and automatic keepalive workaround + foreign VLESS
-exits on AAAA-only domains (fix-27-ipv6-ndp), new goAmnezia Pro exit nodes defaulting to AmneziaWG 3.1 (fix-27-awg31),
+exits on AAAA-only domains (fix-27-ipv6-ndp), new goAmnezia pro exit nodes defaulting to AmneziaWG 3.1 (fix-27-awg31),
 and Linux kernels 6.8.0-151 / 7.0.0-44+ nftables set & boot module support (fix-27-k151). One version (3.3.7.27 newer
 than 3.3.7.26 for the update), «Что нового» RU / *In English.* tied to the catalogs and the code, «Как откатить»
 3.3.7.27 → 3.3.7.26 by commit 1f5bfd93 with the post-install cleanup step, and disk footprint verification since
@@ -128,15 +128,15 @@ class Release33727Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.5.7")
+        self.assertEqual(kaskad.__version__, "3.5.10")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
         self.assertRegex(
             self.readme,
-            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3, 3\.5\.4, 3\.5\.5, 3\.5\.6 и 3\.5\.7\)",
+            r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3, 3\.5\.4, 3\.5\.5, 3\.5\.6, 3\.5\.7, 3\.5\.8, 3\.5\.9 и 3\.5\.10\)",
         )
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.5.7")
+        self.assertEqual(first.group(1), "3.5.10")
         self.assertLess(self.readme.index("*In English.* **3.3.7.28 — "), self.readme.index("**3.3.7.27 — "))
         self.assertLess(self.readme.index("**3.3.7.27 — "), self.readme.index("*In English.* **3.3.7.27 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.27 — "), self.readme.index("**3.3.7.26 — "))
@@ -158,13 +158,13 @@ class Release33727Test(unittest.TestCase):
             "ru": (
                 "Проверка IPv6 NDP шлюза и автоматический обход фильтра хостера:",
                 "Зарубежный выход VLESS на домене только с IPv6 (`AAAA`):",
-                "Новая нода выхода с goAmnezia Pro по умолчанию ставит AmneziaWG 3.1:",
+                "Новая нода выхода с goAmnezia pro по умолчанию ставит AmneziaWG 3.1:",
                 "Ядра Linux `6.8.0-151` и `7.0.0-44` и новее (наборы `nftables` и модули при загрузке):",
             ),
             "en": (
                 "Conditional gateway IPv6 NDP check and automatic workaround:",
                 "A foreign VLESS exit on an IPv6-only (`AAAA`) domain:",
-                "A new exit node with goAmnezia Pro defaults to AmneziaWG 3.1:",
+                "A new exit node with goAmnezia pro defaults to AmneziaWG 3.1:",
                 "Linux kernels `6.8.0-151` and `7.0.0-44`+ (`nftables` sets and boot modules):",
             ),
         }
@@ -291,7 +291,7 @@ class Release33727Test(unittest.TestCase):
                 self.assertIn(token, it, (lang, token))
 
     def test_new_exit_node_defaults_to_awg31(self):
-        """fix-27-awg31: new goAmnezia Pro exit node installs awg3:3.1 by default; standing nodes and --ga-profile stay."""
+        """fix-27-awg31: new goAmnezia pro exit node installs awg3:3.1 by default; standing nodes and --ga-profile stay."""
         self.assertEqual(flow.DEFAULT_GA_PROFILE, ("awg3", "3.1"))
         self.assertEqual(flow.default_ga_profile(443),
                          {"profile": "awg3", "line": "3.1", "port": 443, "preset": "default"})
@@ -307,8 +307,8 @@ class Release33727Test(unittest.TestCase):
             self.assertIn("AmneziaWG 3.1", cat["gw_nodes.help.ga_profile"], lang)
             self.assertIn("awg3:3.1", cat["gw_nodes.help.ga_profile"], lang)
             self.assertIn("awg3:3.1:443", cat["gw_nodes.err.bad_profile"], lang)
-            it = self.item(lang, "Новая нода выхода с goAmnezia Pro", "A new exit node with goAmnezia Pro")
-            for token in ("goAmnezia Pro", "AmneziaWG 3.1", "`awg3:3.1`", "2.0", "`awg2:2.0`",
+            it = self.item(lang, "Новая нода выхода с goAmnezia pro", "A new exit node with goAmnezia pro")
+            for token in ("goAmnezia pro", "AmneziaWG 3.1", "`awg3:3.1`", "2.0", "`awg2:2.0`",
                           "`kaskadctl gw exit-node add`", "`--ga-profile`"):
                 self.assertIn(token, it, (lang, token))
 

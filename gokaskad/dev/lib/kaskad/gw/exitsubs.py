@@ -439,7 +439,7 @@ def owners(doc=None):
 
 def normalize(url):
     """-> (url, note). The address checked for its form (no download): http(s), a host, not too long. A subscription of
-    goAmnezia Pro (``/s-<43>/<суффикс>``) without a format or of the profile of Clash -> all.vpn of the same one."""
+    goAmnezia pro (``/s-<43>/<суффикс>``) without a format or of the profile of Clash -> all.vpn of the same one."""
     if not isinstance(url, str) or not url.strip():
         raise KaskadError(tr("gw_exitsubs.url"), code=USAGE)
     url = url.strip()

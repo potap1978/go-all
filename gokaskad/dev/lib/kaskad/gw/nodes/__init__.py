@@ -1,4 +1,4 @@
-"""Exit nodes (SPEC-exit-node-install-key-2026-11-10): the gateway installs goAmnezia Pro / goVLESS on a person's
+"""Exit nodes (SPEC-exit-node-install-key-2026-11-10): the gateway installs goAmnezia pro / goVLESS on a person's
 foreign server by an install key over SSH and takes its exits into the pool.
 
     kik      the install key (К2–К4): encode, decode, the checks of п. 1–11

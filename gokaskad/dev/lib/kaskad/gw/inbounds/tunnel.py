@@ -443,7 +443,7 @@ def is_active(runner, unit, raise_on_bus=False):
 
 def is_enabled(runner, unit):
     res = _run_systemctl(runner, ["systemctl", "is-enabled", unit])
-    return res.ok and res.out.strip() == "enabled"
+    return res.ok and res.out.strip() in gwsys.ENABLED_STATES      # «static» is not enabled (3.5.10)
 
 
 def unit_file(name):
@@ -603,18 +603,25 @@ def restart_text(rec):
 
 
 def remove_units(runner, names):
-    """Stop, disable and delete our units. Never fails because a unit is already gone."""
-    removed = False
+    """Stop, disable and delete our units; a timer's oneshot is stopped too (``--no-block``), and after the
+    daemon-reload the removed units get ``reset-failed`` (3.5.10). Never fails because a unit is already gone."""
+    gone = []
     for name in names:
         if unit_installed(name):
             runner.run(["systemctl", "disable", "--now", name])
+            companion = gwsys.timer_companion(name)
+            if companion:
+                runner.run(["systemctl", "stop", "--no-block", companion])
             try:
                 os.unlink(unit_file(name))
-                removed = True
             except OSError:
-                pass
-    if removed:
+                continue
+            for u in (name, companion):
+                if u and u not in gone:
+                    gone.append(u)
+    if gone:
         runner.run(["systemctl", "daemon-reload"])
+        runner.run(["systemctl", "reset-failed"] + gone)
 
 
 def run_unit(runner, unit, title):

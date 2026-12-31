@@ -47,7 +47,7 @@ its own per person (``user.<id>.sub`` in ``secrets.json``, the same strength, ne
 from the page. ``GET /p/<subtoken>/sub`` -> 200 ``text/plain``, base64 (standard, padded) of the ``vless://`` and
 ``hysteria2://`` links of the user's active devices, one per line (``SUB_KINDS``: only links the apps understand; SOCKS5
 gives ``socks5://``, not the ``socks://`` of v2rayN — left out), then the .conf of their AmneziaWG and WireGuard as
-``amneziawg://<base64url .conf>#<name>`` (``SUB_CONF_KINDS``: the line of incy, as goAmnezia Pro all.txt; the apps that
+``amneziawg://<base64url .conf>#<name>`` (``SUB_CONF_KINDS``: the line of incy, as goAmnezia pro all.txt; the apps that
 do not know it get nothing from the line — Happ and Karing among them: a body of these lines alone gives them no server,
 so the tab «Подписка» offers only the ``subscription_conf`` apps then, fix-26-sub); 3.3.7.15 F13: then the same lines
 on the IPv6 of «принимать и выдавать» (the twins of ``_sub_plan``, name + « · IPv6»); 3.3.7.17: every line on the address the giving gives the user (``gw/give``,
@@ -2425,7 +2425,7 @@ def _conf_title(st, kind):
 
 def amneziawg_link(conf, name):
     """A line of the subscription for Incy: ``amneziawg://<base64url .conf, no «=»>#<name, percent-encoded UTF-8>``
-    (docs.incy.cc «subscription format»; the same as goAmnezia Pro ``pages_server.amneziawg_link``): the line decodes
+    (docs.incy.cc «subscription format»; the same as goAmnezia pro ``pages_server.amneziawg_link``): the line decodes
     back to the .conf byte for byte (one line feed at the end). WireGuard goes the same way — a .conf without the
     obfuscation is WireGuard for the app."""
     body = (conf.rstrip("\n") + "\n").encode("utf-8")

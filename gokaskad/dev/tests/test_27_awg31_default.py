@@ -1,4 +1,4 @@
-"""Owner 17.11 (3.3.7.27): a new exit node with goAmnezia Pro gets AmneziaWG 3.1 — one profile
+"""Owner 17.11 (3.3.7.27): a new exit node with goAmnezia pro gets AmneziaWG 3.1 — one profile
 {"profile": "awg3", "line": "3.1", "port": <443 or a free UDP>, "preset": "default"} — from the panel window, the wizard
 and ``gw exit-node add`` without --ga-profile (was awg2 / 2.0). A profile named by the person stays as named; nodes that
 stand keep their profiles (no migration)."""
@@ -57,7 +57,7 @@ class NewNodeDefault(unittest.TestCase):
         self.assertEqual(ga_of(o, info())["profiles"], [NEW])
 
     def test_the_default_passes_the_key_schema(self):
-        """К3.4a: awg3 takes 2.0 or 3.1 — the default is a valid pair, and goAmnezia Pro (test) checks the same table."""
+        """К3.4a: awg3 takes 2.0 or 3.1 — the default is a valid pair, and goAmnezia pro (test) checks the same table."""
         self.assertIsNone(kik.check_fields("goamnezia", {"profiles": [flow.default_ga_profile(443)]}))
         self.assertEqual(flow.default_ga_profile(4443), dict(NEW, port=4443))
 

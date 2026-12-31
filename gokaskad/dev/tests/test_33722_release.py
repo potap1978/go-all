@@ -1,5 +1,5 @@
 """Kaskad 3.3.7.22 — the bug fixes of 3.3.7.21 and five more video hints of the wizard (owner 14.11: one release —
-the fixes and the videos Q4–Q8). Two branches: dev-22-ui (the exit node installs goAmnezia Pro and goVLESS by default, the warning when the
+the fixes and the videos Q4–Q8). Two branches: dev-22-ui (the exit node installs goAmnezia pro and goVLESS by default, the warning when the
 Kaskad server has no IPv6, the leftover DNS records the wizard names; review 22a: the CLI domain choice, the CLI
 «Только IPv4» question, the phone warning) and dev-22-core (the GitHub key never follows a redirect to another
 origin or to http — ghkey and the four keyed curls of install.sh; the probe traffic counted once across a rollback; a
@@ -51,12 +51,12 @@ class Release33722Test(unittest.TestCase):
     # ── the version ────────────────────────────────────────────────────────────
 
     def test_one_version(self):
-        self.assertEqual(kaskad.__version__, "3.5.7")
+        self.assertEqual(kaskad.__version__, "3.5.10")
         m = re.search(r'(?m)^KASKAD_VERSION="([^"]+)"', text("install.sh")[:4096])
         self.assertEqual(m.group(1), kaskad.__version__)
-        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3, 3\.5\.4, 3\.5\.5, 3\.5\.6 и 3\.5\.7\)")
+        self.assertRegex(self.readme, r"(?m)^## goKaskad K-3 \(версии [^)]*, 3\.3\.7\.19, 3\.3\.7\.21, 3\.3\.7\.22, 3\.3\.7\.23, 3\.3\.7\.24, 3\.3\.7\.25, 3\.3\.7\.26, 3\.3\.7\.27, 3\.3\.7\.28, 3\.4, 3\.4\.1, 3\.4\.2, 3\.4\.3, 3\.4\.4, 3\.4\.5, 3\.4\.6, 3\.4\.7, 3\.4\.8, 3\.4\.9, 3\.4\.10, 3\.4\.11, 3\.5, 3\.5\.1, 3\.5\.2, 3\.5\.3, 3\.5\.4, 3\.5\.5, 3\.5\.6, 3\.5\.7, 3\.5\.8, 3\.5\.9 и 3\.5\.10\)")
         first = re.compile(r"(?m)^\*\*(\d+(?:\.\d+){1,3}) — ").search(self.readme, self.readme.index("### Что нового"))
-        self.assertEqual(first.group(1), "3.5.7")
+        self.assertEqual(first.group(1), "3.5.10")
         self.assertLess(self.readme.index("*In English.* **3.3.7.23 — "), self.readme.index("**3.3.7.22 — "))
         self.assertLess(self.readme.index("**3.3.7.22 — "), self.readme.index("*In English.* **3.3.7.22 — "))
         self.assertLess(self.readme.index("*In English.* **3.3.7.22 — "), self.readme.index("**3.3.7.21 — "))

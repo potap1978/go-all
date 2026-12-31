@@ -13,7 +13,7 @@
      NODE-RETAKE: нода подключена к другому Kaskad (проба сказала) — на том же экране вопрос «Забрать её?» (шаг сессии
      retake): «Забрать ноду» / «Отмена».
    2 «Что ставим» (Н-5…Н-7) — «Нода проверена: …» (или отказ с кодом на её месте и «Проверить снова»), продукт —
-     один из трёх (goAmnezia Pro, goVLESS, оба; выбраны оба — владелец 14.11) с числом выходов, сводка настроек и «Настроить», условия галочкой,
+     один из трёх (goAmnezia pro, goVLESS, оба; выбраны оба — владелец 14.11) с числом выходов, сводка настроек и «Настроить», условия галочкой,
      одна кнопка «Поставить N выходов» (она же подтверждение). «Назад» — отмена сессии и снова шаг 1. Продукт уже стоит
      (U2, Н-65) — ещё вариант «Взять выходы с установленного» ({take: true}): без установки, условий и настроек.
    3 «Установка» (Н-8, Н-9) — кольцо из 5 этапов с этапом и «N из 5» в центре, шутливая строка этапа и мелкая строка
@@ -40,11 +40,11 @@
   const FINAL = ["started", "refused", "cancelled", "failed", "lost"];
   const JOKES = { 1: ["nw.j1a", "nw.j1b", "nw.j1c"], 2: ["nw.j2a", "nw.j2b", "nw.j2c"], 3: ["nw.j3a", "nw.j3b", "nw.j3c"],
     4: ["nw.j4a", "nw.j4b"], 5: ["nw.j5a", "nw.j5b"] };
-  const TITLE = { goamnezia: "goAmnezia Pro", govless: "goVLESS" };
+  const TITLE = { goamnezia: "goAmnezia pro", govless: "goVLESS" };
   const CMD = { goamnezia: "goamnezia", govless: "govless" };                         // меню продукта на ноде (по SSH, root)
-  const PICKS = [{ id: "ga", p: ["goamnezia"], name: "goAmnezia Pro" }, { id: "gv", p: ["govless"], name: "goVLESS" }, { id: "both", p: ["goamnezia", "govless"], t: "nw.pBoth" }];
+  const PICKS = [{ id: "ga", p: ["goamnezia"], name: "goAmnezia pro" }, { id: "gv", p: ["govless"], name: "goVLESS" }, { id: "both", p: ["goamnezia", "govless"], t: "nw.pBoth" }];
   // Что выбрано, пока человек не выбрал сам: оба продукта (владелец 14.11 — мастер обещает «Kaskad сам поставит
-  // goAmnezia Pro и goVLESS», а окно ставило один goAmnezia Pro); один из них на ноде уже стоит — тот, которого нет.
+  // goAmnezia pro и goVLESS», а окно ставило один goAmnezia pro); один из них на ноде уже стоит — тот, которого нет.
   // have — версии продуктов на ноде по пробе ({} — пробы ещё нет); null — ставить нечего (стоят оба)
   const PICK_FIRST = ["both", "ga", "gv"];
   const freePick = (have) => PICK_FIRST.map((id) => PICKS.find((p) => p.id === id)).find((p) => p.p.every((id) => !(have || {})[id])) || null;
@@ -55,11 +55,12 @@
   const NODE_SETTLE_MS = 180000;                     // Н-101: после «Готово» выходы, что ещё проверяются, ждём не дольше
   let cur = null;                                                    // одно окно за раз
 
-  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, nodeId: "", went: false, byNode: false, err: "", busyHost: "", seq: (W.seq || 0) + 1, pwShow: false,
+  const fresh = (W) => Object.assign(W, { sid: null, st: null, node: null, nodeId: "", went: false, byNode: false, err: "", busyHost: "", sshUser: "", whatBusy: false, ansBusy: false, pwBusy: false, accessBusy: false, changing: false, _focusKey: "", _prevAddr: String(W.host || ""), seq: (W.seq || 0) + 1, _pollSeq: (W._pollSeq || 0) + 1, _lockVer: 0, pwShow: false,
     choice: { products: freeProducts({}), take: null, ga_mode: "lite", gv_mode: "pro", domain: "", families: null, group: "", shield: { scan: true, vk: true }, docker_user_lock: false,
-      ufw_enable: false, auto_compat: true, gv_panel_port: "", gv_sub_port: "", ga_port: "", ga_dns: "", addr4: "", addr6: "", accept_terms: false }, more: false, access: null, xui: null, xuiPwShow: false, lockBusy: false });
+      ufw_enable: false, auto_compat: true, gv_panel_port: "", gv_sub_port: "", ga_port: "", ga_dns: "", addr4: "", addr6: "", accept_terms: false }, more: false, access: null, xui: null, xuiPwShow: false, lockBusy: false, retrying: false, doneAt: 0, retrySettleUntil: 0 });
 
   function open(host, o) {
+    if (cur && cur.d && cur.d.box && !cur.d.box.isConnected) closed(cur);
     if (cur) { try { cur.d.box.focus(); } catch (e) { /* окна уже нет */ } return; }
     H = host; el = host.el; t = host.t; U = host.U; N = host.api;
     const W = fresh({ host: "", port: "22", auth: "password", other: false, at: Date.now() });
@@ -80,14 +81,14 @@
       W.reveal = () => requestAnimationFrame(() => {
         const job = W.pilot;
         if (job && pilotOn(W) && !W.vpsError && !W.vpsBusy && !streamOn() && !document.hidden &&
-            !differentProfile(W, job) && !needsStatus(job) && W.d.isTop() && W.d.box.getClientRects().length)
+            !differentProfile(W, job) && !needsStatus(job) && (!W.d.isTop || W.d.isTop()) && W.d.box.getClientRects().length)
           H.pilotViewed?.(job, true);
       });
-      W.d.entry.onReveal = W.reveal;
+      if (W.d.entry) W.d.entry.onReveal = W.reveal;
       document.addEventListener("visibilitychange", W.reveal);
       W.d.body.classList.add("nw-chooser");
       W.newVps = !(o && o.existing);
-      if (!W.newVps && o.sshHost) W.host = o.sshHost;
+      if (!W.newVps && o.sshHost) { W.host = o.sshHost; W._prevAddr = String(W.host); }
       W.browser = W.newVps;
       W.pilotId = o && o.pilotId;
       W.provider = o && o.provider;
@@ -96,6 +97,7 @@
     if (o && o.resume) W.busyHost = "?";
     if (again) {
       W.host = again.host.trim();
+      W._prevAddr = W.host;
       const port = Number(again.port);
       if (Number.isInteger(port) && port > 0 && port < 65536 && port !== 22) { W.port = String(port); W.other = true; }
     }
@@ -112,6 +114,7 @@
     clearTimeout(W.vpsTimer);
     clearTimeout(W.deadlineTimer);
     W.seq += 1;
+    W._pollSeq = (W._pollSeq || 0) + 1;
     W.xui = null;
     W.xuiPwShow = false;
     W.access = null;
@@ -149,7 +152,12 @@
   const refusal = (st, text) => U.al("danger", st.text || st.message || t("nw.failed"), text || "", { code: codeOf(st), role: "alert",
     btns: typeof st.record === "string" && H && typeof H.delNode === "function" ? [dropBtn(st.record)] : [] });
   // review D-a: while that node is being deleted (after its choice; tens of seconds) the button is off — one deletion
-  const dropBtn = (id) => { const b = U.btn(t("nd.del"), "dsoft", () => dropRecord(id)); if (cur && cur.dropping === id) b.disabled = true; return b; };
+  const dropBtn = (id) => {
+    const b = U.btn(t("nd.del"), "dsoft", () => dropRecord((cur && cur.st && typeof cur.st.record === "string") ? cur.st.record : id));
+    b._still = String(id || "");
+    if (cur && cur.dropping === id) b.disabled = true;
+    return b;
+  };
   const hostOf = (W) => (W.st && W.st.host) || W.host;
   // the panel's stream mode (stream.js); the wizard has none — false
   const streamOn = () => !!(typeof window !== "undefined" && window.KaskadStream && window.KaskadStream.on);
@@ -175,11 +183,12 @@
     if (n.nodeType !== 1) return { t: n.nodeType, n: n.nodeName, d: n.nodeValue };   // nodes would load an img or a video)
     const a = new Map();
     for (const x of n.attributes) a.set(x.name, x.value);
-    return { t: 1, n: n.nodeName, a, k: Array.from(n.childNodes, snap) };
+    return { t: 1, n: n.nodeName, a, st: n._still, k: Array.from(n.childNodes, snap) };
   }
   function looks(a, b) {                                             // the node on screen itself (not its children) shows the same
     if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
     if (a.nodeType !== 1) return a.nodeValue === b.nodeValue;
+    if (a._still !== b._still) return false;
     const bt = b.attributes;
     if (a.attributes.length !== bt.length) return false;
     for (const x of bt) if (a.getAttributeNS(x.namespaceURI, x.localName) !== x.value) return false;
@@ -188,6 +197,7 @@
   function built(s, b) {                                             // the same — as the last frame built it there (s: its snap)
     if (!s || s.t !== b.nodeType || s.n !== b.nodeName) return false;
     if (s.t !== 1) return s.d === b.nodeValue;
+    if (s.st !== b._still) return false;
     const bt = b.attributes;
     if (s.a.size !== bt.length) return false;
     for (const x of bt) if (s.a.get(x.name) !== x.value) return false;
@@ -209,6 +219,7 @@
   }
   // a — on screen, s — the snap of what the last frame built there (null: unknown), b — the new one
   function sameNode(a, s, b) {
+    if (a.nodeType === 1 && b.nodeType === 1 && (!!a.disabled !== !!b.disabled || !!a.hidden !== !!b.hidden)) return false;
     const mark = PEND.length;
     if (looks(a, b) || (a.nodeType === b.nodeType && a.nodeName === b.nodeName && built(s, b))) {
       let ok = true;
@@ -269,7 +280,7 @@
   const batchNext = (job) => job?.state === "done" && job.has_next === true;
   const needsStatus = (job) => pilotActive(job) || batchNext(job);
   const productOf = (job) => job.product === "govless" ? "govless" : "goamnezia";
-  const productLabel = (job) => job.mode === "pro" ? (productOf(job) === "govless" ? "goVLESS Pro TLS" : "goAmnezia Pro") : TITLE[productOf(job)] + " Lite";
+  const productLabel = (job) => job.mode === "pro" ? (productOf(job) === "govless" ? "goVLESS pro TLS" : "goAmnezia pro") : TITLE[productOf(job)] + " Lite";
   // Keep public subdomains aligned with flow.pilot_domain_ok and exit_plan.options.
   const specialZones = new Set(["localhost", "local", "lan", "home", "internal", "arpa", "onion", "alt", "test", "example", "invalid"]);
   const validDomain = (v) => {
@@ -629,6 +640,14 @@
       if (job.has_next) body.push(busyLine(t("nw.nextVps")));
       const complete = job.code === "linked" && job.shield_ok === true && job.goinstall_ok === true && job.traffic_ok === true;
       body.push(U.al(complete ? "success" : "warning", t(complete ? "nw.vDone" : "nw.unverified"), [job.host, job.node_id, Number.isInteger(job.exits_count) && t("nw.vExits", { n: job.exits_count })].filter(Boolean).join(" · ")));
+      if (!job.has_next && typeof job.node_id === "string" && /^n-[0-9a-f]{8}$/.test(job.node_id)) {
+        const host = H;
+        foot.push(pilotButton("nw.openNode", () => {
+          if (cur !== W || W.pilot !== job) return;
+          close();
+          open(host, { node: job.node_id, host: typeof job.host === "string" ? job.host : "" });
+        }, "primary"));
+      }
 
     } else if (state === "cancelled") body.push(U.p(t("nw.vCancelled")));
     else if (state === "review") {
@@ -675,6 +694,8 @@
   }
   function useSsh(W) {
     if (W.browser) W.seq += 1;
+    clearTimeout(W.vpsTimer);
+    clearTimeout(W.deadlineTimer);
     W.browser = false;
     draw(W);
   }
@@ -703,8 +724,14 @@
         if (cur !== W || seq !== W.seq) return;
         const ids = Object.keys(HOSTERS).filter(id => arr(doc.partners).some(p => p.id === id));
         if (!ids.length || W.provider && !ids.includes(W.provider)) throw new Error();
-        if (!W.provider) W.provider = ids[0];
         data = { ids, sessions: arr(doc.sessions), web: arr(doc.web_sessions) };
+        if (!W.provider) {
+          const ready = (id, allowPaused) => {
+            const st = accountState({ provider: id, profile: "" }, data);
+            return (st.signedIn || st.api) && (allowPaused || !st.paused);
+          };
+          W.provider = ids.find((id) => ready(id, false)) || ids.find((id) => ready(id, true)) || ids[0];
+        }
       }
       const account = data && accountState(W,data);
       if (account) W.profile = account.key;
@@ -757,7 +784,8 @@
     };
     const signIn = () => H.login(id, key, refresh, {mode:"wizard"});
     if (!signedIn && !api) {
-      body.push(U.p(t("nw.firstLogin", {provider:HOSTERS[id]})));
+      body.push(U.p(t("nw.firstLogin", {provider:HOSTERS[id]})),
+        el("div", { class: "nw-ssh-alt" }, U.btn(t("nw.haveServerSsh"), "link", () => useSsh(W))));
       return [pilotButton("c.cancel", () => W.d.close()), pilotButton("nw.join", signIn, "primary")];
     }
     body.push(U.seg([true, false].map((create) => ({ label: t(create ? "nw.newVps" : "nw.haveVps"),
@@ -835,11 +863,11 @@
     }
     if (!W.browser && showStrip) body.push(strip(n, takingOf(W)));
     let foot = [];
-    if (W.pilot || W.vpsBusy) foot = pilotView(W, body);
-    else if (W.browser) foot = browserStep(W, body);
+    if (W.pilot || W.vpsBusy) { W._focusKey = "pilot"; foot = pilotView(W, body); }
+    else if (W.browser) { W._focusKey = "browser"; foot = browserStep(W, body); }
     else if (n === 1) foot = step1(W, body);
-    else if (n === 2) foot = step2(W, body);
-    else foot = step3(W, body);
+    else if (n === 2) { W._focusKey = "s2"; foot = step2(W, body); }
+    else { W._focusKey = "s3"; foot = step3(W, body); }
     const kids = body.filter(Boolean), feet = (foot || []).filter(Boolean), last = W.last || { body: null, foot: null };
     W.last = { body: kids.map(snap), foot: feet.map(snap) };         // this frame as built — before the screen (stream) changes it
     PEND = [];
@@ -865,20 +893,175 @@
   const NOT_HERS = ["E_NODE_PRESENT", "E_PRODUCT_PRESENT"];
   const refusedHost = () => (cur && cur.d.box.isConnected && cur.st && cur.st.step === "refused" ? (NOT_HERS.indexOf(String(cur.st.code || "")) < 0 ? String(hostOf(cur) || "") : "") : "");
 
+  // Smart SSH target parser for real-world pasted strings (ssh commands, user@host, host:port, [ipv6]:port, URLs)
+  function parseSshTarget(raw) {
+    const rawStr = String(raw || "");
+    const orig = rawStr.trim();
+    const clean = orig.replace(/^[`'"\s]+|[`'"\s]+$/g, "");
+    const out = { host: clean, port: null, user: "", parsed: false };
+    if (!clean) return out;
+    let s = clean, port = null, user = "", parsed = false;
+    const validPort = (p) => /^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535;
+    const promptM = /^[$#]\s+(ssh\b[\s\S]*)$/i.exec(s);
+    if (promptM) { s = promptM[1]; parsed = true; }
+    if (/^ssh(?:\s+|$)/i.test(s) && /\s/.test(s)) {
+      const toks = s.split(/\s+/).slice(1);
+      const ARG_FLAGS = new Set(["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-m", "-O", "-o", "-P", "-Q", "-R", "-S", "-W", "-w"]);
+      let target = "";
+      for (let i = 0; i < toks.length; i++) {
+        const tok = toks[i];
+        if (tok === "-p") {
+          if (i + 1 >= toks.length || !validPort(toks[i + 1])) return out;
+          port = String(Number(toks[i + 1]));
+          i += 1;
+        } else if (/^-p.+$/.test(tok)) {
+          const p = tok.slice(2);
+          if (!validPort(p)) return out;
+          port = String(Number(p));
+        } else if (tok === "-l" && i + 1 < toks.length) {
+          user = toks[i + 1];
+          i += 1;
+        } else if (/^-l.+$/.test(tok)) {
+          user = tok.slice(2);
+        } else if (ARG_FLAGS.has(tok)) {
+          i += 1;
+        } else if (tok === "--") {
+          if (i + 1 < toks.length && !target) target = toks[i + 1];
+          break;
+        } else if (tok.startsWith("-")) {
+          /* boolean or attached-arg flag */
+        } else if (!target) {
+          target = tok;
+        }
+      }
+      if (target) {
+        s = target.replace(/^[`'"]+|[`'"]+$/g, "");
+        parsed = true;
+      }
+    }
+    const schemeM = /^(ssh|sftp|https?):\/\//i.exec(s);
+    if (schemeM) {
+      const proto = schemeM[1].toLowerCase();
+      const sshProto = proto === "ssh" || proto === "sftp";
+      try {
+        const u = new URL(s);
+        if (u.hostname) {
+          if (sshProto && u.port && !validPort(u.port)) return out;
+          if (sshProto && u.username && !user) user = decodeURIComponent(u.username);
+          if (sshProto && u.port && !port) port = String(Number(u.port));
+          s = u.hostname.replace(/^\[|\]$/g, "");
+          parsed = true;
+          return { host: s, port, user, parsed };
+        }
+      } catch (e) {
+        if (sshProto) return out;
+      }
+    }
+    const at = s.indexOf("@");
+    if (at > 0 && at < s.length - 1 && !/\s/.test(s)) {
+      const u = s.slice(0, at), rest = s.slice(at + 1);
+      if (/^[A-Za-z0-9._-]+$/.test(u) && rest) {
+        if (!user) user = u;
+        s = rest;
+        parsed = true;
+      }
+    }
+    const br = /^\[([0-9a-fA-F:]+(?:%[^\]]+)?)\](?::(\d+))?$/.exec(s);
+    if (br) {
+      if (br[2] !== undefined) {
+        if (!validPort(br[2])) return out;
+        if (!port) port = String(Number(br[2]));
+      }
+      s = br[1];
+      parsed = true;
+      return { host: s, port, user, parsed };
+    }
+    const colons = (s.match(/:/g) || []).length;
+    if (colons === 1) {
+      const hp = /^([^:\s]+):(\d+)$/.exec(s);
+      if (hp && hp[1].indexOf(".") >= 0) {
+        if (!validPort(hp[2])) return out;
+        s = hp[1];
+        if (!port) port = String(Number(hp[2]));
+        parsed = true;
+      }
+    }
+    return { host: s, port, user, parsed: parsed || s !== rawStr };
+  }
+  function applySshTarget(W, raw, inp, fromBulk) {
+    const r = parseSshTarget(raw);
+    const prevUser = W.sshUser || "", prevPort = W.port, prevOther = W.other;
+    W.host = r.host;
+    if (r.port) {
+      W.port = r.port;
+      if (r.port !== "22") W.other = true;
+    }
+    const nonRoot = r.user && r.user.toLowerCase() !== "root" ? r.user : "";
+    if (nonRoot) W.sshUser = nonRoot;
+    else if (fromBulk || r.user || !r.host || r.parsed) W.sshUser = "";
+    if (inp && (r.parsed || !r.host) && inp.value !== r.host) {
+      inp.value = r.host;
+      inp._kv = r.host;
+    }
+    W._prevAddr = inp && inp.value !== undefined ? String(inp.value) : W.host;
+    return W.sshUser !== prevUser || W.port !== prevPort || W.other !== prevOther;
+  }
+
   // ── шаг 1 «Подключение» (Н-1…Н-4) ──
   function step1(W, body) {
     const st = W.st;
     const cancel = U.btn(t("c.cancel"), "tertiary", () => W.d.close(), { md: true });
     if (!st || FINAL.indexOf(st.step) >= 0) {
       let go = null;
-      const addr = U.input({ ph: t("nw.addrPh"), value: W.host, mono: true, aria: t("nw.addr"), onInput: (v) => { W.host = v.trim(); if (go) go.disabled = !W.host || !!W.dropping; },
-        onEnter: () => { if (go && !go.disabled) go.click(); } });
-      body.push(U.field(t("nw.addr"), addr));
+      const isBulk = (a, b) => {
+        if (Math.abs(b.length - a.length) > 1) return true;
+        let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+        let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+        return Math.max(a.length, b.length) - i - j > 1;
+      };
+      const refocusAddr = () => {
+        const next = W.d && W.d.body && typeof W.d.body.querySelector === "function" ? W.d.body.querySelector('[data-nw-addr="1"]') : null;
+        if (next && next.isConnected && typeof next.focus === "function") next.focus();
+      };
+      const addr = U.input({ ph: t("nw.addrPh"), value: W.host, mono: true, aria: t("nw.addr"), onInput: (v, inp) => {
+        const prev = typeof W._prevAddr === "string" ? W._prevAddr : String(W.host || "");
+        const bulk = !!W._pasting || isBulk(prev, v);
+        W._pasting = false;
+        const elAddr = inp || addr;
+        const hadFocus = typeof document !== "undefined" && document.activeElement === elAddr;
+        let changed = false;
+        if (bulk && typeof applySshTarget === "function") {
+          changed = applySshTarget(W, v, elAddr, true);
+        } else {
+          W.host = v.trim();
+          elAddr._kv = W.host;
+          if (!W.host && W.sshUser) { W.sshUser = ""; changed = true; }
+        }
+        W._prevAddr = elAddr.value !== undefined ? String(elAddr.value) : W.host;
+        if (go) go.disabled = !W.host || !!W.dropping;
+        if (changed) { draw(W); if (hadFocus) refocusAddr(); }
+      }, onEnter: () => { if (go && !go.disabled) go.click(); } });
+      if (typeof addr.setAttribute === "function") addr.setAttribute("data-nw-addr", "1");
+      if (typeof addr.addEventListener === "function") {
+        addr.addEventListener("paste", () => {
+          W._pasting = true;
+          setTimeout(() => { W._pasting = false; }, 0);
+        });
+        addr.addEventListener("blur", (ev) => {
+          if (typeof applySshTarget !== "function") return;
+          if (ev && ev.relatedTarget && W.d && W.d.foot && typeof W.d.foot.contains === "function" && W.d.foot.contains(ev.relatedTarget)) return;
+          const changed = applySshTarget(W, addr.value, addr, false);
+          W._prevAddr = addr.value !== undefined ? String(addr.value) : W.host;
+          if (go) go.disabled = !W.host || !!W.dropping;
+          if (changed) draw(W);
+        });
+      }
+      body.push(U.field(t("nw.addr"), addr, { hint: W.sshUser ? t("nw.sshRootHint", { user: W.sshUser }) : t("nw.addrHint") }));
       const other = U.btn(t(W.other ? "nw.otherHide" : "nw.other"), "link", () => { W.other = !W.other; draw(W); });
       other.setAttribute("aria-expanded", String(W.other));
       body.push(el("div", {}, other));
       if (W.other) {                                                // Н-4; «Вставлю команду сам» — с частью M
-        body.push(U.field(t("nw.port"), U.input({ value: W.port, num: true, im: "numeric", max: 5, aria: t("nw.port"), onInput: (v) => { W.port = v.trim(); } })));
+        body.push(U.field(t("nw.port"), U.input({ value: W.port, num: true, im: "numeric", max: 5, aria: t("nw.port"), onInput: (v, inp) => { W.port = v.trim(); if (inp) inp._kv = W.port; } })));
         body.push(lab(t("nw.auth")), U.radio([{ title: t("nw.authPw"), on: W.auth === "password", pick: () => { W.auth = "password"; draw(W); } },
           { title: t("nw.authKey"), on: W.auth === "key", pick: () => { W.auth = "key"; draw(W); } }], { aria: t("nw.auth") }));
       }
@@ -889,6 +1072,15 @@
       // U.btn с dis не вешает обработчик — кнопку включаем и выключаем свойством disabled
       go = U.btn(t("nw.next"), "primary", () => start(W), { md: true });
       go.disabled = !W.host || !!W.dropping;
+      if (W._focusKey !== "s1-addr") {
+        W._focusKey = "s1-addr";
+        setTimeout(() => {
+          if ((typeof cur !== "undefined" && cur !== W) || !W.d.box.isConnected || H.isPhone()) return;
+          const inDom = W.d.body && typeof W.d.body.contains === "function" ? W.d.body.contains(addr) : addr.isConnected;
+          const live = inDom ? addr : (typeof W.d.body.querySelector === "function" ? W.d.body.querySelector('[data-nw-addr="1"]') : null);
+          if (live && live.isConnected && typeof live.focus === "function") live.focus();
+        }, 30);
+      }
       return [go];
     }
     const port = Number(st.port) && Number(st.port) !== 22 ? ":" + st.port : "";
@@ -900,7 +1092,18 @@
         U.kv([{ k: t("nw.fpOf", { type: keyType(st.key_type) }), v: fpGroups(st.fp), mono: true, wrap: true, sec: "stm.w.fp", copy: st.fp }]),
         U.p(t((st.auth || W.auth) === "key" ? "nw.fpLaterKey" : "nw.fpLater")));   // Н-72: по способу входа
       if (W.err) body.push(U.al("danger", W.err, ""));
-      return [U.btn(t("c.cancel"), "tertiary", () => answer(W, "fp", 2), { md: true }), U.btn(t("nw.fpYes"), "primary", () => answer(W, "fp", 1), { md: true })];
+      const yes = U.btn(t("nw.fpYes"), "primary", () => answer(W, "fp", 1), { md: true });
+      if (typeof yes.setAttribute === "function") yes.setAttribute("data-nw-fpyes", "1");
+      if (W._focusKey !== "s1-fp") {
+        W._focusKey = "s1-fp";
+        setTimeout(() => {
+          if ((typeof cur !== "undefined" && cur !== W) || !W.d.box.isConnected || H.isPhone()) return;
+          const inDom = W.d.foot && typeof W.d.foot.contains === "function" ? W.d.foot.contains(yes) : yes.isConnected;
+          const live = inDom ? yes : (typeof W.d.foot.querySelector === "function" ? W.d.foot.querySelector('[data-nw-fpyes="1"]') : null);
+          if (live && live.isConnected && typeof live.focus === "function") live.focus();
+        }, 30);
+      }
+      return [U.btn(t("c.cancel"), "tertiary", () => answer(W, "fp", 2), { md: true }), yes];
     }
     if (st.step === "password") {                                   // Н-3: ключ сверен, поле пароля
       body.push(U.kv([addrRow, keyRow]));
@@ -910,7 +1113,8 @@
       const sm = streamOn();
       if (sm) W.pwShow = false;
       // shown or not — in W (NODE-STILL): the next frame of the poll is the same and keeps the field with what is typed
-      const pw = U.input({ type: W.pwShow ? "text" : "password", ac: "off", aria: t("nw.password"), onEnter: () => { if (send) send.click(); } });
+      const pw = U.input({ type: W.pwShow ? "text" : "password", ac: "off", aria: t("nw.password"), onEnter: () => { if (send && !send.disabled) send.click(); } });
+      if (typeof pw.setAttribute === "function") pw.setAttribute("data-nw-pw", "1");
       const eye = sm ? null : U.btn(t(W.pwShow ? "nw.hide" : "nw.show"), "ghost", () => {
         W.pwShow = pw.type === "password";
         pw.type = W.pwShow ? "text" : "password";
@@ -918,21 +1122,40 @@
       }, { md: true });
       body.push(U.field(t("nw.password"), pw, { btns: [eye] }));
       if (W.err) body.push(U.al("danger", W.err, ""));
-      send = U.btn(t("nw.next"), "primary", () => { const v = pw.value; pw.value = ""; pw.type = "password"; W.pwShow = false; return password(W, v); }, { md: true });
-      setTimeout(() => { if (pw.isConnected && !H.isPhone()) pw.focus(); }, 30);
+      send = U.btn(t("nw.next"), "primary", () => {
+        if (W.pwBusy) return;
+        const v = pw.value;
+        pw.value = "";
+        pw.type = "password";
+        W.pwShow = false;
+        return password(W, v);
+      }, { md: true });
+      if (W.pwBusy) send.disabled = true;
+      if (W._focusKey !== "s1-pw") {
+        W._focusKey = "s1-pw";
+        setTimeout(() => {
+          if ((typeof cur !== "undefined" && cur !== W) || !W.d.box.isConnected || H.isPhone()) return;
+          const inDom = W.d.body && typeof W.d.body.contains === "function" ? W.d.body.contains(pw) : pw.isConnected;
+          const live = inDom ? pw : (typeof W.d.body.querySelector === "function" ? W.d.body.querySelector('[data-nw-pw="1"]') : null);
+          if (live && live.isConnected && typeof live.focus === "function") live.focus();
+        }, 30);
+      }
       return [cancel, send];
     }
     if (st.step === "key") {                                        // вход ключом: строка для authorized_keys
+      W._focusKey = "s1-key";
       body.push(U.kv([addrRow, keyRow]), U.p(t("nw.keyText")));
       if (st.line) body.push(U.code(st.line, { sec: "stm.w.key" }));
       return [cancel, U.btn(t("nw.keyDone"), "primary", () => answer(W, "key", 1), { md: true })];
     }
     if (st.step === "retake") {                                     // NODE-RETAKE: нода другого Kaskad — забрать с согласия
+      W._focusKey = "s1-retake";
       const left = st.was === "left";                              // осталась от прежнего Kaskad (без его node.json)
       body.push(U.kv([addrRow, keyRow]), U.al("warning", t(left ? "nw.retakeLeftQ" : "nw.retakeQ"), t(left ? "nw.retakeLeftText" : "nw.retakeText"), { role: "alert" }));
       if (W.err) body.push(U.al("danger", W.err, ""));
       return [U.btn(t("c.cancel"), "tertiary", () => answer(W, "retake", 2), { md: true }), U.btn(t("nw.retakeYes"), "primary", () => answer(W, "retake", 1), { md: true })];
     }
+    W._focusKey = "s1-busy";
     body.push(U.kv([addrRow, keyRow]));
     body.push(busyLine(st.step === "starting" || st.step === "scan" ? t("nw.scan") : lastLine(st)));
     return [cancel];
@@ -955,7 +1178,15 @@
   function summary(c, f) {
     const fams = famsOf(c, f);
     const g = c.group ? (groupsOf().find((x) => x.v === c.group) || { l: c.group }).l : "";
-    return [fams.length === 2 ? t("nw.fam46") : "IPv" + fams[0], g ? t("nw.sumGroup", { g }) : t("nw.sumGroupDef"),
+    const prods = arr(c.products);
+    const modes = [];
+    if (prods.indexOf("goamnezia") >= 0) {
+      modes.push(t(c.ga_mode === "pro" ? "nw.sumGaPro" : c.ga_mode === "lite_site" ? "nw.sumGaSite" : "nw.sumGaLite"));
+    }
+    if (prods.indexOf("govless") >= 0) {
+      modes.push(t(c.gv_mode === "lite" ? "nw.sumGvLite" : "nw.sumGvPro"));
+    }
+    return [modes.join(" + "), fams.length === 2 ? t("nw.fam46") : "IPv" + fams[0], g ? t("nw.sumGroup", { g }) : t("nw.sumGroupDef"),
       c.shield.scan || c.shield.vk ? t("nw.sumShield") : t("nw.sumNoShield"),
       c.docker_user_lock ? t("nw.dockerLockSum") : "", c.ufw_enable ? t("nw.ufwSum") : ""].filter(Boolean).join(" · ");
   }
@@ -1010,24 +1241,63 @@
         body.push(
           U.al(autoOn ? "success" : "warning", t("nw.autoCompatTitle"), autoOn ? t("nw.autoCompatDesc") : t("nw.autoCompatOff")),
           U.check([{ title: t("nw.autoCompatCheck"), desc: cfItems.join(" · "), on: autoOn,
-            pick: (on) => { c.auto_compat = !!on; draw(W); } }])
+            pick: (on) => { W.choice.auto_compat = typeof on === "boolean" ? on : !(W.choice.auto_compat !== false); draw(W); } }])
         );
       }
     }
     const ga = c.products.indexOf("goamnezia") >= 0, gv = c.products.indexOf("govless") >= 0;
-    if (ga && gv) c.ga_mode = "lite";                 // оба — goAmnezia Pro только «Лайт» (правило сервера, web.what_opts)
+    if (ga && gv) c.ga_mode = "lite";                 // оба — goAmnezia pro только «Лайт» (правило сервера, web.what_opts)
     const needDomain = !c.take && ((ga && c.ga_mode !== "lite") || (gv && c.gv_mode === "pro"));
-    let go = null;
-    const ok = () => !pendRb && c.products.length && !c.products.some((id) => partial.indexOf(id) >= 0) && (c.take || c.accept_terms) && (!needDomain || c.domain);
-    const sync = () => { if (go) go.disabled = !ok(); };
-    // Н-103 (круг 14): goAmnezia Pro отдаёт по выходу на каждый включённый профиль (3.1 и 2.0 — четыре на два адреса), а
+    const canReality = gv && c.gv_mode === "pro" && !(ga && c.ga_mode !== "lite");
+    let go = null, readyHint = null;
+    const step2Live = () => {
+      const s = W.st, fl = (s && s.facts) || {}, ch = W.choice;
+      const ref = !!(s && FINAL.indexOf(s.step) >= 0);
+      const rb = typeof fl.pending_rollback === "string" && /^[0-9a-f]{16}$/.test(fl.pending_rollback) ? fl.pending_rollback : "";
+      const pt = arr(fl.partial_products).filter((x) => typeof x === "string");
+      const hasGa = ch.products.indexOf("goamnezia") >= 0, hasGv = ch.products.indexOf("govless") >= 0;
+      const nd = !ch.take && ((hasGa && ch.ga_mode !== "lite") || (hasGv && ch.gv_mode === "pro"));
+      const cr = hasGv && ch.gv_mode === "pro" && !(hasGa && ch.ga_mode !== "lite");
+      return { ch, ref, rb, pt, nd, cr };
+    };
+    const ok = () => {
+      const q = step2Live();
+      return !q.rb && q.ch.products.length && !q.ch.products.some((id) => q.pt.indexOf(id) >= 0) && (q.ch.take || q.ch.accept_terms) && (!q.nd || q.ch.domain);
+    };
+    const whyNot = () => {
+      const q = step2Live();
+      if (q.ref || q.rb || q.ch.take || !q.ch.products.length || q.ch.products.some((id) => q.pt.indexOf(id) >= 0)) return "";
+      const missDom = q.nd && !q.ch.domain, missTerms = !q.ch.accept_terms;
+      const showNoDom = !W.more && q.cr;
+      if (missDom && missTerms) return t(showNoDom ? "nw.needDomTermsGv" : "nw.needDomTerms");
+      if (missDom) return t(showNoDom ? "nw.needDomGv" : "nw.needDom");
+      if (missTerms) return t("nw.needTerms");
+      return "";
+    };
+    const sync = () => {
+      if (go) go.disabled = !ok() || !!W.whatBusy;
+      if (readyHint) {
+        const msg = whyNot();
+        readyHint.textContent = msg;
+        readyHint._liveTo = msg;
+        readyHint.hidden = !msg;
+      }
+    };
+    const submit = () => { if (ok() && !W.whatBusy) what(W); };
+    // Н-103 (круг 14): goAmnezia pro отдаёт по выходу на каждый включённый профиль (3.1 и 2.0 — четыре на два адреса), а
     // сколько профилей включено, нода скажет, только выдав выходы, — число не обещаем: «по выходу на профиль и адрес»
     const takeN = (prods) => (prods.indexOf("goamnezia") >= 0 ? t("nw.nOutProf") : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: prods }), f)));
     if (!W.more || refused || c.take) {
       const take = present.length ? { title: t("nw.take"), desc: refused || takeNo || pendRb ? "" : takeN(present),
         note: pendRb ? "" : (takeNo || t("nw.takeNote", { v: present.map((id) => TITLE[id] + " " + have[id]).join(", ") })),
         on: !!c.take, dis: refused || !!takeNo || !!pendRb,
-        pick: () => { c.take = true; c.products = present.slice(); W.more = false; draw(W); } } : null;
+        pick: () => {
+          const haveNow = (W.st && W.st.facts && W.st.facts.products) || {};
+          W.choice.take = true;
+          W.choice.products = Object.keys(TITLE).filter((id) => haveNow[id]);
+          W.more = false;
+          draw(W);
+        } } : null;
       body.push(lab(t("nw.what")), U.radio(PICKS.map((p) => {
         const part = p.p.filter((id) => partial.indexOf(id) >= 0);
         const busy = p.p.filter((id) => have[id] && part.indexOf(id) < 0);
@@ -1035,38 +1305,42 @@
         return { title: pickName(p), desc: refused ? "" : H.tn("nw.nOut", nExits(Object.assign({}, c, { products: p.p }), f)),
           note,
           on: !c.take && c.products.length > 0 && pickOf(c) === p, dis: refused || !!pendRb || part.length > 0 || busy.length > 0,
-          pick: () => { c.take = false; c.products = p.p.slice(); if (p.id === "both") c.ga_mode = "lite"; draw(W); } };
+          pick: () => { W.choice.take = false; W.choice.products = p.p.slice(); if (p.id === "both") W.choice.ga_mode = "lite"; draw(W); } };
       }).concat(take ? [take] : []), { aria: t("nw.what") }));
       if (!refused && pendRb) { /* banner above already explains the pending rollback */ }
       else if (!refused && c.take) body.push(U.p(t("nw.takeText")));
       else if (!refused) {
-        const tune = U.btn(t("nw.tune"), "link", () => { W.more = true; draw(W); });
-        tune.setAttribute("aria-expanded", "false");
-        body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: summary(c, f) }), el("span", { class: "gx-toolbar__sp" }), tune));
-        if (needDomain) body.push(domainField(c, sync, f));
+        const tuneBtn = U.btn(t("nw.tune"), "link", () => { W.more = true; draw(W); });
+        tuneBtn.setAttribute("aria-expanded", "false");
+        body.push(el("div", { class: "nw-sumrow" }, el("span", { class: "gx-p", text: summary(c, f) }), tuneBtn));
+        if (needDomain) body.push(domainField(c, sync, f, submit));
         // goVLESS по умолчанию работает через TLS своим доменом (владелец 20.10) и теперь выбран сразу — домена у ноды
         // нет: Reality одним нажатием здесь же, а не выключенная «Поставить» с выбором под «Настроить»; обратно — тоже
-        if (gv && c.gv_mode === "pro" && !(ga && c.ga_mode !== "lite")) body.push(el("div", {}, U.btn(t("nw.noDomain"), "link", () => { c.gv_mode = "lite"; draw(W); })));
-        else if (gv && c.gv_mode === "lite") body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: t("nw.gvLiteNow") }), el("span", { class: "gx-toolbar__sp" }),
-          U.btn(t("nw.haveDomain"), "link", () => { c.gv_mode = "pro"; draw(W); })));
+        if (canReality) body.push(el("div", { class: "nw-nodomain" }, U.btn(t("nw.noDomain"), "tertiary", () => { W.choice.gv_mode = "lite"; draw(W); })));
+        else if (gv && c.gv_mode === "lite") body.push(el("div", { class: "nw-sumrow" }, el("span", { class: "gx-p", text: t("nw.gvLiteNow") }),
+          U.btn(t("nw.haveDomain"), "link", () => { W.choice.gv_mode = "pro"; draw(W); })));
       }
     } else {                                                         // Н-6: «Настроить» раскрыто
       const hide = U.btn(t("nw.tuneHide"), "link", () => { W.more = false; draw(W); });
       hide.setAttribute("aria-expanded", "true");
       body.push(U.kv([{ k: t("nw.what"), v: pickName(pickOf(c)) + " · " + H.tn("nw.nOut", nExits(c, f)), btns: [U.btn(t("nw.change"), "link", () => { W.more = false; draw(W); })] }]),
         el("div", {}, hide));
-      tune(W, body, f, ga, gv, sync, needDomain);
+      tune(W, body, f, ga, gv, sync, needDomain, submit);
     }
     // владелец 14.11: у сервера Kaskad нет IPv6 (facts.kaskad_v6 — сервер спросил своё ядро о маршруте и адресе) — выходы
     // ноды по IPv6 не заработают, устройства молча пойдут по IPv4: сказать до «Поставить» / «Взять», с «Только IPv4»
     if (!refused && !pendRb && f.kaskad_v6 === false && v6Planned(c, f)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6B"), {
-      btns: arr(f.v4).length ? [U.btn(t("nw.k6Only4"), "tertiary", () => { c.families = [4]; draw(W); })] : [] }));
+      btns: arr(f.v4).length ? [U.btn(t("nw.k6Only4"), "tertiary", () => { W.choice.families = [4]; draw(W); })] : [] }));
     if (!refused && !pendRb && !c.take) {
       // предупреждения ufw — те же, что говорит flow.add в CLI (gw_nodes.ui.ufw_*), но до «Поставить», а не после
       if (f.ufw && f.ufw.limit22) body.push(U.al("warning", t("nw.ufwLimit22"), ""));
       if (f.ufw && f.ufw.active && needDomain && c.auto_compat === false) body.push(U.al("warning", t("nw.ufwDomain"), ""));
       body.push(U.check([{ title: t("nw.terms", { names: c.products.map((id) => TITLE[id]).join(t("nw.and")) }), on: c.accept_terms,
-        pick: (on) => { c.accept_terms = on; draw(W); } }]));
+        pick: (on) => { W.choice.accept_terms = typeof on === "boolean" ? on : !W.choice.accept_terms; draw(W); } }]));
+      const initWhy = whyNot();
+      readyHint = el("div", { class: "nw-ready-hint", role: "status", "aria-live": "polite", hidden: !initWhy, text: initWhy });
+      readyHint._live = true;
+      body.push(readyHint);
     }
     if (W.err) body.push(U.al("danger", W.err, ""));
     const back = U.btn(t("nw.back"), "tertiary", () => change(W), { md: true });
@@ -1076,34 +1350,36 @@
     sync();
     return [back, go];
   }
-  function domainField(c, sync, f) {
+  function domainField(c, sync, f, onSubmit) {
     const hint = f && !v6Planned(c, f) ? t("nw.domainHintV4") : t("nw.domainHint");
-    return U.field(t("nw.domain"), U.input({ value: c.domain, mono: true, ph: "vpn.example.com", aria: t("nw.domain"), onInput: (v) => { c.domain = v.trim(); sync(); } }), { hint });
+    return U.field(t("nw.domain"), U.input({ value: c.domain, mono: true, ph: "vpn.example.com", aria: t("nw.domain"),
+      onInput: (v, inp) => { c.domain = v.trim(); if (inp) inp._kv = c.domain; sync(); },
+      onEnter: () => { if (typeof onSubmit === "function") onSubmit(); } }), { hint });
   }
-  function tune(W, body, f, ga, gv, sync, needDomain) {
+  function tune(W, body, f, ga, gv, sync, needDomain, submit) {
     const c = W.choice, re = () => draw(W);
-    if (ga && !gv) body.push(U.field(t("nw.gaMode"), U.select(["lite", "lite_site", "pro"].map((m) => ({ v: m, l: t(GA_MODE[m]) })), c.ga_mode, (v) => { c.ga_mode = v; re(); })));
-    if (gv) body.push(U.field(t("nw.gvMode"), U.select(["pro", "lite"].map((m) => ({ v: m, l: t(GV_MODE[m]) })), c.gv_mode, (v) => { c.gv_mode = v; re(); })));
-    if (needDomain) body.push(domainField(c, sync, f));
+    if (ga && !gv) body.push(U.field(t("nw.gaMode"), U.select(["lite", "lite_site", "pro"].map((m) => ({ v: m, l: t(GA_MODE[m]) })), c.ga_mode, (v) => { W.choice.ga_mode = v; re(); })));
+    if (gv) body.push(U.field(t("nw.gvMode"), U.select(["pro", "lite"].map((m) => ({ v: m, l: t(GV_MODE[m]) })), c.gv_mode, (v) => { W.choice.gv_mode = v; re(); })));
+    if (needDomain) body.push(domainField(c, sync, f, submit));
     const v6 = arr(f.v6).length > 0, fams = famsOf(c, f);
     body.push(U.seg([[[4], "IPv4"], [[6], "IPv6"], [[4, 6], t("nw.fam46")]].map((x) => ({ label: x[1], dis: x[0].indexOf(6) >= 0 && !v6,
-      on: JSON.stringify(fams) === JSON.stringify(x[0]), pick: () => { c.families = x[0]; re(); } })), { label: t("nw.families") }));
-    body.push(U.field(t("nw.group"), U.select([{ v: "", l: t("nw.groupDefault") }].concat(groupsOf()), c.group, (v) => { c.group = v; })));
-    const shItems = [{ title: t("nw.shScan"), on: c.shield.scan, pick: (on) => { c.shield.scan = on; re(); } },
-      { title: t("nw.vk"), on: c.shield.vk, pick: (on) => { c.shield.vk = on; re(); } },
-      { title: t("nw.ufwEnable"), on: !!c.ufw_enable, pick: (on) => { c.ufw_enable = !!on; re(); } }];
-    if (ga) shItems.push({ title: t("nw.dockerLock"), desc: t("nw.dockerLockDesc"), on: !!c.docker_user_lock, pick: (on) => { c.docker_user_lock = !!on; re(); } });
+      on: JSON.stringify(fams) === JSON.stringify(x[0]), pick: () => { W.choice.families = x[0]; re(); } })), { label: t("nw.families") }));
+    body.push(U.field(t("nw.group"), U.select([{ v: "", l: t("nw.groupDefault") }].concat(groupsOf()), c.group, (v) => { W.choice.group = v; })));
+    const shItems = [{ title: t("nw.shScan"), on: c.shield.scan, pick: (on) => { W.choice.shield.scan = typeof on === "boolean" ? on : !W.choice.shield.scan; re(); } },
+      { title: t("nw.vk"), on: c.shield.vk, pick: (on) => { W.choice.shield.vk = typeof on === "boolean" ? on : !W.choice.shield.vk; re(); } },
+      { title: t("nw.ufwEnable"), on: !!c.ufw_enable, pick: (on) => { W.choice.ufw_enable = typeof on === "boolean" ? on : !W.choice.ufw_enable; re(); } }];
+    if (ga) shItems.push({ title: t("nw.dockerLock"), desc: t("nw.dockerLockDesc"), on: !!c.docker_user_lock, pick: (on) => { W.choice.docker_user_lock = typeof on === "boolean" ? on : !W.choice.docker_user_lock; re(); } });
     body.push(lab(t("nw.shield")), U.check(shItems));
     if (gv) {
-      body.push(U.field(t("nw.gvPanel"), U.input({ value: c.gv_panel_port, num: true, im: "numeric", ph: t("nw.auto"), onInput: (v) => { c.gv_panel_port = v.trim(); } })));
-      body.push(U.field(t("nw.gvSub"), U.input({ value: c.gv_sub_port, num: true, im: "numeric", ph: t("nw.auto"), onInput: (v) => { c.gv_sub_port = v.trim(); } })));
+      body.push(U.field(t("nw.gvPanel"), U.input({ value: c.gv_panel_port, num: true, im: "numeric", ph: t("nw.auto"), onInput: (v, inp) => { W.choice.gv_panel_port = v.trim(); if (inp) inp._kv = W.choice.gv_panel_port; } })));
+      body.push(U.field(t("nw.gvSub"), U.input({ value: c.gv_sub_port, num: true, im: "numeric", ph: t("nw.auto"), onInput: (v, inp) => { W.choice.gv_sub_port = v.trim(); if (inp) inp._kv = W.choice.gv_sub_port; } })));
     }
     if (ga) {
-      body.push(U.field(t("nw.gaPort"), U.input({ value: c.ga_port, num: true, im: "numeric", ph: "443", onInput: (v) => { c.ga_port = v.trim(); } })));
-      body.push(U.field(t("nw.gaDns"), U.input({ value: c.ga_dns, mono: true, ph: "1.1.1.1, 1.0.0.1", onInput: (v) => { c.ga_dns = v.trim(); } })));
+      body.push(U.field(t("nw.gaPort"), U.input({ value: c.ga_port, num: true, im: "numeric", ph: "443", onInput: (v, inp) => { W.choice.ga_port = v.trim(); if (inp) inp._kv = W.choice.ga_port; } })));
+      body.push(U.field(t("nw.gaDns"), U.input({ value: c.ga_dns, mono: true, ph: "1.1.1.1, 1.0.0.1", onInput: (v, inp) => { W.choice.ga_dns = v.trim(); if (inp) inp._kv = W.choice.ga_dns; } })));
     }
-    if (arr(f.v4).length > 1) body.push(U.field(t("nw.addr4"), U.select([{ v: "", l: t("nw.auto") }].concat(arr(f.v4).map((a) => ({ v: a, l: a }))), c.addr4, (v) => { c.addr4 = v; })));
-    if (v6) body.push(U.field(t("nw.addr6"), U.select([{ v: "", l: t("nw.auto") }, { v: "none", l: t("nw.addr6none") }].concat(arr(f.v6).map((a) => ({ v: a, l: a }))), c.addr6, (v) => { c.addr6 = v; re(); })));
+    if (arr(f.v4).length > 1) body.push(U.field(t("nw.addr4"), U.select([{ v: "", l: t("nw.auto") }].concat(arr(f.v4).map((a) => ({ v: a, l: a }))), c.addr4, (v) => { W.choice.addr4 = v; })));
+    if (v6) body.push(U.field(t("nw.addr6"), U.select([{ v: "", l: t("nw.auto") }, { v: "none", l: t("nw.addr6none") }].concat(arr(f.v6).map((a) => ({ v: a, l: a }))), c.addr6, (v) => { W.choice.addr6 = v; re(); })));
   }
 
   // ── шаг 3 «Установка» (Н-8, Н-9): кольцо из 5 этапов ──
@@ -1143,7 +1419,8 @@
     const rows = arr(H.exits());
     return arr(n && n.exits).map((e) => {
       const r = rows.find((x) => x.id === e.id) || null, s = xState(r);
-      return { id: e.id || "", name: String((r && r.name) || e.where || e.name || ""), up: s === "up", st: s };
+      return { id: e.id || "", name: String((r && r.name) || e.where || e.name || ""), up: s === "up", st: s,
+        family: e.family === 4 || e.family === 6 ? e.family : null };
     });
   }
   // ещё ждём проверок: есть выход с id, который проверяется или ещё не в списке, и не прошло NODE_SETTLE_MS после
@@ -1159,10 +1436,12 @@
       return [U.btn(t("nw.closeWin"), "tertiary", () => W.d.close(), { md: true })];
     }
     const r = ringOf(W);
-    const done = !!(n && ["access", "ack", "done"].indexOf(n.step) >= 0 && !r.error);
+    const finished = !!(n && ["access", "ack", "done"].indexOf(n.step) >= 0);
+    const done = !!(finished && !r.error);
     const bad = r.error || preBad;
     const xs = exitsOf(n), up = xs.filter((x) => x.up).length, checking = stillChecking(W, xs);
-    // Н-103: «Взять выходы» goAmnezia Pro — по выходу на каждый включённый профиль: сколько, нода скажет, когда их выдаст.
+    const upXs = xs.filter((x) => x.up), downXs = xs.filter((x) => x.st === "down");
+    // Н-103: «Взять выходы» goAmnezia pro — по выходу на каждый включённый профиль: сколько, нода скажет, когда их выдаст.
     // NODE-HDR: окно из шапки (byNode) выбора не знает — число выходов только по записи ноды
     // Н-128 (круг 16): «Ставим 4 выхода» — по плану, пока выходы приходят по одному (не «Ставим 1 выход» на этапе 4);
     // пришло больше плана — по факту
@@ -1177,13 +1456,19 @@
     body.push(ringEl(r, done));
     if (bad) {
       const retry = n && n.restart ? U.btn(t("nd.restart"), "tertiary", () => {
-        if (Number.isInteger(n.port) && n.port > 0 && n.port <= 65535) {
-          W.port = String(n.port);
-          W.other = n.port !== 22;
+        const curNode = W.node;
+        if (curNode && Number.isInteger(curNode.port) && curNode.port > 0 && curNode.port <= 65535) {
+          W.port = String(curNode.port);
+          W.other = curNode.port !== 22;
         }
         return again(W);
-      }) : n && !n.running && N.retry ? U.btn(t("nw.retry"), "tertiary", () => N.retry(n.id).then(() => pollNode(W), (e) => { W.err = e.message; draw(W); })) : null;
+      }) : n && !n.running && N.retry ? (() => {
+        const b = U.btn(t("nw.retry"), "tertiary", () => retryDoneNode(W));
+        if (W.retrying) { b.disabled = true; b.setAttribute("aria-busy", "true"); }
+        return b;
+      })() : null;
       const copy = n && n.support ? U.copyBtn(n.support, t("nw.copySupport"), { kind: "tertiary" }) : null;
+      if (copy) copy._still = String(n.support);
       const message = n && n.diagnostic ? n.text.replace(/^[^:]+: /, "") : n && n.text;
       const code = n && n.diagnostic && n.iid ? n.diagnostic + " · iid=" + n.iid : n && (n.diagnostic || n.code);
       body.push(message ? U.al("danger", message, "", { code, role: "alert", btns: [retry, copy] }) : refusal(st || {}));
@@ -1197,25 +1482,33 @@
       const clock = el("small", { class: "gx-small", text: [r.fact, sec !== null ? t("nw.for", { t: H.fmtDur(sec) }) : ""].filter(Boolean).join(" · ") });
       clock._live = true;
       body.push(clock);
+    } else if (!checking && !(W.k6no && downXs.length > 0 && downXs.every((x) => x.family === 6)) && ((upXs.length > 0 && downXs.length > 0) || (!upXs.length && !downXs.length && n && n.code === "E_LEGS_SOME"))) {
+      const v4DownV6Up = upXs.length > 0 && downXs.length > 0 && downXs.every((x) => x.family === 4) && upXs.some((x) => x.family === 6);
+      const retryBtn = N && typeof N.retry === "function" ? U.btn(t("nw.retry"), "tertiary", () => retryDoneNode(W), { md: true }) : null;
+      if (retryBtn && W.retrying) { retryBtn.disabled = true; retryBtn.setAttribute("aria-busy", "true"); }
+      body.push(U.al("warning", t("nw.someDownT", { down: downXs.length || Math.max(1, xs.length - upXs.length), n: xs.length }),
+        t(v4DownV6Up ? "nw.someDownV4" : "nw.someDownB"), { btns: [retryBtn] }));
     }
     const CHIP = { up: ["nw.xUp", "success"], down: ["nw.xDown", "danger"], check: ["nw.xCheck", "default"], wait: ["nw.xWait", "default"] };
     if (xs.length) body.push(U.list(xs.map((x) => ({ title: x.name, chips: [U.chip(t(CHIP[x.st][0]), CHIP[x.st][1])] }))));
     // «Готово»: продуктом на ноде управляют на самой ноде (учёток для человека Kaskad не создаёт; владелец 12.11)
-    const cmds = done ? arr(n.products).map((p) => CMD[typeof p === "string" ? p : p && p.id]).filter(Boolean) : [];
+    const cmds = finished ? arr(n.products).map((p) => CMD[typeof p === "string" ? p : p && p.id]).filter(Boolean) : [];
     if (cmds.length) body.push(U.p(t("nw.manage", { cmds: cmds.join(" / ") })));
     // у сервера Kaskad нет IPv6, а у этой ноды есть выходы по IPv6: «не отвечает» у них — от этого (список нод говорит)
     if (W.k6no && arr(n && n.exits).some((e) => isObj(e) && e.family === 6)) body.push(U.al("warning", t("nw.k6T"), t("nw.k6After")));
     if (W.err) body.push(U.al("danger", W.err, ""));
     if (!done && !bad) body.push(U.p(t(take ? "nw.canCloseTake" : "nw.canClose")));
-    if (done && n.access === "pending" && !W.access && !W.xui && !N.access) body.push(U.p(t("nw.accessPanel")));     // мастер: доступ — в панели
-    else if (done && n.access === "pending" && !W.access && !W.xui) {
-      body.push(el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: t("nw.accessOnce") }), el("span", { class: "gx-toolbar__sp" }),
-        U.btn(t("nd.access"), "tertiary", () => showAccess(W), { md: true })));
+    if (finished && n.access === "pending" && !W.access && !W.xui && !N.access) body.push(U.p(t("nw.accessPanel")));     // мастер: доступ — в панели
+    else if (finished && n.access === "pending" && !W.access && !W.xui) {
+      const accBtn = U.btn(t("nd.access"), "tertiary", () => showAccess(W), { md: true });
+      if (W.accessBusy) { accBtn.disabled = true; if (typeof accBtn.setAttribute === "function") accBtn.setAttribute("aria-busy", "true"); }
+      body.push(el("div", { class: "nw-sumrow" }, el("span", { class: "gx-p", text: t("nw.accessOnce") }), accBtn));
     }
-    if (done && n && n.has_xui_access && !W.xui && n.access !== "pending" && N && N.access) {
+    if (finished && n && n.has_xui_access && !W.xui && n.access !== "pending" && N && N.access) {
+      const revBtn = U.btn(t("nw.xuiReveal"), "tertiary", () => showAccess(W), { md: true });
+      if (W.accessBusy) { revBtn.disabled = true; if (typeof revBtn.setAttribute === "function") revBtn.setAttribute("aria-busy", "true"); }
       body.push(lab(t("nw.xuiTitle")),
-        el("div", { class: "gx-toolbar" }, el("span", { class: "gx-p", text: t("nw.xuiMaskedDesc") }), el("span", { class: "gx-toolbar__sp" }),
-          U.btn(t("nw.xuiReveal"), "tertiary", () => showAccess(W), { md: true })));
+        el("div", { class: "nw-sumrow" }, el("span", { class: "gx-p", text: t("nw.xuiMaskedDesc") }), revBtn));
     }
     if (W.xui && isObj(W.xui)) {
       const sm = typeof streamOn === "function" && streamOn();
@@ -1229,17 +1522,18 @@
       ];
       if (xui.panel_port) rows.push({ k: t("nw.xuiPort"), v: String(xui.panel_port), mono: true });
       if (xui.web_base_path) rows.push({ k: t("nw.xuiPath"), v: String(xui.web_base_path), mono: true, sec: "stm.w.pass" });
-      body.push(el("div", { class: "gx-toolbar" }, lab(t("nw.xuiTitle")), el("span", { class: "gx-toolbar__sp" }),
-        U.btn(t("nw.xuiHide"), "ghost", () => { W.xui = null; W.xuiPwShow = false; draw(W); })), U.kv(rows));
+      const xuiKv = U.kv(rows);
+      if (xuiKv) xuiKv._still = JSON.stringify([xui.url || "", xui.username || "", xui.password || "", xui.panel_port || "", xui.web_base_path || ""]);
+      body.push(el("div", { class: "nw-sumrow" }, lab(t("nw.xuiTitle")),
+        U.btn(t("nw.xuiHide"), "ghost", () => { W.xui = null; W.xuiPwShow = false; draw(W); })), xuiKv);
     }
     if (W.access && W.access.length) body.push(U.p(t("nd.accessOnce")), ...W.access.map((x) => U.code(String(x), { sec: "stm.w.pass" })));
-    if (done && n && n.managed && N && typeof N.label === "function" && arr(n.products).some((p) => (typeof p === "string" ? p : p && p.id) === "goamnezia")) {
+    if (finished && n && n.managed && N && typeof N.label === "function" && arr(n.products).some((p) => (typeof p === "string" ? p : p && p.id) === "goamnezia")) {
       const locked = n.docker_user_lock === true;
       const togBtn = U.btn(t(locked ? "nw.dockerLockDisable" : "nw.dockerLockEnable"), locked ? "tertiary" : "secondary", () => toggleDockerLock(W), { md: true });
       if (W.lockBusy) togBtn.disabled = true;
       body.push(lab(t("nw.dockerLockTitle")),
-        el("div", { class: "gx-toolbar" }, U.chip(t(locked ? "nw.dockerLockOn" : "nw.dockerLockOff"), locked ? "success" : "default"),
-          el("span", { class: "gx-toolbar__sp" }), togBtn),
+        el("div", { class: "nw-sumrow" }, U.chip(t(locked ? "nw.dockerLockOn" : "nw.dockerLockOff"), locked ? "success" : "default"), togBtn),
         W.lockBusy ? busyLine(t("nw.dockerLockBusy")) : U.p(t("nw.dockerLockWarn")));
     }
     const foot = [];
@@ -1252,9 +1546,20 @@
   }
 
   // ── сервер ──
-  const bad = (W, e) => { W.err = (e && e.message) || t("nw.failed"); draw(W); };
+  const bad = (W, e) => { W.err = (e && e.message) || t("nw.failed"); W._focusKey = ""; draw(W); };
+  const takeState = (W, st) => {
+    if (!st) return;
+    if (W.st && Number(W.st.updated) > 0 && Number(st.updated) > 0 && Number(st.updated) < Number(W.st.updated)) return;
+    W.st = st;
+  };
   async function start(W) {
     if (W.starting || W.browser) return;
+    const liveAddr = W.d && W.d.body && typeof W.d.body.querySelector === "function" ? W.d.body.querySelector('[data-nw-addr="1"]') : null;
+    if (W.host) {
+      applySshTarget(W, W.host, liveAddr, false);
+      if (!W.host) { W.err = ""; W._focusKey = ""; draw(W); return; }
+    }
+    const mine = W.seq;
     W.starting = true;
     W.err = "";
     W.pwShow = false;                                // a new session: the root password field starts hidden
@@ -1263,11 +1568,16 @@
       r = await N.add({ host: W.host, port: Number(W.port) || 22, auth: W.auth });
     } catch (e) {
       W.starting = false;
-      if (e && e.code === "busy") { W.busyHost = String((e.data && e.data.host) || "?"); draw(W); return; }
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      if (e && e.code === "busy") { W.busyHost = String((e.data && e.data.host) || "?"); W._focusKey = ""; draw(W); return; }
       bad(W, e);
       return;
     }
     W.starting = false;
+    if (W.seq !== mine || cur !== W || !W.d.box.isConnected) {
+      if (r && r.sid) N.cancel({ sid: r.sid }, false).catch(() => {});
+      return;
+    }
     W.busyHost = "";
     W.sid = r.sid;
     W.st = r.state || { step: "starting", lines: [] };
@@ -1276,7 +1586,13 @@
   }
   // «Изменить» у адреса и «Назад» шага 2: идущая сессия отменяется (_abort), окно — снова адрес (он остаётся в поле)
   async function change(W) {
-    if (W.sid && W.st && FINAL.indexOf(W.st.step) < 0) { try { await N.cancel({ sid: W.sid }); } catch (e) { /* сессия уже закрыта */ } }
+    if (W.changing) return;
+    const mine = W.seq;
+    W.changing = true;
+    try {
+      if (W.sid && W.st && FINAL.indexOf(W.st.step) < 0) { try { await N.cancel({ sid: W.sid }); } catch (e) { /* сессия уже закрыта */ } }
+    } finally { W.changing = false; }
+    if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
     fresh(W);
     draw(W);
   }
@@ -1303,71 +1619,123 @@
     if (gone && W.st && W.st.step === "refused" && W.st.record === id) { fresh(W); draw(W); } else if (was || W.err) draw(W);
   }
   async function cancelOther(W) {
-    try { await N.cancel({ other: true }); W.busyHost = ""; draw(W); } catch (e) { bad(W, e); }
+    const mine = W.seq;
+    try {
+      await N.cancel({ other: true });
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      W.busyHost = "";
+      draw(W);
+    } catch (e) {
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+    }
   }
   async function poll(W) {
     const mine = W.seq;
     while (W.seq === mine && W.d.box.isConnected && W.sid && W.st && FINAL.indexOf(W.st.step) < 0) {
       try {
         const r = await N.state({ sid: W.sid, since: W.st.updated || 0 });
-        if (W.seq !== mine) return;
-        W.st = r.state;
-        draw(W);
+        if (W.seq !== mine || !W.d.box.isConnected) return;
+        if (r && r.state) {
+          takeState(W, r.state);
+          draw(W);
+        }
       } catch (e) {
-        if (W.seq !== mine) return;
+        if (W.seq !== mine || !W.d.box.isConnected) return;
         if (e && e.code === "sid") { W.st = Object.assign({}, W.st, { step: "lost", text: e.message }); draw(W); return; }
         await new Promise((res) => setTimeout(res, 1500));
       }
     }
-    if (W.seq === mine && W.st && W.st.step === "started") pollNode(W);
+    if (W.seq === mine && W.d.box.isConnected && W.st && W.st.step === "started") pollNode(W);
   }
   async function pollNode(W) {
-    const mine = W.seq;
-    while (W.seq === mine && W.d.box.isConnected) {
+    const mine = W.seq, myPoll = (W._pollSeq = (W._pollSeq || 0) + 1);
+    while (W.seq === mine && W._pollSeq === myPoll && W.d.box.isConnected) {
+      let delay = 2000;
       try {
+        const lockVer = W._lockVer || 0;
         const d = await N.list();
-        if (W.seq !== mine) return;
+        if (W.seq !== mine || W._pollSeq !== myPoll || !W.d.box.isConnected) return;
         const targetId = W.nodeId || (W.st && W.st.node);
         const n = arr(d.nodes).find((x) => x.id === targetId);
         W.k6no = d.kaskad_v6 === false;
         // NODE-HDR: окно из шапки на ноду, которой больше нет (удалили в другой вкладке) — так и сказать, без вечного опроса
         if (!n && W.byNode) { W.st = { step: "lost", node: targetId, text: t("nw.nodeGone") }; W.node = null; draw(W); return; }
         if (n && !W.host && typeof n.host === "string") W.host = n.host;
-        if (n) W.node = { id: n.id, step: String(n.step || ""), access: String(n.access || ""), code: n.code || "", text: String(n.text || ""), exits: arr(n.exits), products: arr(n.products),
-          restart: n.restart === true, running: n.running === true, port: Number(n.port), diagnostic: String(n.diagnostic || ""), support: String(n.support || ""),
-          iid: /^[a-f0-9]{16}$/.test(n.iid) ? n.iid : "",
-          plan: Math.max(0, Math.min(99, Math.floor(Number(n.plan) || 0))),
-          has_xui_access: n.has_xui_access === true, xui_panel_port: Number(n.xui_panel_port) || null,
-          docker_user_lock: n.docker_user_lock === true, docker_user_ports: arr(n.docker_user_ports), managed: n.managed === true,
-          ring: isObj(n.ring) ? { stage: Number(n.ring.stage) || 1, part: Number(n.ring.stage_part) || 0, error: n.ring.error === true, fact: String(n.ring.fact || ""), since: Number(n.ring.since) || null } : null };
+        if (n) {
+          const keepLock = (W.lockBusy || (W._lockVer || 0) !== lockVer) && W.node && W.node.id === n.id;
+          W.node = { id: n.id, state: String(n.state || ""), step: String(n.step || ""), access: String(n.access || ""), code: n.code || "", text: String(n.text || ""), exits: arr(n.exits), products: arr(n.products),
+            restart: n.restart === true, running: n.running === true, port: Number(n.port), diagnostic: String(n.diagnostic || ""), support: String(n.support || ""),
+            iid: /^[a-f0-9]{16}$/.test(n.iid) ? n.iid : "",
+            plan: Math.max(0, Math.min(99, Math.floor(Number(n.plan) || 0))),
+            has_xui_access: n.has_xui_access === true, xui_panel_port: Number(n.xui_panel_port) || null,
+            docker_user_lock: keepLock ? W.node.docker_user_lock : n.docker_user_lock === true,
+            docker_user_ports: keepLock ? W.node.docker_user_ports : arr(n.docker_user_ports), managed: n.managed === true,
+            ring: isObj(n.ring) ? { stage: Number(n.ring.stage) || 1, part: Number(n.ring.stage_part) || 0, error: n.ring.error === true, fact: String(n.ring.fact || ""), since: Number(n.ring.since) || null } : null };
+          if (n.running && ["access", "ack", "done"].indexOf(n.step) < 0) delay = 1200;
+        }
         draw(W);
         // выходы ноды появились — их состояние из ресурса exits панели (строки «работает / не отвечает»)
-        if (n && arr(n.exits).length) Promise.resolve(H.loadExits()).then(() => draw(W), () => {});
+        if (n && arr(n.exits).length) {
+          await Promise.resolve(H.loadExits()).catch(() => {});
+          if (W.seq !== mine || W._pollSeq !== myPoll || !W.d.box.isConnected) return;
+          draw(W);
+        }
         if (n && n.ring && n.ring.error && !n.running) return;
         if (n && ["access", "ack", "done"].indexOf(n.step) >= 0) {
           // Н-101: установка кончилась, а выход ещё проверяется — опрос дальше (не дольше 3 мин), итог окна пересчитается сам
           W.doneAt = W.doneAt || Date.now();
-          if (!stillChecking(W, exitsOf(W.node))) { draw(W); return; }          // итог — с последним состоянием
+          const xs = exitsOf(W.node);
+          const staleAfterRetry = W.node.state === "ready" && (
+            (!W.node.code && xs.some((x) => x.id && !x.up)) ||
+            (W.node.code === "E_LEGS_SOME" && !xs.some((x) => x.up))
+          );
+          if (!staleAfterRetry) W.retrySettleUntil = 0;
+          if (!stillChecking(W, xs) && !(staleAfterRetry && Date.now() < (W.retrySettleUntil || 0))) {
+            draw(W);
+            return;
+          }          // итог — с последним состоянием
         }
       } catch (e) { /* сеть: следующий круг */ }
-      await new Promise((res) => setTimeout(res, 2000));
+      await new Promise((res) => setTimeout(res, delay));
     }
   }
   async function answer(W, step, value) {
+    if (W.ansBusy) return;
+    const mine = W.seq;
+    W.ansBusy = true;
     W.err = "";
     try {
       const r = await N.answer({ sid: W.sid, step, value });
-      W.st = r.state;
-    } catch (e) { bad(W, e); return; }
+      W.ansBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      takeState(W, r && r.state);
+    } catch (e) {
+      W.ansBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
   }
   async function password(W, pw) {
+    if (W.pwBusy) return;
     W.err = "";
-    if (!pw) { W.err = t("nw.passwordEmpty"); draw(W); return; }
+    if (!pw) { W.err = t("nw.passwordEmpty"); W._focusKey = ""; draw(W); return; }
+    const mine = W.seq;
+    W.pwBusy = true;
+    draw(W);
     try {
       const r = await N.password(W.sid + "\n" + pw);
-      W.st = r.state;
-    } catch (e) { bad(W, e); return; }
+      W.pwBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      takeState(W, r && r.state);
+    } catch (e) {
+      W.pwBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
   }
   function whatValue(c) {
@@ -1388,46 +1756,108 @@
     return out;
   }
   async function what(W) {
+    if (W.whatBusy) return;
+    const mine = W.seq;
+    W.whatBusy = true;
     W.err = "";
     try {
       const r = await N.answer({ sid: W.sid, step: "what", value: whatValue(W.choice) });
+      W.whatBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
       W.went = true;                                 // «Поставить N выходов» — закрыть окно больше не отмена
-      W.st = r.state;
-    } catch (e) { bad(W, e); return; }
+      takeState(W, r && r.state);
+    } catch (e) {
+      W.whatBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
   }
   async function cancel(W) {
-    try { const r = await N.cancel({ sid: W.sid }); if (r.state) W.st = r.state; } catch (e) { bad(W, e); return; }
+    const mine = W.seq;
+    try {
+      const r = await N.cancel({ sid: W.sid });
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      if (r && r.state) takeState(W, r.state);
+    } catch (e) {
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
   }
   async function showAccess(W) {
+    if (W.accessBusy || !W.node) return;
+    const mine = W.seq, nodeId = W.node.id;
+    W.accessBusy = true;
     W.err = "";
+    draw(W);
     try {
-      const r = await N.access(W.node.id);
+      const r = await N.access(nodeId);
+      W.accessBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected || !W.node || W.node.id !== nodeId) return;
       W.xui = isObj(r.xui) ? r.xui : null;
       W.xuiPwShow = false;
       const lines = r.shown ? arr(r.lines) : [];
       W.access = W.xui ? lines.filter((x) => !W.xui.password || String(x).indexOf(W.xui.password) < 0) : lines;
       if (!r.shown && !W.xui) W.err = t(r.lost ? "nd.accessLost" : "nd.accessGone");
-    } catch (e) { bad(W, e); return; }
+    } catch (e) {
+      W.accessBusy = false;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
+  }
+  async function retryDoneNode(W) {
+    if (W.retrying || !W.node || !N || typeof N.retry !== "function") return;
+    const mine = W.seq, myPoll = (W._pollSeq = (W._pollSeq || 0) + 1), nodeId = W.node.id;
+    W.retrying = true;
+    W.err = "";
+    draw(W);
+    try {
+      await N.retry(nodeId);
+      if (W.seq !== mine || W._pollSeq !== myPoll || cur !== W || (W.d && W.d.box && !W.d.box.isConnected)) { W.retrying = false; return; }
+      await Promise.resolve(H.loadExits()).catch(() => {});
+      W.retrying = false;
+      if (W.seq !== mine || W._pollSeq !== myPoll || cur !== W || (W.d && W.d.box && !W.d.box.isConnected)) return;
+      W.doneAt = 0;
+      W.retrySettleUntil = Date.now() + 20000;
+      draw(W);
+      pollNode(W);
+    } catch (e) {
+      W.retrying = false;
+      if (W.seq !== mine || W._pollSeq !== myPoll || cur !== W || (W.d && W.d.box && !W.d.box.isConnected)) return;
+      bad(W, e);
+    }
   }
   async function toggleDockerLock(W) {
     if (!W.node || W.lockBusy || !N || typeof N.label !== "function") return;
+    const mine = W.seq, nodeId = W.node.id, wantLock = !(W.node.docker_user_lock === true);
+    W._lockVer = (W._lockVer || 0) + 1;
     W.lockBusy = true;
     W.err = "";
     draw(W);
     try {
-      const r = await N.label(W.node.id, { docker_user_lock: !(W.node.docker_user_lock === true) });
+      const r = await N.label(nodeId, { docker_user_lock: wantLock });
+      W.lockBusy = false;
+      W._lockVer = (W._lockVer || 0) + 1;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected || !W.node || W.node.id !== nodeId) return;
       if (r && isObj(r.node)) {
         W.node.docker_user_lock = r.node.docker_user_lock === true;
         W.node.docker_user_ports = arr(r.node.docker_user_ports);
       } else {
-        W.node.docker_user_lock = !(W.node.docker_user_lock === true);
+        W.node.docker_user_lock = wantLock;
       }
       if (H && typeof H.onClosed === "function") H.onClosed();
-    } catch (e) { W.lockBusy = false; bad(W, e); return; }
-    W.lockBusy = false;
+    } catch (e) {
+      W.lockBusy = false;
+      W._lockVer = (W._lockVer || 0) + 1;
+      if (W.seq !== mine || cur !== W || !W.d.box.isConnected) return;
+      bad(W, e);
+      return;
+    }
     draw(W);
   }
 

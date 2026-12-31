@@ -118,10 +118,39 @@ def _write(st):
 
 # ── the panel's side ──────────────────────────────────────────────────────
 
-def _alive(st):
+def _unit_alive(unit_name, runner=None):
+    """Query systemd for a launched transient session unit.
+    -> True (active/starting), False (failed/inactive), None (unknown / no systemd)."""
+    r = runner if runner is not None else sysrun.default_runner()
+    if r is None:
+        return None
+    try:
+        res = r.run(["systemctl", "show", "-p", "ActiveState", "-p", "LoadState", unit_name], timeout=10)
+    except Exception:                                # noqa: BLE001 — fallback to START_GRACE
+        return None
+    if not getattr(res, "ok", False):
+        return None
+    props = dict(line.split("=", 1) for line in str(getattr(res, "out", "") or "").splitlines() if "=" in line)
+    act = props.get("ActiveState")
+    load = props.get("LoadState")
+    if act in ("active", "activating", "reloading", "deactivating"):
+        return True
+    if act == "failed" or (act == "inactive" and load in ("loaded", "not-found")):
+        return False
+    return None
+
+
+def _alive(st, runner=None):
     pid = st.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
-        return _now() - (st.get("created") or 0) < START_GRACE       # launched, not started yet
+        if _now() - (st.get("created") or 0) >= START_GRACE:
+            return False
+        unit = st.get("unit")
+        if unit == UNIT + ".service":
+            u = _unit_alive(unit, runner=runner)
+            if u is not None:
+                return u
+        return True                                  # launched, not started yet
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -131,16 +160,24 @@ def _alive(st):
     return True
 
 
-def read():
+def read(runner=None):
     """The state of the last session (None — there was none); a session whose process is gone — step «lost»."""
     st = _read()
-    if st is not None and st.get("step") not in FINAL and not _alive(st):
+    if st is not None and st.get("step") not in FINAL and not _alive(st, runner=runner):
+        if not st.get("pid"):
+            fresh = _read()
+            if fresh is not None and fresh.get("sid") == st.get("sid") and (
+                    fresh.get("step") in FINAL or fresh.get("pid")):
+                st = fresh
+                if st.get("step") not in FINAL and not _alive(st, runner=runner):
+                    st = dict(st, step="lost", waiting=False)
+                return st
         st = dict(st, step="lost", waiting=False)
     return st
 
 
-def active():
-    st = read()
+def active(runner=None):
+    st = read(runner=runner)
     return st if st is not None and st.get("step") not in FINAL else None
 
 
@@ -161,6 +198,7 @@ class Busy(KaskadError):
 def _launch(runner, lang):
     """The session process as its own unit (out of the panel's limits; a restart of the panel does not cut it). Every
     word is ours; no secret in argv or the environment (the language only)."""
+    runner.run(["systemctl", "reset-failed", UNIT + ".service"], timeout=15)
     argv = (["systemd-run", "--unit=" + UNIT, "--description=Kaskad 3: adding an exit node (panel)", "--collect",
              "--no-block", "--quiet"] + i18n.setenv_args(lang) + [paths.kaskadctl(), "gw", "exit-node", "web-session"])
     res = runner.run(argv, timeout=30)
@@ -184,7 +222,7 @@ def start(runner, host, port, auth, lang):
         raise KaskadError(tr("gw_nodes.web.err.auth"), code=USAGE)
     lang = lang if lang in ("ru", "en") else "ru"
     with _lock():
-        cur = read()
+        cur = read(runner=runner)
         if cur is not None and cur.get("step") not in FINAL:
             raise Busy(cur)
         sid = os.urandom(32).hex()
@@ -196,8 +234,12 @@ def start(runner, host, port, auth, lang):
         try:
             LAUNCH(runner, lang)
         except Exception:
-            _write(dict(st, step="failed", code="E_SESSION", updated=int(_now())))
+            _write(dict(st, step="failed", code="E_SESSION",
+                        updated=max(int(_now()), int(st.get("updated") or 0) + 1)))
             raise KaskadError(tr("gw_nodes.web.err.start"))
+        if LAUNCH is _launch:
+            st["unit"] = UNIT + ".service"
+            _write(st)
     return sid
 
 
@@ -230,25 +272,25 @@ def send(msg, payload=None, timeout=15):
     return doc if isinstance(doc, dict) else {"ok": False, "code": "gone"}
 
 
-def wait_change(sid, since, timeout):
+def wait_change(sid, since, timeout, runner=None):
     """The state once its ``updated`` moves past ``since`` (or the session ended), at most ``timeout`` seconds."""
     end = _mono() + timeout
     while True:
-        st = read()
+        st = read(runner=runner)
         if st is None or not owns(st, sid) or st.get("step") in FINAL or (st.get("updated") or 0) > since \
                 or _mono() >= end:
             return st
-        time.sleep(0.1)
+        time.sleep(0.05)
 
 
-def wait_end(timeout):
+def wait_end(timeout, runner=None):
     """The state once the session ended (or as it is after ``timeout`` seconds)."""
     end = _mono() + timeout
     while True:
-        st = read()
+        st = read(runner=runner)
         if st is None or st.get("step") in FINAL or _mono() >= end:
             return st
-        time.sleep(0.1)
+        time.sleep(0.05)
 
 
 def public(st, place=None):
@@ -303,7 +345,7 @@ def stage(node=None, task=None, session=None):
             return None
         bad = session.get("step") in ("refused", "failed", "lost")
         return {"stage": 1, "stage_part": 1.0 if session.get("step") == "started" else 0.0, "error": bad,
-                "fact": tr("gw_nodes.web.fact.setup"), "since": session.get("updated")}
+                "fact": tr("gw_nodes.web.fact.setup"), "since": session.get("setup_at") or session.get("updated")}
     t = task or {}
     st, nstate = t.get("step"), (node or {}).get("state")
     out = {"stage": 2, "stage_part": 0.0, "error": False, "fact": "", "since": t.get("created")}
@@ -528,9 +570,15 @@ def _take_opts(v, facts):
     v6 = list((facts or {}).get("v6") or [])
     v4_facts = list((facts or {}).get("v4") or [])
     no_k6 = bool((facts or {}).get("kaskad_v6") is False and v4_facts)
+    addr4, addr6 = v.get("addr4") or None, v.get("addr6") or None
     fams = v.get("families")
     if fams is None:
-        fams = [4, 6] if (v6 and not no_k6) else [4]
+        fams = [4, 6] if (v6 and addr6 != "none" and not no_k6) else [4]
+    elif addr6 == "none":
+        if fams == [6]:
+            raise KaskadError(tr("gw_nodes.web.err.families"), code=USAGE)
+        if fams == [4, 6]:
+            fams = [4]
     if fams not in ([4], [6], [4, 6]) or (6 in fams and not v6):
         raise KaskadError(tr("gw_nodes.web.err.families"), code=USAGE)
     ufw_en = v.get("ufw_enable")
@@ -546,7 +594,6 @@ def _take_opts(v, facts):
     group = v.get("group")
     if group not in (None, "") and not (isinstance(group, str) and GROUP.match(group)):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="group"), code=USAGE)
-    addr4, addr6 = v.get("addr4") or None, v.get("addr6") or None
     if addr4 is not None and addr4 not in ((facts or {}).get("v4") or []):
         raise KaskadError(tr("gw_nodes.web.err.bad_field", field="addr4"), code=USAGE)
     if addr6 is not None and addr6 != "none" and addr6 not in v6:
@@ -599,7 +646,7 @@ class Session(object):
 
     def save(self, **fields):
         self.st.update(fields)
-        self.st["updated"] = max(int(_now()), int(self.st.get("updated") or 0))
+        self.st["updated"] = max(int(_now()), int(self.st.get("updated") or 0) + 1)
         _write(self.st)
 
     def say(self, line):
@@ -708,6 +755,7 @@ class Session(object):
             except OSError:
                 return
             buf = bytearray(MSG_MAX)
+            mv = None
             try:
                 conn.settimeout(10)
                 if not _peer_ok(conn):
@@ -728,11 +776,12 @@ class Session(object):
                     reply = {"ok": False, "code": "bad_op"}
                 else:
                     reply = self.take(msg, mv[i + 1:n])
-                mv.release()
                 conn.sendall(json.dumps(reply, ensure_ascii=False).encode("utf-8"))
             except (OSError, ValueError):
                 pass
             finally:
+                if mv is not None:
+                    mv.release()
                 _zero(buf)                          # the password, when it came, is no more in this buffer
                 conn.close()
 
@@ -759,7 +808,7 @@ class WebUi(flow.Ui):
                 if self.s.cancel:
                     raise _Cancel(self.s.cancel)
                 self.s.past = True
-                self.s.save(phase="setup")
+                self.s.save(phase="setup", setup_at=int(_now()))
         elif kind == "retake":                      # NODE-RETAKE (nit 2): which question the step «retake» draws —
             with self.s.cv:                          # a fixed word, never the node's
                 self.s.save(was="left" if data.get("was") == "left" else "other")
@@ -838,6 +887,11 @@ def session_main(runner=None):
     old = os.umask(0o177)
     try:
         srv.bind(path)
+    except OSError:
+        srv.close()
+        with sess.cv:
+            sess.save(step="failed", code="E_SESSION", waiting=False)
+        return 1
     finally:
         os.umask(old)
     srv.listen(4)
@@ -850,7 +904,7 @@ def session_main(runner=None):
         if not sess.past:
             raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, term)
-    end = {}
+    end = {"step": "failed", "code": "E_INTERNAL"}
     try:
         res = flow.add(_opts(st["opts"]), WebUi(sess), runner=runner or sysrun.default_runner(), follow=False)
         end = {"step": "started", "phase": "install", "node": res["node"], "iid": res["iid"]}

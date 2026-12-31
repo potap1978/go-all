@@ -5,7 +5,7 @@ Desktop, Cursor, любой MCP-клиент) запускает ``ssh root@HOST
 вызывает их. Каждый вызов превращается в ``kaskadctl <команда> … --json`` отдельным процессом, а JSON-документ его
 stdout становится результатом инструмента.
 
-Взято из goamnezia-mcp (goAmnezia Pro) и переложено на Kaskad:
+Взято из goamnezia-mcp (goAmnezia pro) и переложено на Kaskad:
 
 - Всё продуктовое — в actions.json рядом с этим файлом: инструменты (команда kaskadctl, параметры с регексами и
   границами, readonly/destructive/secret, описания RU/EN), команды kaskadctl, которые агенту не публикуются (hidden,

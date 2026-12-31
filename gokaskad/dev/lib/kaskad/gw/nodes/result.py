@@ -318,8 +318,8 @@ def info(obj):
         return None
     if not _is_int(obj.get("time")):
         return None
-    addrs = [a for a in obj.get("addrs") or [] if isinstance(a, dict) and a.get("family") in (4, 6)
-             and isinstance(a.get("addr"), str) and _addr_ok(a["family"], a["addr"])]
+    addrs = [a for a in obj.get("addrs") or [] if isinstance(a, dict) and _is_int(a.get("family"))
+             and a["family"] in (4, 6) and isinstance(a.get("addr"), str) and _addr_ok(a["family"], a["addr"])]
     listen = [p for p in obj.get("listen") or [] if isinstance(p, dict) and p.get("proto") in ("tcp", "udp")
               and _is_int(p.get("port")) and 0 < p["port"] < 65536]
     reserved = [p for p in obj.get("reserved") or [] if isinstance(p, dict) and p.get("proto") in ("tcp", "udp")
@@ -366,12 +366,18 @@ CAPS_ADDRS_MAX = 32
 
 
 def _pub(fam, a):
-    return isinstance(a, str) and (kik.v4_pub(a) if fam == 4 else kik.v6_pub(a))
+    if not isinstance(a, str):
+        return False
+    if fam == 4:
+        return kik.v4_pub(a)
+    if fam == 6:
+        return kik.v6_pub(a)
+    return False
 
 
 def caps(obj):
     """The answer of ``goinstall --install-key caps --json`` -> {"goinstaller", "addrs": [{"family", "addr"}] (public,
-    canonical, no repeats, ≤ 32), "products": {id: {"version", "mode", "caps": [...]}}} of goAmnezia Pro and goVLESS
+    canonical, no repeats, ≤ 32), "products": {id: {"version", "mode", "caps": [...]}}} of goAmnezia pro and goVLESS
     only — foreign strings cleaned; anything off — None."""
     if not isinstance(obj, dict) or obj.get("ok") is not True or not _str(obj.get("goinstaller"), 32):
         return None
@@ -421,7 +427,7 @@ def uadd(obj, users):
             return None
         base = dict((k, e[k]) for k in EXIT)
         if not _exit(base) or e["name"] != u["name"] or e["family"] != u["family"] or e.get("addr") != u["addr"] \
-                or e["host"] != e["addr"]:
+                or e["host"] != e["addr"] or (u.get("profile") is not None and e["profile"] != u["profile"]):
             return None
         out.append(dict(base, addr=e["addr"], existed=e["existed"]))
     return dict(head, detail={}, exits=out)

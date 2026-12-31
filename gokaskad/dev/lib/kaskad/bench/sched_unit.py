@@ -137,7 +137,7 @@ def apply(runner, st, now=None, here=None, inside=False):
             stop_retries(runner)
         if text is None:
             for name in ((TIMER,) if inside else UNITS):
-                gsys.remove_unit(runner, name)
+                gsys.remove_unit(runner, name, stop_companion=not inside)
             return out
         written = gsys.write_unit(SERVICE, service_text())
         r = gsys.ensure_unit(runner, TIMER, text)

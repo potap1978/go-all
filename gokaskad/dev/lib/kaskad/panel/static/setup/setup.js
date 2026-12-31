@@ -1709,11 +1709,13 @@
   // мастера, kaskad.setup.web). Ноды — строками списка «Добавлено» поля ключа; пока нода ставится — опрос раз в 3 с;
   // её выходы пришли в пул — список выходов заново: «Дальше» открывается, как после ключа.
   const nodesList = () => arr(S.res.nodes && S.res.nodes.nodes);
-  const nodeSig = (list) => JSON.stringify(list.map((n) => [n.id, !!n.running, !!n.halted, n.step, arr(n.exits).length]));
+  const nodeSig = (list) => JSON.stringify(list.map((n) => [n.id, !!n.running, !!n.halted, n.state || "", n.code || "", n.step, arr(n.exits).length]));
+  const nodeRetrying = new Set();
   RELOAD.nodes = async () => {
+    const seq = (S.nodesSeq = (S.nodesSeq || 0) + 1);
     let r;
     try { r = await api("ux/nodes", undefined, { own: true }); } catch (e) { return; }       // связь вернётся — следующий опрос
-    if (r.status !== 200 || !r.body || !r.body.ok || cur() !== "exits") return;
+    if (seq !== S.nodesSeq || r.status !== 200 || !r.body || !r.body.ok || cur() !== "exits") return;
     const was = S.res.nodes ? nodeSig(nodesList()) : null;
     S.res.nodes = r.body;
     if (was !== null && was !== nodeSig(nodesList())) reload("exits");
@@ -1777,28 +1779,55 @@
     const live = mine.filter((x) => x.usable).length, ring = n.ring || {};
     // Н-101: новый выход до первых настоящих проверок (health «unknown») — «проверяется», как в панели, а не «не отвечает»
     const checking = mine.some((x) => !x.usable && x.health === "unknown");
+    const retrying = typeof nodeRetrying !== "undefined" && nodeRetrying.has(n.id);
+    const doRetry = () => {
+      if (typeof nodeRetrying !== "undefined") {
+        if (nodeRetrying.has(n.id)) return;
+        nodeRetrying.add(n.id);
+        if (typeof render === "function") render();
+      }
+      return NODE_API.retry(n.id).then(() => { reload("nodes"); reload("exits"); }, (e) => toast((e && e.message) || t("sys.error")))
+        .finally(() => { if (typeof nodeRetrying !== "undefined") { nodeRetrying.delete(n.id); if (typeof render === "function") render(); } });
+    };
+    const retryOpts = retrying ? { busy: t("ex.nodeCheck") } : { retryText: t("ex.nodeAgain"), retry: doRetry };
     // Н-102: имена выходов — как в списках выходов (строка пула: «VLESS · адрес»); пока строки нет — то же имя из записи
     // ноды (where, Н-112: не внутреннее «k-…-v4» на 1–10 с)
     const row = { id: "node:" + n.id, kind: "node", name: n.name || n.host, type: t("ex.nodeType"), noDel: true,
       host: arr(n.exits).map((e) => (pool.find((x) => x.id === e.id) || {}).name || e.where || e.name).filter(Boolean).join(", ")
-        || arr(n.products).map((p) => (p && p.id === "govless" ? "goVLESS" : "goAmnezia Pro")).join(" · ") };
+        || arr(n.products).map((p) => (p && p.id === "govless" ? "goVLESS" : "goAmnezia pro")).join(" · ") };
     if (nodeBad(n)) {
       // слово и причина сервера (state_text) и код; «Проверить снова»: отказ или откат установки (на ноде ничего
       // Kaskad не оставил) — окно на тот же адрес, новая сессия (запись отказа сервер убирает сам, flow._same_host);
       // остановка службы — её «Проверить снова» (flow.retry), как в панели
       // review 3.3.7.23 (c): codes whose words say what to do — no code after them (as codeOf of pages/nodes.js)
       const text = String(n.text || t("ex.nodeFail")), code = ["E_USAGE", "E_NODE_PRESENT", "E_PRODUCT_PRESENT"].indexOf(String(n.code || "")) < 0 ? String(n.diagnostic || n.code || "") : "";
-      const anew = n.restart !== false && !n.halted && (n.state === "refused" || n.state === "failed");
-      return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text, retryText: t(n.restart ? "nd.restart" : "ex.nodeAgain"),
-        retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : () => NODE_API.retry(n.id).then(() => reload("nodes"), (e) => toast(e.message)) });
+      const anew = n.restart === true || (n.restart !== false && !n.halted && (n.state === "refused" || n.state === "failed"));
+      return Object.assign(row, { status: "err", statusText: code && text.indexOf(code) < 0 ? text + " · " + code : text },
+        !anew && retrying ? { busy: t("ex.nodeCheck") } : { retryText: t(n.restart ? "nd.restart" : "ex.nodeAgain"),
+          retry: anew ? () => openNodeWin({ again: { host: n.host, port: n.port } }) : doRetry });
     }
-    if (n.running || !mine.length) return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });
+    if (n.running) return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });
+    if (!mine.length) {
+      if (n.state !== "ready") return Object.assign(row, { status: "wait", statusText: t("ex.nodeRun", { n: Number(ring.stage) || 1 }) });
+      if (arr(n.exits).some((e) => e && e.id)) return Object.assign(row, { status: "wait", statusText: t("ex.nodeCheck") });
+      return Object.assign(row, { status: "err", statusText: t("ex.nodeDown") }, retryOpts);
+    }
     if (!live && checking) return Object.assign(row, { status: "wait", statusText: t("ex.nodeCheck") });
-    if (!live) return Object.assign(row, { status: "err", statusText: t("ex.nodeDown") });
+    if (!live) return Object.assign(row, { status: "err", statusText: t("ex.nodeDown") }, retryOpts);
     // Н-111 (круг 15): часть выходов работает, остальные ещё не проверены — не зелёное «работают 3 из 4» (читалось как
     // «один сломан»), а нейтральное «проверяются»
     if (checking) return Object.assign(row, { status: "wait", statusText: t("ex.nodeSomeCheck", { a: live, n: mine.length }) });
-    return Object.assign(row, { status: "ok", statusText: live === mine.length ? tn("ex.nodeUp", live).replace("{n}", live) : t("ex.nodeSome", { a: live, n: mine.length }) });
+    if (live < mine.length) {
+      const k6no = typeof S !== "undefined" && S && S.res && S.res.nodes && S.res.nodes.kaskad_v6 === false;
+      const downMine = mine.filter((x) => !x.usable);
+      const onlyV6No = !!(k6no && downMine.length > 0 && downMine.every((x) => {
+        if (x.ip === "v6" || x.family === 6) return true;
+        const e = arr(n.exits).find((y) => y && y.id === x.id);
+        return !!(e && (e.family === 6 || /:.*:/.test(e.addr || "")));
+      }));
+      return Object.assign(row, { status: "ok", statusText: t("ex.nodeSome", { a: live, n: mine.length }) }, onlyV6No ? {} : retryOpts);
+    }
+    return Object.assign(row, { status: "ok", statusText: tn("ex.nodeUp", live).replace("{n}", live) });
   }
   RELOAD.exits = async () => {                         // опрос: сбой одного ответа не стирает список ключей
     const seq = (S.exitsSeq = (S.exitsSeq || 0) + 1);

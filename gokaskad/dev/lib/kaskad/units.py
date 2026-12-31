@@ -47,6 +47,9 @@ MODPROBE_FALLBACK = "/sbin/modprobe"
 BOOT_MODULES = ("nft_fib_ipv4", "nft_fib_ipv6", "nft_fib_inet", "nft_tproxy", "nf_tproxy_ipv4", "nf_tproxy_ipv6")
 
 _WANTS = {NET_UNIT: "multi-user.target.wants", WATCH_TIMER: "timers.target.wants"}
+# ``systemctl is-enabled`` exits 0 for «static» as well: kaskad-net-watch.service (no [Install], run by its timer)
+# is not enabled (3.5.10; the same set as kaskad.gw.sys.ENABLED_STATES).
+ENABLED_STATES = ("enabled", "enabled-runtime", "alias")
 
 
 def unit_texts(runner):
@@ -163,6 +166,8 @@ def remove(runner):
     # --no-block lets the job finish after the caller releases it. Without the stop the unit stayed
     # "active (exited)" in memory and the menu showed «выключена, работает» (stand, 2026-10-04).
     runner.run(["systemctl", "stop", "--no-block", NET_UNIT])
+    # a watch run the timer has just started must not outlive its unit (--no-block for the same lock reason)
+    runner.run(["systemctl", "stop", "--no-block", WATCH_SERVICE])
     d = paths.systemd_dir()
     removed = []
     for name in UNITS:
@@ -182,6 +187,8 @@ def remove(runner):
                 pass
     if removed:
         runner.run(["systemctl", "daemon-reload"])
+        # a removed unit that failed stays «not-found failed» until reboot otherwise
+        runner.run(["systemctl", "reset-failed"] + list(UNITS))
     return {"removed": removed}
 
 
@@ -191,6 +198,6 @@ def status(runner):
     for name in UNITS:
         en = runner.run(["systemctl", "is-enabled", name])
         ac = runner.run(["systemctl", "is-active", name])
-        out[name] = {"enabled": en.ok and en.out.strip() not in ("", "disabled", "masked"),
+        out[name] = {"enabled": en.ok and en.out.strip() in ENABLED_STATES,
                      "active": ac.ok and ac.out.strip() == "active"}
     return out

@@ -110,7 +110,7 @@ def _is_ip(host):
 
 
 def normalize_goamnezia(url):
-    """goAmnezia Pro bare or Clash subscription URL (``/s-<43>[/|/all.yaml|/mihomo.yaml]``) -> ``/all.vpn``."""
+    """goAmnezia pro bare or Clash subscription URL (``/s-<43>[/|/all.yaml|/mihomo.yaml]``) -> ``/all.vpn``."""
     s = str(url or "").strip()
     try:
         u = urllib.parse.urlsplit(s)

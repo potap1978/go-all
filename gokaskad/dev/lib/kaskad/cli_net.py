@@ -14,6 +14,7 @@
 Every command takes --json (exactly one JSON document). Changes run under state.locked().
 """
 
+import os
 import sys
 
 from . import compat, errors, netcheck, nft, paths, state, sysrun, units, util
@@ -83,8 +84,11 @@ def cmd_status(args):
         lines.append(tr("cli.net.status.compat", value=tr("cli.net.status.present") if comp["present"] else tr("cli.no")))
     for name in units.UNITS:
         if name == units.WATCH_SERVICE:
-            # oneshot started by the timer for a second a minute: «включена, не работает» misled
-            lines.append("%s: %s" % (name, tr("cli.net.unit.by_timer") if services[name]["enabled"]
+            # oneshot started by the timer for a second a minute: static unit has enabled=False in JSON (3.5.10),
+            # so check the timer or the unit file on disk to distinguish «by timer» from «not installed».
+            installed = (services[name]["enabled"] or services[units.WATCH_TIMER]["enabled"]
+                         or os.path.lexists(os.path.join(paths.systemd_dir(), name)))
+            lines.append("%s: %s" % (name, tr("cli.net.unit.by_timer") if installed
                                      else tr("cli.net.unit.not_installed")))
         else:
             lines.append("%s: %s" % (name, _unit_text(services[name])))

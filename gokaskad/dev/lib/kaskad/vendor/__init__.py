@@ -8,7 +8,7 @@ configs, ``vpn://`` links and QR chunks of the Amnezia app. clients.json: the ca
 (which app understands which line on which platform, how it imports a key).
 
 To update: copy both files again from goAmnezia pro, keep the first line of awgkeys.py and the
-commits above in step (``git -C "<goAmnezia Pro>" log -1 --format=%h -- lib/awgkeys.py``).
+commits above in step (``git -C "<goAmnezia pro>" log -1 --format=%h -- lib/awgkeys.py``).
 """
 
 import json

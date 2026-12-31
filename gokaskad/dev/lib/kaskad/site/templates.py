@@ -1,4 +1,4 @@
-"""Templates of the masquerade site: the catalog of 33 467 static sites under free licences (from goAmnezia Pro) and
+"""Templates of the masquerade site: the catalog of 33 467 static sites under free licences (from goAmnezia pro) and
 their deployment into the web root (docs/k3/SPEC-wave4.md §5, §5.1).
 
     catalog()                       {"categories": [{"id", "title", "icon", "count"}], "total"}

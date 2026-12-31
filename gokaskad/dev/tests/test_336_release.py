@@ -49,9 +49,9 @@ class WhatsNew336Test(unittest.TestCase):
     def test_russian_and_english(self):
         ru, sep, en = self.e.partition("*In English.*")
         self.assertTrue(sep, "no English part of 3.3.6")
-        for words in ("мобильная версия", "Поиск", "⌘K", "Ctrl+K", "Внешний вид", "goAmnezia Pro", "Мелкие исправления"):
+        for words in ("мобильная версия", "Поиск", "⌘K", "Ctrl+K", "Внешний вид", "goAmnezia pro", "Мелкие исправления"):
             self.assertIn(words, ru)
-        for words in ("mobile version", "Search", "⌘K", "Ctrl+K", "Appearance", "goAmnezia Pro", "Small fixes"):
+        for words in ("mobile version", "Search", "⌘K", "Ctrl+K", "Appearance", "goAmnezia pro", "Small fixes"):
             self.assertIn(words, en)
         self.assertIsNone(re.search(r"[А-Яа-яЁё]", re.sub(r"<!--.*?-->", "", en, flags=re.S)), "Cyrillic in the English part")
 

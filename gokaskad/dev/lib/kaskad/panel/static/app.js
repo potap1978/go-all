@@ -1078,7 +1078,7 @@
       deleting: n.deleting === true,                                     // Н-110: сервер удаляет ноду сейчас (любая вкладка)
       products: arr(n.products).filter(isObj).map((p) => ({ id: String(p.id || ""), version: String(p.version || ""), mode: String(p.mode || ""), domain: p.domain ? String(p.domain) : "" })),
       // where — имя, которое у выхода будет (или было) в пуле: «AmneziaWG 2.0 · адрес» (Н-112, Н-123: не «k-…-v4»)
-      exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), where: e.where ? String(e.where) : "", addr: e.addr ? String(e.addr) : "", kind: String(e.kind || "") })),
+      exits: arr(n.exits).filter(isObj).map((e) => ({ id: e.id ? String(e.id) : "", name: String(e.name || ""), where: e.where ? String(e.where) : "", addr: e.addr ? String(e.addr) : "", kind: String(e.kind || ""), family: e.family === 4 || e.family === 6 ? e.family : null })),
       left: arr(n.left).map(String), kept: arr(n.kept).map(String), ring: ring(n.ring),
       restart: n.restart === true, diagnostic: String(n.diagnostic || ""), support: String(n.support || ""),
       // U2: «Удалить всё с ноды» — только нода, которую ставил Kaskad (нет поля — ставил), и пока Kaskad входит на неё;
@@ -3608,7 +3608,7 @@
       "<html data-theme=\"" + S.theme + "\" data-tint=\"" + look.tint + "\" data-density=\"" + look.density + "\" data-btn=\"" + look.btn + "\" data-cards=\"" + look.cards + "\" data-fs=\"" + look.fs + "\">"].join("\n");
   }
   // Оси «Вида» — один список и один порядок в шторке, в листе на телефоне и в «Настройках» (3.3.6, BACKLOG-3.3.6 п. 4).
-  // Общие с goAmnezia Pro — в её порядке: готовые темы, акцент, тема, оттенок фона, карточки, кнопки, меню, размер
+  // Общие с goAmnezia pro — в её порядке: готовые темы, акцент, тема, оттенок фона, карточки, кнопки, меню, размер
   // текста, подробность. Свои у Kaskad — рядом по смыслу: свой оттенок — под акцентом, скругление — после кнопок,
   // «Яркие статусы» и «Анимации» — после подробности, язык сервера — последним. Каждая ось помечена data-look.
   const LOOK_AXES = ["presets", "accent", "theme", "tint", "cards", "btn", "radius", "nav", "fs", "density", "vibrant", "motion", "lang"];
@@ -10333,7 +10333,7 @@
     return [full ? full.name : "", devs ? tn("pp.devCount", n) : "",
       protoSort(arr(dev.access)).map(inboundTitle).join(", ")].filter(Boolean).join(" · ");
   }
-  // Окно «Выдать настройки» (Т3, Д2 Б r3, кадры О5 / О6; владелец 24.10 — как вкладки goAmnezia Pro, подписка первой):
+  // Окно «Выдать настройки» (Т3, Д2 Б r3, кадры О5 / О6; владелец 24.10 — как вкладки goAmnezia pro, подписка первой):
   // наверху вкладки «Подписка» (рекомендуем, открыта сразу) и «Статический ключ» (give.js — тот же, что на /p/ и в
   // мастере). Устройство одно на окно: смена вкладки его не сбрасывает. Подписке нечего отдать (пользователь на паузе, у
   // включённых устройств нет VLESS / Hysteria2 / AmneziaWG / WireGuard) — вкладок нет, сразу ключ. Адрес подписки —
@@ -13672,7 +13672,7 @@
   let ndTimer = 0;
   const ND_KNOWN = ["check", "transfer", "installing", "binding", "legs", "ready", "purging"];
   const nodesData = () => (R.nodes && R.nodes.loaded && !R.nodes.missing && R.nodes.data ? R.nodes.data : null);
-  const ndTitle = (id) => (id === "goamnezia" ? "goAmnezia Pro" : id === "govless" ? "goVLESS" : id);
+  const ndTitle = (id) => (id === "goamnezia" ? "goAmnezia pro" : id === "govless" ? "goVLESS" : id);
   // поломка: известные состояния отказа и любое состояние, которого панель не знает
   const ndBad = (n) => n.halted || (n.state && ND_KNOWN.indexOf(n.state) < 0);
   function openNodeAdd(o) {
@@ -13767,13 +13767,15 @@
   // Н-110 (круг 14): нода, которую удаляют из этого окна (любым из трёх способов), пока сервер не ответил: выходы
   // снимаются по одному десятки секунд, и строка ноды до этого говорила «работает» — теперь «удаляется»
   const ND_DELETING = new Set();
+  const ND_RETRYING = new Set();
   // (n.deleting — отметка сервера: удаление идёт, видно и после перезагрузки, и в другой вкладке)
   const ndDeleting = (n) => !!n && (n.state === "purging" || n.deleting === true || ND_PURGE.has(n.id) || ND_DELETING.has(n.id));
   // review D-a: o.onGo — the choice is made, the deletion begins (the add window's refusal says «Удаляю ноду…»);
   // o.onFail(e) — the deletion failed: the caller says it (instead of the panel's error window)
   async function ndDel(n, o) {
+    if (!n || !n.id || ND_DELETING.has(n.id)) return;
     const how = await ndDelChoice(n, o);
-    if (!how) return;
+    if (!how || ND_DELETING.has(n.id)) return;
     if (o && o.onGo) o.onGo(how);
     // Н-77: тост — сразу, до ответа (ответ приходит позже, чем выходы уходят из списка)
     if (how === "purge") { ND_PURGE.set(n.id, ndPurgeOf(n)); toast(t("nd.purging"), t("nd.purgingD"), "info"); }
@@ -13782,9 +13784,11 @@
     scheduleRefresh();
     try {
       const r = await API.nodes.del(n.id, how);
-      if (r.purging) { /* сказано тостом выше; итог — ndPurgeSeen */ } else if (r.manual) {
-        noticeDialog({ title: t("nd.deleted"), text: String(r.manual), tone: "warning" });                 // Н-67: причина словами
-      } else toast(t("nd.deleted"), "", "success");
+      if (r && r.purging) { /* сказано тостом выше; итог — ndPurgeSeen */ } else {
+        if (how === "purge") ND_PURGE.delete(n.id);
+        if (r && r.manual) noticeDialog({ title: t("nd.deleted"), text: String(r.manual), tone: "warning" });                 // Н-67: причина словами
+        else toast(t("nd.deleted"), "", "success");
+      }
     } catch (e) { ND_PURGE.delete(n.id); if (o && o.onFail) o.onFail(e); else showError(e); } finally {
       ND_DELETING.delete(n.id);                    // и когда окно ответа само упало: строка не остаётся «удаляется»
       loadAll(["nodes", "exits"]);
@@ -13854,18 +13858,21 @@
     d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true })]);
     let caps = null;
     // Н-106: выход этой ноды ещё удаляется — сначала дождаться (адрес освободится), потом спросить ноду
-    const xdel = ND_XDEL.get(n.id);
+    let xdel = ND_XDEL.get(n.id);
     if (xdel && xdel.size) {
       d.body.replaceChildren(U.p(t("nd.exitWaitDel")));
-      await Promise.all([...xdel]);
-      if (!d.box.isConnected) return;
+      while ((xdel = ND_XDEL.get(n.id)) && xdel.size) {
+        await Promise.all([...xdel]);
+        if (!d.box.isConnected) return;
+      }
       d.body.replaceChildren(U.p(t("nd.exitAsking")));
     }
     try { caps = await API.nodes.caps(n.id); } catch (e) { if (d.box.isConnected) { d.body.replaceChildren(ndErr(e)); d.setFoot(closeBtn()); } return; }
+    if (!d.box.isConnected) return;
     const prods = arr(caps.products).filter((p) => isObj(p) && (p.id === "goamnezia" || p.id === "govless"));
     const addrs = arr(caps.addrs).filter((a) => isObj(a) && typeof a.addr === "string" && (a.family === 4 || a.family === 6));
     const st = { product: (prods.find((p) => p.can) || prods[0] || {}).id || null, profile: null, addr: null, err: null, busy: false };
-    // Н-92: профиль goAmnezia Pro — из тех, что включены на ноде (сервер: запись ноды); выход «уже есть» — по продукту и профилю
+    // Н-92: профиль goAmnezia pro — из тех, что включены на ноде (сервер: запись ноды); выход «уже есть» — по продукту и профилю
     const profs = () => { const p = prods.find((x) => x.id === st.product); return p && p.id === "goamnezia" ? arr(p.profiles).filter((x) => /^awg[123]$/.test(x)) : []; };
     const hkey = () => (st.profile ? st.product + ":" + st.profile : st.product);
     const free = (a) => !(isObj(a.have) && a.have[hkey()]);
@@ -13892,6 +13899,7 @@
       d.setFoot([U.btn(t("c.cancel"), "tertiary", () => d.close(), { md: true }), go]);
     };
     const run = async () => {
+      if (st.busy || !st.addr) return;
       const addr = st.addr;
       st.busy = true; st.err = null; draw();
       // NODE-HDR: «добавляется выход» в шапке, пока эта вкладка ждёт ответа (у сервера отметки нет)
@@ -13958,13 +13966,25 @@
     });
   }
   async function ndRetry(n) {
+    if (!n || !n.id) return;
     if (n.restart) return openNodeAdd({ again: { host: n.host, port: n.port } });
-    if (n.state === "stuck") ND_PURGE.set(n.id, ndPurgeOf(n));           // откат «Удалить всё с ноды» повторяется — итог скажем
+    if (typeof ND_RETRYING !== "undefined") {
+      if (ND_RETRYING.has(n.id)) return;
+      ND_RETRYING.add(n.id);
+      if (typeof scheduleRefresh === "function") scheduleRefresh();
+    }
+    const addedPurge = n.state === "stuck" && !ND_PURGE.has(n.id);
+    if (addedPurge) ND_PURGE.set(n.id, ndPurgeOf(n));           // откат «Удалить всё с ноды» повторяется — итог скажем
     try {
       const r = await API.nodes.retry(n.id);
       if (r && r.purged) { ND_PURGE.delete(n.id); if (r.end) ndPurgedNotice(ndPurgeOf(n), r.end); }
-    } catch (e) { showError(e); }
-    loadAll(["nodes", "exits"]);
+    } catch (e) {
+      if (addedPurge) ND_PURGE.delete(n.id);
+      showError(e);
+    } finally {
+      if (typeof ND_RETRYING !== "undefined") ND_RETRYING.delete(n.id);
+      loadAll(["nodes", "exits"]);
+    }
   }
   // NODE-W5 (владелец 12.11): название ноды (до 40 знаков; «Показывать адрес» — без названия) и теги (до 5 по 20,
   // через запятую) — PATCH /api/gw/nodes/<id> (вход администратора); отказ сервера — его словами под полем
@@ -14050,28 +14070,50 @@
   async function ndHealCompat(n) {
     const res = await act(() => API.nodes.healCompat(n.id), { busy: t("nd.fixingAuto"), reload: ["nodes", "exits"] });
     if (!res) return;
-    ND_COMPAT_HEALED.add(n.id);
+    const d = typeof nodesData === "function" ? nodesData() : null;
+    const fresh = d && Array.isArray(d.nodes) ? d.nodes.find((x) => x.id === n.id) : null;
+    if (!fresh || !fresh.compatHealed) ND_COMPAT_HEALED.add(n.id);
     toast(t("nd.fixedAuto"), "", "success");
     scheduleRefresh();
   }
   // раскрытие: поломка одной плашкой, выходы ноды, что осталось на ноде, кнопки
   function ndSub(n) {
     const lv = ndLive(n), out = [], bad = ndBad(n);
+    const liveN = () => { const d = typeof nodesData === "function" ? nodesData() : null; return (d && Array.isArray(d.nodes) && d.nodes.find((x) => x && x.id === n.id)) || n; };
+    const retrying = typeof ND_RETRYING !== "undefined" && ND_RETRYING.has(n.id);
     const healedNow = n.compatHealed || ND_COMPAT_HEALED.has(n.id);
     const hasConflict = !healedNow && arr(n.warningTexts).length > 0;
     if (bad) {
-      const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(n)) : U.btn(t(n.restart ? "nd.restart" : "nd.retry"), "tertiary", () => ndRetry(n));
+      const one = n.state === "refused" ? U.btn(t("nd.del"), "dsoft", () => ndDel(liveN())) : U.btn(t(n.restart ? "nd.restart" : "nd.retry"), "tertiary", () => ndRetry(liveN()));
+      if (one && !n.restart && n.state !== "refused" && retrying) { one.disabled = true; if (typeof one.setAttribute === "function") one.setAttribute("aria-busy", "true"); }
       const copy = n.support ? U.copyBtn(n.support, t("nd.copySupport"), { kind: "tertiary" }) : null;
+      if (copy) copy._still = String(n.support);
       // слово состояния — в строке; здесь — причина (Н-76: «отказ, на ноде ничего не менялось» дважды)
       out.push(U.al("danger", ndWhy(n) || ndWord(n), "", { code: ndCodeShown(n.diagnostic || n.code), btns: [one, copy] }));
     }
     if (!bad && (n.state === "purging" || ND_PURGE.has(n.id))) out.push(U.p(t("nd.purgingD")));   // Н-77
     // Н-64: выходы работают, а управлять нодой Kaskad не может (вход не пустил, ключ сервера сменился) — плашкой
     if (!bad && n.reachText) out.push(U.al("warning", t("nd.reach"), n.reachText, { code: n.reach }));
-    if (!bad && hasConflict) out.push(U.al("warning", t("nd.conflictTitle"), n.warningTexts.join(" "), { btns: [U.btn(t("nd.fixAuto"), "primary", () => ndHealCompat(n), { md: true, icon: "shield-check" })] }));
+    if (!bad && hasConflict) out.push(U.al("warning", t("nd.conflictTitle"), n.warningTexts.join(" "), { btns: [U.btn(t("nd.fixAuto"), "primary", () => ndHealCompat(liveN()), { md: true, icon: "shield-check" })] }));
+    const badRows = arr(lv.rows).filter((r) => r && !r.usable
+      && r.enabled !== false
+      && !(typeof ND_XDEL_IDS !== "undefined" && ND_XDEL_IDS.has(r.id))
+      && (r.pstate || r.health) !== "unknown"
+      && r.state !== "unknown" && r.state !== "nodata");
+    const badCount = badRows.length;
+    const nd = typeof nodesData === "function" ? nodesData() : null;
+    const onlyV6No = !!(nd && nd.v6no && badCount > 0 && badRows.every((r) => {
+      if (r.ip === "v6" || r.family === 6) return true;
+      const e = arr(n.exits).find((x) => x && x.id === r.id);
+      return !!(e && (e.family === 6 || /:.*:/.test(e.addr || "")));
+    }));
+    if (!bad && lv.live > 0 && badCount > 0 && !onlyV6No) {
+      out.push(U.al("warning", t("nd.someDownT", { down: badCount, n: lv.all }), t("nd.someDownB")));
+    }
     if (n.exits.length) {
       out.push(U.list(n.exits.map((e, i) => {
-        const r = lv.rows[i], st = r ? exRowSt(r) : null;
+        const r = lv.rows[i], del = typeof ND_XDEL_IDS !== "undefined" && r && ND_XDEL_IDS.has(r.id);
+        const st = del ? { w: t("nd.purgingW"), dot: "" } : (r ? exRowSt(r) : null);
         const tone = st ? (st.dot === "on" ? "success" : st.dot === "bad" ? "danger" : st.dot === "warn" ? "warning" : "default") : "default";
         // Н-123 (круг 15): строки в пуле нет (удаляется, ещё не добавлена) — имя, которое дал пул: «AmneziaWG 2.0», адрес —
         // второй строкой, как у строк пула; в режиме стрима адреса нет
@@ -14084,14 +14126,16 @@
     // нода, которую удаляют (Н-110, и отметкой сервера), — без своих действий, как её строка в «Все выходы» (NODE-HDR:
     // окно ноды из метки шапки показывало «Добавить выход» и «Удалить ноду» у ноды, которая удаляется)
     const busy = n.running || (ndDeleting(n) && !bad);                  // REV N5: как меню «⋯» дерева
-    const btns = [n.access === "pending" ? U.btn(t("nd.access"), "tertiary", () => ndAccess(n), { md: true }) : null,
-      !busy && n.state !== "refused" && (n.managed || n.hasXuiAccess) ? U.btn(t("nd.accessLock"), "tertiary", () => openNodeCard(n), { md: true }) : null,
-      ndCanProbe(n) ? U.btn(t("nd.iwCheck"), "tertiary", () => ndIpCheck(n), { md: true }) : null,
-      ndCanAdd(n) && !busy ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(n), { md: true }) : null,
-      ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", () => ndRename(n), { md: true }) : null,
-      ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", () => ndTags(n), { md: true }) : null,
-      !bad && !busy ? U.btn(t("nd.retry"), "tertiary", () => ndRetry(n), { md: true }) : null,
-      busy || n.state === "refused" ? null : U.btn(t("nd.del"), "dsoft", () => ndDel(n), { md: true })];
+    const retryBtn = !bad && !busy ? U.btn(t("nd.retry"), "tertiary", () => ndRetry(liveN()), { md: true }) : null;
+    if (retryBtn && retrying) { retryBtn.disabled = true; if (typeof retryBtn.setAttribute === "function") retryBtn.setAttribute("aria-busy", "true"); }
+    const btns = [n.access === "pending" ? U.btn(t("nd.access"), "tertiary", () => ndAccess(liveN()), { md: true }) : null,
+      !busy && n.state !== "refused" && (n.managed || n.hasXuiAccess) ? U.btn(t("nd.accessLock"), "tertiary", () => openNodeCard(liveN()), { md: true }) : null,
+      ndCanProbe(n) ? U.btn(t("nd.iwCheck"), "tertiary", () => ndIpCheck(liveN()), { md: true }) : null,
+      ndCanAdd(n) && !busy ? U.btn(t("nd.exitAdd"), "tertiary", () => ndExitAdd(liveN()), { md: true }) : null,
+      ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", () => ndRename(liveN()), { md: true }) : null,
+      ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", () => ndTags(liveN()), { md: true }) : null,
+      retryBtn,
+      busy || n.state === "refused" ? null : U.btn(t("nd.del"), "dsoft", () => ndDel(liveN()), { md: true })];
     if (btns.some(Boolean)) out.push(U.btns(btns));
     return out;
   }
@@ -14123,7 +14167,7 @@
     return el("div", { class: "kk-stack", "data-hold-row": "node:" + n.id }, row, sub);
   }
   function nodesBlock() {
-    return blk(() => ({ d: nodesData(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING] }), (v) => {
+    return blk(() => ({ d: nodesData(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING], hr: [...ND_RETRYING], hc: [...ND_COMPAT_HEALED], xd: [...ND_XDEL_IDS] }), (v) => {
       if (!R.nodes || R.nodes.missing) return null;
       const nodes = v.d ? v.d.nodes : [];
       const going = v.d && v.d.add ? U.al("plain", t("nd.addGoing", { host: v.d.add.host }), "", { btns: [U.btn(t("nd.addOpen"), "tertiary", () => openNodeAdd({ resume: true }))] }) : null;
@@ -14217,6 +14261,11 @@
   function ndHdrSync(d) {
     if (!d) return;
     const now = Date.now(), ids = new Set(d.nodes.map((n) => n.id)), m0 = ndMemFresh();
+    if (typeof ND_OPEN !== "undefined") ND_OPEN.forEach((id) => { if (!ids.has(id)) ND_OPEN.delete(id); });
+    if (typeof ND_COMPAT_HEALED !== "undefined") ND_COMPAT_HEALED.forEach((id) => {
+      const cur = d.nodes.find((x) => x.id === id);
+      if (!cur || cur.compatHealed) ND_COMPAT_HEALED.delete(id);
+    });
     const w = new Map(m0.w), h = new Map(m0.h), a = new Map(m0.a);
     d.nodes.forEach((n) => {
       const op = ndOp(n);
@@ -14499,7 +14548,7 @@
     if (!R.exits.loaded) loadQuiet("exits");                // выходы ноды — их состояние из ресурса exits
     const cur = () => (nodesData() ? nodesData().nodes.find((x) => x.id === n.id) || null : null);
     const d = openDialog({ ape: "nodes", lead: countryBadge(n.id), size: "md", title: ndShown(n), sub: ndNamed(n) && !SM() ? n.host : null,
-      blocks: [blk(() => ({ n: cur(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING], hx: [...ND_XADD.keys()] }),
+      blocks: [blk(() => ({ n: cur(), ex: R.exits.loaded && R.exits.data ? R.exits.data.rows.map((r) => [r.id, r.usable, r.name, r.state]) : [], sm: SM(), hd: [...ND_DELETING], hr: [...ND_RETRYING], hc: [...ND_COMPAT_HEALED], hx: [...ND_XADD.keys()], xd: [...ND_XDEL_IDS] }),
         (v) => (v.n ? [U.p(ndState(v.n, ndLive(v.n)).text)].concat(ndSub(v.n)) : [U.p(t("nh.goneText"))]))] });
     d.setFoot([U.btn(t("c.close"), "primary", () => d.close(), { md: true })]);
   }
@@ -14692,15 +14741,17 @@
             tags.length > 2 ? el("span", { class: "gx-xt__more", text: "+" + (tags.length - 2), title: tags.slice(2).join(", ") }) : null);
           mrows.push(K.mrow({ cls: "kk-exm", lead: countryBadge(nd.id), title: name, subNode: sub, end: K.mst(st.w, tone), key: "node:" + nd.id,
             aria: [name, tags.join(", "), st.full, prods].filter(Boolean).join(", "), onClick: () => {
+              const cur = (nodesData() && Array.isArray(nodesData().nodes) && nodesData().nodes.find((x) => x.id === nd.id)) || n;
               let b = null;
-              const go = (fn) => () => { b.close(null); fn(n); };
-              const del = n && !n.running ? U.btns([ndCanProbe(n) ? U.btn(t("nd.iwCheck"), "tertiary", go(ndIpCheck), { md: true }) : null,
-                ndCanAdd(n) ? U.btn(t("nd.exitAdd"), "tertiary", go(ndExitAdd), { md: true }) : null,
-                ndLabelable(n) ? U.btn(t("nd.rename"), "tertiary", go(ndRename), { md: true }) : null,
-                ndLabelable(n) ? U.btn(t("nd.tags"), "tertiary", go(ndTags), { md: true }) : null,
+              const go = (fn) => () => { b.close(null); fn((nodesData() && Array.isArray(nodesData().nodes) && nodesData().nodes.find((x) => x.id === nd.id)) || cur); };
+              const del = cur && !cur.running && !(ndDeleting(cur) && !ndBad(cur)) ? U.btns([ndCanProbe(cur) ? U.btn(t("nd.iwCheck"), "tertiary", go(ndIpCheck), { md: true }) : null,
+                ndCanAdd(cur) ? U.btn(t("nd.exitAdd"), "tertiary", go(ndExitAdd), { md: true }) : null,
+                ndLabelable(cur) ? U.btn(t("nd.rename"), "tertiary", go(ndRename), { md: true }) : null,
+                ndLabelable(cur) ? U.btn(t("nd.tags"), "tertiary", go(ndTags), { md: true }) : null,
                 U.btn(t("nd.retry"), "tertiary", go(ndRetry), { md: true }),
                 U.btn(t("nd.del"), "dsoft", go(ndDel), { md: true })]) : null;
-              b = openBottom({ title: name, sub: [st.full, tags.join(", ")].filter(Boolean).join(" · "), blocks: [K.mlist(xs.map((x) => exM(x, () => b.close(null)))), del] });
+              const liveName = cur ? ndShown(cur) : name, liveTags = cur ? ndTagsShown(cur) : tags;
+              b = openBottom({ title: liveName, sub: [st.full, liveTags.join(", ")].filter(Boolean).join(" · "), blocks: [K.mlist(xs.map((x) => exM(x, () => b.close(null)))), del] });
             } }));
         });
         // Н-130 (круг 16): нода без выходов в пуле, которую держим строкой (ставится, удаляется, застряла; exHeld), — и на
@@ -14709,14 +14760,20 @@
         held.forEach((n) => {
           const st = exHeldSt(n), tone = st.dot === "bad" ? "danger" : "", name = ndShown(n);
           mrows.push(K.mrow({ cls: "kk-exm", lead: countryBadge(n.id), title: name, sub: st.full, subTone: tone, end: K.mst(st.w, tone), key: "node:" + n.id,
-            aria: [name, ndTagsShown(n).join(", "), st.full].filter(Boolean).join(", "), onClick: () => ndHdrOpen({ id: n.id, n, st: ndOp(n) || (ndBad(n) ? "bad" : "") }) }));
+            aria: [name, ndTagsShown(n).join(", "), st.full].filter(Boolean).join(", "), onClick: () => {
+              const cur = (nodesData() && Array.isArray(nodesData().nodes) && nodesData().nodes.find((x) => x.id === n.id)) || n;
+              ndHdrOpen({ id: cur.id, n: cur, st: ndOp(cur) || (ndBad(cur) ? "bad" : "") });
+            } }));
         });
         const found = !!v.q || !!exTagNow(v.rows);
         out.push(K.msec(t("m.exitsN", { n: rows.length }), K.mlist(mrows), { tour: "exits" }), rows.length || held.length ? null : U.empty("magnifier", t(found ? "ex.xt.nothingQ" : "ex.xt.nothing"), t(found ? "ex.xt.nothingQText" : "ex.xt.nothingText")), ruRow);
       }
       const nd = part === "keys" ? nodesData() : null;
       if (nd && nd.nodes.length) out.push(K.msec(t("nd.title"), K.mlist(nd.nodes.map((n) => K.mrow({ lead: countryBadge(n.id), title: ndShown(n), sub: n.text,
-        subTone: ndBad(n) ? "danger" : "", key: "node:" + n.id, aria: ndShown(n), onClick: () => nodeSheet(n) })))));
+        subTone: ndBad(n) ? "danger" : "", key: "node:" + n.id, aria: ndShown(n), onClick: () => {
+          const cur = (nodesData() && Array.isArray(nodesData().nodes) && nodesData().nodes.find((x) => x.id === n.id)) || n;
+          nodeSheet(cur);
+        } })))));
       if (part === "keys" && v.subs.length) out.push(K.msec(t("m.subsN", { n: v.subs.length }), K.mlist(v.subs.map((x) => {
         const tone = x.stale ? (x.error ? "danger" : "warning") : "";
         return K.mrow({ lead: { icon: "arrow-rotate-right", tone }, title: x.name, sub: x.stale && x.text ? x.text : tn("xs.keys", x.keys) + " · " + (x.auto ? t("m.subAuto") : t("m.subHand")),
@@ -15005,14 +15062,15 @@
         el("span", { class: "kk-actl kk-lg" }, el("span", { class: "kk-actl__t", text: prods || DASH, title: prods || null })),
         el("span", { class: "kk-exa2" }, exAddrNode(addr, "kk-exa__t"))));
     const cell = (cls, text, tip, ck) => el("span", { class: "gx-xt__c " + cls, title: tip || null, "data-ck": ck || null }, el("span", { class: "gx-xt__t" + (text === DASH ? " gx-xt__mut" : ""), text }));
+    const curN = () => (nodesData() && Array.isArray(nodesData().nodes) ? nodesData().nodes.find((x) => x.id === nd.id) : null) || n;
     const going = n && (n.running || ((held || ndDeleting(n)) && exHeldSt(n).dot !== "bad"));
     // «⋯»: «Переименовать» и «Теги» (NODE-W5; кроме ноды, которую удаляют), затем действия ноды (U2)
-    const lab = ndLabelable(n) ? [{ label: t("nd.rename"), icon: "pencil", on: () => ndRename(n) }, { label: t("nd.tags"), icon: "layers", on: () => ndTags(n) }] : [];
-    const own = n && !going ? [(n.managed || n.hasXuiAccess) && n.state !== "refused" ? { label: t("nd.accessLock"), icon: "shield", on: () => openNodeCard(n) } : null,
-      ndCanProbe(n) ? { label: t("nd.iwCheck"), icon: "globe", on: () => ndIpCheck(n) } : null,
-      ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(n) } : null,
-      n.state !== "refused" ? { label: t(n.restart ? "nd.restart" : "nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(n) } : null,
-      { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(n) }].filter(Boolean) : [];
+    const lab = ndLabelable(n) ? [{ label: t("nd.rename"), icon: "pencil", on: () => ndRename(curN()) }, { label: t("nd.tags"), icon: "layers", on: () => ndTags(curN()) }] : [];
+    const own = n && !going ? [(n.managed || n.hasXuiAccess) && n.state !== "refused" ? { label: t("nd.accessLock"), icon: "shield", on: () => openNodeCard(curN()) } : null,
+      ndCanProbe(n) ? { label: t("nd.iwCheck"), icon: "globe", on: () => ndIpCheck(curN()) } : null,
+      ndCanAdd(n) ? { label: t("nd.exitAdd"), icon: "plus", on: () => ndExitAdd(curN()) } : null,
+      n.state !== "refused" ? { label: t(n.restart ? "nd.restart" : "nd.retry"), icon: "arrow-rotate-right", on: () => ndRetry(curN()) } : null,
+      { label: t("nd.del"), icon: "trash-bin", danger: true, on: () => ndDel(curN()) }].filter(Boolean) : [];
     if (lab.length && own.length) own[0] = Object.assign({ sep: true }, own[0]);
     const acts = lab.concat(own);
     // STILL (3.3.7.25): the step of an install («ставится… 3 из 5 · факт») is in the tip and the aria-label only — put in
@@ -15414,7 +15472,7 @@
       return { st: resState("exits"), err: resError("exits"), poolErr: R.exits.data ? R.exits.data.error : "", rows, ru: exRuN(), starting: collectorStarting(),
         code: exitsAddCode(R.exits.data), grp: R.policy.data && !R.policy.missing ? R.policy.data.policy.groups.map((g) => [g.id, g.label, g.name]) : null,
         rev: exitsRev(), f: P.exits.f, ip: P.exits.ip || [], q: exQ(), tag: P.exits.tag || "", ne: P.exits.nEpoch || 0, sm: SM(), act: EXA.v, open: exaLiveSig(), min: Math.floor(Date.now() / 60000),
-        nd: nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.deleting, n.code, n.products.map((p) => p.id + p.version).join(), n.name, n.tags.join("|"), n.ring ? n.ring.stage : 0]) : null, hp: [...ND_PURGE.keys()], hd: [...ND_DELETING], xd: [...ND_XDEL_IDS] };
+        nd: nodesData() ? nodesData().nodes.map((n) => [n.id, n.running, n.state, n.deleting, n.code, n.products.map((p) => p.id + p.version).join(), n.name, n.tags.join("|"), n.ring ? n.ring.stage : 0, !!n.dockerUserLock, !!n.compatHealed, arr(n.warningTexts).length, !!n.restart]) : null, hp: [...ND_PURGE.keys()], hd: [...ND_DELETING], hr: [...ND_RETRYING], hc: [...ND_COMPAT_HEALED], xd: [...ND_XDEL_IDS] };
     }, (v) => {
       const held = exHeldShown(v.rows);
       bar.hidden = fbar.hidden = v.st === "ready" && !v.rows.length && !exHeld(v.rows).length;   // пустой пул: фильтр и плотность не нужны
@@ -18611,7 +18669,7 @@
     integrations: () => integrationsPart(),   // 3.4: «Интеграции (вебхуки и API)» в Настройки › Связь
     backup: () => backupCard(),
     // «О панели»: версия, адрес этой вкладки, «Что нового в 3.4» и секретный адрес панели
-    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.7" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
+    about: () => [U.sec(t("st.about"), "", [blk(() => ({ v: R.overview.data ? R.overview.data.version : null, host: location.host }), (v) => U.kv([{ k: t("st.version"), v: v.v || "3.5.10" }, { k: t("st.panelAddr"), v: v.host || t("gw.example.net"), mono: true, copy: v.host, sec: "stm.w.panel" }]))],
       { icon: "circle-info", find: "settings.about", actions: [
         U.btn(t("wn.btn"), "primary", openWhatsNew, { md: true, icon: "circle-info" }),
         U.btn(t("tour.again"), "tertiary", introAgain, { md: true, icon: "circle-info", tip: t("tour.againTip"), find: "settings.tour" })] }), sitePanelCard()],

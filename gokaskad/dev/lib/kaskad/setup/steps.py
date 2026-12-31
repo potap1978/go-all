@@ -340,7 +340,7 @@ def _others(runner):
                                  names=", ".join(os.path.basename(p)[:-5] for p in confs[:4]))})
     for d in ("/opt/goamnezia", "/etc/goamnezia"):
         if os.path.isdir(paths.P(d)):
-            out.append({"id": "goamnezia", "title": "goAmnezia Pro", "move": False,
+            out.append({"id": "goamnezia", "title": "goAmnezia pro", "move": False,
                         "detail": tr("setup.steps.goamneziaDetail")})
             break
     return out

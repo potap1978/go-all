@@ -11,6 +11,13 @@ import os
 from kaskad import paths, util
 from kaskad.gw.inbounds.base import InboundError
 
+ENABLED_STATES = ("enabled", "enabled-runtime", "alias")
+
+
+def timer_companion(name):
+    return name[:-len(".timer")] + ".service" if name.endswith(".timer") else None
+
+
 POLICY_RC = "/usr/sbin/policy-rc.d"
 POLICY_TEXT = "#!/bin/sh\n# Kaskad: package services do not start while packages are installed\nexit 101\n"
 

@@ -698,7 +698,7 @@
         const active = pilotLive || recover || waiting;
         const order = job.step === "order" && job.state === "running" ?
           job.order_id ? "pt.accepted" : job.paid_risk ? "pt.approved" : "pt.verifyTotal" : null;
-        const title = [displayName(job), job.account_id, job.mode === "pro" ? (job.product === "govless" ? "goVLESS Pro TLS" : "goAmnezia Pro") + " · " + (job.domain || "") : job.product === "govless" ? "goVLESS Lite" : "goAmnezia Pro Lite",
+        const title = [displayName(job), job.account_id, job.mode === "pro" ? (job.product === "govless" ? "goVLESS pro TLS" : "goAmnezia pro") + " · " + (job.domain || "") : job.product === "govless" ? "goVLESS Lite" : "goAmnezia pro Lite",
           job.count > 1 && t("hp.batch", { position: job.position, count: job.count }), "#" + job.job_id].filter(Boolean).join(" · ");
         const renewal = job.quote?.renewal && job.paid_risk ? t("hp.renewal", { amount: job.quote.renewal + " " + job.quote.currency, term: t(job.quote.term === "hour" ? "pt.hour" : "pt.month") }) : "";
         const action = recover ? recheck ? "hp.recheck" : "pt.resume" : job.state === "awaiting" ? "pt.toConfirm" : active ? "hp.resume" : "hp.resultVps";

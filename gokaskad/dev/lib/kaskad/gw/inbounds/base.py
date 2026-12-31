@@ -95,9 +95,11 @@ class Inbound(object):
         if not self.wanted(st):
             stopped = False
             for u in self.units():
-                if self.unit_active(runner, u):
+                # also a unit that is stopped or failed but still enabled: it would come back at boot (3.5.10)
+                active = self.unit_active(runner, u)
+                if active or self.unit_enabled(runner, u):
                     runner.run(["systemctl", "disable", "--now", u])
-                    stopped = True
+                    stopped = stopped or active
             return {"action": "stopped" if stopped else "off", "changed": changed, "prepared": prepared}
         action = "unchanged"
         for u in self.units():
@@ -243,6 +245,12 @@ class Inbound(object):
     @staticmethod
     def unit_active(runner, unit):
         return runner.run(["systemctl", "is-active", unit]).out.strip() == "active"
+
+    @staticmethod
+    def unit_enabled(runner, unit):
+        from .. import sys as gsys                      # late: kaskad.gw.sys imports nothing of the adapters
+        res = runner.run(["systemctl", "is-enabled", unit])
+        return res.ok and res.out.strip() in gsys.ENABLED_STATES
 
 
 class DummyInbound(Inbound):

@@ -1507,7 +1507,7 @@
       status: { tone: st === 'err' ? 'err' : st === 'wait' || st === 'build' ? 'wait' : 'ok', text: row.statusText || t(lang, TX[st] || 'ei.keyOk') } };
   }
   var TYPE_TEXT = { awg: 'ei.tAwg', vless: 'ei.tVless', conf: 'ei.tConf', sub: 'ei.tSub' };
-  // «подписка goAmnezia Pro» — только по её адресу (/s-<43>/…, как kaskad.gw.exitsubs._GA_PATH); любая другая — «ссылка
+  // «подписка goAmnezia pro» — только по её адресу (/s-<43>/…, как kaskad.gw.exitsubs._GA_PATH); любая другая — «ссылка
   // подписки»: сервер принимает подписки любого источника
   var GA_SUB = /^https?:\/\/[^\/\s?#]+\/s-[A-Za-z0-9_-]{43}(?:\/[A-Za-z0-9._-]*)?(?:[?#]\S*)?$/i;
   function typeKey(type, text) { return type === 'sub' && !GA_SUB.test(String(text || '').trim()) ? 'ei.tSubAny' : TYPE_TEXT[type]; }
