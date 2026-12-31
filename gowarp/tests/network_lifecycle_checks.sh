@@ -48,6 +48,7 @@ rm() {
     for arg in "$@"; do
         case "$arg" in
             /usr/local/bin/gowarp) arg="$GOWARP_BIN" ;;
+            /etc/systemd/system/gowarp-bot.service) arg="$trial/gowarp-bot.service" ;;
             /etc/systemd/system/warp-bot.service) arg="$trial/warp-bot.service" ;;
             -f|-r|-rf|-fr|--) ;;
             "$case_root"/*) ;;
@@ -69,6 +70,8 @@ new_case() {
     WGCF_BIN="$trial/wgcf"; WGCF_ACCOUNT="$trial/legacy-account"; WGCF_PROFILE="$trial/legacy-profile"
     AWG_WATCH_BIN="$trial/watcher"; AWG_WATCH_SERVICE="$trial/watcher.service"
     HEALTH_SERVICE="$trial/gowarp-health.service"
+    BOT_SERVICE="$trial/gowarp-bot.service"
+    BOT_LEGACY_SERVICE="$trial/warp-bot.service"
     AWG_WARP_DIR=/opt/warp; AWG_WARP_CONF=/opt/warp/warp.conf
     AWG_WARP_CLIENTS=/opt/warp/clients.list; AWG_START_SH=/opt/amnezia/start.sh
     MODE=amnezia; CONTAINER=amnezia-awg

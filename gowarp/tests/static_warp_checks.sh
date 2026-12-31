@@ -407,6 +407,40 @@ bot_ct_body=$(awk '/^        ct:\*\)/,/;;$/' "$script")
 grep -q 'AWG_CLIENT_KEYS' <<< "$bot_ct_body" && ! grep -q 'AWG_CLIENT_IPS\[\*\]' <<< "$bot_ct_body" \
     || fail "Telegram client buttons must pick clients by key"
 
+# 2.5.3: GOWARP_KEY env, curl --config (zero BOT_TOKEN/GH_TOKEN in argv), safe os-release,
+# TCP port check, EOF guards, zero ANSI in read -p, gowarp-bot.service migration, .install-source, --action=upgrade.
+if awk '!/^[[:space:]]*#/ && /curl[^#]*(BOT_TOKEN|GH_TOKEN|api\.telegram\.org)/ {bad=1} END{exit bad ? 0 : 1}' "$script"; then
+    fail "curl must never receive BOT_TOKEN, GH_TOKEN, or Telegram bot URL in argv"
+fi
+if awk '!/^[[:space:]]*#/ && /(^|[[:space:];|&])(\.|source)[[:space:]]+\/etc\/os-release/ {bad=1} END{exit bad ? 0 : 1}' "$script"; then
+    fail "/etc/os-release must be parsed line-by-line, never sourced"
+fi
+if awk '!/^[[:space:]]*#/ && /read[[:space:]].*-p[[:space:]].*(\$\{(RED|GREEN|CYAN|YELLOW|MAGENTA|WHITE|BLUE|DIM|NC)\}|\\033|\\e|echo -e)/ {bad=1} END{exit bad ? 0 : 1}' "$script"; then
+    fail "read -p prompts must never contain ANSI escape sequences"
+fi
+if awk '!/^[[:space:]]*#/ && /(^|[[:space:];|&])read[[:space:]].*-p[[:space:]]/ && !/\|\|[[:space:]]*(return|exit|true)/ {bad=1} END{exit bad ? 0 : 1}' "$script"; then
+    fail "every interactive read -p must handle EOF cleanly (|| return / exit / true)"
+fi
+require_pattern '^_tg_curl[[:space:]]*\(\)' "_tg_curl helper must exist for secret-free Telegram requests"
+require_pattern '^check_socks_port_free[[:space:]]*\(\)' "TCP SOCKS5 port occupancy check is required"
+require_pattern '^_migrate_legacy_warp_bot_unit[[:space:]]*\(\)' "legacy warp-bot.service migration helper is required"
+require_pattern '^_write_install_source[[:space:]]*\(\)' ".install-source writer is required"
+require_pattern '^action_cli[[:space:]]*\(\)' "headless --action=upgrade CLI handler is required"
+grep -q 'GOWARP_KEY' <<< "$(awk '/^check_license\(\)/,/^}/' "$script")" \
+    || fail "check_license must accept GOWARP_KEY from environment"
+grep -q 'unset GOWARP_KEY' <<< "$(awk '/^check_license\(\)/,/^}/' "$script")" \
+    || fail "check_license must unset GOWARP_KEY after reading it"
+grep -q 'gowarp-bot' <<< "$uninstall_3xui_body" \
+    || fail "uninstall_3xui must stop/remove gowarp-bot.service"
+grep -q 'gowarp-bot' <<< "$uninstall_awg_body" \
+    || fail "uninstall_awg must stop/remove gowarp-bot.service"
+grep -q 'gowarp-bot' <<< "$full_uninstall_body" \
+    || fail "full_uninstall must stop/remove gowarp-bot.service"
+grep -q 'CONFIG_VERSION="\$CONFIG_SCHEMA_VERSION"' "$script" \
+    || fail "CONFIG_VERSION must initialize to CONFIG_SCHEMA_VERSION"
+grep -q -- '--action=upgrade' "$script" \
+    || fail "entry point / CLI must advertise --action=upgrade"
+
 if [ "$failures" -ne 0 ]; then
     exit 1
 fi
