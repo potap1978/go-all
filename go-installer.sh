@@ -31,7 +31,7 @@ if [ -z "${GOINST_SOURCE_ONLY:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] && [ -
     done
 fi
 
-GOINST_VERSION="1.4.1"
+GOINST_VERSION="1.4.3"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
@@ -51,6 +51,444 @@ PRODUCTS=(govless gotelegram godns gokaskad gowarp goamnezia)
 # Установщик работает раньше любого продукта, своей таблицы строк у него
 # нет — две фразы рядом. Порядок: маркер соседа → локаль → русский.
 # Файл, где запомнен язык, выбранный в самом goInstaller.
+# --- upstream 1.4.3 helper functions (restored) ---
+_cert_live_path() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 -I - "$1" "$2" <<'PY' 2>/dev/null
+import os, sys
+le, dom = sys.argv[1], sys.argv[2]
+live = os.path.realpath(os.path.join(le, "live"))
+arch = os.path.realpath(os.path.join(le, "archive"))
+ddir = os.path.join(le, "live", dom)
+if os.path.islink(ddir):
+    sys.exit(1)
+rdir = os.path.realpath(ddir)
+if not (rdir.startswith(live + os.sep) and rdir != live):
+    sys.exit(1)
+cert = os.path.join(ddir, "cert.pem")
+rcert = os.path.realpath(cert)
+if not (rcert.startswith(live + os.sep) or rcert.startswith(arch + os.sep)):
+    sys.exit(1)
+if not os.path.isfile(rcert):
+    sys.exit(1)
+print(cert)
+PY
+}
+_cut_to_v() {  # _cut_to_v <var> <строка> <ширина>
+    local __ct_s="$2" __ct_w="$3" __ct_n=0 __ct_r=""
+    if [ "$__ct_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    _str_len_v __ct_n "$__ct_s"
+    if [ "$__ct_n" -gt "$__ct_w" ]; then
+        if [ "$__ct_w" -eq 1 ]; then printf -v "$1" '…'; return 0; fi
+        _str_cut_v __ct_r "$__ct_s" "$((__ct_w-1))"
+        printf -v "$1" '%s…' "$__ct_r"
+    else
+        printf -v "$1" '%s' "$__ct_s"
+    fi
+}
+_cut_words_v() {  # _cut_words_v <var> <строка> <ширина>
+    local __cw_s="$2" __cw_w="$3" __cw_l=0 __cw_t="" __cw_n="" __cw_rest="" __cw_pl=0
+    if [ "$__cw_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    _str_len_v __cw_l "$__cw_s"
+    if [ "$__cw_l" -le "$__cw_w" ]; then printf -v "$1" '%s' "$__cw_s"; return 0; fi
+    if [ "$__cw_w" -lt 2 ]; then _cut_to_v "$1" "$__cw_s" "$__cw_w"; return 0; fi
+    _str_cut_v __cw_t "$__cw_s" "$((__cw_w-1))"; _str_cut_v __cw_n "$__cw_s" "$__cw_w"; __cw_rest="${__cw_n#"$__cw_t"}"
+    if [ "$__cw_rest" != " " ] && [[ "$__cw_t" == *" "* ]]; then
+        _str_len_v __cw_pl "${__cw_t% *}"
+        [ "$__cw_pl" -ge $(( __cw_w / 2 )) ] && __cw_t="${__cw_t% *}"
+    fi
+    while :; do
+        case "$__cw_t" in
+            *" ") __cw_t="${__cw_t% }" ;;  *",") __cw_t="${__cw_t%,}" ;;  *";") __cw_t="${__cw_t%;}" ;;
+            *":") __cw_t="${__cw_t%:}" ;;  *"—") __cw_t="${__cw_t%—}" ;;  *"-") __cw_t="${__cw_t%-}" ;;
+            *) break ;;
+        esac
+    done
+    printf -v "$1" '%s…' "$__cw_t"
+}
+_fmt_epoch() { local __fe_out=""; _fmt_epoch_v __fe_out "$1" "${2:--1}"; printf '%s' "$__fe_out"; }
+
+# Наличие команды; GOINST_FAKE_CMDS="warp-cli" — подмена для тестов.
+have_cmd() {
+    if [ -n "${GOINST_FAKE_CMDS+x}" ]; then
+        case " ${GOINST_FAKE_CMDS} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+    fi
+    command -v "$1" >/dev/null 2>&1
+}
+_fmt_epoch_v() {  # _fmt_epoch_v <var> <fmt> [epoch|-1]
+    local __fe_v="$1" __fe_f="$2" __fe_e="${3:--1}" __fe_r=""
+    if [ "$_BASH_PRINTF_T" = 1 ]; then printf -v "$__fe_v" "%(${__fe_f})T" "$__fe_e"; return 0; fi
+    if [ "$__fe_e" = -1 ]; then __fe_r=$(date "+${__fe_f}" 2>/dev/null) || __fe_r=""
+    else __fe_r=$(date -d "@${__fe_e}" "+${__fe_f}" 2>/dev/null || date -r "${__fe_e}" "+${__fe_f}" 2>/dev/null) || __fe_r=""; fi
+    printf -v "$__fe_v" '%s' "$__fe_r"
+}
+_gh_bg_clear() { _GOINST_BG_PIDS=(); }
+
+token_load() {
+    local env_tok="${GH_TOKEN:-${GOTELEGRAM_PAT:-${GITHUB_PAT:-${GOINST_TOKEN:-}}}}"
+    if [ -n "$env_tok" ]; then
+        env_tok="${env_tok//[[:space:][:cntrl:]\"\\]/}"
+        if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
+    fi
+    if [ -r "$TOKEN_FILE" ]; then
+        TOKEN=""; IFS= read -r TOKEN < "$TOKEN_FILE" 2>/dev/null || true
+        TOKEN="${TOKEN//[[:space:][:cntrl:]\"\\]/}"
+        [ -n "$TOKEN" ] && { TOKEN_FROM="file"; return 0; }
+    fi
+    TOKEN=""; TOKEN_FROM=""; return 1
+}
+_gh_bg_set() { _gh_trap_ensure; _GOINST_BG_PIDS=("$@"); }
+_gh_bg_clear() { _GOINST_BG_PIDS=(); }
+
+token_load() {
+    local env_tok="${GH_TOKEN:-${GOTELEGRAM_PAT:-${GITHUB_PAT:-${GOINST_TOKEN:-}}}}"
+    if [ -n "$env_tok" ]; then
+        env_tok="${env_tok//[[:space:][:cntrl:]\"\\]/}"
+        if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
+    fi
+    if [ -r "$TOKEN_FILE" ]; then
+        TOKEN=""; IFS= read -r TOKEN < "$TOKEN_FILE" 2>/dev/null || true
+        TOKEN="${TOKEN//[[:space:][:cntrl:]\"\\]/}"
+        [ -n "$TOKEN" ] && { TOKEN_FROM="file"; return 0; }
+    fi
+    TOKEN=""; TOKEN_FROM=""; return 1
+}
+_gh_cfg_add() {
+    [ -n "${1:-}" ] || return 0
+    _gh_trap_ensure
+    _GH_TMP_CFGS+=("$1")
+    return 0
+}
+_gh_cfg_clean() {
+    local f p
+    for p in ${_GOINST_BG_PIDS[@]+"${_GOINST_BG_PIDS[@]}"}; do
+        [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
+    done
+    _GOINST_BG_PIDS=()
+    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
+        [ -n "$f" ] && rm -f -- "$f" 2>/dev/null
+    done
+    _GH_TMP_CFGS=()
+    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
+        [ -n "$f" ] && rm -rf -- "$f" 2>/dev/null
+    done
+    _GOINST_TMPS=()
+}
+_gh_cfg_del() {
+    local target="${1:-}" f
+    local -a keep=()
+    [ -n "$target" ] && rm -f -- "$target" 2>/dev/null
+    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
+        [ "$f" = "$target" ] || keep+=("$f")
+    done
+    _GH_TMP_CFGS=(${keep[@]+"${keep[@]}"})
+}
+_gh_tmp_add() {
+    [ -n "${1:-}" ] || return 0
+    _gh_trap_ensure
+    _GOINST_TMPS+=("$1")
+    return 0
+}
+_gh_tmp_del() {
+    local target="${1:-}" f
+    local -a keep=()
+    [ -n "$target" ] && rm -rf -- "$target" 2>/dev/null
+    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
+        [ "$f" = "$target" ] || keep+=("$f")
+    done
+    _GOINST_TMPS=(${keep[@]+"${keep[@]}"})
+}
+_gh_trap_ensure() {
+    if [ "${_UI_TRAP_PID:-}" != "$BASHPID" ] && [ "${_UI_POLL_TRAP_PID:-}" != "$BASHPID" ] && [ "${_PICK_MENU_TRAP_PID:-}" != "$BASHPID" ] && [ "${_GH_TRAP_PID:-}" != "$BASHPID" ]; then
+        _GH_TMP_CFGS=()
+        _GOINST_TMPS=()
+        _GOINST_BG_PIDS=()
+        trap '_gh_cfg_clean' EXIT
+        _GH_TRAP_PID="$BASHPID"
+    fi
+}
+_gh_tries_say() {
+    local n="${GH_TRIES:-4}" w d h
+    case "$n" in ''|*[!0-9]*) n=4 ;; esac
+    if [ "${LANG_CODE:-ru}" = en ]; then
+        if [ "$n" -eq 1 ]; then w="time"; else w="times"; fi
+        printf 'Tried %s %s per request, waiting up to %s s.' "$n" "$w" "$GH_MT"
+    else
+        d=$(( 10#$n % 10 )); h=$(( 10#$n % 100 ))
+        if [ "$d" -ge 2 ] && [ "$d" -le 4 ] && { [ "$h" -lt 12 ] || [ "$h" -gt 14 ]; }; then w="раза"
+        else w="раз"; fi
+        printf 'Пробовал %s %s на каждый запрос, ожидание до %s с.' "$n" "$w" "$GH_MT"
+    fi
+}
+_ik_dir_mtime() {
+    local mt
+    mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || return 1
+    case "$mt" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$mt"
+}
+_ik_wall_now() {
+    local t=""
+    if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 2 ]; }; then
+        printf -v t '%(%s)T' -1 2>/dev/null || t=""
+    fi
+    [ -n "$t" ] || t=$(date +%s 2>/dev/null) || t=0
+    printf '%s' "$t"
+}
+_menu_next_v() {  # _menu_next_v <var> <текущий> <шаг> — ход с пропуском разделителей
+    local __mn_cur="$2" __mn_step="$3" __mn_n="${#MENU_KEY[@]}" __mn_i=0
+    while [ "$__mn_i" -lt "$__mn_n" ]; do
+        __mn_cur=$(( (__mn_cur + __mn_step + __mn_n) % __mn_n ))
+        [ "${MENU_KEY[$__mn_cur]}" = "-" ] || { printf -v "$1" '%s' "$__mn_cur"; return 0; }
+        __mn_i=$((__mn_i+1))
+    done
+    printf -v "$1" '%s' "$2"
+}
+_pad_to_v() {  # _pad_to_v <var> <строка> <ширина>
+    local __pt_s="$2" __pt_w="$3" __pt_n=0
+    _str_len_v __pt_n "$__pt_s"
+    if [ "$__pt_n" -gt "$__pt_w" ]; then _cut_to_v "$1" "$__pt_s" "$__pt_w"; return 0; fi
+    printf -v "$1" '%s%*s' "$__pt_s" "$((__pt_w-__pt_n))" ''
+}
+_preflight_run() {
+    local id="$1" mode="${2:-pro}" line proto port level what holders h proc pid owner addr
+    local self_reinstall="no" osl
+    PF_MUST=0; PF_SOFT=0; PF_OSMUST=0; PF_LINES=""
+    # Для экрана «Аркады»: строки таблицы «порт|ok|bad|note|info|что это|кто
+    # держит» и сообщения правил. Печать при этом прежняя.
+    PF_ROWS=(); PF_MSGS=()
+    scan_listeners
+    # Контейнеры — здесь, а не только внутри $(port_holders …): там это
+    # подоболочка, и причина отказа docker (DOCKER_ERR) до строки таблицы
+    # не доходила.
+    scan_docker
+    scan_registry
+
+    print_header "$(bi "Проверка перед установкой" "Pre-install check"): $(prod_name "$id")$( prod_has_modes "$id" && printf ' (%s)' "$(mode_name "$mode")")"
+
+    # ОС
+    PF_CAPTURE=1
+    while IFS= read -r osl; do
+        [ -n "$osl" ] || continue
+        level="${osl%%|*}"; what="${osl#*|}"
+        if [ "$level" = "must" ]; then err "$what"; PF_MUST=$((PF_MUST+1)); PF_OSMUST=$((PF_OSMUST+1)); _pf_add "os|must|$what"
+        else warn "$what"; PF_SOFT=$((PF_SOFT+1)); _pf_add "os|soft|$what"; fi
+    done < <(prod_os_check "$id")
+    PF_CAPTURE=""
+
+    if prod_installed "$id"; then
+        local free
+        if free=$(prod_free_edition "$id"); then
+            say "$(bi "Стоит бесплатный ${free} из инструкции — $(prod_name "$id") встанет поверх него; порты ${free} считаются своими." "The free ${free} from the guide is installed — $(prod_name "$id") installs over it; the ${free} ports count as its own.")"
+        else
+            say "$(bi "$(prod_name "$id") уже установлен — это переустановка/обновление; его собственные порты не считаются занятыми." "$(prod_name "$id") is already installed — this is a reinstall/upgrade; its own ports do not count as busy.")"
+        fi
+        self_reinstall="yes"
+    fi
+
+    # Порты
+    echo "" >&2
+    # Колонка статуса — один символ: ✓ свободен/свой, ✗ занят (препятствие),
+    # ! занят (замечание), · занят (к сведению). Слова со статусом — в
+    # хвосте строки: printf '%-9s' считает БАЙТЫ, и кириллица разъезжается.
+    # Вся таблица — в stderr, как и say/warn/err: иначе через пайп строки
+    # двух потоков перемешиваются.
+    echo -e "  ${DIM}$(bi "✓ свободен или свой   ✗ занят, препятствие   ! занят, замечание   · занят, к сведению" "✓ free or own   ✗ busy, blocker   ! busy, remark   · busy, note")${NC}" >&2
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        IFS='|' read -r proto port level what <<<"$line"
+        holders=$(port_holders "$proto" "$port")
+        if [ -z "$holders" ]; then
+            printf "  %-11s ${GREEN}✓${NC}  %s\n" "$port/$proto" "$what" >&2
+            _pf_add "$port/$proto|free|$level"
+            PF_ROWS+=("$port/$proto|ok|$what|")
+            continue
+        fi
+        # Берём первого держателя — для решения его достаточно.
+        h="${holders%%$'\n'*}"
+        IFS='|' read -r proc pid owner addr <<<"$h"
+        # Чужую панель 3X-UI установщик goVLESS pro не сносит, а берёт себе:
+        # xray на её портах остаётся тем же. Что при этом меняется — в
+        # правилах соседства ниже.
+        # Прежний MTProxy установщик goTelegram pro останавливает сам (миграция
+        # v1): порт достаётся telemt.
+        if [ "$id" = gotelegram ] && [ "$owner" = mtproxy ]; then
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "прежний MTProxy, его остановит" "earlier MTProxy, stopped by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            _pf_add "$port/$proto|own|$level|$owner"
+            PF_ROWS+=("$port/$proto|ok|$what|$(bi "прежний MTProxy" "earlier MTProxy")")
+            continue
+        fi
+        if [ "$id" = govless ] && [ "$owner" = xui ]; then
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "панель 3X-UI, её возьмёт" "3X-UI panel, taken over by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            _pf_add "$port/$proto|own|$level|$owner"
+            PF_ROWS+=("$port/$proto|ok|$what|$(bi "панель 3X-UI" "3X-UI panel")")
+            continue
+        fi
+        # «Свой» — только при переустановке. Если продукт по маркерам не
+        # стоит, а его юниты держат порты, это остатки прежней установки,
+        # и их надо назвать: установщик продукта на них споткнётся.
+        if [ "$owner" = "$id" ] && [ "$self_reinstall" = "yes" ]; then
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "свой" "own"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            _pf_add "$port/$proto|own|$level|$owner"
+            PF_ROWS+=("$port/$proto|ok|$what|$(bi "свой: " "own: ")$proc")
+            continue
+        fi
+        local who
+        if [ "$proc" = docker-proxy ] && [ "$self_reinstall" = yes ] && prod_uses_docker "$id"; then
+            # Порт держит контейнер, а чей — docker не сказал (не ответил или
+            # отказал). Продукт стоит и сам держит свои порты в контейнерах:
+            # при его обновлении это почти наверняка его же контейнер, и
+            # запрещать обновление из-за него нельзя. Причину называем.
+            who="docker-proxy ($(bi "контейнер не опознан, при обновлении $(prod_name "$id") это, скорее всего, его собственный" "container not identified; when updating $(prod_name "$id") it is most likely its own")${DOCKER_ERR:+; docker: $DOCKER_ERR})"
+            [ "$level" = must ] && level=soft
+        elif [ "$owner" = "$id" ] && [ "${proc#docker:}" != "$proc" ]; then
+            # Контейнер AmneziaWG приложения Amnezia (или прежней установки):
+            # первый экран мастера goAmnezia pro предлагает подхватить его
+            # вместе с людьми, Ленивый pro подхватывает без вопроса, и порт
+            # остаётся за тем же контейнером. Поэтому это замечание, а не
+            # препятствие; откажется человек от подхвата — pro без UDP 443
+            # не встанет, и это скажет уже сам мастер.
+            who="$proc ($(bi "контейнер AmneziaWG уже на машине — $(prod_name "$id") предложит подхватить его вместе с людьми" "an AmneziaWG container is already here — $(prod_name "$id") offers to adopt it along with its users"))"
+            [ "$level" = must ] && level=soft
+        elif [ "$id" = gowarp ] && [ "$port" = 40000 ] && [ "$owner" = godns ] && _godns_warp_managed; then
+            who="$proc → $(prod_name godns)"
+            [ "$level" = must ] && level=soft
+        elif [ "$owner" = "$id" ]; then who="$proc ($(bi "остатки прежней установки" "leftovers of a previous install") $(prod_name "$owner"))"
+        elif [ "$owner" = "$proc" ] || [ "$owner" = "system" ] || [ "$owner" = "nginx" ]; then who="$proc"
+        else who="$proc → $(prod_name "$owner")"; fi
+        local whou="$who"
+        [ -n "$pid" ] && who="$who, pid $pid"
+        case "$level" in
+            must) PF_ROWS+=("$port/$proto|bad|$what|$whou") ;;
+            soft) PF_ROWS+=("$port/$proto|note|$what|$whou") ;;
+            *)    PF_ROWS+=("$port/$proto|info|$what|$whou") ;;
+        esac
+        case "$level" in
+            must)
+                printf "  %-11s ${RED}✗${NC}  %s ${RED}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                PF_MUST=$((PF_MUST+1)); _pf_add "$port/$proto|busy|must|$owner|$proc" ;;
+            soft)
+                printf "  %-11s ${YELLOW}!${NC}  %s ${YELLOW}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                PF_SOFT=$((PF_SOFT+1)); _pf_add "$port/$proto|busy|soft|$owner|$proc" ;;
+            info)
+                printf "  %-11s ${DIM}·  %s — $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                _pf_add "$port/$proto|busy|info|$owner|$proc" ;;
+        esac
+    done < <(prod_ports "$id" "$mode"; prod_ports_opt "$id")
+    echo "" >&2
+
+    # Особые правила соседства — то, чего таблица портов не выражает.
+    PF_CAPTURE=1
+    preflight_extra "$id" "$mode"
+    PF_CAPTURE=""
+
+    # Итог
+    if [ "$PF_MUST" -gt 0 ] && [ "$PF_MUST" -eq "$PF_OSMUST" ]; then
+        err "$(bi "Ставить нельзя: на этой системе $(prod_name "$id") не ставится — см. выше." "Cannot install: $(prod_name "$id") does not install on this system — see above.")"
+        osup_hint_ok "$id" && say "$(osup_hint_text)"
+        return 1
+    elif [ "$PF_MUST" -gt 0 ]; then
+        err "$(bi "Ставить нельзя: препятствий — ${PF_MUST}. Снимите препятствия выше и запустите проверку снова." "Cannot install: ${PF_MUST} blocker(s). Remove the blockers above and re-run the check.")"
+        return 1
+    elif [ "$PF_SOFT" -gt 0 ]; then
+        warn "$(bi "Препятствий нет, замечаний — ${PF_SOFT}. Установщик продукта предложит запасные варианты." "No blockers, ${PF_SOFT} remark(s). The product installer will offer fallbacks.")"
+        return 2
+    fi
+    ok "$(bi "Порты свободны, требования выполнены." "Ports are free, requirements are met.")"
+    return 0
+}
+_prod_readiness_run() {
+    local id="$1" rc m first="" i=0 modes=()
+    read -r -a modes <<<"$(prod_modes "$id")"
+    [ "${#modes[@]}" -gt 0 ] || modes=(pro)
+    for m in "${modes[@]}"; do
+        if [ "${_PF_CACHE_ID:-}" = "$id" ] && [ "${_PF_CACHE_MODE:-}" = "$m" ]; then
+            rc="$_PF_CACHE_RC"; PF_LINES="$_PF_CACHE_LINES"
+        else
+            preflight "$id" "$m" >/dev/null 2>&1; rc=$?
+        fi
+        if [ "$i" -eq 0 ]; then
+            case "$rc" in
+                0) printf 'g:%s' "$(bi "готов" "ready")"; return 0 ;;
+                2)
+                    # Замечание, которое меняет суть, — своим словом, а не
+                    # общим «есть замечания».
+                    if grep -q '^rule|soft|godns-beside-443|' <<<"$PF_LINES"; then printf 'y:%s' "$(bi "не на 443" "not on 443")"; return 0; fi
+                    printf 'y:%s' "$(bi "готов, есть замечания" "ready, with remarks")"; return 0 ;;
+            esac
+            # Причину берём сразу: следующий вызов preflight перепишет PF_LINES.
+            first=$(_pf_first_blocker)
+        elif [ "$rc" -ne 1 ]; then
+            # Скромный режим проходит там, где требовательный нет. Сказать об
+            # этом в строке меню важнее, чем назвать препятствие: человек
+            # иначе считает продукт вовсе неустановимым.
+            printf 'y:%s %s' "$(bi "только" "only")" "$(mode_name "$m")"; return 0
+        fi
+        i=$((i+1))
+    done
+    printf 'r:%s' "$first"
+}
+_safe_rm_dir() {
+    local p="${1:-}" c
+    [ -n "$p" ] || return 1
+    case "$p" in /*) ;; *) return 1 ;; esac
+    case "/$p/" in */../*|*/./*) return 1 ;; esac
+    c="$p"
+    while [[ "$c" == *//* ]]; do c="${c//\/\//\/}"; done
+    while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
+    [ -L "$c" ] && return 1
+    case "$c" in /*/*) ;; *) return 1 ;; esac
+    case "$c" in
+        /usr/bin|/usr/sbin|/usr/lib|/usr/local|/usr/local/bin|/usr/share|/var/lib|/var/log|/etc/systemd|/etc/systemd/system|/etc/profile.d|/etc/ssh) return 1 ;;
+    esac
+    return 0
+}
+_shield_when_v() {  # _shield_when_v <var> <время> [d] → «02.11 18:40»; en — «2 Nov 18:40»
+    local __sw_v="$1" __sw_t="$2" __sw_d="${3:-}" __sw_dd="" __sw_mm="" __sw_hm=""
+    local -a __sw_M=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+    if [ "${LANG_CODE:-ru}" != en ]; then _fmt_epoch_v "$__sw_v" '%d.%m %H:%M' "$__sw_t"; return 0; fi
+    _fmt_epoch_v __sw_dd '%d' "$__sw_t"; _fmt_epoch_v __sw_mm '%m' "$__sw_t"
+    if [ "$__sw_d" = d ]; then printf -v "$__sw_v" '%s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}"
+    else _fmt_epoch_v __sw_hm '%H:%M' "$__sw_t"; printf -v "$__sw_v" '%s %s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}" "$__sw_hm"; fi
+}
+_st_color_v() {  # _st_color_v <var> <код>
+    case "$2" in
+        g) printf -v "$1" '%s' "$GREEN" ;; y) printf -v "$1" '%s' "$YELLOW" ;;
+        r) printf -v "$1" '%s' "$RED" ;;  *) printf -v "$1" '%s' "$DIM" ;;
+    esac
+}
+_str_cut_v() {  # _str_cut_v <var> <строка> <сколько символов>
+    local __sc_u='─' __sc_s="$2" __sc_w="$3"
+    if [ "$__sc_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    if [ "${#__sc_u}" -eq 1 ]; then printf -v "$1" '%s' "${__sc_s:0:$__sc_w}"; return 0; fi
+    local __sc_out="" __sc_i=0 __sc_n=0 __sc_len=${#__sc_s}
+    while [ "$__sc_i" -lt "$__sc_len" ] && [ "$__sc_n" -lt "$__sc_w" ]; do
+        __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1))
+        while [ "$__sc_i" -lt "$__sc_len" ]; do
+            case "${__sc_s:__sc_i:1}" in
+                [$'\x80'-$'\xbf']) __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1)) ;;
+                *) break ;;
+            esac
+        done
+        __sc_n=$((__sc_n+1))
+    done
+    printf -v "$1" '%s' "$__sc_out"
+}
+_str_len_v() {  # _str_len_v <var> <строка>
+    local __sl_u='─' __sl_s="$2"
+    if [ "${#__sl_u}" -eq 1 ]; then printf -v "$1" '%s' "${#__sl_s}"; return 0; fi
+    __sl_s="${__sl_s//[$'\x80'-$'\xbf']/}"
+    printf -v "$1" '%s' "${#__sl_s}"
+}
+ui_poll_count() {
+    local n=0 id
+    [ -n "${UI_POLLDIR:-}" ] || { UI_POLL=""; return 0; }
+    [ -e "$UI_POLLDIR/self" ] && n=$(( n + 1 ))
+    [ -e "$UI_POLLDIR/key" ] && n=$(( n + 1 ))
+    for id in "${PRODUCTS[@]}"; do [ -e "$UI_POLLDIR/p_$id" ] && n=$(( n + 1 )); done
+    UI_POLL="$n"
+    return 0
+}
+
 lang_file() { printf '%s' "${GOINST_LANG_FILE:-${GOINST_DIR}/.language}"; }
 
 # _lang_marker <файл> — «ru» или «en» из маркера языка, иначе rc 1.
@@ -287,8 +725,65 @@ finally:
     os.close(fd)
 ' "$lf" 2>/dev/null
         return $?
+    elif command -v flock >/dev/null 2>&1; then
+        if flock -n "$lf" true >/dev/null 2>&1; then
+            return 1
+        else
+            return 0
+        fi
     fi
     return 1
+}
+
+_mutate_lock_close_child() {
+    if [ -n "${MUTATE_LOCKFD:-}" ]; then
+        { exec {MUTATE_LOCKFD}>&-; } 2>/dev/null || true
+        MUTATE_LOCKFD=""
+    fi
+}
+
+# Safe terminal dimension query without $(tput cols/lines) subshell capture
+# (which breaks when stdout is piped inside $(...) and defaults to 80x24).
+# GOINST_UI_COLS / GOINST_UI_LINES (+x) take top precedence for tests/goldens.
+_tty_size() {
+    local __vc="${1:-}" __vl="${2:-}" __c="" __l="" __sz="" __r="" __w="" __fd=""
+    local __have_c=0 __have_l=0
+    if [ -n "${GOINST_UI_COLS+x}" ]; then __c="${GOINST_UI_COLS}"; __have_c=1; fi
+    if [ -n "${GOINST_UI_LINES+x}" ]; then __l="${GOINST_UI_LINES}"; __have_l=1; fi
+    if [ "$__have_c" -eq 0 ] || [ "$__have_l" -eq 0 ]; then
+        if [ -t 1 ]; then
+            if { exec {__fd}<&1; } 2>/dev/null; then
+                __sz=$(stty size <&"$__fd" 2>/dev/null) || __sz=""
+                { exec {__fd}<&-; } 2>/dev/null || true
+            fi
+            [ -n "$__sz" ] || __sz=$(stty size </dev/tty 2>/dev/null) || __sz=""
+        elif [ -z "${COLUMNS:-}" ] && [ -z "${LINES:-}" ] && [ -t 0 ] && [ -t 2 ]; then
+            __sz=$(stty size 2>/dev/null) || __sz=$(stty size </dev/tty 2>/dev/null) || __sz=""
+        fi
+        if [ -n "$__sz" ]; then
+            read -r __r __w <<<"$__sz" || true
+            [ "$__have_c" -eq 0 ] && [ -n "$__w" ] && __c="$__w"
+            [ "$__have_l" -eq 0 ] && [ -n "$__r" ] && __l="$__r"
+        fi
+        [ "$__have_c" -eq 0 ] && [ -z "$__c" ] && __c="${COLUMNS:-80}"
+        [ "$__have_l" -eq 0 ] && [ -z "$__l" ] && __l="${LINES:-24}"
+    fi
+    case "$__c" in ''|0|*[!0-9]*) __c=80 ;; esac
+    case "$__l" in ''|0|*[!0-9]*) __l=24 ;; esac
+    [ -n "$__vc" ] && printf -v "$__vc" '%s' "$__c"
+    [ -n "$__vl" ] && printf -v "$__vl" '%s' "$__l"
+    return 0
+}
+
+# Fail-closed commit SHA prefix match: handles 40-hex plan want_sha against
+# 7..40-hex live_sha (or vice versa) and rejects empty/non-hex live_sha when
+# want_sha is non-empty.
+_sha_prefix_match() {
+    local want="${1,,}" live="${2,,}"
+    [ -z "$want" ] && return 0
+    [[ "$want" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+    [[ "$live" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+    [[ "$live" == "$want"* ]] || [[ "$want" == "$live"* ]]
 }
 
 # ── язык: спрашиваем первым делом ───────────────────────────────────────
@@ -387,16 +882,21 @@ prod_cmd() {
 # Признак «установлен» — тот же, каким пользуется сам продукт.
 # GOINST_FAKE_INSTALLED="godns govless" — подмена для тестов: они гоняют
 # проверку портов на фикстурах, а не на живой машине.
+_godns_warp_managed() {
+    prod_installed godns && [ -e "${GOINST_FS_ROOT:-}/etc/apt/sources.list.d/godns-cloudflare-warp.list" ]
+}
+
 prod_installed() {
     if [ -n "${GOINST_FAKE_INSTALLED+x}" ]; then
         case " ${GOINST_FAKE_INSTALLED} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
     fi
+    local r="${GOINST_FS_ROOT:-}"
     case "$1" in
-        govless)    [ -f /usr/local/x-ui/x-ui ] && [ -f /opt/govless/config.json ] ;;
-        gotelegram) [ -x /usr/local/bin/telemt ] && [ -f /opt/gotelegram/config.json ] ;;
+        govless)    [ -f "$r/usr/local/x-ui/x-ui" ] && [ -f "$(prod_config_file govless)" ] ;;
+        gotelegram) [ -x "$r/usr/local/bin/telemt" ] && [ -f "$(prod_config_file gotelegram)" ] ;;
         godns)      _godns_state_present ;;
-        gokaskad)   [ -x /usr/local/bin/gokaskad ] || [ -f /etc/kaskad/config ] ;;
-        gowarp)     [ -x /usr/local/bin/gowarp ] || [ -f /etc/warp-manager/config ] ;;
+        gokaskad)   [ -x "$r/usr/local/bin/gokaskad" ] || [ -f "$r/etc/kaskad/config" ] ;;
+        gowarp)     [ -f "$r/etc/warp-manager/config" ] || { [ -x "$r/usr/local/bin/gowarp" ] && { [ -d "$r/etc/warp-manager" ] || [ -f "${GOINST_SYSTEMD_DIR:-$r/etc/systemd/system}/gowarp-bot.service" ] || [ -f "${GOINST_SYSTEMD_DIR:-$r/etc/systemd/system}/warp-bot.service" ]; }; } ;;
         goamnezia)  _goamnezia_installed ;;
         *) return 1 ;;
     esac
@@ -607,11 +1107,70 @@ PY
     return 1
 }
 
+# Half-installed goVLESS pro (/var/lib/govless-keyinstall/state.json reports
+# state "installing", "partial", or "rollback_failed").
+_govless_key_install_state() {
+    local f="${GOINST_GOVLESS_KEYINSTALL_STATE:-${GOINST_FS_ROOT:-}/var/lib/govless-keyinstall/state.json}" d st="" sz
+    d=$(dirname -- "$f")
+    [ -d "$d" ] && [ ! -L "$d" ] || return 1
+    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        st=$(python3 -I - "$f" <<'PY' 2>/dev/null || true
+import json, os, stat, sys
+def nodup(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("dup")
+        d[k] = v
+    return d
+def badconst(_x):
+    raise ValueError("const")
+fd = -1
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    with os.fdopen(fd, "rb") as fh:
+        fd = -1
+        raw = fh.read(65537)
+    if len(raw) > 65536:
+        sys.exit(1)
+    o = json.loads(raw.decode("utf-8"), object_pairs_hook=nodup, parse_constant=badconst)
+except Exception:
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    sys.exit(1)
+if isinstance(o, dict) and o.get("state") in ("installing", "partial", "rollback_failed"):
+    print(o["state"])
+PY
+        )
+    else
+        sz=$(head -c 65537 -- "$f" 2>/dev/null | wc -c | tr -d ' ')
+        case "$sz" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$sz" -le 65536 ] || return 1
+        st=$(sed -n -E '/"state"[[:space:]]*:[[:space:]]*"(installing|partial|rollback_failed)"/{s/.*"state"[[:space:]]*:[[:space:]]*"(installing|partial|rollback_failed)".*/\1/p;q;}' "$f" 2>/dev/null) || st=""
+    fi
+    case "$st" in
+        installing|partial|rollback_failed) printf '%s' "$st"; return 0 ;;
+    esac
+    return 1
+}
+
 _prod_incomplete() {
     [ -n "${GOINST_FAKE_INSTALLED+x}" ] && return 1
-    [ "$1" = goamnezia ] || return 1
-    ! prod_installed goamnezia || return 1
-    _goamnezia_key_install_state >/dev/null
+    case "$1" in
+        goamnezia)
+            ! prod_installed goamnezia || return 1
+            _goamnezia_key_install_state >/dev/null ;;
+        govless)
+            ! prod_installed govless || return 1
+            _govless_key_install_state >/dev/null ;;
+        *) return 1 ;;
+    esac
 }
 
 # У goDNS config.json появляется уже при выборе языка; «стоит» — только
@@ -1001,7 +1560,9 @@ holder_product() {
         telemt.service|gotelegram*) printf 'gotelegram'; return ;;
         dnsdist.service|godns*) printf 'godns'; return ;;
         kaskad*) printf 'gokaskad'; return ;;
-        warp-svc.service|warp-bot.service|gowarp*) printf 'gowarp'; return ;;
+        warp-svc.service)
+            if ! prod_installed gowarp && _godns_warp_managed; then printf 'godns'; else printf 'gowarp'; fi; return ;;
+        warp-bot.service|gowarp*) printf 'gowarp'; return ;;
         gocdn*) printf 'gocdn'; return ;;
         nginx.service) _nginx_owner; return ;;
         systemd-resolved.service|sshd.service|ssh.service|chrony*|cups*|rpcbind*|exim*|postfix*) printf 'system'; return ;;
@@ -1010,7 +1571,7 @@ holder_product() {
         xray|xray-linux*|x-ui) _xui_owner ;;
         telemt) printf 'gotelegram' ;;
         dnsdist) printf 'godns' ;;
-        warp-svc) printf 'gowarp' ;;
+        warp-svc) if ! prod_installed gowarp && _godns_warp_managed; then printf 'godns'; else printf 'gowarp'; fi ;;
         nginx) _nginx_owner ;;
         systemd-resolve|systemd-resolved|sshd|chronyd|ntpd) printf 'system' ;;
         *) printf '%s' "${proc:-?}" ;;
@@ -1031,10 +1592,11 @@ govless_foreign_panel() {
 
 # nginx общий: смотрим, чей сайт включён.
 _nginx_owner() {
-    local root="${GOINST_NGINX_ROOT:-/etc/nginx}"
-    if [ -e "$root/sites-enabled/gotelegram" ] || [ -e "$root/stream-conf.d/gotelegram-shared443.conf" ]; then printf 'gotelegram'
+    local root="${GOINST_NGINX_ROOT:-${GOINST_FS_ROOT:-}/etc/nginx}"
+    if [ -e "$root/sites-enabled/gotelegram" ] || [ -e "$root/stream-conf.d/gotelegram-shared443.conf" ] || [ -e "$root/stream-conf.d/gotelegram-web-front.conf" ]; then printf 'gotelegram'
     elif [ -e "$root/sites-enabled/govless" ]; then printf 'govless'
     elif [ -e "$root/sites-enabled/goamnezia" ]; then printf 'goamnezia'
+    elif [ -e "$root/sites-enabled/kaskad" ] || [ -e "$root/sites-enabled/kaskad-acme" ]; then printf 'gokaskad'
     else printf 'nginx'; fi
 }
 
@@ -1187,12 +1749,13 @@ prod_ports() {
             if [ "$mode" = "pro" ]; then
                 echo "tcp|80|must|$(bi "nginx: сайт-маска и ACME-проверка certbot" "nginx: mask site and certbot ACME challenge")"
             else
-                echo "tcp|80|soft|$(bi "nginx-заглушка и acme.sh для сертификата панели" "nginx stub and acme.sh for the panel certificate")"
+                echo "tcp|80|soft|$(bi "nginx-заглушка и acme.sh (standalone HTTP-01) для сертификата панели" "nginx stub and acme.sh (standalone HTTP-01) for the panel certificate")"
             fi
             echo "tcp|8443|soft|$(bi "loopback: mini-app бота (режим Lite)" "loopback: bot mini-app (Lite mode)")"
             echo "tcp|10808|soft|$(bi "loopback: SOCKS5 прокси для API Telegram" "loopback: SOCKS5 Telegram API egress")"
             echo "tcp|10851|soft|$(bi "loopback: API xray для балансировщика прокси" "loopback: xray API for the egress balancer")"
             echo "tcp|18181|soft|$(bi "loopback: метрики cloudflared (режим Lite)" "loopback: cloudflared metrics (Lite mode)")"
+            echo "tcp|62789|info|$(bi "loopback: API xray панели 3X-UI" "loopback: 3X-UI xray API")"
             ;;
         gotelegram)
             if [ "$mode" = "pro" ]; then
@@ -1210,10 +1773,11 @@ prod_ports() {
             ;;
         godns)
             echo "tcp|443|info|$(bi "DoH: возьмёт 443 только если свободен и соседей нет" "DoH: takes 443 only if free and no neighbours")"
-            echo "tcp|4443|soft|$(bi "DoH: первый кандидат при занятом 443 (дальше 8444 9444 5443 7444)" "DoH: first candidate when 443 is busy (then 8444 9444 5443 7444)")"
+            echo "tcp|4443|soft|$(bi "DoH: первый кандидат при занятом 443 (дальше 8453 9444 5443 7444)" "DoH: first candidate when 443 is busy (then 8453 9444 5443 7444)")"
             echo "tcp|853|soft|$(bi "DoT (запасные 8853 9853 1853)" "DoT (fallbacks 8853 9853 1853)")"
             echo "tcp|5199|must|$(bi "loopback: консоль dnsdist" "loopback: dnsdist console")"
             echo "tcp|53|info|$(bi "loopback: обычный DNS 127.0.0.1:53, при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53, moves to 127.0.0.2 if busy")"
+            echo "udp|53|info|$(bi "loopback: обычный DNS 127.0.0.1:53 (UDP), при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53 (UDP), moves to 127.0.0.2 if busy")"
             echo "tcp|9445|soft|$(bi "веб-панель (кандидаты 9446 9447 8446 8447 9448 9449)" "web panel (candidates 9446 9447 8446 8447 9448 9449)")"
             echo "tcp|8642|soft|$(bi "loopback: внутренний порт веб-панели (8643…8646)" "loopback: web panel internal port (8643…8646)")"
             echo "tcp|80|info|$(bi "нужен ТОЛЬКО если выпускать свой сертификат, а не брать у соседа" "needed ONLY when issuing an own certificate instead of reusing a neighbour's")"
@@ -1265,11 +1829,20 @@ prod_ports() {
 # панель) и внутренние на 127.0.0.1 (xray шлюза) — не строки таблицы.
 prod_ports_opt() {
     case "$1" in
+        godns)
+            echo "tcp|10443|info|$(bi "loopback: SNI-прокси DoH/DoT" "loopback: DoH/DoT SNI proxy")"
+            echo "tcp|40000|info|$(bi "loopback: SOCKS5 Cloudflare WARP (если включить)" "loopback: Cloudflare WARP SOCKS5 (if enabled)")"
+            ;;
         gokaskad)
             echo "tcp|1980|info|$(bi "3.x, loopback: веб-панель (если включить)" "3.x, loopback: web panel (if enabled)")"
             echo "tcp|443|info|$(bi "3.x: VLESS шлюза и сайт на домене (если включить; занят — VLESS на 8443, сайт не встаёт)" "3.x: gateway VLESS and the domain site (if enabled; busy — VLESS on 8443, no site)")"
             echo "tcp|8443|info|$(bi "3.x, шлюз: VLESS, когда 443 занят (если включить)" "3.x, gateway: VLESS when 443 is busy (if enabled)")"
+            echo "udp|443|info|$(bi "3.x, шлюз: Hysteria2 на UDP 443 (если включить; занят — 8443 или другой)" "3.x, gateway: Hysteria2 on UDP 443 (if enabled; busy — 8443 or another)")"
+            echo "udp|8443|info|$(bi "3.x, шлюз: Hysteria2, когда UDP 443 занят (если включить)" "3.x, gateway: Hysteria2 when UDP 443 is busy (if enabled)")"
             echo "tcp|80|info|$(bi "3.x: сертификат на IP при быстрой настройке, сайт на домене (если включить)" "3.x: IP certificate in the quick setup, the domain site (if enabled)")"
+            echo "tcp|13090|info|$(bi "3.x, loopback: вход TrustTunnel за nginx (если включить)" "3.x, loopback: TrustTunnel behind nginx (if enabled)")"
+            echo "tcp|10854|info|$(bi "3.x, loopback: API xray шлюза (если включить)" "3.x, loopback: gateway xray API (if enabled)")"
+            echo "udp|10853|info|$(bi "3.x, loopback: DNS шлюза для xray (если включить)" "3.x, loopback: gateway DNS for xray (if enabled)")"
             echo "udp|51820|info|$(bi "3.x, шлюз: WireGuard по умолчанию (если включить; занят — другой)" "3.x, gateway: WireGuard default (if enabled; busy — another)")"
             echo "tcp|4443|info|$(bi "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)")"
             echo "udp|4443|info|$(bi "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)")"
@@ -1488,6 +2061,9 @@ preflight() {
             # не встанет, и это скажет уже сам мастер.
             who="$proc ($(bi "контейнер AmneziaWG уже на машине — $(prod_name "$id") предложит подхватить его вместе с людьми" "an AmneziaWG container is already here — $(prod_name "$id") offers to adopt it along with its users"))"
             [ "$level" = must ] && level=soft
+        elif [ "$id" = gowarp ] && [ "$port" = 40000 ] && [ "$owner" = godns ] && _godns_warp_managed; then
+            who="$proc → $(prod_name godns)"
+            [ "$level" = must ] && level=soft
         elif [ "$owner" = "$id" ]; then who="$proc ($(bi "остатки прежней установки" "leftovers of a previous install") $(prod_name "$owner"))"
         elif [ "$owner" = "$proc" ] || [ "$owner" = "system" ] || [ "$owner" = "nginx" ]; then who="$proc"
         else who="$proc → $(prod_name "$owner")"; fi
@@ -1543,7 +2119,7 @@ preflight_extra() {
                 if [ -n "$h" ]; then
                     IFS='|' read -r proc _ owner _ <<<"$h"
                     if [ "$owner" != "govless" ] && [ "$owner" != "xui" ]; then
-                        err "$(bi "goVLESS pro в режиме pro на шаге 8 УБИВАЕТ любой не-xray процесс на 443 без вопроса (fuser -k). Сейчас там ${proc} ($(prod_name "$owner")) — он будет снесён." "goVLESS pro in pro mode at step 8 KILLS any non-xray process on 443 without asking (fuser -k). Right now that is ${proc} ($(prod_name "$owner")) — it would be taken down.")"
+                        err "$(bi "goVLESS pro в режиме pro на шаге 8 откажется ставить поверх чужого процесса на 443 (или остановит nginx домена). Сейчас там ${proc} ($(prod_name "$owner")) — сначала освободите 443." "goVLESS pro in pro mode at step 8 cannot install over a foreign process on 443 (or stops domain nginx). Right now that is ${proc} ($(prod_name "$owner")) — free 443 first.")"
                         _pf_add "rule|must|govless-kills-443|$owner"
                         # Уже посчитано как must по таблице; второй раз не считаем.
                     fi
@@ -1560,7 +2136,7 @@ preflight_extra() {
                 warn "$(bi "Панель 3X-UI поставлена не $(prod_name govless): по другой инструкции или вручную. Установщик оставит её и возьмёт себе, а если не сможет войти, задаст ей новые логин и пароль. Готовое подключение ${kind} на 443 он заберёт, а подключение другого вида на этом порту помешает автонастройке: его придётся удалить в панели." "The 3X-UI panel was not installed by $(prod_name govless): another guide or by hand. The installer keeps it and takes it over, and if it cannot log in it sets a new panel login and password. An existing ${kind} inbound on 443 is taken over, an inbound of any other kind on that port blocks the auto-setup: delete it in the panel.")"
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|govless-foreign-panel|xui"
             fi
-            if prod_installed gokaskad && [ -f /etc/kaskad/egress/config.json ]; then
+            if prod_installed gokaskad && [ -f "${GOINST_FS_ROOT:-}/etc/kaskad/egress/config.json" ]; then
                 warn "$(bi "У goKaskad pro включён прокси для API Telegram на 10808/10851 — те же порты возьмёт прокси goVLESS pro. Включать можно только один." "goKaskad pro has its Telegram API egress on 10808/10851 — the goVLESS pro egress takes the same ports. Only one can be enabled.")"
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|egress-ports-shared|gokaskad"
             fi
@@ -1612,7 +2188,7 @@ preflight_extra() {
             fi
             ;;
         gokaskad)
-            if [ -f /etc/govless/egress/config.json ] || systemctl is-enabled govless-egress.service >/dev/null 2>&1; then
+            if [ -f "${GOINST_FS_ROOT:-}/etc/govless/egress/config.json" ] || systemctl is-enabled govless-egress.service >/dev/null 2>&1; then
                 warn "$(bi "У goVLESS pro включён прокси для API Telegram на 10808/10851 — прокси goKaskad pro возьмёт те же порты. Включать можно только один." "goVLESS pro has its Telegram API egress on 10808/10851 — the goKaskad pro egress takes the same ports. Only one can be enabled.")"
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|egress-ports-shared|govless"
             fi
@@ -1637,15 +2213,20 @@ preflight_extra() {
             fi
             # Штатный сайт Debian удаляется без спроса: сосед, который на него
             # рассчитывает, перестанет отвечать.
-            if [ "$mode" != "lite" ] && [ -e "${GOINST_NGINX_ROOT:-/etc/nginx}/sites-enabled/default" ]; then
+            if [ "$mode" != "lite" ] && [ -e "${GOINST_NGINX_ROOT:-${GOINST_FS_ROOT:-}/etc/nginx}/sites-enabled/default" ]; then
                 warn "$(bi "goAmnezia pro удалит /etc/nginx/sites-enabled/default без вопроса: сайт по умолчанию перестанет отвечать." "goAmnezia pro removes /etc/nginx/sites-enabled/default without asking: the default site stops answering.")"
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|nginx-default-removed|"
             fi
             ;;
         gowarp)
             if have_cmd warp-cli && ! prod_installed gowarp; then
-                err "$(bi "На машине уже есть warp-cli (пакет cloudflare-warp), поставленный не goWARP pro. Второй warp-svc на одной машине невозможен — сначала удалите существующий." "warp-cli (the cloudflare-warp package) is already here, not installed by goWARP pro. A second warp-svc on one machine is impossible — remove the existing one first.")"
-                PF_MUST=$((PF_MUST+1)); _pf_add "rule|must|warp-cli-foreign|"
+                if _godns_warp_managed; then
+                    warn "$(bi "На машине уже работает warp-cli от goDNS pro (127.0.0.1:40000). goWARP pro перехватит управление тем же демоном warp-svc." "warp-cli managed by goDNS pro is already running here (127.0.0.1:40000). goWARP pro will take over the same warp-svc daemon.")"
+                    PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|warp-cli-godns|godns"
+                else
+                    err "$(bi "На машине уже есть warp-cli (пакет cloudflare-warp), поставленный не goWARP pro. Второй warp-svc на одной машине невозможен — сначала удалите существующий." "warp-cli (the cloudflare-warp package) is already here, not installed by goWARP pro. A second warp-svc on one machine is impossible — remove the existing one first.")"
+                    PF_MUST=$((PF_MUST+1)); _pf_add "rule|must|warp-cli-foreign|"
+                fi
             fi
             ;;
     esac
@@ -2172,7 +2753,24 @@ fetch_raw() {
     # Качаем по хешу коммита, а не по имени ветки: см. ref_sha.
     GH_WHAT="$(bi "Хеш ветки" "Branch hash") ${ref}"
     if sha=$(ref_sha "$repo" "$ref" "$cfg"); then
+        if [ -n "${GOINST_EXPECT_SHA:-}" ] && ! _sha_prefix_match "$GOINST_EXPECT_SHA" "$sha"; then
+            _gh_cfg_del "$cfg"
+            [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }
+            SELF_UPDATE_GOT_SHA="$sha"
+            err "$(bi "Коммит ${repo}@${ref} изменился (${sha:0:12} вместо ${GOINST_EXPECT_SHA:0:12}) — пересоздайте план обновления." "Commit for ${repo}@${ref} changed (${sha:0:12} instead of ${GOINST_EXPECT_SHA:0:12}) — re-run update_plan.")"
+            return 28
+        fi
         url="https://raw.githubusercontent.com/${repo}/${sha}/${path}"
+    elif [ -n "${GOINST_EXPECT_SHA:-}" ]; then
+        if [[ "${GOINST_EXPECT_SHA,,}" =~ ^[0-9a-f]{40}$ ]]; then
+            url="https://raw.githubusercontent.com/${repo}/${GOINST_EXPECT_SHA,,}/${path}"
+        else
+            _gh_cfg_del "$cfg"
+            [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }
+            SELF_UPDATE_GOT_SHA=""
+            err "$(bi "Не удалось подтвердить хеш коммита ${repo}@${ref} (ожидался ${GOINST_EXPECT_SHA:0:12}) — пересоздайте план обновления." "Could not verify commit hash for ${repo}@${ref} (expected ${GOINST_EXPECT_SHA:0:12}) — re-run update_plan.")"
+            return 28
+        fi
     else
         url="https://raw.githubusercontent.com/${repo}/${ref}/${path}"
     fi
@@ -2410,7 +3008,7 @@ run_product_installer() {
     chmod 700 "$GOINST_DIR" 2>/dev/null || true
 
     if [ "$id" = "gowarp" ]; then
-        # Лицензионный ключ goWARP передаётся первым аргументом warp.sh.
+        # Лицензионный ключ goWARP pro передаётся только через GOWARP_KEY в окружении (без argv).
         key="${GOWARP_KEY:-}"
         if [ -z "$key" ] && ! prod_installed gowarp; then
             read_line key "  $(bi "Лицензионный ключ goWARP pro (из группы)" "goWARP pro license key (from the group)"): " || { _rpi_ret 1; return $?; }
@@ -2421,21 +3019,21 @@ run_product_installer() {
         say "$(bi "Локальный источник: ${local_src}" "Local source: ${local_src}")"
         case "$id" in
             govless)    [ -f "$local_src/govless.sh" ] || { err "$(bi "Нет govless.sh в ${local_src}" "No govless.sh in ${local_src}")"; _rpi_ret 1; return $?; }
-                        ( cd "$local_src" && GH_TOKEN="$TOKEN" bash ./govless.sh ); rc=$? ;;
+                        ( _mutate_lock_close_child; cd "$local_src" && GH_TOKEN="$TOKEN" bash ./govless.sh ); rc=$? ;;
             gotelegram) [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; _rpi_ret 1; return $?; }
-                        ( cd "$local_src" && GOTELEGRAM_PAT="$TOKEN" bash ./install.sh ); rc=$? ;;
+                        ( _mutate_lock_close_child; cd "$local_src" && GOTELEGRAM_PAT="$TOKEN" bash ./install.sh ); rc=$? ;;
             godns)      [ -f "$local_src/install.sh" ] || { err "$(bi "Нет install.sh в ${local_src}" "No install.sh in ${local_src}")"; _rpi_ret 1; return $?; }
-                        GODNS_LOCAL_SRC="$local_src" bash "$local_src/install.sh"; rc=$? ;;
+                        ( _mutate_lock_close_child; GODNS_LOCAL_SRC="$local_src" bash "$local_src/install.sh" ); rc=$? ;;
             gokaskad)   cp -f "$local_src/install.sh" "$work/install.sh" || { _rpi_ret 1; return $?; }
-                        chmod 700 "$work/install.sh"; ( cd "$work" && KASKAD_BRANCH="${REF:-$(prod_ref "$id")}" KASKAD_LANG="$(gokaskad_lang_env)" ./install.sh ); rc=$? ;;
+                        chmod 700 "$work/install.sh"; ( _mutate_lock_close_child; cd "$work" && KASKAD_BRANCH="${REF:-$(prod_ref "$id")}" KASKAD_LANG="$(gokaskad_lang_env)" ./install.sh ); rc=$? ;;
             gowarp)     cp -f "$local_src/warp.sh" "$work/warp.sh" || { _rpi_ret 1; return $?; }
-                        chmod 700 "$work/warp.sh"; ( cd "$work" && bash ./warp.sh "$key" ); rc=$? ;;
+                        chmod 700 "$work/warp.sh"; ( _mutate_lock_close_child; cd "$work" && GOWARP_KEY="$key" GH_TOKEN="$TOKEN" GOWARP_BRANCH="$ref" bash ./warp.sh ); rc=$? ;;
             # Как у goDNS pro — через загрузчик продукта: install.sh прямо из
             # дерева искал lib/upstream/images.json в /opt/goamnezia/lib, и
             # профили не вставали. GOAMNEZIA_LOCAL_TREE — тот же путь, что у
             # настоящей установки, без сети и ключа (bootstrap.sh продукта).
             goamnezia)  [ -f "$local_src/bootstrap.sh" ] || { err "$(bi "Нет bootstrap.sh в ${local_src}" "No bootstrap.sh in ${local_src}")"; _rpi_ret 1; return $?; }
-                        GOAMNEZIA_LOCAL_TREE="$local_src" GOAMNEZIA_BRANCH="${REF:-$(prod_ref "$id")}" bash "$local_src/bootstrap.sh" ${amz[@]+"${amz[@]}"}; rc=$? ;;
+                        ( _mutate_lock_close_child; GOAMNEZIA_LOCAL_TREE="$local_src" GOAMNEZIA_BRANCH="${REF:-$(prod_ref "$id")}" bash "$local_src/bootstrap.sh" ${amz[@]+"${amz[@]}"} ); rc=$? ;;
         esac
         _rpi_ret "$rc"; return $?
     fi
@@ -2467,7 +3065,7 @@ run_product_installer() {
         # поэтому запускать их надо ИЗ ФАЙЛА, а не из подстановки процесса.
         # 3.x записывает KASKAD_BRANCH ветвью обновлений; 2.x ни её, ни KASKAD_LANG не читает.
         gokaskad)   ( cd "$work" && KASKAD_BRANCH="$ref" KASKAD_LANG="$(gokaskad_lang_env)" "./$base" ); rc=$? ;;
-        gowarp)     ( cd "$work" && bash "./$base" "$key" ); rc=$? ;;
+        gowarp)     ( _mutate_lock_close_child; cd "$work" && GOWARP_KEY="$key" GH_TOKEN="$TOKEN" GOWARP_BRANCH="$ref" bash ./warp.sh ); rc=$? ;;
         # bootstrap goAmnezia качает срез ветки по SHA; ключ — GOAMNEZIA_PAT.
         # ${amz[@]+…}: пустой массив под set -u в bash до 4.4 — «unbound variable».
         goamnezia)  ( cd "$work" && GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$ref" bash "./$base" ${amz[@]+"${amz[@]}"} ); rc=$? ;;
@@ -2669,8 +3267,36 @@ prod_installed_ref() {
         # взятый умолчанием, увёл бы человека на отладочную ветку pro.
         prod_free_lite govless && return 1
         f="$r/opt/govless-installer"
-        [ -d "$f/.git" ] || return 1
-        v=$(git -C "$f" rev-parse --abbrev-ref HEAD 2>/dev/null) || v=""
+        v=""
+        if [ -f "$f/.git/HEAD" ] && IFS= read -r v < "$f/.git/HEAD" 2>/dev/null; then
+            v="${v%$'\r'}"
+            case "$v" in
+                'ref: refs/heads/'*) v="${v#'ref: refs/heads/'}" ;;
+                *) v="" ;;
+            esac
+        elif [ -e "$f/.git" ]; then
+            v=$(git -C "$f" rev-parse --abbrev-ref HEAD 2>/dev/null) || v=""
+        fi
+        case "$v" in ''|HEAD)
+            v=""
+            local gvf
+            for gvf in "$r/opt/govless/.gopack-ref" "$r/opt/govless-installer/.gopack-ref"; do
+                if [ -r "$gvf" ] && IFS= read -r v < "$gvf" 2>/dev/null; then
+                    v="${v%$'\r'}"; v="${v//[[:space:]]/}"
+                    [ -n "$v" ] && [ "$v" != "HEAD" ] && break
+                    v=""
+                fi
+            done
+            if [ -z "$v" ]; then
+                for gvf in "$r/opt/govless/.install-source" "$r/opt/govless-installer/.install-source"; do
+                    [ -r "$gvf" ] || continue
+                    v=$(sed -n -E '/^[[:space:]]*branch=.+/{s/^[[:space:]]*branch=[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\1/p;q;}' "$gvf" 2>/dev/null) || v=""
+                    v="${v%$'\r'}"
+                    [ -n "$v" ] && [ "$v" != "HEAD" ] && break
+                    v=""
+                done
+            fi ;;
+        esac
         case "$v" in ''|HEAD) return 1 ;; esac
         printf '%s' "$v"
         return 0
@@ -2700,6 +3326,10 @@ prod_installed_ref() {
         godns)
             f="$r/opt/godns/.install-source"
             [ -r "$f" ] || f="$r/opt/godns-installer/.install-source" ;;
+        gowarp)
+            f="$r/etc/warp-manager/.install-source"
+            [ -r "$f" ] || f="$r/etc/gowarp/.install-source"
+            [ -r "$f" ] || f="$r/opt/gowarp/.install-source" ;;
         *) return 1 ;;
     esac
     [ -r "$f" ] || return 1
@@ -2786,7 +3416,7 @@ prod_installed_sha() {
             _parse_install_source_sha "$r/opt/goamnezia/.install-source" && return 0
             return 1 ;;
         gowarp)
-            for f in "$r/etc/gowarp/.install-source" "$r/opt/gowarp/.install-source"; do
+            for f in "$r/etc/warp-manager/.install-source" "$r/etc/gowarp/.install-source" "$r/opt/gowarp/.install-source"; do
                 _parse_install_source_sha "$f" && return 0
             done
             return 1 ;;
@@ -3400,7 +4030,13 @@ self_update() {
     v=$(ver_cache_get "$SELF_ID" "$ref") || v=""
     say "$(bi "Обновляю goInstaller из ветки" "Updating goInstaller from branch") ${ref}${v:+ (${v})}…"
     tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-new.XXXXXX") || { mutate_lock_release; return 1; }
-    if ! fetch_raw "$GOINST_SELF_REPO" "$ref" "go-installer.sh" "$tmp"; then rm -f "$tmp"; mutate_lock_release; return 1; fi
+    local f_rc=0
+    fetch_raw "$GOINST_SELF_REPO" "$ref" "go-installer.sh" "$tmp" || f_rc=$?
+    if [ "$f_rc" -ne 0 ]; then
+        rm -f "$tmp"
+        mutate_lock_release
+        return "$f_rc"
+    fi
     if ! bash -n "$tmp" 2>/dev/null; then
         rm -f "$tmp"
         err "$(bi "Скачанный файл не разбирается как скрипт — обновление отменено." "The downloaded file does not parse as a script — the update is cancelled.")"
@@ -4055,9 +4691,8 @@ menu_build_rows() {
 
 # menu_cols — ширина окна для нумерованного меню.
 menu_cols() {
-    local c; c=$(tput cols 2>/dev/null) || c=""
-    case "$c" in ''|*[!0-9]*) c="${COLUMNS:-80}" ;; esac
-    case "$c" in ''|*[!0-9]*) c=80 ;; esac
+    local c l
+    _tty_size c l
     printf '%s' "$c"
 }
 # menu_fit_widths <наименьшая ширина имени> [наименьшее пояснение] — колонка
@@ -4071,8 +4706,8 @@ menu_cols() {
 # главном меню — продукты): длинные служебные подписи ложатся своей
 # раскладкой, и раздувать ради них колонку значит отнять место у описаний.
 menu_fit_widths() {
-    local min="$1" msub="${2:-0}" keys="${3:-}" cols it key name st extra sub l w=0 fixed
-    cols=$(menu_cols)
+    local min="$1" msub="${2:-0}" keys="${3:-}" cols _ml it key name st extra sub l w=0 fixed
+    _tty_size cols _ml
     for it in "${MENU_ITEMS[@]}"; do
         IFS='|' read -r key name st extra sub <<<"$it"
         [ -n "$name" ] || continue
@@ -4100,9 +4735,8 @@ menu_is_interactive() {
     [ -z "${GOINST_PLAIN_MENU:-}" ] || return 1
     [ -t 0 ] && [ -t 1 ] || return 1
     case "${TERM:-dumb}" in dumb|'') return 1 ;; esac
-    local lines need
-    lines=$(tput lines 2>/dev/null) || lines=""
-    case "$lines" in ''|*[!0-9]*) lines=24 ;; esac
+    local _mc lines need
+    _tty_size _mc lines
     need=$(( ${#MENU_ITEMS[@]} + 8 ))
     [ "$lines" -ge "$need" ]
 }
@@ -4118,7 +4752,11 @@ _menu_next() {  # _menu_next <текущий> <шаг> — ход с пропу�
 }
 
 _menu_paint() {
-    local cur="$1" i n
+    local cur="$1" i n hint cols _ml hr_w
+    if [ "$LANG_CODE" = en ]; then hint="↑↓ move · Enter open · digit jumps · q quit"
+    else hint="↑↓ выбрать · Enter открыть · цифра сразу · q выход"; fi
+    _tty_size cols _ml
+    hr_w=$(( cols - 4 )); [ "$hr_w" -gt 60 ] && hr_w=60; [ "$hr_w" -lt 10 ] && hr_w=10
     printf '\033[H'
     printf '  %b\033[K\n' "${CYAN}${BOLD}${MENU_TITLE}${NC}"
     [ -n "$MENU_SUB" ] && printf '  %b\033[K\n' "${DIM}${MENU_SUB}${NC}"
@@ -4133,6 +4771,7 @@ _menu_paint() {
         fi
     done
     printf '\033[K\n'
+    if [ "${MENU_ALLOW_W:-0}" = 1 ] && [ -n "${MENU_CL_HINT:-}" ]; then printf '  %b%s%b\033[K\n' "$DIM" "$MENU_CL_HINT" "$NC"; fi
     if [ -n "${MENU_FOOTER_INFO:-}" ]; then printf '  %b\033[K\n' "${DIM}${MENU_FOOTER_INFO}${NC}"; fi
     printf '  %b\033[K\n' "${DIM}$(bi "↑↓ выбрать · Enter открыть · цифра сразу · q выход" "↑↓ move · Enter open · digit jumps · q quit")${NC}"
     printf '\033[J'
@@ -4247,6 +4886,8 @@ _pick_menu_plain() {
             printf "  ${CYAN}%s)${NC} %b\n" "${MENU_KEY[$i]}" "${MENU_ROW[$i]}" >&2
         done
         echo "" >&2
+        [ "${MENU_ALLOW_W:-0}" = 1 ] && [ -n "${MENU_CL_HINT:-}" ] && printf '  %b%s%b\n' "$DIM" "$MENU_CL_HINT" "$NC" >&2
+        [ -n "${MENU_FOOTER_INFO:-}" ] && echo -e "  ${DIM}${MENU_FOOTER_INFO}${NC}" >&2
         read_line c || { PICK_KEY=""; return 1; }
         n=${#MENU_KEY[@]}
         for ((i=0; i<n; i++)); do
@@ -4544,10 +5185,10 @@ status_line() {
 # обработчике, а мёртвый пункт и дубль номера — ошибки, которые в меню
 # уже случались.
 menu_items_product() {
-    local id="$1" v st avail ref rv free name
+    local id="$1" v st avail ref rv free name _cl_top="" _cl_cols=80
     # Подменю продукта не обновляется само: там человек что-то выбирает, и
     # перерисовка под рукой только мешала бы.
-    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""; MENU_ALLOW_W=1
+    MENU_REFRESH_SEC=0; MENU_REFRESH_HOOK=""; MENU_FOOTER_INFO=""; MENU_CL_HINT=""; MENU_ALLOW_W=1
     MENU_TITLE="$(prod_name "$id")"
     MENU_SUB="$(prod_desc "$id")"
     MENU_ITEMS=()
@@ -4593,6 +5234,14 @@ menu_items_product() {
     MENU_ITEMS+=("3|$(bi "Проверить порты" "Check ports")|d:||$(bi "без установки" "without installing")")
     if changelog_has "$id"; then
         MENU_ITEMS+=("w|$(bi "Что нового и коммиты" "What's new and commits")|d:$(changelog_badge_short "$id")||$(bi "изменения, метрики и коммиты" "changes, metrics and commits")")
+        _cl_top=$(changelog_top_bullet "$id" 2>/dev/null) || _cl_top=""
+        _cl_cols=$(menu_cols || printf 80)
+        if [ -n "$_cl_top" ]; then
+            _cut_words_v _cl_top "$_cl_top" $(( _cl_cols > 58 ? _cl_cols - 20 : 38 ))
+            MENU_CL_HINT="$(bi "Что нового" "What's new"): ${_cl_top}  (goinstall --changelog ${id})"
+        else
+            MENU_CL_HINT="$(bi "История изменений" "Changelog"): goinstall --changelog ${id} --history"
+        fi
     fi
     MENU_ITEMS+=("-|||")
     MENU_ITEMS+=("0|$(bi "Назад" "Back")|d:||")
@@ -4644,7 +5293,7 @@ menu_items_main() {
     MENU_REFRESH_SEC="${GOINST_MENU_REFRESH:-180}"
     case "$MENU_REFRESH_SEC" in ''|*[!0-9]*) MENU_REFRESH_SEC=0 ;; esac
     if [ -z "${TOKEN:-}" ] || [ -n "${GOINST_NO_NET:-}" ]; then MENU_REFRESH_SEC=0; fi
-    MENU_REFRESH_HOOK="menu_refresh_main"; MENU_ALLOW_W=1
+    MENU_REFRESH_HOOK="menu_refresh_main"; MENU_ALLOW_W=1; MENU_CL_HINT=""
     menu_footer_info
     MENU_SUB="$OS_PRETTY"
     MENU_ITEMS=()
@@ -4723,6 +5372,37 @@ menu_items_main() {
     [ "$ws" -le 22 ] || ws=22; [ "$we" -le 16 ] || we=16
     MENU_W_STATUS=$ws; [ "$MENU_W_EXTRA" -gt 0 ] && MENU_W_EXTRA=$we
     menu_fit_widths 16 14 '[1-9]*'
+    local _m_id _m_v _m_rv _m_ref _m_top="" _m_cols=80
+    _m_cols=$(menu_cols || printf 80)
+    for _m_id in "${PRODUCTS[@]}"; do
+        prod_installed "$_m_id" || continue
+        prod_free_edition "$_m_id" >/dev/null 2>&1 && continue
+        _m_v=$(prod_version "$_m_id" 2>/dev/null) || _m_v=""
+        _m_rv=$(prod_best_remote "$_m_id" 2>/dev/null) || continue
+        _m_ref="${_m_rv%% *}"; _m_rv="${_m_rv#* }"
+        if [ -n "$_m_v" ] && ver_newer "$_m_v" "$_m_rv" && changelog_has "$_m_id" "$_m_ref"; then
+            _m_top=$(changelog_top_bullet "$_m_id" "$_m_ref" 2>/dev/null) || _m_top=""
+            if [ -n "$_m_top" ]; then
+                _cut_words_v _m_top "$_m_top" $(( _m_cols > 62 ? _m_cols - 28 : 34 ))
+                MENU_CL_HINT="$(bi "Что нового в" "What's new in") $(prod_name "$_m_id"): ${_m_top}  (goinstall --changelog ${_m_id})"
+            else
+                MENU_CL_HINT="$(bi "Что нового" "What's new"): goinstall --changelog ${_m_id}"
+            fi
+            break
+        fi
+    done
+    if [ -z "$MENU_CL_HINT" ]; then
+        if srv=$(self_best 2>/dev/null) && ver_newer "$GOINST_VERSION" "${srv#* }" && changelog_has "@self" "${srv%% *}"; then
+            _m_top=$(changelog_top_bullet "@self" "${srv%% *}" 2>/dev/null) || _m_top=""
+            if [ -n "$_m_top" ]; then
+                _cut_words_v _m_top "$_m_top" $(( _m_cols > 60 ? _m_cols - 24 : 36 ))
+                MENU_CL_HINT="$(bi "Что нового (w)" "What's new (w)"): ${_m_top}  (goinstall --changelog @self)"
+            fi
+        fi
+        if [ -z "$MENU_CL_HINT" ] && changelog_has "@self"; then
+            MENU_CL_HINT="$(bi "w — что нового и коммиты (CLI: goinstall --changelog <id>)" "w — what's new and commits (CLI: goinstall --changelog <id>)")"
+        fi
+    fi
 }
 
 # Такт главного меню: спросить GitHub заново и пересобрать пункты. Вместе с
@@ -4762,10 +5442,16 @@ main_menu() {
             # пункт мёртвым, а таких пунктов в меню уже заводилось.
             [1-9])
                 [ "$PICK_KEY" -le "${#PRODUCTS[@]}" ] && product_menu "${PRODUCTS[$((PICK_KEY-1))]}" ;;
-            p) show_ports; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true ;;
-            r) versions_forget; ensure_token && { versions_fetch; self_fetch_versions; } ;;
-            u) self_update; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true; return 0 ;;
-            b) if self_branch_flow; then echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true; return 0; fi ;;
+            p) show_ports; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true ;;
+            r) versions_forget
+               if [ -z "${TOKEN:-}" ] && updates_feed_enabled && updates_feed_fetch --force; then
+                   VER_NET_TRIED="yes"; _ver_mark_ok "${PRODUCTS[@]}"
+               else
+                   ensure_token && { versions_fetch; self_fetch_versions; }
+               fi ;;
+            u) changelog_has "@self" && changelog_compact_diff "@self" >&2 || true
+               self_update; echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true; return 0 ;;
+            b) if self_branch_flow; then echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true; return 0; fi ;;
             l) lang_pick "$LANG_CODE" && lang_persist ;;
             c) components_menu ;;
             s) shield_menu ;;
@@ -6077,7 +6763,7 @@ SHIELD_RULES_REV=4
 # идёт в её cgroup), xray — отдельный xray, telemt — goTelegram pro, mtg —
 # MTProxy службой. MTProxy в контейнере (mtproto-proxy) и AmneziaWG goAmnezia pro
 # выходят пересылкой (forward) и считаются клиентами и так.
-SHIELD_PROXY_UNITS="x-ui xray telemt mtg"
+SHIELD_PROXY_UNITS="x-ui xray telemt mtg kaskad-gw-xray kaskad-gw-tt"
 SHIELD_MIN4=300
 # Потолки охвата чужого списка — в адресах после слияния, в /24 (v4) и /48
 # (v6), а не в строках: 576 строк «все /8» накрыли бы весь IPv4. Списки
@@ -8648,7 +9334,7 @@ shield_stats_cli() {
         say "$(bi "Защита от сканеров не стоит, статистики нет." "Scanner protection is not installed, there are no statistics.")"; return 3
     fi
     cols=80
-    if [ -t 1 ]; then cols=$(tput cols 2>/dev/null) || cols=80; fi
+    if [ -t 1 ]; then local _sl=24; _tty_size cols _sl; fi
     case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
     if [ "$a" = size ]; then
         out=$(_shield_spy size "$SHIELD_STATS" "$LANG_CODE" 2>/dev/null) || { err "$(bi "Статистику не прочесть." "Cannot read the statistics.")"; return 1; }
@@ -9120,8 +9806,17 @@ shield_accept() {
         _shield_vk_empty "$new" && _cand_vk=0
     fi
     if ! _shield_check_candidate "$_cand_sc" "$_cand_vk" "$new" "$SHIELD_DIR/exclude"; then
-        rm -rf "$new"
-        return 1
+        local _ retry_ok=0
+        if [ ! -f "$SHIELD_DIR/settings" ] && [ "$_cand_vk" = 1 ] && [ "${SHIELD_CODE:-}" = "caller_ip_would_block" ]; then
+            _shield_mask_vk "$new"
+            case "$?" in
+                7|2) _shield_check_candidate "$_cand_sc" 0 "$new" "$SHIELD_DIR/exclude" && retry_ok=1 ;;
+            esac
+        fi
+        if [ "$retry_ok" -ne 1 ]; then
+            rm -rf "$new"
+            return 1
+        fi
     fi
     rm -rf "$SHIELD_DIR/lists.old"
     [ -d "$SHIELD_DIR/lists" ] && mv -f "$SHIELD_DIR/lists" "$SHIELD_DIR/lists.old"
@@ -9207,10 +9902,20 @@ _shield_check_candidate() {  # _shield_check_candidate <scan 0|1> <vk 0|1> [list
     [ "$sc" = 1 ] || sc=0
     [ "$vk" = 1 ] || vk=0
     [ "$sc" = 1 ] || [ "$vk" = 1 ] || return 0
-    command -v python3 >/dev/null 2>&1 || return 0
     mapfile -t cips < <(_shield_caller_ips)
     [ "${#cips[@]}" -gt 0 ] || return 0
-    addrf=$(mktemp "${TMPDIR:-/tmp}/goinst-cand.XXXXXX") || return 0
+    if ! command -v python3 >/dev/null 2>&1; then
+        SHIELD_CODE="candidate_check_failed"
+        SHIELD_ERR_CODE="candidate_check_failed"
+        SHIELD_ERR="$(bi "нет python3 — не удалось проверить адрес администратора на блокировку" "python3 is missing — could not check active admin address against blocklists")"
+        return 1
+    fi
+    addrf=$(mktemp "${TMPDIR:-/tmp}/goinst-cand.XXXXXX") || {
+        SHIELD_CODE="candidate_check_failed"
+        SHIELD_ERR_CODE="candidate_check_failed"
+        SHIELD_ERR="$(bi "активный адрес администратора не удалось проверить на блокировку" "could not check active admin address against blocklists")"
+        return 1
+    }
     shield_addrs > "$addrf" 2>/dev/null || true
     out=$(_shield_py cand "$ldir" "$SHIELD_DIR/block" "$exf" "$addrf" "$sc" "$vk" "${cips[@]}" 2>/dev/null); rc=$?
     rm -f "$addrf"
@@ -9220,6 +9925,12 @@ _shield_check_candidate() {  # _shield_check_candidate <scan 0|1> <vk 0|1> [list
         SHIELD_ERR_CODE="caller_ip_would_block"
         SHIELD_BLOCKED_IP="$hit_ip"
         SHIELD_ERR="$(bi "активный адрес администратора (${hit_ip}) попал бы под блокировку (${hit_sets}) — сначала добавьте его в исключения: goinstall --shield exclude add ${hit_ip}" "active admin address (${hit_ip}) would be blocked (${hit_sets}) — add it to exclusions first: goinstall --shield exclude add ${hit_ip}")"
+        return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        SHIELD_CODE="candidate_check_failed"
+        SHIELD_ERR_CODE="candidate_check_failed"
+        SHIELD_ERR="$(bi "активный адрес администратора не удалось проверить на блокировку" "could not check active admin address against blocklists")"
         return 1
     fi
     return 0
@@ -9656,9 +10367,13 @@ shield_apt_nft() {
         case ":$p:" in *:/usr/sbin:*) ;; *) p="${p:+$p:}/usr/sbin" ;; esac
         case ":$p:" in *:/sbin:*) ;; *) p="${p:+$p:}/sbin" ;; esac
     fi
-    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1 && return 0
-    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 update >/dev/null 2>&1 || true
-    PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1
+    (
+        _mutate_lock_close_child
+        [ -n "${SHIELD_LOCKFD:-}" ] && exec {SHIELD_LOCKFD}>&-
+        PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1 && exit 0
+        PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 update >/dev/null 2>&1 || true
+        PATH="$p" DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 install --no-install-recommends nftables >/dev/null 2>&1
+    )
 }
 # Можно ли здесь вообще: python3, systemd, nft работает или его можно
 # поставить (не в контейнере). rc 1 — нельзя, SHIELD_ERR словами.
@@ -9945,6 +10660,15 @@ shield_install() {
     # оставшегося файла не теряется (REVIEW-9 П1).
     _shield_set "$SHIELD_DIR/settings" "scan=1" "vk=$vk"
     if ! shield_apply; then
+        case "${SHIELD_CODE:-}" in
+            caller_ip_would_block|candidate_check_failed)
+                err "$(bi "Отказ защиты от блокировки самого себя: ${SHIELD_ERR}. Защиту не ставлю." "Anti-lockout refusal: ${SHIELD_ERR}. Not setting up the protection.")"
+                shield_log "$(bi "установка: адрес администратора попал бы под блокировку: ${SHIELD_ERR}" "install: admin address would be blocked: ${SHIELD_ERR}")"
+                rm -f "$SHIELD_DIR/settings"
+                shield_teardown
+                _shield_unlock; return 1
+                ;;
+        esac
         err "$(bi "Сервер не принял правила nft: ${SHIELD_ERR}. Защиту не ставлю." "The server did not accept the nft rules: ${SHIELD_ERR}. Not setting up the protection.")"
         rm -f "$SHIELD_DIR/settings"; shield_teardown
         _shield_unsupported "$SHIELD_ERR"; _shield_unlock; return 2
@@ -10257,7 +10981,7 @@ _shield_mask_vk() {
     return "$rc"
 }
 _shield_mask_vk_() {
-    local rc a n out w p m r why rk best=0
+    local _ml="${1:-$SHIELD_DIR/lists}" rc a n out w p m r why rk best=0
     local -a ad=()
     SHIELD_MASKWHY=""; SHIELD_MASKPROD=""; SHIELD_MASK=""
     # Маска goVLESS pro и маска шлюза goKaskad pro 3.x — каждая своей
@@ -10277,7 +11001,7 @@ _shield_mask_vk_() {
                 case "$a" in *[!0-9A-Fa-f:.]*|'') ;; *) ad+=("$a") ;; esac
             done < <(_shield_mask_addrs "$m")
             if [ "${#ad[@]}" -gt 0 ]; then
-                out=$(_shield_py hits "$SHIELD_DIR/lists/vk4" "$SHIELD_DIR/lists/vk6" "$SHIELD_DIR/exclude" "${ad[@]}" 2>/dev/null); rc=$?
+                out=$(_shield_py hits "$_ml/vk4" "$_ml/vk6" "$SHIELD_DIR/exclude" "${ad[@]}" 2>/dev/null); rc=$?
             fi
             case "$rc" in
                 0) ;;
@@ -10520,7 +11244,7 @@ RXH = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn-
 RXIF = re.compile(r'[a-z0-9-]{1,15}')
 RXSRC = re.compile(r'[a-z0-9.-]{1,40}')
 RXPR = re.compile(r'[a-z0-9]{1,12}')
-RXKEY = re.compile(r'(?<![A-Za-z0-9+.-])(?:vless|trojan|hy2|hysteria2|tuic)://[^@\s]{1,2048}@'
+RXKEY = re.compile(r'(?<![A-Za-z0-9+.-])(?:vless|trojan|hy2|hysteria2|tuic|socks5|socks|http)://(?:[^@\s]{1,2048}@)?'
                    r'(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,253}):[0-9]{1,5}(?=[/?#\s]|$)')
 OUT = {}
 
@@ -10959,12 +11683,12 @@ def khost(x):
 
 def kname(p):
     return {'vless': 'vless', 'hysteria2': 'hy2', 'shadowsocks': 'ss', 'trojan': 'trojan', 'trusttunnel': 'tt',
-            'tt': 'tt', 'vmess': 'vmess'}.get(p, '')
+            'tt': 'tt', 'vmess': 'vmess', 'socks': 'socks5', 'socks5': 'socks5', 'http': 'http'}.get(p, '')
 
 def src_kexits(path, src):
     # Все строки exits и ru_exits, и выключенные, и резервные: человек включит
     # их без нас. AmneziaWG — по kind (proto у него пустой), xray — VLESS,
-    # Hysteria2, Shadowsocks, Trojan, VMess и TrustTunnel.
+    # Hysteria2, Shadowsocks, Trojan, VMess, TrustTunnel, SOCKS5 и HTTP.
     d = kjson(path)
     if d is None:
         return
@@ -10976,10 +11700,15 @@ def src_kexits(path, src):
         rows += [(k, x) for x in v[:1000] if isinstance(x, dict)]
     for k, x in rows:
         kind = x.get('kind')
-        if kind not in ('awg', 'xray'):
+        if kind not in ('awg', 'xray', 'socks5', 'socks', 'http'):
             continue
         pr = x.get('proto') if isinstance(x.get('proto'), str) else ''
-        pr = 'awg' if kind == 'awg' else (kname(pr) if RXPR.fullmatch(pr) else '')
+        if kind == 'awg':
+            pr = 'awg'
+        elif kind in ('socks5', 'socks', 'http') and not pr:
+            pr = 'socks5' if kind in ('socks5', 'socks') else 'http'
+        else:
+            pr = kname(pr) if RXPR.fullmatch(pr) else ''
         ifc = x.get('iface') if kind == 'awg' else None
         ifc = ifc if isinstance(ifc, str) and RXIF.fullmatch(ifc) else ''
         s = src + ('.ruexit' if k == 'ru_exits' else '.exit') + ('.' + pr if pr else '')
@@ -10987,7 +11716,7 @@ def src_kexits(path, src):
             s += '.' + ifc
         h = khost(x)
         if h is not None:
-            node(h, s, 'host4' if kind == 'xray' else 'hostp4')
+            node(h, s, 'hostp4' if kind == 'awg' else 'host4')
 
 def kmask(path):
     # gw vless show --json: Reality и VLESS включён — сайт маски (dest, иначе
@@ -11330,7 +12059,7 @@ _shield_casc_src() {
         kaskad.exit|kaskad.ruexit)
             case "$c" in
                 awg) c=AmneziaWG ;; vless) c=VLESS ;; hy2) c=Hysteria2 ;; ss) c=Shadowsocks ;;
-                trojan) c=Trojan ;; tt) c=TrustTunnel ;; vmess) c=VMess ;; *) c="" ;;
+                trojan) c=Trojan ;; tt) c=TrustTunnel ;; vmess) c=VMess ;; socks5|socks) c=SOCKS5 ;; http) c=HTTP ;; *) c="" ;;
             esac
             if [ "$b" = ruexit ]; then bi "${k}, российский выход${c:+ ${c}}${d:+ ${d}}" "${k}, Russian ${c:+${c} }exit${d:+ ${d}}"
             else bi "${k}, выход${c:+ ${c}}${d:+ ${d}}" "${k}, ${c:+${c} }exit${d:+ ${d}}"; fi ;;
@@ -11405,7 +12134,12 @@ _shield_exclude_add() {  # <адрес|сеть>…
         else err "$(bi "Не добавлено:" "Not added:") $(_shield_clean "$v") — ${SHIELD_ERR}"; rc=1; fi
     done
     if [ "${#nets[@]}" -gt 0 ]; then
-        if shield_apply; then
+        if ! shield_installed; then
+            for ((i = 0; i < ${#nets[@]}; i++)); do
+                ok "$(bi "Добавлено в исключения (применится при включении защиты):" "Added to the exclusions (will apply when protection is enabled):") ${nets[i]}${hosts[i]:+ ($(bi "сеть адреса" "the network of") ${hosts[i]})}"
+                shield_log "$(bi "исключение подготовлено до установки: ${nets[i]}" "exclusion pre-seeded before install: ${nets[i]}")"
+            done
+        elif shield_apply; then
             for ((i = 0; i < ${#nets[@]}; i++)); do
                 ok "$(bi "Добавлено в исключения:" "Added to the exclusions:") ${nets[i]}${hosts[i]:+ ($(bi "сеть адреса" "the network of") ${hosts[i]})}"
                 shield_log "$(bi "исключение добавлено: ${nets[i]}" "exclusion added: ${nets[i]}")"
@@ -11414,7 +12148,7 @@ _shield_exclude_add() {  # <адрес|сеть>…
         else err "$(bi "Добавлено, но не применилось:" "Added, but did not apply:") ${SHIELD_ERR}"; rc=3; fi
     fi
     _shield_unlock
-    _shield_casc_prune
+    shield_installed && _shield_casc_prune
     return "$rc"
 }
 # Исключение ослабляет защиту — сказать прямо (решение владельца 04.11.2026:
@@ -11748,7 +12482,10 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
     case "$op:${#v[@]}" in list:0|add:[1-9]*|del:[1-9]*) ;; *) usage; return 64 ;; esac
     [ "${#v[@]}" -le 256 ] || { usage; return 64; }
     _shield_paths; f="$SHIELD_DIR/exclude"
-    shield_installed || { say "$(bi "Защита от сканеров не стоит. Сначала: goinstall --shield on" "Scanner protection is not installed. First: goinstall --shield on")"; return 2; }
+    if ! shield_installed && [ "$op" != add ] && [ ! -s "$f" ]; then
+        say "$(bi "Защита от сканеров не стоит. Сначала: goinstall --shield on" "Scanner protection is not installed. First: goinstall --shield on")"
+        return 2
+    fi
     if [ "$op" = list ]; then
         if [ -f "$f" ]; then
             while IFS= read -r l || [ -n "$l" ]; do
@@ -11759,7 +12496,13 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         return 0
     fi
     command -v python3 >/dev/null 2>&1 || { err "$(bi "Нет python3." "python3 is missing.")"; return 3; }
-    if [ "$op" = add ]; then _shield_exclude_add "${v[@]}"; return $?; fi
+    if [ "$op" = add ]; then
+        if ! shield_installed; then
+            ( umask 077; mkdir -p "$SHIELD_DIR" ) && chmod 700 "$SHIELD_DIR" || { err "$(bi "Не создать ${SHIELD_DIR}." "Cannot create ${SHIELD_DIR}.")"; return 3; }
+        fi
+        _shield_exclude_add "${v[@]}"
+        return $?
+    fi
     _shield_lock_say || return 3
     shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
     # Сначала каждое значение — в запись файла: номер — как в list, до
@@ -11776,24 +12519,26 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         else err "$(bi "Нет в исключениях:" "Not in the exclusions:") $(_shield_clean "$x"). $(bi "Список: goinstall --shield exclude list" "The list: goinstall --shield exclude list")"; rc=1; fi
     done
     if [ "${#recs[@]}" -gt 0 ]; then
-        local _ex_cand="$f.cand" _ex_sc _ex_vk _ex_l _ex_drop
-        _ex_sc=$(_shield_get "$SHIELD_DIR/settings" scan) || _ex_sc=0
-        _ex_vk=$(_shield_get "$SHIELD_DIR/settings" vk) || _ex_vk=0
-        ( umask 077; : > "$_ex_cand" ) 2>/dev/null
-        if [ -f "$f" ]; then
-            while IFS= read -r _ex_l || [ -n "$_ex_l" ]; do
-                _ex_drop=0
-                for r in "${recs[@]}"; do [ "$_ex_l" = "$r" ] && { _ex_drop=1; break; }; done
-                [ "$_ex_drop" = 0 ] && printf '%s\n' "$_ex_l" >> "$_ex_cand"
-            done < "$f"
-        fi
-        if ! _shield_check_candidate "$_ex_sc" "$_ex_vk" "$SHIELD_DIR/lists" "$_ex_cand"; then
+        if shield_installed; then
+            local _ex_cand="$f.cand" _ex_sc _ex_vk _ex_l _ex_drop
+            _ex_sc=$(_shield_get "$SHIELD_DIR/settings" scan) || _ex_sc=0
+            _ex_vk=$(_shield_get "$SHIELD_DIR/settings" vk) || _ex_vk=0
+            ( umask 077; : > "$_ex_cand" ) 2>/dev/null
+            if [ -f "$f" ]; then
+                while IFS= read -r _ex_l || [ -n "$_ex_l" ]; do
+                    _ex_drop=0
+                    for r in "${recs[@]}"; do [ "$_ex_l" = "$r" ] && { _ex_drop=1; break; }; done
+                    [ "$_ex_drop" = 0 ] && printf '%s\n' "$_ex_l" >> "$_ex_cand"
+                done < "$f"
+            fi
+            if ! _shield_check_candidate "$_ex_sc" "$_ex_vk" "$SHIELD_DIR/lists" "$_ex_cand"; then
+                rm -f "$_ex_cand"
+                err "$(bi "Отказ защиты от блокировки самого себя:" "Anti-lockout refusal:") ${SHIELD_ERR}"
+                _shield_unlock
+                return 1
+            fi
             rm -f "$_ex_cand"
-            err "$(bi "Отказ защиты от блокировки самого себя:" "Anti-lockout refusal:") ${SHIELD_ERR}"
-            _shield_unlock
-            return 1
         fi
-        rm -f "$_ex_cand"
     fi
     for r in ${recs[@]+"${recs[@]}"}; do
         # Та же запись дважды в вызове — уже убрана.
@@ -11803,7 +12548,11 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         else err "$(bi "Не убрано:" "Not removed:") ${r}"; rc=3; fi
     done
     if [ "${#gone[@]}" -gt 0 ]; then
-        if shield_apply; then
+        if ! shield_installed; then
+            for r in "${gone[@]}"; do
+                ok "$(bi "Убрано из исключений:" "Removed from the exclusions:") ${r}"
+            done
+        elif shield_apply; then
             for r in "${gone[@]}"; do
                 ok "$(bi "Убрано из исключений:" "Removed from the exclusions:") ${r}"
                 shield_log "$(bi "исключение убрано: ${r}" "exclusion removed: ${r}")"
@@ -12321,7 +13070,7 @@ OSUP_UNIT="goinstall-os-upgrade.service"
 # Списки продуктов, которые goInstaller возвращает на 24.04. Возврат правит
 # файлы продуктов — это входит в согласие на кнопку; выключается одним флагом
 # (GOINST_OSUP_FIX_LISTS=0), тогда только замечание.
-OSUP_LISTS="godns-dnsdist.list cloudflare-client.list cloudflared.list"
+OSUP_LISTS="godns-dnsdist.list godns-cloudflare-warp.list cloudflare-client.list cloudflared.list"
 OSUP_FIX_LISTS="${GOINST_OSUP_FIX_LISTS:-1}"
 declare -A OSU=()
 OSU_NOTES=(); OSU_DID=(); OSUP_CHK=(); OSUP_BAD=0; OSUP_PLAN=(); OSUP_ERR=""
@@ -12760,6 +13509,7 @@ osup_check() {
             [ -e "$OSUP_SL/$l" ] || [ -e "$OSUP_SL/$l.distUpgrade" ] || continue
             case "$l" in
                 godns-dnsdist.list) out+="${out:+, }dnsdist (goDNS pro)" ;;
+                godns-cloudflare-warp.list) out+="${out:+, }cloudflare-warp (goDNS pro)" ;;
                 cloudflare-client.list) out+="${out:+, }cloudflare-warp (goWARP pro)" ;;
                 cloudflared.list) out+="${out:+, }cloudflared (goVLESS pro)" ;;
             esac
@@ -13806,14 +14556,21 @@ ui_size() {
     c="${GOINST_UI_COLS:-$(tput cols 2>/dev/null)}"; l="${GOINST_UI_LINES:-$(tput lines 2>/dev/null)}"
     case "$c" in ''|*[!0-9]*) c=80 ;; esac
     case "$l" in ''|*[!0-9]*) l=24 ;; esac
-    UI_COLS="$c"; UI_LINES="$l"; UI_PADL=0; UI_PADT=0
-    if [ "$c" -lt 46 ] || [ "$l" -lt 24 ]; then UI_C=40; UI_R=16
+    _tty_size c l
+    UI_COLS="$c"; UI_LINES="$l"; UI_PADL=0; UI_PADT=0; UI_SMALL=0
+    if [ "$c" -lt 46 ] || [ "$l" -lt 24 ]; then
+        UI_SMALL=1
+        UI_C=$(( c < 40 ? c : 40 )); [ "$UI_C" -lt 1 ] && UI_C=1
+        UI_R=$(( l < 16 ? l : 16 )); [ "$UI_R" -lt 1 ] && UI_R=1
     elif [ "$c" -lt 80 ]; then UI_C=46; UI_R=24
     else UI_C=80; UI_R=24; fi
-    [ "$UI_C" = 80 ] || return 0
+    [ "$UI_SMALL" = 0 ] && [ "$UI_C" = 80 ] || return 0
     m=$(ui_size_mode)
     if [ "$m" = full ]; then
         UI_C=$(( c > 160 ? 160 : c ))
+        if [ "${UI_SCR:-}" = changelog ] && [ "$l" -gt 24 ]; then
+            UI_R=$(( l > 40 ? 40 : l ))
+        fi
     fi
     if [ "$m" != compact ]; then
         UI_PADL=$(( (c - UI_C) / 2 )); UI_PADT=$(( (l - UI_R) / 2 ))
@@ -14145,7 +14902,7 @@ UD_DEVREF=(); UD_UPDV=()
 # UD_SELFVERS — его ветки и их версии.
 UD_REFS=(); UD_VERS=(); UD_BRK=(); UD_SELFOWN=""; UD_SELFREFS=""; UD_SELFVERS=""
 UD_CL_HAS=(); UD_CL_TOP=(); UD_CL_NOTE=(); UD_SELFCL=0; UD_SELFCL_TOP=""
-UD_UPD=(); UD_NEW=(); UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=()
+UD_UPD=(); UD_NEW=(); UD_NEWS=(); UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=()
 UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
 UD_PROB=()          # замечания: «имя|что|коротко|шаг[|err]»; err — ✗, иначе !
 UD_KEYNOTE=""; UD_KEYTOK="muted"; UD_LANGNOTE=""
@@ -14160,12 +14917,12 @@ _s() { UI_SEG+="$1${UI_US}$2${UI_RS}"; }   # _s <токен> <текст> — к
 
 # Значок, токен и слово статуса продукта (STATUS в прототипе).
 _ui_st() {
-    case "${UD_ST[$1]}" in
+    case "${UD_ST[$1]:-}" in
         installed) UI_G='●'; UI_GT=ok;    ut "установлен" "installed"; UI_SW="$UI_TX" ;;
         ready)     UI_G='○'; UI_GT=muted; ut "готов" "ready"; UI_SW="$UI_TX" ;;
         notes)     UI_G='!'; UI_GT=warn;  ut "готов, есть замечания" "ready, with notes"; UI_SW="$UI_TX" ;;
-        lite|free) UI_G='◆'; UI_GT=warn;  UI_SW="${UD_STTXT[$1]}" ;;
-        *)         UI_G='✗'; UI_GT=err;   UI_SW="${UD_STTXT[$1]}" ;;
+        lite|free) UI_G='◆'; UI_GT=warn;  UI_SW="${UD_STTXT[$1]:-}" ;;
+        *)         UI_G='✗'; UI_GT=err;   UI_SW="${UD_STTXT[$1]:-}" ;;
     esac
 }
 _ui_modename() {
@@ -14234,7 +14991,7 @@ ui_menu_info() {
         # «Обновляются сами» — только когда меню и правда спрашивает GitHub по
         # таймеру: минуты — из GOINST_MENU_REFRESH, без сети и при 0 — молчим.
         local rf="${GOINST_MENU_REFRESH:-180}"; case "$rf" in ''|*[!0-9]*) rf=0 ;; esac
-        if [ "$UI_C" -lt 60 ] || [ -n "${GOINST_NO_NET:-}" ] || [ -z "${TOKEN:-}" ] || [ "$rf" -le 0 ]; then _s muted "  $a$UD_SVED"
+        if [ "$UI_C" -lt 60 ] || [ -n "${GOINST_NO_NET:-}" ] || { [ -z "${TOKEN:-}" ] && ! updates_feed_enabled; } || [ "$rf" -le 0 ]; then _s muted "  $a$UD_SVED"
         else
             if [ "$rf" -ge 60 ]; then ut " · обновляются сами раз в $(( (rf + 30) / 60 )) мин" " · refresh every $(( (rf + 30) / 60 )) min by themselves"
             else ut " · обновляются сами раз в ${rf} с" " · refresh every ${rf} s by themselves"; fi
@@ -14440,9 +15197,16 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
         fi
         if [ "${UD_CL_HAS[$p]:-0}" = 1 ] && [ -n "${UD_CL_TOP[$p]:-}" ] && [ $(( H - 1 - ${#UI_LS[@]} )) -ge 3 ]; then
             _P ""
-            UI_SEG=""; ut "ЧТО НОВОГО" "WHAT'S NEW"; _s muted "$UI_TX · "; _s key "w"
+            UI_SEG=""; ut "ЧТО НОВОГО" "WHAT'S NEW"; _s muted "${UI_TX} · "; _s key "w"
+            if [ -n "${UD_CL_NOTE[$p]:-}" ]; then _s muted "  "; _s update "${UD_CL_NOTE[$p]}"; fi
             _P "$UI_SEG"
-            _P "text${UI_US}${UD_CL_TOP[$p]}${UI_RS}"
+            local _cl_max=$(( H - 1 - ${#UI_LS[@]} )) _cl_cap=2
+            [ "${UI_C:-80}" -ge 100 ] && _cl_cap=3
+            [ "$_cl_max" -gt "$_cl_cap" ] && _cl_max="$_cl_cap"
+            ui_wrap "${UD_CL_TOP[$p]}" $(( IW - 2 ))
+            for ((i = 0; i < ${#UI_WRAP[@]} && i < _cl_max; i++)); do
+                _P "text${UI_US}${UI_WRAP[$i]}${UI_RS}"
+            done
         fi
         UI_SEG=""
         if [ "$inprod" = 1 ]; then ut "команда " "command "; _s muted "$UI_TX"; _s key "${UD_CMD[$p]}"
@@ -14482,7 +15246,14 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
                done ;;
             8) _P "muted${UI_US}${TOKEN_FILE:-/opt/go-installer/token}${UI_RS}"; ut "режим 0600, только root" "mode 0600, root only"; _P "muted${UI_US}$UI_TX${UI_RS}" ;;
             9) _P "key${UI_US}1${UI_RS}text${UI_US} Русский   ${UI_RS}key${UI_US}2${UI_RS}text${UI_US} English${UI_RS}" ;;
-            u) ut "ветка ${UD_SELFOWN:-main} · " "branch ${UD_SELFOWN:-main} · "; _P "muted${UI_US}$UI_TX${UI_RS}text${UI_US}go-installer.sh${UI_RS}" ;;
+            u) ut "ветка ${UD_SELFOWN:-main} · " "branch ${UD_SELFOWN:-main} · "; _P "muted${UI_US}${UI_TX}${UI_RS}text${UI_US}go-installer.sh${UI_RS}"
+               if [ "${UD_SELFCL:-0}" = 1 ] && [ -n "${UD_SELFCL_TOP:-}" ] && [ $(( H - 1 - ${#UI_LS[@]} )) -ge 3 ]; then
+                   _P ""
+                   UI_SEG=""; ut "ЧТО НОВОГО" "WHAT'S NEW"; _s muted "${UI_TX} · "; _s key "w"
+                   _P "$UI_SEG"
+                   ui_wrap "$UD_SELFCL_TOP" $(( IW - 2 ))
+                   for ((i = 0; i < ${#UI_WRAP[@]} && i < 2; i++)); do _P "text${UI_US}${UI_WRAP[$i]}${UI_RS}"; done
+               fi ;;
             c) ui_comps_cardlines $(( IW - 2 )); for l in ${UI_CCL[@]+"${UI_CCL[@]}"}; do _P "$l"; done ;;
             s) ui_sh_inst || { ui_shield_cardlines; for l in ${UI_SCL[@]+"${UI_SCL[@]}"}; do _P "$l"; done; } ;;
             0) ut "вернуться в консоль" "back to the shell"; _P "muted${UI_US}$UI_TX${UI_RS}" ;;
@@ -14507,6 +15278,7 @@ ui_scr_menu() {  # ui_scr_menu <cur>
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_menu_items
     if [ "$UI_C" -ge 80 ]; then
+        LW=$(( 37 + (UI_C - 80) / 6 ))
         RW=$(( UI_C - LW - 2 ))
         ui_hud
         ui_arcade_list "$cur" "$LW"
@@ -14580,8 +15352,24 @@ ui_scr_small() {
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ut "окно $UI_COLS × $UI_LINES" "window $UI_COLS × $UI_LINES"; ui_body "title${UI_US}goinstall: $UI_TX${UI_RS}"; ui_body ""
     ut "Нужно не меньше 46 × 24." "Needs at least 46 × 24."; ui_body "text${UI_US}$UI_TX${UI_RS}"
-    ut "Растяните окно или уменьшите шрифт." "Enlarge the window or shrink the font."; ui_body "muted${UI_US}$UI_TX${UI_RS}"; ui_body ""
-    ut "Без меню: " "Without the menu: "; ui_body "muted${UI_US}$UI_TX${UI_RS}key${UI_US}goinstall --list${UI_RS}"; ui_body ""
+    ut "Растяните окно или уменьшите шрифт." "Enlarge the window or shrink the font."; ui_body "muted${UI_US}$UI_TX${UI_RS}"
+    if { [ "${UI_COLS:-40}" -ge 46 ] || [ "${UI_LINES:-16}" -gt 16 ]; } && [ "${UI_R:-16}" -ge 13 ] && [ "${UI_C:-40}" -ge 36 ]; then
+        if [ "${UI_COLS:-40}" -lt 46 ] && [ "${UI_LINES:-16}" -lt 24 ]; then
+            ut "Добавьте +$(( 46 - UI_COLS )) кол. и +$(( 24 - UI_LINES )) стр." "Add +$(( 46 - UI_COLS )) cols and +$(( 24 - UI_LINES )) rows."
+        elif [ "${UI_COLS:-40}" -lt 46 ]; then
+            ut "Добавьте +$(( 46 - UI_COLS )) кол. по ширине." "Add +$(( 46 - UI_COLS )) cols in width."
+        else
+            ut "Добавьте +$(( 24 - UI_LINES )) стр. по высоте." "Add +$(( 24 - UI_LINES )) rows in height."
+        fi
+        ui_body "warn${UI_US}${UI_TX}${UI_RS}"
+    fi
+    ui_body ""
+    ut "Без меню: " "Without the menu: "; ui_body "muted${UI_US}$UI_TX${UI_RS}key${UI_US}goinstall --list${UI_RS}"
+    if { [ "${UI_COLS:-40}" -ge 46 ] || [ "${UI_LINES:-16}" -gt 16 ]; } && [ "${UI_R:-16}" -ge 13 ] && [ "${UI_C:-40}" -ge 36 ]; then
+        ut "Простое меню:" "Plain menu:"; ui_body "muted${UI_US}${UI_TX}${UI_RS}"
+        ui_body "key${UI_US}  GOINST_PLAIN_MENU=1 goinstall${UI_RS}"
+    fi
+    ui_body ""
     ut " — выход" " — quit"; ui_body "key${UI_US}q${UI_RS}muted${UI_US}$UI_TX${UI_RS}"
 }
 
@@ -14843,6 +15631,16 @@ _ui_b_prod_card46() {  # одно окно: описание, строка со�
     if [ "${UD_UPD[$p]:-0}" = 1 ]; then _s update "  ↑ ${UD_UPDV[$p]:-${UD_MAIN[$p]}}"
     elif [ "${UD_NEW[$p]:-0}" = 1 ]; then ut "новое" "new"; _s new "  ✚ $UI_TX"; fi
     ui_lpush "$UI_SEG" 0
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        local _cl46="${UD_CL_TOP[$p]:-}"
+        if [ -n "$_cl46" ]; then
+            _cut_words_v _cl46 "$_cl46" $(( W - 7 ))
+            ui_lpush "key${UI_US} [w] ${UI_RS}text${UI_US}${_cl46}${UI_RS}" 0
+        else
+            ut "что нового и коммиты" "what's new and commits"
+            ui_lpush "key${UI_US} [w] ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}" 0
+        fi
+    fi
 }
 ui_scr_product() {  # ui_scr_product <продукт> <cur>
     local p="$1"
@@ -14956,10 +15754,16 @@ _ui_b_confirm() {
         ui_wrap "$UI_QRISK" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "warn${UI_US} ${l}${UI_RS}" 0; done; n=1
     fi
     if [ -n "${UI_QCL:-}" ]; then
-        ui_wrap "$UI_QCL" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "text${UI_US} ${l}${UI_RS}" 0; done; n=1
+        ut "Что нового · " "What's new · "
+        ui_lpush "muted${UI_US} ${UI_TX}${UI_RS}key${UI_US}[w]${UI_RS}" 0
+        local _qcl=""
+        _cut_words_v _qcl "$UI_QCL" $(( W - 2 ))
+        ui_lpush "text${UI_US} ${_qcl}${UI_RS}" 0; n=1
     fi
     if [ -n "${UI_QCLURL:-}" ]; then
-        ui_lpush "key${UI_US} ${UI_QCLURL}${UI_RS}" 0; n=1
+        local _qurl="${UI_QCLURL#https://}"
+        [ $(( $(str_len "$_qurl") + 1 )) -le "$W" ] || _cut_to_v _qurl "$_qurl" $(( W - 1 ))
+        ui_lpush "key${UI_US} ${_qurl}${UI_RS}" 0; n=1
     fi
     [ "$n" = 1 ] && ui_lpush "" 0
     ui_optlines "$UI_CUR" "$W" 0
@@ -14967,13 +15771,13 @@ _ui_b_confirm() {
     ut "проверка портов пройдена" "port check passed"; ui_lpush "ok${UI_US} ✓ ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}" 0
 }
 ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — выбранная ветка)
-    local p="$1" ver="" a b risky=0 kind
-    UI_WP="$p"; UI_CUR="$2"
+    local p="${1:-0}" ver="" a b risky=0 kind pbr="${UI_PBRANCH:-}"
+    UI_WP="$p"; UI_CUR="${2:-0}"
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
-    ui_branches "$p"; ui_branch_idx "$UI_PBRANCH" && ver="${UI_BV[$UI_I]:-}"
+    ui_branches "$p"; ui_branch_idx "$pbr" && ver="${UI_BV[$UI_I]:-}"
     [ "$ver" = "?" ] && ver=""
     ut "Запустить установщик " "Run the installer of "; a="$UI_TX"; ut "ветка " "branch "
-    UI_Q="$a${UD_NAME[$p]} — $UI_TX$UI_PBRANCH${ver:+, $ver}?"
+    UI_Q="$a${UD_NAME[$p]:-} — $UI_TX$pbr${ver:+, $ver}?"
     # «сейчас → станет» — когда это переход (или понижение версии), слова о
     # нестабильной ветке — когда на неё ставят или переходят; у обновления в
     # своей ветке и у main ни того, ни другого, и Enter — «Да».
@@ -14985,18 +15789,18 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
             gotelegram) ut "Вернёт команду gotelegram от pro; прокси pro и его настройки останутся." "Restores the pro gotelegram command; the pro proxy and its settings stay."; UI_QFREE="$UI_TX" ;;
         esac
     fi
-    ui_branch_change "$p" "$UI_PBRANCH"
-    if [ -n "$REF_NOTE" ]; then
+    ui_branch_change "$p" "$pbr"
+    if [ -n "${REF_NOTE:-}" ]; then
         UI_QCHG="$REF_NOTE"
-        if [ -n "$REF_DOWN" ]; then ut "понижение версии" "version downgrade"; UI_QCHG+=" — $UI_TX"; UI_QCHGT=warn; fi
+        if [ -n "${REF_DOWN:-}" ]; then ut "понижение версии" "version downgrade"; UI_QCHG+=" — $UI_TX"; UI_QCHGT=warn; fi
     fi
-    if ui_branch_risky "$p" "$UI_PBRANCH"; then
-        risky=1; kind=$(ref_kind "$UI_PBRANCH")
-        ut "не стабильная ветка" "not the stable branch"; UI_QRISK="${UI_PBRANCH}${kind:+ — ${kind}}: $UI_TX"
+    if ui_branch_risky "$p" "$pbr"; then
+        risky=1; kind=$(ref_kind "$pbr")
+        ut "не стабильная ветка" "not the stable branch"; UI_QRISK="${pbr}${kind:+ — ${kind}}: $UI_TX"
     fi
     if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
-        UI_QCL=$(changelog_top_bullet "${PRODUCTS[$p]}" "$UI_PBRANCH") || UI_QCL=""
-        UI_QCLURL=$(changelog_release_url "${PRODUCTS[$p]}" "$UI_PBRANCH" "$ver") || UI_QCLURL=""
+        UI_QCL=$(changelog_top_bullet "${PRODUCTS[$p]:-}" "$pbr") || UI_QCL=""
+        UI_QCLURL=$(changelog_release_url "${PRODUCTS[$p]:-}" "$pbr" "$ver") || UI_QCLURL=""
     fi
     ui_items_clear; ut "Да" "Yes"; ui_item 1 "$UI_TX" yes; ut "Нет" "No"; ui_item 2 "$UI_TX" no
     if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
@@ -15010,8 +15814,14 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
     else ut "Да" "Yes"; hint="muted${UI_US}Enter — 1, ${UI_TX}${UI_RS}"; fi
     ut "ПОДТВЕРЖДЕНИЕ" "CONFIRM"; SH_RTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_RRIGHT="$hint"; SH_RRIGHT46="$hint"; SH_RBUILD=_ui_b_confirm
     ui_shell2
-    ut "да" "yes"; a="$UI_TX"; ut "нет" "no"
-    if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$UI_TX|" "Enter|2|2"; else ui_keys_fit "1|$a|" "2|$UI_TX|" "Enter|1|1"; fi
+    ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        ut "подробно" "details"
+        if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$b|" "3|$UI_TX||opt" "w|$UI_TX||opt" "Enter|2|2"
+        else ui_keys_fit "1|$a|" "2|$b|" "3|$UI_TX||opt" "w|$UI_TX||opt" "Enter|1|1"; fi
+    else
+        if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$b|" "Enter|2|2"; else ui_keys_fit "1|$a|" "2|$b|" "Enter|1|1"; fi
+    fi
 }
 _ui_b_lang_list() { ui_lclear; ui_optlines "$UI_CUR" "$1" 0; }
 _ui_b_lang_info() {
@@ -15151,6 +15961,17 @@ _ui_b_result() {
         if [ "$UI_LAZYMODE" = lite_site ]; then
             ut "UDP 443 был занят. Режим меняется в меню продукта: ${UD_CMD[$p]}" "UDP 443 was taken. Change the mode in the product menu: ${UD_CMD[$p]}"
             _R ' ' muted "$UI_TX" muted
+        fi
+    fi
+    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+        local _clr="${UD_CL_TOP[$p]:-}" _clw=$(( W - 7 ))
+        ui_lpush "" 0
+        if [ -n "$_clr" ] && [ "$_clw" -ge 12 ]; then
+            _cut_words_v _clr "$_clr" "$_clw"
+            ui_lpush "key${UI_US} [w] ${UI_RS}muted${UI_US}${_clr}${UI_RS}" 0
+        else
+            ut "что нового и коммиты" "what's new and commits"
+            ui_lpush "key${UI_US} [w] ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}" 0
         fi
     fi
     ui_lpush "" 0
@@ -15444,8 +16265,8 @@ ui_scr_splash() {
 # тихо — две строки без рамки. UD_NINST — сколько продуктов стоит.
 ui_summary() {
     local n=0 u g tk nm vv what sved p name msg short step sev
-    [ "$UI_C" -lt 60 ] && n=1
-    ut "сведения от " "data as of "; sved="$UI_TX$UD_SVED"
+    [ "${UI_C:-80}" -lt 60 ] && n=1
+    ut "сведения от " "data as of "; sved="$UI_TX${UD_SVED:-}"
     if [ "${#UD_NEWS[@]}" -eq 0 ] && [ "${#UD_PROB[@]}" -eq 0 ] && [ -z "${UD_SHOFF:-}" ]; then
         UI_SEG=""; _s ok "✓ "; ut "goInstaller: всё актуально" "goInstaller: all up to date"; _s text "$UI_TX"
         if [ "$n" = 0 ]; then ui_plural "${UD_NINST:-0}" продукт продукта продуктов product products; ut ", $UI_TX, проблем нет" ", $UI_TX, no problems"; _s muted "$UI_TX"; fi
@@ -15456,11 +16277,24 @@ ui_summary() {
         return 0
     fi
     UI_BX=()
-    for u in "${UD_NEWS[@]}"; do
-        IFS='|' read -r g tk nm vv what <<<"$u"
+    local urg=""
+    for u in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do
+        IFS='|' read -r g tk nm vv what urg <<<"$u"
         UI_SEG=""
-        if [ "$n" = 1 ]; then _s "$tk" "$g"; ui_padr "$nm" 15; _s name " $UI_P"; _s "$tk" "$vv"
-        else _s "$tk" " $g"; ui_padr "$nm" 17; _s name " $UI_P"; ui_padr "$vv" 20; _s "$tk" "$UI_P"; _s muted "$what"; fi
+        if [ "$n" = 1 ]; then
+            _s "$tk" "$g"; ui_padr "$nm" 15; _s name " $UI_P"; _s "$tk" "$vv"
+            case "${urg:-}" in
+                security*) _s err " [SEC]" ;;
+                breaking)  _s warn " [!]" ;;
+            esac
+        else
+            _s "$tk" " $g"; ui_padr "$nm" 17; _s name " $UI_P"; ui_padr "$vv" 20; _s "$tk" "$UI_P"; _s muted "$what"
+            case "${urg:-}" in
+                security+breaking) ut " [БЕЗОПАСН. !]" " [SECURITY !]"; _s err "$UI_TX" ;;
+                security)          ut " [БЕЗОПАСН.]" " [SECURITY]"; _s err "$UI_TX" ;;
+                breaking)          ut " [ВАЖНО]" " [BREAKING]"; _s warn "$UI_TX" ;;
+            esac
+        fi
         UI_BX+=("$UI_SEG")
     done
     if [ "${#UD_PROB[@]}" -gt 0 ]; then
@@ -15476,7 +16310,7 @@ ui_summary() {
                 UI_BX+=("${tk}${UI_US} ${g}${UI_RS}name${UI_US} ${UI_P}${UI_RS}text${UI_US}${msg}${UI_RS}muted${UI_US} → ${UI_RS}key${UI_US}${step}${UI_RS}")
             fi
         done
-        ut "диск ${UD_DISK} % · память ${UD_MEM} % · нагрузка ${UD_LOAD}" "disk ${UD_DISK} % · memory ${UD_MEM} % · load ${UD_LOAD}"
+        ut "диск ${UD_DISK:-0} % · память ${UD_MEM:-0} % · нагрузка ${UD_LOAD:-}" "disk ${UD_DISK:-0} % · memory ${UD_MEM:-0} % · load ${UD_LOAD:-}"
         if [ "$n" = 1 ]; then UI_BX+=("muted${UI_US}${UI_TX}${UI_RS}"); else UI_BX+=("text${UI_US} ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}"); fi
     fi
     if [ -n "${UD_SH:-}" ]; then
@@ -15484,10 +16318,10 @@ ui_summary() {
         _shield_sum_box
     fi
     local right bottom
-    if [ "$n" = 1 ]; then right="muted${UI_US}${UD_SVED}${UI_RS}"; else right="muted${UI_US}${sved}${UI_RS}"; fi
+    if [ "$n" = 1 ]; then right="muted${UI_US}${UD_SVED:-}${UI_RS}"; else right="muted${UI_US}${sved}${UI_RS}"; fi
     if [ "$n" = 1 ]; then ut " — меню" " — menu"; else ut " — открыть меню" " — open the menu"; fi
     bottom="key${UI_US}goinstall${UI_RS}muted${UI_US}${UI_TX}${UI_RS}"
-    ui_box "title${UI_US}goInstaller${UI_RS}muted${UI_US} · ${UD_HOST}${UI_RS}" "$right" "$bottom"
+    ui_box "title${UI_US}goInstaller${UI_RS}muted${UI_US} · ${UD_HOST:-server}${UI_RS}" "$right" "$bottom"
 }
 # Значок в приглашении: [go ↑2 ✚1 !2] — сколько обновлений, нового, замечаний.
 ui_badge() {
@@ -15526,18 +16360,19 @@ ui_scr_login() {  # ui_scr_login [отсчёт: сколько осталось,
 # Системные службы продукта: что показывать в карточке «СЛУЖБЫ».
 prod_units() {
     case "$1" in
-        govless)    printf 'x-ui nginx' ;;
-        gotelegram) printf 'telemt' ;;
-        godns)      printf 'dnsdist' ;;
-        gowarp)     printf 'warp-svc warp-bot' ;;
-        goamnezia)  printf 'goamnezia-admin' ;;
+        govless)    printf 'x-ui nginx govlessctl govless-bot govless-egress govless-egress-probe govless-awg-reconcile webapp-frontend cloudflared-quick cloudflared-url tunnel-health' ;;
+        gotelegram) printf 'telemt gotelegram-bot gotelegram-admin gotelegram-warp-egress gotelegram-warp-watch gotelegram-mekofix-v4 gotelegram-stats' ;;
+        godns)      printf 'dnsdist godns-bot godns-botd godns-web godns-sni' ;;
+        gokaskad)   printf 'kaskad-panel kaskad-bot kaskad-monitor kaskad-net kaskad-dns kaskad-egress kaskad-gw-xray kaskad-gw-tt kaskad-gw-sni kaskad-gw-encrypted-dns' ;;
+        gowarp)     printf 'warp-svc warp-bot gowarp-bot gowarp-health gowarp-awg-watch' ;;
+        goamnezia)  printf 'goamnezia-admin goamnezia-bot goamnezia-mcp-http goamnezia-pages' ;;
         *)          printf '' ;;
     esac
 }
 # Состояние службы продукта: run — работает; down — включена, но не
 # работает (сбой); off — стоит выключенной (решение человека, не сбой);
 # none — на машине её нет. prod_units — все службы продукта, а стоят не все:
-# goWARP pro ставит warp-svc только для 3X-UI, warp-bot — только с ботом. До
+# goWARP pro ставит warp-svc только для 3X-UI, gowarp-bot (прежде warp-bot) — только с ботом. До
 # 1.0.8 сводка при входе звала отсутствующие службы упавшими.
 unit_state() {
     local load
@@ -15637,6 +16472,28 @@ cert_scan() {
             d=$(basename "$f" .crt); _cert_one "$d" "$f" "acme.sh --list" 2
         done
     fi
+    # goDNS pro в режиме IP-сертификата (/etc/godns/tls/ip/current/fullchain.pem):
+    # короткоживущий сертификат (~6 дней), тревога при остатке меньше 2 суток.
+    if prod_installed godns && [ -r "$r/etc/godns/tls/ip/current/fullchain.pem" ]; then
+        local _gdf="" _gdcm="" _gddom="" _gdip=""
+        _gdf=$(prod_config_file godns) || _gdf=""
+        if [ -r "$_gdf" ]; then
+            _gdcm=$(_json_str "$_gdf" cert_mode 2>/dev/null) || _gdcm=""
+            _gddom=$(_json_str "$_gdf" domain 2>/dev/null) || _gddom=""
+        fi
+        _gddom="${_gddom//[[:space:]]/}"
+        if [ "$_gdcm" = ip ] || { [ -z "$_gdcm" ] && [ -z "$_gddom" ]; }; then
+            if [ -r "$_gdf" ]; then
+                _gdip=$(_json_str "$_gdf" cert_host 2>/dev/null) || _gdip=""
+                [ -n "$_gdip" ] || _gdip=$(_json_str "$_gdf" ip_cert_ip 2>/dev/null) || _gdip=""
+                [ -n "$_gdip" ] || _gdip=$(_json_str "$_gdf" public_ip 2>/dev/null) || _gdip=""
+            fi
+            _gdip="${_gdip//[[:cntrl:]|[:space:]]/}"
+            [ -n "$_gdip" ] || _gdip="goDNS pro IP"
+            ut "godns: Сертификат" "godns: Certificate"; hint="$UI_TX"
+            _cert_one "$_gdip" "$r/etc/godns/tls/ip/current/fullchain.pem" "$hint" 2
+        fi
+    fi
     return 0
 }
 
@@ -15702,7 +16559,15 @@ ui_model_load() {
                 if [ -n "$rv" ] && [ -n "$v" ] && ver_newer "$v" "$rv"; then
                     UD_UPD[i]=1; UD_UPDV[i]="$rv"
                     ut "обновление в ${UD_BRANCH[i]}" "update in ${UD_BRANCH[i]}"
-                    UD_NEWS+=("↑|update|${UD_NAME[i]}|$v → $rv|$UI_TX")
+                    local _nurg=""
+                    if changelog_has "$id" "${UD_BRANCH[i]}"; then
+                        _nurg=$(changelog_urgency "$id" "${UD_BRANCH[i]}" 2>/dev/null) || _nurg=""
+                    fi
+                    if [ -n "$_nurg" ]; then
+                        UD_NEWS+=("↑|update|${UD_NAME[i]}|$v → $rv|${UI_TX}|${_nurg}")
+                    else
+                        UD_NEWS+=("↑|update|${UD_NAME[i]}|$v → $rv|$UI_TX")
+                    fi
                 fi
             fi
         else
@@ -15775,7 +16640,18 @@ ui_model_load() {
         UD_SELFCL=1
         UD_SELFCL_TOP=$(changelog_top_bullet "@self" "${UD_SELFOWN:-main}") || UD_SELFCL_TOP=""
     fi
-    if [ -n "$UD_VERNEW" ]; then ut "новая версия установщика" "new installer version"; UD_NEWS+=("↑|update|goInstaller|$GOINST_VERSION → $UD_VERNEW|$UI_TX"); fi
+    if [ -n "$UD_VERNEW" ]; then
+        ut "новая версия установщика" "new installer version"
+        local _surg=""
+        if [ "${UD_SELFCL:-0}" = 1 ]; then
+            _surg=$(changelog_urgency "@self" "${UD_SELFOWN:-main}" 2>/dev/null) || _surg=""
+        fi
+        if [ -n "$_surg" ]; then
+            UD_NEWS+=("↑|update|goInstaller|$GOINST_VERSION → $UD_VERNEW|${UI_TX}|${_surg}")
+        else
+            UD_NEWS+=("↑|update|goInstaller|$GOINST_VERSION → $UD_VERNEW|$UI_TX")
+        fi
+    fi
     cert_scan
     # Окружения ботов от прежнего python — замечание под меню и в сводке при входе.
     comp_bots_load; comp_bot_probs
@@ -16124,7 +17000,7 @@ ui_read_key() {
     if [ "${UI_INPUT:-0}" = 0 ]; then
         case "$k" in
             [A-Z]) k="${k,}" ;;
-            з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; л|Л) k=k ;; у|У) k=e ;; ч|Ч) k=x ;; ц|Ц) k=w ;;
+            з|З) k=p ;; к|К) k=r ;; д|Д) k=l ;; г|Г) k=u ;; й|Й) k=q ;; с|С) k=c ;; ф|Ф) k=a ;; щ|Щ) k=o ;; ы|Ы) k=s ;; л|Л) k=k ;; у|У) k=e ;; ч|Ч) k=x ;; и|И) k=b ;; ц|Ц) k=w ;;
         esac
     fi
     UI_KEY="$k"
@@ -16143,8 +17019,8 @@ ui_flush_input() { local _k; while IFS= read -rsn1 -t 0.01 _k; do :; done; retur
 # Экран — UI_SCR и его параметры; назад — стек. Рисует ui_draw, действия —
 # ui_act. Установщик продукта идёт в обычном терминале: экран отдаётся ему
 # целиком, как было и до «Аркады».
-UI_STACK=()
-ui_push() { UI_STACK+=("$UI_SCR|$UI_CUR|${UI_WP:-}|${UI_PMODE:-}|${UI_PBRANCH:-}|${UI_WIZ:-0}|${UI_ONLY:-0}"); }
+UI_STACK=(); UI_SCR="${UI_SCR:-}"; UI_CUR="${UI_CUR:-0}"
+ui_push() { UI_STACK+=("${UI_SCR:-menu}|${UI_CUR:-0}|${UI_WP:-}|${UI_PMODE:-}|${UI_PBRANCH:-}|${UI_WIZ:-0}|${UI_ONLY:-0}"); }
 ui_go() { ui_push; UI_SCR="$1"; UI_CUR="${2:-0}"; }
 ui_back() {
     local n="${#UI_STACK[@]}" e
@@ -16171,10 +17047,18 @@ ui_leave_screen() { printf '\033[0m\033[?25h\033[?1049l' >/dev/tty 2>/dev/null |
 # Нарисовать текущий экран.
 ui_draw() {
     local p="${UI_WP:-0}"
-    UI_SPIN="${UI_SPINS:0:1}"
-    case "$UI_C" in 40) UI_SCR_DRAWN=small; ui_scr_small; ui_compose; ui_emit
-                        [ -n "${GOINST_UI_TRACE:-}" ] && printf 'small\n' >> "${GOINST_UI_TRACE}.draw"
-                        return 0 ;; esac
+    UI_SPIN="${UI_SPINS:-⠋}"; UI_SPIN="${UI_SPIN:0:1}"
+    if [ "${UI_LINES:-24}" -gt 24 ] && [ "${UI_SMALL:-0}" = 0 ]; then
+        if { [ "$UI_SCR" = changelog ] && [ "$UI_R" -eq 24 ] && [ "$(ui_size_mode)" = full ]; } || \
+           { [ "$UI_SCR" != changelog ] && [ "$UI_R" -gt 24 ]; }; then
+            ui_size
+        fi
+    fi
+    if [ "${UI_SMALL:-0}" = 1 ] || [ "$UI_C" = 40 ]; then
+        UI_SCR_DRAWN=small; ui_scr_small; ui_compose; ui_emit
+        [ -n "${GOINST_UI_TRACE:-}" ] && printf 'small\n' >> "${GOINST_UI_TRACE}.draw"
+        return 0
+    fi
     UI_SCR_DRAWN="$UI_SCR"
     case "$UI_SCR" in
         menu)    [ -n "${UI_POLLDIR:-}" ] && ui_poll_state; ui_scr_menu "$UI_CUR" ;;
@@ -16288,8 +17172,14 @@ ui_scr_selfupd() {
             ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
         fi
     fi
-    if [ "${UD_SELFCL:-0}" = 1 ] && [ -n "${UD_SELFCL_TOP:-}" ]; then
-        ui_wrap "$UD_SELFCL_TOP" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "text${UI_US}  ${l}${UI_RS}"; done
+    if [ "${UD_SELFCL:-0}" = 1 ] || changelog_has "@self" "$r"; then
+        local _scl_top=""
+        _scl_top=$(changelog_top_bullet "@self" "$r" 2>/dev/null) || _scl_top="${UD_SELFCL_TOP:-}"
+        if [ -n "$_scl_top" ]; then
+            ut "Что нового · " "What's new · "
+            ui_body "muted${UI_US}  ${UI_TX}${UI_RS}key${UI_US}[w]${UI_RS}"
+            ui_wrap "$_scl_top" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "text${UI_US}  ${l}${UI_RS}"; done
+        fi
     fi
     ui_body ""
     if [ "$sw" = 1 ]; then ut "Перевести goInstaller на ветку ${r}?" "Switch goInstaller to branch ${r}?"; else ut "Запустить обновление?" "Run the update?"; fi
@@ -16305,7 +17195,13 @@ ui_scr_selfupd() {
     [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
     [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_choicerows "$UI_CUR"
-    local a b; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+    local a b cw; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"
+    if [ "${UD_SELFCL:-0}" = 1 ]; then
+        local _bk="$UI_TX"; ut "подробно" "details"; cw="$UI_TX"
+        ui_keys_fit "1|$a|" "2|$b|" "w|$cw||opt" "0|$_bk|"
+    else
+        ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+    fi
 }
 # Ветка goInstaller: в какой ветке он живёт дальше. Обновления идут только в
 # ней; переход — через то же подтверждение, что и обновление.
@@ -18223,6 +19119,17 @@ ui_first_screen() {
     else ui_root menu; fi
 }
 
+_ui_f2_cycle() {
+    ui_size_next; ui_size; ui_tokens
+    [ "${UI_SCR:-}" = changelog ] && ui_cl_load
+    case "$(ui_size_mode)" in
+        full)    ut "Размер: на всё окно ${UI_C}×${UI_R} (F2 — дальше)" "Size: whole window ${UI_C}×${UI_R} (F2 — next)" ;;
+        center)  ut "Размер: 80×24 по центру (F2 — дальше)" "Size: 80×24 centred (F2 — next)" ;;
+        compact) ut "Размер: 80×24 в углу (F2 — дальше)" "Size: 80×24 in the corner (F2 — next)" ;;
+    esac
+    UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 ))
+}
+
 # Главный цикл «Аркады».
 ui_main() {
     local t0 tick=0.5 last_poll=$SECONDS refresh="${GOINST_MENU_REFRESH:-180}" n dirty=1 scr0=""
@@ -18241,7 +19148,7 @@ ui_main() {
     # Сводку при входе спрашиваем один раз, до первого экрана.
     if [ ! -e "$SUM_CHOICE" ] && [ -z "${GOINST_NO_SUMASK:-}" ]; then ui_root sumask; else ui_first_screen; fi
     while [ "$UI_SCR" != quit ]; do
-        if [ "$UI_RESIZED" = 1 ]; then UI_RESIZED=0; ui_size; ui_tokens; dirty=1; fi
+        if [ "$UI_RESIZED" = 1 ]; then UI_RESIZED=0; ui_size; ui_tokens; [ "$UI_SCR" = changelog ] && ui_cl_load; dirty=1; fi
         if [ -n "${UI_NOTE:-}" ] && [ "$SECONDS" -ge "${UI_NOTE_T:-0}" ]; then UI_NOTE=""; dirty=1; fi
         # Кадр — только когда есть что менять: нажатие, опрос со спиннером,
         # новое окно. Раньше экран уходил целиком раз в секунду, а это лишние
@@ -20722,7 +21629,7 @@ def dns_fail(wd, code, detail):
 
 
 # ── реестр портов К11.2 ─────────────────────────────────────────────────
-ROLES = ("awg", "vless", "site", "acme", "panel", "sub", "pages", "mcp", "api", "ssh-hop")
+ROLES = ("awg", "vless", "site", "acme", "panel", "sub", "pages", "mcp", "api", "ssh-hop", "webapp", "egress-socks", "egress-api")
 
 
 def cmd_reg(d):
@@ -21515,6 +22422,7 @@ def clean_str(val):
     s = val if isinstance(val, str) else str(val)
     s = ANSI_RE.sub("", s)
     s = INVIS_RE.sub("", s)
+    s = re.sub(r"[\r\n\t]+", " ", s)
     s = DELIM_RE.sub(lambda m: m.group(0).replace("<", "\uff1c"), s)
     for rx, repl in REDACT_RULES:
         s = rx.sub(repl, s)
@@ -22119,7 +23027,7 @@ def cmd_feed_sync(force, ver_cache_dir, goinst_dir, pubkey_hex, proto_rule, redi
 
     base_cfg_lines = [
         "silent",
-        "location",
+        "max-redirs = 0",
         proto_rule,
         redir_rule,
         "max-filesize = 2097152",
@@ -22301,9 +23209,9 @@ def _nat_parts(seg):
         if not tok:
             continue
         if tok.isdigit():
-            parts.append((0, int(tok)))
+            parts.append((1, int(tok)))
         else:
-            parts.append((1, tok))
+            parts.append((0, tok))
     return tuple(parts)
 
 
@@ -22433,18 +23341,28 @@ def normalize_release(rel, lang, include_commits=True):
     if include_commits:
         for c in (rel.get("commits") or []):
             if isinstance(c, dict):
+                csha = clean_str(c.get("sha", ""))[:12]
+                if csha == "0000000":
+                    continue
+                cdate = clean_str(c.get("date", ""))
+                if cdate == "1970-01-01":
+                    cdate = ""
                 commits.append({
-                    "sha": clean_str(c.get("sha", ""))[:12],
-                    "date": clean_str(c.get("date", "")),
+                    "sha": csha,
+                    "date": cdate,
                     "type": clean_str(c.get("type", "other")),
                     "scope": clean_str(c.get("scope", "")),
                     "subject": clean_str(c.get("subject", "")),
                 })
     m_urls = [clean_str(u) for u in (rel.get("mirror_urls") or []) if clean_str(u)]
     restarts = [clean_str(u) for u in (rel.get("restarts") or []) if clean_str(u)]
+    rdate = clean_str(rel.get("date", ""))
+    if rdate == "1970-01-01":
+        rdate = ""
+    rver = clean_str(rel.get("version", "")).replace("\\", "").replace("|", "")
     return {
-        "version": clean_str(rel.get("version", "")),
-        "date": clean_str(rel.get("date", "")),
+        "version": rver,
+        "date": rdate,
         "head_sha": clean_str(rel.get("head_sha") or rel.get("tag_or_sha") or ""),
         "urgency": clean_str(rel.get("urgency", "normal")),
         "breaking": bool(rel.get("breaking", False)),
@@ -22481,24 +23399,40 @@ def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, h
     all_rels.sort(key=lambda r: ver_key(r.get("version", "")), reverse=True)
     eff_to = to_v or tgt_ver or (all_rels[0]["version"] if all_rels else "")
     eff_from = from_v if from_v else inst_ver
+    has_pending_window = bool(eff_from and eff_to and ver_gt(eff_to, eff_from))
+    pending_rels = (
+        [r for r in all_rels if ver_gt(r["version"], eff_from) and ver_le(r["version"], eff_to)]
+        if has_pending_window
+        else []
+    )
     if history:
-        chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))]
-    elif eff_from and eff_to and ver_gt(eff_to, eff_from):
-        chosen = [r for r in all_rels if ver_gt(r["version"], eff_from) and ver_le(r["version"], eff_to)]
+        if from_v:
+            chosen = [r for r in all_rels if ver_gt(r["version"], from_v) and (not eff_to or ver_le(r["version"], eff_to))]
+        else:
+            chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))]
+    elif has_pending_window:
+        chosen = list(pending_rels)
     elif from_v:
         chosen = [r for r in all_rels if ver_gt(r["version"], from_v) and (not eff_to or ver_le(r["version"], eff_to))]
+    elif to_v:
+        chosen = [r for r in all_rels if r["version"] == to_v][:1]
     else:
-        chosen = all_rels[:1]
-    missed = len(chosen) if (eff_from and eff_to and ver_gt(eff_to, eff_from)) else 0
+        chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))][:1]
+    missed = len(pending_rels) if has_pending_window else 0
     chosen = chosen[:max_rel]
-    brk = any(r["breaking"] or bool(r["highlights"].get("breaking_notes")) for r in chosen)
-    sec = any(r["urgency"] == "security" or bool(r["highlights"].get("security")) for r in chosen)
+    range_for_flags = (
+        pending_rels
+        if (has_pending_window or (history and bool(eff_from) and not from_v))
+        else chosen
+    )
+    brk = any(r["breaking"] or bool(r["highlights"].get("breaking_notes")) for r in range_for_flags)
+    sec = any(r["urgency"] == "security" or bool(r["highlights"].get("security")) for r in range_for_flags)
     return {
         "status": "success",
         "contract": 1,
         "product": product,
         "product_name": pname,
-        "branch": branch or str(doc.get("branch") or "main"),
+        "branch": str(doc.get("branch") or branch or "main"),
         "installed_version": inst_ver or None,
         "target_version": eff_to or None,
         "missed_count": missed,
@@ -22509,17 +23443,88 @@ def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, h
 
 
 def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, history_s, commits_s, max_s, lang, ver_cache_dir, goinst_dir, b64_file="", prod_dirs_csv="", width_s="76"):
+    import textwrap
     history = history_s == "1"
     commits = commits_s == "1"
     max_rel = max(1, min(30, int(max_s))) if str(max_s).isdigit() else 10
-    width = max(38, int(width_s)) if str(width_s).isdigit() else 76
+    width = max(34, int(width_s)) if str(width_s).isdigit() else 76
     resp = build_changelog_response(
         product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
     )
     rels = resp["releases"]
+    def _norm_txt(s):
+        return re.sub(r"\s+", " ", (s or "").strip().rstrip(".!?;:")).lower()
+    def _first_bullet(r):
+        for ck in ("security", "breaking_notes", "fixed", "added", "changed"):
+            arr = r["highlights"].get(ck) or []
+            if arr:
+                return arr[0]
+        return ""
+    def _summary_redundant(r):
+        sm = _norm_txt(r.get("summary"))
+        if not sm:
+            return True
+        if sm == _norm_txt(r.get("title")):
+            return True
+        fb = _norm_txt(_first_bullet(r))
+        return bool(fb and sm == fb)
+    def _wrap_lines(txt, max_w, init_i="", sub_i=""):
+        if not txt:
+            return []
+        tw = textwrap.TextWrapper(
+            width=max(20, max_w),
+            initial_indent=init_i,
+            subsequent_indent=sub_i,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        raw = tw.wrap(txt)
+        out_l = []
+        for ln in raw:
+            if len(ln) <= max_w:
+                out_l.append(ln)
+            else:
+                # Hard-wrap overlong single tokens (e.g. long paths/URLs) on '/' or max_w boundaries
+                cur = ln
+                pref = ""
+                while len(pref + cur) > max_w and (max_w - len(pref)) >= 12:
+                    avail = max_w - len(pref)
+                    cut = cur.rfind("/", 8, avail + 1)
+                    if cut <= 0:
+                        cut = avail
+                    else:
+                        cut += 1
+                    out_l.append(pref + cur[:cut])
+                    cur = cur[cut:]
+                    pref = sub_i
+                if cur:
+                    out_l.append(pref + cur)
+        return out_l
+    def _is_sec(r):
+        return r.get("urgency") == "security" or bool(r["highlights"].get("security"))
+    def _is_brk(r):
+        return bool(r.get("breaking")) or bool(r["highlights"].get("breaking_notes"))
+
     if mode == "json":
         sys.stdout.write(jdump(resp) + "\n")
         return 0
+    if mode == "urgency":
+        if not rels:
+            return 1
+        if resp.get("missed_count", 0) == 0 and not from_v and not to_v:
+            return 1
+        sec = bool(resp.get("security_in_range"))
+        brk = bool(resp.get("breaking_in_range"))
+        if sec and brk:
+            sys.stdout.write("security+breaking\n")
+            return 0
+        if sec:
+            sys.stdout.write("security\n")
+            return 0
+        if brk:
+            sys.stdout.write("breaking\n")
+            return 0
+        return 1
     if mode == "top_bullet":
         if not rels:
             return 1
@@ -22555,7 +23560,8 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
             else:
                 sys.stdout.write("↑ новых: %d\n" % resp["missed_count"])
         else:
-            sys.stdout.write("%s\n" % (rels[0].get("version") or ""))
+            bver = (rels[0].get("version") or "").replace("\\", "").replace("|", "")
+            sys.stdout.write("%s\n" % bver)
         return 0
     if mode == "compact":
         if not rels:
@@ -22567,9 +23573,17 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                     if b not in bullets:
                         bullets.append(b)
         hdr = "What's new" if lang == "en" else "Что нового"
-        sys.stderr.write("  %s (%s):\n" % (hdr, resp["target_version"] or rels[0]["version"]))
+        ubadges = []
+        if resp.get("security_in_range"):
+            ubadges.append("[SECURITY]")
+        if resp.get("breaking_in_range"):
+            ubadges.append("[BREAKING]")
+        b_sfx = (" " + " ".join(ubadges)) if ubadges else ""
+        sys.stderr.write("  %s (%s)%s:\n" % (hdr, resp["target_version"] or rels[0]["version"], b_sfx))
+        cw = max(44, min(width - 2, 100))
         for b in bullets[:3]:
-            sys.stderr.write("    • %s\n" % b)
+            for ln in _wrap_lines(b, cw, "    • ", "      "):
+                sys.stderr.write(ln + "\n")
         rurl = rels[0].get("release_url") or ""
         if rurl:
             lbl = "Release" if lang == "en" else "Релиз"
@@ -22579,26 +23593,72 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
         tab = mode.split(":", 1)[1]
         US = "\x1f"
         RS = "\x1e"
+        tw = max(34, width)
         def seg(tok, txt):
             return "%s%s%s%s" % (tok, US, txt, RS)
         lines = []
         if not rels:
-            msg = "No changelog entries yet." if lang == "en" else "Сведений об изменениях пока нет."
-            lines.append(seg("muted", " " + msg))
+            cli_arg = "" if product == "@self" else (" " + product)
+            if lang == "en":
+                t_msg = "No changelog entries yet."
+                b_msg = "The update feed is not loaded yet or this server is offline."
+                m_lbl = "Check mirrors: "
+                c_lbl = "Query via CLI: "
+            else:
+                t_msg = "Сведений об изменениях пока нет."
+                b_msg = "Лента обновлений ещё не загружена или сервер работает офлайн."
+                m_lbl = "Проверить зеркала: "
+                c_lbl = "Запросить из CLI:  "
+            lines.append(seg("warn", " ! ") + seg("title", t_msg))
+            lines.append("")
+            for wln in _wrap_lines(b_msg, tw, "   ", "   "):
+                lines.append(seg("muted", wln))
+            lines.append("")
+            m_cmd = "goinstall --mirrors test"
+            c_cmd = "goinstall --changelog%s" % cli_arg
+            if len("   " + m_lbl + m_cmd) <= tw:
+                lines.append(seg("muted", "   " + m_lbl) + seg("key", m_cmd))
+            else:
+                lines.append(seg("muted", "   " + m_lbl.strip()))
+                lines.append(seg("key", "     " + m_cmd))
+            if len("   " + c_lbl + c_cmd) <= tw:
+                lines.append(seg("muted", "   " + c_lbl) + seg("key", c_cmd))
+            else:
+                lines.append(seg("muted", "   " + c_lbl.strip()))
+                lines.append(seg("key", "     " + c_cmd))
         elif tab == "0":
             for idx, r in enumerate(rels):
                 if idx > 0:
                     lines.append("")
                 urg = r["urgency"]
-                utok = "err" if (urg == "security" or r["breaking"]) else ("update" if urg == "recommended" else "ok")
+                is_s = _is_sec(r)
+                is_b = _is_brk(r)
+                utok = "err" if (is_s or is_b) else ("update" if urg == "recommended" else "ok")
                 head = seg("title", " %s" % r["version"])
+                hlen = 1 + len(r["version"])
                 if r["date"]:
-                    head += seg("muted", " · %s" % r["date"])
+                    d_s = " · %s" % r["date"]
+                    head += seg("muted", d_s)
+                    hlen += len(d_s)
+                if is_s:
+                    head += seg("err", " [SECURITY]")
+                    hlen += 11
+                if is_b:
+                    head += seg("warn", " [BREAKING]")
+                    hlen += 11
                 if r["title"]:
-                    head += seg(utok, " — %s" % r["title"])
-                lines.append(head)
-                if r["summary"]:
-                    lines.append(seg("muted", "   %s" % r["summary"]))
+                    if hlen + 3 + len(r["title"]) <= tw:
+                        head += seg(utok, " — %s" % r["title"])
+                        lines.append(head)
+                    else:
+                        lines.append(head)
+                        for tln in _wrap_lines(r["title"], tw, "   ", "   "):
+                            lines.append(seg(utok, tln))
+                else:
+                    lines.append(head)
+                if r["summary"] and not _summary_redundant(r):
+                    for sln in _wrap_lines(r["summary"], tw, "   ", "   "):
+                        lines.append(seg("muted", sln))
                 cat_labels = {
                     "security": ("БЕЗОПАСНОСТЬ", "SECURITY", "err"),
                     "breaking_notes": ("ВАЖНО", "BREAKING", "warn"),
@@ -22613,27 +23673,66 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                     ru_l, en_l, ctok = cat_labels[ck]
                     lines.append(seg(ctok, "   %s:" % (en_l if lang == "en" else ru_l)))
                     for it in items:
-                        lines.append(seg("text", "    • %s" % it))
+                        for iln in _wrap_lines(it, tw, "    • ", "      "):
+                            lines.append(seg("text", iln))
                 if r["metrics"]:
                     ml = "Optimization:" if lang == "en" else "Оптимизация:"
                     lines.append(seg("cursor", "   %s" % ml))
                     for m in r["metrics"]:
                         tail = " (%s)" % m["delta"] if m["delta"] else ""
-                        lines.append(seg("text", "    ⚡ %s: %s → %s%s" % (m["label"], m["before"], m["after"], tail)))
+                        mtxt = "%s: %s → %s%s" % (m["label"], m["before"], m["after"], tail)
+                        for mln in _wrap_lines(mtxt, tw, "    ⚡ ", "      "):
+                            lines.append(seg("text", mln))
                 if r["release_url"]:
-                    lines.append(seg("key", "   %s" % r["release_url"]))
+                    rurl = r["release_url"]
+                    rlbl = "Release: " if lang == "en" else "Релиз: "
+                    disp_u = rurl
+                    if len("   " + rlbl + disp_u) > tw and disp_u.startswith("https://"):
+                        disp_u = disp_u[len("https://"):]
+                    if len("   " + rlbl + disp_u) <= tw:
+                        lines.append(seg("muted", "   " + rlbl) + seg("key", disp_u))
+                    elif len("   " + disp_u) <= tw:
+                        lines.append(seg("muted", "   " + rlbl.strip()))
+                        lines.append(seg("key", "   " + disp_u))
+                    else:
+                        lines.append(seg("muted", "   " + rlbl.strip()))
+                        for uln in _wrap_lines(disp_u, tw, "    ", "    "):
+                            lines.append(seg("key", uln))
         elif tab == "1":
             for r in rels:
-                brk_s = " !" if r["breaking"] else ""
+                badges = ""
+                if _is_sec(r):
+                    badges += " [SEC]"
+                if _is_brk(r):
+                    badges += " [!]"
                 row = seg("title", " %-8s" % r["version"])
+                plen = 9
                 if r["date"]:
-                    row += seg("muted", " %s " % r["date"])
-                row += seg("text", "%s%s" % (r["title"] or r["summary"] or "—", brk_s))
-                lines.append(row)
+                    ds = " %s " % r["date"]
+                    row += seg("muted", ds)
+                    plen += len(ds)
+                else:
+                    row += seg("muted", " ")
+                    plen += 1
+                ttl = (r["title"] or r["summary"] or "—") + badges
+                if plen + len(ttl) <= tw:
+                    row += seg("text", ttl)
+                    lines.append(row)
+                else:
+                    t_lines = _wrap_lines(ttl, max(20, tw - plen), "", "")
+                    if t_lines:
+                        row += seg("text", t_lines[0])
+                        lines.append(row)
+                        for extra_t in t_lines[1:]:
+                            for w_ext in _wrap_lines(extra_t, tw, "          ", "          "):
+                                lines.append(seg("text", w_ext))
+                    else:
+                        lines.append(row)
                 for ck in ("security", "fixed", "added", "changed"):
                     items = r["highlights"].get(ck) or []
                     if items:
-                        lines.append(seg("muted", "          • %s" % items[0]))
+                        for bln in _wrap_lines(items[0], tw, "          • ", "            "):
+                            lines.append(seg("muted", bln))
                         break
         else:
             any_c = False
@@ -22641,14 +23740,27 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                 if not r["commits"]:
                     continue
                 any_c = True
-                lines.append(seg("title", " %s (%s)" % (r["version"], r["date"] or "—")))
+                lines.append(seg("title", (" %s (%s)" % (r["version"], r["date"])) if r["date"] else (" %s" % r["version"])))
                 for c in r["commits"]:
                     sc = "(%s)" % c["scope"] if c["scope"] else ""
-                    lines.append(
-                        seg("key", "  %-8s " % (c["sha"][:8] or "—"))
-                        + seg("muted", "%s%s: " % (c["type"], sc))
-                        + seg("text", c["subject"])
-                    )
+                    sha_p = "  %-8s " % (c["sha"][:8] or "—")
+                    typ_p = "%s%s: " % (c["type"], sc)
+                    p_len = len(sha_p) + len(typ_p)
+                    if p_len + len(c["subject"]) <= tw:
+                        lines.append(seg("key", sha_p) + seg("muted", typ_p) + seg("text", c["subject"]))
+                    else:
+                        s_wrapped = _wrap_lines(typ_p + c["subject"], max(20, tw - len(sha_p)), "", "")
+                        if s_wrapped:
+                            first_s = s_wrapped[0]
+                            if first_s.startswith(typ_p):
+                                lines.append(seg("key", sha_p) + seg("muted", typ_p) + seg("text", first_s[len(typ_p):]))
+                            else:
+                                lines.append(seg("key", sha_p) + seg("text", first_s))
+                            indent = " " * len(sha_p)
+                            for cont in s_wrapped[1:]:
+                                lines.append(seg("text", indent + cont))
+                        else:
+                            lines.append(seg("key", sha_p) + seg("muted", typ_p))
             if not any_c:
                 msg = "No commits recorded for this range." if lang == "en" else "Коммитов для этого диапазона нет."
                 lines.append(seg("muted", " " + msg))
@@ -22656,48 +23768,106 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
             sys.stdout.write(ln + "\n")
         return 0
 
-    # Human CLI output strictly on stderr
-    hdr_ver = "%s → %s" % (inst_ver, resp["target_version"]) if (inst_ver and resp["target_version"] and inst_ver != resp["target_version"]) else (resp["target_version"] or inst_ver or "—")
-    sys.stderr.write("\n  %s (%s · %s)\n" % (resp["product_name"], resp["branch"], hdr_ver))
-    sys.stderr.write("  " + ("─" * min(60, width)) + "\n")
+    # Human CLI output strictly on stderr (width-aware via menu_cols, TTY-aware ANSI)
+    hw = max(44, min(width - 2, 104))
+    use_color = (
+        sys.stderr.isatty()
+        and os.environ.get("GOINST_COLOR") != "none"
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM", "dumb") not in ("", "dumb")
+    )
+    C_BOLD = "\033[1m" if use_color else ""
+    C_DIM = "\033[2m" if use_color else ""
+    C_CYAN = "\033[0;36m" if use_color else ""
+    C_GREEN = "\033[0;32m" if use_color else ""
+    C_YELLOW = "\033[1;33m" if use_color else ""
+    C_RED = "\033[0;31m" if use_color else ""
+    C_NC = "\033[0m" if use_color else ""
+
+    hdr_ver = (
+        "%s → %s" % (inst_ver, resp["target_version"])
+        if (inst_ver and resp["target_version"] and inst_ver != resp["target_version"])
+        else (resp["target_version"] or inst_ver or "—")
+    )
+    rng_badges = []
+    if resp.get("security_in_range"):
+        rng_badges.append("%s[SECURITY]%s" % (C_RED + C_BOLD, C_NC))
+    if resp.get("breaking_in_range"):
+        rng_badges.append("%s[BREAKING]%s" % (C_YELLOW, C_NC))
+    rng_sfx = ("  " + " ".join(rng_badges)) if rng_badges else ""
+    sys.stderr.write("\n  %s%s%s (%s · %s)%s\n" % (C_CYAN + C_BOLD, resp["product_name"], C_NC, resp["branch"], hdr_ver, rng_sfx))
+    sys.stderr.write("  %s%s%s\n" % (C_DIM, "─" * min(64, max(38, hw - 2)), C_NC))
     if not rels:
         msg = "No changelog data available." if lang == "en" else "Сведений об изменениях пока нет."
-        sys.stderr.write("  %s\n" % msg)
+        hint_m = "Check update mirrors: goinstall --mirrors test" if lang == "en" else "Проверить зеркала обновлений: goinstall --mirrors test"
+        sys.stderr.write("  %s\n  %s%s%s\n" % (msg, C_DIM, hint_m, C_NC))
         return 0
+    cat_names = {
+        "security": ("SECURITY" if lang == "en" else "БЕЗОПАСНОСТЬ", C_RED + C_BOLD),
+        "breaking_notes": ("BREAKING" if lang == "en" else "ВАЖНЫЕ ИЗМЕНЕНИЯ", C_YELLOW),
+        "fixed": ("Fixed" if lang == "en" else "Исправлено", C_GREEN),
+        "added": ("Added" if lang == "en" else "Добавлено", C_CYAN),
+        "changed": ("Changed" if lang == "en" else "Изменено", C_BOLD),
+    }
     for r in rels:
-        t_part = (" — " + r["title"]) if r["title"] else ""
-        d_part = (" (" + r["date"] + ")") if r["date"] else ""
-        sys.stderr.write("\n  [%s]%s%s\n" % (r["version"], d_part, t_part))
-        if r["summary"]:
-            sys.stderr.write("  %s\n" % r["summary"])
-        cat_names = {
-            "security": ("SECURITY" if lang == "en" else "БЕЗОПАСНОСТЬ"),
-            "breaking_notes": ("BREAKING" if lang == "en" else "ВАЖНЫЕ ИЗМЕНЕНИЯ"),
-            "fixed": ("Fixed" if lang == "en" else "Исправлено"),
-            "added": ("Added" if lang == "en" else "Добавлено"),
-            "changed": ("Changed" if lang == "en" else "Изменено"),
-        }
+        d_clean = (r.get("date") or "").strip()
+        d_part = (" (%s)" % d_clean) if d_clean else ""
+        r_badges = []
+        if _is_sec(r):
+            r_badges.append("%s[SECURITY]%s" % (C_RED + C_BOLD, C_NC))
+        if _is_brk(r):
+            r_badges.append("%s[BREAKING]%s" % (C_YELLOW, C_NC))
+        b_part = (" " + " ".join(r_badges)) if r_badges else ""
+        ver_hdr = "  %s[%s]%s%s%s" % (C_BOLD, r["version"], C_NC, d_part, b_part)
+        if r["title"]:
+            plain_prefix_len = 2 + len("[%s]%s" % (r["version"], d_part)) + (12 * len(r_badges)) + 3
+            if plain_prefix_len + len(r["title"]) <= hw:
+                sys.stderr.write("\n%s — %s\n" % (ver_hdr, r["title"]))
+            else:
+                sys.stderr.write("\n%s\n" % ver_hdr)
+                for tln in _wrap_lines(r["title"], hw, "    ", "    "):
+                    sys.stderr.write(tln + "\n")
+        else:
+            sys.stderr.write("\n%s\n" % ver_hdr)
+        if r["summary"] and not _summary_redundant(r):
+            for sln in _wrap_lines(r["summary"], hw, "    ", "    "):
+                sys.stderr.write("%s%s%s\n" % (C_DIM, sln, C_NC))
         for ck in ("security", "breaking_notes", "fixed", "added", "changed"):
             items = r["highlights"].get(ck) or []
             if not items:
                 continue
-            sys.stderr.write("    %s:\n" % cat_names[ck])
+            cname, ccol = cat_names[ck]
+            sys.stderr.write("    %s%s:%s\n" % (ccol, cname, C_NC))
             for it in items:
-                sys.stderr.write("      • %s\n" % it)
+                for iln in _wrap_lines(it, hw, "      • ", "        "):
+                    sys.stderr.write(iln + "\n")
         if r["metrics"]:
-            sys.stderr.write("    %s:\n" % ("Optimization" if lang == "en" else "Оптимизация"))
+            sys.stderr.write("    %s%s:%s\n" % (C_CYAN, ("Optimization" if lang == "en" else "Оптимизация"), C_NC))
             for m in r["metrics"]:
                 d_s = (" (%s)" % m["delta"]) if m["delta"] else ""
-                sys.stderr.write("      • %s: %s → %s%s\n" % (m["label"], m["before"], m["after"], d_s))
+                m_txt = "%s: %s → %s%s" % (m["label"], m["before"], m["after"], d_s)
+                for mln in _wrap_lines(m_txt, hw, "      • ", "        "):
+                    sys.stderr.write(mln + "\n")
         if r["release_url"]:
-            sys.stderr.write("    %s: %s\n" % ("Release" if lang == "en" else "Релиз", r["release_url"]))
+            ru_lbl = ("GitHub" if "github.com" in r["release_url"] else ("Release" if lang == "en" else "Релиз"))
+            if "github.com" in r["release_url"]:
+                ru_lbl = "Release (GitHub)" if lang == "en" else "Релиз (GitHub)"
+            sys.stderr.write("    %s: %s%s%s\n" % (ru_lbl, C_CYAN, r["release_url"], C_NC))
         for mu in r["mirror_urls"]:
             sys.stderr.write("    %s: %s\n" % ("Mirror" if lang == "en" else "Зеркало", mu))
         if commits and r["commits"]:
-            sys.stderr.write("    %s:\n" % ("Commits" if lang == "en" else "Коммиты"))
+            sys.stderr.write("    %s%s:%s\n" % (C_BOLD, ("Commits" if lang == "en" else "Коммиты"), C_NC))
             for c in r["commits"]:
                 sc = ("(%s)" % c["scope"]) if c["scope"] else ""
-                sys.stderr.write("      %s  %s%s: %s\n" % ((c["sha"][:8] or "—"), c["type"], sc, c["subject"]))
+                c_head = "      %s  %s%s: " % ((c["sha"][:8] or "—"), c["type"], sc)
+                for cln in _wrap_lines(c["subject"], hw, c_head, " " * len(c_head)):
+                    sys.stderr.write(cln + "\n")
+    if not history or not commits:
+        cli_target = "" if product == "@self" else (" " + product)
+        next_flags = ("" if history else " --history") + ("" if commits else " --commits")
+        next_cmd = "goinstall --changelog%s%s" % (cli_target, next_flags)
+        tip_lbl = "More" if lang == "en" else "Подробно"
+        sys.stderr.write("\n  %s%s: %s%s\n" % (C_DIM, tip_lbl, next_cmd, C_NC))
     return 0
 
 
@@ -23308,12 +24478,16 @@ def cmd_run_pg_bounded(*args):
     pgid = proc.pid
     sig_state = {"cleaning": False}
 
+    class _ParentSignal(BaseException):
+        def __init__(self, signum):
+            BaseException.__init__(self)
+            self.signum = int(signum)
+
     def _on_parent_signal(signum, _frame):
         if sig_state["cleaning"]:
             return
         sig_state["cleaning"] = True
-        _terminate_pg(proc, pgid, min(grace_sec, 2.0))
-        os._exit(128 + int(signum))
+        raise _ParentSignal(signum)
 
     for _sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
         _sig_num = getattr(signal, _sig_name, None)
@@ -23328,6 +24502,9 @@ def cmd_run_pg_bounded(*args):
         if _pgid_alive(pgid):
             _terminate_pg(proc, pgid, min(grace_sec, 1.0))
         return rc
+    except _ParentSignal as sig_exc:
+        _terminate_pg(proc, pgid, min(grace_sec, 2.0))
+        return 128 + sig_exc.signum
     except subprocess.TimeoutExpired:
         _terminate_pg(proc, pgid, grace_sec)
         return 124
@@ -23471,12 +24648,12 @@ mirrors_cli() {
         list)
             local -a urls=()
             mapfile -t urls < <(mirrors_list_urls)
-            if [ "$js" -eq 1 ]; then
-                python3 -I - "$VER_CACHE/@feed-status.json" "$VER_CACHE/@mirror-health" "${GOINST_MIRROR_COOLDOWN:-900}" "${urls[@]}" <<'MPY'
+            local _ml_out
+            _ml_out=$(python3 -I - "$js" "$VER_CACHE/@feed-status.json" "$VER_CACHE/@mirror-health" "${GOINST_MIRROR_COOLDOWN:-900}" "${urls[@]}" <<'MPY'
 import json, os, sys, time
 def _emit_list():
-    st_p, mh_p, cd_s = sys.argv[1], sys.argv[2], sys.argv[3]
-    urls = sys.argv[4:]
+    as_json, st_p, mh_p, cd_s = sys.argv[1] == "1", sys.argv[2], sys.argv[3], sys.argv[4]
+    urls = sys.argv[5:]
     st, mh = {}, {}
     for p, dst in ((st_p, "st"), (mh_p, "mh")):
         if os.path.isfile(p) and not os.path.islink(p):
@@ -23500,39 +24677,85 @@ def _emit_list():
     cd_active = bool(prim_u and len(urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in urls[1:])
     cd_rem = max(0, cd_until - now_ts) if cd_active else 0
     pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+    eff_act = "" if (cd_active and act_u == prim_u) else act_u
     items = []
     for idx, u in enumerate(urls, 1):
-        active = (act_u == u and bool(act_u))
-        is_prim_cd = (idx == 1 and cd_active and not active)
+        is_prim_cd = (idx == 1 and cd_active)
+        active = (not is_prim_cd) and (eff_act == u and bool(eff_act))
         items.append({
             "index": idx,
             "url": u,
-            "status": "ok" if active else ("cooldown" if is_prim_cd else "standby"),
+            "status": "cooldown" if is_prim_cd else ("ok" if active else "standby"),
             "active": active,
             "preferred": (u == pref_u),
             "ed25519_verified": bool(st.get("ed25519_verified")) if active else False,
             "revision": st.get("revision") if active else None,
-            "cooldown_until": cd_until if (idx == 1 and cd_active) else None,
-            "cooldown_remaining_sec": cd_rem if (idx == 1 and cd_active) else 0,
+            "cooldown_until": cd_until if is_prim_cd else None,
+            "cooldown_remaining_sec": cd_rem if is_prim_cd else 0,
         })
-    out = {
-        "status": "success",
-        "contract": 1,
-        "active_mirror": act_u or None,
-        "preferred_mirror": pref_u,
-        "primary_cooldown_until": cd_until if cd_active else None,
-        "primary_cooldown_remaining_sec": cd_rem,
-        "mirrors": items,
-    }
-    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+    if as_json:
+        out = {
+            "status": "success",
+            "contract": 1,
+            "active_mirror": eff_act or None,
+            "preferred_mirror": pref_u,
+            "primary_cooldown_until": cd_until if cd_active else None,
+            "primary_cooldown_remaining_sec": cd_rem,
+            "mirrors": items,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+    else:
+        for it in items:
+            if it["status"] == "cooldown":
+                st_lbl = "cooldown"
+            elif it["active"]:
+                st_lbl = "active"
+            elif cd_active and it["preferred"]:
+                st_lbl = "preferred"
+            else:
+                st_lbl = "standby"
+            rev_s = ("rev %s" % it["revision"]) if it["revision"] is not None else "—"
+            sys.stdout.write("%d|%s|%d|%s|%s\n" % (it["index"], st_lbl, int(it["cooldown_remaining_sec"] or 0), rev_s, it["url"]))
 _emit_list()
 MPY
+            )
+            if [ "$js" -eq 1 ]; then
+                printf '%s\n' "$_ml_out"
                 return 0
             fi
-            for url in "${urls[@]}"; do
-                i=$(( i + 1 ))
-                printf '  %d) %s\n' "$i" "$url" >&2
-            done
+            local _h_st _h_rv _h_ur _r_idx _r_st _r_cd _r_rv _r_url _c_st _c_rv _st_col _prim_cd=0 _cd_m
+            _pad_to_v _h_st "$(bi "СТАТУС" "STATUS")" 18
+            _pad_to_v _h_rv "$(bi "РЕВИЗИЯ" "REV")" 14
+            _h_ur="$(bi "ЗЕРКАЛО" "MIRROR")"
+            printf '  %-3s %s  %s  %s\n' "#" "$_h_st" "$_h_rv" "$_h_ur" >&2
+            while IFS='|' read -r _r_idx _r_st _r_cd _r_rv _r_url; do
+                [ -n "$_r_idx" ] || continue
+                case "$_r_st" in
+                    active)
+                        _pad_to_v _c_st "● active" 18
+                        _pad_to_v _c_rv "Ed25519 ${_r_rv}" 14
+                        _st_col="$GREEN" ;;
+                    preferred)
+                        _pad_to_v _c_st "● preferred" 18
+                        _pad_to_v _c_rv "$_r_rv" 14
+                        _st_col="$GREEN" ;;
+                    cooldown)
+                        _prim_cd=1
+                        if [ "${_r_cd:-0}" -ge 60 ]; then _cd_m="$(( (_r_cd + 59) / 60 ))m"; else _cd_m="${_r_cd}s"; fi
+                        _pad_to_v _c_st "! cooldown (${_cd_m})" 18
+                        _pad_to_v _c_rv "$_r_rv" 14
+                        _st_col="$YELLOW" ;;
+                    *)
+                        _pad_to_v _c_st "○ standby" 18
+                        _pad_to_v _c_rv "$_r_rv" 14
+                        _st_col="$DIM" ;;
+                esac
+                printf '  %-3s %b%s%b  %b%s%b  %s\n' "${_r_idx})" "$_st_col" "$_c_st" "$NC" "$DIM" "$_c_rv" "$NC" "$_r_url" >&2
+            done <<<"$_ml_out"
+            if [ "$_prim_cd" -eq 1 ]; then
+                warn "$(bi "Основное зеркало #1 временно деградировало (cooldown), активен резерв." "Primary mirror #1 is temporarily degraded (cooldown), backup is active.")"
+                say "$(bi "Перепроверить основное зеркало: goinstall --mirrors test" "Re-check primary mirror: goinstall --mirrors test")"
+            fi
             return 0 ;;
         add)
             url="${arg%/}"
@@ -23597,7 +24820,7 @@ MPY
             chmod 600 "$cfg"
             {
                 echo 'silent'
-                echo 'location'
+                echo 'max-redirs = 0'
                 if [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_WATCH_ALLOW_LOCAL:-0}" = "1" ]; then
                     echo 'proto = "=https,http,file"'
                     echo 'proto-redir = "=https,http,file"'
@@ -23605,6 +24828,7 @@ MPY
                     echo 'proto = "=https"'
                     echo 'proto-redir = "=https"'
                 fi
+                [ "${GH_IPV4_ONLY:-0}" = "1" ] && echo 'ipv4'
                 echo 'max-filesize = 2097152'
                 echo 'connect-timeout = 2.5'
                 echo 'max-time = 6'
@@ -23615,7 +24839,8 @@ MPY
             [ -f "${GOINST_DIR}/ed25519_pure.py" ] || b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
             for url in "${urls[@]}"; do
                 tot=$(( tot + 1 ))
-                local c1="000" c2="000" vo rev="-" mst="unreachable"
+                local c1="000" c2="000" c3="200" vo rev="-" mst="unreachable" ff_spec="" ff_rel="" ff_sha="" got_cl_sha="" _mt0=0 lat_ms=0
+                _ui_now_ms; _mt0=$UI_NOW
                 if ! _goinst_w1_py url_validate mirror "$url" >/dev/null 2>&1; then
                     mst="invalid_url"
                 else
@@ -23623,18 +24848,55 @@ MPY
                     c2=$(curl -q --config "$cfg" -o "$td/sig" -w '%{http_code}' "${url}/index.json.sig" 2>/dev/null) || c2=000
                     if [ "$c1" = 200 ] && [ "$c2" = 200 ]; then
                         if vo=$(_goinst_w1_py feed_verify "$td/idx" "$td/sig" "$GOINST_UPDATES_PUBKEY" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" 2>/dev/null); then
-                            mst="ok"; okn=$(( okn + 1 ))
-                            rev=$(awk '$1=="REV"{print $2; exit}' <<<"$vo")
+                            ff_spec=$(python3 -I - "$td/idx" <<'FFPY' 2>/dev/null || true
+import json, re, sys
+doc = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+entries = doc.get("entries") if isinstance(doc.get("entries"), dict) else {}
+for _k, ent in sorted(entries.items()):
+    if not isinstance(ent, dict):
+        continue
+    ff = str(ent.get("full_file") or "")
+    fsha = str(ent.get("full_sha256") or "").strip().lower()
+    if not ff and not fsha:
+        continue
+    if re.fullmatch(r"changelogs/[a-z0-9_-]+\.[A-Za-z0-9._-]+\.json", ff) and re.fullmatch(r"[0-9a-f]{64}", fsha):
+        print(ff + "|" + fsha)
+        sys.exit(0)
+    print("BAD|BAD")
+    sys.exit(0)
+FFPY
+                            )
+                            if [ "$ff_spec" = "BAD|BAD" ]; then
+                                mst="bad_entry_meta"
+                            elif [ -n "$ff_spec" ]; then
+                                ff_rel="${ff_spec%%|*}"
+                                ff_sha="${ff_spec#*|}"
+                                rm -f "$td/cl"
+                                c3=$(curl -q --config "$cfg" -o "$td/cl" -w '%{http_code}' "${url}/${ff_rel}" 2>/dev/null) || c3=000
+                                if [ "$c3" != 200 ] || [ ! -s "$td/cl" ]; then
+                                    mst="changelog_http_${c3}"
+                                else
+                                    got_cl_sha=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read(2097153)).hexdigest())' "$td/cl" 2>/dev/null) || got_cl_sha=""
+                                    if [ "$got_cl_sha" = "$ff_sha" ]; then
+                                        mst="ok"; okn=$(( okn + 1 ))
+                                        rev=$(awk '$1=="REV"{print $2; exit}' <<<"$vo")
+                                    else
+                                        mst="changelog_sha_mismatch"
+                                    fi
+                                fi
+                            else
+                                mst="ok"; okn=$(( okn + 1 ))
+                                rev=$(awk '$1=="REV"{print $2; exit}' <<<"$vo")
+                            fi
                         else
                             mst="verify_failed"
                         fi
                     fi
                 fi
-                printf '%s|%s|%s\n' "$url" "$mst" "${rev:--}" >> "$rows_file"
-                if [ "$js" -eq 0 ]; then
-                    if [ "$mst" = ok ]; then ok "${url} — Ed25519 ok (rev ${rev})"
-                    else warn "${url} — ${mst} (HTTP ${c1}/${c2})"; fi
-                fi
+                _ui_now_ms; lat_ms=$(( UI_NOW - _mt0 ))
+                [ "$lat_ms" -lt 1 ] && [ "$mst" != "invalid_url" ] && lat_ms=1
+                [ "$lat_ms" -lt 0 ] && lat_ms=0
+                printf '%s|%s|%s|%s|%s/%s\n' "$url" "$mst" "${rev:--}" "$lat_ms" "$c1" "$c2" >> "$rows_file"
             done
             # Refresh @mirror-health when VER_CACHE exists (clears primary cooldown once Mirror #1 recovers)
             python3 -I - "$rows_file" "$VER_CACHE" "${GOINST_MIRROR_COOLDOWN:-900}" <<'MHUP' 2>/dev/null || true
@@ -23646,8 +24908,9 @@ def _sync_mh():
     rows = []
     with open(rows_p, "r", encoding="utf-8") as fh:
         for ln in fh:
-            u, st, rev = ln.rstrip("\n").split("|", 2)
-            rows.append((u, st, rev))
+            parts = ln.rstrip("\n").split("|", 4)
+            if len(parts) >= 3:
+                rows.append((parts[0], parts[1], parts[2]))
     if not rows:
         return
     prim_u, prim_st, _ = rows[0]
@@ -23706,11 +24969,13 @@ def _emit_test():
     raw_rows = []
     with open(rows_p, "r", encoding="utf-8") as fh:
         for ln in fh:
-            raw_rows.append(ln.rstrip("\n").split("|", 2))
+            parts = ln.rstrip("\n").split("|", 4)
+            if len(parts) >= 4:
+                raw_rows.append((parts[0], parts[1], parts[2], parts[3]))
     urls = [r[0] for r in raw_rows]
     now_ts = int(time.time())
     prim_u = urls[0] if urls else ""
-    act_u = st.get("active_mirror") or (next((u for u, s, _ in raw_rows if s == "ok"), "") if ok_cnt > 0 else "")
+    act_u = st.get("active_mirror") or (next((u for u, s, _, _ in raw_rows if s == "ok"), "") if ok_cnt > 0 else "")
     cd_cfg = int(cd_s) if cd_s.isdigit() else 900
     mh_cd = mh.get("cooldown_sec")
     max_cd = max(cd_cfg, int(mh_cd) if isinstance(mh_cd, int) and not isinstance(mh_cd, bool) else cd_cfg, 1)
@@ -23718,16 +24983,19 @@ def _emit_test():
     cd_active = bool(prim_u and len(urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in urls[1:])
     cd_rem = max(0, cd_until - now_ts) if cd_active else 0
     pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+    eff_act = "" if (cd_active and act_u == prim_u) else act_u
     items = []
-    for idx, (u, mst, rev) in enumerate(raw_rows, 1):
+    for idx, (u, mst, rev, lat_s) in enumerate(raw_rows, 1):
+        is_prim_cd = (idx == 1 and cd_active and mst != "ok")
         items.append({
             "index": idx,
             "url": u,
             "status": mst,
-            "active": (u == act_u and bool(act_u)),
+            "active": (not is_prim_cd) and (u == eff_act and bool(eff_act)),
             "preferred": (u == pref_u),
             "ed25519_verified": mst == "ok",
             "revision": int(rev) if rev.isdigit() else None,
+            "latency_ms": int(lat_s) if lat_s.isdigit() else 0,
             "cooldown_until": cd_until if (idx == 1 and cd_active) else None,
             "cooldown_remaining_sec": cd_rem if (idx == 1 and cd_active) else 0,
         })
@@ -23735,7 +25003,7 @@ def _emit_test():
         "status": "success" if ok_cnt > 0 else "error",
         "contract": 1,
         "verified_count": ok_cnt,
-        "active_mirror": act_u or None,
+        "active_mirror": eff_act or None,
         "preferred_mirror": pref_u,
         "primary_cooldown_until": cd_until if cd_active else None,
         "primary_cooldown_remaining_sec": cd_rem,
@@ -23745,8 +25013,45 @@ def _emit_test():
 _emit_test()
 MTPY
             else
-                if [ "$okn" -gt 0 ]; then ok "$(bi "Проверено зеркал: ${okn} из ${tot}." "Mirrors verified: ${okn} of ${tot}.")"
-                else err "$(bi "Не удалось проверить ни одно зеркало." "Could not verify any mirror.")"; fi
+                local _th_st _th_lt _th_vf _th_ur _ti=0 _tu _tmst _trev _tlat _thttp _trole _tcol _tvf _cs _cl _cv _first_ok=0 _prim_st=""
+                _pad_to_v _th_st "$(bi "СТАТУС" "STATUS")" 16
+                _pad_to_v _th_lt "$(bi "ЗАДЕРЖКА" "LATENCY")" 10
+                _pad_to_v _th_vf "$(bi "ПРОВЕРКА" "VERIFY")" 20
+                _th_ur="$(bi "ЗЕРКАЛО" "MIRROR")"
+                printf '  %-3s %s  %s  %s  %s\n' "#" "$_th_st" "$_th_lt" "$_th_vf" "$_th_ur" >&2
+                while IFS='|' read -r _tu _tmst _trev _tlat _thttp; do
+                    [ -n "$_tu" ] || continue
+                    _ti=$(( _ti + 1 ))
+                    [ "$_ti" -eq 1 ] && _prim_st="$_tmst"
+                    if [ "$_tmst" = ok ]; then
+                        if [ "$_first_ok" -eq 0 ]; then
+                            _first_ok=1; _trole="● active"; _tcol="$GREEN"
+                        else
+                            _trole="○ standby"; _tcol="$DIM"
+                        fi
+                        _tvf="Ed25519 rev ${_trev}"
+                    elif [ "$_ti" -eq 1 ] && [ "$okn" -gt 0 ]; then
+                        _trole="! cooldown"; _tcol="$YELLOW"
+                        _tvf="${_tmst} (${_thttp})"
+                    else
+                        _trole="✗ ${_tmst}"; _tcol="$RED"
+                        _tvf="HTTP ${_thttp}"
+                    fi
+                    _pad_to_v _cs "$_trole" 16
+                    _pad_to_v _cl "${_tlat} ms" 10
+                    _pad_to_v _cv "$_tvf" 20
+                    printf '  %-3s %b%s%b  %s  %b%s%b  %s\n' "${_ti})" "$_tcol" "$_cs" "$NC" "$_cl" "$DIM" "$_cv" "$NC" "$_tu" >&2
+                done < "$rows_file"
+                if [ "$okn" -gt 0 ]; then
+                    ok "$(bi "Проверено зеркал: ${okn} из ${tot}." "Mirrors verified: ${okn} of ${tot}.")"
+                    if [ -n "$_prim_st" ] && [ "$_prim_st" != "ok" ]; then
+                        warn "$(bi "Основное зеркало #1 недоступно (${_prim_st}) — включён cooldown, активен резерв." "Primary mirror #1 failed (${_prim_st}) — cooldown enabled, backup is active.")"
+                        say "$(bi "Состояние зеркал: goinstall --mirrors list" "Mirror status: goinstall --mirrors list")"
+                    fi
+                else
+                    err "$(bi "Не удалось проверить ни одно зеркало." "Could not verify any mirror.")"
+                    say "$(bi "Проверьте HTTPS/DNS или добавьте зеркало: goinstall --mirrors add https://<mirror>/v1" "Check HTTPS/DNS or add a mirror: goinstall --mirrors add https://<mirror>/v1")"
+                fi
             fi
             [ -n "$b64t" ] && rm -f "$b64t"
             rm -rf -- "$td"
@@ -23813,7 +25118,7 @@ _changelog_query() {  # _changelog_query <mode> <id> <branch> <from_v> <to_v> <h
         b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
     fi
     _goinst_w1_py changelog "$mode" "$id" "$_CL_BR" "$_CL_INSTV" "${tv:-$_CL_TGTV}" "$fv" "$tv" "$hi" "$cm" "$mx" "$lg" \
-        "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" "$_CL_DIRS" "$(menu_cols 2>/dev/null || printf 76)" || rc=$?
+        "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" "$_CL_DIRS" "${GOINST_CL_WIDTH:-$(menu_cols || printf 76)}" || rc=$?
     [ -n "$b64t" ] && rm -f "$b64t"
     return "$rc"
 }
@@ -23822,6 +25127,7 @@ changelog_top_bullet() { _changelog_query top_bullet "$1" "${2:-}" "" "" 0 0 5 "
 changelog_top_title()  { _changelog_query top_title  "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
 changelog_release_url(){ _changelog_query release_url "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
 changelog_badge_short(){ _changelog_query badge      "$1" "${2:-}" "" "" 0 0 10 "${LANG_CODE:-ru}"; }
+changelog_urgency()    { _changelog_query urgency    "$1" "${2:-}" "" "" 0 0 10 "${LANG_CODE:-ru}"; }
 changelog_compact_diff(){ _changelog_query compact   "$1" "${2:-}" "" "${3:-}" 0 0 10 "${LANG_CODE:-ru}"; }
 
 changelog_cli() {
@@ -23869,12 +25175,41 @@ changelog_cli() {
 
 UI_CL_ID="@self"; UI_CL_BR="main"; UI_CL_TAB=0; UI_CL_OFF=0
 UI_CL_LINES=()
+_ui_cl_vh() {
+    local h=$(( ${UI_R:-24} - 7 ))
+    [ "$h" -lt 6 ] && h=6
+    UI_N="$h"
+}
+_ui_cl_prod_idx() {
+    local i
+    UI_I=-1
+    [ "$UI_CL_ID" = "@self" ] && return 1
+    for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
+        if [ "${PRODUCTS[$i]}" = "$UI_CL_ID" ]; then UI_I=$i; return 0; fi
+    done
+    return 1
+}
+_ui_cl_can_update() {
+    if [ "$UI_CL_ID" = "@self" ]; then
+        [ -n "${UD_VERNEW:-}" ] && return 0
+        return 1
+    fi
+    _ui_cl_prod_idx && [ "${UD_UPD[$UI_I]:-0}" = 1 ]
+}
+_ui_cl_in_stack() {
+    local e
+    for e in ${UI_STACK[@]+"${UI_STACK[@]}"}; do
+        [ "${e%%|*}" = "$1" ] && return 0
+    done
+    return 1
+}
 ui_cl_load() {
-    local hi=0 cm=0
+    local hi=0 cm=0 iw=$(( ${UI_C:-80} - 4 ))
+    [ "$iw" -lt 34 ] && iw=34
     [ "$UI_CL_TAB" = 1 ] && hi=1
     [ "$UI_CL_TAB" = 2 ] && { hi=1; cm=1; }
     UI_CL_LINES=()
-    mapfile -t UI_CL_LINES < <(_changelog_query "tui:${UI_CL_TAB}" "$UI_CL_ID" "$UI_CL_BR" "" "" "$hi" "$cm" 15 "${LANG_CODE:-ru}" 2>/dev/null || true)
+    mapfile -t UI_CL_LINES < <(GOINST_CL_WIDTH="$iw" _changelog_query "tui:${UI_CL_TAB}" "$UI_CL_ID" "$UI_CL_BR" "" "" "$hi" "$cm" 15 "${LANG_CODE:-ru}" 2>/dev/null || true)
     [ "${#UI_CL_LINES[@]}" -gt 0 ] || { ut "Сведений об изменениях пока нет." "No changelog entries yet."; UI_CL_LINES=("muted${UI_US} ${UI_TX}${UI_RS}"); }
 }
 ui_changelog_open() {
@@ -23882,19 +25217,20 @@ ui_changelog_open() {
     if ! changelog_has "$UI_CL_ID" "$UI_CL_BR" && updates_feed_enabled; then
         updates_feed_fetch >/dev/null 2>&1 || true
     fi
-    ui_cl_load
     ui_go changelog 0
+    [ "${UI_LINES:-24}" -gt 24 ] && [ "${UI_SMALL:-0}" = 0 ] && ui_size
+    ui_cl_load
 }
 ui_cl_key() {
     [ "$UI_SCR" = changelog ] || return 1
     case "$UI_KEY" in
-        1|2|3|w|left|right|up|down|pgup|pgdn|home|end) return 0 ;;
+        1|2|3|w|b|back|u|left|right|up|down|pgup|pgdn|home|end) return 0 ;;
     esac
     return 1
 }
 ui_cl_do() {
-    local k="$1" n="${#UI_CL_LINES[@]}" vh=$(( ${UI_R:-24} - 8 )) mx
-    [ "$vh" -lt 4 ] && vh=4
+    local k="$1" n="${#UI_CL_LINES[@]}" vh mx
+    _ui_cl_vh; vh=$UI_N
     mx=$(( n - vh )); [ "$mx" -lt 0 ] && mx=0
     case "$k" in
         1|2|3) UI_CL_TAB=$(( k - 1 )); UI_CL_OFF=0; ui_cl_load ;;
@@ -23906,24 +25242,43 @@ ui_cl_do() {
         pgdn) UI_CL_OFF=$(( UI_CL_OFF + vh )); [ "$UI_CL_OFF" -gt "$mx" ] && UI_CL_OFF=$mx ;;
         home) UI_CL_OFF=0 ;;
         end) UI_CL_OFF=$mx ;;
+        b|back) ui_back ;;
+        u)
+            if _ui_cl_can_update; then
+                if [ "$UI_CL_ID" = "@self" ]; then
+                    if _ui_cl_in_stack selfupd; then ui_back_to selfupd
+                    else UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; fi
+                elif _ui_cl_prod_idx; then
+                    local _up_idx="$UI_I"
+                    if _ui_cl_in_stack confirm; then ui_back_to confirm
+                    else UI_WP="$_up_idx"; ui_osup_guard || { ui_need_key && ui_wizard "$_up_idx"; }; fi
+                fi
+            fi ;;
     esac
     return 0
 }
 ui_scr_changelog() {
-    local W=$(( UI_C - 1 )) H=$(( UI_R - 7 )) nm t1 t2 t3 tabs i total="${#UI_CL_LINES[@]}" p rt=""
-    [ "$H" -lt 6 ] && H=6
+    local W=$(( UI_C - 1 )) H nm t1 t2 t3 sep="  ·  " tabs i total="${#UI_CL_LINES[@]}" p rt="" ftitle
+    _ui_cl_vh; H=$UI_N
     UI_BODY=(); UI_INFO=""; UI_KEYS=""; ui_items_clear
     ui_item_back
     ui_hud
     if [ "$UI_CL_ID" = "@self" ]; then nm="goInstaller"; else nm=$(prod_name "$UI_CL_ID"); fi
-    ut "К обновлению" "Pending"; t1="$UI_TX"
-    ut "История версий" "History"; t2="$UI_TX"
-    ut "Коммиты" "Commits"; t3="$UI_TX"
+    if [ "${UI_C:-80}" -lt 60 ]; then
+        ut "Новое" "New"; t1="$UI_TX"
+        ut "История" "History"; t2="$UI_TX"
+        ut "Коммиты" "Commits"; t3="$UI_TX"
+        sep=" · "
+    else
+        ut "К обновлению" "Pending"; t1="$UI_TX"
+        ut "История версий" "History"; t2="$UI_TX"
+        ut "Коммиты" "Commits"; t3="$UI_TX"
+    fi
     UI_SEG="text${UI_US} ${UI_RS}"
     if [ "$UI_CL_TAB" = 0 ]; then _s cursor "[1 ${t1}]"; else _s key " 1 "; _s muted "$t1"; fi
-    _s muted "  ·  "
+    _s muted "$sep"
     if [ "$UI_CL_TAB" = 1 ]; then _s cursor "[2 ${t2}]"; else _s key " 2 "; _s muted "$t2"; fi
-    _s muted "  ·  "
+    _s muted "$sep"
     if [ "$UI_CL_TAB" = 2 ]; then _s cursor "[3 ${t3}]"; else _s key " 3 "; _s muted "$t3"; fi
     tabs="$UI_SEG"
     ui_body "$tabs"
@@ -23937,16 +25292,26 @@ ui_scr_changelog() {
     if [ "$total" -gt "$H" ]; then
         rt="muted${UI_US}$(( UI_CL_OFF + 1 ))–$(( UI_CL_OFF + H < total ? UI_CL_OFF + H : total ))/${total}${UI_RS}"
     fi
-    ut "Что нового" "What's new"
-    ui_frame2 "$W" "$H" "title${UI_US}${nm}${UI_RS}muted${UI_US} · ${UI_CL_BR} · ${UI_TX}${UI_RS}" "$rt"
+    if [ "${UI_C:-80}" -lt 60 ] && [ -n "$rt" ]; then
+        ftitle="title${UI_US}${nm}${UI_RS}muted${UI_US} · ${UI_CL_BR}${UI_RS}"
+    else
+        ut "Что нового" "What's new"
+        ftitle="title${UI_US}${nm}${UI_RS}muted${UI_US} · ${UI_CL_BR} · ${UI_TX}${UI_RS}"
+    fi
+    ui_frame2 "$W" "$H" "$ftitle" "$rt"
     for ((i = 0; i < ${#UI_FR[@]}; i++)); do
         if [ "$i" = 0 ]; then p=" "; else p="░"; fi
         ui_body "${UI_FR[$i]}shadow${UI_US}${p}${UI_RS}"
     done
     ui_rep '░' "$W"; ui_body "text${UI_US} ${UI_RS}shadow${UI_US}${UI_P}${UI_RS}"
-    local kt ks kb
+    local kt ks kb ku
     ut "вкладка" "tab"; kt="$UI_TX"; ut "прокрутка" "scroll"; ks="$UI_TX"; ut "назад" "back"; kb="$UI_TX"
-    ui_keys_fit "1–3 ←→|$kt|" "↑↓|$ks|" "0|$kb|$kb"
+    if _ui_cl_can_update; then
+        ut "обновить" "update"; ku="$UI_TX"
+        ui_keys_fit "1–3 ←→|$kt|" "↑↓ PgUp/Dn|$ks||lab" "u|$ku|" "Esc/b|$kb|$kb"
+    else
+        ui_keys_fit "1–3 ←→|$kt|" "↑↓ PgUp/Dn|$ks||lab" "Esc/b|$kb|$kb"
+    fi
 }
 
 # ── Outbound Watch Hooks (--watch-hook, zero-argv 0600 curl config) ────
@@ -24247,14 +25612,43 @@ UNIT
 }
 
 # ── 20-Tool MCP CLI Bridge (goinstall --action=<cli_action> --json) ────
-_prod_headless_update_probe() {  # _prod_headless_update_probe <id> → 0 if headless update available
-    local id="$1" r="${GOINST_FS_ROOT:-}" d bin
+_kaskadctl_update_help() {  # _kaskadctl_update_help <kctl_bin> → prints bounded `kaskadctl update run --help`
+    local kctl="$1" htmp htxt="" hrc=0
+    [ -x "$kctl" ] || return 1
+    htmp=$(mktemp "${TMPDIR:-/tmp}/goinst-kh.XXXXXX") || return 1
+    ( _mutate_lock_close_child; _goinst_w1_py run_pg_bounded 3 1 "/dev/null" "$htmp" -- "$kctl" update run --help ) >/dev/null 2>&1 || hrc=$?
+    if [ "$hrc" -eq 0 ] && [ -s "$htmp" ]; then
+        htxt=$(head -c 16384 "$htmp" 2>/dev/null) || htxt=""
+    fi
+    rm -f "$htmp"
+    [ -n "$htxt" ] || return 1
+    printf '%s' "$htxt"
+    return 0
+}
+
+_prod_headless_update_probe() {  # _prod_headless_update_probe <id> [want_branch] → 0 if headless update available
+    local id="$1" want_br="${2:-}" r="${GOINST_FS_ROOT:-}" d bin kctl="" khelp="" inst_br=""
     [ "${GOINST_HEADLESS_UPDATE:-}" = "1" ] && return 0
     [ "${GOINST_HEADLESS_UPDATE:-}" = "0" ] && return 1
     if [ "$id" = "gokaskad" ]; then
-        if [ -x "$r/usr/local/bin/kaskadctl" ] || { [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; }; then
-            return 0
+        if [ -x "$r/usr/local/bin/kaskadctl" ]; then
+            kctl="$r/usr/local/bin/kaskadctl"
+        elif [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; then
+            kctl=$(command -v kaskadctl)
         fi
+        if [ -n "$kctl" ] && khelp=$(_kaskadctl_update_help "$kctl"); then
+            case "$khelp" in
+                *--expect-version*)
+                    if [ -n "$want_br" ]; then
+                        inst_br=$(prod_installed_ref gokaskad 2>/dev/null || prod_default_ref gokaskad 2>/dev/null || printf 'dev')
+                        if [ "$want_br" != "$inst_br" ]; then
+                            case "$khelp" in *--branch*) ;; *) return 1 ;; esac
+                        fi
+                    fi
+                    return 0 ;;
+            esac
+        fi
+        return 1
     fi
     bin="$r/usr/local/bin/$(prod_cmd "$id")"
     if [ -f "$bin" ] && grep -q -- '--action=upgrade' "$bin" 2>/dev/null; then
@@ -24413,20 +25807,22 @@ cd_until = int(mh.get("primary_cooldown_until") or 0) if mh.get("primary_url") =
 cd_active = bool(prim_u and len(m_urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in m_urls[1:])
 cd_rem = max(0, cd_until - now_ts) if cd_active else 0
 pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
+eff_act = "" if (cd_active and act_u == prim_u) else act_u
+prim_act = (not cd_active) and bool(eff_act == prim_u and eff_act)
 prim = {
     "name": "primary",
     "url": prim_u,
-    "status": "ok" if (act_u == prim_u and act_u) else ("cooldown" if cd_active else ("standby" if prim_u else "none")),
-    "active": bool(act_u == prim_u and act_u),
-    "ed25519_verified": bool(fst.get("ed25519_verified")) if act_u == prim_u else False,
-    "revision": fst.get("revision") if act_u == prim_u else None,
+    "status": "cooldown" if cd_active else ("ok" if prim_act else ("standby" if prim_u else "none")),
+    "active": prim_act,
+    "ed25519_verified": bool(fst.get("ed25519_verified")) if prim_act else False,
+    "revision": fst.get("revision") if prim_act else None,
     "cooldown_until": cd_until if cd_active else None,
     "cooldown_remaining_sec": cd_rem,
     "last_failure_reason": mh.get("last_failure_reason") if cd_active else None,
 }
 fbs = []
 for idx, u in enumerate(m_urls[1:], 1):
-    is_act = bool(act_u == u and act_u)
+    is_act = bool(eff_act == u and eff_act)
     fbs.append({
         "name": "fallback_%d" % idx,
         "url": u,
@@ -24466,7 +25862,7 @@ out = {
         "rate_limited_until": rl_until or None,
     },
     "mirrors_status": {
-        "active_mirror": act_u or None,
+        "active_mirror": eff_act or None,
         "preferred_mirror": pref_u,
         "primary_cooldown_until": cd_until if cd_active else None,
         "primary_cooldown_remaining_sec": cd_rem,
@@ -24741,10 +26137,12 @@ SHPY
                     fi
                     case "$unit" in
                         goinstall-watch.timer|goinstall-watch.service|goinstall-shield.service|goinstall-shield.timer|goinstall-os-upgrade.service|goinstall-mcp-http.service|\
-                        x-ui.service|nginx.service|govlessctl.service|telemt.service|gotelegram-bot.service|gotelegram-admin.service|\
-                        dnsdist.service|godns-botd.service|godns-web.service|warp-svc.service|warp-bot.service|\
-                        goamnezia-admin.service|goamnezia-bot.service|goamnezia-mcp-http.service|\
-                        kaskad-bot.service|kaskad-monitor.service|kaskad-panel.service|kaskad-update-check.timer|kaskad-update-check.service) ;;
+                        x-ui.service|nginx.service|govlessctl.service|govless-bot.service|govless-egress.service|govless-egress-probe.service|govless-awg-reconcile.service|webapp-frontend.service|cloudflared-quick.service|cloudflared-url.service|tunnel-health.service|\
+                        telemt.service|gotelegram-bot.service|gotelegram-admin.service|gotelegram-warp-egress.service|gotelegram-warp-watch.service|gotelegram-mekofix-v4.service|gotelegram-stats.service|\
+                        dnsdist.service|godns-bot.service|godns-botd.service|godns-web.service|godns-sni.service|godns-ipcert.service|godns-ipcert.timer|godns-filters-sync.service|godns-filters-sync.timer|\
+                        warp-svc.service|warp-bot.service|gowarp-bot.service|gowarp-health.service|gowarp-awg-watch.service|\
+                        goamnezia-admin.service|goamnezia-bot.service|goamnezia-mcp-http.service|goamnezia-pages.service|goamnezia-cert-renew.service|goamnezia-cert-renew.timer|\
+                        kaskad-bot.service|kaskad-monitor.service|kaskad-panel.service|kaskad-net.service|kaskad-dns.service|kaskad-egress.service|kaskad-gw-xray.service|kaskad-gw-tt.service|kaskad-gw-sni.service|kaskad-gw-encrypted-dns.service|kaskad-update-check.timer|kaskad-update-check.service) ;;
                         *)
                             resp=$(_act_err "forbidden_unit" "Unit is not in the diagnostics_logs journal_unit allowlist: $unit"); _act_emit "$resp"; return 1 ;;
                     esac
@@ -24762,17 +26160,33 @@ SHPY
             _act_emit "$resp"; return 0 ;;
 
         product-mcps-discover)
-            local r="${GOINST_FS_ROOT:-}" ga_inst="false" gk_inst="false" gv_inst="false" gd_inst="false" gt_inst="false"
+            local r="${GOINST_FS_ROOT:-}" ga_inst="false" gk_inst="false" gv_inst="false" gd_inst="false" gt_inst="false" gw_inst="false" ga_cfg=""
             prod_installed goamnezia && ! prod_free_edition goamnezia >/dev/null 2>&1 && ga_inst="true"
             prod_installed gokaskad && ! prod_free_edition gokaskad >/dev/null 2>&1 && gk_inst="true"
             prod_installed govless && ! prod_free_edition govless >/dev/null 2>&1 && gv_inst="true"
             prod_installed godns && ! prod_free_edition godns >/dev/null 2>&1 && gd_inst="true"
             prod_installed gotelegram && ! prod_free_edition gotelegram >/dev/null 2>&1 && gt_inst="true"
-            resp=$(python3 -I - "$GOINST_VERSION" "$r" "$ga_inst" "$gk_inst" "$gv_inst" "$gd_inst" "$gt_inst" "$SUM_UNIT_DIR/goinstall-mcp-http.service" <<'MDPY'
+            prod_installed gowarp && ! prod_free_edition gowarp >/dev/null 2>&1 && gw_inst="true"
+            ga_cfg=$(prod_config_file goamnezia 2>/dev/null) || ga_cfg=""
+            resp=$(python3 -I - "$GOINST_VERSION" "$r" "$ga_inst" "$gk_inst" "$gv_inst" "$gd_inst" "$gt_inst" "$gw_inst" "$SUM_UNIT_DIR/goinstall-mcp-http.service" "$ga_cfg" <<'MDPY'
 import json, os, socket, sys
-ver, r, ga_i, gk_i, gv_i, gd_i, gt_i, http_unit = sys.argv[1:9]
+ver, r, ga_i, gk_i, gv_i, gd_i, gt_i, gw_i, http_unit, ga_cfg = sys.argv[1:11]
+real_root = os.path.realpath(r) if r else ""
 def p(path):
     return (r + path) if r else path
+def exists_in_root(path, require_file=False):
+    cand = p(path)
+    if not os.path.lexists(cand):
+        return False
+    if real_root:
+        try:
+            rp = os.path.realpath(cand)
+        except OSError:
+            return False
+        if rp != real_root and not rp.startswith(real_root + os.sep):
+            return False
+        return os.path.isfile(rp) if require_file else os.path.exists(rp)
+    return os.path.isfile(cand) if require_file else os.path.exists(cand)
 def tcp_up(port):
     s = None
     try:
@@ -24798,15 +26212,28 @@ if os.path.isdir(dd) and not os.path.islink(dd):
                         dropins.append(json.load(fh))
                 except Exception:
                     pass
+ga_port = 1986
+if ga_cfg and os.path.isfile(ga_cfg) and not os.path.islink(ga_cfg):
+    try:
+        with open(ga_cfg, "r", encoding="utf-8") as fh:
+            ga_doc = json.load(fh)
+        if isinstance(ga_doc, dict) and isinstance(ga_doc.get("mcp"), dict):
+            hp = ga_doc["mcp"].get("http_port")
+            if isinstance(hp, int) and not isinstance(hp, bool) and 1 <= hp <= 65535:
+                ga_port = hp
+    except Exception:
+        pass
+ga_bin = exists_in_root("/usr/local/bin/goamnezia-mcp", require_file=True)
+gk_bin = exists_in_root("/usr/local/bin/kaskad-mcp", require_file=True)
 pmcps = [
     {
         "product": "goamnezia",
         "product_name": "goAmnezia pro",
         "installed": ga_i == "true",
-        "mcp_available": os.path.isfile(p("/usr/local/bin/goamnezia-mcp")),
-        "stdio_bin": "/usr/local/bin/goamnezia-mcp" if os.path.isfile(p("/usr/local/bin/goamnezia-mcp")) else None,
-        "http_loopback": "http://127.0.0.1:1986",
-        "http_active": tcp_up(1986) if not r else False,
+        "mcp_available": ga_bin,
+        "stdio_bin": "/usr/local/bin/goamnezia-mcp" if ga_bin else None,
+        "http_loopback": "http://127.0.0.1:%d" % ga_port,
+        "http_active": (ga_bin and tcp_up(ga_port)) if not r else False,
         "guide_resource": "goamnezia://guide",
         "local_rpc_socket": None,
     },
@@ -24814,10 +26241,10 @@ pmcps = [
         "product": "gokaskad",
         "product_name": "goKaskad pro",
         "installed": gk_i == "true",
-        "mcp_available": os.path.isfile(p("/usr/local/bin/kaskad-mcp")),
-        "stdio_bin": "/usr/local/bin/kaskad-mcp" if os.path.isfile(p("/usr/local/bin/kaskad-mcp")) else None,
+        "mcp_available": gk_bin,
+        "stdio_bin": "/usr/local/bin/kaskad-mcp" if gk_bin else None,
         "http_loopback": "http://127.0.0.1:1980/api/v1/mcp",
-        "http_active": tcp_up(1980) if not r else False,
+        "http_active": (gk_bin and tcp_up(1980)) if not r else False,
         "guide_resource": "kaskad://guide",
         "local_rpc_socket": None,
     },
@@ -24830,7 +26257,7 @@ pmcps = [
         "http_loopback": None,
         "http_active": False,
         "guide_resource": None,
-        "local_rpc_socket": "/run/govlessctl.sock" if os.path.exists(p("/run/govlessctl.sock")) else None,
+        "local_rpc_socket": "/run/govlessctl.sock" if exists_in_root("/run/govlessctl.sock") else None,
     },
     {
         "product": "godns",
@@ -24841,7 +26268,7 @@ pmcps = [
         "http_loopback": None,
         "http_active": False,
         "guide_resource": None,
-        "local_rpc_socket": "/run/godns-botd.sock" if os.path.exists(p("/run/godns-botd.sock")) else None,
+        "local_rpc_socket": "/run/godns-botd.sock" if exists_in_root("/run/godns-botd.sock") else None,
     },
     {
         "product": "gotelegram",
@@ -24850,7 +26277,18 @@ pmcps = [
         "mcp_available": False,
         "stdio_bin": None,
         "http_loopback": "http://127.0.0.1:1984",
-        "http_active": tcp_up(1984) if not r else False,
+        "http_active": ((gt_i == "true") and tcp_up(1984)) if not r else False,
+        "guide_resource": None,
+        "local_rpc_socket": None,
+    },
+    {
+        "product": "gowarp",
+        "product_name": "goWARP pro",
+        "installed": gw_i == "true",
+        "mcp_available": False,
+        "stdio_bin": None,
+        "http_loopback": None,
+        "http_active": False,
         "guide_resource": None,
         "local_rpc_socket": None,
     },
@@ -25010,19 +26448,46 @@ NDPY
                             from_v=$(prod_version "$tgt" 2>/dev/null) || from_v=""
                             [ -n "$br" ] || br=$(prod_installed_ref "$tgt" 2>/dev/null || prod_default_ref "$tgt" 2>/dev/null || printf 'main')
                             to_v=$(ver_cache_get "$tgt" "$br" 2>/dev/null) || to_v=""
+                            if [ -z "$to_v" ] && updates_feed_enabled; then
+                                updates_feed_fetch >/dev/null 2>&1 || true
+                                to_v=$(ver_cache_get "$tgt" "$br" 2>/dev/null) || to_v=""
+                            fi
                             local shaf
                             shaf="$(_ver_cache_file "$tgt" "$br").sha"
                             [ -r "$shaf" ] && { read -r t_sha _ < "$shaf" 2>/dev/null || t_sha=""; }
                             for k in $(prod_units "$tgt"); do r_units+=("${k}.service"); done
-                            if ! _prod_headless_update_probe "$tgt"; then
+                            if ! _prod_headless_update_probe "$tgt" "$br"; then
                                 elig="false"; bcode="requires_tty"; req_tty="true"
                                 breason="$(prod_name "$tgt") update currently requires an interactive SSH terminal"
                                 ssh_cmd="goinstall --install ${tgt} ${br}"
+                            elif [ -z "$to_v" ]; then
+                                elig="false"; bcode="version_unknown"
+                                breason="Target version for $(prod_name "$tgt") on branch ${br} is unknown (refresh version cache first)"
                             fi
                             if changelog_has "$tgt" "$br"; then
-                                local tb
+                                local tb clj cl_meta
                                 tb=$(changelog_top_bullet "$tgt" "$br" 2>/dev/null) || tb=""
                                 [ -n "$tb" ] && cl_dig+=("$tb")
+                                clj=$(_changelog_query json "$tgt" "$br" "" "$to_v" 0 0 10 "${LANG_CODE:-ru}" 2>/dev/null) || clj=""
+                                if [ -n "$clj" ]; then
+                                    cl_meta=$(python3 -I - "$clj" <<'CLMPY' 2>/dev/null || true
+import json, sys
+doc = json.loads(sys.argv[1])
+brk = "true" if doc.get("breaking_in_range") else "false"
+if doc.get("security_in_range"):
+    urg = "security"
+elif any(isinstance(r, dict) and r.get("urgency") == "recommended" for r in (doc.get("releases") or [])):
+    urg = "recommended"
+else:
+    urg = "normal"
+print(brk + "|" + urg)
+CLMPY
+                                    )
+                                    if [[ "$cl_meta" == *"|"* ]]; then
+                                        brk="${cl_meta%%|*}"
+                                        urg="${cl_meta#*|}"
+                                    fi
+                                fi
                             fi
                         fi ;;
                     product_install)
@@ -25061,14 +26526,50 @@ NDPY
                         from_v="$GOINST_VERSION"
                         [ -n "$br" ] || br=$(self_own_ref 2>/dev/null || printf 'main')
                         to_v=$(ver_cache_get "$SELF_ID" "$br" 2>/dev/null) || to_v=""
+                        if [ -z "$to_v" ] && updates_feed_enabled; then
+                            updates_feed_fetch >/dev/null 2>&1 || true
+                            to_v=$(ver_cache_get "$SELF_ID" "$br" 2>/dev/null) || to_v=""
+                        fi
                         local shaf
                         shaf="$(_ver_cache_file "$SELF_ID" "$br").sha"
                         [ -r "$shaf" ] && { read -r t_sha _ < "$shaf" 2>/dev/null || t_sha=""; }
-                        local tb
+                        if [ -z "$to_v" ]; then
+                            elig="false"; bcode="version_unknown"
+                            breason="Target version for goInstaller on branch ${br} is unknown (refresh version cache first)"
+                        fi
+                        local tb s_clj s_meta
                         tb=$(changelog_top_bullet "@self" "$br" 2>/dev/null) || tb=""
-                        [ -n "$tb" ] && cl_dig+=("$tb") ;;
+                        [ -n "$tb" ] && cl_dig+=("$tb")
+                        s_clj=$(_changelog_query json "@self" "$br" "" "$to_v" 0 0 10 "${LANG_CODE:-ru}" 2>/dev/null) || s_clj=""
+                        if [ -n "$s_clj" ]; then
+                            s_meta=$(python3 -I - "$s_clj" <<'SCLMPY' 2>/dev/null || true
+import json, sys
+doc = json.loads(sys.argv[1])
+brk = "true" if doc.get("breaking_in_range") else "false"
+if doc.get("security_in_range"):
+    urg = "security"
+elif any(isinstance(r, dict) and r.get("urgency") == "recommended" for r in (doc.get("releases") or [])):
+    urg = "recommended"
+else:
+    urg = "normal"
+print(brk + "|" + urg)
+SCLMPY
+                            )
+                            if [[ "$s_meta" == *"|"* ]]; then
+                                brk="${s_meta%%|*}"
+                                urg="${s_meta#*|}"
+                            fi
+                        fi ;;
                     product_rollback)
-                        ;;
+                        local rb_iid=""
+                        rb_iid=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("iid") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || rb_iid="$tgt"
+                        if ! [[ "$rb_iid" =~ ^[0-9a-f]{16}$ ]]; then
+                            resp=$(_act_err "invalid_iid" "16-hex iid is required for product_rollback"); _act_emit "$resp"; return 64
+                        fi
+                        if [ ! -f "$GOINST_DIR/install-key/$rb_iid/journal.json" ] || [ -L "$GOINST_DIR/install-key/$rb_iid/journal.json" ]; then
+                            elig="false"; bcode="rollback_not_found"
+                            breason="No install-key rollback journal found for iid $rb_iid"
+                        fi ;;
                     service_control)
                         local su=""
                         su=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("unit") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || su="$tgt"
@@ -25084,9 +26585,23 @@ NDPY
                         _shield_paths
                         local sact ips_s sc vk
                         sact=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("action") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || sact="$tgt"
+                        case "$sact" in
+                            enable|disable|refresh|vk_on|vk_off|vk_casc_all|vk_casc_direct|exclude_add|exclude_del) ;;
+                            *) resp=$(_act_err "invalid_subaction" "Unknown shield action: $sact"); _act_emit "$resp"; return 64 ;;
+                        esac
                         sc=$(_shield_get "$SHIELD_DIR/settings" scan 2>/dev/null) || sc=0
                         vk=$(_shield_get "$SHIELD_DIR/settings" vk 2>/dev/null) || vk=0
-                        if shield_installed && [ -d "$SHIELD_DIR/lists" ]; then
+                        if ! shield_installed; then
+                            case "$sact" in
+                                enable|exclude_add) ;;
+                                exclude_del)
+                                    if [ ! -s "$SHIELD_DIR/exclude" ]; then
+                                        elig="false"; bcode="not_installed"; breason="Scanner protection is not installed"
+                                    fi ;;
+                                *)
+                                    elig="false"; bcode="not_installed"; breason="Scanner protection is not installed" ;;
+                            esac
+                        elif [ -d "$SHIELD_DIR/lists" ]; then
                             case "$sact" in
                                 enable)
                                     if ! _shield_check_candidate 1 "$vk" "$SHIELD_DIR/lists" "$SHIELD_DIR/exclude"; then
@@ -25146,9 +26661,9 @@ CDPY
                         resp=$(_act_err "invalid_operation" "Unknown operation: $op"); _act_emit "$resp"; return 64 ;;
                 esac
             fi
-            resp=$(python3 -I - "$elig" "$bcode" "$breason" "$req_tty" "$ssh_cmd" "$from_v" "$to_v" "$t_sha" "$brk" "$urg" "$pjson" "${r_units[*]:-}" "${cl_dig[0]:-}" <<'UPPY'
+            resp=$(python3 -I - "$elig" "$bcode" "$breason" "$req_tty" "$ssh_cmd" "$from_v" "$to_v" "$t_sha" "$brk" "$urg" "$pjson" "${r_units[*]:-}" "${cl_dig[0]:-}" "$br" <<'UPPY'
 import json, sys
-(elig, bcode, breason, rtty, ssh_cmd, fv, tv, tsha, brk, urg, pjson, units_s, cl0) = sys.argv[1:14]
+(elig, bcode, breason, rtty, ssh_cmd, fv, tv, tsha, brk, urg, pjson, units_s, cl0, br_s) = sys.argv[1:15]
 p = json.loads(pjson) if pjson else {}
 tv = tv or str(p.get("target_version") or "")
 tsha = tsha or str(p.get("target_sha") or "")
@@ -25161,6 +26676,7 @@ out = {
     "requires_tty": rtty == "true",
     "ssh_fallback_cmd": ssh_cmd or None,
     "impact": {
+        "branch": br_s or None,
         "from_version": fv or None,
         "to_version": tv,
         "target_sha": tsha,
@@ -25195,6 +26711,7 @@ UPPY
                 resp=$(_act_err "not_installed" "$(prod_name "$pid") is not installed"); _act_emit "$resp"; return 1
             fi
             [ -n "$br" ] || br=$(prod_installed_ref "$pid" 2>/dev/null || prod_default_ref "$pid" 2>/dev/null || printf 'main')
+            [ -n "${TOKEN:-}" ] || token_load >/dev/null 2>&1 || true
             if updates_feed_enabled; then VER_TTL=0 updates_feed_fetch --force >/dev/null 2>&1 || true
             elif [ -n "${TOKEN:-}" ] && [ -z "${GOINST_NO_NET:-}" ]; then VER_TTL=0 versions_fetch "$pid" >/dev/null 2>&1 || true; fi
             local live_v="" live_sha="" shaf
@@ -25213,13 +26730,13 @@ UPPY
                     "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "$live_v")")
                 _act_emit "$resp"; return 1
             fi
-            if [ -n "$want_sha" ] && [ -n "$live_sha" ] && [[ "$live_sha" != "$want_sha"* ]]; then
+            if [ -n "$want_sha" ] && ! _sha_prefix_match "$want_sha" "$live_sha"; then
                 mutate_lock_release
-                resp=$(_act_err "version_changed_replan" "Remote commit SHA on $br moved from $want_sha to $live_sha; re-run update_plan" \
-                    "$(printf '{"expected_sha":"%s","actual_sha":"%s"}' "$want_sha" "$live_sha")")
+                resp=$(_act_err "version_changed_replan" "Remote commit SHA on $br (${live_sha:-unverified}) does not match expected $want_sha; re-run update_plan" \
+                    "$(printf '{"expected_sha":"%s","actual_sha":%s}' "$want_sha" "$([ -n "$live_sha" ] && printf '"%s"' "$live_sha" || printf 'null')")")
                 _act_emit "$resp"; return 1
             fi
-            if ! _prod_headless_update_probe "$pid"; then
+            if ! _prod_headless_update_probe "$pid" "$br"; then
                 mutate_lock_release
                 resp=$(_act_err "requires_tty" "$(prod_name "$pid") update requires an interactive SSH terminal" \
                     "$(printf '{"ssh_fallback_cmd":"goinstall --install %s %s"}' "$pid" "$br")")
@@ -25227,14 +26744,21 @@ UPPY
             fi
             local urc=0 r="${GOINST_FS_ROOT:-}"
             if [ "$pid" = "gokaskad" ] && { [ -x "$r/usr/local/bin/kaskadctl" ] || { [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; }; }; then
-                local kctl="$r/usr/local/bin/kaskadctl"
+                local kctl="$r/usr/local/bin/kaskadctl" khelp=""
+                local -a kargs=(update run --expect-version "$want_v")
                 [ -x "$kctl" ] || kctl=$(command -v kaskadctl)
-                _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
-                    "$kctl" update run --expect-version "$want_v" || urc=$?
+                khelp=$(_kaskadctl_update_help "$kctl") || khelp=""
+                case "$khelp" in *--yes*) kargs+=(--yes) ;; esac
+                case "$khelp" in *--json*) kargs+=(--json) ;; esac
+                case "$khelp" in *--branch*) kargs+=(--branch "$br") ;; esac
+                ( _mutate_lock_close_child; GH_TOKEN="$TOKEN" \
+                    _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
+                    "$kctl" "${kargs[@]}" ) || urc=$?
             else
                 local pbin="$r/usr/local/bin/$(prod_cmd "$pid")"
-                _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
-                    "$pbin" --action=upgrade --expect-version="$want_v" --branch="$br" --json || urc=$?
+                ( _mutate_lock_close_child; GH_TOKEN="$TOKEN" GOAMNEZIA_PAT="$TOKEN" GOTELEGRAM_PAT="$TOKEN" \
+                    _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "/dev/null" "-" -- \
+                    "$pbin" --action=upgrade --expect-version="$want_v" --branch="$br" --json ) || urc=$?
             fi
             if [ "$urc" -eq 124 ]; then
                 mutate_lock_release
@@ -25247,8 +26771,11 @@ UPPY
             if [ "$urc" -ne 0 ] || [ "${PC_ST:-}" = "err" ]; then
                 resp=$(_act_err "update_failed" "${PC_TX:-Updater exited with $urc}"); _act_emit "$resp"; return 1
             fi
+            local new_v=""
+            new_v=$(prod_version "$pid" 2>/dev/null) || new_v=""
+            [ -n "$new_v" ] || new_v="$want_v"
             resp=$(printf '{"status":"success","contract":1,"product":"%s","branch":"%s","installed_version":"%s"}' \
-                "$pid" "$br" "$(prod_version "$pid" 2>/dev/null || printf '%s' "$want_v")")
+                "$pid" "$br" "$new_v")
             _act_emit "$resp"; return 0 ;;
 
         product-install)
@@ -25313,13 +26840,13 @@ UPPY
             fi
             if [ -n "$pkgd" ]; then
                 if [ "$pid" = "goamnezia" ]; then
-                    GOAMNEZIA_LOCAL_TREE="$pkgd/goamnezia" GOAMNEZIA_BRANCH="$br" \
+                    ( _mutate_lock_close_child; GOAMNEZIA_LOCAL_TREE="$pkgd/goamnezia" GOAMNEZIA_BRANCH="$br" \
                         _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
-                        bash "$pkgd/goamnezia/bootstrap.sh" --action=key-install --json || irc=$?
+                        bash "$pkgd/goamnezia/bootstrap.sh" --action=key-install --json ) || irc=$?
                 else
-                    GOVLESS_LOCAL_TREE="$pkgd/govless" GOVLESS_BRANCH="$br" \
+                    ( _mutate_lock_close_child; GOVLESS_LOCAL_TREE="$pkgd/govless" GOVLESS_BRANCH="$br" \
                         _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
-                        bash "$pkgd/govless/bootstrap.sh" --action=key-install --json || irc=$?
+                        bash "$pkgd/govless/bootstrap.sh" --action=key-install --json ) || irc=$?
                 fi
             else
                 if [ -z "${TOKEN:-}" ]; then
@@ -25332,13 +26859,13 @@ UPPY
                 fi
                 chmod 700 "$wdir/bootstrap.sh"
                 if [ "$pid" = "goamnezia" ]; then
-                    GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$br" \
+                    ( _mutate_lock_close_child; GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$br" \
                         _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
-                        bash "$wdir/bootstrap.sh" --action=key-install --json || irc=$?
+                        bash "$wdir/bootstrap.sh" --action=key-install --json ) || irc=$?
                 else
-                    GH_TOKEN="$TOKEN" GOVLESS_BRANCH="$br" \
+                    ( _mutate_lock_close_child; GH_TOKEN="$TOKEN" GOVLESS_BRANCH="$br" \
                         _goinst_w1_py run_pg_bounded "$act_tmo" "$act_grace" "$wdir/task.json" "$wdir/out.json" -- \
-                        bash "$wdir/bootstrap.sh" --action=key-install --json || irc=$?
+                        bash "$wdir/bootstrap.sh" --action=key-install --json ) || irc=$?
                 fi
             fi
             if [ "$irc" -eq 124 ]; then
@@ -25358,11 +26885,19 @@ UPPY
 import json, sys
 pid, br, md, raw = sys.argv[1:5]
 res = None
-if raw.strip():
+s = raw.strip()
+if s:
     try:
-        res = json.loads(raw.splitlines()[-1])
+        res = json.loads(s)
     except Exception:
-        res = None
+        for ln in reversed(s.splitlines()):
+            ln = ln.strip()
+            if ln.startswith("{"):
+                try:
+                    res = json.loads(ln)
+                    break
+                except Exception:
+                    pass
 sys.stdout.write(json.dumps({"status": "success", "contract": 1, "product": pid, "branch": br, "mode": md, "product_result": res}, ensure_ascii=False, separators=(",", ":")) + "\n")
 PIPY
             )
@@ -25393,16 +26928,22 @@ PIPY
                     "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "$live_v")")
                 _act_emit "$resp"; return 1
             fi
-            if [ -n "$want_sha" ] && [ -n "$live_sha" ] && [[ "$live_sha" != "$want_sha"* ]]; then
+            if [ -n "$want_sha" ] && ! _sha_prefix_match "$want_sha" "$live_sha"; then
                 mutate_lock_release
-                resp=$(_act_err "version_changed_replan" "goInstaller SHA on $br moved from $want_sha to $live_sha; re-run update_plan" \
-                    "$(printf '{"expected_sha":"%s","actual_sha":"%s"}' "$want_sha" "$live_sha")")
+                resp=$(_act_err "version_changed_replan" "goInstaller SHA on $br (${live_sha:-unverified}) does not match expected $want_sha; re-run update_plan" \
+                    "$(printf '{"expected_sha":"%s","actual_sha":%s}' "$want_sha" "$([ -n "$live_sha" ] && printf '"%s"' "$live_sha" || printf 'null')")")
                 _act_emit "$resp"; return 1
             fi
             local src_rc=0
             SELF_UPDATE_GOT_VER=""
-            GOINST_EXPECT_VERSION="$want_v" self_update "$br" || src_rc=$?
+            SELF_UPDATE_GOT_SHA=""
+            GOINST_EXPECT_VERSION="$want_v" GOINST_EXPECT_SHA="$want_sha" self_update "$br" || src_rc=$?
             mutate_lock_release
+            if [ "$src_rc" -eq 28 ]; then
+                resp=$(_act_err "version_changed_replan" "goInstaller commit SHA on $br (${SELF_UPDATE_GOT_SHA:-unverified}) does not match expected $want_sha; re-run update_plan" \
+                    "$(printf '{"expected_sha":"%s","actual_sha":%s}' "$want_sha" "$([ -n "${SELF_UPDATE_GOT_SHA:-}" ] && printf '"%s"' "$SELF_UPDATE_GOT_SHA" || printf 'null')")")
+                _act_emit "$resp"; return 1
+            fi
             if [ "$src_rc" -eq 29 ]; then
                 resp=$(_act_err "version_changed_replan" "Downloaded goInstaller on $br has version ${SELF_UPDATE_GOT_VER:-unknown} instead of $want_v; re-run update_plan" \
                     "$(printf '{"expected_version":"%s","actual_version":"%s"}' "$want_v" "${SELF_UPDATE_GOT_VER:-}")")
@@ -25415,32 +26956,45 @@ PIPY
             _act_emit "$resp"; return 0 ;;
 
         product-rollback)
-            local iid="${fl[iid]:-}" rb_out="" rb_rc=0 bbin="$GOINST_BIN"
+            local iid="${fl[iid]:-}" rb_out="" rb_rc=0 rb_final_rc=0 bbin="$GOINST_BIN"
             if ! [[ "$iid" =~ ^[0-9a-f]{16}$ ]]; then
                 resp=$(_act_err "invalid_iid" "16-hex iid is required"); _act_emit "$resp"; return 64
             fi
             if ! mutate_lock_acquire 5; then resp=$(_act_err "busy" "mutate.lock is held by another session"); _act_emit "$resp"; return 1; fi
             [ -x "$bbin" ] || bbin="$GOINST_SELF_PATH"
-            rb_out=$(bash "$bbin" --install-key rollback --iid "$iid" --json 2>/dev/null) || rb_rc=$?
+            rb_out=$( _mutate_lock_close_child; bash "$bbin" --install-key rollback --iid "$iid" --json 2>/dev/null ) || rb_rc=$?
             mutate_lock_release
             resp=$(python3 -I - "$iid" "$rb_rc" "$rb_out" <<'RBPY'
 import json, sys
 iid, rc_s, raw = sys.argv[1], sys.argv[2], sys.argv[3]
 doc = {}
-if raw.strip():
+s = raw.strip()
+if s:
     try:
-        doc = json.loads(raw.splitlines()[-1])
+        parsed = json.loads(s)
+        if isinstance(parsed, dict):
+            doc = parsed
     except Exception:
-        doc = {}
-ok = (rc_s == "0") and (doc.get("code") in (None, "OK"))
+        for ln in reversed(s.splitlines()):
+            ln = ln.strip()
+            if ln.startswith("{"):
+                try:
+                    parsed = json.loads(ln)
+                    if isinstance(parsed, dict):
+                        doc = parsed
+                        break
+                except Exception:
+                    pass
+ok = (rc_s == "0") and (doc.get("code") in (None, "OK")) and (doc.get("ok") is not False)
 out = {"status": "success" if ok else "error", "contract": 1, "iid": iid, "rollback": doc}
 if not ok:
     out["code"] = doc.get("code") or "rollback_failed"
     out["message"] = doc.get("message") or "Rollback failed"
 sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+sys.exit(0 if ok else 1)
 RBPY
-            )
-            _act_emit "$resp"; [ "$rb_rc" -eq 0 ] ;;
+            ) || rb_final_rc=$?
+            _act_emit "$resp"; return "$rb_final_rc" ;;
 
         service-control)
             local unit="${fl[unit]:-}" sub="${fl[subaction]:-status}" sc_rc=0 ust="unknown"
@@ -25613,1100 +27167,1194 @@ RBPY
 }
 
 # BEGIN_GOINST_EMBED
-GOINST_MCP_BUNDLE_SHA="0a19a064312aacd4e2c377d87a35349454249f7fa2a16a58f9c63cc06c9bf340"
+GOINST_MCP_BUNDLE_SHA="0c6ad4a1b67b9f2817d6c99586ea6df818a6445c22c9f1256fcb719b78269867"
 goinst_embed_payload() {
 cat <<'GOINST_EMBED_EOF'
-H4sIAAAAAAAC/+y9a3Mcx5Uo6M/4FTktS+ymuvqBF0mIkKYJgCQuQQCDh2QPSVdXd1cDJXZXtauq
-AUICb9jWjMcTc+/4zsRE7MZs7N7YmNjYD/vh0rJo03o5Yn4B+Rfml+x5ZFZlvboB8DG2bCpEVldl
-ZWWePHne52T30HIP7IF3UPs48NzvvZY/DfizOD9P/8Kf1L8LjfnFprrH95uz842F74nG997An3EQ
-Wj583ve8cFK7ac//SP98OiNEqeNbbvewtCRKQ8txS1W8N7BCOwjN4NDC+/aVRse62riaeHZk+4Hj
-ufi8WZuvNfnhyPd6426Id/8ysAf9xF3TtYY2Pjrw1l2A/GBg+9zAtwe2FdgBPLwHv4X4lP6m0dnW
-Q8c9gCd9axDYVfWg6w2HThi/ob9FDXowTvzYbGN20WjOGrPXSlX9edD1RtSgb9u91KOceccPx52P
-bZ7iTeeRGHhda+B8YvfEoXNwOID/Q+Hbbs/2YdTCccXI6T40B7DRqmLgHNniqFl3PQCh2N/ZCKrC
-cntiZ621endNrLtizT0YOMGhOLStHr4PXR+4Q9sNk2MIT+TQnUel6P5jefUgDSMz9ADY0L4ZPZkA
-nBJ+2ywCQSmaJYI+BnjJ6vUAjLAaD+KRRqtn0ozTT7tEfjIvwaT4pjZjfWWhiU14t2MH3uAIIN9x
-BvCRsTXQ1sAJ7WEAK9EdA54e2YOTxFqIwBOG0VX0ryr29tfFsThy7GPbr4qW37V6tuhafg+W6O7W
-3iov1IHnMOIaw+5ILrPoAu66Gh50xoDYYSCwKYBSeH3hW8ei53RDEYSIFkFiNRH/xzif5//7i58+
-//2Lnzx/8vzz5189f/r8GwE/nj7/8sVnL34Cj57B7W9e/MPz34nnn8M/v3r+7YufiBe/fP5b+PHl
-8ycC337+DP7+8vm3zz+HRvF8lwTd/Bq6/ub5Fy/+ITl5ePIl3P9WHFex3RP42s+g87+D62fi+f+A
-QcBNfI1hIeBuEhLw3W+pDQ7lc+jgH1/8TMD7MJgXP4NbTwVd/IRaQZffwGh5DjTbb/Djz7+O5/K0
-pMHncXUaImzDYEKAfNdyPdeBdRCSoJhjfwC7zn0YAPgBF0JAg9DjfcirB2/dunlX8I70XFjl0HaN
-h1b9wDPGI9wmgSh3Bl6njtSxrjZv/XowGB+8X78OZPD92rBXKVjR/xvm/Q+wljhrfUwA36cAtKcA
-6f8GkIAfX8Ai/0zg8gMUvoa1YCD9BledIAgL8je44vCQcINQIQIsAvHZi5/DyhLKfAWv/VZhwYXn
-dK5FaCGpAnA6LgDcFpdjala7rOau6FpAm9HyARoPreAh0BsgFL2hjdtyZxwEjuXSflPkUG2pkeX4
-ommEntHExTrw7tDbAhiMiHjIGfcWgBhufYuoizDUHjxDaH8eYayE9Yu/FQDSJ89/Dbe+QtDKbZac
-KG667LyWYFVgfX9Ke5O6h02AS/ZrWqnfxfd//+IzuP0l7pr0SiZmm0Agmsfn8BM2qdx8cOMLePMb
-2M98TTvsxWeJNY2udfIbIMl0whMiyzOp1S8NHd/3fMThJDkHHm8fpYWCRsw2NOTHp4dhOAqW6vUD
-Jzwcd2rAqOo5WFrPQdKI8Nh+nQQPwFT9Mz8ew0YHlkcTSIoMcB/EvTA18GA8HFr+SZKbMUoDf4et
-ksfhGSFF3/OHVhhKTq/R1Drwk/rdle2qpD763lcEKKI7zFuI1QfJVZaCwc5+fW0z2js1DcNzsRsI
-yFNEgc+JGMPiC0JYpM8RNjHVZayOcE4RjNyJSCr1T0jZf1pA1tI0C6ZoZAgU4j48lqP9htjaExox
-zzOzy7B9Ai61UgYvQycc2HlruBGtXjQnRU6qihHQBAxcC00oSy4EjSxPGlMr8H8kIPzkxc9htr9M
-wzbJdWM4JQDKQEQgfI1Q4Xu5MGNSJaH2BS58YtRZKI39A9vtIq7DZkDpEHmgtn0yQv2M9v4fh0ze
-6sHcx75tbJ+Eh8Ajdm6uiKuNuVmx1ptdWGheEwGsoYPSOJAUB6b/iJRfgV8ExHAGPRQAEQGG40Ho
-GEzwoMsOC+ae9zAoEMZtK9Sk8epLggDkqotBYG3YgakEYW/gdAzPBZEnKawFtg/rLMqwqwWMYsFo
-wECuVuEaSJM3wG3hdR8anbGP7LzruX0HqRzgBTx/aLtB5Uzzn6qNzL4JbWSa1CKxwghYeDlqCuY9
-jA/lJI68m8SZGrxUqYqeHdr+0HGdIHS6InSGyGaGI6Pv26TtRVs+qF/mfpCtSSpDeNUlXqBkJJZF
-j4Ezihs2cBhbGO+LVh8+IoKBh2TLG8FXnE/kmlidgeIhDGLgU0HoAUvLl4T+J8kDrCmw7P0ECIfa
-HiwDoTyEcsOvSG6IBaPfIYTOBBX4BBKvpySwPiPi/xOd8SDV+xv48TsgW/+QDyb4+tPnvxU6Gfyc
-ZKKveTREFZHA/gqpLqgb3xQznZQshRIT/gUshkQ/GKL49//v+T8REf5W/MfP/1mA7P4zouff/vtX
-VUHX/J2fy/YoO8LtZzQ/SfLloEjvIWEdCDTqa6x8QUNmBOeTrNdBMvKtbojMKmZi8Xobcr1Fx/eO
-AymMJFXYPnA8I+gCRrpSyRXlYyBm4UP7BBYLhDcpc4Ge1O/DC7u7t1nXw/2HAn2Q0oB1XibuGQau
-2IMi2ZsQ6iktyJcEskiRRaEF5G/UeHDFcBH+X4SRkIj3LUoC//4VQTUFRJQKUtrq05S2SnrpV9jV
-i/8OX9Z1TanzPhVl+PcrYqvPXvwCsP5Y1MWLn1fo5aeENl/k7QTAQpSJEIlIxuKv43QITf+W7j2l
-ERAw4TYMkTv87TQwngs9iN4DuTsjmQfG4HiGB88MHNe7RE08F5TmgeeNOlb3obi9t7ctmrNXag34
-r7nUvHb1aoUJEvIIh7RmYhWEEqjiMJ/p28A8FadIClCMO62ha3/iWHQHxlWkq/1zWvcCTAE4I/A+
-p7/5FvRg6LdTAMifeWJFaAvjtv0WqSBQov+m8DISmKNbuUB58VMECdI3HjIQo68V/WQi8UwhzxN6
-+psYfXD8cgOg9h8JiQm4kalFA9t0/e3MNrepVhXQlxCHeqLZaLwtEDOOgZoYQHRGsMjAdYSUF4Na
-+CgUZdaGlpsgShiH3thH2uGHHRALAHsOHWj/0LZHSJ/GrhxHPuEHrZB4pNi93QpE5yS0DacHYjeZ
-duArvBZzjXkgb91DlEQLrC+w7/9W7vqnLFYrgoAsT6rNyF5+Kgk5mQJAoy6aGLEbwAlYd+r3t0gC
-ZnFnP0FuSlSDSMCL/06r+bWgTyN/kEwLaMMvcP3hQ7/Mnz0OSw37xS/ZlIYE7meoMTxFmAjiRIhW
-T5TcH0FEMk18HT7BZOiJINbHlPPJdBQ6hwUW0LQOBATU8p4b1Gtq/wWw/F2b1urAW93cJVxmT4MI
-gZc9JOM2yj9oLCGzaDcU8w3j0H6kpBhafKvrewHbUlHnRyJyWUh/wrlMPX9HFhNl3Ikkinh0uEiT
-5oI7+QsGemyeVXTq1yQbMUpIwyxMhmy2XxN/IDrC3IxXUGdm0SqSjehnhK8xr4m09BShOKd5jlgE
-CNJIvOv+2EU7S2xKGY5D4P41lPwB/p7fc1wm5LRIXhAa1ALvdOkNY30bDYuOga944xC3jNOHHUpt
-Oiy48kqSfWS3a7ku8KPdQ8ceANMYDwpNdf+ShLKURF/8PW1aifpfRvIkWr4nz4fFRG79lMUDAaMn
-a5mSTaW8KKU2JhQgBpDQ+JRW8OsXn/HWZNHul/TaP2aM7prQQJRA7vuY6keo+ew5iDX/G3zz7xEJ
-0DDyLdlWiO98Q92kV3mqwW4qTZ+mGVshtEiuJTH+oQfsBI3rwO6PnIAxA1bf9wYDkhkQT/qWMzC6
-Ay8AFGssNhriv+xubW4Qn7PGPdjSQOYOisn1vxK8fk/Y/Wtajb8hsf4pw4TNKcllVNoKQS9HW6Fl
-zEwUqDcJ7H8vRcnfMehJF/iSkOAJKwyfE+VWUr18TCoEUVmyHiPhl0LDb9BRw5IEYBfs1C/k9kYI
-lBEilYLlzNpZbSSJE0wpFiqECLYGrMiPRVkqkuhpWlndBLFubc86QI6Q0tZ5Z+KL4xFKabPVqw3u
-oi5mD5Nte/YgJMXbQAkg+WxgdexBQunW0GyXycwtJ7w97ojt1h4RjUCMgACQYt09tLsPC9AAtoRS
-C3BZQTonFU9RT61TRRtkaw0b8sFcZJOJYNmcm6sBNIaBKC+KYGQdu6D2NMWINsxcISRn5+dq1xbo
-tebV6L25gvdiqM4v1BbeFmVjcbF25W35XuUcYF7xgJJKW7mJcIW/QuCw6KJ3uyfiHWRsXRv4J/dd
-APD/R9pav1B4nAfRvO+wTvOM9Wily/2cZJufFtOuqatwbaF2dZ6gqaSaqmiIGyBW5sNIW4gmQHIx
-fnW20aiKxWrj6gK+3lzIfz9ekAX4Mi4IC7xe74SEz3OuiQuUjhUq2oJAcI+sgdNjYur1dQPTBAvN
-55IVfTOd8CGNo09F8KpcFPLztbmrCD4Y6Qpqp7OiPFu9snitNt/E27MG7mNBFrziRaheuXatdm02
-1c9CdXH2Wm2uMaWfeDGuLdYW306M5FrtyiNgMgGM9jxLclc35CKPQuVX9UrcrbkAj4Gj9fuOi5z0
-DMuS2SlS9Y+ZBLlsfypZkqJeeF9aKL6CZSyT0+5rEPNR6wAEZYHkous3V1u8RtjfAGHb6R2QBP4w
-wO2ztTtt88zD5lmQVCz9fnOuuAdtxa7VmrB9ms3Z2rWLLNRV49g6QYszCDQ+6HuZeAsLTfR+ACoZ
-aKJDMReIvb2NSuFyPUGjDDJ2FO2vCmLWPyHI4+6Rqj3I1ppy8Lu0EQEW5p/gxa94vbG/XwBlf/HT
-oiXKmL3P4TGdq115Ax7TxsU8prHAGUPo2AI2UEOTt1/KTHyCY3XdDUmFs9GCJCbb4Fn8zNvCVeFo
-llF0VK5srJ/NQipdrq6wlfFsmr8kz+uao6j8/mWN62xZeCrpBNtJyZCUIBx4q3o+66luky4wprLp
-6h+xOUAS+n/Cdu8vyfCQDYm4iFnuPL7bFGJoWFHVlvmdlNuD19bOtYrmLGK+O2TaSsmhVQtBjiwh
-oeNH5sA8MCYH+bJ+28Zr99vOFzgt1Swe2ie5zkurbzd7zcZcofPSfjQC9REUBZfiH5V6WXdcNDsO
-7BCNRTCaqgAVo2e7UQtAA9JfBxyPNx7lOylBWX5FEZPz+T7KzAxfgY+SYNKLgKIBWST0bw1I0kTG
-wEJ/EF6MyZA2AlAryw4q6MIbh6NxWMBF/0+iRU94K7/4BTBD5b6L1WUlhJKu9o/ATT9LW7JUDMM3
-FLVEJlh2AeY0y1rEk8FOv2RxSjDNg3d/wzFPZFGVvj3dSMOfxpkacUhMKsTw5SzpF7Kd3ib8pYC5
-nOXEbQ67+oRWiRHbCH3n4ICdL/Zw5PnAXEUfzep5GB+v4L+RGZINlvGanXXFvlVhnKx26A5YKTxJ
-L640f7EUTGsMPf6dJJjPBA3i12wciZvikv6DimV58cs3GJ0GovJrl7VAnnuN0Wm7Y79voQiVJpZp
-WqBcjUQLAsIWf8CYxUQ0SL6apKNiZIWHuUFn/zMZ9Mui9jcF9OJ3CdxLkYLP0JCawj9AySwpqFIz
-Qudn+jfR3/tPQAi+iTw4CWMe4t9nbJeXNIbd/zFGAns+j2SyPYE/oXkUI9JDHcR2r5g9KXj+XzTH
-X0maFjkrciGq1MnMLOPNriSZ1A7Om/pLShyot7xuiaNRIHF0UXvNEzWudBev2L25ZqGo8ZEFWsOs
-tEz3KdSzrMhLVez/AH1TdDmy/X5VHIwxlKJyFrGi+rrmNHutf+1qoztlTs3knPZBksceqyKe3bmn
-9DLRXI18SemK1bzWXGh2X3duydTwmiEIS+jmBhwfA+MNRp6LKSOuHQQqFaQ+GgCd15GCaSyon7in
-E/4ShqryXIbHHuonwIAObepWLs4xrFSRQfbfmHe++AXpIOwYYiqLWxkFGEXknqnIGuDCTymO/ElV
-2Tme0ZOfJUJiVDwCcO6/i4mIpveRxvkZCVZMQp6psJbY+vhMpN0fUuCShFXqlL9GyoKezc+hw78V
-7AZFGUTzjLxCX/QK+50Utgv7EWA7LogMtAOMRze+24VHaNnqYrKA4LiCvgNvygVTWwjekRRCbRte
-uTN7ncl5QTeexikc6Pv/lRSu8tYORNYv2AEZScLogmKZlVZUuZIZ4lXmfr9DiTaWzEEIjgKQzgXt
-8/gSNQF2hP7fyMhdTcunsBcxhkxaXSJwJjdKJDiJY89/2B94x8F0gZY0jzRyqugr6Tj/Io51r7KL
-/lcc9Uc6ekqgJS09EmljpT12F6bSbn4juW4sumA73G9ndvWdR2hdeANC6+JrFFpXEqSwkN3KnSpj
-DhFPpBxFcSMxZdVoaZ6E+q8Uc/V7WhdUNmk/otipJfoUkLI0GaUtmdmxJJKeZZ9mkSiO6fhc+vq/
-PI8EupsHujShY/BEkMuB0L+9JEh01nEGMEwUNCPiUyRlLr5uKTNjmFISWUBRK7kyWbe/ONefW5wv
-lMlgNbq24dt92CyHorVrbtohkjhzwwlCwT2LAVwHnNMW5UYLzKCWG/cVip0XmeT8lav9uSuWVThJ
-Sf1t8eEdcTQvOt7Y7SFN79monQKPHQB6wq7H6JKgA6LUdmvvNsWHuf0QELfXE+vb8KL07sM6kl71
-StKei0XThJlOE00za/ryRjyOv7LGoYe5FF2erZomAUJOveu5LlvoAnEMhBJbLoKiOaYwKkKNMwZO
-YYTT5xyGSBpiHEvzLKWOf0MRUTCgyIvJaihQK2W/ef6lGiC1Ttj9n6AZ6KeKAPyKvv41c1Ma/RsM
-Wk2FmUXwBqidiMROBOEvvRc7GC7GO7E3pvz9s+zGROSKpO9P8oO5JqyIChf7JhLXItKZ8EDI5D4t
-7OxZZh4qBvWnJMB8m+PAeKbP7BUK4R9KMtBDOkAYtbK+upNLDthLQxShJ+rjwK8jXViiv4VDGcJE
-I2gPOO6RRzGjQC3OHPX5RLedPJPBmPnRFL+Ok0Vo2EY6rO+fn/9rXgQoy5+fEYengUNbGrXaSL+l
-YKbPqKOnNPo3aeKcfwPS4sLrTMDFDRsI5pyprR1xTG1fVqXNQyGfxDvENAA9r8zA8x6OR9IB3IOn
-eXwn19xZtD9Js8smiGRCQxOxntO3aJV8timcJvlMx1bCTKbdzyTqcSwx8dWkB5cwW6f73JLnfi7h
-M14CIrGRdJNcDoLxFLauoPs/JGE8NyCfTZ7WS5s2F16v0Nk0mlfOL4/1mo35q4u92UJ5LEoicb2e
-TTEUGKP94cba7q5Yhptix7bIRD2EZlXcMDJut3MienbfGg/CV5flOmGOvVRUoprgwtxif3a2e6Vw
-ghi2T1GkaLHDMjCgEB7aouchtRJWIG7+1eqmKIe+RcVh4EFYea3SZGKSCWkys1h/WEV0ut6BSwny
-icQjxJsgQhxLoo7jEklF+B5aR8SQk6iEFTwAmUiSkvLqSQBsHpNUdeSKeqbNAxq8704ojPNvwEcx
-TTSZGiXTQz+Pslx4jEglQEXnyjk/4+wPyoYhd9NvyS0SuYtRPPsSLQP8gTjl9ImUrdTk/uMn/5Kf
-e8CiwefKk8o+Ke6cXC2fEX3/ip5wyoD6CPb1m9gK+3vOG0CDBV39Rtr00n7RqakenNFi97lUhesd
-x1uEt0eA62e5vEUovsoS+kahhNAjNIzCb16gNRN6Ne+u795t7a3cRjpPVJfCpexHTqjhC3QW2Jbf
-PZRfKwrPS8lgOOpkWZzfykDwJ2Q1jbx9X5D4TPoNrx5NQ8b0Ky8ZrfHfU/JtlB367fPfVaWtLsqu
-+mW0DOSEjC20Lz5LzznSkiiMQCEdqz48YSMeG/77RkW9uTcg6s2/9lorQDoUgYhISLrQT5Iy8Z7n
-PNQEkjN3CBQrkLipo/nZK6lk9j06p2nfF21x0pGJqhCK5BEuSa2eybQxiob4RSzk6aj0eRrVdZyW
-aRB4/Q1G359HkKP+cOcR8MZRXFAK4K7Bg5XGKmXPLxCS07taH7tmXJBm+C9jSGWzXzVITRTkXLR4
-DgpluHkpw83I7QfoOfIoWiveCKmShAGgz9DSdllz5vHMd6z+47A7qrdurW3umbf211fXYHe/6fqf
-cwtz84uZ+p/Q/M/1P9/An7cS9i1MUmsdYNj9rbEDSkO5rdF/5B94t12Zmbl8eZdCopcuXxbtRORq
-W/z7b8Xly9u+F3pdb0ANkln4bVHW8seJJLf56Zwxu9iu0q95lKYbC+2KEPCxlaiqHxZ8xFzc5Ie1
-wYkyCGtWsJR+auG0DDkB6vSu5VqYf77W9YKTILSHss8IHNBXm0qYtitVfMAEEIhSm37uAY898K1h
-fEfmEfOPmIbx749aO9vxLy2fvz0zQ0nU4aETCBog8Dv03ISkzhATxaQhlKmCQEutjSxilnsiRgPL
-JddYub3nwFLOwiw9X3DKbnx7Dm5j3YbazIxhGDMzb70lmjVxyxtgIO0OZuSKdzDg4dAJQcsa+wDy
-GyjuA8uemYGWly9vdSgaXvQdP0AxEb6LTjzP7VUFSv845sPxEO7ChHy4yXm4YmAFYQ0gvEvz4WXn
-uHoTwxyxJEmbGE9b5XabaFyARYBpUN5HakX55TqFtLUrNbFpY07PwRiT3VTyflVmnGPtkpHnU+Uc
-X4Di6TNUhihI1GZmcWK7nIF+iJnOno/vgKQQQvOOBADAkEjlLlDJNkLf8h3gHhXAG+QtRgp5ZJwt
-K6XYa1XJI3sr2/X91W0eEc15FQQdnAvhIWjsNsjtHc+H4Q4JSwPRx2oK9qPRwOk6aDol9blH/QIS
-OaCfOij4lLfv7u3X4X/1JoDNGgEUcct5Lm7t8QiwtocQAU0TI1awjePaWq6NyVy+jRYkqi3Eydps
-MevZoQUT6Yn9ztgNx2J2vtaYj3qtqLgYwE14z4amKhL5UiC8Y1fz8gNsAW+wGEAI+mHon4ywimct
-AmaCrFy+7OICAwbZGIIRwYjLUx2MZdURjDaAgcatHzqYdgrtgtAbaa+p8OieZQ/R0VJu99ygBxhX
-Q8RyujZu1EfG2NF/h7Dnh4kWB57FW9mwekPH1R9x/Ufjsn4PtNyRdof2KK1hPIwgOOxh0x7hBF6N
-+8f4j1qMtoRxPEfcHjRHjp0PRFtWMdDS4alwV1sC9ya0/XB7U4xhIPWRjblwO/urgKADB1HkoX0C
-MFQOpxGXBPM6/XEgA5wCm1L6Awy0wV0XOFTEMANWoZQAQDYn4LYcEeliVdw+ph/j9khiCPKLIyCO
-ihKYgACBqTqAOczhfm0NjtGwAFMQA+/Y9jGah15pU2lROQ4sOB1Iyv66CHhtZh4HtAfLEKaSj/Bf
-WfEX1RDYMD5IHLB5QOOykBzexI2G1SFDLrY2poLCbTNqaWJLNPwgvog6YEP0BPeMA/iA841gFX1f
-UtOeYx24HhYmA4LqHUBrz3cOsLYD0HDfGwLOyBA2lIhhIT3skzYMIynOIXhPEK4BGRoAsGkP+2Pp
-oozybOAuci9Y0GFtZoFo6u5tWXOH0GA8EocnB4BixL8/QreO8nUCntGSA/YLY0+guPWXt7d299gv
-RAU46x3HrScTswyDem9HjmUfsA4m1v6v9VrHCg79LoEMfgF4kDS0xbFvjYhj6pljHfIrBGoGbacv
-7gkjFE3x4D2cjytqtRrQljYat1AZoqwJygyWgBkBYMb4ZRgQ7Ju2xmCBu+wBFwokA9q50VoRu0i+
-ideOMPQQoH8XWdHMzGncVpyKdSCjcsvVxZrbIwIJ91elhkzdwO9NKhh3OnMK30z8D/0hZ9PrPQHk
-L5e3gWUAS6tchpcTML+O1Oj9s0Ed32Ve6vn4469tUNjghqt47Sd4w+mBmLfTuluD0frjDhAnGIS5
-tbN+a32ztWGubN2929pcbaO8I5GkJvYBPUMyyoO6DggM0hDKb4G4uw8oMUJ8h0Hg5JeR9rGQALcs
-CU0DGfuy53WAwkJjRMO2NQ4PAbc/gY2D9K1dEwydDb3mFQFnaxQC4WTYoOkEhI1k1ae6ZVwHmQc2
-7ft1Yk6nYhuAC8QEVqfchlt8HVA5HxjDKQiubCoR7W3C6nQP74p2Sw6Q1ntJ3LAtHxDrOhHu99t6
-ma72D4xbjnHHPmlT+DluHphSDT7yMUkc7S3a4m0pZs035mCHHPseyorwkTrG8/MzrE8+4DbzbWYr
-7fevtvUMXK7bIHuavQYfAU5tUDXCJRAz8avAGHBmDQJRoy0AZXoBwhfQ/y0d4WcMAHiblgwpAImk
-TeAsSGpU1TAsKla2H3XtUZhHvaTkSFrAcmnsOqH5MfwAsJQA0KPBONDKkbEoLLReYHkiw6hJ8hix
-Vuk7lw1JngSlA6guTR+ILpnITJR2kYASAWGBmkYMvRpzs6DMYoBBxwFqCKte49lGOwRnvIYZPeGh
-rNDHkKjyqDNzLedOskISgT4cLE4laJTxZpQiLpDniqotPNAHDFRbQtgLTCm7mWMS6Npy3CTP5A06
-+ooceKR6kDufY27hV27PEVEEFr6i0iVmG8YeAnEFOB0yzBZH9+1afTtkMANhpEGgoDoah7tkmWkD
-0e+ze7iNfhNZcwFUTxhg6JCjhEyShNhd2Fs2mggPYIhB3XbHQxJfMA95gBX4kBdI8WTAdZaNHrAQ
-eONjDsaR28O8sdFaubOxvrtnftja2F8zd9aALWA4I7ISg/aWslzWeAdIPEcHglKfyrT2W4Ckt4Gk
-LwGZG5OA2LMlZz2y+QHPoEKcAYF0Ku4iRZOEf3vsU7bkOwKogdiGSQyxFmmGF8yc5mhbpxIB4eI2
-yqBbu3WQOF17UEewWA662h0AcRXJdx3kr4fAEqxefYzFR+1qSt+ROleVSQwlbh8ycXHc7mBMyTJt
-NmgHJuci4sIwA0Z4qXqoExJrLPhSGBDwyNusjHPBsgQTE/W0CqlNFDgqEDVMBEeVGjbFIk7jcjuq
-KEYEgi6XS/C8dP/0utN7v11Z0iqQyfxTLO9q2Ix3rNtVFRTqrHfWd2+3qqRlVpVoIkugxRoq7m6Z
-mCUxjApughprKnXMe0hiTHRfbn+4nZyvLvxpc15B5Sj/kAycLjkKEffI94gX0qOIl8o/gddJNySq
-IYkytG1ZsejeA2ysuSDwp+bJoOcUkOE5gW2AWBZSSmNb+lnhOUXDtQnwSG3b8igZtMgw/LBLlF4V
-ApBy5um/GOlsU6aE67fkd2hY1iNTHRuAv/GkjBiLUIoxh9YoAU1de0d1BT556IxUSDIIU9AP6/NA
-p2HPQZc9Axbo0YnazGKztUc8klUopfUjIigUqNthF/U3GkKtJwsDthk5Q0+hZinsjvCfcW9UwuFj
-82j4kcofbTd9GncT5oERbDQUsw5A6RvBIFA5tN2DuOqrrBjWAY545ICQBjvRPdJ3InST2oRsRMj7
-9upUw0MgI33eQX9QHwSnY0pfZOcRKJNA42nPwOiAkeGqsvq5vi2je2BkSOSWI4cTQIlewAv1Cl7T
-vjUdCT/bdzzCe2cURBPJCiHRXOoaO0R5cZdkOgPQGbkJ639ASVFAYG7OyppmyTLjZWLNMn4SM9D0
-ExAZTYrsZrRm2IEIiMMj+UCTGNrv8W9Cb1zQ5YUG7WzYDrYJPB7UlmB5sYHTvVwgWAk/El9jGYPk
-7xQBSmrq+prvREKZekwkOHA6JL8qfR1rwpLdWZlVUDqOjSn4C62xan9gOYlod1Sl+XR/Z51KmEu5
-3pZ6k8Rk0mrEzvYK6HKwS8NYUJXSIrLpbTRrviNWQdLdGbsFzDfBwtvn4MaKI6clUR1ebZIISLdz
-DU0qIG5CIi6uJaqQRIjQCjZA+yUAls4ZKre9h/dPgelY/sPg/ilJJEDSK0xaJbjZRhDrFdi34ikZ
-mfhMo0P7o1i9aVCR184A4H/oDcjA07GZenUA6cLxMnUAS7m6uVvnOK26LO4iOWlyZP0f94D8teot
-+COGWHSG28nBJgTihFpaloIszzsrk6Jy1pZ0+RREXWswphxpKZEongt6wMjinF7JsmPTVnxUhuKQ
-whkCRQ1lSXb4iyPjpfM0YMGWB6QEdeJgln9gh8xqFZejJUHShNiEJAImQ/K1JRYbDdiQKxtbK3fM
-G1tbe3vrd0EUbev1+k02+7F+7I4Hg7ayMOUqy8mtMEdb4S7b78tZ0VTKrBt4VsANNl/lfvzd6HZb
-6cG9IoFWPdde+RCWJCnrSs1gXZngJ2wwJkuMHhmDRfu6bPA+ycBqqRUtkiGMgMoulbtWCxSJGaKs
-K+XyYXBoISBbHbLuU643ED1WW+WLUk7Ds4EYY52+Eg9DECWGlIs6soIw9qYYEhxYHYk7SVFeyQXO
-OscVZXg/akbVATSyywznCJu2K++Jno3npAAhg0kGD02WRbhkL8yNzLpo+HIQi9ke1gZgHGnGAc3a
-xlwgYmbKtqAHkygahFJf4eKVtKclvLMvT7ZK6iXnWjcU043gxO2y2yYybaJJGugFwK4qI01UBoGe
-vZNaEqXB5KyJQ6LtqWiF3tDpJlYjKsRAar1oLlJF5Da80cbYFTewSBuNIERGWlMqsjmfQmL1fizx
-BaDbq5VLem+1Ul4JecPgKWpuDBJRM8/5TRIJiTLeP43+8Ub0A+VA8tRJHwy5AlDzJNFXWGTARW3b
-7mVlWCUKZfGgWqp9DIMp80IGFcWXdAsvi7myDzTXEBYa6oZhuBjCjDtPsUjZG3GQAekwKA8/Iv0I
-tFCQhJNeGlnqk26yJ0k5fOiVgTfu9QdYFJV0FynSJvw62BzuU7IjSWghmuyCY4uYg9fFBaArUJGP
-RlLn8QaxoKpYNmh0yGNzQJVqQdumNRoN0ORPvLkn3UjkZwTug72U283ZRqNWay40GrhFONcdN/UQ
-6JEDe04ROMn4QYLjmHBpnCR0ppOWUDpALx2IxGPfrkT5igGF8rMrj5qjFVjXItibmYPevBve1yfS
-5mBTWgknUJdyy+Ll0UOTGS5e9PvyqmsFXVOuifrJZwbiHakzmKAkt0nViO4AcQQ5ik5nwVM0ZCmy
-mOsnamRzwHK5zSW0Qe8wj70xzI/ks2ghs2IKzlUKMriOmQa0kuRbJ98NzHvoBEh4J7pr9QgPwwvU
-doj9kzX4KgF4uUSbOaEKyPGQHsCitYMbDkgqr6AJf5ujQ99C2arcLq1jxLBNy0u13Djkgc1SJano
-P/9fGOv/BVXdxiLKqUp4FKH5JSWmytLbWg5aSRNg1nhxeqCh3Sb+iXK62IrMojgeLLS2JFgqekdg
-Mru4gRIr0vLKzN6hLd1diMJYVzA2qhKpgl/QMWcy2epz5FJDbhFrOZpZFGPrQmHTbQLbkl7MmHEc
-TxcjAoXVoAI7PAVqhFJhdNIGGdKKHLyoHBkG0FMpDlRjSc82SNigO+iiQNcGbMZTuQP4JvswAMlP
-Ea3pNvEFA4+9wuFI8o9VppUHWYDOS0UUYOkB6caUeIwz0OtaYUMDN09FswLP15Ar9SwyyO0de8Zu
-aI9Y4kRYvSO2tm7ELjIVVCQjUagtW1XXOdYCXkDFDW3WVNs1zy5WpmwykhoAkBXmZZr6UI5WeblW
-q1UFswG+Zqmcr0lopiuWzPG60o5iSWBoUpPEMzQApOukEaDwCtyQj7CgKBlg/fg8CiJZ7wNlAaWQ
-oqOWl5XJqGzXDmAzshqHRoMePU2G4OLq9zyxubUn0H82HIVC1ex/jwv/xz0AJpEUR/MPgkNTZeaY
-XQxv4VBZJX3KsIEtuOEfO4FN4eE0rTZrOri/dXscHliVtMcp1UiZJwJTignMEOHaGVrk7/aOXRQl
-zMDuxsZIWDsgxiC+hG25ZnLmPVNKxiaqbnZbhRRwDBK2PLYcOqcxZmtK85GRBLRarOwk3LFAEjjK
-NVqcy5czehOHTMD8dWkDCQA/qFDsQUI9ZV8/0k/ZkammgnnH9FaJ18WC7WkbCIx8xYozMVDA/fTj
-0EFT2IhwASWLKu5KAmjH80I22DtYLazKlAe0WKdXFbTfTbyK8F7hvMJ3ZcBmPK9q66paouz8GFHg
-+jIppe2sVopVemuFQETlU5QjXbsuju0OERxy++bA8NjHiBPMYACmanh9o0OCBFptqN4I00oJ5yzo
-mOpXRd4KwFhKpLNibwAZ0EVaQDBij/TGxl3k7ugcpEw3SV3f09GObwVxJ4lxksK0u3u7HoWgyJC+
-iE3IkBLCzHnGTNYUUM8GIrJGDSmMYstV2roTRQtUM+FTCmCJExraeCBBW57RwJUiKA4LNzMqQRRp
-1JXsnlgc1exoTzxso60JiLfvtlYAlPHREYAG8Nt+hKRwpOxjyhaOYVtjl49LbV8HjH5fWr1VWIb+
-FQUyKkiNLBGhzyWrL1+WPGrsshqniGBNSC9i3mZCuThA9jxEjQRDMDVGtQCvknFqhVIP3hE7qjoj
-MJwT2GEP0Z4RN0F1CxR/HJdm0+DY2hYX38zx0BWZB7AL3XlUaCSQeNfLarz1hJ4ryntbK3tb+1xY
-BaUm+IIB8CqOI9K3H5CQQ++YvuvaxyD+SBeKOmE1SBBh6YAOWKPlLFF9AaTMm9D/0c9Cw42MMTGu
-8UhA6uAABfq8xFHLTYT18KmMQOfR54CBO2i1A/x+TxzQYy1U1Y5DsLLcUCmjuTI7OtgiWb/In0Hx
-k3VOWKaX2UWMA5ZjxRgVNH5yaOT6Nq0JLkjCjVJmp0bktKjQyuq6CQEZ50PSOTpEFG1BpYiyaXy0
-59hkRJSbGs+54jl2xgFBX57fMXWrk17N+pAXgMjP74NYf4hWkQ5Kvx5KDSp4Gaf1ETJksoySMpR1
-TJfbZH0lyxMvGxrzgRkc+NjLEeqbZdq2wNwDaiDPKkU3JA1BaVK270tPCepNWamZjt1CwZcaEb0Z
-YPgLLhH1axPpBNJfJ5KIR4LqJFSSXh/NXNaAdtJ+YCuPf97U0I9uYqyVif5j86BDIdkSFvgQSVrX
-rqN64RDMZPq6Fzr9E00m4wkSGEzm/OyQ4jtEO04St6A7spxrtzCKeeCwST+PKGKUiI1Mj2zNCTpe
-JdhbA1RJTiT8OQQ09nuoM97I15SkITU2/GJiKZMEYt5sCkywemblyv6ZEkzRcpr9ntKivY6Z4fCE
-3HwwIvEHjiXLEUfwuxSbiuM6VGiGx2dGVFbn6Z3k0vAG0vh/atwBEcgTFCRUfwJ2hdYjqbKK/yzW
-4jyF2Ii7o3mBtmMHmrgZncKIXEk90ay/NzF431hXdl/N/FjRm7FBNY6IUKZYbLQrHXf6d+uCztpm
-c6Y3IGVMfz3pHawUBiwmDLgg4kR5GOgFAFyIIzESgfr4KoLkhF7RbccVIbvVZSJqlZdDos6JfAeN
-xAYiSDL8j0fOHepxwJcvp4aQsc2/m2Mc5kmR6a134lpDWammnGKIY1CKBoSqbI9R5tBoarrDVE5N
-3sqZWHJGi/qM4ijp/7T5MBZRvW700yomRO6IbjioBcx31Yi1SG0asn5aLrLV1Kcr8ayQX2D9kqvv
-0vzYyQxfUK4flIgMA4ir3Q0NJUtJiGseae3lqbBu1K2Rgwm25MqOJ6Fiz886g9cD4p4bGB0v7KVB
-nIiVf0NDVNw6lN+uS7SrYbiyeqFWq6HxbgSEZpCC9Lw2/ih4/w2NHc2FMgWiP7AOAp2WX6lFaWxI
-uG+MnQHSYvGRLHqJ3x6OwmCG4jDjpuRY4es6+eFl5pExMRNuciIcapZkhb1r+Q/R8sIhFLW8bhMJ
-V/Qmnu9DB7Da8hyBwLVGoBqERH5Tks+7mbA8vMPBfioFXcZL534+9rJ/Kvt5zKOQA2Dn9Jh9x6qt
-VCDJoaP8maQcK6TiX4D2fMGbmK+V60Z3imI/zIs4SlYuFdNGvKqjqTZemKFHVS3M/sC2oyiPsgyj
-IDsMrwFGysfna3LcZFX6Fqtx8lYyQjJONQG91+5TvCl9FQMMVJCgFaBvxSITVTp4h78dd4Mnf6Pl
-LimAwQ3dqgFkA5ukFExDesnTooIckdKHQF00VQurd+QEHKKROy6Kaxlao2pcyqJK8SX1qPJLNYof
-IotbHDiiXNo4g9rM9/78Z0L+N5Mv3nuv4xsT87+bs7PNxpV0/vfildk/53+/iT+fxoUO1Fk3pZF0
-s+j1ReL0bVkbgZ12qp5ECdPsuOhU9qilktzwieeyyAIdHke5TCaJS2ZUFkqRhHQz9FqZGDRAlR0U
-v89thQQEZwUiu3xMzM0c+05qLIpplhLtiH/mt9a4KBaWoIoUJayya3aUB9Ek33xUgKmE4ZmBrWpq
-0U/27Ol3kDFEg9ACPiOHnnoodUYi0eoeRoXSxL2cW/2+fo/N/lavl73Zs6OPkOfPREO8PnI93hS9
-etRNVFeDtHETK2vFla1KkeLQ00qQxDVsKUEyLt2BuRnp8+aIdevVRmIWnrybLCdWUiw9eQ9Ze/KO
-ZPHZM+x6dtD1HQoWourVUSkC7RjyuIa8L8qaBlUVScm5Gh82Xk2UOcFfSkTFa02rrNQS1eciUHo+
-xipcDJwxHv3BQjcHsiB7XYKRX4osnP0xxoSzLcdReR3F4KIUgj9w9NNucsrDS0OMumGY6aU+nBDv
-p4DF7oWLwShV56sE0rxePxDGfTR1MjsqAznyKGDEG8bLXMLuL2HIfwdD8C5h75eoRhnoFvAber+k
-LOlwDdLsCOMo0psHrXsXmx5AV58NRrqkf5tB+qb1ycnUOSv7WbIohfT3X4LPXqJlxA+oVYzoi6in
-CMx7/EaV29OA1I9LVe4HxqT6mUBlAnuo8/cJoBqhX9SnqfzoXsO49uDd8v37Nb6qfNqszj8uG/da
-xl9bxidwr2YacPuD75e0Emfuhu0ehIh2c/Fd61F8d7YIdmvkR1SookIPeIQKgmjeucIwpIMRL6Wn
-yvFaslLjuadrGf0Hn16pzjceF8zpSu6c5htFc9qIahkc2o+snt11hshsMKKMA8t2b7dE+Qq6DOYb
-2Ab1Nz9IzwoTmS6G6f5Yx2HbPQMG233bR72b1UT89Njik4M524JqS3IiDnqFy5f8Ma+I7WaWAwP9
-z7sQ5XuAXYBjiHTatfHg00Z1sflYe1r5AJCz8q688+DT2eriXNHKzeeu3OzCXBEgbo7RTPTjMUyY
-jpORVehQNo6K1ZGsbbObJDxMzd0ZIZ/qOr0L7byWcROwcan24NO56ty1x+V6mXbh6b0m/M2XzXuN
-prqchX+vPqicczPOF84e6yLWqVI9yIPop8NJUu1vVN+dR+m5nk0WzN1vzcWiNWsu5o5au50aNYdX
-a/m/esyaFm6tsdXURGJnL4Y1XVTAyDtPuZrXIBmMPbFNwanMKQjsqjB+TTwwMK+xl8hM1MK2laQR
-hW+r4jXo8YoS4FNgkrlkbwZI3OAsMDo7HHNbZGNm89upeMu8VnqRIf0+hZvndxt7QrJPkzWK8mVW
-tPFPaZEoZ5QQ5JJlkjLir/QfFD09tjt5D6kwUnDULXxWOOLc+kv5Tab2MWmZpL+noA/lDQJhHOTX
-CS3IUzHhOdtNDU5uy2BeXiPV17SN3sJYZrRMUKHndb0MlwzY6iWUWn33Ey+P62oEqTRXubm1s4Wz
-QhZbsE22G78SvZU2iH5D5mUksJWiXfU7Mk8jB6XTOJfoOs7fKCWKbHMeR2JYMp8j0Z3K69Bvxvkd
-+l3O80jc4XyPxCYn29K0FVc53jJuIJHkzZHqOh6sRLk2mcVLB4acm3MnFADg39VmY3b+vEwcXima
-6ZaKk8WIQ3VavD5uweFCmDzJVcg1F4co50W3dPSCXBPDoDLRm5V8AJp299B7CdBV/5KAV51dKJZ/
-CmTWxWIVSsZEa9md0qGp8lRx1FgczGb1FC0vvIkFRVxTLCDCl8P8VGxMIh4mLr7LllLpcogNhGzF
-MZS3UAcSZ2mUUv7EePrdgWNyf3EzI9ssdEifjQEUWZo1mysODQN7reTwZD3rONm7xMmvCfNGIjk2
-XQ0bBd4eHokYwv7K7wF3+UeeP+jp72cqHmcsJookkyCmpr2UW8ulZ4eqkk1+QRedGihtGhdVneVx
-ZDmDKAmaNlRBnZdkmZdzVnlRm0xWe1GVPVVtwzjZRKvezWbnzIoli8QknmrbrwPE1LaSVeqVJyG7
-kNlF2ONT2YWFFEeVIRJre9aBiE5F6Ss3tbJWDO3QwtJ+inh0xs6gp/aXWsda9liKx3nmzcBAvp6z
-axIe96I9k+zkT2bHOHopoJe32nPRdM2mFlUMkjUz5V5IVA3StmQc1Hb+GkIJUU2vJZRTvoADUqZs
-ndhll9gxgM4awigfRMG+IXHtbPhrRDEIxTgcR6RPwWMjp+F3HZe14JdkAVJpNJRVkDin3D1JyPlw
-i5wE6LqK6H9lKcqf6U4sH0XVo+j4RvxHBuDqB40nq0ali0ZFNaOqQqsYVRWJelG55aKialHwMQvw
-noyM1gEeboLZAkdOQCl0+yDQoUE9tLB63cdKO4mPEIjKqXrjcDROL83L7Q5y4VSTbTgMWX4m7xil
-rBtG710+zH1Rz8AreF0a9iexsy1VGYHK6hqcZKbEgXKUBsRp8t3xcIwEDri7j0tPMURBLX98cebY
-KxjdeDSKRqfkUTVIkkQuOMhU4bDXJTTs0O6SG5MceKoOGWVGe0IvTUbMAWugA6ei/R6JTzQd1WzK
-jOJzyS4yoyTByrH/8lfS2xQXSck80ZYVsnSxKAeHVlXwwX04jig5UZ7zVSmYkg6covmgqneQxiZQ
-lpwh2RWayfvWI3l/rlEAgGZj0vTvcgfCHQ87aFTpR5KemmvoSZIqys1aba5RNLeU60bfH/SoiN36
-46ncFkvSGENrlMdlVbG7Qu4avfwnw1ULSv0BDBCVOw7l94FwRUY1fBpV/ksV/uMTtGJNrLgAICZu
-+05nHBcczS8FiOWnVNHcMwhzoVe0S1K2h3zLW471jTvpjtK3sBShdufBJOFw0n66SQSEzAhRQWwV
-mSbKFAiCcQDdkXRsw3cvFe0oGQj2KqnE4sLC3MKZ+BSNXFIFpoq0/6mDylQFLy6AY7ACkbN1M4Ue
-i7ZwtrM/IQEZ54tkWZ2LYY3CVNlLUSaLMkixbEfGYgq4m6tC2ozhBluKMffNH+F5CZFVuBqVqaxG
-x2ZAM2X3xXQQZe0FhCUbL+Xco2W3yjWZK2euu3lGwwdM8bWJL2NXWFyAQMISj3Z+FBk8lEmU6+lR
-tHqUJKugrvTXqZuA/XDFGyCRIltoGUx08ieI+HQ4alR5NTdROT7wRRVgRRxUp3nSYb8yAgvXEDqI
-CrE6VB61GhfCUenHXJc1Xvz1bdD5kBgSK+UTcaagc8oifEH2pQrBpvgVF4VN3YwKxKbuR3nXZ+Fw
-eR/MON8Z7LHfTOBkgb/Jl5HH0QjxQo1Kcjw1mGK2R9VsXx5ys/OHaUBc6aXvzDUytxL2nwmASvef
-cVxi3vcB2wuOgcx4x3wkPOXCS/AUqT6jQvXA8n0rtTjA3tdBEgsSQWfcj7ydOm1ViuVa3E7RMa3Z
-aBkVJmNHgTJcNgEIhj69aJVFmfXCuVmlUUyXHrTKxQZmuufQznRx4yLymenq3BSUbpugFLHUmpJR
-cd8TWlKGWyIEDSOqcOjJosS6Nui4OYkDGRr5R0vCU972eCni+tIZb25UzofO7xF8RETk/0+oHBKi
-QU20BgNQc4UdpZrzp2HAQ4dK68mzvbK2NQ7+CfCEF8yblOyfTWo1magOuhJXl76kL+QlrXxHiEcv
-AP5fUot4SVaZfjl7ncSplyaE+WW702Qvv4T3pFZROe90o1Rp74yupe+HQkqbMjlOokqrScxiuBFV
-AhwrILGpgC6dLiZiviZS+CLUpNjJspoB08VcJCo0pqAofVHdr1Gg/M02imxEC2eyEUVHECOQaYQJ
-41CjVoMvFM0oUbf9FWu1zfn5opktTpzZnkMxrsSbHQqzwNGR8VWuEFZakfovRWeDCoxfq5zVxYmx
-WYGhikdMcBMlikxMcxUlO/2TUQqmleCXWTUBuoS02LiqiIsegLKaV4SfNAL04Kti/FHOulaRH0/a
-yi/Lr87jGVHlEK1IfxRAHXrjLh1FlDoAMl+JSKOSzCPmyLlcJEpU5C9Gn2RHacSZ/a4iTjRx7QQC
-rlyEW12yK1lkyh/LY6ES3kZ5TgrWew7GIzSOYRmX5Imsory1SzEqdGzkw2rSEKuOOoitrbFhNTaq
-ksdQQxEsEoPYVnklnm+nd363Xir5SO+WHp3Jmoh6otMH/pzKFwL+IW0t9nvCQ5evdocOOmLISjuA
-nMdU4ivrRRvqEIicLZM+J6Joz2S6+pPZNHLmXLwgPhSDzr4QA1gft3tSFclDMHw8OTeKtUqchXHz
-r1Y31UkYPojqfk/G73ZlOT2Ol+IARVl5Hwt/YvHt6cjPx3O8Jh8hWg3d1Ikh6rAQAo5WNVl68qmU
-nUrs41MvbSoDF0+sQFBKZRLp+40enWm/6Tk8JKMF3uDIVqEVI1R64pFG1awvBWI0Bq7aFZmsGHu6
-uVNGd1Nqd3a/aYGrRVtN7+AMuyyVan9mVT1SMfO19WyN8iKVnWyFF9fX09v5Ahs+3eBCOx5PC8KK
-UVwSGXDEGpwETiCRJY5FNjgWmc5NpDN1E+dJ6sVKU4fRREdDyAPoouguLhgtiUVUV1mdKHax82mq
-fPAtRkwH6rCZOEQ6GxMuD2qXMUMFJXe5DF5O2d1Lnte5xPpdTjW+So1qyZE4kUGr2H5wiRApazPI
-I3Ux8r60WSBZ8iatpKeKpmXsz9ohJgVvqmXPvpo4+yNjrM6cnZFukT4NIt2/fvRC+mF2d78KA0Ri
-D2AwLJ4QpIgvxepTkLk6yrcoziidYzJ1YRPZpBQNd6rnLFQp7r45e/Vx5fsZnTobfJ9NXZi9OmnW
-8jRmFcakV5NQYvP6alXl8mt0wKES3lGW2WXa8Vq9qKiSNx7nTatZ9wLBjKLIvnDh6LNp8m2+jyK7
-NbWl8igIKAnxSSe9TmbpcsMbkQytVQ7lOLKufzIKPcDq0aEs+gbUj0sZy8yRLGGrpTBJH1TKXZCs
-mZV5PhlHX0W2fS5yzs0mnj6u5g46mR9/4QHn5cvnjmq+MXFUo4d4HoD/skOq68Cqc3bN9LHNThlc
-Mrf55WCVyHXOJy6LEweTY58902hyed2ZEnHPk217xuzliLFMnGokAb/CyUppKm/IEx54o4IX9NiD
-xPfRrZ73RJ5glPdIxlrkPaITjooe9PsFT9QJSJMe84lIuXOIq5BPehzXl0rPE8tdn2/B5Rldk1Y8
-6+ZVfFu5ept5uyt6uJB5mu8LPguaTUK03AC7gkRXXcjLpLzqME0nv+rEJpMGq7+YSYjVHqZSY/XB
-5CbJag1y0mX1aWYTZ/XP5qTQJvZWTjKtLq+m02r1Z5kEW31N9VTbIsSMVfl8RM2aVKa6a9Ium5TT
-Ke25WWhM4UmjC22TooiIl98Jr758SZEkMXeupQJ1HHQqRVsngEzZwmaK+n58Rs+W1P6KXVop9bDA
-l5VuJQ0+c2cx+ESVjXNzvRMOdpXMjEda0OdRiF5SZvPXYLxJGWNfj+1GKp582O2SqnxP54motDzd
-i6EsL6AhSP2Az7RJHcOSFPhFOWHHjQXrCptF5Jks+afAUPCzjBHTKtzavjnygpB9MEkz8I4yi6D1
-yJDp7Dl2G808hUeKRa6B/yQ3yUQlaVKi0DnMDFw4LJU1lJu6jt7sRKkAi8/1pQUrWKn4NF86pKcy
-0UqRo1ipSWqVyc5kq9YKhMlqzBQVpA8fbY18+quGbTHOvGKLwMTCEcmZZhqeG29kH5O/wCUYLoo2
-d8dBKCshaHte0QSuhiDLzqnCj5fOHuCgDITFfCBtQixgBJlmf+YEF+cEk07M5vg6r59ycZcTaeBV
-Pbf8vexB2Cr7ns8QspMnhusnDqAR3KJ40egQ7vhQNnjhCL5Hh3CrM7jxCO4/WjZwIWviWShVURQy
-FTDNt1Hm2prObE8+k40pYUieLTQkz843zsQKooJOHFZz4I2k2+gAreqsw2M+uFaEMMueJJKdZ95n
-mwXmPi0mnhLenoEC5x1bjwPl4yfkMfUYRAiiuTqZPhh3ABG7uIfpM6Icb48i3vwnzblkxNcZWBed
-f1movuS5tjLleuIO3jS7kqdVL+UO8zuhvmQLPicOZjy/nlIVFh1DSq4R3zbwRDxVswaTerAIBMUP
-dsZuLzqGlTRpCv9m/zIdg3hhxnRJW69LU9jTq9IlXlp+/+7J1RdIwNL22avwFRNNo3CT6OD5FG6c
-UfCO/OvFknfGBV8gemfbvVHZ23F63xUSJk84TojdTHxi9zdFzsgYOKAdXMu3uIKv07sw0cF3J5Oa
-rM8vyg67iPj7BySATBv/+eUOtVAOJgqpKnBoeIFFPYPMQT5EQ0W95JcKzIuLySkVqHf0n7NlE7kx
-f+R7Vp37GeSUlL4UYAWNRHYPpRfkuJL1kJak4zjnCb1RyalOHRWlVlWqZR9YdCY47Gm5/FiAOc71
-l0FRFUpow0N4LZdPmY4qW+Nd0bq1trm3WxtenKZQVe3JRGVCblWq7Pi593yur/wCXD3fP14quJnx
-iyuf+KsQCHYlbkl6jxFjtg+rNsRjPpH6pCOl/vCVv3Os8vnJcBocFGh3nookKqxwYkmSdOxhcU2S
-TMs3RIg/BjjYvSUVTPAdIcabnmtoxkaq0SEhLMoG2R4VxIVhuJ6BPosjvCYPKB243bP7id/eoMcV
-1UDOtrvpQuJx2CHXU7kYZWSJHk9EB/XJMnhxpBIaUJAxFf+pnEn1O1f2f0FISHE4yJSyAJmi54XF
-Ac6xlbdcOj1kiOnVqpRNCvBifZUBdY8g9eBPysjF6JOLO44rCR+qC76yd9GRYohVXPxHBtScwfil
-Epr6ziMjGd+RTo1Kx1cXZEapjv6zDGGFw/3jJoSt0YjdLB06MF6l0KGlam9fGcRGMgQ7nVtUZVP6
-iXCGQ7vnQIfKNQOwUrlLsNusceiR9o/qDCmnaIqmL+AZ0JYzGPt2RdW+9gMqpeNxCq2Eez36KJVr
-gLvksqWPYY/j0cVtZqmlnWY3m5ABNi2zPJ0bnwxROpPzwlY16RF6ZeyxVsOXK3Fmo0VrKjMZaV2x
-qCy8Szlu3yGjWXpPvi7DWRZBzlaTSyaHFNbkSiWP5NfkSjd6owq4HM13hNjxkR8XrvOlBRkR3Rn5
-KPhRWEmcJma5oWMgAcJ8fD1+JEqFlCLn7u5tmWFG8uH6doC1PPrjAIkk9c9PTGdkHnvjAZ6eq52n
-wQcYyLCWyoWJn5Uu+ZxH8V6VOpwbyF0QxF0QwJ0bvJ0fuD0haHtywPaEYO1EoPYrUcsZ5eKCRIp+
-//HV7EqW6gLY1aXSRImLys4cRKXaELzypMMYqEW1yiYFnr6yuo03TkYWHQfQxbxqoBThIX4OFDt9
-DsuX5DAufaeY6Z835xktQ5JLSISm8ICpAkF8FJ4hE0KzQkFxSnhKMMh2dgbhgNPIX6VGNGG8f8xi
-gii3Vu+ub4qtzY0fVpbELtpqkUrJHBw8lYQPq9nnBOvZ+VpjXmzs7WKLqDx1bE2adB4i8G3qn9w8
-ioFHEn4iY7s6hbFXEypNZm0uyUJCUqTl8F1WnKgADNpHHHUHcO2hOTr0rcB+Q5JBrkU8J+vp4nyW
-ljFau63daIG0pbWEOmapV0etFKsEyFaAz05hMY0M1F4eIOvi0ALWiT3TKPQCGmk4Pf9f4sVPn3/x
-/Onzr54/ef6VePETuPzt86fw7+fPv3nx2Yt/FM+/fP7t898/fwaX0JSf4N9PJtUgTR+X17MoLC4X
-h+Bv1zsGiB3g0eKCwZDkmrTG3y2e+Xry/PNU0OyGnspzHtonRmDnHHyFtSY0RmBxGGOJa+yI7dYe
-ajpYxtKjmhKId8pnyaFRFJpL4YOgxKSO88OvgrB2cI4Pr9qw5fBLdW8UJg8SZJ3l/COg2khn/b4q
-wDnh87muzqKzjm3fGLuFAesFg9h3tQJhidi0c01eRq0V1Mcp+PbWODS8vtEh+xvVkZA1RtAXovdY
-KRhNahDqpFjDO/sY1lD8xLlT/TsMk4uPNjgfCOKv9/tnx0GSc1/Z92GnuqGBIupZB7AeBGP8PH6Z
-hrBzo7UiqJ/gwgNAQfjsu+DIe/iKRkDxCsah5z08FwVaoWKFY6qB6Y1DLjtBfYlju4PdBfXo8LnA
-cR+ed1xa9JOBp5BcaIV865iOIgChHFmdduSi6NgDzLNNZB6gpz0uHhlkjvuMakBG7CUaDkAi4ee2
-/aV6nSpHxlIZuqW5UUwyWgc4sFvJhrC2PSrv5WjqHP/CIrMYsWHe2l9fXasNe/r5qUN7T/LF0H4U
-1oeW/7DnHbulaQXp0sHplou1kYCmRLYOjL2nMpjoNG2to8YNqLakjlZFXSaoilkjCO1RnimrP/CO
-q2Jr60ZEr6oqcSs21WmFoOBl33lUFTYVkcPizOq8Ta24Zx9W07eypzRPXhQaunG+pQFFY+BYQeUP
-Z4mwZlsoS2UJCwdHS5ODf+eBDQutdSrLlQXOLj1FNQhUr13XGgWHWsZ+BJLU2/qc0Vwmbax1Ssk4
-57RvWkGoH98tx6CdYiRPJ02dslsViQNEE0e3yrD9gMu+qvKsEU2TDgWy8OoU4UGCIpghKLtYAjGf
-NOzJp1mIxzXNPpVDfJwF/LZE+pXoSMR38JRrtGbflqe7vRpwKygljys/8I5wUyaPmg8lcU/e7bmp
-Zpw9mLyXPpM8ytTQb1KNqKkng6/I5c45NpLXsxyf8VhVhzQWH9E46YDGitxgBAsM4FMQwOseFQqW
-s8UrPlcnmlk1Op0yg0IA8+EozMEbtfpDz0fUNvsD287U8z3bvolreFIn8qDjqrSPaYW2Uocaq/Pu
-IrzTDvgoI+2Xx4obBo1jGQfBDpFPbN+LSgAmitVa/sF4SPXmdSRLaHdq5tlj4jTV7AwnE5JEiJ2M
-0UJcvuSPpRHbvVSNqnDi3bwgiRjnkKlNGC0W1ph0sjdPyePdv84ARKuGWgQ6v5qKBMvyiJlTp893
-znSu1p474vxTlVPjVYcL5xYQmHRmrzxmexCd86sI7dkHWHwiWGKQK1Q1QD8QiwO3cs6hSh1ApbJT
-o3OmlgmtzjHE/DObEsP7UEZe5HowpYtRHm/EiUZdFDyUR5NdiYws51/bnNOGE2O7CfvBpkK1SrIi
-iMhc+2gJl8kQAhIXCvjqIN3ppDU+uRcPyyzjVlz+FP9+nLvjcgUVRQyQ3JhqXAEGnoC2UzqLaz1F
-F26T7iGFVDzwjAVRQ9YakIfEI9NHqVWWNc1H/4uRtXRm+XmNTrF8HldVROP1hThT5Qw4pQael3l8
-Hoq8lUzFU3ShfAlzlukYRDsI5alQPfvo0nnG9nK8YpePqXpzzOKs21NuuOjcX33PRVVw6UTqauEZ
-1LQL0duqnzZNeC1HsRzJnlW5Jsuf8r+P8Tz3xKm7khJoW/kcRCmv5nNivlhYW2tUjhTQ5UvJIkKw
-JoxEy5eiwV/KjL6CKr0MfJtcWziZYckww1KZqmJwXr3Mc9PinPK40cx397a26aug0BxrdVuOD60w
-Po48veSZeVhuOgu2Ru4xYfXxxM7IYcWdx8o4qjciOU5VszUJ4WTny7hKNa7CXIuPxa5qybbJJtHt
-HEzLwpjfneBB08dWebWSz47Nh2IkVcc8oFQ4yptdehGfiLKQSRaSXD4rK52bDyr5wbWPTbVgVu/I
-CTKFz8/EDVfkKRQGiEB2fC5Glc+ogIVCEx+X/K9jnX+CCeNZZK05CvRyIMmqInJoMsfxD5N3wvLJ
-MZ+D4UDH+E0ze+bFhVii7I5PwSgjtUOGiE4l9a8ZqB/WJyfn4o3ZYwIuNsTkGQKSrsoTHBA3OIM1
-UHFv3N6QjlEdK94YX29J7HtzfD1z/Hiu+gcitI9CvjoQJnvydvJo7ZwDtBMnZ4uyTeHgVNBAdTo/
-P0cvwm9xtXE+8ph/fFCGV6ca5rMMqn7/qb5fmDFLYwJrODR330aDqJwvYtMQyEJPvnSO8Ree5ZKj
-NiYPMwmmH2CiYzpSNdxdy5/i348vIBPkH/OVizTWAO0rJ0asiuQceRUd08AZrHzq1KsU0bZ9m44L
-mSKmyUEWyGm5KOH0Y5aSSJdHM6bNB/COEOvdRIwXKO5AB8gqYnaBufIJThl2BAhWzGvRGjfzeOZ7
-f/7zx/kHdpF0XtRGJ6/pGw34c2Vhgf6FP8l/F2YXm41FdY/vN2dn55rfE403AYAx6gHwed/zwknt
-pj3/I/3z1l/Ux4FfB4ZZt90jdc79zFvCuGyg+xCI5JIYh33jKt6ZKZW0Ou2AO+I/fvIvgt1bxsA+
-sgfiLpCkAVEh+1Eotn0v9LpIT9kFxp6AyFVYm5lRLZaogpeBJ/7N1hpV8lPONmYXjMai0byKJbsO
-vNChw3Di21V5PWfMLtL1vNFsGo2FSm0GmCxWBhBLYnsMRHebJibmalffRf3B7Vk+RgqCCuWfiHJb
-zlsY620Bcs+AzHRIXatskIe52D5Lm6MAep/ZU4ETwRKQwGZNqCM8ym3DwCpjXjsSkipL4q+hE5I/
-uD/DAWJt7LTuil1saiALMzBZIorHqDGZXeUeKNq8rZwFSjVp88ciB0Jb5/wE6rGLZejoZ+gDS1ci
-X/QaRV+2RXS+Kr7UzsRhtTGGk8/qC/Dd5PE8HCNw6nmdNo56FtrCMBDCDA2MU2kDDG4DyG2XStLJ
-YyB3Qxj2kCzdFIwBC9Ruzl6pNeC/5lLz2tWrbR4vJ43A0rcb9LDRrreXltqqvBQ9wmPFop7DsYuZ
-IxiwrxyTSoOPIEDHIRvc0nBGbfEu3g0HgcAU0OpD+wTnveZSWH4gDj08gXngWQjNdmOx0Wjr0SNy
-oO0oMIX9ou0K4OXNlmjXLeM6H6b8fh3a0Nda8hgbkgCWxA0bxANfXCdN/f22XKuoDFf7B8Ytx7gD
-wxIqzxAr3ICQhSXtZGmcdh9LcrWVJoEFaU9I6ZeCs5y95fsO1v26DiAMjtFbZ1phG6fSVce4wlsD
-z7UFqref2KiqHlh+B1WB+cY8zKpN8DM7GLqyfBP1CTXi9pbvHCBazTfmqrDbyAIvKLsW362KqyCJ
-yVMkAxBcR4c41HJ7fvaa2LFD/8Rooc1lScwC9LhLwHiGan19W6ARHfbu0JFet9mGgZGs9WbDAGyG
-RRcdy60hrZqZcYakjneswF6cV79Q/kLioH7bvu966sehFRwCYYh+Dq2uunZG8gw3dQNXWF170V0/
-6pgXPHoQOAewkNEvEjGjX6EVX0cFC6M7J9ElOswxXCL6fcgncR5EN7SZoSho446YmQG4LhEw5aN+
-1w0HM/ajrj0CXZ7uraHgviTEWyAtWgdDawk2lSD5ml6kN8QyFhawZ2ZmsDYAnfdtkiltPDKBg5Th
-/2VsUOGPwSLsYhsMVDK3dtZvrW+2NsyVrbt3W5urso71IejDIZeqRGeUjyoNHgUuu1UGVyrgeHhy
-ANQGVJoSi6TSIL4M4K/Bpx3fo/LLyMucgEYqbEBNvKG1r428UbmUN6RSlV6qZBrf2lrf3N0z7+7v
-tfbWzI2tlTvm7bWNuP3MTBYWcHd3befDtR1zs3V3DQaZZJ4l9RT+313f2sQGzdp8rVma2d7ZWt1f
-2Uu8goehwP29rZWtDf2VmB1Ch/vb21s7e2urZrrlLjQt622r6k1knvKXZJ8lHPjK1vYav8Qect0k
-plItKtzM3Glt3oGmn5ZkTGpDb43VFNQLsKcfz7S2YXAfAszvbq3KTzAPoY94Hej2FvS4pz3H3eF0
-8bkkfTjE1bWbrf2NPfPGzvrqLQIvyTJU8ZQkmgh0pajtLi3f6voONc8Ew3IITtR6e6O1uRu19sdu
-sjXSelTjgvgNQoyb6xtrBW9Q+kUNMT1+p7W/uo5v3sof08A7COhTdEI8cRVtQsg4zdtbu4QrEfNM
-PUecgOfIUaMHe+t317b28fZcA96Z2djavGW2VvYAV8y765vqOcL/06I61c2ri/Bq0WkG17SHuUVj
-ZIPHSeh91FrHUS3AmPR1MPf2NuD2Ig32busH2ZuqNYiO5kpr5faafDoHz+6sb2yYgFUra/IGdQHS
-prmxvon3ZhcWxWXRhD0wQyDDxze2Vn9Y8Gh98+bG+q3bONCrfFfdMXfW9nZ+aLZu7q0h2szy0xsw
-1put9Y39HcLo2UZ8+6P1zdWtj6JZRPd311a2Nld3kw9kH+Ze68bGGo4ElxW1Jn68g9i90trYwNea
-s/pd7TM1/X5yuE356M7aD83b67t7W/CMv7Ign6zcbgF27Kxtb/ww+v7sfAJA3GS7taMaLM7sbeya
-t4G+7t5u3VnTcK+JyzwjdwCshHxjvnFtUd4FOobDvPHDPYJcsyE/pb6YaHVnbW0bxwp6RWtnd81c
-29nZwmkZc7NXAEbrm0B21ldh9H+1v0ZbBh4AdGfuru3d3lo1N7f2zJtb+8CZ5JNm9Ar017q7q+7P
-wn0AGDIO7ROLjTlF0m/s7/4QeMrqGj/BBYKV39rfWVlLf6UBvd3c2rmxvrq6tqluzc3M3G7trJo3
-NlordzZgIcy9rS1a1b7vfWK7gR2WP41yAUyMQI5TA0yZnKDd0aKcdI5ixkH8yeB63Y6FIcMmSvFx
-4qN2K0p7pHskpGl5i9rN+Nwnjp02MdhZH7ly0OB4MXJZdvMYSD3I2Xf2t4E83TG3b++0dtdyIXGG
-hKKXSyTiwcD22voIWCwu9Tqs5/7m+l7ueCadkzbtbLSi89B4CPubezv7u8jnV1t7LcSodaJsZX43
-frz2A4mm2G5J7B3aghRzoMS+Q4dDM5BAqh1hipzwSHZHCZvOjogUXxa3gMGPvMChuKZDjqCkiirk
-nhPIqWpiz5e5pMM4bN0KBKYd0yHOVmiR4Le5BhsFhDtUI1T3OGVKjvQw+oIO/6T4UTJhAuu3Kerd
-d/Akc3XoOwfO0UTsYa00A+DZBJnuByboGhFIOqXrh+Fw8P59/757HY2l718PnXBgv4+NNr1Q3MSg
-1et1vnm9Tk2occfrndBVSXWEUUa2//71w2b6bbhzvS4f85egmfxN+k/iadRhPfoGdKFGSRMBHgD0
-GegVTMS3a8hFQfQv+6UfxTXlTePBp/Nzj78fiU1E4DIvWEbyldnq3Cy9dGOttQMUK+eV+8Fl1knv
-ifvhg3fL9+4/mm0a9x9dsbGG/UJz9nGFnlz+fgldELX1W5tbO2srsD0rzAi2W3u38zoGZbicmUAF
-hZz6Bzgk4j5rrVViSSWl95ZmNrc2Yb+lnoD8DbtmZhNQ3cx5cRNQWH97KiyvVhfnH0ejaO3mziA6
-nlG2ZWFk687aZl7rAwfJafN+rRy9B8Cv4O8MFLA3YKCbt9ZAIjT3d9ZzOyyIhVZH16aWmTqdAXFi
-bwc0Auh9ZzenV1jeRgOWt9mHJe4/QOl+bXN3fW/9wzVmf5l3CIH9UpksFqes7Z7iRj8d+c4R0HH6
-F70ddB08PLVGDl7CP3RL5V1zB9GJA6dxtqlKHUigVxX3xlti+/AkYJe0hYdK0/mtKlFFoI7M7in0
-EbL7HYMcZYUSjt1z3NE4jI+B5TgSOiMAt2RtRuO/IAbsrxVC4IOlkrzMCvDwkOYH/97vnNZPv396
-737p0v3gQeU0TiIK7pNkDw1IByGBv6L6PC1/cP0vEqhSyXlzQuu4z+ThsJcnvMOpKpnO5fxUqBxM
-qn4Ko44nlW7Zc4NJjdg5i8F101phmdZpbThcD0E+slx7kG0usTSalw7jpR/B6ty/L9suP4ANGgSH
-3Mf9vE9mgQaNo8Ope4jiwanTM+3e7MJC8xpe+oF1GhxaPe+4wvjw/SndyfHStjr2/N5pbGGkSzRQ
-ISX5YIl2Dnyyoq0WPaDNZw9Pe4BcP8aIiLkP1Mczc5q039ZdzJhFc+2+62BukQitA1EXR5bvyJOV
-qSwk8Oo627mPnR7szLoANXpd2EHXGtkkFIywapoot13PhC6CdgW2GrYx13ZXWtuTthmQp879e0hG
-3/vgweV7wqjD339p/NcHp/Tkwb0fARW7gtcPLlPzxhV+cr9C/0JbE2dbmQGN7cP13XXUo0CCQ1k9
-/7Ole1I4ub8PYryNypahLq/0S2guw7PpbdGcj+CyZ2FNuNbuyvq6CIbjgwPlbR6OsAbBx5wKUEn0
-24z7bdrc74cKsGJXAjYgQ/zAHipbbun+uG/jm/gPvqX+5L6tXmnMzetto1dWonygW3gGNnxG/Bes
-oeirF5tXGx2D/rET37rruQfewLFccRPDoSZ8utlc6OPfi43747nm4jwMvG81aLq3MdiEKDc6ndUL
-oA3hJ+Gf5PT+OkawYGR17TpVewQIvSM2du7Wdzbuxj3MWtTDbHLQN5yeI4+tgCnXlWipggC0ESw2
-6P3F5Ag+gu0o+KsY7qk2h7J8YaQpfkE6lIJ4vfq5wNcm5HoGRSzyzGAD3dhSs2Ee3bgK/3fg/y78
-b0dMGy6uMeqsNOorzSicASQEAEx5xKEvuL73Q2J29xUSPniX9sTq2sb63fU91GB31lp3QEkv2ovX
-QTqsfwB/wS4bw1fGoAL0TlkTONXk+FOU4k2U4vkKhjAehKdRJPopRVQizSomPM2GcdMaOqBIrHU9
-qWxsjUPk3btEHsWO3bOI8JTbPl2akm4SaVFi9P4G2xNnGODNmoxZEd0BjqcLqNOH1UTySooFyK+8
-auUo/iEhMd3vwOQPDu+NvHHgPzBj2g3yXaMKNP/x6QHoJuOOCRKK9tiMnuO8K1r21r2dtdXWCmpu
-t26zPPlAwkW2egsdbAfeHeJzSFHIU/qOaG2vY8iH9CGRvDFl6A9B2ILhHzWRjVTMpCTaXKThFY7u
-zu6dguHNpYYX2AFFc3ZBVKFgFJBTUVmjEVbhMZr4B5joHBfHJH/XCASQiVMof+AA+Jjjm/Izy7p8
-87YBWK2PP902nk5r905rFS1Qd1ITKvh2nWZx/4Nw8ge5GbZ6iU8RiFLaW3O2+rj+QfJb+d+on+0j
-o/r0D4zqZ5nGW2K+lqjukHNmF2anAz1q31m/06xdblcmYyq2ul/TxldjDEUNtBBD0V3T2thAlTAz
-wIUa7RrbRW8CZ0nDYG61jMttoLXtW+twUWHvMrsb6CwR8lGjYQCZTBndsRa7Y+uab3bKVG7da60/
-gF1Hy0mEYr569XEF1LTF4qmsbYLatkHmxLOhDO+MMgzqnuU8MOB7pAVXPoARssa+xP9UQFwKQAKs
-vpdEXBhqM/4+fn1981YuKBdrIipXgDlivK9FmYMsyINMYWUBMtY6tLju9N5filzhYn9nI6gA/SLg
-JhziCtSTJ7oEQvMy9ltB8Xn5focuQa6/3wNNHhBkKYnXcxOI2t4t88bWXi5dmwzoxLgTAIYBMkk+
-ZRX3hgVs5nTVAdIWsvHk3bOtQWt/73YG+FdqlKhXF3f3tn3v0Ymq17C/sw7U9CPHt2/hgekYnIJa
-OKx+fRsT9vCAdvjBBHd+zkDxAFioRUnxo6jxVNZHiVOnR0P8G+SMjy33FK6CwD89RCYNMuAsXM2e
-hmOY9NHIPZW5U8cHlaV6Xc77+vsw77T9KHd9YK6SlZ9tdWiM4QF8aoTQuf+B9sVTtF4HoNrVw/u1
-oZ3TovJ6BiVRBkYWr8qpvirSprasdmiEvu/Wl8lI1KjOX31cjCkXGVAZ1cAHH6DazIO6B1/6QBlw
-UKfkBjyme0vLD+QV3QVl8i/uRwPIGfFsdT697c445rfEVWQmGDqMwoQ8sgWlBoBUmWn0qndb1OGJ
-8eOx7Z/UZfzMpCnz6/fLLL3SJGDh4e936fr0/j1QMX90/8GDd+8/uP+gAs3uV/TBX5Lf19AARhjN
-oHLpTCw3HnLSKAN063GS8Wotcz+YAtm1mlgZeONef4Dxxh+1drbfBQmri74JQYwXoUYtgHRsbNwl
-4VFy5OAh8L6qaLfWP7GmMOYk4qAFh7BmNBgHEfpEd/GHHIP6fTGcYtY/35iITzChHG5VSCZg0mi4
-cUMD8N372DjF2u3GKWZVAtNM2c0bkyXjc34a4YzWDP7GNA6V3zkqSDWlCZHdq47iDbBWsozistat
-0cio1Wp1XNu6xZe8fejkVObHXOlzIsdF0xr2lVEXHp/eg7UOeg+MDLwew2Iuo93z/genb53eD8jo
-9KBSJL1KbQ2dB2eBYqJcnY6Vyu6qG6bJgkYXvXMZqkupr4CUIY3WaH+jJr6HSifowCy3xOV5IlQH
-OrIE//Psk/hdlvRHDr0Sf68Qx+Xmvz8Xw6giw7KkWa2Mrj4tEAsNbwnTHSWQAHrsv7tGZi34+8rN
-SjU26All0AuqukGPzAksPWiWvSCKynJwCFhTjMR9t2vTSDAW0JfD4TUMx75L/ki6p1Jtl0XKFlgL
-xp1yCdgxzSfdNs+MF70h22VeyrVz0FsDa9jpWWK4JIY1qoZQblRqGEdpwTRK1zEGCU1WzS6gb7J7
-OR95Ty5F0hphdr2xG9q99MpQiBxmkjYbwo5MHHJT9tH0gc5aDnelj5S5X7tnMmRDD9QqUw6TUgIr
-Z1oNOmgCxXa4k7syVdHgWDj8AECOf6k0rOV49ShKj0+9rlLcKfqWE5aXuH/5OgamjqkX+SIugFvG
-l6uqTSV6iUfw7jK/lIC46o6a5AL+YgAnF7gluFhmBE8F+qowyTJWvMD6INVbKnLScp3Q+cQ2PbJj
-mV7n4zL8Hw9xx4ZpyfpqfNqF2tVSM03OD252fS8IOIy+K8tcDey4xE9ie2rIAF9N78x4o6hv4tA0
-9FAAUOtXAITE9siBRVVby5xBoeNOGxVGcS+Lew9SGKFwUiEhln1H3IMulhJUm/O15Yjz4I9vVhKv
-wMMaAN92e2V4O/ksBx+1KcKbCh8LZtdzutnZffp4yuweotrG53XzHGtU5r5cSc6VII9sSVtDWOMy
-8qLkNBzcKrUAlNTuYZKXMsv50VQ2ehEOejEu+v1UWeDETLOPUqZk/RHvIW1JCKSSJuIjBjFXtZJy
-UY1iewOMNtEk/1IK8nIt70XjeoChCBm2nQVHhE/NxCMMX85+YSou04gr00d2JBH0wpit7iJKNyRx
-6yzOj/1B2beOJXBkIw7Dr2HFMCxKA81sF4URalnr2XRdsoKu45SA6ZKnsFxaLlUS/ZqyoUbSRxYS
-K2gpLouyMbBdfijeFvOVyQOQfVF78S52VKnJQamBqK+Pw67pesfl5JxUMkEtusA20Q/86xPPtWvw
-dgUwyO/jnXLp7R8abw+Nt3t7b99eevvu0tu7fx3NcgTClW06gafPMArfn/hp6H9E/eNep7dBXMn7
-VCTRJEnaJ47b95ZzBx8LpHQlEwfKWDKP8gaq4kNEObrOCnlazkDHgy3eRcmzrHM7agZylwf7DSsN
-CGpC4V+UIYQZ0+ifcw/ECsUJ39ja2sNAUlHecNzxowoXYIrfV7mtogy0ZWs3loe6g4eALAd2CEIH
-QAnmCEBK9plIAwAKia84AZECvB9PL7EsdAPhRkM34Qu0FvByciNKmLCkuTT1FQnqrV3Oz0h0hTRY
-x0bqK4KBkjUoDI8ia0xMYApwv5lJiWgbkY51weNDDJ3xbfJSA7h7Y66GaOMmx3zqyIawaW3W192+
-46LdEEvsh5T4pAAtVRF4PyiPLMcPdHbX+TjJ7nTmhqyNXlhKsyrkaHm8nUBgOYGtYWG5FI+cJgYv
-L4m3/RKQBWSE1RQnhE7v5VDFmMDN6LNyLbdMUzax4oKO8ZlhYGpalHRII1GwguEEOBytoxl9OXHJ
-asklq8pVMAlAFES7LIFclaRD9b7Mw6xEImffpkBgE2OjymgaqIqh9cjsnIR2oO9FoKZ4rPrBeGD5
-HEilsug4XBOxIjgZkteOEMGmLDm8bQnsDbbtKEKD/gCjIShFZ8vcWaWqOqfR/vNg2KUtc3Pr5hbG
-1cLOa1TyHm/ewB1Kj7nXHneJp2HIudCHKllyGcgEoT6GQZX7mjwqVSO8X9s113d31m4B6QQySqn1
-Kc7OCyu3YZmSxmprFB9epSz/FMxKVbK+xB/rHo4RXlNEWN59e/44xfXpbZ4HriFMAwseuuXFhYW5
-RW0dhaH4t2hmRT0cJvWU3T4UcJAv4SJDpbcy/XGT9+PPn2VbEka9TSWkQdLDosV0RKAIQIYR5bd7
-ghGS9mkaSytZoARKRE8NUfH8UqmGQRr8OKigkMcY5LhY9kOjSQGS4cAmFOE94wSmSio18RDxMv4l
-8QLLLuC54ssgeVDSEf4qZVjfnjqiIYGTmEkIqxmlFNackSkv+Rs6l42Bl+n9ZnT4S1LFwL6qWvfr
-20eLLb5mARcfwEeP5rHoygjrzOTxNznMdGOdRvGzGE4AOXNvf3NzbcP8cN7cXNuLQy4Ss5W1Rsql
-ZqNRA6GsUWvUmw1lFCxqyvm/9atT2l2ZrTUXucvZKU2vYdOr3HaxRFa0aPyLZxl/v9toLC3Vr5Q0
-CxzAQ+lDnGFsgiSr4U4s8iB6xIHyyAWjWmM7N1ea1zDLfeUWVrUpM6AASBWKh8clFfsbLS3bOc6L
-/I7hGnxQ4dnYjQ9wxdpYKfTT7w3HgxD4fxAmGgLXMmm/vswE59UEM51Y7gm9gHIKVi7t81muZA5L
-7ouEanKW1xbla4xj3QGsI4oESnmlnGilL6A+s4yIxU8RAqVS4ovUBCYaq0vXl7kPzpnFe/eW5B1D
-zD0AllKq1WolJcg7GBoxtgZl0kapsmHJdksxeUzq1xmThxyHHGMNWD5VOiWjpLpBHSZu+GO+kZqN
-7EU9mZmhmC6xM+oy11kj9Maoy6VIjDNNFF1Ns4xR81UKBMFqkEGApRIoU0XPZSZRYjyy/bLqFMOX
-Bv1KLepHvhvzIKpcTfb2Zeo++UA2h2fyKvmYUmWWaRzRfDDU9BaQlYtOCtbUL5hVouvXPDUaBjzk
-f2HNQBNQU2xhnutNPjE5M0NSeFTLDe/gAAbOArFssLH24Rolyn1a6tmd8QGmqWI+Mmq2mH+M18eW
-j7nIc3hNJyXAj/nG45kiGAZUqIKgBniOdU6WuT8dhjgtbsj7Di+cfnQVUzzeXcFJAM178PlkF1xG
-ZZl/8GQI7xG/6VkFFIJjmDVWlmiklsMknXk5LgpQ2yA9W5uZDbtZTiu0DqRPZUmXiLUv34MmD8R1
-bWRLOZpsPAbUMIAo2BmTcFk3QtInK5pX5b6LbhVRimdDunw8pZSOnVa6U/CvHWNBgXLp3tvBA0F/
-vR3AJ1CcjGw4NPvaeDRiSEYjr1Qm9twfjIPDcrLNJP08Rlm1AISUagGSsOf50gJJ3FUur+htxLrp
-LxNuZt5FrJ/+Lu2NzLu0S6a/zJspeltu0120arjsRYg3as4+U8UjqoKLEeLxmBlaxZ+TMhLWWUAy
-wvUe1A6LTSf09Iy1IbTe6TXkVljPIrXH4qHhLo1/ABGDD6G+UoOfqMuX1W9AnQFelE1SvU2zku6T
-S+BThchloRWNSDZTlVGZr8PQmCOq2hQr26raA3PIZHmJ1Cc7vtM7sM2OM6k7Lq3AvSXLLaR64wPw
-ArIxyf6SeySncy42sGuiRYQ/oeBF6loK2FV1EiMX1tFoRRqWmOuklqdgXlEZiOTUotuVDNxNOiBl
-QrcIaao6kJROoj76gYk1xArevrlr7mxt7RW8K8vfTvj67g9399bursZTyvTBKUOEf2ddIEon3aVy
-FoXro4Bd1c7kmrZCVDNjygpFpTeSKxTdTnVJ1lNtbnldRrU5kl1Gt9MojWKIiYd3FHcZle5Idhnd
-zpAObzRphFRNRa5fVD+FvAagPUZ8P8OruVvy8buCC7ckuVDi43HPqfnKql5k+po0Z718ixysrN8y
-fajJj8ghJwvC5Aw9PTT1vRQOgO5QMG7AGrlEpE9MHSZ1JUdHGkdVaJpN3lfxcRolD8xImCtEyVsm
-SVpycMR8i4dH/aKJn53F/YFnhbn9ygIbSayUN/N2zrHlTO4wqsySs3fwds4ON0OqFoU2Sr1cS3XC
-V1Sb7J7HuxrTRGM4E2T+SF5nUQmYNCXUXxxaj5J0MCpZE/klaLT5tWXQd54YCaILCzBAf1m6SDTQ
-grlSg6JiGmxOFJnaPjlNqYbXMtZrzYfk1k5qqaJCQGkyR2XcIiMV9HlTO09a4dwgiAp/RSJhv29T
-oViqdUXaYla1j8QptbOSkhtBKBbPZjDZy3h1f6C3XYD80BLviFUbhFGfD4NYAY0aCTuV66vrYkW7
-8opHoNR2TDHfHdndqTIwyoBVclSbeFhvNap4UeU8dbqrm52Gtn9AsTokr0YvslJdSTWrySMKolzH
-VCtaIymG4j8pNDiJ2Jfs7v9n79334kaShNH/eQqN5nhd6q4qg+3pmWG7epfG5TZfY+AD3DO9DCuL
-KgFa6jZSFYb2+vc7D3Ge8DzJyYjI+0VSYezZ/c727piSlNfIyIxLxgXxDpMK0wHG8wpbDcr4kgO4
-/Z0YlWVU8i4hns0ai0jjg0ivxd/aHV1njK+QFWQp2JdU225bBj2HoUl9ltmTCoxujw0yJkcDtFPi
-dc4oi/J5Yqm/9BaxRMLNm2gLGEILnaBkEWdNm7914XuV35lemnoj9mD0b9zkJTAKdngzGja7YsK4
-ORD2YR/f20OBmxp/jewuUIOh/xThaHUAbz3N+wrTW0/LKVpHuW3vwWvf2L3lsztveYoU4cFp/BBC
-aMa7pHBT6dlI4lOAhc/GjCPFYKCQwIJxcUswUjTHqsocySJyJBtmezDXFJTp4my32SDa7wNINFFm
-97FtM6X3WxCAHB2voNZolSeGesaLn1vKpEshAYsa4oi4jK2bRxg5HHVoOypPRSwumunCwUbmbbxd
-RHLN5MALCHVSY51vo/jsnAFQ9tiVgzMPZAu2sEDYZGWaOTigJXpQC1u12AEA8wiZCz5v/EnaIglw
-rY1zv8mgtQSiEW0JrGNElOBD8pwhUgMGJR9luTzwPZMzPzeWz6mH925Pqj6ZXHQ0WKHhRVcNU4HQ
-WGOnRU1BhsY1FTIbNi9Eb1EjvaQEoxIDXLzQyI0lbGArZwY9Ohd6Yu2l0yISKe+Fm94skS1BzGRF
-VzQShKmxRUGr5CD5C6dFjcg0NqrojmxWVXdbVsSouWVJn1TLsrpvzEiH2gwYSZM+XHjhG2vLFjmx
-04fpbVFjhkKoROyRhkb4ookOOFZZFrUNTsECDBFVYyGxAX/zkji3a17QbGM13eZF+cIsLClCX9/Y
-iRyNohh0SomdLRhgtbHzSejI9y+Kl4CfO2KZsdPMgigHdG660a05eErEC++BMFinqKAJjvkM1Za6
-/FPG67zKLxvFGGBl0Jwvs09RW5fP6Q3wQpmkNxAeGZkg3o66K+qBLiaNPVyV0wjUJeHOaMvRp+Ql
-l6RVVXhJlbZqdHiqPOUNI7YNY20+QEvnGkoBsMFQiu1kiC+TTYpxRM1wK0YJwK7WR+IbcZpPcsp5
-hCYWxrjVN23Y2cwsyZ7nPCsxzVOjzFwIycaQKjm9LtAqHbliVkswENn4kH19U2CcZw3yA8NOTZAz
-Ch9zm/tb0wr4GnxhN8gk3elivsxnS3976rvenDEju0mwO/wwLydjf4vw+S/wmTfoFQW47FuRE4Rs
-Q+O6+Hc3k1/jlEVovXI1cdFV/xgQNmRMH+5V4I7OLhGW4P1StmqpTsbGk8OymtQ+pBf3gmO1jIkX
-nMHjjLDWHdUUWJz42WHXa26heF2X7kCkpWK2ykMSzcJkpY1ijyPI2OLLQmmSCAqWvOKy1AgWYUwJ
-7QULCaifLQTfDcUVN7ycQ34umxEGamOJQwzDzaWFlcOpSBKFHVpW79DQGZJnvX+T3DlcBJQQ2iaf
-6PN3fep9MsaW9SFQZKo4eaO6JP6csJsKZJ08b9PQrQJekr9Nm6nrZN7iLlt/t9BVG+CZUqqdo1bo
-7zZRt8bPcwYqamJ+NnMD2nvaKowDIa0rK6wPy561RlC2rRHxWMMaydj2HMmux5dDGLb9BMVT0yIB
-217C4alnHvTbPuJg1vqkL6lgq7hGupGtAtTk2uFxUdqslHgPxyz/6Tkz6QAQe0adiPTeT9xVIFVg
-kJcdX3DyxNjEeFDBJpadXGflOJUNpRANjvd2du65WJMlQe+FdkO4JW3uDVoxzxT1Ho4pYgztz9fF
-eIwUFyaj6W4uFZtIrCuSDjUHflewNu3I1qYdrA3kgmEAOBAypM0vz/D1ubBhCVhC0QQRdA7bWwPm
-Fux27agxZPdASgmWFGDjoMedYD7pS8wxhvcZ8wzB1+0NsaaNC8Mr6VkEkTZw1qIh/TpJ+PfInjwU
-Ffs8kyXgxIaHQEGO0lSe/ZDFbc6ymq8wb5XLOMlv0NaqLFzWqeSIr/Be1vFvWBfhS00xyGMMlIpz
-LIu47T6ASPX3QqqFJhykwRLU8E0xY6IXCtnogsOdk+R3fOnp+RIjSIt7elb8jIqeu8jEpypMYYoq
-u6g6WN/Trt62qDGbl1M0BnOtacSh3aVKnk3HBwdfkbZjORdV5HIJlgbrJTUFOS6caRCAVTpPzvF6
-nb0IYFgKCakwvqlUHjpYo8oI9Ekcbfl0sfS0wD/UV9NkANJ9LM6IpTlnLC9pPRa6ygO7snTZAlcx
-BCX1jU0knDj8K6UgmubL6/lYUmcSn/EKveqMKKUGvuvKnHr07F6Nq8xJ2JtZubeVRD8M7DJmk93o
-z39OdJZ7Pkl5CFphqMleUYZ60XLghr5mGnjOUF3VF8HQ6o1EjGBvf091zcmipeYEvfMahijbTnzG
-yZbeDOWLZY74oA0Ck1R7j7al1E/lHC8w42/iI3vqmMaSS/fE51THMAcXQQZkbQnY2gWsnabue2ag
-CPi/VMIAvB41zpZ9LsfRHlqaZLJPwaI0pag5dqv5czUOdeg0j8UJ+oH0iTKXmCeYlyI14Q7gYsnl
-bQ8qtiVSWpwQjyADB+k2DJqfqR4pgktgcih09kQ013C1aTHNT0n4lFXlO5oImGI/Y4dvMYv98pIm
-2indjGzNVM1YkkziiQ3hLrM6/R+63kuKJhSgOw9eeNbsF1/4Uz5KBl3W3ZnxqgYR5NAUIrSqriGE
-bMJCCMwKPkLB+xna6a6BFrLNz0ALQbQfiAtCn6cT8zAGWJSqlkbVLnRWXlm8tBgQ+2ISE/ZihSG4
-/ARFtBbGG0MnA3rb8kowNEnXX1oqfLa5lra8CplXBVoILblsqW7JrWVv3hl8dguUZzmv1h4NFwHN
-sacJtRjbCPXWqOpn+FLMI5PSLV8KXkPL+w5JtKRu5a6YZFWJ/qfgVUQJck03K4wYYBZTkYeMWEO9
-2BuJQLo2OrM2k9Z5oHIkM948fVI93Y4m5C0WjbMKr8oZXl+gYA3CqzY9p6WPMbj+ge4zL8sUqoO+
-AGvA8sqan6zwS1pQBMrLM+DztnzCYt1LrHTeLOkNugdboEQdObapA93OgSQCX/FhfGk46/kYIAJa
-SeEzcMAYf4E9l/lDwc9bX3MFGFQ8aY4EYCiO1BcGC4b2yWegrsgiHvIrN7I5oTN0cXV9QVEGr9cD
-jFI6Yt128JF7Hu9dwc0FYWEoYm3oCFlBXCBs2PcP0gYATuk8m8VNehR+nkDxJKSYkithAd4FdH63
-INCK7hkY+RWTBAkCwxuwyNlN5pSK2TK/ykt3SoHpCL2Q+xmuWx9xsmJg7SYr5uUx8dEiw31vFGoc
-rJfmNu0T717RhmUYsunDCdB4a9pdjz2bFxCuZZIGiB+MQl8TEGpYHkDQx8cBRDv0n62mF4+C/R24
-MiK/k+QxtwEf4GNu+YA9mH9eVjjPz54PN0ped1O7VmREg/MZJ3ba3qayXxGphcVHlC2BKauW0ZMx
-2h53eDwkc7PT+B59uzeD6Aer7D9o34dhIwb2uLBRZn/B27d10RmxmILWcvOCaVFVYEPIMdu7L8/I
-L9niTIwhks16YsTExXLn4f3stUwMbujAdeaDN7QwhW+1o1ezm9n8A17hzksINnxD5o1ymn0IU0ja
-yRthdoezVUaPziLzRr8iNotpKCORbZOcAbdKV0S8aNIKpVktXj6WnTSiOUWGdUIzyvCM3HSUwBt0
-ImBwvA3vj6CGxRjA2Y00xfUhuWb9f3PORuXdI7IxdXP1++gEJXfB01v28n40N2NjfxaGc+vgZgwn
-X0mfsqFWzYDAQe+jZMNH+lxj+BraR4W/sOgn2Fk1sidjH6Gj74lP0qs5yT1Q8LoE1JC3rwMFTtNq
-oSAH8/lQsH1CNH5ePymh2BeeOXU6XTFO5yKPMF3YZegAlGNKGiGA/voreFIXylizETTkS2nDRn1i
-67CUehH/MfeFgDSe5zQqHIHImeARfoTbZwsgCSedbaNmHZCgIgPlmOsmFzdXYLEQi6QEQm+Eudn+
-/T+fJX/rYw7iZ5Do2FWYfBFwsfFg0pL7aFlmEDMnm0Sdp/3+08TRbYa0RxaYdGWSbDNuxCU8iVvE
-rsKwveNU+JO68Zo90dydcI1RhhFVvyLvIlwSMKTxIruHsUadJwY3zkb0aCy4bY+tQa0tM/p4k6fF
-MqYuTrFsZrOynwsAQxpXERg4WyHcA9JLFaOLLAeAA9Iv9skXgGzHNBcAw7KYPRu3DzjIbfsKYiE8
-dbH4YgLRv7bZBt9KzrbOfdwYXGThePDihhunx7phoa9zyFZeZhOne5FIpLZ3X4OYrnn8GdMRDuLW
-XPhVn2+QcVfQLwaCOxLI7oDGkoBqL3Ice1TPcGVpLK281wpeZ+rXoOtZlTTtmdeHxz/uvXo1PPCc
-xfJ03SZDF9gsSquBT2QH1BE5hPBxGz8lblYMdpBI00jdGsmaQN0NgDrwGcKh8c52pLUZm2ZV4iPv
-JRYv9e7qDn65MH7eQH223cJti2G1wF6X+noJRHXjHkpd63YErkVT/u2TZgtdJ2HL9n1SNsLPdBQx
-QOSVsj+bC3gnJGlxUHcq2mt0XnM2SV/4NpK1CSpeMOUeRC2EbA2eeGKYy85VPWEXGA2UbkyFWwwd
-r5YCw4S6viviKOQ1gpJ5s4+MNuQaXxnT8xW+Bz2RDdB4HHpsh+RaBYKvkYACoSugYeAln9oj4+Vb
-vsYyCI6OoAIvFS7yQTSiotASQuA9/nNbzCCMg7+HbNzC24ifxMoztJP3r/rsuMmuZvNqWYwgqvZV
-xTC7YNzonBEnVqf3QyQCyP2z1izFFUoh8Fc0r9LV4qrMxnm6uljNliuolI2ZGJ/0Nb/o/FbwIpYX
-6ob/9gS+ew/DHCEKdsqshObQYhlp5hBBDv3NVDm2JtmksgqCvkEYq6qi8m3sbC3FC9BQ0AJddGeY
-d9ZYpMn2H8jF1lBlmzI/qRiXPnhSJp9DmV3qTJPviplrU2qk1ojf3rc4dg8pDxd2SHy4qGDA+cjD
-BR0eQU0tXMnHOviLe5l/bXeBP02Ph70fRZjoryePEZTDygICb254vVtAs29valfHr5A4JgtL7kih
-7/5YYrNWGgrEX0n0gr6eAgmTp+mH65wJFzjgwVN9rE/jkNjlOUZTnIRmGEKzaiOV+uD2Oy/cqE0g
-61jnK0MM3CZJYfz5UFvNpOz5AMAhY2CiJwRALka5NGGqw07CNxk8FLIGYV6941/2djEJ7OnJFwSt
-NVKVuoMOdQLz1Ryp1mTS+wapZ0VqkcAZqmk4idH2zil876OvjDwhH2throt8Mk6n2Sy7ymuXRUba
-wJip+d1osmIMQDYeY/BU/jjOJ1xVaB0iBfhffJ0dwbryHCE0fHj/VBv7UxDrn2qjX+9UgVnpSwDP
-666Aw021WwVcPFB8xB5943VJIQe0ipA7ZbVIIdERfY69vm+8Kt98P+7s/vwOInn/nB69Od45GZ74
-+fs2y9h2Kcnr2gZKhyY+eIpzfqpxNlyFFDkTxKxrEEY43I9lRqha0Myq1eq6IPzkb1qj7WK5dXWc
-xd1aWj4h1ni1f7rerwZLeBWiVHZDX3AXiimw/YGXGNrV6JMSBV/NU19sSeA/g+ynPfiu5mvbZqcK
-SOAZRU3F2w5ImvizH1fFZBxRSH0QyG+jzvte7ya/yC7Yv/cDxhC/h6RN0wIzIXDlMQ9tAqfh292j
-HqAjk+THkYASBnpRPB22a7rzQjMpT/VjRN5rpUMQ4rnwXJZ4YcaZiTUYeU6J9v7sqjN+fATYIG99
-UnbYMr63C8+1iwMtX97b2nGL2Jwe52H2VkQ3jHu9OPrWrNGf8ES2PVsgnRhAQYM6Or7dTn4fHeS3
-jHqN5pMJxO3FBCnL+aJHIcbfS44j6vX4Ufi9in/1w3smN1cLvDeEIf2uaRLV6oIPpUUy4hAA8KpQ
-GuungD+92G9YVW+BJLBfKJ1CoR17cGU2eFIFTws50i6l1hyvpouKclOxnbYqGc2HnL/krtFFvSeE
-FKgG4EgJ8QtgGy3nZTXoxF2Yz3aceLy0Q8tcazcpTGeyiZ+G6gCIQXwnhaY2peBFAyi6Es+g7Pxc
-ASvzFj2zMzuP+fDJ9SK+BBjGTrc+BGrugGf3SszroiZGCY/WdZgjYyC9Hp12bD/dDHCCzl0Nto2X
-Mbdd7XzRfSBnYyb6kxua4Sgt1bYawMGGB73Mml2d1Mk3xsDm6EJT44Omg03UsIKuXJOy/2zDs7PE
-kmTKs97UO8sP5GTY4ZrbxMNFotMcoKUYh1HCPNIRInJFdkSXjHhDZF4lN12j+n7DXy0OffjLvLy5
-ZFJbdAL+39uxGcGmGN91pa84GI+A1jPvBLzG4a7QBCgjcsLdXTmPw0s34pptYadgG7Sy463DH3XG
-fnxSfYJ1uuE7xtp9vA5YaawuOmX8t49nWe+3nd6/bfb+nJ5/+7dPANHOinHFSzDWgOJJzXI8Gfej
-90+q99H/+3//P+J+RQJN95XnTa27Pma8qBO0f8Mb2u0IcxQropeX28+eXa0YYXwfXeQMknDfdR+d
-QnC8F9F0RXGmIKxvDhx/ZBKI+L2mvX4fFdMFOyjo7LjOZlc5pAq4Lq6uJ+x/TJRfzqPldR5dr6a4
-91kxTJ9hpO7kokU/3ghe5oOHG2EvTtpI8sV5YNaIcDdSCaIYilAaqG5kq4v5DS8Ww3NkSafjg7z3
-hdu+NWxrVZ6A90XUgSg4TypeiR0WSZ+WSHhrN68VwH4GvDFsDbMPWj/2CRSpfbZZ2cEdzS8AJnRv
-gczQew4jSG1wW+Qf3uPSvGdH75jBkvyN30cdt3lraNTMM8xs9J7NY8ieHFTSDPWjS/bnOvpuc7PS
-ss/bfbic9XtWcT6NDNzrKgxC9IpE5hvCM/YivwPcFM29t/vJR9fzfvQLrSIFfICMynjP1DfLYvhQ
-H1YdHR+eHu4e7ovEYXxVu2QgqaNYol+iml/05E+ULhRMZNIRj3NGaZ1FvBs9x1uZfehGKZybvnTl
-f9h6Hn0TbW0+f0kd8KiH3gz3fUZfmKTXiVfLy96fBCfi3rTThaARqsj6asX+chOZOvGh9CBQdAUP
-wkUGR7vGtT/lxZ6Kq3mR0bSaT27zsRXKrVWGOS1uEN+wIrQcv/fU2k6+QL4VSCJ6wjhkdka/lZvh
-/S4mCvrx8PAUkhC9Z7T7Pe6kHNMPvWfyczljHMwpCrzs6+Hhj4+dhwUz5mYzGA/kT4AERRfFDLye
-O3SfibjPjha21oOYofVFydb/Gn9C2in8QVI0z1G4nKd8z+A3qppW1xl7VGmeD+Zs108gs7nshk1Q
-Xt5AIBNGUDJ28LMnsIaGO5qIDw0RDe5qy3uZ2nkhwhxx9YGWwWW+4PyG6kpjNJZXIvscDVX/diFy
-sdGs9U/TschUMR8baYRvc1FJQQK+C9JP8OAfTJ6HAckYCkDNrcpeqmobxMCU01RGhOWGFGxHw8QH
-GGkTzvqUjlSNt8cUnFLssUrzw18rjtC4wA0XTyFyis498zFKw1eb6ZMjPJNlzkXUI+1V4owHqLA7
-dFq1+F/haxycQzmfTEBa0SoWhVg4PmL2gkcSuVomVvvs24Z3ClDpXCtgDjh0aQNXDWbn/NLG7h2I
-mVFOj9etM4Y0TGjFP05s/7y2CG8aCrGfzmwgcw7b15AkkYuR+iogRgLSGShaudGqREmg12zQlvWv
-bObsTonnrJiwOexSMIO7c3MKPPLmmS3Yd0SDFB3t3MYaoRCQjSR+0IjZnKNEwcs6EOIZ7xk9vkun
-xj0E784u4Nk28DoJh/A3RgVlz3lo9gV/9GybwA1VLWp5toDAiTZ4426TBQHPXaGFdr/lLJPRBqsz
-Ao4H+UlsDUO58AbMr2aobR0cdddFTSDhKbxAL/JQ6OichzLoiCVBirfZQJU2nWMemGtcaXFyYyJD
-EPSl1N5OSXE/HWvvuCnetj4qvX1JmlgR9svpGqnMNlAk+vRJZrdHCpwCk55ClPUXZISLYhJxzLp5
-NaPOr/ISbi1ANpSMBoo1kprLG8eLe0bxuUhB8eBmt3OKySTpPNdvpVK/FaRuQhnl527MqDxiHQZ2
-c13PQTUgdbsoasfo4RySfolIy8ZPb6tJxS7xZi0O4dw3BOSntB5c1sBOqRiEm0vnPw9wor3Hh9zU
-jdaGLKhWHreCF86cR/0oWY3tSAxG8B6frOtA5cTDI8s3wtTPqzwMnnpbXlhy5ue/NfJ5GLTPwz7Z
-YB36IfcWQA/4JlEDC7ZZ9hDH99ClN9urmwtxeIHJ4Ec5G15UXaeJD4JYNc+0lht82GQ9TfrRXXBt
-BqZWTvA3OXlRgDs7OtWaZxvm7B42Vbs9/zzrS8np4YDECiIT+Imio8MNj7hFbn9yBdjFByKw0Vod
-+grU80/SE7gugLq+1AULc+1djtPvqKPxkzxsoFY9wG8GcxkEwF3Hjj4M5G6LDwd7+wPCVfEJfxON
-jdPDvXO3F2ImpfmwZquDs+3w2XIuEhU4/NWZxjSfa4oONNSwmTeXy3Hj+cp2Oc99bmlPamm68TWg
-dgnTONk159bPLY1E89Aa6E6gA6V1aOqhzXkvD+ZAb1InoAcrbyM+i/a98nOzpFsPA13Ga4JCi93q
-KbNRh2SotV7IRCdSP2ymOmFCz9tixtUmoBPuXbDWwJo270HC++jN253dSL9E4dZRaNZHEtXmHzc3
-o2flavbsat6TNzrPpqNFD7ZahZKVm1jFiLmhtj1WwWD8mrkVXNQYr2CoeD+hv7pSD8vlJK3y0cDO
-ZW+1ABeIsgzqyv+ys3eqCsG9Uno5I8WzfPuBTdB8ayeEkZMAxZX4bScx5pNCzQD/bRaRk4T4/OK3
-XeQKP15ZWVho+pD4l22btzt/VQCgAGcdXsJO6yKhAjkOsKB8YydtZqCB9glCiOTz+TIdQfmOVRYA
-xspyuKHSg+FWH/6xIq+wI22UQhPgonRdUnjU/r6nTbAPallylI2uGQ1gFWxzPe07I7lX67Tny/Ah
-nO2ohOhMM0q5YrxCXtJnGYOZ/dbwh22WY14uyiIYBxWB629wJ13Op0CzJ/ciDEAGVpwrdojqV++U
-2A72stRrCGtUbMwfPwOPEoXmcLvrg5BrB41tiggmGowCyWP4V2FvQCBQcBJQxEtIHVb2rn67e5Tu
-7uy+GQJm2zCksMJlNMl+Kxi0Rqy1JYMfaJxAFXTClneSX6JtAau9i1O4mK9AfQyGBoV2ZhowbA8W
-H05wwMPAIIGJp4jcvD0IT9PZ7G86exYC5WzlvT+HwGujoW+uorUB/9uVh53c3kmr1fN06Q0L5Smn
-m15oLvfQup3Djq3AjkL9D8UiB8cPuaXysbZVqoesl9zUKhEzH4ppncSXcRb5MJwWUJsMaC41zE65
-H1C6KsbOFDmcLsv5bzmYAnU+ztHGK2eFO0k32vyktSTMJmdjUKUUl/eppDMe0P2CRRQpim6LDO60
-J0B5os5Junfyau8YzIVmvep+OilmN3T7isS9GzF+m2g9d1F8VrKzPmLjSuzjRc/Rk98xUHIcl10r
-LxSVygf6s4tt24JDjtk+7Yt4q5a9BXk9u0s+MvrqMfJi5aYZY2+KUhTil9Gbc4QH1k/nN2ifasVf
-Z1VvxCqokbHlg6pO2dE1a7epbMVnjssVnLIIPMHK9PmKdqolYzRSGLo3kAGccD8xPA34F6ClvuzJ
-l7AAGqi0wD9PZPRKpF0T7VOHIxYcfcjUlPl/oLE/hq2xIBCI84AoOZBTfHv4aqhP0XAqh6K/GxAo
-v9bcIWHwagYWNNECrAoq0HFW0ZPNl3PlMoF7KlF5hLV1x1nURTfCubJ9ZxJb41RJvu5keS5aPCJK
-OBJECDV7bnLsSTDid3o9zUbAp9lHmHaGC7YvQG01Xq82X7lBlFSljdApYPLsrU8DGK2Vh0ylHdOa
-g9yCPZg9xPVwbfWto1K0GnTcM5cbV1eAFnQWKNQBiHAfPuHBSgBYF8gh0UZFg1bRU2hE/CStHdGH
-Lp1glmWZqNONnv/hO6/TWye00aN/Yvt6849/RD+qzTrftwbENzaAAlG4nAO6mi2P20DNMjSZJOSs
-5oEImAIygGKWshfP/RP3CD2sytn2i+fnfkC12AqMQWTF0AUOflR9FDDSi/slY9VePLcsqseMVZ+C
-Sg1yBQGgGEms4HdnUeaXxd0g7gt8hzyXYIloboikOXYbQ8APZbHMO9AbjSrxFbokCgulNuff2RRY
-FKruZyNWxppHMQNu09s3k3Or3KnBPgibcAaAbmD7eBaIJrDRZlnUaVkVVzO2n0bzcswFJHrQtRGs
-CKsHdrlu+uT/WFJ+LKhzhk+WuhZc8zAP+ge8v5VFjdd2HRK0ximoA0DC1+o5n+y6XBbRqog3dsni
-kgFZK0fPdikRCUKUome71Apv5ESZlXt3F1+V2WyZGsXkK7usbnIhCmsaZXvGwg5DTpjr76xy0jBD
-lOMv7HLcVEOUwke7jDTdEKWE4tIem27DIcc3D93dmoYd5nzwpV1eGFmn1qDN9+e+VNzK0GOge5Rp
-6P45nmX9fGZYMCufn+IqR1KGpHqWf+CCouRbkq4aWhdow/WkuOizyQOJ61P1juOScPHdy1U56dDn
-2sSXKel/Ujz60O66I3myLh1YnNrw4Ih6Wi+NndEqteBkGPlgc+5ogOattwNyMYN0MoPnCfgO/W0W
-h+HbhnIASymohpyGZjZlEwuDUADt3FiLQnipAw8COsQ/bCs4PfrJQ4iQrWbI1rGZe2ONHp4g9+KL
-X1pVLrO/UTsOm0QpnNEY8SmY/hFJ4RcLbBXhhJU+CeL4QxNsY8MO4tGkAPd+UwVxBIdGBXIh2zbR
-JoMz2WjRpudRbMnThVGiLmkw03mZztDoWyc5Xedez1RDkJt+jYJEQYN15TA11/ldZ+s73WLzQ8o1
-2AIsqNHuJGYZoGpSbS6VaHopfRK8Ndn4t4bmXj8iED4B4g2gqiXZBtwaCbWYRpAs62MMUGQwc8Tf
-SYAYo2OeJx4Vp8OG0itIhqER8chtlmvosO9qN0SInZu0ECWWBetJsSxWT4udW8Q6YqzG2JIaW5Nq
-RY4xBaL+zoHw/CKlAhi8wSiLoZhYgdhHvRmZFtE0DCaWs6/qLMdbDNbQVQGbd6v/pOpzf0c8I1jd
-xLg4DMvamiIC9vy34D0FSTjtux2XvtrVZT+S3d4w0i2rcCHN1gdGAFMDfAMOPouyMIjTlWG9NoGV
-o7tXS5UA9X0g4u0GYVMHH5eg8ca8HxBwG+1C0MUIatzuzjnnnHfZsva0cyPKiUVBh0zkPuXa1UdR
-0aN0bBOOBirwZVb7z5O9M6Tt09hDxPUDPxkUQ97w1aGx1VRSfCWxICkuEWAoEX/Wis5ABrCnBv3I
-Hxqa8aGVj1fjvJDoy+G5vMwQMkJyMvxMgsl458F4hcPVsje/7F0A22F6fEbX+YQRCcgNUUJayBk4
-xRGrIs66aAXBBSLNk853C1LmPGVBGf/72Wbvz1nv8vzji+ef/i8FFE64WmhsY2JN+M0SyCl7PAg8
-3yNwN8W601260WJgLA/abISIn9KwUYdadWrWYg0u6jGO3yB/HHRMVefwd3/4w4vvvKzza1byYL58
-Dfe6ASaaoGPjP2BMO+UqrQzy1PcUmAoKgGpQJo5AsQoW+0PGMGoCc7jHy/kcVeVOX+W6zrUqzEe2
-qDAkhcuFRj3+shSOtQ4DyASg/qbVJDB7k2KKFiEhYxLZomAUuyYzmzjqYzHQ76PeVn8TQCPe/KB6
-dNfKiyDmwSHRwhMYuUGc8opUj4AifuJAeENn8zgOhc/jqMSLRdkl2IU86W9dVlGHrQD7uXnJEz/g
-kc/B2FVQTJrTLI7OTF4OnIpAdG9F/+v5I4uHCDN+XsrXivHzqmmpjzKHZH7WmccPRuNa3nc2eiwQ
-qBgT3HpgqJRXlTIVwvMWXKhPIgxbWIFP0iW+RFd0SSvwMquYKQM0g3iMWWuYlnhANlIyskEHKKg0
-CDGNtRLNNK1YsuOxRCWVLC0b7TmNJt68BcoOq89B04GK89VyoHp40EXjxary3a/EO6zva0FUMRyF
-dKXmNgeT++h6PhlXOiz/GYZ8DcU/YBaWfLRiB1o/DjFVSA4NCzDnRKm3NJBmeP8FLA0gTFNFAz1M
-j1/95Tj6T/q9ezzcOWUP7EjOluCVXjGidJgeHL4+hACncMzbFzbUDIP5zJpnl7rxqsbYrC9HbGHq
-b1o/XMNNGQzff+IGz3QcGbTfx22ECjp6RkvN4V/ZFLXngx+TYDOY49v71aQJwVw+Oum6G/XzspzN
-xR18B5/6w53d3eEJWzH+9NPO3oF8+svhu/1XP8I4k3DjQRaDNk0U72Yz6BNPkScqYaG9YpD7J6mb
-gnOy/DCQZ8T6w6utULfpg4dAleMtKt/vT6p/BnpQ3nPqJ8KkayfEfLqY5MvcDrXij0Zngau2RhiM
-CMNqkucLOGO3vOTrctxSYww7aVy/jepYH7+2+cEsj00COBW1GH7SNSsa6qW1JH5d6tcQzkRaTL7d
-SfM5p8m7g6TF+RBu2ss3fqU1q2GAfIuo5bFCepmSJCLTHAmdAUVibdD/d3m02PRy5ueVNGqNsY7A
-DvGfIuKlo+8ZN/cDBev5cfj68HiIDtk3QNBls13w7IZ7Ahx/5IjblJVvEJFQcvjz8CA9HnLRm4Kk
-gBKRS9o2t0PRcB8gfr/NJiBxq6ixulbIuF+A6Gfz22IMSQyQ/cU++1flfLXobCVd4/m5pkz8P0qA
-9xkAPZYEv67MpWT1tno+EMFc2R2QypTxuTTfJHG1ZDraYSJnCtD8eUHiouQMSCREdmDjYbZVMMcH
-WB22Hz5KuMKY6jJjP7gtYXVdLJ6hLhzT8UpFSQuEe7D6xM7t+OA1mZflirWk33DSkrhTkCdta+GY
-n11ogwCsDxMbUm5aoDcmb9nxch7Cp+kHkf31wQvo2S1oJAdTyBgblMuo47E98//RVv2fpa3yoEIb
-xVVLnZWTWE0GCDQuLhN5dyaFcVnS0HIln0NJVEusX5WVoF6LJ4NXzsPXDzw0J/FmcK8bIil4b2Ze
-kX1qA7aO77zkfsF4hY8Hv7rFd1UWparBE3OJGnStX1tjhb7HvxsY9/y1NeStv+zGuvg3lT2fzx/I
-86o9mgNzAEYz+ZiHWR4Xl5c5ZfMiYVZyzuwzjj9eC8eV4YKZO8Jn2WBAj1sxBGoJG4d/CNDkkJ/x
-wIhWpm3YLjk6F4zceD8uV6WDS8akgR3mTltYbHCzo5H2xgsm8XUtGqkg4p09j/ioEUcPjX/QhOqR
-43e1oZk+f15jzidmq+X1vIQAnCK2JRNAymLsyeMnZ8kPcO8akPnMY44Umcsw/OWouEVOYFzCXucx
-R6aFKQ2Pz7ObNWsggdoiHrgWENR/Emh1/yGngRkYKupAmsTggfCkDOaa8M652zDjpMXhEjo9yZjK
-grcesarm5KW6j4k6WmDXEN/9+2j3eO90b3dnfxsjAOtqmA7Fu75HqwfWyHj+QZg5qZRr7NiAXCjq
-nktT8vxuHYvXAPv71S7vv4aWoKVOoGYm1uLt+EIAcG9o6QKtQrwL3luGUHesV9xxuO7YbfQ8ebWa
-8JiVpLoj/YMjvwb9alr1rRs4UZePcBP86PG4X2fFpLcLOt5x9B6snd9H/+vk8GA/2lmNmXS6P7+K
-Ou/BCSqDZ9x7E4zPjcbm75PHDsNNUWCwc9a3GQTGCMvCc6WgVm4yv3Iim5CCEP60ikTSHFKjuobo
-oUt+k5nPbotyzmNhnZy8SXcPDw6Gu6d7hwdw4MUJj9hr2W1iKzkFxhYNnm2eo1+o7IDy47ABZZO4
-zsmiGpWrCx7SlEf71sDgBrLnwU+9+eJ5RNZPddnI9QwkGH2AGhQ5SJKz7ecvLRpBXmOjSbHAxDed
-2TxdZlcVKrxvEkbuXv7JoV8nw4MTduz/MqRccaAlr/KsHF2Dj6IvnRiG5mLfwBwk/uabb+L6TEZo
-1tbUjhoyk5fZQZFy23s5g1sY/XP7qtnTWaeAu3JU6fAMShhq6TacaN0YyG1T+xi2uaGRs8bpUFxi
-mNOfNvXMUGfbW9+dnzeNwYNRzhjEnu4baHvbJv+TucLfP6l+wChq9wvWedJPMZRamnqTL+kXf3M8
-UovLdJbnoF2ELc/vk+ru/XxRDVpbfFqxauzYB8fDnwydttRiVyCQfB/tvHu1d5oeH57unA7TH389
-tRNoWs3ztESwciVkpukY9X8eDo+iXrTVjTa7Uc9OR1SVoI2OwYJJd4zHA5a1aa7TGIESLMwIxFaT
-Kzbrz29nItx+WIEudOT1CdL6U+c93PZsxdrNITlUBSJ40UWhHvx6rgfzMrNxk69QWmixqTGXppZC
-wIwsDUu80p5HPEeEug+sBptmOLGU8QpGEbhmSPECdsx91uwoXnSFYLncYKjP1XKUzuYfHN+URvcX
-hANGPBRHBkEGDoZ1PWUk1Iz25FtEd50sdqPvXiaOQwmma1fVKYepOxpagZQOOPT0oLY9VNKuyYHP
-pyIe/f46tLBi1vjgTFs5poxUUgzb7QbaANcqYzyfjFRXptdoCdGPHu4tyr0aNyw3fejHdnSEwE10
-dOzvHQzTtzt/3XZNMW14w+H8MU6X5Wo2ymgBYDifnAxhX3RW5APqm9SGL0yHG6LDKzM0xPXxXow8
-3NjuMw3urPPWiFvkj32h5E5OxISt2P7h4REDNAkDwDrjOVtUWvQN7QAOBeIKUd7EmypU2gr+5ZgJ
-Ir8Ka8Gdo6PhwasH2w767QeJgoRNB2uvxwRjcImMgc9EpgXJD5vqeBcE0ygbK6LFMbpaTTIKWlS/
-Kq1DTuBmYTR0ie5tm/7vaDcpSn0vQ3+EJybKfjtwnJ7P+Lft8/CovTEwauX1RlMmzjE6tuQtDSCE
-YAn2lqAAU4sDmhaYH7cYME0hCfn8VpBgSaaof92Oxc5AjGcHqN61r1/oKzR5PHW/gIbhZHUhjNB/
-pATYHW82YjhOf2DPQBreM/S9zicTIgVRNvmQ3VdfSNdAg2rUNFwUwgaIW5h71Q6sFEVoTl3NA68n
-zQj4cxLSTyj7t8vLHDOep7wKpnLnYTllDmdT9JdBG0WvvUhEo4QUa4fvThO2V7fy3nc8Ca5oBmSH
-/cODn9IdVGakb/cORA2v7IHW+3pP3WD1M9XLuRNbQm9CC0W6mjkTFfl0P1zPBxCPKtZT6/Lca5r6
-LGWIxNlnDUQjTFt2JhYNUk8LTITUsXpvMeEk42++JbUHdK9Jf5eXqVpaMmbzLpi2VKry7Faka1NK
-JeNzfzFfkIbp8Hjvp72Dnf109/Dt252DVzE5Wxqlz+KfDvcOTk7T3Z39/eEx8mQII2+hv7w5lLnH
-GDQptwgrbAaos0BpIoHe3Nt3KGaineqb4f4r6n1L69uR7uUEQ03Yc8TEJDquyljnPZlvRd4b9ng8
-crqNFH1wzORYGQtjMTYUy953NsMYuAvuorIFLir6aveizs97+/vpT8c7u0OGHC8cMx8RRRSbYs1s
-/Wlzs79pTUILkS7nQDrAP0NpW4xWw/rebN8lEvriWLPGpQEzFyALsskadxN2hAOmyMO8f4RclKur
-0bMvKU6J7c+BVvnV8JeDd/v7FCtQ7F0ZdBYnr3e1dzT0NgqOPm3KMbrcplzGBI5Z/iHlphAkd7jl
-FGXq+kA+YP8LOfZwhqLDOYquZsOXeNkLJ1WWK4fGyHX4nJW4HBovy2xWLZg45Ss0ZZPFePHSRJPb
-W0cXRK5tDw48LoGT6NZmpZAHqJkRYkPTmGBsHu7pVIsK8n0wIg/syXFKZzBxMmHnbaBRDGZwPcAQ
-AkwTpyuIhMTY0GK2YCglowYJZzJt1ztrqeHVKRUZki2ZJVZqAwz4LN4Uk0lK9tXQYpuYPDVTEWNX
-R5T38rLl8K3eLjADqoiXzz/Syg3gp2W/2oV4Bqi405YMQhmKW4aAVpoVqWnJNJOXAP4SG4gg07B9
-OHvLj/WnT6qnNCgAiDQs3LykraRzGDp6PWRT8enAMcfgVkyE6gsfOhLO3WjLVpoZ27EkI1euGMkq
-YZRczBh7zJfXADmvUhOk/SsdXBzy+V0BRheo3kHFG4hf7AHgT+MBjw2434QlwB1Dr6HwgwEPvaZ8
-xM1tPnCZNKgLAArGhVbB8Q5l785EUaT21WoE2zxG40proMCEbEo9FdWmu01ao4SnfuOPNvNOFWoD
-wln4hLi0bVxcoGoQbi5yMHfJx1iGrlHhE9ww2hczZbFYIM6ivg+fO177NFHUc7c0ny2LmXUeIy2i
-Gn1kCypAo0780WeMGzafvvgPr32/aDpoS11n2K8aNvyDdQZRXc2xgsHLOW35WDF7RVVGiMB6Is7C
-CoFj0B0uakU/R9cMGwbPNzc3tV7xO0hckxktNjLvzgqjUnomVlLdO4KDDy406HrJ3QdrnPVk59uu
-TEm1qAyOavu8dk42ATbxE/weQOBAh4FJ/2Tvp9Ph8dtupJ6B1CbbrQyLoKvFFW3DBbinGaECdFbx
-iKjz/nx+s1pwrvFIRvDlLzg/mYQCSLfQcMNIwGm+kXEItLo+PyG33hdQOmmZJCIw46e8Gf8U/Vte
-znuv5+VNtDfrcdAyhrFaRsd5xk7m6ssomdK9GQ3mZDJfNuqarvKZrVi6Qg0s+9eKHnhL1xLKbGUI
-b2yzkzL7gAeQN68McXS04flwvYk47IRMp9hnD0NKVza8Kf0EUmIKxQFj58a9vYsM2QZhQCWy2obA
-UZtOReUDMb3FbQBqqYYC2Urq8gatayyEpdhClEVemUY09Kng6OD7dsWV7b6kIxDOMRxz3r3MUi1+
-O4i2PJ/4GPvAeZSd+piuRZXC1R5b2Oxikqek7GZDqzU6uoUAs2GLI1NWY9VZee6yQaxLIsMXkGZP
-sjH+9gzRCk/t1QVF2QdVEZh2Q9BdTUfkNAS0X9Vhw/Ho+1cXYJnDR8pLe3X4FjBYUQ6MiIZmTfV3
-GptWS7GNaZoKfLFcYF07ZyzlfMpEWpGZiI2zG/FXpiu0yEwg9sn3A3Bb88JY1e+0vVSdzT8IyYIc
-5ywtoFSdSoQEwDhQBevm2bLeuz6/W+AJivdJ4tRjtXzLg1ttoO0S4oA/RN9DM7UrgDfY0l8T+wld
-f4opgaITF4BUmuZunMwVDMTpEAQCltaggOOGl317Rp4YBVU6QVLnaErCBlh8dCYVk32E5i2mISy3
-oJXa4SBWu2cJL7DtAIzIH3EtXhghbavPr4F3aKLsRv1CYzG12mEV0y0G/Db2ieVpLhBTM4TAk9I1
-hAhHc/YqDGu3oQIc0nxW2bcrAkgIgITK/m0xzie+ZQ90j+sGuaOCsTo4bmDCF6ko5B2E6FBLmqiv
-IiWdwJ8bnwuGNiCQ7YqNKjatkL2tOePG1s/lH9xj2TlpxIbTPZWtwM1d2bM6J5ONVgtVdwBubKRH
-x4ev3u2epq/2To72d35ND3beDk+kkRrP1b4dxVfzPZGDk2t3YnktnJfBErcTJI7w85f94ckJCC7q
-6zKf5FdlNqUCp/zJLDOe8fqvDqzaN1l1k43p48/42/z+ISsX9PUvO8dH5rdsOst/KzL6vEMPvMQn
-DpX0l+FxenI03NXAoSbUiSfFxTPQ4DK4Ykrl+KdDnCLUOwHD8sQ3T2+90+H+8Ccwnnar0vS9tRhA
-PBUkVDrqgRX/eefk551XnvIcSh3xk5UFcHlKKph5h7Pz9mD4b3s7esVPPGEyeESls2xJFvMMz8VN
-vDDR5ykvgQNczm9IrcRN8su4A3FOz79N0ErmymVfWQ0rX56tJMI81jf9ohoXV0B8HO3bUuYd7Gx2
-0cyPldc11i6hNWttYYgbXoFvueVqMUEz/mWV6ICAjA63fAx8CrdOvr4O5ubrRiKWXsUvfm8TQ3EG
-B5Su8+rEt7Aav4AKEJPvgukUJnaks+ls69wHBmz9bGublgEEPjTgg9gOmBmtD7MogIp14h6/FGBH
-H5rwgPRDB+WCtI5bOhA61tpD22xmonLXxg3WYWK0BgDQgHe17GTd6MIEXwb8OSaawgyYcFJfbG8E
-ZRf+Qi5GBgCSTxdGf2wF6/pzepGsPn+mwUB5rQO9u0x2h3FsKJkkOn5pwhpvDDbF6oJtibN/3+n9
-W9b7jW2Mf037vXNY85RHAAZuRsQlEhqCffBOAb0JqU0c5cAR42J6R/dMgJxFv4HO5RJ0LujTQmmE
-o3+KRtdgow4GLyVxgES2UV8qLh/ZGhbL+1r1AKNOEImxsiV+8R75BvqptZHPbgOJLY3Kmi0H1NCD
-cd6KDLm+ZJZk2CGo8q1LPgGwjikESoP8wh6IBWo57NjopTVCYxx2UU8AbFFPj4TNHUz1OOz6VC+r
-FDJptp8kXFPwebw+SY8PD09jr42FBgx7/qJeYkdP8C4TH2Gt/oJSs6BlVoeXJw8yFwfEd8Y1YQG0
-x+Ov8BBB8666zjB8FCr9YRd2yHQMFNGYi2zwPPom2tp8/pL/cWkQGtryQ0FZ8lI8KhyRtrjcwtdj
-3Ktr84PSSjBytTnmJLBy60Qvqg8v2PbuAYcIdwcB2P7hu68DVi2626MC1QWh/wK9DTCNg1MdFai4
-IhfKcj7GAHlsd6AnlTbX25GSuszjTotVa8dhY5W65BpEN90uGeJdMqrtfpOj0LBmead0I9baswm8
-3Pzzd07APFalackwOHAqghhbF1Fnm+fOfaLgLVVFzlGSZnIrcZENKnBsE76eIabRHaC6XF0im8XH
-Ixw3iA9ETozuZvWVRhAjuU1lXlC21rDO/BxrdY5fz6c55xPl+fzm8O2Qn8qYX1nDSDCVm2TTi3EW
-VdsytKPn1K1MO4JijFZwUhjyAeZs0YmfzRfLZ7xUT8mKEDKsg0P9lo2JC4b0loao3p37+1XyVEPX
-smCoJRSvGhphZfTROy2hrlqXtbgklYQbXlXlM1zuZxfFLDg4KXA1DFCU09oRhc5tJMP4Ale0vg/E
-si+JNj7WQsjVu4cHr/d+Ily2sOsZTYsHj0wegjX+nqVk7u9cNNmq/9rl9HcvZGp/77zBVp0HEd3f
-MegW/J2yhkIdWjQswA4wYlCC9dhtVopIKdwyAd5YJK28Q3MzDEgI9LiMO/8yTf79LPrb8vybJ9Xg
-7G/x0/N/IQ3BmZSJ+um3vfOPm93vXnxKqASQNtZMXo0ycEMWHWk5wKGfO+G6jqZxfkZ2KmOsorm1
-5zAH2bbMmQQyJom5dpt9kc10Nbq8CpHg4Ln8rM/IHF9aOI09wVPhDgaaRvts0QAjqXlPhLyBwxCK
-9CGIZ9kJWji4RpWhG0Y1U6HZMkMWkA+Hc6g+k+Vr0l5TwmhWOnGc/kRObPgYnASqAObzCb9c8WG2
-dw1u0ChXY3w9CrpkTegETjdQqY1gckClfFBSJLLrO9g4eoCWzxfMs4bXg16NSfouL+Ix+BaWEPsH
-QhlF0yWjUss5JMK4u0dscljDByGS/9IVtqrA/zHQx69MEqXwvPPzMIVf4Abyyi97X2Y3eVrxbNnL
-jlcGN5sRoriIbeIml1Cxd0Xr2/X+ZoE9IC96jHPPgKJ2TSQA7txoNp5relVbHDRQ+663KvAfoQe1
-Sssw5iZDJLtV49ZVwG32mzXEDK0DPBsPqk+XsOlYqb+mhz+vOU7ZfYuhurR/TO4hatsq1Ue4y/FM
-B0zXUIgEYaCZU7BOhTkFDwcGr+imjoKY3BAvPZ5PM8YWdzF55KTIQRafXeXloiwgwCWfkgrDFpy4
-l2K0XSFFQLQ1MvQNEvHy5egZFZb0Mzgmum954IhIrmg1Hijam2azjAGueVR+3vRBaCKa0lElRAXa
-YYrAklgWj/Fe12dWg+RYllN0vfURpUQlnYQHaQKQLbC1MG8McbishpsHiRVvViRMeMoVwafCIrCK
-hqXUWIVMt7UHgaE20GtDK4QKJhpGzfLdUmisIPOzNLh6m/zc+pzgODjYt7ZyzBc+yy79iOmO/OqW
-q14kulrHlCTHHsN33pWd3dEv00Cux6vbeiPxq9uNOtUi6fQk60OxVP8Bkooy3LB2pocUB5ElNkOI
-XSNehxG9QQJ6M9x5FXOUSEJeCqIPw9+AAQMSvl5Wz+Bz9SwOD1nUPwPVoK/iubdnd8LN9E7fpMa5
-puus5BnosYjUkbJz9oJh5X+ebQFu0rX83/oxpmBpvT4NwqmHmHqFURwT2uuyATIGYQzWtoZ+gItU
-Px7vHOy+kaoCbUc967Hx03uqATuLDc/s6KIU6VXAg2ELw/+JzoX0b4HtoiRORvAxy7xCxmWc39Yg
-xYXXog0rbWhxv3C7VW4gKcPOxKMEfdbnmN6r5qsS7ibsXN26jYerX2xTn8xVTOWpW68bBbSrtV18
-ElS1G51p3iNoNrxAaihg05rmVQu2z7978Sfr0Kc020IZZOAUnZQDehAo9e/s798qDy4t79wtNQ2u
-v1ItOZvfd4bDjPSTu5WkWpWX9g0Blx5Phvuv0+Ph6/T13j6/MWh5Hd2HTz12fsXtboHYGJCncKcJ
-hjp3Sx70WCOF5p79uNXd2tz8JAAseTz7PO4FVPCs3EYLLagACKfcuJd1JhEuUFNpFZEysq/d0a1G
-ED8SFwdPR3UZ5+UiJ6srzEivmdTh0U4t4fFOpnj8Ppvea/HufAncrW5jOVYwXicGTH13jjLQ36Ab
-g2agJWM6QI1t99SD6Xo8h2RLwl7KGCa1Ji4hSauM7usMKAKGdvqUNZqEdZONQpsPb4qdxKGWvIu1
-vU5H4f0l183RuCN5Ws3GkzyFxOJ56U+iLhsdse22FLuWKvYwmniDjtToA7cDh4ultIC7ZvoQ1Kjy
-z8naaOKN5eaZWlILMdeQr0mYEps5zIY2DHzsHdCGT0OrWmot43A1q2Wg0kqGwSUyv9AByMNaV0Cp
-AwFr+bnJqmw0ngzju9Dg/TuN8XL5HQdUa9GM9RKYFvvCnaPJ3hoaDchwygeMVTqTFc59BcFi25/c
-UfOJ0QwrLKoQyKUKWaCs+kh4yAMeGmhdD/jGumpJgzsyBjH0QhSszDmijNjvGjTh+gyLhNjbrySN
-9/JMNHhemyvXctMqa52maz3H7WGK/fuxtilhf8c43ZLgIF503cihTmWMcSRr4lObaqvyKp+N7lVN
-8YJVns3LaTZpbALzFbPTkrWBarJSJIHhr7ukj0+a2hFR71flRA1Hf5lwdAx8iRuy9sbTApxEoAJI
-E7Ih/TU2dHbe0NCyWE40YNMjVv34qaFqtZoycgfwbix6XVxdowMJjPZjc0LibDzGeKtiVPNFerFi
-PN+yajc2bOSyuMNGWhUm8tO6eJWPVmDI27a8wKCU7cy8alGrCaLTHAwVUZRsWmLwQiiWTUU/JXXK
-so/CvZRigtAxLbIfaQjI38gjvBspUrmNB8intSMzYBARCpXcyjnXjYYvZUPukGtGY6qJIA/9ueYb
-oQj6UJjPBI3KHXvdYnSTThieMUJegdqXDRYezSm18DUeXc8rdKoWLrvYCkbhF97G5So2X+RSv1rD
-IlDD3agDxIp3HWZt2Cz6+qR4ZRzMRqi8tppUIambvIdoUsgpi1aqAP8+/2YYI96gWCO+8w3WHQlV
-r6XgECKKTQkoI5X2xEKh+yT4GG6DU1dfGyK2yWq50QBXdB2swUMihsVvucjOQvjIHgge4N8zmqzG
-ecqPDorJrEZ9PUkpLDWrQtilHfCJBT1vGcE24QbUIgZcTzwpOkhTSMd5VxCHrjqzu9p53HXOWmvF
-bl00oOnwa1YfSlxPzm4wd0Xkz1bB/XDOblHzeUuPugaOn9Ym3sLcpjg3CSJxqnPa7Xrya51Pg0wd
-b6WeVYsn2UVOgegNYExpJPRVQCOQiolyHYk2NAzkjfDvyLyF2sA4YuEm6HNtC+N8sszCLdDnUAsa
-2ePI7uhyrM3gsR4yF1HQW/8ieg7dWu6ct9bMd8egpnChIBKGXgsYnG1vPa/hAwT3HWhHceM1PHAM
-qUzCbeBX1sZ8eQ3mwnUNiYwMoVnh58bhVCv05qpphxeoa0nDlCly2JSHxmxvRWYaK2tbu2x5QroA
-u7Zun0yK2va9iBprdOEJaaeJbnZd2ZMhzNl5IAL4IysHMSjGKz8/FisiIsoklG11IvL+XUFwEPnB
-TU+hpMNg2x550W7FERBF3SYRMRY5iNMlSg1mbeNjuAW+vtsSOZwSutgZnKdezLsQpnRJ2G5nMeFy
-o0U91IKQIOmlH5rkGKouSgQaMOTJ64k9fCkb8V9OOhMhEPFferoSFaobME0kbJXayVDyHSEUbag7
-UbwGM9LflPOpuFs2PqiMmMZrQXiuGY8xL+/tEL0+Jk1Lx5PdCfauGmxpmXkAngOQD5zkO3EcH8vL
-HjaZFSQQV06tQKRwDtztFS9GnpHiG9Mri7C3q1l2mxUTCGaBjq7aPbt2m9Loh8XdE0U54bOZbKxz
-pQChSPF6WiTD5d6mxt2ga3KVajYBumMqrJF5dXolyqpFVJ2Y/ml8gF0+qDqVe3DYfrMURwXvs1Kg
-Nn3SHKtVedYDL5OlsP+vUC72yDViqNSOsKXlWQB543R1hnraWlib9hfOtAxrGNMu2S3rszxYZ7lk
-i2K5NnyXDZ47Tqti8HZTx2Nosi7urNKS4GnDbd78wUn6xugd7TaDWSo0zp4Iaq50WIbEQus52fCq
-rX23JpxDqRFvhM5aFjl3JtCHjEoQw2bAra7KbRU1oPSyKiIYq5VlCAMWzx2sENgCt3miU4bXZ7HK
-9gypKQQ8OcKZzeKBOTDOfnS+1p+xotgKPtGDU4CAFuisVMCWg4GguGLXL+cyvAJ4CGnj57Ga54nG
-FqKiQg4dE5tTG/BThJigV11ZLllzbKIddzDYmuorNGBrvDo8Q0NxTz53bD5ZzT9WvUca71rwNjo6
-ryEFcvwSA7e3VHkIm0oRg/OZUKjh2q+9gPzA3LQ5CJEtosv6mnVe8OgvOnuhq0jlaOnH2TYveK4x
-RhBqEmzbGWAk23wOECOm+Exn785N9lrodBK1crYWkYJi8vYFS3+ODILUEtV3JovVdeMXnlQscBH2
-0OE9Z2gFzIps2Vn7HA279zuaCkMh+OuIJ0IhT0QZ029q9rb8u26uY6dTlERVyYGSSHMezxYFjATy
-vHPaAp7ShLCMZKxmMFV6DEhZjMSnmPcTBKbyxpYi+DLppSASmFcmQm6fFNSNzP50tKgYpa5GEF7T
-NhzTmOTiYgLx1wUL+nb3KBK17olbLmY9kSvqwzXbFnq8GEqa16VdB4AyeOWwfVqYL34Yn72O1bLi
-gMbcpRBsUa/mPQayvu5IyM1hmDyOFvINRjeaJQ/lPwqY3qxvxKUUy1nFbVYI+rZpQsc00RmPg+Y5
-7FMSikpjGgOJ2TvFOw+yB9pwzRI4Z29NrgUDCTi/HC1SiAzOmChX0cxXfQ1vt4piCDtR3L3RuXlh
-+JMv+yO2/SDt/Hw2yzErQacTbz3/Y3+T/d8WQwccospestl//oeH5rxbY0LB9HsghMD4awNxBqeu
-g4Cn8PNfvTYNXIXxqCptZcv5gh3YjhZ7HfxuEfIdiA/KjGxpcjTngpsQ3nSy1gKIpjxXepcYVR8L
-eJfhctbPZ2NuzMrtoQLhPMP2YaYpGnh2zJJ6t1xTZqvHAW1NhA5/DLlwZOGrLCUP7Vp/TfJu43bm
-PUxqpsZ1ddO2CXIbsOsvgOI5HLIn1YliUXQ3tmA5wao4ESSdCspvbTsk4Psd5zxpVNixJvVPrDmC
-rz9zSTGHbzDCWlCjWz8tk6TWngavl8sFO4fni4tsdAONwovtZ8/kUba99ec/fReHamYYlo3V4wcz
-FPZN8GpVjEE45w4A+lqwzvCrrw8iEOVilNKpyyq687DMTppQQHjHtMEAJwDpAxDA8cZps/43D1h/
-bZ/g4t88zuJvPssWxbPbrWfI5rTHg812eECj/tpIwL3Q2uCAHeH2AShg+7y1wIBAajsDAVqual0x
-uW6h/pwFC7TmWaT4WbmaCX+80XLShy+xTtdFDu6Ov6gQ7z97tdEvtM1am9GIH7DSlgfq/6/WGXy+
-LubLcYt1Nos+2jqr8AltFtsTmfoBK+4J2fB1l917aL9c56R+mTwuQtSuo2KYVxBAlkv7TYFYT349
-OR2+fZW+2jtuCsVa3VfLfDr2BWIVwj8vwv/GPikVYQUjtCV3Mequ5tcFNLcHNdgoytvCCBD5+Do3
-6CMvQePjNUyOFYZrw/Phg9J+ee8MW7Jx0retjoa3Qto/xR4nJbkQbQ+JWFeJgc4R/tr2HiTcsK/8
-l6Fge/RMWKBlg4yHveOj3eh5fzN6VVQL9DUuv0yqq7ejxQnlzzWDQh8cnu693tvdgTTEJ4Y+KWYS
-YXEJWUshBPEzCO5c4I2azilbhUZw6YUHZLAIW4ur0kRvqwScmNUzEMRTaRtJl/yeYNMBQwaBuV3N
-zZHh5PxKN22AUNaa7cMkY6L0cl5q77LVuNAU2Eb94jIb5QM6n7XJoDHXIGb/lNnSyKPJ5OZyfsuO
-xul8zEqMJgW4wKjvjGbMlmkxNqwnqFRaLIy3KPujtnBgYv8l5HOkuN3alzYxuI0CHFhwAUK/zM88
-CviAw9D8qOAIylX5YBZCwMIFB/w1P1G/Tp8IbnDYgr/WdADkMBf8C3ot+jGLTnYPj4Yn/EoTwBJb
-w9CXBIZjPMOtqPliFu0cHR0f/rKzn749fCVb5ktp5YbjywkJ4sRP03KdQC0WGC16xW8Ibw+g6VfV
-dbrItftUvRK/P497VpvaXvUF31LYE1b8UII6VXCg1XILqmVmda7YzhXK7I6qVWco4vZmNytyqqtC
-IkXcwCRVPGrxcmLlfdN2Blxka0+ggdMftQROuLx2UH2jPzs/HRqpe4I2qCURxHWaqnc2vSLbPF4M
-nuzLqvl8QkekKobvUnR58BUeQQJ7qzC8c83zkJLbrcv3vh5UJcY8sUVb1lSXJeobws3qqQ7vXeo+
-XSztHvlbXy+iwlXuKc9eeu/WgE2el4HkBB1g57djkc1H7Hdl6SNPALKxN4tru7k+1R/mVAJgLBid
-zDvT6gpDhGNO44gnXu5GY3Zk4+GvB4rAzFIfRQpnqqHlaua/jIzG0E74gGAtnoEVbIZpjOGHw+DG
-oJ1mcgBwd4zHgRuxAhZVjJunLd6GtjRIM5oP906YkJgCLUAmI4zL3gXzgTl7AFbJ9ufgAbhlYQjC
-/XbnryljsdL9vYOhP7wyv5w0IUuhw/cO2EG/9yo9Hv7vd8OTUzbgI57/CS4DcrbNn4wj7Ar8b/Wu
-NLsO596Bp2OXw7TD8psRSmhdvAmLzcTfIjHtu1kBzb3CRnkeWpW5OPFmJ2sBi6Od45NhOjw+PjxG
-OJQMjbHgdkR+z6zR5Hwj4AUlcdPjfCRyraiFDd5unXnvJryjDt5ihJZ2j9J5Rsf531d5tdxW7DmO
-Ca7I2V4YFxXI64ySgyXBm9PTo9jbk3vbcu6bNIdLeMJrYaczBXbULu9p/HrQcOoAIi7idQn2wTcd
-H1CnYMc0mY3AL2B8+JdgK5oVkngLrIZ+gJx7kY6X5naWVJO7Hm1s6B3dC7bAGiv/6wjY2PK9bPfe
-pex62HSrUTp4RNN13prq3A2mU/3MVbyDkLkM5wAjI5LetGOiAKKIRYEVZAestlrKCgqPXDCCog88
-zqJu7EDExi5Cb2Pjsp6X9Bp6QrRbNkXGqunjQMaXTnvtbRDtndv3OjgKatICkpidm21k/6S0WQvC
-RblfgXaJfBHGwkMrNZ66nztcPopoumJre5FHT9lAnsZG5otsWtkrRm/NyfGS3hWTrXz85EnyyVHL
-WWSBLYM6PUEgIaIpnoQCOxtI4G47Gvbau84GP6NrO29PNOhTu9quczYcnRTSJImz/Ah8+m2AXpSu
-M4uuHenb4embw1fpweFp+vrw3cErNta3BHyAyOV8NRsLGmx376a/wZ3JRs5HxaHoddFtZt/4Pt/m
-zX6yeZHjxQiZjjqeo3bqrFKfWFX4JQ9aeACGszkHaxT9PlqU2dU022bQitCozRU8IVwPpSuN380I
-MmNibuCwelIJ8ModD3rYHPSW/UswM1+mrK9O4g/l3oCFp8Pjg519yVjtzZjoDMn2HN5KUSpdcBSR
-yGgZdbkEty1uMPrIDweIuj6aT34RwUpljVl+xfZxRlVUdSSe8mEWnbw7Ojo8Ph2+AqP908Pdw30R
-yp4rQ+zXSpNVzC7n1nBI8tljH+KQAz1W0+PT4AuqjnrtxKNKMPUj7GlBzmN6VARs54zaOAej+pd/
-SjbanlN+Hb4N3W0NqrY2P1tkF8WEdZD7o4mQ2A6fYmCad2VkD1TneAJrKOEZK1WrC4iVdaHuliKr
-IZjQJ/+9GEjCLbv+5L2LwCWtu4uwbmjoAsO1BV7/VuKTxxQY3MAwj962od7s6986flrlHWJgHJo2
-0mgs8SoUSLHDN3Dq2cGEYUYNpeNprCfxx5ix1QANNvlUq3XgZxxUTemk7/A8yDpfXNEZhxscP3Ir
-dLrWIkZK3Gw1bCO46crRrvrso3DCjmH/UojVO/iiZejm/fmydIOV/5g1NXiefLKDmCrvwF3Zn2jK
-QqFqyBUVFHWcT9W/rOliXi25uXRK+nF17tOiASTBh4de6sr5DE6c33KMyg3RWRhWkY05Zqyjj+l8
-tVyslinjSzqyjRpGSWvUwyvJr6geUpeQxKyDHTJpjGJG82YVmLDGhuJI8k38TkCMKP5kZuWdT/ps
-GuUK6AifQWAgZ3GqSgKZB28JuEEFPdO7g9PjdydAfl7tnO4AU7S3O3R6onOfIdy4yK5mbD2KEZgW
-X9lRqRdlfptKSFcakMfC1Ut8S3mKAks/A2lu5QrZzVnxV8yv6IDieKtYkPD0D1DQev3WxhRHGlPA
-FGHuMAiiXHcr5pvWu1vzPBg+RquGufpS2tp8wJieuLZhN5GoKO6ef6C2DjI+2QdB9nVGgziFml0i
-6pE4J6Q98dZOIlmwRRPcbccRJU7ZKKOnUO+plN0y1t6sRwoZUOXNrszhyHGLAJXixL6YMD4TgO5h
-c+iK6ENZLPMA+cLbMk6YuAY70elU17qEcqmvAszHT8jz/weKRTGpb1M5vBjTWF9mxSRFc/DxwGPR
-ktTB0enakXxc1oBA/aR6CvLVImeEasYmMrkHlhl8Dsfk6g3X7ZRuAxOEiSk57UkFuTM3JKcg6vC6
-n+yJaW7w84mQDQ2yi5go6if2oRUQEBtAZOGeC6B3s5vZ/MMMuxDiRNv5r6gu7rq1QJCVV6spW4fK
-2oXyfVwjo2Kshy60cQubcVxQ4AcbpEh10N8CTgMiqbJ9HcWTtcRSmPeILoOFmCni4YxzJyqUKGIE
-gmIsJw6O82bxP2bfSkKogcUavQYuI46VV7aQ215CCHR61lQfeAYozPl9dFrkZfQ8er9a4OrCFfD7
-7Shn3azA4+m2yITlRrQEZ7QpI6MRJhAALhXIIGasjTpseIeHP6IFQtIPswhaPxZ3gMFJkDECl53+
-dM4ownxWjJxcDcTxCASl0fXL1QyxEtZIYPOH6/nAXlKJ4HRlF2TOuEtbDXNpsZUmpwM36f+xLEBF
-7ITOs5geybIPNJYd2QSrYD4prgqwXuyiLClz9XicXKaLbLR0+St672yrQKlQuDXJjDFmH9S7YLUy
-g5XKJriuKf/gvxQiSx2IWoInz1ksX8SBAFPkKkrFReAeeFMf9ZSHUtFqGX6sgVpoK6TVmdIxVFOD
-tqJeR2iE62KOasFbCNwiZqmZ16YTbDbRIWEnw6mDIzgYmn3K1+v1qYVN6rYIghx0a2PbBL3EgT/F
-swQ0jgsMbJQtYYP9PeXnjcdOBeqFLx85Ig74325N9GMwLtNIQdgBD+3NNMoQLCntywyLhHB5017N
-tZfqtrz5tM4f9q//GlfJB1i6INGhRXE5Kh6Aiiq6A25qx6Ui2JCOCk1NKETBquqxqaIYukCtFAge
-ybwawm0EvCuPGMB+YmQszNd45f2aWHO2IiBclHOMUlcfLqm0Bro63x+mzmTKHIMxYyqgieP2YR0P
-MnQ9qJBsrI8Hzq1k/dqbrsp0CQv2i+x86NgMRdQT3EaC7pqbm8k/nGvkfLifOZDGOx5HAasG4gdF
-Po/gwk4cBQPxY12OUb9X8egmZfeJw1a+iN6u0LU82kqi16zTHnUabX63uYnX6/vc5Dd6njDRHcr2
-J+Ak/W1EXOUF67obvUikums1c3nLJfTFmKcXGH0H3qjIeNBKC8fk5gV/xEX3L3xckFYUls7h680o
-bf6F4mfTDswCgL0q8+DR1LSogeiv7Y4pQ6hFoIYKanpNjjCIBHCjWOaXK0CVzqWGN9hYol3TeUOz
-WlChe+VUcav8FwawSQF5XiihVl+TpK14YuYUAaU0w9P0Aq6KudTQoY2HW7DMR74UGXf5KAWxBdR3
-cF8Av91jUzSK8d3IbUc06mNyvUGq/citt+wtgNnJefOYQRrARQxienGPKopgPbQ4m913MjORVE/E
-OyTbpwzzVQhAeDJrbAdCHvAawlVea5idJPrEQgBlvKwXmi6ruzZEWd0wOLX2Hwuk1CTEQPkCYNUb
-l6BlT0ntCaOJ6OHDEOT2+nH4P7tCvv/sVoK/+hmQAZEQQWyUm/Q6n4RP32a6coE6edr8tuJCk2Jg
-iivWJRUPAYmRMiEz+1imEPTM829gv+huPFwgaicMrSMI8auVy9nAOUNb0r92vPnDecP/KuyCriKU
-djvA8DVwd36hEUg1v40NSiprkv96CaWtdPKpbqh90iaiXhgTJSdrczpaa9aGfjxt4P8IIoYgoh+K
-X0sU2YqeoUdVbz6b3AulN14TRR2gnNFveTnvsTZv0DkpIuekitG4F1UERqyT/BLj/UWnp/uR5WDV
-QnPt6MGdGNFOVkPwq7rJ77350PBuaNttw10UTjCEl/55oEQ7DalWVA9k2aqCrdr0FUd7D62OFcm0
-LpNWqKoI28115p6asDF1ja8WozKGNHm+OmjQpupAoFs+K0ihE7yok/IBG9UCCP5o0vFwX4iBA8eP
-rt8UXNy0tcBig+b1f7iy3AhNvjZuWGrwNVGFVs4Mdf4Z6KM3JwIVPxyl8NDXQ6k/BMfQAxrCrq+D
-bH7qDlfIQJqCuRUBy0IByxAbNV8OP5sJd0Sfdx+nfrbJqWjQghaEmUOgicYrf1cANmSH4Fu1Iw/k
-rr59EzOgsP+MN0KDWue8cRxAwQcfCGYA0v9Bgi+BBB2T8JoL20265lLWIgc3cIWat0X+IXZcPrQt
-X+aXbNzX4lTEdFmhu197BtxkACRaUHKtcTH3aDftdYv6uJw2onEoAufa0PHfgxg7dn7bCaVnVdvt
-y0LvcTbBwzaCjcTGFpjftjkdyTzasRSdj0Hnw5Vy+o00Z2SIAIKTfR1/tfDyV19laf7BZxMHa1eC
-Ul+ZxaQuOsQX3/eft983Pk+srhepH0Gc/lxRukGMrpGYXaPetpIymfuaQSeaXR50DxjDWNDTkOn6
-YPdnRqlo3/OpqBcaga/l+qHABgtZO6/KwjKxZG9q7ZzZd9PEmb1Yz7r5mI8sesqqNhg463ngbANO
-NcOL+5Q1heNnf02z6LwKh6AAwwgZ+4edyqVIik4J9bhIAoFEvJmEjNFglRSDEFQdfWfJTrzndr11
-Lvz3+vD4x71Xr4YHAbUj2wwXxXicz9CNkkMWDJrFnTE90ZTACRFXUI3K36wy5JXtw54F7NiOsAWZ
-lFBN9lOT6EYLQjC+KWZjbiMIUdk8vr5hPi77wDYTWgNe5hTRBwO7sbbPYoj0Bn4Gf9h6Hoxcbcbi
-rrV3abNE8N/x8OTw3fHusM7aXK6Z3AKYFUBLFIbXW5rDKEIavDfDjX1Ui/KprUWV123Kdp/CVNnh
-bpuy0AtEacrgPs1PyUNLYoZ8RxsQyO2zaVbejOcfZk0Z4bl3FySytcKi1OT89n45b9DcB3AZUw94
-kBmprmQPOA3eqOfFOTOKTYa48vltejG/gwAaboQMZTxnlvGHhkdXvXw5uq6RAVSPkNiskYOrXasw
-x11bjZJ0bHvd2Roz0NvsHxdae6r36Czu9bh42hPi6eAS+BI4VYA/xMVLavuCvG/haSSNK+Bn8831
-fLQVsBlsEkK+5iqIEfT4CGANhL4XBvOFAc+GDVYqy2uAI2M8+qf4q8PttOWuSAK1F5Pm2rqEYvdN
-Bg+dcPMNBVgLGEi2pgH+3X885MKQKKgI40UwFU77LDa8Vo8uNSuemSKkkbOzNmhdBrN0GIXCG6Y2
-AwmJ5wGWQu+gG209/1NtNgwXom7UrYWHNoVbE1G5OKtihOLabjmG4KpWs2whZu1u4491JruhUMJG
-MaUKVESjprg4BcCPetKiOF8ajl1QK68xAPlUr2xioPDoj9jb6lplmarTVQjme1un2uwsA4mk66fp
-/00Ysxhdhyk+zzPcw+2YMM3FXgCywcf+MXg0LT35CM7l3Tc7Bz8N9w9/St8d76XHw/4Uwpk5giKW
-DkqKwJYv2TFvO9e6Urk3QQ+rKqVrIeFzftGMdi3vQJ995LvhUxxIqsS2iC67yi4aZNcHybCys5oz
-p62g1EKm/UzZVo22vvnHknH9chasHzh/MLzqX5VziItvFkA487gJKqGHGf9f5n/Qs76w3x+yckG/
-VDIgnlfZkVJwIKjFmYk+GzURHmlWuQKLTH8Y2wjAjrDS5VBrol7Rx1LQYuZzJ9c0vhQxUK23EDUV
-8ndHcQ7X6jxG8yqutU6QerEvbaYAf2tNE1rZILQwM2hrS+C3+fSZCYRLBrOpO1f8YkX/C1/mNzIi
-vTozJPGfLqqABTGue8Recqj2BPyXDKqx8UXAG7/UcDpS9Gmr3kn8ZksI5DC/py5sPGDWA2ppbXkC
-wrhdfkZAFosvUm1+xqWSZNS05eXLJrA26XrPDH+Yu431+bQa1roFf/ZQ3szHl6nYPg9gzD41BKnV
-mLE29EVqRZ24hB4Co4fB0iJ1N9+0qOhkBu/jNOK7VNFifIduVJpjxyygrYG/d+4jgfUwyoe197QI
-MzJ1iRGnE9puEwjEuZXRiDsbiQC8E2nE4RmpfHpbQB5gJi+zARjBM9YLR1LDGOrMIHVazwoSqGA8
-Ol/MZioza/hs1AI8IXUI8fiw1Wa+MDECCmXlVU0oE/JFb4gtBE34g5U2LOwRwUrF8JAXbjM3NCkd
-sHy42phA/rnpRrcYnZmPpg+RnR3rLjb6Wz8GYvvsZCxmVrzW6jabcCnm1mMtLjCNcV756Calu0HM
-Wbq8x0CMN3CXzdoQwd2nq8mygCBSdIwlbnQYHP8Z1UUlKqtt5JInxYl5eGci1qMjGaI/UkehmrW2
-Z+fOLVgmzKC4i7FScKnxYRHZaeJJdwViKw12PZR4y2couhf7SY5bbH/MQY1KPt5PYhwG0nYFM8Mr
-1MEomwrOylZXiCHmxn8E6UdZDKwHCRm0l4s0AgK4rNop456FvpBCZc7oZcmpBD8KFRyaEniNc4i3
-ieFnIVIgYPDVKptoeKWXsA8v4X5SUdTDco5J4eJVlfMofCJEYTAiIvz5pEc5/BJ5q95kJTtSGcrt
-88xdGAM/OhXBAaPOezOB1/vky+Sz+gm8tsxUVkZeKJk4ws59hFHQ0Vog+6CioNu+lBQXOLvIJ3Zp
-fBmoQD7iVgXyhsMK8t1FnpUM07RPTltVPmJ4ZjdGb63WQLmtt6XGkgQSJRlNagqnOOnD+bzoJH1Q
-NOhyPjaQzyj7wYDcG2Qb/L20QLdqUWAEu2P+OjB/OzWTUdX4yBvgSZjCMxB6CLNlfqSZeZ18sfas
-8ThJn3zj1IZHsVWbAMwbEemnRNapn453Dk6NlFO8ObP2TX6fXmfVtT0M8b7lKoPoxM7AovKstPZN
-uS8YzFKBSbjVUiFNZy+dBRYfMAcFG+6dHBYe33eCWYEisHZGkXOLs+YFeXxKN70D0gk7ew9n1ToE
-XgzGz9XL/Kggun4y3D0enlofaSfWFKAN6A9N76Tk0rYnR0hKXbZGbUIdhpiMdgDtiSVP8vPw1/TN
-zskba4ACK9oMkb/EGNgSprSBhXEaEz/srEO6wMF3e4u+WElitqs8Lap5R6/uEGEozNlVwG14/H7A
-pIf5B3iEmyW0xZQ/2IeOfIB/fmM1+6vlKNFk0mKRck0rn1uxCMxKIrF3XkbIcOcSMxuPQa1aLOAH
-o/596JZ+doqFE7ZQ3Ry2Qwo90B9rtat1tHd0+90O/SYEhg+s+9uX6RR868fhmxQ+aLuCIWlAUNd7
-edcSAJH3ThdYa+iA1TXAMsuXH+blTQdb7vJbWS4ebNfdCzrJJRqA2bQB6KXBhJyAx7zJicRx/Ga+
-7JU5XhlTdBlICIuu5nSPHrH/nwL+PauK3/JnxQx2L2m0iAG/LPP8N/Z7NJkDv8U3dcSbYD1shJge
-uutmDK3N+vDbf/jTKuUiRhwwTCP22QubWsBd6HRh31PTJxotHPDntSHG4W3HMgJwEKTimXcnqvSG
-3yJwuzGfiMjbVi0ZQUlxIVKIyUzPsCTiN1sZ8ZMCR8lR0+RsmoLOuwp8TkjJqbTyp1nLlXGETCr8
-u4EO5oB7jVwD/OvbVlQgKNj7l8ynhw9cZ9ZZaKBxBl3NmNYZcu7d6Pkfvms0zYDAJgCz/km6B7xQ
-R1uW6J+izfnmH/+IgeY3600rrKQfjfZO8THE/sHEQdYmflLReq9mMDNi155svpxHHZk+BjZ/Ejf2
-8STSoRGaZYPxVPOsa5e3eZnlrdx85DWOWcs2BpcUdFCQP3DOA9zQ+JyIoOy7Ef0zeFWkE0BsWzAH
-Vphz1eB249o4g2RyuhnE2HuTCAzMuB7SgmKKJGt8yMbU8Z3F17YYs9NG6+nCf0APSMTGTHCt6rAu
-eVjmTsteFJhESJ+rtXCY6m6sa3hVazDuOSBiiF4GNJiooHMKdJ5UyT9HFP8EvjOOh9QiPHOOyuHz
-sL3JiZW62uAlNVqUrSAY8hJuknKNDUhJSulGusKhq/IMa+vEOIrdOeLLsgfkMHr+eoexBPOb1YKS
-HcKs+Ah7PzCZCX7+JyWxY4BhcEiQK1F3zZDNfGzzBYDt2IrkDzkZdfXQ19NshLIoG3o6LhhjtOxg
-YS579fOZaSGuT9n+6MFINUJs1VDL8k91Sbto6rEIko5+C7aMwNsRehNvO7xMF7JVUHLJ2DOUvhC2
-koZGeDlvG5rw3tCKLubbk9JxSXgR+dZqwwNskordldPbtL8GlcP2oC8yHqU1uA6aYOfbA95WWZ1x
-Pit0QDhl5jcaO06cO9+FMrpUaNO9xtJRZnL40WoxnxHvz9pc5hiFClgEtvu0tUFbD9hJPhHD3I+1
-fKmXfftctu1z2TWvHPYoHAhoPkTudM5whPkNjIsnS82wZ9LBcTbAI0CO5uVY5xhEhw9iazwXitRB
-MBlLI/TI5tZNDq+f0qwTSuaKfW1vNHMZrKgONBm0sODONWIv1EgK+ejMOHvOfQki62qI6Lur5SgF
-XU/SvmaxoLjR6N8t9mqwugKhd3x80XipBywRnKSzpWasPy5KQCFNYERlbt/Fv0tIUYjiIJi1wpbt
-T28q+A1JiC6Lu0HMqW7vsvytF8OilQPqcI1wDCo8W0czSUGU9hmjVPNyCeFKuIGaMk6Jvo3iv83i
-JHjuG95LFfeShknKOGmBkpeja3baYNHN+Xe+wHmiYHU/G7FyawZvYDXR8dlbk32EtMMZ2xhsMbpR
-QNBv0KO01Getx+cG+FskXECC9AsAIkeaT6OiaMDSJvXqM6Ep4/F/T8tsdJOXjrbsKC97e0foSg5R
-gpdUbDt6vomcrfhA0jY7lLY2ISr7apkjL7q12aMntnfzbLK87r3cfBldZLNaNdmkmBbLAfDp6Y87
-B+nrnb39d8fDky7rYzaef1Bf/rJ38OrwL11oEJhL9eFkuHt48OoEVd8QIdL0+re1b9gfBtNlf81P
-1CP7Rj/Mj7xbTPuFv8zPM6xII3iQ+g5ga5mL0AfW3YzsmzUjqqLi732acRqLGJbWUy3zsWJyi8yY
-xFtHwmEfv+xMpbJBNVbwRJVVv0dY+YKoTIwBnBWL8/bNe69HwHSg9IGpXkWoFqW/mC8YELoRZYaR
-DRNJTvmmeLyFwAMI5U8yoFAyGh8PLUoXLGKIwH2IeqzU9zoWn3uaFNI9q5CEJgsAFwrMyl47zB+n
-yibRDyhgi02bnu78uD9M3+781XPWLbMJMHpnN4YVlD4tbgglaPYtCTUwt9uz3tZ59MMgPEFpXYWN
-Ql/bAefQiTHbG7eZD9fgTf4ZU/WhzwzS3rIJlkajSeKFMMI+kfPFkyqkcVbbhI4fRsX142qjCQA1
-+yuUEdwkKceMsdqHEXroycmkQM9FfrCWkDlqQmUhS1zEaM0zomxtScTxzukw3d3Z37cIBL4XFOKL
-0oHPPuivi2VlneYoDPPJMtbsS54g0LuQhdY5QR6Cm9DXGesncKDUHuWtTqyGDgxysLH7ZmfvID38
-GaRNUBTQ8/HwaH/nV3iHXOK9eA+2bfv7w334Agank0k+Ed929w8PhmR7wiiCePvjzit4d5GNxZu3
-O/uvD4/fDvH9NJtAwB3QX2xswKKDMFpdZ0x0R7kUwyERJPm4wShgUlz0rUKOSq1/nd9xXU+itiWp
-MXavs2LmvxrdWTLWchQhz834i7/2fip6P+f3UgEygqqEZ1lZFreszPdMoKw+5CXKd2CFOlqVTFoZ
-3XNbRUNNUrulNf9mzw0pe++4R2sO0Y7ev/b2dJpVcN407kvYRl4GTJ+zuW8xFDxbVUvJ5OcxaBzm
-XpncSIYLu8edKZtxNuBNmOWa1J48npmeiW4wMeyNV9N9o1ntZ+WNhISjVINTNl1WtuFJw+wd8Bpj
-coJ3oSEW9iNvk1Bbw19qx6lq8cErY0TK0hq0VkjLN81QNdwbb871+EeMFhVABAd7IBGyyX9Nj0E1
-aAwezwzLJhhKxducyNrR9eN5WVwVM/ldmCJZpaCA5aUWs53fVI0VAUUD2Mha7jQxJGEOvU9n7FzJ
-g19lsPnnm5u+7xfzsbdLEex3mxE9u15WWq+NPZ4Z+F5nGhEKf8CD2QGGiIVIupEIrOTV3OJ5t75q
-tX2gAx3BdYyqS2EOYxKqRTBwxcRMqFvkiIR6ZBMpHtarx1ZuWXa0DgH/hBnlA2amtYS4qDwHzD4Q
-gddtXxSAluo2cpUxopoK7kKAF9Ff61K/mNaHnZXCL6LVlR3AD5rhzlS4xwQA3U6tqUDFDZ8hT83s
-kA8pLu/FvJDhxH66gqEY0OWddrwGTBeB+fGaeAK37F8eiwVzWsSRYJsHhwe7Q9UkgWK9Ri9BYWgy
-dAa6+RbkcsHZoDNE5vO6Hg9/bkbehj6w5Ll7vWs1lgrMCDWpNcfLnjeij85q2/07jGq/bluELSJb
-didYWa0dMr3UmDznm4/9behdyA/hNUUpQl9WhkTFLNIPOUGzhP/TdtvWjE9MMKnbp+UcA6NxMPMk
-HPpmJYrLPjHKSumRIlBnpKakyscq0pTVzKIZlQ2UFZbYvBkTBvylkBNNXN9QF42LJZrQ8wkIaVa+
-SEAhiYoEhTu/gnaHXzHGLdks3j89noeYLV6KP597uC2IXquBBpwnNxO4odnysmHaySNXJsiMiRJ+
-lkxrSqFCUsemEZbUcWpiNqsqqeHYYJGCPBv/ddbDRULuYO/k9PAYF2m7NUPn3wHZOHDceHBfw/hH
-xCrWu+MoeafcLzp+uu8Npxqi/Xd1hN/jFcnqi131MTbXWsv4pC9tFGsrqQUvma8ATMA1dqx4TezL
-GU7onKzI+PLKE5QW1xGiVssNg4dyxFHqxrDvIG0H3CGC5rFi6MQVHMRoozSIYUS/hVvYfIRnGepG
-oh+HjNoPhSnZgrUwyVmvlWHX4cgCTNSbZjc5a6zSJD3M4bw5/yOTXRivzkaRzm/wItZcSwjvYF3o
-crxsvtJtd5Hb5nIaAdR7UvXgwlFBF26pxYySZvsVuCdeoj/eZkDXLkp8j9sH5h4wphAFvx2YF9BQ
-5Yx/3D733gE330EH75+Dd8/Be2fvnbMm/4FuwFrwokwvx6T0mi9yXTnA3hymx68OD/Z/bQFtOQtq
-cd2Z+Gr5rgNahP61b7ePDb2i2ISX/M7bDNhbd7ntvYV4s1wudsE5967OG9VQ7HW1J4qIpN5wV2T1
-wk41qJI0qneUslg+GvVpQliBhB4lOvA7det1iakm6a7E+gThg4oZpR2j2w92TKZ7B6/39356c0rl
-bI2qmCKqG+nnhi88APvOf1m335RnecABYTm0SGDAMS4fPKH1wWUJ/rbS3Eo7XA14QLc0dx8Zy4rK
-oraFNMrW7ADnoClXLe4Luek2IC0fBsoIgg3FsqewKsEakhOmWkuopV+ZWVXEuhrK3B8hiEs+Psmn
-2eIaxqxjgN2nDNnjySfKs7OnqlBnuZygNYUEA+UzYq8dCMhIXqzl/Tmjpa/Zq2N8I6GoR5Rh1I81
-XUF4LZ1C+00w+a5+O1qc8CrWYULtDwxs7lqp8RBxBzo+myUIeQcaRpvfFagGFujMcojDA4XW5lc5
-Bqd/yp4aX7PDylJPUsZUblbtpkw1vJ55MdMTWviby3U0PputycSrfq2wXJ5BIJOFQp+BhXNmOQ1l
-BjYO6dkp6D5sxD6wfQLA4eE9O5CKNr2eV2A5Dz8htEE3whKj5R1jYCYVo6pFqWuNGFO2R/bzBTB2
-WXQtYiWcig0FZ+YJ9hB1JtlvkChhPCkuomIKHVSMf80XmK9kTulCVgswcyqm2UTZ8lJZHEufRqu/
-rubsPFi6b3jJDQIz+i7O9yhwJVCwN0z4nbB5a632f8yqHAZ8TE4MvIi2c9gyL+ej+USEsoPLRqjw
-bKu/pfGnxTQnRvy7TRVPCl2yqRqPCGP70Wl7M54xcfUuNmszHE95zAy+yS+nbI2+wVAd25bteXWD
-hkyg41lddMr4WdY72+n9W9b7bbP357R3/vHli08QSoO9/+abb2Jsi7EDZtgPjaYhgBgmIJsxzi9W
-Vx3cXNsRxJCj/hJzvBKlayaqZ3Hh3q9nm+dmO7qlvLepTF7cX1POUJK/dlZM9CyL37KllsbQBBOr
-9+Nw53h4rHSSEEDDax4vY2Li7ZiUK42hpuOSUTsUs30j9bKRjBG/Qi9VFPCcWexSHJTePhajaWwm
-63r4yk56W7Yku0nCAHwWMjQwOT8evvo1lNoMZRgMGU4V7ZxdJJ1Di35bd77qjAtOR/PZjNv6DzRr
-Milz5pB8+p4Rd+02W2gJuhEPEpNCgBhgYJdllnLocYU39uL1m+aIzdqXeY64eB0oRg2rFcGAduYY
-2lbli4l+3R2hyLBtlDzV4eDvQSPlfAK7dzbvIc20JU7N7MsACiCPz1XN6QpqJ246vHmVt6gM0+SL
-ipF8oFqcrIcFTkHVftVxHYd5EI8pqDR/B6fycOcVhYMAyAbG/AHxmGRbXAAP7nH72vTl5kvfjlZz
-JyRlxbrRwU97B39N8SflArleTmG5CBdJBeH2BAoIC8m5tfe6mE0HoqbQUO34VBo5KOQYFlWDTtyF
-BdsGbRUFMZhlM95FrYrDBoOYAN7SeiI+WhMynsTM8F8LUON5+tPw1LcQhXQyV2THjyYaLRPyRV/Z
-+DreUeb0dHQIGYKbfC446GHG64Gyh+9XDCDsbP8XyDwLCSAcqoTH8NHOqXYrK1typjV1R8zZ/w/X
-9ypCsZw295gyPCgVeeM6FIPqJmht63P54J6N1jUO9kvGXzVGmwrtX27+AcJlUjK2bQgNBlpjbJN7
-r8WfbKQ5YxQevgHGHh2enMbJeV3A/FqmRiKCZWhsTzqECApJ5ykcPegIlR69O6Ufr4b7w9Mhf7lz
-uvuGfh4ene4dHpzQA8NrB9dhWj5kF7dkNdnOke1d3rmr32LX2I0IhBF+qw5dWHcr6WxS8rm77etv
-t7BpWIvZrYNunwsN4xR4tJ3PQAAt/i60v1sAgTchgisqP2DNndfyyQ0Fbf6K4Px9dIwe7+yIu48u
-yvkHtquiQ7xajOhUosuNl5svmNByCTq05Xw1usbIlVwlC3cHwIXxsN5eCmXw/4fc3OcztxI/Zl8Y
-xyxdi9rHrM6mtAGLoAJuPK6gtTJK1ikv1kEFA8dVcLbgx1ubTMDG8pP7SYBQYahSVho1hRSiqRM/
-qf5TV4ODfgbQPanzNKgFuAfoQX/Kl8//3H1oUhRouVyMYBGf9zeb0psUY1bQ1Gx7ywnEkDGFT4bH
-vzDh+Md3J7+mu4evhl0ZtRN6Vk4GKILmY8SfcEaUbk3SIIuyH+dMVu7tXC4xGChIScr34Hh4evxr
-uvP6dHicJOdtQ8wHOAFtXYtqASd/CntY6nwd5ORIC1qxgealJDUAFm4TQx/CcBPPwPJqELk6ALyD
-Z1wFm68VzdBm+8lSwKcNIcsr3oqTFlDWDFI20XDMaMe8F6PvC0SdqCi+AVu7u86f2uxY0ZDsU87F
-KIoHKexXuk/oS/tvadXpdXxCQ06jWja2bQbFf4whgpty31VFX1rU+Xd42MyO/zUt7bQB6QbTciot
-8iEUl2q8A90QKUwWObHnwRmMA+5RSOmDjsR6qluzSTUAAMsg7a26tqXgIzEKX3Z2n0HIHDQg67vP
-IlmLrEzR8HWwppGgv1OsAN2Rs5A0YkSjFYxjKjs03AvE2zMybzmvaZ00DFb73FamVQ+ibMOKkj4j
-HMZIHww7mx1LeT9cnHAw4RQYa6TLsKnowfCvp6kiHroNLBqonT+Iev4Pc/U/zNU66FHLXYWOan/H
-xEH547Is/O91ds1nHu+cpsKaOPElgrIue/xz8rN8Dt+4vRHYRKKhfjbCbAedC2B+WN1g+Nf1JcGN
-tfZMTfaf1nulzT5Re6R+K4U2UEOCSLW5lvN5NAUpXjpWLqO3uyp8XQR2H9GTMbAa3PYDDrKABdAa
-+zHwuu0WFf02btNWumnvdSThUn6XjyCXFFvaWglI+93S/s3AcJ6arWPvLL37B20nvKlPr8el92aY
-LXXviN/l936hS/k48aQh5G2ASls9iXDl746ODo8hD9jR8eHp4e7hfsqw8QQ0ul9uh4bYi6+/Q8Um
-FBlKjof/+93w5NQkYu9m1WoBRhn5OPICvf02aaeLmoAoGlh1+ybd43SPdeu1u00rtLX132qFTKDI
-BDuPsTDrWT5w6K9t2fB/4rYRSX4sjH3kNVFWGt9HmyC88KcfWhmBNO6DF/+tQM5tvtBcgDPcFTAA
-KP8ZtB9gsh51Vwr1hx5rQpb2W99oK4lC7oVl5sQtQ7lmzDAWlRTVSW+LFjFkxIxF+1yxCWnK0FpC
-pi6B24w4FhYDF8AR+/KYcQ5XNu3X3xkeQKz355vPu7bZll+xqILzyS7sqz7VCba82ZA3VJpNqAiP
-/BVP54MY1o0+fkpEqhhMfuPkCxP/MdniZJgOj48PmTBuoaOLGdtB3SOO/6Vn/DrkHtn+w7nz0Tiw
-elfRsLtjUUm1EiybatC/MLJwWMPHtazoqhQ8GpQ6wlV2reWgtoZ03F6jRL0Ev8ve/zvrkJxLAe4o
-CV4P371clQz0xu0CwezFc0/wxVn+IRWKf3c5P8vjtk7TpSOawic5mGT7s7RXf6hTI/7X0F7tHTDZ
-82BnXxxnBjE1/I/ItY+8jyBoPOMFH6DJWv9Gr2m31e20NXdZ2x3WuLsk7rWS6TVENIMGhW+WfNxF
-yHovDATPhJOgqT3Z/3d0s/y+dBB4W9ztzbq6cX9f+Qxou2ic5dP5LCVPncq2EiViVearKhdm5HYR
-rtpJ2b+rHPPdgIH+S0vxYIbO4k2h9sHV1zE6CaRema0HOGVeIL3MpgUZJiEk+juv072D4el3ngSy
-aLhl00E/jPqhMfvcHSw9C2Qa53DxGreycXZF/itCEhp5NgKxzDUEu86qbLmkpYbo/nO8Da+uGcfp
-NWBhxciLBh0mOqf7J+mbnYNXJ292fh6mp3tvh4fvTr3G+Gpk5oQuGSiqa2NOXbHy0hmKQ8iTfoEP
-X1ZonEEwUjRvoq834NH5tI8h1HDgif40aJJxQgsEWgtoJry5TEBup+tAW6C57U4SaZbg2Gp0Wc6n
-wlfVcRTpihx2UBdYf9/B4/VtSpRzEwGJrb/wcfKzs8K76P9r72mXG8eRu996CpyuvEWeSdmS/DXK
-6qpmxt4957xjx/KmKvG6OJRESyxLoo6kPNZk8jx5j3uy6w8ABEhKtrObVC5l7WosgkADaDQa3QC6
-O5sVOICHQN6yzGatweBCGcbio94WRLrmvWq3XLJF1k6ruWFRhEWhhNwhw5+P7aBTKYgCfTCK0jyg
-FcBRjUes6J7cto07sYQjOYW5HgL0JQ2XAac6ZhbUDBB/wCvHUnsVJjkHwI7laJnqnvKoiJCkuRlt
-ZmiDMxwCh0eD2Xa+AiAzNH3T7S4MzM4W90k6iqRzLgzPQkF4/eHalyaWNKawkvwTLJ4yakvyRexT
-RN79vV4P9dPVAlawdL3EfUgQ/HwFprAxI/1CJROxUBsrZpMNQw5EjSSNH7Fnug+VUhTPuZjWpUDS
-Os6W7xP5Y18wUN5O2hNf4tl4FKZj4RSdkVroagiLrzi/ykSYRqII/I6ThFBrhBAxW1xCOKLGJHqb
-4F/adBOh1X7QTR40h/twefNneE1N8LkJPjQB++P70AqBxNxaRnMP5B/8ayv9dT377aM9D8gUEUM9
-e+Ljxbm4ClPq43fiDAMxLpN4kf/W4Z3ZAgSmWkCGkI7ccPHkkUOsfwEWJWWxMweckz0rEi1uzqBh
-uCxIu0S0YYMbV9dXH4MLkDjEruhUvMCp0rVWevsNe8/QUbnRV7MFWrl2UxnQbCdDCnCG5CijV7pQ
-e4onIhRtCSWysaAO5AnJwahN0bO8S8uNwdGglcG+LlaDEC0lT1eLh1qsHB0edo82q3lUDqYI/dje
-E603AGzbwSe01dhE46WysDhjU57qzuQ/Dy4/+YBVRkjdfqSJdrfm7AuIRZo2ma5NoPq6XaCNjkw2
-Qb6frbJp2dwA1r54YYjctEG4ZDtURQ/li4sqtKzM2tsO8bl9SQXG3oy0rzJzpJdsyaFeajcjoYes
-CpUcw2D2V2yivcw9THm4dOXP4b7R+Hnw/kc0K2HO3Fyh/t0TkyRmGcifj5bi1veJrdzRL7J9R/r/
-Bj+owd/CMcgg9FbZsftk+s7C1rckGd79IuNLNdUGmlWDZPkAABm0aHeOablqE0ySmdrvTk64Bpv5
-U1od63+mRiglvWSgzQZDJpkx8yk8nU6lvRgffRyfnl9TiooCg+yCspVrsj/Ygxmo1RYMvI5hQNBJ
-X8I4R7eJ3CD0VuCjv43aasooHE0jWD2/4VKYJLPMn4/pQYmF+HsazZYIRlnxBxwwWi3gZLnMdAwv
-OKre0oovvmS/lpxTGcV4TfeuYbB2KkvORTsq1BklgVxpP7fvtogKTR5Xjglas7QzbetGEcSKK0rl
-wjfOyLVrJW7ZhkppZMZJxEI8uX5S3m6WlozqqI55uksKt4xamAJOmE4ePe0UQzZBBq1v0sySEqT2
-uvSILQruZyH5gCl265py/hl7Q83SpLNf4XSyU1CsslNwftkpgIJSIZoqpVqN6WK/0VPGTjbmTakB
-anrYyXqO1CTjPCk1R02WUldYla1W6Of5TKayC3EgNJCI4zwwvNPoWF+GyBRLz1c4qgY5wSP6y4HE
-2/jOJEN8QRZKPlprN3kSbvBS26R39aX/lUs/qrsm9QDU6zIMtKmRbLxkU1NDiLos+u5qb19PLfjk
-K6UePL36ddCJwW0Az+9+HXzFNjdUoV//ulpKC1izV+s6p1XWs2qM2rdVXcgqwEQ8ZCi4yEMrFNPu
-kyUjxRukVHSdwsIptFF69oRMtD2ZTmSoPcwqI+tY8hdWgjkNvlXZGsMmbLwXg8ozOszEUBU1k2s7
-z97J1KUTUGa5DcipsRk1JhuECZ6nWGP1eLcGraqLchYRC6627hEAA3i1YLbQHC6tN1181FfAPl5e
-nQ1e2lNZt5iv8J5BRL59PKHkMA9XV5LFhDMB8DspXTmEJtVdFVOOtAggNLzqgMPosr3E/DZdf391
-dX0JWkuAcS5fgQKrLRoVLGsiBkDcfEX/bcdMm/HATFguqHohrb1JKyHTVhXJsxZutuKZ1uKaiwko
-AvMlp9reKDfZ++h/hTLDX1RND92X45XKKXRieNRWi0A03Wf6KFuHf7Z2DsWKLfjKKaJaWSSt9LcM
-VcomWwBzDtw15JHYTummWLMFqMxHp7AvAFvIRFtgaqd2NQCNYa6TVDYdFlc97pVjtUBFePRqh8Ft
-bse5Kcpt6Y9da12PNghd1YiN5XmiRcYt1VOmDegsAyyEzS0A2YKwvje1AElMfQ4g6Xx9KJuE+fPk
-Xsi524gTMwXsqfG5hioJedvM1O7IXthILWDXnHfls81w1ClKTjEH6UYh/uYdwquL95+Cm5uLV3A0
-2QyTqzn7ntgZ3+HCgOzUBOy622kp4LbDv68Xw6rN+5ljoNMecbJEZqJUTJS3GqaWiUuT1CrTaDEm
-zwogiwZ4Yj8GGI70nyiZPe5jke7e/ENpk+AGiomP0nmoszMWBIdWSZS6JJgWp+KluTutZGMa4s/K
-0yJhy4pDT5UrX9RNX3zeyT4L5yaOUkC7x64TKdGTDgzEZ8V0+5DqEhLqb3bsCAdrbWFEX48aBJQZ
-pfInO2Lk3yAMyF/jKBvBsovgXUtzx101ZoDUYqW1pyuMxDe7D0ih0J4yPWGjOHkwuZTc97DRR/sf
-hueybI0MHgYvlbt0TYxO2JMbHNEY47ZSSRK5eXUhXuwJEmbGvyzqx8nw0P1gBaeW25TmqMFjskpH
-kb1TggajdPvwgWQamsTEC/VmfGkfRRfARBSHKmFdNvV2Hmd0GkJcVLUGhhxD0u5k3EUEf9tcpTEG
-q7CrKjs4K/W4WuvlXwo6x4kvpnTM5cqa6qjeTJO5SU+CuthjH/bk7PQXtUiqEw4zT1uS0xzPVVHZ
-MC1MgCJXw0A6qwyixaMUCjGfjsgAPSElpd27k/rjo22HSiqSggcUHthx2FTka/UMqsKMfFoHtIIF
-gcSk4Wt4IH9iGWhVnCLtFcAlT7IuLEiheeNeV6P2Cn7FA3V13Cy+1SPSkCf4UNATtG3tVoL4dBpq
-PmpHIrSjsqUmhtSoPa4y4aiNlQqoYtsdFVH430EzsJ1MkZg0Mfv0/qezAjEtCc4TZcsft6YtDT7p
-+hguc4z0jM7ZQJgN07X2ewqjO8dtyzTLZRh59otvNBJnWNH7hnUggGchRW+Gq/v7yMxBgrPMEC/M
-9wb4vgmd1yGSPy6SyQTvbumXOMMeo1nfkIImASW5VQIrPF3zbQV+dGrFcJtYn7sc83oilN7PsSHI
-wkwe3dPMC12gv4Asa/aaKodu29f658/bNp+1baTy8habzPjsqsgd1H7HP9APp0YD8ypSpeHA23JN
-fgUP7PTb8uNOAn2/KuMbDuKVFtWv8RZuOHyXsny/Kt5bbuH7lmPoigduJRiWIKNQ36/K+dLfO7N7
-6WP9Pf69sIhaie8SN1WmZu+zVu6Q1VyXqW5LeBs3Gz1LKa/eAJMXlkw3/hWSUOKdZ3rfl173bZft
-5uWrGrfSWxuu9x9qHU3X9+JVTOFFjIGCjSjn0yleaonGGzhClSswySYgCDxafuTPHqNFXjFrRdfP
-8cTBfxaruSeC+xRW+bLwxeDwKp8JAMvgPhT9ceTT4PzHm7PrnzwF2n02+/mnm5rc3HCrB3xD1wG8
-gADXlxfD6JYKXsZ4RMn94Qu6i+7/R3OZzIDygJZSoF2MYNnq/Kcnr+yWTt+5At6xNnhaZRLwcQ1f
-DWB8xFlAKKkzMOEcOEed/dahcdZfZ4Us+zJd5cSS3bqXfPONA3VsWtMLs6o6V/qGG/0NIS/6G0Jf
-9DdHwOhvDIbRr4bEsHmfdIjPB0UGv6UbAfaGsgHacoa/zeF9zeqvXXy/8GqTuej/JVoPkzAdnyNR
-patl3qsZhEaMN7ZRUA4C4qxBgCJ7EEjuilM/egKaIEEe1tbfvX3+QT8kRu1F487hYftdsARBurVc
-/8Z17MPn6OCA/sKn9Ld9eHDYUWmc3u52O8e/E/v/GwhYIceE6tMkybfle+79P+jnD7/fW2XpHghD
-e6DciuU6nyaLbqPZbF6hUnVFz6LbOtlVESauf/goTva7HXHGRMMrIqlg8Xw5i+awQJP5SqvR+Pco
-TdA2JwKtewb68OghnOBxJOhiX/HV5TJaDAYXexfxMI3ghwrkAKs67pSBDB9D9ixpxGN2qzoTdNs4
-maThchqPMH98L81lUB4H2KM0yTIxD0eXA6roIl6snoTz83C1yFd7p9EwDhduA6PRpOLzZ9lh4Z9/
-/txqULh3uhgfBPcr7BMwQHk/PVwsEu5YBgxShs7g8PbqMcm4cL5eoiokUy9pnw3PE25WgB+8W6tx
-OJBX8g9bbY3PcTIP+eoOMOAcvSw0rihKHZ5Vt8X33wvI5wpftN81LsovOqgBdY6PDzrd9jF8used
-7iH+dwKgu8fH7/ZPTrpHBycH77qNU13Yb3faR0eH4o9imXxx6OEIlHCoowN/XBfktavGaUfnx7DP
-p5w6+Jfrm+CntnqF5aGMg2XbrtjbEwcIodG4SjgD4eA2JuNo85+7xvnp2aeb85t/6wmVF3el2/T/
-vr6bhR7mUIR4ctY9Loz0B9J8To8uKvQK41jNnb7xfs0lQUpYoE9noKUnMUqSFKQytHKkkeMIvReD
-DwRVAFTh6MH623/BMLW6rnm5fY1n81e92sDC+LzCbqwBXWtGCKJMHQ07p5SO313rXRdfPsIL+hov
-julFF1O79ivUPJyVeoGjwE/HlEUOyCENyEkxpAT0qaOqe8Jv8QaPpfFlX6wMfTzMOOwWnW7I946/
-omJFNmoPwpP0UUC1jczL+AKYTwhxn4OoyqHFlPbWQlDXd4jD3/cLerAag/1/MncmnxRFkd3+MMyi
-gG6hO0RCRIIMYUjOQw8kWg8r84LyYBUGbQ7XngomAviKgAsMLWNuTzR/4H2TPAFmh64tq4wV2ySo
-TU3rdt0QtDmsAOYF/IZ2DdfUEpwjH94PzoKrS9BGimlU7aG6jIdPaPXjLNsyO8iNHfmzjAeg+p8X
-wG2h0eg/ega8SeRf4gx36c/GoLKMM7Qci4mhcYAM5OFjY5JlwgkpVkoxh56gF2v4foVv3kYOwodG
-T4DhNXy/wjdHCl2yqQ7FlHTWbRxOGO8/wuzq4O+OORoqz66RZ9fOM8I8UCEwMuRmead4NQ4Uj/uK
-778ar3ALxhlCfWGRdo9pUMYXoyJxIhN3zcQpl941S6tBdSKo6l7N1gk8TNXDPTxM1EOk39ijOF+B
-NgpMLUwlW6TkzUM5oLwCiuWxtjgVtwzijgoLNkMZJ6vhLPJhPvowvHrgwhGiUDFtxukqpSUAbTnw
-GY8hGKBxU/BB/MkMXQNz9wGnbskRPwEv6BOePQRfqIxGXZQDnks5oKI/qSNIiWUAU0ZacB8/ofPI
-OM824w/t2/JMrXGdw6MahP6AcHwMiMeo/ClZ5JNkHqVrP8vX0PGsFuN0VZeNnWSOIihrul/GcNq2
-EIyFoWVBPKYYu2m4mEQONhUXGw/mGX7tUPSyk4AbVdKtop8qLnCbwjqctkvbNW07S9vOUnUlUi5Q
-B7Om2n3rOCndt8Yv+usqnG1mXkNQbvT4fKSL4KAVo6d55Ld4OQ507QjdJif3wMqSgmUR+KyWSQX1
-PCooWJSe0k/MPog9ETeheUvLG18lJCYls6wrWWRXeSdbsu7KrCaLBsOqD/MC7FJXkHITQ/Lpdnws
-WKw5QEnzMC86DB2DfsluaXr7Gi8epZD31VgHmR/oJR9zFQwuXCsRyE5XWIL33wARoVzApXjrtvJE
-e6eA1XIW5/kMgx0xTsaRgRNG0LjHuLAlQEJUIQOeRowfjQCKhBDBEq0QRf6xpVGkxk6BONrqz0wJ
-kA0WtW8b2RhcmrE1HjUqTNNw7brSF5TKQ9JKt7NZrlmDEjKb8RW3FsqnEiO6jgItamuSpSVVEiY5
-IJNhFanfAbotPcLVIqQpXheStVuIZlVjxlKb1bAyBaGIgiSxtlasYDQL58uAOZHDAb4DOqYLAB3G
-MBYy2ApXWY3KchlXZUJjiu+AQx+c6JRum5LanWMr6Rs5KTBaXMIx5KuSHduHoh+JgLJmUYRnCNHY
-brY9J09ZvMunkaY6JeFJe1N00ELqR0GXekkA4FuojeveSmycpUprlas3ulFG1fqOUPQUjvLZGkBI
-SzlXSzRSCW5l0/Cw3XFUUDmq1W3J8O2uFt7swZ/e9rqdO4vHV/ldeZ0OPVHIua4anEm0iChMLaCT
-LknSWLC+aaAnK7jBj7IEtOsemMDU3lygQOuwpII+LjSiYcQQmQpXsio9QpyNLxysuKyjyJOKIvfc
-TEQWHqwqZR9xRtoE5wnpH4bpdjMZDlChtfIyr1MUJ5u+BA25pPEeIbCjA5ktnvwfpsdqi6we1zQM
-8TdP0vVjHH1xK/blGIpQNsdGnWoHPfmz+EEx4Xk2kZwqs+v+H5gwHOUeId4CKu8sKvtvzCLqdnW1
-KTVXVrqLPS1aa/BK4PQXDEvbej7fmLSuMQ/PNkZVsSv7/YJWke1pCjkfYF0KjdZKCVNDzLaLILT1
-uHao3q1zkdbRowNrZpqC6YCEDaBlhghjruba5q3WFiNIOnHIDAEF9PPZmBGOyhsIXt+LpespkQZ9
-CtDW6xOoY9GCIPalZ1WZpYAlVYUhxu6W1+gHAO4CvdhBCs1BQUGuUJgmfYYA3Q7uPqAIew1YvH24
-e98S14TcjC+lof8C9BEdS2+curEYALrooUSP3uHRU7M0w2kEallOcQWQWY9k3sR5zHdlJobD9SKA
-lJMASlmiHuDreFCj5KRQEqZhcgf90FOLCZR7pqTA0ktupeJOpZclHlWauBoYcR09f0qTssiFbKgs
-lmL0LdwlvdjWpTBYotxqyfW6mxoO5dokghrQ0hpoaQlW+kJYr2RC+rdG9XZ2NJtmWumlPRyLEXJv
-jCykF0PLPaMIemyCJPsmr6kgQx0eQlGsC0WPeMzSBzTZ4mHEn4ATGNvmvHUisimZnB/50wj0ADqQ
-uccLzLx9OWYJdvDn937n8EgS5BZJYfOsrZutL5ITCmH6GSlBudIphhGbbM4ktwWdVMN222sf3b2d
-cb993j5vn7fP2+ft8/b5f/L5O9IarSIAEAQA
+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
+tZDQ3wCIBAA=
 GOINST_EMBED_EOF
 }
 # END_GOINST_EMBED
