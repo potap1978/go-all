@@ -2,21 +2,22 @@
 set -o pipefail
 
 # ══════════════════════════════════════════════════════════════
-#  WARP Manager v2.5.2 — Unified 3X-UI + AmneziaWG
+#  goWARP pro v2.5.3 — Unified 3X-UI + AmneziaWG
 #  Cloudflare WARP · Free / WARP+ · Multi-key · Telegram Bot
 #  Channel: https://www.youtube.com/
 # ══════════════════════════════════════════════════════════════
 
-WARP_VERSION="2.5.2"
-CONFIG_VERSION="4"
+WARP_VERSION="2.5.3"
 CONFIG_SCHEMA_VERSION="5"
-GOWARP_BIN="/usr/local/bin/gowarp"
-WARP_DIR="/etc/warp-manager"
+CONFIG_VERSION="$CONFIG_SCHEMA_VERSION"
+WARP_REPO="potap1978/go-all"
+GOWARP_BIN="${GOWARP_BIN:-/usr/local/bin/gowarp}"
+WARP_DIR="${WARP_DIR:-/etc/warp-manager}"
 WARP_CONF="$WARP_DIR/config"
 WARP_KEYS="$WARP_DIR/keys.list"
 WARP_BOT_STATE="$WARP_DIR/bot.state"
-WARP_LOG="/var/log/warp-manager.log"
-BOT_PID_FILE="/var/run/warp_bot.pid"
+WARP_LOG="${WARP_LOG:-/var/log/warp-manager.log}"
+BOT_PID_FILE="${BOT_PID_FILE:-/var/run/warp_bot.pid}"
 DEFAULT_PORT=40000
 
 WGCF_VERSION="2.2.31"
@@ -57,9 +58,11 @@ AWG_MARKER_END="# --- WARP-MANAGER END ---"
 # Вторая строка блока — его версия. Блок без неё (пропал или от версий до 2.5.2 с зашитыми адресами)
 # автопроверка вставляет заново, заодно переводя выбор клиентов в ключи.
 AWG_BLOCK_TAG="# gowarp-block 2: clients by key"
-AWG_WATCH_BIN="/usr/local/bin/gowarp-awg-watch"
-AWG_WATCH_SERVICE="/etc/systemd/system/gowarp-awg-watch.service"
-HEALTH_SERVICE="/etc/systemd/system/gowarp-health.service"
+AWG_WATCH_BIN="${AWG_WATCH_BIN:-/usr/local/bin/gowarp-awg-watch}"
+AWG_WATCH_SERVICE="${AWG_WATCH_SERVICE:-/etc/systemd/system/gowarp-awg-watch.service}"
+HEALTH_SERVICE="${HEALTH_SERVICE:-/etc/systemd/system/gowarp-health.service}"
+BOT_SERVICE="${BOT_SERVICE:-/etc/systemd/system/gowarp-bot.service}"
+BOT_LEGACY_SERVICE="${BOT_LEGACY_SERVICE:-/etc/systemd/system/warp-bot.service}"
 HEALTH_INTERVAL=10          # локальные проверки
 HEALTH_PROBE_EVERY=60       # сетевая проверка трафика; после провала — каждый тик
 HEALTH_PROBE_FAILS_MAX=3    # провалов подряд до лечения
@@ -116,7 +119,7 @@ declare -a AWG_CLIENT_IPS=()
 declare -a AWG_CLIENT_KEYS=()
 require_bash4() {
     if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
-        echo "WARP Manager requires Bash 4.0 or newer. Current: ${BASH_VERSION:-unknown}" >&2
+        echo "goWARP pro requires Bash 4.0 or newer. Current: ${BASH_VERSION:-unknown}" >&2
         exit 2
     fi
 }
@@ -135,7 +138,7 @@ init_config() {
     chmod 700 "$WARP_DIR" 2>/dev/null
     if [ ! -f "$WARP_CONF" ]; then
         cat > "$WARP_CONF" <<CONF
-CONFIG_VERSION="${CONFIG_VERSION}"
+CONFIG_VERSION="${CONFIG_SCHEMA_VERSION}"
 SOCKS_PORT="40000"
 BOT_TOKEN=""
 BOT_CHAT_ID=""
@@ -216,9 +219,11 @@ migrate_config_if_needed() {
     # Preserve its credentials and recover a verified paid binding when available.
     if [ "$legacy_awg" = 1 ]; then migrate_legacy_awg_key || return 1; fi
 
-    echo -e "\n${CYAN}━━━ Конфигурация обновлена: v${current_ver:-старая} → v${CONFIG_VERSION} ━━━${NC}"
-    echo -e "${WHITE}Все настройки сохранены (порт, бот, ключи WARP+). Бэкап: ${YELLOW}${backup}${NC}\n"
-    sleep 1
+    if [ "${GOWARP_HEADLESS:-0}" != "1" ]; then
+        echo -e "\n${CYAN}━━━ Конфигурация обновлена: v${current_ver:-старая} → v${CONFIG_VERSION} ━━━${NC}"
+        echo -e "${WHITE}Все настройки сохранены (порт, бот, ключи WARP+). Бэкап: ${YELLOW}${backup}${NC}\n"
+        sleep 1
+    fi
 }
 
 migrate_legacy_awg_key() {
@@ -254,20 +259,58 @@ migrate_legacy_awg_key() {
 #     записать в gowarp обрезанный файл — такой запуск просто не копируется.
 UPGRADED_FROM=""
 
+_read_install_source_branch() {
+    local src_file="$WARP_DIR/.install-source" br=""
+    if [ -r "$src_file" ]; then
+        br=$(sed -nE 's/^branch=([A-Za-z0-9._\/-]+)$/\1/p' "$src_file" 2>/dev/null | head -1)
+    fi
+    if [[ -n "$br" && "$br" =~ ^[A-Za-z0-9._/-]{1,64}$ && "$br" != *".."* ]]; then
+        printf '%s' "$br"
+    else
+        printf 'main'
+    fi
+}
+
+_write_install_source() {
+    local branch="${1:-${GOWARP_BRANCH:-main}}" sha="${2:-${GOWARP_SHA:-}}" repo="${3:-$WARP_REPO}"
+    local src_file="$WARP_DIR/.install-source" tmp
+    if [[ ! "$branch" =~ ^[A-Za-z0-9._/-]{1,64}$ ]] || [[ "$branch" == *".."* ]]; then
+        branch="main"
+    fi
+    mkdir -p "$WARP_DIR" 2>/dev/null || return 1
+    chmod 700 "$WARP_DIR" 2>/dev/null || true
+    tmp=$(mktemp "${src_file}.XXXXXX") || return 1
+    {
+        printf 'branch=%s\n' "$branch"
+        printf 'repo=%s\n' "$repo"
+        if [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            printf 'sha=%s\n' "${sha,,}"
+        fi
+    } > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 644 "$tmp" && mv -f "$tmp" "$src_file" || { rm -f "$tmp"; return 1; }
+}
+
 # Печатает: installed | upgraded | same | skipped
 self_install_gowarp() {
-    local src; src=$(readlink -f "$0" 2>/dev/null || echo "$0")
-    [ "$src" = "$GOWARP_BIN" ] && { echo "same"; return 0; }
-    if [ ! -f "$src" ] || ! grep -q "^WARP_VERSION=\"${WARP_VERSION}\"" "$src" 2>/dev/null || ! bash -n "$src" 2>/dev/null; then
+    local src_in="${1:-$0}" src eff_branch
+    src=$(readlink -f "$src_in" 2>/dev/null || echo "$src_in")
+    eff_branch="${GOWARP_BRANCH:-$(_read_install_source_branch)}"
+    if [ "$src" = "$GOWARP_BIN" ]; then
+        [ -f "$WARP_DIR/.install-source" ] || _write_install_source "$eff_branch" "${GOWARP_SHA:-}" >/dev/null 2>&1 || true
+        echo "same"; return 0
+    fi
+    if [ ! -f "$src" ] || ! grep -q "^WARP_VERSION=\"${WARP_VERSION}\"" "$src" 2>/dev/null || ! "${BASH:-bash}" -n "$src" 2>/dev/null; then
         echo "skipped"; return 1
     fi
     if [ -f "$GOWARP_BIN" ] && cmp -s "$src" "$GOWARP_BIN"; then
+        [ -f "$WARP_DIR/.install-source" ] || _write_install_source "$eff_branch" "${GOWARP_SHA:-}" >/dev/null 2>&1 || true
         echo "same"; return 0
     fi
     local status="installed"
     [ -f "$GOWARP_BIN" ] && status="upgraded"
     local tmp="${GOWARP_BIN}.new.$$"
     if cp -f "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$GOWARP_BIN"; then
+        _write_install_source "$eff_branch" "${GOWARP_SHA:-}" >/dev/null 2>&1 || true
         echo "$status"; return 0
     fi
     rm -f "$tmp"
@@ -359,6 +402,7 @@ upgrade_awg_containers() {
 
 run_upgrade_hooks() {
     local prev="${INSTALLED_VERSION:-}"
+    _migrate_legacy_warp_bot_unit >/dev/null 2>&1 || true
     # Самопроверка при каждом запуске: WARP стоит, а службы автопроверки нет — вернуть.
     # Остановлена (прерванное обновление останавливает её на время контейнеров) — запустить.
     if health_anything_installed; then
@@ -390,11 +434,13 @@ run_upgrade_hooks() {
     [ "$awg_rc" = 0 ] || { echo "Не удалось обновить автозапуск AmneziaWG. Повторите запуск gowarp после восстановления контейнеров."; return 1; }
     # Бот работает как отдельный процесс из /usr/local/bin/gowarp — перезапускаем,
     # чтобы клавиатура и обработчики были от новой версии.
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active warp-bot &>/dev/null; then
-        if systemctl restart warp-bot 2>/dev/null; then
-            log_action "UPGRADE: warp-bot restarted on v${WARP_VERSION}"
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active "$bot_unit" &>/dev/null; then
+        if systemctl restart "$bot_unit" 2>/dev/null; then
+            log_action "UPGRADE: ${bot_unit} restarted on v${WARP_VERSION}"
         else
-            log_action "UPGRADE: warp-bot restart FAILED — see journalctl -u warp-bot"
+            log_action "UPGRADE: ${bot_unit} restart FAILED — see journalctl -u ${bot_unit}"
         fi
     fi
     save_config_val "INSTALLED_VERSION" "$WARP_VERSION"
@@ -484,7 +530,7 @@ detect_mode() {
         echo -e "  ${GREEN}2)${NC} AmneziaWG (Docker WireGuard)"
         echo -e "  ${GREEN}3)${NC} Оба режима"
         while true; do
-            read -p "Выберите режим (1/2/3): " choice
+            read -r -p "Выберите режим (1/2/3): " choice || return 1
             case "$choice" in
                 1) MODE="3xui"; break ;;
                 2) MODE="amnezia"; break ;;
@@ -507,23 +553,24 @@ is_valid_key() {
 }
 
 check_license() {
-    local arg_key="${1:-}"
+    local arg_key="${GOWARP_KEY:-${1:-}}"
+    unset GOWARP_KEY
     source "$WARP_CONF" 2>/dev/null
     if [ -n "${LICENSE_KEY:-}" ] && is_valid_key "$LICENSE_KEY"; then return 0; fi
     if [ -n "$arg_key" ] && is_valid_key "$arg_key"; then
         save_config_val "LICENSE_KEY" "$arg_key"; LICENSE_KEY="$arg_key"; return 0
     fi
-    if [ "$(readlink -f "$0" 2>/dev/null)" = "/usr/local/bin/gowarp" ] || [ -f "$WARP_CONF" ]; then
+    if [ "$(readlink -f "$0" 2>/dev/null)" = "$GOWARP_BIN" ] || [ -f "$WARP_CONF" ]; then
         return 0
     fi
-    echo -e "\n${RED}**********************************************************${NC}"
-    echo -e "${RED}  ЛИЦЕНЗИОННЫЙ КЛЮЧ НЕДЕЙСТВИТЕЛЕН${NC}"
-    echo -e "${RED}**********************************************************${NC}"
-    echo ""
-    [ -n "$arg_key" ] && echo -e "  ${WHITE}Ключ ${YELLOW}${arg_key}${WHITE} не найден.${NC}" \
-        || echo -e "  ${WHITE}Для установки требуется лицензионный ключ.${NC}"
-    echo -e "\n  ${CYAN}Использование:${NC}\n  ${WHITE}bash <(curl -sL ...) ${GREEN}ВАШ_КЛЮЧ${NC}"
-    echo -e "\n  ${WHITE}Получить ключ: ${CYAN}https://www.youtube.com/${NC}\n"
+    echo -e "\n${RED}**********************************************************${NC}" >&2
+    echo -e "${RED}  ЛИЦЕНЗИОННЫЙ КЛЮЧ НЕДЕЙСТВИТЕЛЕН${NC}" >&2
+    echo -e "${RED}**********************************************************${NC}" >&2
+    echo "" >&2
+    [ -n "$arg_key" ] && echo -e "  ${WHITE}Переданный лицензионный ключ не найден.${NC}" >&2 \
+        || echo -e "  ${WHITE}Для установки требуется лицензионный ключ.${NC}" >&2
+    echo -e "\n  ${CYAN}Использование:${NC}\n  ${WHITE}GOWARP_KEY=\"ВАШ_КЛЮЧ\" bash ./warp.sh${NC}" >&2
+    echo -e "\n  ${WHITE}Получить ключ: ${CYAN}${NC}\n" >&2
     exit 1
 }
 
@@ -1092,13 +1139,13 @@ cli_delete_key() {
     done
     echo -e "  ${WHITE}0)${NC} Отмена"
     echo ""
-    local choice; read -p "Удалить (номер): " choice
+    local choice; read -r -p "Удалить (номер): " choice || return 1
     if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 0 ] || [ "$choice" -gt "${#names[@]}" ]; then
         echo -e "${RED}Некорректный выбор.${NC}"; return
     fi
     [ "$choice" = "0" ] && return
     local target="${names[$((choice-1))]}"
-    read -p "Точно удалить «${target}»? (y/n): " yn
+    read -r -p "Точно удалить «${target}»? (y/n): " yn || return 1
     [[ "$yn" != "y" ]] && return
     if ! delete_key "$target"; then
         echo -e "${RED}Не удалось завершить удаление ключа. Проверьте диагностику.${NC}"
@@ -1149,7 +1196,7 @@ awg_any_installed() {
 plus_enter_key() {
     local key name
     while true; do
-        read -r -p "  Вставьте ключ из приложения 1.1.1.1 (Enter — отмена): " key
+        read -r -p "  Вставьте ключ из приложения 1.1.1.1 (Enter — отмена): " key || return 1
         key=$(printf '%s' "$key" | tr -d '[:space:]')
         [ -z "$key" ] && return 1
         if [[ "$key" == *"|"* || "$key" == *"&"* || "$key" == *"\\"* || "$key" == *"'"* || "$key" == *"\""* ]]; then
@@ -1199,7 +1246,7 @@ plus_choose_key() {
     echo -e "    ${i}) ➕ Ввести новый ключ" >&2
     echo -e "    0) Отмена" >&2
     local c
-    read -r -p "  Выбор (Enter=1): " c
+    read -r -p "  Выбор (Enter=1): " c || return 1
     c="${c:-1}"
     [ "$c" = "0" ] && return 1
     if [ "$c" = "$i" ]; then plus_enter_key; return; fi
@@ -1221,7 +1268,7 @@ plus_pick_subsystems() {
         echo -e "    3) только AmneziaWG"
         echo -e "    0) Отмена"
         local c
-        read -r -p "  Выбор (Enter=1): " c
+        read -r -p "  Выбор (Enter=1): " c || return 1
         case "${c:-1}" in
             1) PLUS_TARGET_3XUI=1; PLUS_TARGET_AWG=1 ;;
             2) PLUS_TARGET_3XUI=1 ;;
@@ -1342,7 +1389,7 @@ plus_enable_wizard() {
     echo -e "  ${DIM}WARP переподключится с новым IP; клиенты через WARP кратковременно переподключатся.${NC}"
     echo -e "  ${DIM}Каждый контейнер AmneziaWG и 3X-UI — отдельное устройство на ключе (лимит Cloudflare: 5, телефон тоже считается).${NC}"
     local yn
-    read -r -p "  Применить сейчас? (y/n): " yn
+    read -r -p "  Применить сейчас? (y/n): " yn || return 1
     [[ "$yn" == "y" ]] || { echo -e "  ${YELLOW}Отменено.${NC}"; return; }
 
     local failed=0
@@ -1360,7 +1407,7 @@ plus_switch_to_free() {
     echo -e "${CYAN}━━━ Переключить на Free ━━━${NC}"
     plus_pick_subsystems || { echo -e "  ${YELLOW}Отменено.${NC}"; return; }
     local yn
-    read -r -p "  WARP переподключится с бесплатным аккаунтом. Продолжить? (y/n): " yn
+    read -r -p "  WARP переподключится с бесплатным аккаунтом. Продолжить? (y/n): " yn || return 1
     [[ "$yn" == "y" ]] || { echo -e "  ${YELLOW}Отменено.${NC}"; return; }
     if [ "$PLUS_TARGET_3XUI" = 1 ]; then plus_apply_choice 3xui free ""; fi
     if [ "$PLUS_TARGET_AWG" = 1 ]; then plus_apply_choice awg free ""; fi
@@ -1445,11 +1492,11 @@ plus_menu() {
         local ch
         read -r -p "  Выбор: " ch || return 0
         case "$ch" in
-            1) plus_enable_wizard; read -r -p "  Enter..." ;;
-            2) plus_switch_to_free; read -r -p "  Enter..." ;;
-            3) plus_check_now; read -r -p "  Enter..." ;;
-            4) cli_delete_key; read -r -p "  Enter..." ;;
-            5) show_warp_plus_info; read -r -p "  Enter..." ;;
+            1) plus_enable_wizard; read -r -p "  Enter..." || return 0 ;;
+            2) plus_switch_to_free; read -r -p "  Enter..." || return 0 ;;
+            3) plus_check_now; read -r -p "  Enter..." || return 0 ;;
+            4) cli_delete_key; read -r -p "  Enter..." || return 0 ;;
+            5) show_warp_plus_info; read -r -p "  Enter..." || return 0 ;;
             0) return ;;
         esac
     done
@@ -1876,23 +1923,23 @@ awg_adopt_legacy_account() {
 
 # ─── Обёртки для главного меню (один вопрос «Продолжить?») ─────
 rekey_warp_3xui() {
-    is_warp_installed_3xui || { echo -e "\n${RED}WARP (3X-UI) не установлен.${NC}"; read -r -p "Enter..."; return; }
+    is_warp_installed_3xui || { echo -e "\n${RED}WARP (3X-UI) не установлен.${NC}"; read -r -p "Enter..." || true; return; }
     echo -e "\n${CYAN}━━━ Сменить WARP IP (3X-UI) ━━━${NC}"
     echo -e "${WHITE}Режим ${CYAN}$(get_mode_text_3xui)${WHITE} сохраняется; Free/WARP+ меняется в меню «WARP+ ключ».${NC}"
-    local c; read -r -p "Продолжить? (y/n): " c
+    local c; read -r -p "Продолжить? (y/n): " c || return 1
     [[ "$c" == "y" ]] || { echo -e "${YELLOW}Отменено.${NC}"; return; }
     rekey_3xui_core
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 rekey_warp_awg() {
-    awg_any_installed || { echo -e "\n${RED}WARP не установлен ни в одном контейнере AmneziaWG.${NC}"; read -r -p "Enter..."; return; }
+    awg_any_installed || { echo -e "\n${RED}WARP не установлен ни в одном контейнере AmneziaWG.${NC}"; read -r -p "Enter..." || true; return; }
     echo -e "\n${CYAN}━━━ Сменить WARP IP (AmneziaWG) ━━━${NC}"
     echo -e "${WHITE}Режим ${CYAN}$(get_mode_text_awg)${WHITE} сохраняется; перевыпуск для всех контейнеров с WARP.${NC}"
-    local c; read -r -p "Продолжить? (y/n): " c
+    local c; read -r -p "Продолжить? (y/n): " c || return 1
     [[ "$c" == "y" ]] || { echo -e "${YELLOW}Отменено.${NC}"; return; }
     rekey_awg_core
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 # Из главного меню: один вопрос на обе подсистемы
@@ -1901,18 +1948,18 @@ rekey_all_menu() {
     has_3xui_mode && is_warp_installed_3xui && avail+="3X-UI "
     has_awg_mode && awg_any_installed && avail+="AmneziaWG"
     if [ -z "$avail" ]; then
-        echo -e "\n${RED}WARP не установлен — сначала п.1.${NC}"; read -r -p "Enter..."; return
+        echo -e "\n${RED}WARP не установлен — сначала п.1.${NC}"; read -r -p "Enter..." || true; return
     fi
     echo -e "\n${CYAN}━━━ Сменить WARP IP ━━━${NC}"
     echo -e "${WHITE}Будет перевыпущен: ${YELLOW}${avail}${NC}"
     has_3xui_mode && echo -e "  3X-UI:     ${CYAN}$(get_mode_text_3xui)${NC}"
     has_awg_mode  && echo -e "  AmneziaWG: ${CYAN}$(get_mode_text_awg)${NC}"
     echo -e "${DIM}Режим Free/WARP+ сохраняется (меняется в п.4). Клиенты через WARP кратковременно переподключатся.${NC}"
-    local c; read -r -p "Продолжить? (y/n): " c
+    local c; read -r -p "Продолжить? (y/n): " c || return 1
     [[ "$c" == "y" ]] || { echo -e "${YELLOW}Отменено.${NC}"; return; }
     if has_3xui_mode && is_warp_installed_3xui; then echo ""; echo -e "${CYAN}── 3X-UI ──${NC}"; rekey_3xui_core; fi
     if has_awg_mode && awg_any_installed; then echo ""; echo -e "${CYAN}── AmneziaWG ──${NC}"; rekey_awg_core; fi
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 # Installation uses the same key picker without changing active tunnel defaults.
@@ -2003,11 +2050,76 @@ get_system_stats() {
 }
 
 detect_os() {
-    if [ -f /etc/os-release ]; then
-        . /etc/os-release; OS_ID="$ID"; OS_VERSION="$VERSION_ID"; OS_CODENAME="$VERSION_CODENAME"
-    else
-        OS_ID="unknown"
-    fi
+    local osr="${GOWARP_OS_RELEASE:-/etc/os-release}" line key val
+    OS_ID="unknown"
+    OS_VERSION=""
+    OS_CODENAME=""
+    [ -r "$osr" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        val="${line#*=}"
+        val="${val%"${val##*[![:space:]]}"}"
+        if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+            val="${val#\"}"
+            val="${val%\"}"
+        elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then
+            val="${val#\'}"
+            val="${val%\'}"
+        fi
+        case "$key" in
+            ID)               OS_ID="$val" ;;
+            VERSION_ID)       OS_VERSION="$val" ;;
+            VERSION_CODENAME) OS_CODENAME="$val" ;;
+        esac
+    done < "$osr"
+    [ -n "$OS_ID" ] || OS_ID="unknown"
+}
+
+# Check TCP loopback port occupancy (separates TCP from UDP, ignores warp-svc itself).
+# Returns 0 if free (or held solely by warp-svc); returns 1 and sets SOCKS_PORT_HOLDER otherwise.
+SOCKS_PORT_HOLDER=""
+check_socks_port_free() {
+    local port="$1" out line state local_addr host_part local_port rest holder
+    SOCKS_PORT_HOLDER=""
+    [[ "$port" =~ ^[0-9]+$ ]] || { SOCKS_PORT_HOLDER="invalid"; return 1; }
+    command -v ss >/dev/null 2>&1 || return 0
+    out=$(ss -H -lnt -p 2>/dev/null) || out=$(ss -H -lnt 2>/dev/null) || return 0
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        read -r state _ _ local_addr _ rest <<< "$line"
+        [ "$state" = "LISTEN" ] || continue
+        local_port="${local_addr##*:}"
+        [ "$local_port" = "$port" ] || continue
+        host_part="${local_addr%:*}"
+        host_part="${host_part%%\%*}"
+        case "$host_part" in
+            127.0.0.1|0.0.0.0|'*'|'[::]'|'::'|'[::ffff:127.0.0.1]'|'[::1]') ;;
+            *) continue ;;
+        esac
+        if [[ "$rest" == *'users:('* ]]; then
+            local procs p non_warp=""
+            procs=$(printf '%s\n' "$rest" | grep -oE '"[^"]+"' | tr -d '"' || true)
+            while IFS= read -r p; do
+                [ -n "$p" ] || continue
+                if [ "$p" != "warp-svc" ]; then
+                    non_warp="$p"
+                    break
+                fi
+            done <<< "$procs"
+            if [ -n "$procs" ] && [ -z "$non_warp" ]; then
+                continue
+            fi
+            holder="${non_warp:-unknown}"
+        else
+            holder="unknown"
+        fi
+        SOCKS_PORT_HOLDER="$holder"
+        return 1
+    done <<< "$out"
+    return 0
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -2037,11 +2149,11 @@ get_warp_ip_3xui() {
 install_warp_3xui() {
     clear; echo -e "\n${CYAN}━━━ Установка Cloudflare WARP (3X-UI) ━━━${NC}\n"
     if is_warp_installed_3xui; then
-        echo -e "${YELLOW}WARP уже установлен.${NC}"; read -p "Enter..."; return
+        echo -e "${YELLOW}WARP уже установлен.${NC}"; read -r -p "Enter..." || true; return
     fi
     detect_os
     if [[ "$OS_ID" != "ubuntu" && "$OS_ID" != "debian" ]]; then
-        echo -e "${RED}Поддерживаются только Ubuntu и Debian (ваша: ${OS_ID}).${NC}"; read -p "Enter..."; return
+        echo -e "${RED}Поддерживаются только Ubuntu и Debian (ваша: ${OS_ID}).${NC}"; read -r -p "Enter..." || true; return
     fi
 
     # Выбор режима WARP (Free / WARP+) ДО установки пакета
@@ -2051,7 +2163,7 @@ install_warp_3xui() {
 
     echo -e "${YELLOW}[1/6]${NC} GPG-ключ Cloudflare..."
     curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg 2>/dev/null \
-        || { echo -e "${RED}Ошибка GPG.${NC}"; read -p "Enter..."; return; }
+        || { echo -e "${RED}Ошибка GPG.${NC}"; read -r -p "Enter..." || true; return; }
     echo -e "${GREEN}  ✓${NC}"
 
     echo -e "${YELLOW}[2/6]${NC} Репозиторий..."
@@ -2072,7 +2184,7 @@ install_warp_3xui() {
     if [ -z "$codename" ]; then
         echo -e "${RED}  ✗ Cloudflare WARP не поддерживает вашу версию Ubuntu (codename: ${native_codename:-unknown}).${NC}"
         echo -e "${WHITE}    Поддерживаемые: focal (20.04), jammy (22.04), noble (24.04).${NC}"
-        read -p "Enter..."; return
+        read -r -p "Enter..." || true; return
     fi
     if [ "$codename" != "$native_codename" ]; then
         echo -e "${YELLOW}  ⚠ Native ${native_codename} нет в Cloudflare repo, использую ${codename} (совместимо).${NC}"
@@ -2092,13 +2204,13 @@ install_warp_3xui() {
         rm -f "$install_err"
         echo -e "${RED}  ✗ Не удалось установить cloudflare-warp.${NC}"
         [ -n "$err_head" ] && echo -e "${DIM}    apt error: ${err_head}${NC}"
-        read -p "Enter..."; return
+        read -r -p "Enter..." || true; return
     fi
     rm -f "$install_err"
     echo -e "${GREEN}  ✓${NC}"
 
     echo -e "${YELLOW}[4/6]${NC} Регистрация..."
-    warp-cli --accept-tos registration new > /dev/null 2>&1 || { echo -e "${RED}Ошибка регистрации.${NC}"; read -p "Enter..."; return; }
+    warp-cli --accept-tos registration new > /dev/null 2>&1 || { echo -e "${RED}Ошибка регистрации.${NC}"; read -r -p "Enter..." || true; return; }
     echo -e "${GREEN}  ✓${NC}"
 
     # Применяем WARP+ ключ, если выбран режим plus
@@ -2113,6 +2225,25 @@ install_warp_3xui() {
     fi
 
     echo -e "${YELLOW}[5/6]${NC} SOCKS5-прокси..."
+    if ! check_socks_port_free "$SOCKS_PORT"; then
+        echo -e "${YELLOW}  ⚠ TCP-порт 127.0.0.1:${SOCKS_PORT} занят (${SOCKS_PORT_HOLDER}).${NC}"
+        local np
+        while true; do
+            read -r -p "Укажите свободный TCP-порт SOCKS5 (1024-65535, 0 — отмена): " np || return 1
+            [ "$np" = "0" ] && return 1
+            if ! [[ "$np" =~ ^[0-9]+$ ]] || (( np < 1024 || np > 65535 )); then
+                echo -e "${RED}Ошибка.${NC}"
+                continue
+            fi
+            if ! check_socks_port_free "$np"; then
+                echo -e "${RED}TCP-порт 127.0.0.1:${np} занят (${SOCKS_PORT_HOLDER}). Выберите другой.${NC}"
+                continue
+            fi
+            save_config_val "SOCKS_PORT" "$np" || return 1
+            SOCKS_PORT="$np"
+            break
+        done
+    fi
     warp-cli --accept-tos mode proxy > /dev/null 2>&1
     warp-cli --accept-tos proxy port "${SOCKS_PORT}" > /dev/null 2>&1
     echo -e "${GREEN}  ✓ 127.0.0.1:${SOCKS_PORT}${NC}"
@@ -2144,19 +2275,24 @@ install_warp_3xui() {
         echo -e "${YELLOW}  ⚠ Подключение не подтверждено.${NC}"
     fi
     echo -e "\n${WHITE}Настройка 3X-UI: п.${YELLOW}6${WHITE} (JSON, инструкция, порт)${NC}"
-    read -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 start_warp_3xui() {
-    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -r -p "Enter..."; return; }
+    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -r -p "Enter..." || true; return; }
     # Сначала намерение, потом действие: автопроверка не должна увидеть промежуточное состояние.
     save_config_val WARP_WANTED_3XUI on
     with_3xui_lock _start_3xui_locked
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 _start_3xui_locked() {
     if is_warp_running_3xui; then echo -e "\n${YELLOW}Уже подключён.${NC}"; return 0; fi
+    if ! check_socks_port_free "$SOCKS_PORT"; then
+        echo -e "${RED}TCP-порт 127.0.0.1:${SOCKS_PORT} занят (${SOCKS_PORT_HOLDER}). Смените порт в п.6 → 3.${NC}" >&2
+        log_action "3XUI START: TCP port 127.0.0.1:${SOCKS_PORT} busy (${SOCKS_PORT_HOLDER})"
+        return 1
+    fi
     echo -e "\n${YELLOW}Подключение...${NC}"
     warp-cli --accept-tos mode proxy >/dev/null 2>&1
     warp-cli --accept-tos proxy port "$SOCKS_PORT" >/dev/null 2>&1
@@ -2169,10 +2305,10 @@ _start_3xui_locked() {
 }
 
 stop_warp_3xui() {
-    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -r -p "Enter..."; return; }
+    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -r -p "Enter..." || true; return; }
     save_config_val WARP_WANTED_3XUI off
     with_3xui_lock _stop_3xui_locked
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 _stop_3xui_locked() {
@@ -2182,19 +2318,27 @@ _stop_3xui_locked() {
 }
 
 change_port_3xui() {
-    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -p "Enter..."; return; }
+    is_warp_installed_3xui || { echo -e "\n${RED}WARP не установлен.${NC}"; read -r -p "Enter..." || true; return; }
     echo -e "\n${CYAN}━━━ Изменение порта ━━━${NC}\n"
     echo -e "${WHITE}Текущий: ${GREEN}${SOCKS_PORT}${NC}\n"
     local np
     while true; do
-        read -p "Новый порт (1024-65535): " np
-        [[ "$np" =~ ^[0-9]+$ ]] && (( np >= 1024 && np <= 65535 )) && break
-        echo -e "${RED}Ошибка.${NC}"
+        read -r -p "Новый порт (1024-65535, 0 — отмена): " np || return 1
+        [ "$np" = "0" ] && return 1
+        if ! [[ "$np" =~ ^[0-9]+$ ]] || (( np < 1024 || np > 65535 )); then
+            echo -e "${RED}Ошибка.${NC}"
+            continue
+        fi
+        if ! check_socks_port_free "$np"; then
+            echo -e "${RED}TCP-порт 127.0.0.1:${np} уже занят (${SOCKS_PORT_HOLDER}). Выберите другой.${NC}"
+            continue
+        fi
+        break
     done
     warp-cli --accept-tos proxy port "$np" > /dev/null 2>&1
     save_config_val "SOCKS_PORT" "$np"; SOCKS_PORT="$np"
     echo -e "\n${GREEN}[OK] Порт: ${np}${NC}\n${YELLOW}Обновите порт в 3X-UI!${NC}"
-    log_action "3XUI PORT: ${np}"; read -p "Enter..."
+    log_action "3XUI PORT: ${np}"; read -r -p "Enter..." || true
 }
 
 show_3xui_menu() {
@@ -2269,7 +2413,7 @@ EOF
         echo -e "  ${WHITE}WARP IP:${NC} ${GREEN}$(get_warp_ip_3xui)${NC}"
     fi
     echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo ""; read -p "Enter..."
+    echo ""; read -r -p "Enter..." || true
 }
 
 show_3xui_guide() {
@@ -2323,13 +2467,14 @@ show_3xui_guide() {
     echo -e ""
     echo -e "  ${WHITE}Проверка через SSH:${NC}"
     echo -e "  ${GREEN}curl -s --proxy socks5h://127.0.0.1:${SOCKS_PORT} ifconfig.me${NC}"
-    echo ""; read -p "Enter..."
+    echo ""; read -r -p "Enter..." || true
 }
 
 uninstall_3xui() {
     echo -e "\n${YELLOW}Удаление WARP (3X-UI)...${NC}\n"
+    systemctl stop gowarp-bot 2>/dev/null; systemctl disable gowarp-bot 2>/dev/null
     systemctl stop warp-bot 2>/dev/null; systemctl disable warp-bot 2>/dev/null
-    rm -f /etc/systemd/system/warp-bot.service; systemctl daemon-reload 2>/dev/null
+    rm -f "$BOT_SERVICE" "$BOT_LEGACY_SERVICE"; systemctl daemon-reload 2>/dev/null
     [ -f "$BOT_PID_FILE" ] && { kill "$(cat "$BOT_PID_FILE")" 2>/dev/null; rm -f "$BOT_PID_FILE"; }
     echo -e "  ${GREEN}✓${NC}  Бот остановлен"
     warp-cli --accept-tos disconnect > /dev/null 2>&1; echo -e "  ${GREEN}✓${NC}  WARP отключён"
@@ -2401,7 +2546,7 @@ awg_select_container() {
     echo -e "  ${DIM}0) Отмена${NC}"
     echo ""
     while true; do
-        read -p "  > " ch
+        read -r -p "  > " ch || return 1
         [ "$ch" = "0" ] && return 1
         if [[ "$ch" =~ ^[0-9]+$ ]] && (( ch >= 1 && ch <= ${#AWG_ALL_CONTAINERS[@]} )); then
             CONTAINER="${AWG_ALL_CONTAINERS[$((ch-1))]}"
@@ -2752,7 +2897,7 @@ install_warp_awg() {
     awg_install_wgcf || return 1
     rekey_awg_core "$INSTALL_KEY_MODE" "$INSTALL_KEY_NAME" install
     local rc=$?
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
     return "$rc"
 }
 
@@ -2780,12 +2925,12 @@ awg_set_running() {
 
 start_warp_awg() {
     awg_set_running on
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 stop_warp_awg() {
     awg_set_running off
-    read -r -p "Enter..."
+    read -r -p "Enter..." || true
 }
 
 awg_pick_targets() {
@@ -2813,7 +2958,7 @@ awg_pick_targets() {
     echo -e "  ${WHITE}${i})${NC} ${YELLOW}Все контейнеры${NC}"
     echo -e "  ${WHITE}0)${NC} Отмена"
     local choice
-    read -p "  > " choice
+    read -r -p "  > " choice || return 1
     if [ "$choice" = "0" ]; then return 1; fi
     if [ "$choice" = "$i" ]; then
         AWG_TARGETS=("${AWG_ALL_CONTAINERS[@]}")
@@ -3068,8 +3213,9 @@ uninstall_awg_locked() {
         fi
     fi
 
+    systemctl stop gowarp-bot 2>/dev/null; systemctl disable gowarp-bot 2>/dev/null
     systemctl stop warp-bot 2>/dev/null; systemctl disable warp-bot 2>/dev/null
-    rm -f /etc/systemd/system/warp-bot.service; systemctl daemon-reload 2>/dev/null
+    rm -f "$BOT_SERVICE" "$BOT_LEGACY_SERVICE"; systemctl daemon-reload 2>/dev/null
     [ -f "$BOT_PID_FILE" ] && { kill "$(cat "$BOT_PID_FILE")" 2>/dev/null; rm -f "$BOT_PID_FILE"; }
     echo -e "  ${GREEN}✓${NC}  Бот остановлен"
 
@@ -3331,12 +3477,12 @@ awg_toggle_clients_ssh() {
     awg_parse_clients_table
     if ! awg_load_clients; then
         echo -e "\n  ${RED}Не удалось прочитать клиентов контейнера.${NC}"
-        read -p "Enter..."; return
+        read -r -p "Enter..." || true; return
     fi
 
     if [ ${#AWG_CLIENT_IPS[@]} -eq 0 ]; then
         echo -e "\n  ${RED}Нет клиентов в конфиге VPN.${NC}"
-        read -p "Enter..."; return
+        read -r -p "Enter..." || true; return
     fi
 
     # Выбор держим ключами клиентов: адрес меняется при смене подсети, ключ — нет.
@@ -3369,7 +3515,7 @@ awg_toggle_clients_ssh() {
         echo -e "  ${GREEN}all${NC}) Включить всех   ${YELLOW}none${NC}) Выключить всех"
         echo -e "  ${GREEN}ok${NC})  Применить        ${DIM}0${NC})    Отмена (без изменений)"
         echo ""
-        read -p "  > " answer
+        read -r -p "  > " answer || return 1
 
         case "$answer" in
             0|"")
@@ -3382,11 +3528,11 @@ awg_toggle_clients_ssh() {
                 echo -e "\n${YELLOW}  Применяю правила...${NC}"
                 if ! awg_commit_clients "$CONTAINER" "${pending[@]+"${pending[@]}"}"; then
                     echo -e "${RED}  Не удалось применить выбор. Проверьте диагностику и результат отката.${NC}"
-                    read -r -p "  Enter..."; return 1
+                    read -r -p "  Enter..." || true; return 1
                 fi
                 echo -e "${GREEN}  ✓ Правила сохранены${NC}"
                 log_action "AWG CLIENTS APPLIED: ${#pending[@]} in WARP, rules updated live"
-                read -p "  Enter..."; return ;;
+                read -r -p "  Enter..." || true; return ;;
             *)
                 IFS=',' read -ra parts <<< "$answer"
                 for p in "${parts[@]}"; do
@@ -3626,7 +3772,7 @@ WATCH
     if command -v systemctl >/dev/null 2>&1; then
         cat > "$AWG_WATCH_SERVICE" <<EOF
 [Unit]
-Description=goWARP AmneziaWG container WARP restore watcher
+Description=goWARP pro AmneziaWG container WARP restore watcher
 After=docker.service
 Requires=docker.service
 
@@ -3715,8 +3861,22 @@ is_warp_running() {
 #  TELEGRAM BOT
 # ═══════════════════════════════════════════════════════════════
 
+# Execute a Telegram Bot API request via a 0600 curl config file so BOT_TOKEN never appears in argv.
+_tg_curl() (
+    local method="$1"; shift
+    [ -n "${BOT_TOKEN:-}" ] || exit 1
+    local cfg url="https://api.telegram.org/bot${BOT_TOKEN}/${method}"
+    [[ "$url" != *$'\n'* && "$url" != *$'\r'* && "$url" != *\"* && "$url" != *\\* ]] || exit 1
+    umask 077
+    cfg=$(mktemp "${TMPDIR:-/tmp}/gowarp-tg.XXXXXX") || exit 1
+    trap 'rm -f "$cfg"' EXIT INT TERM
+    chmod 600 "$cfg" 2>/dev/null || exit 1
+    printf 'url = "%s"\n' "$url" > "$cfg" || exit 1
+    curl -s --config "$cfg" "$@"
+)
+
 tg_api() {
-    curl -s --connect-timeout 10 --max-time 20 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/$1" \
+    _tg_curl "$1" --connect-timeout 10 --max-time 20 -X POST \
         -H "Content-Type: application/json" -d "$2" 2>/dev/null
 }
 
@@ -3928,7 +4088,7 @@ bot_main_menu() {
     local mode_label="3X-UI"
     [ "$MODE" = "amnezia" ] && mode_label="AmneziaWG"
     [ "$MODE" = "both" ] && mode_label="3X-UI + AWG"
-    local text="<b>WARP Manager v${WARP_VERSION}</b> (${mode_label})\nСервер: <code>${MY_IP:-N/A}</code>\nСтатус: <b>${ws}</b>${wip}${extra}\n\nВыберите:"
+    local text="<b>goWARP pro v${WARP_VERSION}</b> (${mode_label})\nСервер: <code>${MY_IP:-N/A}</code>\nСтатус: <b>${ws}</b>${wip}${extra}\n\nВыберите:"
     local kbd; kbd=$(kbd_main)
     if [ -n "$msg_id" ]; then
         tg_edit "$chat_id" "$msg_id" "$text" "$kbd"
@@ -4424,8 +4584,7 @@ bot_daemon() {
     while true; do
         source "$WARP_CONF" 2>/dev/null
         local response
-        response=$(curl -s --max-time 35 \
-            "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=${offset}&timeout=30" 2>/dev/null)
+        response=$(_tg_curl "getUpdates?offset=${offset}&timeout=30" --max-time 35 2>/dev/null)
         [ -z "$response" ] && sleep 2 && continue
         local ok; ok=$(echo "$response" | jq -r '.ok // "false"')
         [ "$ok" != "true" ] && sleep 5 && continue
@@ -4486,44 +4645,95 @@ bot_daemon() {
 
 # ─── Bot menu (SSH) ──────────────────────────────────────────
 
-start_bot() {
-    source "$WARP_CONF"
-    [ -z "$BOT_TOKEN" ] && { echo -e "${RED}Задайте BOT_TOKEN!${NC}"; return; }
-    [ -f "$BOT_PID_FILE" ] && kill -0 "$(cat "$BOT_PID_FILE")" 2>/dev/null && { echo -e "${YELLOW}Уже запущен.${NC}"; return; }
-    cat > /etc/systemd/system/warp-bot.service <<EOF
+_bot_unit_write() {
+    local dst="${1:-$BOT_SERVICE}" tmp
+    mkdir -p "$(dirname "$dst")" 2>/dev/null || return 1
+    tmp=$(mktemp "${dst}.XXXXXX") || return 1
+    cat > "$tmp" <<EOF
 [Unit]
-Description=WARP Manager Telegram Bot
+Description=goWARP pro Telegram Bot
 After=network.target
+
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/gowarp --bot-daemon
+ExecStart=${GOWARP_BIN} --bot-daemon
 Restart=always
 RestartSec=5
+
 [Install]
 WantedBy=multi-user.target
 EOF
-    systemctl daemon-reload; systemctl enable warp-bot > /dev/null 2>&1; systemctl start warp-bot; sleep 1
-    if systemctl is-active warp-bot &>/dev/null; then
+    chmod 644 "$tmp" && mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+}
+
+BOT_MIGRATED_STARTED=0
+_migrate_legacy_warp_bot_unit() {
+    BOT_MIGRATED_STARTED=0
+    [ -f "$BOT_LEGACY_SERVICE" ] || return 0
+    local old_unit new_unit was_active=0 was_enabled=0
+    old_unit=$(basename "$BOT_LEGACY_SERVICE")
+    new_unit=$(basename "$BOT_SERVICE")
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active "$old_unit" >/dev/null 2>&1; then was_active=1; fi
+        if systemctl is-enabled "$old_unit" >/dev/null 2>&1; then was_enabled=1; fi
+        systemctl disable "$old_unit" >/dev/null 2>&1 || true
+        systemctl stop "$old_unit" >/dev/null 2>&1 || true
+    fi
+    _bot_unit_write "$BOT_SERVICE" || return 1
+    rm -f "$BOT_LEGACY_SERVICE"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        if [ "$was_enabled" = 1 ]; then
+            systemctl enable "$new_unit" >/dev/null 2>&1 || true
+        fi
+        if [ "$was_active" = 1 ]; then
+            systemctl start "$new_unit" >/dev/null 2>&1 || true
+            BOT_MIGRATED_STARTED=1
+        fi
+    fi
+    log_action "MIGRATE: legacy ${old_unit} -> ${new_unit} (active=${was_active}, enabled=${was_enabled})" 2>/dev/null || true
+}
+
+start_bot() {
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
+    _migrate_legacy_warp_bot_unit >/dev/null 2>&1 || true
+    source "$WARP_CONF"
+    [ -z "$BOT_TOKEN" ] && { echo -e "${RED}Задайте BOT_TOKEN!${NC}"; return; }
+    if systemctl is-active "$bot_unit" &>/dev/null || { [ -f "$BOT_PID_FILE" ] && kill -0 "$(cat "$BOT_PID_FILE")" 2>/dev/null; }; then
+        echo -e "${YELLOW}Уже запущен.${NC}"; return
+    fi
+    _bot_unit_write "$BOT_SERVICE" || { echo -e "${RED}[ERROR] не удалось записать ${BOT_SERVICE}${NC}"; return 1; }
+    systemctl daemon-reload; systemctl enable "$bot_unit" > /dev/null 2>&1; systemctl start "$bot_unit"; sleep 1
+    if systemctl is-active "$bot_unit" &>/dev/null; then
         echo -e "${GREEN}[OK] Бот запущен.${NC}"; log_action "Bot started"
     else
-        echo -e "${RED}[ERROR] journalctl -u warp-bot${NC}"
+        echo -e "${RED}[ERROR] journalctl -u ${bot_unit}${NC}"
     fi
 }
 
 stop_bot() {
-    systemctl stop warp-bot 2>/dev/null; systemctl disable warp-bot 2>/dev/null; rm -f "$BOT_PID_FILE"
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
+    systemctl stop "$bot_unit" 2>/dev/null; systemctl disable "$bot_unit" 2>/dev/null
+    systemctl stop warp-bot 2>/dev/null; systemctl disable warp-bot 2>/dev/null
+    rm -f "$BOT_PID_FILE"
     echo -e "${GREEN}[OK] Бот остановлен.${NC}"; log_action "Bot stopped"
 }
 
 bot_auto_chatid() {
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
+    systemctl disable "$bot_unit" 2>/dev/null
+    systemctl stop "$bot_unit" 2>/dev/null
     systemctl disable warp-bot 2>/dev/null
     systemctl stop warp-bot 2>/dev/null
     sleep 3
     local flush_resp last_uid
-    flush_resp=$(curl -s --connect-timeout 10 --max-time 20 "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=-1&limit=1")
+    flush_resp=$(_tg_curl "getUpdates?offset=-1&limit=1" --connect-timeout 10 --max-time 20)
     last_uid=$(echo "$flush_resp" | jq -r '.result[-1].update_id // empty' 2>/dev/null)
     if [ -n "$last_uid" ]; then
-        curl -s --connect-timeout 10 --max-time 20 "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=$((last_uid + 1))&limit=1" >/dev/null 2>&1
+        _tg_curl "getUpdates?offset=$((last_uid + 1))&limit=1" --connect-timeout 10 --max-time 20 >/dev/null 2>&1
     fi
     echo -e "${YELLOW}  Отправьте боту любое сообщение в Telegram.${NC}"
     echo -e "${YELLOW}  Ожидаю до 30 секунд...${NC}"
@@ -4531,7 +4741,7 @@ bot_auto_chatid() {
     local c=""
     while [ "$attempts" -lt 6 ]; do
         sleep 5
-        local resp; resp=$(curl -s --max-time 5 "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?limit=5")
+        local resp; resp=$(_tg_curl "getUpdates?limit=5" --max-time 5)
         c=$(echo "$resp" | jq -r '[.result[].message.chat.id // empty] | map(select(. != "")) | unique | first // empty' 2>/dev/null)
         if [ -n "$c" ] && [[ "$c" =~ ^[0-9-]+$ ]]; then
             break
@@ -4570,12 +4780,13 @@ bot_auto_chatid() {
 
 bot_wizard() {
     clear
+    _migrate_legacy_warp_bot_unit >/dev/null 2>&1 || true
     echo -e "\n${CYAN}━━━ Настройка Telegram-бота ━━━${NC}\n"
 
     echo -e "${YELLOW}Шаг 1/3.${NC} Введите токен бота"
     echo -e "${DIM}  Получить: @BotFather → /newbot → скопировать токен${NC}\n"
-    read -p "  Токен: " t
-    if [ -z "$t" ]; then echo -e "  ${RED}Отменено.${NC}"; read -p "Enter..."; return; fi
+    read -r -p "  Токен: " t || return 1
+    if [ -z "$t" ]; then echo -e "  ${RED}Отменено.${NC}"; read -r -p "Enter..." || true; return; fi
     save_config_val "BOT_TOKEN" "$t"; BOT_TOKEN="$t"
     echo -e "  ${GREEN}✓ Токен сохранён${NC}\n"
 
@@ -4590,29 +4801,34 @@ bot_wizard() {
     start_bot
     echo ""
 
-    if systemctl is-active warp-bot &>/dev/null; then
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
+    if systemctl is-active "$bot_unit" &>/dev/null; then
         echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
         echo -e "${GREEN}  ✅ Бот настроен и запущен!${NC}"
         echo -e "${GREEN}  Откройте бота в Telegram и нажмите /start${NC}"
         echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     else
         echo -e "${YELLOW}  ⚠ Бот может не запуститься. Проверьте:${NC}"
-        echo -e "  ${WHITE}journalctl -u warp-bot --no-pager -n 10${NC}"
+        echo -e "  ${WHITE}journalctl -u ${bot_unit} --no-pager -n 10${NC}"
     fi
-    read -p "  Enter..."
+    read -r -p "  Enter..." || true
 }
 
 bot_menu() {
+    _migrate_legacy_warp_bot_unit >/dev/null 2>&1 || true
     source "$WARP_CONF" 2>/dev/null
     if [ -z "${BOT_TOKEN:-}" ]; then
         bot_wizard
         return
     fi
 
+    local bot_unit
+    bot_unit=$(basename "$BOT_SERVICE")
     while true; do
         clear; source "$WARP_CONF" 2>/dev/null
         local bs="${RED}Выкл${NC}"
-        systemctl is-active warp-bot &>/dev/null && bs="${GREEN}Вкл${NC}"
+        systemctl is-active "$bot_unit" &>/dev/null && bs="${GREEN}Вкл${NC}"
         local td="***${BOT_TOKEN: -6}"
 
         echo -e "\n${CYAN}━━━ Telegram Bot ━━━${NC}\n"
@@ -4628,13 +4844,13 @@ bot_menu() {
         echo ""
         read -r -p "  Выбор: " ch || return 0
         case $ch in
-            1) start_bot; read -p "  Enter..." ;;
-            2) stop_bot; read -p "  Enter..." ;;
-            3) echo "  Токен:"; read -p "  > " t
+            1) start_bot; read -r -p "  Enter..." || return 0 ;;
+            2) stop_bot; read -r -p "  Enter..." || return 0 ;;
+            3) echo "  Токен:"; read -r -p "  > " t || return 0
                [ -n "$t" ] && save_config_val "BOT_TOKEN" "$t" && BOT_TOKEN="$t" && echo -e "  ${GREEN}OK${NC}"
-               read -p "  Enter..." ;;
+               read -r -p "  Enter..." || return 0 ;;
             4) echo -e "\n  ${WHITE}Узнать Chat ID: ${GREEN}@userinfobot${WHITE} → /start → скопируйте Id${NC}"
-               echo "  Chat ID:"; read -p "  > " c
+               echo "  Chat ID:"; read -r -p "  > " c || return 0
                if [ -n "$c" ] && [[ "$c" =~ ^[0-9-]+$ ]]; then
                    save_config_val "BOT_CHAT_ID" "$c"; BOT_CHAT_ID="$c"
                    echo -e "  ${GREEN}✓ Chat ID: $c${NC}"
@@ -4642,10 +4858,10 @@ bot_menu() {
                else
                    echo -e "  ${RED}Некорректный ID${NC}"
                fi
-               read -p "  Enter..." ;;
+               read -r -p "  Enter..." || return 0 ;;
             5) bot_auto_chatid
                echo -e "  ${YELLOW}Перезапустите бота (п.1) чтобы применить.${NC}"
-               read -p "  Enter..." ;;
+               read -r -p "  Enter..." || return 0 ;;
             0) return ;;
         esac
     done
@@ -4662,7 +4878,7 @@ show_promo() {
 show_info() {
     clear; echo ""
     echo -e "${MAGENTA}**********************************************************${NC}"
-    echo -e "${MAGENTA}  WARP Manager v${WARP_VERSION} — Инструкция${NC}"
+    echo -e "${MAGENTA}  goWARP pro v${WARP_VERSION} — Инструкция${NC}"
     echo -e "${MAGENTA}**********************************************************${NC}"
     echo ""
     if has_3xui_mode; then
@@ -4686,7 +4902,7 @@ show_info() {
     echo -e "${GREEN}  ✓${NC}  Чистый IP от Cloudflare"
     echo -e "${GREEN}  ✓${NC}  Telegram-бот"
     echo -e "${GREEN}  ✓${NC}  Бесплатно (Cloudflare WARP)"
-    echo ""; read -p "Enter..."
+    echo ""; read -r -p "Enter..." || true
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -4696,10 +4912,11 @@ show_info() {
 full_uninstall() {
     clear
     echo -e "\n${RED}**********************************************************${NC}"
-    echo -e "${RED}  ПОЛНОЕ УДАЛЕНИЕ WARP MANAGER${NC}"
+    echo -e "${RED}  ПОЛНОЕ УДАЛЕНИЕ goWARP pro${NC}"
     echo -e "${RED}**********************************************************${NC}\n"
     echo -e "${WHITE}Режим: ${CYAN}${MODE}${NC}\n"
-    read -p "$(echo -e "${RED}Удалить полностью? (y/n): ${NC}")" c1
+    printf '%b' "${RED}Удалить полностью? (y/n): ${NC}"
+    read -r c1 || return 1
     [[ "$c1" != "y" ]] && return
 
     local operation_fd
@@ -4714,20 +4931,24 @@ full_uninstall() {
     fi
 
     if has_3xui_mode; then uninstall_3xui || { exec {operation_fd}>&-; return 1; }; fi
+    systemctl stop gowarp-bot 2>/dev/null; systemctl disable gowarp-bot 2>/dev/null
+    systemctl stop warp-bot 2>/dev/null; systemctl disable warp-bot 2>/dev/null
+    rm -f "$BOT_SERVICE" "$BOT_LEGACY_SERVICE"; systemctl daemon-reload 2>/dev/null
+    [ -f "$BOT_PID_FILE" ] && { kill "$(cat "$BOT_PID_FILE")" 2>/dev/null; rm -f "$BOT_PID_FILE"; }
     # P1.2 fix (Codex 002): log_action ДО удаления лога, иначе файл пересоздаётся.
     health_service_remove
     log_action "UNINSTALL: full removal ($MODE) — about to remove $WARP_DIR and $WARP_LOG"
     rm -rf "$WARP_DIR" "$WARP_LOG"
     echo -e "  ${GREEN}✓${NC}  Конфигурация и логи"
-    rm -f /usr/local/bin/gowarp
+    rm -f "$GOWARP_BIN"
     echo -e "  ${GREEN}✓${NC}  Команда gowarp"
 
     echo -e "\n${GREEN}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${GREEN}  WARP Manager полностью удалён.${NC}"
+    echo -e "${GREEN}  goWARP pro полностью удалён.${NC}"
     has_3xui_mode && echo -e "${WHITE}  Уберите outbound \"warp\" из 3X-UI!${NC}"
     echo -e "${GREEN}══════════════════════════════════════════════════════════════${NC}"
     # НЕ вызываем log_action после rm $WARP_LOG — иначе recreate
-    read -p "Enter..."
+    read -r -p "Enter..." || true
     exit 0
 }
 
@@ -4776,14 +4997,18 @@ show_menu() {
                     echo -e "  ${YELLOW}⚠ Контейнеры используют одну регистрацию WARP; возможны потери пакетов. Нажмите 3.${NC}"
                 fi
                 _pend=$(for _f in "$HOST_WGCF_BAK_ROOT"/*/recovery-required; do [ -f "$_f" ] && basename "$(dirname "$_f")"; done | tr '\n' ' ')
-                [ -z "$_pend" ] || echo -e "  ${YELLOW}⚠ Перевыпуск WARP не завершён: $(awg_list "$_pend"). Нажмите 3 — goWARP доведёт его до конца.${NC}"
+                [ -z "$_pend" ] || echo -e "  ${YELLOW}⚠ Перевыпуск WARP не завершён: $(awg_list "$_pend"). Нажмите 3 — goWARP pro доведёт его до конца.${NC}"
                 _pend=$(for _f in "$HOST_WGCF_BAK_ROOT"/*/container/recovery-required; do _d=${_f%/container/recovery-required}; [ -f "$_f" ] && [ ! -f "$_d/recovery-required" ] && basename "$_d"; done | tr '\n' ' ')
-                [ -z "$_pend" ] || echo -e "  ${YELLOW}⚠ Смена клиентов WARP не откатилась: $(awg_list "$_pend"). Откройте п.5 и примените выбор — goWARP сначала вернёт прежний.${NC}"
+                [ -z "$_pend" ] || echo -e "  ${YELLOW}⚠ Смена клиентов WARP не откатилась: $(awg_list "$_pend"). Откройте п.5 и примените выбор — goWARP pro сначала вернёт прежний.${NC}"
             fi
         fi
         local bs="${DIM}не настроен${NC}"
         if [ -n "${BOT_TOKEN:-}" ]; then
-            systemctl is-active warp-bot &>/dev/null && bs="${GREEN}работает${NC}" || bs="${YELLOW}остановлен${NC}"
+            if systemctl is-active "$(basename "$BOT_SERVICE")" &>/dev/null || systemctl is-active warp-bot &>/dev/null; then
+                bs="${GREEN}работает${NC}"
+            else
+                bs="${YELLOW}остановлен${NC}"
+            fi
         fi
         echo -e "  ${WHITE}Бот:${NC}       ${bs}"
         local health_line=""
@@ -4803,7 +5028,10 @@ show_menu() {
         fi
         [ -z "$health_line" ] || echo -e "  ${WHITE}Автопроверка:${NC} ${health_line}"
         if [ -n "$UPGRADED_FROM" ]; then
-            local upgrade_text="выбор клиентов WARP — по ключам, переживает смену подсети и пересоздание контейнеров."
+            local upgrade_text="ключ через GOWARP_KEY, конфиг curl без секретов в argv, проверка порта SOCKS5, юнит gowarp-bot.service и --action=upgrade."
+            if [ "$(printf '%s\n2.5.2\n' "${UPGRADED_FROM%-}" | sort -V | head -1)" != 2.5.2 ]; then
+                upgrade_text="выбор клиентов WARP — по ключам, переживает смену подсети и пересоздание контейнеров; ${upgrade_text}"
+            fi
             if [ "$(printf '%s\n2.5.1\n' "${UPGRADED_FROM%-}" | sort -V | head -1)" != 2.5.1 ]; then
                 upgrade_text="WARP в контейнерах — на стандартном WireGuard, автопроверка следит за задержкой; ${upgrade_text}"
             fi
@@ -4827,11 +5055,11 @@ show_menu() {
         echo -e "  7) 🤖 Telegram-бот"
         echo -e "  8) 📊 Статус и диагностика"
         echo -e "  9) 📚 Инфо и промо"
-        echo -e " 10) ${RED}Удалить WARP Manager полностью${NC}"
+        echo -e " 10) ${RED}Удалить goWARP pro полностью${NC}"
         echo -e "  0) Выход"
         echo -e "${CYAN}──────────────────────────────────────────────────────${NC}"
         local ch
-        read -r -p "  Выбор: " ch || return 0
+        read -r -p "  Выбор: " ch || exit 0
         case "$ch" in
             1)  if has_3xui_mode; then install_warp_3xui; fi
                 if has_awg_mode; then install_warp_awg; fi ;;
@@ -4888,7 +5116,7 @@ show_status_all() {
     fi
     echo ""
     plus_check_now
-    echo ""; read -r -p "  Enter..."
+    echo ""; read -r -p "  Enter..." || true
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -4900,7 +5128,7 @@ run_startup() {
 
     clear; echo ""
     echo -e "${MAGENTA}**********************************************************${NC}"
-    echo -e "${MAGENTA}  WARP Manager v${WARP_VERSION} — Загрузка${NC}"
+    echo -e "${MAGENTA}  goWARP pro v${WARP_VERSION} — Загрузка${NC}"
     echo -e "${MAGENTA}**********************************************************${NC}"
     echo ""
 
@@ -4938,7 +5166,7 @@ run_startup() {
 
     ((s++))
     printf "  ${CYAN}[%d/%d]${NC}  ${YELLOW}⏳${NC}  Определение режима..." "$s" "$total"
-    detect_mode
+    detect_mode || exit 1
     local mode_label="3X-UI"
     [ "$MODE" = "amnezia" ] && mode_label="AmneziaWG"
     [ "$MODE" = "both" ] && mode_label="3X-UI + AmneziaWG"
@@ -4968,7 +5196,7 @@ run_startup() {
     local w=40 bar=""
     for ((i=0; i<w; i++)); do bar+="█"; done
     echo -e "  ${CYAN}[${GREEN}${bar}${CYAN}]${NC} ${GREEN}100%${NC}"
-    echo -e "\n  ${GREEN}✅  WARP Manager v${WARP_VERSION} (${mode_label}) готов!${NC}\n"
+    echo -e "\n  ${GREEN}✅  goWARP pro v${WARP_VERSION} (${mode_label}) готов!${NC}\n"
     sleep 1
 
     show_menu
@@ -5045,7 +5273,7 @@ health_service_install() {
     tmp=$(mktemp "${HEALTH_SERVICE}.XXXXXX") || return 1
     cat > "$tmp" <<EOF
 [Unit]
-Description=goWARP: проверка WARP каждые ${HEALTH_INTERVAL} с и автопереподключение
+Description=goWARP pro: проверка WARP каждые ${HEALTH_INTERVAL} с и автопереподключение
 After=network-online.target docker.service warp-svc.service
 Wants=network-online.target
 
@@ -5627,12 +5855,247 @@ health_daemon() {
 }
 
 # ═══════════════════════════════════════════════════════════════
+#  HEADLESS CLI (--action=upgrade)
+# ═══════════════════════════════════════════════════════════════
+
+_json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
+
+_action_err() {
+    local code="$1" msg="$2" extra="${3:-}"
+    if [ -n "$extra" ]; then
+        printf '{"status":"error","contract":1,"product":"gowarp","code":"%s","message":"%s",%s}\n' \
+            "$(_json_escape "$code")" "$(_json_escape "$msg")" "$extra"
+    else
+        printf '{"status":"error","contract":1,"product":"gowarp","code":"%s","message":"%s"}\n' \
+            "$(_json_escape "$code")" "$(_json_escape "$msg")"
+    fi
+}
+
+_read_gh_token() {
+    local tok="${GH_TOKEN:-}" tf="${GOWARP_TOKEN_FILE:-/opt/go-installer/token}"
+    if [ -z "$tok" ] && [ -r "$tf" ]; then
+        IFS= read -r tok < "$tf" 2>/dev/null || tok=""
+    fi
+    tok="${tok%$'\r'}"
+    tok="${tok#"${tok%%[![:space:]]*}"}"
+    tok="${tok%"${tok##*[![:space:]]}"}"
+    printf '%s' "$tok"
+}
+
+# Fetch a GitHub API or raw URL using a 0600 curl config file so GH_TOKEN never appears in argv.
+_gh_curl() (
+    local url="$1" tok="$2"; shift 2
+    [[ "$url" != *$'\n'* && "$url" != *$'\r'* && "$url" != *\"* && "$url" != *\\* ]] || exit 1
+    [[ "$tok" != *$'\n'* && "$tok" != *$'\r'* && "$tok" != *\"* && "$tok" != *\\* ]] || exit 1
+    umask 077
+    local cfg
+    cfg=$(mktemp "${TMPDIR:-/tmp}/gowarp-gh.XXXXXX") || exit 1
+    trap 'rm -f "$cfg"' EXIT INT TERM
+    chmod 600 "$cfg" 2>/dev/null || exit 1
+    {
+        printf 'url = "%s"\n' "$url"
+        if [ -n "$tok" ]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$tok"
+        fi
+        printf 'header = "User-Agent: goWARP-pro/%s"\n' "$WARP_VERSION"
+    } > "$cfg" || exit 1
+    curl -fsSL --config "$cfg" "$@"
+)
+
+action_cli() {
+    exec </dev/null
+    local act="" expect_ver="" branch="" want_json=0 out_fd=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --action=*)         act="${1#--action=}" ;;
+            --expect-version=*) expect_ver="${1#--expect-version=}" ;;
+            --expect-version)   shift; expect_ver="${1:-}" ;;
+            --branch=*)         branch="${1#--branch=}" ;;
+            --branch)           shift; branch="${1:-}" ;;
+            --json)             want_json=1 ;;
+            *)
+                _action_err "invalid_params" "Unsupported option: $1"
+                return 64 ;;
+        esac
+        shift
+    done
+
+    if [ "$act" != "upgrade" ]; then
+        _action_err "invalid_action" "Unsupported action: ${act:-none} (supported: upgrade)"
+        return 64
+    fi
+    if [ -n "$expect_ver" ] && [[ ! "$expect_ver" =~ ^[0-9][0-9A-Za-z._-]*$ ]]; then
+        _action_err "invalid_params" "Invalid expect-version: ${expect_ver}"
+        return 64
+    fi
+
+    # Isolate stdout strictly for single-line JSON output; redirect helper chatter to stderr.
+    exec {out_fd}>&1
+    exec 1>&2
+    _act_emit() {
+        printf '%s\n' "$1" >&"$out_fd"
+        exec 1>&"$out_fd"
+        exec {out_fd}>&-
+    }
+
+    if [ -z "${GOWARP_TEST:-}" ] && [ -z "${GOWARP_UPGRADE_LOCAL_FILE:-}" ] && [ "$EUID" -ne 0 ]; then
+        _act_emit "$(_action_err "not_root" "Root privileges required")"
+        return 1
+    fi
+
+    if [ -z "$branch" ]; then
+        branch=$(_read_install_source_branch)
+    fi
+    if [[ ! "$branch" =~ ^[A-Za-z0-9._/-]{1,64}$ ]] || [[ "$branch" == *".."* ]] || [[ "$branch" == /* ]] || [[ "$branch" == */ ]]; then
+        _act_emit "$(_action_err "invalid_branch" "Invalid branch name: ${branch}")"
+        return 1
+    fi
+
+    local staged="" sha="" ref_or_sha="$branch" tok="" got_ver="" first_line=""
+    staged=$( (umask 077; mktemp "${TMPDIR:-/tmp}/gowarp-upgrade.XXXXXX") ) || {
+        _act_emit "$(_action_err "install_failed" "Failed to create staging file")"
+        return 1
+    }
+    chmod 700 "$staged" 2>/dev/null || { rm -f "$staged"; _act_emit "$(_action_err "install_failed" "Failed to chmod staging file")"; return 1; }
+
+    if [ -n "${GOWARP_UPGRADE_LOCAL_FILE:-}" ]; then
+        if [ ! -r "$GOWARP_UPGRADE_LOCAL_FILE" ] || ! cp -f "$GOWARP_UPGRADE_LOCAL_FILE" "$staged" || ! chmod 700 "$staged"; then
+            rm -f "$staged"
+            _act_emit "$(_action_err "download_failed" "Cannot read local upgrade file")"
+            return 1
+        fi
+        if [[ "${GOWARP_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            sha="${GOWARP_SHA,,}"
+        fi
+    else
+        tok=$(_read_gh_token)
+        local api_sha=""
+        api_sha=$(_gh_curl "https://api.github.com/repos/${WARP_REPO}/commits/${branch}" "$tok" \
+            --connect-timeout 10 --max-time 15 \
+            -H "Accept: application/vnd.github.sha" 2>/dev/null | tr -d '[:space:]') || api_sha=""
+        if [[ "$api_sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            sha="${api_sha,,}"
+            ref_or_sha="$sha"
+        else
+            sha=""
+            ref_or_sha="$branch"
+        fi
+        if ! _gh_curl "https://raw.githubusercontent.com/${WARP_REPO}/${ref_or_sha}/warp.sh" "$tok" \
+            --connect-timeout 10 --max-time 60 -o "$staged" 2>/dev/null; then
+            rm -f "$staged"
+            _act_emit "$(_action_err "download_failed" "Failed to download warp.sh from ${WARP_REPO}@${ref_or_sha}")"
+            return 1
+        fi
+        chmod 700 "$staged"
+    fi
+
+    # Verify #!/bin/bash shebang without pipes (safe under pipefail).
+    IFS= read -r first_line < "$staged" 2>/dev/null || first_line=""
+    first_line="${first_line%$'\r'}"
+    case "$first_line" in
+        '#!/bin/bash'|'#!/bin/bash '*) ;;
+        *)
+            rm -f "$staged"
+            _act_emit "$(_action_err "invalid_artifact" "Downloaded warp.sh missing #!/bin/bash header")"
+            return 1 ;;
+    esac
+
+    if ! "${BASH:-bash}" -n "$staged" 2>/dev/null; then
+        rm -f "$staged"
+        _act_emit "$(_action_err "invalid_artifact" "Downloaded warp.sh failed bash syntax validation")"
+        return 1
+    fi
+
+    got_ver=$(sed -nE 's/^WARP_VERSION="([^"]+)"$/\1/p' "$staged" 2>/dev/null | head -1)
+    if [ -z "$got_ver" ]; then
+        rm -f "$staged"
+        _act_emit "$(_action_err "invalid_artifact" "Could not extract WARP_VERSION from downloaded warp.sh")"
+        return 1
+    fi
+
+    if [ -n "$expect_ver" ] && [ "$got_ver" != "$expect_ver" ]; then
+        rm -f "$staged"
+        _act_emit "$(_action_err "version_mismatch" "Expected version ${expect_ver}, got ${got_ver}" \
+            "\"expected_version\":\"$(_json_escape "$expect_ver")\",\"actual_version\":\"$(_json_escape "$got_ver")\"")"
+        return 1
+    fi
+
+    local bin_dir bin_tmp
+    bin_dir=$(dirname "$GOWARP_BIN")
+    if ! mkdir -p "$bin_dir" 2>/dev/null; then
+        rm -f "$staged"
+        _act_emit "$(_action_err "install_failed" "Cannot create directory ${bin_dir}")"
+        return 1
+    fi
+    bin_tmp="${bin_dir}/.gowarp.upgrade.$$"
+    if ! cp -f "$staged" "$bin_tmp" || ! chmod 755 "$bin_tmp" || ! mv -f "$bin_tmp" "$GOWARP_BIN"; then
+        rm -f "$staged" "$bin_tmp"
+        _act_emit "$(_action_err "install_failed" "Failed to replace ${GOWARP_BIN}")"
+        return 1
+    fi
+    rm -f "$staged"
+
+    if ! _write_install_source "$branch" "$sha" "$WARP_REPO"; then
+        _act_emit "$(_action_err "install_failed" "Failed to write ${WARP_DIR}/.install-source")"
+        return 1
+    fi
+
+    # Non-interactive post-upgrade steps: config migration, legacy bot unit migration, restart active units.
+    if [ -f "$WARP_CONF" ]; then
+        GOWARP_HEADLESS=1 init_config >/dev/null 2>&1 || true
+        if command -v flock >/dev/null 2>&1; then
+            save_config_val "INSTALLED_VERSION" "$got_ver" >/dev/null 2>&1 || true
+        fi
+    fi
+    _migrate_legacy_warp_bot_unit >/dev/null 2>&1 || true
+    if command -v systemctl >/dev/null 2>&1; then
+        local u bot_unit
+        bot_unit=$(basename "$BOT_SERVICE")
+        for u in "$bot_unit" "$(basename "$HEALTH_SERVICE")" "$(basename "$AWG_WATCH_SERVICE")"; do
+            if [ "$u" = "$bot_unit" ] && [ "${BOT_MIGRATED_STARTED:-0}" = 1 ]; then
+                continue
+            fi
+            if systemctl is-active "$u" >/dev/null 2>&1; then
+                systemctl restart "$u" >/dev/null 2>&1 || log_action "UPGRADE: restart failed for ${u}" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    log_action "HEADLESS UPGRADE: branch=${branch}, version=${got_ver}, sha=${sha:-none}" 2>/dev/null || true
+    _act_emit "$(printf '{"status":"success","contract":1,"product":"gowarp","branch":"%s","installed_version":"%s"}' \
+        "$(_json_escape "$branch")" "$(_json_escape "$got_ver")")"
+    return 0
+}
+
+# ═══════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ═══════════════════════════════════════════════════════════════
+
+_is_action_cli=0
+for _arg in "$@"; do
+    case "$_arg" in --action=*) _is_action_cli=1; break ;; esac
+done
+if [ "$_is_action_cli" = 1 ]; then
+    action_cli "$@"
+    exit $?
+fi
 
 case "${1:-}" in
     --bot-daemon) init_config; bot_daemon ;;
     --health-daemon) health_daemon ;;
     --healthcheck) [ "$EUID" -eq 0 ] || exit 1; health_tick; exit 0 ;;
-    *) check_root; init_config || exit 1; check_license "${1:-}"; run_startup ;;
+    *)
+        if [ ! -t 0 ]; then
+            echo "goWARP pro: интерактивный режим требует TTY (для безголового обновления используйте --action=upgrade --json)." >&2
+            exit 1
+        fi
+        check_root; init_config || exit 1; check_license "${1:-}"; run_startup ;;
 esac
