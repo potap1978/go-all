@@ -7,6 +7,9 @@
 # Stand round 2 (K0 п. 8): secrets never on a command line (Н-10), nothing from
 # PyPI on a key install (Н-11), W_LEFT lists every package (Н-13).
 # Sourced by test_keyinstall.sh, uses its helpers: T, PY, check.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    exec "${BASH:-bash}" "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/test_keyinstall.sh" --only=secret_tests.sh
+fi
 
 # ── panel login straight into x-ui.db (xuilogin) ─────────────────────────
 mkxdb() {   # mkxdb <db> <stored password of the first user> [epoch]

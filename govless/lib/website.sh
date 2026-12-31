@@ -398,26 +398,76 @@ HOOK
 setup_ssl_auto_renewal() {
     _install_certbot_deploy_hook
 
+    local _ufiles=""
+    command -v systemctl >/dev/null 2>&1 && _ufiles=$(systemctl list-unit-files certbot.timer 2>/dev/null || true)
     if [ -f /etc/systemd/system/certbot.timer ] \
        || [ -f /lib/systemd/system/certbot.timer ] \
        || [ -f /usr/lib/systemd/system/certbot.timer ] \
-       || systemctl list-unit-files certbot.timer 2>/dev/null | grep -q 'certbot\.timer'; then
+       || grep -q 'certbot\.timer' <<<"$_ufiles"; then
         systemctl enable certbot.timer 2>/dev/null || true
         systemctl start certbot.timer 2>/dev/null || true
         log_success "$(t site_renew_timer)"
         return 0
     fi
 
-    if ! crontab -l 2>/dev/null | grep -q "certbot renew"; then
-        (crontab -l 2>/dev/null; echo "0 3 * * * certbot renew --quiet --post-hook 'systemctl reload nginx'") | crontab -
+    local _ct=""
+    command -v crontab >/dev/null 2>&1 && _ct=$(crontab -l 2>/dev/null || true)
+    if ! grep -q "certbot renew" <<<"$_ct"; then
+        (printf '%s\n' "$_ct" | sed '/^$/d'; echo "0 3 * * * certbot renew --quiet --post-hook 'systemctl reload nginx'") | crontab -
         log_success "$(t site_renew_cron)"
     fi
 }
 
-# Heal webroot ACME renewal on cert reuse / Pro restore / repair (TLS-2):
+# Check whether any neighbor vhost (godns, gotelegram, goamnezia, kaskad) owns $1 (B1-07).
+_govless_domain_owned_by_neighbour() {
+    local domain="${1:-}"
+    [ -n "$domain" ] || return 1
+    local ng_dir="${GOVLESS_NGINX_DIR:-/etc/nginx}"
+    [ -d "$ng_dir" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$ng_dir" "$domain" <<'PYEOF' 2>/dev/null
+import os, re, sys
+
+ng_dir, domain = sys.argv[1], sys.argv[2].strip().lower()
+if not domain:
+    sys.exit(1)
+
+NEIGH_NAME_RE = re.compile(r"(godns|gotelegram|goamnezia|gokaskad|kaskad)", re.I)
+NEIGH_BODY_RE = re.compile(r"\b(godns|gotelegram|goamnezia|gokaskad|kaskad|telemt|dnsdist)\b", re.I)
+DOM_RE = re.compile(rf"(?<![A-Za-z0-9.-]){re.escape(domain)}(?![A-Za-z0-9.-])", re.I)
+
+for sub in ("sites-enabled", "sites-available", "conf.d", "stream-conf.d"):
+    d = os.path.join(ng_dir, sub)
+    if not os.path.isdir(d):
+        continue
+    try:
+        entries = sorted(os.listdir(d))
+    except OSError:
+        continue
+    for fn in entries:
+        low = fn.lower()
+        if low.startswith("govless"):
+            continue
+        fp = os.path.join(d, fn)
+        if not os.path.isfile(fp):
+            continue
+        try:
+            txt = open(fp, encoding="utf-8", errors="replace").read(262144)
+        except OSError:
+            continue
+        if not DOM_RE.search(txt):
+            continue
+        if NEIGH_NAME_RE.search(fn) or NEIGH_BODY_RE.search(txt):
+            sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+# Heal webroot ACME renewal on cert reuse / Pro restore / repair (TLS-2, B1-07):
 # - ensures /var/www/certbot/.well-known/acme-challenge exists
-# - migrates standalone renewal config to webroot = /var/www/certbot so renewals
-#   succeed while nginx holds :80
+# - only mutates /etc/letsencrypt/renewal/${domain}.conf when ${domain} matches
+#   goVLESS pro's configured domain and no neighbor vhost (godns, gotelegram,
+#   goamnezia, kaskad) owns it, backing up ${domain}.conf.govless.bak first
 # - ensures deploy hook + certbot timer/cron are active
 _heal_certbot_webroot_renewal() {
     local domain="${1:-}"
@@ -428,12 +478,37 @@ _heal_certbot_webroot_renewal() {
     chmod 755 "$webroot" "${webroot}/.well-known" "${webroot}/.well-known/acme-challenge" 2>/dev/null || true
     chown -Rh root:www-data "$webroot" 2>/dev/null || chown -Rh root:nginx "$webroot" 2>/dev/null || true
 
+    # Ownership guard (B1-07): verify ${domain} belongs to goVLESS pro and not a neighbor.
+    local _owned_dom=""
+    if [ -f "${GOVLESS_CONFIG:-/opt/govless/config.json}" ]; then
+        _owned_dom=$(config_get domain "" 2>/dev/null || true)
+    fi
+    if [ -z "$_owned_dom" ] && [ "${KI_ACTIVE:-0}" = "1" ] && [ -n "${KI_DOMAIN:-}" ]; then
+        _owned_dom="$KI_DOMAIN"
+    fi
+    if [ -z "$_owned_dom" ] && [ -f "${NGINX_SITE_CONF:-/etc/nginx/sites-available/govless}" ] \
+       && grep -q '^# goVLESS Pro mode' "${NGINX_SITE_CONF:-/etc/nginx/sites-available/govless}" 2>/dev/null; then
+        _owned_dom=$(sed -nE 's/^[[:space:]]*server_name[[:space:]]+([^;[[:space:]]+).*/\1/p' "${NGINX_SITE_CONF:-/etc/nginx/sites-available/govless}" 2>/dev/null | awk 'NR==1{print; exit}') || _owned_dom=""
+    fi
+    local _dom_lc _owned_lc
+    _dom_lc=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
+    _owned_lc=$(printf '%s' "$_owned_dom" | tr '[:upper:]' '[:lower:]')
+    if [ -z "$_owned_lc" ] || [ "$_dom_lc" != "$_owned_lc" ]; then
+        return 0
+    fi
+    if _govless_domain_owned_by_neighbour "$domain"; then
+        return 0
+    fi
+
     local rconf="${le_dir}/renewal/${domain}.conf"
-    if [ -f "$rconf" ] && command -v python3 >/dev/null 2>&1; then
+    if [ -f "$rconf" ] && [ ! -L "$rconf" ] && command -v python3 >/dev/null 2>&1; then
         python3 - "$rconf" "$domain" "$webroot" <<'PYEOF' 2>/dev/null || true
-import os, re, sys, tempfile
+import os, re, shutil, sys, tempfile
 rconf, domain, webroot = sys.argv[1], sys.argv[2], sys.argv[3]
 txt = open(rconf, encoding="utf-8", errors="replace").read()
+# Refuse to rewrite a renewal file that references a neighbor product's paths/hooks.
+if re.search(r'\b(godns|gotelegram|goamnezia|gokaskad|kaskad|telemt|dnsdist)\b', txt, re.I):
+    sys.exit(0)
 changed = False
 if re.search(r'(?m)^\s*authenticator\s*=\s*standalone\s*$', txt):
     txt = re.sub(r'(?m)^(\s*authenticator\s*=\s*)standalone(\s*)$', r'\1webroot\2', txt)
@@ -454,10 +529,15 @@ if re.search(r'(?m)^\s*authenticator\s*=\s*webroot\s*$', txt):
             txt = txt.replace("[[webroot_map]]", f"[[webroot_map]]\n{domain} = {webroot}", 1)
         changed = True
 if changed:
+    bak = rconf + ".govless.bak"
+    if not os.path.exists(bak):
+        shutil.copy2(rconf, bak)
     d = os.path.dirname(rconf) or "."
+    st_mode = os.stat(rconf).st_mode & 0o777
     fd, tmp = tempfile.mkstemp(prefix=".rconf.", dir=d)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(txt)
+    os.chmod(tmp, st_mode)
     os.replace(tmp, rconf)
 PYEOF
     fi

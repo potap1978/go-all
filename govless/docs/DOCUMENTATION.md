@@ -261,7 +261,7 @@ flowchart TB
 ```bash
 ssh root@<твой-ip>
 
-bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/govless/bootstrap.sh)
 ```
 
 Ответь:
@@ -873,7 +873,7 @@ curl -i http://domain.com/.well-known/acme-challenge/test
 ```bash
 # 0. Бэкап (см. §7)
 x-ui uninstall
-bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/govless/bootstrap.sh)
 # Restore из бэкапа
 ```
 
@@ -1838,7 +1838,7 @@ python3 -m py_compile phase-a/govlessctl/*.py phase-a/bot/*.py phase-a/bot/handl
 
 ```bash
 ssh root@<vps>
-bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+bash <(curl -sL https://raw.githubusercontent.com/potap1978/go-all/main/govless/bootstrap.sh)
 cd /opt/govless-installer
 bash phase-a/systemd/install/install_phase_a.sh
 ```

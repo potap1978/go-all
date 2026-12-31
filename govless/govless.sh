@@ -5,7 +5,7 @@
 # modified or not — is prohibited without prior written permission.
 
 # ╔═══════════════════════════════════════════════════════════════╗
-# ║  goVLESS v${GOVLESS_VERSION} — 3X-UI VPN installer with stealth masking  ║
+# ║  goVLESS pro v${GOVLESS_VERSION} — 3X-UI VPN installer with stealth masking  ║
 # ║  Lite: VLESS + Reality (masquerade as popular site)          ║
 # ║  Pro:  VLESS + TLS (your domain + real website)              ║
 # ║                                                               ║
@@ -139,14 +139,17 @@ install_lite() {
     fi
 
     # 3. Select transport protocol (TCP / XHTTP / gRPC)
-    select_transport
-    select_fingerprint
+    select_transport || return 1
+    select_fingerprint || return 1
 
-    # 4. Ask how many keys
+    # 4. Ask how many keys (EOF cancels instead of accepting default 3 — B1-08)
     echo ""
     echo -ne "  $(t users_ask_count) $(t users_ask_count_hint): "
-    local users_count_input
-    read -r users_count_input || users_count_input=""
+    local users_count_input=""
+    if ! read -r users_count_input; then
+        echo "" >&2
+        return 1
+    fi
     local users_count="${users_count_input:-3}"
     # Validate: must be number 1-100
     if ! [[ "$users_count" =~ ^[0-9]{1,3}$ ]] || [ "$users_count" -lt 1 ] || [ "$users_count" -gt 100 ]; then
@@ -362,7 +365,7 @@ install_pro() {
             # Let's Encrypt отвергает невалидный контакт, а подсказка винила DNS
             # и порт 80 (QA U-04) — проверяем формат здесь.
             [ -z "$email" ] && break
-            printf '%s' "$email" | grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[A-Za-z]{2,}$' && break
+            grep -qE '^[^@[:space:]]+@[^@[:space:]]+\.[A-Za-z]{2,}$' <<<"$email" && break
             log_warning "$(t pro_bad_email)"
             _etry=$((_etry+1)); [ "$_etry" -ge 3 ] && { email=""; break; }
         done
@@ -406,13 +409,16 @@ install_pro() {
         fi
     fi
 
-    # 5. Ask how many keys (lazy = 5, no prompt)
+    # 5. Ask how many keys (lazy = 5, no prompt; EOF cancels — B1-08)
     local users_count=5
     if [ "${GOVLESS_LAZY:-0}" != "1" ]; then
         echo ""
         echo -ne "  $(t users_ask_count) $(t users_ask_count_hint): "
-        local users_count_input
-        read -r users_count_input || users_count_input=""
+        local users_count_input=""
+        if ! read -r users_count_input; then
+            echo "" >&2
+            return 1
+        fi
         users_count="${users_count_input:-3}"
         if ! [[ "$users_count" =~ ^[0-9]{1,3}$ ]] || [ "$users_count" -lt 1 ] || [ "$users_count" -gt 100 ]; then
             users_count=3
@@ -433,8 +439,8 @@ install_pro() {
         XUI_TRANSPORT="tcp"
         XUI_FP="${GOVLESS_FP:-safari}"
     else
-        select_transport pro
-        select_fingerprint
+        select_transport pro || return 1
+        select_fingerprint || return 1
     fi
 
     # 7. Show config summary
@@ -520,6 +526,7 @@ install_pro() {
     # /root/.govless_credentials reflects MODE=pro (was P2: defaulted to lite).
     config_set "mode" "pro"
     config_set "domain" "$domain"
+    declare -F _heal_certbot_webroot_renewal >/dev/null 2>&1 && _heal_certbot_webroot_renewal "$domain" || true
     # Re-point the panel at the domain LE cert now that the cert exists and the
     # domain is in config — so the panel is served at https://<domain>:<port>
     # with a browser-valid certificate (was: IP self-signed).
@@ -582,6 +589,7 @@ install_pro() {
     #     reads freshly persisted domain, server_ip, transport, tls_version, and fingerprint (R2-15)
     config_set "mode" "pro"
     config_set "domain" "$domain"
+    declare -F _heal_certbot_webroot_renewal >/dev/null 2>&1 && _heal_certbot_webroot_renewal "$domain" || true
     config_set "server_ip" "$server_ip"
     config_set "email" "$email"
     config_set "transport" "$XUI_TRANSPORT"
@@ -623,7 +631,7 @@ install_pro() {
     # 16. Done!
     echo ""
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════${NC}"
-    echo -e "  ${GREEN}${BOLD}  $(tf install_done "$GOVLESS_VERSION" "Pro")${NC}"
+    echo -e "  ${GREEN}${BOLD}  $(tf install_done "$GOVLESS_VERSION" "pro")${NC}"
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════${NC}"
     echo ""
 
@@ -927,7 +935,9 @@ _bot_venv_healthy() {
 
 _bot_env_get() {  # $1=key -> value on stdout
     [ -f "$BOT_ENV_FILE" ] || return 1
-    sed -nE "s/^$1=(.*)$/\1/p" "$BOT_ENV_FILE" | head -n1
+    local _matches=""
+    _matches=$(sed -nE "s/^$1=(.*)$/\1/p" "$BOT_ENV_FILE" 2>/dev/null || true)
+    printf '%s\n' "${_matches%%$'\n'*}"
 }
 
 _bot_env_set() {  # $1=key $2=value — replace-or-append, preserve perms/owner
@@ -964,8 +974,11 @@ _bot_getme() {  # $1=token -> echoes username if ok, else returns 1 (token on st
     [ -n "$_px_raw" ] && read -r -a _px <<<"$_px_raw"
     resp="$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$1" \
         | curl -q -fsS --max-time 10 "${_px[@]}" -K - 2>/dev/null)" || return 1
-    printf '%s' "$resp" | grep -q '"ok":true' || return 1
-    printf '%s' "$resp" | grep -oE '"username":"[^"]*"' | head -n1 | sed -E 's/.*:"([^"]*)"/\1/'
+    grep -q '"ok":true' <<<"$resp" || return 1
+    local _u=""
+    _u=$(grep -oE '"username":"[^"]*"' <<<"$resp" || true)
+    _u="${_u%%$'\n'*}"
+    sed -E 's/.*:"([^"]*)"/\1/' <<<"$_u"
 }
 
 bot_set_token() {
@@ -974,9 +987,9 @@ bot_set_token() {
     if [ -n "$cur" ]; then echo -e "  $(t bot_token_current_set) ${DIM}${cur:0:6}…${NC}"
     else log_warning "$(t bot_token_current_empty)"; fi
     echo -ne "  $(t bot_token_prompt) "
-    read -r tok
+    read -r tok || { echo ""; return; }
     tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
-    if ! printf '%s' "$tok" | grep -qE '^[0-9]{6,12}:[A-Za-z0-9_-]{30,}$'; then
+    if ! grep -qE '^[0-9]{6,12}:[A-Za-z0-9_-]{30,}$' <<<"$tok"; then
         log_warning "$(t bot_token_invalid)"; return
     fi
     log_info "$(t bot_token_verifying)"
@@ -1065,7 +1078,9 @@ bot_show_status() {
         svcs="govlessctl govless-bot webapp-frontend cloudflared-quick"
     fi
     for svc in $svcs; do
-        systemctl list-unit-files "${svc}.service" >/dev/null 2>&1 || continue
+        # list-unit-files exits 0 even with zero matches — absent units were
+        # printed as "stopped". `systemctl cat` fails when there is no unit.
+        systemctl cat "${svc}.service" >/dev/null 2>&1 || continue
         if systemctl is-active --quiet "$svc" 2>/dev/null; then echo -e "  ${GREEN}✓${NC} ${svc}: $(t bot_status_running)"
         else echo -e "  ${RED}✗${NC} ${svc}: $(t bot_status_stopped)"; fi
     done
@@ -1659,7 +1674,10 @@ submenu_manage() {
                         i=$((i+1))
                     done
                     echo -e "    ${CYAN}0)${NC} $(t back)"
-                    read -rp "  ▸ " pick || pick="0"
+                    if ! read -rp "  ▸ " pick; then
+                        echo "" >&2
+                        return 1
+                    fi
                     if [ "$pick" = "0" ] || [ -z "$pick" ]; then
                         continue
                     elif [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le "${#backups[@]}" ]; then
@@ -1732,7 +1750,7 @@ submenu_remove() {
 # ── Submenu: About ──────────────────────────────────────────────────────
 submenu_about() {
     print_header "$(t submenu_about_title)"
-    echo -e "  goVLESS:    v${GOVLESS_VERSION}"
+    echo -e "  goVLESS pro: v${GOVLESS_VERSION}"
     echo -e "  Engine:     3X-UI + Xray-core"
     echo -e "  Protocol:   VLESS + XTLS-Vision"
     echo -e "  Security:   Reality / TLS"

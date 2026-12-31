@@ -72,7 +72,7 @@ ki_py() { python3 -I "$KI_WORK/ki.py" "$@"; }
 ki_emit() {
     local out rc="$7"
     if ! out=$(ki_py result "${KI_TASK_FILE:--}" "$1" "$2" "$3" "$4" "$5" "$6"); then
-        out='{"contract":1,"iid":null,"id":"govless","status":"failed","code":"E_INTERNAL","message":"goVLESS internal error.","detail":{},"changed":false,"replayed":false,"version":null,"ref":null,"mode":null,"domain":null,"ports":[],"exits":[],"access":[],"warnings":[]}'
+        out='{"contract":1,"iid":null,"id":"govless","status":"failed","code":"E_INTERNAL","message":"goVLESS pro internal error.","detail":{},"changed":false,"replayed":false,"version":null,"ref":null,"mode":null,"domain":null,"ports":[],"exits":[],"access":[],"warnings":[]}'
         rc=1
     fi
     printf '%s\n' "$out" >&9
@@ -98,7 +98,7 @@ ki_refuse() {
 # Python wrote {"code":…,"detail":…} into a file: refuse with it.
 ki_refuse_file() {
     local f="$1" code
-    code=$(sed -n 's/^{"code":"\([A-Z0-9_]*\)".*/\1/p' "$f" | head -1)
+    code=$(sed -n '1s/^{"code":"\([A-Z0-9_]*\)".*/\1/p' "$f" 2>/dev/null || true)
     [ -n "$code" ] || code="E_INTERNAL"
     log_error "key-install: ${code}"
     ki_emit refused "$code" "$f" 0 0 - "$(ki_rc_for "$code")"
@@ -152,9 +152,10 @@ ki_state_write() {
 }
 
 ki_pkgs_installed() {
-    local p out=""
+    local p out="" _st=""
     for p in "${KI_PKG_WATCH[@]}"; do
-        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && out="${out:+$out,}$p"
+        _st=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+        [[ "$_st" == *"install ok installed"* ]] && out="${out:+$out,}$p"
     done
     printf '%s' "$out"
 }
@@ -595,6 +596,19 @@ ki_install() {
         cp -a "$src" "${KI_INSTALL_DIR}.new.$$" && mv "${KI_INSTALL_DIR}.new.$$" "$KI_INSTALL_DIR" || ki_fail self
     fi
     printf '%s\n' "$KI_REF" > "$KI_INSTALL_DIR/.gopack-ref"
+    local _ki_sha=""
+    if [ -f "$src/.install-source" ]; then
+        _ki_sha=$(sed -n 's/^[[:space:]]*sha=\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' "$src/.install-source" 2>/dev/null | awk 'NR==1{print; exit}') || _ki_sha=""
+    fi
+    if [ -z "$_ki_sha" ] && [[ "${GOVLESS_COMMIT_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+        _ki_sha="$GOVLESS_COMMIT_SHA"
+    fi
+    if [[ "$_ki_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'branch=%s\nsha=%s\nrepo=potap1978/go-all\n' "$KI_REF" "$_ki_sha" > "$KI_INSTALL_DIR/.install-source"
+    else
+        printf 'branch=%s\nrepo=potap1978/go-all\n' "$KI_REF" > "$KI_INSTALL_DIR/.install-source"
+    fi
+    chmod 644 "$KI_INSTALL_DIR/.gopack-ref" "$KI_INSTALL_DIR/.install-source" 2>/dev/null || true
     printf '#!/bin/bash\nexec bash "%s/govless.sh" "$@"\n' "$KI_INSTALL_DIR" > "$KI_SHORTCUT" \
         && chmod 755 "$KI_SHORTCUT" || ki_fail self
 
@@ -737,9 +751,9 @@ ki_install() {
         for _w in 1 2 3 4 5 6 7 8 9 10; do ki_listening "$p" && break; sleep 3; done
         ki_listening "$p" || ki_fail verify
     done
-    ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qx '127.0.0.1:62789' || ki_fail verify
+    ss -Hltn 2>/dev/null | awk '$4 == "127.0.0.1:62789" {found=1} END {exit !found}' || ki_fail verify
     # 3X-UI xray metrics must be off (Н-3): no xray listener on 11111.
-    ss -Hltnp 2>/dev/null | awk '$4 ~ /:11111$/' | grep -q '"xray' && ki_fail verify
+    ss -Hltnp 2>/dev/null | awk '$4 ~ /:11111$/ && /"xray/ {found=1} END {exit !found}' && ki_fail verify
     ki_state_write ok
     ki_result_ok 1 0
 }
@@ -816,7 +830,7 @@ ku_out() {
     printf '{"detail":%s}\n' "${2:-{\}}" > "$f"
     out=$(ki_py uout "$KU_KIND" "$1" "$f" "$KI_WORK/u" "$XUI_DB" "$GOVLESS_CONFIG" "${3:--}" "${KI_LANG:-en}" 2>/dev/null) || rc=$?
     if [ -z "$out" ]; then
-        out='{"contract":1,"id":"govless","ok":false,"code":"E_INTERNAL","message":"goVLESS internal error.","detail":{},"changed":false,'
+        out='{"contract":1,"id":"govless","ok":false,"code":"E_INTERNAL","message":"goVLESS pro internal error.","detail":{},"changed":false,'
         out+="$( [ "$KU_KIND" = add ] && printf '"exits":[]}' || printf '"removed":[],"missing":[]}')"
         rc=1
     fi
@@ -848,7 +862,7 @@ ki_user() {
     [ "$KU_KIND" = add ] && ip -j addr show > "$KI_WORK/u/ip.json" 2>/dev/null
     if ! ki_py uplan "$KU_KIND" "$KI_TASK_FILE" "$XUI_DB" "$KI_WORK/u" "$KI_WORK/u/ip.json" > "$KI_WORK/env" 2>/dev/null; then
         local code detail
-        code=$(sed -n 's/^{"code":"\([A-Z0-9_]*\)".*/\1/p' "$KI_WORK/env" | head -1)
+        code=$(sed -n '1s/^{"code":"\([A-Z0-9_]*\)".*/\1/p' "$KI_WORK/env" 2>/dev/null || true)
         detail=$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["detail"],separators=(",",":")))' "$KI_WORK/env" 2>/dev/null)
         [ -n "$code" ] && [ -n "$detail" ] && ku_out "$code" "$detail"
         ku_out E_INTERNAL
@@ -892,6 +906,7 @@ ki_user() {
 # ═══════════════════════════════════════════════════════════════════════
 keyinstall_main() {
     set +e
+    set +o pipefail
     exec 9>&1 1>&2          # stdout: the result line only
     local a action="" json=0
     for a in "$@"; do
@@ -909,9 +924,12 @@ keyinstall_main() {
     chmod 700 "$KI_WORK"
     if ! command -v python3 >/dev/null 2>&1; then
         # K0 п. 6: no python3 → E_OS_UNSUPPORTED; nothing is installed before the checks.
-        local os
-        os=$( (. /etc/os-release 2>/dev/null; printf '%s-%s' "${ID:-unknown}" "${VERSION_ID:-}") \
-              | tr -cd 'A-Za-z0-9._-' | cut -c1-32)
+        local os _os_id="" _os_ver=""
+        if declare -F _gv_os_release_get >/dev/null 2>&1; then
+            _os_id=$(_gv_os_release_get ID /etc/os-release 2>/dev/null || true)
+            _os_ver=$(_gv_os_release_get VERSION_ID /etc/os-release 2>/dev/null || true)
+        fi
+        os=$(printf '%s-%s' "${_os_id:-unknown}" "${_os_ver:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-32)
         printf '{"contract":1,"iid":null,"id":"govless","status":"refused","code":"E_OS_UNSUPPORTED","message":"python3 is required.","detail":{"os":"%s"},"changed":false,"replayed":false,"version":null,"ref":null,"mode":null,"domain":null,"ports":[],"exits":[],"access":[],"warnings":[]}\n' "${os:-unknown}" >&9
         rm -rf "$KI_WORK"; exit 3
     fi

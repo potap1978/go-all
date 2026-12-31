@@ -1508,10 +1508,10 @@ grep -q 'rm -rf /var/lib/govless' lib/xui.sh || \
     fail "remove_everything must delete /var/lib/govless (admin_claimed survived a full wipe — QA BUG-15)"
 grep -q '/var/lib/govless/state.db' lib/xui.sh || \
     fail "backup must archive the live state.db, not only the legacy one (QA BUG-15)"
-# BUG-16 [P2]: single-branch clone + `fetch origin <branch>` never created the
-# remote ref, so the installer silently kept running the old branch.
-grep -q '+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}' bootstrap.sh || \
-    fail "bootstrap must fetch an explicit refspec so branch switching works (QA BUG-16)"
+# BUG-16 [P2] + B1-04 (v1.5.7): git-free SHA-pinned tarball loader writes .install-source
+# and verifies the installed branch before reporting success.
+grep -q 'Accept: application/vnd.github.sha' bootstrap.sh || \
+    fail "bootstrap.sh must resolve commit SHA via application/vnd.github.sha (B1-04)"
 grep -qE 'Could not switch (to \$BRANCH|\$INSTALL_DIR to branch)' bootstrap.sh || \
     fail "bootstrap must not print success when the branch did not change (QA BUG-16)"
 # BUG-17 [P2]: updates never regenerated the Pro vhost, so later hardening
@@ -1598,63 +1598,39 @@ grep -q 'dashboard_xui_ver\]="Версия 3X-UI:"' lib/lang/ru.sh || \
     fail "the dashboard version line must say which product it belongs to (QA BUG-39)"
 pass "units, badges, Reality block and traffic limits say what they mean"
 
-# ── Loader must actually switch branches, and never claim it did when it did not.
-# goInstaller moves an installed goVLESS between main and dev by re-running
-# bootstrap.sh with GOVLESS_BRANCH. The clone is single-branch (`clone -b X
-# --depth 1`), so `git fetch origin dev` wrote FETCH_HEAD and never created
-# origin/dev; both checkouts failed, `|| true` swallowed it, and the loader
-# printed "✓ Updated to latest dev" over a tree still on main. goInstaller reads
-# that clone's HEAD, so its UI repeated the lie.
-[ "$(grep -cF 'remote.origin.fetch "$ALL_BRANCHES_REFSPEC"' bootstrap.sh)" -ge 2 ] || \
-    fail "bootstrap.sh must widen remote.origin.fetch on BOTH the clone and the update path (single-branch clone can't see other branches)"
-grep -qF "ALL_BRANCHES_REFSPEC='+refs/heads/*:refs/remotes/origin/*'" bootstrap.sh || \
-    fail "bootstrap.sh must set the all-branches refspec (+refs/heads/*:refs/remotes/origin/*)"
-grep -qF '"+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"' bootstrap.sh || \
-    fail "bootstrap.sh must fetch into an explicit refs/remotes/origin/<branch>, not a bare branch name"
-grep -qF 'git checkout -q -f -B "$BRANCH" "origin/$BRANCH"' bootstrap.sh || \
-    fail "bootstrap.sh must switch with a single 'checkout -f -B <branch> origin/<branch>'"
-if grep -qF 'git checkout -f "$BRANCH" --quiet' bootstrap.sh; then
-    fail "bootstrap.sh still uses the old silent checkout chain (fails on a single-branch clone, hidden by || true)"
-fi
-_guard_ln="$(grep -n 'NOW_BRANCH' bootstrap.sh | head -1 | cut -d: -f1)"
+# ── Loader must be 100% git-free, SHA-pinned via 0600 curl --config, and write .install-source (B1-04) ──
+for _ldr in bootstrap.sh install.sh; do
+    if grep -vE '^[[:space:]]*#' "$_ldr" | grep -qE 'git[[:space:]]+(clone|fetch|checkout|pull|reset|ls-remote)|apt-get.*install.*\bgit\b'; then
+        fail "$_ldr must not use git clone/fetch/checkout or install git via apt-get (B1-04)"
+    fi
+    grep -qF 'Accept: application/vnd.github.sha' "$_ldr" || \
+        fail "$_ldr must resolve 40-hex commit SHA via application/vnd.github.sha (B1-04)"
+    grep -qF -- '--config' "$_ldr" || \
+        fail "$_ldr must pass Authorization header only via 0600 curl --config (B1-04)"
+    grep -qF '.install-source' "$_ldr" || \
+        fail "$_ldr must write .install-source with branch= and sha= (B1-04)"
+    grep -qF '.gopack-ref' "$_ldr" || \
+        fail "$_ldr must write .gopack-ref alongside .install-source (B1-04)"
+    grep -qF '.prev.$$' "$_ldr" || \
+        fail "$_ldr must atomically swap INSTALL_DIR via .prev.\$\$ backup (B1-04)"
+done
+_guard_ln="$(grep -n 'if \[ "\$NOW_BRANCH" != "\$BRANCH" \]' bootstrap.sh | head -1 | cut -d: -f1)"
 _claim_ln="$(grep -nF 'Updated to latest $BRANCH' bootstrap.sh | head -1 | cut -d: -f1)"
 [ -n "$_guard_ln" ] && [ -n "$_claim_ln" ] && [ "$_guard_ln" -lt "$_claim_ln" ] || \
-    fail "bootstrap.sh must verify HEAD == origin/<branch> BEFORE printing 'Updated to latest'"
+    fail "bootstrap.sh must verify NOW_BRANCH == BRANCH BEFORE printing 'Updated to latest'"
 grep -qF "Asked for branch '\$BRANCH', but the repo is unreachable." bootstrap.sh || \
     fail "bootstrap.sh must refuse to run when the repo is unreachable AND a different branch was requested"
 grep -qF 'NO update was applied' bootstrap.sh || \
     fail "bootstrap.sh must say plainly that no update happened when it falls back to the local copy"
-pass "bootstrap.sh switches branches for real and verifies before claiming success"
+pass "bootstrap.sh and install.sh are git-free SHA-pinned curl --config loaders and verify branch switches"
 
-# ── A clone of ANOTHER repository is replaced, never "updated" ──
-# The free goVLESS Lite (public guide) clones potap1978/go-all-lite-version into
-# /opt/govless-installer. The loader fetched Lite into it, printed "Updated to
-# latest main" and started Lite: goInstaller's "install goVLESS pro" opened the
-# Lite menu. The fresh clone lands next to the target and is swapped in only
-# when complete, so a failed clone leaves the old installer (and `govless`) intact.
-grep -q '^repo_id()' bootstrap.sh || fail "bootstrap.sh must compare the clone's origin with \$REPO before updating it (Lite takeover)"
-grep -qF '[ -d "$INSTALL_DIR/.git" ] && [ -z "$FOREIGN_ORIGIN" ]' bootstrap.sh || \
-    fail "bootstrap.sh must not take the update path for a clone of another repository"
+# ── A foreign tree (e.g. free goVLESS Lite) is replaced atomically, never "updated" ──
+grep -q '^repo_id()' bootstrap.sh || fail "bootstrap.sh must compare the existing tree's origin with \$REPO before updating it (Lite takeover)"
 grep -qF 'NEW_DIR="${INSTALL_DIR}.new.$$"' bootstrap.sh || \
-    fail "bootstrap.sh must clone next to the install dir and swap only on success"
-_clone_ln="$(grep -nF 'clone --progress -b "$BRANCH" --depth 1 "$REPO_CANONICAL" "$NEW_DIR"' bootstrap.sh | head -1 | cut -d: -f1)"
-_rm_ln="$(grep -nF 'rm -rf "$INSTALL_DIR"' bootstrap.sh | head -1 | cut -d: -f1)"
-[ -n "$_clone_ln" ] && [ -n "$_rm_ln" ] && [ "$_clone_ln" -lt "$_rm_ln" ] || \
-    fail "bootstrap.sh must not remove the install dir before the new clone succeeded"
-pass "bootstrap.sh replaces a foreign (Lite) clone instead of updating it, and never loses the old one on failure"
-
-# Same defect class in install.sh (the is.gd/govless entry point): a bare
-# `checkout || true` followed by `reset --hard origin/$BRANCH` reset WHATEVER
-# branch was checked out onto the requested commit — HEAD then named the old
-# branch while the tree held the new branch's code.
-grep -qF 'git checkout -q -f -B "$BRANCH" "origin/$BRANCH"' install.sh || \
-    fail "install.sh must switch with 'checkout -f -B <branch> origin/<branch>'"
-if grep -qF 'git reset --hard "origin/$BRANCH" --quiet' install.sh; then
-    fail "install.sh still resets the CURRENT branch onto origin/\$BRANCH (HEAD then lies about which branch the code is from)"
-fi
-grep -qF "remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'" install.sh || \
-    fail "install.sh must widen remote.origin.fetch too"
-pass "install.sh switches branches for real (no reset-onto-wrong-branch)"
+    fail "bootstrap.sh must stage next to the install dir and swap only on success"
+grep -qF 'PREV_DIR="${INSTALL_DIR}.prev.$$"' bootstrap.sh || \
+    fail "bootstrap.sh must swap via .prev.\$\$ backup"
+pass "bootstrap.sh replaces a foreign (Lite) tree atomically and preserves the old tree on failure"
 
 # `test -r /dev/tty` succeeds on a device node the process cannot open: with no
 # controlling terminal (systemd, cron, ssh without -t) the exec died with
@@ -1669,22 +1645,18 @@ grep -qF '(exec 3</dev/tty) 2>/dev/null' bootstrap.sh || \
 pass "bootstrap.sh survives having no controlling terminal"
 
 # Sync-only mode: goInstaller (and anyone verifying a branch move on a live
-# server) must be able to bring the checkout to a branch and read HEAD +
+# server) must be able to bring the checkout to a branch and read .install-source +
 # GOVLESS_VERSION without an install starting underneath them.
 grep -qF 'GOVLESS_BOOTSTRAP_ONLY:-0' bootstrap.sh || \
     fail "bootstrap.sh must support GOVLESS_BOOTSTRAP_ONLY=1 (sync the checkout, verify, exit without installing)"
 pass "bootstrap.sh has a sync-only mode (no install kicked off when only the branch is wanted)"
 
-# End-to-end: drive the real bootstrap.sh through install / main->dev / dev->main
-# / unreachable / missing branch against a throwaway file:// repo. bootstrap.sh
-# refuses to run as non-root, so this half only runs when we are.
-if [ "$(id -u)" = "0" ] && command -v git >/dev/null 2>&1; then
-    bash tools/bootstrap_branch_switch_test.sh >/dev/null 2>&1 || \
-        fail "branch switching is broken — run 'bash tools/bootstrap_branch_switch_test.sh' for the detail"
-    pass "bootstrap branch switching works end-to-end (install, main<->dev, unreachable, missing branch)"
-else
-    printf '[SKIP] bootstrap branch-switch end-to-end (needs root; source pins above still enforced)\n'
-fi
+# End-to-end: drive the real bootstrap.sh & install.sh through SHA-pinned tarball
+# install, main<->test switch, 404 missing branch, legacy .git migration, foreign
+# Lite replacement, and offline same-branch vs cross-branch against a local HTTP mock.
+bash tools/bootstrap_branch_switch_test.sh >/dev/null 2>&1 || \
+    fail "bootstrap branch switching is broken — run 'bash tools/bootstrap_branch_switch_test.sh' for detail"
+pass "bootstrap & install SHA-pinned tarball loader works end-to-end"
 
 # ── Ядро AmneziaWG должно браться с диска, а не из приватного репозитория ───
 # egress_ensure_awg ходил за amneziawg-go/awg на raw.githubusercontent в
@@ -1818,8 +1790,8 @@ pass "domain/email prompts recover, certbot errors visible, panel creds re-viewa
 grep -q 'forced renewal refused' phase-a/govlessctl/methods.py || \
     fail "cert.force_renew must refuse while the certificate is fresh (LE duplicate limit — S-24)"
 awk '/awg-cfg.sh" <<CFG/,/^CFG$/' lib/egress.sh | grep -c 'rp_filter=2' >/dev/null || fail "awg-cfg.sh must relax rp_filter on the kawg leg (S-21)"
-grep -q 'GIT_CONFIG_KEY_0' bootstrap.sh || fail "bootstrap must pass the token via GIT_CONFIG_* env, not argv (S-22)"
-pass "forced renewal guarded, rp_filter relaxed on kawg, git token out of argv"
+grep -qF -- '--config "$CURL_CFG"' bootstrap.sh || fail "bootstrap must pass the token via 0600 curl --config, not argv (S-22 / B1-04)"
+pass "forced renewal guarded, rp_filter relaxed on kawg, token out of argv"
 
 # ── panel.creds_rotate must use the real 3X-UI binary and prove the new pair ──
 # shutil.which("x-ui") is /usr/bin/x-ui — the management shell script, which
@@ -3383,8 +3355,8 @@ for lang_f in ("lib/lang/ru.sh", "lib/lang/en.sh"):
         assert m and not m.group(1).startswith("✓"), f"duplicate checkmark in {lang_f}:{k}"
 
 b_sh = open("bootstrap.sh", encoding="utf-8").read()
-assert "base64 -w0" not in b_sh and "tr -d '\\r\\n'" in b_sh, "bootstrap.sh must use portable base64"
-assert 'git config remote.origin.url "$REPO_CANONICAL"' in b_sh, "bootstrap.sh must normalize remote.origin.url before fetch"
+assert "base64 -w0" not in b_sh, "bootstrap.sh must not use non-portable base64 -w0"
+assert '--config "$CURL_CFG"' in b_sh and "chmod 600" in b_sh, "bootstrap.sh must pass auth via 0600 curl --config"
 
 tpl_sh = open("lib/templates_catalog.sh", encoding="utf-8").read()
 assert "_site_unlock()" in tpl_sh and "http.lowSpeedLimit=1024" in tpl_sh and "cleanup_templates_cache" in tpl_sh
@@ -4579,13 +4551,13 @@ sys.path.insert(0, "lib")
 import keyinstall as ki
 import xui_cred_sync as xcs
 
-# 1. Version parity (1.5.6) & i18n check
+# 1. Version parity (1.5.8) & i18n check
 common_sh = open("lib/common.sh", encoding="utf-8").read()
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_py = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.6"' in common_sh
-assert gopack["version"] == "1.5.6"
-assert 'VERSION = "1.5.6"' in methods_py
+assert 'GOVLESS_VERSION="1.5.8"' in common_sh
+assert gopack["version"] == "1.5.8"
+assert 'VERSION = "1.5.8"' in methods_py
 for lang in ("ru", "en"):
     lang_txt = open(f"lib/lang/{lang}.sh", encoding="utf-8").read()
     assert "I18N[creds_pass_changed_in_xui]=" in lang_txt
@@ -5156,21 +5128,55 @@ with tempfile.TemporaryDirectory() as td:
     pay = json.loads(r_xhttp.stdout)
     assert json.loads(pay["settings"])["fallbacks"] == [], pay["settings"]
 
-# 6. TLS-2 _heal_certbot_webroot_renewal migrates standalone -> webroot + installs deploy hook
+# 6. TLS-2 + B1-07 _heal_certbot_webroot_renewal migrates standalone -> webroot + backs up .govless.bak + guards foreign/neighbor domains
 with tempfile.TemporaryDirectory() as td:
     le_dir = os.path.join(td, "le")
     webroot = os.path.join(td, "certbot")
+    ng_dir = os.path.join(td, "nginx")
+    cfg_p = os.path.join(td, "config.json")
     os.makedirs(os.path.join(le_dir, "renewal"))
+    os.makedirs(os.path.join(ng_dir, "sites-enabled"))
+    open(cfg_p, "w").write('{"mode":"pro","domain":"vpn.example.com"}\n')
     rconf = os.path.join(le_dir, "renewal", "vpn.example.com.conf")
-    open(rconf, "w").write("[renewalparams]\nauthenticator = standalone\naccount = 123\n")
+    orig_rconf = "[renewalparams]\nauthenticator = standalone\naccount = 123\n"
+    open(rconf, "w").write(orig_rconf)
+
+    # 6a. Mismatched domain (foreign.example.com != vpn.example.com) -> untouched
+    foreign_rconf = os.path.join(le_dir, "renewal", "foreign.example.com.conf")
+    open(foreign_rconf, "w").write(orig_rconf)
     subprocess.run(["bash", "-c", f"""
         source lib/common.sh; source lib/i18n.sh; load_language en; source lib/website.sh
+        GOVLESS_CONFIG={cfg_p!r}; GOVLESS_NGINX_DIR={ng_dir!r}
+        GOVLESS_LE_DIR={le_dir!r}; GOVLESS_CERTBOT_WEBROOT={webroot!r}
+        systemctl() {{ return 0; }}; crontab() {{ echo "0 3 * * * certbot renew"; }}
+        _heal_certbot_webroot_renewal "foreign.example.com"
+    """], check=True)
+    assert open(foreign_rconf).read() == orig_rconf and not os.path.exists(foreign_rconf + ".govless.bak")
+
+    # 6b. Neighbor vhost (gotelegram) owns vpn.example.com -> untouched
+    neigh_vhost = os.path.join(ng_dir, "sites-enabled", "gotelegram")
+    open(neigh_vhost, "w").write("server { server_name vpn.example.com; }\n")
+    subprocess.run(["bash", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/website.sh
+        GOVLESS_CONFIG={cfg_p!r}; GOVLESS_NGINX_DIR={ng_dir!r}
+        GOVLESS_LE_DIR={le_dir!r}; GOVLESS_CERTBOT_WEBROOT={webroot!r}
+        systemctl() {{ return 0; }}; crontab() {{ echo "0 3 * * * certbot renew"; }}
+        _heal_certbot_webroot_renewal "vpn.example.com"
+    """], check=True)
+    assert open(rconf).read() == orig_rconf and not os.path.exists(rconf + ".govless.bak")
+    os.unlink(neigh_vhost)
+
+    # 6c. Owned domain with no neighbor conflict -> backs up .govless.bak and migrates to webroot
+    subprocess.run(["bash", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/website.sh
+        GOVLESS_CONFIG={cfg_p!r}; GOVLESS_NGINX_DIR={ng_dir!r}
         GOVLESS_LE_DIR={le_dir!r}; GOVLESS_CERTBOT_WEBROOT={webroot!r}
         systemctl() {{ return 0; }}; crontab() {{ echo "0 3 * * * certbot renew"; }}
         _heal_certbot_webroot_renewal "vpn.example.com"
     """], check=True)
     txt = open(rconf).read()
     assert "authenticator = webroot" in txt and f"webroot_path = {webroot}," in txt and f"vpn.example.com = {webroot}" in txt, txt
+    assert os.path.isfile(rconf + ".govless.bak") and open(rconf + ".govless.bak").read() == orig_rconf
     assert os.path.isfile(os.path.join(le_dir, "renewal-hooks", "deploy", "govless-restart.sh"))
     assert os.path.isdir(os.path.join(webroot, ".well-known", "acme-challenge"))
 
@@ -8056,12 +8062,12 @@ xui_src = open("lib/xui.sh", encoding="utf-8").read()
 ki_src = open("lib/keyinstall.sh", encoding="utf-8").read()
 tpl_src = open("lib/templates_catalog.sh", encoding="utf-8").read()
 
-# 0. Version parity across all 3 canonical locations (bumped to 1.5.6)
+# 0. Version parity across all 3 canonical locations (bumped to 1.5.8)
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_src = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.6"' in common_src
-assert gopack["version"] == "1.5.6"
-assert 'VERSION = "1.5.6"' in methods_src
+assert 'GOVLESS_VERSION="1.5.8"' in common_src
+assert gopack["version"] == "1.5.8"
+assert 'VERSION = "1.5.8"' in methods_src
 
 # 1. (a) fuser -v multiline & single-line holder parsing in lib/common.sh AND install_phase_a.sh
 with tempfile.TemporaryDirectory() as td:
@@ -8542,12 +8548,12 @@ install_dependencies nginx certbot python3-certbot-nginx python3-venv python3-pi
     assert "_phasea_pkg_installed python3-venv python3-pip" in phasea_src
     assert 'GOVLESS_APT_UPDATED:-0' in phasea_src
 
-# 5. (e) govless.sh uses `read -r domain` (no `read -e`) + install.sh skips apt-get when git & curl exist
+# 5. (e) govless.sh uses `read -r domain` (no `read -e`) + install.sh skips apt-get when curl & tar exist (git-free B1-04)
 assert "read -e" not in govless_src, "govless.sh must not use read -e (GNU Readline wrap bug)"
 assert 'read -r domain || domain=""' in govless_src
 assert "install_dependencies nginx certbot python3-certbot-nginx python3-venv python3-pip" in govless_src
 assert "install_dependencies python3-venv python3-pip" in govless_src
-assert "if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then" in install_src
+assert "if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then" in install_src
 # Verify entry-point timer pause hooks exist in all 5 flows + bootstrap/install
 for fname, fsrc in [
     ("govless.sh (install_lite)", _extract_fn(govless_src, "install_lite")),
@@ -8560,14 +8566,14 @@ for fname, fsrc in [
 for fname, fsrc in [("bootstrap.sh", bootstrap_src), ("install.sh", install_src)]:
     assert "_GV_PAUSED_APT_TIMERS" in fsrc and "unset _GV_APT_PAUSE_OWNER_PID" in fsrc, f"Missing timer pause handoff in {fname}"
 
-# Dynamic test: install.sh skips apt-get completely when git and curl are present
+# Dynamic test: install.sh skips apt-get completely when curl and tar are present (even with NO git!)
 with tempfile.TemporaryDirectory() as td:
     fake_bin = os.path.join(td, "bin")
     os.makedirs(fake_bin)
     apt_called = os.path.join(td, "apt_called")
     _write_exec(os.path.join(fake_bin, "apt-get"), f"#!/bin/bash\n: > {shlex.quote(apt_called)}\nexit 99\n")
-    _write_exec(os.path.join(fake_bin, "git"), "#!/bin/bash\nexit 1\n")
-    _write_exec(os.path.join(fake_bin, "curl"), "#!/bin/bash\nexit 0\n")
+    _write_exec(os.path.join(fake_bin, "curl"), "#!/bin/bash\nexit 1\n")
+    _write_exec(os.path.join(fake_bin, "tar"), "#!/bin/bash\nexit 0\n")
     _write_exec(os.path.join(fake_bin, "timeout"), '#!/bin/bash\nshift\nexec "$@"\n')
     inst_copy = os.path.join(td, "install_test.sh")
     patched = install_src.replace('if [ "$EUID" -ne 0 ]; then', 'if false; then', 1)
@@ -8576,16 +8582,16 @@ with tempfile.TemporaryDirectory() as td:
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["GOVLESS_INSTALL_DIR"] = os.path.join(td, "dst")
     env["GOVLESS_NO_PAUSE_APT"] = "1"
-    # git clone will fail (mock git exits 1) AFTER the deps step; apt-get MUST NOT have been called!
+    # curl download will fail (mock curl exits 1) AFTER the deps step; apt-get MUST NOT have been called!
     subprocess.run(["bash", inst_copy], env=env, capture_output=True, text=True)
-    assert not os.path.exists(apt_called), "install.sh invoked apt-get even though git & curl exist!"
+    assert not os.path.exists(apt_called), "install.sh invoked apt-get even though curl & tar exist!"
 
     # Now remove curl from a hermetic PATH without system curl -> apt-get MUST be invoked
     os.remove(os.path.join(fake_bin, "curl"))
-    for tool in ("tr", "rm", "mkdir", "basename", "dirname", "chmod", "cat", "grep", "sed", "head"):
+    for tool in ("tr", "rm", "mkdir", "basename", "dirname", "chmod", "cat", "grep", "sed", "head", "mktemp", "id", "awk"):
         for pdir in ("/usr/bin", "/bin"):
             src_tool = os.path.join(pdir, tool)
-            if os.path.exists(src_tool):
+            if os.path.exists(src_tool) and not os.path.exists(os.path.join(fake_bin, tool)):
                 os.symlink(src_tool, os.path.join(fake_bin, tool))
                 break
     env2 = os.environ.copy()
@@ -9330,3 +9336,204 @@ with tempfile.TemporaryDirectory() as td:
     assert len(built) == 2 and all("fp=safari" in b["link"] and "fp=chrome" not in b["link"] for b in built), built
 PY
 pass "Cascade hardening: active WhiteVPN warning + safari fp default & randomized/random guard"
+
+# ── v1.5.7 Wave 1 audit fixes (B1-01..B1-09) ────────────────────────────
+python3 - <<'PY'
+import os
+import stat
+import subprocess
+import tempfile
+
+def _write_exec(path, body):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+# 1. B1-01: random_hex / random_string / apt_update succeed under set -euo pipefail with large output
+r_rand = subprocess.run(
+    ["bash", "-euo", "pipefail", "-c",
+     "source lib/common.sh; h=$(random_hex 32); s=$(random_string 64); printf '%d|%d\\n' \"${#h}\" \"${#s}\""],
+    capture_output=True, text=True, check=True,
+)
+assert r_rand.stdout.strip() == "32|64", r_rand.stdout
+
+with tempfile.TemporaryDirectory() as td:
+    fbin = os.path.join(td, "bin")
+    os.makedirs(fbin)
+    _write_exec(os.path.join(fbin, "apt-get"), "#!/bin/bash\nexit 100\n")
+    # Emit >256 KiB after matching line 1 so upstream would catch SIGPIPE if piped directly to grep -q
+    _write_exec(os.path.join(fbin, "apt-cache"), "#!/bin/bash\necho ' 500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages'\nyes '     release v=24.04,o=Ubuntu,a=noble' | head -n 8000\n")
+    env = os.environ.copy()
+    env["PATH"] = f"{fbin}:{env['PATH']}"
+    env.pop("GOVLESS_APT_UPDATED", None)
+    r_apt = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c",
+         "source lib/common.sh; source lib/i18n.sh; load_language en; apt_lock_wait() { return 0; }; apt_update"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert r_apt.returncode == 0
+
+# 2. B1-02: zero `. /etc/os-release` or `source /etc/os-release` anywhere, and malicious os-release is never executed
+for fname in ("bootstrap.sh", "install.sh", "govless.sh"):
+    txt = open(fname, encoding="utf-8").read()
+    assert ". /etc/os-release" not in txt and "source /etc/os-release" not in txt, fname
+for fn in sorted(os.listdir("lib")):
+    if fn.endswith(".sh"):
+        txt = open(os.path.join("lib", fn), encoding="utf-8").read()
+        assert ". /etc/os-release" not in txt and "source /etc/os-release" not in txt, fn
+
+with tempfile.TemporaryDirectory() as td:
+    pwn = os.path.join(td, "pwned")
+    osr = os.path.join(td, "os-release")
+    open(osr, "w", encoding="utf-8").write(
+        f'ID="ubuntu"\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu $(touch {pwn}) `touch {pwn}`"\n; touch {pwn}\n'
+    )
+    env = dict(os.environ, GOVLESS_OS_RELEASE=osr)
+    r_os = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c",
+         "source lib/common.sh; source lib/i18n.sh; load_language en; printf 'OS=%s\\n' \"$(get_os)\"; require_fresh_os"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert r_os.stdout.strip() == "OS=ubuntu", r_os.stdout
+    assert not os.path.exists(pwn), "SECURITY: /etc/os-release command substitution was executed!"
+
+# 3. B1-03: kill_port lsof fallback strictly passes TCP:<port> and -sTCP:LISTEN (never touches UDP/443)
+with tempfile.TemporaryDirectory() as td:
+    fbin = os.path.join(td, "bin")
+    os.makedirs(fbin)
+    lsof_args_f = os.path.join(td, "lsof.args")
+    _write_exec(os.path.join(fbin, "lsof"), f"#!/bin/bash\nprintf '%s\\n' \"$*\" > {lsof_args_f!r}\nexit 0\n")
+    r_kp = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c",
+         f"source lib/common.sh; command() {{ if [ \"${{2:-}}\" = \"fuser\" ]; then return 1; fi; builtin command \"$@\"; }}; PATH={fbin!r}:\"$PATH\"; kill_port 443"],
+        capture_output=True, text=True, check=True,
+    )
+    got_args = open(lsof_args_f, encoding="utf-8").read().strip()
+    assert got_args == "-ti TCP:443 -sTCP:LISTEN", f"unexpected lsof args: {got_args!r}"
+
+# 4. B1-05, B1-06, B1-08, B1-09: NEIGHBOURS.md exists with 3-level table & K11.1 note, README curl -K has zero argv token, read_choice EOF returns non-zero
+assert os.path.isfile("NEIGHBOURS.md"), "NEIGHBOURS.md missing"
+nb = open("NEIGHBOURS.md", encoding="utf-8").read()
+for token in ("goVLESS pro", "443", "80", "8443", "10808", "10851", "18181", "62789", "К11.1", "key-install"):
+    assert token in nb, f"NEIGHBOURS.md missing {token}"
+rd = open("README.md", encoding="utf-8").read()
+assert "# goVLESS pro" in rd and "curl -fsSL -K" in rd and "### 1.5.7" in rd
+assert "-H \"Authorization" not in rd and "-H 'Authorization" not in rd, "README.md leaks Authorization header in curl argv!"
+
+# EOF on read_choice (including unterminated partial digit without newline) must return non-zero
+r_eof1 = subprocess.run(
+    ["bash", "-euo", "pipefail", "-c", "source lib/common.sh; if out=$(read_choice 'Pick:' 1 3 </dev/null); then exit 1; fi"],
+    capture_output=True, text=True,
+)
+assert r_eof1.returncode == 0
+r_eof2 = subprocess.run(
+    ["bash", "-euo", "pipefail", "-c", "source lib/common.sh; if out=$(printf '1' | read_choice 'Pick:' 1 3); then exit 1; fi"],
+    capture_output=True, text=True,
+)
+assert r_eof2.returncode == 0
+r_ok = subprocess.run(
+    ["bash", "-euo", "pipefail", "-c", "source lib/common.sh; out=$(printf '2\\n' | read_choice 'Pick:' 1 3); [ \"$out\" = '2' ]"],
+    capture_output=True, text=True,
+)
+assert r_ok.returncode == 0
+PY
+pass "v1.5.7: git-free SHA-pinned loader, os-release parser, pipefail safety, TCP-only lsof, NEIGHBOURS.md & EOF guards"
+
+# ── v1.5.8 timer/oneshot teardown & bot status audit fixes ───────────────
+python3 - <<'PY'
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+
+# 1. [MED] bot_show_status must skip units that do not exist. list-unit-files
+#    exits 0 with zero matches, so absent webapp-frontend / cloudflared-quick
+#    were printed as "stopped"; `systemctl cat` fails for a missing unit.
+with tempfile.TemporaryDirectory() as td:
+    cfg = os.path.join(td, "cfg.json")
+    open(cfg, "w").write(json.dumps({"mode": "lite"}))
+    db = os.path.join(td, "x-ui.db")
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE inbounds(id INTEGER PRIMARY KEY, port INTEGER, protocol TEXT, enable INTEGER, stream_settings TEXT)")
+    con.commit(); con.close()
+    benv = os.path.join(td, "bot.env")
+    open(benv, "w").write("BOT_TOKEN=\n")
+    r = subprocess.run(["bash", "-c", f"""
+        set -euo pipefail
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+        eval "$(awk '/^BOT_ENV_FILE=/,/^_bot_getme\\(\\)/' govless.sh | sed '$d')"
+        eval "$(awk '/^bot_show_status\\(\\)/,/^}}/' govless.sh)"
+        BOT_ENV_FILE={benv!r}; GOVLESS_CONFIG={cfg!r}; XUI_DB={db!r}
+        _bot_all_admins() {{ echo "101"; }}; _bot_venv_healthy() {{ return 0; }}
+        systemctl() {{
+            case "${{1:-}}" in
+                list-unit-files) return 0 ;;
+                cat) case "${{2:-}}" in govlessctl.service|govless-bot.service) return 0 ;; *) return 1 ;; esac ;;
+                *) return 0 ;;
+            esac
+        }}
+        bot_show_status
+    """], capture_output=True, text=True, check=True)
+    assert "govlessctl:" in r.stdout and "govless-bot:" in r.stdout, r.stdout
+    assert "webapp-frontend:" not in r.stdout and "cloudflared-quick:" not in r.stdout, r.stdout
+assert 'systemctl list-unit-files "${svc}.service"' not in open("govless.sh", encoding="utf-8").read()
+
+# 2. [LOW] egress_probe_remove: timer off, then the in-flight oneshot stopped
+#    BEFORE loss files are deleted; reset-failed covers .service and .timer.
+with tempfile.TemporaryDirectory() as td:
+    edir = os.path.join(td, "egress"); sdir = os.path.join(td, "systemd")
+    os.makedirs(edir); os.makedirs(os.path.join(sdir, "timers.target.wants"))
+    for f in ("loss.log", ".lossnap"):
+        open(os.path.join(edir, f), "w").write("x\n")
+    for f in ("govless-egress-probe.service", "govless-egress-probe.timer"):
+        open(os.path.join(sdir, f), "w").write("[Unit]\n")
+    log = os.path.join(td, "sysctl.log")
+    common = f"""
+        set -euo pipefail
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/egress.sh
+        EGRESS_DIR={edir!r}; EGRESS_LOSS="$EGRESS_DIR/loss.log"; EGRESS_SYSTEMD_DIR={sdir!r}
+        EGRESS_PROBE_BIN={os.path.join(td, 'probe')!r}
+        systemctl() {{
+            local st=gone; [ -e "$EGRESS_LOSS" ] && st=present
+            printf '%s loss=%s\\n' "$*" "$st" >> {log!r}
+        }}
+    """
+    subprocess.run(["bash", "-c", common + "egress_probe_remove"], capture_output=True, text=True, check=True)
+    calls = open(log).read().splitlines()
+    assert calls[0] == "disable --now govless-egress-probe.timer loss=present", calls
+    assert calls[1] == "stop govless-egress-probe.service loss=present", calls
+    assert calls[2].startswith("daemon-reload loss=gone"), calls
+    assert calls[3] == "reset-failed govless-egress-probe.service govless-egress-probe.timer loss=gone", calls
+    assert not os.path.exists(os.path.join(edir, "loss.log")) and not os.path.exists(os.path.join(edir, ".lossnap"))
+
+    # 3. [LOW] _egress_remove_units resets failed state on timers too
+    os.remove(log)
+    subprocess.run(["bash", "-c", common + "egress_awg_teardown() { :; }; _egress_remove_units"],
+                   capture_output=True, text=True, check=True)
+    rf = [c for c in open(log).read().splitlines() if c.startswith("reset-failed") and "govless-egress.service" in c]
+    assert rf, open(log).read()
+    for unit in ("govless-egress.service", "govless-egress-probe.service", "govless-egress-probe.timer",
+                 "govless-awg-reconcile.service", "govless-awg-reconcile.timer", "govless-awg@*.service"):
+        assert unit in rf[-1].split(), (unit, rf[-1])
+
+# 4. [LOW] remove_everything stops tunnel-health / govless-audit-prune oneshots
+#    (each after its timer) in the step-1 loop, before unit files are unlinked.
+xui_src = open("lib/xui.sh", encoding="utf-8").read()
+body = xui_src.split("remove_everything() {", 1)[1].split("\n}\n", 1)[0]
+stop_idx = body.index('remove_try "stop $svc"')
+loop = body[:stop_idx].rsplit("for svc in ", 1)[1].split("; do", 1)[0]
+units = loop.replace("\\\n", " ").split()
+for tmr, svc in (("tunnel-health.timer", "tunnel-health.service"),
+                 ("govless-audit-prune.timer", "govless-audit-prune.service")):
+    assert tmr in units and svc in units, (tmr, svc, units)
+    assert units.index(tmr) < units.index(svc), units
+assert stop_idx < body.index("/etc/systemd/system/tunnel-health.service"), "stop loop must run before unit files are removed"
+assert "reset-failed \"$svc\"" in body[stop_idx:stop_idx + 400]
+
+# 5. Release notes
+rd = open("README.md", encoding="utf-8").read()
+assert "### 1.5.8" in rd and rd.index("### 1.5.8") < rd.index("### 1.5.7")
+assert "(`goVLESS pro` v1.5.8)" in open("NEIGHBOURS.md", encoding="utf-8").read()
+PY
+pass "v1.5.8: bot status skips absent units, probe oneshot stopped before loss-file wipe, timers reset-failed, remove_everything stops oneshots pre-rm"

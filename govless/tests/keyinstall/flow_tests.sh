@@ -6,6 +6,9 @@
 #
 # Whole install flow on stubs (flow_driver.sh). Sourced by test_keyinstall.sh,
 # uses its helpers: T, TREE, PKG, V2, task, expect, check, field, one_line, cmp_v2.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    exec "${BASH:-bash}" "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/test_keyinstall.sh" --only=flow_tests.sh
+fi
 
 mkdir -p "$T/bin2" "$T/fx"
 cp "$T/bin/id" "$T/bin/flock" "$T/bin/uname" "$T/bin2/"
@@ -85,7 +88,7 @@ check "flow: panel and subscription ports are the task's" "[ \"\$(sed -n 's/^POR
 check "flow: terms accepted from the task, no prompt" "[ -s '$T/fx/opt/.disclaimer-accepted' ]"
 check "flow: site from the package, links dropped, .template-id not in the web root" "[ -f '$T/fx/www/index.html' ] && [ -f '$T/fx/www/css/a.css' ] && [ ! -e '$T/fx/www/leak.txt' ] && [ ! -e '$T/fx/www/.template-id' ]"
 check "flow: template id from .template-id shown to the menu" "[ \"\$(jq -r .site_template '$T/fx/opt/config.json')\" = startbootstrap-agency ] && [ \"\$(cat '$T/fx/www/.govless_template_id')\" = startbootstrap-agency ]"
-check "flow: code laid out in the installer dir, shortcut points there" "[ -f '$T/fx/installer/govless.sh' ] && grep -q '$T/fx/installer/govless.sh' '$T/fx/govless'"
+check "flow: code laid out in the installer dir, shortcut points there, .gopack-ref and .install-source written" "[ -f '$T/fx/installer/govless.sh' ] && grep -q '$T/fx/installer/govless.sh' '$T/fx/govless' && [ -f '$T/fx/installer/.gopack-ref' ] && grep -qx 'repo=potap1978/go-all' '$T/fx/installer/.install-source' && grep -q '^branch=' '$T/fx/installer/.install-source'"
 check "flow: registry govless.json = result ports" "[ \"\$(jq -c .ports '$T/fx/ports/govless.json')\" = \"\$(jq -c .ports tests/keyinstall/v2_result.json)\" ]"
 check "flow: packages present before are recorded with commas (Н-1)" "jq -e '.pkgs_before==\"curl,openssl,jq,git,file\" or (.pkgs_before|split(\",\")|length)==5' '$T/fx/state/state.json' >/dev/null"
 check "flow: xray template stored without metrics, API on 127.0.0.1:62789 (Н-3)" "sqlite3 '$T/fx/etc-x-ui/x-ui.db' \"select value from settings where key='xrayTemplateConfig'\" | python3 -I -c 'import json,sys; t=json.load(sys.stdin); sys.exit(\"metrics\" in t or t[\"inbounds\"][0][\"port\"]!=62789)'"

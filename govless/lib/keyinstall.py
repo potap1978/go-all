@@ -419,6 +419,12 @@ def cmd_pkgcheck(path, tree, workdir):
 
 
 # ── ports (K11.1, K11.2) ────────────────────────────────────────────────
+# Intentional K11.1 vs interactive Lite contract (B1-06, documented in NEIGHBOURS.md):
+# Interactive Lite (govless.sh v1.5.3+) tears down nginx on TCP/80 via teardown_lite_nginx
+# so TCP/80 stays free except during transient acme.sh standalone IP-cert renewal.
+# Key-install Lite MUST keep TCP/80 (`role="site"`, `note="nginx"`, setup_lite_nginx)
+# because goInstaller (go-installer.sh:21677) and goKaskad pro exit-node contract v1 K11.1
+# explicitly mandate ("tcp", 80, "public") in both pro and lite key-install modes.
 def port_list(task):
     p = task["product"]
     pro = p["mode"] == "pro"
@@ -732,41 +738,41 @@ def build_access(creds_file, db=None):
 
 
 MESSAGES = {
-    "OK": ("goVLESS установлен.", "goVLESS is installed."),
-    "OK_REPLAY": ("goVLESS уже установлен этим ключом — отдан прежний итог.",
-                  "goVLESS is already installed with this key; the earlier result is returned."),
-    "OK_ROLLBACK": ("goVLESS снят с ноды.", "goVLESS has been removed from the node."),
-    "OK_NOTHING": ("Откатывать нечего: goVLESS этим ключом не ставился.",
-                   "Nothing to roll back: goVLESS was not installed with this key."),
+    "OK": ("goVLESS pro установлен.", "goVLESS pro is installed."),
+    "OK_REPLAY": ("goVLESS pro уже установлен этим ключом — отдан прежний итог.",
+                  "goVLESS pro is already installed with this key; the earlier result is returned."),
+    "OK_ROLLBACK": ("goVLESS pro снят с ноды.", "goVLESS pro has been removed from the node."),
+    "OK_NOTHING": ("Откатывать нечего: goVLESS pro этим ключом не ставился.",
+                   "Nothing to roll back: goVLESS pro was not installed with this key."),
     "E_USAGE": ("Неверный вызов.", "Invalid invocation."),
     "E_KEY_FORMAT": ("Задание — не JSON-объект нужного вида.", "The task is not a valid JSON object."),
     "E_KEY_FIELD_UNKNOWN": ("В задании неизвестное поле.", "The task has an unknown field."),
     "E_KEY_FIELD_MISSING": ("В задании нет обязательного поля.", "The task lacks a required field."),
     "E_KEY_FIELD_VALUE": ("Недопустимое значение поля задания.", "A task field has an invalid value."),
     "E_KEY_COMBINATION": ("Поля задания не сочетаются.", "Task fields do not fit together."),
-    "E_TERMS_REQUIRED": ("Условия использования goVLESS не приняты.", "goVLESS terms of use were not accepted."),
-    "E_CONTRACT_VERSION": ("goVLESS не знает эту версию задания.", "goVLESS does not support this task version."),
-    "E_IID_CONFLICT": ("goVLESS на этой ноде поставлен другой установкой — не трогаем.",
-                       "goVLESS on this node belongs to another installation; left untouched."),
+    "E_TERMS_REQUIRED": ("Условия использования goVLESS pro не приняты.", "goVLESS pro terms of use were not accepted."),
+    "E_CONTRACT_VERSION": ("goVLESS pro не знает эту версию задания.", "goVLESS pro does not support this task version."),
+    "E_IID_CONFLICT": ("goVLESS pro на этой ноде поставлен другой установкой — не трогаем.",
+                       "goVLESS pro on this node belongs to another installation; left untouched."),
     "E_NOT_ROOT": ("Нужен root.", "Root is required."),
     "E_PKG_MISSING": ("В пакете нет нужного компонента.", "A required package component is missing."),
     "E_PKG_CHECKSUM": ("Сумма компонента пакета не сошлась.", "A package component checksum does not match."),
-    "E_UNSUPPORTED": ("Эта версия goVLESS так не умеет.", "This goVLESS version cannot do that."),
+    "E_UNSUPPORTED": ("Эта версия goVLESS pro так не умеет.", "This goVLESS pro version cannot do that."),
     "E_ARCH_UNSUPPORTED": ("Архитектура сервера не поддерживается.", "The server architecture is not supported."),
-    "E_PRODUCT_PRESENT": ("goVLESS уже стоит на ноде — не трогаем.", "goVLESS is already on the node; left untouched."),
+    "E_PRODUCT_PRESENT": ("goVLESS pro уже стоит на ноде — не трогаем.", "goVLESS pro is already on the node; left untouched."),
     "E_PORT_BUSY": ("Нужный порт занят другой программой.", "A required port is taken by another program."),
     "E_ROLLBACK_PENDING": ("Сначала завершите откат прошлой установки.",
                            "Finish rolling back the previous installation first."),
-    "E_BUSY": ("Идёт другая установка goVLESS.", "Another goVLESS installation is running."),
-    "E_INSTALL_FAILED": ("goVLESS не встал.", "goVLESS failed to install."),
+    "E_BUSY": ("Идёт другая установка goVLESS pro.", "Another goVLESS pro installation is running."),
+    "E_INSTALL_FAILED": ("goVLESS pro не встал.", "goVLESS pro failed to install."),
     "E_ROLLBACK_FAILED": ("Откат не довёл ноду до исходного состояния.",
                           "Rollback did not return the node to its original state."),
-    "E_INTERNAL": ("Внутренняя ошибка goVLESS.", "goVLESS internal error."),
+    "E_INTERNAL": ("Внутренняя ошибка goVLESS pro.", "goVLESS pro internal error."),
     "OK_UADD": ("Выходы готовы.", "The exits are ready."),
     "OK_UDEL": ("Выходы удалены.", "The exits are removed."),
     "E_NOT_ALLOWED": ("Это имя не из Kaskad — не трогаем.", "Not a Kaskad name; left untouched."),
-    "E_PRODUCT_MISSING": ("goVLESS на ноде не установлен.", "goVLESS is not installed on the node."),
-    "E_UFAILED": ("goVLESS не смог изменить выходы.", "goVLESS could not change the exits."),
+    "E_PRODUCT_MISSING": ("goVLESS pro на ноде не установлен.", "goVLESS pro is not installed on the node."),
+    "E_UFAILED": ("goVLESS pro не смог изменить выходы.", "goVLESS pro could not change the exits."),
 }
 
 

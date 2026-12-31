@@ -1156,7 +1156,10 @@ _egress_remove_units() {
           "${sysd_dir}/govless-awg-reconcile.timer" \
           "${sysd_dir}/timers.target.wants/govless-awg-reconcile.timer" 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
-    systemctl reset-failed "${EGRESS_SERVICE}" "${EGRESS_PROBE_SVC}" govless-awg-reconcile 'govless-awg@*' 2>/dev/null || true
+    systemctl reset-failed "${EGRESS_SERVICE}.service" \
+        "${EGRESS_PROBE_SVC}.service" "${EGRESS_PROBE_SVC}.timer" \
+        govless-awg-reconcile.service govless-awg-reconcile.timer \
+        'govless-awg@*.service' 2>/dev/null || true
 }
 
 # ── Full uninstall helper (tears down all egress/AWG units, timers, rules, and files) ──
@@ -1594,12 +1597,16 @@ U
 egress_probe_remove() {
     local sysd_dir="${EGRESS_SYSTEMD_DIR:-/etc/systemd/system}"
     local probe_bin="${EGRESS_PROBE_BIN:-/usr/local/bin/govless-egress-probe}"
+    # Timer first (no new runs), then the in-flight oneshot: a probe that is
+    # still running would recreate $EGRESS_LOSS / .lossnap after the rm below.
     systemctl disable --now "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
+    systemctl stop "${EGRESS_PROBE_SVC}.service" 2>/dev/null || true
     rm -f "${sysd_dir}/${EGRESS_PROBE_SVC}.service" \
           "${sysd_dir}/${EGRESS_PROBE_SVC}.timer" \
           "${sysd_dir}/timers.target.wants/${EGRESS_PROBE_SVC}.timer" \
           "$probe_bin" "$EGRESS_LOSS" "$EGRESS_DIR/.lossnap" 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "${EGRESS_PROBE_SVC}.service" "${EGRESS_PROBE_SVC}.timer" 2>/dev/null || true
 }
 
 # ── Live htop-style dashboard: ↑/↓ select a key, F-keys act on it ────────────

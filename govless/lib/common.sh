@@ -23,7 +23,7 @@ if [ -z "${PATH:-}" ] || [[ ":${PATH}:" == *":/usr/bin:"* ]] || [[ ":${PATH}:" =
 fi
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GOVLESS_VERSION="1.5.6"
+GOVLESS_VERSION="1.5.8"
 GOVLESS_SCHEMA="1"
 GOVLESS_DIR="${GOVLESS_DIR:-/opt/govless}"
 GOVLESS_CONFIG="${GOVLESS_CONFIG:-${GOVLESS_DIR}/config.json}"
@@ -42,7 +42,8 @@ get_xray_bin() {
     local bin="${XUI_DIR}/bin/xray-linux-${arch}"
     # Fallback: find any installed xray binary, keeping arch-specific target when dir is not created yet
     if [ ! -f "$bin" ] && [ -d "${XUI_DIR}/bin" ]; then
-        _found=$(find "${XUI_DIR}/bin/" -name 'xray*' -type f 2>/dev/null | head -1 || true)
+        _found=$(find "${XUI_DIR}/bin/" -name 'xray*' -type f 2>/dev/null || true)
+        _found="${_found%%$'\n'*}"
         [ -n "$_found" ] && bin="$_found"
     fi
     echo "$bin"
@@ -441,12 +442,16 @@ confirm() {
     done
 }
 
-# read_choice "prompt" min max → echoes chosen number
+# read_choice "prompt" min max → echoes chosen number (returns 1 on EOF or invalid input)
 read_choice() {
     local prompt="$1" min="$2" max="$3"
-    local choice
+    local choice=""
     echo -ne "  ${WHITE}${prompt}${NC} " >&2
-    read -r choice
+    if ! read -r choice; then
+        echo "" >&2
+        return 1
+    fi
+    choice="$(printf '%s' "$choice" | tr -d '[:space:]')"
     if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge "$min" ] && [ "$choice" -le "$max" ]; then
         echo "$choice"
         return 0
@@ -455,26 +460,73 @@ read_choice() {
 }
 
 # ── OS & arch detection ─────────────────────────────────────────────────
+# Safely read KEY from /etc/os-release line-by-line without sourcing it (B1-02).
+_gv_os_release_get() {
+    local key="$1" file="${2:-/etc/os-release}"
+    if [ -z "${2:-}" ] && [ -n "${GOVLESS_OS_RELEASE:-}" ] && [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        file="$GOVLESS_OS_RELEASE"
+    fi
+    [ -r "$file" ] || return 1
+    awk -v k="$key" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            sub(/\r$/, "", line)
+            eq = index(line, "=")
+            if (eq < 2) next
+            lhs = substr(line, 1, eq - 1)
+            if (lhs != k) next
+            val = substr(line, eq + 1)
+            sub(/[[:space:]]+$/, "", val)
+            if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+                (substr(val, 1, 1) == "\047" && substr(val, length(val), 1) == "\047")) {
+                val = substr(val, 2, length(val) - 2)
+            }
+            gsub(/\\"/, "\"", val)
+            gsub(/\\\$/, "$", val)
+            gsub(/\\`/, "`", val)
+            gsub(/\\\\/, "\\", val)
+            val_found = val
+            has = 1
+        }
+        END {
+            if (has) print val_found
+        }
+    ' "$file" 2>/dev/null
+}
+
 get_os() {
-    if [ -f /etc/os-release ]; then
-        (. /etc/os-release && echo "${ID:-linux}")
+    local _os_file="/etc/os-release" _id=""
+    if [ -n "${GOVLESS_OS_RELEASE:-}" ] && [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        _os_file="$GOVLESS_OS_RELEASE"
+    fi
+    if [ -f "$_os_file" ]; then
+        _id=$(_gv_os_release_get ID "$_os_file") || _id=""
+        echo "${_id:-linux}"
     else
         uname -s | tr '[:upper:]' '[:lower:]'
     fi
 }
 
 # ── Require a modern OS for a FRESH install ──────────────────────────────
-# goVLESS relies on packages that ship with current distros (Python 3.10+, up-to-
+# goVLESS pro relies on packages that ship with current distros (Python 3.10+, up-to-
 # date system tools). A clean install on an old OS (e.g. Ubuntu 20.04) tends to
 # break; an in-place UPDATE of an already-working install is NEVER blocked, so
 # existing users on older systems keep getting fixes. Override: GOVLESS_ALLOW_OLD_OS=1.
 require_fresh_os() {
     [ "${GOVLESS_ALLOW_OLD_OS:-0}" = "1" ] && return 0
-    [ -f /etc/os-release ] || return 0
-    local _id _ver _pretty _ok=1
-    _id=$(. /etc/os-release 2>/dev/null && echo "${ID:-}")
-    _ver=$(. /etc/os-release 2>/dev/null && echo "${VERSION_ID:-0}")
-    _pretty=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-${_id} ${_ver}}")
+    local _os_file="/etc/os-release"
+    if [ -n "${GOVLESS_OS_RELEASE:-}" ] && [ "${EUID:-$(id -u)}" -ne 0 ]; then
+        _os_file="$GOVLESS_OS_RELEASE"
+    fi
+    [ -f "$_os_file" ] || return 0
+    local _id="" _ver="" _pretty="" _ok=1
+    _id=$(_gv_os_release_get ID "$_os_file") || _id=""
+    _ver=$(_gv_os_release_get VERSION_ID "$_os_file") || _ver=""
+    [ -n "$_ver" ] || _ver="0"
+    _pretty=$(_gv_os_release_get PRETTY_NAME "$_os_file") || _pretty=""
+    [ -n "$_pretty" ] || _pretty="${_id} ${_ver}"
     case "$_id" in
         ubuntu) awk -v v="$_ver" 'BEGIN{exit !(v+0 >= 24.04)}' || _ok=0 ;;
         debian) awk -v v="$_ver" 'BEGIN{exit !(v+0 >= 12)}'    || _ok=0 ;;
@@ -1035,7 +1087,9 @@ apt_update() {
         return 0
     fi
     # Succeed as long as healthy base archive lists (Ubuntu/Debian) are populated.
-    if apt-cache policy 2>/dev/null | grep -qE "https?://|o=(Ubuntu|Debian)|resolute|plucky|noble|jammy|trixie|bookworm|/(updates|security)"; then
+    local _pol=""
+    _pol=$(apt-cache policy 2>/dev/null || true)
+    if grep -qE "https?://|o=(Ubuntu|Debian)|resolute|plucky|noble|jammy|trixie|bookworm|/(updates|security)" <<<"$_pol"; then
         log_dim "$(t apt_thirdparty_repo_warn)"
         export GOVLESS_APT_UPDATED=1
         return 0
@@ -1291,10 +1345,13 @@ enable_bbr() {
     fi
     log_info "$(t bbr_enabling)"
     # bbr is built-in on kernel >= 4.9; otherwise try to load the module.
-    if ! sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then
+    local _avail_cc=""
+    _avail_cc=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
+    if ! grep -qw bbr <<<"$_avail_cc"; then
         modprobe tcp_bbr 2>/dev/null || true
+        _avail_cc=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
     fi
-    if ! sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then
+    if ! grep -qw bbr <<<"$_avail_cc"; then
         log_warning "$(t bbr_unsupported)"
         return 0
     fi
@@ -1350,7 +1407,7 @@ get_server_ip() {
         fi
     done
     # Fallback to local IPv4 global interface
-    raw_ip=$(ip -4 addr show scope global 2>/dev/null | grep -o 'inet [0-9.]*' | sed 's/inet //' | head -1) || raw_ip=""
+    raw_ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4; exit}') || raw_ip=""
     if _valid_ip "$raw_ip"; then
         echo "$raw_ip"
         return 0
@@ -1363,7 +1420,7 @@ get_server_ip() {
             return 0
         fi
     done
-    raw_ip=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4}' | head -1) || raw_ip=""
+    raw_ip=$(ip -6 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4; exit}') || raw_ip=""
     if _valid_ipv6 "$raw_ip"; then
         echo "$raw_ip"
         return 0
@@ -1625,7 +1682,7 @@ check_dns() {
             primary_ok=1
         fi
     else
-        if all=$(resolve_domain_a "$domain") && echo "$all" | grep -qFx "$expected_ip"; then
+        if all=$(resolve_domain_a "$domain") && grep -qFx "$expected_ip" <<<"$all"; then
             primary_ok=1
         fi
     fi
@@ -1705,8 +1762,10 @@ config_del() {
 
 # ── Random generation ───────────────────────────────────────────────────
 random_hex() {
-    local len="${1:-16}"
-    openssl rand -hex "$(( (len + 1) / 2 ))" 2>/dev/null | head -c "$len"
+    local len="${1:-16}" raw=""
+    raw=$(openssl rand -hex "$(( (len + 1) / 2 ))" 2>/dev/null || true)
+    raw="${raw//[^0-9a-fA-F]/}"
+    printf '%s' "${raw:0:$len}"
 }
 
 random_port() {
@@ -1719,8 +1778,14 @@ random_port() {
 }
 
 random_string() {
-    local len="${1:-12}"
-    openssl rand -base64 48 2>/dev/null | tr -dc 'a-zA-Z0-9' 2>/dev/null | head -c "$len"
+    local len="${1:-12}" out="" chunk=""
+    while [ "${#out}" -lt "$len" ]; do
+        chunk=$(openssl rand -base64 48 2>/dev/null || true)
+        chunk="${chunk//[^a-zA-Z0-9]/}"
+        [ -n "$chunk" ] || break
+        out+="$chunk"
+    done
+    printf '%s' "${out:0:$len}"
 }
 
 # ── Port check ──────────────────────────────────────────────────────────
@@ -1771,17 +1836,21 @@ cleanup_temp_files() {
     _gv_resume_apt_background
 }
 
-# ── Safe process kill on port (fuser may not be installed) ─────────────
+# ── Safe process kill on TCP port (never touches UDP listeners like goAmnezia pro) ──
 kill_port() {
     local port="$1"
     if command -v fuser &>/dev/null; then
         fuser -k "${port}/tcp" 2>/dev/null || true
     elif command -v lsof &>/dev/null; then
-        lsof -ti :"$port" 2>/dev/null | xargs -r kill 2>/dev/null || true
+        local _pids="" _pid
+        _pids=$(lsof -ti "TCP:${port}" -sTCP:LISTEN 2>/dev/null || true)
+        for _pid in $_pids; do
+            [[ "$_pid" =~ ^[0-9]+$ ]] && kill "$_pid" 2>/dev/null || true
+        done
     elif command -v ss &>/dev/null; then
-        local pids
+        local pids pid
         pids=$(ss -tlnp "sport = :${port}" 2>/dev/null | grep -o 'pid=[0-9]*' | sed 's/pid=//' | sort -u) || true
-        for pid in $pids; do kill "$pid" 2>/dev/null; done
+        for pid in $pids; do kill "$pid" 2>/dev/null || true; done
     fi
 }
 
@@ -1795,7 +1864,7 @@ print_banner() {
     rule="${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
     echo -e "  $rule"
-    echo -e "  ${BOLD}${YELLOW}goVLESS${NC}  ${DIM}v${ver}${NC}"
+    echo -e "  ${BOLD}${YELLOW}goVLESS pro${NC}  ${DIM}v${ver}${NC}"
     echo -e "  ${DIM}$(t banner_subtitle)${NC}"
     echo -e "  ${DIM}$(t banner_features)${NC}"
     echo -e "  $rule"
@@ -1852,10 +1921,11 @@ dns_wait_or_choose() {
     fi
     # For display, show the first resolved IP (or N/A if none)
     if [ "$_is_v6" -eq 1 ]; then
-        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null | head -1)
+        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null || true)
     else
-        resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+        resolved=$(resolve_domain_a "$domain" 2>/dev/null || true)
     fi
+    resolved="${resolved%%$'\n'*}"
 
     _dns_primary_missing() {
         local _all=""
@@ -1863,7 +1933,8 @@ dns_wait_or_choose() {
             _all=$(resolve_domain_aaaa "$domain" 2>/dev/null || true)
             [ -z "$resolved" ] || ! _ipv6_list_contains "$_all" "$expected_ip"
         else
-            [ -z "$resolved" ] || ! resolve_domain_a "$domain" 2>/dev/null | grep -qFx "$expected_ip"
+            _all=$(resolve_domain_a "$domain" 2>/dev/null || true)
+            [ -z "$resolved" ] || ! grep -qFx "$expected_ip" <<<"$_all"
         fi
     }
 
@@ -1893,8 +1964,12 @@ dns_wait_or_choose() {
             echo -e "    ${DIM}$(tf dns_remove_aaaa_hint "$DNS_BAD_AAAA")${NC}"
         fi
         echo ""
-        local choice
-        read -rp "  ▸ " choice
+        local choice=""
+        if ! read -rp "  ▸ " choice; then
+            echo "" >&2
+            log_info "$(t dns_user_exit)"
+            return 1
+        fi
         case "$choice" in
             1)
                 # Cancellable wait via `read -t` — Enter cancels, otherwise polls
@@ -1918,10 +1993,11 @@ dns_wait_or_choose() {
                         return 0
                     fi
                     if [ "$_is_v6" -eq 1 ]; then
-                        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null | head -1)
+                        resolved=$(resolve_domain_aaaa "$domain" 2>/dev/null || true)
                     else
-                        resolved=$(resolve_domain_a "$domain" 2>/dev/null | head -1)
+                        resolved=$(resolve_domain_a "$domain" 2>/dev/null || true)
                     fi
+                    resolved="${resolved%%$'\n'*}"
                 done
                 if [ "$elapsed" -ge "$total_sec" ]; then
                     echo ""
@@ -1955,8 +2031,12 @@ typed_confirm() {
     log_warning "$prompt_text"
     echo -e "  $(t remove_typed_hint)  ${RED}${BOLD}${expected}${NC}"
     echo ""
-    local input
-    read -rp "  ▸ " input
+    local input=""
+    if ! read -rp "  ▸ " input; then
+        echo "" >&2
+        log_warning "$(t typed_confirm_cancelled)"
+        return 1
+    fi
     if [ "$input" = "$expected" ]; then
         return 0
     fi
@@ -2022,10 +2102,14 @@ show_disclaimer() {
     echo -e "  ${BOLD}$(t disclaimer_accept_prompt)${NC}"
     echo -e "  ${CYAN}1)${NC} $(t disclaimer_agree)"
     echo -e "  ${CYAN}2)${NC} $(t disclaimer_decline)"
-    local ans
+    local ans=""
     while true; do
         echo -ne "  ${BOLD}$(t disclaimer_choice)${NC} "
-        read -r ans < "$_src" || ans=""
+        if ! read -r ans < "$_src"; then
+            echo "" >&2
+            log_warning "$(t disclaimer_declined)"
+            return 1
+        fi
         ans="$(printf '%s' "$ans" | tr -d '[:space:]')"
         case "$ans" in
             1|[Yy]|[Yy][Ee][Ss]|[Дд]|[Дд][Аа])

@@ -1,23 +1,88 @@
-# goVLESS
+# goVLESS pro
 
-bash-installer для VLESS (3X-UI + Xray, Reality/TLS) — one-command setup
-для нетехнических пользователей.
+Автоматический установщик и панель управления VPN-сервером на базе **3X-UI 3.x** и **Xray-core** (протокол **VLESS** с маскировкой **Reality** и **TLS**), с управлением через SSH-меню (`govless`), Telegram-бота и встроенное веб-приложение Mini App. Совместим с единым установщиком `goInstaller` (`goinstall`) и каскадом `goKaskad pro`.
 
-> Private repo. Public release flow via mirror — см. `ai-bridge/claude-codex/001`.
+## Требования к серверу
 
-## Quick start (для разработчиков)
+- **ОС:** Ubuntu 24.04 LTS и новее, Debian 12 и новее (обновление уже установленного `goVLESS pro` на более ранних выпусках не блокируется).
+- **Архитектура:** `amd64` (`x86_64`) или `arm64` (`aarch64`).
+- **Права:** `root`.
+- **Зависимости загрузчика:** только базовые `curl` и `tar` (устанавливаются автоматически при отсутствии; `git` на сервере **не требуется**).
+
+## Установка
+
+### 1. Через единый установщик `goInstaller` (рекомендуется)
+
+Запустите `goinstall`, который проверит ОС, свободные порты и соседние продукты серии, а затем передаст управление загрузчику `goVLESS pro`.
+
+### 2. Прямая установка с ключом доступа (`GH_TOKEN`)
+
+Репозиторий `potap1978/go-all` приватный. **Никогда не передавайте токен в аргументах командной строки `curl -H ...`** — список аргументов `/proc/<pid>/cmdline` виден любому локальному пользователю. Передавайте токен только через временный конфиг `curl -K` с правами `0600` и переменную окружения `GH_TOKEN` (либо положите ключ в `/opt/go-installer/token` с правами `0600`):
+
 ```bash
-gh repo clone potap1978/go-all
-cd goVLESS
-cat GOVLESS_DOCS.md       # полная документация
-cat ai-bridge/README.md   # как ведутся AI-handoffs
+export GH_TOKEN="<ваш_ключ_доступа>"
+bash <(
+  cfg=$(umask 077 && mktemp)
+  trap 'rm -f "$cfg"' EXIT
+  printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" > "$cfg"
+  curl -fsSL -K "$cfg" https://raw.githubusercontent.com/potap1978/go-all/main/govless/bootstrap.sh
+)
 ```
 
-## Документация
-- `GOVLESS_DOCS.md` — полная документация
-- `AUDIT_GUIDE.md` — гайд по аудиту кода
-- `CLAUDE.md` — инструкции для AI-ассистентов
-- `ai-bridge/` — handoffs между AI-агентами (Architect=Claude, Reviewer=Codex)
+Загрузчик `bootstrap.sh` определяет точный 40-символьный SHA коммита выбранной ветки (`GOVLESS_BRANCH`, по умолчанию `main`), скачивает архив этого коммита без `git clone`, атомарно обновляет `/opt/govless-installer` и записывает метаданные установки в `/opt/govless-installer/.install-source`.
+
+После установки управление всегда доступно командой:
+
+```bash
+govless
+```
+
+## Режимы работы
+
+| Режим | Описание | Когда выбирать |
+|---|---|---|
+| `pro` | **VLESS + TLS** со своим доменом, автоматическим сертификатом Let's Encrypt (`certbot` webroot), `nginx` и настоящим сайтом-маскировкой из встроенного каталога 33 000+ проверенных шаблонов + HTTPS-подписки | Максимальная маскировка под собственный веб-сайт и автообновляемые подписки клиентов |
+| `lite` | **VLESS + Reality** без покупки домена (маскировка TLS 1.3 + H2 под популярный российский или зарубежный сайт) | Быстрый запуск по IP-адресу без настройки DNS |
+
+Переключение между режимами `lite` и `pro` с сохранением всех существующих пользователей доступно в любой момент через `govless` → `1) VPN` → `4) Сменить режим`.
+
+## Сетевые порты и соседи по серверу
+
+Полная трёхуровневая таблица портов (`must` / `soft` / `info`) и правила совместной работы с `goAmnezia pro`, `goDNS pro`, `goTelegram pro`, `goKaskad pro` и `goWARP pro` приведены в [NEIGHBOURS.md](NEIGHBOURS.md).
+
+| Порт | Привязка | Режим | Уровень | Назначение |
+|---|---|---|---|---|
+| `443/tcp` | public | `pro`, `lite` | `must` | Основной VLESS inbound (`xray`). Не мешает `goAmnezia pro` на `443/udp`. |
+| `80/tcp` | public | `pro` / `lite` | `must` (`pro`, `key-install` `lite`) / `soft` (интерактивный `lite`) | В `pro` — сайт-маскировка `nginx` и ACME `certbot`. В интерактивном `lite` свободен (занимается только кратковременно `acme.sh` для IP-сертификата панели); в `key-install` `lite` держит `nginx`-заглушку по контракту `К11.1`. |
+| `<panel_port>/tcp` | public / loopback | `pro`, `lite` | `info` | Веб-панель 3X-UI (случайный свободный порт `10000..65000`). |
+| `<sub_port>/tcp` | public / loopback | `pro`, `lite` | `info` | Сервер подписок 3X-UI (случайный свободный порт `20000..65000`). |
+| `62789/tcp` | `127.0.0.1` | `pro`, `lite` | `info` | Внутренний API `xray` панели 3X-UI. |
+| `8443/tcp` | `127.0.0.1` | `pro`, `lite` | `soft` | Локальный сервер Telegram Mini App (`webapp-frontend.service`). |
+| `10808/tcp`, `10851/tcp` | `127.0.0.1` | `pro`, `lite` (опц.) | `soft` | Опциональный SOCKS5-прокси и API балансировщика для исходящего трафика Telegram-бота (`govless-egress.service`). |
+| `18181/tcp` | `127.0.0.1` | `lite` (опц.) | `soft` | Метрики `cloudflared` Quick Tunnel для Mini App в режиме `lite`. |
+
+## История изменений
+
+### 1.5.8
+- **Статус бота без несуществующих сервисов:** `bot_show_status` проверяет наличие юнита через `systemctl cat` вместо `systemctl list-unit-files` (та возвращает успех и при нуле совпадений), поэтому не установленные `webapp-frontend` и `cloudflared-quick` больше не показываются как «остановлен».
+- **Аккуратное снятие таймеров и их сервисов:** `egress_probe_remove` после отключения `govless-egress-probe.timer` останавливает выполняющийся `govless-egress-probe.service` до удаления файлов потерь, а `_egress_remove_units` и `egress_probe_remove` сбрасывают состояние `failed` и у `.timer`-юнитов; «Удалить ВСЁ» останавливает `tunnel-health.service` и `govless-audit-prune.service` вместе с их таймерами ещё до удаления файлов юнитов.
+
+### 1.5.7
+- **Загрузчик без `git` с привязкой к SHA коммита:** `bootstrap.sh` и `install.sh` больше не требуют и не устанавливают `git` — загрузка выполняется по 40-символьному SHA коммита через `curl --config` (`0600`) с атомарной подменой `/opt/govless-installer`, записью `.install-source` (`branch=`, `sha=`, `repo=`) и бесшовной миграцией прежних `git`-клонов и бесплатного `goVLESS Lite`.
+- **Защита от гонок `SIGPIPE` (`pipefail`) и безопасный разбор `/etc/os-release`:** устранены незащищённые конвейеры `| head` и `| grep -q` под `set -euo pipefail`, а прямое подключение `. /etc/os-release` заменено построчным чтением без исполнения кода.
+- **Изоляция соседей по портам и сертификатам:** резервная ветка `lsof` в `kill_port` ограничивает выборку строго `TCP:<port>` (`LISTEN`), не затрагивая `goAmnezia pro` на `443/udp`; `_heal_certbot_webroot_renewal` проверяет принадлежность домена `goVLESS pro`, отсутствие vhost-конфигов соседей и сохраняет `.govless.bak`.
+- **Корректная обработка закрытия ввода (`EOF`) и документация:** закрытие `stdin` в интерактивных вопросах отменяет действие вместо подстановки значений по умолчанию; добавлен паспорт совместимости [NEIGHBOURS.md](NEIGHBOURS.md) и приведено к единому виду название `goVLESS pro`.
+
+### 1.5.6
+- Добавлено предупреждение об активном режиме белого списка WhiteVPN (`blockme`) на сервере.
+- Отпечаток uTLS по умолчанию для прокси Telegram API и новых ссылок переведён на `safari`; добавлено предупреждение о несовместимости `random` / `randomized` с Go 1.26 (`CurvePreferences`).
+
+## Документация для разработчиков
+
+- [NEIGHBOURS.md](NEIGHBOURS.md) — таблица портов, режимы, контракт `К11.1` и правила соседства
+- [GOVLESS_DOCS.md](GOVLESS_DOCS.md) — внутренняя архитектура модулей и API 3X-UI
+- [AUDIT_GUIDE.md](AUDIT_GUIDE.md) — руководство по аудиту безопасности и регрессионным тестам
 
 ## Лицензия
-TBD — добавить в первом релиз-коммите.
+
+Copyright (c) 2025–2026 potap1978. Все права защищены. Распространяется на условиях **goVLESS Source-Available License** — см. файл [LICENSE](LICENSE).

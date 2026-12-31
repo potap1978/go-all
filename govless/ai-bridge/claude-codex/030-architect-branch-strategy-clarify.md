@@ -62,7 +62,7 @@ Branch model:
 
 Tester install path:
   GH_TOKEN=... bash <(curl -sL -H "Authorization: Bearer $GH_TOKEN" \
-    https://raw.githubusercontent.com/potap1978/go-all/main/bootstrap.sh)
+    https://raw.githubusercontent.com/potap1978/go-all/main/govless/bootstrap.sh)
   (defaults to main)
 
 Pinned-version install:

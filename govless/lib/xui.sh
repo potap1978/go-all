@@ -165,9 +165,12 @@ select_fingerprint() {
     echo -e "  ${CYAN}4)${NC} randomized — $(t fp_randomized)" >&2
     echo -e "  ${CYAN}5)${NC} chrome — $(t fp_chrome)" >&2
     echo "" >&2
-    local choice
+    local choice=""
     echo -ne "  $(t fp_choice) " >&2
-    read -r choice
+    if ! read -r choice; then
+        echo "" >&2
+        return 1
+    fi
     case "$choice" in
         2) XUI_FP="firefox" ;;
         3) XUI_FP="random" ;;
@@ -271,9 +274,12 @@ select_transport() {
     fi
     echo "" >&2
 
-    local choice
+    local choice=""
     echo -ne "  $(t transport_choice) " >&2
-    read -r choice
+    if ! read -r choice; then
+        echo "" >&2
+        return 1
+    fi
 
     case "$choice" in
         1)
@@ -511,16 +517,18 @@ PYEOF
 
 # Detect whether 3X-UI was migrated to PostgreSQL via systemd env, unit/drop-ins, or env files (Nit-1).
 _xui_uses_postgres() {
-    local _root="${GOVLESS_XUI_PG_ROOT:-}"
-    if systemctl show -p Environment x-ui 2>/dev/null | grep -qi 'XUI_DB_TYPE=postgres'; then
+    local _root="${GOVLESS_XUI_PG_ROOT:-}" _senv=""
+    _senv=$(systemctl show -p Environment x-ui 2>/dev/null || true)
+    if grep -qi 'XUI_DB_TYPE=postgres' <<<"$_senv"; then
         return 0
     fi
-    local _f
+    local _f _factive=""
     for _f in "${_root}/etc/default/x-ui" "${_root}/etc/conf.d/x-ui" "${_root}/etc/sysconfig/x-ui" \
               "${_root}/etc/systemd/system/x-ui.service" "${_root}/lib/systemd/system/x-ui.service" \
               "${_root}/etc/systemd/system/x-ui.service.d"/*.conf "${_root}/lib/systemd/system/x-ui.service.d"/*.conf; do
         [ -f "$_f" ] || continue
-        if grep -v '^[[:space:]]*#' "$_f" 2>/dev/null | grep -qiE "(^|[[:space:]\"'=])XUI_DB_TYPE=['\"]?postgres['\"]?([[:space:]\"']|$)"; then
+        _factive=$(grep -v '^[[:space:]]*#' "$_f" 2>/dev/null || true)
+        if grep -qiE "(^|[[:space:]\"'=])XUI_DB_TYPE=['\"]?postgres['\"]?([[:space:]\"']|$)" <<<"$_factive"; then
             return 0
         fi
     done
@@ -641,15 +649,17 @@ PYEOF
                     return 0
                 fi
                 local _uf
-                if printf '%s\n' "$_ub_active_lines" | grep -qE "$_inc_dir_re"; then
+                if grep -qE "$_inc_dir_re" <<<"$_ub_active_lines"; then
+                    local _uf_lines=""
                     for _uf in "${_root}/etc/unbound/unbound.conf.d"/*.conf; do
                         [ -f "$_uf" ] || continue
-                        if grep -v '^[[:space:]]*#' "$_uf" 2>/dev/null | grep -qE "$_inc_bd_re"; then
+                        _uf_lines=$(grep -v '^[[:space:]]*#' "$_uf" 2>/dev/null || true)
+                        if grep -qE "$_inc_bd_re" <<<"$_uf_lines"; then
                             return 0
                         fi
                     done
                 else
-                    local _inc_path
+                    local _inc_path _uf_lines=""
                     while IFS= read -r _inc_path; do
                         [ -n "$_inc_path" ] || continue
                         case "$_inc_path" in
@@ -659,7 +669,8 @@ PYEOF
                             *) continue ;;
                         esac
                         [ -f "$_uf" ] || continue
-                        if grep -v '^[[:space:]]*#' "$_uf" 2>/dev/null | grep -qE "$_inc_bd_re"; then
+                        _uf_lines=$(grep -v '^[[:space:]]*#' "$_uf" 2>/dev/null || true)
+                        if grep -qE "$_inc_bd_re" <<<"$_uf_lines"; then
                             return 0
                         fi
                     done < <(printf '%s\n' "$_ub_active_lines" | sed -nE 's/^[[:space:]]*include(-toplevel)?:[[:space:]]*["'\'']?([^"'\''#[:space:]]+\.conf)["'\'']?([[:space:]]|#|$).*/\2/p')
@@ -1057,9 +1068,10 @@ install_3xui() {
 
     # Verify binary exists
     if [ ! -f "$XUI_BIN" ]; then
-        # Try to find it
-        local found_bin
-        found_bin=$(find /usr/local/x-ui/ -name "x-ui" -type f -perm -u+x 2>/dev/null | head -1)
+        # Try to find it (capture output first to avoid SIGPIPE under set -euo pipefail)
+        local found_bin=""
+        found_bin=$(find /usr/local/x-ui/ -name "x-ui" -type f -perm -u+x 2>/dev/null || true)
+        found_bin="${found_bin%%$'\n'*}"
         if [ -z "$found_bin" ]; then
             log_error "$(t xui_install_failed) — binary not found after extraction"
             ls -la "$XUI_DIR/" >>"$install_log" 2>&1
@@ -1212,7 +1224,7 @@ show_menu() {
             fi
             if [ -f /root/.govless_credentials ]; then
                 echo ""
-                echo "  goVLESS credentials:"
+                echo "  goVLESS pro credentials:"
                 cat /root/.govless_credentials | grep -v '^#'
             fi
             ;;
@@ -3681,10 +3693,13 @@ remove_everything() {
           /etc/systemd/system/timers.target.wants/govless-egress-probe.timer 2>/dev/null
     systemctl daemon-reload 2>/dev/null || true
 
-    # 1. Stop everything goVLESS-related (remove_try for failure summary)
+    # 1. Stop everything goVLESS-related (remove_try for failure summary).
+    # Each timer goes before its oneshot companion, and both are stopped here,
+    # before step 4 unlinks the unit files (an in-flight tunnel-health /
+    # audit-prune run would otherwise outlive its own unit file).
     for svc in govless-bot govlessctl cloudflared-url.path cloudflared-url.service \
-               cloudflared-quick webapp-frontend tunnel-health.timer \
-               govless-audit-prune.timer "$XUI_SERVICE"; do
+               cloudflared-quick webapp-frontend tunnel-health.timer tunnel-health.service \
+               govless-audit-prune.timer govless-audit-prune.service "$XUI_SERVICE"; do
         systemctl cat "$svc" >/dev/null 2>&1 || continue
         remove_try "stop $svc" systemctl stop "$svc"
         remove_try "disable $svc" systemctl disable "$svc"
@@ -3712,9 +3727,13 @@ remove_everything() {
                "/etc/letsencrypt/archive/$pro_domain" \
                "/etc/letsencrypt/renewal/${pro_domain}.conf" 2>/dev/null
     fi
-    if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF "certbot renew --quiet --post-hook 'systemctl reload nginx'"; then
-        if [ -z "$(ls /etc/letsencrypt/renewal/*.conf 2>/dev/null)" ]; then
-            (crontab -l 2>/dev/null | grep -vF "certbot renew --quiet --post-hook 'systemctl reload nginx'" || true) | crontab - 2>/dev/null || true
+    if command -v crontab >/dev/null 2>&1; then
+        local _rm_ct=""
+        _rm_ct=$(crontab -l 2>/dev/null || true)
+        if grep -qF "certbot renew --quiet --post-hook 'systemctl reload nginx'" <<<"$_rm_ct"; then
+            if [ -z "$(ls /etc/letsencrypt/renewal/*.conf 2>/dev/null)" ]; then
+                (printf '%s\n' "$_rm_ct" | grep -vF "certbot renew --quiet --post-hook 'systemctl reload nginx'" || true) | crontab - 2>/dev/null || true
+            fi
         fi
     fi
 
@@ -3834,8 +3853,12 @@ remove_everything() {
     # 10. acme.sh & IP panel cert — uninstall acme.sh including its cronjob and dir if ours
     if [ -d /root/.acme.sh ] && grep -q "potap1978\|govless" /root/.acme.sh/account.conf 2>/dev/null; then
         /root/.acme.sh/acme.sh --uninstall >/dev/null 2>&1 || true
-        if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q "/root/.acme.sh"; then
-            (crontab -l 2>/dev/null | grep -v "/root/.acme.sh" || true) | crontab - 2>/dev/null || true
+        if command -v crontab >/dev/null 2>&1; then
+            local _acme_ct=""
+            _acme_ct=$(crontab -l 2>/dev/null || true)
+            if grep -q "/root/.acme.sh" <<<"$_acme_ct"; then
+                (printf '%s\n' "$_acme_ct" | grep -v "/root/.acme.sh" || true) | crontab - 2>/dev/null || true
+            fi
         fi
         rm -rf /root/.acme.sh 2>/dev/null
     fi
@@ -3917,22 +3940,26 @@ _govless_acme_ip_conf_exists() {
 }
 
 _govless_acme_ip_renewal_healthy() {
-    local ip="${1:-}"
+    local ip="${1:-}" _ct=""
     _govless_acme_ip_conf_exists "$ip" || return 1
-    command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF ".acme.sh" || return 1
-    return 0
+    command -v crontab >/dev/null 2>&1 || return 1
+    _ct=$(crontab -l 2>/dev/null || true)
+    grep -qF ".acme.sh" <<<"$_ct"
 }
 
 _govless_heal_acme_cronjob() {
-    local acme_home="${HOME:-/root}/.acme.sh"
+    local acme_home="${HOME:-/root}/.acme.sh" _ct=""
     [ -x "${acme_home}/acme.sh" ] || return 1
     if ! command -v crontab >/dev/null 2>&1; then
         declare -F ensure_cron_installed >/dev/null 2>&1 && ensure_cron_installed >/dev/null 2>&1 || true
     fi
-    if command -v crontab >/dev/null 2>&1 && ! crontab -l 2>/dev/null | grep -qF ".acme.sh"; then
+    command -v crontab >/dev/null 2>&1 || return 1
+    _ct=$(crontab -l 2>/dev/null || true)
+    if ! grep -qF ".acme.sh" <<<"$_ct"; then
         "${acme_home}/acme.sh" --install-cronjob >/dev/null 2>&1 || true
+        _ct=$(crontab -l 2>/dev/null || true)
     fi
-    command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -qF ".acme.sh"
+    grep -qF ".acme.sh" <<<"$_ct"
 }
 
 # Validate that an IP panel certificate exists, has >48h remaining, covers
@@ -4267,7 +4294,9 @@ _govless_issue_panel_cert() {
     ln -sfn "$(basename "$crt")" "${cert_dir}/fullchain.pem" 2>/dev/null || true
     ln -sfn "$(basename "$key")" "${cert_dir}/privkey.pem" 2>/dev/null || true
     # TLS-1: Always ensure acme.sh cronjob is registered even if ~/.acme.sh pre-existed without crontab.
-    if ! command -v crontab >/dev/null 2>&1 || ! crontab -l 2>/dev/null | grep -qF ".acme.sh"; then
+    local _le_ct=""
+    command -v crontab >/dev/null 2>&1 && _le_ct=$(crontab -l 2>/dev/null || true)
+    if ! command -v crontab >/dev/null 2>&1 || ! grep -qF ".acme.sh" <<<"$_le_ct"; then
         declare -F ensure_cron_installed >/dev/null 2>&1 && ensure_cron_installed >>"$acme_log" 2>&1 || true
         "$HOME/.acme.sh/acme.sh" --install-cronjob >>"$acme_log" 2>&1 || true
     fi

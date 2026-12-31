@@ -19,6 +19,13 @@ set -uo pipefail
 if [ "${EUID:-0}" -eq 0 ]; then echo "test_keyinstall.sh: run as a regular user, not root" >&2; exit 2; fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+ONLY_SUITE=""
+for _arg in "$@"; do
+    case "$_arg" in
+        --only=*) ONLY_SUITE="${_arg#--only=}" ;;
+    esac
+done
+unset _arg
 PASS=0; FAILS=0
 pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS+1)); }
 fail() { printf '[FAIL] %s\n' "$1" >&2; FAILS=$((FAILS+1)); }
@@ -89,6 +96,45 @@ expect() {   # expect <name> <rc> <code> <detail-json>
     one_line && keys_ok || ok=0
     if [ $ok = 1 ]; then pass "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi
 }
+
+if [ -n "$ONLY_SUITE" ]; then
+    jget() { python3 -I -c "import json,sys; d=json.loads(sys.argv[1]); print(json.dumps(d$1, separators=(',',':')))" "$2"; }
+    cmp_v2() {
+        python3 -I - "$OUT" tests/keyinstall/v2_result.json "$1" <<'EOF'
+import json, sys
+got, exp = json.loads(sys.argv[1]), json.load(open(sys.argv[2]))
+if sys.argv[3] == "replay":
+    exp["changed"], exp["replayed"] = False, True
+def same(e, g, path):
+    if isinstance(e, str) and e in ("<секрет>", "<текст>", "<версия>"):
+        return isinstance(g, str) and g != ""
+    if type(e) is not type(g):
+        raise SystemExit("type %s: %r vs %r" % (path, e, g))
+    if isinstance(e, dict):
+        if sorted(e) != sorted(g):
+            raise SystemExit("keys %s: %s vs %s" % (path, sorted(e), sorted(g)))
+        return all(same(e[k], g[k], path + "." + k) for k in e)
+    if isinstance(e, list):
+        if len(e) != len(g):
+            raise SystemExit("len %s" % path)
+        return all(same(a, b, "%s[%d]" % (path, i)) for i, (a, b) in enumerate(zip(e, g)))
+    if e != g:
+        raise SystemExit("value %s: %r vs %r" % (path, e, g))
+    return True
+same(exp, got, "")
+EOF
+    }
+    case "$ONLY_SUITE" in
+        secret_tests.sh) source tests/keyinstall/secret_tests.sh ;;
+        flow_tests.sh)   source tests/keyinstall/flow_tests.sh ;;
+        user_tests.sh)   source tests/keyinstall/user_tests.sh ;;
+        *) echo "unknown suite: $ONLY_SUITE" >&2; exit 2 ;;
+    esac
+    echo
+    echo "keyinstall ($ONLY_SUITE): ${PASS} passed, ${FAILS} failed"
+    [ "$FAILS" = 0 ]
+    exit $?
+fi
 
 # ── 1. validator: V2 is accepted ─────────────────────────────────────────
 $PY validate "$V2" > "$T/env"; rc=$?

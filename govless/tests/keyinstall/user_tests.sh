@@ -7,6 +7,9 @@
 # key-user-add / key-user-del (U1) on stubs (user_driver.sh): a goVLESS put by
 # hand — Reality inbound on :443 with a person's own client — and a fake panel.
 # Sourced by test_keyinstall.sh, uses its helpers: T, TREE, check, field.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    exec "${BASH:-bash}" "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/test_keyinstall.sh" --only=user_tests.sh
+fi
 
 U="$T/ux"; mkdir -p "$U/bin" "$U/run"
 # The panel API as 3X-UI v3 (/panel/api/clients/…) or v2 ($U/v2panel: 404 there,

@@ -564,7 +564,7 @@ download_custom_git_template() {
 
     # Stable-ish directory name from a hash of the original URL
     local hash
-    hash=$(echo -n "$url" | md5sum 2>/dev/null | awk '{print $1}' | head -c 10)
+    hash=$(printf '%s' "$url" | md5sum 2>/dev/null | awk '{print substr($1,1,10)}') || hash=""
     [ -z "$hash" ] && hash=$(date +%s)
     local tpl_id="custom_${hash}"
     local clone_dir="$output_dir/${tpl_id}"
