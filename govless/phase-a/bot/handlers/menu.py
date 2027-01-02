@@ -37,6 +37,8 @@ from i18n import (
     get_lang,
     parse_lang_arg,
     pick,
+    plural_en,
+    plural_ru,
     reset_current_lang,
     set_current_lang,
     set_saved_user_lang,
@@ -89,6 +91,21 @@ def _section_nav_rows() -> List[List[InlineKeyboardButton]]:
     return [[InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")]]
 
 
+def _error_nav_kb(
+    retry_cb: str,
+    *,
+    back_text: Optional[str] = None,
+    back_cb: Optional[str] = None,
+) -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=pick("🔄 Повторить", "🔄 Retry"), callback_data=retry_cb)]
+    ]
+    if back_text and back_cb:
+        rows.append([InlineKeyboardButton(text=back_text, callback_data=back_cb)])
+    rows.extend(_section_nav_rows())
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def _status() -> dict[str, Any]:
     try:
         res = await get_rpc().call("system.status", {})
@@ -118,22 +135,25 @@ def _main_text(status: dict[str, Any]) -> str:
             f"Error: {_code(status['error'])}",
         )
 
+    mode_val = status.get("mode") or "?"
+    transport_val = status.get("transport") or "?"
+    panel_val = status.get("panel_url") or "?"
     return pick(
         "<b>goVLESS</b>\n"
-        f"Режим: {_code(status.get('mode', '?'))} · "
-        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"Режим: {_code(mode_val)} · "
+        f"Транспорт: {_code(transport_val)}\n"
         f"3X-UI {_ok(status.get('xui_active'))}  "
         f"Xray {_ok(status.get('xray_active'))}  "
         f"Nginx {_ok(status.get('nginx_active'))}\n"
-        f"Панель: {_code(status.get('panel_url', '?'))}\n\n"
+        f"Панель: {_code(panel_val)}\n\n"
         "Выберите раздел:",
         "<b>goVLESS</b>\n"
-        f"Mode: {_code(status.get('mode', '?'))} · "
-        f"Transport: {_code(status.get('transport', '?'))}\n"
+        f"Mode: {_code(mode_val)} · "
+        f"Transport: {_code(transport_val)}\n"
         f"3X-UI {_ok(status.get('xui_active'))}  "
         f"Xray {_ok(status.get('xray_active'))}  "
         f"Nginx {_ok(status.get('nginx_active'))}\n"
-        f"Panel: {_code(status.get('panel_url', '?'))}\n\n"
+        f"Panel: {_code(panel_val)}\n\n"
         "Choose a section:",
     )
 
@@ -317,12 +337,24 @@ async def cmd_lang(message: Message, command: Optional[CommandObject] = None) ->
 # ---------------------------------------------------------------------------
 
 
-@router.callback_query(F.data == "m:over")
+@router.callback_query(F.data.in_({"m:over", "m:over:vpn", "m:over:about"}))
 @admin_only
 async def cb_overview(call: CallbackQuery) -> None:
     if call.message is None:
         await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
+    cb_data = call.data or "m:over"
+    parts = cb_data.split(":")
+    origin = parts[2] if len(parts) > 2 else ""
+    back_text: Optional[str] = None
+    back_cb: Optional[str] = None
+    if origin == "vpn":
+        back_text = pick("⬅️ Прокси / VPN", "⬅️ Proxy / VPN")
+        back_cb = "m:vpn"
+    elif origin == "about":
+        back_text = pick("⬅️ О системе", "⬅️ About")
+        back_cb = "m:about"
+
     status = await _status()
     if status.get("error"):
         await safe_edit_text(
@@ -332,7 +364,7 @@ async def cb_overview(call: CallbackQuery) -> None:
                 f"Could not fetch status: {_code(status['error'])}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb(cb_data, back_text=back_text, back_cb=back_cb),
         )
         await safe_answer_cb(call)
         return
@@ -345,28 +377,41 @@ async def cb_overview(call: CallbackQuery) -> None:
         if status.get("mode") == "pro" and status.get("tls_version")
         else ""
     )
+    mode_val = status.get("mode") or "?"
+    transport_val = status.get("transport") or "?"
+    version_val = status.get("version") or "?"
+    panel_val = status.get("panel_url") or "?"
     text = pick(
         "<b>Статус системы</b>\n"
         f"3X-UI: {_ok(status.get('xui_active'))}\n"
         f"Xray:  {_ok(status.get('xray_active'))}\n"
         f"Nginx: {_ok(status.get('nginx_active'))}\n"
-        f"Режим:     {_code(status.get('mode', '?'))}\n"
-        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"Режим:     {_code(mode_val)}\n"
+        f"Транспорт: {_code(transport_val)}\n"
         f"{tls_line}"
-        f"Версия:    {_code(status.get('version', '?'))}\n"
-        f"Панель:    {_code(status.get('panel_url', '?'))}",
+        f"Версия:    {_code(version_val)}\n"
+        f"Панель:    {_code(panel_val)}",
         "<b>System status</b>\n"
         f"3X-UI: {_ok(status.get('xui_active'))}\n"
         f"Xray:  {_ok(status.get('xray_active'))}\n"
         f"Nginx: {_ok(status.get('nginx_active'))}\n"
-        f"Mode:      {_code(status.get('mode', '?'))}\n"
-        f"Transport: {_code(status.get('transport', '?'))}\n"
+        f"Mode:      {_code(mode_val)}\n"
+        f"Transport: {_code(transport_val)}\n"
         f"{tls_line}"
-        f"Version:   {_code(status.get('version', '?'))}\n"
-        f"Panel:     {_code(status.get('panel_url', '?'))}",
+        f"Version:   {_code(version_val)}\n"
+        f"Panel:     {_code(panel_val)}",
     )
+    nav_rows: List[List[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=pick("🔄 Обновить", "🔄 Refresh"), callback_data=cb_data)]
+    ]
+    if back_text and back_cb:
+        nav_rows.append([InlineKeyboardButton(text=back_text, callback_data=back_cb)])
+    nav_rows.extend(_section_nav_rows())
     await safe_edit_text(
-        call.message, text, parse_mode="HTML", reply_markup=_main_nav_kb()
+        call.message,
+        text,
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=nav_rows),
     )
     await safe_answer_cb(call)
 
@@ -393,13 +438,15 @@ async def cb_vpn(call: CallbackQuery) -> None:
                 f"<b>Proxy / VPN</b>\nCould not fetch inbounds: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb("m:vpn"),
         )
         await safe_answer_cb(call)
         return
 
     lines = [pick("<b>Прокси / VPN</b>", "<b>Proxy / VPN</b>")]
     if not status.get("error"):
+        mode_val = status.get("mode") or "?"
+        transport_val = status.get("transport") or "?"
         tls_bit = (
             f" · TLS: {_code(status.get('tls_version'))}"
             if status.get("mode") == "pro" and status.get("tls_version")
@@ -407,10 +454,10 @@ async def cb_vpn(call: CallbackQuery) -> None:
         )
         lines.append(
             pick(
-                f"Режим: {_code(status.get('mode', '?'))} · "
-                f"Транспорт: {_code(status.get('transport', '?'))}{tls_bit}",
-                f"Mode: {_code(status.get('mode', '?'))} · "
-                f"Transport: {_code(status.get('transport', '?'))}{tls_bit}",
+                f"Режим: {_code(mode_val)} · "
+                f"Транспорт: {_code(transport_val)}{tls_bit}",
+                f"Mode: {_code(mode_val)} · "
+                f"Transport: {_code(transport_val)}{tls_bit}",
             )
         )
         lines.append(
@@ -420,21 +467,27 @@ async def cb_vpn(call: CallbackQuery) -> None:
 
     if inbounds:
         lines.append(pick("\n<b>Инбаунды</b>", "\n<b>Inbounds</b>"))
-        cli_word = pick("клиентов", "clients")
         for ib in inbounds:
             on = "✅" if ib.get("enable") else "⏸"
+            cnt = ib.get("client_count") or 0
+            cli_word = pick(
+                plural_ru(cnt, "клиент", "клиента", "клиентов"),
+                plural_en(cnt, "client", "clients"),
+            )
+            ib_id = ib.get("id")
+            ib_port = ib.get("port")
             lines.append(
-                f"{on} #{_esc(ib.get('id'))} :{_esc(ib.get('port'))} "
-                f"{_esc(ib.get('protocol'))}/{_esc(ib.get('network'))} "
-                f"{_esc(ib.get('security'))} · "
-                f"{_esc(ib.get('client_count', 0))} {cli_word}"
+                f"{on} #{_esc('?' if ib_id is None else ib_id)} :{_esc('?' if ib_port is None else ib_port)} "
+                f"{_esc(ib.get('protocol') or '?')}/{_esc(ib.get('network') or '?')} "
+                f"{_esc(ib.get('security') or '?')} · "
+                f"{_esc(cnt)} {cli_word}"
             )
     else:
         lines.append(pick("\nИнбаунды не настроены.", "\nNo inbounds configured."))
 
     rows = [
         [InlineKeyboardButton(text=pick("👥 Пользователи, ссылки и QR", "👥 Users, links and QR"), callback_data="m:cli")],
-        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over")],
+        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over:vpn")],
         [InlineKeyboardButton(text=pick("🔒 Режим TLS (Pro)", "🔒 TLS mode (Pro)"), callback_data="m:tls")],
         [InlineKeyboardButton(text=pick("🌐 Сайт-маскировка / шаблон", "🌐 Cover site / template"), callback_data="m:site")],
         [InlineKeyboardButton(text=pick("🔁 Смена режима Lite ↔ Pro (SSH)", "🔁 Mode switch Lite ↔ Pro (SSH)"), callback_data="m:ssh:mode")],
@@ -454,15 +507,17 @@ async def cb_vpn(call: CallbackQuery) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _tls_human_label(tls_ver: Any, vision: Any = None) -> str:
+def _tls_human_label(tls_ver: Any, vision: Any = None, *, is_tcp: bool = True) -> str:
     v = str(tls_ver or "1.2-1.3")
     if v == "1.2":
-        return pick("только TLS 1.2 (без Vision)", "TLS 1.2 only (no Vision)")
+        if is_tcp:
+            return pick("только TLS 1.2 (без Vision)", "TLS 1.2 only (no Vision)")
+        return pick("только TLS 1.2", "TLS 1.2 only")
     if v == "1.3":
-        if vision is not False:
+        if is_tcp and vision is not False:
             return pick("только TLS 1.3 + Vision", "TLS 1.3 only + Vision")
         return pick("только TLS 1.3", "TLS 1.3 only")
-    return "TLS 1.2–1.3 + Vision" if vision is not False else "TLS 1.2–1.3"
+    return "TLS 1.2–1.3 + Vision" if (is_tcp and vision is not False) else "TLS 1.2–1.3"
 
 
 def _tls_view(info: dict, *, notice: str = "") -> tuple[str, InlineKeyboardMarkup]:
@@ -492,32 +547,64 @@ def _tls_view(info: dict, *, notice: str = "") -> tuple[str, InlineKeyboardMarku
         return text, InlineKeyboardMarkup(inline_keyboard=nav)
 
     cur = str(info.get("tls_version") or "1.2-1.3")
-    vision = bool(info.get("vision"))
+    transport = str(info.get("transport") or "tcp")
+    is_tcp = transport == "tcp"
+    vision = bool(info.get("vision")) if is_tcp else False
     head_notice = f"{notice}\n\n" if notice else ""
-    text = pick(
-        "<b>🔒 Режим TLS (Pro)</b>\n"
-        f"{head_notice}"
-        f"Домен: {_code(info.get('domain') or '—')} · Транспорт: {_code(info.get('transport') or 'tcp')}\n"
-        f"Активен: {_code(_tls_human_label(cur, vision))}\n\n"
-        "• <b>TLS 1.2–1.3 + Vision</b> (по умолчанию) — максимальная маскировка и скорость\n"
-        "• <b>Только TLS 1.2</b> — если провайдер режет TLS 1.3 (убирает Vision на TCP и возвращает при переключении обратно)\n"
-        "• <b>Только TLS 1.3 + Vision</b> — строгий TLS 1.3\n\n"
-        "<i>Пользователи с подпиской получат новые настройки в одно нажатие («Обновить подписку»). "
-        "Прямые ссылки vless:// можно скопировать заново в разделе «Пользователи», если изменился Vision.</i>",
-        "<b>🔒 TLS mode (Pro)</b>\n"
-        f"{head_notice}"
-        f"Domain: {_code(info.get('domain') or '—')} · Transport: {_code(info.get('transport') or 'tcp')}\n"
-        f"Active: {_code(_tls_human_label(cur, vision))}\n\n"
-        "• <b>TLS 1.2–1.3 + Vision</b> (default) — maximum stealth &amp; speed\n"
-        "• <b>TLS 1.2 only</b> — use if your ISP drops TLS 1.3 (removes Vision on TCP and restores it when switched back)\n"
-        "• <b>TLS 1.3 only + Vision</b> — strict TLS 1.3\n\n"
-        "<i>Subscription users get the new settings with one tap (“Update subscription”). "
-        "Direct vless:// links can be re-copied in Users if Vision changed.</i>",
-    )
+    if is_tcp:
+        text = pick(
+            "<b>🔒 Режим TLS (Pro)</b>\n"
+            f"{head_notice}"
+            f"Домен: {_code(info.get('domain') or '—')} · Транспорт: {_code(transport)}\n"
+            f"Активен: {_code(_tls_human_label(cur, vision, is_tcp=True))}\n\n"
+            "• <b>TLS 1.2–1.3 + Vision</b> (по умолчанию) — максимальная маскировка и скорость\n"
+            "• <b>Только TLS 1.2</b> — если провайдер режет TLS 1.3 (убирает Vision на TCP и возвращает при переключении обратно)\n"
+            "• <b>Только TLS 1.3 + Vision</b> — строгий TLS 1.3\n\n"
+            "<i>Пользователи с подпиской получат новые настройки в одно нажатие («Обновить подписку»). "
+            "Прямые ссылки vless:// можно скопировать заново в разделе «Пользователи», если изменился Vision.</i>",
+            "<b>🔒 TLS mode (Pro)</b>\n"
+            f"{head_notice}"
+            f"Domain: {_code(info.get('domain') or '—')} · Transport: {_code(transport)}\n"
+            f"Active: {_code(_tls_human_label(cur, vision, is_tcp=True))}\n\n"
+            "• <b>TLS 1.2–1.3 + Vision</b> (default) — maximum stealth &amp; speed\n"
+            "• <b>TLS 1.2 only</b> — use if your ISP drops TLS 1.3 (removes Vision on TCP and restores it when switched back)\n"
+            "• <b>TLS 1.3 only + Vision</b> — strict TLS 1.3\n\n"
+            "<i>Subscription users get the new settings with one tap (“Update subscription”). "
+            "Direct vless:// links can be re-copied in Users if Vision changed.</i>",
+        )
+    else:
+        text = pick(
+            "<b>🔒 Режим TLS (Pro)</b>\n"
+            f"{head_notice}"
+            f"Домен: {_code(info.get('domain') or '—')} · Транспорт: {_code(transport)}\n"
+            f"Активен: {_code(_tls_human_label(cur, vision, is_tcp=False))}\n\n"
+            "• <b>TLS 1.2–1.3</b> (по умолчанию) — максимальная маскировка и скорость\n"
+            "• <b>Только TLS 1.2</b> — если провайдер режет TLS 1.3\n"
+            "• <b>Только TLS 1.3</b> — строгий TLS 1.3\n\n"
+            "<i>Пользователи с подпиской получат новые настройки в одно нажатие («Обновить подписку»).</i>",
+            "<b>🔒 TLS mode (Pro)</b>\n"
+            f"{head_notice}"
+            f"Domain: {_code(info.get('domain') or '—')} · Transport: {_code(transport)}\n"
+            f"Active: {_code(_tls_human_label(cur, vision, is_tcp=False))}\n\n"
+            "• <b>TLS 1.2–1.3</b> (default) — maximum stealth &amp; speed\n"
+            "• <b>TLS 1.2 only</b> — use if your ISP drops TLS 1.3\n"
+            "• <b>TLS 1.3 only</b> — strict TLS 1.3\n\n"
+            "<i>Subscription users get the new settings with one tap (“Update subscription”).</i>",
+        )
     mark = lambda m: "✅ " if cur == m else ""
+    btn_1213 = (
+        pick("TLS 1.2–1.3 + Vision (по умолчанию)", "TLS 1.2–1.3 + Vision (default)")
+        if is_tcp
+        else pick("TLS 1.2–1.3 (по умолчанию)", "TLS 1.2–1.3 (default)")
+    )
+    btn_13 = (
+        pick("Только TLS 1.3 + Vision", "TLS 1.3 only + Vision")
+        if is_tcp
+        else pick("Только TLS 1.3", "TLS 1.3 only")
+    )
     rows = [
         [InlineKeyboardButton(
-            text=f"{mark('1.2-1.3')}" + pick("TLS 1.2–1.3 + Vision (по умолчанию)", "TLS 1.2–1.3 + Vision (default)"),
+            text=f"{mark('1.2-1.3')}{btn_1213}",
             callback_data="tls:set:1.2-1.3",
         )],
         [InlineKeyboardButton(
@@ -525,7 +612,7 @@ def _tls_view(info: dict, *, notice: str = "") -> tuple[str, InlineKeyboardMarku
             callback_data="tls:set:1.2",
         )],
         [InlineKeyboardButton(
-            text=f"{mark('1.3')}" + pick("Только TLS 1.3 + Vision", "TLS 1.3 only + Vision"),
+            text=f"{mark('1.3')}{btn_13}",
             callback_data="tls:set:1.3",
         )],
     ]
@@ -545,7 +632,7 @@ async def cmd_tls(message: Message) -> None:
                 f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb("m:tls", back_text=pick("⬅️ Прокси / VPN", "⬅️ Proxy / VPN"), back_cb="m:vpn"),
         )
         return
     text, kb = _tls_view(info if isinstance(info, dict) else {})
@@ -568,7 +655,7 @@ async def cb_tls(call: CallbackQuery) -> None:
                 f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb("m:tls", back_text=pick("⬅️ Прокси / VPN", "⬅️ Proxy / VPN"), back_cb="m:vpn"),
         )
         await safe_answer_cb(call)
         return
@@ -586,16 +673,28 @@ async def cb_tls_set(call: CallbackQuery) -> None:
     target = (call.data or "").split("tls:set:", 1)[-1].strip()
     try:
         info = await get_rpc().call("tls.set", {"tls_version": target})
-    except (RpcError, RpcTransportError) as exc:
-        msg = str(exc)
-        await safe_answer_cb(call, msg[:190], show_alert=True)
+    except RpcError as exc:
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Ошибка смены TLS", "TLS update failed"), exc.message),
+            show_alert=True,
+        )
         return
-    label = _tls_human_label(target, (info or {}).get("vision"))
+    except RpcTransportError as exc:
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("govlessctl недоступен", "govlessctl unreachable"), exc),
+            show_alert=True,
+        )
+        return
+    info_dict = info if isinstance(info, dict) else {}
+    is_tcp = (info_dict.get("transport") or "tcp") == "tcp"
+    label = _tls_human_label(target, info_dict.get("vision"), is_tcp=is_tcp)
     notice = pick(
         f"✅ Переключено на {_code(label)}",
         f"✅ Switched to {_code(label)}",
     )
-    text, kb = _tls_view(info if isinstance(info, dict) else {}, notice=notice)
+    text, kb = _tls_view(info_dict, notice=notice)
     await safe_edit_text(call.message, text, parse_mode="HTML", reply_markup=kb)
     await safe_answer_cb(call, pick(f"Режим TLS: {target}", f"TLS mode: {target}"))
 
@@ -654,11 +753,11 @@ async def cb_ssh_only(call: CallbackQuery) -> None:
         "remove": "Удаление",
     }
     labels_en = {
-        "mode": "Lite ↔ Pro mode switching",
-        "repair": "repair",
-        "backup": "backup",
-        "update": "goVLESS + 3X-UI update",
-        "remove": "remove",
+        "mode": "Mode switch Lite ↔ Pro",
+        "repair": "Repair",
+        "backup": "Backup",
+        "update": "Update goVLESS + 3X-UI",
+        "remove": "Remove",
     }
     label_ru = labels_ru.get(action, action)
     label_en = labels_en.get(action, action)
@@ -688,18 +787,29 @@ async def cb_ssh_only(call: CallbackQuery) -> None:
             "Эта операция сейчас доступна в SSH-меню (<code>govless</code>).\n\n"
             "В Telegram она появится после добавления безопасного RPC-сценария "
             "с отчётом о статусе и подтверждением.",
-            f"<b>{_esc(label_en.title())}</b>\n"
+            f"<b>{_esc(label_en)}</b>\n"
             "This operation is available in the SSH menu (<code>govless</code>) now.\n\n"
             "Telegram will expose it after the backend has a safe RPC flow, "
             "status reporting, and typed confirmation where needed.",
         )
+    back_btn = (
+        InlineKeyboardButton(
+            text=pick("⬅️ Прокси / VPN", "⬅️ Proxy / VPN"),
+            callback_data="m:vpn",
+        )
+        if action == "mode"
+        else InlineKeyboardButton(
+            text=pick("🛠 Назад в Управление", "🛠 Back to Manage"),
+            callback_data="m:manage",
+        )
+    )
     await safe_edit_text(
         call.message,
         body,
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+                [back_btn],
                 [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
             ]
         ),
@@ -715,6 +825,23 @@ async def cb_ssh_only(call: CallbackQuery) -> None:
 def _panel_view(info: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
     listen = str(info.get("listen") or "")
     is_ssh_only = listen == "127.0.0.1" or info.get("mode") == "ssh-only"
+    listen_val = listen or "?"
+    raw_port = info.get("port")
+    port_val = "?" if raw_port is None or raw_port == "" else str(raw_port)
+    url_val = info.get("url") or "?"
+    status_badge = (
+        pick("🔒 Только SSH (localhost)", "🔒 SSH-only (localhost)")
+        if is_ssh_only
+        else pick("🌐 Публичный доступ", "🌐 Public")
+    )
+    ssh_hint = (
+        pick(
+            f"\nSSH-туннель: <code>ssh -L {_esc(port_val)}:127.0.0.1:{_esc(port_val)} root@&lt;сервер&gt;</code>",
+            f"\nSSH tunnel: <code>ssh -L {_esc(port_val)}:127.0.0.1:{_esc(port_val)} root@&lt;server&gt;</code>",
+        )
+        if is_ssh_only and port_val != "?"
+        else ""
+    )
     rows = [
         [
             InlineKeyboardButton(
@@ -732,14 +859,16 @@ def _panel_view(info: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
     ]
     text = pick(
         "<b>Доступ к панели</b>\n"
-        f"Адрес: {_code(info.get('listen', '?'))}\n"
-        f"Порт:  {_code(info.get('port', '?'))}\n"
-        f"URL:   {_code(info.get('url', '?'))}\n\n"
+        f"Статус: {status_badge}\n"
+        f"Адрес: {_code(listen_val)}\n"
+        f"Порт:  {_code(port_val)}\n"
+        f"URL:   {_code(url_val)}{ssh_hint}\n\n"
         "Режим «Только SSH» привязывает панель 3X-UI к localhost и перезапускает x-ui.",
         "<b>Panel access</b>\n"
-        f"Listen: {_code(info.get('listen', '?'))}\n"
-        f"Port:   {_code(info.get('port', '?'))}\n"
-        f"URL:    {_code(info.get('url', '?'))}\n\n"
+        f"Status: {status_badge}\n"
+        f"Listen: {_code(listen_val)}\n"
+        f"Port:   {_code(port_val)}\n"
+        f"URL:    {_code(url_val)}{ssh_hint}\n\n"
         "SSH-only binds the 3X-UI panel to localhost and restarts x-ui.",
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -785,7 +914,11 @@ async def _render_panel(
                 f"Could not fetch panel access: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb(
+                "m:panel",
+                back_text=pick("🛠 Назад в Управление", "🛠 Back to Manage"),
+                back_cb="m:manage",
+            ),
         )
         await safe_answer_cb(call, answer_text)
         return
@@ -815,6 +948,9 @@ async def cb_panel_public(call: CallbackQuery) -> None:
 @router.callback_query(F.data == "m:panel:ssh")
 @admin_only
 async def cb_panel_ssh(call: CallbackQuery) -> None:
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
     panel_msg = call.message
     try:
         result = await get_rpc().call("panel.access_set", {"mode": "ssh-only"})
@@ -881,10 +1017,16 @@ async def cb_admins(call: CallbackQuery) -> None:
                 f"Could not fetch admins: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb(
+                "m:adm",
+                back_text=pick("🛠 Назад в Управление", "🛠 Back to Manage"),
+                back_cb="m:manage",
+            ),
         )
         await safe_answer_cb(call)
         return
+    cur_uid = str(call.from_user.id) if call.from_user is not None else ""
+    you_tag = pick(" (вы)", " (you)")
     if not admins:
         body = pick(
             "<b>Админы бота</b>\nАдминистраторы пока не привязаны.",
@@ -892,7 +1034,7 @@ async def cb_admins(call: CallbackQuery) -> None:
         )
     else:
         body = pick("<b>Админы бота</b>\n", "<b>Bot admins</b>\n") + "\n".join(
-            f"• {_code(tg)}" for tg in admins
+            f"• {_code(tg)}{you_tag if str(tg) == cur_uid else ''}" for tg in admins
         )
     body += pick(
         "\n\nДобавить админа:\n<code>/invite &lt;telegram_id&gt;</code>",
@@ -927,25 +1069,28 @@ async def cb_about(call: CallbackQuery) -> None:
     tunnel = await _tunnel()
     tunnel_url = tunnel.get("url")
     not_active = pick("не активно", "not active")
+    version_val = status.get("version") or "?"
+    mode_val = status.get("mode") or "?"
+    transport_val = status.get("transport") or "?"
     text = pick(
         "<b>О goVLESS</b>\n"
-        f"Версия: {_code(status.get('version', '?'))}\n"
-        f"Режим: {_code(status.get('mode', '?'))}\n"
-        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"Версия: {_code(version_val)}\n"
+        f"Режим: {_code(mode_val)}\n"
+        f"Транспорт: {_code(transport_val)}\n"
         f"Веб-меню: {_code(tunnel_url or not_active)}\n\n"
         "Telegram-бот повторяет структуру SSH-меню и даёт доступ к частым действиям "
         "с клиентами 3X-UI: ссылки, QR, подписки, трафик, включение и отключение.",
         "<b>About goVLESS</b>\n"
-        f"Version: {_code(status.get('version', '?'))}\n"
-        f"Mode: {_code(status.get('mode', '?'))}\n"
-        f"Transport: {_code(status.get('transport', '?'))}\n"
+        f"Version: {_code(version_val)}\n"
+        f"Mode: {_code(mode_val)}\n"
+        f"Transport: {_code(transport_val)}\n"
         f"Web menu: {_code(tunnel_url or not_active)}\n\n"
         "The Telegram bot mirrors the main SSH menu and exposes the common "
         "3X-UI client actions: links, QR, subscriptions, traffic, enable/disable.",
     )
     rows = [
-        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over")],
-        [InlineKeyboardButton(text=pick("📜 Журнал действий", "📜 Audit log"), callback_data="sys:audit")],
+        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over:about")],
+        [InlineKeyboardButton(text=pick("📜 Журнал действий", "📜 Audit log"), callback_data="sys:audit:about")],
         [InlineKeyboardButton(text=pick("🌐 Язык / Language", "🌐 Language / Язык"), callback_data="m:lang")],
     ]
     rows.extend(_section_nav_rows())
@@ -969,12 +1114,21 @@ def _fmt_audit_ts(ts: Any) -> str:
     return "?" if ts is None else str(ts)
 
 
-@router.callback_query(F.data == "sys:audit")
+@router.callback_query(F.data.in_({"sys:audit", "sys:audit:manage", "sys:audit:about"}))
 @admin_only
 async def cb_sys_audit(call: CallbackQuery) -> None:
     if call.message is None:
         await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
+    cb_data = call.data or "sys:audit"
+    parts = cb_data.split(":")
+    origin = parts[2] if len(parts) > 2 else "manage"
+    if origin == "about":
+        back_text = pick("⬅️ О системе", "⬅️ About")
+        back_cb = "m:about"
+    else:
+        back_text = pick("🛠 Назад в Управление", "🛠 Back to Manage")
+        back_cb = "m:manage"
     try:
         rows = await get_rpc().call("audit.tail", {"limit": 20})
     except (RpcError, RpcTransportError) as exc:
@@ -985,7 +1139,7 @@ async def cb_sys_audit(call: CallbackQuery) -> None:
                 f"Audit fetch failed: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_main_nav_kb(),
+            reply_markup=_error_nav_kb(cb_data, back_text=back_text, back_cb=back_cb),
         )
         await safe_answer_cb(call)
         return
@@ -1012,7 +1166,8 @@ async def cb_sys_audit(call: CallbackQuery) -> None:
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+                [InlineKeyboardButton(text=pick("🔄 Обновить", "🔄 Refresh"), callback_data=cb_data)],
+                [InlineKeyboardButton(text=back_text, callback_data=back_cb)],
                 [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
             ]
         ),

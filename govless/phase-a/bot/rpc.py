@@ -41,7 +41,9 @@ LONG_RPC_METHODS = frozenset(
         "backup.restore",
         "repair.run",
         "panel.creds_rotate",
+        "panel.access_set",
         "cert.force_renew",
+        "tls.set",
     }
 )
 
@@ -96,10 +98,15 @@ class GovlessRpcClient:
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._id_counter = itertools.count(1)
         self._session: Optional[aiohttp.ClientSession] = None
-        self._lock = asyncio.Lock()
+        self._lock: Optional[asyncio.Lock] = None
+        self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
+            cur_loop = asyncio.get_running_loop()
+            if self._lock is None or self._lock_loop is not cur_loop:
+                self._lock = asyncio.Lock()
+                self._lock_loop = cur_loop
             async with self._lock:
                 if self._session is None or self._session.closed:
                     connector = aiohttp.UnixConnector(path=self._socket_path)

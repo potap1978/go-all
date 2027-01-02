@@ -372,10 +372,12 @@ def resolve_lang(user: Any = None, uid: Optional[int] = None) -> str:
     if tg_norm == "en":
         return "en"
 
-    # 6. Active request contextvar.
-    cur = CURRENT_LANG.get()
-    if cur in SUPPORTED_LANGS:
-        return cur
+    # 6. Active request contextvar (only when no explicit uid was requested,
+    # so Admin A's active language never bleeds into Admin B's resolution).
+    if valid_uid is None:
+        cur = CURRENT_LANG.get()
+        if cur in SUPPORTED_LANGS:
+            return cur
 
     # 7. Default fallback (keeps direct unit-test helper calls deterministic in EN).
     return "en"
@@ -410,6 +412,32 @@ def is_ru(lang: Optional[str] = None) -> bool:
 
 def pick(ru: str, en: str, *, lang: Optional[str] = None) -> str:
     return ru if get_lang(lang) == "ru" else en
+
+
+def plural_ru(n: Any, one: str, few: str, many: str) -> str:
+    """Select Russian plural form (e.g. 1 клиент, 2 клиента, 5 клиентов)."""
+    try:
+        val = abs(int(n))
+    except (TypeError, ValueError):
+        return many
+    mod100 = val % 100
+    mod10 = val % 10
+    if 11 <= mod100 <= 14:
+        return many
+    if mod10 == 1:
+        return one
+    if 2 <= mod10 <= 4:
+        return few
+    return many
+
+
+def plural_en(n: Any, one: str, many: str) -> str:
+    """Select English plural form (e.g. 1 client, 2 clients)."""
+    try:
+        val = abs(int(n))
+    except (TypeError, ValueError):
+        return many
+    return one if val == 1 else many
 
 
 def stale_menu_text(lang: Optional[str] = None) -> str:

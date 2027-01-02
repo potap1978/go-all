@@ -452,7 +452,12 @@ async def _main() -> None:
     # Notification event (off by default): admins who switch it on get a line in
     # the chat when the control plane restarts — e.g. after an update.
     try:
-        await app["methods"]._notify("daemon_restart", "♻️ govlessctl перезапущен (обновление или рестарт службы).")
+        await app["methods"]._notify(
+            "daemon_restart",
+            "♻️ govlessctl перезапущен (обновление или рестарт службы).",
+            message_ru="♻️ govlessctl перезапущен (обновление или рестарт службы).",
+            message_en="♻️ govlessctl restarted (update or service restart).",
+        )
     except Exception:  # noqa: BLE001
         pass
 

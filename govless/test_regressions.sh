@@ -4551,13 +4551,13 @@ sys.path.insert(0, "lib")
 import keyinstall as ki
 import xui_cred_sync as xcs
 
-# 1. Version parity (1.5.9) & i18n check
+# 1. Version parity (1.5.10) & i18n check
 common_sh = open("lib/common.sh", encoding="utf-8").read()
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_py = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.9"' in common_sh
-assert gopack["version"] == "1.5.9"
-assert 'VERSION = "1.5.9"' in methods_py
+assert 'GOVLESS_VERSION="1.5.10"' in common_sh
+assert gopack["version"] == "1.5.10"
+assert 'VERSION = "1.5.10"' in methods_py
 for lang in ("ru", "en"):
     lang_txt = open(f"lib/lang/{lang}.sh", encoding="utf-8").read()
     assert "I18N[creds_pass_changed_in_xui]=" in lang_txt
@@ -8062,12 +8062,12 @@ xui_src = open("lib/xui.sh", encoding="utf-8").read()
 ki_src = open("lib/keyinstall.sh", encoding="utf-8").read()
 tpl_src = open("lib/templates_catalog.sh", encoding="utf-8").read()
 
-# 0. Version parity across all 3 canonical locations (bumped to 1.5.9)
+# 0. Version parity across all 3 canonical locations (bumped to 1.5.10)
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_src = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.9"' in common_src
-assert gopack["version"] == "1.5.9"
-assert 'VERSION = "1.5.9"' in methods_src
+assert 'GOVLESS_VERSION="1.5.10"' in common_src
+assert gopack["version"] == "1.5.10"
+assert 'VERSION = "1.5.10"' in methods_src
 
 # 1. (a) fuser -v multiline & single-line holder parsing in lib/common.sh AND install_phase_a.sh
 with tempfile.TemporaryDirectory() as td:
@@ -9535,7 +9535,8 @@ assert "reset-failed \"$svc\"" in body[stop_idx:stop_idx + 400]
 rd = open("README.md", encoding="utf-8").read()
 assert "### 1.5.8" in rd and rd.index("### 1.5.8") < rd.index("### 1.5.7")
 assert "### 1.5.9" in rd and rd.index("### 1.5.9") < rd.index("### 1.5.8")
-assert "(`goVLESS pro` v1.5.9)" in open("NEIGHBOURS.md", encoding="utf-8").read()
+assert "### 1.5.10" in rd and rd.index("### 1.5.10") < rd.index("### 1.5.9")
+assert "(`goVLESS pro` v1.5.10)" in open("NEIGHBOURS.md", encoding="utf-8").read()
 PY
 pass "v1.5.8: bot status skips absent units, probe oneshot stopped before loss-file wipe, timers reset-failed, remove_everything stops oneshots pre-rm"
 
@@ -9564,3 +9565,184 @@ site_py = open("phase-a/bot/handlers/site.py", encoding="utf-8").read()
 assert 'lang="en"' not in site_py, "site.py must pass active bot language instead of hardcoded lang='en'"
 PY
 pass "v1.5.9: Telegram bot RU/EN localization, /lang + menu switcher, .language 0644 seeding, gopack manifest"
+
+# ── v1.5.10 Core/SSH/Bot/i18n regressions ───────────────────────────────
+python3 - <<'PY'
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tarfile
+import tempfile
+
+# 1. _bot_installed drops /opt/govless/venv/bin/python requirement
+govless_src = open("govless.sh", encoding="utf-8").read()
+bi_body = govless_src.split("_bot_installed() {", 1)[1].split("\n}", 1)[0]
+assert "venv/bin/python" not in bi_body, f"_bot_installed still checks venv: {bi_body}"
+assert "/opt/govless/govlessctl" in bi_body and "/opt/govless/bot" in bi_body and "systemctl cat govless-bot" in bi_body
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, "govlessctl"))
+    os.makedirs(os.path.join(td, "bot"))
+    patched_fn = "_bot_installed() {\n" + bi_body.replace("/opt/govless", td) + "\n}"
+    r_bi = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", f"{patched_fn}\nsystemctl() {{ return 0; }}\n_bot_installed"],
+        capture_output=True, text=True,
+    )
+    assert r_bi.returncode == 0, f"_bot_installed failed without venv: {r_bi.stderr}"
+
+# 2. .language + bot_langs.json backup/restore & install_phase_a.sh always-sync
+pa_src = open("phase-a/systemd/install/install_phase_a.sh", encoding="utf-8").read()
+assert "[ ! -e /opt/govless/.language ] && [ ! -L /opt/govless/.language ]" not in pa_src, \
+    "install_phase_a.sh must always sync existing .language from config.json"
+assert "[ ! -L /opt/govless/.language ] && { [ ! -e /opt/govless/.language ] || [ -f /opt/govless/.language ]; }" in pa_src
+
+with tempfile.TemporaryDirectory() as td:
+    rroot = os.path.join(td, "root")
+    for rel in ("etc/x-ui", "var/lib/govless", "opt/govless", "etc/govless", "root"):
+        os.makedirs(os.path.join(rroot, rel), exist_ok=True)
+    xui_db = os.path.join(rroot, "etc/x-ui/x-ui.db")
+    state_db = os.path.join(rroot, "var/lib/govless/state.db")
+    cfg_p = os.path.join(rroot, "opt/govless/config.json")
+    lang_p = os.path.join(rroot, "opt/govless/.language")
+    blangs_p = os.path.join(rroot, "var/lib/govless/bot_langs.json")
+    creds_p = os.path.join(rroot, "root/.govless_credentials")
+    bak_dir = os.path.join(td, "backups")
+    lock_p = os.path.join(td, "backup.lock")
+
+    cx = sqlite3.connect(xui_db)
+    cx.execute("CREATE TABLE settings(key TEXT, value TEXT)")
+    cx.execute("INSERT INTO settings VALUES('webPort', '2053')")
+    cx.commit(); cx.close()
+    cs = sqlite3.connect(state_db)
+    cs.execute("CREATE TABLE govless_meta(key TEXT PRIMARY KEY, value TEXT)")
+    cs.execute("INSERT INTO govless_meta VALUES('k', 'v')")
+    cs.commit(); cs.close()
+    open(cfg_p, "w", encoding="utf-8").write(json.dumps({"mode": "lite", "language": "ru", "server_ip": "198.51.100.2"}))
+    open(lang_p, "w", encoding="utf-8").write("ru\n")
+    open(blangs_p, "w", encoding="utf-8").write(json.dumps({"12345": "ru"}))
+    open(creds_p, "w", encoding="utf-8").write("USERNAME=admin\n")
+
+    r_bak = subprocess.run(["bash", "-euo", "pipefail", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+        XUI_DB={xui_db!r}; GOVLESS_STATE_DB={state_db!r}; GOVLESS_CONFIG={cfg_p!r}
+        GOVLESS_DIR={os.path.dirname(cfg_p)!r}; GOVLESS_BOT_LANGS_FILE={blangs_p!r}
+        CREDENTIALS_FILE={creds_p!r}; GOVLESS_BACKUP_LOCK={lock_p!r}
+        backup_govless {bak_dir!r}
+    """], capture_output=True, text=True, check=True)
+    tgz = sorted(glob.glob(os.path.join(bak_dir, "govless-*.tgz")))[0]
+    with tarfile.open(tgz, "r:gz") as tf:
+        names = tf.getnames()
+    assert any(n.endswith("/.language") for n in names), names
+    assert any(n.endswith("/bot_langs.json") for n in names), names
+
+    # Build a canonical-path archive (with config.json language=ru and bot_langs.json) and restore over stale en/.language
+    canon_src = os.path.join(td, "canon")
+    for rel in ("etc/x-ui", "var/lib/govless", "opt/govless", "root"):
+        os.makedirs(os.path.join(canon_src, rel), exist_ok=True)
+    for src_f, rel in ((xui_db, "etc/x-ui/x-ui.db"), (state_db, "var/lib/govless/state.db"),
+                       (cfg_p, "opt/govless/config.json"), (blangs_p, "var/lib/govless/bot_langs.json"),
+                       (creds_p, "root/.govless_credentials")):
+        open(os.path.join(canon_src, rel), "wb").write(open(src_f, "rb").read())
+    canon_tgz = os.path.join(td, "canon.tgz")
+    with tarfile.open(canon_tgz, "w:gz") as tf:
+        for rel in ("etc/x-ui/x-ui.db", "var/lib/govless/state.db", "opt/govless/config.json",
+                    "var/lib/govless/bot_langs.json", "root/.govless_credentials"):
+            tf.add(os.path.join(canon_src, rel), arcname=rel)
+
+    open(lang_p, "w", encoding="utf-8").write("en\n")
+    os.chmod(lang_p, 0o600)
+    open(blangs_p, "w", encoding="utf-8").write(json.dumps({"99999": "en"}))
+    subprocess.run(["bash", "-euo", "pipefail", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+        GOVLESS_RESTORE_ROOT={rroot!r}; GOVLESS_BACKUP_LOCK={lock_p!r}
+        XUI_DB="/etc/x-ui/x-ui.db"; GOVLESS_CONFIG="/opt/govless/config.json"; CREDENTIALS_FILE="/root/.govless_credentials"
+        systemctl() {{ return 0; }}
+        _restore_reconcile_mode_services() {{ return 0; }}
+        restore_govless {canon_tgz!r}
+    """], capture_output=True, text=True, check=True)
+    assert open(lang_p, encoding="utf-8").read().strip() == "ru", "restore must sync .language from config.json"
+    assert (os.stat(lang_p).st_mode & 0o777) == 0o644, oct(os.stat(lang_p).st_mode)
+    assert json.load(open(blangs_p, encoding="utf-8")) == {"12345": "ru"}
+
+# 3. bot_manage_admins int64 validation & state.db warning
+with tempfile.TemporaryDirectory() as td:
+    benv = os.path.join(td, "bot.env")
+    sdb = os.path.join(td, "state.db")
+    open(benv, "w", encoding="utf-8").write("ADMIN_IDS=111\n")
+    con = sqlite3.connect(sdb)
+    con.execute("CREATE TABLE govless_admins(tg_id TEXT PRIMARY KEY, invited_at INTEGER)")
+    con.execute("INSERT INTO govless_admins VALUES('222', 1)")
+    con.commit(); con.close()
+
+    r_adm = subprocess.run(["bash", "-euo", "pipefail", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en
+        eval "$(awk '/^BOT_ENV_FILE=/,/^_bot_getme\\(\\)/' govless.sh | sed '$d')"
+        eval "$(awk '/^_bot_normalize_admin_ids\\(\\)/,/^bot_show_status\\(\\)/' govless.sh | sed '$d')"
+        BOT_ENV_FILE={benv!r}; GOVLESS_STATE_DB={sdb!r}
+        systemctl() {{ return 0; }}
+
+        _bot_valid_admin_ids "1"
+        _bot_valid_admin_ids "12345,9223372036854775807"
+        ! _bot_valid_admin_ids "0"
+        ! _bot_valid_admin_ids "0123"
+        ! _bot_valid_admin_ids "-5"
+        ! _bot_valid_admin_ids "9223372036854775808"
+        ! _bot_valid_admin_ids "99999999999999999999"
+        ! _bot_valid_admin_ids "abc"
+
+        # Invalid int64 overflow leaves bot.env unchanged
+        printf '9223372036854775808\\n' | bot_manage_admins >/dev/null 2>&1
+        [ "$(_bot_env_get ADMIN_IDS)" = "111" ]
+
+        # Valid ID saves to bot.env and warns that state.db admin 222 remains active
+        out="$(printf '111, 333\\n' | bot_manage_admins 2>&1)"
+        [ "$(_bot_env_get ADMIN_IDS)" = "111,333" ]
+        printf '%s\\n' "$out"
+    """], capture_output=True, text=True, check=True)
+    assert "222" in r_adm.stdout and "state.db" in r_adm.stdout, r_adm.stdout
+
+# 4. bot_show_status Named Tunnel URL label & masked token
+with tempfile.TemporaryDirectory() as td:
+    cfg = os.path.join(td, "cfg.json")
+    open(cfg, "w", encoding="utf-8").write(json.dumps({"mode": "lite"}))
+    db = os.path.join(td, "x-ui.db")
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE inbounds(id INTEGER PRIMARY KEY, port INTEGER, protocol TEXT, enable INTEGER, stream_settings TEXT)")
+    con.commit(); con.close()
+    benv = os.path.join(td, "bot.env")
+    open(benv, "w", encoding="utf-8").write("BOT_TOKEN=123456:ABCDEF_SECRET_TOKEN_VALUE_1234567890\n")
+    fake_bin = os.path.join(td, "bin")
+    os.makedirs(fake_bin)
+    gctl = os.path.join(fake_bin, "govlessctl")
+    open(gctl, "w", encoding="utf-8").write('#!/bin/bash\necho \'{"source":"named","url":"https://app.named.test?v=20270102-1510"}\'\n')
+    os.chmod(gctl, 0o755)
+    # Create a real UNIX socket path? Instead test both govlessctl JSON and direct named fallback
+    named_fn = govless_src.split("bot_show_status() {", 1)[1].split("\n}", 1)[0]
+    named_url_f = os.path.join(td, "tunnel.url.named")
+    open(named_url_f, "w", encoding="utf-8").write("https://app.named.test\n")
+    patched_status = "bot_show_status() {\n" + named_fn.replace("/run/govless/tunnel.url.named", named_url_f).replace("/run/govlessctl.sock", os.path.join(td, "missing.sock")) + "\n}"
+    r_st = subprocess.run(["bash", "-euo", "pipefail", "-c", f"""
+        source lib/common.sh; source lib/i18n.sh; load_language en; source lib/xui.sh
+        eval "$(awk '/^BOT_ENV_FILE=/,/^_bot_getme\\(\\)/' govless.sh | sed '$d')"
+        {patched_status}
+        BOT_ENV_FILE={benv!r}; GOVLESS_CONFIG={cfg!r}; XUI_DB={db!r}
+        _bot_all_admins() {{ echo "101"; }}; _bot_venv_healthy() {{ return 0; }}; _bot_getme() {{ return 1; }}
+        systemctl() {{ case "${{1:-}}" in cat) return 1 ;; *) return 0 ;; esac; }}
+        bot_show_status
+    """], capture_output=True, text=True, check=True)
+    assert "Named Tunnel URL" in r_st.stdout and "https://app.named.test" in r_st.stdout, r_st.stdout
+    assert "123456…" in r_st.stdout and "SECRET_TOKEN_VALUE" not in r_st.stdout, r_st.stdout
+
+# 5. lib/lang/{ru,en}.sh exact key parity & new v1.5.10 keys
+key_re = re.compile(r"^I18N\[([A-Za-z0-9_]+)\]=", re.M)
+ru_keys = key_re.findall(open("lib/lang/ru.sh", encoding="utf-8").read())
+en_keys = key_re.findall(open("lib/lang/en.sh", encoding="utf-8").read())
+assert len(ru_keys) == len(set(ru_keys)), "duplicate keys in lib/lang/ru.sh"
+assert len(en_keys) == len(set(en_keys)), "duplicate keys in lib/lang/en.sh"
+assert set(ru_keys) == set(en_keys), f"ru/en drift: only_ru={set(ru_keys)-set(en_keys)} only_en={set(en_keys)-set(ru_keys)}"
+for k in ("bot_tunnel_url_named", "bot_wiz_keep_token_hint", "bot_admins_db_note", "bot_admins_db_still_active", "bot_reload_note"):
+    assert k in set(ru_keys), f"missing v1.5.10 i18n key: {k}"
+PY
+pass "v1.5.10: _bot_installed without venv, .language+bot_langs backup/restore & sync, int64 admin validation, Named Tunnel label, RU/EN parity"

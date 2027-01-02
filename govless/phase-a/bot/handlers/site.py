@@ -56,7 +56,7 @@ from aiogram.types import (
 )
 
 from common import admin_only, clamp_html_escaped, get_rpc, safe_answer_cb, safe_edit_text
-from i18n import get_lang, is_ru, pick, stale_menu_text
+from i18n import get_lang, is_ru, pick, plural_en, plural_ru, stale_menu_text
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -87,6 +87,42 @@ def _nav_rows(*, lang: Optional[str] = None) -> List[List[InlineKeyboardButton]]
         [InlineKeyboardButton(text=pick("🌐 Сайт-маскировка", "🌐 Cover site", lang=lang), callback_data="m:site")],
         [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu", lang=lang), callback_data="m:main")],
     ]
+
+
+def _is_safe_http_url(url: Any) -> bool:
+    if not isinstance(url, str):
+        return False
+    s = url.strip()
+    if not (s.startswith("https://") or s.startswith("http://")):
+        return False
+    if any(ch.isspace() for ch in s):
+        return False
+    host_part = s.split("://", 1)[1].split("/", 1)[0]
+    return bool(host_part)
+
+
+def _tpl_button_text(t: Dict[str, Any], max_len: int = 60) -> str:
+    name = str(t.get("name") or t.get("id") or "?")
+    src = str(t.get("source") or "").strip()
+    suffix = f" [{src}]" if src else ""
+    budget = max_len - len(suffix)
+    if budget < 8:
+        return f"{name}{suffix}"[:max_len]
+    if len(name) > budget:
+        name = name[: budget - 1] + "…"
+    return f"{name}{suffix}"
+
+
+def _backup_button_text(b: Dict[str, Any], max_len: int = 60) -> str:
+    name = str(b.get("name") or "?")
+    suffix = f" · {_fmt_size(b.get('size'))}"
+    prefix = "↩️ "
+    budget = max_len - len(prefix) - len(suffix)
+    if budget < 8:
+        return f"{prefix}{name}{suffix}"[:max_len]
+    if len(name) > budget:
+        name = name[: budget - 1] + "…"
+    return f"{prefix}{name}{suffix}"
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +163,7 @@ def _job_line(job: Optional[Dict[str, Any]]) -> str:
         return ""
     state = job.get("state")
     if state == "running":
-        el = int(time.time()) - int(job.get("started_ts") or time.time())
+        el = max(0, int(time.time()) - int(job.get("started_ts") or time.time()))
         return pick(
             f"\n⏳ Применяю {_esc(job.get('name') or job.get('target'))}… {el} сек",
             f"\n⏳ Applying {_esc(job.get('name') or job.get('target'))}… {el}s",
@@ -169,10 +205,14 @@ def _status_text(st: Dict[str, Any]) -> str:
         pick(f"Шаблон: {_current_line(st)}", f"Template: {_current_line(st)}"),
     ]
     if cat.get("ok"):
+        total_t = cat.get("total")
+        total_c = cat.get("categories")
         lines.append(
             pick(
-                f"Каталог: {_esc(cat.get('total'))} проверенных шаблонов · {_esc(cat.get('categories'))} категорий",
-                f"Catalog: {_esc(cat.get('total'))} verified templates · {_esc(cat.get('categories'))} categories",
+                f"Каталог: {_esc(total_t)} {plural_ru(total_t, 'проверенный шаблон', 'проверенных шаблона', 'проверенных шаблонов')} · "
+                f"{_esc(total_c)} {plural_ru(total_c, 'категория', 'категории', 'категорий')}",
+                f"Catalog: {_esc(total_t)} {plural_en(total_t, 'verified template', 'verified templates')} · "
+                f"{_esc(total_c)} {plural_en(total_c, 'category', 'categories')}",
             )
         )
     else:
@@ -241,16 +281,36 @@ async def _render_status(call: CallbackQuery) -> None:
 BUSY_TEXT = "Busy: a template change is already running — wait for it to finish, then try again."
 
 
-def _busy_text() -> str:
+def _busy_text(*, lang: Optional[str] = None) -> str:
     return pick(
         "Занято: смена шаблона уже выполняется — дождитесь завершения и попробуйте снова.",
         BUSY_TEXT,
+        lang=lang,
     )
 
 
-def _rpc_error_text(prefix: str, exc: RpcError) -> str:
+def _pro_only_text(*, lang: Optional[str] = None) -> str:
+    return pick(
+        "Сайт-маскировка доступен только в режиме Pro (свой домен + TLS). Переключить режим можно в SSH: govless → 1 → 4.",
+        "Cover site is available in Pro mode only (own domain + TLS). Switch modes in SSH: govless → 1 → 4.",
+        lang=lang,
+    )
+
+
+def _rpc_error_text(prefix: str, exc: RpcError, *, lang: Optional[str] = None) -> str:
     if exc.code == 409:
-        return _busy_text()
+        is_busy = (
+            (isinstance(exc.data, dict) and bool(exc.data.get("job")))
+            or "already running" in str(exc.message).lower()
+        )
+        if is_busy:
+            return _busy_text(lang=lang)
+        is_pro_only = (
+            (isinstance(exc.data, dict) and exc.data.get("reason") == "pro_only")
+            or "pro mode" in str(exc.message).lower()
+        )
+        if is_pro_only:
+            return _pro_only_text(lang=lang)
     return _alert(prefix, exc)
 
 
@@ -279,6 +339,7 @@ async def cmd_site(message: Message, command: CommandObject) -> None:
                     f"Could not fetch status: {_code(exc)}",
                 ),
                 parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
             )
             return
         await message.answer(_status_text(st), parse_mode="HTML", reply_markup=_status_kb(st),
@@ -296,6 +357,7 @@ async def _send_search(message: Message, word: str) -> None:
         await message.answer(
             _esc(_alert(pick("Ошибка поиска", "Search failed"), exc)),
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
         return
     items = res.get("items") or []
@@ -314,7 +376,7 @@ async def _send_search(message: Message, word: str) -> None:
         return
     rows = [
         [InlineKeyboardButton(
-            text=f"{t.get('name')} [{t.get('source')}]"[:60],
+            text=_tpl_button_text(t),
             callback_data=f"st:v:{t.get('key')}:_:0",
         )]
         for t in items
@@ -429,7 +491,7 @@ async def cb_list(call: CallbackQuery) -> None:
     pages = int(res.get("pages") or 1)
     rows = [
         [InlineKeyboardButton(
-            text=f"{t.get('name')} [{t.get('source')}]"[:60],
+            text=_tpl_button_text(t),
             callback_data=f"st:v:{t.get('key')}:{cat}:{page}",
         )]
         for t in items
@@ -454,12 +516,13 @@ async def cb_list(call: CallbackQuery) -> None:
             )
         else:
             name = items[0].get("category_en") or cat
+    total_found = res.get("total")
     await safe_edit_text(
         call.message,
         pick(
-            f"<b>📂 {_esc(name or cat)}</b> · {_esc(res.get('total'))} шаблонов · стр. {page + 1}/{pages}\n"
+            f"<b>📂 {_esc(name or cat)}</b> · {_esc(total_found)} {plural_ru(total_found, 'шаблон', 'шаблона', 'шаблонов')} · стр. {page + 1}/{pages}\n"
             "Нажмите на шаблон, чтобы увидеть описание, ссылку на превью и лицензию.",
-            f"<b>📂 {_esc(name or cat)}</b> · {_esc(res.get('total'))} templates · page {page + 1}/{pages}\n"
+            f"<b>📂 {_esc(name or cat)}</b> · {_esc(total_found)} {plural_en(total_found, 'template', 'templates')} · page {page + 1}/{pages}\n"
             "Tap a template to see its description, preview link and license.",
         ),
         parse_mode="HTML",
@@ -495,7 +558,7 @@ def _card_text(t: Dict[str, Any]) -> str:
             pick(f"Звёзды: {_esc(t.get('stars'))}", f"Stars: {_esc(t.get('stars'))}")
         )
     if t.get("description"):
-        lines.append(f"\n{_esc(t.get('description'))}")
+        lines.append(f"\n{clamp_html_escaped(t.get('description'), 600)}")
     if t.get("preview_url"):
         lines.append(
             pick(
@@ -522,8 +585,9 @@ def _card_text(t: Dict[str, Any]) -> str:
 
 def _card_kb(t: Dict[str, Any], cat: str, page: int) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=pick("✅ Применить этот шаблон", "✅ Apply this template"), callback_data=f"st:a:{t.get('key')}")]]
-    if t.get("preview_url"):
-        rows.append([InlineKeyboardButton(text=pick("👁 Открыть превью", "👁 Open preview"), url=str(t.get("preview_url")))])
+    preview_url = t.get("preview_url")
+    if _is_safe_http_url(preview_url):
+        rows.append([InlineKeyboardButton(text=pick("👁 Открыть превью", "👁 Open preview"), url=str(preview_url).strip())])
     if cat and cat != "_":
         rows.append([InlineKeyboardButton(text=pick("« Назад к списку", "« Back to list"), callback_data=f"st:l:{cat}:{page}")])
     rows.append([InlineKeyboardButton(text=pick("🎲 Ещё случайный", "🎲 Another random"), callback_data="st:rnd")])
@@ -610,18 +674,18 @@ async def _apply_and_wait(call: CallbackQuery, params: Dict[str, Any], label: st
     except RpcError as exc:
         await safe_answer_cb(
             call,
-            _rpc_error_text(pick("Не удалось применить", "Apply failed"), exc),
+            _rpc_error_text(pick("Не удалось применить", "Apply failed", lang=lang), exc, lang=lang),
             show_alert=True,
         )
         return
     except RpcTransportError as exc:
         await safe_answer_cb(
             call,
-            _alert(pick("govlessctl недоступен", "govlessctl unreachable"), exc),
+            _alert(pick("govlessctl недоступен", "govlessctl unreachable", lang=lang), exc),
             show_alert=True,
         )
         return
-    await safe_answer_cb(call, pick("Запущено…", "Started…"))
+    await safe_answer_cb(call, pick("Запущено…", "Started…", lang=lang))
     job = (res or {}).get("job") or {}
     job_id = job.get("id")
     started = time.time()
@@ -641,15 +705,37 @@ async def _apply_and_wait(call: CallbackQuery, params: Dict[str, Any], label: st
             lang=lang,
         )
     )
+    poll_failed = False
+    empty_ok_streak = 0
+    j: Dict[str, Any] = {}
     while True:
         await asyncio.sleep(JOB_POLL_SECONDS)
         try:
-            j = (await get_rpc().call("site.template_job", {})).get("job") or {}
+            job_resp = await get_rpc().call("site.template_job", {})
+            j = (job_resp or {}).get("job") or {}
+            poll_failed = False
         except (RpcError, RpcTransportError) as exc:
             LOG.debug("site.template_job poll failed: %s", exc)
+            poll_failed = True
             j = {}
-        elapsed = int(time.time() - started)
-        if j.get("id") and j.get("id") != job_id:
+        elapsed = max(0, int(time.time() - started))
+        if not poll_failed and not j:
+            empty_ok_streak += 1
+            if empty_ok_streak >= 2 or elapsed >= JOB_MAX_WAIT:
+                await _edit(
+                    pick(
+                        "⚠️ Задача смены шаблона не найдена (возможно, служба govlessctl перезапустилась). "
+                        "Проверьте экран статуса.",
+                        "⚠️ Template job is no longer tracked (govlessctl may have restarted). "
+                        "Check the status screen.",
+                        lang=lang,
+                    ),
+                    InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
+                )
+                return
+            continue
+        empty_ok_streak = 0
+        if not poll_failed and j.get("id") and j.get("id") != job_id:
             await _edit(
                 pick(
                     "⚠️ Другая задача смены шаблона заменила эту. Проверьте экран статуса.",
@@ -660,16 +746,26 @@ async def _apply_and_wait(call: CallbackQuery, params: Dict[str, Any], label: st
             )
             return
         state = j.get("state")
-        if state == "running" or not j:
+        if poll_failed or state == "running":
             if elapsed >= JOB_MAX_WAIT:
-                await _edit(
-                    pick(
-                        "⚠️ Всё ещё выполняется спустя 8 минут — проверьте статус позже.",
-                        "⚠️ Still running after 8 minutes — check the status screen later.",
-                        lang=lang,
-                    ),
-                    InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
-                )
+                if poll_failed:
+                    await _edit(
+                        pick(
+                            "⚠️ Не удалось связаться с govlessctl для проверки статуса — проверьте экран статуса позже.",
+                            "⚠️ Could not reach govlessctl for job status — check the status screen later.",
+                            lang=lang,
+                        ),
+                        InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
+                    )
+                else:
+                    await _edit(
+                        pick(
+                            "⚠️ Всё ещё выполняется спустя 8 минут — проверьте статус позже.",
+                            "⚠️ Still running after 8 minutes — check the status screen later.",
+                            lang=lang,
+                        ),
+                        InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
+                    )
                 return
             if time.time() - last_edit >= JOB_EDIT_EVERY:
                 last_edit = time.time()
@@ -723,6 +819,9 @@ async def _apply_and_wait(call: CallbackQuery, params: Dict[str, Any], label: st
 @router.callback_query(F.data.startswith("st:a:"))
 @admin_only
 async def cb_apply(call: CallbackQuery) -> None:
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
     key = (call.data or "").split(":", 2)[-1]
     name = key
     try:
@@ -830,7 +929,7 @@ async def cb_backups(call: CallbackQuery) -> None:
         return
     rows = [
         [InlineKeyboardButton(
-            text=f"↩️ {b.get('name')} · {_fmt_size(b.get('size'))}"[:60],
+            text=_backup_button_text(b),
             callback_data=f"st:bk:{_backup_key(b.get('name'))}",
         )]
         for b in backups[:10]
@@ -891,6 +990,9 @@ async def cb_backup_ask(call: CallbackQuery) -> None:
 @router.callback_query(F.data.regexp(r"^st:bkgo:[0-9a-f]{12}$"))
 @admin_only
 async def cb_backup_go(call: CallbackQuery) -> None:
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
     key = (call.data or "").rsplit(":", 1)[-1]
     try:
         backups = await _backups()
@@ -932,14 +1034,16 @@ async def cmd_siteurl(message: Message, command: CommandObject) -> None:
                 "dist/, public/ or build/). Max 100 MB. Optional branch: <code>…/repo@branch</code>.",
             ),
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
         return
-    if not url.startswith("https://") or any(ch in url for ch in " \t;`$()<>|\\&'\""):
+    if not url.startswith("https://") or any(ch in url for ch in " \t\r\n;`$()<>|\\&'\""):
         await message.answer(
             pick(
                 "Принимается только чистый https:// URL git-репозитория.",
                 "Only a plain https:// git URL is accepted.",
-            )
+            ),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows()),
         )
         return
     lang = get_lang()
@@ -947,14 +1051,16 @@ async def cmd_siteurl(message: Message, command: CommandObject) -> None:
         res = await get_rpc().call("site.template_apply", {"custom_url": url, "lang": lang})
     except RpcError as exc:
         await message.answer(
-            _esc(_rpc_error_text(pick("Не удалось применить", "Apply failed", lang=lang), exc)),
+            _esc(_rpc_error_text(pick("Не удалось применить", "Apply failed", lang=lang), exc, lang=lang)),
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
         )
         return
     except RpcTransportError as exc:
         await message.answer(
             _esc(_alert(pick("govlessctl недоступен", "govlessctl unreachable", lang=lang), exc)),
             parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=_nav_rows(lang=lang)),
         )
         return
     job = (res or {}).get("job") or {}
@@ -968,25 +1074,48 @@ async def cmd_siteurl(message: Message, command: CommandObject) -> None:
         disable_web_page_preview=True,
     )
     started = time.time()
+    poll_failed = False
+    empty_ok_streak = 0
+    empty_aborted = False
+    j: Dict[str, Any] = {}
     while True:
         await asyncio.sleep(JOB_POLL_SECONDS)
         try:
-            j = (await get_rpc().call("site.template_job", {})).get("job") or {}
+            job_resp = await get_rpc().call("site.template_job", {})
+            j = (job_resp or {}).get("job") or {}
+            poll_failed = False
         except (RpcError, RpcTransportError):
+            poll_failed = True
             j = {}
-        if (j.get("state") == "running" or not j) and time.time() - started < JOB_MAX_WAIT:
+        elapsed = max(0, int(time.time() - started))
+        if not poll_failed and not j:
+            empty_ok_streak += 1
+            if empty_ok_streak >= 2 or elapsed >= JOB_MAX_WAIT:
+                empty_aborted = True
+                break
+            continue
+        empty_ok_streak = 0
+        if not poll_failed and j.get("id") and j.get("id") != job.get("id"):
+            break
+        if (poll_failed or j.get("state") == "running") and elapsed < JOB_MAX_WAIT:
             continue
         break
-    if j.get("id") and j.get("id") != job.get("id"):
+    if empty_aborted:
         text = pick(
-            "⚠️ Другая задача смены шаблона заменила эту. Проверьте /site.",
-            "⚠️ Another template job replaced this one. Check /site.",
+            "⚠️ Задача смены шаблона не найдена (возможно, служба govlessctl перезапустилась). Проверьте /site.",
+            "⚠️ Template job is no longer tracked (govlessctl may have restarted). Check /site.",
             lang=lang,
         )
-    elif not j:
+    elif poll_failed:
         text = pick(
             "⚠️ Не удалось связаться с govlessctl для проверки статуса — проверьте /site позже.",
             "⚠️ Could not reach govlessctl for job status — check /site later.",
+            lang=lang,
+        )
+    elif j.get("id") and j.get("id") != job.get("id"):
+        text = pick(
+            "⚠️ Другая задача смены шаблона заменила эту. Проверьте /site.",
+            "⚠️ Another template job replaced this one. Check /site.",
             lang=lang,
         )
     elif j.get("ok"):

@@ -14,14 +14,22 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from common import CONFIG, admin_only, get_rpc, is_admin
+from common import CONFIG, admin_only, clamp_html_escaped, get_rpc, is_admin
 from handlers import webapp as h_webapp
-from i18n import pick, reset_current_lang, resolve_event_lang, set_current_lang
+from i18n import (
+    pick,
+    plural_en,
+    plural_ru,
+    reset_current_lang,
+    resolve_event_lang,
+    set_current_lang,
+)
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -30,6 +38,30 @@ router = Router(name="admin")
 
 MAX_TG_ID = 9223372036854775807
 TG_ID_RE = re.compile(r"^[1-9]\d{0,18}$")
+
+
+def _fmt_audit_ts(ts: Any) -> str:
+    if isinstance(ts, (int, float)):
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S UTC"
+            )
+        except (ValueError, OverflowError, OSError):
+            return str(ts)
+    return "?" if ts is None else str(ts)
+
+
+def _main_nav_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=pick("🏠 Главное меню", "🏠 Main menu"),
+                    callback_data="m:main",
+                )
+            ]
+        ]
+    )
 
 
 @router.message(Command("admin"))
@@ -66,8 +98,8 @@ async def cmd_admin_claim(message: Message, command: CommandObject, bot: Bot) ->
             else:
                 await message.answer(
                     pick(
-                        f"Ошибка привязки: {html.escape(str(exc.message))}",
-                        f"Claim failed: {html.escape(str(exc.message))}",
+                        f"Ошибка привязки: {clamp_html_escaped(exc.message, 500)}",
+                        f"Claim failed: {clamp_html_escaped(exc.message, 500)}",
                     ),
                     parse_mode="HTML",
                 )
@@ -75,8 +107,8 @@ async def cmd_admin_claim(message: Message, command: CommandObject, bot: Bot) ->
         except RpcTransportError as exc:
             await message.answer(
                 pick(
-                    f"govlessctl недоступен: {html.escape(str(exc))}",
-                    f"govlessctl unreachable: {html.escape(str(exc))}",
+                    f"govlessctl недоступен: {clamp_html_escaped(exc, 500)}",
+                    f"govlessctl unreachable: {clamp_html_escaped(exc, 500)}",
                 ),
                 parse_mode="HTML",
             )
@@ -86,9 +118,10 @@ async def cmd_admin_claim(message: Message, command: CommandObject, bot: Bot) ->
         await h_webapp.apply_menu_buttons_once(bot)
         await message.answer(
             pick(
-                "Вы назначены главным администратором. Отправьте /start, чтобы открыть меню.",
-                "You are now the primary admin. Send /start to open the menu.",
-            )
+                "✅ Вы назначены главным администратором. Откройте меню или отправьте /start.",
+                "✅ You are now the primary admin. Open the menu or send /start.",
+            ),
+            reply_markup=_main_nav_kb(),
         )
     finally:
         reset_current_lang(lang_tok)
@@ -126,12 +159,12 @@ async def cmd_invite(message: Message, command: CommandObject, bot: Bot) -> None
         )
         return
     try:
-        await get_rpc().call("admin.invite", {"tg_id": new_id})
+        res = await get_rpc().call("admin.invite", {"tg_id": new_id})
     except RpcError as exc:
         await message.answer(
             pick(
-                f"Ошибка приглашения: {html.escape(str(exc.message))}",
-                f"Invite failed: {html.escape(str(exc.message))}",
+                f"Ошибка приглашения: {clamp_html_escaped(exc.message, 500)}",
+                f"Invite failed: {clamp_html_escaped(exc.message, 500)}",
             ),
             parse_mode="HTML",
         )
@@ -139,8 +172,8 @@ async def cmd_invite(message: Message, command: CommandObject, bot: Bot) -> None
     except RpcTransportError as exc:
         await message.answer(
             pick(
-                f"govlessctl недоступен: {html.escape(str(exc))}",
-                f"govlessctl unreachable: {html.escape(str(exc))}",
+                f"govlessctl недоступен: {clamp_html_escaped(exc, 500)}",
+                f"govlessctl unreachable: {clamp_html_escaped(exc, 500)}",
             ),
             parse_mode="HTML",
         )
@@ -148,13 +181,38 @@ async def cmd_invite(message: Message, command: CommandObject, bot: Bot) -> None
 
     CONFIG.admin_ids.add(new_id)
     await h_webapp.apply_menu_buttons_once(bot)
-    await message.answer(
-        pick(
-            f"Администратор <code>{new_id}</code> добавлен.",
-            f"Admin <code>{new_id}</code> added.",
-        ),
-        parse_mode="HTML",
+    invite_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=pick("🤖 Админы бота", "🤖 Bot admins"),
+                    callback_data="m:adm",
+                ),
+                InlineKeyboardButton(
+                    text=pick("🏠 Главное меню", "🏠 Main menu"),
+                    callback_data="m:main",
+                ),
+            ]
+        ]
     )
+    if isinstance(res, dict) and res.get("added") is False:
+        await message.answer(
+            pick(
+                f"ℹ️ Пользователь <code>{new_id}</code> уже является администратором.",
+                f"ℹ️ User <code>{new_id}</code> is already an admin.",
+            ),
+            parse_mode="HTML",
+            reply_markup=invite_kb,
+        )
+    else:
+        await message.answer(
+            pick(
+                f"✅ Администратор <code>{new_id}</code> добавлен.",
+                f"✅ Admin <code>{new_id}</code> added.",
+            ),
+            parse_mode="HTML",
+            reply_markup=invite_kb,
+        )
 
 
 @router.message(Command("audit"))
@@ -179,8 +237,8 @@ async def cmd_audit(message: Message, command: CommandObject) -> None:
     except RpcError as exc:
         await message.answer(
             pick(
-                f"Ошибка журнала: {html.escape(str(exc.message))}",
-                f"Audit failed: {html.escape(str(exc.message))}",
+                f"Ошибка журнала: {clamp_html_escaped(exc.message, 500)}",
+                f"Audit failed: {clamp_html_escaped(exc.message, 500)}",
             ),
             parse_mode="HTML",
         )
@@ -188,32 +246,43 @@ async def cmd_audit(message: Message, command: CommandObject) -> None:
     except RpcTransportError as exc:
         await message.answer(
             pick(
-                f"govlessctl недоступен: {html.escape(str(exc))}",
-                f"govlessctl unreachable: {html.escape(str(exc))}",
+                f"govlessctl недоступен: {clamp_html_escaped(exc, 500)}",
+                f"govlessctl unreachable: {clamp_html_escaped(exc, 500)}",
             ),
             parse_mode="HTML",
         )
         return
 
+    audit_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=pick("📜 Открыть в меню", "📜 Open in menu"),
+                    callback_data="sys:audit",
+                ),
+                InlineKeyboardButton(
+                    text=pick("🏠 Главное меню", "🏠 Main menu"),
+                    callback_data="m:main",
+                ),
+            ]
+        ]
+    )
     if not rows:
         await message.answer(
-            pick("Записей в журнале пока нет.", "No audit entries.")
+            pick("Записей в журнале пока нет.", "No audit entries."),
+            reply_markup=audit_kb,
         )
         return
 
+    n_rows = len(rows)
     lines = [
         pick(
-            f"<b>Последние записи журнала ({len(rows)})</b>",
-            f"<b>Last {len(rows)} audit entries</b>",
+            f"<b>Журнал действий ({n_rows} {plural_ru(n_rows, 'запись', 'записи', 'записей')})</b>",
+            f"<b>Last {n_rows} audit {plural_en(n_rows, 'entry', 'entries')}</b>",
         )
     ]
     for row in rows:
-        ts = row.get("ts")
-        when = "?"
-        if isinstance(ts, (int, float)):
-            when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
-                "%Y-%m-%d %H:%M:%S UTC"
-            )
+        when = _fmt_audit_ts(row.get("ts"))
         admin_tg = html.escape(str(row.get("admin_tg", "?"))[:64])
         action = html.escape(str(row.get("action", "?"))[:120])
         raw_target = str(row.get("target") or "")
@@ -236,8 +305,12 @@ async def cmd_audit(message: Message, command: CommandObject) -> None:
             cur_len += add_len
     if cur_lines:
         chunks.append("\n".join(cur_lines))
-    for chunk in chunks:
-        await message.answer(chunk, parse_mode="HTML")
+    last_idx = len(chunks) - 1
+    for idx, chunk in enumerate(chunks):
+        if idx == last_idx:
+            await message.answer(chunk, parse_mode="HTML", reply_markup=audit_kb)
+        else:
+            await message.answer(chunk, parse_mode="HTML")
 
 
 _ = time  # silence unused-import if optimizer ever drops it

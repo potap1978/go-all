@@ -636,7 +636,8 @@ EOF
         # CTL-14: TG.close() wired in Header, react.production.min.js + fresh cache bust in index.html
         self.assertIn("TG.close()", app_jsx)
         self.assertIn("react.production.min.js", index_html)
-        self.assertIn("app.js?v=20261218-154", index_html)
+        self.assertIn("app.js?v=20270102-1510", index_html)
+        self.assertIn("style.css?v=20270102-1510", index_html)
 
     def test_ctl08_rpc_timeout_no_mutating_retry_and_qalive02_repair_env(self) -> None:
         import asyncio
@@ -7695,6 +7696,1013 @@ class BotLocalizationAndSwitchTests(unittest.TestCase):
                 aiogram_types.BotCommand = orig_types_bc
             else:
                 delattr(aiogram_types, "BotCommand")
+
+
+class V1510RegressionTests(unittest.TestCase):
+    """Comprehensive v1.5.10 regression tests for Bot, Mini App, and Core."""
+
+    def _load_real_confirm(self):
+        import importlib.util
+
+        name = "real_handlers_confirm_v1510"
+        if name in sys.modules:
+            return sys.modules[name]
+        spec = importlib.util.spec_from_file_location(name, BOT_DIR / "handlers" / "confirm.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_v1510_bot_site_409_preview_url_and_empty_job_abort(self) -> None:
+        import asyncio
+
+        site_mod = importlib.import_module("handlers.site")
+
+        # 1. Lite 409 (reason="pro_only") vs Busy 409 (job={...}) in EN and RU
+        pro_err = _RpcError(409, "cover site is available in Pro mode only", {"reason": "pro_only"})
+        busy_err = _RpcError(409, "a template change is already running", {"job": {"id": "j1", "state": "running"}})
+
+        pro_en = site_mod._rpc_error_text("Apply failed", pro_err, lang="en")
+        busy_en = site_mod._rpc_error_text("Apply failed", busy_err, lang="en")
+        self.assertIn("Pro mode", pro_en)
+        self.assertNotIn("already running", pro_en.lower())
+        self.assertIn("already running", busy_en.lower())
+        self.assertNotIn("Pro mode", busy_en)
+
+        pro_ru = site_mod._rpc_error_text("Не удалось", pro_err, lang="ru")
+        busy_ru = site_mod._rpc_error_text("Не удалось", busy_err, lang="ru")
+        self.assertIn("Pro", pro_ru)
+        self.assertNotIn("уже выполняется", pro_ru.lower())
+        self.assertIn("уже выполняется", busy_ru.lower())
+
+        # 2. Invalid preview_url filtered in _is_safe_http_url and _card_kb
+        self.assertTrue(site_mod._is_safe_http_url("https://demo.example.test/p"))
+        self.assertTrue(site_mod._is_safe_http_url("http://example.test"))
+        for bad_url in (None, "", "javascript:alert(1)", "ftp://example.test", "https://bad url/x", "https://", "data:text/html,x"):
+            self.assertFalse(site_mod._is_safe_http_url(bad_url), msg=f"should reject {bad_url!r}")
+            kb_bad = site_mod._card_kb({"key": "k1", "preview_url": bad_url}, "business", 0)
+            url_btns = [
+                b.kwargs.get("url")
+                for row in kb_bad.kwargs["inline_keyboard"]
+                for b in row
+                if b.kwargs.get("url")
+            ]
+            self.assertEqual(url_btns, [], msg=f"button leaked for {bad_url!r}")
+
+        kb_good = site_mod._card_kb({"key": "k1", "preview_url": " https://demo.example.test/ok "}, "business", 0)
+        url_btns_good = [
+            b.kwargs.get("url")
+            for row in kb_good.kwargs["inline_keyboard"]
+            for b in row
+            if b.kwargs.get("url")
+        ]
+        self.assertEqual(url_btns_good, ["https://demo.example.test/ok"])
+
+        # 3. _apply_and_wait aborts cleanly on 2x empty-job 200 (not waiting JOB_MAX_WAIT)
+        poll_count = 0
+        edits: list[str] = []
+
+        class _EmptyJobRpc:
+            async def call(self, method, _params):
+                nonlocal poll_count
+                if method == "site.template_apply":
+                    return {"job": {"id": "j42", "state": "running"}}
+                if method == "site.template_job":
+                    poll_count += 1
+                    return {"job": None}
+                return {}
+
+        class _Msg:
+            async def edit_text(self, text, **_kw):
+                edits.append(text)
+
+        class _Call:
+            id = "cb-empty-job"
+            data = "st:a:k1"
+            from_user = types.SimpleNamespace(id=777)
+            message = _Msg()
+
+            async def answer(self, *_a, **_kw):
+                return None
+
+        orig_rpc = site_mod.get_rpc
+        orig_poll = site_mod.JOB_POLL_SECONDS
+        orig_max = site_mod.JOB_MAX_WAIT
+        site_mod.get_rpc = lambda: _EmptyJobRpc()
+        site_mod.JOB_POLL_SECONDS = 0.0
+        site_mod.JOB_MAX_WAIT = 999.0
+        try:
+            asyncio.run(site_mod._apply_and_wait(_Call(), {"template_id": "t1"}, "Demo"))
+        finally:
+            site_mod.get_rpc = orig_rpc
+            site_mod.JOB_POLL_SECONDS = orig_poll
+            site_mod.JOB_MAX_WAIT = orig_max
+
+        self.assertEqual(poll_count, 2)
+        self.assertTrue(edits and "no longer tracked" in edits[-1], msg=edits)
+
+    def test_v1510_bot_stale_confirm_cf_cancel_and_safe_edit_photo_fallback(self) -> None:
+        import asyncio
+
+        confirm_mod = self._load_real_confirm()
+        uid = 915101
+        common.PENDING.clear(uid)
+
+        # 1. Stale callback (call.message=None) must NOT arm PENDING
+        answers: list[tuple[object, dict]] = []
+
+        class _StaleCall:
+            id = "cb-stale-cf"
+            data = "cl:del:1111"
+            from_user = types.SimpleNamespace(id=uid)
+            message = None
+
+            async def answer(self, text=None, **kw):
+                answers.append((text, kw))
+
+        asyncio.run(
+            confirm_mod.start_confirm(
+                _StaleCall(),
+                action_key="delete_client",
+                context={"uuid": "11111111-1111-4111-8111-111111111111", "name": "alice"},
+            )
+        )
+        self.assertIsNone(common.PENDING.get(uid))
+        self.assertTrue(answers and answers[-1][1].get("show_alert") is True)
+
+        # 2. Live start_confirm arms PENDING with cf:cancel button; cf:cancel clears PENDING
+        sent_prompts: list[tuple[str, dict]] = []
+        edited_msgs: list[tuple[str, dict]] = []
+
+        class _LiveMsg:
+            async def answer(self, text, **kw):
+                sent_prompts.append((text, kw))
+
+            async def edit_text(self, text, **kw):
+                edited_msgs.append((text, kw))
+
+        class _LiveCall:
+            def __init__(self, cid: str, data: str):
+                self.id = cid
+                self.data = data
+                self.from_user = types.SimpleNamespace(id=uid)
+                self.message = _LiveMsg()
+
+            async def answer(self, text=None, **kw):
+                answers.append((text, kw))
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        common.CONFIG.admin_ids.add(uid)
+        try:
+            asyncio.run(
+                confirm_mod.start_confirm(
+                    _LiveCall("cb-live-cf", "cl:del:1111"),
+                    action_key="delete_client",
+                    context={"uuid": "11111111-1111-4111-8111-111111111111", "name": "alice"},
+                )
+            )
+            self.assertIsNotNone(common.PENDING.get(uid))
+            prompt_cbs = [
+                b.kwargs["callback_data"]
+                for row in sent_prompts[-1][1]["reply_markup"].kwargs["inline_keyboard"]
+                for b in row
+            ]
+            self.assertIn("cf:cancel", prompt_cbs)
+
+            asyncio.run(confirm_mod.cb_confirm_cancel(_LiveCall("cb-cancel-1", "cf:cancel")))
+            self.assertIsNone(common.PENDING.get(uid))
+            self.assertIn("cancelled", edited_msgs[-1][0].lower())
+
+            # Second cancel tap when already inactive
+            asyncio.run(confirm_mod.cb_confirm_cancel(_LiveCall("cb-cancel-2", "cf:cancel")))
+            self.assertIn("already", edited_msgs[-1][0].lower())
+        finally:
+            common.PENDING.clear(uid)
+            common.CONFIG.admin_ids = orig_admins
+
+        # 3. safe_edit_text photo/uneditable fallback vs unmodified no-op vs unexpected error
+        photo_answers: list[tuple[str, dict]] = []
+
+        class _PhotoMsg:
+            async def edit_text(self, *_a, **_kw):
+                raise RuntimeError("Telegram server says - Bad Request: there is no text in the message to edit")
+
+            async def answer(self, text, **kw):
+                photo_answers.append((text, kw))
+
+        class _SameMsg:
+            async def edit_text(self, *_a, **_kw):
+                raise RuntimeError("Bad Request: message is not modified")
+
+            async def answer(self, text, **kw):
+                photo_answers.append(("SHOULD_NOT_CALL", kw))
+
+        class _BrokenMsg:
+            async def edit_text(self, *_a, **_kw):
+                raise RuntimeError("Internal server error 500")
+
+        self.assertTrue(asyncio.run(common.safe_edit_text(_PhotoMsg(), "<b>Updated</b>", parse_mode="HTML")))
+        self.assertEqual(len(photo_answers), 1)
+        self.assertEqual(photo_answers[0][0], "<b>Updated</b>")
+        self.assertFalse(asyncio.run(common.safe_edit_text(_SameMsg(), "same")))
+        self.assertEqual(len(photo_answers), 1)
+        with self.assertRaises(RuntimeError):
+            asyncio.run(common.safe_edit_text(_BrokenMsg(), "boom"))
+
+    def test_v1510_bot_clients_link_pagination_edit_help_and_qr_split(self) -> None:
+        import asyncio
+
+        uid = 915102
+        cid = "11111111-2222-4333-8444-555555555555"
+        ckey = cid.replace("-", "")
+        rpc_calls: list[tuple[str, dict]] = []
+        sent_msgs: list[tuple[str, dict]] = []
+        edited_msgs: list[tuple[str, dict]] = []
+        cb_answers: list[tuple[object, dict]] = []
+
+        class _Msg:
+            async def answer(self, text, **kw):
+                sent_msgs.append((text, kw))
+
+            async def edit_text(self, text, **kw):
+                edited_msgs.append((text, kw))
+
+        class _Call:
+            def __init__(self, cid_s: str, data: str):
+                self.id = cid_s
+                self.data = data
+                self.from_user = types.SimpleNamespace(id=uid)
+                self.message = _Msg()
+
+            async def answer(self, text=None, **kw):
+                cb_answers.append((text, kw))
+
+        qr_response: dict = {"link": ""}
+
+        class _ClientsRpc:
+            async def call(self, method, params):
+                rpc_calls.append((method, dict(params)))
+                if method == "client.list":
+                    return [{"uuid": cid, "name": "alice", "enabled": True, "link": ""}]
+                if method == "client.qr":
+                    return dict(qr_response)
+                return {}
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_rpc = clients.get_rpc
+        orig_png = clients._render_qr_png
+        common.CONFIG.admin_ids.add(uid)
+        clients.get_rpc = lambda: _ClientsRpc()
+        clients._render_qr_png = lambda _link: asyncio.sleep(0, result=None)
+        try:
+            # 1. cb_link passes prefer_subscription=False and alerts when link is empty
+            asyncio.run(clients.cb_link(_Call("cb-link-empty", f"cl:link:{ckey}:2")))
+            qr_call = next(p for m, p in rpc_calls if m == "client.qr")
+            self.assertEqual(qr_call, {"uuid": cid, "prefer_subscription": False})
+            self.assertEqual(sent_msgs, [])
+            self.assertTrue(cb_answers and cb_answers[-1][1].get("show_alert") is True)
+            self.assertIn("not available", str(cb_answers[-1][0]).lower())
+
+            # Non-empty link from client.qr is sent
+            qr_response.update({"link": "vless://alice@example.test:443#alice"})
+            asyncio.run(clients.cb_link(_Call("cb-link-ok", f"cl:link:{ckey}:2")))
+            self.assertEqual(len(sent_msgs), 1)
+            self.assertIn("vless://alice@example.test:443#alice", sent_msgs[-1][0])
+
+            # 2. Client card pagination & cb_edit_help Back -> cl:c:<key>:2 and cl:l:2
+            card_kb = clients._card_kb(
+                {"uuid": cid, "enabled": True, "link": "vless://x", "sub_url": "https://x/sub/1"},
+                page=2,
+            )
+            card_cbs = [
+                b.kwargs["callback_data"]
+                for row in card_kb.kwargs["inline_keyboard"]
+                for b in row
+            ]
+            self.assertIn(f"cl:edit:{ckey}:2", card_cbs)
+            self.assertIn("cl:l:2", card_cbs)
+
+            asyncio.run(clients.cb_edit_help(_Call("cb-edit-2", f"cl:edit:{ckey}:2")))
+            edit_cbs = [
+                b.kwargs["callback_data"]
+                for row in edited_msgs[-1][1]["reply_markup"].kwargs["inline_keyboard"]
+                for b in row
+            ]
+            self.assertIn(f"cl:c:{ckey}:2", edit_cbs)
+            self.assertIn("cl:l:2", edit_cbs)
+
+            # 3. Text QR >4096 split into 2 messages when QR alone fits <=4096
+            sent_msgs.clear()
+            qr_response.clear()
+            qr_response.update({
+                "qr_text": "#" * 3800,
+                "link": "vless://" + ("a" * 450),
+                "kind": "vless",
+            })
+            asyncio.run(clients._send_qr(_Call("cb-qr-split", f"cl:qrv:{ckey}:1"), prefer_subscription=False))
+            self.assertEqual(len(sent_msgs), 2)
+            self.assertTrue(all(len(t) <= 4096 for t, _ in sent_msgs))
+            self.assertIn("<pre>", sent_msgs[0][0])
+            self.assertIn("vless://", sent_msgs[1][0])
+            self.assertIsNotNone(sent_msgs[1][1].get("reply_markup"))
+
+            # 4. Text QR >4096 alone falls back to link-only message <=4096
+            sent_msgs.clear()
+            qr_response.update({"qr_text": "#" * 4300, "link": "vless://short", "kind": "vless"})
+            asyncio.run(clients._send_qr(_Call("cb-qr-huge", f"cl:qrv:{ckey}:1"), prefer_subscription=False))
+            self.assertEqual(len(sent_msgs), 1)
+            self.assertLessEqual(len(sent_msgs[0][0]), 4096)
+            self.assertIn("vless://short", sent_msgs[0][0])
+            self.assertNotIn("<pre>", sent_msgs[0][0])
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+            clients.get_rpc = orig_rpc
+            clients._render_qr_png = orig_png
+
+    def test_v1510_bot_menu_ssh_back_tls_non_tcp_start_outage_and_plurals(self) -> None:
+        import asyncio
+
+        i18n_mod = importlib.import_module("i18n")
+        start_mod = importlib.import_module("handlers.start")
+        uid = 915103
+
+        # 1. m:ssh:mode Back -> m:vpn; m:ssh:repair Back -> m:manage
+        edits: list[tuple[str, dict]] = []
+
+        class _Msg:
+            async def edit_text(self, text, **kw):
+                edits.append((text, kw))
+
+        class _Call:
+            def __init__(self, cid_s: str, data: str):
+                self.id = cid_s
+                self.data = data
+                self.from_user = types.SimpleNamespace(id=uid)
+                self.message = _Msg()
+
+            async def answer(self, *_a, **_kw):
+                return None
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        common.CONFIG.admin_ids.add(uid)
+        try:
+            asyncio.run(menu.cb_ssh_only(_Call("cb-ssh-mode", "m:ssh:mode")))
+            mode_cbs = [
+                b.kwargs["callback_data"]
+                for row in edits[-1][1]["reply_markup"].kwargs["inline_keyboard"]
+                for b in row
+            ]
+            self.assertIn("m:vpn", mode_cbs)
+            self.assertNotIn("m:manage", mode_cbs)
+
+            asyncio.run(menu.cb_ssh_only(_Call("cb-ssh-rep", "m:ssh:repair")))
+            rep_cbs = [
+                b.kwargs["callback_data"]
+                for row in edits[-1][1]["reply_markup"].kwargs["inline_keyboard"]
+                for b in row
+            ]
+            self.assertIn("m:manage", rep_cbs)
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+
+        # 2. Non-TCP _tls_view omits "+ Vision" in text and buttons
+        for tr in ("xhttp", "grpc"):
+            txt, kb = menu._tls_view({
+                "available": True,
+                "mode": "pro",
+                "domain": "vpn.example.test",
+                "transport": tr,
+                "tls_version": "1.2-1.3",
+                "vision": True,
+            })
+            self.assertNotIn("Vision", txt, msg=f"transport={tr} leaked Vision in text")
+            btn_labels = [b.kwargs["text"] for row in kb.kwargs["inline_keyboard"] for b in row]
+            self.assertFalse(any("Vision" in lbl for lbl in btn_labels), msg=f"transport={tr} leaked Vision in buttons: {btn_labels}")
+        tcp_txt, tcp_kb = menu._tls_view({
+            "available": True,
+            "mode": "pro",
+            "domain": "vpn.example.test",
+            "transport": "tcp",
+            "tls_version": "1.2-1.3",
+            "vision": True,
+        })
+        self.assertIn("Vision", tcp_txt)
+        self.assertTrue(any("Vision" in b.kwargs["text"] for row in tcp_kb.kwargs["inline_keyboard"] for b in row))
+
+        # 3. /start daemon outage reply (does NOT tell user bot is unclaimed)
+        start_replies: list[str] = []
+
+        class _StartMsg:
+            def __init__(self, lc: str):
+                self.from_user = types.SimpleNamespace(id=555777, language_code=lc)
+
+            async def answer(self, text, **_kw):
+                start_replies.append(text)
+
+        class _DownRpc:
+            async def call(self, _method, _params):
+                raise _RpcTransportError("daemon socket gone")
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_start_rpc = start_mod.get_rpc
+        common.CONFIG.admin_ids = set()
+        start_mod.get_rpc = lambda: _DownRpc()
+        try:
+            asyncio.run(start_mod.cmd_start(_StartMsg("en"), object()))
+            self.assertIn("temporarily unavailable", start_replies[-1].lower())
+            self.assertNotIn("ADMIN_CLAIM_TOKEN", start_replies[-1])
+
+            asyncio.run(start_mod.cmd_start(_StartMsg("ru"), object()))
+            self.assertIn("временно недоступна", start_replies[-1].lower())
+            self.assertNotIn("ADMIN_CLAIM_TOKEN", start_replies[-1])
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+            start_mod.get_rpc = orig_start_rpc
+
+        # 4. RU/EN pluralization helpers
+        ru_cases = [
+            (0, "клиентов"), (1, "клиент"), (2, "клиента"), (4, "клиента"), (5, "клиентов"),
+            (11, "клиентов"), (12, "клиентов"), (14, "клиентов"),
+            (21, "клиент"), (22, "клиента"), (25, "клиентов"),
+            (101, "клиент"), (111, "клиентов"), ("bad", "клиентов"),
+        ]
+        for n, expected in ru_cases:
+            self.assertEqual(i18n_mod.plural_ru(n, "клиент", "клиента", "клиентов"), expected, msg=f"n={n}")
+        for n, expected in ((0, "clients"), (1, "client"), (2, "clients"), (-1, "client"), (None, "clients")):
+            self.assertEqual(i18n_mod.plural_en(n, "client", "clients"), expected, msg=f"n={n}")
+
+    def test_v1510_bot_i18n_no_bleed_and_notify_watcher_bilingual_and_truncation_reset(self) -> None:
+        import asyncio
+        import builtins
+        import json
+        import tempfile
+
+        i18n_mod = importlib.import_module("i18n")
+        _sm, _xm, _mm, _am, webapp_mod, _rr = _load_control_plane_modules()
+
+        orig_langs_file = os.environ.get("GOVLESS_BOT_LANGS_FILE")
+        orig_lang_files = os.environ.get("GOVLESS_BOT_LANG_FILES")
+        orig_bot_lang = os.environ.get("BOT_LANG")
+        orig_q = webapp_mod.NOTIFY_QUEUE
+        orig_tpl = webapp_mod.NOTIFY_PREFS_TEMPLATE
+        orig_poll = webapp_mod.NOTIFY_POLL_SECONDS
+        orig_refresh = webapp_mod.refresh_admins
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_offset = webapp_mod._notify_offset
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                prefs_path = Path(td) / "bot_langs.json"
+                os.environ["GOVLESS_BOT_LANGS_FILE"] = str(prefs_path)
+                os.environ["GOVLESS_BOT_LANG_FILES"] = ""
+                os.environ.pop("BOT_LANG", None)
+                i18n_mod.reset_caches_for_tests()
+
+                # 1. resolve_lang(uid=...) must NOT bleed CURRENT_LANG from another user's context
+                tok = i18n_mod.set_current_lang("ru")
+                try:
+                    self.assertEqual(i18n_mod.resolve_lang(), "ru")
+                    self.assertEqual(i18n_mod.resolve_lang(uid=808001), "en")
+                finally:
+                    i18n_mod.reset_current_lang(tok)
+
+                # 2. notify_watcher sends message_ru to RU admin and message_en to EN admin
+                self.assertTrue(i18n_mod.set_saved_user_lang(1001, "ru"))
+                self.assertTrue(i18n_mod.set_saved_user_lang(1002, "en"))
+                qpath = Path(td) / "notify.queue"
+                qpath.write_text(
+                    json.dumps({
+                        "event": "client_added",
+                        "message": "fallback",
+                        "message_ru": "Добавлен <alice> & ok",
+                        "message_en": "Added <alice> & ok",
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+                delivered: dict[int, str] = {}
+
+                class _FakeBot:
+                    async def send_message(self, chat_id, text, **_kw):
+                        delivered[chat_id] = text
+                        if len(delivered) >= 2:
+                            raise asyncio.CancelledError()
+
+                webapp_mod.NOTIFY_QUEUE = str(qpath)
+                webapp_mod.NOTIFY_PREFS_TEMPLATE = str(Path(td) / "notify.{tg}.json")
+                webapp_mod.NOTIFY_POLL_SECONDS = 0.0
+                webapp_mod.refresh_admins = lambda **_k: asyncio.sleep(0)
+                common.CONFIG.admin_ids = {1001, 1002}
+                try:
+                    asyncio.run(webapp_mod.notify_watcher(_FakeBot()))
+                except asyncio.CancelledError:
+                    pass
+
+                self.assertEqual(delivered.get(1001), "Добавлен &lt;alice&gt; &amp; ok")
+                self.assertEqual(delivered.get(1002), "Added &lt;alice&gt; &amp; ok")
+
+                # 3. _drain_queue read-only fallback resets _notify_offset when queue truncates/shrinks
+                long_line = json.dumps({"event": "manual", "message": "A" * 120}) + "\n"
+                short_line = json.dumps({"event": "manual", "message": "short"}) + "\n"
+                qpath.write_text(long_line, encoding="utf-8")
+                webapp_mod._notify_offset = 0
+
+                real_open = builtins.open
+
+                def _ro_open(file, mode="r", *args, **kwargs):
+                    if str(file) == str(qpath) and "r+" in mode:
+                        raise PermissionError("read-only queue")
+                    return real_open(file, mode, *args, **kwargs)
+
+                builtins.open = _ro_open
+                try:
+                    items1 = webapp_mod._drain_queue()
+                    self.assertEqual([i["message"] for i in items1], ["A" * 120])
+                    self.assertGreater(webapp_mod._notify_offset, len(short_line))
+                    # Simulate daemon truncating/rotating file to smaller payload
+                    qpath.write_text(short_line, encoding="utf-8")
+                    items2 = webapp_mod._drain_queue()
+                    self.assertEqual([i["message"] for i in items2], ["short"])
+                    self.assertEqual(webapp_mod._notify_offset, len(short_line.encode("utf-8")))
+                finally:
+                    builtins.open = real_open
+        finally:
+            if orig_langs_file is None:
+                os.environ.pop("GOVLESS_BOT_LANGS_FILE", None)
+            else:
+                os.environ["GOVLESS_BOT_LANGS_FILE"] = orig_langs_file
+            if orig_lang_files is None:
+                os.environ.pop("GOVLESS_BOT_LANG_FILES", None)
+            else:
+                os.environ["GOVLESS_BOT_LANG_FILES"] = orig_lang_files
+            if orig_bot_lang is None:
+                os.environ.pop("BOT_LANG", None)
+            else:
+                os.environ["BOT_LANG"] = orig_bot_lang
+            i18n_mod.reset_caches_for_tests()
+            webapp_mod.NOTIFY_QUEUE = orig_q
+            webapp_mod.NOTIFY_PREFS_TEMPLATE = orig_tpl
+            webapp_mod.NOTIFY_POLL_SECONDS = orig_poll
+            webapp_mod.refresh_admins = orig_refresh
+            common.CONFIG.admin_ids = orig_admins
+            webapp_mod._notify_offset = orig_offset
+
+    def test_v1510_webapp_server_py_errors_and_timeout(self) -> None:
+        import http.client
+        import importlib.util
+        import json
+        import socket
+        import tempfile
+        import threading
+
+        srv_spec = importlib.util.spec_from_file_location(
+            "govless_webapp_server_v1510", ROOT / "phase-a" / "webapp" / "server.py"
+        )
+        assert srv_spec and srv_spec.loader
+        srv_mod = importlib.util.module_from_spec(srv_spec)
+        srv_spec.loader.exec_module(srv_mod)
+
+        # 1. Handler socket timeout == 30
+        self.assertEqual(srv_mod.WebAppHandler.timeout, 30)
+
+        # 2. _proxy_to_daemon catches http.client.HTTPException -> 503 JSON
+        orig_conn_cls = srv_mod.UnixHTTPConnection
+
+        class _BrokenHttpConn:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def request(self, *_a, **_kw):
+                return None
+
+            def getresponse(self):
+                raise http.client.RemoteDisconnected("daemon dropped connection")
+
+            def close(self):
+                return None
+
+        srv_mod.UnixHTTPConnection = _BrokenHttpConn
+        try:
+            status, body, ctype = srv_mod._proxy_to_daemon(
+                "POST", "/rpc", b"{}", "/tmp/fake.sock", 5.0, "application/json"
+            )
+            self.assertEqual(status, 503)
+            self.assertEqual(ctype, "application/json")
+            parsed = json.loads(body.decode("utf-8"))
+            self.assertEqual(parsed["error"]["code"], 503)
+        finally:
+            srv_mod.UnixHTTPConnection = orig_conn_cls
+
+        # 3. Live HTTP checks: GET /api/rpc -> 405 JSON+Allow; 400 & 413 JSON without CSP
+        dist_dir = str(ROOT / "phase-a" / "webapp" / "dist")
+        with tempfile.TemporaryDirectory() as td:
+            handler_cls = srv_mod.make_handler_class(dist_dir, os.path.join(td, "no.sock"))
+            httpd = srv_mod.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = httpd.server_address[1]
+            th = threading.Thread(target=httpd.serve_forever, daemon=True)
+            th.start()
+            try:
+                def _http(method: str, path: str, body: bytes | None = None, headers: dict | None = None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        conn.request(method, path, body=body, headers=headers or {})
+                        resp = conn.getresponse()
+                        raw = resp.read()
+                        return resp.status, dict(resp.getheaders()), raw
+                    finally:
+                        conn.close()
+
+                # GET /api/rpc -> 405 JSON + Allow: POST, no CSP
+                st, hdrs, raw = _http("GET", "/api/rpc")
+                self.assertEqual(st, 405)
+                self.assertEqual(hdrs.get("Allow"), "POST")
+                self.assertEqual(hdrs.get("Content-Type"), "application/json")
+                self.assertNotIn("Content-Security-Policy", hdrs)
+                self.assertEqual(json.loads(raw.decode())["error"]["code"], 405)
+
+                # Invalid JSON object -> 400 JSON, no CSP
+                st, hdrs, raw = _http("POST", "/api/rpc", b"[1,2]", {"Content-Type": "application/json"})
+                self.assertEqual(st, 400)
+                self.assertEqual(hdrs.get("Content-Type"), "application/json")
+                self.assertNotIn("Content-Security-Policy", hdrs)
+                self.assertEqual(json.loads(raw.decode())["error"]["code"], 400)
+
+                # Raw socket for non-numeric Content-Length (400) and huge Content-Length (413)
+                def _raw_post(cl_val: str) -> tuple[int, dict[str, str], bytes]:
+                    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                        req = (
+                            f"POST /api/rpc HTTP/1.1\r\n"
+                            f"Host: 127.0.0.1:{port}\r\n"
+                            f"Content-Type: application/json\r\n"
+                            f"Content-Length: {cl_val}\r\n"
+                            f"Connection: close\r\n\r\n"
+                        ).encode("ascii")
+                        s.sendall(req)
+                        chunks = []
+                        while True:
+                            buf = s.recv(4096)
+                            if not buf:
+                                break
+                            chunks.append(buf)
+                    raw_resp = b"".join(chunks)
+                    head, _, body_b = raw_resp.partition(b"\r\n\r\n")
+                    lines = head.decode("iso-8859-1").split("\r\n")
+                    code = int(lines[0].split()[1])
+                    hmap = {}
+                    for ln in lines[1:]:
+                        if ":" in ln:
+                            k, v = ln.split(":", 1)
+                            hmap[k.strip()] = v.strip()
+                    return code, hmap, body_b
+
+                st400, h400, b400 = _raw_post("not-a-number")
+                self.assertEqual(st400, 400)
+                self.assertEqual(h400.get("Content-Type"), "application/json")
+                self.assertNotIn("Content-Security-Policy", h400)
+                self.assertEqual(json.loads(b400.decode())["error"]["code"], 400)
+
+                st413, h413, b413 = _raw_post(str(srv_mod.MAX_BODY + 1))
+                self.assertEqual(st413, 413)
+                self.assertEqual(h413.get("Content-Type"), "application/json")
+                self.assertNotIn("Content-Security-Policy", h413)
+                self.assertEqual(json.loads(b413.decode())["error"]["code"], 413)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_v1510_webapp_app_js_node_vm_fixes(self) -> None:
+        import json
+        import shutil
+        import subprocess
+
+        if not shutil.which("node"):
+            self.skipTest("node not available")
+
+        dist_dir = ROOT / "phase-a" / "webapp" / "dist"
+        style_css = (dist_dir / "style.css").read_text(encoding="utf-8")
+        self.assertIn("#0c1322", style_css)
+
+        probe = f"""
+        const fs = require("fs"), vm = require("vm");
+        const dist = {json.dumps(str(dist_dir))};
+        const MockReact = {{
+          createElement: (type, props, ...children) => ({{ type, props: props || {{}}, children: children.flat() }}),
+          Fragment: "Fragment",
+          useState: (init) => [typeof init === "function" ? init() : init, () => {{}}],
+          useRef: (init) => ({{ current: init }}),
+          useEffect: () => {{}},
+        }};
+        const ctx = vm.createContext({{
+          console, setTimeout, clearTimeout, setInterval, clearInterval, URL, Date, Math, JSON, Error, TypeError, Set,
+          Number, String, Boolean, Promise, Object, Array, RegExp, parseFloat, isNaN, isFinite,
+          AbortController: function() {{ this.signal = {{}}; this.abort = () => {{}}; }},
+          React: MockReact,
+          ReactDOM: {{ createRoot: () => ({{ render: () => {{}} }}) }},
+          window: {{
+            React: MockReact,
+            location: {{ hash: "#/" }},
+            addEventListener: () => {{}},
+            removeEventListener: () => {{}},
+            matchMedia: () => ({{ matches: false, addEventListener: () => {{}} }}),
+          }},
+          document: {{
+            documentElement: {{ style: {{}}, setAttribute: () => {{}} }},
+            body: {{}},
+            getElementById: () => ({{}}),
+            addEventListener: () => {{}},
+            removeEventListener: () => {{}},
+          }},
+          localStorage: {{ getItem: () => null, setItem: () => {{}} }},
+          navigator: {{ language: "en-US" }},
+          fetch: async () => ({{ ok: true, status: 200, json: async () => ({{ result: {{}} }}) }}),
+        }});
+        ctx.self = ctx.window; ctx.globalThis = ctx;
+        const src = fs.readFileSync(dist + "/app.js", "utf8").replace(/ReactDOM\\.createRoot[\\s\\S]*$/, "");
+        vm.runInContext(src, ctx);
+        const api = vm.runInContext("({{ detectLang, pickConfirmDesc, parentRouteForHash, Avatar, btn, DEFAULT_TOKENS }})", ctx);
+        const assert = (cond, msg) => {{ if (!cond) throw new Error(msg); }};
+
+        // 1. detectLang: CIS -> ru, non-CIS / regional EN -> en
+        for (const c of ["ru", "ru-RU", "RU_ru", "uk-UA", "be_BY", "kk", "kk-KZ", ""]) {{
+          assert(api.detectLang(c) === "ru", "expected ru for " + JSON.stringify(c));
+        }}
+        for (const c of ["en", "en-US", "en_GB", "de-DE", "fr", "zh-CN", "tr"]) {{
+          assert(api.detectLang(c) === "en", "expected en for " + JSON.stringify(c));
+        }}
+
+        // 2. pickConfirmDesc: description_ru/en, description_is_default, bilingual " / ", legacy Cyrillic in EN
+        assert(api.pickConfirmDesc({{ description_ru: "Удалить?", description_en: "Delete?" }}, "fb", "ru") === "Удалить?", "ru localized");
+        assert(api.pickConfirmDesc({{ description_ru: "Удалить?", description_en: "Delete?" }}, "fb", "en") === "Delete?", "en localized");
+        assert(api.pickConfirmDesc({{ description: "ACT requires typed confirmation", description_is_default: true }}, "custom-fb", "en") === "custom-fb", "default flag fallback");
+        assert(api.pickConfirmDesc({{ description: "Русский текст / English text" }}, "fb", "ru") === "Русский текст", "bilingual ru split");
+        assert(api.pickConfirmDesc({{ description: "Русский текст / English text" }}, "fb", "en") === "English text", "bilingual en split");
+        assert(api.pickConfirmDesc({{ description: "Только русский текст" }}, "en-fb", "en") === "en-fb", "legacy Cyrillic in en falls back");
+
+        // 3. parentRouteForHash
+        assert(api.parentRouteForHash("#/") === null, "root -> null");
+        assert(api.parentRouteForHash("") === null, "empty -> null");
+        assert(api.parentRouteForHash("#") === null, "hash -> null");
+        assert(api.parentRouteForHash("#/clients/1111-2222") === "#/clients", "client detail -> clients");
+        assert(api.parentRouteForHash("#/clients/1111?tab=qr") === "#/clients", "client detail with query -> clients");
+        assert(api.parentRouteForHash("#/inbounds/3") === "#/inbounds", "inbound detail -> inbounds");
+        assert(api.parentRouteForHash("#/clients") === "#/", "clients list -> root");
+        assert(api.parentRouteForHash("#/site") === "#/", "site -> root");
+
+        // 4. Avatar hsl + "---" -> "?"
+        const avDash = api.Avatar({{ T: api.DEFAULT_TOKENS.D2, name: "---", hue: 210 }});
+        assert(avDash.props.style.background === "hsl(210 38% 45%)", "unexpected Avatar hsl: " + avDash.props.style.background);
+        assert(avDash.children[0] === "?", "expected ? for ---, got " + JSON.stringify(avDash.children));
+        const avDef = api.Avatar({{ T: api.DEFAULT_TOKENS.L5, name: "Alice Bob" }});
+        assert(avDef.props.style.background === "hsl(145 38% 45%)", "default hue 145");
+        assert(avDef.children[0] === "AB", "expected AB, got " + JSON.stringify(avDef.children));
+
+        // 5. D2 danger button contrast (#0c1322) vs L5 (#fff)
+        assert(api.btn(api.DEFAULT_TOKENS.D2, "danger").color === "#0c1322", "D2 danger text must be #0c1322");
+        assert(api.btn(api.DEFAULT_TOKENS.L5, "danger").color === "#fff", "L5 danger text must be #fff");
+        console.log("OK");
+        """
+        res = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=15)
+        self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
+        self.assertIn("OK", res.stdout)
+
+    def test_v1510_core_methods_regressions(self) -> None:
+        import asyncio
+        import json
+        import tempfile
+
+        state_mod, _xui_mod, methods_mod, *_ = _load_control_plane_modules()
+
+        with tempfile.TemporaryDirectory() as td:
+            sdb = state_mod.StateDB(str(Path(td) / "state.db"))
+
+            class _StubXui:
+                url = "http://127.0.0.1:2053"
+                _logged_in_at = 1.0
+                _creds_from_disk = False
+
+                def _apply_creds(self, _c):
+                    return None
+
+                async def close(self):
+                    return None
+
+            m = methods_mod.Methods(state=sdb, xui=_StubXui(), bot_env={})
+            m._etc_dir = td
+            qpath = Path(td) / "notify.queue"
+
+            orig_notify_q = methods_mod.NOTIFY_QUEUE
+            orig_cfg = methods_mod._read_config_json
+            orig_site_to = methods_mod.SITE_JOB_TIMEOUT
+            orig_subproc = methods_mod.asyncio.create_subprocess_exec
+            orig_run_exec = methods_mod._run_exec
+            orig_named = methods_mod.TUNNEL_URL_NAMED_FILE
+            orig_quick = methods_mod.TUNNEL_URL_FILE
+            orig_cat_path = methods_mod._site_catalog_path
+            orig_systemctl = methods_mod._systemctl_active
+            orig_proc = methods_mod._proc_running
+            orig_xver = methods_mod._xray_version
+            orig_pver = methods_mod._xui_panel_version
+            orig_inb = methods_mod.read_inbounds_from_db
+            orig_val_bak = m._validate_backup_restore_path
+            methods_mod.NOTIFY_QUEUE = str(qpath)
+            try:
+                # 1. Bilingual _notify JSONL + notify_admins forwarding
+                asyncio.run(m._notify("client_added", "ru_fallback", message_ru="RU msg", message_en="EN msg"))
+                asyncio.run(m.notify_admins({"message": "m0", "message_ru": "M_RU", "message_en": "M_EN"}, {"tg_id": "1"}))
+                q_lines = [json.loads(ln) for ln in qpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(q_lines[0]["message_ru"], "RU msg")
+                self.assertEqual(q_lines[0]["message_en"], "EN msg")
+                self.assertEqual(q_lines[1]["message_ru"], "M_RU")
+                self.assertEqual(q_lines[1]["message_en"], "M_EN")
+
+                # 2. _site_job_run timeout & spawn audit + bilingual notify
+                qpath.write_text("", encoding="utf-8")
+                methods_mod.SITE_JOB_TIMEOUT = 0.05
+
+                class _HangProc:
+                    pid = 999999
+
+                    async def communicate(self):
+                        await asyncio.sleep(5)
+                        return b"", b""
+
+                    def kill(self):
+                        return None
+
+                    async def wait(self):
+                        return -9
+
+                async def _spawn_hang(*_a, **_kw):
+                    return _HangProc()
+
+                methods_mod.asyncio.create_subprocess_exec = _spawn_hang
+                tjob = {"id": "j-to", "state": "running", "action": "apply", "target": "t1", "name": "T1", "admin_tg": "42", "lang": "ru"}
+                asyncio.run(m._site_job_run(tjob, "/opt/govless-installer/govless.sh", ["--site-template-apply", "t1"]))
+                self.assertEqual(tjob["error_code"], "timeout")
+
+                async def _spawn_boom(*_a, **_kw):
+                    raise OSError("exec denied")
+
+                methods_mod.asyncio.create_subprocess_exec = _spawn_boom
+                sjob = {"id": "j-sp", "state": "running", "action": "apply", "target": "t2", "name": "T2", "admin_tg": "42", "lang": "en"}
+                asyncio.run(m._site_job_run(sjob, "/opt/govless-installer/govless.sh", ["--site-template-apply", "t2"]))
+                self.assertEqual(sjob["error_code"], "spawn")
+
+                site_notifs = [json.loads(ln) for ln in qpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(site_notifs), 2)
+                self.assertIn("таймаут", site_notifs[0]["message_ru"])
+                self.assertIn("timeout", site_notifs[0]["message_en"])
+                self.assertIn("ошибка запуска", site_notifs[1]["message_ru"])
+                self.assertIn("spawn error", site_notifs[1]["message_en"])
+                audit_rows = sdb.conn.execute(
+                    "SELECT action, after_json FROM govless_audit WHERE action='site.template_result'"
+                ).fetchall()
+                audit_codes = {json.loads(r["after_json"])["error_code"] for r in audit_rows}
+                self.assertTrue({"timeout", "spawn"}.issubset(audit_codes))
+
+                # 3. _issue_confirm description_ru/description_en/description_is_default
+                with self.assertRaises(methods_mod.MethodError) as c1:
+                    m._issue_confirm("ACT", "t", "ACT t", description_ru="RU D", description_en="EN D")
+                self.assertEqual(c1.exception.code, 412)
+                self.assertEqual(c1.exception.data["description_ru"], "RU D")
+                self.assertEqual(c1.exception.data["description_en"], "EN D")
+                self.assertEqual(c1.exception.data["description"], "RU D / EN D")
+                self.assertNotIn("description_is_default", c1.exception.data)
+
+                with self.assertRaises(methods_mod.MethodError) as c2:
+                    m._issue_confirm("ACT2", "t", "ACT2 t")
+                self.assertEqual(c2.exception.code, 412)
+                self.assertTrue(c2.exception.data.get("description_is_default"))
+
+                # 4. Lite site.template_apply 409 {"reason": "pro_only"}
+                methods_mod._read_config_json = lambda: {"mode": "lite"}
+                with self.assertRaises(methods_mod.MethodError) as c409:
+                    asyncio.run(m.site_template_apply({"stub": True}, {"tg_id": "1"}))
+                self.assertEqual(c409.exception.code, 409)
+                self.assertEqual(c409.exception.data, {"reason": "pro_only"})
+
+                # 5. repair.run & backup.restore rc==0 merge stdout+stderr into stdout and stderr==""
+                async def _ok_repair(_cmd, *, timeout=30.0):
+                    return 0, "\x1b[32mrepaired-ok\x1b[0m\n", "stderr-note\n"
+
+                methods_mod._run_exec = _ok_repair
+                rep_res = asyncio.run(m.repair_run({}, {"tg_id": "1"}))
+                self.assertTrue(rep_res["ok"])
+                self.assertIn("repaired-ok", rep_res["stdout"])
+                self.assertIn("stderr-note", rep_res["stdout"])
+                self.assertEqual(rep_res["stderr"], "")
+
+                bak_f = Path(td) / "govless-test.tgz"
+                bak_f.write_bytes(b"tgz")
+                m._validate_backup_restore_path = lambda _p: str(bak_f)
+                with self.assertRaises(methods_mod.MethodError) as br_cf:
+                    asyncio.run(m.backup_restore({"path": str(bak_f)}, {"tg_id": "1"}))
+                self.assertEqual(br_cf.exception.code, 412)
+                br_tok = br_cf.exception.data["confirm_token"]
+                br_str = br_cf.exception.data["confirm"]
+
+                class _OkRestoreProc:
+                    returncode = 0
+
+                    async def communicate(self):
+                        return b"\x1b[32mrestored-ok\x1b[0m\n", b"restore-stderr-note\n"
+
+                async def _spawn_restore(*_a, **_kw):
+                    return _OkRestoreProc()
+
+                methods_mod.asyncio.create_subprocess_exec = _spawn_restore
+                br_res = asyncio.run(
+                    m.backup_restore({"path": str(bak_f), "confirm_token": br_tok, "confirm": br_str}, {"tg_id": "1"})
+                )
+                self.assertTrue(br_res["ok"])
+                self.assertIn("restored-ok", br_res["stdout"])
+                self.assertIn("restore-stderr-note", br_res["stdout"])
+                self.assertEqual(br_res["stderr"], "")
+
+                # 6. tunnel_url_get ?v= / &v= on named and quick
+                named_f = Path(td) / "tunnel.url.named"
+                quick_f = Path(td) / "tunnel.url"
+                methods_mod.TUNNEL_URL_NAMED_FILE = str(named_f)
+                methods_mod.TUNNEL_URL_FILE = str(quick_f)
+                methods_mod._read_config_json = lambda: {"mode": "lite"}
+
+                named_f.write_text("https://app.example.test\n", encoding="utf-8")
+                res_named = asyncio.run(m.tunnel_url_get({}, {"tg_id": "1"}))
+                self.assertEqual(res_named["source"], "named")
+                self.assertEqual(res_named["url"], f"https://app.example.test?v={methods_mod.WEBAPP_CACHE_BUST}")
+
+                named_f.unlink()
+                quick_f.write_text("https://abc.trycloudflare.com/app/?foo=1#home\n", encoding="utf-8")
+                res_quick = asyncio.run(m.tunnel_url_get({}, {"tg_id": "1"}))
+                self.assertEqual(res_quick["source"], "quick")
+                self.assertEqual(
+                    res_quick["url"],
+                    f"https://abc.trycloudflare.com/app/?foo=1&v={methods_mod.WEBAPP_CACHE_BUST}#home",
+                )
+                self.assertEqual(
+                    methods_mod._with_cache_bust("https://x.test/?v=old&a=1#frag"),
+                    f"https://x.test/?v={methods_mod.WEBAPP_CACHE_BUST}&a=1#frag",
+                )
+
+                # 7. _catalog 404 & _server_host 412
+                methods_mod._site_catalog_path = lambda: None
+                with self.assertRaises(methods_mod.MethodError) as cat_err:
+                    m._catalog()
+                self.assertEqual(cat_err.exception.code, 404)
+
+                with self.assertRaises(methods_mod.MethodError) as host_err:
+                    methods_mod._server_host({"mode": "lite", "server_ip": "127.0.0.1"})
+                self.assertEqual(host_err.exception.code, 412)
+
+                # 8. system.status xray_active (/usr/local/x-ui/bin/xray) & live transport
+                seen_procs: list[str] = []
+                methods_mod._systemctl_active = lambda _u: True
+                methods_mod._proc_running = lambda name: (seen_procs.append(name) or name == "/usr/local/x-ui/bin/xray")
+                methods_mod._xray_version = lambda: "26.11.9"
+                methods_mod._xui_panel_version = lambda: "v3.12.0"
+                methods_mod._read_config_json = lambda: {"mode": "pro", "domain": "vpn.test", "transport": "tcp"}
+                methods_mod.read_inbounds_from_db = lambda *_a, **_k: [
+                    {"id": 5, "enable": True, "protocol": "vless", "port": 443, "remark": "govless-pro",
+                     "stream_obj": {"network": "xhttp", "security": "tls", "tlsSettings": {"minVersion": "1.2", "maxVersion": "1.3"}}}
+                ]
+                st = asyncio.run(m.system_status({}, {"tg_id": "1"}))
+                self.assertIn("/usr/local/x-ui/bin/xray", seen_procs)
+                self.assertTrue(st["xray_active"])
+                self.assertEqual(st["transport"], "xhttp")
+
+                # 9. _active_pro_tls_info custom Pro port + non-VLESS skip
+                custom_inbounds = [
+                    {"id": 10, "enable": True, "protocol": "trojan", "port": 443, "remark": "govless-trojan",
+                     "stream_obj": {"network": "tcp", "security": "tls", "tlsSettings": {"minVersion": "1.3", "maxVersion": "1.3"}}},
+                    {"id": 7, "enable": True, "protocol": "vless", "port": 8443, "remark": "govless-custom",
+                     "stream_obj": {"network": "tcp", "security": "tls", "tlsSettings": {"minVersion": "1.2", "maxVersion": "1.2"}}},
+                ]
+                tls_custom = methods_mod._active_pro_tls_info(custom_inbounds, {"mode": "pro", "domain": "vpn.test"})
+                self.assertTrue(tls_custom["available"])
+                self.assertEqual(tls_custom["inbound_id"], 7)
+                self.assertEqual(tls_custom["tls_version"], "1.2")
+
+                # 10. notifications_get uses _etc_dir & notifications_set partial merge
+                asyncio.run(m.notifications_set({"prefs": {"client_added": False}}, {"tg_id": "555"}))
+                asyncio.run(m.notifications_set({"prefs": {"daemon_restart": True}}, {"tg_id": "555"}))
+                got_prefs = asyncio.run(m.notifications_get({}, {"tg_id": "555"}))["prefs"]
+                self.assertFalse(got_prefs["client_added"])
+                self.assertTrue(got_prefs["daemon_restart"])
+            finally:
+                methods_mod.NOTIFY_QUEUE = orig_notify_q
+                methods_mod._read_config_json = orig_cfg
+                methods_mod.SITE_JOB_TIMEOUT = orig_site_to
+                methods_mod.asyncio.create_subprocess_exec = orig_subproc
+                methods_mod._run_exec = orig_run_exec
+                methods_mod.TUNNEL_URL_NAMED_FILE = orig_named
+                methods_mod.TUNNEL_URL_FILE = orig_quick
+                methods_mod._site_catalog_path = orig_cat_path
+                methods_mod._systemctl_active = orig_systemctl
+                methods_mod._proc_running = orig_proc
+                methods_mod._xray_version = orig_xver
+                methods_mod._xui_panel_version = orig_pver
+                methods_mod.read_inbounds_from_db = orig_inb
+                m._validate_backup_restore_path = orig_val_bak
+                sdb.close()
 
 
 if __name__ == "__main__":

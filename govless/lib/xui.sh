@@ -2180,13 +2180,13 @@ _validate_and_stage_backup_tgz() {
     local stage_dir="$2"
     [ -f "$archive" ] && [ ! -L "$archive" ] && [ -d "$stage_dir" ] || return 1
 
-    python3 - "$archive" "${XUI_DB:-/etc/x-ui/x-ui.db}" "${GOVLESS_STATE_DB:-}" "${GOVLESS_CONFIG:-/opt/govless/config.json}" "${CREDENTIALS_FILE:-/root/.govless_credentials}" <<'PYEOF' 2>/dev/null || return 1
+    python3 - "$archive" "${XUI_DB:-/etc/x-ui/x-ui.db}" "${GOVLESS_STATE_DB:-}" "${GOVLESS_CONFIG:-/opt/govless/config.json}" "${CREDENTIALS_FILE:-/root/.govless_credentials}" "${GOVLESS_DIR:-}" "${GOVLESS_BOT_LANGS_FILE:-}" <<'PYEOF' 2>/dev/null || return 1
 import os
 import re
 import sys
 import tarfile
 
-archive, xui_db, custom_state_db, cfg_path, creds_path = sys.argv[1:6]
+archive, xui_db, custom_state_db, cfg_path, creds_path, govless_dir, bot_langs_file = sys.argv[1:8]
 
 allowed_files = {
     "etc/x-ui/x-ui.db",
@@ -2195,10 +2195,12 @@ allowed_files = {
     "var/lib/govless/state.db",
     "var/lib/govless/state.db-wal",
     "var/lib/govless/state.db-shm",
+    "var/lib/govless/bot_langs.json",
     "opt/govless/state.db",
     "opt/govless/state.db-wal",
     "opt/govless/state.db-shm",
     "opt/govless/config.json",
+    "opt/govless/.language",
     "etc/govless/bot.env",
     "etc/govless/tunnel.url",
     "etc/govless/panel.access",
@@ -2233,6 +2235,14 @@ _add_custom(xui_db, is_db=True, is_core=True)
 _add_custom(custom_state_db, is_db=True, is_core=True)
 _add_custom(cfg_path, is_db=False, is_core=True)
 _add_custom(creds_path, is_db=False, is_core=False)
+if cfg_path and os.path.dirname(cfg_path):
+    _add_custom(os.path.join(os.path.dirname(cfg_path), ".language"), is_db=False, is_core=False)
+if govless_dir:
+    _add_custom(os.path.join(govless_dir, ".language"), is_db=False, is_core=False)
+if custom_state_db and os.path.dirname(custom_state_db):
+    _add_custom(os.path.join(os.path.dirname(custom_state_db), "bot_langs.json"), is_db=False, is_core=False)
+if bot_langs_file:
+    _add_custom(bot_langs_file, is_db=False, is_core=False)
 
 allowed_dirs = {""}
 for af in list(allowed_files):
@@ -2279,13 +2289,13 @@ PYEOF
         return 1
     fi
 
-    python3 - "$stage_dir" "${XUI_DB:-/etc/x-ui/x-ui.db}" "${GOVLESS_STATE_DB:-}" "${GOVLESS_CONFIG:-/opt/govless/config.json}" <<'PYEOF' 2>/dev/null || return 1
+    python3 - "$stage_dir" "${XUI_DB:-/etc/x-ui/x-ui.db}" "${GOVLESS_STATE_DB:-}" "${GOVLESS_CONFIG:-/opt/govless/config.json}" "${GOVLESS_BOT_LANGS_FILE:-}" <<'PYEOF' 2>/dev/null || return 1
 import json
 import os
 import sqlite3
 import sys
 
-stage_dir, xui_db, custom_state_db, cfg_path = sys.argv[1:5]
+stage_dir, xui_db, custom_state_db, cfg_path, bot_langs_file = sys.argv[1:6]
 
 def _rel(p):
     return "/".join(x for x in (p or "").split("/") if x not in ("", "."))
@@ -2298,9 +2308,13 @@ db_rels = set(xui_rels) | {"var/lib/govless/state.db", "opt/govless/state.db"}
 if _rel(custom_state_db):
     db_rels.add(_rel(custom_state_db))
 
-cfg_rels = {"opt/govless/config.json"}
+cfg_rels = {"opt/govless/config.json", "var/lib/govless/bot_langs.json"}
 if _rel(cfg_path):
     cfg_rels.add(_rel(cfg_path))
+if _rel(bot_langs_file):
+    cfg_rels.add(_rel(bot_langs_file))
+if custom_state_db and os.path.dirname(custom_state_db):
+    cfg_rels.add(_rel(os.path.join(os.path.dirname(custom_state_db), "bot_langs.json")))
 
 for rel in db_rels:
     p = os.path.join(stage_dir, rel)
@@ -2458,6 +2472,8 @@ backup_govless() {
 
     local _cfg_p="${GOVLESS_CONFIG:-/opt/govless/config.json}"
     local _cred_p="${CREDENTIALS_FILE:-/root/.govless_credentials}"
+    local _lang_p="${GOVLESS_DIR:-$(dirname "$_cfg_p")}/.language"
+    local _bot_langs_p="${GOVLESS_BOT_LANGS_FILE:-/var/lib/govless/bot_langs.json}"
     local -a db_candidates=()
     [ -n "${XUI_DB:-}" ] && db_candidates+=("$XUI_DB")
     db_candidates+=("/var/lib/govless/state.db" "/opt/govless/state.db")
@@ -2465,6 +2481,10 @@ backup_govless() {
 
     local -a static_candidates=(
         "$_cfg_p"
+        "$_lang_p"
+        "/opt/govless/.language"
+        "$_bot_langs_p"
+        "/var/lib/govless/bot_langs.json"
         "/etc/govless/bot.env"
         "/etc/govless/tunnel.url"
         "/etc/govless/panel.access"
@@ -2881,11 +2901,17 @@ restore_govless() {
             done
             local _bot_env_p="${_etc_dir}/bot.env"
             [ "$_rroot" = "/" ] && [ -e /etc/govless/bot.env ] && _bot_env_p="/etc/govless/bot.env"
-            python3 - "$_etc_dir" "$_var_dir" "$_opt_dir" "$_bot_env_p" "$_cred_p" "${GOVLESS_STATE_DB:-}" "${_nf_files[@]}" <<'PYEOF' 2>/dev/null || true
+            local _blangs_p="${_var_dir}/bot_langs.json"
+            if [ -n "${GOVLESS_BOT_LANGS_FILE:-}" ]; then
+                _blangs_p="$GOVLESS_BOT_LANGS_FILE"
+                [ "$_rroot" != "/" ] && _blangs_p="$(_rpath "$_blangs_p")"
+            fi
+            local _cfg_lang_p="$(dirname "$_cfg_p")/.language"
+            python3 - "$_etc_dir" "$_var_dir" "$_opt_dir" "$_bot_env_p" "$_cred_p" "${GOVLESS_STATE_DB:-}" "$_blangs_p" "$_cfg_lang_p" "${_nf_files[@]}" <<'PYEOF' 2>/dev/null || true
 import grp, os, pwd, stat, sys
 
-etc_dir, var_dir, opt_dir, bot_env_p, cred_p, custom_sdb = sys.argv[1:7]
-notify_files = sys.argv[7:]
+etc_dir, var_dir, opt_dir, bot_env_p, cred_p, custom_sdb, custom_blangs, cfg_lang_p = sys.argv[1:9]
+notify_files = sys.argv[9:]
 
 try:
     gov_gid = grp.getgrnam("govless").gr_gid
@@ -2959,6 +2985,14 @@ _apply_nofollow(egr_dir, True, None, None, 0o700)
 _apply_nofollow(os.path.join(egr_dir, "upstream.txt"), False, None, None, 0o600)
 _apply_nofollow(os.path.join(egr_dir, ".override"), False, None, None, 0o600)
 _apply_nofollow(cred_p, False, None, None, 0o600)
+_apply_nofollow(os.path.join(opt_dir, ".language"), False, None, None, 0o644)
+if cfg_lang_p and cfg_lang_p != os.path.join(opt_dir, ".language"):
+    _apply_nofollow(cfg_lang_p, False, None, None, 0o644)
+_bl_uid = gov_uid if (gov_gid is not None and gov_uid is not None) else (0 if gov_gid is not None else None)
+_bl_mode = 0o640 if (gov_uid is not None and gov_gid is not None) else (0o660 if gov_gid is not None else 0o600)
+_apply_nofollow(os.path.join(var_dir, "bot_langs.json"), False, _bl_uid, gov_gid, _bl_mode)
+if custom_blangs and custom_blangs != os.path.join(var_dir, "bot_langs.json"):
+    _apply_nofollow(custom_blangs, False, _bl_uid, gov_gid, _bl_mode)
 
 sdb_paths = [
     os.path.join(var_dir, "state.db"),
@@ -3019,6 +3053,22 @@ PYEOF
                 [ ! -L "${_etc_dir}/egress/.override" ] && [ -f "${_etc_dir}/egress/.override" ] && chmod 600 "${_etc_dir}/egress/.override" 2>/dev/null || true
             fi
             [ ! -L "$_cred_p" ] && [ -f "$_cred_p" ] && chmod 600 "$_cred_p" 2>/dev/null || true
+            [ ! -L "${_opt_dir}/.language" ] && [ -f "${_opt_dir}/.language" ] && chmod 644 "${_opt_dir}/.language" 2>/dev/null || true
+            local _rbl
+            for _rbl in "${_var_dir}/bot_langs.json" "${GOVLESS_BOT_LANGS_FILE:-}"; do
+                [ -n "$_rbl" ] && [ ! -L "$_rbl" ] && [ -f "$_rbl" ] || continue
+                if getent group govless >/dev/null 2>&1; then
+                    if id govless >/dev/null 2>&1; then
+                        chown -h govless:govless "$_rbl" 2>/dev/null || true
+                        chmod 640 "$_rbl" 2>/dev/null || true
+                    else
+                        chown -h root:govless "$_rbl" 2>/dev/null || true
+                        chmod 660 "$_rbl" 2>/dev/null || true
+                    fi
+                else
+                    chmod 600 "$_rbl" 2>/dev/null || true
+                fi
+            done
             local _sdb
             for _sdb in "${_var_dir}/state.db" "${_var_dir}/state.db-wal" "${_var_dir}/state.db-shm" "${_var_dir}/state.db-journal" \
                         "${_opt_dir}/state.db" "${_opt_dir}/state.db-wal" "${_opt_dir}/state.db-shm" "${_opt_dir}/state.db-journal" \
@@ -3151,6 +3201,39 @@ PYEOF
         fi
     }
 
+    _restore_sync_language_file() {
+        local _rlang=""
+        if [ -f "$_cfg_p" ] && [ ! -L "$_cfg_p" ]; then
+            if command -v python3 >/dev/null 2>&1; then
+                _rlang=$(python3 - "$_cfg_p" <<'PYEOF' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh) or {}
+    v = str(d.get("language") or "").strip().lower()
+    if v in ("ru", "en"):
+        print(v)
+except Exception:
+    pass
+PYEOF
+                )
+            elif command -v jq >/dev/null 2>&1; then
+                _rlang=$(jq -r '.language // empty' "$_cfg_p" 2>/dev/null || true)
+            fi
+        fi
+        if [ "$_rlang" = "ru" ] || [ "$_rlang" = "en" ]; then
+            local _ltarget
+            for _ltarget in "${_opt_dir}/.language" "$(dirname "$_cfg_p")/.language"; do
+                [ -n "$_ltarget" ] || continue
+                if [ ! -L "$_ltarget" ] && { [ ! -e "$_ltarget" ] || [ -f "$_ltarget" ]; }; then
+                    mkdir -p "$(dirname "$_ltarget")" 2>/dev/null || true
+                    printf '%s\n' "$_rlang" > "$_ltarget" 2>/dev/null || true
+                    chmod 0644 "$_ltarget" 2>/dev/null || true
+                fi
+            done
+        fi
+    }
+
     _restore_stop_services
 
     # 3. Save a complete rollback snapshot (_db_bak) including x-ui.db*, state.db*,
@@ -3167,8 +3250,11 @@ PYEOF
     local -a _tracked_targets=(
         "$_xui_db_p" "${_xui_db_p}-wal" "${_xui_db_p}-shm" "${_xui_db_p}-journal"
         "${_var_dir}/state.db" "${_var_dir}/state.db-wal" "${_var_dir}/state.db-shm" "${_var_dir}/state.db-journal"
+        "${_var_dir}/bot_langs.json"
         "${_opt_dir}/state.db" "${_opt_dir}/state.db-wal" "${_opt_dir}/state.db-shm" "${_opt_dir}/state.db-journal"
         "$_cfg_p"
+        "${_opt_dir}/.language"
+        "$(dirname "$_cfg_p")/.language"
         "${_etc_dir}/bot.env"
         "${_etc_dir}/tunnel.url"
         "${_etc_dir}/panel.access"
@@ -3181,6 +3267,11 @@ PYEOF
     for _tnf in "${_etc_dir}"/notify.*.json; do
         [ -f "$_tnf" ] && [ "$_tnf" != "${_etc_dir}/notify.prefs.json" ] && _tracked_targets+=("$_tnf")
     done
+    if [ -n "${GOVLESS_BOT_LANGS_FILE:-}" ]; then
+        local _cbl="$GOVLESS_BOT_LANGS_FILE"
+        [ "$_rroot" != "/" ] && _cbl="$(_rpath "$_cbl")"
+        _tracked_targets+=("$_cbl")
+    fi
     local _csdb=""
     if [ -n "${GOVLESS_STATE_DB:-}" ]; then
         _csdb="$GOVLESS_STATE_DB"
@@ -3303,6 +3394,7 @@ PYEOF
                 fi
             done < "$_db_bak/present.list"
         fi
+        _restore_sync_language_file
         _restore_apply_perms
         local _rrt=""
         _rrt=$(_gv_runtime_dir 2>/dev/null || true)
@@ -3354,7 +3446,9 @@ PYEOF
         return 1
     fi
 
-    # 4. Restore permissions (02750 setgid /var/lib/govless, 0660 state.db*, O_NOFOLLOW)
+    # 4. Sync /opt/govless/.language (0644) from restored config.json:.language and
+    #    restore permissions (02750 setgid /var/lib/govless, 0660 state.db*, O_NOFOLLOW)
+    _restore_sync_language_file
     _restore_apply_perms
 
     # 4b. GC-09 / S-2: Reconcile Telegram-API Egress vs BOT_PROXY=socks5://127.0.0.1:10808

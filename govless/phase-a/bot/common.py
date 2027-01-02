@@ -20,7 +20,7 @@ import logging
 import os
 import time
 import weakref
-from collections import OrderedDict, defaultdict, deque
+from collections import OrderedDict, deque
 from typing import Any, Awaitable, Callable, Deque, Dict, Optional, Set, Tuple
 
 from i18n import pick, reset_current_lang, resolve_event_lang, set_current_lang
@@ -193,14 +193,16 @@ class RateLimiter:
     CALLBACK_PER_HOUR = 300
     CALLBACK_COOLDOWN_SECONDS = 45
 
+    MAX_KEYS = 4096
+
     # Backward-compatible aliases for callers/tests that use the old names.
     PER_MINUTE = MESSAGE_PER_MINUTE
     PER_HOUR = MESSAGE_PER_HOUR
     COOLDOWN_SECONDS = MESSAGE_COOLDOWN_SECONDS
 
     def __init__(self) -> None:
-        self._events: Dict[Tuple[int, str], Deque[float]] = defaultdict(deque)
-        self._cooldown_until: Dict[Tuple[int, str], float] = {}
+        self._events: "OrderedDict[Tuple[int, str], Deque[float]]" = OrderedDict()
+        self._cooldown_until: "OrderedDict[Tuple[int, str], float]" = OrderedDict()
 
     def check(
         self, user_id: int, *, scope: str = "message"
@@ -226,20 +228,35 @@ class RateLimiter:
             else self.MESSAGE_COOLDOWN_SECONDS
         )
         key = (user_id, bucket)
-        now = time.time()
+        now = time.monotonic()
         cd = self._cooldown_until.get(key, 0.0)
         if cd > now:
-            return False, int(cd - now)
+            self._cooldown_until.move_to_end(key)
+            return False, max(1, int(cd - now))
+        if key in self._cooldown_until:
+            self._cooldown_until.pop(key, None)
 
-        dq = self._events[key]
+        dq = self._events.get(key)
+        if dq is None:
+            dq = deque()
+            self._events[key] = dq
+        else:
+            self._events.move_to_end(key)
         # Drop events older than 1 hour.
         while dq and now - dq[0] > 3600:
             dq.popleft()
         last_min = sum(1 for ts in dq if now - ts <= 60)
         if last_min >= per_minute or len(dq) >= per_hour:
             self._cooldown_until[key] = now + cooldown
+            self._cooldown_until.move_to_end(key)
+            while len(self._cooldown_until) > self.MAX_KEYS:
+                self._cooldown_until.popitem(last=False)
             return False, cooldown
         dq.append(now)
+        while len(self._events) > self.MAX_KEYS:
+            evicted_key, _ = self._events.popitem(last=False)
+            if self._cooldown_until.get(evicted_key, 0.0) <= now:
+                self._cooldown_until.pop(evicted_key, None)
         return True, None
 
 
@@ -291,14 +308,21 @@ def format_rpc_result_for_chat(result: Any) -> str:
         }
         if not public or public == {"ok": True}:
             return ""
-        if public.get("new_sub_url"):
-            return (
-                pick("\nНовая ссылка подписки:\n", "\nNew subscription URL:\n")
-                + f"<code>{html.escape(_fmt_result_value(public['new_sub_url']))}</code>"
-            )
+        if "new_sub_url" in public:
+            sub_val = public.get("new_sub_url")
+            if sub_val:
+                return (
+                    pick("\nНовая ссылка подписки:\n", "\nNew subscription URL:\n")
+                    + f"<code>{html.escape(_fmt_result_value(sub_val))}</code>"
+                )
+            public = {k: v for k, v in public.items() if k != "new_sub_url"}
+            if not public or public == {"ok": True}:
+                return ""
         lines = [pick("\nРезультат:", "\nResult:")]
         for key, value in public.items():
             if key == "ok" and value is True:
+                continue
+            if value is None:
                 continue
             lines.append(
                 f"{html.escape(key)}: "
@@ -383,16 +407,29 @@ async def safe_answer_cb(
 
 
 async def safe_edit_text(message: Any, text: str, **kwargs: Any) -> bool:
-    """Edit a message while treating 'message is not modified' as a clean no-op."""
+    """Edit a message while treating 'message is not modified' as a clean no-op.
+
+    Falls back to sending a new message when the existing message has no text
+    (e.g. a QR photo message) or cannot be edited in place.
+    """
     if message is None:
         return False
     try:
         await message.edit_text(text, **kwargs)
         return True
     except Exception as exc:  # noqa: BLE001
-        if "message is not modified" in str(exc).lower():
+        msg = str(exc).lower()
+        if "message is not modified" in msg:
             LOG.debug("ignoring unmodified message edit")
             return False
+        if (
+            "no text in the message" in msg
+            or "message can't be edited" in msg
+            or "message cannot be edited" in msg
+        ) and callable(getattr(message, "answer", None)):
+            LOG.debug("message cannot be edited in place (%s); sending new message", exc)
+            await message.answer(text, **kwargs)
+            return True
         raise
 
 

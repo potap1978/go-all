@@ -17,7 +17,7 @@ import logging
 
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from common import CONFIG, get_rpc, is_admin, refresh_admins
 from i18n import (
@@ -54,11 +54,13 @@ async def cmd_start(message: Message, bot: Bot) -> None:
 
         # Not an admin. Check if any admin exists.
         admins: list = []
+        rpc_failed = False
         try:
             admins = await get_rpc().call("admin.list", {})
             if not isinstance(admins, list):
                 admins = []
         except (RpcError, RpcTransportError) as exc:
+            rpc_failed = True
             LOG.warning("admin.list failed: %s", exc)
 
         if str(uid) in {str(admin_id) for admin_id in admins}:
@@ -66,6 +68,18 @@ async def cmd_start(message: Message, bot: Bot) -> None:
             await h_webapp.apply_menu_buttons_once(bot, target_admins={uid})
             await apply_chat_commands_for_user(bot, uid, lang)
             await render_main_menu(message)
+            return
+
+        if rpc_failed and not CONFIG.admin_ids:
+            await message.answer(
+                pick(
+                    "⚠️ Служба управления временно недоступна, не удалось проверить статус доступа.\n"
+                    "Повторите <code>/start</code> через несколько секунд.",
+                    "⚠️ The control service is temporarily unavailable; access status could not be checked.\n"
+                    "Please try <code>/start</code> again in a few seconds.",
+                ),
+                parse_mode="HTML",
+            )
             return
 
         if not admins and not CONFIG.admin_ids:
@@ -86,11 +100,13 @@ async def cmd_start(message: Message, bot: Bot) -> None:
             await message.answer(
                 pick(
                     "У вас нет доступа к этому боту.\n"
-                    "Попросите администратора выполнить <code>/invite</code> с вашим "
-                    f"Telegram ID: <code>{uid}</code>",
+                    "Попросите администратора выполнить:\n"
+                    f"<code>/invite {uid}</code>\n\n"
+                    f"Ваш Telegram ID: <code>{uid}</code>",
                     "You are not authorized to use this bot.\n"
-                    "Ask an existing admin to run <code>/invite</code> with your "
-                    f"Telegram ID: <code>{uid}</code>",
+                    "Ask an existing admin to run:\n"
+                    f"<code>/invite {uid}</code>\n\n"
+                    f"Your Telegram ID: <code>{uid}</code>",
                 ),
                 parse_mode="HTML",
             )
@@ -149,6 +165,16 @@ async def cmd_help(message: Message) -> None:
             "/siteurl &lt;https url&gt; — deploy a custom site template from a git repo\n"
             "/help — this message\n",
         )
-        await message.answer(text, parse_mode="HTML")
+        help_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=pick("🏠 Главное меню", "🏠 Main menu"),
+                        callback_data="m:main",
+                    )
+                ]
+            ]
+        )
+        await message.answer(text, parse_mode="HTML", reply_markup=help_kb)
     finally:
         reset_current_lang(lang_tok)

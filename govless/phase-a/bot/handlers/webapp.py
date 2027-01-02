@@ -396,6 +396,12 @@ def _drain_queue() -> list[dict]:
                 except OSError:
                     pass
                 try:
+                    try:
+                        file_size = os.fstat(f.fileno()).st_size
+                        if file_size < _notify_offset:
+                            _notify_offset = 0
+                    except OSError:
+                        pass
                     f.seek(_notify_offset)
                     raw = f.read()
                     _notify_offset = f.tell()
@@ -422,7 +428,9 @@ def _drain_queue() -> list[dict]:
         except ValueError:
             LOG.debug("skipping malformed notify line: %.80s", line)
             continue
-        if isinstance(item, dict) and item.get("message"):
+        if isinstance(item, dict) and (
+            item.get("message") or item.get("message_ru") or item.get("message_en")
+        ):
             out.append(item)
     return out
 
@@ -446,10 +454,18 @@ async def notify_watcher(bot: Bot) -> None:
         await refresh_admins()
         for item in items[-20:]:  # a flood must not spam the chat
             event = str(item.get("event") or "manual")
-            text = clamp_html_escaped(item.get("message"), 4000)
             for tg_id in list(CONFIG.admin_ids):
                 if not _wants_event(tg_id, event):
                     continue
+                lang = resolve_lang(uid=tg_id)
+                raw_msg = (
+                    (item.get("message_ru") if lang == "ru" else item.get("message_en"))
+                    or item.get("message")
+                    or ""
+                )
+                if not raw_msg:
+                    continue
+                text = clamp_html_escaped(raw_msg, 4000)
                 try:
                     await bot.send_message(tg_id, text, parse_mode="HTML")
                 except Exception as exc:  # noqa: BLE001

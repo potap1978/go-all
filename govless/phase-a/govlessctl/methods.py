@@ -63,8 +63,8 @@ TUNNEL_URL_NAMED_FILE = "/run/govless/tunnel.url.named"
 GOVLESS_CONFIG = "/opt/govless/config.json"  # mode + server_ip + domain
 PANEL_ACCESS_FILE = "/etc/govless/panel.access"  # "public" or "ssh-only"
 NOTIFY_QUEUE = "/run/govless/notify.queue"  # daemon writes, bot delivers
-VERSION = "1.5.9"
-WEBAPP_CACHE_BUST = "20261218-154"
+VERSION = "1.5.10"
+WEBAPP_CACHE_BUST = "20270102-1510"
 GIB = 1024**3
 TRAFFIC_BYTES_COMPAT_THRESHOLD = 1024 * 1024
 MAX_TRAFFIC_LIMIT_BYTES = 2**62
@@ -346,13 +346,34 @@ def _write_config_key(key: str, value: Any) -> None:
 
 def _active_pro_tls_info(inbounds: list[dict], cfg: dict) -> dict:
     mode = str(cfg.get("mode") or "lite")
-    active_ib = None
-    for ib in inbounds:
-        if not ib.get("enable") or (ib.get("port") or 443) != 443:
+    tls_rows: list[tuple[int, int, int, str, dict]] = []
+    for idx, ib in enumerate(inbounds):
+        if not _bool_val(ib.get("enable", False), False):
             continue
-        if (ib.get("stream_obj") or {}).get("security") == "tls":
-            active_ib = ib
-            break
+        proto = str(ib.get("protocol") if ib.get("protocol") is not None else "vless").strip().lower()
+        if proto != "vless":
+            continue
+        if (ib.get("stream_obj") or {}).get("security") != "tls":
+            continue
+        try:
+            ib_id = int(ib.get("id") or 0)
+        except (TypeError, ValueError):
+            ib_id = 0
+        try:
+            port = int(ib.get("port") or 443)
+        except (TypeError, ValueError):
+            port = 443
+        remark = str(ib.get("remark") or "")
+        tls_rows.append((ib_id, idx, port, remark, ib))
+    # Mirror lib/xui_api.sh: ORDER BY id DESC, protocol == "vless", prefer :443 + govless-*,
+    # falling back to custom Pro ports.
+    tls_rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    p443 = [x for x in tls_rows if x[2] == 443]
+    if p443:
+        cand = [x for x in p443 if x[3].startswith("govless-")] or p443
+    else:
+        cand = [x for x in tls_rows if x[3].startswith("govless-")] or tls_rows
+    active_ib = cand[0][4] if cand else None
     if mode != "pro":
         return {
             "available": False,
@@ -384,6 +405,40 @@ def _active_pro_tls_info(inbounds: list[dict], cfg: dict) -> dict:
         "transport": net,
         "inbound_id": active_ib.get("id") if active_ib else None,
     }
+
+
+def _active_inbound_transport(inbounds: list[dict], cfg: dict) -> str | None:
+    """Derive live transport from enabled VLESS inbounds (prefer :443 + govless-*), fallback to config.json."""
+    vless_rows: list[tuple[int, int, int, str, str]] = []
+    for idx, ib in enumerate(inbounds):
+        if not _bool_val(ib.get("enable", False), False):
+            continue
+        proto = str(ib.get("protocol") if ib.get("protocol") is not None else "vless").strip().lower()
+        if proto != "vless":
+            continue
+        net = str((ib.get("stream_obj") or {}).get("network") or "").strip().lower()
+        if not net:
+            continue
+        try:
+            ib_id = int(ib.get("id") or 0)
+        except (TypeError, ValueError):
+            ib_id = 0
+        try:
+            port = int(ib.get("port") or 443)
+        except (TypeError, ValueError):
+            port = 443
+        remark = str(ib.get("remark") or "")
+        vless_rows.append((ib_id, idx, port, remark, net))
+    if vless_rows:
+        vless_rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        p443 = [x for x in vless_rows if x[2] == 443]
+        if p443:
+            cand = [x for x in p443 if x[3].startswith("govless-")] or p443
+        else:
+            cand = [x for x in vless_rows if x[3].startswith("govless-")] or vless_rows
+        return cand[0][4]
+    raw_cfg = str((cfg or {}).get("transport") or "").strip().lower()
+    return raw_cfg or None
 
 
 def _valid_public_ip(ip: Any) -> bool:
@@ -465,7 +520,7 @@ def _server_host(cfg: dict | None = None) -> str:
         host = cfg.get(key)
         if _valid_public_ip(host):
             return host
-    raise MethodError(503, "no valid public server address in config")
+    raise MethodError(412, "no valid public server address in config")
 
 
 def _subscription_url_for_client(
@@ -589,6 +644,20 @@ def _pro_webapp_url(cfg: dict, db_path: str | None = None) -> str | None:
     return f"https://{host}/app/?v={WEBAPP_CACHE_BUST}"
 
 
+def _with_cache_bust(url: str) -> str:
+    """Safely append or update v={WEBAPP_CACHE_BUST} on a WebApp URL, preserving query/fragment."""
+    base, hash_sep, frag = url.partition("#")
+    if "?" in base:
+        if re.search(r"[?&]v=", base):
+            out = re.sub(r"([?&])v=[^&]*", rf"\1v={WEBAPP_CACHE_BUST}", base, count=1)
+        else:
+            sep = "" if base.endswith(("?", "&")) else "&"
+            out = f"{base}{sep}v={WEBAPP_CACHE_BUST}"
+    else:
+        out = f"{base}?v={WEBAPP_CACHE_BUST}"
+    return f"{out}{hash_sep}{frag}" if hash_sep else out
+
+
 def _find_active_inbound(inbounds: list[dict]) -> dict:
     for ib in inbounds:
         if ib.get("enable") and (ib.get("protocol") == "vless"):
@@ -641,7 +710,7 @@ def _new_typed_token() -> str:
 def _proc_running(name):
     import subprocess
     try:
-        return subprocess.run(["pgrep","-af",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+        return subprocess.run(["pgrep", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except Exception:
         return False
 
@@ -1765,7 +1834,12 @@ class Methods:
         panel_installed = os.path.isfile(actual_db)
         # B-A3/B-A4/GC-14: panel_url from creds (preferred) or x-ui sqlite;
         # return None when neither x-ui.db nor credentials exist (remove_panel_only).
-        creds_url = self._read_panel_url_from_creds(actual_creds, actual_db)
+        # Offload _read_panel_url_from_creds off the asyncio loop because Lite
+        # custom-cert SAN verification invokes openssl via subprocess.run.
+        loop = asyncio.get_running_loop()
+        creds_url = await loop.run_in_executor(
+            None, self._read_panel_url_from_creds, actual_creds, actual_db
+        )
         if not panel_installed and not creds_url:
             panel_url = None
         else:
@@ -1776,21 +1850,22 @@ class Methods:
         def _probe() -> dict:
             return {
                 "xui_active": _systemctl_active("x-ui"),
-                "xray_active": _proc_running("xray-linux-amd64") or _proc_running("xray"),
+                "xray_active": _proc_running("/usr/local/x-ui/bin/xray"),
                 "nginx_active": _systemctl_active("nginx"),
                 "xray_version": _xray_version(),
                 "xui_version": _xui_panel_version(),
             }
-        probed = await asyncio.get_running_loop().run_in_executor(None, _probe)
-        tls_info = _active_pro_tls_info(read_inbounds_from_db(actual_db), cfg)
+        probed = await loop.run_in_executor(None, _probe)
+        inbounds = read_inbounds_from_db(actual_db)
+        tls_info = _active_pro_tls_info(inbounds, cfg)
         return {
             **probed,
             "panel_installed": panel_installed,
             "panel_url": panel_url,
             "mode": cfg.get("mode", "lite"),
-            # No invented default: "reality" is not even a valid transport
-            # (tcp/xhttp/grpc) and it showed up on Pro/TCP boxes (QA BUG-34).
-            "transport": cfg.get("transport") or None,
+            # Derive live transport from x-ui.db inbounds (fallback config.json);
+            # never invent "reality" (QA BUG-34).
+            "transport": _active_inbound_transport(inbounds, cfg),
             "tls_version": tls_info["tls_version"],
             "version": _govless_version(cfg),
         }
@@ -1922,7 +1997,11 @@ class Methods:
         # Real port: x-ui.db, then the saved panel URL, then the config. It used
         # to fall back to a hardcoded 2053 and the screen contradicted its own
         # URL line (which carries the real, random port).
-        panel_url = self._read_panel_url_from_creds(actual_creds, actual_db) or cfg.get("panel_url") or self.xui.url
+        loop = asyncio.get_running_loop()
+        creds_panel_url = await loop.run_in_executor(
+            None, self._read_panel_url_from_creds, actual_creds, actual_db
+        )
+        panel_url = creds_panel_url or cfg.get("panel_url") or self.xui.url
         port = settings.get("webPort") or _port_from_url(panel_url) or cfg.get("panel_port") or 2053
         try:
             port = int(port)
@@ -1963,9 +2042,10 @@ class Methods:
         for path, source in ((TUNNEL_URL_NAMED_FILE, "named"), (TUNNEL_URL_FILE, "quick")):
             if os.path.exists(path):
                 try:
-                    url = open(path).read().strip()
+                    with open(path, "r", encoding="utf-8") as f:
+                        url = f.read().strip()
                     if url:
-                        return {"url": url, "source": source}
+                        return {"url": _with_cache_bust(url), "source": source}
                 except OSError:
                     continue
         return {"url": None, "source": "none"}
@@ -2046,13 +2126,23 @@ class Methods:
                     "expiry_ms": expiry_ms,
                 },
             )
-            await self._notify("client_added", f"👤 Добавлен клиент: {name}")
+            msg_ru = f"👤 Добавлен клиент: {name}"
+            msg_en = f"👤 Client added: {name}"
+            await self._notify("client_added", msg_ru, message_ru=msg_ru, message_en=msg_en)
+            if link:
+                loop = asyncio.get_running_loop()
+                qr_text, qr_svg = await asyncio.gather(
+                    loop.run_in_executor(None, _qr_text, link),
+                    loop.run_in_executor(None, _qr_svg, link),
+                )
+            else:
+                qr_text, qr_svg = "", ""
             return {
                 "uuid": new_uuid,
                 "link": link,
                 "sub_url": sub_url,
-                "qr_text": _qr_text(link) if link else "",
-                "qr_svg": _qr_svg(link) if link else "",
+                "qr_text": qr_text,
+                "qr_svg": qr_svg,
             }
 
     async def client_update(self, params: dict, ctx: dict) -> dict:
@@ -2085,15 +2175,25 @@ class Methods:
                     "UPDATE-CLIENT",
                     uid,
                     f"UPDATE {ro_cname}",
-                    description=(
-                        f"Подтвердить изменение лимита трафика и срока действия для {ro_cname}? / "
-                        f"Confirm traffic limit and expiry update for {ro_cname}?"
-                    ),
+                    description_ru=f"Подтвердить изменение лимита трафика и срока действия для {ro_cname}?",
+                    description_en=f"Confirm traffic limit and expiry update for {ro_cname}?",
                 )
             if ro_need_tl:
-                return self._issue_confirm("UPDATE-TRAFFIC", uid, f"UPDATE-TRAFFIC {ro_cname}")
+                return self._issue_confirm(
+                    "UPDATE-TRAFFIC",
+                    uid,
+                    f"UPDATE-TRAFFIC {ro_cname}",
+                    description_ru=f"Подтвердить существенное изменение лимита трафика (>50%) для {ro_cname}?",
+                    description_en=f"Confirm major traffic limit change (>50%) for {ro_cname}?",
+                )
             if ro_need_exp:
-                return self._issue_confirm("UPDATE-EXPIRY", uid, f"UPDATE-EXPIRY {ro_cname}")
+                return self._issue_confirm(
+                    "UPDATE-EXPIRY",
+                    uid,
+                    f"UPDATE-EXPIRY {ro_cname}",
+                    description_ru=f"Подтвердить продление срока действия (>30 дней) для {ro_cname}?",
+                    description_en=f"Confirm expiry extension (>30 days) for {ro_cname}?",
+                )
 
         async with self._acquire_xui_write_lock():
             inbounds = read_inbounds_from_db(XUI_DB_PATH)
@@ -2152,17 +2252,27 @@ class Methods:
                         "UPDATE-CLIENT",
                         uid,
                         f"UPDATE {cname}",
-                        description=(
-                            f"Подтвердить изменение лимита трафика и срока действия для {cname}? / "
-                            f"Confirm traffic limit and expiry update for {cname}?"
-                        ),
+                        description_ru=f"Подтвердить изменение лимита трафика и срока действия для {cname}?",
+                        description_en=f"Confirm traffic limit and expiry update for {cname}?",
                     )
             elif need_traffic_confirm:
                 if not self._check_confirm(params, "UPDATE-TRAFFIC", uid):
-                    return self._issue_confirm("UPDATE-TRAFFIC", uid, f"UPDATE-TRAFFIC {cname}")
+                    return self._issue_confirm(
+                        "UPDATE-TRAFFIC",
+                        uid,
+                        f"UPDATE-TRAFFIC {cname}",
+                        description_ru=f"Подтвердить существенное изменение лимита трафика (>50%) для {cname}?",
+                        description_en=f"Confirm major traffic limit change (>50%) for {cname}?",
+                    )
             elif need_expiry_confirm:
                 if not self._check_confirm(params, "UPDATE-EXPIRY", uid):
-                    return self._issue_confirm("UPDATE-EXPIRY", uid, f"UPDATE-EXPIRY {cname}")
+                    return self._issue_confirm(
+                        "UPDATE-EXPIRY",
+                        uid,
+                        f"UPDATE-EXPIRY {cname}",
+                        description_ru=f"Подтвердить продление срока действия (>30 дней) для {cname}?",
+                        description_en=f"Confirm expiry extension (>30 days) for {cname}?",
+                    )
 
             old_email = str(before.get("email") or "")
             if old_email and old_email != str(updated.get("email") or ""):
@@ -2196,7 +2306,13 @@ class Methods:
                         if str(c.get("tgId", "")) in admin_ids and c.get("enable") and c.get("id") != uid:
                             owned_enabled += 1
                 if owned_enabled == 0:
-                    return self._issue_confirm("DISABLE-LAST", uid, "DISABLE LAST")
+                    return self._issue_confirm(
+                        "DISABLE-LAST",
+                        uid,
+                        "DISABLE LAST",
+                        description_ru="Отключить последнего активного клиента администратора? Вы можете потерять доступ через VPN.",
+                        description_en="Disable the last active admin client? You may lose VPN access.",
+                    )
         async with self._acquire_xui_write_lock():
             inbounds = read_inbounds_from_db(XUI_DB_PATH)
             ib, cli = _client_by_uuid(inbounds, uid)
@@ -2211,7 +2327,13 @@ class Methods:
                             owned_enabled += 1
                 if owned_enabled == 0:
                     if not self._check_confirm(params, "DISABLE-LAST", uid):
-                        return self._issue_confirm("DISABLE-LAST", uid, "DISABLE LAST")
+                        return self._issue_confirm(
+                            "DISABLE-LAST",
+                            uid,
+                            "DISABLE LAST",
+                            description_ru="Отключить последнего активного клиента администратора? Вы можете потерять доступ через VPN.",
+                            description_en="Disable the last active admin client? You may lose VPN access.",
+                        )
 
             before = {"enable": cli.get("enable", True)}
             updated = dict(cli, enable=False)
@@ -2224,14 +2346,28 @@ class Methods:
         if not params.get("confirm_token") or not params.get("confirm"):
             ro_inbounds = read_inbounds_from_db(XUI_DB_PATH)
             _ro_ib, ro_cli = _client_by_uuid(ro_inbounds, uid)
-            expected = f"RESET {(ro_cli.get('email') or f'user-{uid[:8]}')}"
-            return self._issue_confirm("RESET-TRAFFIC", uid, expected)
+            ro_cname = ro_cli.get('email') or f'user-{uid[:8]}'
+            expected = f"RESET {ro_cname}"
+            return self._issue_confirm(
+                "RESET-TRAFFIC",
+                uid,
+                expected,
+                description_ru=f"Обнулить счётчик трафика клиента {ro_cname}?",
+                description_en=f"Reset traffic counters for client {ro_cname}?",
+            )
         async with self._acquire_xui_write_lock():
             inbounds = read_inbounds_from_db(XUI_DB_PATH)
             ib, cli = _client_by_uuid(inbounds, uid)
-            expected = f"RESET {(cli.get('email') or f'user-{uid[:8]}')}"
+            cname = cli.get('email') or f'user-{uid[:8]}'
+            expected = f"RESET {cname}"
             if not self._check_confirm(params, "RESET-TRAFFIC", uid):
-                return self._issue_confirm("RESET-TRAFFIC", uid, expected)
+                return self._issue_confirm(
+                    "RESET-TRAFFIC",
+                    uid,
+                    expected,
+                    description_ru=f"Обнулить счётчик трафика клиента {cname}?",
+                    description_en=f"Reset traffic counters for client {cname}?",
+                )
             await self.xui.reset_client_traffic(ib["id"], cli.get("email", ""))
             self.state.audit(ctx.get("tg_id"), "client.reset_traffic", uid, None, {"email": cli.get("email")})
             return {"ok": True}
@@ -2241,14 +2377,28 @@ class Methods:
         if not params.get("confirm_token") or not params.get("confirm"):
             ro_inbounds = read_inbounds_from_db(XUI_DB_PATH)
             _ro_ib, ro_cli = _client_by_uuid(ro_inbounds, uid)
-            expected = f"DELETE {(ro_cli.get('email') or f'user-{uid[:8]}')}"
-            return self._issue_confirm("DELETE-CLIENT", uid, expected)
+            ro_cname = ro_cli.get('email') or f'user-{uid[:8]}'
+            expected = f"DELETE {ro_cname}"
+            return self._issue_confirm(
+                "DELETE-CLIENT",
+                uid,
+                expected,
+                description_ru=f"Удалить клиента {ro_cname}? Действие необратимо, его ключ сразу перестанет работать.",
+                description_en=f"Delete client {ro_cname}? This cannot be undone and their key stops working immediately.",
+            )
         async with self._acquire_xui_write_lock():
             inbounds = read_inbounds_from_db(XUI_DB_PATH)
             ib, cli = _client_by_uuid(inbounds, uid)
-            expected = f"DELETE {(cli.get('email') or f'user-{uid[:8]}')}"
+            cname = cli.get('email') or f'user-{uid[:8]}'
+            expected = f"DELETE {cname}"
             if not self._check_confirm(params, "DELETE-CLIENT", uid):
-                return self._issue_confirm("DELETE-CLIENT", uid, expected)
+                return self._issue_confirm(
+                    "DELETE-CLIENT",
+                    uid,
+                    expected,
+                    description_ru=f"Удалить клиента {cname}? Действие необратимо, его ключ сразу перестанет работать.",
+                    description_en=f"Delete client {cname}? This cannot be undone and their key stops working immediately.",
+                )
             await self.xui.delete_client(ib["id"], uid, cli.get("email", ""))
             self.state.audit(ctx.get("tg_id"), "client.delete", uid, dict(cli), None)
             return {"ok": True}
@@ -2265,10 +2415,15 @@ class Methods:
         is_enabled, sub_id = _effective_client_state(cli, traffics, db_clients)
         cfg = _read_config_json()
         sub_url = _subscription_url_for_client(dict(cli, subId=sub_id, enabled=is_enabled), cfg=cfg)
+        loop = asyncio.get_running_loop()
         if prefer_subscription and sub_url:
+            qr_text, qr_svg = await asyncio.gather(
+                loop.run_in_executor(None, _qr_text, sub_url),
+                loop.run_in_executor(None, _qr_svg, sub_url),
+            )
             return {
-                "qr_text": _qr_text(sub_url),
-                "qr_svg": _qr_svg(sub_url),
+                "qr_text": qr_text,
+                "qr_svg": qr_svg,
                 "link": sub_url,
                 "kind": "subscription",
                 "sub_url": sub_url,
@@ -2286,7 +2441,11 @@ class Methods:
         ) or next((l["link"] for l in links if l["uuid"] == uid), None)
         if not link:
             raise MethodError(404, f"no link for client {uid}")
-        return {"qr_text": _qr_text(link), "qr_svg": _qr_svg(link), "link": link, "kind": "vless", "sub_url": sub_url}
+        qr_text, qr_svg = await asyncio.gather(
+            loop.run_in_executor(None, _qr_text, link),
+            loop.run_in_executor(None, _qr_svg, link),
+        )
+        return {"qr_text": qr_text, "qr_svg": qr_svg, "link": link, "kind": "vless", "sub_url": sub_url}
 
     async def client_sub_url(self, params: dict, ctx: dict) -> dict:
         uid = _require_uuid(params.get("uuid"))
@@ -2304,14 +2463,28 @@ class Methods:
         if not params.get("confirm_token") or not params.get("confirm"):
             ro_inbounds = read_inbounds_from_db(XUI_DB_PATH)
             _ro_ib, ro_cli = _client_by_uuid(ro_inbounds, uid)
-            expected = f"ROTATE SUB {(ro_cli.get('email') or f'user-{uid[:8]}')}"
-            return self._issue_confirm("ROTATE-SUB", uid, expected)
+            ro_cname = ro_cli.get('email') or f'user-{uid[:8]}'
+            expected = f"ROTATE SUB {ro_cname}"
+            return self._issue_confirm(
+                "ROTATE-SUB",
+                uid,
+                expected,
+                description_ru=f"Перевыпустить ссылку подписки для {ro_cname}? Старая ссылка перестанет работать.",
+                description_en=f"Rotate subscription link for {ro_cname}? The old link will stop working.",
+            )
         async with self._acquire_xui_write_lock():
             inbounds = read_inbounds_from_db(XUI_DB_PATH)
             ib, cli = _client_by_uuid(inbounds, uid)
-            expected = f"ROTATE SUB {(cli.get('email') or f'user-{uid[:8]}')}"
+            cname = cli.get('email') or f'user-{uid[:8]}'
+            expected = f"ROTATE SUB {cname}"
             if not self._check_confirm(params, "ROTATE-SUB", uid):
-                return self._issue_confirm("ROTATE-SUB", uid, expected)
+                return self._issue_confirm(
+                    "ROTATE-SUB",
+                    uid,
+                    expected,
+                    description_ru=f"Перевыпустить ссылку подписки для {cname}? Старая ссылка перестанет работать.",
+                    description_en=f"Rotate subscription link for {cname}? The old link will stop working.",
+                )
             traffics = read_client_traffics_from_db(XUI_DB_PATH)
             db_clients = read_clients_table_from_db(XUI_DB_PATH)
             is_enabled, old_sub_id = _effective_client_state(cli, traffics, db_clients)
@@ -2335,21 +2508,26 @@ class Methods:
                 and ro_target is not None
                 and (ro_target.get("port") or 0) == 443
             )
-            desc = ""
             if ro_pro_443:
-                desc = (
+                desc_ru = (
                     "Внимание: в режиме Pro отключение инбаунда на порту :443 "
                     "сразу отключит Mini App и сайт-маскировку. Вернуть его можно "
-                    "через чат Telegram-бота или по SSH (govless). / "
+                    "через чат Telegram-бота или по SSH (govless)."
+                )
+                desc_en = (
                     "Warning: disabling the :443 inbound in Pro mode immediately "
                     "disconnects the Mini App and cover site. Re-enable via "
                     "Telegram Bot chat or SSH (govless)."
                 )
+            else:
+                desc_ru = f"Отключить инбаунд #{ib_id}? Все подключённые к нему клиенты потеряют соединение."
+                desc_en = f"Disable inbound #{ib_id}? All clients on this inbound will lose connection."
             return self._issue_confirm(
                 "DISABLE-INBOUND",
                 str(ib_id),
                 f"DISABLE INBOUND {ib_id}",
-                description=desc,
+                description_ru=desc_ru,
+                description_en=desc_en,
             )
         async with self._acquire_xui_write_lock():
             cfg = _read_config_json()
@@ -2363,21 +2541,26 @@ class Methods:
             )
             if not enable:
                 if not self._check_confirm(params, "DISABLE-INBOUND", str(ib_id)):
-                    desc = ""
                     if is_pro_443:
-                        desc = (
+                        desc_ru = (
                             "Внимание: в режиме Pro отключение инбаунда на порту :443 "
                             "сразу отключит Mini App и сайт-маскировку. Вернуть его можно "
-                            "через чат Telegram-бота или по SSH (govless). / "
+                            "через чат Telegram-бота или по SSH (govless)."
+                        )
+                        desc_en = (
                             "Warning: disabling the :443 inbound in Pro mode immediately "
                             "disconnects the Mini App and cover site. Re-enable via "
                             "Telegram Bot chat or SSH (govless)."
                         )
+                    else:
+                        desc_ru = f"Отключить инбаунд #{ib_id}? Все подключённые к нему клиенты потеряют соединение."
+                        desc_en = f"Disable inbound #{ib_id}? All clients on this inbound will lose connection."
                     return self._issue_confirm(
                         "DISABLE-INBOUND",
                         str(ib_id),
                         f"DISABLE INBOUND {ib_id}",
-                        description=desc,
+                        description_ru=desc_ru,
+                        description_en=desc_en,
                     )
             # R5-D-04: cancel any pending deferred toggle for this inbound_id
             # BEFORE executing or scheduling the new toggle so disable -> enable
@@ -2421,12 +2604,24 @@ class Methods:
         if mode not in ("public", "ssh-only"):
             raise MethodError(400, "mode must be 'public' or 'ssh-only'")
         if mode == "ssh-only" and (not params.get("confirm_token") or not params.get("confirm")):
-            return self._issue_confirm("PANEL-ACCESS", mode, "LOCKOUT-RISK PROCEED")
+            return self._issue_confirm(
+                "PANEL-ACCESS",
+                mode,
+                "LOCKOUT-RISK PROCEED",
+                description_ru="Переключить веб-панель 3X-UI только на 127.0.0.1 (доступ через SSH-туннель)? Прямой вход по внешнему адресу отключится.",
+                description_en="Bind 3X-UI web panel to 127.0.0.1 only (SSH tunnel required)? Direct public access will be disabled.",
+            )
 
         async with self._acquire_xui_write_lock():
             if mode == "ssh-only":
                 if not self._check_confirm(params, "PANEL-ACCESS", mode):
-                    return self._issue_confirm("PANEL-ACCESS", mode, "LOCKOUT-RISK PROCEED")
+                    return self._issue_confirm(
+                        "PANEL-ACCESS",
+                        mode,
+                        "LOCKOUT-RISK PROCEED",
+                        description_ru="Переключить веб-панель 3X-UI только на 127.0.0.1 (доступ через SSH-туннель)? Прямой вход по внешнему адресу отключится.",
+                        description_en="Bind 3X-UI web panel to 127.0.0.1 only (SSH tunnel required)? Direct public access will be disabled.",
+                    )
 
             actual_db = getattr(self, "_xui_db_path", None) or XUI_DB_PATH
             # GC-05: write "" for public (dual-stack IPv4+IPv6 *:port) and "127.0.0.1" for ssh-only.
@@ -2528,18 +2723,20 @@ class Methods:
         """
         if not params.get("confirm_token") or not params.get("confirm"):
             return self._issue_confirm(
-                "ROTATE-PANEL", "panel", "ROTATE PANEL",
-                description="Выдать новые логин и пароль панели? Старые перестанут работать сразу, "
-                            "открытые сессии закроются. / Issue a new panel login and password? "
-                            "The old ones stop working immediately and open sessions are dropped.",
+                "ROTATE-PANEL",
+                "panel",
+                "ROTATE PANEL",
+                description_ru="Выдать новые логин и пароль панели? Старые перестанут работать сразу, открытые сессии закроются.",
+                description_en="Issue a new panel login and password? The old ones stop working immediately and open sessions are dropped.",
             )
         async with self._acquire_xui_write_lock():
             if not self._check_confirm(params, "ROTATE-PANEL", "panel"):
                 return self._issue_confirm(
-                    "ROTATE-PANEL", "panel", "ROTATE PANEL",
-                    description="Выдать новые логин и пароль панели? Старые перестанут работать сразу, "
-                                "открытые сессии закроются. / Issue a new panel login and password? "
-                                "The old ones stop working immediately and open sessions are dropped.",
+                    "ROTATE-PANEL",
+                    "panel",
+                    "ROTATE PANEL",
+                    description_ru="Выдать новые логин и пароль панели? Старые перестанут работать сразу, открытые сессии закроются.",
+                    description_en="Issue a new panel login and password? The old ones stop working immediately and open sessions are dropped.",
                 )
             # NOT shutil.which("x-ui"): that resolves to /usr/bin/x-ui, the 3X-UI
             # management *shell script*, which does not implement «setting
@@ -2674,11 +2871,21 @@ class Methods:
                         from .xui_client import _creds_file_sig
                         self.xui._creds_sig = _creds_file_sig(actual_creds)
                     self.state.audit(ctx.get("tg_id"), "panel.creds_rotate", "panel", None, {"username": new_user})
-                    await self._notify("panel_creds_rotated",
-                                       f"🔐 Панель: выданы новые логин и пароль (логин {new_user}). "
-                                       f"Старые больше не работают.")
+                    msg_ru = (
+                        f"🔐 Панель: выданы новые логин и пароль (логин {new_user}). "
+                        f"Старые больше не работают."
+                    )
+                    msg_en = (
+                        f"🔐 Panel: new login and password issued (login {new_user}). "
+                        f"The old ones no longer work."
+                    )
+                    await self._notify("panel_creds_rotated", msg_ru, message_ru=msg_ru, message_en=msg_en)
                     cfg = _read_config_json()
-                    panel_url = self._read_panel_url_from_creds(actual_creds, actual_db) or cfg.get("panel_url") or self.xui.url
+                    loop = asyncio.get_running_loop()
+                    creds_panel_url = await loop.run_in_executor(
+                        None, self._read_panel_url_from_creds, actual_creds, actual_db
+                    )
+                    panel_url = creds_panel_url or cfg.get("panel_url") or self.xui.url
                     self._defer_xui_restart(1.2, restart_nginx=had_nginx, stop_nginx=had_stop_nginx)
                     restarted_xui = True
                     return {
@@ -2770,15 +2977,25 @@ class Methods:
                     from .xui_client import _creds_file_sig
                     self.xui._creds_sig = _creds_file_sig(actual_creds)
                 self.state.audit(ctx.get("tg_id"), "panel.creds_rotate", "panel", None, {"username": new_user})
-                await self._notify("panel_creds_rotated",
-                                   f"🔐 Панель: выданы новые логин и пароль (логин {new_user}). "
-                                   f"Старые больше не работают.")
+                msg_ru = (
+                    f"🔐 Панель: выданы новые логин и пароль (логин {new_user}). "
+                    f"Старые больше не работают."
+                )
+                msg_en = (
+                    f"🔐 Panel: new login and password issued (login {new_user}). "
+                    f"The old ones no longer work."
+                )
+                await self._notify("panel_creds_rotated", msg_ru, message_ru=msg_ru, message_en=msg_en)
                 cfg = _read_config_json()
+                loop = asyncio.get_running_loop()
+                creds_panel_url = await loop.run_in_executor(
+                    None, self._read_panel_url_from_creds, actual_creds, actual_db
+                )
                 return {
                     "ok": True,
                     "username": new_user,
                     "password": new_pass,
-                    "url": self._read_panel_url_from_creds(actual_creds, actual_db) or cfg.get("panel_url") or self.xui.url,
+                    "url": creds_panel_url or cfg.get("panel_url") or self.xui.url,
                 }
             except BaseException:
                 if had_deferred and not restarted_xui:
@@ -2794,10 +3011,8 @@ class Methods:
                 "CERT-RENEW",
                 target,
                 expected,
-                description=(
-                    f"Принудительно перевыпустить сертификат для {target}? / "
-                    f"Force-renew certificate for {target}?"
-                ),
+                description_ru=f"Принудительно перевыпустить сертификат для {target}?",
+                description_en=f"Force-renew certificate for {target}?",
             )
         # R5-D-05: serialize concurrent cert renewals with a dedicated lock so
         # the long 180s ACME wait NEVER blocks _xui_write_lock; acquire
@@ -2808,10 +3023,8 @@ class Methods:
                     "CERT-RENEW",
                     target,
                     expected,
-                    description=(
-                        f"Принудительно перевыпустить сертификат для {target}? / "
-                        f"Force-renew certificate for {target}?"
-                    ),
+                    description_ru=f"Принудительно перевыпустить сертификат для {target}?",
+                    description_en=f"Force-renew certificate for {target}?",
                 )
 
             def _find_cert_pem() -> str | None:
@@ -3019,7 +3232,9 @@ class Methods:
         # handler reads & forwards. We do NOT call Telegram directly from
         # the daemon (separation of concerns per CONTRACT).
         event = params.get("event") if isinstance(params.get("event"), str) else "manual"
-        await self._notify(event, message, severity)
+        msg_ru = params.get("message_ru") if isinstance(params.get("message_ru"), str) and params.get("message_ru").strip() else None
+        msg_en = params.get("message_en") if isinstance(params.get("message_en"), str) and params.get("message_en").strip() else None
+        await self._notify(event, message, severity, message_ru=msg_ru, message_en=msg_en)
         self.state.audit(ctx.get("tg_id"), "notify-admins", severity, None, {"message": message[:200]})
         return {"sent": True}
 
@@ -3122,13 +3337,23 @@ class Methods:
         path = self._validate_backup_restore_path(params.get("path"))
         name = os.path.basename(path)
         if not params.get("confirm_token") or not params.get("confirm"):
-            return self._issue_confirm("RESTORE", path, "RESTORE " + name,
-                description="Восстановить из «" + name + "»? Текущее состояние будет перезаписано.")
+            return self._issue_confirm(
+                "RESTORE",
+                path,
+                "RESTORE " + name,
+                description_ru=f"Восстановить из «{name}»? Текущее состояние будет перезаписано.",
+                description_en=f"Restore from '{name}'? Current state will be overwritten.",
+            )
         async with self._acquire_xui_write_lock():
             path = self._validate_backup_restore_path(path)
             if not self._check_confirm(params, "RESTORE", path):
-                return self._issue_confirm("RESTORE", path, "RESTORE " + name,
-                    description="Восстановить из «" + name + "»? Текущее состояние будет перезаписано.")
+                return self._issue_confirm(
+                    "RESTORE",
+                    path,
+                    "RESTORE " + name,
+                    description_ru=f"Восстановить из «{name}»? Текущее состояние будет перезаписано.",
+                    description_en=f"Restore from '{name}'? Current state will be overwritten.",
+                )
             # U26-RACE-01 / R5-REV-01: capture any pending deferred restart state
             # BEFORE cancelling so early failure/timeout re-arms it instead of losing it.
             had_deferred = self._has_pending_deferred_xui_restart()
@@ -3196,12 +3421,13 @@ class Methods:
                         self.xui._apply_creds(fresh)
                 except Exception as exc:
                     log.warning("backup.restore: xui reload warning: %s", exc)
-            clean_out = _ANSI_RE.sub("", out_s)
-            clean_err = _ANSI_RE.sub("", err_s)
+            clean_out = _ANSI_RE.sub("", out_s).strip()
+            clean_err = _ANSI_RE.sub("", err_s).strip()
             if rc != 0:
                 if had_deferred:
                     self._defer_xui_restart(1.2, restart_nginx=had_nginx, stop_nginx=had_stop_nginx)
                 raise MethodError(500, "restore failed: " + (clean_err[-200:] or clean_out[-200:] or "rc!=0"))
+            combined_out = "\n".join(p for p in (clean_out, clean_err) if p)[-1500:]
             self.state.audit(ctx.get("tg_id"), "backup.restore", path, None, {"path": path})
             if defer_xui:
                 # R5-UI-02 / R5-REV-04: defer nginx restart (Pro) or stop (single-site
@@ -3218,8 +3444,8 @@ class Methods:
                     self._defer_xui_restart(1.2, restart_nginx=True, stop_nginx=False)
                 else:
                     self._defer_xui_restart(1.2, restart_nginx=had_nginx, stop_nginx=had_stop_nginx)
-                return {"ok": True, "restarting": True, "stdout": clean_out[-500:]}
-            return {"ok": True, "stdout": clean_out[-500:]}
+                return {"ok": True, "restarting": True, "stdout": combined_out, "stderr": ""}
+            return {"ok": True, "stdout": combined_out, "stderr": ""}
 
     async def repair_run(self, params, ctx):
         from .xui_client import _creds_file_sig
@@ -3264,12 +3490,18 @@ class Methods:
                     self.xui._apply_creds(fresh)
             except Exception as exc:  # noqa: BLE001
                 log.warning("repair.run: xui reload warning: %s", exc)
-            clean_out = _ANSI_RE.sub("", out_s)
-            clean_err = _ANSI_RE.sub("", err_s)
+            clean_out = _ANSI_RE.sub("", out_s).strip()
+            clean_err = _ANSI_RE.sub("", err_s).strip()
+            if rc == 0:
+                ret_stdout = "\n".join(p for p in (clean_out, clean_err) if p)[-1500:]
+                ret_stderr = ""
+            else:
+                ret_stdout = clean_out[-800:]
+                ret_stderr = clean_err[-800:]
             self.state.audit(ctx.get("tg_id"), "repair.run", None, None, {"rc": rc})
             if defer_xui:
                 self._defer_xui_restart(1.2, restart_nginx=had_nginx, stop_nginx=had_stop_nginx)
-                return {"ok": rc == 0, "restarting": True, "stdout": clean_out[-800:], "stderr": clean_err[-400:]}
+                return {"ok": rc == 0, "restarting": True, "stdout": ret_stdout, "stderr": ret_stderr}
             if had_deferred:
                 try:
                     await _run_exec(["systemctl", "reset-failed", "x-ui"], timeout=10)
@@ -3286,15 +3518,22 @@ class Methods:
                 await self._flush_nginx_sync(stop=True, log_prefix="repair.run")
             elif had_nginx:
                 await self._flush_nginx_sync(stop=False, log_prefix="repair.run")
-            return {"ok": rc == 0, "stdout": clean_out[-800:], "stderr": clean_err[-400:]}
+            return {"ok": rc == 0, "stdout": ret_stdout, "stderr": ret_stderr}
 
     async def system_restart(self, params, ctx):
-        desc = "Перезапустить x-ui, govlessctl и govless-bot? Mini App станет недоступен ~10 секунд."
+        desc_ru = "Перезапустить x-ui, govlessctl и govless-bot? Mini App станет недоступен ~10 секунд."
+        desc_en = "Restart x-ui, govlessctl and govless-bot? The Mini App will be unavailable for ~10 seconds."
         if not params.get("confirm_token") or not params.get("confirm"):
-            return self._issue_confirm("RESTART", "system", "RESTART", description=desc)
+            return self._issue_confirm(
+                "RESTART", "system", "RESTART",
+                description_ru=desc_ru, description_en=desc_en,
+            )
         async with self._acquire_xui_write_lock():
             if not self._check_confirm(params, "RESTART", "system"):
-                return self._issue_confirm("RESTART", "system", "RESTART", description=desc)
+                return self._issue_confirm(
+                    "RESTART", "system", "RESTART",
+                    description_ru=desc_ru, description_en=desc_en,
+                )
             # R6-D-05: capture pending deferred nginx stop/restart before cancelling and
             # serialize under _xui_write_lock so system.restart never interrupts backup.restore
             # or silently drops a pending Pro->Pro nginx restart / Pro->Lite nginx stop.
@@ -3424,13 +3663,29 @@ class Methods:
                 with contextlib.suppress(OSError):
                     os.close(fd)
 
-    async def _notify(self, event: str, message: str, severity: str = "info") -> None:
+    async def _notify(
+        self,
+        event: str,
+        message: str,
+        severity: str = "info",
+        *,
+        message_ru: str | None = None,
+        message_en: str | None = None,
+    ) -> None:
         """Queue a notification for the bot to deliver. Never raises or blocks the event loop."""
         try:
             import json as _json
-            line = _json.dumps(
-                {"ts": int(time.time()), "event": event, "severity": severity, "message": message}
-            ) + "\n"
+            record: dict[str, Any] = {
+                "ts": int(time.time()),
+                "event": event,
+                "severity": severity,
+                "message": message,
+            }
+            if message_ru is not None:
+                record["message_ru"] = message_ru
+            if message_en is not None:
+                record["message_en"] = message_en
+            line = _json.dumps(record) + "\n"
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self._write_notify_queue_sync, NOTIFY_QUEUE, line)
         except OSError as exc:
@@ -3442,11 +3697,12 @@ class Methods:
             # No Telegram identity (CLI / local call): no personal prefs, but the
             # catalogue of events and the defaults still make sense to return.
             return {"prefs": dict(self.NOTIFY_DEFAULTS), "events": list(self.NOTIFY_EVENTS)}
-        path = "/etc/govless/notify." + tg + ".json"
+        etc_dir = getattr(self, "_etc_dir", "/etc/govless")
+        path = os.path.join(etc_dir, f"notify.{tg}.json")
         prefs = dict(self.NOTIFY_DEFAULTS)
         try:
             import json
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 saved = json.load(f)
             if isinstance(saved, dict):
                 prefs.update({k: bool(v) for k, v in saved.items() if k in self.NOTIFY_DEFAULTS})
@@ -3470,6 +3726,16 @@ class Methods:
         os.makedirs(etc_dir, exist_ok=True)
         path = os.path.join(etc_dir, f"notify.{tg}.json")
         import json
+        existing: dict[str, bool] = {}
+        try:
+            with open(path, "r", encoding="utf-8") as ef:
+                saved = json.load(ef)
+            if isinstance(saved, dict):
+                existing = {k: bool(v) for k, v in saved.items() if k in self.NOTIFY_DEFAULTS}
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+        persisted = dict(existing)
+        persisted.update(clean)
         tmp_path = ""
         try:
             with tempfile.NamedTemporaryFile(
@@ -3481,7 +3747,7 @@ class Methods:
                 delete=False,
             ) as f:
                 tmp_path = f.name
-                json.dump(clean, f)
+                json.dump(persisted, f)
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(tmp_path, 0o640)
@@ -3498,15 +3764,15 @@ class Methods:
                 except OSError:
                     pass
             raise
-        self.state.audit(ctx.get("tg_id"), "notifications.set", tg, None, clean)
-        merged = dict(self.NOTIFY_DEFAULTS); merged.update(clean)
+        self.state.audit(ctx.get("tg_id"), "notifications.set", tg, None, persisted)
+        merged = dict(self.NOTIFY_DEFAULTS); merged.update(persisted)
         return {"ok": True, "prefs": merged, "events": list(self.NOTIFY_EVENTS)}
 
     # ── cover site templates (Pro) ───────────────────────────────────
     def _catalog(self) -> Catalog:
         path = _site_catalog_path()
         if not path:
-            raise MethodError(503, "templates catalog not found on this server — run `govless` once (it syncs the catalog)")
+            raise MethodError(404, "templates catalog not found on this server — run `govless` once (it syncs the catalog)")
         if self._site_catalog is None or self._site_catalog.path != path:
             self._site_catalog = Catalog(path)
         return self._site_catalog
@@ -3647,7 +3913,11 @@ class Methods:
     async def site_template_apply(self, params: dict, ctx: dict) -> dict:
         available, cfg = self._site_available()
         if not available:
-            raise MethodError(409, "cover site is available in Pro mode only (own domain + TLS)")
+            raise MethodError(
+                409,
+                "cover site is available in Pro mode only (own domain + TLS)",
+                {"reason": "pro_only"},
+            )
         if self._site_job and self._site_job.get("state") == "running" and (
             self._site_task is None or not self._site_task.done()
         ):
@@ -3667,10 +3937,12 @@ class Methods:
         name = ""
         args: list[str]
         if params.get("stub"):
-            action, target, name = "stub", SITE_STUB_ID, "built-in stub page"
+            action, target = "stub", SITE_STUB_ID
+            name = "стандартная заглушка" if lang == "ru" else "built-in stub page"
             args = ["--site-template-stub"]
         elif params.get("random"):
-            action, target, name = "random", "random", "random catalog template"
+            action, target = "random", "random"
+            name = "случайный шаблон из каталога" if lang == "ru" else "random catalog template"
             args = ["--site-template-random"]
         elif params.get("custom_url"):
             url = params.get("custom_url")
@@ -3762,10 +4034,22 @@ class Methods:
                                          {"ok": False, "error_code": "timeout", "job_id": job["id"]})
                     except Exception:
                         pass
+                    msg_ru = f"🌐 Не удалось сменить сайт-маскировку (таймаут): превышено ожидание ({SITE_JOB_TIMEOUT}с)"
+                    msg_en = f"🌐 Failed to change cover site (timeout): timed out after {SITE_JOB_TIMEOUT}s"
+                    await self._notify("site_template_changed", msg_ru, severity="warning", message_ru=msg_ru, message_en=msg_en)
                     return
             except Exception as exc:  # noqa: BLE001 — spawn failure
-                job.update(state="failed", ok=False, error_code="spawn", error=str(exc)[:300])
+                err_txt = str(exc)[:300]
+                job.update(state="failed", ok=False, error_code="spawn", error=err_txt)
                 job["finished_ts"] = int(time.time())
+                try:
+                    self.state.audit(job.get("admin_tg"), "site.template_result", job["target"], None,
+                                     {"ok": False, "error_code": "spawn", "job_id": job["id"]})
+                except Exception:
+                    pass
+                msg_ru = f"🌐 Не удалось сменить сайт-маскировку (ошибка запуска): {err_txt}"
+                msg_en = f"🌐 Failed to change cover site (spawn error): {err_txt}"
+                await self._notify("site_template_changed", msg_ru, severity="warning", message_ru=msg_ru, message_en=msg_en)
                 return
 
             import json as _json
@@ -3807,12 +4091,21 @@ class Methods:
             self.state.audit(job.get("admin_tg"), "site.template_result", job.get("template_id") or job["target"], None,
                              {"ok": job["ok"], "error_code": job["error_code"], "job_id": job["id"]})
             if job["ok"]:
-                await self._notify("site_template_changed",
-                                   f"🌐 Сайт-маскировка обновлена: {job.get('name') or job.get('template_id')}")
+                if job.get("action") == "stub":
+                    label_ru = "стандартная заглушка"
+                    label_en = "built-in stub page"
+                else:
+                    label_ru = str(job.get("name") or job.get("template_id") or "")
+                    label_en = label_ru
+                msg_ru = f"🌐 Сайт-маскировка обновлена: {label_ru}"
+                msg_en = f"🌐 Cover site updated: {label_en}"
+                await self._notify("site_template_changed", msg_ru, message_ru=msg_ru, message_en=msg_en)
             else:
-                await self._notify("site_template_changed",
-                                   f"🌐 Не удалось сменить сайт-маскировку ({job.get('error_code') or 'ошибка'}): "
-                                   f"{job.get('error') or ''}", severity="warning")
+                err_code = job.get("error_code")
+                err_detail = job.get("error") or ""
+                msg_ru = f"🌐 Не удалось сменить сайт-маскировку ({err_code or 'ошибка'}): {err_detail}"
+                msg_en = f"🌐 Failed to change cover site ({err_code or 'error'}): {err_detail}"
+                await self._notify("site_template_changed", msg_ru, severity="warning", message_ru=msg_ru, message_en=msg_en)
         except Exception as exc:  # noqa: BLE001 — never leave job stuck in "running"
             log.warning("site_job_run unexpected error: %s", exc)
             if job.get("state") == "running":
@@ -3854,7 +4147,7 @@ class Methods:
             before = _active_pro_tls_info(inbounds, cfg)
             inbound_id = before.get("inbound_id")
             if not inbound_id:
-                raise MethodError(404, "no active Pro TLS inbound found on port 443")
+                raise MethodError(404, "no active Pro TLS inbound found")
 
             min_ver = "1.3" if raw == "1.3" else "1.2"
             max_ver = "1.2" if raw == "1.2" else "1.3"
@@ -3927,7 +4220,9 @@ class Methods:
                     "flow": res.get("flow", ""),
                 },
             )
-            await self._notify("mode_switched", f"🔒 Режим TLS (Pro): {raw}")
+            msg_ru = f"🔒 Режим TLS (Pro): {raw}"
+            msg_en = f"🔒 TLS mode (Pro): {raw}"
+            await self._notify("mode_switched", msg_ru, message_ru=msg_ru, message_en=msg_en)
             refreshed = _active_pro_tls_info(read_inbounds_from_db(XUI_DB_PATH), _read_config_json())
             # Ensure lightweight unit-test doubles that do not mutate sqlite still see updated values
             refreshed["tls_version"] = raw
@@ -3954,18 +4249,41 @@ class Methods:
             return False
         return row["action"] == action and (row["target"] or "") == (target or "")
 
-    def _issue_confirm(self, action: str, target: str, expected_string: str, description: str = "") -> None:
+    def _issue_confirm(
+        self,
+        action: str,
+        target: str,
+        expected_string: str,
+        description: str = "",
+        *,
+        description_ru: str = "",
+        description_en: str = "",
+    ) -> None:
         token = _new_typed_token()
         self.state.store_pending_confirm(token, action, target, expected_string, ttl=300)
-        raise MethodError(412, "typed-confirm required", {
+        eff_desc = description
+        if not eff_desc:
+            if description_ru and description_en:
+                eff_desc = f"{description_ru} / {description_en}"
+            else:
+                eff_desc = description_ru or description_en
+        is_default = not bool(eff_desc)
+        data: dict[str, Any] = {
             "needs_confirm": True,
             "confirm_token": token,
             "confirm": expected_string,
-            "description": description or f"{action} requires typed confirmation",
+            "description": eff_desc or f"{action} requires typed confirmation",
             "ttl": 300,
             "action": action,
             "target": target,
-        })
+        }
+        if is_default:
+            data["description_is_default"] = True
+        if description_ru:
+            data["description_ru"] = description_ru
+        if description_en:
+            data["description_en"] = description_en
+        raise MethodError(412, "typed-confirm required", data)
 
     # ── dispatch table ───────────────────────────────────────────────
     def dispatch_table(self) -> dict[str, Any]:

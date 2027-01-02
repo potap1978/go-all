@@ -7,20 +7,21 @@
 Clients section: list view, card view, CRUD callbacks.
 
 Callback-data scheme (compact, each ≤ 64 bytes):
-  m:cli            → list (page 0)
-  cl:l:<page>      → list page N
-  cl:c:<uuid>      → open client card
-  cl:en:<uuid>     → enable client
-  cl:dis:<uuid>    → disable client (server may demand confirm)
-  cl:sub:<uuid>    → show sub URL (Pro only)
-  cl:qr:<uuid>     → show subscription QR (Pro only)
-  cl:link:<uuid>   → send VLESS link as copyable text
-  cl:qrv:<uuid>    → show direct VLESS QR
-  cl:add           → show add-client command help
-  cl:edit:<uuid>   → show edit commands for a client
-  cl:rst:<uuid>    → reset traffic (destructive — typed confirm)
-  cl:del:<uuid>    → delete client (destructive — typed confirm)
-  cl:rot:<uuid>    → rotate subscription (destructive — typed confirm)
+  m:cli                   → list (page 0)
+  cl:l:<page>             → list page N
+  cl:noop                 → no-op pagination indicator
+  cl:c:<uuid>[:<page>]    → open client card (remembering list page)
+  cl:en:<uuid>[:<page>]   → enable client
+  cl:dis:<uuid>[:<page>]  → disable client (server may demand confirm)
+  cl:sub:<uuid>[:<page>]  → show sub URL (Pro only)
+  cl:qr:<uuid>[:<page>]   → show subscription QR (Pro only)
+  cl:link:<uuid>[:<page>] → send VLESS link as copyable text
+  cl:qrv:<uuid>[:<page>]  → show direct VLESS QR
+  cl:add                  → show add-client command help
+  cl:edit:<uuid>[:<page>] → show edit commands for a client
+  cl:rst:<uuid>[:<page>]  → reset traffic (destructive — typed confirm)
+  cl:del:<uuid>[:<page>]  → delete client (destructive — typed confirm)
+  cl:rot:<uuid>[:<page>]  → rotate subscription (destructive — typed confirm)
 
 We resolve UUIDs against a freshly fetched client.list every time (stateless).
 """
@@ -49,7 +50,7 @@ except Exception:  # noqa: BLE001 — lightweight test stubs omit BufferedInputF
     BufferedInputFile = None  # type: ignore[assignment]
 
 from common import admin_only, clamp_html_escaped, get_rpc, safe_answer_cb, safe_edit_text
-from i18n import pick, stale_menu_text
+from i18n import pick, plural_en, plural_ru, stale_menu_text
 from rpc import RpcError, RpcTransportError
 
 from handlers.confirm import ACTIONS, start_confirm
@@ -140,6 +141,7 @@ async def _resolve_for_message(message: Message, identifier: str, usage: str) ->
                 f"Could not fetch clients: {clamp_html_escaped(exc.message, 500)}\n\n{usage}",
             ),
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
         return None
     except RpcTransportError as exc:
@@ -149,6 +151,7 @@ async def _resolve_for_message(message: Message, identifier: str, usage: str) ->
                 f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
             ),
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
         return None
     if client is None:
@@ -159,6 +162,7 @@ async def _resolve_for_message(message: Message, identifier: str, usage: str) ->
                 f"Client not found: <code>{clamp_html_escaped(shown_ident, 256)}</code>\n\n{usage}",
             ),
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
     return client
 
@@ -185,15 +189,49 @@ async def _resolve_for_callback(call: CallbackQuery, identifier: str, *, prefix:
     return client
 
 
-def _back_to_list_kb() -> InlineKeyboardMarkup:
+def _back_to_list_kb(page: int = 0) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data="cl:l:0"),
-                InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back"),
+                InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data=f"cl:l:{page}"),
+                InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back"),
             ]
         ]
     )
+
+
+def _client_nav_kb(uuid: str, page: int = 0) -> InlineKeyboardMarkup:
+    key = _uuid_key(uuid)
+    rows: List[List[InlineKeyboardButton]] = []
+    if key:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=pick("👤 Открыть карточку", "👤 Open card"),
+                    callback_data=f"cl:c:{key}:{page}",
+                ),
+                InlineKeyboardButton(
+                    text=pick("« Клиенты", "« Clients"),
+                    callback_data=f"cl:l:{page}",
+                ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=pick("🏠 Главное меню", "🏠 Main menu"),
+                    callback_data="m:back",
+                )
+            ]
+        )
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data=f"cl:l:{page}"),
+                InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back"),
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _client_row_text(c: Dict[str, Any]) -> str:
@@ -204,10 +242,11 @@ def _client_row_text(c: Dict[str, Any]) -> str:
     else:
         state = "✅"
     name = str(c.get("name") or "?")
+    shown_name = name if len(name) <= 24 else name[:23] + "…"
     used = _fmt_bytes(c.get("traffic_used"))
     limit_raw = c.get("traffic_limit")
     limit = "∞" if not limit_raw else _fmt_bytes(limit_raw)
-    return f"{state} {name[:24]} · {used} / {limit}"
+    return f"{state} {shown_name} · {used} / {limit}"
 
 
 def _clamp_page(total: int, page: int) -> int:
@@ -216,9 +255,14 @@ def _clamp_page(total: int, page: int) -> int:
 
 
 def _list_kb(clients: List[Dict[str, Any]], page: int) -> InlineKeyboardMarkup:
-    page = _clamp_page(len(clients), page)
+    total = len(clients)
+    page = _clamp_page(total, page)
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     rows: List[List[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add")]
+        [
+            InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add"),
+            InlineKeyboardButton(text=pick("🔄 Обновить", "🔄 Refresh"), callback_data=f"cl:l:{page}"),
+        ]
     ]
     start = page * PAGE_SIZE
     end = start + PAGE_SIZE
@@ -229,26 +273,29 @@ def _list_kb(clients: List[Dict[str, Any]], page: int) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text=_client_row_text(c),
-                    callback_data=f"cl:c:{key}",
+                    callback_data=f"cl:c:{key}:{page}",
                 )
             ]
         )
-    nav: List[InlineKeyboardButton] = []
-    if page > 0:
+    if pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(
+                InlineKeyboardButton(text=pick("« Назад", "« Prev"), callback_data=f"cl:l:{page - 1}")
+            )
         nav.append(
-            InlineKeyboardButton(text=pick("« Назад", "« Prev"), callback_data=f"cl:l:{page - 1}")
+            InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="cl:noop")
         )
-    if end < len(clients):
-        nav.append(
-            InlineKeyboardButton(text=pick("Дальше »", "Next »"), callback_data=f"cl:l:{page + 1}")
-        )
-    if nav:
+        if end < total:
+            nav.append(
+                InlineKeyboardButton(text=pick("Дальше »", "Next »"), callback_data=f"cl:l:{page + 1}")
+            )
         rows.append(nav)
-    rows.append([InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back")])
+    rows.append([InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
+def _card_kb(client: Dict[str, Any], page: int = 0) -> InlineKeyboardMarkup:
     key = _uuid_key(client.get("uuid", ""))
     is_enabled = bool(client.get("enabled"))
     sub_url = client.get("sub_url")
@@ -258,23 +305,19 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text=pick("🔗 Ссылка подписки", "🔗 Subscription URL"),
-                    callback_data=f"cl:sub:{key}",
-                )
-            ]
-        )
-        rows.append(
-            [
+                    callback_data=f"cl:sub:{key}:{page}",
+                ),
                 InlineKeyboardButton(
                     text=pick("🔳 QR подписки", "🔳 Subscription QR"),
-                    callback_data=f"cl:qr:{key}",
-                )
+                    callback_data=f"cl:qr:{key}:{page}",
+                ),
             ]
         )
         rows.append(
             [
                 InlineKeyboardButton(
                     text=pick("♻️ Ротировать подписку", "♻️ Rotate sub"),
-                    callback_data=f"cl:rot:{key}",
+                    callback_data=f"cl:rot:{key}:{page}",
                 )
             ]
         )
@@ -283,16 +326,12 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text=pick("🔗 Отправить VLESS-ключ", "🔗 Send VLESS link"),
-                    callback_data=f"cl:link:{key}",
-                )
-            ]
-        )
-        rows.append(
-            [
+                    callback_data=f"cl:link:{key}:{page}",
+                ),
                 InlineKeyboardButton(
                     text="🔳 VLESS QR",
-                    callback_data=f"cl:qrv:{key}",
-                )
+                    callback_data=f"cl:qrv:{key}:{page}",
+                ),
             ]
         )
     toggle_text = (
@@ -300,31 +339,32 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
         if is_enabled
         else pick("▶️ Включить", "▶️ Enable")
     )
-    toggle_cb = f"cl:dis:{key}" if is_enabled else f"cl:en:{key}"
-    rows.append(
-        [InlineKeyboardButton(text=toggle_text, callback_data=toggle_cb)]
-    )
-    rows.append(
-        [InlineKeyboardButton(text=pick("✏️ Лимит / срок", "✏️ Limit / expiry"), callback_data=f"cl:edit:{key}")]
-    )
+    toggle_cb = f"cl:dis:{key}:{page}" if is_enabled else f"cl:en:{key}:{page}"
     rows.append(
         [
+            InlineKeyboardButton(text=toggle_text, callback_data=toggle_cb),
             InlineKeyboardButton(
-                text=pick("🧹 Сбросить трафик", "🧹 Reset traffic"), callback_data=f"cl:rst:{key}"
-            )
+                text=pick("✏️ Лимит / срок", "✏️ Limit / expiry"),
+                callback_data=f"cl:edit:{key}:{page}",
+            ),
         ]
     )
     rows.append(
         [
             InlineKeyboardButton(
-                text=pick("🗑 Удалить", "🗑 Delete"), callback_data=f"cl:del:{key}"
-            )
+                text=pick("🧹 Сбросить трафик", "🧹 Reset traffic"),
+                callback_data=f"cl:rst:{key}:{page}",
+            ),
+            InlineKeyboardButton(
+                text=pick("🗑 Удалить", "🗑 Delete"),
+                callback_data=f"cl:del:{key}:{page}",
+            ),
         ]
     )
     rows.append(
         [
-            InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data="cl:l:0"),
-            InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back"),
+            InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data=f"cl:l:{page}"),
+            InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -389,24 +429,27 @@ def _card_text(c: Dict[str, Any]) -> str:
     limit = "∞" if not limit_raw else _fmt_bytes(limit_raw)
     expiry = _fmt_expiry(c.get("expiry_ts"))
     flow = c.get("flow") or "—"
-    sub = (
-        pick("доступна", "available")
+    sub_line = (
+        pick(
+            f"Подписка: {_code('доступна')}\n",
+            f"Subscription: {_code('available')}\n",
+        )
         if c.get("sub_url")
-        else pick("недоступна", "not available")
+        else ""
     )
     return pick(
         f"<b>{_esc(c.get('name', '?'))}</b>\n"
         f"Статус: {_code(on)} · {_code(live)}\n"
         f"Трафик: {_code(used)} / {_code(limit)}\n"
         f"Срок: {_code(expiry)}\n"
-        f"Подписка: {_code(sub)}\n"
+        f"{sub_line}"
         f"Flow: {_code(flow)}\n"
         f"UUID: {_code(c.get('uuid', '?'))}",
         f"<b>{_esc(c.get('name', '?'))}</b>\n"
         f"State: {_code(on)} · {_code(live)}\n"
         f"Traffic: {_code(used)} / {_code(limit)}\n"
         f"Expiry: {_code(expiry)}\n"
-        f"Subscription: {_code(sub)}\n"
+        f"{sub_line}"
         f"Flow: {_code(flow)}\n"
         f"UUID: {_code(c.get('uuid', '?'))}",
     )
@@ -485,7 +528,10 @@ def _parse_nonnegative_int(raw: str, field: str, *, max_v: Optional[int] = None)
         value = int(raw)
     except (TypeError, ValueError, OverflowError):
         raise ValueError(
-            pick(f"Параметр «{field}» должен быть числом", f"{field} must be a number")
+            pick(
+                f"Параметр «{field}» должен быть целым числом",
+                f"{field} must be a whole number (integer)",
+            )
         )
     if value < 0:
         raise ValueError(
@@ -528,7 +574,10 @@ async def _send_client_created(
         )
     if days is not None:
         limits.append(
-            pick(f"срок {days} дн.", f"expires in {days} days")
+            pick(
+                f"срок {days} {plural_ru(days, 'день', 'дня', 'дней')}",
+                f"expires in {days} {plural_en(days, 'day', 'days')}",
+            )
             if days
             else pick("без срока", "no expiry")
         )
@@ -552,7 +601,33 @@ async def _send_client_created(
             f"\n\n🔗 VLESS-ключ:\n{_code(link)}",
             f"\n\n🔗 VLESS link:\n{_code(link)}",
         )
-    await message.answer(body, parse_mode="HTML")
+    key = _uuid_key(uuid)
+    if key:
+        qr_cb = f"cl:qr:{key}:0" if sub_url else f"cl:qrv:{key}:0"
+        created_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=pick("👤 Открыть карточку", "👤 Open card"),
+                        callback_data=f"cl:c:{key}:0",
+                    ),
+                    InlineKeyboardButton(text="🔳 QR", callback_data=qr_cb),
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=pick("« Клиенты", "« Clients"),
+                        callback_data="cl:l:0",
+                    ),
+                    InlineKeyboardButton(
+                        text=pick("🏠 Главное меню", "🏠 Main menu"),
+                        callback_data="m:back",
+                    ),
+                ],
+            ]
+        )
+    else:
+        created_kb = _back_to_list_kb()
+    await message.answer(body, parse_mode="HTML", reply_markup=created_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +646,7 @@ async def cb_clients_root(call: CallbackQuery) -> None:
 async def cmd_add_client(message: Message, command: CommandObject) -> None:
     args = (command.args or "").split()
     if not args or len(args) > 3:
-        await message.answer(_command_usage("addclient"), parse_mode="HTML")
+        await message.answer(_command_usage("addclient"), parse_mode="HTML", reply_markup=_back_to_list_kb())
         return
     name = args[0]
     payload: Dict[str, Any] = {"name": name}
@@ -590,24 +665,27 @@ async def cmd_add_client(message: Message, command: CommandObject) -> None:
         await message.answer(
             f"{_esc(exc)}\n\n{_command_usage('addclient')}",
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
         return
     except RpcError as exc:
         await message.answer(
             pick(
-                f"Не удалось добавить клиента: {_esc(exc.message)}\n\n{_command_usage('addclient')}",
-                f"Add client failed: {_esc(exc.message)}\n\n{_command_usage('addclient')}",
+                f"Не удалось добавить клиента: {clamp_html_escaped(exc.message, 500)}\n\n{_command_usage('addclient')}",
+                f"Add client failed: {clamp_html_escaped(exc.message, 500)}\n\n{_command_usage('addclient')}",
             ),
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
         return
     except RpcTransportError as exc:
         await message.answer(
             pick(
-                f"govlessctl недоступен: {_code(exc)}",
-                f"govlessctl unreachable: {_code(exc)}",
+                f"govlessctl недоступен: <code>{clamp_html_escaped(exc, 500)}</code>",
+                f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
             ),
             parse_mode="HTML",
+            reply_markup=_back_to_list_kb(),
         )
         return
     await _send_client_created(message, result if isinstance(result, dict) else {}, name, traffic_gb, days)
@@ -618,7 +696,7 @@ async def cmd_add_client(message: Message, command: CommandObject) -> None:
 async def cmd_set_limit(message: Message, command: CommandObject) -> None:
     args = (command.args or "").split()
     if len(args) != 2:
-        await message.answer(_command_usage("setlimit"), parse_mode="HTML")
+        await message.answer(_command_usage("setlimit"), parse_mode="HTML", reply_markup=_back_to_list_kb())
         return
     client = await _resolve_for_message(message, args[0], _command_usage("setlimit"))
     if client is None:
@@ -647,6 +725,7 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
         await message.answer(
             f"{_esc(exc)}\n\n{_command_usage('setlimit')}",
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
     except RpcError as exc:
@@ -665,27 +744,35 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
             return
         await message.answer(
             pick(
-                f"Не удалось задать лимит: {_esc(exc.message)}",
-                f"Set limit failed: {_esc(exc.message)}",
+                f"Не удалось задать лимит: {clamp_html_escaped(exc.message, 500)}",
+                f"Set limit failed: {clamp_html_escaped(exc.message, 500)}",
             ),
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
     except RpcTransportError as exc:
         await message.answer(
             pick(
-                f"govlessctl недоступен: {_code(exc)}",
-                f"govlessctl unreachable: {_code(exc)}",
+                f"govlessctl недоступен: <code>{clamp_html_escaped(exc, 500)}</code>",
+                f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
             ),
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
+    limit_label = (
+        pick(f"{limit} ГБ", f"{limit} GB")
+        if limit
+        else pick("безлимит", "unlimited")
+    )
     await message.answer(
         pick(
-            f"✅ Лимит трафика обновлён для {_code(client.get('name', '?'))}.",
-            f"✅ Traffic limit updated for {_code(client.get('name', '?'))}.",
+            f"✅ Лимит трафика для {_code(client.get('name', '?'))} обновлён: {_code(limit_label)}.",
+            f"✅ Traffic limit for {_code(client.get('name', '?'))} updated: {_code(limit_label)}.",
         ),
         parse_mode="HTML",
+        reply_markup=_client_nav_kb(client["uuid"]),
     )
 
 
@@ -694,7 +781,7 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
 async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
     args = (command.args or "").split()
     if len(args) != 2:
-        await message.answer(_command_usage("setexpiry"), parse_mode="HTML")
+        await message.answer(_command_usage("setexpiry"), parse_mode="HTML", reply_markup=_back_to_list_kb())
         return
     client = await _resolve_for_message(message, args[0], _command_usage("setexpiry"))
     if client is None:
@@ -723,6 +810,7 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
         await message.answer(
             f"{_esc(exc)}\n\n{_command_usage('setexpiry')}",
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
     except RpcError as exc:
@@ -741,28 +829,44 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
             return
         await message.answer(
             pick(
-                f"Не удалось задать срок действия: {_esc(exc.message)}",
-                f"Set expiry failed: {_esc(exc.message)}",
+                f"Не удалось задать срок действия: {clamp_html_escaped(exc.message, 500)}",
+                f"Set expiry failed: {clamp_html_escaped(exc.message, 500)}",
             ),
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
     except RpcTransportError as exc:
         await message.answer(
             pick(
-                f"govlessctl недоступен: {_code(exc)}",
-                f"govlessctl unreachable: {_code(exc)}",
+                f"govlessctl недоступен: <code>{clamp_html_escaped(exc, 500)}</code>",
+                f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
             ),
             parse_mode="HTML",
+            reply_markup=_client_nav_kb(client["uuid"]),
         )
         return
+    if days == 0:
+        exp_label = pick("без ограничения срока", "no expiry")
+    else:
+        exp_label = pick(
+            f"{days} {plural_ru(days, 'день', 'дня', 'дней')} (до {_fmt_expiry(expiry_ts)})",
+            f"{days} {plural_en(days, 'day', 'days')} (until {_fmt_expiry(expiry_ts)})",
+        )
     await message.answer(
         pick(
-            f"✅ Срок действия обновлён для {_code(client.get('name', '?'))}.",
-            f"✅ Expiry updated for {_code(client.get('name', '?'))}.",
+            f"✅ Срок действия для {_code(client.get('name', '?'))} обновлён: {_code(exp_label)}.",
+            f"✅ Expiry for {_code(client.get('name', '?'))} updated: {_code(exp_label)}.",
         ),
         parse_mode="HTML",
+        reply_markup=_client_nav_kb(client["uuid"]),
     )
+
+
+@router.callback_query(F.data == "cl:noop")
+@admin_only
+async def cb_clients_noop(call: CallbackQuery) -> None:
+    await safe_answer_cb(call)
 
 
 @router.callback_query(F.data.startswith("cl:l:"))
@@ -789,7 +893,12 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
                 f"Could not fetch clients: {_code(exc)}",
             ),
             parse_mode="HTML",
-            reply_markup=_back_to_list_kb(),
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text=pick("🔄 Повторить", "🔄 Retry"), callback_data=f"cl:l:{max(0, page)}")],
+                    [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back")],
+                ]
+            ),
         )
         await safe_answer_cb(call)
         return
@@ -800,8 +909,11 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add")],
-                    [InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back")],
+                    [
+                        InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add"),
+                        InlineKeyboardButton(text=pick("🔄 Обновить", "🔄 Refresh"), callback_data="cl:l:0"),
+                    ],
+                    [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back")],
                 ]
             ),
         )
@@ -809,6 +921,16 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
         return
     total = len(clients)
     page = _clamp_page(total, page)
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    online_count = sum(1 for c in clients if c.get("enabled") and c.get("online"))
+    meta_ru = f"{total}"
+    meta_en = f"{total}"
+    if online_count:
+        meta_ru += f" · 🟢 {online_count} онлайн"
+        meta_en += f" · 🟢 {online_count} online"
+    if pages > 1:
+        meta_ru += f" · стр. {page + 1}/{pages}"
+        meta_en += f" · page {page + 1}/{pages}"
     has_subscription = any(c.get("sub_url") for c in clients)
     hint = (
         pick(
@@ -822,7 +944,7 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
         )
     )
     text = (
-        pick(f"<b>Пользователи / Клиенты</b> ({total})\n", f"<b>Users / Clients</b> ({total})\n")
+        pick(f"<b>Пользователи / Клиенты</b> ({meta_ru})\n", f"<b>Users / Clients</b> ({meta_en})\n")
         + f"{hint}"
     )
     await safe_edit_text(
@@ -839,10 +961,58 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _parse_key_and_page(data: Optional[str]) -> Tuple[Optional[str], int]:
+    if not data:
+        return None, 0
+    parts = data.split(":")
+    if len(parts) < 3 or not parts[2]:
+        return None, 0
+    page = 0
+    if len(parts) > 3:
+        try:
+            page = max(0, int(parts[3]))
+        except ValueError:
+            page = 0
+    return parts[2], page
+
+
+async def _refresh_card_message(message: Any, short: str, page: int = 0) -> None:
+    if message is None:
+        return
+    try:
+        client = await _resolve(short)
+    except (RpcError, RpcTransportError) as exc:
+        LOG.debug("client card refresh failed: %s", exc)
+        return
+    if client is None:
+        return
+    await safe_edit_text(
+        message,
+        _card_text(client),
+        parse_mode="HTML",
+        reply_markup=_card_kb(client, page=page),
+    )
+
+
+async def _mark_deleted_card_message(message: Any, name: str, page: int = 0) -> None:
+    if message is None:
+        return
+    await safe_edit_text(
+        message,
+        pick(
+            f"🗑 Клиент <b>{_esc(name)}</b> удалён.",
+            f"🗑 Client <b>{_esc(name)}</b> deleted.",
+        ),
+        parse_mode="HTML",
+        reply_markup=_back_to_list_kb(page),
+    )
+
+
 async def _open_card(
     call: CallbackQuery,
     short: str,
     *,
+    page: int = 0,
     success_toast: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     try:
@@ -872,7 +1042,7 @@ async def _open_card(
             call.message,
             _card_text(client),
             parse_mode="HTML",
-            reply_markup=_card_kb(client),
+            reply_markup=_card_kb(client, page=page),
         )
     await safe_answer_cb(call, success_toast)
     return client
@@ -881,37 +1051,65 @@ async def _open_card(
 @router.callback_query(F.data.startswith("cl:c:"))
 @admin_only
 async def cb_card(call: CallbackQuery) -> None:
-    short = (call.data or "").split(":", 2)[-1]
-    await _open_card(call, short)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
+    if short is None:
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
+        return
+    await _open_card(call, short, page=page)
 
 
 @router.callback_query(F.data == "cl:add")
 @admin_only
 async def cb_add_help(call: CallbackQuery) -> None:
-    if call.message is not None:
-        await safe_edit_text(
-            call.message,
-            _add_help_text(),
-            parse_mode="HTML",
-            reply_markup=_back_to_list_kb(),
-        )
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    await safe_edit_text(
+        call.message,
+        _add_help_text(),
+        parse_mode="HTML",
+        reply_markup=_back_to_list_kb(),
+    )
     await safe_answer_cb(call)
 
 
 @router.callback_query(F.data.startswith("cl:edit:"))
 @admin_only
 async def cb_edit_help(call: CallbackQuery) -> None:
-    ident = (call.data or "").split(":", 2)[-1]
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    ident, page = _parse_key_and_page(call.data)
+    if ident is None:
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
+        return
     client = await _resolve_for_callback(call, ident, prefix=pick("Клиент", "Client"))
     if client is None:
         return
-    if call.message is not None:
-        await safe_edit_text(
-            call.message,
-            _edit_help_text(client),
-            parse_mode="HTML",
-            reply_markup=_back_to_list_kb(),
-        )
+    key = _uuid_key(client.get("uuid", ""))
+    edit_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=pick("« К клиенту", "« Back to client"),
+                    callback_data=f"cl:c:{key}:{page}",
+                )
+            ],
+            [
+                InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data=f"cl:l:{page}"),
+                InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:back"),
+            ],
+        ]
+    )
+    await safe_edit_text(
+        call.message,
+        _edit_help_text(client),
+        parse_mode="HTML",
+        reply_markup=edit_kb,
+    )
     await safe_answer_cb(call)
 
 
@@ -921,18 +1119,17 @@ async def cb_edit_help(call: CallbackQuery) -> None:
 
 
 def _parse_short(data: Optional[str]) -> Optional[str]:
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) < 3:
-        return None
-    return parts[2]
+    short, _page = _parse_key_and_page(data)
+    return short
 
 
 @router.callback_query(F.data.startswith("cl:en:"))
 @admin_only
 async def cb_enable(call: CallbackQuery) -> None:
-    short = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
     if short is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
@@ -948,19 +1145,23 @@ async def cb_enable(call: CallbackQuery) -> None:
             show_alert=True,
         )
         return
-    await _open_card(call, short, success_toast=pick("Включено.", "Enabled."))
+    await _open_card(call, short, page=page, success_toast=pick("Включено.", "Enabled."))
 
 
 @router.callback_query(F.data.startswith("cl:dis:"))
 @admin_only
 async def cb_disable(call: CallbackQuery) -> None:
-    short = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
     if short is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix=pick("Клиент", "Client"))
     if client is None:
         return
+    card_msg = call.message
     uuid = client["uuid"]
     name = client.get("name", "?")
     try:
@@ -972,8 +1173,10 @@ async def cb_disable(call: CallbackQuery) -> None:
                 context={
                     "uuid": uuid,
                     "name": name,
+                    "page": page,
                     "confirm_token": result.get("confirm_token"),
                     "ttl": result.get("ttl"),
+                    "on_success": lambda: _refresh_card_message(card_msg, short, page),
                 },
             )
             return
@@ -986,8 +1189,10 @@ async def cb_disable(call: CallbackQuery) -> None:
                 context={
                     "uuid": uuid,
                     "name": name,
+                    "page": page,
                     "confirm_token": exc.data.get("confirm_token"),
                     "ttl": exc.data.get("ttl"),
+                    "on_success": lambda: _refresh_card_message(card_msg, short, page),
                 },
             )
             return
@@ -1004,7 +1209,7 @@ async def cb_disable(call: CallbackQuery) -> None:
             show_alert=True,
         )
         return
-    await _open_card(call, short, success_toast=pick("Отключено.", "Disabled."))
+    await _open_card(call, short, page=page, success_toast=pick("Отключено.", "Disabled."))
 
 
 @router.callback_query(F.data.startswith("cl:qr:"))
@@ -1052,7 +1257,10 @@ async def _render_qr_png(payload: str) -> Optional[bytes]:
 
 
 async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
-    short = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
     if short is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
@@ -1074,45 +1282,91 @@ async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
     qr = (res or {}).get("qr_text", "")
     link = (res or {}).get("link", client.get("link", ""))
     kind = (res or {}).get("kind", "vless")
+    if not qr and not link:
+        await safe_answer_cb(
+            call,
+            pick(
+                "QR и ссылка для этого клиента сейчас недоступны.",
+                "QR and link are not available for this client right now.",
+            ),
+            show_alert=True,
+        )
+        return
     await safe_answer_cb(call)
-    if call.message is not None:
-        title = (
-            pick("QR подписки", "Subscription QR")
-            if kind == "subscription"
-            else "VLESS QR"
-        )
-        if (
-            link
-            and BufferedInputFile is not None
-            and callable(getattr(call.message, "answer_photo", None))
-        ):
-            png = await _render_qr_png(link)
-            if png:
-                caption = f"<b>{title}</b>\n{_code(link)}"
-                split_link = len(caption) > 1000
-                try:
-                    await call.message.answer_photo(
-                        BufferedInputFile(png, filename="qr.png"),
-                        caption=f"<b>{title}</b>" if split_link else caption,
+    client_name = _esc(client.get("name", "?"))
+    title_kind = (
+        pick("QR подписки", "Subscription QR")
+        if kind == "subscription"
+        else "VLESS QR"
+    )
+    title = f"{title_kind} — {client_name}"
+    nav_kb = _client_nav_kb(client["uuid"], page)
+    if (
+        link
+        and BufferedInputFile is not None
+        and callable(getattr(call.message, "answer_photo", None))
+    ):
+        png = await _render_qr_png(link)
+        if png:
+            caption = f"<b>{title}</b>\n{_code(link)}"
+            split_link = len(caption) > 1000
+            try:
+                await call.message.answer_photo(
+                    BufferedInputFile(png, filename="qr.png"),
+                    caption=f"<b>{title}</b>" if split_link else caption,
+                    parse_mode="HTML",
+                    reply_markup=None if split_link else nav_kb,
+                )
+                if split_link:
+                    await call.message.answer(
+                        f"<b>{title}</b>\n{_code(link)}",
                         parse_mode="HTML",
+                        reply_markup=nav_kb,
                     )
-                    if split_link:
-                        await call.message.answer(_code(link), parse_mode="HTML")
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    LOG.debug("answer_photo QR failed, falling back to text QR: %s", exc)
-        body = (
-            f"<b>{title}</b>\n<pre>{_esc(qr)}</pre>\n{_code(link)}"
-            if qr
-            else f"<b>{title}</b>\n{_code(link)}"
-        )
-        await call.message.answer(body, parse_mode="HTML")
+                return
+            except Exception as exc:  # noqa: BLE001
+                LOG.debug("answer_photo QR failed, falling back to text QR: %s", exc)
+
+    header = f"<b>{title}</b>"
+    code_link = _code(link) if link else ""
+    if qr:
+        qr_block = f"<pre>{_esc(qr)}</pre>"
+        full_body = f"{header}\n{qr_block}" + (f"\n{code_link}" if code_link else "")
+        if len(full_body) <= 4096:
+            await call.message.answer(full_body, parse_mode="HTML", reply_markup=nav_kb)
+        else:
+            qr_only = f"{header}\n{qr_block}"
+            if len(qr_only) <= 4096:
+                await call.message.answer(qr_only, parse_mode="HTML")
+                if code_link:
+                    await call.message.answer(
+                        f"{header}\n{code_link}",
+                        parse_mode="HTML",
+                        reply_markup=nav_kb,
+                    )
+            else:
+                fallback = (
+                    f"{header}\n{code_link}"
+                    if code_link
+                    else f"{header}\n"
+                    + pick(
+                        "QR слишком велик для текстового сообщения.",
+                        "QR is too large for a text message.",
+                    )
+                )
+                await call.message.answer(fallback, parse_mode="HTML", reply_markup=nav_kb)
+    else:
+        body = f"{header}\n{code_link}" if code_link else header
+        await call.message.answer(body, parse_mode="HTML", reply_markup=nav_kb)
 
 
 @router.callback_query(F.data.startswith("cl:link:"))
 @admin_only
 async def cb_link(call: CallbackQuery) -> None:
-    ident = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    ident, page = _parse_key_and_page(call.data)
     if ident is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
@@ -1122,7 +1376,10 @@ async def cb_link(call: CallbackQuery) -> None:
     link = client.get("link") or ""
     if not link:
         try:
-            res = await get_rpc().call("client.qr", {"uuid": client["uuid"]})
+            res = await get_rpc().call(
+                "client.qr",
+                {"uuid": client["uuid"], "prefer_subscription": False},
+            )
             link = (res or {}).get("link", "")
         except (RpcError, RpcTransportError) as exc:
             await safe_answer_cb(
@@ -1131,18 +1388,31 @@ async def cb_link(call: CallbackQuery) -> None:
                 show_alert=True,
             )
             return
-    await safe_answer_cb(call, pick("Ссылка отправлена.", "Link sent."))
-    if call.message is not None:
-        await call.message.answer(
-            f"🔗 <b>{_esc(client.get('name', '?'))}</b>\n{_code(link)}",
-            parse_mode="HTML",
+    if not link:
+        await safe_answer_cb(
+            call,
+            pick(
+                "VLESS-ключ для этого клиента сейчас недоступен.",
+                "VLESS link is not available for this client right now.",
+            ),
+            show_alert=True,
         )
+        return
+    await safe_answer_cb(call, pick("Ссылка отправлена.", "Link sent."))
+    await call.message.answer(
+        f"🔗 <b>{_esc(client.get('name', '?'))}</b>\n{_code(link)}",
+        parse_mode="HTML",
+        reply_markup=_client_nav_kb(client["uuid"], page),
+    )
 
 
 @router.callback_query(F.data.startswith("cl:sub:"))
 @admin_only
 async def cb_sub_url(call: CallbackQuery) -> None:
-    short = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
     if short is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
@@ -1160,22 +1430,25 @@ async def cb_sub_url(call: CallbackQuery) -> None:
         return
     sub = (res or {}).get("sub_url")
     await safe_answer_cb(call)
-    if call.message is not None:
-        if sub:
-            await call.message.answer(
-                pick(
-                    f"Ссылка подписки:\n{_code(sub)}",
-                    f"Subscription URL:\n{_code(sub)}",
-                ),
-                parse_mode="HTML",
-            )
-        else:
-            await call.message.answer(
-                pick(
-                    "Ссылка подписки для этого клиента или сервера пока недоступна.",
-                    "Subscription URL is not available for this client or server yet.",
-                )
-            )
+    nav_kb = _client_nav_kb(client["uuid"], page)
+    client_name = _esc(client.get("name", "?"))
+    if sub:
+        await call.message.answer(
+            pick(
+                f"📡 Ссылка подписки — <b>{client_name}</b>:\n{_code(sub)}",
+                f"📡 Subscription URL — <b>{client_name}</b>:\n{_code(sub)}",
+            ),
+            parse_mode="HTML",
+            reply_markup=nav_kb,
+        )
+    else:
+        await call.message.answer(
+            pick(
+                "Ссылка подписки для этого клиента или сервера пока недоступна.",
+                "Subscription URL is not available for this client or server yet.",
+            ),
+            reply_markup=nav_kb,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1186,7 +1459,10 @@ async def cb_sub_url(call: CallbackQuery) -> None:
 async def _kick_confirm(
     call: CallbackQuery, action_key: str, *, prefix: str
 ) -> None:
-    short = _parse_short(call.data)
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    short, page = _parse_key_and_page(call.data)
     if short is None:
         await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
@@ -1195,7 +1471,18 @@ async def _kick_confirm(
         return
     LOG.debug("kick_confirm prefix=%s action=%s short=%s", prefix, action_key, short)
     spec = ACTIONS[action_key]
-    context = {"uuid": client["uuid"], "name": client.get("name", "?")}
+    card_msg = call.message
+    name = client.get("name", "?")
+    context: Dict[str, Any] = {
+        "uuid": client["uuid"],
+        "name": name,
+        "page": page,
+        "on_success": (
+            (lambda: _mark_deleted_card_message(card_msg, name, page))
+            if action_key == "delete_client"
+            else (lambda: _refresh_card_message(card_msg, short, page))
+        ),
+    }
     try:
         await get_rpc().call(spec.rpc_method, {"uuid": client["uuid"]})
     except RpcError as exc:

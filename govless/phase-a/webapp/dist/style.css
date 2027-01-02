@@ -23,6 +23,7 @@
 * { box-sizing: border-box; }
 
 html, body {
+  height: 100%;
   margin: 0;
   padding: 0;
   background: #161715;
@@ -37,7 +38,14 @@ html, body {
 #root {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100%;
+  height: var(--tg-viewport-stable-height, 100dvh);
+  overflow: hidden;
+}
+
+#root > div:first-child {
+  flex: 1;
+  min-height: 0;
 }
 
 #topbar {
@@ -699,7 +707,7 @@ label {
   --text:           #1c2820;
   --hint:           #5b7568;
   --link:           #2c6045;
-  --button:         #3e8c5e;
+  --button:         #337a50;
   --button-text:    #ffffff;
   --secondary-bg:   #eaf2ed;
   --section-bg:    #ffffff;
@@ -709,8 +717,8 @@ label {
   --line:           #e6efea;
   --panel:          #ffffff;
   --panel-2:        #f7f6f2;
-  --ok:             #3e8c5e;
-  --warn:           #b86a08;
+  --ok:             #337a50;
+  --warn:           #9c5705;
 }
 html[data-theme="light"],
 [data-theme="light"] body { background: #dfeee3; color: #1c2820; }
@@ -718,7 +726,7 @@ html[data-theme="light"],
 [data-theme="dark"] {
   --bg:             #13161f;
   --text:           #e8e7e2;
-  --hint:           #7d8294;
+  --hint:           #8e94a8;
   --link:           #6ee0a6;
   --button:         #6ee0a6;
   --button-text:    #0c1322;
@@ -983,6 +991,7 @@ html[data-theme="dark"],
 .btn.warn { background: var(--warn); color: #fff; }
 
 .btn.danger, .btn-danger { background: var(--danger); color: #fff; }
+[data-theme="dark"] .btn.danger, [data-theme="dark"] .btn-danger { color: #0c1322; }
 
 .btn-grid-3 {
   display: grid;

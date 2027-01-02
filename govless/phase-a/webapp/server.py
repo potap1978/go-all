@@ -129,7 +129,7 @@ def _proxy_to_daemon(
         data = resp.read()
         ctype = resp.getheader("Content-Type", "application/octet-stream")
         return resp.status, data, ctype
-    except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
+    except (FileNotFoundError, ConnectionRefusedError, OSError, http.client.HTTPException) as exc:
         log.warning("daemon proxy %s %s failed: %s", method, upstream_path, exc)
         body_503 = (
             b'{"jsonrpc":"2.0","id":null,"error":'
@@ -153,6 +153,7 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
     """
 
     daemon_sock_path: str = DEFAULT_SOCK
+    timeout = 30
     # SimpleHTTPRequestHandler reads ``self.directory`` in __init__ (3.7+);
     # we set it via the dist_dir kwarg below.
 
@@ -193,6 +194,13 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if urllib.parse.urlsplit(self.path).path == "/api/healthz":
             self._proxy_health()
+            return
+        if urllib.parse.urlsplit(self.path).path == "/api/rpc":
+            body_405 = (
+                b'{"jsonrpc":"2.0","id":null,"error":'
+                b'{"code":405,"message":"method not allowed"}}'
+            )
+            self._write_response(405, body_405, "application/json", extra_headers={"Allow": "POST"})
             return
         if self._is_blocked_static_path():
             self.send_error(404, "not found")
@@ -240,10 +248,18 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         try:
             length = int(length_hdr) if length_hdr is not None else 0
         except ValueError:
-            self.send_error(400, "bad content-length")
+            body_400 = (
+                b'{"jsonrpc":"2.0","id":null,"error":'
+                b'{"code":400,"message":"bad content-length"}}'
+            )
+            self._write_response(400, body_400, "application/json")
             return
         if length < 0 or length > MAX_BODY:
-            self.send_error(413, "payload too large")
+            body_413 = (
+                b'{"jsonrpc":"2.0","id":null,"error":'
+                b'{"code":413,"message":"payload too large"}}'
+            )
+            self._write_response(413, body_413, "application/json")
             return
         body = self.rfile.read(length) if length else b""
 
@@ -258,7 +274,11 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             payload = None
         if not isinstance(payload, dict):
-            self.send_error(400, "JSON object expected")
+            body_400 = (
+                b'{"jsonrpc":"2.0","id":null,"error":'
+                b'{"code":400,"message":"JSON object expected"}}'
+            )
+            self._write_response(400, body_400, "application/json")
             return
         payload["caller"] = "webapp"
         payload.pop("tg_id", None)
@@ -289,10 +309,19 @@ class WebAppHandler(http.server.SimpleHTTPRequestHandler):
         )
         self._write_response(status, resp_body, resp_ctype)
 
-    def _write_response(self, status: int, body: bytes, content_type: str) -> None:
+    def _write_response(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra_headers: Optional[dict[str, str]] = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         # Match the security headers nginx emits in govless-webapp.conf without
         # calling our static end_headers() override (which would duplicate them
         # and attach an HTML Content-Security-Policy onto JSON API replies).

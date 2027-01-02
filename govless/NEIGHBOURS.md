@@ -1,4 +1,4 @@
-# Соседи по серверу (`goVLESS pro` v1.5.9)
+# Соседи по серверу (`goVLESS pro` v1.5.10)
 
 Этот файл описывает сетевые порты, режимы работы, системные службы и правила сосуществования `goVLESS pro` с остальными продуктами серии (`goInstaller`, `goTelegram pro`, `goDNS pro`, `goKaskad pro`, `goWARP pro`, `goAmnezia pro`).
 

@@ -267,6 +267,8 @@ install_lite() {
     config_set_int "users_count" "$users_count"
     config_set "version" "$GOVLESS_VERSION"
     config_set_int "schema" "$GOVLESS_SCHEMA"
+    config_set "language" "${LANG_CODE:-en}"
+    save_language "${LANG_CODE:-en}" 2>/dev/null || true
     config_set "installed_at" "$(date -Iseconds)"
 
     # 13. Generate VLESS links
@@ -604,6 +606,8 @@ install_pro() {
     config_set_int "users_count" "$users_count"
     config_set "version" "$GOVLESS_VERSION"
     config_set_int "schema" "$GOVLESS_SCHEMA"
+    config_set "language" "${LANG_CODE:-en}"
+    save_language "${LANG_CODE:-en}" 2>/dev/null || true
     config_set "installed_at" "$(date -Iseconds)"
     config_set "xui_branch" "$XUI_BRANCH"
     [ -n "$XUI_INSTALL_VERSION" ] && config_set "xui_version" "$XUI_INSTALL_VERSION"
@@ -924,7 +928,6 @@ BOT_ENV_FILE="/etc/govless/bot.env"
 # а systemctl enable/restart молча падал на несуществующем юните → бот не работал.
 _bot_installed() {
     [ -d /opt/govless/govlessctl ] && [ -d /opt/govless/bot ] \
-        && { [ -x /opt/govless/venv/bin/python ] || [ -L /opt/govless/venv/bin/python ]; } \
         && systemctl cat govless-bot >/dev/null 2>&1
 }
 
@@ -1006,12 +1009,67 @@ bot_set_token() {
         bot_install_phasea || true
     fi
     if systemctl restart govless-bot 2>/dev/null; then log_success "$(t bot_restarted)"
-    else log_info "$(t bot_reload_note)"; fi
+    else log_warning "$(t bot_reload_note)"; fi
 }
 
 _bot_normalize_admin_ids() {
     # Convert whitespace/semicolons to commas so "111 222" becomes "111,222" (BW-S4).
     printf '%s' "${1:-}" | tr '[:space:];' ',' | sed -E 's/,+/,/g; s/^,|,$//g'
+}
+
+_bot_valid_admin_ids() {
+    # Strict positive 64-bit Telegram user IDs: 1..9223372036854775807 (matches TG_ID_RE / MAX_TG_ID).
+    local _raw="${1:-}" _tok _ifs="$IFS"
+    [ -n "$_raw" ] || return 1
+    printf '%s' "$_raw" | grep -qE '^[1-9][0-9]{0,18}(,[1-9][0-9]{0,18})*$' || return 1
+    IFS=','
+    for _tok in $_raw; do
+        if [ "${#_tok}" -eq 19 ] && [[ "$_tok" > "9223372036854775807" ]]; then
+            IFS="$_ifs"
+            return 1
+        fi
+    done
+    IFS="$_ifs"
+    return 0
+}
+
+_bot_merge_admin_ids() {
+    local _combined _tok _out="" _ifs="$IFS"
+    _combined="$(_bot_normalize_admin_ids "${1:-},${2:-}")"
+    IFS=','
+    for _tok in $_combined; do
+        [ -n "$_tok" ] || continue
+        _bot_valid_admin_ids "$_tok" || continue
+        case ",${_out}," in
+            *",${_tok},"*) ;;
+            *) _out="${_out:+${_out},}${_tok}" ;;
+        esac
+    done
+    IFS="$_ifs"
+    printf '%s' "$_out"
+}
+
+_bot_db_admins() {
+    local _sdb="${GOVLESS_STATE_DB:-/var/lib/govless/state.db}"
+    [ -f "$_sdb" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$_sdb" <<'PYEOF' 2>/dev/null || true
+import sqlite3, sys
+try:
+    con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=3.0)
+    try:
+        rows = con.execute("SELECT tg_id FROM govless_admins ORDER BY invited_at ASC").fetchall()
+    finally:
+        con.close()
+    seen, out = set(), []
+    for (tid,) in rows:
+        s = str(tid or "").strip()
+        if s.isdigit() and s not in seen:
+            seen.add(s); out.append(s)
+    print(",".join(out))
+except Exception:
+    pass
+PYEOF
 }
 
 _bot_all_admins() {
@@ -1043,26 +1101,53 @@ PYEOF
 }
 
 bot_manage_admins() {
-    local cur ids
+    local cur env_cur db_ids ids="" still_db="" _tok _ifs="$IFS"
+    env_cur="$(_bot_normalize_admin_ids "$(_bot_env_get ADMIN_IDS 2>/dev/null || true)")"
     cur="$(_bot_all_admins)"
+    db_ids="$(_bot_db_admins)"
+    if [ -z "$db_ids" ] && [ -n "$cur" ]; then
+        IFS=','
+        for _tok in $cur; do
+            [ -n "$_tok" ] || continue
+            case ",${env_cur}," in
+                *",${_tok},"*) ;;
+                *) db_ids="${db_ids:+${db_ids},}${_tok}" ;;
+            esac
+        done
+        IFS="$_ifs"
+    fi
     if [ -n "$cur" ]; then echo -e "  $(tf bot_admins_current "$cur")"; else log_warning "$(t bot_admins_none)"; fi
+    if [ -n "$db_ids" ]; then log_warning "$(tf bot_admins_db_note "$db_ids")"; fi
     echo -e "  ${DIM}$(t bot_admins_hint)${NC}"
     echo -ne "  $(t bot_admins_prompt) "
-    read -r ids
+    read -r ids || { echo ""; log_warning "$(t bot_admins_unchanged)"; return; }
     ids="$(_bot_normalize_admin_ids "$ids")"
     [ -z "$ids" ] && { log_warning "$(t bot_admins_unchanged)"; return; }
-    if ! printf '%s' "$ids" | grep -qE '^[0-9]+(,[0-9]+)*$'; then
+    if ! _bot_valid_admin_ids "$ids"; then
         log_warning "$(t bot_admins_invalid)"; return
     fi
+    ids="$(_bot_merge_admin_ids "$ids" "")"
     _bot_env_set ADMIN_IDS "$ids"
     log_success "$(t bot_admins_saved)"
+    if [ -n "$db_ids" ]; then
+        IFS=','
+        for _tok in $db_ids; do
+            [ -n "$_tok" ] || continue
+            case ",${ids}," in
+                *",${_tok},"*) ;;
+                *) still_db="${still_db:+${still_db},}${_tok}" ;;
+            esac
+        done
+        IFS="$_ifs"
+        [ -n "$still_db" ] && log_warning "$(tf bot_admins_db_still_active "$still_db")"
+    fi
     systemctl restart govless-bot 2>/dev/null || true
 }
 
 bot_show_status() {
     local tok ids uname svc mode svcs
     tok="$(_bot_env_get BOT_TOKEN)"; ids="$(_bot_all_admins)"
-    if [ -n "$tok" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_token_current_set)"; else echo -e "  ${YELLOW}—${NC} $(t bot_token_current_empty)"; fi
+    if [ -n "$tok" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_token_current_set) ${DIM}${tok:0:6}…${NC}"; else echo -e "  ${YELLOW}—${NC} $(t bot_token_current_empty)"; fi
     if [ -n "$ids" ]; then echo -e "  $(tf bot_admins_current "$ids")"; else echo -e "  ${DIM}$(t bot_admins_none)${NC}"; fi
     if ! _bot_venv_healthy; then
         log_warning "$(t bot_venv_broken)"
@@ -1088,14 +1173,31 @@ bot_show_status() {
         if [ "$(nginx_status 2>/dev/null)" = "running" ]; then echo -e "  ${GREEN}✓${NC} $(t bot_webapp_via_nginx)"
         else echo -e "  ${YELLOW}○${NC} $(t bot_webapp_via_nginx)"; fi
     else
-        local _turl=""
+        local _turl="" _tsrc="" _tinfo=""
         if command -v govlessctl >/dev/null 2>&1 && [ -S /run/govlessctl.sock ]; then
-            _turl=$(govlessctl tunnel.url_get --format json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('url') or '') if isinstance(d,dict) else '')" 2>/dev/null || true)
+            _tinfo=$(govlessctl tunnel.url_get --format json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print(((d.get('source') or '') + '\t' + (d.get('url') or '')) if isinstance(d,dict) else '')" 2>/dev/null || true)
+            if [ -n "$_tinfo" ]; then
+                _tsrc="${_tinfo%%$'\t'*}"
+                _turl="${_tinfo#*$'\t'}"
+            fi
+        fi
+        if [ -z "$_turl" ] && [ -s /run/govless/tunnel.url.named ]; then
+            _turl=$(head -1 /run/govless/tunnel.url.named 2>/dev/null | tr -d '[:space:]') || _turl=""
+            [ -n "$_turl" ] && _tsrc="named"
         fi
         if [ -z "$_turl" ] && [ -s /run/govless/tunnel.url ]; then
             _turl=$(head -1 /run/govless/tunnel.url 2>/dev/null | tr -d '[:space:]') || _turl=""
+            [ -n "$_turl" ] && _tsrc="quick"
         fi
-        [ -n "$_turl" ] && echo -e "  ${CYAN}$(t bot_tunnel_url)${NC} ${_turl}"
+        if [ -n "$_turl" ]; then
+            local _tlabel
+            if [ "$_tsrc" = "named" ]; then
+                _tlabel="$(t bot_tunnel_url_named)"
+            else
+                _tlabel="$(t bot_tunnel_url)"
+            fi
+            echo -e "  ${CYAN}${_tlabel}${NC} ${_turl}"
+        fi
     fi
     if [ -n "$tok" ] && uname="$(_bot_getme "$tok")" && [ -n "$uname" ]; then
         echo -e "  $(t bot_link): ${CYAN}https://t.me/${uname}${NC}"
@@ -1167,10 +1269,14 @@ submenu_bot() {
 # ── Telegram bot: auto-detect admin + step-by-step setup wizard ──────────
 _bot_detect_admin() {  # $1=token -> prints "id|first_name|username"; rc 0 ok / 1 timeout
     # The bot polls getUpdates (single consumer) — stop it so we can read updates.
+    # Restore govless-bot if aborted via INT/TERM while waiting.
+    local _was_active=0 _rc=0
+    systemctl is-active --quiet govless-bot 2>/dev/null && _was_active=1
     systemctl stop govless-bot 2>/dev/null || true
+    trap 'if [ "$_was_active" = 1 ]; then systemctl start govless-bot 2>/dev/null || true; fi; exit 130' INT TERM
     # getUpdates тоже через прокси, если он настроен (см. _tg_curl_args): токен
     # передаём через окружение и stdin curl (-K -), никогда не в argv/ps (HC-05).
-    _GV_BOT_TOK="$1" python3 - "$(_tg_curl_args)" <<'PYEOF'
+    _GV_BOT_TOK="$1" python3 - "$(_tg_curl_args)" <<'PYEOF' || _rc=$?
 import os, sys, json, time, subprocess, shlex
 tok = os.environ.get("_GV_BOT_TOK", "")
 proxy_args = shlex.split(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else []
@@ -1206,22 +1312,38 @@ while time.time() < deadline:
             sys.exit(0)
 sys.exit(1)
 PYEOF
+    trap - INT TERM
+    return "$_rc"
 }
 
 bot_setup_wizard() {
-    local tok cur uname det aid aname auser admins="" yn m
+    local tok="" cur="" uname="" det="" aid="" aname="" auser="" admins="" existing_env_admins="" m="" _mtry=0
+    local _bot_was_active=0 _bot_restarted=0 _wiz_aborted=0 _prev_int_trap="" _prev_term_trap=""
     print_header "$(t bot_wiz_title)"
 
-    # Step 1/3 — token (with @BotFather hint + getMe verification)
+    # Step 1/3 — token (with @BotFather hint + getMe verification + keep-current on Enter)
     echo -e "  ${BOLD}$(t bot_wiz_step1)${NC}"
     echo -e "  ${DIM}$(t bot_wiz_token_help)${NC}"
-    cur="$(_bot_env_get BOT_TOKEN)"
-    [ -n "$cur" ] && echo -e "  ${DIM}$(t bot_token_current_set) ${cur:0:6}…${NC}"
+    cur="$(_bot_env_get BOT_TOKEN 2>/dev/null || true)"
+    existing_env_admins="$(_bot_normalize_admin_ids "$(_bot_env_get ADMIN_IDS 2>/dev/null || true)")"
+    if [ -n "$cur" ]; then
+        echo -e "  ${DIM}$(t bot_token_current_set) ${cur:0:6}… ($(t bot_wiz_keep_token_hint))${NC}"
+    fi
     while true; do
         echo -ne "  $(t bot_token_prompt) "
-        read -r tok
+        if ! read -r tok; then
+            echo ""
+            log_warning "$(t bot_wiz_cancelled)"
+            return 1
+        fi
         tok="$(printf '%s' "$tok" | tr -d '[:space:]')"
-        if [ -z "$tok" ]; then log_warning "$(t bot_wiz_cancelled)"; return 1; fi
+        if [ "$tok" = "0" ] || { [ -z "$tok" ] && [ -z "$cur" ]; }; then
+            log_warning "$(t bot_wiz_cancelled)"
+            return 1
+        fi
+        if [ -z "$tok" ] && [ -n "$cur" ]; then
+            tok="$cur"
+        fi
         if ! printf '%s' "$tok" | grep -qE '^[0-9]{6,12}:[A-Za-z0-9_-]{30,}$'; then
             log_warning "$(t bot_token_invalid)"; continue
         fi
@@ -1237,6 +1359,13 @@ bot_setup_wizard() {
     done
     _bot_env_set BOT_TOKEN "$tok"
 
+    # Protect govless-bot across Step 2/3: if aborted/Ctrl+C while _bot_detect_admin
+    # has stopped govless-bot, restore it before returning.
+    systemctl is-active --quiet govless-bot 2>/dev/null && _bot_was_active=1
+    _prev_int_trap=$(trap -p INT 2>/dev/null || true)
+    _prev_term_trap=$(trap -p TERM 2>/dev/null || true)
+    trap '_wiz_aborted=1' INT TERM
+
     # Step 2/3 — auto-detect first admin by messaging the bot (or manual ID when offline)
     echo ""
     echo -e "  ${BOLD}$(t bot_wiz_step2)${NC}"
@@ -1248,36 +1377,79 @@ bot_setup_wizard() {
             log_success "$(tf bot_wiz_detected "${aname:-${auser:-id}}" "$aid")"
             # First sender in the wait window might not be the server owner (QA S-17) — confirm.
             if confirm "$(tf bot_wiz_confirm_admin "${aname:-${auser:-id}}" "$aid")"; then admins="$aid"; else admins=""; fi
+        elif [ "$_wiz_aborted" = 1 ]; then
+            if [ -n "$_prev_int_trap" ]; then eval "$_prev_int_trap"; else trap - INT; fi
+            if [ -n "$_prev_term_trap" ]; then eval "$_prev_term_trap"; else trap - TERM; fi
+            [ "$_bot_was_active" = 1 ] && systemctl start govless-bot 2>/dev/null || true
+            echo ""; log_warning "$(t bot_wiz_cancelled)"
+            return 130
         else
             log_warning "$(t bot_wiz_detect_timeout)"
-            echo -ne "  $(t bot_admins_prompt) "; read -r m
-            m="$(_bot_normalize_admin_ids "$m")"
-            printf '%s' "$m" | grep -qE '^[0-9]+(,[0-9]+)*$' && admins="$m"
+            _mtry=0
+            while [ "$_mtry" -lt 3 ] && [ "$_wiz_aborted" != 1 ]; do
+                echo -ne "  $(t bot_admins_prompt) "
+                read -r m || { m=""; break; }
+                m="$(_bot_normalize_admin_ids "$m")"
+                [ -z "$m" ] && break
+                if _bot_valid_admin_ids "$m"; then
+                    admins="$m"; break
+                fi
+                log_warning "$(t bot_admins_invalid)"
+                _mtry=$((_mtry + 1))
+            done
         fi
     else
-        echo -ne "  $(t bot_admins_prompt) "; read -r m
-        m="$(_bot_normalize_admin_ids "$m")"
-        printf '%s' "$m" | grep -qE '^[0-9]+(,[0-9]+)*$' && admins="$m"
+        _mtry=0
+        while [ "$_mtry" -lt 3 ] && [ "$_wiz_aborted" != 1 ]; do
+            echo -ne "  $(t bot_admins_prompt) "
+            read -r m || { m=""; break; }
+            m="$(_bot_normalize_admin_ids "$m")"
+            [ -z "$m" ] && break
+            if _bot_valid_admin_ids "$m"; then
+                admins="$m"; break
+            fi
+            log_warning "$(t bot_admins_invalid)"
+            _mtry=$((_mtry + 1))
+        done
     fi
 
     # Step 3/3 — offer to add more admins
-    while [ -n "$admins" ] && [ -n "$uname" ]; do
+    while [ "$_wiz_aborted" != 1 ] && [ -n "$admins" ] && [ -n "$uname" ]; do
         echo ""
         confirm "$(t bot_wiz_add_more)" || break
+        [ "$_wiz_aborted" = 1 ] && break
         echo -e "  $(t bot_wiz_open_bot_more)"
         log_info "$(t bot_wiz_waiting)"
         if det="$(_bot_detect_admin "$tok")"; then
             IFS='|' read -r aid aname auser <<<"$det"
-            case ",$admins," in
+            local _so_far
+            _so_far="$(_bot_merge_admin_ids "$existing_env_admins" "$admins")"
+            case ",${_so_far}," in
                 *",$aid,"*) log_warning "$(t bot_wiz_already)" ;;
                 *) log_success "$(tf bot_wiz_detected "${aname:-${auser:-id}}" "$aid")"
                    confirm "$(tf bot_wiz_confirm_admin "${aname:-${auser:-id}}" "$aid")" && admins="${admins},${aid}" ;;
             esac
+        elif [ "$_wiz_aborted" = 1 ]; then
+            break
         else
             log_warning "$(t bot_wiz_detect_timeout)"
         fi
     done
-    [ -n "$admins" ] && _bot_env_set ADMIN_IDS "$admins"
+
+    if [ -n "$_prev_int_trap" ]; then eval "$_prev_int_trap"; else trap - INT; fi
+    if [ -n "$_prev_term_trap" ]; then eval "$_prev_term_trap"; else trap - TERM; fi
+
+    if [ "$_wiz_aborted" = 1 ]; then
+        [ "$_bot_was_active" = 1 ] && systemctl start govless-bot 2>/dev/null || true
+        echo ""; log_warning "$(t bot_wiz_cancelled)"
+        return 130
+    fi
+
+    if [ -n "$admins" ]; then
+        local _merged_env_admins
+        _merged_env_admins="$(_bot_merge_admin_ids "$existing_env_admins" "$admins")"
+        [ -n "$_merged_env_admins" ] && _bot_env_set ADMIN_IDS "$_merged_env_admins"
+    fi
 
     # Step 4 — start the bot + final instructions (incl. web menu / Mini App).
     # Если компонент почему-то не развёрнут (например bot.env был создан egress-ом
@@ -1290,7 +1462,9 @@ bot_setup_wizard() {
         log_error "$(t bot_restart_fail)"
         return 1
     fi
-    local effective_admins="${admins:-$(_bot_all_admins 2>/dev/null || true)}"
+    _bot_restarted=1
+    local effective_admins
+    effective_admins="$(_bot_merge_admin_ids "$(_bot_all_admins 2>/dev/null || true)" "$admins")"
     echo ""
     if [ -n "$effective_admins" ]; then
         echo -e "  ${GREEN}${BOLD}$(t bot_wiz_done_title)${NC}"
@@ -1650,6 +1824,9 @@ submenu_manage() {
                 if [ -n "$new_lang" ]; then
                     load_language "$new_lang"
                     save_language "$new_lang"
+                    if systemctl is-active --quiet govless-bot 2>/dev/null; then
+                        systemctl restart govless-bot >/dev/null 2>&1 || true
+                    fi
                 else
                     log_warning "$(t invalid_choice)"
                 fi
@@ -1880,7 +2057,9 @@ maybe_sync_version() {
     elif [ "$_mode" = "lite" ]; then
         declare -F teardown_lite_nginx >/dev/null 2>&1 && teardown_lite_nginx || true
     fi
-    log_success "$(tf version_update_done "$GOVLESS_VERSION")"
+    if [ "$_phasea_ok" = 1 ]; then
+        log_success "$(tf version_update_done "$GOVLESS_VERSION")"
+    fi
     echo -ne "  $(t press_enter_return) "
     read -r _ || true
 }

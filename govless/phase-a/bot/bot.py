@@ -163,6 +163,19 @@ def build_dispatcher() -> "Dispatcher":
     dp.include_router(h_site.router)
     dp.include_router(h_confirm.router)
 
+    def _is_stale_menu_error(exc: Any) -> bool:
+        if exc is None:
+            return False
+        msg = str(exc).lower()
+        return (
+            "message is too old" in msg
+            or "message can't be edited" in msg
+            or "message cannot be edited" in msg
+            or "message to edit not found" in msg
+            or "query is too old" in msg
+            or (isinstance(exc, AttributeError) and "nonetype" in msg)
+        )
+
     # Any handler error (esp. a stale >48h callback where call.message is None
     # -> AttributeError) must give the user feedback, not a silent spinner.
     async def _on_handler_error(event: Any) -> bool:
@@ -173,14 +186,38 @@ def build_dispatcher() -> "Dispatcher":
         upd = getattr(event, "update", None)
         cq = getattr(upd, "callback_query", None) if upd is not None else None
         if cq is not None:
+            lang = resolve_event_lang(cq)
+            err_text = (
+                stale_menu_text(lang)
+                if _is_stale_menu_error(exc)
+                else pick(
+                    "Не удалось выполнить действие. Попробуйте ещё раз или отправьте /start.",
+                    "Something went wrong. Please try again or send /start.",
+                    lang=lang,
+                )
+            )
             try:
                 await safe_answer_cb(
                     cq,
-                    stale_menu_text(resolve_event_lang(cq)),
+                    err_text,
                     show_alert=True,
                 )
             except Exception:
                 pass
+        else:
+            msg_obj = getattr(upd, "message", None) if upd is not None else None
+            if msg_obj is not None and callable(getattr(msg_obj, "answer", None)):
+                lang = resolve_event_lang(msg_obj)
+                try:
+                    await msg_obj.answer(
+                        pick(
+                            "❌ Произошла внутренняя ошибка. Попробуйте ещё раз или отправьте /start.",
+                            "❌ An internal error occurred. Please try again or send /start.",
+                            lang=lang,
+                        )
+                    )
+                except Exception:
+                    pass
         LOG.warning("bot handler error: %r", exc)
         return True
     dp.errors.register(_on_handler_error)
