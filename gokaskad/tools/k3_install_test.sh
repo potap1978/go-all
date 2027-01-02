@@ -1857,8 +1857,12 @@ printf '1\n\n' | lib t_ret >/dev/null 2>&1
 [ "$(ver_of "$C")" = "2.13" ] && ok "снимок переезда (команда 3.x, 2.13 в gokaskad.bak) — найден по списку" || bad "возврат из .bak снимка: $(ver_of "$C")"
 ret_setup snap2; SN="$KASKAD_ROOT/var/backups/kaskad/20261004T120000Z-pro-2.13"; mkdir -p "$SN/files/usr/local/bin"
 mk_version 2.13 "$SN/files/usr/local/bin/gokaskad"
+printf '#!/bin/sh\nexit 0\n' > "$K3_OPT/bin/kaskad-mcp"; chmod 755 "$K3_OPT/bin/kaskad-mcp"
+lib eval 'k3_ctl_link && k3_mcp_link && k3_mcp_dropin_write' >/dev/null 2>&1
 o=$(printf '1\n\n' | lib t_ret 2>&1 | strip)
 [ "$(ver_of "$C")" = "2.13" ] && ok "kaskadctl не дал списка — снимок найден по каталогам" || bad "возврат по каталогам: $(ver_of "$C")"
+[ ! -L "$KASKAD_ROOT/usr/local/bin/kaskadctl" ] && [ ! -L "$KASKAD_ROOT/usr/local/bin/kaskad-mcp" ] && [ ! -e "$KASKAD_ROOT/etc/go-mcp.d/gokaskad.json" ] \
+  && ok "возврат на 2.x снял ссылки kaskadctl, kaskad-mcp и drop-in /etc/go-mcp.d/gokaskad.json" || bad "хвосты 3.x после возврата"
 grep -qx "ExecStart=$C --bot-daemon" "$U/kaskad-bot.service" && grep -qx "ExecStartPre=-$C --egress-awg-up" "$U/kaskad-egress.service" \
   && ok "юниты снова на $C" || bad "юниты после возврата" "$(cat "$U/kaskad-bot.service")"
 grep -qx 'daemon-reload' "$CALLS/systemctl.log" && grep -qx 'restart kaskad-bot' "$CALLS/systemctl.log" && ok "daemon-reload и перезапуск бота" || bad "systemctl после возврата"
@@ -1866,9 +1870,9 @@ grep -qx 'daemon-reload' "$CALLS/systemctl.log" && grep -qx 'restart kaskad-bot'
 ret_setup prev; mkdir -p "$K3_OPT/prev"; mk_version 2.11 "$K3_OPT/prev/gokaskad-2.11"; mk_version 2.13 "$K3_OPT/prev/gokaskad-2.13"
 printf '1\n\n' | lib t_ret >/dev/null 2>&1
 [ "$(ver_of "$C")" = "2.13" ] && ok "снимка нет — новейшая 2.x из \$K3_OPT/prev" || bad "возврат из prev: $(ver_of "$C")"
-ret_setup net; mk_version 2.13 "$FAKE_DIR/gh/v2.13.sh"
+ret_setup net; mk_version 2.13.4 "$FAKE_DIR/gh/v2.13.4.sh"
 printf '1\n\n' | lib t_ret >/dev/null 2>&1
-[ "$(ver_of "$C")" = "2.13" ] && grep -q 'kaskad-pro/v2.13/install.sh' "$CALLS/curl.log" && ok "ничего нет на диске — v2.13 с GitHub" || bad "возврат по сети" "$(cat "$CALLS/curl.log")"
+[ "$(ver_of "$C")" = "2.13.4" ] && grep -q 'kaskad-pro/v2.13.4/install.sh' "$CALLS/curl.log" && ok "ничего нет на диске — v2.13.4 с GitHub" || bad "возврат по сети" "$(cat "$CALLS/curl.log")"
 ret_setup nonet
 o=$(printf '1\n\n' | lib t_ret 2>&1 | strip)
 cmp -s "$S" "$C" && rollback_checked_only && grep -q '"engine": "nft"' "$KASKAD_DIR/state.json" && printf '%s' "$o" | grep -q 'ничего не менял' \

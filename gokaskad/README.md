@@ -390,11 +390,35 @@ MCP-сервер — ни командной строки, ни туннелей
 
 ---
 
-## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5, 3.5.6, 3.5.7, 3.5.8, 3.5.9 и 3.5.10)
+## goKaskad K-3 (версии 3.0.1, 3.1.0, 3.3.0, 3.3.1, 3.3.2, 3.3.3, 3.3.4, 3.3.5, 3.3.5.1, 3.3.6, 3.3.7, 3.3.7.1, 3.3.7.2, 3.3.7.3, 3.3.7.4, 3.3.7.5, 3.3.7.6, 3.3.7.7, 3.3.7.8, 3.3.7.9, 3.3.7.10, 3.3.7.11, 3.3.7.12, 3.3.7.13, 3.3.7.14, 3.3.7.15, 3.3.7.16, 3.3.7.17, 3.3.7.18, 3.3.7.19, 3.3.7.21, 3.3.7.22, 3.3.7.23, 3.3.7.24, 3.3.7.25, 3.3.7.26, 3.3.7.27, 3.3.7.28, 3.4, 3.4.1, 3.4.2, 3.4.3, 3.4.4, 3.4.5, 3.4.6, 3.4.7, 3.4.8, 3.4.9, 3.4.10, 3.4.11, 3.5, 3.5.1, 3.5.2, 3.5.3, 3.5.4, 3.5.5, 3.5.6, 3.5.7, 3.5.8, 3.5.9, 3.5.10, 3.5.11 и 3.5.12)
 
 goKaskad K-3 выходит в ветке `dev` (до 3.3.3 — `k3`, она заморожена); в `main` пока Kaskad PRO 2.13.
 
 ### Что нового
+
+**3.5.12 — запасы памяти служб, точное определение OOM и коды ошибок**
+
+- Подняты пороги `MemoryHigh`/`MemoryMax` служб K-3 (`kaskad-gw-probe*.service` и `kaskad-gw-speedq.service` — `192M`/`256M`, браузер партнёра `k3-partner-login-*.service` — динамически `384–768M` с `MemorySwapMax=0`, `kaskad-bench-*.service` — `256M`/`384M`, `kaskad-panel.service` — `384M`/`512M`, `kaskad-gw-tt.service` — `320M`/`384M`, `kaskad-gw-ttc@.service` — `96M`/`128M`); обновление `--k3-post-update` применяет новые лимиты через `daemon-reload` без обрыва активных VPN-туннелей.
+- Монитор здоровья (`hostprobe.py` / `hostmon.py`) точно называет службу и её лимит даже для исчезающих `--collect` юнитов, шаблонных под-срезов и перезапущенных служб — по неблокирующему `/dev/kmsg` (с повтором при `EPIPE`), `journalctl -k` и смене `st_ino` cgroup.
+- Во всех сообщениях о нехватке памяти и остановке служб добавлены коды ошибок (`E_HOST_OOM`, `E_OOM_GROUP`, `E_OOM_SVC`, `E_OOM_SVC_GONE`, `E_OOM_SVC_PROBE`, `E_OOM_SVC_UNKNOWN`, `E_PARTNER_OOM`, `E_PARTNER_LOW_MEM`, `E_SVC_OOM`, `E_BENCH_KILLED`, `E_SPEEDQ_LOST`), а `interactive.py` отличает OOM дочернего Chromium от `timeout` и `unavailable`.
+
+*In English.* **3.5.12 — raised service memory ceilings, exact OOM attribution, and error codes**
+
+- Raised `MemoryHigh`/`MemoryMax` ceilings across K-3 units (`kaskad-gw-probe*.service` and `kaskad-gw-speedq.service` to `192M`/`256M`, partner browser `k3-partner-login-*.service` dynamically to `384–768M` with `MemorySwapMax=0`, `kaskad-bench-*.service` to `256M`/`384M`, `kaskad-panel.service` to `384M`/`512M`, `kaskad-gw-tt.service` to `320M`/`384M`, `kaskad-gw-ttc@.service` to `96M`/`128M`); `--k3-post-update` refreshes installed unit limits via `daemon-reload` without disrupting active VPN tunnels.
+- Health monitoring (`hostprobe.py` / `hostmon.py`) identifies the exact service and limit even for vanished `--collect` oneshots, template sub-slices, and restarted units via non-blocking `/dev/kmsg` (with `EPIPE` retry), `journalctl -k` fallback, and cgroup `st_ino` tracking.
+- Added explicit diagnostic error codes across OOM and service-kill surfaces (`E_HOST_OOM`, `E_OOM_GROUP`, `E_OOM_SVC`, `E_OOM_SVC_GONE`, `E_OOM_SVC_PROBE`, `E_OOM_SVC_UNKNOWN`, `E_PARTNER_OOM`, `E_PARTNER_LOW_MEM`, `E_SVC_OOM`, `E_BENCH_KILLED`, `E_SPEEDQ_LOST`), and fixed `interactive.py` to classify child Chromium OOMs instead of reporting `timeout` or `unavailable`.
+
+**3.5.11 — чистый возврат на goKaskad pro 2.13.4 и защита безголового обновления**
+
+- Возврат с 3.x на 2.x (`k3_return_to_2x`) снимает `/usr/local/bin/kaskadctl`, `/usr/local/bin/kaskad-mcp` и `/etc/go-mcp.d/gokaskad.json`, не трогая чужие файлы и `/opt/kaskad`.
+- Загрузка 2.x с GitHub (`k3_download_213`) переведена с тега `v2.13` на `v2.13.4` — возврат ставит актуальный выпуск goKaskad pro 2.13.4.
+- `kaskadctl update run` и `update check` (`cli_update.py:script()`) отказывают с `UNSUPPORTED` при 2.x в `/usr/local/bin/gokaskad` вместо перехода к `/opt/kaskad/bin/gokaskad`.
+
+*In English.* **3.5.11 — clean rollback to goKaskad pro 2.13.4 and headless-update safeguard**
+
+- Rolling back 3.x to 2.x (`k3_return_to_2x`) unlinks `/usr/local/bin/kaskadctl` and `/usr/local/bin/kaskad-mcp` and removes `/etc/go-mcp.d/gokaskad.json`, keeping foreign files and `/opt/kaskad` intact.
+- Network rollback (`k3_download_213`) fetches tag `v2.13.4` instead of `v2.13`, restoring the fixed goKaskad pro 2.13.4 release.
+- `kaskadctl update run` and `update check` (`cli_update.py:script()`) refuse with `UNSUPPORTED` when `/usr/local/bin/gokaskad` is not 3.x instead of falling back to `/opt/kaskad/bin/gokaskad`.
 
 **3.5.10 — службы systemd: таймеры, разовые службы и удаление без хвостов**
 
@@ -3783,6 +3807,14 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.12 на 3.5.10** — сохраните копию настроек. Версия 3.5.10 (форк-сборка, коммит `6861573`) возвращает прежние лимиты памяти служб, прежнее определение OOM и набор функций MCP-панели без изменений 3.5.11–3.5.12; формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/6861573e79293bef56111c5740baa1e9cb4c3ef9/gokaskad/install.sh -o installer-3.5.10.sh &&
+  echo '59971a9bb690ce3473371be778bf22edc713abf525d34a1f861aeea7634e56ad  installer-3.5.10.sh' | sha256sum -c - &&
+  bash installer-3.5.10.sh
+```
+
 **Откат с 3.5.10 на 3.5.7** — сохраните копию настроек. Версия 3.5.7 (форк-сборка, коммит `02f614e`) возвращает прежний набор функций MCP-панели без изменений 3.5.10; формат сохранённых настроек совместим.
 
 ```bash
@@ -4232,6 +4264,14 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 
 Файлы учёта и сторожа — `/var/lib/kaskad/gw/edge_ips.csv`, `edge_day.json` и `edge.json` — старая версия не читает;
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
+
+*In English.* **Rolling back from 3.5.12 to 3.5.10** — back up your settings. Version 3.5.10 (fork build, commit `6861573`) restores the previous service memory ceilings, legacy OOM detection and MCP/panel feature set without the 3.5.11–3.5.12 changes; saved settings stay compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/6861573e79293bef56111c5740baa1e9cb4c3ef9/gokaskad/install.sh -o installer-3.5.10.sh &&
+  echo '59971a9bb690ce3473371be778bf22edc713abf525d34a1f861aeea7634e56ad  installer-3.5.10.sh' | sha256sum -c - &&
+  bash installer-3.5.10.sh
+```
 
 
 *In English.* **Rolling back from 3.5.10 to 3.5.7** — back up your settings. Version 3.5.7 (fork build, commit `02f614e`) restores the previous MCP/panel feature set without the 3.5.10 changes; saved settings stay compatible.

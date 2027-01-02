@@ -6,7 +6,7 @@
   const api = API.exitProviders;
   const sites = { adminvps: ["AdminVPS", "my.adminvps.ru"], cloudvps: ["Cloud VPS", "client.cloudvps.by"], aeza: ["Aeza", "my.aeza.net"] };
   const privateMode = () => !!(window.KaskadStream && window.KaskadStream.on);
-  const reason = (code) => ({ low_memory: "pb.memory", blocked: "pb.blocked", busy: "pb.busy",
+  const reason = (code) => ({ low_memory: "pb.memory", oom_killed: "pb.oom", blocked: "pb.blocked", busy: "pb.busy",
     browser_missing: "pb.prepareInfo", browser_profile: "pb.profile", browser_start: "pb.startError",
     setup_failed: "pb.setupFailed", setup_space: "pb.space", setup_platform: "pb.platform", setup_busy: "pb.aptBusy",
     net: "pb.network", expired: "pb.expired",

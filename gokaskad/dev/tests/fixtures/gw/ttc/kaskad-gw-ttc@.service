@@ -13,6 +13,7 @@ LoadCredential=ttc.toml:/etc/kaskad/gw/ttc/%i.toml
 ExecStart=/usr/lib/kaskad/tt/1.1.11/trusttunnel_client --config %d/ttc.toml
 Restart=always
 RestartSec=2
+MemoryHigh=96M
 MemoryMax=128M
 LimitNOFILE=65536
 NoNewPrivileges=true

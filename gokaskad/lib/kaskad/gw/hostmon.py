@@ -43,7 +43,10 @@ and ``event_text`` for the kinds ``host_*``.
 
 import math
 import os
+import re
 import statistics
+
+from .probe import unit as _probe_unit
 
 V = 1
 STEP = 10.0                 # s: the nominal round of the collector
@@ -58,7 +61,7 @@ NORM_HOURS = 24             # hourly medians of the norm of the response (as gw/
 NORM_MIN = 6                # a norm with ≥ 6 hours
 OOM_SPAN = 30 * 60          # s: the sum of the OOM rules
 OOM_FULL = OOM_SPAN // 60   # minute deltas of our own before an OOM alarm may go lower (a restart: REV-ns-a12 С-1)
-PROBE_UNIT = "kaskad-gw-probe.service"      # NS-D24: the oneshot probe — gw/probe/unit.py (a test compares them)
+PROBE_UNIT = _probe_unit.SERVICE            # NS-D24: "kaskad-gw-probe.service" (single source in gw/probe/unit.py)
 
 # q28: configurable NIC drops threshold presets (warn_on, warn_clear); "off" suppresses warn + push
 NIC_DROPS_PRESETS = {
@@ -76,7 +79,7 @@ CONNTRACK_HOLD = 6              # 60 s sustained pressure on normal tables
 CONNTRACK_TINY_MAX = 4096       # tiny VPS default nf_conntrack_max easily filled by 5-7 devices
 CONNTRACK_TINY_HOLD = 12        # 120 s sustained pressure on tiny tables
 CONNTRACK_TINY_CRIT = [98, 90]
-PROBE_MAX = 96 * 1024 ** 2                  # its MemoryMax=96M
+PROBE_MAX = _probe_unit.MEMORY_MAX_BYTES    # its MemoryMax (single source of truth in gw/probe/unit.py)
 PROBE_GAP = 100.0           # s between two writes of probe-state.json: a run is missing (its timer: 60 s + ≤ 10 s)
 PROBE_ALIVE = 600.0         # s: probe-state.json written this recently — the probe's timer is active
 SUB_MAX = 16                # parts of a rule kept in hostmon.json (mounts, certificates)
@@ -837,13 +840,29 @@ def _ev_disk_eta(rule, st, s, rs, cfg, ctx, now, mono):
     return _real(rs, rule, lvl, _r1(eta_h), find, msg("gw_host.advice.disk"), mount=mount)
 
 
+_OOM_UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}\.(?:service|scope)$")
+
+
+def _valid_oom_unit(name):
+    """Validate a systemd unit name under system.slice (no path traversal or control chars)."""
+    if not isinstance(name, str) or ".." in name:
+        return None
+    return name if _OOM_UNIT_RE.fullmatch(name) else None
+
+
+def _is_kaskad_unit(unit):
+    """True for Kaskad's own units (kaskad-* and transient k3-* helpers)."""
+    return isinstance(unit, str) and (unit.startswith("kaskad-") or unit.startswith("k3-"))
+
+
 def _oom_minute(st, s, ctx, mono):
     """Once a minute: the deltas of oom_kill and of the cgroups between the SAME two minute reads (REV-3 П-1), into
     the window of 30 min — [mono, node, group, svc, unit, likely, max] (NS-D17, §2 «oom», «oom_svc»):
     K — Δ oom_kill of the node; L — Σ min(Δ oom_kill, Δ oom) of the slices (a global kill raises oom_kill of a slice
     without its oom — not in L); R = max(0, K − L) — a kill of the node when the memory was low (MemAvailable < 10 %
     or swap > 90 % within 5 min before), else of the limit of a group; L outside system.slice — a limit of a group
-    too; Δ oom of system.slice — a service at its MemoryMax (named by its own file, or «likely» by its cgroup gone).
+    too; Δ oom of system.slice — a service at its MemoryMax (named by its own file, by the kernel OOM log, or «likely»
+    by its cgroup gone / recreated inode).
     cgroup v1 or memory_localevents — no subtraction: the memory alone decides, a service only by its own file.
     NS-D24 (revised 17.10): a service at its limit with no name of its own, while the probe is alive (probe-state.json
     written within PROBE_ALIVE) and missed a run around this minute (the file not written since the last minute read,
@@ -877,8 +896,9 @@ def _oom_minute(st, s, ctx, mono):
             else:
                 L_out += min(dk, do)
     named = gone = None
+    units = cg.get("units") if both and isinstance(cg.get("units"), dict) else {}
+    units0 = cg0.get("units") if both and isinstance(cg0.get("units"), dict) else {}
     if both:
-        units, units0 = cg.get("units") or {}, cg0.get("units") or {}
         for name in sorted(units0):
             ev0, ev = units0.get(name), units.get(name)
             if not isinstance(ev0, dict):
@@ -891,10 +911,38 @@ def _oom_minute(st, s, ctx, mono):
                 gone = (name, ev0.get("max"))
     if not sub and named:
         svc = named[2]
+    # Blind spot A: a persistent MemoryMax unit hit OOM from oom=0 and systemd restarted it within the minute,
+    # creating a fresh cgroup with oom=0 and a new inode. Attribute only when uniquely identified.
+    if svc and not named and gone is None and both:
+        recreated = []
+        for name in sorted(units0):
+            ev0, ev = units0.get(name), units.get(name)
+            if not isinstance(ev0, dict) or not isinstance(ev, dict):
+                continue
+            ino0, ino1 = _num(ev0.get("ino")), _num(ev.get("ino"))
+            mx_u = _num(ev.get("max")) or _num(ev0.get("max"))
+            if ino0 and ino1 and ino0 != ino1 and mx_u and mx_u > 0:
+                recreated.append((name, mx_u))
+        if len(recreated) == 1:
+            gone = recreated[0]
+    kunit = _valid_oom_unit(cg.get("oom_unit")) if isinstance(cg, dict) else None
     unit = likely = mx = None
     if svc:
         if named:
             unit, likely, mx = named[0], False, named[1]
+        elif kunit:
+            unit, likely = kunit, False
+            mx = _num(cg.get("oom_max"))
+            if not (mx and mx > 0):
+                ev = units.get(kunit)
+                ev0 = units0.get(kunit)
+                mx = (_num(ev.get("max")) if isinstance(ev, dict) else None) or \
+                     (_num(ev0.get("max")) if isinstance(ev0, dict) else None)
+            if not (mx and mx > 0) and (kunit == PROBE_UNIT or kunit.startswith("kaskad-gw-probe")
+                                        or kunit == "kaskad-gw-speedq.service"):
+                mx = PROBE_MAX
+            if not (mx and mx > 0):
+                mx = None
         elif gone:
             unit, likely, mx = gone[0], True, gone[1]
         elif _probe_missed(pmt, _num(prev.get("pmt")), _num(st.get("at"))):
@@ -940,10 +988,10 @@ def _ev_oom(rule, st, s, rs, cfg, ctx, now, mono):
     grp = sum(x[2] for x in st["oomwin"])
     if node:
         return _real(rs, rule, "crit", node, _find("oom", "crit", times=_times(node), min=30),
-                     msg("gw_host.advice.mem"))
+                     msg("gw_host.advice.mem"), code="E_HOST_OOM")
     if grp:
         return _oom_hold(st, rs, _real(rs, rule, "warn", grp, _find("oom", "warn", times=_times(grp), min=30),
-                                       msg("gw_host.advice.oom")))
+                                       msg("gw_host.advice.oom"), code="E_OOM_GROUP"))
     return _oom_hold(st, rs, _real(rs, rule, "ok", 0))
 
 
@@ -958,18 +1006,20 @@ def _ev_oom_svc(rule, st, s, rs, cfg, ctx, now, mono):
     n = sum(x[3] for x in hits)
     last = hits[-1]
     unit, likely, mx = last[4], last[5], last[6]
-    mb = int(mx // MIB) if _num(mx) else None
+    mb = int(mx // MIB) if (_num(mx) and mx >= MIB) else None
     if likely == "probe":
-        find, adv = _find("oom_svc", "warn", "_probe", max=mb), msg("gw_host.advice.oom_svc")      # NS-D24
+        find, adv, code = _find("oom_svc", "warn", "_probe", max=mb), msg("gw_host.advice.oom_svc"), "E_OOM_SVC_PROBE"      # NS-D24
     elif unit and mb is not None:
         find = _find("oom_svc", "warn", "_likely" if likely else "", unit=unit, max=mb)
-        adv = msg("gw_host.advice.oom_svc") if unit.startswith("kaskad-") else msg("gw_host.advice.oom_svc_other")
+        adv = msg("gw_host.advice.oom_svc") if _is_kaskad_unit(unit) else msg("gw_host.advice.oom_svc_other")
+        code = "E_OOM_SVC_GONE" if likely else "E_OOM_SVC"
     elif unit:
         find = _find("oom_svc", "warn", "_likely_nomax" if likely else "_nomax", unit=unit)
-        adv = msg("gw_host.advice.oom_svc") if unit.startswith("kaskad-") else msg("gw_host.advice.oom_svc_other")
+        adv = msg("gw_host.advice.oom_svc") if _is_kaskad_unit(unit) else msg("gw_host.advice.oom_svc_other")
+        code = "E_OOM_SVC_GONE" if likely else "E_OOM_SVC"
     else:                                           # NS-D24: no name — the common advice, not «your program»
-        find, adv = _find("oom_svc", "warn", "_any"), msg("gw_host.advice.oom_svc_any")
-    return _real(rs, rule, "warn", n, find, adv, unit=unit)
+        find, adv, code = _find("oom_svc", "warn", "_any"), msg("gw_host.advice.oom_svc_any"), "E_OOM_SVC_UNKNOWN"
+    return _real(rs, rule, "warn", n, find, adv, unit=unit, code=code)
 
 
 def _ev_ratio(rule, st, s, rs, cfg, ctx, now, mono):
@@ -1321,7 +1371,7 @@ def step(rs, cur, rule, ctx, now, mono):
     why = cur.get("why")
     rs["level"], rs["why"] = lvl, why
     if lvl in REAL:
-        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit"):
+        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit", "code"):
             if k in cur:
                 rs[k] = cur[k]
             else:
@@ -1406,6 +1456,8 @@ def _publish(rs, rule, ctx, ev, level, frm, mono, why=None):
             "what": msg("gw_host.check." + rule["id"]),
             "find": rs.get("find") if ev in ("raise", "lower") else None,
             "why": msg("gw_host.why." + why) if why else None}
+    if ev in ("raise", "lower") and rs.get("code"):
+        args["code"] = rs["code"]
     if rule["id"] == "cert":
         # clear/na have no finding. Keep the source of the alert even if the
         # current sample only lists the site certificate (or no certificate).
@@ -1428,7 +1480,7 @@ def _cur(rule, st, s, rs, cfg, ctx, now, mono):
         if rs.get("level") is None:
             return _wait(None, None)
         cur = {"level": rs["level"], "why": rs.get("why"), "reused": True}
-        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit"):
+        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit", "code"):
             if k in rs:
                 cur[k] = rs[k]
         if rs["level"] == "wait":                   # REV-ns-a12-2 З-9: «ждёт истории: N мин из M» in every round
@@ -1563,7 +1615,7 @@ def instant(raw, cfg, ctx, now=None):
         else:
             one = dict(rule, hold=1)
             cur = _cur(one, st, s, rs, cfg, ctx, now, st["mono"])
-        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit"):
+        for k in ("value", "find", "advice", "args", "points", "problem", "mount", "what", "unit", "code"):
             if k in cur:
                 rs[k] = cur[k]
         rs["level"], rs["why"] = cur.get("level"), cur.get("why")
@@ -1582,6 +1634,8 @@ def _finding(rule, rs, st, lang):
          "msg": rs.get("find"), "advice_msg": rs.get("advice"),
          "alarm": bool(rule["alarm"]) and RANK[shown] >= RANK[rule["alarm"]]}
     f["problem"] = f["alarm"] and rule["id"] not in NO_PROBLEM and rs.get("problem") is not False
+    if rs.get("code"):
+        f["code"] = rs["code"]
     p = rs.get("pending")
     if p is not None and rs.get("said") in RANK and RANK[p] < RANK[rs["said"]] and _num(rs.get("quiet_until")) \
             is not None and mono is not None and now is not None:
@@ -1862,6 +1916,8 @@ def to_disk(state):
         rec = dict((k, rs.get(k)) for k in KEEP_RS)
         if rid == "cert" and rs.get("pushed_ip"):
             rec["pushed_ip"] = True
+        if rs.get("code"):
+            rec["code"] = rs["code"]
         if rid == "softnet":
             rec["counter"] = "dropped"
         rec["sub"] = dict(rs["sub"]) if isinstance(rs.get("sub"), dict) and rs["sub"] else None
@@ -1918,6 +1974,8 @@ def from_disk(doc, mono, now=None):
         for k in ("find", "advice"):                 # the words of a stale finding after a restart: a msg of ours
             if not _our_msg(rs.get(k)):
                 rs[k] = None
+        if isinstance(rec.get("code"), str) and re.fullmatch(r"E_[A-Z0-9_]{1,40}", rec["code"]):
+            rs["code"] = rec["code"]
         if rid == "cert" and rs.get("pushed"):
             # Upgrades may only have the finding of the open alert.
             key = (rs.get("find") or {}).get("key", "")

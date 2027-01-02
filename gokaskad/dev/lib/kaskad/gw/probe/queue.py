@@ -33,7 +33,7 @@ Rules:
   at most WRITE_S during a test, POLL_S in a wait — and ends the test it runs with a reset: «stopped»). ``hb`` — the
   worker's last write: older than HB_LOST_S while it says queued/running — ``view`` tells ``lost`` (the worker died:
   a kill, the memory) and a new start takes its place.
-* The worker: ``systemd-run --unit=kaskad-gw-speedq`` (Nice 10, idle I/O, MemoryMax 96M, RuntimeMaxSec by the number
+* The worker: ``systemd-run --unit=kaskad-gw-speedq`` (Nice 10, idle I/O, MemoryHigh 192M, MemoryMax 256M, RuntimeMaxSec by the number
   of exits, TimeoutStopSec 20) — every argument ours (the id: 10 hex). SIGTERM (a stop of the unit, ``gw disable``,
   the end of RuntimeMaxSec) ends it as a stop (``why: term``).
 """
@@ -49,7 +49,7 @@ from ... import paths, util
 from ...errors import CONFLICT, KaskadError
 from ...i18n import tr, trn
 from .. import exits, model, policy as P
-from . import fetch, run, speed
+from . import fetch, run, speed, unit
 
 VERSION = 1
 UNIT = "kaskad-gw-speedq.service"
@@ -245,8 +245,9 @@ def command(qid, n, mb, max_s, lib=None):
             "runpy.run_module('kaskad.gw.probe', run_name='__main__', alter_sys=True)" % (lib or paths.lib_current()))
     return (["systemd-run", "--unit=" + UNIT[:-len(".service")], "--description=Kaskad 3: speed of all exits",
              "--collect", "--no-block", "--quiet"]
-            + ["--property=" + p for p in ("Nice=10", "IOSchedulingClass=idle", "MemoryMax=96M",
-                                            "RuntimeMaxSec=%d" % _runtime(n, mb, max_s), "TimeoutStopSec=20")]
+            + ["--property=" + p for p in ("Nice=10", "IOSchedulingClass=idle",
+                                           "MemoryHigh=%s" % unit.MEMORY_HIGH, "MemoryMax=%s" % unit.MEMORY_MAX,
+                                           "RuntimeMaxSec=%d" % _runtime(n, mb, max_s), "TimeoutStopSec=20")]
             + [PYTHON, "-I", "-c", code, "--queue", qid])
 
 

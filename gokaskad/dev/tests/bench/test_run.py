@@ -57,8 +57,8 @@ class CommandTest(RunCase):
                                     "--description=Kaskad 3: server check", "--collect", "--no-block", "--quiet"])
         props = [a.split("=", 1)[1] for a in argv if a.startswith("--property=")]
         self.assertEqual(props, ["CPUWeight=1", "IOWeight=1", "CPUSchedulingPolicy=idle", "Nice=19",
-                                 "IOSchedulingClass=idle", "MemoryMax=256M", "RuntimeMaxSec=600", "IPAccounting=yes",
-                                 "CPUAccounting=yes", "TimeoutStopSec=30",
+                                 "IOSchedulingClass=idle", "MemoryHigh=256M", "MemoryMax=384M", "RuntimeMaxSec=600",
+                                 "IPAccounting=yes", "CPUAccounting=yes", "TimeoutStopSec=30",
                                  "ExecStopPost=/bin/rm -f " + os.path.join(run.work_dir(RID), "fio.tmp")])
         # З-7: a path that is not plain (a space, «%», a quote) — no ExecStopPost; the boot and the next check remove it
         for odd in ("/var/lib/kas kad/bench", "/var/lib/%n", '/var/lib/"x'):

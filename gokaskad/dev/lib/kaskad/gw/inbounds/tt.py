@@ -78,6 +78,8 @@ CRED_PATH = "/run/credentials/%s/%s" % (UNIT, CRED_NAME)     # where systemd put
 CLIENT_LINE = "[[client]]"                      # one account of credentials.toml; none — the server never runs (has_accounts)
 GREP = "/bin/grep"                              # the ExecCondition of the accounts (/bin: merged /usr or not)
 START_LIMIT = (60, 10)                          # StartLimitIntervalSec, StartLimitBurst: a crash loop stops (R-tt-empty)
+MEMORY_HIGH = "320M"                            # soft reclaim margin before MemoryMax under cgroup v2
+MEMORY_MAX = "384M"
 WATCH_SERVICE = "kaskad-gw-tt-watch.service"
 WATCH_TIMER = "kaskad-gw-tt-watch.timer"
 RESTART_UNIT = "kaskad-gw-tt-restart"           # transient (systemd-run): the batched restart of Р-8
@@ -1139,7 +1141,8 @@ class TtInbound(Inbound):
             "LoadCredential=%s:%s" % (CRED_NAME, self.path(CRED_NAME)),
             "Restart=always",
             "RestartSec=2",
-            "MemoryMax=384M",
+            "MemoryHigh=%s" % MEMORY_HIGH,
+            "MemoryMax=%s" % MEMORY_MAX,
             "TasksMax=512",
             "LimitNOFILE=65536",
             "NoNewPrivileges=true",
@@ -1222,7 +1225,9 @@ class TtInbound(Inbound):
             tunnel.install_units(runner, texts)
             unit_changed = True
         else:
-            unit_changed = bool(tunnel.refresh_units(runner, texts))
+            old_unit = util.read_text(tunnel.unit_file(UNIT))
+            unit_changed = (bool(tunnel.refresh_units(runner, texts))
+                            and tunnel.unit_needs_restart(old_unit, texts.get(UNIT)))
         cred_changed = old_cred != files[self.path(CRED_NAME)][0]
         stopped = False
         if not self.accounts(st, sec):                  # has_accounts: the server never runs without one — it waits
@@ -1608,6 +1613,18 @@ def _userdel(runner, user):
 def _unlink(path):
     if os.path.lexists(path):
         os.unlink(path)
+
+
+def refresh_unit_text():
+    """Unit text of kaskad-gw-tt.service for ``unit_refresh`` (soft-line refresh on upgrade without restart).
+    Reads state.json for port < 1024 capability flag; if state/loader is unreadable, preserves existing disk text."""
+    from kaskad import state
+    try:
+        st = state.load()
+        ad = TtInbound()
+        return ad.unit_texts(None, st if tunnel.inbound_cfg(st, KIND) is not None else None)[UNIT]
+    except Exception:                               # noqa: BLE001 — unreadable state/loader: leave on disk
+        return util.read_text(tunnel.unit_file(UNIT))
 
 
 registry.register(TtInbound)

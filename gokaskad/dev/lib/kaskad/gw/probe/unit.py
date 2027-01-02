@@ -1,7 +1,7 @@
 """The units of the probes (docs/k3/SPEC-stage1-exits §5.7; stage 1, T6).
 
-``kaskad-gw-probe.service`` (``Type=oneshot``, ``Nice=10``, ``IOSchedulingClass=idle``, ``MemoryMax=96M``,
-``TimeoutStartSec=120``, no ``CPUQuota``) + ``kaskad-gw-probe.timer`` (``OnBootSec=2min``, ``OnUnitActiveSec=60``,
+``kaskad-gw-probe.service`` (``Type=oneshot``, ``Nice=10``, ``IOSchedulingClass=idle``, ``MemoryHigh=192M``,
+``MemoryMax=256M``, ``TimeoutStartSec=120``, no ``CPUQuota``) + ``kaskad-gw-probe.timer`` (``OnBootSec=2min``, ``OnUnitActiveSec=60``,
 ``RandomizedDelaySec=10``: without ``OnBootSec`` a timer with ``OnUnitActiveSec`` alone never fires after a reboot until
 the service has run once, as ``units.py`` knows) and the template ``kaskad-gw-probe@.service`` — the manual speed test
 of one exit (``systemctl start kaskad-gw-probe@<exit id>.service``; ``<exit id>:force`` — past the day's budget).
@@ -24,6 +24,9 @@ TIMER = "kaskad-gw-probe.timer"
 TEMPLATE = "kaskad-gw-probe@.service"
 UNITS = (TIMER, SERVICE, TEMPLATE)
 PYTHON = "/usr/bin/python3"
+MEMORY_HIGH = "192M"
+MEMORY_MAX = "256M"
+MEMORY_MAX_BYTES = 256 * 1024 ** 2
 _EID = re.compile(r"^e-[0-9a-f]{10}(-[0-9]{1,3})?$")
 
 
@@ -43,7 +46,8 @@ def _service(desc, args=""):
         "Type=oneshot",
         "Nice=10",
         "IOSchedulingClass=idle",
-        "MemoryMax=96M",
+        "MemoryHigh=%s" % MEMORY_HIGH,
+        "MemoryMax=%s" % MEMORY_MAX,
         "TimeoutStartSec=120",
         _exec(args),
         "",

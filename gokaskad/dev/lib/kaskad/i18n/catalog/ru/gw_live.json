@@ -108,7 +108,7 @@
  "gw_live.result.core_dump": "аварийно завершилась",
  "gw_live.result.exec_condition": "не запустилась: условие запуска не выполнено",
  "gw_live.result.exit_code": "завершилась с ошибкой",
- "gw_live.result.oom_kill": "остановлена: не хватило памяти",
+ "gw_live.result.oom_kill": "остановлена: не хватило памяти [E_SVC_OOM]",
  "gw_live.result.other": "не работает ({result})",
  "gw_live.result.resources": "не запустилась: не хватило ресурсов",
  "gw_live.result.signal": "остановлена сигналом",

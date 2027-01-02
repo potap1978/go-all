@@ -35,7 +35,7 @@ _MOBILE = (420, 670)
 _MAX_FRAME = 1200000
 _KEYS = {"Tab": 9, "Backspace": 8, "Enter": 13, "Delete": 46, "ArrowLeft": 37,
          "ArrowRight": 39, "Home": 36, "End": 35, "ArrowDown": 40, "ArrowUp": 38}
-_ERRORS = ("blocked", "layout_changed", "unavailable", "busy", "timeout", "low_memory", "login_required")
+_ERRORS = ("blocked", "layout_changed", "unavailable", "busy", "timeout", "low_memory", "login_required", "oom_killed")
 _LIMIT = 600
 
 
@@ -275,6 +275,21 @@ def _human(provider, account, device="desktop"):
             del image
 
 
+def _cgroup_oom_killed(cgroup_file="/proc/self/cgroup", cgroup_root="/sys/fs/cgroup"):
+    try:
+        for group in Path(cgroup_file).read_text().splitlines():
+            group = group.strip()
+            if re.fullmatch(r"0::/system\.slice/k3-partner-login-[a-f0-9]{16}\.service", group):
+                events = (Path(cgroup_root) / group[4:] / "memory.events").read_text()
+                for line in events.splitlines():
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] in ("oom", "oom_kill") and int(parts[1]) > 0:
+                        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -284,9 +299,12 @@ if __name__ == "__main__":
         else:
             _human(*sys.argv[1:])
     except b._Stop as exc:
-        _reply(code=exc.args[0] if exc.args[0] in _ERRORS else "unavailable")
+        code = exc.args[0] if exc.args[0] in _ERRORS else "unavailable"
+        if code in ("unavailable", "timeout", "layout_changed") and _cgroup_oom_killed():
+            code = "oom_killed"
+        _reply(code=code)
     except Exception:
-        _reply(code="unavailable")
+        _reply(code="oom_killed" if _cgroup_oom_killed() else "unavailable")
 
 
 # Panel process. The isolated interpreter receives the two installed sources
@@ -320,23 +338,50 @@ def _worker_command(size, provider, account, *, pilot=False, workspace=False):
     return _unit(cmd, pilot=pilot, workspace=workspace)
 
 
-def _workspace_memory():
-    # Leave the gateway headroom. MemoryMax is a ceiling, not a reservation.
+def _mem_available_mb():
     try:
         line = next(s for s in Path("/proc/meminfo").read_text().splitlines() if s.startswith("MemAvailable:"))
-        available = int(line.split()[1]) // 1024
-        return 768 if available >= 1600 else 640 if available >= 1280 else 480 if available >= 896 else 352
+        return int(line.split()[1]) // 1024
     except (OSError, StopIteration, ValueError, IndexError):
-        return 352
+        return None
+
+
+def _login_memory_for(available):
+    if available is None:
+        return 384
+    return 640 if available >= 1600 else 512 if available >= 1152 else 448 if available >= 832 else 384
+
+
+def _login_memory():
+    # Leave the gateway headroom. MemoryMax is a ceiling, not a reservation.
+    return _login_memory_for(_mem_available_mb())
+
+
+def _workspace_memory():
+    # Leave the gateway headroom. MemoryMax is a ceiling, not a reservation.
+    available = _mem_available_mb()
+    login_mem = _login_memory_for(available)
+    if available is None:
+        return login_mem
+    ws_mem = 768 if available >= 1600 else 640 if available >= 1280 else 480 if available >= 896 else 384
+    return max(ws_mem, login_mem)
+
+
+def _memory_high(mem_max):
+    # Reclaim Chromium caches smoothly at ~85% before MemoryMax invokes OOM kill.
+    return max(1, int(mem_max * 0.85))
 
 
 def _unit(cmd, *, pilot=False, workspace=False):
     if not _separate():
         return cmd
+    mem_max = _workspace_memory() if workspace else _login_memory()
+    mem_high = _memory_high(mem_max)
     return ["/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--pipe", "--service-type=exec",
             "--unit=k3-partner-login-" + secrets.token_hex(8) + ".service",
             "-p", "NoNewPrivileges=yes", "-p", "CPUQuota=80%", "-p", "Nice=10",
-            "-p", "MemoryMax=%dM" % (_workspace_memory() if workspace else 352), "-p", "MemorySwapMax=0", "-p", "TasksMax=512" if workspace else "TasksMax=192",
+            "-p", "MemoryHigh=%dM" % mem_high, "-p", "MemoryMax=%dM" % mem_max, "-p", "MemorySwapMax=0",
+            "-p", "TasksMax=512" if workspace else "TasksMax=256",
             "-p", "TimeoutStopSec=4s", "-p", "RuntimeMaxSec=1820s" if pilot else "RuntimeMaxSec=620s", "--"] + cmd
 
 
@@ -349,6 +394,14 @@ class _Channel:
         self.mutex = threading.Lock()
         source = _source()
         cmd = _worker_command(len(source), provider, account, workspace=bool(mode)) + [device]
+        unit_name = None
+        for tok in cmd:
+            if tok == "--":
+                break
+            if isinstance(tok, str) and tok.startswith("--unit="):
+                unit_name = tok[len("--unit="):]
+                break
+        self.unit_name = unit_name
         if mode:
             cmd.extend([mode, section])
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/",
@@ -373,14 +426,41 @@ class _Channel:
             self.proc.wait()
         self.proc.stdout.close()
 
+    def _unit_oomed(self):
+        if not self.unit_name:
+            return False
+        try:
+            from ..gw import hostprobe
+            return bool(hostprobe.unit_oom_recent(self.unit_name, window_s=30.0))
+        except Exception:
+            return False
+
+    def dead_code(self):
+        rc = self.proc.poll()
+        if rc is None:
+            try:
+                rc = self.proc.wait(timeout=0.15)
+            except subprocess.TimeoutExpired:
+                rc = self.proc.poll()
+        if rc in (-signal.SIGKILL, 137):
+            return "oom_killed"
+        if rc is not None and self._unit_oomed():
+            return "oom_killed"
+        if time.monotonic() - self.started > _LIMIT:
+            return "timeout"
+        return "unavailable"
+
     def screen(self, events):
         if self.mode:
             events = {"tab": self.tab, "events": events}
         raw = json.dumps(events, separators=(",", ":")).encode("ascii") + b"\n"
         if len(raw) > 16384:
             return _fail("invalid")
-        self.proc.stdin.write(raw)
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(raw)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return _fail(self.dead_code())
         end = time.monotonic() + 25
         line = bytearray()
         with selectors.DefaultSelector() as sel:
@@ -388,8 +468,13 @@ class _Channel:
             while not line.endswith(b"\n"):
                 if not sel.select(max(0, end - time.monotonic())):
                     return _fail("timeout")
-                part = os.read(self.proc.stdout.fileno(), 65536)
-                if not part or len(line) + len(part) > _MAX_FRAME:
+                try:
+                    part = os.read(self.proc.stdout.fileno(), 65536)
+                except (BrokenPipeError, OSError):
+                    return _fail(self.dead_code())
+                if not part:
+                    return _fail(self.dead_code())
+                if len(line) + len(part) > _MAX_FRAME:
                     return _fail("unavailable")
                 line.extend(part)
         value = json.loads(line)
@@ -399,7 +484,10 @@ class _Channel:
         if code == "signed":
             return {"ok": True, "code": "signed"}
         if code not in ("waiting", "page"):
-            return _fail(code if code in _ERRORS else "unavailable")
+            err = code if code in _ERRORS else "unavailable"
+            if err in ("unavailable", "timeout", "layout_changed") and self._unit_oomed():
+                return _fail("oom_killed")
+            return _fail(err)
         self.seq += 1
         out = {"ok": True, "code": code, "window": self.handle, "seq": self.seq}
         if self.mode:
@@ -553,11 +641,15 @@ def handle(owner, data):
             return _fail("stale")
         elif ws.command(events) and not ch.mode:
             return _fail("invalid")
-        elif time.monotonic() - ch.started > _LIMIT or ch.proc.poll() is not None:
+        elif time.monotonic() - ch.started > _LIMIT:
             result = _fail("timeout")
+        elif ch.proc.poll() is not None:
+            result = _fail(ch.dead_code())
         else:
             try:
                 result = ch.screen(events)
+            except (BrokenPipeError, OSError):
+                result = _fail(ch.dead_code())
             except Exception:
                 result = _fail("unavailable")
         if result.get("window") is None:

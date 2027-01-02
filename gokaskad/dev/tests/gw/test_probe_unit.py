@@ -26,7 +26,8 @@ class TextsTest(CliGwCase):
             self.assertIn(want, t)
         for text in (unit.service_text(), unit.template_text()):
             s = lines(text)
-            for want in ("Type=oneshot", "Nice=10", "IOSchedulingClass=idle", "MemoryMax=96M", "TimeoutStartSec=120"):
+            for want in ("Type=oneshot", "Nice=10", "IOSchedulingClass=idle", "MemoryHigh=192M",
+                         "MemoryMax=256M", "TimeoutStartSec=120"):
                 self.assertIn(want, s)
             self.assertFalse([ln for ln in s if ln.startswith("CPUQuota")])
         self.assertIn(" --exit %i", unit.template_text())

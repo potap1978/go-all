@@ -5,7 +5,7 @@ RESEARCH-node-score §2, §6.1).
 
     systemd-run --unit=kaskad-bench-<id> --collect --no-block
         -p CPUWeight=1 -p IOWeight=1 -p CPUSchedulingPolicy=idle -p Nice=19 -p IOSchedulingClass=idle
-        -p MemoryMax=256M -p RuntimeMaxSec=600 -p IPAccounting=yes -p CPUAccounting=yes -p TimeoutStopSec=30
+        -p MemoryHigh=256M -p MemoryMax=384M -p RuntimeMaxSec=600 -p IPAccounting=yes -p CPUAccounting=yes -p TimeoutStopSec=30
         /usr/bin/python3 -I -c "<runpy of kaskad.bench>" worker --id <id> --mode quick|full --by <who> …
 
 Rules:
@@ -24,7 +24,7 @@ Rules:
   the accounting of the unit — ``under_load: null`` and ``why_args.load = "unknown"`` (``load_unknown``).
 * The lock held by another check of the server (two starts at once) — ``skipped``/``running``; by the speed test of
   the exits — ``skipped``/``locked``.
-* Limits: ``MemoryMax=256M``, ``RuntimeMaxSec=600`` of the unit; the worker itself ends by ``DEADLINE_S`` (6 min:
+* Limits: ``MemoryHigh=256M``, ``MemoryMax=384M``, ``RuntimeMaxSec=600`` of the unit; the worker itself ends by ``DEADLINE_S`` (6 min:
   a step that does not fit — «не измерено: время вышло»), every command has its own timeout.
 * Stop: ``cancel(id)`` = ``systemctl stop`` of the unit; SIGTERM reaches the worker and the tools (KillMode of the
   cgroup); the worker writes what it measured with ``status: cancelled`` (``why``: ``stopped``, or ``timeout`` at
@@ -78,8 +78,11 @@ MANUAL = ("panel", "bot", "cli", "mcp", "ssh")
 IPERF_BY = ("panel", "bot", "cli", "ssh", "mcp")
 AUTO_SKIP = ("8b", "9")             # never by the schedule or the repeat (NS-S5, SS §2.8 п. 2): in their argv always
 INV_TESTS = ("mem_gb",)             # the rows of the inventory: not «measured» for the marks and results.json
+MEMORY_HIGH = "256M"
+MEMORY_MAX = "384M"
 PROPS = ("CPUWeight=1", "IOWeight=1", "CPUSchedulingPolicy=idle", "Nice=19", "IOSchedulingClass=idle",
-         "MemoryMax=256M", "RuntimeMaxSec=600", "IPAccounting=yes", "CPUAccounting=yes", "TimeoutStopSec=30")
+         "MemoryHigh=%s" % MEMORY_HIGH, "MemoryMax=%s" % MEMORY_MAX, "RuntimeMaxSec=600",
+         "IPAccounting=yes", "CPUAccounting=yes", "TimeoutStopSec=30")
 RUNTIME_MAX_S = 600
 DEADLINE_S = 360                    # the check ends itself well before RuntimeMaxSec
 PRECHECK_S = 10                     # «свободен» before a manual check

@@ -27,7 +27,7 @@
  "bench_run.why.stopped": "The check was stopped",
  "bench_run.why.timeout": "The check did not fit in 10 minutes and was stopped",
  "bench_run.why.error": "The check stopped on an error",
- "bench_run.why.killed": "The check broke off: the system stopped it (out of memory or the server rebooted)",
+ "bench_run.why.killed": "The check broke off: the system stopped it (out of memory or the server rebooted) [E_BENCH_KILLED]",
  "bench_run.why.no_pkgs": "Not measured: no sysbench and fio programs",
  "bench_run.why.no_openssl": "Not measured: no openssl program",
  "bench_run.why.time": "Not measured: the check ran out of time",

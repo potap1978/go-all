@@ -135,8 +135,8 @@ class StartTest(QueueCase):
         argv = [c for c in self.r.calls if c[0] == "systemd-run"][0]
         self.assertEqual(argv[:6], ["systemd-run", "--unit=kaskad-gw-speedq", "--description=Kaskad 3: speed of all exits",
                                     "--collect", "--no-block", "--quiet"])
-        for p in ("--property=Nice=10", "--property=MemoryMax=96M", "--property=TimeoutStopSec=20",
-                  "--property=IOSchedulingClass=idle"):
+        for p in ("--property=Nice=10", "--property=MemoryHigh=192M", "--property=MemoryMax=256M",
+                  "--property=TimeoutStopSec=20", "--property=IOSchedulingClass=idle"):
             self.assertIn(p, argv)
         self.assertEqual(argv[-6:-4], ["/usr/bin/python3", "-I"])
         self.assertEqual(argv[-2:], ["--queue", q["id"]])

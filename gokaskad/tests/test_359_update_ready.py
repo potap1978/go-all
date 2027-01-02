@@ -246,7 +246,7 @@ class BashSelfUpdateShaAndDropinTest(unittest.TestCase):
 
     def test_self_update_sha_resolution_branch_persistence_and_fallback(self):
         sha = "b" * 40
-        target_ver = "3.5.10"
+        target_ver = "3.5.12"
         self._install_mock_curl_and_systemctl(sha=sha, remote_ver=target_ver, api_fail=False)
         cmd = os.path.join(self.kroot, "usr", "local", "bin", "gokaskad")
         with open(cmd, "w", encoding="utf-8") as fh:

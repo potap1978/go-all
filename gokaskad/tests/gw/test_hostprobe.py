@@ -148,8 +148,9 @@ class ReadTest(HostProbeCase):
         self.assertFalse(raw["cg"]["local"])
         self.assertEqual(sorted(raw["cg"]["slices"]), ["system.slice", "user.slice"])      # machine.slice: none here
         self.assertEqual(raw["cg"]["slices"]["system.slice"], {"oom": 1, "oom_kill": 2})
+        probe_ino = os.stat(self.path("/sys/fs/cgroup/system.slice/kaskad-gw-probe.service")).st_ino
         self.assertEqual(raw["cg"]["units"], {"kaskad-gw-probe.service": {"max": 100663296, "oom": 0,
-                                                                          "oom_kill": 0}})
+                                                                          "oom_kill": 0, "ino": probe_ino}})
         self.assertEqual(raw["fd_proc"], [{"who": "xray", "open": 4, "soft": 1048576},
                                           {"who": "amneziawg-go", "open": 3, "soft": 1048576}])
         self.assertIsNone(raw["certs"])                                     # not the hour set

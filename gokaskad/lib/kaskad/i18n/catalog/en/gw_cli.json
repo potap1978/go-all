@@ -676,7 +676,7 @@
  "gw_cli.speedq.st.done": "done",
  "gw_cli.speedq.st.stopped": "stopped",
  "gw_cli.speedq.st.failed": "did not start",
- "gw_cli.speedq.st.lost": "broke off",
+ "gw_cli.speedq.st.lost": "broke off [E_SPEEDQ_LOST]",
  "gw_cli.speedq.st_item.queued": "queued",
  "gw_cli.speedq.st_item.wait": "waiting for its turn",
  "gw_cli.speedq.st_item.stopped": "stopped",

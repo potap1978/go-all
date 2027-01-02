@@ -108,7 +108,7 @@
  "gw_live.result.core_dump": "crashed",
  "gw_live.result.exec_condition": "did not start: its start condition was not met",
  "gw_live.result.exit_code": "exited with an error",
- "gw_live.result.oom_kill": "stopped: out of memory",
+ "gw_live.result.oom_kill": "stopped: out of memory [E_SVC_OOM]",
  "gw_live.result.other": "is down ({result})",
  "gw_live.result.resources": "did not start: not enough resources",
  "gw_live.result.signal": "stopped by a signal",

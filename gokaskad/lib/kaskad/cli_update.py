@@ -69,16 +69,29 @@ def _is_k3(path):
 
 def script():
     """A program of 3.x that knows --update-check/--self-update: the user's command (menu 11 replaces it), else the copy
-    the services run. A command of 2.x (goInstaller or a rollback put it back) — a clear refusal, not «code 2»."""
-    import os
-    for p in (paths.command(), paths.script_copy()):
-        if os.path.isfile(p) and _is_k3(p):
-            return p
-    for p in (paths.command(), paths.script_copy()):
-        if os.path.isfile(p):
-            raise KaskadError(tr("cli.update.old", version=file_version(p) or tr("cli.update.no_version")),
-                              code=errors.UNSUPPORTED)
-    raise KaskadError(tr("cli.update.not_found", command=paths.command(), copy=paths.script_copy()))
+    the services run. If the user's command exists and is not 3.x (e.g. rolled back to 2.x or free Kaskad), refuse
+    instead of falling back to a leftover /opt/kaskad/bin/gokaskad copy."""
+    cmd = paths.command()
+    if os.path.isfile(cmd):
+        if _is_k3(cmd):
+            return cmd
+        ver = file_version(cmd)
+        raise KaskadError(
+            tr("cli.update.old", version=ver or tr("cli.update.no_version")),
+            code=errors.UNSUPPORTED,
+            data={"reason": "requires_tty", "version": ver},
+        )
+    copy = paths.script_copy()
+    if os.path.isfile(copy):
+        if _is_k3(copy):
+            return copy
+        ver = file_version(copy)
+        raise KaskadError(
+            tr("cli.update.old", version=ver or tr("cli.update.no_version")),
+            code=errors.UNSUPPORTED,
+            data={"reason": "requires_tty", "version": ver},
+        )
+    raise KaskadError(tr("cli.update.not_found", command=cmd, copy=copy))
 
 
 def _run(runner, argv, timeout, env=None):

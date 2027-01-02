@@ -47,6 +47,7 @@ MENU_PASSWORD = "panel.cli.menuPassword"
 # in the cgroup is the light ones (ip, systemctl, xray api ≈30 MB, bash of gokaskad), the page cache of the files it
 # reads, and a backup in a request decoded in place (a 19 MB body: +70 MB peak, measured). 111 + 70 + 40 ≈ 220 MB at
 # worst: 512M keeps generous headroom for concurrent panel/MCP traffic and backup uploads on 1-2 GB nodes.
+MEMORY_HIGH = "384M"
 MEMORY_MAX = "512M"
 
 
@@ -66,6 +67,7 @@ def unit_text():
         "RestartSec=5",
         "Nice=10",
         "CPUQuota=25%",
+        "MemoryHigh=%s" % MEMORY_HIGH,
         "MemoryMax=%s" % MEMORY_MAX,
         "NoNewPrivileges=yes",
         "",

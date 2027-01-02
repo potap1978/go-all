@@ -1557,9 +1557,9 @@ class Round2Test(unittest.TestCase):
                          "Программы не справляются с соединениями: 2,5 отказа в секунду")
         node = self.oom_node()
         self.assertEqual(H.light(node.st, "ru")["top"][0]["text"],
-                         "Системе не хватило памяти, она убила программу (2 раза за 30 мин)")
+                         "Системе не хватило памяти, она убила программу (2 раза за 30 мин) [E_HOST_OOM]")
         self.assertEqual(H.light(node.st, "en")["top"][0]["text"],
-                         "The system ran out of memory and killed a program (2 times in 30 min)")
+                         "The system ran out of memory and killed a program (2 times in 30 min) [E_HOST_OOM]")
 
     def test_rtt_grew_five_times(self):
         node = Node()
@@ -1602,7 +1602,7 @@ class Round2Test(unittest.TestCase):
         self.assertEqual((rs["find"]["key"], rs["advice"]["key"]),
                          ("gw_host.find.oom_svc.warn_probe", "gw_host.advice.oom_svc"))
         self.assertEqual(H.light(node.st, "ru")["top"][0]["text"],
-                         "Проба goKaskad K-3, вероятно, упёрлась в свой лимит памяти (96 МБ) и была остановлена")
+                         "Проба goKaskad K-3, вероятно, упёрлась в свой лимит памяти (256 МБ) и была остановлена [E_OOM_SVC_PROBE]")
         node = self.probe_oom([every, every, every, lambda now: now - 1.0])    # the probe wrote: another service
         self.assertEqual((node.rs("oom_svc")["find"]["key"], node.rs("oom_svc")["advice"]["key"]),
                          ("gw_host.find.oom_svc.warn_any", "gw_host.advice.oom_svc_any"))

@@ -676,7 +676,7 @@
  "gw_cli.speedq.st.done": "готово",
  "gw_cli.speedq.st.stopped": "остановлен",
  "gw_cli.speedq.st.failed": "не запустился",
- "gw_cli.speedq.st.lost": "оборвался",
+ "gw_cli.speedq.st.lost": "оборвался [E_SPEEDQ_LOST]",
  "gw_cli.speedq.st_item.queued": "в очереди",
  "gw_cli.speedq.st_item.wait": "ждёт своей очереди",
  "gw_cli.speedq.st_item.stopped": "остановлен",

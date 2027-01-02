@@ -49,6 +49,7 @@ CRED = "ttc.toml"                   # the name of the credential (LoadCredential
 TTC_PORT_BASE = 13100               # the SOCKS listener of the sidecar of exit N: 127.0.0.1:13100+N
 MAX_TT_EXITS = 8                    # keys of TrustTunnel with a sidecar (a process each)
 TT_MARK = 0x2f1                     # SO_MARK of the socks outbounds gx-<id> of TrustTunnel: no ip rule, no route mark
+MEMORY_HIGH = "96M"                 # soft reclaim margin before MemoryMax under cgroup v2
 MEMORY_MAX = "128M"                 # of one sidecar (the stand measures it, SPEC-TT §11)
 LISTEN = "127.0.0.1"
 UP_STAMP = "ttc-%s.up"              # /run/kaskad/gw: when the sidecar was (re)started — LEG_GRACE of the joint С-6
@@ -221,6 +222,7 @@ def unit_text():
         "ExecStart=%s --config %%d/%s" % (ttbin.binary_path(WHICH), CRED),
         "Restart=always",
         "RestartSec=2",
+        "MemoryHigh=%s" % MEMORY_HIGH,
         "MemoryMax=%s" % MEMORY_MAX,
         "LimitNOFILE=65536",
         "NoNewPrivileges=true",
@@ -430,9 +432,12 @@ def ensure(runner, pool_exits, st=None, parser=None, force=False, pool=None):
     if parser is None:
         parser = exits.load_parser(runner)
     fields_of = getattr(parser, "tt_fields", None)
-    new_tpl = gsys.write_unit(TEMPLATE, unit_text())
+    old_tpl = util.read_text(tpl)
+    tpl_text = unit_text()
+    new_tpl = gsys.write_unit(TEMPLATE, tpl_text)
     if new_tpl:
         runner.run(["systemctl", "daemon-reload"])
+    tpl_restart = new_tpl and gsys.unit_needs_restart(old_tpl, tpl_text)
     units = [unit_of(e["id"]) for e in want]
     states = _states(runner, units)
     for e, unit in zip(want, units):
@@ -450,7 +455,7 @@ def ensure(runner, pool_exits, st=None, parser=None, force=False, pool=None):
                                          error=util.redact(" ".join((res.err or "").split())[:200]) or res.rc))
                 out["started"].append(e["id"])
                 _up(e["id"])
-            elif changed or new_tpl:
+            elif changed or tpl_restart:
                 runner.run(["systemctl", "restart", unit])
                 out["restarted"].append(e["id"])
                 _up(e["id"])

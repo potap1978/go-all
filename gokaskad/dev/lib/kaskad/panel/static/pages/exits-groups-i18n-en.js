@@ -643,7 +643,7 @@ window.KASKAD_I18N_ADD_EN["exits-groups"] = {
   "ep.ord.runDone": "Measured {a} of {b} · {f} failed · {t}",
   "ep.ord.runDone0": "Measured {a} of {b} · {t}",
   "ep.ord.runStopped": "Stopped · measured {a} of {b} · {t}",
-  "ep.ord.runLost": "Measuring broke off · measured {a} of {b} · {t}",
+  "ep.ord.runLost": "Measuring broke off · measured {a} of {b} · {t} [E_SPEEDQ_LOST]",
   "ep.ord.runBusy": "Measuring is already running — showing it",
   "ep.ord.runNothing": "Nothing to measure",
   "ep.ord.budgetQ": "Measure the speed of all exits in the level?",

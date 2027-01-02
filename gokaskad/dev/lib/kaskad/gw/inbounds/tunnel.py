@@ -476,9 +476,9 @@ def refresh_units(runner, texts):
     return names
 
 
-# Строки юнита, смена которых не требует перезапуска службы: daemon-reload достаточно (ExecReload берётся при
-# следующем reload, Description — только подпись).
-_SOFT_UNIT = re.compile(r"^(ExecReload|Description)=")
+# Unit lines whose change requires only daemon-reload, not a service restart (ExecReload= applies on next reload,
+# Description= is only a caption, MemoryHigh=/MemoryMax= are cgroup ceilings updated without disrupting active VPN).
+_SOFT_UNIT = re.compile(r"^(ExecReload|Description|MemoryHigh|MemoryMax)=")
 
 
 def unit_needs_restart(old, new):

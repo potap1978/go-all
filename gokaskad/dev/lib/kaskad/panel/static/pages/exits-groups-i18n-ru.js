@@ -643,7 +643,7 @@ window.KASKAD_I18N_ADD["exits-groups"] = {
   "ep.ord.runDone": "Измерено {a} из {b} · {f} не удалось · {t}",
   "ep.ord.runDone0": "Измерено {a} из {b} · {t}",
   "ep.ord.runStopped": "Остановлено · измерено {a} из {b} · {t}",
-  "ep.ord.runLost": "Замер прервался · измерено {a} из {b} · {t}",
+  "ep.ord.runLost": "Замер прервался · измерено {a} из {b} · {t} [E_SPEEDQ_LOST]",
   "ep.ord.runBusy": "Уже идёт замер — показываю его",
   "ep.ord.runNothing": "Измерять нечего",
   "ep.ord.budgetQ": "Измерить скорость всех выходов уровня?",

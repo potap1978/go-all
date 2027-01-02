@@ -31,7 +31,8 @@ def registry():
     """[(unit name, text function, kind)] — the units that their owners write only on an action of their own (and the
     argument-free ones that ``gw apply`` writes: an update that did not change the code still gets their captions)."""
     from .bench import sched_unit
-    from .gw import awgkmod, collect, exitsubs
+    from .gw import awgkmod, collect, exit_tt, exitsubs
+    from .gw.inbounds import tt as tt_inbound
     from .gw.probe import unit as probe_unit
     from .ipcert import ops as ipcert
     from .rules import timer as rtimer
@@ -58,6 +59,8 @@ def registry():
         (rtimer.LOAD_SERVICE, rtimer.load_service_text, ONESHOT),
         (rtimer.LOAD_TIMER, rtimer.load_timer_text, TIMER),
         (collect.UNIT, collect.unit_text, RUNNING),
+        (tt_inbound.UNIT, tt_inbound.refresh_unit_text, RUNNING),
+        (exit_tt.TEMPLATE, exit_tt.unit_text, RUNNING),
     ] + list(probe_unit.REFRESH) + [            # T6: the units of the probes (kaskad-gw-probe.service/.timer/@)
         (sched_unit.SERVICE, sched_unit.service_text, ONESHOT),       # B11: the schedule of the checks of the server,
         (sched_unit.TIMER, sched_unit.refresh_text, TIMER),           # the timer's text from the state (§2.4)

@@ -34,6 +34,8 @@ amneziawg-go — the process of that name with the most open files (/proc/*/comm
 import calendar
 import errno
 import os
+import re
+import subprocess
 import time
 
 from .. import paths
@@ -47,6 +49,26 @@ XRAY_UNIT = "kaskad-gw-xray.service"           # = live.XRAY_UNIT (a test compar
 SLICE_FIRST = ("system.slice", "user.slice", "machine.slice")
 CPU_FIELDS = 8                     # user nice system idle iowait irq softirq steal
 CONTAINERS = ("lxc", "lxc-libvirt", "openvz", "docker", "podman", "systemd-nspawn", "wsl", "container-other")
+
+KMSG_WINDOW_S = 90.0               # s: lookback window for /dev/kmsg and journalctl -k OOM attribution
+KMSG_FUTURE_SKEW_S = 60.0          # s: tolerance for sched_clock vs CLOCK_MONOTONIC forward skew
+KMSG_MAX_BYTES = 512 * 1024        # hard cap on bytes read from /dev/kmsg on an OOM minute
+KMSG_MAX_RECORDS = 4096            # hard cap on records processed from /dev/kmsg on an OOM minute
+KMSG_READ_CHUNK = 8192             # per-read buffer size for /dev/kmsg (one record on Linux)
+KMSG_EPIPE_RETRIES = 2             # max EPIPE retries on /dev/kmsg ring-buffer wraparound
+JOURNAL_TIMEOUT_S = 1.5            # strict timeout for journalctl -k fallback
+JOURNAL_MAX_BYTES = 256 * 1024     # hard cap on stdout parsed from journalctl -k
+JOURNAL_LINES = 80                 # -n cap for journalctl -k fallback
+
+_OOM_UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}\.(?:service|scope)$")
+_OOM_SLICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,127}\.slice$")
+_OOM_MAX_DEPTH = 8
+_OOM_KV_RE = re.compile(r"(?:^|[\s,])(oom_memcg|oom_cgroup|task_memcg)=/system\.slice/([^\s,]+)")
+_OOM_LIMIT_RE = re.compile(r"\blimit of\s+/system\.slice/([^\s,]+)")
+_OOM_IN_RE = re.compile(r"\bin\s+/system\.slice/([^\s,]+)")
+_OOM_MEM_LIMIT_RE = re.compile(r"\bmemory:\s+usage\s+\d+kB,\s+limit\s+(\d+)kB\b")
+_OOM_MIN_LIMIT_KB = 1024           # 1 MiB floor for parsed memcg limit
+_OOM_MAX_LIMIT_KB = 1 << 30        # 1 TiB ceiling (excludes Linux PAGE_COUNTER_MAX unlimited sentinel)
 
 TIME_ERROR = 5                     # adjtimex(): the clock is not synchronised
 STA_UNSYNC = 0x0040
@@ -70,6 +92,9 @@ class _Cache(object):
         self.virt_done = False
         self.own = ()              # the addresses of the interfaces (own_addrs)
         self.own_at = None
+        self.sys_oom = None        # previous minute's system.slice/memory.events oom counter
+        self.last_oom_rel = None   # (unit, rel_parts) from the last kernel OOM lookup
+        self.last_oom_limit = None # bytes from kernel 'memory: usage ..., limit <N>kB' paired with last_oom_rel
 
 
 _C = _Cache()
@@ -496,6 +521,296 @@ def _lists(mono, force=False):
     _C.pids = _list_pids()
 
 
+# ── kernel OOM attribution (only run on the rare minute when system.slice oom grows) ──
+
+def _valid_oom_unit(name):
+    """Strictly validate a systemd unit name under system.slice (no path traversal, no control/ANSI chars)."""
+    if not isinstance(name, str) or ".." in name:
+        return None
+    return name if _OOM_UNIT_RE.fullmatch(name) else None
+
+
+def _extract_unit_and_rel(subpath):
+    """Validate a cgroup subpath after '/system.slice/' and return (unit, rel_parts) or None.
+    Skips valid intermediate systemd '.slice' segments (unescaping /dev/kmsg '\\x5c' -> '\\' for on-disk
+    rel_parts lookup) up to _OOM_MAX_DEPTH, then validates the first non-slice segment as .service/.scope."""
+    if not isinstance(subpath, str) or not subpath or len(subpath) > 512:
+        return None
+    if ".." in subpath or not all(0x21 <= ord(c) <= 0x7e for c in subpath):
+        return None
+    parts = subpath.split("/")
+    if len(parts) > _OOM_MAX_DEPTH:
+        return None
+    rel = []
+    for seg in parts:
+        if seg.endswith(".slice"):
+            if not _OOM_SLICE_RE.fullmatch(seg):
+                return None
+            disk_seg = seg.replace("\\x5c", "\\")
+            if ".." in disk_seg or "/" in disk_seg or not _OOM_SLICE_RE.fullmatch(disk_seg):
+                return None
+            rel.append(disk_seg)
+            continue
+        unit = _valid_oom_unit(seg)
+        if not unit:
+            return None
+        rel.append(unit)
+        return unit, tuple(rel)
+    return None
+
+
+def _extract_unit_from_subpath(subpath):
+    """Validate a cgroup subpath after '/system.slice/' and return its .service/.scope unit name."""
+    res = _extract_unit_and_rel(subpath)
+    return res[0] if res else None
+
+
+def _parse_oom_target(msg):
+    """Extract (unit, rel_parts) from a kernel memcg OOM log line, or None."""
+    if not isinstance(msg, str) or not msg:
+        return None
+    if "global_oom" in msg or "CONSTRAINT_NONE" in msg:
+        return None
+    if ("CONSTRAINT_MEMCG" not in msg
+            and "Memory cgroup out of memory" not in msg
+            and "killed as a result of limit of " not in msg):
+        return None
+    kv = {}
+    for m in _OOM_KV_RE.finditer(msg):
+        kv.setdefault(m.group(1), m.group(2))
+    for key in ("oom_memcg", "oom_cgroup", "task_memcg"):
+        if key in kv:
+            res = _extract_unit_and_rel(kv[key])
+            if res:
+                return res
+    m = _OOM_LIMIT_RE.search(msg)
+    if m:
+        res = _extract_unit_and_rel(m.group(1))
+        if res:
+            return res
+    m = _OOM_IN_RE.search(msg)
+    if m:
+        return _extract_unit_and_rel(m.group(1))
+    return None
+
+
+def _parse_oom_line(msg):
+    """Extract a validated system.slice unit name from a kernel memcg OOM log line, or None."""
+    res = _parse_oom_target(msg)
+    return res[0] if res else None
+
+
+def _parse_kmsg_record(line):
+    """Parse one /dev/kmsg record '<prio>,<seq>,<usec>[,...];<msg>' -> (ts_s, msg) or (None, None)."""
+    if not line or line[0] in (" ", "\t"):
+        return None, None
+    head, sep, msg = line.partition(";")
+    if not sep:
+        return None, None
+    parts = head.split(",")
+    if len(parts) < 3:
+        return None, None
+    prio, seq, usec = _int(parts[0]), _int(parts[1]), _int(parts[2])
+    if prio is None or seq is None or usec is None or prio < 0 or seq < 0 or usec < 0:
+        return None, None
+    return usec / 1e6, msg
+
+
+def _read_kmsg_lines(since_mono_s, now_mono):
+    """Non-blocking bounded read of recent /dev/kmsg messages -> ([msg, ...], complete: bool).
+    ``complete`` is True when /dev/kmsg was drained to EAGAIN/EOF without hitting caps or persistent EPIPE."""
+    path = _p("/dev/kmsg")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return [], False
+    out = []
+    total = 0
+    records = 0
+    epipe_tries = 0
+    complete = False
+    carry = b""
+    cutoff = now_mono - float(since_mono_s)
+    hi = now_mono + KMSG_FUTURE_SKEW_S
+
+    def feed_line(raw_line):
+        nonlocal records
+        records += 1
+        line = raw_line.decode("utf-8", errors="replace")
+        ts_s, msg = _parse_kmsg_record(line)
+        if ts_s is None or ts_s < cutoff or ts_s > hi:
+            return
+        out.append(msg)
+
+    try:
+        while total < KMSG_MAX_BYTES and records < KMSG_MAX_RECORDS:
+            try:
+                chunk = os.read(fd, KMSG_READ_CHUNK)
+            except BlockingIOError:
+                complete = True
+                break
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    complete = True
+                    break
+                if e.errno == errno.EPIPE:
+                    # Ring-buffer wraparound advances the kernel cursor to log_first_seq; allow bounded retries.
+                    carry = b""
+                    epipe_tries += 1
+                    if epipe_tries <= KMSG_EPIPE_RETRIES:
+                        continue
+                    break
+                break
+            if not chunk:
+                complete = True
+                break
+            rem = KMSG_MAX_BYTES - total
+            hit_bytes = len(chunk) > rem
+            if hit_bytes:
+                chunk = chunk[:rem]
+            total += len(chunk)
+            data = carry + chunk
+            lines = data.split(b"\n")
+            carry = lines.pop()
+            for ln in lines:
+                if records >= KMSG_MAX_RECORDS:
+                    break
+                feed_line(ln)
+            if hit_bytes:
+                break
+        if complete and carry and records < KMSG_MAX_RECORDS:
+            feed_line(carry)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return out, complete
+
+
+def _parse_oom_limit_bytes(msg):
+    """Extract memcg memory limit in bytes from Linux 'memory: usage <U>kB, limit <L>kB, ...', or None."""
+    if not isinstance(msg, str) or "limit " not in msg:
+        return None
+    m = _OOM_MEM_LIMIT_RE.search(msg)
+    if not m:
+        return None
+    kb = _int(m.group(1))
+    if kb is None or kb < _OOM_MIN_LIMIT_KB or kb > _OOM_MAX_LIMIT_KB:
+        return None
+    return kb * 1024
+
+
+def _scan_oom_lines(lines):
+    """Scan ordered kernel log messages for the latest system.slice memcg OOM -> (unit, rel, limit_bytes) | None."""
+    found = None
+    pending_limit = None
+    for msg in lines:
+        if not isinstance(msg, str) or not msg:
+            continue
+        if "global_oom" in msg or "CONSTRAINT_NONE" in msg or "invoked oom-killer" in msg:
+            pending_limit = None
+            continue
+        lim = _parse_oom_limit_bytes(msg)
+        if lim is not None:
+            pending_limit = lim
+            continue
+        res = _parse_oom_target(msg)
+        if res:
+            lim_val = pending_limit
+            if lim_val is None and found is not None and found[0] == res[0]:
+                lim_val = found[2]
+            found = (res[0], res[1], lim_val)
+            pending_limit = None
+        elif "oom-kill:" in msg or "killed as a result of limit of " in msg:
+            pending_limit = None
+    return found
+
+
+def _read_kmsg_oom(since_mono_s, now_mono):
+    """Non-blocking bounded read of /dev/kmsg -> (unit | None, complete: bool).
+    ``complete`` is True when /dev/kmsg was drained to EAGAIN/EOF without hitting hard caps."""
+    lines, complete = _read_kmsg_lines(since_mono_s, now_mono)
+    found = _scan_oom_lines(lines)
+    if found:
+        _C.last_oom_rel = (found[0], found[1])
+        _C.last_oom_limit = found[2]
+        return found[0], complete
+    return None, complete
+
+
+def _journal_kmsg_lines(since_s=KMSG_WINDOW_S):
+    """Fallback when /dev/kmsg is unreadable or truncated: bounded journalctl -k lines (no shell)."""
+    sec = max(1, int(round(since_s)))
+    argv = ["journalctl", "-k", "--since", "-%ds" % sec, "-n", str(JOURNAL_LINES), "--no-pager", "-o", "cat"]
+    try:
+        r = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=JOURNAL_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0 or not r.stdout:
+        return []
+    return r.stdout[:JOURNAL_MAX_BYTES].decode("utf-8", errors="replace").splitlines()
+
+
+def _journal_oom_unit(since_s=KMSG_WINDOW_S):
+    """Fallback when /dev/kmsg is unreadable or truncated: bounded journalctl -k read (no shell)."""
+    found = _scan_oom_lines(_journal_kmsg_lines(since_s))
+    if found:
+        _C.last_oom_rel = (found[0], found[1])
+        _C.last_oom_limit = found[2]
+        return found[0]
+    return None
+
+
+def unit_oom_recent(unit_name, window_s=30.0, now_mono=None):
+    """Return True if ``unit_name`` hit a memcg OOM within the last ``window_s`` seconds.
+    Uses non-blocking /dev/kmsg first and falls back to bounded ``journalctl -k`` when /dev/kmsg
+    is unreadable or truncated. Pure reader: never mutates hostprobe's global cache ``_C``."""
+    target = _valid_oom_unit(unit_name)
+    if not target:
+        return False
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    lines, complete = _read_kmsg_lines(window_s, now)
+    for msg in lines:
+        res = _parse_oom_target(msg)
+        if res and res[0] == target:
+            return True
+    if complete:
+        return False
+    for line in _journal_kmsg_lines(window_s):
+        res = _parse_oom_target(line)
+        if res and res[0] == target:
+            return True
+    return False
+
+
+def _kernel_oom_unit(since_mono_s=KMSG_WINDOW_S, now_mono=None):
+    """Identify the most recent system.slice memcg OOM unit via /dev/kmsg (non-blocking) or journalctl -k fallback."""
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    _C.last_oom_rel = None
+    _C.last_oom_limit = None
+    unit, complete = _read_kmsg_oom(since_mono_s, now)
+    if complete:
+        return unit
+    kmsg_rel, kmsg_lim = _C.last_oom_rel, _C.last_oom_limit
+    _C.last_oom_rel = None
+    _C.last_oom_limit = None
+    j_unit = _journal_oom_unit(since_mono_s)
+    if j_unit is not None:
+        return j_unit
+    _C.last_oom_rel = kmsg_rel
+    _C.last_oom_limit = kmsg_lim
+    return unit
+
+
 # ── the sets ───────────────────────────────────────────────────────────────
 
 def _cg(mono):
@@ -511,9 +826,40 @@ def _cg(mono):
             slices[n] = ev
     units = {}
     for n, mx in sorted(_C.units.items()):
-        ev = _events(_text(os.path.join(base, "system.slice", n, "memory.events")))
-        units[n] = dict(ev, max=mx) if ev is not None else None       # gone between two reads: None, not an error
-    return {"v": 2, "local": bool(local), "slices": slices, "units": units, "over": _C.over}
+        udir = os.path.join(base, "system.slice", n)
+        ev = _events(_text(os.path.join(udir, "memory.events")))
+        if ev is not None:
+            rec = dict(ev, max=mx)
+            try:
+                rec["ino"] = os.stat(udir).st_ino
+            except OSError:
+                pass
+            units[n] = rec
+        else:
+            units[n] = None       # gone between two reads: None, not an error
+    out = {"v": 2, "local": bool(local), "slices": slices, "units": units, "over": _C.over}
+    sys_ev = slices.get("system.slice")
+    cur_oom = sys_ev.get("oom") if isinstance(sys_ev, dict) else None
+    prev_oom = _C.sys_oom
+    if cur_oom is not None:
+        _C.sys_oom = cur_oom
+        if prev_oom is not None and cur_oom > prev_oom:
+            _C.last_oom_rel = None
+            _C.last_oom_limit = None
+            oom_unit = _valid_oom_unit(_kernel_oom_unit(since_mono_s=KMSG_WINDOW_S, now_mono=mono))
+            if oom_unit:
+                out["oom_unit"] = oom_unit
+                mx = _C.units.get(oom_unit)
+                if mx is None:
+                    rel = _C.last_oom_rel[1] if (_C.last_oom_rel and _C.last_oom_rel[0] == oom_unit) else (oom_unit,)
+                    raw_mx = (_text(os.path.join(base, "system.slice", *rel, "memory.max")) or "").strip()
+                    if raw_mx and raw_mx != "max" and raw_mx.isdigit():
+                        mx = int(raw_mx)
+                if mx is None and _C.last_oom_rel and _C.last_oom_rel[0] == oom_unit and _C.last_oom_limit:
+                    mx = _C.last_oom_limit
+                if mx:
+                    out["oom_max"] = mx
+    return out
 
 
 def _fd_proc(mono):

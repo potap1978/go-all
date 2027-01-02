@@ -290,10 +290,10 @@ def enable(runner, unit, now=False, check=True, reload=True):
 
 
 # Lines of a unit whose change needs no restart of the service: daemon-reload is enough (ExecReload= is taken at the
-# next reload, Description= is only a caption — 3.3.2 №3: the Russian captions became English, an update must not
-# restart xray, dnsmasq, the panel… for that). The same rule as gw/inbounds/tunnel.unit_needs_restart (its own copy:
-# the tests of the inbounds stub this module).
-_SOFT_UNIT = re.compile(r"^(ExecReload|Description)=")
+# next reload, Description= is only a caption, MemoryHigh=/MemoryMax= are cgroup ceilings reloaded without dropping
+# active VPN traffic). The same rule as gw/inbounds/tunnel.unit_needs_restart (its own copy: the tests of the inbounds
+# stub this module).
+_SOFT_UNIT = re.compile(r"^(ExecReload|Description|MemoryHigh|MemoryMax)=")
 
 
 def unit_needs_restart(old, new):

@@ -1,5 +1,5 @@
 """The tests 0–7 of the server check (SPEC-node-score §6.2 B2; RESEARCH-node-score §2, the table, rows 0–7; правка 18.10
-П8). They run inside the transient unit of the check (``bench.run``: idle classes, ``MemoryMax=256M``), one after
+П8). They run inside the transient unit of the check (``bench.run``: idle classes, ``MemoryHigh=256M``, ``MemoryMax=384M``), one after
 another, the heavy ones last; every step looks at the time left before it starts and at the stop.
 
     0  inv     the inventory: CPU model and flags (aes, avx2, vaes), nproc, threads per core, MemTotal (-> mem_gb),
