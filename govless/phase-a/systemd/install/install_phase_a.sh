@@ -591,6 +591,34 @@ fi
 install -d -m 0755 /opt/govless
 install -d -m 0755 /opt/govless/bin
 
+# Ensure /opt/govless/.language is seeded from config.json and readable by User=govless
+# so the Telegram bot automatically picks up the server language.
+if [ ! -e /opt/govless/.language ] && [ ! -L /opt/govless/.language ] && [ -r "$CONFIG_FILE" ]; then
+    _cfg_lang=""
+    if command -v python3 >/dev/null 2>&1; then
+        _cfg_lang="$(python3 - "$CONFIG_FILE" <<'PY_LANG' 2>/dev/null || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as _f:
+        d = json.load(_f) or {}
+    v = str(d.get("language") or "").strip().lower()
+    if v in ("ru", "en"):
+        print(v)
+except Exception:
+    pass
+PY_LANG
+)"
+    else
+        _cfg_lang="$(grep -oE '"language"[[:space:]]*:[[:space:]]*"(ru|en)"' "$CONFIG_FILE" 2>/dev/null | head -n1 | sed -E 's/.*"([a-z]+)"$/\1/' || true)"
+    fi
+    if [ "$_cfg_lang" = "ru" ] || [ "$_cfg_lang" = "en" ]; then
+        printf '%s\n' "$_cfg_lang" > /opt/govless/.language
+        chmod 0644 /opt/govless/.language 2>/dev/null || true
+    fi
+elif [ -f /opt/govless/.language ] && [ ! -L /opt/govless/.language ]; then
+    chmod 0644 /opt/govless/.language 2>/dev/null || true
+fi
+
 # KD-N9: stage new code into a temp dir and swap atomically per package so a
 # mid-copy failure (e.g. ENOSPC) never leaves running services without code.
 _stage_dir="$(mktemp -d /opt/govless/.stage.XXXXXX)"

@@ -23,6 +23,7 @@ import weakref
 from collections import OrderedDict, defaultdict, deque
 from typing import Any, Awaitable, Callable, Deque, Dict, Optional, Set, Tuple
 
+from i18n import pick, reset_current_lang, resolve_event_lang, set_current_lang
 from rpc import GovlessRpcClient, reset_current_tg_id, set_current_tg_id
 
 LOG = logging.getLogger(__name__)
@@ -146,27 +147,32 @@ def admin_only(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitabl
 
     @functools.wraps(handler)
     async def wrapper(event, *args, **kwargs):
-        user = getattr(event, "from_user", None)
-        uid = getattr(user, "id", None) if user else None
-        if not is_admin(uid) and uid is not None:
-            await refresh_admins(force=True)
-        if not is_admin(uid):
-            # Best-effort polite rejection; works for both types.
-            try:
-                if hasattr(event, "answer") and hasattr(event, "data"):
-                    # CallbackQuery
-                    await safe_answer_cb(event, "Not authorized.", show_alert=True)
-                elif hasattr(event, "answer"):
-                    # Message
-                    await event.answer("Not authorized.")
-            except Exception as exc:  # noqa: BLE001
-                LOG.debug("admin_only reject failed: %s", exc)
-            return None
-        token = set_current_tg_id(uid)
+        lang_tok = set_current_lang(resolve_event_lang(event))
         try:
-            return await handler(event, *args, **kwargs)
+            user = getattr(event, "from_user", None)
+            uid = getattr(user, "id", None) if user else None
+            if not is_admin(uid) and uid is not None:
+                await refresh_admins(force=True)
+            if not is_admin(uid):
+                # Best-effort polite rejection; works for both types.
+                no_auth = pick("Нет доступа.", "Not authorized.")
+                try:
+                    if hasattr(event, "answer") and hasattr(event, "data"):
+                        # CallbackQuery
+                        await safe_answer_cb(event, no_auth, show_alert=True)
+                    elif hasattr(event, "answer"):
+                        # Message
+                        await event.answer(no_auth)
+                except Exception as exc:  # noqa: BLE001
+                    LOG.debug("admin_only reject failed: %s", exc)
+                return None
+            token = set_current_tg_id(uid)
+            try:
+                return await handler(event, *args, **kwargs)
+            finally:
+                reset_current_tg_id(token)
         finally:
-            reset_current_tg_id(token)
+            reset_current_lang(lang_tok)
 
     return wrapper
 
@@ -242,11 +248,11 @@ RATE_LIMITER = RateLimiter()
 
 def format_retry_after(seconds: int) -> str:
     if seconds <= 0:
-        return "a moment"
+        return pick("пару секунд", "a moment")
     if seconds < 60:
-        return f"{seconds}s"
+        return pick(f"{seconds} сек", f"{seconds}s")
     minutes = (seconds + 59) // 60
-    return f"~{minutes} min"
+    return pick(f"~{minutes} мин", f"~{minutes} min")
 
 
 def clamp_html_escaped(
@@ -287,10 +293,10 @@ def format_rpc_result_for_chat(result: Any) -> str:
             return ""
         if public.get("new_sub_url"):
             return (
-                "\nNew subscription URL:\n"
-                f"<code>{html.escape(_fmt_result_value(public['new_sub_url']))}</code>"
+                pick("\nНовая ссылка подписки:\n", "\nNew subscription URL:\n")
+                + f"<code>{html.escape(_fmt_result_value(public['new_sub_url']))}</code>"
             )
-        lines = ["\nResult:"]
+        lines = [pick("\nРезультат:", "\nResult:")]
         for key, value in public.items():
             if key == "ok" and value is True:
                 continue
@@ -299,7 +305,10 @@ def format_rpc_result_for_chat(result: Any) -> str:
                 f"<code>{html.escape(_fmt_result_value(value))}</code>"
             )
         return "\n".join(lines) if len(lines) > 1 else ""
-    return f"\nResult:\n<code>{html.escape(_fmt_result_value(result))}</code>"
+    return (
+        pick("\nРезультат:\n", "\nResult:\n")
+        + f"<code>{html.escape(_fmt_result_value(result))}</code>"
+    )
 
 
 # ---------------------------------------------------------------------------

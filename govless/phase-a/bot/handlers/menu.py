@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -30,7 +30,18 @@ from aiogram.types import (
 )
 
 from common import admin_only, get_rpc, safe_answer_cb, safe_edit_text
+from handlers import webapp as h_webapp
 from handlers.confirm import start_confirm
+from i18n import (
+    apply_chat_commands_for_user,
+    get_lang,
+    parse_lang_arg,
+    pick,
+    reset_current_lang,
+    set_current_lang,
+    set_saved_user_lang,
+    stale_menu_text,
+)
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -57,10 +68,11 @@ def _alert_text(prefix: str, detail: Any) -> str:
 
 def _main_menu_kb() -> InlineKeyboardMarkup:
     rows: List[List[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text="🔌 Proxy / VPN", callback_data="m:vpn")],
-        [InlineKeyboardButton(text="👥 Users / Clients", callback_data="m:cli")],
-        [InlineKeyboardButton(text="🛠 Manage", callback_data="m:manage")],
-        [InlineKeyboardButton(text="ℹ️ About", callback_data="m:about")],
+        [InlineKeyboardButton(text=pick("🔌 Прокси / VPN", "🔌 Proxy / VPN"), callback_data="m:vpn")],
+        [InlineKeyboardButton(text=pick("👥 Пользователи / Клиенты", "👥 Users / Clients"), callback_data="m:cli")],
+        [InlineKeyboardButton(text=pick("🛠 Управление", "🛠 Manage"), callback_data="m:manage")],
+        [InlineKeyboardButton(text=pick("ℹ️ О системе", "ℹ️ About"), callback_data="m:about")],
+        [InlineKeyboardButton(text=pick("🌐 Язык: Русский / EN", "🌐 Language: English / RU"), callback_data="m:lang")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -68,13 +80,13 @@ def _main_menu_kb() -> InlineKeyboardMarkup:
 def _main_nav_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")]
+            [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")]
         ]
     )
 
 
 def _section_nav_rows() -> List[List[InlineKeyboardButton]]:
-    return [[InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")]]
+    return [[InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")]]
 
 
 async def _status() -> dict[str, Any]:
@@ -97,13 +109,24 @@ async def _tunnel() -> dict[str, Any]:
 
 def _main_text(status: dict[str, Any]) -> str:
     if status.get("error"):
-        return (
+        return pick(
+            "<b>goVLESS</b>\n"
+            "Служба управления сейчас недоступна.\n\n"
+            f"Ошибка: {_code(status['error'])}",
             "<b>goVLESS</b>\n"
             "Control service is not reachable right now.\n\n"
-            f"Error: {_code(status['error'])}"
+            f"Error: {_code(status['error'])}",
         )
 
-    return (
+    return pick(
+        "<b>goVLESS</b>\n"
+        f"Режим: {_code(status.get('mode', '?'))} · "
+        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"3X-UI {_ok(status.get('xui_active'))}  "
+        f"Xray {_ok(status.get('xray_active'))}  "
+        f"Nginx {_ok(status.get('nginx_active'))}\n"
+        f"Панель: {_code(status.get('panel_url', '?'))}\n\n"
+        "Выберите раздел:",
         "<b>goVLESS</b>\n"
         f"Mode: {_code(status.get('mode', '?'))} · "
         f"Transport: {_code(status.get('transport', '?'))}\n"
@@ -111,7 +134,7 @@ def _main_text(status: dict[str, Any]) -> str:
         f"Xray {_ok(status.get('xray_active'))}  "
         f"Nginx {_ok(status.get('nginx_active'))}\n"
         f"Panel: {_code(status.get('panel_url', '?'))}\n\n"
-        "Choose a section:"
+        "Choose a section:",
     )
 
 
@@ -120,8 +143,8 @@ async def render_main_menu(target) -> None:
     status = await _status()
     text = _main_text(status)
     kb = _main_menu_kb()
-    if isinstance(target, CallbackQuery):
-        msg = target.message
+    if isinstance(target, CallbackQuery) and hasattr(target, "data"):
+        msg = getattr(target, "message", None)
         if msg is not None:
             try:
                 await safe_edit_text(msg, text, parse_mode="HTML", reply_markup=kb)
@@ -130,7 +153,7 @@ async def render_main_menu(target) -> None:
                 LOG.debug("main menu edit failed; sending new message: %s", exc)
                 await msg.answer(text, parse_mode="HTML", reply_markup=kb)
                 return
-    elif isinstance(target, Message):
+    elif isinstance(target, Message) and hasattr(target, "answer"):
         await target.answer(text, parse_mode="HTML", reply_markup=kb)
 
 
@@ -148,6 +171,148 @@ async def cb_main(call: CallbackQuery) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Language switcher (/lang, m:lang, lang:set:<ru|en>)
+# ---------------------------------------------------------------------------
+
+
+def _lang_picker_view() -> tuple[str, InlineKeyboardMarkup]:
+    cur = get_lang()
+    cur_label = "Русский" if cur == "ru" else "English"
+    text = pick(
+        f"<b>🌐 Язык интерфейса</b>\nТекущий язык: {_code(cur_label)}\n\nВыберите язык бота:",
+        f"<b>🌐 Interface language</b>\nCurrent language: {_code(cur_label)}\n\nChoose the bot language:",
+    )
+    rows: List[List[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=("✅ Русский" if cur == "ru" else "Русский"),
+                callback_data="lang:set:ru",
+            ),
+            InlineKeyboardButton(
+                text=("✅ English" if cur == "en" else "English"),
+                callback_data="lang:set:en",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=pick("🏠 Главное меню", "🏠 Main menu"),
+                callback_data="m:main",
+            )
+        ],
+    ]
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "m:lang")
+@admin_only
+async def cb_lang(call: CallbackQuery) -> None:
+    if call.message is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    text, kb = _lang_picker_view()
+    await safe_edit_text(call.message, text, parse_mode="HTML", reply_markup=kb)
+    await safe_answer_cb(call)
+
+
+@router.callback_query(F.data.startswith("lang:set:"))
+@admin_only
+async def cb_lang_set(call: CallbackQuery) -> None:
+    target = (call.data or "").split("lang:set:", 1)[-1].strip().lower()
+    if target not in ("ru", "en"):
+        await safe_answer_cb(
+            call,
+            pick("Неподдерживаемый язык.", "Unsupported language."),
+            show_alert=True,
+        )
+        return
+    user = call.from_user
+    uid = user.id if user is not None else None
+    if uid is None:
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
+        return
+    if not set_saved_user_lang(uid, target):
+        await safe_answer_cb(
+            call,
+            pick(
+                "Не удалось сохранить язык (проверьте права /var/lib/govless).",
+                "Could not save language preference (check /var/lib/govless permissions).",
+            ),
+            show_alert=True,
+        )
+        return
+    tok = set_current_lang(target)
+    try:
+        bot_obj = getattr(call, "bot", None)
+        await apply_chat_commands_for_user(bot_obj, uid, target)
+        await h_webapp.refresh_admin_menu_button(bot_obj, uid)
+        if call.message is not None:
+            await render_main_menu(call)
+        await safe_answer_cb(
+            call,
+            "Язык: Русский" if target == "ru" else "Language: English",
+        )
+    finally:
+        reset_current_lang(tok)
+
+
+@router.message(Command("lang"))
+@admin_only
+async def cmd_lang(message: Message, command: Optional[CommandObject] = None) -> None:
+    raw = ""
+    if command is not None and getattr(command, "args", None) is not None:
+        raw = str(command.args or "").strip()
+    elif isinstance(getattr(message, "text", None), str):
+        parts = message.text.strip().split(None, 1)
+        if len(parts) > 1:
+            raw = parts[1].strip()
+
+    if not raw:
+        text, kb = _lang_picker_view()
+        await message.answer(text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    target = parse_lang_arg(raw)
+    if target is None:
+        _picker_txt, kb = _lang_picker_view()
+        await message.answer(
+            pick(
+                "Использование: <code>/lang [ru|en]</code>",
+                "Usage: <code>/lang [ru|en]</code>",
+            ),
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        return
+
+    user = message.from_user
+    uid = user.id if user is not None else None
+    if uid is None:
+        return
+    if not set_saved_user_lang(uid, target):
+        await message.answer(
+            pick(
+                "❌ Не удалось сохранить язык (проверьте права /var/lib/govless).",
+                "❌ Could not save language preference (check /var/lib/govless permissions).",
+            )
+        )
+        return
+    tok = set_current_lang(target)
+    try:
+        bot_obj = getattr(message, "bot", None)
+        await apply_chat_commands_for_user(bot_obj, uid, target)
+        await h_webapp.refresh_admin_menu_button(bot_obj, uid)
+        await message.answer(
+            "✅ Язык переключён на русский."
+            if target == "ru"
+            else "✅ Language switched to English.",
+            parse_mode="HTML",
+        )
+        await render_main_menu(message)
+    finally:
+        reset_current_lang(tok)
+
+
+# ---------------------------------------------------------------------------
 # Overview / status
 # ---------------------------------------------------------------------------
 
@@ -156,13 +321,16 @@ async def cb_main(call: CallbackQuery) -> None:
 @admin_only
 async def cb_overview(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     status = await _status()
     if status.get("error"):
         await safe_edit_text(
             call.message,
-            f"Could not fetch status: {_code(status['error'])}",
+            pick(
+                f"Не удалось получить статус: {_code(status['error'])}",
+                f"Could not fetch status: {_code(status['error'])}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
@@ -170,11 +338,23 @@ async def cb_overview(call: CallbackQuery) -> None:
         return
 
     tls_line = (
-        f"TLS mode:  {_code(status.get('tls_version'))}\n"
+        pick(
+            f"Режим TLS:  {_code(status.get('tls_version'))}\n",
+            f"TLS mode:  {_code(status.get('tls_version'))}\n",
+        )
         if status.get("mode") == "pro" and status.get("tls_version")
         else ""
     )
-    text = (
+    text = pick(
+        "<b>Статус системы</b>\n"
+        f"3X-UI: {_ok(status.get('xui_active'))}\n"
+        f"Xray:  {_ok(status.get('xray_active'))}\n"
+        f"Nginx: {_ok(status.get('nginx_active'))}\n"
+        f"Режим:     {_code(status.get('mode', '?'))}\n"
+        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"{tls_line}"
+        f"Версия:    {_code(status.get('version', '?'))}\n"
+        f"Панель:    {_code(status.get('panel_url', '?'))}",
         "<b>System status</b>\n"
         f"3X-UI: {_ok(status.get('xui_active'))}\n"
         f"Xray:  {_ok(status.get('xray_active'))}\n"
@@ -183,7 +363,7 @@ async def cb_overview(call: CallbackQuery) -> None:
         f"Transport: {_code(status.get('transport', '?'))}\n"
         f"{tls_line}"
         f"Version:   {_code(status.get('version', '?'))}\n"
-        f"Panel:     {_code(status.get('panel_url', '?'))}"
+        f"Panel:     {_code(status.get('panel_url', '?'))}",
     )
     await safe_edit_text(
         call.message, text, parse_mode="HTML", reply_markup=_main_nav_kb()
@@ -200,7 +380,7 @@ async def cb_overview(call: CallbackQuery) -> None:
 @admin_only
 async def cb_vpn(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     status = await _status()
     try:
@@ -208,14 +388,17 @@ async def cb_vpn(call: CallbackQuery) -> None:
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"<b>Proxy / VPN</b>\nCould not fetch inbounds: {_code(exc)}",
+            pick(
+                f"<b>Прокси / VPN</b>\nНе удалось получить список инбаундов: {_code(exc)}",
+                f"<b>Proxy / VPN</b>\nCould not fetch inbounds: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
         await safe_answer_cb(call)
         return
 
-    lines = ["<b>Proxy / VPN</b>"]
+    lines = [pick("<b>Прокси / VPN</b>", "<b>Proxy / VPN</b>")]
     if not status.get("error"):
         tls_bit = (
             f" · TLS: {_code(status.get('tls_version'))}"
@@ -223,8 +406,12 @@ async def cb_vpn(call: CallbackQuery) -> None:
             else ""
         )
         lines.append(
-            f"Mode: {_code(status.get('mode', '?'))} · "
-            f"Transport: {_code(status.get('transport', '?'))}{tls_bit}"
+            pick(
+                f"Режим: {_code(status.get('mode', '?'))} · "
+                f"Транспорт: {_code(status.get('transport', '?'))}{tls_bit}",
+                f"Mode: {_code(status.get('mode', '?'))} · "
+                f"Transport: {_code(status.get('transport', '?'))}{tls_bit}",
+            )
         )
         lines.append(
             f"3X-UI {_ok(status.get('xui_active'))}  "
@@ -232,24 +419,25 @@ async def cb_vpn(call: CallbackQuery) -> None:
         )
 
     if inbounds:
-        lines.append("\n<b>Inbounds</b>")
+        lines.append(pick("\n<b>Инбаунды</b>", "\n<b>Inbounds</b>"))
+        cli_word = pick("клиентов", "clients")
         for ib in inbounds:
             on = "✅" if ib.get("enable") else "⏸"
             lines.append(
                 f"{on} #{_esc(ib.get('id'))} :{_esc(ib.get('port'))} "
                 f"{_esc(ib.get('protocol'))}/{_esc(ib.get('network'))} "
                 f"{_esc(ib.get('security'))} · "
-                f"{_esc(ib.get('client_count', 0))} clients"
+                f"{_esc(ib.get('client_count', 0))} {cli_word}"
             )
     else:
-        lines.append("\nNo inbounds configured.")
+        lines.append(pick("\nИнбаунды не настроены.", "\nNo inbounds configured."))
 
     rows = [
-        [InlineKeyboardButton(text="👥 Users, links and QR", callback_data="m:cli")],
-        [InlineKeyboardButton(text="📊 Full status", callback_data="m:over")],
-        [InlineKeyboardButton(text="🔒 TLS mode (Pro)", callback_data="m:tls")],
-        [InlineKeyboardButton(text="🌐 Cover site / template", callback_data="m:site")],
-        [InlineKeyboardButton(text="🔁 Mode switch Lite ↔ Pro (SSH)", callback_data="m:ssh:mode")],
+        [InlineKeyboardButton(text=pick("👥 Пользователи, ссылки и QR", "👥 Users, links and QR"), callback_data="m:cli")],
+        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over")],
+        [InlineKeyboardButton(text=pick("🔒 Режим TLS (Pro)", "🔒 TLS mode (Pro)"), callback_data="m:tls")],
+        [InlineKeyboardButton(text=pick("🌐 Сайт-маскировка / шаблон", "🌐 Cover site / template"), callback_data="m:site")],
+        [InlineKeyboardButton(text=pick("🔁 Смена режима Lite ↔ Pro (SSH)", "🔁 Mode switch Lite ↔ Pro (SSH)"), callback_data="m:ssh:mode")],
     ]
     rows.extend(_section_nav_rows())
     await safe_edit_text(
@@ -269,36 +457,53 @@ async def cb_vpn(call: CallbackQuery) -> None:
 def _tls_human_label(tls_ver: Any, vision: Any = None) -> str:
     v = str(tls_ver or "1.2-1.3")
     if v == "1.2":
-        return "TLS 1.2 only (no Vision)"
+        return pick("только TLS 1.2 (без Vision)", "TLS 1.2 only (no Vision)")
     if v == "1.3":
-        return "TLS 1.3 only + Vision" if vision is not False else "TLS 1.3 only"
+        if vision is not False:
+            return pick("только TLS 1.3 + Vision", "TLS 1.3 only + Vision")
+        return pick("только TLS 1.3", "TLS 1.3 only")
     return "TLS 1.2–1.3 + Vision" if vision is not False else "TLS 1.2–1.3"
 
 
 def _tls_view(info: dict, *, notice: str = "") -> tuple[str, InlineKeyboardMarkup]:
     nav = [
-        [InlineKeyboardButton(text="⬅️ Proxy / VPN", callback_data="m:vpn")],
-        [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")],
+        [InlineKeyboardButton(text=pick("⬅️ Прокси / VPN", "⬅️ Proxy / VPN"), callback_data="m:vpn")],
+        [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
     ]
     if info.get("mode") != "pro":
-        text = (
+        text = pick(
+            "<b>🔒 Режим TLS (Pro)</b>\n"
+            f"Текущий режим: {_code(info.get('mode') or 'lite')}\n\n"
+            "Переключение версии TLS доступно в режиме <b>Pro</b> (свой домен + TLS-сертификат).\n"
+            "В режиме <b>Lite</b> протокол Reality требует TLS 1.3.",
             "<b>🔒 TLS mode (Pro)</b>\n"
             f"Current mode: {_code(info.get('mode') or 'lite')}\n\n"
             "TLS version switching is available in <b>Pro</b> mode (own domain + TLS certificate).\n"
-            "In <b>Lite</b> mode, Reality requires TLS 1.3 by protocol design."
+            "In <b>Lite</b> mode, Reality requires TLS 1.3 by protocol design.",
         )
         return text, InlineKeyboardMarkup(inline_keyboard=nav)
     if not info.get("available"):
-        text = (
+        text = pick(
+            "<b>🔒 Режим TLS (Pro)</b>\n"
+            "Активный Pro TLS-инбаунд на порту 443 не найден.",
             "<b>🔒 TLS mode (Pro)</b>\n"
-            "No active Pro TLS inbound found on port 443."
+            "No active Pro TLS inbound found on port 443.",
         )
         return text, InlineKeyboardMarkup(inline_keyboard=nav)
 
     cur = str(info.get("tls_version") or "1.2-1.3")
     vision = bool(info.get("vision"))
     head_notice = f"{notice}\n\n" if notice else ""
-    text = (
+    text = pick(
+        "<b>🔒 Режим TLS (Pro)</b>\n"
+        f"{head_notice}"
+        f"Домен: {_code(info.get('domain') or '—')} · Транспорт: {_code(info.get('transport') or 'tcp')}\n"
+        f"Активен: {_code(_tls_human_label(cur, vision))}\n\n"
+        "• <b>TLS 1.2–1.3 + Vision</b> (по умолчанию) — максимальная маскировка и скорость\n"
+        "• <b>Только TLS 1.2</b> — если провайдер режет TLS 1.3 (убирает Vision на TCP и возвращает при переключении обратно)\n"
+        "• <b>Только TLS 1.3 + Vision</b> — строгий TLS 1.3\n\n"
+        "<i>Пользователи с подпиской получат новые настройки в одно нажатие («Обновить подписку»). "
+        "Прямые ссылки vless:// можно скопировать заново в разделе «Пользователи», если изменился Vision.</i>",
         "<b>🔒 TLS mode (Pro)</b>\n"
         f"{head_notice}"
         f"Domain: {_code(info.get('domain') or '—')} · Transport: {_code(info.get('transport') or 'tcp')}\n"
@@ -307,20 +512,20 @@ def _tls_view(info: dict, *, notice: str = "") -> tuple[str, InlineKeyboardMarku
         "• <b>TLS 1.2 only</b> — use if your ISP drops TLS 1.3 (removes Vision on TCP and restores it when switched back)\n"
         "• <b>TLS 1.3 only + Vision</b> — strict TLS 1.3\n\n"
         "<i>Subscription users get the new settings with one tap (“Update subscription”). "
-        "Direct vless:// links can be re-copied in Users if Vision changed.</i>"
+        "Direct vless:// links can be re-copied in Users if Vision changed.</i>",
     )
     mark = lambda m: "✅ " if cur == m else ""
     rows = [
         [InlineKeyboardButton(
-            text=f"{mark('1.2-1.3')}TLS 1.2–1.3 + Vision (default)",
+            text=f"{mark('1.2-1.3')}" + pick("TLS 1.2–1.3 + Vision (по умолчанию)", "TLS 1.2–1.3 + Vision (default)"),
             callback_data="tls:set:1.2-1.3",
         )],
         [InlineKeyboardButton(
-            text=f"{mark('1.2')}TLS 1.2 only (ISP drops)",
+            text=f"{mark('1.2')}" + pick("Только TLS 1.2 (если режут TLS 1.3)", "TLS 1.2 only (ISP drops)"),
             callback_data="tls:set:1.2",
         )],
         [InlineKeyboardButton(
-            text=f"{mark('1.3')}TLS 1.3 only + Vision",
+            text=f"{mark('1.3')}" + pick("Только TLS 1.3 + Vision", "TLS 1.3 only + Vision"),
             callback_data="tls:set:1.3",
         )],
     ]
@@ -335,7 +540,10 @@ async def cmd_tls(message: Message) -> None:
         info = await get_rpc().call("tls.get", {})
     except (RpcError, RpcTransportError) as exc:
         await message.answer(
-            f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
+            pick(
+                f"<b>🔒 Режим TLS (Pro)</b>\nНе удалось получить статус TLS: {_code(exc)}",
+                f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
@@ -348,14 +556,17 @@ async def cmd_tls(message: Message) -> None:
 @admin_only
 async def cb_tls(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     try:
         info = await get_rpc().call("tls.get", {})
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
+            pick(
+                f"<b>🔒 Режим TLS (Pro)</b>\nНе удалось получить статус TLS: {_code(exc)}",
+                f"<b>🔒 TLS mode (Pro)</b>\nCould not fetch TLS status: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
@@ -370,7 +581,7 @@ async def cb_tls(call: CallbackQuery) -> None:
 @admin_only
 async def cb_tls_set(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     target = (call.data or "").split("tls:set:", 1)[-1].strip()
     try:
@@ -379,10 +590,14 @@ async def cb_tls_set(call: CallbackQuery) -> None:
         msg = str(exc)
         await safe_answer_cb(call, msg[:190], show_alert=True)
         return
-    notice = f"✅ Switched to {_code(_tls_human_label(target, (info or {}).get('vision')))}"
+    label = _tls_human_label(target, (info or {}).get("vision"))
+    notice = pick(
+        f"✅ Переключено на {_code(label)}",
+        f"✅ Switched to {_code(label)}",
+    )
     text, kb = _tls_view(info if isinstance(info, dict) else {}, notice=notice)
     await safe_edit_text(call.message, text, parse_mode="HTML", reply_markup=kb)
-    await safe_answer_cb(call, f"TLS mode: {target}")
+    await safe_answer_cb(call, pick(f"Режим TLS: {target}", f"TLS mode: {target}"))
 
 
 # ---------------------------------------------------------------------------
@@ -394,24 +609,30 @@ async def cb_tls_set(call: CallbackQuery) -> None:
 @admin_only
 async def cb_manage(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     rows = [
-        [InlineKeyboardButton(text="🔐 Panel access", callback_data="m:panel")],
-        [InlineKeyboardButton(text="🤖 Bot admins", callback_data="m:adm")],
-        [InlineKeyboardButton(text="📜 Audit log", callback_data="sys:audit")],
-        [InlineKeyboardButton(text="🌐 Cover site / template", callback_data="m:site")],
-        [InlineKeyboardButton(text="🧰 Repair (SSH)", callback_data="m:ssh:repair")],
-        [InlineKeyboardButton(text="💾 Backup (SSH)", callback_data="m:ssh:backup")],
-        [InlineKeyboardButton(text="⬆️ Update goVLESS + 3X-UI (goinstall)", callback_data="m:ssh:update")],
-        [InlineKeyboardButton(text="🗑 Remove (SSH)", callback_data="m:ssh:remove")],
+        [InlineKeyboardButton(text=pick("🔐 Доступ к панели", "🔐 Panel access"), callback_data="m:panel")],
+        [InlineKeyboardButton(text=pick("🤖 Админы бота", "🤖 Bot admins"), callback_data="m:adm")],
+        [InlineKeyboardButton(text=pick("📜 Журнал действий", "📜 Audit log"), callback_data="sys:audit")],
+        [InlineKeyboardButton(text=pick("🌐 Сайт-маскировка / шаблон", "🌐 Cover site / template"), callback_data="m:site")],
+        [InlineKeyboardButton(text=pick("🌐 Язык / Language", "🌐 Language / Язык"), callback_data="m:lang")],
+        [InlineKeyboardButton(text=pick("🧰 Восстановление (SSH)", "🧰 Repair (SSH)"), callback_data="m:ssh:repair")],
+        [InlineKeyboardButton(text=pick("💾 Резервная копия (SSH)", "💾 Backup (SSH)"), callback_data="m:ssh:backup")],
+        [InlineKeyboardButton(text=pick("⬆️ Обновление goVLESS + 3X-UI (goinstall)", "⬆️ Update goVLESS + 3X-UI (goinstall)"), callback_data="m:ssh:update")],
+        [InlineKeyboardButton(text=pick("🗑 Удаление (SSH)", "🗑 Remove (SSH)"), callback_data="m:ssh:remove")],
     ]
     rows.extend(_section_nav_rows())
     await safe_edit_text(
         call.message,
-        "<b>Manage</b>\n"
-        "Daily actions are available here. Destructive or repair operations "
-        "stay in SSH until their RPC path is fully safe.",
+        pick(
+            "<b>Управление</b>\n"
+            "Повседневные действия доступны здесь. Критические и ремонтные операции "
+            "остаются в SSH, пока для них не сделан безопасный RPC-сценарий.",
+            "<b>Manage</b>\n"
+            "Daily actions are available here. Destructive or repair operations "
+            "stay in SSH until their RPC path is fully safe.",
+        ),
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -422,36 +643,55 @@ async def cb_manage(call: CallbackQuery) -> None:
 @admin_only
 async def cb_ssh_only(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     action = (call.data or "").split(":", 2)[-1]
-    labels = {
+    labels_ru = {
+        "mode": "Смена режима Lite ↔ Pro",
+        "repair": "Восстановление",
+        "backup": "Резервная копия",
+        "update": "Обновление goVLESS + 3X-UI",
+        "remove": "Удаление",
+    }
+    labels_en = {
         "mode": "Lite ↔ Pro mode switching",
         "repair": "repair",
         "backup": "backup",
         "update": "goVLESS + 3X-UI update",
         "remove": "remove",
     }
-    label = labels.get(action, action)
+    label_ru = labels_ru.get(action, action)
+    label_en = labels_en.get(action, action)
     # The SSH menu has no «update» item at all: goVLESS (and the 3X-UI it
     # manages) is updated by goInstaller. Pointing people to a non-existent
     # menu entry sent them hunting through every submenu (QA U-07).
     if action == "update":
-        body = (
+        body = pick(
+            "<b>Обновление goVLESS + 3X-UI</b>\n"
+            "Выполните на сервере по SSH:\n"
+            "<code>goinstall</code> → goVLESS pro → та же ветка (main), или\n"
+            "<code>goinstall --install govless pro main</code> "
+            "(<code>lite</code> для Lite).\n\n"
+            "Клиенты, сертификат и сайт сохраняются; 3X-UI обновляется "
+            "вместе с goVLESS.",
             "<b>Update goVLESS + 3X-UI</b>\n"
             "Run on the server over SSH:\n"
             "<code>goinstall</code> → goVLESS pro → the same branch (main), or\n"
             "<code>goinstall --install govless pro main</code> "
             "(<code>lite</code> for Lite).\n\n"
             "Clients, the certificate and the site are kept; 3X-UI is updated "
-            "together with goVLESS."
+            "together with goVLESS.",
         )
     else:
-        body = (
-            f"<b>{_esc(label).title()}</b>\n"
-            "This operation is available in the SSH menu now.\n\n"
+        body = pick(
+            f"<b>{_esc(label_ru)}</b>\n"
+            "Эта операция сейчас доступна в SSH-меню (<code>govless</code>).\n\n"
+            "В Telegram она появится после добавления безопасного RPC-сценария "
+            "с отчётом о статусе и подтверждением.",
+            f"<b>{_esc(label_en.title())}</b>\n"
+            "This operation is available in the SSH menu (<code>govless</code>) now.\n\n"
             "Telegram will expose it after the backend has a safe RPC flow, "
-            "status reporting, and typed confirmation where needed."
+            "status reporting, and typed confirmation where needed.",
         )
     await safe_edit_text(
         call.message,
@@ -459,8 +699,8 @@ async def cb_ssh_only(call: CallbackQuery) -> None:
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🛠 Back to Manage", callback_data="m:manage")],
-                [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")],
+                [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+                [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
             ]
         ),
     )
@@ -478,20 +718,29 @@ def _panel_view(info: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
     rows = [
         [
             InlineKeyboardButton(
-                text="🌐 Public access" if is_ssh_only else "🔒 SSH-only",
+                text=(
+                    pick("🌐 Публичный доступ", "🌐 Public access")
+                    if is_ssh_only
+                    else pick("🔒 Только SSH", "🔒 SSH-only")
+                ),
                 callback_data="m:panel:public" if is_ssh_only else "m:panel:ssh",
             )
         ],
-        [InlineKeyboardButton(text="👥 Users / Clients", callback_data="m:cli")],
-        [InlineKeyboardButton(text="🛠 Back to Manage", callback_data="m:manage")],
-        [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")],
+        [InlineKeyboardButton(text=pick("👥 Пользователи / Клиенты", "👥 Users / Clients"), callback_data="m:cli")],
+        [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+        [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
     ]
-    text = (
+    text = pick(
+        "<b>Доступ к панели</b>\n"
+        f"Адрес: {_code(info.get('listen', '?'))}\n"
+        f"Порт:  {_code(info.get('port', '?'))}\n"
+        f"URL:   {_code(info.get('url', '?'))}\n\n"
+        "Режим «Только SSH» привязывает панель 3X-UI к localhost и перезапускает x-ui.",
         "<b>Panel access</b>\n"
         f"Listen: {_code(info.get('listen', '?'))}\n"
         f"Port:   {_code(info.get('port', '?'))}\n"
         f"URL:    {_code(info.get('url', '?'))}\n\n"
-        "SSH-only binds the 3X-UI panel to localhost and restarts x-ui."
+        "SSH-only binds the 3X-UI panel to localhost and restarts x-ui.",
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -522,7 +771,7 @@ async def _render_panel(
     if call.message is None:
         await safe_answer_cb(
             call,
-            answer_text or "Меню устарело — отправьте /start",
+            answer_text or stale_menu_text(),
             show_alert=(answer_text is None),
         )
         return
@@ -531,7 +780,10 @@ async def _render_panel(
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"Could not fetch panel access: {_code(exc)}",
+            pick(
+                f"Не удалось получить настройки доступа к панели: {_code(exc)}",
+                f"Could not fetch panel access: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
@@ -548,9 +800,16 @@ async def cb_panel_public(call: CallbackQuery) -> None:
     try:
         await get_rpc().call("panel.access_set", {"mode": "public"})
     except (RpcError, RpcTransportError) as exc:
-        await safe_answer_cb(call, _alert_text("Panel access failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Ошибка доступа к панели", "Panel access failed"), exc),
+            show_alert=True,
+        )
         return
-    await _render_panel(call, answer_text="Panel access is public.")
+    await _render_panel(
+        call,
+        answer_text=pick("Доступ к панели: публичный.", "Panel access is public."),
+    )
 
 
 @router.callback_query(F.data == "m:panel:ssh")
@@ -571,10 +830,18 @@ async def cb_panel_ssh(call: CallbackQuery) -> None:
                 },
             )
             return
-        await safe_answer_cb(call, _alert_text("Panel access failed", exc.message), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Ошибка доступа к панели", "Panel access failed"), exc.message),
+            show_alert=True,
+        )
         return
     except RpcTransportError as exc:
-        await safe_answer_cb(call, _alert_text("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("govlessctl недоступен", "govlessctl unreachable"), exc),
+            show_alert=True,
+        )
         return
     if isinstance(result, dict) and result.get("needs_confirm"):
         await start_confirm(
@@ -587,7 +854,10 @@ async def cb_panel_ssh(call: CallbackQuery) -> None:
             },
         )
         return
-    await _render_panel(call, answer_text="Panel access is SSH-only.")
+    await _render_panel(
+        call,
+        answer_text=pick("Доступ к панели: только SSH.", "Panel access is SSH-only."),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -599,34 +869,43 @@ async def cb_panel_ssh(call: CallbackQuery) -> None:
 @admin_only
 async def cb_admins(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     try:
         admins = await get_rpc().call("admin.list", {})
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"Could not fetch admins: {_code(exc)}",
+            pick(
+                f"Не удалось получить список админов: {_code(exc)}",
+                f"Could not fetch admins: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
         await safe_answer_cb(call)
         return
     if not admins:
-        body = "<b>Bot admins</b>\nNo admins claimed yet."
+        body = pick(
+            "<b>Админы бота</b>\nАдминистраторы пока не привязаны.",
+            "<b>Bot admins</b>\nNo admins claimed yet.",
+        )
     else:
-        body = "<b>Bot admins</b>\n" + "\n".join(
+        body = pick("<b>Админы бота</b>\n", "<b>Bot admins</b>\n") + "\n".join(
             f"• {_code(tg)}" for tg in admins
         )
-    body += "\n\nAdd admin:\n<code>/invite &lt;telegram_id&gt;</code>"
+    body += pick(
+        "\n\nДобавить админа:\n<code>/invite &lt;telegram_id&gt;</code>",
+        "\n\nAdd admin:\n<code>/invite &lt;telegram_id&gt;</code>",
+    )
     await safe_edit_text(
         call.message,
         body,
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🛠 Back to Manage", callback_data="m:manage")],
-                [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")],
+                [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+                [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
             ]
         ),
     )
@@ -642,23 +921,32 @@ async def cb_admins(call: CallbackQuery) -> None:
 @admin_only
 async def cb_about(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     status = await _status()
     tunnel = await _tunnel()
     tunnel_url = tunnel.get("url")
-    text = (
+    not_active = pick("не активно", "not active")
+    text = pick(
+        "<b>О goVLESS</b>\n"
+        f"Версия: {_code(status.get('version', '?'))}\n"
+        f"Режим: {_code(status.get('mode', '?'))}\n"
+        f"Транспорт: {_code(status.get('transport', '?'))}\n"
+        f"Веб-меню: {_code(tunnel_url or not_active)}\n\n"
+        "Telegram-бот повторяет структуру SSH-меню и даёт доступ к частым действиям "
+        "с клиентами 3X-UI: ссылки, QR, подписки, трафик, включение и отключение.",
         "<b>About goVLESS</b>\n"
         f"Version: {_code(status.get('version', '?'))}\n"
         f"Mode: {_code(status.get('mode', '?'))}\n"
         f"Transport: {_code(status.get('transport', '?'))}\n"
-        f"Web menu: {_code(tunnel_url or 'not active')}\n\n"
+        f"Web menu: {_code(tunnel_url or not_active)}\n\n"
         "The Telegram bot mirrors the main SSH menu and exposes the common "
-        "3X-UI client actions: links, QR, subscriptions, traffic, enable/disable."
+        "3X-UI client actions: links, QR, subscriptions, traffic, enable/disable.",
     )
     rows = [
-        [InlineKeyboardButton(text="📊 Full status", callback_data="m:over")],
-        [InlineKeyboardButton(text="📜 Audit log", callback_data="sys:audit")],
+        [InlineKeyboardButton(text=pick("📊 Полный статус", "📊 Full status"), callback_data="m:over")],
+        [InlineKeyboardButton(text=pick("📜 Журнал действий", "📜 Audit log"), callback_data="sys:audit")],
+        [InlineKeyboardButton(text=pick("🌐 Язык / Language", "🌐 Language / Язык"), callback_data="m:lang")],
     ]
     rows.extend(_section_nav_rows())
     await safe_edit_text(
@@ -685,23 +973,26 @@ def _fmt_audit_ts(ts: Any) -> str:
 @admin_only
 async def cb_sys_audit(call: CallbackQuery) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     try:
         rows = await get_rpc().call("audit.tail", {"limit": 20})
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"Audit fetch failed: {_code(exc)}",
+            pick(
+                f"Не удалось загрузить журнал: {_code(exc)}",
+                f"Audit fetch failed: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_main_nav_kb(),
         )
         await safe_answer_cb(call)
         return
     if not rows:
-        body = "No audit entries yet."
+        body = pick("Записей в журнале пока нет.", "No audit entries yet.")
     else:
-        audit_lines = ["<b>Last audit entries</b>"]
+        audit_lines = [pick("<b>Последние записи журнала</b>", "<b>Last audit entries</b>")]
         for r in rows:
             raw_t = str(r.get("target") or "")
             if len(raw_t) > 200:
@@ -721,8 +1012,8 @@ async def cb_sys_audit(call: CallbackQuery) -> None:
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="🛠 Back to Manage", callback_data="m:manage")],
-                [InlineKeyboardButton(text="🏠 Main menu", callback_data="m:main")],
+                [InlineKeyboardButton(text=pick("🛠 Назад в Управление", "🛠 Back to Manage"), callback_data="m:manage")],
+                [InlineKeyboardButton(text=pick("🏠 Главное меню", "🏠 Main menu"), callback_data="m:main")],
             ]
         ),
     )

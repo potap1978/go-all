@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from typing import Any, Awaitable, Callable, Dict
 
@@ -55,13 +56,37 @@ from handlers import menu as h_menu
 from handlers import site as h_site
 from handlers import start as h_start
 from handlers import webapp as h_webapp
+from i18n import (
+    pick,
+    reset_current_lang,
+    resolve_event_lang,
+    resolve_lang,
+    set_current_lang,
+    stale_menu_text,
+)
 
 LOG = logging.getLogger("govless.bot")
 
 
 # ---------------------------------------------------------------------------
-# Rate-limit middleware
+# Language + Rate-limit middleware
 # ---------------------------------------------------------------------------
+
+
+class LanguageMiddleware(BaseMiddleware):  # type: ignore[misc]
+    """Populate i18n.CURRENT_LANG from saved prefs / Telegram locale / server .language."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: Dict[str, Any],
+    ) -> Any:
+        tok = set_current_lang(resolve_event_lang(event))
+        try:
+            return await handler(event, data)
+        finally:
+            reset_current_lang(tok)
 
 
 class RateLimitMiddleware(BaseMiddleware):  # type: ignore[misc]
@@ -85,20 +110,32 @@ class RateLimitMiddleware(BaseMiddleware):  # type: ignore[misc]
         if allowed:
             return await handler(event, data)
 
-        wait = format_retry_after(retry_after or 0)
+        lang = resolve_event_lang(event)
+        lang_tok = set_current_lang(lang)
         try:
+            wait = format_retry_after(retry_after or 0)
             if is_callback:
                 await safe_answer_cb(
                     event,
-                    f"Too many taps. Try again in {wait}.",
+                    pick(
+                        f"Слишком много нажатий. Повторите через {wait}.",
+                        f"Too many taps. Try again in {wait}.",
+                        lang=lang,
+                    ),
                     show_alert=True,
                 )
             elif hasattr(event, "answer"):
                 await event.answer(  # type: ignore[attr-defined]
-                    f"⏱ Rate limit hit. Try again in {wait}."
+                    pick(
+                        f"⏱ Слишком много запросов. Повторите через {wait}.",
+                        f"⏱ Rate limit hit. Try again in {wait}.",
+                        lang=lang,
+                    )
                 )
         except Exception as exc:  # noqa: BLE001
             LOG.debug("rate-limit reply failed: %s", exc)
+        finally:
+            reset_current_lang(lang_tok)
         return None
 
 
@@ -112,6 +149,8 @@ def build_dispatcher() -> "Dispatcher":
     if Dispatcher is None:
         raise RuntimeError("aiogram not installed")
     dp = Dispatcher()
+    dp.message.middleware(LanguageMiddleware())
+    dp.callback_query.middleware(LanguageMiddleware())
     dp.message.middleware(RateLimitMiddleware())
     dp.callback_query.middleware(RateLimitMiddleware())
 
@@ -137,7 +176,7 @@ def build_dispatcher() -> "Dispatcher":
             try:
                 await safe_answer_cb(
                     cq,
-                    "Меню устарело — отправьте /start. / Menu expired — send /start.",
+                    stale_menu_text(resolve_event_lang(cq)),
                     show_alert=True,
                 )
             except Exception:
@@ -149,25 +188,63 @@ def build_dispatcher() -> "Dispatcher":
     return dp
 
 
-async def _set_default_commands(bot: "Bot") -> None:
-    commands = [
-        BotCommand(command="start", description="Main menu / status"),
-        BotCommand(command="admin", description="Claim first admin"),
-        BotCommand(command="invite", description="Invite an admin by tg_id"),
-        BotCommand(command="audit", description="Show last audit entries"),
-        BotCommand(command="menu", description="Open inline menu"),
-        BotCommand(command="addclient", description="Add a client"),
-        BotCommand(command="setlimit", description="Set client traffic limit"),
-        BotCommand(command="setexpiry", description="Set client expiry"),
-        BotCommand(command="tls", description="TLS mode (Pro: 1.2-1.3 / 1.2 / 1.3)"),
-        BotCommand(command="site", description="Cover site template (Pro): status / search"),
-        BotCommand(command="siteurl", description="Deploy a custom site template from a git URL"),
-        BotCommand(command="help", description="Help"),
+def _build_commands(lang: str) -> list:
+    if BotCommand is None:
+        return []
+    ru = lang == "ru"
+    return [
+        BotCommand(command="start", description="Главное меню / статус" if ru else "Main menu / status"),
+        BotCommand(command="menu", description="Открыть меню" if ru else "Open inline menu"),
+        BotCommand(command="lang", description="Сменить язык (RU / EN)" if ru else "Switch language (RU / EN)"),
+        BotCommand(command="admin", description="Привязать первого админа" if ru else "Claim first admin"),
+        BotCommand(command="invite", description="Добавить админа по Telegram ID" if ru else "Invite an admin by tg_id"),
+        BotCommand(command="audit", description="Журнал действий" if ru else "Show last audit entries"),
+        BotCommand(command="addclient", description="Добавить клиента" if ru else "Add a client"),
+        BotCommand(command="setlimit", description="Лимит трафика клиента" if ru else "Set client traffic limit"),
+        BotCommand(command="setexpiry", description="Срок действия клиента" if ru else "Set client expiry"),
+        BotCommand(command="tls", description="Режим TLS (Pro: 1.2-1.3 / 1.2 / 1.3)" if ru else "TLS mode (Pro: 1.2-1.3 / 1.2 / 1.3)"),
+        BotCommand(command="site", description="Сайт-маскировка (Pro): статус / поиск" if ru else "Cover site template (Pro): status / search"),
+        BotCommand(command="siteurl", description="Свой шаблон сайта из Git URL" if ru else "Deploy a custom site template from a git URL"),
+        BotCommand(command="help", description="Справка" if ru else "Help"),
     ]
+
+
+async def _set_default_commands(bot: "Bot") -> None:
+    """Register global slash-command descriptions consistent with resolve_lang().
+
+    * BOT_LANG=ru|en forces one language for every user, so every locale
+      (default, en, ru/uk/be/kk) gets that language's descriptions.
+    * Otherwise the default follows the server seed (.language) and RU/CIS
+      Telegram clients get RU. On an RU server an EN Telegram client still
+      sees RU menus, so no EN-specific list is registered (and a stale one
+      from an earlier start is deleted).
+    Per-user /lang choices are applied per chat via apply_chat_commands_for_user.
+    """
+    env_lang = os.environ.get("BOT_LANG", "").strip().lower()
+    forced = env_lang if env_lang in ("ru", "en") else None
+    default_lang = forced or ("ru" if resolve_lang() == "ru" else "en")
     try:
-        await bot.set_my_commands(commands)
+        await bot.set_my_commands(_build_commands(default_lang))
     except Exception as exc:  # noqa: BLE001
-        LOG.warning("set_my_commands failed: %s", exc)
+        LOG.warning("set_my_commands(default=%s) failed: %s", default_lang, exc)
+    if default_lang == "ru" and forced is None:
+        deleter = getattr(bot, "delete_my_commands", None)
+        if callable(deleter):
+            try:
+                await deleter(language_code="en")
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("delete_my_commands(en) failed: %s", exc)
+    else:
+        try:
+            await bot.set_my_commands(_build_commands(default_lang), language_code="en")
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("set_my_commands(en) failed: %s", exc)
+    cis_cmds = _build_commands(forced or "ru")
+    for lc in ("ru", "uk", "be", "kk"):
+        try:
+            await bot.set_my_commands(cis_cmds, language_code=lc)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("set_my_commands(%s) failed: %s", lc, exc)
 
 
 async def _load_persisted_admins() -> None:

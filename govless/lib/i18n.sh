@@ -107,7 +107,11 @@ save_language() {
     local lang="$1"
     [[ "$lang" =~ ^(en|ru)$ ]] || return 1
     mkdir -p "${GOVLESS_DIR:-/opt/govless}" 2>/dev/null
-    echo "$lang" > "${GOVLESS_DIR:-/opt/govless}/.language" 2>/dev/null
+    local lang_file="${GOVLESS_DIR:-/opt/govless}/.language"
+    if [ ! -L "$lang_file" ] && { [ ! -e "$lang_file" ] || [ -f "$lang_file" ]; }; then
+        echo "$lang" > "${GOVLESS_DIR:-/opt/govless}/.language" 2>/dev/null
+        chmod 0644 "${GOVLESS_DIR:-/opt/govless}/.language" 2>/dev/null || true
+    fi
 
     local cfg="${GOVLESS_CONFIG:-/opt/govless/config.json}"
     if [ -f "$cfg" ] && command -v jq &>/dev/null; then

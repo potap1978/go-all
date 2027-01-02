@@ -23,7 +23,7 @@ if [ -z "${PATH:-}" ] || [[ ":${PATH}:" == *":/usr/bin:"* ]] || [[ ":${PATH}:" =
 fi
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GOVLESS_VERSION="1.5.8"
+GOVLESS_VERSION="1.5.9"
 GOVLESS_SCHEMA="1"
 GOVLESS_DIR="${GOVLESS_DIR:-/opt/govless}"
 GOVLESS_CONFIG="${GOVLESS_CONFIG:-${GOVLESS_DIR}/config.json}"

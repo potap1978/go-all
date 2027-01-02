@@ -9,11 +9,16 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import types
 import unittest
 from pathlib import Path
 
+# Keep existing English unit regressions deterministic even on a live server
+# where /opt/govless/.language == "ru".
+os.environ.setdefault("GOVLESS_BOT_LANG_FILES", "")
+os.environ.setdefault("GOVLESS_BOT_LANGS_FILE", "")
 
 ROOT = Path(__file__).resolve().parent
 BOT_DIR = ROOT / "phase-a" / "bot"
@@ -6992,6 +6997,704 @@ class Wave6PhaseARegressionTests(unittest.TestCase):
                 self.assertFalse(sdb.is_admin_claimed())
             finally:
                 sdb.close()
+
+
+class BotLocalizationAndSwitchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import importlib.util
+
+        if not hasattr(sys.modules["aiogram"], "Bot"):
+            sys.modules["aiogram"].Bot = object
+        self.i18n = importlib.import_module("i18n")
+        self.start_mod = importlib.import_module("handlers.start")
+        confirm_spec = importlib.util.spec_from_file_location(
+            "real_handlers_confirm_i18n", BOT_DIR / "handlers" / "confirm.py"
+        )
+        assert confirm_spec and confirm_spec.loader
+        self.confirm_mod = importlib.util.module_from_spec(confirm_spec)
+        sys.modules["real_handlers_confirm_i18n"] = self.confirm_mod
+        confirm_spec.loader.exec_module(self.confirm_mod)
+        self.site_mod = importlib.import_module("handlers.site")
+        self.webapp_mod = importlib.import_module("handlers.webapp")
+        self.orig_lang_prefs_path = self.i18n.LANG_PREFS_PATH
+        self.orig_env_files = os.environ.get("GOVLESS_BOT_LANG_FILES")
+        self.orig_env_prefs = os.environ.get("GOVLESS_BOT_LANGS_FILE")
+        self.orig_bot_lang = os.environ.get("BOT_LANG")
+        self.i18n.LANG_PREFS_PATH = None
+        os.environ["GOVLESS_BOT_LANG_FILES"] = ""
+        os.environ["GOVLESS_BOT_LANGS_FILE"] = ""
+        os.environ.pop("BOT_LANG", None)
+        self.i18n.reset_caches_for_tests()
+
+    def tearDown(self) -> None:
+        self.i18n.LANG_PREFS_PATH = self.orig_lang_prefs_path
+        if self.orig_env_files is None:
+            os.environ.pop("GOVLESS_BOT_LANG_FILES", None)
+        else:
+            os.environ["GOVLESS_BOT_LANG_FILES"] = self.orig_env_files
+        if self.orig_env_prefs is None:
+            os.environ.pop("GOVLESS_BOT_LANGS_FILE", None)
+        else:
+            os.environ["GOVLESS_BOT_LANGS_FILE"] = self.orig_env_prefs
+        if self.orig_bot_lang is None:
+            os.environ.pop("BOT_LANG", None)
+        else:
+            os.environ["BOT_LANG"] = self.orig_bot_lang
+        self.i18n.reset_caches_for_tests()
+
+    def test_auto_russian_detection_from_telegram_locale_and_server_seed(self) -> None:
+        import asyncio
+        import tempfile
+
+        # 1) Russian / CIS Telegram language_code yields Russian across /start, /help, menu, clients, TLS, confirm
+        sent: list[tuple[str, dict]] = []
+
+        class _RuMsg:
+            def __init__(self, uid: int, lc: str):
+                self.from_user = types.SimpleNamespace(id=uid, language_code=lc)
+
+            async def answer(self, text: str, **kw):
+                sent.append((text, kw))
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_env_admins = set(common.CONFIG.env_admin_ids)
+        orig_start_rpc = self.start_mod.get_rpc
+        orig_common_rpc = common.get_rpc
+        orig_menu_rpc = menu.get_rpc
+        orig_last_ref = common._LAST_ADMIN_REFRESH
+        try:
+            # Unclaimed /start in Russian (ru-RU)
+            common.CONFIG.admin_ids = set()
+            common.CONFIG.env_admin_ids = set()
+            self.start_mod.get_rpc = lambda: types.SimpleNamespace(call=lambda *_a, **_k: asyncio.sleep(0, result=[]))
+            asyncio.run(self.start_mod.cmd_start(_RuMsg(501, "ru-RU"), types.SimpleNamespace()))
+            self.assertIn("Бот ещё не привязан к администратору", sent[-1][0])
+            self.assertIn("/admin &lt;ADMIN_CLAIM_TOKEN&gt;", sent[-1][0])
+
+            # Admin /help in Ukrainian locale ("uk" -> RU)
+            common.CONFIG.admin_ids = {777}
+            common.CONFIG.env_admin_ids = {777}
+            common._LAST_ADMIN_REFRESH = 0.0
+            common.get_rpc = lambda: types.SimpleNamespace(call=lambda *_a, **_k: asyncio.sleep(0, result=["777"]))
+            asyncio.run(self.start_mod.cmd_help(_RuMsg(777, "uk")))
+            self.assertIn("Команды бота goVLESS", sent[-1][0])
+            self.assertIn("/lang [ru|en]", sent[-1][0])
+
+            # Admin /menu renders Russian main menu + language switch button
+            menu.get_rpc = lambda: types.SimpleNamespace(
+                call=lambda *_a, **_k: asyncio.sleep(
+                    0,
+                    result={"mode": "pro", "transport": "tcp", "xui_active": True, "xray_active": True, "nginx_active": True, "panel_url": "https://p/"},
+                )
+            )
+            asyncio.run(menu.cmd_menu(_RuMsg(777, "ru")))
+            self.assertIn("Выберите раздел:", sent[-1][0])
+            kb_rows = sent[-1][1]["reply_markup"].kwargs["inline_keyboard"]
+            labels = [btn.kwargs["text"] for row in kb_rows for btn in row]
+            cbs = [btn.kwargs["callback_data"] for row in kb_rows for btn in row]
+            self.assertIn("🔌 Прокси / VPN", labels)
+            self.assertIn("🌐 Язык: Русский / EN", labels)
+            self.assertIn("m:lang", cbs)
+
+            # Client card & TLS view & typed confirm in RU (ASCII confirm token preserved!)
+            tok = self.i18n.set_current_lang("ru")
+            try:
+                card_txt = clients._card_text({"name": "alice", "enabled": True, "online": True, "traffic_used": 0, "traffic_limit": 0, "expiry_ts": -86400, "sub_url": "https://s", "uuid": "u-1"})
+                self.assertIn("Статус:", card_txt)
+                self.assertIn("1 дн. после первого подключения", card_txt)
+                card_labels = [row[0].kwargs["text"] for row in clients._card_kb({"uuid": "11111111-1111-1111-1111-111111111111", "enabled": True, "link": "vless://x", "sub_url": "https://s"}).kwargs["inline_keyboard"] if row]
+                self.assertIn("🔗 Ссылка подписки", card_labels)
+                self.assertIn("🔗 Отправить VLESS-ключ", card_labels)
+
+                tls_txt, _ = menu._tls_view({"available": True, "mode": "pro", "domain": "vpn.test", "transport": "tcp", "tls_version": "1.2", "vision": False})
+                self.assertIn("Режим TLS (Pro)", tls_txt)
+                self.assertIn("только TLS 1.2 (без Vision)", tls_txt)
+
+                confirm_sent: list[str] = []
+                asyncio.run(
+                    self.confirm_mod.start_confirm(
+                        types.SimpleNamespace(
+                            from_user=types.SimpleNamespace(id=777, language_code="ru"),
+                            answer=lambda text, **_kw: asyncio.sleep(0, result=confirm_sent.append(text)),
+                        ),
+                        action_key="delete_client",
+                        context={"uuid": "u1", "name": "alice", "confirm_token": "t1", "ttl": 300},
+                    )
+                )
+                self.assertIn("Опасное действие", confirm_sent[-1])
+                self.assertIn("<code>DELETE alice</code>", confirm_sent[-1])
+                common.PENDING.clear(777)
+            finally:
+                self.i18n.reset_current_lang(tok)
+
+            # 2) Server .language seed file = "ru" gives Russian even when Telegram client is "en" or missing
+            with tempfile.TemporaryDirectory() as td:
+                seed = Path(td) / ".language"
+                seed.write_text("ru\n", encoding="utf-8")
+                os.environ["GOVLESS_BOT_LANG_FILES"] = str(seed)
+                self.i18n.reset_caches_for_tests()
+                self.assertEqual(self.i18n.resolve_lang(user=types.SimpleNamespace(id=888, language_code="en")), "ru")
+                self.assertEqual(self.i18n.resolve_lang(user=types.SimpleNamespace(id=889)), "ru")
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+            common.CONFIG.env_admin_ids = orig_env_admins
+            common._LAST_ADMIN_REFRESH = orig_last_ref
+            self.start_mod.get_rpc = orig_start_rpc
+            common.get_rpc = orig_common_rpc
+            menu.get_rpc = orig_menu_rpc
+
+    def test_admin_language_switch_persists_syncs_menu_button_and_commands(self) -> None:
+        import asyncio
+        import json
+        import stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            prefs_file = Path(td) / "bot_langs.json"
+            seed_file = Path(td) / ".language"
+            seed_file.write_text("ru\n", encoding="utf-8")
+            os.environ["GOVLESS_BOT_LANGS_FILE"] = str(prefs_file)
+            os.environ["GOVLESS_BOT_LANG_FILES"] = str(seed_file)
+            self.i18n.reset_caches_for_tests()
+
+            # Provide BotCommand / BotCommandScopeChat in stubbed aiogram.types temporarily
+            aiogram_types = sys.modules["aiogram.types"]
+            had_bc = hasattr(aiogram_types, "BotCommand")
+            had_scope = hasattr(aiogram_types, "BotCommandScopeChat")
+            orig_bc = getattr(aiogram_types, "BotCommand", None)
+            orig_scope = getattr(aiogram_types, "BotCommandScopeChat", None)
+            aiogram_types.BotCommand = lambda **kw: types.SimpleNamespace(**kw)
+            aiogram_types.BotCommandScopeChat = lambda **kw: types.SimpleNamespace(**kw)
+
+            cmd_sets: list[tuple[list, object]] = []
+            menu_btn_sets: list[tuple[int, object]] = []
+            edits: list[tuple[str, dict]] = []
+            cb_toasts: list[tuple[object, dict]] = []
+            msg_replies: list[tuple[str, dict]] = []
+
+            class _FakeBot:
+                async def set_my_commands(self, commands, scope=None, **_kw):
+                    cmd_sets.append((commands, scope))
+
+                async def set_chat_menu_button(self, chat_id, menu_button):
+                    menu_btn_sets.append((chat_id, menu_button))
+
+            fake_bot = _FakeBot()
+
+            class _FakeCall:
+                def __init__(self, cid: str, data: str, uid: int, lc: str = "ru"):
+                    self.id = cid
+                    self.data = data
+                    self.bot = fake_bot
+                    self.from_user = types.SimpleNamespace(id=uid, language_code=lc)
+                    self.message = types.SimpleNamespace(
+                        edit_text=lambda text, **kw: asyncio.sleep(0, result=edits.append((text, kw))),
+                        answer=lambda text, **kw: asyncio.sleep(0, result=msg_replies.append((text, kw))),
+                    )
+
+                async def answer(self, text=None, **kw):
+                    cb_toasts.append((text, kw))
+
+            class _FakeMsg:
+                def __init__(self, uid: int, text: str = "/lang", lc: str = "ru"):
+                    self.bot = fake_bot
+                    self.text = text
+                    self.from_user = types.SimpleNamespace(id=uid, language_code=lc)
+
+                async def answer(self, text: str, **kw):
+                    msg_replies.append((text, kw))
+
+            orig_admins = set(common.CONFIG.admin_ids)
+            orig_env_admins = set(common.CONFIG.env_admin_ids)
+            orig_menu_rpc = menu.get_rpc
+            orig_web_fetch = self.webapp_mod._fetch_current_url
+            orig_web_refresh = self.webapp_mod.refresh_admins
+            orig_applied_url = self.webapp_mod._applied_url
+            orig_applied_adm = set(self.webapp_mod._applied_admins)
+            orig_last_att = self.webapp_mod._last_attempted_url
+            try:
+                common.CONFIG.admin_ids = {777}
+                common.CONFIG.env_admin_ids = {777}
+                menu.get_rpc = lambda: types.SimpleNamespace(
+                    call=lambda *_a, **_k: asyncio.sleep(
+                        0,
+                        result={"mode": "pro", "transport": "tcp", "xui_active": True, "xray_active": True, "nginx_active": True, "panel_url": "https://p/"},
+                    )
+                )
+                self.webapp_mod._fetch_current_url = lambda: asyncio.sleep(0, result=("https://vpn.example.test/app/", "pro"))
+                self.webapp_mod.refresh_admins = lambda **_k: asyncio.sleep(0, result={777})
+                self.webapp_mod._applied_url = self.webapp_mod.UNKNOWN_URL
+                self.webapp_mod._applied_admins = set()
+                self.webapp_mod._last_attempted_url = self.webapp_mod.UNKNOWN_URL
+
+                # Switch RU -> EN via inline button lang:set:en
+                asyncio.run(menu.cb_lang_set(_FakeCall("cb-l-en", "lang:set:en", 777, "ru")))
+                self.assertTrue(prefs_file.is_file())
+                self.assertEqual(stat.S_IMODE(os.lstat(prefs_file).st_mode), 0o640)
+                self.assertEqual(json.loads(prefs_file.read_text(encoding="utf-8")), {"777": "en"})
+                self.assertEqual(self.i18n.resolve_lang(user=types.SimpleNamespace(id=777, language_code="ru")), "en")
+                self.assertEqual(cb_toasts[-1][0], "Language: English")
+                self.assertIn("Choose a section:", edits[-1][0])
+                self.assertEqual(menu_btn_sets[-1][1].text, "Open app")
+                self.assertEqual(menu_btn_sets[-1][1].web_app.url, "https://vpn.example.test/app/")
+                self.assertEqual(cmd_sets[-1][1].chat_id, 777)
+                self.assertTrue(any(c.command == "lang" and "Switch language" in c.description for c in cmd_sets[-1][0]))
+
+                # Switch EN -> RU via /lang ru command
+                asyncio.run(menu.cmd_lang(_FakeMsg(777, "/lang ru", "en"), types.SimpleNamespace(args="ru")))
+                self.assertEqual(json.loads(prefs_file.read_text(encoding="utf-8")), {"777": "ru"})
+                self.assertIn("Язык переключён на русский", msg_replies[-2][0])
+                self.assertIn("Выберите раздел:", msg_replies[-1][0])
+                self.assertEqual(menu_btn_sets[-1][1].text, "Меню")
+                self.assertEqual(menu_btn_sets[-1][1].web_app.url, "https://vpn.example.test/app/")
+                self.assertTrue(any(c.command == "lang" and "Сменить язык" in c.description for c in cmd_sets[-1][0]))
+
+                # Invalid /lang argument shows usage + picker and keeps saved "ru"
+                asyncio.run(menu.cmd_lang(_FakeMsg(777, "/lang fr", "ru"), types.SimpleNamespace(args="fr")))
+                self.assertIn("/lang [ru|en]", msg_replies[-1][0])
+                self.assertEqual(json.loads(prefs_file.read_text(encoding="utf-8")), {"777": "ru"})
+
+                # Non-admin /lang en and cb_lang_set are rejected and must NOT write to bot_langs.json
+                orig_common_rpc = common.get_rpc
+                common.get_rpc = lambda: types.SimpleNamespace(call=lambda *_a, **_k: asyncio.sleep(0, result=["777"]))
+                try:
+                    asyncio.run(menu.cmd_lang(_FakeMsg(999999, "/lang en", "ru"), types.SimpleNamespace(args="en")))
+                    self.assertEqual(msg_replies[-1][0], "Нет доступа.")
+                    asyncio.run(menu.cb_lang_set(_FakeCall("cb-nonadm-lang", "lang:set:en", 999999, "ru")))
+                    self.assertEqual(cb_toasts[-1][0], "Нет доступа.")
+                    self.assertTrue(cb_toasts[-1][1].get("show_alert"))
+                finally:
+                    common.get_rpc = orig_common_rpc
+                self.assertEqual(json.loads(prefs_file.read_text(encoding="utf-8")), {"777": "ru"})
+
+                # Persistence failure (symlink target) alerts admin and does NOT update menu/commands/button
+                victim = Path(td) / "victim_target.txt"
+                victim.write_text("UNTOUCHED", encoding="utf-8")
+                sym_prefs = Path(td) / "sym_langs.json"
+                os.symlink(victim, sym_prefs)
+                os.environ["GOVLESS_BOT_LANGS_FILE"] = str(sym_prefs)
+                self.i18n.reset_caches_for_tests()
+                edits_before = len(edits)
+                cmds_before = len(cmd_sets)
+                btn_before = len(menu_btn_sets)
+                asyncio.run(menu.cb_lang_set(_FakeCall("cb-sym-fail", "lang:set:en", 777, "ru")))
+                self.assertTrue(cb_toasts[-1][1].get("show_alert"))
+                self.assertIn("Не удалось сохранить язык", str(cb_toasts[-1][0]))
+                self.assertEqual(len(edits), edits_before)
+                self.assertEqual(len(cmd_sets), cmds_before)
+                self.assertEqual(len(menu_btn_sets), btn_before)
+                asyncio.run(menu.cmd_lang(_FakeMsg(777, "/lang en", "ru"), types.SimpleNamespace(args="en")))
+                self.assertIn("Не удалось сохранить язык", msg_replies[-1][0])
+                self.assertEqual(victim.read_text(encoding="utf-8"), "UNTOUCHED")
+            finally:
+                common.CONFIG.admin_ids = orig_admins
+                common.CONFIG.env_admin_ids = orig_env_admins
+                menu.get_rpc = orig_menu_rpc
+                self.webapp_mod._fetch_current_url = orig_web_fetch
+                self.webapp_mod.refresh_admins = orig_web_refresh
+                self.webapp_mod._applied_url = orig_applied_url
+                self.webapp_mod._applied_admins = orig_applied_adm
+                self.webapp_mod._last_attempted_url = orig_last_att
+                if had_bc:
+                    aiogram_types.BotCommand = orig_bc
+                else:
+                    delattr(aiogram_types, "BotCommand")
+                if had_scope:
+                    aiogram_types.BotCommandScopeChat = orig_scope
+                else:
+                    delattr(aiogram_types, "BotCommandScopeChat")
+
+    def test_symlink_prefs_refused_and_site_picker_uses_active_lang(self) -> None:
+        import asyncio
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            victim = Path(td) / "victim.txt"
+            victim.write_text("KEEP-ME", encoding="utf-8")
+            link_path = Path(td) / "bot_langs.json"
+            os.symlink(victim, link_path)
+            os.environ["GOVLESS_BOT_LANGS_FILE"] = str(link_path)
+            self.i18n.reset_caches_for_tests()
+
+            self.assertFalse(self.i18n.set_saved_user_lang(777, "ru"))
+            self.assertEqual(victim.read_text(encoding="utf-8"), "KEEP-ME")
+            self.assertIsNone(self.i18n.get_saved_user_lang(777))
+
+            # Same-tick, same-size atomic replace invalidates cache via st_ino
+            ino_path = Path(td) / "ino_langs.json"
+            os.environ["GOVLESS_BOT_LANGS_FILE"] = str(ino_path)
+            self.i18n.reset_caches_for_tests()
+            ino_path.write_text('{"777": "ru"}\n', encoding="utf-8")
+            st0 = os.lstat(ino_path)
+            self.assertEqual(self.i18n.get_saved_user_lang(777), "ru")
+            tmp_rep = Path(td) / "ino_langs.new"
+            tmp_rep.write_text('{"777": "en"}\n', encoding="utf-8")
+            os.utime(tmp_rep, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+            os.replace(tmp_rep, ino_path)
+            self.assertEqual(self.i18n.get_saved_user_lang(777), "en")
+
+            # Replacing an existing prefs file with a symlink must return None (no stale mem fallback)
+            os.unlink(ino_path)
+            os.symlink(victim, ino_path)
+            self.assertIsNone(self.i18n.get_saved_user_lang(777))
+
+            # Reject Unicode non-ASCII digits in prefs JSON and prefix-match false positives in .language
+            bad_json = Path(td) / "bad_digits.json"
+            bad_json.write_text('{"\u0661": "ru", "777": "ru"}\n', encoding="utf-8")
+            os.environ["GOVLESS_BOT_LANGS_FILE"] = str(bad_json)
+            self.i18n.reset_caches_for_tests()
+            self.assertIsNone(self.i18n.get_saved_user_lang(1))
+            self.assertEqual(self.i18n.get_saved_user_lang(777), "ru")
+
+            for bad_seed in ("enabled\n", "runtime\n", "english\n"):
+                sfile = Path(td) / "seed.lang"
+                sfile.write_text(bad_seed, encoding="utf-8")
+                os.environ["GOVLESS_BOT_LANG_FILES"] = str(sfile)
+                self.assertIsNone(self.i18n._read_server_lang(), msg=f"seed {bad_seed!r} must be rejected")
+
+        # Clients RU validation errors, admin.py RU messages, middleware & default CIS commands
+        os.environ["GOVLESS_BOT_LANGS_FILE"] = ""
+        os.environ["GOVLESS_BOT_LANG_FILES"] = ""
+        self.i18n.reset_caches_for_tests()
+        ru_replies: list[str] = []
+
+        class _RuCmdMsg:
+            def __init__(self, uid: int):
+                self.from_user = types.SimpleNamespace(id=uid, language_code="ru")
+
+            async def answer(self, text: str, **_kw):
+                ru_replies.append(text)
+
+        admin_mod = importlib.import_module("handlers.admin")
+        bot_mod = importlib.import_module("bot")
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_cli_rpc = clients.get_rpc
+        try:
+            common.CONFIG.admin_ids = {777}
+            clients.get_rpc = lambda: types.SimpleNamespace(call=lambda *_a, **_k: asyncio.sleep(0, result={}))
+            asyncio.run(clients.cmd_add_client(_RuCmdMsg(777), types.SimpleNamespace(args="alice abc")))
+            self.assertIn("лимит_ГБ", ru_replies[-1])
+            self.assertNotIn("traffic_gb", ru_replies[-1])
+            asyncio.run(clients.cmd_add_client(_RuCmdMsg(777), types.SimpleNamespace(args="alice 10 -1")))
+            self.assertIn("Параметр «дни» должен быть", ru_replies[-1])
+            self.assertNotIn("дни должен", ru_replies[-1])
+            self.assertNotIn("days", ru_replies[-1])
+
+            asyncio.run(admin_mod.cmd_admin_claim(_RuCmdMsg(501), types.SimpleNamespace(args=""), None))
+            self.assertIn("Использование:", ru_replies[-1])
+
+            # LanguageMiddleware + RateLimitMiddleware produce RU message on rate limit
+            mw_lang = bot_mod.LanguageMiddleware()
+            mw_rl = bot_mod.RateLimitMiddleware()
+            rl_msg = _RuCmdMsg(555001)
+            for _ in range(common.RATE_LIMITER.MESSAGE_PER_MINUTE + 1):
+                asyncio.run(mw_lang(lambda ev, d: mw_rl(lambda _e, _d: asyncio.sleep(0), ev, d), rl_msg, {}))
+            self.assertIn("Слишком много запросов", ru_replies[-1])
+
+            # _set_default_commands registers RU commands for all CIS locales (ru, uk, be, kk)
+            reg_calls: list[tuple[list, object]] = []
+
+            class _CmdBot:
+                async def set_my_commands(self, cmds, language_code=None):
+                    reg_calls.append((cmds, language_code))
+
+            orig_bc = bot_mod.BotCommand
+            bot_mod.BotCommand = lambda **kw: types.SimpleNamespace(**kw)
+            try:
+                asyncio.run(bot_mod._set_default_commands(_CmdBot()))
+            finally:
+                bot_mod.BotCommand = orig_bc
+            registered_lcs = {lc for _cmds, lc in reg_calls}
+            self.assertTrue({None, "en", "ru", "uk", "be", "kk"}.issubset(registered_lcs))
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+            clients.get_rpc = orig_cli_rpc
+
+        # Site picker in RU mode renders Russian category names and sends lang="ru" to site.template_apply
+        cat_edits: list[tuple[str, dict]] = []
+        apply_calls: list[dict] = []
+        _SITE_TPL = {
+            "id": "t1", "key": "k1", "name": "Demo", "source": "gh",
+            "category": "business", "category_ru": "Бизнес и корпоративные", "category_en": "Business",
+        }
+
+        class _SiteRuRpc:
+            async def call(self, method, params):
+                if method == "site.template_categories":
+                    return [{"id": "business", "name": "Бизнес и корпоративные", "name_en": "Business", "count": 42}]
+                if method == "site.template_list":
+                    # Mirrors govlessctl _site_public(): category is the raw ASCII slug
+                    return {"items": [dict(_SITE_TPL)], "page": 0, "pages": 1, "total": 1}
+                if method == "site.template_get":
+                    return {"template": dict(_SITE_TPL)}
+                if method == "site.template_apply":
+                    apply_calls.append(dict(params))
+                    return {"job": {"id": "j1", "state": "done", "ok": True, "name": "Demo", "http_code": 200}}
+                if method == "site.template_job":
+                    return {"job": {"id": "j1", "state": "done", "ok": True, "name": "Demo", "http_code": 200}}
+                return {}
+
+        class _RuCall:
+            def __init__(self, cid: str, data: str):
+                self.id = cid
+                self.data = data
+                self.from_user = types.SimpleNamespace(id=777, language_code="ru")
+                self.message = types.SimpleNamespace(
+                    edit_text=lambda text, **kw: asyncio.sleep(0, result=cat_edits.append((text, kw))),
+                )
+
+            async def answer(self, *_a, **_kw):
+                return None
+
+        orig_admins = set(common.CONFIG.admin_ids)
+        orig_site_rpc = self.site_mod.get_rpc
+        orig_poll = self.site_mod.JOB_POLL_SECONDS
+        try:
+            common.CONFIG.admin_ids.add(777)
+            self.site_mod.get_rpc = lambda: _SiteRuRpc()
+            self.site_mod.JOB_POLL_SECONDS = 0.0
+
+            asyncio.run(self.site_mod.cb_categories(_RuCall("cb-cat-ru", "st:cat")))
+            self.assertIn("Категории шаблонов", cat_edits[-1][0])
+            cat_btns = [b.kwargs["text"] for row in cat_edits[-1][1]["reply_markup"].kwargs["inline_keyboard"] for b in row]
+            self.assertIn("Бизнес и корпоративные (42)", cat_btns)
+
+            asyncio.run(self.site_mod.cb_list(_RuCall("cb-list-ru", "st:l:business:0")))
+            self.assertIn("📂 Бизнес и корпоративные", cat_edits[-1][0])
+            self.assertNotIn("📂 business", cat_edits[-1][0])
+
+            asyncio.run(self.site_mod.cb_view(_RuCall("cb-view-ru", "st:v:k1:business:0")))
+            self.assertIn("Категория: Бизнес и корпоративные", cat_edits[-1][0])
+            self.assertNotIn("Категория: business", cat_edits[-1][0])
+            tok = self.i18n.set_current_lang("ru")
+            try:
+                self.assertIn("Категория: Бизнес и корпоративные", self.site_mod._card_text(dict(_SITE_TPL)))
+            finally:
+                self.i18n.reset_current_lang(tok)
+            tok = self.i18n.set_current_lang("en")
+            try:
+                self.assertIn("Category: Business", self.site_mod._card_text(dict(_SITE_TPL)))
+            finally:
+                self.i18n.reset_current_lang(tok)
+
+            asyncio.run(self.site_mod.cb_apply(_RuCall("cb-app-ru", "st:a:k1")))
+            self.assertEqual(len(apply_calls), 1)
+            self.assertEqual(apply_calls[0]["lang"], "ru")
+            self.assertIn("Шаблон установлен", cat_edits[-1][0])
+        finally:
+            common.CONFIG.admin_ids = orig_admins
+            self.site_mod.get_rpc = orig_site_rpc
+            self.site_mod.JOB_POLL_SECONDS = orig_poll
+
+    def test_default_commands_follow_server_lang_bot_lang_and_start_sets_chat_commands(self) -> None:
+        import asyncio
+        import tempfile
+
+        bot_mod = importlib.import_module("bot")
+
+        def _run_defaults() -> tuple[dict, list]:
+            reg: dict = {}
+            deleted: list = []
+
+            class _CmdBot:
+                async def set_my_commands(self, cmds, language_code=None):
+                    reg[language_code] = {c.command: c.description for c in cmds}
+
+                async def delete_my_commands(self, language_code=None):
+                    deleted.append(language_code)
+
+            orig_bc = bot_mod.BotCommand
+            bot_mod.BotCommand = lambda **kw: types.SimpleNamespace(**kw)
+            try:
+                asyncio.run(bot_mod._set_default_commands(_CmdBot()))
+            finally:
+                bot_mod.BotCommand = orig_bc
+            return reg, deleted
+
+        with tempfile.TemporaryDirectory() as td:
+            seed = Path(td) / ".language"
+            seed.write_text("ru\n", encoding="utf-8")
+            os.environ["GOVLESS_BOT_LANG_FILES"] = str(seed)
+            self.i18n.reset_caches_for_tests()
+
+            # RU server, no BOT_LANG: default + CIS are RU, no EN-specific list (stale one deleted)
+            reg, deleted = _run_defaults()
+            self.assertEqual(reg[None]["start"], "Главное меню / статус")
+            self.assertNotIn("en", reg)
+            self.assertEqual(deleted, ["en"])
+            for lc in ("ru", "uk", "be", "kk"):
+                self.assertEqual(reg[lc]["site"], "Сайт-маскировка (Pro): статус / поиск")
+
+            # BOT_LANG=en overrides the RU server seed for every locale
+            os.environ["BOT_LANG"] = "en"
+            self.i18n.reset_caches_for_tests()
+            reg, deleted = _run_defaults()
+            self.assertEqual(deleted, [])
+            for lc in (None, "en", "ru", "uk", "be", "kk"):
+                self.assertEqual(reg[lc]["start"], "Main menu / status", msg=f"lc={lc}")
+
+            # BOT_LANG=ru on an EN server: every locale RU
+            seed.write_text("en\n", encoding="utf-8")
+            os.environ["BOT_LANG"] = "ru"
+            self.i18n.reset_caches_for_tests()
+            reg, _deleted = _run_defaults()
+            for lc in (None, "en", "ru", "uk", "be", "kk"):
+                self.assertEqual(reg[lc]["start"], "Главное меню / статус", msg=f"lc={lc}")
+
+            # EN server, no BOT_LANG: EN default/en, RU for CIS locales
+            os.environ.pop("BOT_LANG", None)
+            self.i18n.reset_caches_for_tests()
+            reg, deleted = _run_defaults()
+            self.assertEqual(deleted, [])
+            self.assertEqual(reg[None]["start"], "Main menu / status")
+            self.assertEqual(reg["en"]["start"], "Main menu / status")
+            self.assertEqual(reg["kk"]["start"], "Главное меню / статус")
+
+            # /start for an admin applies per-chat commands in the resolved language
+            seed.write_text("ru\n", encoding="utf-8")
+            self.i18n.reset_caches_for_tests()
+            aiogram_types = sys.modules["aiogram.types"]
+            had_bc = hasattr(aiogram_types, "BotCommand")
+            had_scope = hasattr(aiogram_types, "BotCommandScopeChat")
+            orig_bc = getattr(aiogram_types, "BotCommand", None)
+            orig_scope = getattr(aiogram_types, "BotCommandScopeChat", None)
+            aiogram_types.BotCommand = lambda **kw: types.SimpleNamespace(**kw)
+            aiogram_types.BotCommandScopeChat = lambda **kw: types.SimpleNamespace(**kw)
+            chat_cmds: list = []
+            order: list = []
+
+            class _ChatBot:
+                async def set_my_commands(self, commands, scope=None, **_kw):
+                    order.append("commands")
+                    chat_cmds.append(({c.command: c.description for c in commands}, scope))
+
+            class _Msg:
+                def __init__(self, uid: int, lc: str):
+                    self.from_user = types.SimpleNamespace(id=uid, language_code=lc)
+
+                async def answer(self, *_a, **_kw):
+                    return None
+
+            async def _fake_apply(_bot, target_admins=None):
+                order.append("menu_button")
+
+            async def _fake_render(_msg):
+                order.append("render")
+
+            orig_is_admin = self.start_mod.is_admin
+            orig_apply = self.start_mod.h_webapp.apply_menu_buttons_once
+            orig_render = self.start_mod.render_main_menu
+            try:
+                self.start_mod.is_admin = lambda _uid: True
+                self.start_mod.h_webapp.apply_menu_buttons_once = _fake_apply
+                self.start_mod.render_main_menu = _fake_render
+                # EN Telegram client on an RU server -> RU per-chat commands
+                asyncio.run(self.start_mod.cmd_start(_Msg(4242, "en"), _ChatBot()))
+                self.assertEqual(order, ["menu_button", "commands", "render"])
+                self.assertEqual(chat_cmds[-1][0]["start"], "Главное меню / статус")
+                self.assertEqual(chat_cmds[-1][1].chat_id, 4242)
+                # BOT_LANG=en -> EN per-chat commands even for a RU client
+                os.environ["BOT_LANG"] = "en"
+                self.i18n.reset_caches_for_tests()
+                asyncio.run(self.start_mod.cmd_start(_Msg(4243, "ru"), _ChatBot()))
+                self.assertEqual(chat_cmds[-1][0]["start"], "Main menu / status")
+                self.assertEqual(chat_cmds[-1][1].chat_id, 4243)
+            finally:
+                self.start_mod.is_admin = orig_is_admin
+                self.start_mod.h_webapp.apply_menu_buttons_once = orig_apply
+                self.start_mod.render_main_menu = orig_render
+                if had_bc:
+                    aiogram_types.BotCommand = orig_bc
+                else:
+                    delattr(aiogram_types, "BotCommand")
+                if had_scope:
+                    aiogram_types.BotCommandScopeChat = orig_scope
+                else:
+                    delattr(aiogram_types, "BotCommandScopeChat")
+
+    def test_bot_sources_py38_html_tag_parity_and_callback_lengths(self) -> None:
+        import ast
+        import re
+
+        bot_files = sorted(BOT_DIR.rglob("*.py"))
+        self.assertGreaterEqual(len(bot_files), 9)
+        tag_re = re.compile(r"</?(?:b|code|i|pre)>")
+        pick_checked = 0
+
+        for path in bot_files:
+            src = path.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(path))
+            if path.name != "__init__.py":
+                self.assertIn(
+                    "from __future__ import annotations",
+                    src,
+                    msg=f"{path} missing future annotations for Python 3.8 compatibility",
+                )
+            self.assertNotIn("asyncio.to_thread", src, msg=f"{path} uses Python 3.9+ asyncio.to_thread")
+            for node in ast.walk(tree):
+                if hasattr(ast, "Match") and isinstance(node, ast.Match):
+                    self.fail(f"{path} uses Python 3.10+ match/case")
+                if isinstance(node, ast.Attribute) and node.attr in ("removeprefix", "removesuffix"):
+                    self.fail(f"{path} uses Python 3.9+ str.{node.attr}")
+                # Check static callback_data <= 64 UTF-8 bytes
+                if isinstance(node, ast.keyword) and node.arg == "callback_data":
+                    if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                        self.assertLessEqual(
+                            len(node.value.value.encode("utf-8")),
+                            64,
+                            msg=f"{path}: callback_data too long: {node.value.value!r}",
+                        )
+                # Check static + f-string pick(ru, en) pairs for non-empty strings & matching HTML tags
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "pick":
+                    self.assertGreaterEqual(len(node.args), 2, msg=f"{path}:{node.lineno}: pick() needs 2 args")
+                    ru_arg, en_arg = node.args[0], node.args[1]
+
+                    def _extract_literal(expr):
+                        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                            return expr.value
+                        if isinstance(expr, ast.JoinedStr):
+                            return "".join(
+                                v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}"
+                                for v in expr.values
+                            )
+                        return None
+
+                    ru_s = _extract_literal(ru_arg)
+                    en_s = _extract_literal(en_arg)
+                    if ru_s is not None and en_s is not None:
+                        self.assertTrue(ru_s.strip(), msg=f"{path}:{node.lineno}: empty RU string")
+                        self.assertTrue(en_s.strip(), msg=f"{path}:{node.lineno}: empty EN string")
+                        ru_tags = tag_re.findall(ru_s)
+                        en_tags = tag_re.findall(en_s)
+                        self.assertEqual(
+                            ru_tags,
+                            en_tags,
+                            msg=f"{path}:{node.lineno}: HTML tag mismatch RU={ru_tags} EN={en_tags}",
+                        )
+                        pick_checked += 1
+
+        self.assertGreater(pick_checked, 40, "expected substantial pick(ru, en) coverage across bot handlers")
+
+        # Verify bot._build_commands and i18n.COMMAND_SPECS stay identical
+        bot_mod = importlib.import_module("bot")
+        orig_bot_cmd = bot_mod.BotCommand
+        aiogram_types = sys.modules["aiogram.types"]
+        had_bc = hasattr(aiogram_types, "BotCommand")
+        orig_types_bc = getattr(aiogram_types, "BotCommand", None)
+        stub_bc = lambda **kw: types.SimpleNamespace(**kw)
+        bot_mod.BotCommand = stub_bc
+        aiogram_types.BotCommand = stub_bc
+        try:
+            for lng in ("ru", "en"):
+                a = [(c.command, c.description) for c in bot_mod._build_commands(lng)]
+                b = [(c.command, c.description) for c in self.i18n.build_bot_commands(lng)]
+                self.assertEqual(a, b, msg=f"command list drift between bot.py and i18n.py for {lng}")
+        finally:
+            bot_mod.BotCommand = orig_bot_cmd
+            if had_bc:
+                aiogram_types.BotCommand = orig_types_bc
+            else:
+                delattr(aiogram_types, "BotCommand")
 
 
 if __name__ == "__main__":

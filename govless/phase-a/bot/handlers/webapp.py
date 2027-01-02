@@ -36,10 +36,14 @@ import os
 import time
 from typing import Any, Optional
 
-from aiogram import Bot
+try:
+    from aiogram import Bot
+except Exception:  # noqa: BLE001 — lightweight test stubs may omit Bot
+    Bot = Any  # type: ignore[misc, assignment]
 from aiogram.types import MenuButtonCommands, MenuButtonWebApp, WebAppInfo
 
 from common import CONFIG, clamp_html_escaped, get_rpc, refresh_admins
+from i18n import resolve_lang
 from rpc import RpcError, RpcTransportError
 
 LOG = logging.getLogger(__name__)
@@ -142,11 +146,9 @@ async def _apply_for_url(
         # bot + govless-tunnel-url-extract logs without leaking the URL.
         url_fp = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
         LOG.info("setting WebApp menu button: source=%s url_fp=%s", source, url_fp)
-        button = MenuButtonWebApp(text="Open app", web_app=WebAppInfo(url=url))
         target_url: Any = url
     else:
         # No active tunnel → bot inline buttons only.
-        button = MenuButtonCommands()
         target_url = None
 
     same_target = (
@@ -168,6 +170,11 @@ async def _apply_for_url(
     now = time.monotonic()
     succeeded: set[int] = set()
     for tg_id in recipients:
+        if target_url is not None:
+            btn_text = "Меню" if resolve_lang(uid=tg_id) == "ru" else "Open app"
+            button = MenuButtonWebApp(text=btn_text, web_app=WebAppInfo(url=target_url))
+        else:
+            button = MenuButtonCommands()
         try:
             await bot.set_chat_menu_button(chat_id=tg_id, menu_button=button)
             succeeded.add(tg_id)
@@ -212,6 +219,14 @@ async def apply_menu_buttons_once(
         await _apply_for_url(bot, url_info, target_admins=target_admins)
     except Exception as exc:  # noqa: BLE001
         LOG.warning("initial menu button apply failed: %s", exc)
+
+
+async def refresh_admin_menu_button(bot: Any, tg_id: int) -> None:
+    """Best-effort refresh of a single admin's WebApp menu button (e.g. after /lang)."""
+    if bot is None or not callable(getattr(bot, "set_chat_menu_button", None)):
+        return
+    _applied_admins.discard(tg_id)
+    await apply_menu_buttons_once(bot, target_admins={tg_id})
 
 
 async def tunnel_watcher(bot: Bot) -> None:
@@ -283,19 +298,30 @@ async def tunnel_watcher(bot: Bot) -> None:
 
         # url_info is (url, source) or None. Show source so admins can tell
         # quick-tunnel vs named-tunnel vs pro nginx apart at a glance.
-        if url_info is not None:
-            url, source = url_info
-            url_fp = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
-            msg = (
-                f"🔄 Tunnel URL updated ({html.escape(str(source))}).\n"
-                f"Menu button refreshed. URL fp: <code>sha256:{url_fp}</code>"
-            )
-        else:
-            msg = "🔌 Tunnel URL cleared (no active tunnel)."
         await refresh_admins()
         for tg_id in list(CONFIG.admin_ids):
             if not _wants_event(tg_id, "tunnel_url_changed"):
                 continue
+            lang = resolve_lang(uid=tg_id)
+            if url_info is not None:
+                url, source = url_info
+                url_fp = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+                if lang == "ru":
+                    msg = (
+                        f"🔄 Адрес туннеля обновлён ({html.escape(str(source))}).\n"
+                        f"Кнопка меню обновлена. URL fp: <code>sha256:{url_fp}</code>"
+                    )
+                else:
+                    msg = (
+                        f"🔄 Tunnel URL updated ({html.escape(str(source))}).\n"
+                        f"Menu button refreshed. URL fp: <code>sha256:{url_fp}</code>"
+                    )
+            else:
+                msg = (
+                    "🔌 Адрес туннеля очищен (нет активного туннеля)."
+                    if lang == "ru"
+                    else "🔌 Tunnel URL cleared (no active tunnel)."
+                )
             try:
                 await bot.send_message(tg_id, msg, parse_mode="HTML")
             except Exception as exc:  # noqa: BLE001

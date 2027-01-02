@@ -4551,13 +4551,13 @@ sys.path.insert(0, "lib")
 import keyinstall as ki
 import xui_cred_sync as xcs
 
-# 1. Version parity (1.5.8) & i18n check
+# 1. Version parity (1.5.9) & i18n check
 common_sh = open("lib/common.sh", encoding="utf-8").read()
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_py = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.8"' in common_sh
-assert gopack["version"] == "1.5.8"
-assert 'VERSION = "1.5.8"' in methods_py
+assert 'GOVLESS_VERSION="1.5.9"' in common_sh
+assert gopack["version"] == "1.5.9"
+assert 'VERSION = "1.5.9"' in methods_py
 for lang in ("ru", "en"):
     lang_txt = open(f"lib/lang/{lang}.sh", encoding="utf-8").read()
     assert "I18N[creds_pass_changed_in_xui]=" in lang_txt
@@ -8062,12 +8062,12 @@ xui_src = open("lib/xui.sh", encoding="utf-8").read()
 ki_src = open("lib/keyinstall.sh", encoding="utf-8").read()
 tpl_src = open("lib/templates_catalog.sh", encoding="utf-8").read()
 
-# 0. Version parity across all 3 canonical locations (bumped to 1.5.8)
+# 0. Version parity across all 3 canonical locations (bumped to 1.5.9)
 gopack = json.load(open("gopack.json", encoding="utf-8"))
 methods_src = open("phase-a/govlessctl/methods.py", encoding="utf-8").read()
-assert 'GOVLESS_VERSION="1.5.8"' in common_src
-assert gopack["version"] == "1.5.8"
-assert 'VERSION = "1.5.8"' in methods_src
+assert 'GOVLESS_VERSION="1.5.9"' in common_src
+assert gopack["version"] == "1.5.9"
+assert 'VERSION = "1.5.9"' in methods_src
 
 # 1. (a) fuser -v multiline & single-line holder parsing in lib/common.sh AND install_phase_a.sh
 with tempfile.TemporaryDirectory() as td:
@@ -9534,6 +9534,33 @@ assert "reset-failed \"$svc\"" in body[stop_idx:stop_idx + 400]
 # 5. Release notes
 rd = open("README.md", encoding="utf-8").read()
 assert "### 1.5.8" in rd and rd.index("### 1.5.8") < rd.index("### 1.5.7")
-assert "(`goVLESS pro` v1.5.8)" in open("NEIGHBOURS.md", encoding="utf-8").read()
+assert "### 1.5.9" in rd and rd.index("### 1.5.9") < rd.index("### 1.5.8")
+assert "(`goVLESS pro` v1.5.9)" in open("NEIGHBOURS.md", encoding="utf-8").read()
 PY
 pass "v1.5.8: bot status skips absent units, probe oneshot stopped before loss-file wipe, timers reset-failed, remove_everything stops oneshots pre-rm"
+
+# ── v1.5.9 Telegram bot RU/EN localization & language switcher ───────────
+python3 - <<'PY'
+import os
+
+assert os.path.isfile("phase-a/bot/i18n.py"), "phase-a/bot/i18n.py missing"
+sha_txt = open("gopack.sha256", encoding="utf-8").read()
+assert "  phase-a/bot/i18n.py\n" in sha_txt, "phase-a/bot/i18n.py must be listed in gopack.sha256"
+
+i18n_sh = open("lib/i18n.sh", encoding="utf-8").read()
+assert 'chmod 0644 "${GOVLESS_DIR:-/opt/govless}/.language"' in i18n_sh, "save_language must chmod 0644 .language"
+
+pa_sh = open("phase-a/systemd/install/install_phase_a.sh", encoding="utf-8").read()
+assert "/opt/govless/.language" in pa_sh and "chmod 0644 /opt/govless/.language" in pa_sh, "install_phase_a.sh must seed/chmod .language"
+
+bot_py = open("phase-a/bot/bot.py", encoding="utf-8").read()
+assert '("ru", "uk", "be", "kk")' in bot_py and "language_code=lc" in bot_py and 'command="lang"' in bot_py, "bot.py must register /lang and CIS RU command descriptions"
+
+menu_py = open("phase-a/bot/handlers/menu.py", encoding="utf-8").read()
+assert 'callback_data="m:lang"' in menu_py and 'callback_data="lang:set:ru"' in menu_py and 'callback_data="lang:set:en"' in menu_py
+assert 'Command("lang")' in menu_py
+
+site_py = open("phase-a/bot/handlers/site.py", encoding="utf-8").read()
+assert 'lang="en"' not in site_py, "site.py must pass active bot language instead of hardcoded lang='en'"
+PY
+pass "v1.5.9: Telegram bot RU/EN localization, /lang + menu switcher, .language 0644 seeding, gopack manifest"

@@ -49,6 +49,7 @@ except Exception:  # noqa: BLE001 — lightweight test stubs omit BufferedInputF
     BufferedInputFile = None  # type: ignore[assignment]
 
 from common import admin_only, clamp_html_escaped, get_rpc, safe_answer_cb, safe_edit_text
+from i18n import pick, stale_menu_text
 from rpc import RpcError, RpcTransportError
 
 from handlers.confirm import ACTIONS, start_confirm
@@ -134,20 +135,29 @@ async def _resolve_for_message(message: Message, identifier: str, usage: str) ->
         client = await _resolve_identifier(identifier)
     except RpcError as exc:
         await message.answer(
-            f"Could not fetch clients: {clamp_html_escaped(exc.message, 500)}\n\n{usage}",
+            pick(
+                f"Не удалось получить список клиентов: {clamp_html_escaped(exc.message, 500)}\n\n{usage}",
+                f"Could not fetch clients: {clamp_html_escaped(exc.message, 500)}\n\n{usage}",
+            ),
             parse_mode="HTML",
         )
         return None
     except RpcTransportError as exc:
         await message.answer(
-            f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
+            pick(
+                f"govlessctl недоступен: <code>{clamp_html_escaped(exc, 500)}</code>",
+                f"govlessctl unreachable: <code>{clamp_html_escaped(exc, 500)}</code>",
+            ),
             parse_mode="HTML",
         )
         return None
     if client is None:
         shown_ident = identifier if len(identifier) <= 64 else identifier[:64] + "…"
         await message.answer(
-            f"Client not found: <code>{clamp_html_escaped(shown_ident, 256)}</code>\n\n{usage}",
+            pick(
+                f"Клиент не найден: <code>{clamp_html_escaped(shown_ident, 256)}</code>\n\n{usage}",
+                f"Client not found: <code>{clamp_html_escaped(shown_ident, 256)}</code>\n\n{usage}",
+            ),
             parse_mode="HTML",
         )
     return client
@@ -157,10 +167,21 @@ async def _resolve_for_callback(call: CallbackQuery, identifier: str, *, prefix:
     try:
         client = await _resolve(identifier)
     except (RpcError, RpcTransportError) as exc:
-        await safe_answer_cb(call, _alert_text(f"{prefix} lookup failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(
+                pick(f"{prefix}: ошибка поиска", f"{prefix} lookup failed"),
+                exc,
+            ),
+            show_alert=True,
+        )
         return None
     if client is None:
-        await safe_answer_cb(call, "Client not found.", show_alert=True)
+        await safe_answer_cb(
+            call,
+            pick("Клиент не найден.", "Client not found."),
+            show_alert=True,
+        )
     return client
 
 
@@ -168,8 +189,8 @@ def _back_to_list_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="« Clients", callback_data="cl:l:0"),
-                InlineKeyboardButton(text="🏠 Main", callback_data="m:back"),
+                InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data="cl:l:0"),
+                InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back"),
             ]
         ]
     )
@@ -197,7 +218,7 @@ def _clamp_page(total: int, page: int) -> int:
 def _list_kb(clients: List[Dict[str, Any]], page: int) -> InlineKeyboardMarkup:
     page = _clamp_page(len(clients), page)
     rows: List[List[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text="➕ Add client", callback_data="cl:add")]
+        [InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add")]
     ]
     start = page * PAGE_SIZE
     end = start + PAGE_SIZE
@@ -215,15 +236,15 @@ def _list_kb(clients: List[Dict[str, Any]], page: int) -> InlineKeyboardMarkup:
     nav: List[InlineKeyboardButton] = []
     if page > 0:
         nav.append(
-            InlineKeyboardButton(text="« Prev", callback_data=f"cl:l:{page - 1}")
+            InlineKeyboardButton(text=pick("« Назад", "« Prev"), callback_data=f"cl:l:{page - 1}")
         )
     if end < len(clients):
         nav.append(
-            InlineKeyboardButton(text="Next »", callback_data=f"cl:l:{page + 1}")
+            InlineKeyboardButton(text=pick("Дальше »", "Next »"), callback_data=f"cl:l:{page + 1}")
         )
     if nav:
         rows.append(nav)
-    rows.append([InlineKeyboardButton(text="🏠 Main", callback_data="m:back")])
+    rows.append([InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -236,7 +257,7 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🔗 Subscription URL",
+                    text=pick("🔗 Ссылка подписки", "🔗 Subscription URL"),
                     callback_data=f"cl:sub:{key}",
                 )
             ]
@@ -244,7 +265,7 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🔳 Subscription QR",
+                    text=pick("🔳 QR подписки", "🔳 Subscription QR"),
                     callback_data=f"cl:qr:{key}",
                 )
             ]
@@ -252,7 +273,7 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="♻️ Rotate sub",
+                    text=pick("♻️ Ротировать подписку", "♻️ Rotate sub"),
                     callback_data=f"cl:rot:{key}",
                 )
             ]
@@ -261,7 +282,7 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🔗 Send VLESS link",
+                    text=pick("🔗 Отправить VLESS-ключ", "🔗 Send VLESS link"),
                     callback_data=f"cl:link:{key}",
                 )
             ]
@@ -274,32 +295,36 @@ def _card_kb(client: Dict[str, Any]) -> InlineKeyboardMarkup:
                 )
             ]
         )
-    toggle_text = "⏸ Disable" if is_enabled else "▶️ Enable"
+    toggle_text = (
+        pick("⏸ Отключить", "⏸ Disable")
+        if is_enabled
+        else pick("▶️ Включить", "▶️ Enable")
+    )
     toggle_cb = f"cl:dis:{key}" if is_enabled else f"cl:en:{key}"
     rows.append(
         [InlineKeyboardButton(text=toggle_text, callback_data=toggle_cb)]
     )
     rows.append(
-        [InlineKeyboardButton(text="✏️ Limit / expiry", callback_data=f"cl:edit:{key}")]
+        [InlineKeyboardButton(text=pick("✏️ Лимит / срок", "✏️ Limit / expiry"), callback_data=f"cl:edit:{key}")]
     )
     rows.append(
         [
             InlineKeyboardButton(
-                text="🧹 Reset traffic", callback_data=f"cl:rst:{key}"
+                text=pick("🧹 Сбросить трафик", "🧹 Reset traffic"), callback_data=f"cl:rst:{key}"
             )
         ]
     )
     rows.append(
         [
             InlineKeyboardButton(
-                text="🗑 Delete", callback_data=f"cl:del:{key}"
+                text=pick("🗑 Удалить", "🗑 Delete"), callback_data=f"cl:del:{key}"
             )
         ]
     )
     rows.append(
         [
-            InlineKeyboardButton(text="« Clients", callback_data="cl:l:0"),
-            InlineKeyboardButton(text="🏠 Main", callback_data="m:back"),
+            InlineKeyboardButton(text=pick("« Клиенты", "« Clients"), callback_data="cl:l:0"),
+            InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -333,8 +358,15 @@ def _fmt_expiry(ts: Any) -> str:
     if value < 0:
         days = abs(value) // 86400
         if days >= 1:
-            return f"{days}d after first use"
-        return f"{max(1, abs(value) // 3600)}h after first use"
+            return pick(
+                f"{days} дн. после первого подключения",
+                f"{days}d after first use",
+            )
+        hours = max(1, abs(value) // 3600)
+        return pick(
+            f"{hours} ч после первого подключения",
+            f"{hours}h after first use",
+        )
     try:
         return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     except (ValueError, OverflowError, OSError):
@@ -342,27 +374,54 @@ def _fmt_expiry(ts: Any) -> str:
 
 
 def _card_text(c: Dict[str, Any]) -> str:
-    on = "enabled" if c.get("enabled") else "disabled"
-    live = "online" if c.get("online") else "offline"
+    on = (
+        pick("включён", "enabled")
+        if c.get("enabled")
+        else pick("отключён", "disabled")
+    )
+    live = (
+        pick("онлайн", "online")
+        if c.get("online")
+        else pick("офлайн", "offline")
+    )
     used = _fmt_bytes(c.get("traffic_used"))
     limit_raw = c.get("traffic_limit")
     limit = "∞" if not limit_raw else _fmt_bytes(limit_raw)
     expiry = _fmt_expiry(c.get("expiry_ts"))
     flow = c.get("flow") or "—"
-    sub = "available" if c.get("sub_url") else "not available"
-    return (
+    sub = (
+        pick("доступна", "available")
+        if c.get("sub_url")
+        else pick("недоступна", "not available")
+    )
+    return pick(
+        f"<b>{_esc(c.get('name', '?'))}</b>\n"
+        f"Статус: {_code(on)} · {_code(live)}\n"
+        f"Трафик: {_code(used)} / {_code(limit)}\n"
+        f"Срок: {_code(expiry)}\n"
+        f"Подписка: {_code(sub)}\n"
+        f"Flow: {_code(flow)}\n"
+        f"UUID: {_code(c.get('uuid', '?'))}",
         f"<b>{_esc(c.get('name', '?'))}</b>\n"
         f"State: {_code(on)} · {_code(live)}\n"
         f"Traffic: {_code(used)} / {_code(limit)}\n"
         f"Expiry: {_code(expiry)}\n"
         f"Subscription: {_code(sub)}\n"
         f"Flow: {_code(flow)}\n"
-        f"UUID: {_code(c.get('uuid', '?'))}"
+        f"UUID: {_code(c.get('uuid', '?'))}",
     )
 
 
 def _add_help_text() -> str:
-    return (
+    return pick(
+        "<b>Добавить клиента</b>\n"
+        "Отправьте команду в формате:\n"
+        "<code>/addclient имя [лимит_ГБ] [дни]</code>\n\n"
+        "Примеры:\n"
+        "<code>/addclient alice</code>\n"
+        "<code>/addclient alice 50</code>\n"
+        "<code>/addclient alice 50 30</code>\n\n"
+        "В имени допустимы буквы, цифры, точка, дефис, подчёркивание, @, +.",
         "<b>Add client</b>\n"
         "Send a command in this format:\n"
         "<code>/addclient name [traffic_gb] [days]</code>\n\n"
@@ -370,19 +429,24 @@ def _add_help_text() -> str:
         "<code>/addclient alice</code>\n"
         "<code>/addclient alice 50</code>\n"
         "<code>/addclient alice 50 30</code>\n\n"
-        "Name may contain letters, numbers, dot, dash, underscore, @, +."
+        "Name may contain letters, numbers, dot, dash, underscore, @, +.",
     )
 
 
 def _edit_help_text(client: Dict[str, Any]) -> str:
     short = _short(client.get("uuid", ""))
     name = client.get("name", "?")
-    return (
+    return pick(
+        f"<b>Изменить {_esc(name)}</b>\n"
+        "Отправьте одну из команд:\n"
+        f"<code>/setlimit {short} 50</code>\n"
+        f"<code>/setexpiry {short} 30</code>\n\n"
+        "Укажите <code>0</code> для безлимитного трафика или без ограничения срока.",
         f"<b>Edit {_esc(name)}</b>\n"
         "Send one of these commands:\n"
         f"<code>/setlimit {short} 50</code>\n"
         f"<code>/setexpiry {short} 30</code>\n\n"
-        "Use <code>0</code> for unlimited traffic or no expiry."
+        "Use <code>0</code> for unlimited traffic or no expiry.",
     )
 
 
@@ -390,32 +454,47 @@ def _command_usage(command: str) -> str:
     if command == "addclient":
         return _add_help_text()
     if command == "setlimit":
-        return (
+        return pick(
+            "<b>Задать лимит трафика</b>\n"
+            "Формат:\n"
+            "<code>/setlimit имя_или_короткий_uuid лимит_ГБ</code>\n\n"
+            "Пример:\n<code>/setlimit alice 50</code>",
             "<b>Set traffic limit</b>\n"
             "Format:\n"
             "<code>/setlimit client_name_or_short_uuid traffic_gb</code>\n\n"
-            "Example:\n<code>/setlimit alice 50</code>"
+            "Example:\n<code>/setlimit alice 50</code>",
         )
     if command == "setexpiry":
-        return (
+        return pick(
+            "<b>Задать срок действия</b>\n"
+            "Формат:\n"
+            "<code>/setexpiry имя_или_короткий_uuid дней_от_сегодня</code>\n\n"
+            "Пример:\n<code>/setexpiry alice 30</code>\n"
+            "Укажите <code>0</code>, чтобы убрать ограничение срока.",
             "<b>Set expiry</b>\n"
             "Format:\n"
             "<code>/setexpiry client_name_or_short_uuid days_from_now</code>\n\n"
             "Example:\n<code>/setexpiry alice 30</code>\n"
-            "Use <code>0</code> for no expiry."
+            "Use <code>0</code> for no expiry.",
         )
-    return "Unknown command."
+    return pick("Неизвестная команда.", "Unknown command.")
 
 
 def _parse_nonnegative_int(raw: str, field: str, *, max_v: Optional[int] = None) -> int:
     try:
         value = int(raw)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError(f"{field} must be a number")
+        raise ValueError(
+            pick(f"Параметр «{field}» должен быть числом", f"{field} must be a number")
+        )
     if value < 0:
-        raise ValueError(f"{field} must be 0 or greater")
+        raise ValueError(
+            pick(f"Параметр «{field}» должен быть 0 или больше", f"{field} must be 0 or greater")
+        )
     if max_v is not None and value > max_v:
-        raise ValueError(f"{field} must be {max_v} or less")
+        raise ValueError(
+            pick(f"Параметр «{field}» должен быть не больше {max_v}", f"{field} must be {max_v} or less")
+        )
     return value
 
 
@@ -436,14 +515,25 @@ async def _send_client_created(
     client card (QA 2026-09-22)."""
     uuid = result.get("uuid", "")
     link = result.get("link", "")
-    body = f"✅ Client {_code(name)} created.\nUUID: {_code(uuid)}"
+    body = pick(
+        f"✅ Клиент {_code(name)} создан.\nUUID: {_code(uuid)}",
+        f"✅ Client {_code(name)} created.\nUUID: {_code(uuid)}",
+    )
     limits = []
     if traffic_gb is not None:
-        limits.append(f"traffic {traffic_gb} GB" if traffic_gb else "traffic unlimited")
+        limits.append(
+            pick(f"трафик {traffic_gb} ГБ", f"traffic {traffic_gb} GB")
+            if traffic_gb
+            else pick("трафик безлимит", "traffic unlimited")
+        )
     if days is not None:
-        limits.append(f"expires in {days} days" if days else "no expiry")
+        limits.append(
+            pick(f"срок {days} дн.", f"expires in {days} days")
+            if days
+            else pick("без срока", "no expiry")
+        )
     if limits:
-        body += "\nLimits: " + ", ".join(limits)
+        body += pick("\nЛимиты: ", "\nLimits: ") + ", ".join(limits)
     sub_url = result.get("sub_url") or ""
     if not sub_url and uuid:
         try:
@@ -453,9 +543,15 @@ async def _send_client_created(
         except (RpcError, RpcTransportError):
             sub_url = ""
     if sub_url:
-        body += f"\n\n📡 Subscription (recommended):\n{_code(sub_url)}"
+        body += pick(
+            f"\n\n📡 Подписка (рекомендуется):\n{_code(sub_url)}",
+            f"\n\n📡 Subscription (recommended):\n{_code(sub_url)}",
+        )
     if link:
-        body += f"\n\n🔗 VLESS link:\n{_code(link)}"
+        body += pick(
+            f"\n\n🔗 VLESS-ключ:\n{_code(link)}",
+            f"\n\n🔗 VLESS link:\n{_code(link)}",
+        )
     await message.answer(body, parse_mode="HTML")
 
 
@@ -483,11 +579,11 @@ async def cmd_add_client(message: Message, command: CommandObject) -> None:
     days: Optional[int] = None
     try:
         if len(args) >= 2:
-            traffic_gb = _parse_nonnegative_int(args[1], "traffic_gb", max_v=MAX_TRAFFIC_GIB)
+            traffic_gb = _parse_nonnegative_int(args[1], pick("лимит_ГБ", "traffic_gb"), max_v=MAX_TRAFFIC_GIB)
             payload["traffic_limit"] = traffic_gb
             payload["traffic_unit"] = "gib"
         if len(args) >= 3:
-            days = _parse_nonnegative_int(args[2], "days", max_v=MAX_EXPIRY_DAYS)
+            days = _parse_nonnegative_int(args[2], pick("дни", "days"), max_v=MAX_EXPIRY_DAYS)
             payload["expiry_ts"] = 0 if days == 0 else int(time.time()) + days * 86400
         result = await get_rpc().call("client.add", payload)
     except ValueError as exc:
@@ -498,12 +594,21 @@ async def cmd_add_client(message: Message, command: CommandObject) -> None:
         return
     except RpcError as exc:
         await message.answer(
-            f"Add client failed: {_esc(exc.message)}\n\n{_command_usage('addclient')}",
+            pick(
+                f"Не удалось добавить клиента: {_esc(exc.message)}\n\n{_command_usage('addclient')}",
+                f"Add client failed: {_esc(exc.message)}\n\n{_command_usage('addclient')}",
+            ),
             parse_mode="HTML",
         )
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {_code(exc)}", parse_mode="HTML")
+        await message.answer(
+            pick(
+                f"govlessctl недоступен: {_code(exc)}",
+                f"govlessctl unreachable: {_code(exc)}",
+            ),
+            parse_mode="HTML",
+        )
         return
     await _send_client_created(message, result if isinstance(result, dict) else {}, name, traffic_gb, days)
 
@@ -519,7 +624,7 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
     if client is None:
         return
     try:
-        limit = _parse_nonnegative_int(args[1], "traffic_gb", max_v=MAX_TRAFFIC_GIB)
+        limit = _parse_nonnegative_int(args[1], pick("лимит_ГБ", "traffic_gb"), max_v=MAX_TRAFFIC_GIB)
         limit_fields = {"traffic_limit": limit, "traffic_unit": "gib"}
         result = await get_rpc().call(
             "client.update",
@@ -558,13 +663,28 @@ async def cmd_set_limit(message: Message, command: CommandObject) -> None:
                 },
             )
             return
-        await message.answer(f"Set limit failed: {_esc(exc.message)}", parse_mode="HTML")
+        await message.answer(
+            pick(
+                f"Не удалось задать лимит: {_esc(exc.message)}",
+                f"Set limit failed: {_esc(exc.message)}",
+            ),
+            parse_mode="HTML",
+        )
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {_code(exc)}", parse_mode="HTML")
+        await message.answer(
+            pick(
+                f"govlessctl недоступен: {_code(exc)}",
+                f"govlessctl unreachable: {_code(exc)}",
+            ),
+            parse_mode="HTML",
+        )
         return
     await message.answer(
-        f"✅ Traffic limit updated for {_code(client.get('name', '?'))}.",
+        pick(
+            f"✅ Лимит трафика обновлён для {_code(client.get('name', '?'))}.",
+            f"✅ Traffic limit updated for {_code(client.get('name', '?'))}.",
+        ),
         parse_mode="HTML",
     )
 
@@ -580,7 +700,7 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
     if client is None:
         return
     try:
-        days = _parse_nonnegative_int(args[1], "days", max_v=MAX_EXPIRY_DAYS)
+        days = _parse_nonnegative_int(args[1], pick("дни", "days"), max_v=MAX_EXPIRY_DAYS)
         expiry_ts = 0 if days == 0 else int(time.time()) + days * 86400
         result = await get_rpc().call(
             "client.update",
@@ -619,13 +739,28 @@ async def cmd_set_expiry(message: Message, command: CommandObject) -> None:
                 },
             )
             return
-        await message.answer(f"Set expiry failed: {_esc(exc.message)}", parse_mode="HTML")
+        await message.answer(
+            pick(
+                f"Не удалось задать срок действия: {_esc(exc.message)}",
+                f"Set expiry failed: {_esc(exc.message)}",
+            ),
+            parse_mode="HTML",
+        )
         return
     except RpcTransportError as exc:
-        await message.answer(f"govlessctl unreachable: {_code(exc)}", parse_mode="HTML")
+        await message.answer(
+            pick(
+                f"govlessctl недоступен: {_code(exc)}",
+                f"govlessctl unreachable: {_code(exc)}",
+            ),
+            parse_mode="HTML",
+        )
         return
     await message.answer(
-        f"✅ Expiry updated for {_code(client.get('name', '?'))}.",
+        pick(
+            f"✅ Срок действия обновлён для {_code(client.get('name', '?'))}.",
+            f"✅ Expiry updated for {_code(client.get('name', '?'))}.",
+        ),
         parse_mode="HTML",
     )
 
@@ -642,14 +777,17 @@ async def cb_clients_page(call: CallbackQuery) -> None:
 
 async def _render_list(call: CallbackQuery, *, page: int) -> None:
     if call.message is None:
-        await safe_answer_cb(call, "Меню устарело — отправьте /start", show_alert=True)
+        await safe_answer_cb(call, stale_menu_text(), show_alert=True)
         return
     try:
         clients = await _fetch_clients()
     except (RpcError, RpcTransportError) as exc:
         await safe_edit_text(
             call.message,
-            f"Could not fetch clients: {_code(exc)}",
+            pick(
+                f"Не удалось получить список клиентов: {_code(exc)}",
+                f"Could not fetch clients: {_code(exc)}",
+            ),
             parse_mode="HTML",
             reply_markup=_back_to_list_kb(),
         )
@@ -658,12 +796,12 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
     if not clients:
         await safe_edit_text(
             call.message,
-            "<b>Clients</b>\nNo clients yet.",
+            pick("<b>Клиенты</b>\nКлиентов пока нет.", "<b>Clients</b>\nNo clients yet."),
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text="➕ Add client", callback_data="cl:add")],
-                    [InlineKeyboardButton(text="🏠 Main", callback_data="m:back")],
+                    [InlineKeyboardButton(text=pick("➕ Добавить клиента", "➕ Add client"), callback_data="cl:add")],
+                    [InlineKeyboardButton(text=pick("🏠 Меню", "🏠 Main"), callback_data="m:back")],
                 ]
             ),
         )
@@ -673,13 +811,19 @@ async def _render_list(call: CallbackQuery, *, page: int) -> None:
     page = _clamp_page(total, page)
     has_subscription = any(c.get("sub_url") for c in clients)
     hint = (
-        "Tap a client to open subscriptions, VLESS links, QR, traffic and status."
+        pick(
+            "Нажмите на клиента, чтобы открыть подписки, VLESS-ключи, QR, трафик и статус.",
+            "Tap a client to open subscriptions, VLESS links, QR, traffic and status.",
+        )
         if has_subscription
-        else "Tap a client to open VLESS links, QR, traffic and status."
+        else pick(
+            "Нажмите на клиента, чтобы открыть VLESS-ключи, QR, трафик и статус.",
+            "Tap a client to open VLESS links, QR, traffic and status.",
+        )
     )
     text = (
-        f"<b>Users / Clients</b> ({total})\n"
-        f"{hint}"
+        pick(f"<b>Пользователи / Клиенты</b> ({total})\n", f"<b>Users / Clients</b> ({total})\n")
+        + f"{hint}"
     )
     await safe_edit_text(
         call.message,
@@ -707,13 +851,21 @@ async def _open_card(
         if success_toast is not None:
             await safe_answer_cb(call, success_toast)
         else:
-            await safe_answer_cb(call, _alert_text("Client lookup failed", exc), show_alert=True)
+            await safe_answer_cb(
+                call,
+                _alert_text(pick("Ошибка поиска клиента", "Client lookup failed"), exc),
+                show_alert=True,
+            )
         return None
     if client is None:
         if success_toast is not None:
             await safe_answer_cb(call, success_toast)
         else:
-            await safe_answer_cb(call, "Client not found (refresh).", show_alert=True)
+            await safe_answer_cb(
+                call,
+                pick("Клиент не найден (обновите список).", "Client not found (refresh)."),
+                show_alert=True,
+            )
         return None
     if call.message is not None:
         await safe_edit_text(
@@ -750,7 +902,7 @@ async def cb_add_help(call: CallbackQuery) -> None:
 @admin_only
 async def cb_edit_help(call: CallbackQuery) -> None:
     ident = (call.data or "").split(":", 2)[-1]
-    client = await _resolve_for_callback(call, ident, prefix="Client")
+    client = await _resolve_for_callback(call, ident, prefix=pick("Клиент", "Client"))
     if client is None:
         return
     if call.message is not None:
@@ -782,17 +934,21 @@ def _parse_short(data: Optional[str]) -> Optional[str]:
 async def cb_enable(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
-    client = await _resolve_for_callback(call, short, prefix="Client")
+    client = await _resolve_for_callback(call, short, prefix=pick("Клиент", "Client"))
     if client is None:
         return
     try:
         await get_rpc().call("client.enable", {"uuid": client["uuid"]})
     except (RpcError, RpcTransportError) as exc:
-        await safe_answer_cb(call, _alert_text("Enable failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Не удалось включить", "Enable failed"), exc),
+            show_alert=True,
+        )
         return
-    await _open_card(call, short, success_toast="Enabled.")
+    await _open_card(call, short, success_toast=pick("Включено.", "Enabled."))
 
 
 @router.callback_query(F.data.startswith("cl:dis:"))
@@ -800,9 +956,9 @@ async def cb_enable(call: CallbackQuery) -> None:
 async def cb_disable(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
-    client = await _resolve_for_callback(call, short, prefix="Client")
+    client = await _resolve_for_callback(call, short, prefix=pick("Клиент", "Client"))
     if client is None:
         return
     uuid = client["uuid"]
@@ -835,12 +991,20 @@ async def cb_disable(call: CallbackQuery) -> None:
                 },
             )
             return
-        await safe_answer_cb(call, _alert_text("Disable failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Не удалось отключить", "Disable failed"), exc),
+            show_alert=True,
+        )
         return
     except RpcTransportError as exc:
-        await safe_answer_cb(call, _alert_text("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("govlessctl недоступен", "govlessctl unreachable"), exc),
+            show_alert=True,
+        )
         return
-    await _open_card(call, short, success_toast="Disabled.")
+    await _open_card(call, short, success_toast=pick("Отключено.", "Disabled."))
 
 
 @router.callback_query(F.data.startswith("cl:qr:"))
@@ -890,7 +1054,7 @@ async def _render_qr_png(payload: str) -> Optional[bytes]:
 async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
     client = await _resolve_for_callback(call, short, prefix="QR")
     if client is None:
@@ -901,14 +1065,22 @@ async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
             {"uuid": client["uuid"], "prefer_subscription": prefer_subscription},
         )
     except (RpcError, RpcTransportError) as exc:
-        await safe_answer_cb(call, _alert_text("QR failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Ошибка QR", "QR failed"), exc),
+            show_alert=True,
+        )
         return
     qr = (res or {}).get("qr_text", "")
     link = (res or {}).get("link", client.get("link", ""))
     kind = (res or {}).get("kind", "vless")
     await safe_answer_cb(call)
     if call.message is not None:
-        title = "Subscription QR" if kind == "subscription" else "VLESS QR"
+        title = (
+            pick("QR подписки", "Subscription QR")
+            if kind == "subscription"
+            else "VLESS QR"
+        )
         if (
             link
             and BufferedInputFile is not None
@@ -942,9 +1114,9 @@ async def _send_qr(call: CallbackQuery, *, prefer_subscription: bool) -> None:
 async def cb_link(call: CallbackQuery) -> None:
     ident = _parse_short(call.data)
     if ident is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
-    client = await _resolve_for_callback(call, ident, prefix="Link")
+    client = await _resolve_for_callback(call, ident, prefix=pick("Ссылка", "Link"))
     if client is None:
         return
     link = client.get("link") or ""
@@ -953,9 +1125,13 @@ async def cb_link(call: CallbackQuery) -> None:
             res = await get_rpc().call("client.qr", {"uuid": client["uuid"]})
             link = (res or {}).get("link", "")
         except (RpcError, RpcTransportError) as exc:
-            await safe_answer_cb(call, _alert_text("Link failed", exc), show_alert=True)
+            await safe_answer_cb(
+                call,
+                _alert_text(pick("Не удалось получить ссылку", "Link failed"), exc),
+                show_alert=True,
+            )
             return
-    await safe_answer_cb(call, "Link sent.")
+    await safe_answer_cb(call, pick("Ссылка отправлена.", "Link sent."))
     if call.message is not None:
         await call.message.answer(
             f"🔗 <b>{_esc(client.get('name', '?'))}</b>\n{_code(link)}",
@@ -968,26 +1144,37 @@ async def cb_link(call: CallbackQuery) -> None:
 async def cb_sub_url(call: CallbackQuery) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
-    client = await _resolve_for_callback(call, short, prefix="Subscription")
+    client = await _resolve_for_callback(call, short, prefix=pick("Подписка", "Subscription"))
     if client is None:
         return
     try:
         res = await get_rpc().call("client.sub_url", {"uuid": client["uuid"]})
     except (RpcError, RpcTransportError) as exc:
-        await safe_answer_cb(call, _alert_text("Subscription failed", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("Ошибка подписки", "Subscription failed"), exc),
+            show_alert=True,
+        )
         return
     sub = (res or {}).get("sub_url")
     await safe_answer_cb(call)
     if call.message is not None:
         if sub:
             await call.message.answer(
-                f"Subscription URL:\n{_code(sub)}", parse_mode="HTML"
+                pick(
+                    f"Ссылка подписки:\n{_code(sub)}",
+                    f"Subscription URL:\n{_code(sub)}",
+                ),
+                parse_mode="HTML",
             )
         else:
             await call.message.answer(
-                "Subscription URL is not available for this client or server yet."
+                pick(
+                    "Ссылка подписки для этого клиента или сервера пока недоступна.",
+                    "Subscription URL is not available for this client or server yet.",
+                )
             )
 
 
@@ -1001,9 +1188,9 @@ async def _kick_confirm(
 ) -> None:
     short = _parse_short(call.data)
     if short is None:
-        await safe_answer_cb(call, "bad callback", show_alert=True)
+        await safe_answer_cb(call, pick("Некорректная кнопка", "bad callback"), show_alert=True)
         return
-    client = await _resolve_for_callback(call, short, prefix="Client")
+    client = await _resolve_for_callback(call, short, prefix=pick("Клиент", "Client"))
     if client is None:
         return
     LOG.debug("kick_confirm prefix=%s action=%s short=%s", prefix, action_key, short)
@@ -1016,10 +1203,18 @@ async def _kick_confirm(
             context["confirm_token"] = exc.data.get("confirm_token")
             context["ttl"] = exc.data.get("ttl")
         else:
-            await safe_answer_cb(call, _alert_text("Confirm failed", exc), show_alert=True)
+            await safe_answer_cb(
+                call,
+                _alert_text(pick("Ошибка подтверждения", "Confirm failed"), exc),
+                show_alert=True,
+            )
             return
     except RpcTransportError as exc:
-        await safe_answer_cb(call, _alert_text("govlessctl unreachable", exc), show_alert=True)
+        await safe_answer_cb(
+            call,
+            _alert_text(pick("govlessctl недоступен", "govlessctl unreachable"), exc),
+            show_alert=True,
+        )
         return
     await start_confirm(
         call,
