@@ -1,0 +1,437 @@
+# ── web panel v1.3.0 UI keys (Easy-Update, GitHub token, IP-cert banner) ───
+ui_set_tab_updates	Обновление и GitHub	Updates & GitHub
+ui_upd_pill	v{0} ↑	v{0} ↑
+ui_upd_pill_running	Обновление…	Updating…
+ui_upd_pill_tip	Доступно обновление goDNS pro v{0}	goDNS pro v{0} update available
+ui_upd_card_title	Обновление goDNS pro	goDNS pro Updates
+ui_upd_card_desc	Проверка версий на GitHub и обновление в один клик.	Check GitHub releases and update in one click.
+ui_upd_cur_ver	Текущая версия	Current version
+ui_upd_branch_lbl	Ветка обновлений	Update channel
+ui_upd_branch_main	main (стабильная)	main (stable)
+ui_upd_branch_dev	dev (тестовая)	dev (preview)
+ui_upd_branch_saved	Ветка обновлений: {0}	Update branch: {0}
+ui_upd_btn_check	Проверить обновления	Check for updates
+ui_upd_checking	Проверяем GitHub…	Checking GitHub…
+ui_upd_btn_install	Обновить до v{0}	Update to v{0}
+ui_upd_btn_reinstall	Обновить из {0}	Update from {0}
+ui_upd_avail_title	Доступна версия v{0}	Version v{0} available
+ui_upd_avail_meta	Ветка {0} · коммит {1}	Branch {0} · commit {1}
+ui_upd_uptodate_title	Установлена актуальная версия v{0}	Already up to date (v{0})
+ui_upd_changelog_title	Что нового	What's new
+ui_upd_started	Обновление запущено в фоне	Update started in background
+ui_upd_running_title	Идёт обновление goDNS pro	Updating goDNS pro
+ui_upd_reconnecting	Веб-панель перезапускается… переподключаемся ({0})	Web panel restarting… reconnecting ({0})
+ui_upd_done_title	Обновление до v{0} завершено	Updated to v{0}
+ui_upd_done_desc	Службы перезапущены, обновляем страницу…	Services restarted, reloading interface…
+ui_upd_rolled_back	Обновление отменено, выполнен безопасный откат	Update failed and rolled back safely
+ui_upd_failed_title	Обновление не завершено	Update did not complete
+ui_upd_btn_reload	Обновить страницу	Reload page
+ui_gh_card_title	Ключ доступа GitHub	GitHub Access Token
+ui_gh_card_desc	Для приватного репозитория и снятия лимитов API (0600).	For private repo access and higher API limits (0600).
+ui_gh_status_set	Ключ сохранён	Token saved
+ui_gh_status_unset	Ключ не задан	No token
+ui_gh_token_lbl	Токен GitHub (PAT)	GitHub Token (PAT)
+ui_gh_token_ph	ghp_… или github_pat_…	ghp_… or github_pat_…
+ui_gh_token_hint	Оставьте пустым, чтобы сохранить текущий ключ.	Leave empty to keep the current token.
+ui_gh_btn_save	Сохранить и проверить	Save & verify
+ui_gh_btn_verify	Проверить связь	Test connection
+ui_gh_btn_clear	Удалить ключ	Clear token
+ui_gh_saved_toast	Ключ GitHub сохранён	GitHub token saved
+ui_gh_cleared_toast	Ключ GitHub удалён	GitHub token cleared
+ui_gh_err_empty	Введите токен GitHub	Enter a GitHub token
+ui_gh_check_ok	Доступ к {0} ({1}) подтверждён · {2}	Access to {0} ({1}) verified · {2}
+ui_gh_err_token_needed	Репозиторий приватный — добавьте токен GitHub.	Repository is private — add a GitHub token.
+ui_gh_err_token_invalid	Токен GitHub отклонён (401/403). Проверьте права Contents: Read.	GitHub token rejected (401/403). Check Contents: Read scope.
+ui_gh_err_branch_not_found	Ветка «{0}» не найдена на GitHub. Переключите ветку обновлений.	Branch "{0}" was not found on GitHub. Switch the update channel.
+ui_gh_err_rate_limit	Превышен лимит GitHub API. Добавьте токен или повторите позже.	GitHub API rate limit exceeded. Add a token or retry later.
+ui_gh_err_network	Не удалось связаться с GitHub. Проверьте сеть сервера.	Could not reach GitHub. Check server connectivity.
+ui_gh_src_file	Сохранён (0600)	Saved (0600)
+ui_gh_src_env	Переменная окружения	Environment variable
+ui_gh_src_goinstaller	Подхвачен из goInstaller	Inherited from goInstaller
+ui_ipcert_le_title	Работает по IP-сертификату Let's Encrypt	Running on Let's Encrypt IP certificate
+ui_ipcert_le_desc	Доверенный HTTPS на {0} (осталось ≈ {1} ч, автопродление каждые 12 ч). Подключите домен для Android DoT и красивого адреса.	Trusted HTTPS on {0} (≈ {1} h left, auto-renews every 12 h). Attach a domain for Android DoT and a custom address.
+ui_ipcert_self_title	Временный самоподписанный сертификат на IP	Temporary self-signed IP certificate
+ui_ipcert_self_desc	Подключение по IP {0} использует самоподписанный TLS. Подключите домен или выпустите доверенный IP-сертификат.	Connection to {0} uses self-signed TLS. Attach a domain or issue a trusted IP certificate.
+ui_ipcert_btn_upgrade	Подключить домен	Connect domain
+ui_ipcert_mode_lbl	Режим TLS	TLS mode
+ui_ipcert_kind_le	Let's Encrypt IP · ≈ {0} ч	Let's Encrypt IP · ≈ {0} h
+ui_ipcert_kind_self	Самоподписанный IP	Self-signed IP
+ui_ipcert_renew_hint	Автопродление каждые 12 ч	Auto-renews every 12 h
+ui_ipcert_acc_note	Панель сейчас работает на IP-сертификате ({0}). Подключите домен в разделе «Сеть» — настройки и пользователи сохранятся.	Panel currently runs on an IP certificate ({0}). Attach a domain in Network anytime — settings and users are preserved.
+ui_multiip_banner_title	Порт 443 свободен на {0}	Port 443 is free on {0}
+ui_multiip_banner_desc	Основной занят ({0}). Перенесите goDNS сюда для DoH без порта.	Primary is busy ({0}). Move goDNS here for portless DoH.
+ui_multiip_banner_desc_wild	Привяжите goDNS к этому IP для DoH без номера порта.	Bind goDNS to this IP for portless DoH.
+ui_multiip_banner_btn	Настроить	Configure
+ui_multiip_banner_hide	Скрыть	Dismiss
+ui_net_dedic_443_badge	Второй IP · :443 ★	2nd IP · :443 ★
+ui_net_cert_bind_hint	Направьте A/AAAA-запись домена именно на привязанный IP:	Point your domain A/AAAA record to this bound IP:
+ui_net_cert_dns_check_btn	Проверить DNS	Check DNS
+ui_net_cert_dns_ok	DNS настроен верно: {0} → {1}	DNS verified: {0} → {1}
+ui_net_cert_dns_cf	Обнаружен прокси Cloudflare (оранжевое облако). Отключите прокси (DNS only) на время выпуска.	Cloudflare proxy (orange cloud) detected. Switch to DNS-only during issuance.
+ui_net_cert_dns_wrong_bind	Домен указывает на другой IP этого сервера ({0}) вместо привязанного {1}! Обновите A-запись на {1}.	Domain points to another IP on this server ({0}) instead of bound IP {1}! Update the A record to {1}.
+ui_net_cert_dns_mis	Записи DNS ({0}) не совпадают с IP сервера ({1}).	DNS records ({0}) do not match server IP ({1}).
+ui_net_cert_dns_nx	A/AAAA-записи для {0} пока не найдены.	No A/AAAA records found for {0} yet.
+ui_net_cert_switch_ip_btn	IP-сертификат	IP cert
+ui_net_cert_renew_ip_btn	Обновить IP-cert	Refresh IP cert
+ui_net_cert_ip_issuing	Выпуск IP-сертификата Let's Encrypt для {0}…	Issuing Let's Encrypt IP certificate for {0}…
+ui_net_cert_ip_ok	IP-сертификат активен для {0}	IP certificate active for {0}
+ui_net_cert_issue_short	Выпустить	Issue
+ui_net_cert_tech_details	Технические детали	Technical details
+ui_net_cert_email_short	E-mail Let's Encrypt	Let's Encrypt email
+ui_gh_current_lbl	Текущий ключ	Current token
+ui_net_all_ips_tag	все IP	all IPs
+ui_net_all_v4_short	Все IPv4-адреса	All IPv4 addresses
+ui_net_all_v6_tag	все IPv6	all IPv6
+ui_net_v6_only_all_short	Только IPv6 (все адреса)	IPv6 only (all addresses)
+ui_net_v6_paired	Подключён	Paired
+ui_net_v6_avail	Доступен	Available
+ui_net_std_modes_btn	Стандартные режимы	Standard bind modes
+ui_net_std_sel_all	Выбрано: Все адреса сервера	Selected: All server addresses
+ui_net_std_sel_all_v4	Выбрано: Все IPv4-адреса	Selected: All IPv4 addresses
+ui_net_std_sel_all_v6	Выбрано: Все IPv6-адреса	Selected: All IPv6 addresses
+ui_net_std_sel_v6only	Выбрано: Только IPv6	Selected: IPv6 only
+ui_net_std_all_v4_title	Все IPv4-адреса сервера	All server IPv4 addresses
+ui_net_std_all_v4_desc	Принимать IPv4-запросы на всех интерфейсах сразу.	Accept IPv4 queries on every server interface.
+ui_net_std_all_v6_title	Все IPv6-адреса сервера	All server IPv6 addresses
+ui_net_std_all_v6_desc	Принимать IPv6-запросы на всех интерфейсах сразу.	Accept IPv6 queries on every server interface.
+ui_net_std_no_v6_title	Выключить IPv6	Disable IPv6
+ui_net_std_no_v6_desc	Слушать только IPv4, без IPv6-сокетов.	Listen on IPv4 only, without IPv6 sockets.
+ui_net_std_v6only_title	Только IPv6 (без IPv4)	IPv6 only (no IPv4)
+ui_net_std_v6only_desc	Отключить IPv4-слушатель и работать только по IPv6.	Disable IPv4 listener and serve over IPv6 only.
+ui_net_impact_ip_dual	Привязка к {0} и [{1}] (DoH :{2}), соседи не затронуты.	Binds to {0} and [{1}] (DoH :{2}), neighbours untouched.
+ui_net_impact_v6only_all	Только IPv6 (все адреса сервера, DoH :{0}), без IPv4.	IPv6 only (all server addresses, DoH :{0}), no IPv4.
+ui_cm_manage_btn	Статистика и настройки	Stats & settings
+ui_cm_stats_btn	Статистика	Statistics
+ui_cm_tab_auto	Автонастройка (Профиль)	Quick Setup (Profile)
+ui_cm_tab_auto_d	Готовый профиль, QR-код или команда в один шаг	Ready-made profile, QR code, or 1-step command
+ui_cm_tab_manual	Настройка вручную (DoH / DoT)	Manual Setup (DoH / DoT)
+ui_cm_tab_manual_d	Точные адреса DoH и DoT, порт и пошаговые разделы меню	Exact DoH/DoT addresses, port, and step-by-step menus
+ui_cm_rec	Рекомендуем	Recommended
+ui_cm_platform	Платформа	Platform
+ui_cm_plat_ios	iPhone и iPad	iPhone & iPad
+ui_cm_plat_android	Android	Android
+ui_cm_plat_windows	Windows	Windows
+ui_cm_plat_macos	macOS	macOS
+ui_cm_plat_linux	Linux	Linux
+ui_cm_plat_browsers	Браузеры	Browsers
+ui_cm_plat_router	Роутер	Router
+ui_cm_plat_router_sel	Роутер: {0}	Router: {0}
+ui_cm_qr_profile	Профиль Apple	Apple Profile
+ui_cm_qr_doh	Адрес DoH	DoH URL
+ui_cm_qr_dot	Хост DoT	DoT Host
+ui_cm_cap_profile	Камера iPhone установит профиль DNS	iPhone camera installs the DNS profile
+ui_cm_cap_doh	Ссылка DoH для приложения или роутера	DoH URL for DNS apps or routers
+ui_cm_cap_dot	Хост Private DNS (DoT) для Android и роутеров	Private DNS (DoT) host for Android & routers
+ui_cm_qr_empty	QR недоступен — используйте кнопки ниже	QR unavailable — use the buttons below
+ui_cm_cta_dl_apple	Скачать .mobileconfig	Download .mobileconfig
+ui_cm_cta_dl_rsc	Скачать скрипт .rsc	Download .rsc script
+ui_cm_cta_copy_doh	Скопировать адрес DoH	Copy DoH URL
+ui_cm_cta_copy_dot	Скопировать DoT	Copy DoT host
+ui_cm_cta_copied	Скопировано	Copied
+ui_cm_paused_title	Профиль на паузе	Profile is paused
+ui_cm_paused_desc	Запросы этого пользователя сейчас отклоняются. Включите профиль в «Статистика и настройки».	Queries for this user are currently refused. Resume the profile in Stats & settings.
+ui_cm_undo_toggle	Как отключить (откат)	How to turn off (Undo)
+ui_cm_file_apple_desc	Готовый системный профиль DNS для iOS, iPadOS и macOS	System DNS profile for iOS, iPadOS, and macOS
+ui_cm_file_rsc_desc	Скрипт настройки DoH для RouterOS 7+ (WinBox / Terminal)	RouterOS 7+ DoH setup script (WinBox / Terminal)
+ui_cm_fld_doh	Адрес DoH	DoH URL
+ui_cm_fld_dot	Хост DoT	DoT Host
+ui_cm_fld_port	Порт	Port
+ui_cm_fld_ip	IP сервера	Server IP
+ui_cm_fld_ip6	IPv6 сервера	Server IPv6
+ui_cm_ios_s1_t	Скачайте профиль на устройство	Download the profile to your device
+ui_cm_ios_s1_qr	Наведите камеру iPhone/iPad на QR справа или нажмите «Скачать .mobileconfig» и разрешите загрузку.	Point your iPhone/iPad camera at the QR on the right or tap Download .mobileconfig and allow it.
+ui_cm_ios_s1_dl	Нажмите «Скачать .mobileconfig» и перенесите файл на iPhone/iPad (AirDrop, Telegram или Safari).	Click Download .mobileconfig and transfer it to your iPhone/iPad (AirDrop, Telegram, or Safari).
+ui_cm_ios_s2_t	Установите загруженный профиль	Install the downloaded profile
+ui_cm_ios_s2_d	Откройте настройки и подтвердите установку паролем экрана.	Open Settings and confirm installation with your passcode.
+ui_cm_ios_s3_t	Проверьте, что goDNS активен	Verify goDNS is active
+ui_cm_ios_s3_d	Убедитесь, что в разделе DNS выбран goDNS pro.	Make sure goDNS pro is selected under DNS.
+ui_cm_ios_man_s1_t	Установите DNS-клиент с поддержкой DoH	Install a DoH-capable DNS app
+ui_cm_ios_man_s1_d	Подойдут AdGuard, NextDNS или DNSCloak, а также встроенный DoH в Firefox / Safari.	Use AdGuard, NextDNS, or DNSCloak, or configure custom DoH in Firefox.
+ui_cm_ios_man_s2_t	Вставьте адрес DoH	Paste the DoH address
+ui_cm_mac_s1_t	Скачайте профиль .mobileconfig	Download the .mobileconfig profile
+ui_cm_mac_s1_d	Откройте скачанный файл двойным кликом — macOS добавит его в очередь установки.	Double-click the downloaded file to queue it in System Settings.
+ui_cm_mac_s2_t	Подтвердите установку профиля	Confirm profile installation
+ui_cm_mac_s2_d	Откройте раздел профилей, выберите goDNS pro и нажмите «Установить».	Open Profiles, pick goDNS pro, and click Install.
+ui_cm_mac_s3_t	Готово — все приложения защищены	Done — all apps are protected
+ui_cm_mac_s3_d	Системный резолвер macOS сразу начнёт отправлять запросы через goDNS pro.	macOS starts routing DNS through goDNS pro immediately.
+ui_cm_mac_man_s1_t	Укажите DoH в браузере или клиенте	Enter DoH in a browser or DNS client
+ui_cm_mac_man_s1_d	Подходит для Chrome, Firefox, Edge, Brave, AdGuard for Mac или dnscrypt-proxy.	Works with Chrome, Firefox, Edge, Brave, AdGuard for Mac, or dnscrypt-proxy.
+ui_cm_and_s1_t	Откройте настройки «Частный DNS»	Open Private DNS settings
+ui_cm_and_s1_d	На Samsung путь: Подключения › Другие настройки подключения › Персональный DNS.	On Samsung: Connections › More connection settings › Private DNS.
+ui_cm_and_s2_t	Вставьте хост и нажмите «Сохранить»	Paste the host and tap Save
+ui_cm_and_s2_d	Выберите «Имя хоста провайдера персонального DNS» и вставьте адрес ниже.	Choose Private DNS provider hostname and paste the address below.
+ui_cm_and_s3_t	Альтернатива с DoH (личный учёт)	Alternative via DoH apps
+ui_cm_and_s3_d	Если нужен именно DoH или личная статистика без wildcard-сертификата — используйте RethinkDNS, Intra или AdGuard.	For DoH or per-user stats without a wildcard cert, use RethinkDNS, Intra, or AdGuard.
+ui_cm_and_app_s1_t	Установите приложение с DoH	Install a DoH app
+ui_cm_and_app_s1_d	RethinkDNS, Intra или AdGuard принимают вашу персональную ссылку DoH напрямую.	RethinkDNS, Intra, or AdGuard accept your personal DoH link directly.
+ui_cm_and_app_s2_t	Добавьте свой адрес DoH	Add your DoH URL
+ui_cm_and_man_s1_t	Параметры для Android и браузера	Parameters for Android & mobile browsers
+ui_cm_and_man_s2_t	Встроенный безопасный DNS в Chrome	Built-in Safe DNS in Chrome
+ui_cm_win_s1_t	Выполните команду в PowerShell (Администратор)	Run in PowerShell (Administrator)
+ui_cm_win_s1_d	Нажмите Win + X › Терминал (администратор) и вставьте команду — Windows 11 пропишет DoH автоматически.	Press Win + X › Terminal (Admin) and paste — Windows 11 configures DoH automatically.
+ui_cm_win_s2_t	Проверьте шифрование в параметрах сети	Verify encryption in Network settings
+ui_cm_win_s2_d	В свойствах активного адаптера рядом с DNS должно отображаться «Только шифрованный (DNS через HTTPS)».	Under active adapter DNS properties, confirm Encrypted only (DNS over HTTPS) is active.
+ui_cm_win_man_s1_t	Откройте настройки DNS адаптера	Open adapter DNS settings
+ui_cm_win_man_s2_t	Включите DNS через HTTPS (шаблон вручную)	Enable DNS over HTTPS (manual template)
+ui_cm_win_non443_t	Windows DNS-over-HTTPS требует порт :443	Windows native DoH requires port :443
+ui_cm_win_non443_d	Сейчас DoH работает на порту :{0}. Настройте DoH в браузере (Chrome/Edge/Firefox) или переведите goDNS на чистый :443 в «Сеть и TLS».	DoH currently listens on :{0}. Use browser DoH (Chrome/Edge/Firefox) or move goDNS to clean :443 in Network & TLS.
+ui_cm_win_undo_1	PowerShell: Set-DnsClientServerAddress -InterfaceAlias "*" -ResetServerAddresses	PowerShell: Set-DnsClientServerAddress -InterfaceAlias "*" -ResetServerAddresses
+ui_cm_win_undo_2	Или: Параметры › Сеть и интернет › Wi-Fi / Ethernet › Назначение DNS › Автоматически (DHCP).	Or: Settings › Network & internet › Wi-Fi / Ethernet › DNS assignment › Automatic (DHCP).
+ui_cm_lin_s1_dot_t	Включите DoT в systemd-resolved	Enable DoT in systemd-resolved
+ui_cm_lin_s1_dot_d	Команда создаст отдельный drop-in файл и переключит системный резолвер на шифрованный DoT.	Creates a dedicated drop-in config and switches systemd-resolved to encrypted DoT.
+ui_cm_lin_s1_doh_t	Запустите локальный DoH-прокси или укажите DoH в браузере	Run a local DoH proxy or set browser DoH
+ui_cm_lin_s1_doh_d	Пример проверки вашего DoH-адреса через curl (HTTP/2):	Quick curl verification of your DoH endpoint over HTTP/2:
+ui_cm_lin_s2_t	Проверьте работу резолвера	Verify resolution
+ui_cm_lin_man_s1_t	Параметры для systemd-resolved / NetworkManager	Parameters for systemd-resolved / NetworkManager
+ui_cm_lin_undo_1	sudo rm -f /etc/systemd/resolved.conf.d/godns.conf && sudo systemctl restart systemd-resolved	sudo rm -f /etc/systemd/resolved.conf.d/godns.conf && sudo systemctl restart systemd-resolved
+ui_cm_br_s1_t	Chrome, Edge, Brave, Opera, Яндекс Браузер	Chrome, Edge, Brave, Opera
+ui_cm_br_s1_d	Выберите «Указать другого поставщика» и вставьте вашу ссылку DoH.	Choose With Custom and paste your DoH URL.
+ui_cm_br_s2_t	Mozilla Firefox	Mozilla Firefox
+ui_cm_br_s2_d	Выберите «Максимальная защита» › «Другой» и вставьте ссылку DoH.	Choose Max Protection › Custom and paste your DoH URL.
+ui_cm_br_undo_1	Верните переключатель «Безопасный DNS» в режим «По умолчанию (провайдер ОС)».	Switch Secure DNS back to OS default provider.
+ui_cm_rt_keen_s1_t	Откройте раздел настройки DNS на Keenetic	Open DNS settings on Keenetic
+ui_cm_rt_keen_s1_d	При необходимости установите компонент «Прокси-сервер DNS-over-HTTPS» в «Общие настройки › Компоненты».	If missing, install the DNS-over-HTTPS proxy component under System Settings › Components.
+ui_cm_rt_keen_s2_t	Добавьте адрес DoH и отключите DNS провайдера	Add DoH URL and ignore ISP DNS
+ui_cm_rt_keen_s2_d	Вставьте URL ниже и включите «Игнорировать DNS от провайдера» для всех профилей.	Paste the URL below and enable Ignore ISP DNS servers.
+ui_cm_rt_keen_undo	Интернет-фильтры › Настройка DNS › удалите запись goDNS и сохраните.	Internet Safety › DNS Configuration › remove the goDNS entry and save.
+ui_cm_rt_mt_s1_t	Скачайте скрипт .rsc или скопируйте команды	Download .rsc script or copy commands
+ui_cm_rt_mt_s1_d	Подходит для MikroTik RouterOS 7+ (работает на :443 и на нестандартных портах).	Works on MikroTik RouterOS 7+ (both :443 and custom ports).
+ui_cm_rt_mt_s2_t	Примените в WinBox или Terminal	Apply in WinBox or Terminal
+ui_cm_rt_mt_s2_d	Перетащите файл .rsc в WinBox › Files и выполните /import в New Terminal (или вставьте блок команд целиком).	Drag the .rsc file into WinBox › Files and run /import in New Terminal (or paste the commands directly).
+ui_cm_rt_mt_man_s1_t	Откройте IP › DNS в WinBox / WebFig	Open IP › DNS in WinBox / WebFig
+ui_cm_rt_mt_man_s2_t	Укажите Use DoH Server и Verify DoH Cert	Set Use DoH Server and Verify DoH Cert
+ui_cm_rt_mt_undo	WinBox › New Terminal (отключает DoH и удаляет bootstrap-запись):	WinBox › New Terminal (disables DoH and removes bootstrap record):
+ui_cm_rt_ow_s1_t	Настройте https-dns-proxy по SSH	Configure https-dns-proxy over SSH
+ui_cm_rt_ow_s1_d	Команда установит пакет и переведёт dnsmasq на ваш сервер DoH.	Installs https-dns-proxy and points dnsmasq at your DoH server.
+ui_cm_rt_ow_s2_t	Проверьте статус в LuCI	Check status in LuCI
+ui_cm_rt_ow_man_s1_t	Откройте HTTPS DNS Proxy в LuCI	Open HTTPS DNS Proxy in LuCI
+ui_cm_rt_ow_undo	SSH: /etc/init.d/https-dns-proxy stop && /etc/init.d/https-dns-proxy disable && opkg remove luci-app-https-dns-proxy https-dns-proxy	SSH: /etc/init.d/https-dns-proxy stop && /etc/init.d/https-dns-proxy disable && opkg remove luci-app-https-dns-proxy https-dns-proxy
+ui_cm_rt_asus_nodot_t	ASUS поддерживает только DoT (:853) по домену	ASUS stock firmware needs DoT (:853) with a domain
+ui_cm_rt_asus_nodot_d	Для стоковой прошивки ASUS включите DoT :853 и подключите домен в «Сеть и TLS». На Asuswrt-Merlin можно использовать DoH через dnscrypt-proxy.	Enable DoT :853 with a domain in Network & TLS for stock ASUS. On Asuswrt-Merlin you can run DoH via dnscrypt-proxy.
+ui_cm_rt_asus_s1_t	Включите DNS-over-TLS в настройках WAN	Enable DNS-over-TLS under WAN settings
+ui_cm_rt_asus_s2_t	Добавьте сервер в список DoT	Add server to the DoT list
+ui_cm_rt_asus_undo	WAN › Интернет-соединение › DNS Privacy Protocol › Нет › Применить.	WAN › Internet Connection › DNS Privacy Protocol › None › Apply.
+ui_cm_rt_tp_note_t	Ограничение прошивки TP-Link	TP-Link firmware note
+ui_cm_rt_tp_note_d	Большинство домашних моделей TP-Link не поддерживают DoH/DoT на уровне роутера. Подключите goDNS напрямую на устройствах (iPhone, Android, Windows, браузеры) или в моделях TP-Link с разделом DoH/DoT ниже.	Most consumer TP-Link routers lack native DoH/DoT. Configure goDNS directly on devices (iPhone, Android, Windows, browsers) or use the DoH/DoT menu on supported models below.
+ui_cm_rt_tp_s1_t	Если ваша модель TP-Link поддерживает DoH / DoT	If your TP-Link model supports DoH / DoT
+ui_cm_rt_tp_undo	Advanced › Network › Internet › DNS-over-HTTPS › Off.	Advanced › Network › Internet › DNS-over-HTTPS › Off.
+ui_cm_apple_unverified_note	Надпись «Не проверено» — норма для профилей, созданных вашим сервером без платной подписи Apple.	The "Not Verified" badge is normal for profiles generated on your own server without a paid Apple signing cert.
+ui_cm_rt_mt_info_t	MikroTik RouterOS 7.23+ (HTTP/2) и ISRG Root X1	MikroTik RouterOS 7.23+ (HTTP/2) & ISRG Root X1
+ui_cm_rt_mt_info_d	goDNS принимает DoH по HTTP/2 — нужен RouterOS 7.23+ (ARM64/x86/CHR). Скрипт сначала импортирует корень ISRG Root X1, затем включает DoH (порт :{0} поддерживается).	goDNS serves DoH over HTTP/2 — requires RouterOS 7.23+ (ARM64/x86/CHR). The script imports ISRG Root X1 first, then enables DoH (port :{0} is supported).
+ui_cm_rt_keen_non443_t	Часть прошивок Keenetic отправляет DoH только на :443	Some KeeneticOS builds send DoH to :443 only
+ui_cm_rt_keen_non443_dot	Сейчас DoH работает на порту :{0}. Если на вашей прошивке DoH молчит, добавьте DNS-over-TLS ({1}) или переведите DoH на :443 в «Сеть и TLS».	DoH currently runs on :{0}. If DoH stays silent on your firmware, add DNS-over-TLS ({1}) or move DoH to :443 in Network & TLS.
+ui_cm_rt_keen_non443_nodot	Сейчас DoH работает на порту :{0}. Если на вашей прошивке DoH молчит, включите DoT :853 или переведите DoH на :443 в «Сеть и TLS».	DoH currently runs on :{0}. If DoH stays silent on your firmware, enable DoT :853 or move DoH to :443 in Network & TLS.
+ui_cm_rt_keen_cli_toggle	Keenetic CLI (SSH / Telnet)	Keenetic CLI (SSH / Telnet)
+ui_cm_rt_keen_undo_cli	CLI: {0}	CLI: {0}
+ui_cm_br_pick	Браузер	Browser
+ui_cm_br_ch_s2_t	Вставьте адрес DoH	Paste your DoH URL
+ui_cm_br_ch_note	В Edge, Brave, Opera и Яндекс Браузере пункт также находится в разделе конфиденциальности («Безопасный DNS»).	In Edge, Brave, and Opera the same setting lives under Privacy & security › Use secure DNS.
+ui_cm_br_ff_s2_t	Вставьте ссылку DoH и сохраните	Paste your DoH URL and save
+ui_cm_br_ff_undo	Настройки › Приватность и защита › DNS через HTTPS › Защита по умолчанию (или Выкл.).	Settings › Privacy & Security › DNS over HTTPS › Default Protection (or Off).
+ui_cm_br_sf_note_t	Safari использует системный DNS Apple	Safari uses Apple system DNS
+ui_cm_br_sf_note_d	В Safari нет отдельного поля DoH — установите системный профиль .mobileconfig ниже, и Safari сразу начнёт работать через goDNS pro.	Safari has no separate DoH field — install the .mobileconfig system profile below and Safari routes through goDNS pro automatically.
+ui_cm_br_sf_s1_t	Установите системный профиль .mobileconfig	Install the .mobileconfig system profile
+ui_cm_br_sf_s1_d	Скачайте файл или отсканируйте QR справа — профиль работает для Safari на iPhone, iPad и Mac.	Download the file or scan the QR on the right — works for Safari on iPhone, iPad, and Mac.
+ui_cm_br_sf_s2_t	Проверьте iCloud Private Relay	Check iCloud Private Relay
+ui_cm_br_sf_s2_d	Если включён Частный узел iCloud (Private Relay), сайты в Safari могут идти в обход вашего DNS — при необходимости отключите его в настройках Apple ID.	If iCloud Private Relay is enabled, Safari traffic may bypass custom DNS — disable it in Apple ID settings if needed.
+ui_flt_tab_adblock	Блокировка рекламы	Ad Blocking
+ui_flt_tab_sni	Доступ к сервисам (SNI Proxy)	Service Access (SNI Proxy)
+ui_log_out_sni	SNI Proxy	SNI Proxy
+ui_log_out_badge_sni	SNI Proxy	SNI Proxy
+ui_sni_cmd_label	SNI Proxy — Gemini, ChatGPT, Claude	SNI Proxy — Gemini, ChatGPT, Claude
+ui_sni_net_chip_on	SNI Proxy :443	SNI Proxy :443
+ui_sni_net_chip_ready	SNI Proxy :443 готов	SNI Proxy :443 ready
+ui_sni_net_chip_tip	Открыть настройки SNI Proxy (Доступ к сервисам)	Open SNI Proxy settings (Service Access)
+ui_sni_title	Доступ к сервисам без VPN (SNI Proxy)	Service Access Without VPN (SNI Proxy)
+ui_sni_sub	Проксирует TLS-соединения выбранных сервисов напрямую через :443 без расшифровки трафика (Zero-MITM).	Relays TLS connections for selected services over :443 with zero TLS decryption (Zero-MITM).
+ui_sni_st_active	Активен на {0}:443	Active on {0}:443
+ui_sni_st_stopped	Остановлен	Stopped
+ui_sni_st_off	Выключен	Off
+ui_sni_btn_enable	Включить SNI Proxy	Enable SNI Proxy
+ui_sni_btn_disable	Выключить	Disable
+ui_sni_boundary_note	Обходит гео-ограничения самих сервисов (Gemini, ChatGPT, Claude, Spotify) без VPN. Против блокировок ТСПУ/DPI провайдера используйте VPN.	Bypasses service-side geo-restrictions (Gemini, ChatGPT, Claude, Spotify) without a VPN. For ISP/DPI blocks, use a VPN.
+ui_sni_inelig_port_t	Для SNI Proxy нужен свободный порт :443	SNI Proxy requires clean port :443
+ui_sni_inelig_port_d	Сейчас DoH работает на порту :{0}. Переведите goDNS на чистый IP с портом :443 в разделе «Сеть и TLS».	DoH currently runs on :{0}. Move goDNS to a clean IP on port :443 in Network & TLS.
+ui_sni_inelig_ip_t	Не найден публичный IPv4	No public IPv4 detected
+ui_sni_inelig_ip_d	Для SNI Proxy нужен публичный IPv4 на сервере. Выберите конкретный IPv4 в разделе «Сеть и TLS».	SNI Proxy needs a public IPv4 address. Select a concrete IPv4 in Network & TLS.
+ui_sni_inelig_cta	Выбрать свободный IP :443 в Сеть и TLS	Pick clean :443 IP in Network & TLS
+ui_sni_m_devices	Авторизованных устройств	Authorized devices
+ui_sni_m_devices_all	Все клиенты	All clients
+ui_sni_m_conns	Активных / всего	Active / total conns
+ui_sni_m_traffic	Трафик (↓ / ↑)	Traffic (↓ / ↑)
+ui_sni_m_domains	Доменов в списке	Active domains
+ui_sni_presets_title	Готовые наборы сервисов	Turnkey Service Presets
+ui_sni_presets_desc	Включите нужные категории — домены обновятся и применятся после нажатия «Сохранить и применить».	Toggle the services you need — domain lists compile and apply when you click Save & Apply.
+ui_sni_pr_gemini	Google Gemini & AI Studio	Google Gemini & AI Studio
+ui_sni_pr_openai	ChatGPT & OpenAI	ChatGPT & OpenAI
+ui_sni_pr_claude	Claude & Anthropic	Claude & Anthropic
+ui_sni_pr_dev_ai	Cursor, Copilot & AI IDE	Cursor, Copilot & AI IDE
+ui_sni_pr_media_work	Spotify, Notion, Figma и сервисы	Spotify, Notion, Figma & Work
+ui_sni_domains_cnt	{0} дом.	{0} dom.
+ui_sni_conns_short	{0} соед.	{0} conns
+ui_sni_adv_domains_t	Свои домены и исключения	Custom Domains & Exclusions
+ui_sni_custom_lbl	Дополнительные домены	Custom domains
+ui_sni_custom_h	По одному на строку. Префикс full: совпадение строго по точному имени (например, full:api.github.com).	One per line. Use full: prefix for exact hostname match (e.g. full:api.github.com).
+ui_sni_exclude_lbl	Исключения (всегда напрямую)	Exclusions (always direct)
+ui_sni_exclude_h	Исключения всегда имеют приоритет над наборами и своими доменами.	Exclusions always override presets and custom domains.
+ui_sni_bad_domains	Некорректные домены: {0}	Invalid domain rules: {0}
+ui_sni_bad_cidrs	Некорректные CIDR (запрещены /0 и слишком широкие подсети): {0}	Invalid CIDRs (/0 and overly broad ranges rejected): {0}
+ui_sni_bad_socks5	Укажите адрес SOCKS5 в формате host:port (например, 127.0.0.1:1080)	Enter SOCKS5 address as host:port (e.g. 127.0.0.1:1080)
+ui_sni_adv_sec_t	Безопасность доступа и выходной маршрут	Access Security & Egress Route
+ui_sni_acl_lbl	Кто может пользоваться SNI Proxy	Who can use SNI Proxy
+ui_sni_acl_auth_t	Только мои устройства	Only my devices
+ui_sni_acl_auth_d	Автоматически разрешает устройства, работающие через ваш DoH, плюс подсети роутеров ниже.	Auto-authorizes devices using your personal DoH plus optional router subnets below.
+ui_sni_acl_all_t	Все клиенты	All clients
+ui_sni_acl_all_d	Без проверки IP клиента — используйте осторожно, любой знающий IP сервера сможет подключиться к разрешённым доменам.	Skips client IP checks — use cautiously; anyone who knows the server IP can reach allowed domains.
+ui_sni_cidrs_lbl	Статические IP / CIDR (для роутеров по DoT)	Static IP / CIDR allowlist (for DoT routers)
+ui_sni_cidrs_h	Через запятую или с новой строки, например: 203.0.113.10/32	Comma or newline separated, e.g. 203.0.113.10/32
+ui_sni_ttl_lbl	Срок авто-авторизации	Auto-authorization TTL
+ui_sni_ttl_6h	6 часов	6 hours
+ui_sni_ttl_24h	24 часа	24 hours
+ui_sni_ttl_72h	72 часа	72 hours
+ui_sni_ttl_7d	7 дней	7 days
+ui_sni_exit_lbl	Выходной маршрут трафика	Outbound egress route
+ui_sni_exit_direct	Напрямую с IP сервера	Direct from server IP
+ui_sni_exit_warp	Через Cloudflare WARP	Via Cloudflare WARP
+ui_sni_exit_socks5	Свой SOCKS5	Custom SOCKS5
+ui_sni_warp_ok	WARP :40000 обнаружен	WARP :40000 detected
+ui_sni_warp_off	WARP не запущен	WARP not running
+ui_sni_socks5_lbl	Адрес SOCKS5 прокси	SOCKS5 proxy address
+ui_sni_btn_save	Сохранить и применить	Save & Apply
+ui_sni_btn_reset	Сбросить	Reset
+ui_sni_btn_test	Проверить маршрут	Test route
+ui_sni_test_ph	gemini.google.com	gemini.google.com
+ui_sni_test_ok	{0} → SNI Proxy ({1}) · {2} мс	{0} → SNI Proxy ({1}) · {2} ms
+ui_sni_test_miss	{0} не входит в активный список SNI Proxy	{0} is not matched by active SNI Proxy rules
+ui_sni_test_stopped	{0} в списке ({1}), но демон godns-sni сейчас не запущен	{0} matched ({1}), but godns-sni daemon is currently stopped
+ui_sni_saved_toast	Настройки SNI Proxy применены	SNI Proxy settings applied
+ui_sni_unavail_title	SNI Proxy пока недоступен на сервере	SNI Proxy API is unavailable on this server
+ui_sni_unavail_desc	Обновите панель goDNS pro до v1.3.4+, чтобы управлять SNI Proxy из интерфейса.	Upgrade goDNS pro to v1.3.4+ to manage SNI Proxy from the panel.
+ui_ov_kpi_qpm	~{0} запр/мин	~{0} q/min
+ui_ov_kpi_speed_cache	Скорость и кэш	Speed & Cache
+ui_ov_kpi_lat_sub	Медиана ~{0} мс	Median ~{0} ms
+ui_ov_kpi_users_sni	Устройства и SNI-трафик	Devices & SNI Traffic
+ui_ov_kpi_sni_off	SNI Proxy выкл	SNI Proxy off
+ui_ov_an_title	Аналитика трафика и направлений	Traffic & Destination Analytics
+ui_ov_an_sub	Куда идут DNS-запросы, доля кэша, блокировки и трафик SNI Proxy	Where DNS queries go, cache share, blocks, and SNI Proxy bandwidth
+ui_ov_an_win_1h	1 час	1 hour
+ui_ov_an_win_24h	24 часа	24 hours
+ui_ov_an_win_7d	7 дней	7 days
+ui_ov_an_empty	Статистика появится сразу после первых DNS-запросов с подключённых устройств.	Analytics will appear right after the first DNS queries from connected devices.
+ui_ov_tt_total	Всего: {0}	Total: {0}
+ui_ov_tt_cache	Кэш: {0}	Cache: {0}
+ui_ov_tt_sni	SNI: {0}	SNI: {0}
+ui_ov_tt_blk	Блок: {0}	Blocked: {0}
+ui_ov_leg_cache	Кэш {0}%	Cache {0}%
+ui_ov_leg_upstream	Апстрим {0}%	Upstream {0}%
+ui_ov_leg_sni	SNI Proxy {0}%	SNI Proxy {0}%
+ui_ov_leg_blocked	Заблокировано {0}%	Blocked {0}%
+ui_ov_dest_title	Куда идут запросы	Top Destinations
+ui_ov_dest_top	Топ сайтов	Top Sites
+ui_ov_dest_sni	SNI Proxy	SNI Proxy
+ui_ov_dest_cat	Категории	Categories
+ui_ov_dest_blk	Заблокировано	Blocked
+ui_ov_dest_empty_top	Запросы появятся после подключения первого устройства.	Queries will appear once a device connects.
+ui_ov_dest_empty_sni	Через SNI Proxy за выбранный период запросов пока не было.	No queries routed via SNI Proxy in this window.
+ui_ov_dest_empty_cat	Недостаточно данных для разбивки по категориям.	Not enough queries for a category breakdown yet.
+ui_ov_dest_empty_blk	Заблокированных доменов за этот период нет.	No blocked domains in this window.
+ui_ov_cat_ai	ИИ и нейросети	AI & LLMs
+ui_ov_cat_messaging	Мессенджеры и соцсети	Messaging & Social
+ui_ov_cat_media	Видео и музыка	Media & Streaming
+ui_ov_cat_cloud_os	Облака и ОС	Cloud & OS
+ui_ov_cat_dev	Разработка	Developer & Work
+ui_ov_cat_ads	Реклама и трекеры	Ads & Trackers
+ui_ov_cat_other	Остальные	Other
+ui_ov_clients_title	Устройства и трафик SNI Proxy	Devices & SNI Proxy Traffic
+ui_ov_clients_empty	Активных устройств за выбранный период пока нет.	No active devices recorded in this window.
+ui_ov_client_blk	{0} блок.	{0} blk
+ui_ov_sni_cfg_btn	Настроить SNI Proxy	Configure SNI Proxy
+ui_ov_sni_off_callout	Доступ к Gemini, ChatGPT и Claude без VPN — SNI Proxy выключен	Access Gemini, ChatGPT & Claude without VPN — SNI Proxy is off
+ui_ov_sni_enable_cta	Включить / Настроить	Enable / Configure
+ui_ov_sni_active_conns	{0} акт.	{0} active
+ui_ov_sni_pr_gemini	Gemini	Gemini
+ui_ov_sni_pr_openai	ChatGPT	ChatGPT
+ui_ov_sni_pr_claude	Claude	Claude
+ui_ov_sni_pr_dev_ai	AI IDE	AI IDE
+ui_ov_sni_pr_media_work	Медиа	Media
+ui_live_badge	В эфире	Live
+ui_live_reconn	Переподключение…	Reconnecting…
+ui_win_1h_s	1ч	1h
+ui_win_24h_s	24ч	24h
+ui_win_7d_s	7д	7d
+ui_win_30d_s	30д	30d
+ui_ov_an_win_30d	30 дней	30 days
+ui_usr_win_cycle_tip	Нажмите, чтобы переключить период: 1ч → 24ч → 7д → 30д	Click to cycle window: 1h → 24h → 7d → 30d
+ui_usr_th_user_live	Пользователь и эфир	User & Live
+ui_usr_th_sni	SNI Proxy	SNI Proxy
+ui_usr_th_sni_traffic	Трафик SNI	SNI Traffic
+ui_usr_th_dns_queries	DNS-запросы	DNS Queries
+ui_usr_th_actions	Действия	Actions
+ui_usr_dev_cnt	{0} устр.	{0} dev.
+ui_usr_devices_btn	Устройства ({0})	Devices ({0})
+ui_usr_devices_tip	Устройства пользователя	User devices
+ui_usr_more_tip	Статистика и настройки	Stats & settings
+ui_usr_sw_sni	Доступ к SNI Proxy	SNI Proxy access
+ui_usr_sw_sni_d	Разрешить устройствам этого пользователя обходить гео-ограничения через SNI Proxy (:443).	Allow this user's devices to bypass service geo-restrictions via SNI Proxy (:443).
+ui_usr_sni_on_toast	SNI Proxy включён для «{0}»	SNI Proxy enabled for "{0}"
+ui_usr_sni_off_toast	SNI Proxy выключен для «{0}»	SNI Proxy disabled for "{0}"
+ui_usr_dev_title	Устройства — {0}	Devices — {0}
+ui_usr_dev_sub	Автоматически обнаружены по DNS-запросам и трафику SNI Proxy	Automatically detected from DNS queries and SNI Proxy traffic
+ui_usr_dev_empty	Устройства пока не замечены	No devices detected yet
+ui_usr_dev_empty_d	Как только устройство сделает первый DNS-запрос, его IP, протокол и трафик появятся здесь в реальном времени.	Once a device makes its first DNS query, its IP, protocol, and traffic will appear here live.
+ui_usr_dev_th_ip	IP / Подсеть и протокол	IP / Subnet & Proto
+ui_usr_dev_th_act	Активность	Activity
+ui_usr_dev_th_dns	DNS (24ч)	DNS (24h)
+ui_usr_dev_th_sni	Трафик SNI	SNI Traffic
+ui_usr_dev_user_off	SNI выключен у пользователя	SNI disabled on user
+ui_usr_dev_toggled_on	SNI Proxy разрешён для {0}	SNI Proxy allowed for {0}
+ui_usr_dev_toggled_off	SNI Proxy заблокирован для {0}	SNI Proxy blocked for {0}
+ui_usr_dot_shared_title	Общий DoT (Android / роутеры)	Shared DoT (Android / routers)
+ui_usr_sort_sni	По трафику SNI	By SNI traffic
+ui_usr_idle_live	Ожидание запросов	Waiting for queries
+ui_sni_auth_sec_title	Авторизованные устройства и доступ к SNI Proxy	Authorized Devices & SNI Proxy Access
+ui_sni_auth_sec_desc	Устройства авторизуются автоматически после первого DNS-запроса (TTL {0} ч). Отключение пользователя или устройства снимает SNI Proxy, не нарушая работу DNS.	Devices are authorized automatically on their first DNS query ({0}h TTL). Disabling a user or device bypasses SNI Proxy without breaking DNS.
+ui_sni_auth_users_lbl	Доступ по пользователям	Per-user access
+ui_sni_auth_th_user	Пользователь	User
+ui_sni_auth_empty	Авторизованных устройств пока нет — сделайте любой DNS-запрос с подключённого устройства.	No authorized devices yet — make any DNS query from a connected device.
+ui_sni_preset_live	В эфире	Live
+ui_sni_win_aria	Период статистики трафика SNI	SNI traffic statistics window
+ui_ov_resolver_admin_title	Резолвер и адрес администратора	Resolver & Admin Address
+ui_ov_live_pause_tip	Поставить живое обновление на паузу	Pause live updates
+ui_ov_live_resume_tip	Возобновить обновление в реальном времени	Resume live updates
+ui_live_paused_badge	Пауза	Paused
+ui_usr_th_queries_short	Запросы	Queries
+ui_usr_adm_sni_lbl	Трафик SNI	SNI Traffic
+ui_usr_adm_dns_lbl	DNS-запросы	DNS Queries
+ui_usr_btn_stats	Статистика	Stats
+ui_usr_stats_tip	Открыть статистику и живую ленту	Open user stats & live feed
+ui_usr_paused_live	На паузе · запросы отклоняются	Paused · queries refused
+ui_usr_paused_refused	Отклонено: {0}	Refused: {0}
+ui_usr_paused_sni_tip	Пользователь на паузе — SNI выключен	User is paused — SNI is off
+ui_usr_back_all	Все пользователи	All Users
+ui_usr_cockpit_settings	Настройки	Settings
+ui_usr_cockpit_kpi_dns	DNS-запросы	DNS Queries
+ui_usr_cockpit_kpi_cache	Кэш / Блок.	Cache / Blocked
+ui_usr_cockpit_kpi_sni	Трафик SNI Proxy	SNI Proxy Traffic
+ui_usr_cockpit_kpi_devs	Устройства	Devices
+ui_usr_cockpit_devs_title	Авторизованные устройства	Authorized Devices
+ui_usr_cockpit_feed_title	Живая лента запросов	Live Query Feed
+ui_usr_cockpit_feed_search	Фильтр по домену…	Filter by domain…
+ui_usr_cockpit_feed_empty	Запросов этого пользователя пока нет	No queries for this user yet
+ui_usr_cockpit_open_logs	Все логи	All Logs
+ui_usr_cockpit_not_found	Пользователь не найден	User not found
+ui_usr_dev_dns_24h	DNS (24ч): {0}	DNS (24h): {0}
+ui_usr_dev_sni_lbl	SNI	SNI
+ui_net_savebar_dirty	Есть несохранённые изменения	You have unsaved changes
+ui_net_savebar_reset	Сбросить	Reset
+ui_net_savebar_apply	Применить изменения	Apply Changes
+ui_net_saved_toast	Сетевые настройки применены	Network settings applied
+ui_net_dot_sw_title	DNS-over-TLS (DoT)	DNS-over-TLS (DoT)
+ui_lk_grp_color	Цвет и акцент	Color & Accent
+ui_lk_grp_surface	Тема и поверхность	Theme & Surface
+ui_lk_grp_shape	Форма и навигация	Shape & Navigation
+ui_lk_grp_text	Текст, плотность и эффекты	Text, Density & Effects
+ui_cmd_grp_sni	SNI Proxy	SNI Proxy
+ui_cmd_admin_cockpit	Администратор — статистика	Admin — Live Stats
+ui_cmd_set_look	Настройки · Оформление	Settings · Appearance
+ui_cmd_set_about	Настройки · О программе	Settings · About

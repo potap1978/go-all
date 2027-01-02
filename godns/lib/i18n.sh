@@ -163,7 +163,7 @@ get_language() { printf '%s\n' "${LANG_CODE:-$GODNS_LANG_DEFAULT}"; }
 # поэтому есть запасной разбор через python3. jq здесь нет и не будет.
 detect_language() {
     local cfg="${GODNS_CONFIG:-/opt/godns/config.json}"
-    local lang=""
+    local lang="" _m="" _cand=""
 
     if [ -f "$cfg" ]; then
         if declare -F json_get >/dev/null 2>&1; then
@@ -189,10 +189,18 @@ except Exception:
     # Соседей читаем через переменные, а не по жёсткому пути: иначе тесты
     # на реальном сервере начинают зависеть от того, что там уже стоит.
     if [ -z "$lang" ]; then
-        lang=$(i18n_read_marker "${GOVLESS_LANG_MARKER:-/opt/govless/.language}") || lang=""
-    fi
-    if [ -z "$lang" ]; then
-        lang=$(i18n_read_marker "${GOTELEGRAM_LANG_MARKER:-/opt/gotelegram/.language}") || lang=""
+        for _m in \
+            "${GOINSTALLER_LANG_MARKER:-/opt/go-installer/.language}" \
+            "${GOVLESS_LANG_MARKER:-/opt/govless/.language}" \
+            "${GOTELEGRAM_LANG_MARKER:-/opt/gotelegram/.language}" \
+            "${GOAMNEZIA_LANG_MARKER:-/opt/goamnezia/.language}" \
+            "${GOKASKAD_LANG_MARKER:-/opt/kaskad/.language}"; do
+            _cand=$(i18n_read_marker "$_m") || _cand=""
+            if i18n_lang_known "$_cand"; then
+                lang="$_cand"
+                break
+            fi
+        done
     fi
 
     i18n_lang_known "$lang" || lang="$GODNS_LANG_DEFAULT"
@@ -212,21 +220,16 @@ i18n_read_marker() {
 
 # ── Сохранение языка ────────────────────────────────────────────────────
 save_language() {
-    local lang="${1:-}"
-    i18n_lang_known "$lang" || return 1
-
-    local dir="${GODNS_DIR:-/opt/godns}"
-    mkdir -p "$dir" 2>/dev/null || true
-    # Локаль системы — последняя подсказка перед умолчанием. Установщик
-    # её читает (_pick_lang), а продукт не читал: на английской машине
-    # первая же строка (startup_checks) выходила по-русски ДО окна выбора
-    # языка. Два разных ответа на один вопрос в одном продукте.
-    if [ -z "$lang" ]; then
+    local lang="${1:-}" dir="${GODNS_DIR:-/opt/godns}"
+    if [ "$lang" = "auto" ]; then
         case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
             en*|C|POSIX) lang="en" ;;
+            *)           lang="${GODNS_LANG_DEFAULT:-ru}" ;;
         esac
     fi
-    [ -n "$lang" ] || lang="${GODNS_LANG_DEFAULT:-ru}"
+    i18n_lang_known "$lang" || return 1
+
+    mkdir -p "$dir" 2>/dev/null || true
     printf '%s\n' "$lang" > "${dir}/.language" 2>/dev/null || true
     # ГРАБЛИ: файл наследовал 0600 root, а бот и панель работают под
     # своими пользователями — в журнале бота стояло «cannot read

@@ -134,7 +134,7 @@ GODNS_LOG_CAP_MB="${GODNS_LOG_CAP_MB:-200}"        # потолок на всё 
 GODNS_LOG_LIVE_MB="${GODNS_LOG_LIVE_MB:-150}"      # из них несжатый слой
 GODNS_LOG_KEEP_FREE_MB="${GODNS_LOG_KEEP_FREE_MB:-1024}"  # аварийный порог
 GODNS_LOG_FILE_MB="${GODNS_LOG_FILE_MB:-35}"       # размер ротации файла
-GODNS_LOG_STREAMS="${GODNS_LOG_STREAMS:-2}"        # сколько *.log мы ведём
+GODNS_LOG_STREAMS="${GODNS_LOG_STREAMS:-3}"        # сколько *.log мы ведём (dnsdist, godns, bot-audit)
 GODNS_LOG_RATIO="${GODNS_LOG_RATIO:-10}"           # ожидаемое сжатие gzip
 
 # ── Наши файлы. Чужих здесь нет и быть не должно ────────────────────────
@@ -147,6 +147,7 @@ GODNS_LOG_STATE="${GODNS_LOG_STATE:-/run/godns-logbudget.state}"
 # Состояние logrotate — СВОЁ. В общий /var/lib/logrotate/status не лезем:
 # это чужое хозяйство, и переписывать его ради своих строк незачем.
 GODNS_LOGROTATE_STATE="${GODNS_LOGROTATE_STATE:-${GODNS_DIR:-/opt/godns}/logrotate.state}"
+GODNS_JOURNALD_DROPIN_DIR="${GODNS_JOURNALD_DROPIN_DIR:-/etc/systemd/journald.conf.d}"
 
 # Итоги последнего прогона сторожа — для меню. Обычные переменные, а не
 # ассоциативный массив: файл обязан разбираться и работать на bash 3.2,
@@ -744,10 +745,40 @@ godns_logs_enforce() {
 # УСТАНОВКА / СНЯТИЕ
 # ═══════════════════════════════════════════════════════════════════════
 
+# Check lexical SystemMaxUse overrides across co-located go* products in
+# /etc/systemd/journald.conf.d/*.conf (read-only: goDNS never writes there,
+# routing dnsdist logs directly to /var/log/godns/dnsdist.log instead).
+godns_logs_check_journald_dropins() {
+    local jdir="${GODNS_JOURNALD_DROPIN_DIR:-/etc/systemd/journald.conf.d}"
+    local f="" val="" bn="" count=0 winner_bn="" winner_val="" prev_list="" distinct="no" first_val=""
+    [ -d "$jdir" ] || return 0
+    for f in "$jdir"/*.conf; do
+        [ -r "$f" ] || continue
+        val=$(sed -n -E 's/^[[:space:]]*SystemMaxUse[[:space:]]*=[[:space:]]*([^#[:space:]]+).*$/\1/p' "$f" 2>/dev/null) || val=""
+        val="${val##*$'\n'}"
+        [ -n "$val" ] || continue
+        bn="$(basename "$f")"
+        if [ "$count" -eq 0 ]; then
+            first_val="$val"
+        else
+            [ "$val" != "$first_val" ] && distinct="yes"
+            prev_list="${prev_list:+${prev_list}, }${winner_bn}=${winner_val}"
+        fi
+        winner_bn="$bn"
+        winner_val="$val"
+        count=$((count + 1))
+    done
+    if [ "$count" -ge 2 ] && [ "$distinct" = "yes" ]; then
+        log_dim "journald.conf.d: ${winner_bn} SystemMaxUse=${winner_val} overrides ${prev_list} (lexical order)"
+    fi
+    return 0
+}
+
 # Всё разом. Идемпотентно: повторный вызов ничего не переписывает и не
 # дёргает systemd, если содержимое совпало.
 godns_logs_apply_all() {
     log_step "$(t logs_install_step)"
+    godns_logs_check_journald_dropins || true
 
     if ! godns_logs_ensure_dir; then
         log_warning "$(tf logs_install_dir_fail "${GODNS_LOG_DIR:-/var/log/godns}")"
@@ -813,6 +844,8 @@ godns_logs_remove() {
     done
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl reset-failed "${GODNS_LOG_ROT_UNIT}.timer" "${GODNS_LOG_ROT_UNIT}.service" \
+            "${GODNS_LOG_SWEEP_UNIT}.timer" "${GODNS_LOG_SWEEP_UNIT}.service" >/dev/null 2>&1 || true
     fi
     if [ -n "$removed" ]; then
         log_dim "$(tf logs_remove_done "$removed")"
@@ -848,16 +881,123 @@ _logs_bar() {
     return 0
 }
 
+_logs_querydb_path() {
+    local sdir=""
+    if [ -n "${GODNS_QUERYLOG_DB:-}" ]; then
+        printf '%s' "$GODNS_QUERYLOG_DB"
+        return 0
+    fi
+    sdir="${GODNS_STATS_DIR:-}"
+    if [ -z "$sdir" ] && [ -n "${GODNS_STATS_FILE:-}" ]; then
+        sdir=$(dirname "$GODNS_STATS_FILE")
+    fi
+    [ -n "$sdir" ] || sdir="/var/lib/godns"
+    printf '%s/querylog.db' "$sdir"
+    return 0
+}
+
+_logs_file_bytes() {
+    local f="${1:-}" sz=0
+    [ -f "$f" ] || { printf '0'; return 0; }
+    sz=$(wc -c < "$f" 2>/dev/null) || sz=0
+    sz="${sz// /}"
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    printf '%s' "$sz"
+    return 0
+}
+
+_logs_querydb_quota_mb() {
+    local val="" cfg="${GODNS_CONFIG:-${GODNS_DIR:-/opt/godns}/config.json}"
+    if declare -F config_get >/dev/null 2>&1; then
+        val=$(config_get querylog_max_mb "" 2>/dev/null) || val=""
+    elif [ -r "$cfg" ] && command -v python3 >/dev/null 2>&1; then
+        val=$(python3 -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    v = d.get("querylog_max_mb", "") if isinstance(d, dict) else ""
+    sys.stdout.write("" if v is None else str(v).strip())
+except Exception:
+    pass' "$cfg" 2>/dev/null) || val=""
+    fi
+    case "$val" in
+        ''|*[!0-9]*) printf '' ;;
+        *)           printf '%s' "$val" ;;
+    esac
+    return 0
+}
+
+# Report SQLite WAL query history DB usage & configured quota separately from
+# /var/log/godns text logs (godns_logs_enforce/trim never touches querylog.db*).
+_logs_querydb_report_block() {
+    local db_p="" db_dir="" db_b=0 wal_b=0 tot_b=0
+    local qmax="" auto_mb=256 free_db="" pct=0 pct_txt="" qcap_b=0 quota_lbl=""
+    db_p=$(_logs_querydb_path)
+    db_dir=$(dirname "$db_p")
+    db_b=$(_logs_file_bytes "$db_p")
+    wal_b=$(_logs_file_bytes "${db_p}-wal")
+    tot_b=$(( db_b + wal_b ))
+    qmax=$(_logs_querydb_quota_mb)
+
+    echo ""
+    echo -e "  ${BOLD}${WHITE}$(t logs_qdb_title)${NC}"
+    _logs_row "$(t logs_qdb_file)" "${DIM}${db_p}${NC}"
+
+    if [ "$qmax" = "0" ]; then
+        _logs_row "$(t logs_qdb_quota)" "${DIM}$(t logs_qdb_ram_only)${NC}"
+        if [ "$tot_b" -gt 0 ]; then
+            _logs_row "$(t logs_qdb_used)" "${WHITE}$(godns_logs_human "$tot_b")${NC} ${DIM}(WAL: $(godns_logs_human "$wal_b"))${NC}"
+        else
+            _logs_row "$(t logs_qdb_used)" "${DIM}$(t logs_qdb_none)${NC}"
+        fi
+        return 0
+    fi
+
+    if [ -z "$qmax" ]; then
+        if [ ! -d "$db_dir" ]; then db_dir="/var/lib"; fi
+        if [ ! -d "$db_dir" ]; then db_dir="/"; fi
+        free_db=$(df -Pm "$db_dir" 2>/dev/null | awk 'NR==2 {print $4+0}') || free_db=""
+        free_db="${free_db// /}"
+        case "$free_db" in ''|*[!0-9]*) free_db=0 ;; esac
+        if [ "$free_db" -ge 10240 ]; then auto_mb=1024; else auto_mb=256; fi
+        qmax="$auto_mb"
+        quota_lbl="$(tf logs_qdb_quota_auto "${qmax} $(t logs_unit_mb)")"
+    else
+        quota_lbl="${qmax} $(t logs_unit_mb)"
+    fi
+
+    qcap_b=$(( qmax * 1048576 ))
+    if [ "$qcap_b" -gt 0 ]; then
+        pct=$(( (tot_b * 100 + qcap_b / 2) / qcap_b ))
+    fi
+    if [ "$tot_b" -gt 0 ] && [ "$pct" -eq 0 ]; then
+        pct_txt="<1%"
+    else
+        pct_txt="${pct}%"
+    fi
+
+    if [ "$tot_b" -gt 0 ]; then
+        _logs_row "$(t logs_qdb_used)" \
+            "${WHITE}$(godns_logs_human "$tot_b")${NC} ${DIM}$(t logs_rep_of) ${quota_lbl}  $(_logs_bar "$pct") ${pct_txt}${NC}"
+        if [ "$wal_b" -gt 0 ]; then
+            _logs_row "$(t logs_qdb_wal)" "${DIM}$(godns_logs_human "$wal_b")${NC}"
+        fi
+    else
+        _logs_row "$(t logs_qdb_used)" "${DIM}$(t logs_qdb_none) (${quota_lbl})${NC}"
+    fi
+    return 0
+}
+
 godns_logs_report() {
     local dir="${GODNS_LOG_DIR:-/var/log/godns}"
     local cap="${GODNS_LOG_CAP_MB:-200}" live="${GODNS_LOG_LIVE_MB:-150}"
-    local total gz_b plain_b n ngz pct rot free state
+    local total gz_b plain_b n ngz pct pct_txt cap_b rot free state
 
     print_header "$(t logs_rep_title)"
     _logs_row "$(t logs_rep_dir)" "${DIM}${dir}${NC}"
 
     if [ ! -d "$dir" ]; then
         echo -e "  ${DIM}$(t logs_rep_empty)${NC}"
+        _logs_querydb_report_block
         print_rule
         return 0
     fi
@@ -870,18 +1010,25 @@ godns_logs_report() {
 
     if [ "$n" -eq 0 ]; then
         echo -e "  ${DIM}$(t logs_rep_empty)${NC}"
+        _logs_querydb_report_block
         print_rule
         return 0
     fi
 
-    pct=$(( total / 1048576 * 100 / (cap > 0 ? cap : 1) ))
+    cap_b=$(( (cap > 0 ? cap : 1) * 1048576 ))
+    pct=$(( (total * 100 + cap_b / 2) / cap_b ))
+    if [ "$total" -gt 0 ] && [ "$pct" -eq 0 ]; then
+        pct_txt="<1%"
+    else
+        pct_txt="${pct}%"
+    fi
 
     _logs_row "$(t logs_rep_files)" "${WHITE}$(tf logs_rep_files_val "$n" "$ngz")${NC}"
     _logs_row "$(t logs_rep_plain)" \
         "${WHITE}$(godns_logs_human "$plain_b")${NC} ${DIM}$(t logs_rep_of) ${live} $(t logs_unit_mb)${NC}"
     _logs_row "$(t logs_rep_arch)" "${WHITE}$(godns_logs_human "$gz_b")${NC}"
     _logs_row "$(t logs_rep_total)" \
-        "${WHITE}$(godns_logs_human "$total")${NC} ${DIM}$(t logs_rep_of) ${cap} $(t logs_unit_mb)${NC}  ${DIM}$(_logs_bar "$pct") ${pct}%${NC}"
+        "${WHITE}$(godns_logs_human "$total")${NC} ${DIM}$(t logs_rep_of) ${cap} $(t logs_unit_mb)${NC}  ${DIM}$(_logs_bar "$pct") ${pct_txt}${NC}"
 
     rot=$(godns_logs_last_rotation) || rot=""
     if [ -n "$rot" ]; then
@@ -927,6 +1074,7 @@ godns_logs_report() {
     echo -e "  ${DIM}$(t logs_rep_why_file)${NC}"
     echo -e "  ${DIM}$(t logs_rep_why_file2)${NC}"
     echo -e "  ${DIM}$(t logs_rep_why_file3)${NC}"
+    _logs_querydb_report_block
     print_rule
     return 0
 }

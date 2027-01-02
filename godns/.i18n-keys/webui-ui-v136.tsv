@@ -1,0 +1,106 @@
+# ── web panel v1.3.6 UI keys (Backups, Log Export, Service Health, WARP, SOCKS5 Auth, Local VPN) ───
+ui_cm_and_sni_browser_note	Важно для SNI Proxy: в Chrome, Яндекс Браузере и Brave встроенный «Безопасный DNS» обходит системный Частный DNS (DoT :853). Отключите «Безопасный DNS» в настройках браузера или вставьте туда DoH-адрес выше.	Important for SNI Proxy: built-in "Secure DNS" in Chrome, Yandex, and Brave bypasses Android Private DNS (DoT :853). Turn off Secure DNS in browser settings or paste the DoH URL above into it.
+ui_bk_btn_download	Скачать	Download
+ui_bk_btn_upload	Загрузить и восстановить	Upload & Restore
+ui_bk_dl_started	Скачивание архива {0}	Downloading archive {0}
+ui_bk_up_done	Резервная копия загружена и восстановлена	Backup uploaded and restored
+ui_bk_up_err_ext	Поддерживаются только архивы .tar.gz и .tar.gz.enc	Only .tar.gz and .tar.gz.enc archives are supported
+ui_bk_up_err_pwd	Для зашифрованного архива .enc введите пароль	Enter the password for the encrypted .enc archive
+ui_bk_up_err_size	Файл превышает лимит 20 МБ	File exceeds the 20 MB limit
+ui_bk_up_go	Восстановить из файла	Restore from File
+ui_bk_up_pick	Выберите файл архива (.tar.gz или .tar.gz.enc)	Choose archive file (.tar.gz or .tar.gz.enc)
+ui_bk_up_pick_btn	Выбрать файл	Choose File
+ui_bk_up_pwd_hint	Обязателен для зашифрованных архивов (.tar.gz.enc). Передаётся безопасно и не сохраняется.	Required for encrypted (.tar.gz.enc) archives. Sent securely and never stored.
+ui_bk_up_pwd_lbl	Пароль расшифровки	Decryption password
+ui_bk_up_pwd_ph	Введите пароль архива .enc	Enter .enc archive password
+ui_bk_up_sub	Восстановление из архива .tar.gz или .tar.gz.enc (до 20 МБ)	Restore from a .tar.gz or .tar.gz.enc archive (up to 20 MB)
+ui_bk_up_title	Загрузить и восстановить копию	Upload & Restore Backup
+ui_bk_up_uploading	Загружаю и восстанавливаю {0}…	Uploading and restoring {0}…
+ui_cm_plat_localvpn	VPN на сервере	Local VPN
+ui_cm_plat_localvpn_full	VPN на сервере (goVLESS / goAmnezia / goKaskad)	Local VPN on this VPS (goVLESS / goAmnezia / goKaskad)
+ui_cm_vpn_3xui_d	Вставьте JSON-блок DNS в конфиг Xray и перезапустите ядро — весь трафик клиентов пойдёт через фильтры goDNS pro без лишнего TLS.	Paste this DNS JSON block into your Xray config and restart the core — all VPN clients get goDNS pro filtering with zero extra TLS overhead.
+ui_cm_vpn_3xui_doh_note	Если 3X-UI стоит на другом VPS, вместо 127.0.0.1 укажите ваш DoH-адрес выше в формате https+local://…	If 3X-UI runs on a different VPS, use your DoH URL above as https+local://… instead of 127.0.0.1.
+ui_cm_vpn_3xui_t	Подключите DNS в 3X-UI / goVLESS	Configure DNS in 3X-UI / goVLESS
+ui_cm_vpn_awg_d	Для локального резолвера на том же сервере укажите 127.0.0.1 (или DoH-адрес goDNS pro на устройствах-клиентах AmneziaWG).	Use 127.0.0.1 for server-side resolution on the same VPS, or configure the goDNS pro DoH URL directly on AmneziaWG clients.
+ui_cm_vpn_awg_note	Убедитесь, что трафик на порт 53 не пробрасывается на внешний интерфейс: dnsdist принимает plain DNS строго на 127.0.0.1:53.	Never expose port 53 externally: dnsdist binds plain DNS strictly to 127.0.0.1:53 loopback.
+ui_cm_vpn_awg_t	Подключите DNS в goAmnezia pro (AmneziaWG)	Configure DNS in goAmnezia pro (AmneziaWG)
+ui_cm_vpn_cta_3xui	Копировать 3X-UI JSON	Copy 3X-UI JSON
+ui_cm_vpn_cta_loop	Копировать 127.0.0.1:53	Copy 127.0.0.1:53
+ui_cm_vpn_fld_loop	Локальный DNS (loopback)	Local DNS (loopback)
+ui_cm_vpn_kaskad_d	На выходном узле с goDNS pro укажите 127.0.0.1 в Xray/DNS-секции; с удалённого релея РФ используйте зашифрованный DoH-адрес.	On an exit node co-located with goDNS pro, point Xray DNS to 127.0.0.1; from a remote relay node, use the encrypted DoH URL.
+ui_cm_vpn_kaskad_note	Общие списки блокировки рекламы и SNI Proxy сразу работают для всего каскада без повторной настройки.	Shared ad-blocking lists and SNI Proxy apply across the cascade automatically without duplicate setup.
+ui_cm_vpn_kaskad_t	Подключите DNS в goKaskad K-3	Configure DNS in goKaskad K-3
+ui_cm_vpn_loop_d	Порт :53 слушает строго на локальном интерфейсе 127.0.0.1 и никогда не открывается наружу — риска открытого резолвера нет.	Port :53 binds strictly to 127.0.0.1 loopback and is never exposed externally — zero open-resolver risk.
+ui_cm_vpn_loop_t	Безопасный локальный loopback 127.0.0.1:53	Safe loopback-only 127.0.0.1:53
+ui_cm_vpn_s1_d	На одном VPS с goDNS pro используйте мгновенный 127.0.0.1:53, а для удалённых VPN-узлов — зашифрованный DoH-адрес.	Use instant 127.0.0.1:53 on the same VPS as goDNS pro, or the encrypted DoH URL from remote VPN nodes.
+ui_cm_vpn_s1_t	Выберите адрес для VPN-соседа	Choose address for your VPN neighbour
+ui_cm_vpn_side_d	Мгновенный отклик 0 мс по 127.0.0.1:53, общие списки фильтрации рекламы и закрытый снаружи порт 53.	Sub-millisecond 127.0.0.1:53 resolution, shared ad-block lists, and port 53 strictly closed externally.
+ui_cm_vpn_side_t	Локальный DNS для VPN	Local DNS for VPN
+ui_cm_vpn_undo_3xui	3X-UI › Настройки Xray › DNS: верните прежний список servers (например, ["1.1.1.1", "8.8.8.8"]) и перезапустите Xray.	3X-UI › Xray Configs › DNS: restore previous servers (e.g. ["1.1.1.1", "8.8.8.8"]) and restart Xray.
+ui_cm_vpn_undo_awg	AmneziaWG: замените DNS = 127.0.0.1 на прежний адрес (например, 1.1.1.1) и примените конфиг.	AmneziaWG: replace DNS = 127.0.0.1 with your previous DNS (e.g. 1.1.1.1) and reload.
+ui_cm_vpn_undo_kaskad	goKaskad K-3: верните стандартный блок dns в конфиге Xray выходного узла и перезапустите службу.	goKaskad K-3: restore the default dns section in the exit node's Xray config and restart the service.
+ui_cm_vpn_verify_d	Проверьте ответ локального dnsdist и убедитесь, что :53 привязан исключительно к 127.0.0.1.	Verify local dnsdist answers and confirm :53 is bound strictly to 127.0.0.1.
+ui_cm_vpn_verify_t	Проверьте работу по SSH	Verify over SSH
+ui_log_btn_csv	CSV	CSV
+ui_log_btn_json	JSON	JSON
+ui_log_export_csv_tip	Скачать отфильтрованную ленту в CSV (защищено от формул Excel)	Download filtered query feed as CSV (formula-injection safe)
+ui_log_export_done	Журнал выгружен ({0})	Query log exported ({0})
+ui_log_export_json_tip	Скачать отфильтрованную ленту в JSON	Download filtered query feed as JSON
+ui_sni_bad_socks5_auth	Некорректный логин или пароль SOCKS5 (запрещены управляющие символы)	Invalid SOCKS5 username or password (control characters are not allowed)
+ui_sni_socks5_pass_clear	Сбросить пароль	Clear password
+ui_sni_socks5_pass_clearing	Пароль будет удалён при сохранении	Password will be cleared on save
+ui_sni_socks5_pass_keep	Оставить текущий	Keep saved
+ui_sni_socks5_pass_lbl	Пароль SOCKS5	SOCKS5 password
+ui_sni_socks5_pass_ph	Без авторизации	No authentication
+ui_sni_socks5_pass_set	пароль задан	password saved
+ui_sni_socks5_user_lbl	Логин SOCKS5	SOCKS5 username
+ui_sni_socks5_user_ph	user	user
+ui_sni_warp_applying_key	Применяем ключ WARP+ и проверяем тариф…	Applying WARP+ key and verifying tier…
+ui_sni_warp_btn_apply_key	Применить ключ	Apply key
+ui_sni_warp_btn_connect	⚡ Подключить WARP	⚡ Connect WARP
+ui_sni_warp_btn_pause	Приостановить	Pause
+ui_sni_warp_btn_probe	Проверить выход	Probe exit
+ui_sni_warp_btn_resume	Возобновить	Resume
+ui_sni_warp_btn_setup	⚡ Установить и подключить WARP в 1 клик	⚡ Install & connect WARP in 1 click
+ui_sni_warp_card_d	Скрывает датацентровый IP сервера для Gemini, ChatGPT и Claude через локальный SOCKS5-туннель без трогания SSH.	Hides your datacenter VPS IP for Gemini, ChatGPT, and Claude via a local SOCKS5 tunnel without touching SSH.
+ui_sni_warp_card_t	Cloudflare WARP / goWARP	Cloudflare WARP / goWARP
+ui_sni_warp_gh_avail	GitHub-токен готов	GitHub token ready
+ui_sni_warp_gh_avail_src	GitHub-токен ({0})	GitHub token ({0})
+ui_sni_warp_gowarp_badge	goWARP pro	goWARP pro
+ui_sni_warp_key_hint	Необязательно: вставьте ключ WARP+ из 1.1.1.1 — ключ передаётся только через защищённый временный файл 0600 и не попадает в логи.	Optional: paste a 1.1.1.1 WARP+ license key — passed strictly via a 0600 temp file and never written to logs.
+ui_sni_warp_key_lbl	Лицензионный ключ WARP+	WARP+ license key
+ui_sni_warp_key_reveal	Показать / скрыть ключ	Show / hide key
+ui_sni_warp_paused_toast	Cloudflare WARP приостановлен	Cloudflare WARP paused
+ui_sni_warp_probe_off	WARP сейчас не отвечает на локальном SOCKS5-порту	WARP is not responding on the local SOCKS5 port
+ui_sni_warp_probe_ok	Выход WARP активен: {0}	WARP exit active: {0}
+ui_sni_warp_probing	Проверяем выходной IP через Cloudflare WARP…	Probing Cloudflare WARP egress IP…
+ui_sni_warp_resumed_toast	Cloudflare WARP подключён	Cloudflare WARP connected
+ui_sni_warp_rsn_1056	Лимит 5 устройств в 1.1.1.1 (ошибка 1056) — отвяжите старое устройство в приложении 1.1.1.1 или используйте другой ключ.	5-device limit reached in 1.1.1.1 (error 1056) — unlink an old device in the 1.1.1.1 app or use another key.
+ui_sni_warp_rsn_bad_format	Неверный формат ключа WARP+ — ожидается XXXX-XXXX-XXXX-XXXX или 24-символьный ключ с дефисами.	Invalid WARP+ key format — expected XXXX-XXXX-XXXX-XXXX or a 24-character hyphenated key.
+ui_sni_warp_rsn_key_free	Ключ принят, но тариф остался WARP Free — проверьте баланс/подписку WARP+ для этого ключа.	Key applied, but tier remained WARP Free — verify the WARP+ subscription on this key.
+ui_sni_warp_rsn_ok	Ключ WARP+ применён и подтверждён (warp=plus).	WARP+ license key applied and verified (warp=plus).
+ui_sni_warp_rsn_proxy_failed	WARP не перешёл в режим SOCKS5-прокси — подключение прервано ради сохранности SSH.	WARP failed to enter SOCKS5 proxy mode — aborted closed to protect SSH routing.
+ui_sni_warp_rsn_rejected	Cloudflare отклонил этот лицензионный ключ WARP+.	Cloudflare rejected this WARP+ license key.
+ui_sni_warp_rsn_unverifiable	Ключ отправлен, но не удалось проверить trace Cloudflare через локальный прокси.	Key submitted, but Cloudflare trace could not be verified through the local proxy.
+ui_sni_warp_setup_fail	Не удалось установить или подключить Cloudflare WARP	Failed to install or connect Cloudflare WARP
+ui_sni_warp_setup_ok	Cloudflare WARP подключён и активирован для SNI Proxy	Cloudflare WARP connected and activated for SNI Proxy
+ui_sni_warp_setup_running	Устанавливаем и подключаем Cloudflare WARP…	Installing and connecting Cloudflare WARP…
+ui_sni_warp_st_free	WARP Free	WARP Free
+ui_sni_warp_st_not_inst	Не установлен	Not installed
+ui_sni_warp_st_off	Выключен	Disconnected
+ui_sni_warp_st_plus	WARP+	WARP+
+ui_svc_unit_active	Активна	Active
+ui_svc_unit_bot	Telegram-бот	Telegram Bot
+ui_svc_unit_dnsdist	dnsdist (DNS)	dnsdist (DNS)
+ui_svc_unit_filters	Автообновление фильтров	Filter Auto-Sync
+ui_svc_unit_ipcert	Автопродление IP-TLS	IP-TLS Auto-Renew
+ui_svc_unit_not_inst	Не установлена	Not installed
+ui_svc_unit_sni	SNI Proxy	SNI Proxy
+ui_svc_unit_stopped	Остановлена	Stopped
+ui_svc_unit_warp	Cloudflare WARP	Cloudflare WARP
+ui_svc_unit_web	Веб-панель	Web Panel
+ui_svc_units_desc	Текущее состояние всех системных служб и таймеров резолвера	Live status of all resolver systemd services and timers
+ui_svc_units_title	Службы goDNS pro	goDNS pro Services
+ui_upd_reason_engine_failed	Служба dnsdist не запустилась после обновления — выполнен откат.	dnsdist failed to start after update — rolled back.
+ui_upd_reason_sni_failed	SNI Proxy не прошёл проверку живости после обновления — выполнен откат.	SNI Proxy failed liveness check after update — rolled back.
+ui_upd_reason_validate_failed	Проверка синтаксиса новых файлов не прошла.	Syntax validation of new files failed.

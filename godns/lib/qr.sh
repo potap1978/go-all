@@ -24,7 +24,15 @@ godns_qr_available() {
 # уже задан нажатием кнопки.
 godns_qr_ensure() {
     godns_qr_available && return 0
-    apt_q install qrencode >/dev/null 2>&1 || true
+    declare -F apt_q >/dev/null 2>&1 || return 1
+    if [ "${GODNS_QR_TEST_ENSURE:-}" != "1" ]; then
+        [ "$(id -u)" -eq 0 ] || return 1
+        command -v apt-get >/dev/null 2>&1 || return 1
+    fi
+    if ! apt_q install --no-install-recommends qrencode >/dev/null 2>&1; then
+        apt_q update >/dev/null 2>&1 || true
+        apt_q install --no-install-recommends qrencode >/dev/null 2>&1 || true
+    fi
     godns_qr_available
 }
 

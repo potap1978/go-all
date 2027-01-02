@@ -1,0 +1,619 @@
+# ── web panel v1.1.0 UI & backend keys (7 pages, appearance, auth) ───
+ui_acc_bot_admins	Админов: {0}	Admins: {0}
+ui_acc_bot_ready	Telegram 2FA активен	Telegram 2FA active
+ui_acc_bot_unset	Бот не привязан	Bot not linked
+ui_acc_btn_change_pwd	Сменить пароль	Change password
+ui_acc_btn_rotate_path	Новый путь панели	Rotate panel path
+ui_acc_btn_set_pwd	Задать пароль	Set password
+ui_acc_https_card_desc	Вход по домену с TLS и секретным путём.	Browser access via TLS domain and secret path.
+ui_acc_https_card_title	HTTPS по домену	HTTPS Domain
+ui_acc_https_lbl	Внешний HTTPS	External HTTPS
+ui_acc_https_off	HTTPS-вход выключен	HTTPS disabled
+ui_acc_https_url_hint	HTTPS на {0}:{1} за секретным путём (иначе 404).	HTTPS on {0}:{1} behind secret path (404 otherwise).
+ui_acc_https_url_lbl	Адрес панели	Panel URL
+ui_acc_local_url_lbl	Локальный адрес	Local URL
+ui_acc_m_bot_desc	Одноразовый код в Telegram при входе.	One-time 6-digit code in Telegram.
+ui_acc_m_bot_title	Код в Telegram (2FA)	Telegram 2FA
+ui_acc_m_mini_desc	Вход из Telegram-бота без пароля (подпись WebApp).	Passwordless launch from Telegram bot (WebApp signature).
+ui_acc_m_pwd_desc	Логин и пароль (scrypt, до 5 попыток / 15 мин, куки до 90 дн.).	Login & password (scrypt, 5 attempts / 15m, cookie up to 90d).
+ui_acc_m_pwd_title	Пароль	Password
+ui_acc_methods_desc	Способы работают параллельно; пароль не требует Telegram.	Methods work in parallel; password works without Telegram.
+ui_acc_methods_lbl	Способы входа	Login methods
+ui_acc_methods_title	Способы входа	Login Methods
+ui_acc_mini_needs	Нужен HTTPS и бот	Needs HTTPS & bot
+ui_acc_mini_ready	Доступно в боте	Ready in bot
+ui_acc_no_cert_desc	Выберите домен и сертификат, чтобы включить HTTPS-адрес.	Configure a domain and certificate to enable HTTPS.
+ui_acc_no_cert_title	Нет сертификата	No TLS certificate
+ui_acc_path_rotated_toast	Путь панели обновлён	Panel path rotated
+ui_acc_pwd_change_title	Сменить пароль	Change Password
+ui_acc_pwd_cur_opt_ph	Не нужен в SSH-туннеле	Optional over SSH tunnel
+ui_acc_pwd_drawer_sub	Хранится только хеш scrypt (0600)	Stored as 0600 scrypt hash
+ui_acc_pwd_err_login	Логин: 3–32 знака (A-Z, 0-9, . _ -)	Login: 3–32 chars (A-Z, 0-9, . _ -)
+ui_acc_pwd_err_mismatch	Пароли не совпадают	Passwords do not match
+ui_acc_pwd_err_short	Минимум 12 символов	At least 12 characters
+ui_acc_pwd_field_cur	Текущий пароль	Current password
+ui_acc_pwd_field_login	Логин	Login
+ui_acc_pwd_field_login_h	По умолчанию admin (латиница, цифры, . _ -)	Default: admin (letters, digits, . _ -)
+ui_acc_pwd_field_new	Новый пароль	New password
+ui_acc_pwd_field_new_h	От 12 символов («Случайный» создаст и скопирует)	12+ chars (Random generates & copies)
+ui_acc_pwd_field_rep	Повтор пароля	Confirm password
+ui_acc_pwd_generated_copied	Пароль создан и скопирован	Password generated & copied
+ui_acc_pwd_login_lbl	логин	login
+ui_acc_pwd_new_ph	От 12 символов	12+ characters
+ui_acc_pwd_ready	Пароль задан	Password set
+ui_acc_pwd_rep_ph	Повторите пароль	Repeat password
+ui_acc_pwd_saved_toast	Пароль сохранён	Password saved
+ui_acc_pwd_scrypt_note	Сбросит сессии на других устройствах; эта вкладка останется.	Signs out other devices; keeps this tab active.
+ui_acc_pwd_set_title	Задать пароль	Set Password
+ui_acc_pwd_show_tip	Показать/скрыть	Show/hide
+ui_acc_pwd_unset	Пароль не задан	Password not set
+ui_acc_rotate_path_warn	Старая ссылка вернёт 404. Текущие сессии сохранятся.	Old bookmark will return 404. Active sessions stay.
+ui_acc_saved_toast	Настройки входа сохранены	Access settings saved
+ui_acc_ssh_cmd_lbl	1. На вашем ПК (SSH-туннель)	1. On your PC (SSH tunnel)
+ui_acc_sw_public	Вход по внешнему HTTPS	External HTTPS access
+ui_acc_sw_public_d	При отключении панель доступна только локально через SSH-туннель (127.0.0.1).	When off, reachable via 127.0.0.1 SSH tunnel only.
+ui_acc_sw_trust_tunnel	SSH-туннель без токена и пароля	Passwordless local SSH tunnel
+ui_acc_sw_trust_tunnel_d	Прямой вход на 127.0.0.1 для SSH-пользователей сервера.	Direct 127.0.0.1 access for local SSH users.
+ui_acc_token_file_hint	Только на сервере (0600), в API не отдаётся.	Server-only (0600), never sent over API.
+ui_acc_token_file_lbl	Файл токена	Token file
+ui_acc_tunnel_card_desc	Слушатель 127.0.0.1 — работает всегда, даже без домена.	Always-on 127.0.0.1 listener — works without a domain.
+ui_acc_tunnel_card_title	Вход через SSH-туннель	SSH Tunnel Access
+ui_acc_tunnel_lbl	SSH-туннель	SSH tunnel
+ui_btn_confirm	Подтвердить	Confirm
+ui_btn_refresh	Обновить	Refresh
+ui_btn_retry	Повторить	Retry
+ui_btn_save	Сохранить	Save
+ui_busy_wait_hint	Выполняется на сервере…	Running on server…
+ui_cmd_empty	Не найдено: «{0}»	No matches: “{0}”
+ui_cmd_enter	↵ Перейти	↵ Select
+ui_cmd_esc	Esc Закрыть	Esc Close
+ui_cmd_grp_actions	Действия	Actions
+ui_cmd_grp_sections	Разделы	Sections
+ui_cmd_grp_users	Пользователи	Users
+ui_cmd_placeholder	Поиск разделов, пользователей, команд…	Search sections, users, actions…
+ui_cmd_search_btn	Поиск…	Search…
+ui_copy_failed	Не удалось скопировать	Copy failed
+ui_dlg_close	Закрыть	Close
+ui_dlg_type_word	Введите	Type:
+ui_drift_apply_btn	Применить	Apply
+ui_drift_desc	Настройки изменены, но ещё не применены к dnsdist.	Changes on disk are not applied to dnsdist yet.
+ui_drift_title	Неприменённые изменения	Unapplied changes
+ui_field_optional	необязательно	optional
+ui_flt_action_hint	Рекомендуется NXDOMAIN	NXDOMAIN recommended
+ui_flt_action_lbl	Ответ блока	Block action
+ui_flt_add_enable_sw	Сразу включить и загрузить	Enable & sync now
+ui_flt_add_enable_sw_d	Скачает, проверит и применит в dnsdist	Downloads, validates, and applies to dnsdist
+ui_flt_add_err_https	Нужна ссылка https://...	HTTPS URL required (https://...)
+ui_flt_add_err_req	Укажите имя и HTTPS-ссылку	Enter name and HTTPS URL
+ui_flt_add_sub	Форматы: AdGuard/ABP (||domain^), hosts, список доменов	Formats: AdGuard/ABP (||domain^), hosts, domain list
+ui_flt_add_title	Добавить список	Add Blocklist
+ui_flt_added_toast	Список «{0}» добавлен	List “{0}” added
+ui_flt_allow_count	Исключений: {0}	Allow rules: {0}
+ui_flt_btn_add_list	Добавить список	Add list URL
+ui_flt_btn_disable	Выключить	Disable
+ui_flt_btn_discard	Сбросить	Discard
+ui_flt_btn_enable	Включить	Enable
+ui_flt_btn_save_rules	Сохранить правила	Save rules
+ui_flt_btn_sync_now	Обновить списки	Update lists
+ui_flt_btn_sync_one	Обновить	Sync
+ui_flt_btn_test	Проверить	Check
+ui_flt_cheat_allow	исключение	allow
+ui_flt_cheat_block	домен и поддомены	domain & subdomains
+ui_flt_cheat_exact	точный хост	exact host
+ui_flt_cheat_hosts	формат hosts	hosts format
+ui_flt_custom_empty	Своих списков нет	No custom lists
+ui_flt_custom_empty_d	Добавьте raw-ссылку с GitHub или любого HTTPS-сервера.	Add a raw HTTPS URL from GitHub or your server.
+ui_flt_custom_urls_desc	Внешние списки по HTTPS (Adblock / hosts / домены).	HTTPS list subscriptions (Adblock / hosts / domains).
+ui_flt_custom_urls_title	Свои списки (HTTPS)	Custom Lists (HTTPS)
+ui_flt_editor_desc	Приоритет над списками; @@||domain^ разрешает домен.	Overrides blocklists; @@||domain^ allows a domain.
+ui_flt_editor_title	Свои правила	Custom Rules
+ui_flt_field_name	Название	Name
+ui_flt_field_url	HTTPS-ссылка	HTTPS URL
+ui_flt_field_url_h	https://raw.githubusercontent.com/.../hosts.txt	https://raw.githubusercontent.com/.../hosts.txt
+ui_flt_global_desc	Блокировка рекламы и трекеров прямо в dnsdist.	Ad & tracker blocking directly in dnsdist.
+ui_flt_global_title	Фильтрация DNS	DNS Filtering
+ui_flt_important_badge	$important (приоритет)	$important (priority)
+ui_flt_kpi_blocked_24h	Блок (24 ч)	Blocked (24h)
+ui_flt_kpi_blocked_7d	Блок (7 дн.)	Blocked (7d)
+ui_flt_kpi_lists	Списки	Active lists
+ui_flt_kpi_rules	Правил	Rules
+ui_flt_list_disabled	Список «{0}» выключен	List “{0}” disabled
+ui_flt_list_enabled	Список «{0}» включён	List “{0}” enabled
+ui_flt_matched_rule	Правило	Matched rule
+ui_flt_never	не загружался	never
+ui_flt_not_synced	Не синхронизированы	Not synced yet
+ui_flt_off_short	Выкл	Off
+ui_flt_on_chip	Активна	Active
+ui_flt_presets_desc	Проверенные наборы — по одному или вместе.	Curated blocklists — enable any combination.
+ui_flt_presets_title	Готовые списки	Blocklist Presets
+ui_flt_reason_allow_exact	точное исключение	exact allow rule
+ui_flt_reason_allow_suffix	исключение по суффиксу	suffix allow rule
+ui_flt_reason_block_exact	точное совпадение (блок)	exact block rule
+ui_flt_reason_block_suffix	совпадение по суффиксу (блок)	suffix block rule
+ui_flt_removed_toast	Список «{0}» удалён	List “{0}” removed
+ui_flt_rm_desc	Удалить список «{0}» и пересобрать правила?	Remove list “{0}” and recompile rules?
+ui_flt_rm_title	Удалить список	Remove List
+ui_flt_rules_saved	Правила сохранены и применены	Rules saved & applied
+ui_flt_rules_unit	правил	rules
+ui_flt_sched_hint	При сбое загрузки остаётся прошлая копия	Keeps last working copy if download fails
+ui_flt_sched_lbl	Автообновление	Auto-update
+ui_flt_sched_off	Вручную	Manual
+ui_flt_settings_saved	Фильтрация применена	Filtering applied
+ui_flt_src_error	Ошибка	Error
+ui_flt_src_off	Выключен	Disabled
+ui_flt_src_pending	Ожидает	Pending
+ui_flt_sw_enable	Включить фильтрацию	Enable filtering
+ui_flt_sw_enable_d	Для клиентов «Как глобально» (не меняет «Всегда» / «Выкл»).	For “Follow global” clients (keeps “Always” / “Off” overrides).
+ui_flt_sync_done	Списки обновлены и применены	Lists updated & applied
+ui_flt_sync_failed	Часть списков не обновилась — см. отчёт	Some lists failed — see report
+ui_flt_sync_log_title	Отчёт обновления	Sync report
+ui_flt_sync_running	Загружаю и компилирую списки…	Syncing & compiling lists…
+ui_flt_test_desc	Проверить домен и сработавшее правило.	Check if a domain matches active rules.
+ui_flt_test_lbl	Домен	Domain
+ui_flt_test_need_domain	Введите домен	Enter a domain
+ui_flt_test_title	Проверить домен	Test Domain
+ui_flt_th_list	Список	List
+ui_flt_th_rules	Правил	Rules
+ui_flt_th_status	Статус	Status
+ui_flt_th_synced	Обновлён	Last sync
+ui_flt_unsaved_chip	Не сохранено	Unsaved
+ui_flt_updated_at	Обновлено	Updated
+ui_flt_verdict_allowed	РАЗРЕШЁН	ALLOWED
+ui_flt_verdict_blocked	ЗАБЛОКИРОВАН	BLOCKED
+ui_flt_verdict_pass	ПРОПУЩЕН	NOT LISTED
+ui_lk_acc_blue	Синий	Blue
+ui_lk_acc_coral	Коралл	Coral
+ui_lk_acc_custom	Свой оттенок	Custom hue
+ui_lk_acc_graphite	Графит	Graphite
+ui_lk_acc_lagoon	Лагуна	Lagoon
+ui_lk_acc_lavender	Лаванда	Lavender
+ui_lk_acc_mint	Мята	Mint
+ui_lk_acc_ocean	Океан	Ocean
+ui_lk_acc_sky	Небесный	Sky
+ui_lk_accent	Акцент	Accent
+ui_lk_border	Контур	Border
+ui_lk_buttons	Кнопки	Buttons
+ui_lk_cards	Карточки	Cards
+ui_lk_cool	Холодный	Cool
+ui_lk_dark	Тёмная	Dark
+ui_lk_dens_bal	Стандарт	Balanced
+ui_lk_dens_bal_d	Стандартные отступы	Standard spacing
+ui_lk_dens_det	Подробно	Detailed
+ui_lk_dens_det_d	Подписи и расширенные сводки	Descriptions and extra context
+ui_lk_dens_min	Компактно	Compact
+ui_lk_dens_min_d	Максимум данных на экране	Maximum data per screen
+ui_lk_density	Плотность	Density
+ui_lk_done	Готово	Done
+ui_lk_flat	Плоские	Flat
+ui_lk_fs	Шрифт	Font size
+ui_lk_fs_l	Крупный	Large
+ui_lk_fs_m	Средний	Medium
+ui_lk_fs_s	Компактный	Small
+ui_lk_hue	Оттенок	Hue
+ui_lk_light	Светлая	Light
+ui_lk_menu	Навигация	Navigation
+ui_lk_menu_full	Сбоку	Sidebar
+ui_lk_menu_icons	Иконки	Icons
+ui_lk_menu_top	Сверху	Top bar
+ui_lk_motion	Анимации	Animations
+ui_lk_motion_d	Плавные переходы окон и вкладок	Smooth UI transitions
+ui_lk_neutral	Нейтральный	Neutral
+ui_lk_pills	Капсулы	Pills
+ui_lk_preset_indigo	Индиго	Indigo
+ui_lk_preset_lagoon	Лагуна	Lagoon
+ui_lk_preset_ocean	Океан	Ocean
+ui_lk_preset_paper	Бумага	Paper
+ui_lk_presets	Пресеты	Presets
+ui_lk_radius	Скругление	Corners
+ui_lk_random	Случайный	Random
+ui_lk_random_done	Стиль обновлён	Random look applied
+ui_lk_reset	Сброс	Reset
+ui_lk_rounded	Скруглённые	Rounded
+ui_lk_saved	Сохраняется автоматически	Saved automatically
+ui_lk_shadow	Тень	Elevated
+ui_lk_short	Вид	Look
+ui_lk_system	Системная	System
+ui_lk_theme	Тема	Theme
+ui_lk_tint	Фон	Surface tint
+ui_lk_title	Оформление	Appearance
+ui_lk_vivid	Яркая шапка	Vibrant header
+ui_lk_vivid_d	Акцентный оттенок шапки и карточек	Subtle accent tint on cards
+ui_lk_warm	Тёплый	Warm
+ui_log_age_now	только что	just now
+ui_log_autopoll_start	Авто 5 с	Auto 5s
+ui_log_autopoll_stop	Пауза	Pause
+ui_log_btn_run	Запустить	Run check
+ui_log_btn_sweep	Очистить логи	Sweep logs
+ui_log_budget_clean	Объём логов в норме.	Log usage within budget.
+ui_log_budget_desc	Контроль объёма логов goDNS и journald.	goDNS and journald disk cap.
+ui_log_budget_title	Бюджет логов	Log Budget
+ui_log_check_done	Проверка завершена	Check complete
+ui_log_check_failed	Есть замечания — см. отчёт	Issues found — see output
+ui_log_chk_leak_d	Проверка отсутствия открытого :53 наружу.	Verifies no plaintext :53 leaks out.
+ui_log_chk_quick_d	Служба, TLS, DoH/DoT и апстримы.	Service, TLS, DoH/DoT, and upstreams.
+ui_log_det_act_allow	В белый список	Allow domain
+ui_log_det_act_block	Заблокировать домен	Block domain
+ui_log_det_act_client	Фильтр по клиенту	Filter by client
+ui_log_det_act_domain	Фильтр по домену	Filter by domain
+ui_log_det_act_ip	Фильтр по IP	Filter by IP
+ui_log_det_client	Клиент	Client
+ui_log_det_domain	Домен	Domain
+ui_log_det_ip_proto	IP и протокол	IP & Protocol
+ui_log_det_lat	Задержка	Latency
+ui_log_det_outcome	Обработка	Outcome
+ui_log_det_qtype	Тип записи	Record type
+ui_log_det_rcode	Код ответа	Response code
+ui_log_det_source	Источник / апстрим	Source / Upstream
+ui_log_det_time	Время	Timestamp
+ui_log_det_title	Детали запроса	Query Details
+ui_log_det_ttl	Срок кэша (TTL)	Cache TTL
+ui_log_feed_count	В буфере: {0}	Buffered: {0}
+ui_log_feed_desc	Поток DNS-запросов в реальном времени и история с поиском по клиентам и доменам.	Real-time DNS query stream and searchable history by client and domain.
+ui_log_feed_empty	Буфер пуст	Buffer empty
+ui_log_feed_empty_d	Сделайте запрос через DoH/DoT и нажмите «Обновить».	Send a DoH/DoT query and click Refresh.
+ui_log_feed_empty_new	Запросов пока нет	No queries yet
+ui_log_feed_empty_new_d	Как только устройства отправят DNS-запрос, он мгновенно появится здесь.	DNS queries from your devices will stream in here in real time.
+ui_log_feed_title	Лента запросов	Live Queries
+ui_log_filter_ph	Домен, IP, клиент, ответ…	Domain, IP, client, RCODE…
+ui_log_ip_chip	IP: {0}	IP: {0}
+ui_log_live_btn_pause	Пауза	Pause
+ui_log_live_btn_resume	Продолжить	Resume
+ui_log_live_off	Поток выключен	Stream off
+ui_log_live_on	В эфире	Live
+ui_log_live_paused	На паузе	Paused
+ui_log_live_pending	+{0} новых	+{0} new
+ui_log_live_reconn	Переподключение…	Reconnecting…
+ui_log_load_more	Загрузить ещё	Load more
+ui_log_loading_more	Загрузка…	Loading…
+ui_log_no_more	Конец истории	End of history
+ui_log_out_all	Все	All
+ui_log_out_allowed	Белый список	Allowed
+ui_log_out_badge_allowed	Белый список	Allowlisted
+ui_log_out_badge_blocked_custom	Блок (правило)	Blocked (rule)
+ui_log_out_badge_blocked_list	Блок (список)	Blocked (list)
+ui_log_out_badge_cache	Из кэша	Cached
+ui_log_out_badge_error	Ошибка	Error
+ui_log_out_badge_paused	На паузе	Paused
+ui_log_out_badge_upstream	Апстрим	Upstream
+ui_log_out_blocked	Заблокировано	Blocked
+ui_log_out_cache	Из кэша	Cached
+ui_log_out_error	Ошибки	Errors
+ui_log_out_paused	На паузе	Paused
+ui_log_out_upstream	Апстрим	Upstream
+ui_log_qlog_active_chip	Лог 15 мин	Log 15m
+ui_log_qlog_off_toast	Подробный лог выключен	Verbose log off
+ui_log_qlog_on_toast	Подробный лог включён на 15 мин	Verbose log on for 15m
+ui_log_qlog_sw	Подробный лог (15 мин)	Verbose log (15m)
+ui_log_qlog_sw_d	Детальная запись для отладки, автоотключение через 15 мин.	Detailed debug log; auto-disables in 15m.
+ui_log_qtype_all	Все типы	All types
+ui_log_qtype_other	Другие	Other
+ui_log_reset_filters	Сбросить фильтры	Reset filters
+ui_log_rule_added_allow	Домен {0} добавлен в белый список	Added {0} to allowlist
+ui_log_rule_added_block	Домен {0} заблокирован	Blocked {0}
+ui_log_rule_exists	Правило для {0} уже есть	Rule for {0} already exists
+ui_log_search_clear	Очистить поиск	Clear search
+ui_log_shown_count	Показано: {0}	Shown: {0}
+ui_log_src_cache	Кэш	Cache
+ui_log_src_timeout	Таймаут	Timeout
+ui_log_stat_1m	{0} за 1 мин	{0} / 1m
+ui_log_stat_blk	блок {0}	{0} blocked
+ui_log_stat_cache	кэш {0}	{0} cached
+ui_log_stat_qps	{0} зап/с	{0} QPS
+ui_log_stor_apply	Применить	Apply
+ui_log_stor_bad_mb	Укажите 0 (только RAM) или от 64 до 102400 МБ	Enter 0 (RAM only) or 64 to 102400 MB
+ui_log_stor_clear_btn	Очистить историю	Clear history
+ui_log_stor_clear_desc	Все сохранённые DNS-запросы в базе и буфере памяти будут удалены без возможности восстановления.	All stored DNS queries in the database and live memory ring will be permanently deleted.
+ui_log_stor_clear_title	Очистить историю запросов?	Clear query history?
+ui_log_stor_cleared	История запросов очищена	Query history cleared
+ui_log_stor_custom_ph	МБ (64–102400)	MB (64–102400)
+ui_log_stor_desc	Локальная база SQLite WAL с автоматической ротацией по квоте и запасом места на диске.	Local SQLite WAL database with automatic quota pruning and disk safety reserve.
+ui_log_stor_disk	Свободно на диске	Free disk
+ui_log_stor_domains	Уник. доменов	Unique domains
+ui_log_stor_est	Ёмкость квоты	Est. capacity
+ui_log_stor_oldest	Самая старая	Oldest entry
+ui_log_stor_preset_custom	Свой…	Custom…
+ui_log_stor_preset_ram	Только RAM (0)	RAM only (0)
+ui_log_stor_quota_lbl	Лимит хранения	Storage quota
+ui_log_stor_ram_only	Только в памяти (RAM)	RAM only (0 MB)
+ui_log_stor_rows	Записей	Rows
+ui_log_stor_saved	Лимит хранилища обновлён	Storage quota updated
+ui_log_stor_title	Хранилище истории запросов	Query History Storage
+ui_log_stor_used	{0} из {1}	{0} of {1}
+ui_log_sweeping_busy	Очищаю старые логи…	Sweeping old logs…
+ui_log_swept_toast	Логи очищены	Logs swept
+ui_log_tab_diag	Диагностика и служба	Diagnostics & Service
+ui_log_tab_feed	Лента запросов	Live Queries
+ui_log_tab_sites	Куда заходили	Visited Sites
+ui_log_th_age	Когда	Age
+ui_log_th_client	Клиент	Client
+ui_log_th_domain	Домен	Domain
+ui_log_th_lat	Время	Latency
+ui_log_th_rcode	Ответ	RCODE
+ui_log_th_result	Обработка и статус	Outcome & Status
+ui_log_th_ttl	Срок (TTL)	TTL
+ui_log_th_type	Тип	Type
+ui_log_th_upstream	Апстрим	Upstream
+ui_log_th_when	Когда	When
+ui_log_th_who	От кого	Client
+ui_log_th_where	Куда	Domain
+ui_log_top_blocked	Топ заблокированных	Top Blocked
+ui_log_top_btn_show	Запросы	Queries
+ui_log_top_clients	Активность по клиентам	Client Activity
+ui_log_top_desc	Популярные домены, блокировки и активность клиентов за выбранный период.	Top domains, blocked destinations, and client activity for the selected window.
+ui_log_top_domains	Популярные домены	Top Domains
+ui_log_top_empty	Нет данных за период	No data for this period
+ui_log_top_empty_d	Расширьте временной интервал или сбросьте фильтр клиента.	Try a wider time window or clear the client filter.
+ui_log_top_th_avg	Ср. мс	Avg ms
+ui_log_top_th_blocked	Блок	Blocked
+ui_log_top_th_cache	Кэш	Cache
+ui_log_top_th_hits	Запросы	Hits
+ui_log_top_th_last	Последний	Last seen
+ui_log_top_title	Куда заходили	Visited Sites
+ui_log_user_admin	Основной (Admin)	Primary (Admin)
+ui_log_user_all	Все клиенты	All clients
+ui_log_user_dot	Общий DoT	Shared DoT
+ui_log_win_15m	15 мин	15m
+ui_log_win_1h	1 ч	1h
+ui_log_win_24h	24 ч	24h
+ui_log_win_7d	7 дн	7d
+ui_log_win_all	Вся история	All history
+ui_log_win_live	Live	Live
+ui_logout	Выйти	Log out
+ui_nav_filters	Фильтрация	Filtering
+ui_nav_group_resolver	Резолвер	Resolver
+ui_nav_logs	Логи и тесты	Logs & Checks
+ui_nav_more	Ещё	More
+ui_nav_network	Сеть и TLS	Network & TLS
+ui_nav_overview	Обзор	Overview
+ui_nav_settings	Настройки	Settings
+ui_nav_upstreams	Апстримы	Upstreams
+ui_nav_users	Пользователи	Users
+ui_nbr_active	Активен	Active
+ui_nbr_clean_desc	Других сервисов go* нет, все порты свободны.	No other go* services found; all ports free.
+ui_nbr_clean_title	Соседей нет	No neighbours
+ui_nbr_inactive	Остановлен	Stopped
+ui_nbr_no_ext_ports	Без внешних портов	No external ports
+ui_nbr_self	Этот резолвер	This resolver
+ui_net_all_ifaces_lbl	Все интерфейсы	All interfaces
+ui_net_all_ifaces_short	Все адреса сервера	All server addresses
+ui_net_bind_applied	IP и порт применены	Bind IP & port applied
+ui_net_bind_current	Текущий	Active
+ui_net_bind_desc	Выберите конкретный IPv4/IPv6 сервера или откройте стандартные режимы привязки.	Pick a concrete server IPv4/IPv6 address or expand standard bind modes.
+ui_net_bind_title	Привязка IP и порты	Bind IP & Ports
+ui_net_btn_apply_bind	Применить	Apply
+ui_net_clean_443	Чистый :443 ★	Clean :443 ★
+ui_net_doh_port_hint	На :443 адрес DoH работает без указания порта	Port :443 enables clean portless DoH URLs
+ui_net_extra_ip	Доп. IP	Secondary IP
+ui_net_impact_443_busy	Порт :443 на этом IP занят ({0}).	Port :443 on this IP is busy ({0}).
+ui_net_impact_443_clean	Порт :443 свободен — DoH без номера порта.	Port :443 is free — clean portless DoH.
+ui_net_impact_all	Слушает все адреса сервера (IPv4 + IPv6), DoH :{0}.	Listens on all server addresses (IPv4 + IPv6), DoH :{0}.
+ui_net_impact_all_v4only	Слушает все IPv4-адреса сервера (без IPv6), DoH :{0}.	Listens on all server IPv4 addresses (no IPv6), DoH :{0}.
+ui_net_impact_853_busy	Порт DoT :853 занят ({0}).	DoT port :853 is busy ({0}).
+ui_net_impact_dns_a	Проверьте A-запись: {0} → {1}.	Ensure A-record {0} → {1}.
+ui_net_impact_ip	Привязка только к {0} (DoH :{1}), соседи не затронуты.	Binds only to {0} (DoH :{1}), neighbours untouched.
+ui_net_impact_title	Предпросмотр	Impact preview
+ui_net_impact_v6_busy	Порт :{0} на [{1}] занят ({2}).	Port :{0} on [{1}] is busy ({2}).
+ui_net_impact_v6only	Только IPv6 [{0}] (DoH :{1}), без IPv4.	IPv6 [{0}] only (DoH :{1}), no IPv4.
+ui_net_impact_webui_move	HTTPS веб-панели тоже переедет на {0}.	Panel HTTPS also moves to {0}.
+ui_net_impact_wildcard_conflict	:443 занят на всех IP службой {0} — привяжите соседа к его IP или смените порт.	:443 is bound on all IPs by {0} — bind neighbour to its IP or change port.
+ui_net_nbr_coexist_note	Если :443 занят, привяжите соседа к основному IP, а goDNS — ко второму IP.	If :443 is busy, bind neighbour to primary IP and goDNS to a secondary IP.
+ui_net_nbr_desc	Сервисы go* на сервере и их порты.	Detected go* services and bound ports.
+ui_net_nbr_title	Соседи	Neighbours
+ui_net_port_busy	занят	busy
+ui_net_port_free	свободен	free
+ui_net_primary_ip	Основной IP	Primary IP
+ui_net_private_nat	Приватный / NAT	Private / NAT
+ui_net_protect_desc	Лимит запросов с одного IP (MaxQPSIPRule) и ротация пути DoH.	Per-IP rate limit (MaxQPSIPRule) and root DoH path rotation.
+ui_net_protect_title	Лимит и секретный путь	Rate Limit & Secret Path
+ui_net_qps_err_range	Число от 0 (выкл) до 100000	Enter 0 (off) to 100000 QPS
+ui_net_qps_hint	Запросов/с с IP (200 для дома/офиса, 0 — выкл)	QPS per IP (200 for home/office, 0 = off)
+ui_net_qps_lbl	Лимит с одного IP	Per-IP QPS limit
+ui_net_qps_saved	Лимит применён	Rate limit applied
+ui_net_sync_webui_chk	Перенести HTTPS панели на {0}	Also move panel HTTPS to {0}
+ui_net_v6_all_dual	Авто (все IPv4 + IPv6)	Auto (all IPv4 + IPv6)
+ui_net_v6_all_v4only	Только IPv4 (без IPv6)	IPv4 only (no IPv6)
+ui_net_v6_auto_all	Все IPv6-адреса сервера	All server IPv6 addresses
+ui_net_v6_field	Парный IPv6	Paired IPv6
+ui_net_v6_hint	Для dual-stack оставьте «Авто»	Keep “Auto” for dual-stack
+ui_net_v6_none	Без IPv6	No IPv6
+ui_net_v6_only_lbl	Только IPv6	IPv6 only
+ui_net_v6_only_short	Только IPv6 ({0})	IPv6 only ({0})
+ui_net_webui_move_warn	Панель переедет на {0}:{1}. Если A-запись указывает на старый IP, обновите DNS или войдите по SSH-туннелю.	Panel moves to {0}:{1}. If DNS still points to old IP, update A-record or use SSH tunnel.
+ui_net_cert_current_tag	активен	current
+ui_net_cert_domain_lbl	Домен (A-запись → этот VPS)	Domain (A-record → this VPS)
+ui_net_cert_email_lbl	E-mail Let's Encrypt (необязательно)	Let's Encrypt email (optional)
+ui_net_cert_email_ph	admin@example.com (необязательно)	admin@example.com (optional)
+ui_net_cert_issue_btn	Выпустить Let's Encrypt	Issue Let's Encrypt
+ui_net_cert_issue_desc	Только для свободного домена; чужие сертификаты не затрагиваются.	For an unused domain only; never touches neighbour certs.
+ui_net_cert_issue_start	Выпустить	Issue
+ui_net_cert_issue_title	Новый сертификат Let's Encrypt	New Let's Encrypt Certificate
+ui_net_cert_issued_ok	Сертификат выпущен	Certificate issued
+ui_net_cert_issuing	Выпускаю сертификат…	Issuing certificate…
+ui_net_cert_switch_btn	Выбрать	Select
+ui_net_cert_switch_lbl	Существующий сертификат	Existing certificate
+ui_net_cert_switched	Сертификат применён	Certificate applied
+ui_net_wildcard_tip	Слушает на всех IP ({0})	Listening on all IPs ({0})
+ui_ov_btn_bind	IP и порты	Bind IP & ports
+ui_ov_btn_ipmap	Карта IP	IP map
+ui_ov_btn_panel_access	Вход в панель	Panel access
+ui_ov_kpi_blocked	Блок (24 ч)	Blocked (24h)
+ui_ov_kpi_cache	Кэш (24 ч)	Cache (24h)
+ui_ov_kpi_flt_off_sub	Фильтрация выключена	Filtering off
+ui_ov_kpi_rules_sub	Правил: {0} · списков: {1}	Rules: {0} · lists: {1}
+ui_ov_kpi_users	Пользователи	Users
+ui_ov_kpi_users_sub	Устройства и статистика	Devices & traffic stats
+ui_ov_nbr_desc	Сервисы на сервере и их порты.	Active VPS services and ports.
+ui_ov_nbr_title	Соседи на VPS	VPS Neighbours
+ui_ov_panel_card_desc	Адреса панели и активные способы входа.	Panel URLs and enabled login methods.
+ui_ov_panel_card_title	Доступ к панели	Panel Access
+ui_ov_resolver_title	Резолвер и адреса	Resolver & Endpoints
+ui_ov_sig_stopped_d	DNS не отвечает — запустите службу.	DNS is down — start the service.
+ui_qr_unavailable	QR-код недоступен	QR code unavailable
+ui_sess_https	HTTPS	HTTPS
+ui_sess_tunnel	SSH-туннель	SSH Tunnel
+ui_set_about_certs	Сертификаты	Certificates
+ui_set_about_certs_v	Только чтение (чужие не трогаем)	Read-only (neighbour-safe)
+ui_set_about_desc	Шифрованный DNS-резолвер (DoH/DoT) с личными ссылками и фильтрацией.	Encrypted DNS resolver (DoH/DoT) with personal endpoints & filtering.
+ui_set_about_proto	Протоколы	Protocols
+ui_set_about_ver	Версия	Version
+ui_set_feat_1_d	Без открытого :53 наружу; апстримы только по DoT/DoH.	No open :53 externally; DoT/DoH upstreams only.
+ui_set_feat_1_t	Сквозное шифрование	Encrypted end-to-end
+ui_set_feat_2_d	Никогда не перезаписывает конфиги certbot и acme.sh.	Never overwrites certbot or acme.sh configs.
+ui_set_feat_2_t	Защита чужих сертификатов	Neighbour cert safety
+ui_set_feat_3_d	Отдельные профили устройств, QR-коды, пауза и свой фильтр.	Per-device profiles, QR codes, pause & filter mode.
+ui_set_feat_3_t	Личный DNS на устройство	Per-device DNS
+ui_set_feat_4_d	Правила компилируются прямо в память dnsdist.	Rules compile directly into dnsdist memory.
+ui_set_feat_4_t	Быстрая фильтрация	Native dnsdist filtering
+ui_set_lang_desc	Переключается сразу, без перезагрузки.	Switches instantly without reload.
+ui_set_lang_title	Язык / Language	Language / Язык
+ui_set_tab_about	О программе	Language & About
+ui_set_tab_access	Вход в панель	Panel Access
+ui_set_tab_backups	Копии	Backups
+ui_type_case_hint	С учётом регистра	Case-sensitive
+ui_ups_cat_filtering	Фильтрующие	Filtering
+ui_ups_dirty_banner	Набор изменён (выбрано: {0}) — нажмите «Применить»	Selection changed ({0} selected) — click Apply
+ui_usr_add_sub	Создаёт персональную ссылку DoH, QR-код и профиль Apple	Creates a personal DoH link, QR code, and Apple profile
+ui_usr_add_title	Новый пользователь	New DNS User
+ui_usr_admin_badge	Главный	Primary
+ui_usr_admin_card_desc	Корневой адрес администратора.	Root admin endpoint.
+ui_usr_admin_dot_hint	Android «Частный DNS», Keenetic, MikroTik, Linux	Android Private DNS, Keenetic, MikroTik, Linux
+ui_usr_admin_sub	Корневой резолвер	Root resolver
+ui_usr_admin_title	Адрес администратора	Admin Resolver
+ui_usr_android_apps_hint	Intra, RethinkDNS, AdGuard, браузеры	Intra, RethinkDNS, AdGuard, browsers
+ui_usr_android_doh_fallback	Укажите персональный DoH ниже в браузере или RethinkDNS / Intra.	Use personal DoH URL below in browser or RethinkDNS / Intra.
+ui_usr_android_doh_lbl	Персональный DoH (приложения и браузеры)	Personal DoH (apps & browsers)
+ui_usr_android_dot_lbl	Хост для Android «Частный DNS» (DoT :853)	Android “Private DNS” host (DoT :853)
+ui_usr_android_shared_desc	Общий DoT :853 без учёта по пользователю. Для личной статистики — AdGuard / RethinkDNS / Intra.	Shared DoT :853 without per-user stats. For personal stats use AdGuard, RethinkDNS, or Intra.
+ui_usr_android_shared_lbl	Общий хост DoT (:853)	Shared DoT host (:853)
+ui_usr_android_shared_title	Общий DoT (:853) для Android	Shared DoT (:853) for Android
+ui_usr_btn_add	Добавить	Add user
+ui_usr_btn_auto	Авто	Auto
+ui_usr_btn_connect_qr	Подключить	Connect
+ui_usr_btn_create	Создать	Create
+ui_usr_btn_dice	Случайный	Random
+ui_usr_btn_qr_short	QR и профиль	Connect
+ui_usr_ios_qr_disabled_hint	HTTPS панели выключен: скачайте .mobileconfig ниже и передайте на iPhone/Mac.	Panel HTTPS is off: download .mobileconfig below and transfer to iPhone/Mac.
+ui_usr_btn_remove	Удалить	Delete
+ui_usr_btn_rotate	Новый токен	Rotate token
+ui_usr_chart_desc	Запросы по часам за 24 ч.	Hourly queries (past 24h).
+ui_usr_created_at	Создан	Created
+ui_usr_created_toast	Пользователь «{0}» создан	User “{0}” created
+ui_usr_creating_busy	Создаю и обновляю маршруты…	Creating user & updating routes…
+ui_usr_doh_hint	Браузеры, роутеры, Windows 11, Apple	Browsers, routers, Windows 11, Apple
+ui_usr_doh_qr_cap	QR персонального DoH	Personal DoH QR
+ui_usr_empty_desc	Персональный профиль со своей статистикой и фильтром для каждого устройства.	Dedicated profile with separate stats and filtering for each device.
+ui_usr_empty_title	Пользователей пока нет	No personal users yet
+ui_usr_err_name	Введите имя	Enter a name
+ui_usr_field_filter	Фильтрация	Filtering
+ui_usr_field_name	Имя / устройство	Name / device
+ui_usr_field_name_h	Напр.: iPhone Виталий, Роутер дом	E.g. Vitaly iPhone, Home Router
+ui_usr_field_note	Заметка	Note
+ui_usr_field_token	Свой токен	Custom token
+ui_usr_field_token_h	Пусто — автогенерация 16 символов	Empty = auto-generate 16 chars
+ui_usr_filter_all	Все	All
+ui_usr_flt_global	Как глобально	Follow global
+ui_usr_flt_global_d	По общему переключателю «Фильтрация»	Follows master switch in Filtering
+ui_usr_flt_off	Без фильтра	No filtering
+ui_usr_flt_off_d	Без блокировок всегда	Unfiltered even if global filter is on
+ui_usr_flt_on	Всегда фильтровать	Always filter
+ui_usr_flt_on_d	Фильтровать всегда	Filtered even if global filter is off
+ui_usr_ios_copy_link	Скопировать ссылку	Copy link
+ui_usr_ios_download	Скачать .mobileconfig	Download .mobileconfig
+ui_usr_ios_manual_hint	Откройте панель по HTTPS, чтобы скачать .mobileconfig или сканировать QR.	Open panel over HTTPS to download .mobileconfig or scan QR.
+ui_usr_ios_non443_desc	Порт :{0} иногда блокируется в чужих сетях. Чистый :443 настраивается на доп. IP в «Сеть и TLS».	Port :{0} may be blocked on public Wi-Fi. Bind a dedicated :443 IP in Network & TLS.
+ui_usr_ios_non443_title	Нестандартный порт DoH :{0}	Non-standard DoH port :{0}
+ui_usr_last_seen	Активность	Last seen
+ui_usr_meta_title	Сведения	Details
+ui_usr_name_ph	iPhone Виталий	Vitaly iPhone
+ui_usr_never_seen	нет запросов	no queries
+ui_usr_no_match	Не найдено	No matches
+ui_usr_no_match_d	Измените поиск или фильтр.	Adjust search or filter.
+ui_usr_no_wildcard_chip	Только общий DoT	Shared DoT only
+ui_usr_no_wildcard_hint	Личный DoT <slug>.domain доступен с сертификатом *.domain.	Per-user <slug>.domain DoT requires a *.domain wildcard cert.
+ui_usr_note_ph	Роутер / телефон…	Router / phone…
+ui_usr_paused_toast	На паузе	User paused
+ui_usr_remove_desc	Адрес и статистика «{0}» удалятся, DNS на его устройствах перестанет работать.	Deletes “{0}” endpoint and stats; configured devices lose DNS.
+ui_usr_remove_title	Удалить пользователя	Delete User
+ui_usr_remove_warn	Введите имя пользователя (или УБРАТЬ / REMOVE).	Type user name (or REMOVE) to confirm.
+ui_usr_removed_toast	Пользователь «{0}» удалён	User “{0}” deleted
+ui_usr_resumed_toast	Возобновлён	User resumed
+ui_usr_rotate_desc	Выпустить новую персональную ссылку для «{0}»? Прежняя перестанет работать.	Issue a new personal link for “{0}”? The previous link will stop working.
+ui_usr_rotate_title	Новый токен	Rotate Token
+ui_usr_rotate_warn	Старая ссылка и профиль .mobileconfig перестанут работать.	Old DoH link and .mobileconfig profile will stop working.
+ui_usr_rotated_toast	Токен обновлён	Token rotated
+ui_usr_saved_toast	Сохранено	Saved
+ui_usr_search_ph	Имя, заметка, путь…	Name, note, path…
+ui_usr_sec_danger	Токен и удаление	Rotate & Delete
+ui_usr_sec_danger_d	Ротация отзывает старый адрес; удаление стирает маршрут и счётчики.	Rotation revokes old URL; deletion removes route and stats.
+ui_usr_sec_endpoints	Подключение	Endpoints
+ui_usr_sec_endpoints_d	Скопируйте ссылку или сканируйте QR.	Copy URL or scan QR.
+ui_usr_sec_personal	Пользователи и устройства	Users & Devices
+ui_usr_sec_personal_d	Нажмите на строку для QR, профиля Apple, статистики и настроек.	Click a row for QR, Apple profile, stats, and settings.
+ui_usr_sec_profile	Параметры	Settings
+ui_usr_shared_dot_24h	Общий DoT (24 ч)	Shared DoT (24h)
+ui_usr_sort_aria	Сортировка	Sort
+ui_usr_sort_blocked	Блокировки (24 ч)	Blocked (24h)
+ui_usr_sort_name	Имя (А–Я)	Name (A–Z)
+ui_usr_sort_queries	Запросы (24 ч)	Queries (24h)
+ui_usr_sort_seen	Активность	Recent
+ui_usr_stat_blocked	Блок	Blocked
+ui_usr_state_active	Активен	Active
+ui_usr_state_paused	Пауза	Paused
+ui_usr_sw_enabled	Разрешить запросы	Enable queries
+ui_usr_sw_enabled_d	На паузе токен сохранён, dnsdist отвечает отказом.	When paused, token is kept and queries get REFUSED.
+ui_usr_tab_connect	Подключение	Connect
+ui_usr_tab_manage	Настройки	Settings
+ui_usr_tab_stats	Статистика	Statistics
+ui_usr_th_24h_spark	24 часа	24h trend
+ui_usr_th_blocked_24h	Блок (24 ч)	Blocked (24h)
+ui_usr_th_filter	Фильтр	Filtering
+ui_usr_th_queries_24h	Запросы (24 ч)	Queries (24h)
+ui_usr_th_status	Статус	Status
+ui_usr_th_user	Пользователь	User
+ui_usr_tip_pause	Пауза	Pause
+ui_usr_tip_resume	Включить	Resume
+ui_usr_token_auto_ph	Авто (16 знаков)	Auto (16 chars)
+ui_usr_undo_android	Настройки → Сеть → Частный DNS → Авто/Выкл (в приложении — отключить сервер).	Settings → Network → Private DNS → Auto/Off (in app — disable server).
+ui_usr_undo_apple_ios	iOS: Настройки → Основные → VPN и управление устройством → goDNS pro → Удалить.	iOS: Settings → General → VPN & Device Management → goDNS pro → Remove.
+ui_usr_undo_apple_mac	macOS: Системные настройки → Конфиденциальность и безопасность → Профили → удалить.	macOS: System Settings → Privacy & Security → Profiles → remove.
+ui_usr_undo_title	Как отключить	How to undo
+ui_usr_wildcard_dot_hint	Личный DoT по сертификату *.domain	Per-user DoT via *.domain cert
+ui_usr_wildcard_dot_lbl	Персональный DoT (Wildcard)	Personal DoT (Wildcard)
+ui_usr_win_1h	1 час	1h
+ui_usr_win_24h	24 часа	24h
+ui_usr_win_7d	7 дней	7d
+ui_usr_win_total	Всего	Total
+web_appearance_bad	Неверные параметры оформления.	Invalid appearance settings.
+web_bind_bad_ip	Неверный IP привязки: {0}	Invalid bind IP: {0}
+web_bind_both_none	Включите хотя бы IPv4 или IPv6.	Enable at least IPv4 or IPv6.
+web_bind_not_host_ip	IP {0} нет на сервере.	IP {0} is not on this server.
+web_bind_ports_equal	Порты DoH и DoT совпадают.	DoH and DoT ports must differ.
+web_cert_bad_domain	Укажите корректный домен.	Enter a valid domain.
+web_cert_bad_email	Неверный e-mail (или оставьте пустым).	Invalid email (or leave empty).
+web_cert_issue_busy	Другая задача уже выполняется.	Another job is already running.
+web_filters_bad_action	Ответ: nxdomain, zero или refused.	Action: nxdomain, zero, or refused.
+web_filters_bad_domain	Неверный домен.	Invalid domain.
+web_filters_bad_id	Неверный ID списка.	Invalid list ID.
+web_filters_bad_name	Укажите название (до 80 знаков).	Enter a name (up to 80 chars).
+web_filters_bad_rules	Правила: текст до 5 МБ.	Rules: plain text up to 5 MiB.
+web_filters_bad_schedule	Расписание: off, 6h, 12h или 24h.	Schedule: off, 6h, 12h, or 24h.
+web_filters_bad_url	Нужна ссылка https://…	Valid https:// URL required.
+web_filters_preset_keep	Пресет нельзя удалить — выключите его.	Presets cannot be deleted — disable it.
+web_filters_sync_busy	Обновление списков уже идёт.	List sync already running.
+web_ios_dot_fallback	DoH не на :443 — профиль переключён на DoT (:853).	DoH not on :443 — profile switched to DoT (:853).
+web_ios_need_443	Профиль Apple требует DoH :443 или DoT :853.	Apple profile needs DoH :443 or DoT :853.
+web_public_disabled	HTTPS панели выключен (только 127.0.0.1).	Panel HTTPS is off (127.0.0.1 only).
+web_pwd_bad_chars	Недопустимые символы в пароле.	Invalid password characters.
+web_pwd_bad_login	Логин: 3–32 знака (A-Z, a-z, 0-9, . _ -).	Login: 3–32 chars (A-Z, a-z, 0-9, . _ -).
+web_pwd_current_wrong	Неверный текущий пароль.	Wrong current password.
+web_pwd_len	Длина пароля: {0}–{1} символов.	Password length: {0}–{1} chars.
+web_pwd_locked	Слишком много попыток. Ждите {0} мин.	Too many attempts. Retry in {0} min.
+web_pwd_not_set	Пароль не задан. Сбросьте в SSH-меню или войдите по туннелю.	Password not set. Reset via SSH menu or use SSH tunnel.
+web_pwd_wrong	Неверный логин или пароль.	Invalid login or password.
+web_ratelimit_range	Лимит QPS: 0–100000.	QPS limit: 0–100000.
+web_user_bad_filter	Фильтр: global, on или off.	Filter: global, on, or off.
+web_user_bad_id	Неверный ID пользователя.	Invalid user ID.
+web_user_bad_name	Имя: 1–64 символа.	Name: 1–64 chars.
+web_user_bad_note	Заметка: до 160 символов.	Note: up to 160 chars.
+web_user_bad_token	Токен: 8–48 знаков (A-Z, a-z, 0-9, _ -).	Token: 8–48 chars (A-Z, a-z, 0-9, _ -).
+web_user_not_found	Пользователь не найден.	User not found.

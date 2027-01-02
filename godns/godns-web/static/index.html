@@ -1,63 +1,157 @@
 <!doctype html>
-<html lang="ru">
+<html lang="{{__lang__}}" data-hero="" data-theme="light" data-tint="neutral" data-density="detailed" data-btn="pill" data-cards="shadow" data-fs="m" data-vibrant="false" data-motion="on" data-device="desktop" data-nav="full" data-tgc="off">
 <head>
-<meta charset="utf-8">
-<!-- viewport-fit=cover обязателен: без него нижнее меню на iPhone уезжает под
-     системную полосу, а в мини-аппе Telegram — под кнопку «закрыть» -->
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>goDNS pro · {{ui_title_panel}}</title>
-<meta name="theme-color" content="#080b0a">
-<!-- внутренние панели поисковикам не нужны -->
-<meta name="robots" content="noindex, nofollow">
-<!-- Все пути ОТНОСИТЕЛЬНЫЕ: панель живёт под секретным путём, и абсолютный
-     /favicon.svg улетал бы мимо префикса — на страницу входа вместо иконки. -->
-<link rel="icon" href="./favicon.svg" type="image/svg+xml">
-<!-- Шрифт с CDN не тянем: сервер без гарантированного выхода наружу, а стек
-     --font в theme.css уже подхватывает системный моноширинный. -->
-<link rel="stylesheet" href="./theme.css">
-<link rel="stylesheet" href="./ui.css">
-<!-- Единственный допустимый внешний скрипт — мост Telegram для мини-аппа.
-     Вне Telegram (и без интернета) его отсутствие ничего не ломает. -->
-<script>
-  // SDK мини-аппа грузим ТОЛЬКО внутри Telegram. Безусловный <script src>
-  // отправлял запрос на telegram.org при каждом открытии панели в обычном
-  // браузере: сторонняя сторона узнавала, что панель открыли (и с какого
-  // адреса), а в консоли оставалась ошибка загрузки — на сервере, у
-  // которого исходящее наружу может быть закрыто, она была всегда.
-  // Панель вне Telegram самодостаточна и в этом скрипте не нуждается.
-  (function () {
-    var inTelegram = /[?#].*tgWebApp/.test(location.href)
-      || typeof window.TelegramWebviewProxy !== 'undefined'
-      || (window.top !== window.self && document.referrer.indexOf('telegram.org') !== -1);
-    if (!inTelegram) return;
-    var s = document.createElement('script');
-    s.src = 'https://telegram.org/js/telegram-web-app.js';
-    s.async = false;
-    document.head.appendChild(s);
-  })();
-</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex, nofollow">
+  <title>goDNS pro · {{ui_title_panel}}</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <script>
+    (function () {
+      // Zero-flash first-frame bootstrap: apply appearance from window.__GODNS_APPEARANCE__ or localStorage
+      // before CSS paints, and capture Telegram Mini App initData / themeParams from location.hash into
+      // sessionStorage with zero dependency on external telegram.org scripts.
+      var root = document.documentElement, tg = null, isTg = false, ap = {};
+      try {
+        var h = location.hash.replace(/^#/, "");
+        if (h.indexOf("tgWebAppData=") !== -1) {
+          var parts = h.split("&");
+          for (var i = 0; i < parts.length; i++) {
+            var eq = parts[i].indexOf("=");
+            if (eq === -1) continue;
+            var k = parts[i].slice(0, eq), v = parts[i].slice(eq + 1);
+            if (k === "tgWebAppData" && v) sessionStorage.setItem("godns-tg-init", decodeURIComponent(v));
+            if (k === "tgWebAppThemeParams" && v) sessionStorage.setItem("godns-tg-theme-params", decodeURIComponent(v));
+          }
+          if (history && history.replaceState) {
+            history.replaceState(null, "", location.pathname + (location.search || ""));
+          }
+        }
+        isTg = !!(sessionStorage.getItem("godns-tg-init") || (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData));
+        tg = JSON.parse(sessionStorage.getItem("godns-tg-theme-params") || "null");
+      } catch (e) { /* private mode without sessionStorage */ }
+      try {
+        var lsRaw = JSON.parse(localStorage.getItem("godns-appearance-v1") || "null");
+        var dirtyAt = parseInt(localStorage.getItem("godns-appearance-dirty-at") || "0", 10);
+        if (lsRaw && typeof lsRaw === "object" && dirtyAt > (Date.now() - 15000)) {
+          ap = lsRaw;
+        } else if (window.__GODNS_APPEARANCE__ && typeof window.__GODNS_APPEARANCE__ === "object") {
+          ap = window.__GODNS_APPEARANCE__;
+        } else if (lsRaw && typeof lsRaw === "object") {
+          ap = lsRaw;
+        }
+      } catch (e) { ap = {}; }
+      var pick = function (val, list, def) { return list.indexOf(val) !== -1 ? val : def; };
+      var theme = pick(ap.theme, ["light", "dark", "system", "telegram"], "system");
+      if (isTg) {
+        try { theme = pick(localStorage.getItem("godns-tg-theme"), ["light", "dark", "system", "telegram"], "telegram"); }
+        catch (e) { theme = "telegram"; }
+      } else if (theme === "telegram") {
+        theme = "system";
+      }
+      var hex = /^#([0-9a-f]{6})$/i;
+      var useTg = theme === "telegram" && tg && hex.test(tg.bg_color || "");
+      var th = theme;
+      if (theme === "system") {
+        try { th = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
+        catch (e) { th = "light"; }
+      }
+      if (theme === "telegram") {
+        th = "light";
+        if (useTg) {
+          var n = parseInt(tg.bg_color.slice(1), 16);
+          th = ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 < 128 ? "dark" : "light";
+        }
+      }
+      var W = "oklch(0.9911 0 0)", E = "oklch(0.2103 0.0059 285.89)", D = "oklch(0.14 0.01 286)";
+      var hueParsed = parseInt(ap.hue, 10);
+      var hue = Math.max(0, Math.min(359, isNaN(hueParsed) ? 205 : hueParsed));
+      var AC = th === "dark" ? {
+        dns: ["oklch(0.64 0.145 232)", D],
+        ga: ["oklch(0.64 0.13 222)", D],
+        blue: ["oklch(0.68 0.175 253.83)", D],
+        sky: ["oklch(0.72 0.13 228)", E],
+        lavender: ["oklch(0.66 0.18 293)", D],
+        mint: ["oklch(0.74 0.15 163)", E],
+        coral: ["oklch(0.68 0.18 33)", D],
+        graphite: ["oklch(0.95 0 0)", E],
+        custom: ["oklch(0.66 0.16 " + hue + ")", D]
+      } : {
+        dns: ["oklch(0.48 0.145 232)", W],
+        ga: ["oklch(0.47 0.13 222)", W],
+        blue: ["oklch(0.49 0.195 253.83)", W],
+        sky: ["oklch(0.47 0.13 228)", W],
+        lavender: ["oklch(0.49 0.19 293)", W],
+        mint: ["oklch(0.46 0.125 163)", W],
+        coral: ["oklch(0.50 0.185 33)", W],
+        graphite: ["oklch(0.24 0.006 286)", W],
+        custom: ["oklch(0.48 0.155 " + hue + ")", W]
+      };
+      var acc = AC[ap.accent] || AC.dns;
+      if (useTg && hex.test(tg.button_color || "")) {
+        acc = [tg.button_color, hex.test(tg.button_text_color || "") ? tg.button_text_color : W];
+      }
+      var radParsed = parseInt(ap.radius, 10);
+      var rad = Math.max(0, Math.min(16, !isNaN(radParsed) && radParsed >= 0 ? radParsed : 10));
+      root.setAttribute("data-theme", th);
+      root.setAttribute("data-tint", pick(ap.tint, ["neutral", "warm", "cool"], "neutral"));
+      root.setAttribute("data-density", pick(ap.density, ["min", "balanced", "detailed"], "detailed"));
+      root.setAttribute("data-btn", pick(ap.btn, ["pill", "round"], "pill"));
+      root.setAttribute("data-cards", pick(ap.cards, ["shadow", "border", "flat"], "shadow"));
+      root.setAttribute("data-fs", pick(ap.fs, ["s", "m", "l"], "m"));
+      root.setAttribute("data-vibrant", ap.vibrant === true ? "true" : "false");
+      root.setAttribute("data-motion", ap.motion === false ? "off" : "on");
+      root.setAttribute("data-nav", pick(ap.nav, ["full", "icons", "top"], "full"));
+      root.setAttribute("data-device", matchMedia("(max-width: 699.98px)").matches ? "phone" : "desktop");
+      root.setAttribute("data-tgc", useTg ? "on" : "off");
+      root.style.setProperty("--accent", acc[0]);
+      root.style.setProperty("--accent-foreground", acc[1]);
+      root.style.setProperty("--radius", rad + "px");
+      if (useTg) {
+        root.style.setProperty("--tg-bg", tg.bg_color);
+        root.style.setProperty("--tg-secondary-bg", hex.test(tg.secondary_bg_color || "") ? tg.secondary_bg_color : tg.bg_color);
+        root.style.setProperty("--tg-text", hex.test(tg.text_color || "") ? tg.text_color : (th === "dark" ? "#ffffff" : "#000000"));
+        root.style.setProperty("--tg-hint", hex.test(tg.hint_color || "") ? tg.hint_color : "#8e8e93");
+      }
+      try {
+        var savedLang = localStorage.getItem("godns-lang");
+        if (savedLang === "ru" || savedLang === "en") root.setAttribute("lang", savedLang);
+      } catch (e) { /* private mode */ }
+    }());
+  </script>
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<div class="shell">
-  <aside class="side">
-    <div class="brand"><span class="dot">▸</span> go<b>DNS</b></div>
-    <nav id="nav"></nav>
-  </aside>
-  <div class="main">
-    <header>
-      <button id="burger" class="btn" type="button" aria-label="{{ui_burger}}">☰</button>
-      <h1 id="head-title">{{ui_title_panel}}</h1>
-      <span class="note" id="head-note"></span>
-      <span class="sp"></span>
-      <div id="period"></div>
-    </header>
-    <!-- полоса «данные могли устареть»: неудачный такт опроса не должен сносить
-         экран с живыми данными и уж тем более наполовину заполненную форму -->
-    <div id="stale" hidden></div>
-    <main id="view"><div class="loading">{{ui_loading}}</div></main>
+  <div class="gx-app has-side" id="app">
+    <aside class="gx-side" id="side"></aside>
+    <div class="gx-mainwrap">
+      <div class="gx-frame">
+        <header class="gx-head" id="head"></header>
+        <main class="gx-main" id="main">
+          <div id="driftBar" class="gx-topslot" hidden></div>
+          <div id="staleBar" class="gx-topslot" hidden></div>
+          <div id="pageLoader" class="gx-loader" role="status" aria-live="polite" hidden>
+            <span class="gx-spin" aria-hidden="true"></span>
+            <span id="pageLoaderText">{{ui_loading}}</span>
+          </div>
+          <section class="gx-page" data-page="overview"></section>
+          <section class="gx-page" data-page="users" hidden></section>
+          <section class="gx-page" data-page="filters" hidden></section>
+          <section class="gx-page" data-page="sni" hidden></section>
+          <section class="gx-page" data-page="upstreams" hidden></section>
+          <section class="gx-page" data-page="network" hidden></section>
+          <section class="gx-page" data-page="logs" hidden></section>
+          <section class="gx-page" data-page="settings" hidden></section>
+        </main>
+        <nav class="gx-tabs" id="tabs" aria-label="{{ui_burger}}" hidden></nav>
+      </div>
+    </div>
   </div>
-</div>
-<script type="module" src="./app.js"></script>
-<noscript><div class="err">{{ui_noscript}}</div></noscript>
+  <div id="layers"></div>
+  <div id="progress" class="gx-busy" role="status" aria-live="polite" hidden></div>
+  <div id="toastHost"></div>
+  <noscript><div class="gx-noscript">{{ui_noscript}}</div></noscript>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

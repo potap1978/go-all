@@ -73,31 +73,37 @@ godns_bot_env_set() {   # <ключ> <значение>
     GODNS_BOT_SET_KEY="$1" \
     GODNS_BOT_SET_VALUE="$2" \
     python3 - <<'PY' || return 1
-import os, tempfile
+import fcntl, os, tempfile
 path = os.environ["GODNS_BOT_SET_FILE"]
 key = os.environ["GODNS_BOT_SET_KEY"]
 value = os.environ["GODNS_BOT_SET_VALUE"]
-lines = []
+lock_path = path + ".lock"
+lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
 try:
-    with open(path, "r", encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-except FileNotFoundError:
-    pass
-out, seen = [], False
-for line in lines:
-    s = line.strip()
-    if s and not s.startswith("#") and s.split("=", 1)[0].strip() == key:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    lines = []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        pass
+    out, seen = [], False
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and s.split("=", 1)[0].strip() == key:
+            out.append(f"{key}={value}")
+            seen = True
+        else:
+            out.append(line)
+    if not seen:
         out.append(f"{key}={value}")
-        seen = True
-    else:
-        out.append(line)
-if not seen:
-    out.append(f"{key}={value}")
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".bot.env.")
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write("\n".join(out) + "\n")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".bot.env.")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+finally:
+    os.close(lock_fd)
 PY
     chmod 600 "$GODNS_BOT_ENV_FILE" 2>/dev/null || true
     return 0
@@ -488,28 +494,68 @@ godns_bot_install_files() {
 }
 
 godns_bot_setup_venv() {
-    if [ -x "${GODNS_BOT_VENV}/bin/python" ]; then
+    local py_mm="" ver_pkg=""
+    if [ -x "${GODNS_BOT_VENV}/bin/python" ] && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
         return 0
     fi
-    if ! run_with_progress "$(t bot_venv_creating)" \
-            python3 -m venv "$GODNS_BOT_VENV"; then
-        # На minimal-образах нет ensurepip: доставляем python3-venv и
-        # пробуем ещё раз. apt ждём честно, как всюду в goDNS.
-        apt_wait_ready || return 1
-        run_with_progress "$(t deps_updating)" apt_q update || true
-        run_with_progress "$(tf deps_installing "python3-venv")" \
-            apt_q install --no-install-recommends python3-venv || return 1
-        rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
-        run_with_progress "$(t bot_venv_creating)" \
-            python3 -m venv "$GODNS_BOT_VENV" || return 1
+    # Clean up any partial venv left behind by a failed ensurepip run on minimal
+    # Ubuntu 24.04/26.04 images before creating a fresh venv.
+    rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+    if run_with_progress "$(t bot_venv_creating)" \
+            python3 -m venv "$GODNS_BOT_VENV" \
+       && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+       && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+        return 0
     fi
-    return 0
+
+    # Minimal Ubuntu images (22.04/24.04/26.04, PEP 668) omit ensurepip until
+    # python3-venv (or versioned python3.X-venv on 26.04/Python 3.13-3.14) is installed.
+    apt_wait_ready || return 1
+    run_with_progress "$(t deps_updating)" apt_q update || true
+    py_mm=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || py_mm=""
+    case "$py_mm" in
+        [0-9]*.[0-9]*) ver_pkg="python${py_mm}-venv" ;;
+        *)             ver_pkg="" ;;
+    esac
+
+    if ! run_with_progress "$(tf deps_installing "python3-venv")" \
+            apt_q install --no-install-recommends python3-venv; then
+        if [ -n "$ver_pkg" ]; then
+            run_with_progress "$(tf deps_installing "$ver_pkg")" \
+                apt_q install --no-install-recommends "$ver_pkg" || return 1
+        else
+            return 1
+        fi
+    fi
+
+    rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+    if run_with_progress "$(t bot_venv_creating)" \
+            python3 -m venv "$GODNS_BOT_VENV" \
+       && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+       && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+        return 0
+    fi
+
+    # Fallback when python3 points to a minor version needing explicit python3.X-venv.
+    if [ -n "$ver_pkg" ]; then
+        run_with_progress "$(tf deps_installing "$ver_pkg")" \
+            apt_q install --no-install-recommends "$ver_pkg" || return 1
+        rm -rf "$GODNS_BOT_VENV" 2>/dev/null || true
+        if run_with_progress "$(t bot_venv_creating)" \
+                python3 -m venv "$GODNS_BOT_VENV" \
+           && [ -x "${GODNS_BOT_VENV}/bin/python" ] \
+           && [ -x "${GODNS_BOT_VENV}/bin/pip" ]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 godns_bot_pip_install() {
+    [ -x "${GODNS_BOT_VENV}/bin/python" ] || return 1
     [ -x "${GODNS_BOT_VENV}/bin/pip" ] || return 1
     run_with_progress "$(t bot_pip_installing)" \
-        "${GODNS_BOT_VENV}/bin/pip" install --disable-pip-version-check \
+        "${GODNS_BOT_VENV}/bin/python" -m pip install --disable-pip-version-check \
         --no-input -q -r "${GODNS_BOT_APP}/requirements.txt" || return 1
     # Группе — проход и чтение: pip кладёт всё под root по umask 077.
     chgrp -R "$GODNS_BOT_USER" "$GODNS_BOT_VENV" 2>/dev/null || true
@@ -576,11 +622,16 @@ godns_bot_setup_wizard() {
     fi
 
     # ── Шаг 2: пользователь, файлы, окружение ───────────────────────────
+    local fp=""
     if ! godns_bot_ensure_user; then
         log_error "$(tf bot_user_failed "$GODNS_BOT_USER")"
         return 1
     fi
     godns_bot_install_files || return 1
+    fp=$(godns_app_fingerprint "$GODNS_BOT_SRC") || fp=""
+    if [ -n "$fp" ]; then
+        config_set bot_app_fingerprint "$fp" || true
+    fi
     godns_bot_setup_venv || { log_error "$(t bot_venv_failed)"; return 1; }
     godns_bot_pip_install || { log_error "$(t bot_pip_failed)"; return 1; }
 

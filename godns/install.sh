@@ -9,20 +9,18 @@
 #   GODNS_LOCAL_SRC=/путь bash install.sh          # из принесённого дерева
 #
 # Ветка — GODNS_REF (по умолчанию main).
-#
-# ГРАБЛИ: здесь стояло `main`, а на GitHub такой ветки нет вовсе — она
-# осталась локальной и на 69 коммитов позади. Команда установки из README
-# просила `tarball/main`, получала 404 и умирала сообщением про сеть и
-# токен, то есть отправляла человека чинить не то. Умолчание обязано
-# совпадать с тем, что реально опубликовано.
+# Умолчание обязано совпадать с README.md (проверяется test_structure.sh).
 #
 # Что делает: проверяет ОС и root, тянет исходники, кладёт в /opt/godns-installer,
 # ставит обёртку /usr/local/bin/godns и запускает мастер.
 
 set -euo pipefail
 
+# B+ монорепо: potap1978/go-all, стабильный код — в подкаталоге godns/.
 REPO_OWNER="${GODNS_REPO_OWNER:-potap1978}"
 REPO_NAME="${GODNS_REPO_NAME:-go-all}"
+SUBDIR="godns"
+TARBALL_REF="main"
 REPO_REF="${GODNS_REF:-main}"
 INSTALL_DIR="${GODNS_INSTALL_DIR:-/opt/godns-installer}"
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
@@ -46,10 +44,17 @@ CYAN='\033[0;36m'; DIM='\033[2m'; BOLD='\033[1m'; NC='\033[0m'
 #   3) LC_ALL / LANG начинается с ru;
 #   4) русский — язык проекта по умолчанию.
 _pick_lang() {
-    local f
-    for f in /opt/godns/.language /opt/govless/.language /opt/gotelegram/.language; do
+    local f="" code=""
+    for f in \
+        "${GODNS_DIR:-/opt/godns}/.language" \
+        "${GOINSTALLER_LANG_MARKER:-/opt/go-installer/.language}" \
+        "${GOVLESS_LANG_MARKER:-/opt/govless/.language}" \
+        "${GOTELEGRAM_LANG_MARKER:-/opt/gotelegram/.language}" \
+        "${GOAMNEZIA_LANG_MARKER:-/opt/goamnezia/.language}" \
+        "${GOKASKAD_LANG_MARKER:-/opt/kaskad/.language}"; do
         if [ -r "$f" ]; then
-            case "$(head -c 2 "$f" 2>/dev/null)" in
+            code=$(tr -d '[:space:]' < "$f" 2>/dev/null | cut -c1-2) || code=""
+            case "$code" in
                 en) printf 'en'; return 0 ;;
                 ru) printf 'ru'; return 0 ;;
             esac
@@ -59,7 +64,7 @@ _pick_lang() {
         ru*|RU*) printf 'ru'; return 0 ;;
     esac
     case "${LC_ALL:-${LANG:-}}" in
-        en*|EN*|C.*|C|POSIX) printf 'en'; return 0 ;;
+        en*|EN*) printf 'en'; return 0 ;;
     esac
     printf 'ru'
 }
@@ -77,7 +82,7 @@ warn() { echo -e "  ${YELLOW}!${NC}  $*" >&2; }
 die()  { echo -e "  ${RED}✗${NC}  $*" >&2; exit 1; }
 
 echo ""
-echo -e "  ${CYAN}${BOLD}goDNS pro${NC} ${DIM}$(bi "— шифрованный DNS на сертификате goVLESS / goTelegram" "— encrypted DNS on the goVLESS / goTelegram certificate")${NC}"
+echo -e "  ${CYAN}${BOLD}goDNS pro${NC} ${DIM}$(bi "— шифрованный DoH/DoT-резолвер" "— encrypted DoH/DoT resolver")${NC}"
 echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"
 
 # ── root ────────────────────────────────────────────────────────────────
@@ -119,10 +124,11 @@ esac
 
 # ── зависимости загрузчика ──────────────────────────────────────────────
 need_pkgs=()
-command -v curl    >/dev/null 2>&1 || need_pkgs+=(curl)
-command -v tar     >/dev/null 2>&1 || need_pkgs+=(tar)
-command -v python3 >/dev/null 2>&1 || need_pkgs+=(python3)
-command -v openssl >/dev/null 2>&1 || need_pkgs+=(openssl)
+command -v curl     >/dev/null 2>&1 || need_pkgs+=(curl)
+command -v tar      >/dev/null 2>&1 || need_pkgs+=(tar)
+command -v python3  >/dev/null 2>&1 || need_pkgs+=(python3)
+command -v openssl  >/dev/null 2>&1 || need_pkgs+=(openssl)
+command -v qrencode >/dev/null 2>&1 || need_pkgs+=(qrencode)
 if [ ${#need_pkgs[@]} -gt 0 ]; then
     say "$(bi "Ставлю: ${need_pkgs[*]}" "Installing: ${need_pkgs[*]}")"
     # unattended-upgrades стоит на каждом облачном образе и держит dpkg-lock
@@ -137,12 +143,90 @@ if [ ${#need_pkgs[@]} -gt 0 ]; then
 fi
 
 # ── скачивание ──────────────────────────────────────────────────────────
-# GH_TOKEN читается из окружения (приватный репозиторий). В аргументы curl
-# его не кладём: /proc/<pid>/cmdline читает любой локальный пользователь.
+# Токен читается из окружения (GH_TOKEN, GOINST_TOKEN, GITHUB_PAT, GOTELEGRAM_PAT)
+# либо из файла (/etc/godns/github.env, /opt/go-installer/token, legacy-файлов
+# goInstaller) построчно — никогда через source и никогда в argv curl.
+_clean_gh_token() {
+    local s="${1:-}"
+    s=$(printf '%s' "$s" | tr -d '\r')
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    case "$s" in
+        \"*\") s="${s#\"}"; s="${s%\"}" ;;
+        \'*\') s="${s#\'}"; s="${s%\'}" ;;
+        *)     s="${s%%#*}" ;;
+    esac
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    [ -n "$s" ] || return 1
+    [ "${#s}" -le 256 ] || return 1
+    case "$s" in
+        *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+    esac
+    printf '%s' "$s"
+    return 0
+}
+
+_read_gh_token_file() {
+    local file="${1:-}" line="" k="" v="" cleaned=""
+    [ -r "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=$(printf '%s' "$line" | tr -d '\r')
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in ''|'#'*) continue ;; esac
+        case "$line" in export\ *) line="${line#export }"; line="${line#"${line%%[![:space:]]*}"}" ;; esac
+        case "$line" in
+            *=*)
+                k="${line%%=*}"
+                v="${line#*=}"
+                case "$k" in
+                    GH_TOKEN|GITHUB_TOKEN|GOINST_TOKEN|GITHUB_PAT|GOTELEGRAM_PAT)
+                        if cleaned=$(_clean_gh_token "$v"); then
+                            printf '%s' "$cleaned"
+                            return 0
+                        fi
+                        ;;
+                esac
+                ;;
+            *)
+                if cleaned=$(_clean_gh_token "$line"); then
+                    printf '%s' "$cleaned"
+                    return 0
+                fi
+                ;;
+        esac
+    done < "$file"
+    return 1
+}
+
+_pick_gh_token() {
+    local cand="" tok="" f=""
+    for cand in "${GH_TOKEN:-}" "${GOINST_TOKEN:-}" "${GITHUB_PAT:-}" "${GOTELEGRAM_PAT:-}"; do
+        if [ -n "$cand" ] && tok=$(_clean_gh_token "$cand"); then
+            printf '%s' "$tok"
+            return 0
+        fi
+    done
+    for f in \
+        "${GODNS_GITHUB_ENV:-${GODNS_ETC:-/etc/godns}/github.env}" \
+        "${GODNS_GOINSTALLER_TOKEN_FILE:-/opt/go-installer/token}" \
+        "${GODNS_GOINSTALLER_ENV:-/etc/goinstaller/github.env}" \
+        "${GODNS_GOINSTALLER_TOK:-/opt/goinstaller/.gh_token}"; do
+        if tok=$(_read_gh_token_file "$f"); then
+            printf '%s' "$tok"
+            return 0
+        fi
+    done
+    return 1
+}
+
+INSTALL_GH_TOKEN="$(_pick_gh_token 2>/dev/null || true)"
+TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${TARBALL_REF}"
+TARBALL="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${REPO_REF}"
 API_BASE="${GODNS_API_BASE:-https://api.github.com}"
 API_BASE="${API_BASE%/}"
 RESOLVED_SHA=""
-TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${REPO_REF}"
+TARBALL="${API_BASE}/repos/${REPO_OWNER}/${REPO_NAME}/tarball/${TARBALL_REF}"
 TMP="$(mktemp -d /tmp/godns-dl.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -161,8 +245,8 @@ umask 077
     echo 'fail'
     echo 'connect-timeout = 15'
     echo 'max-time = 180'
-    if [ -n "${GH_TOKEN:-}" ]; then
-        printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN"
+    if [ -n "${INSTALL_GH_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$INSTALL_GH_TOKEN"
     fi
 } > "$CURL_CFG"
 )
@@ -212,9 +296,9 @@ umask 077
     echo 'connect-timeout = 10'
     echo 'max-time = 15'
     echo 'header = "Accept: application/vnd.github.sha"'
-    echo 'header = "User-Agent: goDNS-pro"'
-    if [ -n "${GH_TOKEN:-}" ]; then
-        printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN"
+    echo 'header = "User-Agent: goDNS-Pro"'
+    if [ -n "${INSTALL_GH_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$INSTALL_GH_TOKEN"
     fi
 } > "$SHA_CFG"
 )
@@ -256,11 +340,23 @@ if [ -n "$RESOLVED_SHA" ]; then
 else
     say "$(bi "Скачиваю goDNS pro (${REPO_REF})…" "Downloading goDNS pro (${REPO_REF})…")"
 fi
-if ! curl --config "$CURL_CFG" -o "${TMP}/src.tar.gz" "$TARBALL"; then
-    rm -f "$CURL_CFG"
-    die "$(bi "Не скачалось. Проверьте сеть и повторите попытку." "Download failed. Check the network and try again.")"
-fi
+http_code=""
+curl_rc=0
+http_code=$(curl --config "$CURL_CFG" -w '%{http_code}' -o "${TMP}/src.tar.gz" "$TARBALL") || curl_rc=$?
 rm -f "$CURL_CFG"
+if [ "$curl_rc" -ne 0 ]; then
+    case "$http_code" in
+        401|403)
+            die "$(bi "GitHub отклонил запрос (HTTP ${http_code}). Проверьте GH_TOKEN и права чтения репозитория." "GitHub rejected the request (HTTP ${http_code}). Check GH_TOKEN and repository read access.")"
+            ;;
+        404)
+            die "$(bi "Репозиторий или ветка ${REPO_OWNER}/${REPO_NAME}@${REPO_REF} не найдены (HTTP 404). Для приватного репозитория задайте GH_TOKEN." "Repository or branch ${REPO_OWNER}/${REPO_NAME}@${REPO_REF} not found (HTTP 404). For a private repository set GH_TOKEN.")"
+            ;;
+        *)
+            die "$(bi "Не скачалось (HTTP ${http_code:-000}). Проверьте сеть; для приватного репозитория задайте GH_TOKEN." "Download failed (HTTP ${http_code:-000}). Check the network; for a private repository set GH_TOKEN.")"
+            ;;
+    esac
+fi
 
 [ -s "${TMP}/src.tar.gz" ] || die "$(bi "Скачан пустой архив." "The downloaded archive is empty.")"
 
@@ -268,10 +364,9 @@ tar xzf "${TMP}/src.tar.gz" -C "$TMP/x" || die "$(bi "Архив не распа
 fi
 SRC="$(find "$TMP/x" -maxdepth 1 -mindepth 1 -type d 2>/dev/null)" || SRC=""
 SRC="${SRC%%$'\n'*}"
-# The monorepo tarball unpacks into <repo>-<sha>/godns; use the product
-# subdirectory when it is there (a single-product archive keeps files at root).
-if [ -n "$SRC" ] && [ -f "$SRC/godns/godns.sh" ]; then
-    SRC="$SRC/godns"
+# Монорепо: корень архива — <owner>-<repo>-<sha>/, код продукта — <product>/<branch>/.
+if [ -n "$SRC" ] && [ -f "$SRC/$SUBDIR/godns.sh" ]; then
+    SRC="$SRC/$SUBDIR"
 fi
 [ -n "$SRC" ] && [ -f "$SRC/godns.sh" ] || die "$(bi "В архиве нет godns.sh." "No godns.sh in the archive.")"
 
@@ -289,6 +384,8 @@ fi
 # есть say/ok/warn/die. Смешивать эти пространства имён незачем, а после
 # подоболочки от продукта здесь не остаётся ни одной переменной.
 GODNS_STATE_CONFIG="${GODNS_DIR:-/opt/godns}/config.json"
+IS_FRESH_INSTALL="no"
+[ ! -f "$GODNS_STATE_CONFIG" ] && IS_FRESH_INSTALL="yes"
 UPDATE_SNAPSHOT="no"
 if [ -f "$GODNS_STATE_CONFIG" ]; then
     say "$(bi "Найдена установка goDNS pro — сохраняю настройки перед обновлением…" "goDNS pro is already installed — saving the settings before the upgrade…")"
@@ -371,44 +468,53 @@ if ! mv "$NEW_DIR" "$INSTALL_DIR"; then
 fi
 rm -rf "$OLD_DIR"
 
-# Atomically record installation source for goInstaller branch & SHA tracking.
+# Record installation source for goInstaller branch tracking (preserving any
+# pre-existing .install-source when deploying via GODNS_LOCAL_SRC).
 INSTALL_SRC_MARKER="${GODNS_DIR:-/opt/godns}/.install-source"
 if [ -z "${GODNS_LOCAL_SRC:-}" ]; then
     mkdir -p "${GODNS_DIR:-/opt/godns}"
     chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
-    _src_tmp=$(mktemp "${GODNS_DIR:-/opt/godns}/.install-source.XXXXXX" 2>/dev/null) || _src_tmp=""
-    if [ -n "$_src_tmp" ]; then
-        (
+    (
         umask 077
-        {
-            printf 'branch=%s\n' "$REPO_REF"
-            if [ -n "${RESOLVED_SHA:-}" ]; then
-                printf 'sha=%s\n' "$RESOLVED_SHA"
-            fi
-            printf 'repo=%s/%s\n' "$REPO_OWNER" "$REPO_NAME"
-        } > "$_src_tmp"
-        )
-        chmod 0600 "$_src_tmp" 2>/dev/null || true
-        mv -f "$_src_tmp" "$INSTALL_SRC_MARKER" || rm -f "$_src_tmp" 2>/dev/null || true
-    fi
+        printf 'repo=%s/%s\nbranch=%s\n' "$REPO_OWNER" "$REPO_NAME" "$REPO_REF" > "$INSTALL_SRC_MARKER"
+        if [ -n "${RESOLVED_SHA:-}" ]; then
+            printf 'sha=%s\n' "$RESOLVED_SHA" >> "$INSTALL_SRC_MARKER"
+        fi
+    )
+    chmod 0600 "$INSTALL_SRC_MARKER" 2>/dev/null || true
 elif [ ! -f "$INSTALL_SRC_MARKER" ]; then
     if [ -n "${GODNS_REF:-}" ]; then
         mkdir -p "${GODNS_DIR:-/opt/godns}"
         chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
-        _src_tmp=$(mktemp "${GODNS_DIR:-/opt/godns}/.install-source.XXXXXX" 2>/dev/null) || _src_tmp=""
-        if [ -n "$_src_tmp" ]; then
-            (
+        (
             umask 077
-            printf 'branch=%s\nrepo=%s/%s\n' "$REPO_REF" "$REPO_OWNER" "$REPO_NAME" > "$_src_tmp"
-            )
-            chmod 0600 "$_src_tmp" 2>/dev/null || true
-            mv -f "$_src_tmp" "$INSTALL_SRC_MARKER" || rm -f "$_src_tmp" 2>/dev/null || true
-        fi
+            printf 'repo=%s/%s\nbranch=%s\n' "$REPO_OWNER" "$REPO_NAME" "$REPO_REF" > "$INSTALL_SRC_MARKER"
+        )
+        chmod 0600 "$INSTALL_SRC_MARKER" 2>/dev/null || true
     elif [ -f "${SRC}/.install-source" ]; then
         mkdir -p "${GODNS_DIR:-/opt/godns}"
         chmod 0700 "${GODNS_DIR:-/opt/godns}" 2>/dev/null || true
         cp -f "${SRC}/.install-source" "$INSTALL_SRC_MARKER" 2>/dev/null || true
         chmod 0600 "$INSTALL_SRC_MARKER" 2>/dev/null || true
+    fi
+fi
+
+# Persist validated GH_TOKEN atomically (0600 root:root) for future 1-click self-updates.
+if [ -z "${GODNS_LOCAL_SRC:-}" ] && [ -n "${INSTALL_GH_TOKEN:-}" ]; then
+    _gh_etc="${GODNS_ETC:-/etc/godns}"
+    if [ ! -d "$_gh_etc" ]; then
+        mkdir -p "$_gh_etc" 2>/dev/null || true
+        chmod 0700 "$_gh_etc" 2>/dev/null || true
+    fi
+    _gh_tmp=$(mktemp "${_gh_etc}/.github.env.XXXXXX" 2>/dev/null) || _gh_tmp=""
+    if [ -n "$_gh_tmp" ]; then
+        (
+        umask 077
+        printf 'GH_TOKEN=%s\n' "$INSTALL_GH_TOKEN" > "$_gh_tmp"
+        )
+        chmod 0600 "$_gh_tmp" 2>/dev/null || true
+        chown root:root "$_gh_tmp" 2>/dev/null || true
+        mv -f "$_gh_tmp" "${_gh_etc}/github.env" 2>/dev/null || rm -f "$_gh_tmp" 2>/dev/null || true
     fi
 fi
 
@@ -419,13 +525,10 @@ exec bash "${INSTALL_DIR}/godns.sh" "\$@"
 WRAP
 chmod 0755 "$GODNS_BIN_LINK"
 
-ok "$(bi "Установлено в ${INSTALL_DIR}" "Installed to ${INSTALL_DIR}")"
-ok "$(bi "Команда: ${BOLD}godns${NC}" "Command: ${BOLD}godns${NC}")"
+ok "$(bi "Установлено в ${INSTALL_DIR} · команда: ${BOLD}sudo godns${NC}" "Installed to ${INSTALL_DIR} · command: ${BOLD}sudo godns${NC}")"
 if [ "$UPDATE_SNAPSHOT" = "yes" ]; then
-    ok "$(bi "Настройки прежней установки на месте — перенос доделается при первом запуске." "The previous settings are in place — the migration finishes on the first run.")"
-    say "$(bi "Порты и секретный путь DoH останутся прежними: клиентам менять нечего." "Ports and the secret DoH path stay the same: clients need no changes.")"
+    ok "$(bi "Настройки, порты и путь DoH сохранены — миграция завершится при запуске." "Settings, ports, and DoH path preserved — migration finishes on launch.")"
 fi
-echo ""
 
 # ГРАБЛИ: exec ЗАМЕНЯЕТ процесс, и trap EXIT не срабатывает — каждый запуск
 # установщика оставлял бы в /tmp распакованное дерево исходников целиком.
@@ -437,4 +540,7 @@ if [ "$GODNS_SKIP_EXEC" = "1" ]; then
     exit 0
 fi
 
+if [ "$IS_FRESH_INSTALL" = "yes" ]; then
+    export GODNS_FRESH_INSTALL=1
+fi
 exec bash "${INSTALL_DIR}/godns.sh"

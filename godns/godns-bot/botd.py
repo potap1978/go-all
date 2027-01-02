@@ -40,6 +40,7 @@ import logging
 import os
 import pwd
 import re
+import shutil
 import socket
 import struct
 import sys
@@ -116,6 +117,21 @@ CU_NAME_RE = re.compile(r"^[^\x00-\x1f\x7f|;]{0,40}$")     # пусто = имя
 CU_YESNO_RE = re.compile(r"^(yes|no)$")
 CU_ID_RE = re.compile(r"^custom-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")
 
+# Personal users & filter lists boundary validators (secrets/URLs travel via ACTION_ENV only).
+USER_ID_RE = re.compile(r"^u_[0-9a-f]{8}$")
+USER_NAME_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,64}$")
+USER_FMODE_RE = re.compile(r"^(global|on|off)$")
+USER_TOKEN_RE = re.compile(r"^([A-Za-z0-9_-]{8,48})?$")
+FILTER_DOMAIN_RE = re.compile(r"^[^\x00-\x20\x7f/]{1,253}$")
+FILTER_URL_RE = re.compile(r"^https://[^\x00-\x20\x7f]{4,500}$")
+FILTER_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+SNI_PRESET_RE = re.compile(r"^(gemini|openai|claude|dev_ai|dev_vendors|media_work|games|streaming)$")
+USER_SNI_ID_RE = re.compile(r"^(_admin|_dot|u_[0-9a-f]{8})$")
+WARP_PLUS_KEY_RE = re.compile(
+    r"^(?:[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}"
+    r"|[A-Za-z0-9]{8}-[A-Za-z0-9]{8}-[A-Za-z0-9]{8})$"
+)
+
 
 def _match(*patterns):
     """Ровно len(patterns) аргументов, каждый — fullmatch своего регэкспа;
@@ -150,6 +166,8 @@ ACTIONS = {
     "measure":                (False, 300, _no_args),
     "policy_set":             (True,  180, _one_of("fastest", "roundrobin")),
     "ports_info":             (False,  20, _no_args),
+    "ip_map_info":            (False,  30, _no_args),
+    "ratelimit_set":          (True,  180, _one_of("0", "100", "200", "500", "1000")),
     "rotate_path":            (True,  180, _no_args),
     "dot_on":                 (True,  180, _no_args),
     "dot_off":                (True,  180, _no_args),
@@ -185,6 +203,42 @@ ACTIONS = {
     "custom_add":             (True,  180, _match(
         CU_PROTO_RE, CU_HOST_RE, CU_PORT_RE, CU_NAME_RE, CU_YESNO_RE, CU_YESNO_RE)),
     "custom_remove":          (True,  180, _match(CU_ID_RE)),
+    "users_list":             (False,  30, _no_args),
+    "users_card":             (False,  45, _match(USER_ID_RE)),
+    "users_qr":               (False,  60, _match(USER_ID_RE)),
+    "users_profile":          (False,  60, _match(USER_ID_RE)),
+    "users_add":              (True,  180, _match(USER_NAME_RE, USER_FMODE_RE)),
+    "users_toggle":           (True,  180, _match(USER_ID_RE, CU_YESNO_RE)),
+    "users_fmode":            (True,  180, _match(USER_ID_RE, USER_FMODE_RE)),
+    "users_rotate":           (True,  180, _match(USER_ID_RE)),
+    "users_remove":           (True,  180, _match(USER_ID_RE)),
+    "users_sni_toggle":       (True,  180, _match(USER_SNI_ID_RE)),
+    "sni_status":             (False,  30, _no_args),
+    "sni_toggle":             (True,  180, _one_of("on", "off")),
+    "sni_preset_toggle":      (True,  180, _match(SNI_PRESET_RE)),
+    "sni_preset_domains":     (False,  30, _match(SNI_PRESET_RE)),
+    "sni_exit_set":           (True,  180, _one_of("direct", "warp")),
+    "warp_setup":             (True,  300, _no_args),
+    "warp_apply_key":         (True,  120, _no_args),
+    "filters_status":         (False,  30, _no_args),
+    "filters_list":           (False,  30, _no_args),
+    "filters_on":             (True,  180, _no_args),
+    "filters_off":            (True,  180, _no_args),
+    "filters_action_set":     (True,  180, _one_of("nxdomain", "zero", "refused")),
+    "filters_schedule_set":   (True,   60, _one_of("off", "6h", "12h", "24h")),
+    "filters_custom_list":    (False,  30, _no_args),
+    "filters_custom_add":     (True,  180, _match(re.compile(r"^(block|allow)$"), FILTER_DOMAIN_RE)),
+    "filters_custom_remove":  (True,  180, _match(FILTER_DOMAIN_RE)),
+    "filters_sync":           (True,  300, _no_args),
+    "filters_test":           (False,  30, _match(FILTER_DOMAIN_RE)),
+    "filters_source_add":     (True,  240, _match(CU_NAME_RE, CU_YESNO_RE)),
+    "filters_source_toggle":  (True,  240, _match(FILTER_SOURCE_ID_RE, CU_YESNO_RE)),
+    "filters_source_remove":  (True,  180, _match(FILTER_SOURCE_ID_RE)),
+    "webui_status":           (False,  30, _no_args),
+    "webui_public_set":       (True,   60, _one_of("yes", "no")),
+    "webui_reset_pw":         (True,   60, _no_args),
+    "update_check":           (False,  45, _no_args),
+    "update_run":             (True,   30, _match(re.compile(r"^[1-9][0-9]{0,18}$"), re.compile(r"^(ru|en)$"))),
     "uninstall":              (True,  600, _no_args),
 }
 
@@ -193,8 +247,12 @@ ACTIONS = {
 # окружение actions.sh — это PATH, HOME и пути библиотеки, и подменить их
 # из бота не должно быть возможно даже теоретически.
 ACTION_ENV = {
-    "custom_probe": {"GODNS_CUSTOM_PATH": CU_PATH_RE},
-    "custom_add":   {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "custom_probe":       {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "custom_add":         {"GODNS_CUSTOM_PATH": CU_PATH_RE},
+    "users_add":          {"GODNS_USER_TOKEN": USER_TOKEN_RE},
+    "filters_source_add": {"GODNS_FILTER_URL": FILTER_URL_RE},
+    "warp_setup":         {"GODNS_WARP_PLUS_KEY": WARP_PLUS_KEY_RE},
+    "warp_apply_key":     {"GODNS_WARP_PLUS_KEY": WARP_PLUS_KEY_RE},
 }
 
 
@@ -257,6 +315,7 @@ def scrub_secrets(text: str, mask_path: bool = False) -> str:
         if doh_path:
             text = text.replace("/" + doh_path, "/***")
             text = text.replace(doh_path, "***")
+        text = re.sub(r"/dns/[A-Za-z0-9_-]{8,48}", "/dns/***", text)
     return text
 
 
@@ -527,45 +586,77 @@ async def run_action(name: str, args: list, caller: int,
             "TERM": "dumb",
             "COLUMNS": "100",
         }
-        for key in ("GODNS_BOT_LIB", "GODNS_DIR", "GODNS_ETC", "GODNS_CONFIG"):
+        for key in (
+            "GODNS_BOT_LIB", "GODNS_DIR", "GODNS_ETC", "GODNS_CONFIG",
+            "GODNS_STATS_DIR", "GODNS_SNI_CONF", "GODNS_SNI_DOMAINS",
+            "GODNS_SNI_RUN_DIR", "GODNS_SNI_STATS_FILE",
+            "GODNS_SNI_STATS_PERSIST", "GODNS_SNI_AUTH_FILE",
+            "GODNS_WARP_MANAGER_CONF",
+        ):
             if key in os.environ:
                 env[key] = os.environ[key]
         # Проверенные пары из params["env"] — поверх своего окружения.
         # Ключи — только из ACTION_ENV, так что PATH и пути библиотеки
-        # отсюда не подменить.
-        env.update(env_extra)
-        proc = await asyncio.create_subprocess_exec(
-            "/bin/bash", ACTIONS_SH, name, *args,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            # stderr в stdout: отчёты пишут в оба потока вперемешку, и
-            # порядок строк важнее их происхождения.
-            stderr=asyncio.subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
+        # отсюда не подменить. WARP+ ключ никогда не передаётся даже через
+        # environ дочернего процесса — пишется в 0600 временный файл.
+        env_run = dict(env_extra)
+        warp_key_val = env_run.pop("GODNS_WARP_PLUS_KEY", "")
+        warp_key_dir = ""
+        audit_env_keys = sorted(env_run)
+        if warp_key_val:
+            warp_key_dir = tempfile.mkdtemp(prefix=".godns-bot-wk.")
+            os.chmod(warp_key_dir, 0o700)
+            wk_file = os.path.join(warp_key_dir, "key")
+            fd = os.open(wk_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(warp_key_val)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(wk_file, 0o600)
+            env_run["GODNS_WARP_KEY_FILE"] = wk_file
+            audit_env_keys.append("GODNS_WARP_KEY_FILE")
+            audit_env_keys.sort()
+        env.update(env_run)
         try:
-            raw, _ = await asyncio.wait_for(proc.communicate(), timeout)
-            rc = proc.returncode
-        except asyncio.TimeoutError:
-            # Сначала группе — SIGTERM (дети вроде curl/apt должны успеть
-            # прибраться), потом SIGKILL. Приём из goTelegram bot.py:sh().
+            proc = await asyncio.create_subprocess_exec(
+                "/bin/bash", ACTIONS_SH, name, *args,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                # stderr в stdout: отчёты пишут в оба потока вперемешку, и
+                # порядок строк важнее их происхождения.
+                stderr=asyncio.subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+            )
             try:
-                os.killpg(os.getpgid(proc.pid), 15)
-            except OSError:
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 5)
+                raw, _ = await asyncio.wait_for(proc.communicate(), timeout)
+                rc = proc.returncode
             except asyncio.TimeoutError:
+                # Сначала группе — SIGTERM (дети вроде curl/apt должны успеть
+                # прибраться), потом SIGKILL. Приём из goTelegram bot.py:sh().
                 try:
-                    os.killpg(os.getpgid(proc.pid), 9)
+                    os.killpg(os.getpgid(proc.pid), 15)
                 except OSError:
-                    proc.kill()
-                await proc.wait()
-            audit("action_timeout", {"tg_id": caller, "action": name})
-            return {"rc": -1, "output": "", "timeout": timeout}
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), 5)
+                except asyncio.TimeoutError:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), 9)
+                    except OSError:
+                        proc.kill()
+                    await proc.wait()
+                audit("action_timeout", {"tg_id": caller, "action": name})
+                return {"rc": -1, "output": "", "timeout": timeout}
+        finally:
+            if warp_key_dir:
+                shutil.rmtree(warp_key_dir, ignore_errors=True)
+        decoded = strip_ansi(raw.decode("utf-8", errors="replace"))
+        if warp_key_val:
+            mask_wk = f"***-***-***-{warp_key_val[-4:]}" if len(warp_key_val) >= 4 else "***"
+            decoded = decoded.replace(warp_key_val, mask_wk)
         output = clip_output(scrub_secrets(
-            strip_ansi(raw.decode("utf-8", errors="replace")),
+            decoded,
             mask_path=name in MASK_PATH_ACTIONS))
         record = {
             "tg_id": caller, "action": name, "args": args, "rc": rc,
@@ -574,8 +665,8 @@ async def run_action(name: str, args: list, caller: int,
         # В журнал — только ИМЕНА ключей окружения, никогда значение:
         # путь DoH своего апстрима может быть чужим секретом, а аудит
         # читают из веб-части.
-        if env_extra:
-            record["env_keys"] = sorted(env_extra)
+        if audit_env_keys:
+            record["env_keys"] = audit_env_keys
         audit("action", record)
         return {"rc": rc, "output": output}
 

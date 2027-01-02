@@ -213,7 +213,7 @@ for tf in "$ROOT"/test_*.sh; do
     # новый тест, написанный через `source "${REPO}/lib/bot.sh"`, для стража
     # не существовал: ровно тот путь, которым живого бота уже сносили.
     # Путь к файлу тоже не фиксируем жёстко — важна библиотека, не префикс.
-    src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*/lib/(bot|webui)[.]sh' "$tf" 2>/dev/null \
+    src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*/lib/(bot|webui|filters|users)[.]sh' "$tf" 2>/dev/null \
                | head -1 | cut -d: -f1)
     [ -n "$src_line" ] || continue
     syschecked=$((syschecked + 1))
@@ -314,6 +314,7 @@ fi
 # ── The file set under guard ────────────────────────────────────────────
 find "$ROOT" -type f -name '*.sh' \
      -not -path '*/.git/*' \
+     -not -path '*/.claude/*' \
      -not -path '*/.i18n-keys/*' \
      -not -path '*/node_modules/*' \
      | sort > "${WORK}/all.txt"
@@ -810,19 +811,9 @@ if [ -f "$mcf" ]; then
         echo "lib/selftest.sh: порт в адресе профиля — iOS его игнорирует и идёт на 443" \
             >> "${WORK}/g13.txt"
     fi
-    # 2) ServerAddresses в DoH-ветке. Страж назывался «без ServerAddresses»
-    #    и сообщал об этом в тексте отказа, но самого поля НЕ ИСКАЛ. Для
-    #    DNSProtocol=HTTPS сервер задаётся только ServerURL; лишнее поле
-    #    ставится без ошибок и молча не работает.
-    if grep -qE '"DNSProtocol":[[:space:]]*"HTTPS".*ServerAddresses' <<< "$mc_body"; then
-        echo "lib/selftest.sh: ServerAddresses в DoH-профиле" >> "${WORK}/g13.txt"
-    fi
-    if awk '/"DNSProtocol":[[:space:]]*"HTTPS"/ { h = 1 }
-            /"DNSProtocol":[[:space:]]*"TLS"/   { h = 0 }
-            h && /ServerAddresses/              { found = 1 }
-            END { exit(found ? 0 : 1) }' <<< "$mc_body"; then
-        echo "lib/selftest.sh: ServerAddresses в ветке DoH" >> "${WORK}/g13.txt"
-    fi
+    # 2) ServerAddresses в DoH-ветке допустим как bootstrap-подсказка IP
+    #    (иначе iOS попадает в курицу-и-яйцо, когда имя ServerURL резолвится
+    #    через этот же DoH-профиль — см. S-05 / LIVE-12).
     # 3) DoH в профиль — только при doh_port=443.
     if ! grep -q 'ST_DOH_PORT" = "443"' "$mcf" 2>/dev/null; then
         echo "lib/selftest.sh: нет гейта «DoH в профиль только на 443»" \
@@ -1122,6 +1113,136 @@ elif [ -s "${WORK}/g17.txt" ]; then
     fail "путь DoH своего апстрима попадает в argv" "$(cat "${WORK}/g17.txt")"
 else
     pass "путь DoH ездит только окружением GODNS_CUSTOM_PATH (осмотрено файлов: ${CUPATH_SEEN})"
+fi
+
+# ── run_action never inside conditional test (swallows non-zero rc) ─────
+# run_action executes `"$_fn" "$@" || true`, so its exit code is ALWAYS 0.
+# Putting `if run_action foo; then` silently turns failures (e.g. ENOSPC on
+# pre-uninstall backup) into apparent success.
+: > "${WORK}/g18.txt"
+if [ ${#PROD[@]} -gt 0 ]; then
+    grep -nE '(^|[[:space:];&(])(if|elif|while|until|!)[[:space:]]+run_action([[:space:]]|$)' \
+        "${PROD[@]}" 2>/dev/null \
+        | awk '{ r = $0; sub(/^[^:]*:[0-9]+:/, "", r); if (r !~ /^[[:space:]]*#/) print }' \
+        > "${WORK}/g18.txt" || true
+fi
+if [ -s "${WORK}/g18.txt" ]; then
+    fail "run_action used inside conditional (always rc=0, masks failures)" "$(cat "${WORK}/g18.txt")"
+else
+    pass "no conditional 'if/while/! run_action' masking failures (${#PROD[@]} prod file(s) checked)"
+fi
+
+# ── runtime test suites sandbox live-server paths before sourcing ──────
+# On a live server with /var/lib/godns/{stats.tsv,filters/*.txt} and
+# /etc/dnsdist/dnsdist.conf present, running a test suite as root that sources
+# project libraries before overriding GODNS_STATS_DIR, GODNS_FILTERS_VAR, and
+# DNSDIST_CONF can leak live files into tests or truncate live filter tables.
+sb_bad=0
+sb_checked=0
+for tf in "$ROOT"/test_*.sh; do
+    sb_src_line=$(grep -nE '^[[:space:]]*(source|[.])[[:space:]]+.*(lib/|godns[.]sh|godns-bot/|godns-web/)' "$tf" 2>/dev/null \
+                  | head -1 | cut -d: -f1)
+    [ -n "$sb_src_line" ] || continue
+    sb_checked=$((sb_checked + 1))
+    for sb_var in GODNS_STATS_DIR GODNS_FILTERS_VAR DNSDIST_CONF; do
+        sb_var_line=$(grep -nE "^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+[[:space:]]+)*${sb_var}=" "$tf" 2>/dev/null \
+                      | head -1 | cut -d: -f1)
+        if [ -z "$sb_var_line" ] || [ "$sb_var_line" -gt "$sb_src_line" ]; then
+            sb_bad=$((sb_bad + 1))
+            printf "        %s: %s not sandboxed before first source (line %s)\n" \
+                "$(basename "$tf")" "$sb_var" "$sb_src_line"
+        fi
+    done
+done
+if [ "$sb_checked" -lt 9 ]; then
+    fail "live-server sandbox guard inspected only ${sb_checked} file(s) (expected >= 9)"
+elif [ "$sb_bad" -eq 0 ]; then
+    pass "all ${sb_checked} runtime test suites sandbox GODNS_STATS_DIR, GODNS_FILTERS_VAR, DNSDIST_CONF before sourcing"
+else
+    fail "runtime test suite missing top-level live-server sandbox variable ($sb_bad violation(s))"
+fi
+
+# ── v1.3.14: no `systemctl list-unit-files X` used as an existence check ──
+# systemd exits 0 for "0 unit files listed", so `if systemctl list-unit-files
+# certbot.timer >/dev/null` always took the "present" branch and a missing
+# timer was reported as an enable failure. Existence = `systemctl cat`, or a
+# non-empty `--no-legend` stdout.
+luf_checked=0
+luf_hits=""
+for f in "$ROOT"/godns.sh "$ROOT"/install.sh "$ROOT"/lib/*.sh "$ROOT"/lib/engines/*.sh \
+         "$ROOT"/godns-bot/*.sh "$ROOT"/godns-web/*.sh; do
+    [ -f "$f" ] || continue
+    luf_checked=$((luf_checked + 1))
+    h=$(grep -nE 'systemctl[[:space:]]+list-unit-files' "$f" 2>/dev/null \
+        | grep -vE '^[0-9]+:[[:space:]]*#' \
+        | grep -vE -- '--no-legend' \
+        | grep -E '(>[[:space:]]*/dev/null|&>[[:space:]]*/dev/null|^[0-9]+:[[:space:]]*(if|elif|!)[[:space:]]|\|\||&&)' || true)
+    [ -n "$h" ] && luf_hits="${luf_hits}$(basename "$f"): ${h}
+"
+done
+if [ "$luf_checked" -lt 10 ]; then
+    fail "list-unit-files exit-code guard inspected only ${luf_checked} file(s) (expected >= 10)"
+elif [ -z "$luf_hits" ]; then
+    pass "no 'systemctl list-unit-files' exit-code existence checks (${luf_checked} files)"
+else
+    fail "'systemctl list-unit-files' used as an exit-code existence check (always 0)" "$luf_hits"
+fi
+
+# ── v1.3.14: web health strip names the real filters timer ───────────────
+# SERVICE_HEALTH_UNITS asked for godns-filters-sync.timer, a unit nothing
+# creates, so the Services strip showed Filters as not_installed forever.
+flt_unit=$(sed -nE 's/^GODNS_FILTERS_UNIT="\$\{GODNS_FILTERS_UNIT:-([a-z0-9-]+)\}".*/\1/p' "$ROOT/lib/filters.sh" | head -1)
+if [ -z "$flt_unit" ]; then
+    fail "could not read GODNS_FILTERS_UNIT default from lib/filters.sh"
+elif grep -qF "(\"${flt_unit}.timer\", \"${flt_unit}.timer\")" "$ROOT/godns-web/server.py" \
+     && grep -qF "'${flt_unit}.timer': 'ui_svc_unit_filters'" "$ROOT/godns-web/static/pages/settings.js" \
+     && ! grep -rqF "godns-filters-sync." "$ROOT/godns-web" "$ROOT/lib" "$ROOT/godns.sh" "$ROOT/godns-bot" "$ROOT/NEIGHBOURS.md"; then
+    pass "web health strip and NEIGHBOURS.md use ${flt_unit}.timer (no phantom godns-filters-sync.*)"
+else
+    fail "web health strip / NEIGHBOURS.md disagree with GODNS_FILTERS_UNIT=${flt_unit}"
+fi
+
+# ── v1.3.14: timer/path teardown stops the oneshot and resets failed ──────
+# Every function that disables a .timer/.path and then unlinks unit files must
+# (a) stop the companion .service, or a run already in flight writes its files
+# after our rm, and (b) call `systemctl reset-failed`, or a oneshot that failed
+# before removal stays a `not-found failed` phantom in `systemctl --failed`.
+td_checked=0
+td_bad=""
+for f in "$ROOT"/godns.sh "$ROOT"/lib/*.sh "$ROOT"/godns-bot/actions.sh; do
+    [ -f "$f" ] || continue
+    out=$(awk -v F="$(basename "$f")" '
+        function flush() {
+            if (name != "" && dis && unit && rmu && reload) {
+                checked++
+                if (!rf) printf "%s:%s: no reset-failed\n", F, name
+                if (!stp) printf "%s:%s: companion .service not stopped\n", F, name
+            }
+            name=""; dis=0; unit=0; rmu=0; reload=0; rf=0; stp=0
+        }
+        /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{]/ { flush(); name=$1; sub(/[(].*/, "", name); next }
+        /^[}]/ { flush(); next }
+        name != "" && /^[[:space:]]*#/ { next }
+        name != "" && /systemctl disable --now/ { dis=1 }
+        name != "" && /[.](timer|path)/ { unit=1 }
+        name != "" && /rm -f/ { rmu=1 }
+        name != "" && /systemctl daemon-reload/ { reload=1 }
+        name != "" && /systemctl reset-failed/ { rf=1 }
+        name != "" && /systemctl stop/ { stp=1 }
+        END { flush(); printf "#checked=%d\n", checked }
+    ' "$f")
+    n=$(printf '%s\n' "$out" | sed -n 's/^#checked=//p')
+    td_checked=$((td_checked + ${n:-0}))
+    b=$(printf '%s\n' "$out" | grep -v '^#checked=' || true)
+    [ -n "$b" ] && td_bad="${td_bad}${b}
+"
+done
+if [ "$td_checked" -lt 8 ]; then
+    fail "timer teardown guard inspected only ${td_checked} function(s) (expected >= 8)"
+elif [ -z "$td_bad" ]; then
+    pass "all ${td_checked} timer/path teardown functions stop the oneshot and call reset-failed"
+else
+    fail "timer/path teardown without companion stop or reset-failed" "$td_bad"
 fi
 
 # ═══════════════════════════════════════════════════════════════════════

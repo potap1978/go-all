@@ -17,7 +17,9 @@ import sys
 VER_RE = re.compile(r'^GODNS_VERSION="([^"]+)"', re.M)
 # Файлы, изменение которых требует новой версии. Документация и служебное
 # сюда не входят: правка README не меняет поведения на сервере.
-CODE = re.compile(r'^(godns\.sh|install\.sh|lib/|tools/|test_)')
+CODE = re.compile(
+    r'^(godns\.sh|install\.sh|lib/|godns-web/|godns-bot/|\.i18n-keys/|tools/|test_)'
+)
 
 
 def sh(*args):
@@ -33,7 +35,7 @@ def version_at(ref):
 def _vkey(v):
     """Числовые разряды версии для сравнения. Хвост вида «-rc1» отбрасываем:
     он не участвует в порядке, который проверяет godns_version_lt."""
-    core = re.split(r'[^0-9.]', v, 1)[0]
+    core = re.split(r'[^0-9.]', v, maxsplit=1)[0]
     out = []
     for part in core.split("."):
         out.append(int(part) if part.isdigit() else 0)

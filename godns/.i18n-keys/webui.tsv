@@ -1,51 +1,146 @@
 # ── веб-панель: подменю ─────────────────────────────────────────────
-webui_menu_install	Установить / обновить панель	Install / update the panel
-webui_menu_access	Показать адрес и токен	Show address and token
-webui_menu_restart	Перезапустить панель	Restart the panel
-webui_menu_newpath	Новый секретный путь панели	New secret panel path
+webui_menu_install	Установить / обновить	Install / update
+webui_menu_access	Адрес и вход	URL & login
+webui_menu_restart	Перезапустить	Restart
+webui_menu_newpath	Новый путь панели	Rotate panel path
 webui_menu_remove	Снять панель	Remove the panel
-webui_remove_ask	Снять веб-панель? Адрес и токен сохранятся для повторной установки.	Remove the web panel? The address and token are kept for reinstall.
+webui_remove_ask	Снять панель? Адрес и токен сохранятся.	Remove panel? URL and token are kept.
 # ── веб-панель: установка ───────────────────────────────────────────
-webui_need_python	Нужен python3 — на целевых образах Ubuntu он есть всегда	python3 is required — every target Ubuntu image ships it
+webui_need_python	Требуется python3	python3 required
 webui_src_missing	Файлы панели не найдены: %s	Panel files not found: %s
-webui_no_free_port	Не нашлось свободного порта для панели	No free port available for the panel
-webui_path_failed	Не удалось сгенерировать секретный путь	Failed to generate a secret path
-webui_copy_failed	Не удалось разложить файлы панели в %s	Failed to copy panel files into %s
-webui_token_failed	Не удалось создать токен аварийного входа	Failed to create the emergency access token
-webui_unit_failed	Не удалось записать systemd-юнит панели	Failed to write the panel systemd unit
-webui_start_failed	Служба панели не запустилась — journalctl -u godns-web	Panel service failed to start — journalctl -u godns-web
-webui_no_cert_warn	Домена и сертификата ещё нет: панель доступна только через SSH-туннель	No domain or certificate yet: the panel is reachable only via SSH tunnel
-webui_installed_ok	Веб-панель установлена и запущена	Web panel installed and running
-webui_removed	Веб-панель снята: служба остановлена, юнит и файлы удалены	Web panel removed: service stopped, unit and files deleted
+webui_no_free_port	Нет свободного порта для панели	No free port for panel
+webui_path_failed	Ошибка генерации пути	Failed to generate path
+webui_copy_failed	Ошибка копирования файлов в %s	Failed to copy files to %s
+webui_token_failed	Ошибка создания локального токена	Failed to create local token
+webui_unit_failed	Ошибка записи systemd-юнита	Failed to write systemd unit
+webui_start_failed	Панель не запустилась (journalctl -u godns-web)	Panel failed to start (journalctl -u godns-web)
+webui_no_cert_warn	Нет сертификата — вход пока только по SSH-туннелю	No cert yet — SSH tunnel access only
+webui_installed_ok	Веб-панель запущена	Web panel running
+webui_removed	Веб-панель удалена	Web panel removed
 webui_not_installed	Панель не установлена	Panel is not installed
 webui_restarted	Панель перезапущена	Panel restarted
-webui_restart_failed	Панель не перезапустилась — journalctl -u godns-web	Panel failed to restart — journalctl -u godns-web
-webui_panel_newpath_ok	Новый адрес панели: %s	New panel address: %s
+webui_restart_failed	Ошибка перезапуска (journalctl -u godns-web)	Restart failed (journalctl -u godns-web)
+webui_panel_newpath_ok	Новый адрес: %s	New URL: %s
 # ── веб-панель: доступ ──────────────────────────────────────────────
-webui_access_title	Веб-панель — как войти	Web panel — how to sign in
+webui_access_title	Вход в веб-панель	Web panel access
 webui_access_url	Адрес	Address
-webui_access_url_none	появится после выбора домена и установки панели	appears after a domain is chosen and the panel installed
+webui_access_url_none	появится после выбора сертификата	needs domain & certificate
 webui_access_tunnel	SSH-туннель	SSH tunnel
 webui_access_local	Локально	Local
-webui_access_code_hint	Из браузера по адресу: код входа придёт в Telegram админам бота (5 минут, одноразовый)	From a browser at the address: a sign-in code goes to the bot admins in Telegram (5 minutes, single-use)
-webui_access_miniapp_hint	Из мини-аппа Telegram вход по подписи — код не нужен	From the Telegram mini app the signature signs you in — no code needed
+webui_access_code_hint	Вход по одноразовому коду в Telegram (5 мин)	One-time login code via Telegram (5m)
+webui_access_miniapp_hint	Из Telegram Mini App — вход без кода	Seamless login via Telegram Mini App
 webui_state_on	работает	running
-webui_state_off	установлена, но не работает	installed but not running
+webui_state_off	остановлена	stopped
 webui_state_not_installed	не установлена	not installed
 # ── веб-панель: файрвол и проверки аргументов ───────────────────────
-webui_bad_port	Порт: нужно число от 1 до 65535	Port: expected a number from 1 to 65535
-webui_ports_equal	Порты DoH и DoT не могут совпадать	DoH and DoT ports cannot be the same
+webui_bad_port	Порт: 1–65535	Port: 1–65535
+webui_ports_equal	Порты DoH и DoT совпадают	DoH and DoT ports must differ
 webui_bad_arg	Недопустимый аргумент	Invalid argument
 webui_bad_policy	Политика: roundrobin или fastest	Policy: roundrobin or fastest
 webui_no_upstreams	Нужен хотя бы один апстрим	At least one upstream is required
 webui_unknown_upstream	Неизвестный апстрим: %s	Unknown upstream: %s
-webui_app_updating	Обновляю код панели…	Updating panel code…
-webui_app_updated	Код панели обновлён, панель перезапущена.	Panel code updated, panel restarted.
-webui_app_update_failed	Не удалось обновить код панели — работает прежний.	Could not update panel code — the previous one keeps running.
+webui_app_updating	Обновление панели…	Updating panel…
+webui_app_updated	Панель обновлена.	Panel updated.
+webui_app_update_failed	Сбой обновления — работает прежняя версия.	Update failed — previous version kept.
 webui_bridge_unknown	bridge: неизвестное действие: %s	bridge: unknown action: %s
 webui_newpath_word	СМЕНИТЬ	CHANGE
-webui_newpath_warn	Адрес панели сменится — прежняя ссылка перестанет открываться. Наберите	The panel address will change — the old link stops working. Type
+webui_newpath_warn	Старая ссылка панели перестанет работать (404). Введите	Old panel URL will return 404. Type
 # ── веб-панель: свои апстримы (мост панели и фасад бота) ─────────────
-webui_custom_unknown	Своего апстрима с таким id нет: %s	There is no own upstream with this id: %s
-webui_custom_need_ack	Открытый DNS к публичному адресу без подтверждения не добавляется	Plain DNS to a public address is not added without confirmation
-webui_custom_enable_hint	В рабочий набор не включён. Включить: в панели — отметить в наборе и «Применить»; по SSH — «Пересобрать набор апстримов».	Not in the active set. To enable: in the panel — tick it in the set and “Apply”; over SSH — “Rebuild the upstream set”.
+webui_custom_unknown	Апстрим не найден: %s	Upstream not found: %s
+webui_custom_need_ack	Нужно подтверждение для открытого DNS наружу	Confirmation required for public plain DNS
+webui_custom_enable_hint	Добавлен без включения (отметьте в наборе и нажмите «Применить»).	Added inactive (select in set and Apply).
+# ── веб-панель: единый экран доступа и вход по паролю (v1.1.0) ───────
+webui_p_menu_access	Адреса и способы входа	URLs & login methods
+webui_p_menu_reset_pw	Сбросить пароль	Reset password
+webui_p_menu_public	Вход по HTTPS	HTTPS access
+webui_p_menu_trust_tun	SSH-туннель без токена	Tokenless SSH tunnel
+webui_p_pw_set_badge	%s · задан	%s · set
+webui_p_pw_unset_badge	не задан	not set
+webui_p_pub_on_badge	вкл :%s	on :%s
+webui_p_pub_off_badge	выкл	off
+webui_p_tun_trust_on	вкл	on
+webui_p_tun_trust_off	с токеном	token
+webui_p_scr_title	Доступ к веб-панели	Web Panel Access
+webui_p_lbl_service	Служба	Service
+webui_p_svc_active	работает · %s + 127.0.0.1	running · %s + 127.0.0.1
+webui_p_svc_stopped	остановлена	stopped
+webui_p_svc_absent	не установлена	not installed
+webui_p_lbl_cert	Сертификат	Certificate
+webui_p_sec_https	1. Внешний HTTPS	1. External HTTPS
+webui_p_https_on	✓ ВКЛЮЧЁН	✓ ENABLED
+webui_p_https_off	✗ ВЫКЛЮЧЕН	✗ DISABLED
+webui_p_lbl_url	Адрес	URL
+webui_p_lbl_pw	Пароль	Password
+webui_p_pw_active	логин: %s · обновлён %s	login: %s · updated %s
+webui_p_pw_missing	не задан («Сбросить пароль»)	not set (“Reset password”)
+webui_p_lbl_tgcode	Код в Telegram	Telegram code
+webui_p_tg_active	вкл (админов: %s)	on (admins: %s)
+webui_p_tg_unlinked	бот без админов	no bot admins yet
+webui_p_tg_off	бот не подключён	bot not linked
+webui_p_lbl_miniapp	Mini App	Mini App
+webui_p_mini_active	вкл (вход из Telegram)	on (Telegram launch)
+webui_p_mini_wait	нужен бот и HTTPS	needs bot & HTTPS
+webui_p_sec_tunnel	2. SSH-туннель (работает всегда)	2. SSH tunnel (always active)
+webui_p_lbl_step1	Шаг 1 (на ПК)	Step 1 (on PC)
+webui_p_lbl_step2	Шаг 2 (браузер)	Step 2 (browser)
+webui_p_lbl_notoken	Без токена	Tokenless tunnel
+webui_p_notoken_yes	вкл (доверие 127.0.0.1)	on (127.0.0.1 trusted)
+webui_p_notoken_no	выкл (нужен ?token=… из %s)	off (needs ?token=… from %s)
+webui_p_issued_hdr	Доступ к панели (показывается ОДИН РАЗ!):	Panel credentials (shown ONCE!):
+webui_p_issued_login	Логин	Login
+webui_p_issued_pass	Пароль	Password
+webui_p_issued_note	Сохраните пароль — хранится только хеш scrypt (%s).	Save password now — only scrypt hash is stored (%s).
+webui_p_reset_title	Сброс пароля панели	Reset panel password
+webui_p_login_ask	Логин [%s]:	Login [%s]:
+webui_p_login_bad	Логин: 3–32 знака (A-Z, 0-9, . _ -).	Login: 3–32 chars (A-Z, 0-9, . _ -).
+webui_p_pass_ask	Пароль (Enter — сгенерировать 20 знаков):	Password (Enter = generate 20 chars):
+webui_p_pass_short	Длина пароля: 12–128 символов.	Password must be 12–128 chars.
+webui_p_pass_write_err	Ошибка сохранения пароля.	Failed to save password.
+webui_p_pub_enabled_msg	HTTPS-вход в панель включён.	Panel HTTPS access enabled.
+webui_p_pub_disabled_msg	HTTPS выключен (доступен SSH-туннель 127.0.0.1).	HTTPS disabled (127.0.0.1 SSH tunnel active).
+webui_p_tun_enabled_msg	Вход по SSH-туннелю без токена включён.	Tokenless SSH tunnel enabled.
+webui_p_tun_disabled_msg	В SSH-туннеле требуется ?token=… или пароль.	SSH tunnel requires ?token=… or password.
+# ── lib/webui.sh: ключи экрана доступа, пароля и привязки IP ─────────
+webui_pwd_issued_title	Пароль панели (показывается ОДИН РАЗ):	Panel password (shown ONCE):
+webui_pwd_login_lbl	Логин	Login
+webui_pwd_pass_lbl	Пароль	Password
+webui_pwd_once_hint	Сохраните пароль — на диске только хеш scrypt.	Save now — only scrypt hash is stored.
+webui_bad_login	Логин: 3–32 знака (A-Z, 0-9, . _ -)	Login: 3–32 chars (A-Z, 0-9, . _ -)
+webui_pwd_gen_failed	Ошибка генерации пароля	Password generation failed
+webui_pwd_save_failed	Ошибка записи хеша	Failed to save hash
+webui_login_updated	Логин: %s	Login: %s
+webui_public_on	HTTPS панели включён	Panel HTTPS enabled
+webui_public_off	HTTPS панели выключен (остался SSH-туннель)	Panel HTTPS disabled (SSH tunnel active)
+webui_trust_on	Вход по SSH-туннелю без токена включён	Tokenless SSH tunnel enabled
+webui_trust_off	В SSH-туннеле нужен токен или пароль	Token or password required in SSH tunnel
+webui_acc_service	Служба	Service
+webui_acc_nocert	нет сертификата (только туннель)	no cert (tunnel only)
+webui_acc_cert	Сертификат	Certificate
+webui_acc_off	ВЫКЛЮЧЕН	DISABLED
+webui_acc_on	ВКЛЮЧЁН	ENABLED
+webui_acc_wait_cert	НУЖЕН СЕРТИФИКАТ	NEEDS CERT
+webui_acc_sec_https	1. Вход по HTTPS	1. HTTPS access
+webui_acc_url_disabled	выключен	disabled
+webui_acc_active	активен	active
+webui_acc_pwd_unset	не задан	not set
+webui_acc_by_pwd	Пароль	Password
+webui_acc_bot_on	вкл (админов: %s)	on (admins: %s)
+webui_acc_mini_need_https	нужен HTTPS	needs HTTPS
+webui_acc_bot_off	бот не привязан	bot not linked
+webui_acc_mini_off	нужна привязка бота	link bot first
+webui_acc_tg_code	Код в Telegram	Telegram code
+webui_acc_sec_local	2. SSH-туннель (всегда активен)	2. SSH tunnel (always active)
+webui_acc_tok_url	С токеном	With token
+webui_acc_tokenless	Без токена	Tokenless
+webui_acc_trust_yes	вкл (доверие 127.0.0.1)	on (127.0.0.1 trusted)
+webui_acc_trust_no	выкл (нужен токен/пароль)	off (token/password required)
+webui_bad_bind_ip	Неверный IP: %s	Invalid IP: %s
+webui_bad_bind_ip6	Неверный IPv6: %s	Invalid IPv6: %s
+webui_bind_ip_not_on_host	IP %s нет на сервере	IP %s not on host
+webui_bind_both_none	Включите хотя бы IPv4 или IPv6	Enable IPv4 or IPv6
+webui_cert_not_usable	Сертификат непригоден (%s)	Certificate unusable (%s)
+webui_cert_not_found	Сертификат %s не найден	Certificate %s not found
+webui_cert_selected_ok	Сертификат: %s (%s)	Certificate: %s (%s)
+webui_pwd_save_enter	Сохраните пароль и нажмите Enter…	Save password and press Enter…
+webui_setup_deploy_ok	Сервер goDNS pro развёрнут и запущен.	goDNS pro server deployed and running.
+webui_setup_deploy_failed	Не удалось развернуть dnsdist.	Failed to deploy dnsdist.

@@ -1,0 +1,62 @@
+# goDNS pro — Personal per-user DoH/DoT resolvers. key<TAB>russian<TAB>english
+users_err_argv_token	Передавайте токен через GODNS_USER_TOKEN, не аргументом.	Pass token via GODNS_USER_TOKEN, not argv.
+users_err_name_empty	Укажите имя.	Name required.
+users_err_name_long	Имя длиннее 64 знаков.	Name max 64 chars.
+users_err_note_long	Заметка длиннее 160 знаков.	Note max 160 chars.
+users_err_token_short	Токен короче 8 знаков.	Token min 8 chars.
+users_err_token_long	Токен длиннее 48 знаков.	Token max 48 chars.
+users_err_token_chars	Токен: допустимы A-Z, a-z, 0-9, _ и -.	Token: A-Z, a-z, 0-9, _ and - only.
+users_err_token_conflict_root	Совпадает с основным путём администратора.	Conflicts with primary admin DoH path.
+users_err_token_conflict_user	Токен уже занят другим пользователем.	Token already used by another user.
+users_err_write_failed	Ошибка записи пользователей.	Failed to save users.
+users_err_bad_id	Неверный ID: %s	Invalid ID: %s
+users_err_not_found	Пользователь не найден: %s	User not found: %s
+users_err_filter_mode	Неверный фильтр %s (global/on/off).	Invalid filter %s (global/on/off).
+users_err_bad_enabled	Неверный статус %s (yes/no).	Invalid status %s (yes/no).
+users_m_list	Список и статистика	List & stats
+users_m_add	Добавить пользователя	Add user
+users_m_toggle	Пауза / включить	Pause / resume
+users_m_fmode	Режим фильтрации	Filter mode
+users_m_rotate	Новый секретный путь	Rotate secret path
+users_m_remove	Удалить пользователя	Remove user
+users_m_badge	активн.: %s/%s	active: %s/%s
+users_c_list_title	Пользователи DNS	DNS users
+users_c_none	Пользователей пока нет (основной адрес работает).	No personal users yet (primary URL active).
+users_c_col_name	Пользователь	User
+users_c_col_state	Статус	State
+users_c_col_filter	Фильтр	Filter
+users_c_col_q24	24ч запр./блок.	24h q/blk
+users_c_state_on	активен	active
+users_c_state_paused	пауза	paused
+users_c_fm_global	общий	global
+users_c_fm_on	всегда вкл	always on
+users_c_fm_off	выкл	off
+users_c_pick_prompt	Номер (0 — отмена):	Number (0 = cancel):
+users_c_card_ask	Номер для карточки/QR (Enter — назад):	Number for card/QR (Enter = back):
+users_c_add_title	Новый пользователь	New user
+users_c_add_name_ask	Имя / устройство (напр. iPhone):	Name / device (e.g. iPhone):
+users_c_add_fmode_hdr	Фильтрация:	Filtering:
+users_c_add_fm_1	Как глобально (global)	Follow global (global)
+users_c_add_fm_2	Всегда фильтровать (on)	Always filter (on)
+users_c_add_fm_3	Без фильтра (off)	No filter (off)
+users_c_add_fmode_ask	Выбор [1]:	Choice [1]:
+users_c_add_note_ask	Заметка (Enter — пусто):	Note (Enter = skip):
+users_c_added_ok	Создан «%s» (%s).	Created '%s' (%s).
+users_c_card_title	Пользователь: %s	User: %s
+users_c_card_doh	DoH	DoH
+users_c_card_dot	DoT	DoT
+users_c_card_dot_none	нужен DoT и сертификат *.%s (используйте DoH)	needs DoT & *.%s wildcard cert (use DoH)
+users_c_card_stats	Запросы (1ч/24ч/всего)	Queries (1h/24h/total)
+users_c_card_blocked24	24ч блок.: %s	24h blocked: %s
+users_c_card_profile	Профиль Apple	Apple profile
+users_c_card_profile_na	нужен DoH :443 или DoT :853	needs DoH :443 or DoT :853
+users_c_card_qr_ask	Показать QR-код DoH?	Show DoH QR code?
+users_c_toggled_on	«%s» включён.	'%s' resumed.
+users_c_toggled_off	«%s» на паузе (REFUSED).	'%s' paused (REFUSED).
+users_c_fmode_saved	Фильтр «%s»: %s.	Filter for '%s': %s.
+users_c_rotate_word	СМЕНИТЬ	ROTATE
+users_c_rotate_warn	Старая ссылка «%s» сразу вернёт 404. Введите	Old URL for '%s' will return 404. Type
+users_c_rotated_ok	Путь «%s» обновлён.	Path rotated for '%s'.
+users_c_remove_word	УБРАТЬ	REMOVE
+users_c_remove_warn	Пользователь «%s» и статистика удалятся, ссылка отключится. Введите	Deletes '%s', stats, and revokes URL. Type
+users_c_removed_ok	«%s» удалён.	'%s' removed.

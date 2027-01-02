@@ -1,0 +1,14 @@
+# ── web panel v1.3.7 Wave 7 pages keys (upstreams, network, settings) ───
+ui_ups_measured_ago	Замер: {0}	Measured: {0}
+ui_ups_qcount	{0} запр.	{0} req
+ui_ups_report_sheet_title	Живой отчёт апстримов	Live Upstream Report
+ui_ups_report_sheet_sub	Текущее состояние резолверов в dnsdist	Live resolver states in dnsdist
+ui_ups_report_col_addr	Адрес:порт	Address
+ui_ups_report_col_state	Статус	State
+ui_ups_report_col_queries	Запросов	Queries
+ui_ups_report_cache_note	Счётчик «Запросов» показывает только обращения при промахе кэша (cache-miss) — большинство ответов dnsdist отдаёт мгновенно из кэша.	The “Queries” counter tracks cache-miss upstream requests only — most answers are served instantaneously from dnsdist cache.
+ui_ups_report_raw	Сырой вывод dnsdist	Raw dnsdist output
+ui_ups_report_empty	Нет активных резолверов в отчёте	No active resolvers in report
+ui_ups_sort_tip	Сортировать по столбцу «{0}»	Sort by “{0}”
+ui_net_ipv6_off_badge	Выключен	Disabled
+ui_svc_warp_ready_standby	Готов (:{0})	Ready (:{0})
