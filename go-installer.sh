@@ -21,7 +21,7 @@
 # попадает: /proc/<pid>/cmdline читает любой локальный пользователь.
 #
 # Локальное дерево вместо GitHub: GOINST_SRC_<id>=/путь, где id — один из
-# govless gotelegram godns gokaskad gowarp. Ветка: GOINST_REF_<id>.
+# govless gotelegram godns gokaskad gowarp goamnezia. Ветка: GOINST_REF_<id>.
 
 set -uo pipefail
 
@@ -31,7 +31,7 @@ if [ -z "${GOINST_SOURCE_ONLY:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] && [ -
     done
 fi
 
-GOINST_VERSION="1.4.4"
+GOINST_VERSION="1.4.6"
 GOINST_DIR="${GOINST_DIR:-/opt/go-installer}"
 GOINST_BIN="${GOINST_BIN:-/usr/local/bin/goinstall}"
 GOINST_BIN_ALIAS="${GOINST_BIN_ALIAS:-/usr/local/bin/go-installer}"
@@ -40,6 +40,7 @@ GOINST_SELF_REPO="${GOINST_SELF_REPO:-potap1978/go-all}"
 GOINST_SELF_REF="${GOINST_SELF_REF:-main}"
 GOINST_UPDATES_DEFAULT_URL="https://raw.githubusercontent.com/potap1978/go-all/main/updates/v1"
 GOINST_NO_UPDATES_FEED="${GOINST_NO_UPDATES_FEED:-1}"
+GOINST_UPDATES_DEFAULT_URLS="${GOINST_UPDATES_DEFAULT_URLS:-}"
 GOINST_UPDATES_PUBKEY="${GOINST_UPDATES_PUBKEY:-19302523a9a3b669c6d29675e1e7c9135c73f49990c2d6e8b14c84337986a08d}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -51,444 +52,6 @@ PRODUCTS=(govless gotelegram godns gokaskad gowarp goamnezia)
 # Установщик работает раньше любого продукта, своей таблицы строк у него
 # нет — две фразы рядом. Порядок: маркер соседа → локаль → русский.
 # Файл, где запомнен язык, выбранный в самом goInstaller.
-# --- upstream 1.4.3 helper functions (restored) ---
-_cert_live_path() {
-    command -v python3 >/dev/null 2>&1 || return 1
-    python3 -I - "$1" "$2" <<'PY' 2>/dev/null
-import os, sys
-le, dom = sys.argv[1], sys.argv[2]
-live = os.path.realpath(os.path.join(le, "live"))
-arch = os.path.realpath(os.path.join(le, "archive"))
-ddir = os.path.join(le, "live", dom)
-if os.path.islink(ddir):
-    sys.exit(1)
-rdir = os.path.realpath(ddir)
-if not (rdir.startswith(live + os.sep) and rdir != live):
-    sys.exit(1)
-cert = os.path.join(ddir, "cert.pem")
-rcert = os.path.realpath(cert)
-if not (rcert.startswith(live + os.sep) or rcert.startswith(arch + os.sep)):
-    sys.exit(1)
-if not os.path.isfile(rcert):
-    sys.exit(1)
-print(cert)
-PY
-}
-_cut_to_v() {  # _cut_to_v <var> <строка> <ширина>
-    local __ct_s="$2" __ct_w="$3" __ct_n=0 __ct_r=""
-    if [ "$__ct_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
-    _str_len_v __ct_n "$__ct_s"
-    if [ "$__ct_n" -gt "$__ct_w" ]; then
-        if [ "$__ct_w" -eq 1 ]; then printf -v "$1" '…'; return 0; fi
-        _str_cut_v __ct_r "$__ct_s" "$((__ct_w-1))"
-        printf -v "$1" '%s…' "$__ct_r"
-    else
-        printf -v "$1" '%s' "$__ct_s"
-    fi
-}
-_cut_words_v() {  # _cut_words_v <var> <строка> <ширина>
-    local __cw_s="$2" __cw_w="$3" __cw_l=0 __cw_t="" __cw_n="" __cw_rest="" __cw_pl=0
-    if [ "$__cw_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
-    _str_len_v __cw_l "$__cw_s"
-    if [ "$__cw_l" -le "$__cw_w" ]; then printf -v "$1" '%s' "$__cw_s"; return 0; fi
-    if [ "$__cw_w" -lt 2 ]; then _cut_to_v "$1" "$__cw_s" "$__cw_w"; return 0; fi
-    _str_cut_v __cw_t "$__cw_s" "$((__cw_w-1))"; _str_cut_v __cw_n "$__cw_s" "$__cw_w"; __cw_rest="${__cw_n#"$__cw_t"}"
-    if [ "$__cw_rest" != " " ] && [[ "$__cw_t" == *" "* ]]; then
-        _str_len_v __cw_pl "${__cw_t% *}"
-        [ "$__cw_pl" -ge $(( __cw_w / 2 )) ] && __cw_t="${__cw_t% *}"
-    fi
-    while :; do
-        case "$__cw_t" in
-            *" ") __cw_t="${__cw_t% }" ;;  *",") __cw_t="${__cw_t%,}" ;;  *";") __cw_t="${__cw_t%;}" ;;
-            *":") __cw_t="${__cw_t%:}" ;;  *"—") __cw_t="${__cw_t%—}" ;;  *"-") __cw_t="${__cw_t%-}" ;;
-            *) break ;;
-        esac
-    done
-    printf -v "$1" '%s…' "$__cw_t"
-}
-_fmt_epoch() { local __fe_out=""; _fmt_epoch_v __fe_out "$1" "${2:--1}"; printf '%s' "$__fe_out"; }
-
-# Наличие команды; GOINST_FAKE_CMDS="warp-cli" — подмена для тестов.
-have_cmd() {
-    if [ -n "${GOINST_FAKE_CMDS+x}" ]; then
-        case " ${GOINST_FAKE_CMDS} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
-    fi
-    command -v "$1" >/dev/null 2>&1
-}
-_fmt_epoch_v() {  # _fmt_epoch_v <var> <fmt> [epoch|-1]
-    local __fe_v="$1" __fe_f="$2" __fe_e="${3:--1}" __fe_r=""
-    if [ "$_BASH_PRINTF_T" = 1 ]; then printf -v "$__fe_v" "%(${__fe_f})T" "$__fe_e"; return 0; fi
-    if [ "$__fe_e" = -1 ]; then __fe_r=$(date "+${__fe_f}" 2>/dev/null) || __fe_r=""
-    else __fe_r=$(date -d "@${__fe_e}" "+${__fe_f}" 2>/dev/null || date -r "${__fe_e}" "+${__fe_f}" 2>/dev/null) || __fe_r=""; fi
-    printf -v "$__fe_v" '%s' "$__fe_r"
-}
-_gh_bg_clear() { _GOINST_BG_PIDS=(); }
-
-token_load() {
-    local env_tok="${GH_TOKEN:-${GOTELEGRAM_PAT:-${GITHUB_PAT:-${GOINST_TOKEN:-}}}}"
-    if [ -n "$env_tok" ]; then
-        env_tok="${env_tok//[[:space:][:cntrl:]\"\\]/}"
-        if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
-    fi
-    if [ -r "$TOKEN_FILE" ]; then
-        TOKEN=""; IFS= read -r TOKEN < "$TOKEN_FILE" 2>/dev/null || true
-        TOKEN="${TOKEN//[[:space:][:cntrl:]\"\\]/}"
-        [ -n "$TOKEN" ] && { TOKEN_FROM="file"; return 0; }
-    fi
-    TOKEN=""; TOKEN_FROM=""; return 1
-}
-_gh_bg_set() { _gh_trap_ensure; _GOINST_BG_PIDS=("$@"); }
-_gh_bg_clear() { _GOINST_BG_PIDS=(); }
-
-token_load() {
-    local env_tok="${GH_TOKEN:-${GOTELEGRAM_PAT:-${GITHUB_PAT:-${GOINST_TOKEN:-}}}}"
-    if [ -n "$env_tok" ]; then
-        env_tok="${env_tok//[[:space:][:cntrl:]\"\\]/}"
-        if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
-    fi
-    if [ -r "$TOKEN_FILE" ]; then
-        TOKEN=""; IFS= read -r TOKEN < "$TOKEN_FILE" 2>/dev/null || true
-        TOKEN="${TOKEN//[[:space:][:cntrl:]\"\\]/}"
-        [ -n "$TOKEN" ] && { TOKEN_FROM="file"; return 0; }
-    fi
-    TOKEN=""; TOKEN_FROM=""; return 1
-}
-_gh_cfg_add() {
-    [ -n "${1:-}" ] || return 0
-    _gh_trap_ensure
-    _GH_TMP_CFGS+=("$1")
-    return 0
-}
-_gh_cfg_clean() {
-    local f p
-    for p in ${_GOINST_BG_PIDS[@]+"${_GOINST_BG_PIDS[@]}"}; do
-        [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
-    done
-    _GOINST_BG_PIDS=()
-    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
-        [ -n "$f" ] && rm -f -- "$f" 2>/dev/null
-    done
-    _GH_TMP_CFGS=()
-    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
-        [ -n "$f" ] && rm -rf -- "$f" 2>/dev/null
-    done
-    _GOINST_TMPS=()
-}
-_gh_cfg_del() {
-    local target="${1:-}" f
-    local -a keep=()
-    [ -n "$target" ] && rm -f -- "$target" 2>/dev/null
-    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
-        [ "$f" = "$target" ] || keep+=("$f")
-    done
-    _GH_TMP_CFGS=(${keep[@]+"${keep[@]}"})
-}
-_gh_tmp_add() {
-    [ -n "${1:-}" ] || return 0
-    _gh_trap_ensure
-    _GOINST_TMPS+=("$1")
-    return 0
-}
-_gh_tmp_del() {
-    local target="${1:-}" f
-    local -a keep=()
-    [ -n "$target" ] && rm -rf -- "$target" 2>/dev/null
-    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
-        [ "$f" = "$target" ] || keep+=("$f")
-    done
-    _GOINST_TMPS=(${keep[@]+"${keep[@]}"})
-}
-_gh_trap_ensure() {
-    if [ "${_UI_TRAP_PID:-}" != "$BASHPID" ] && [ "${_UI_POLL_TRAP_PID:-}" != "$BASHPID" ] && [ "${_PICK_MENU_TRAP_PID:-}" != "$BASHPID" ] && [ "${_GH_TRAP_PID:-}" != "$BASHPID" ]; then
-        _GH_TMP_CFGS=()
-        _GOINST_TMPS=()
-        _GOINST_BG_PIDS=()
-        trap '_gh_cfg_clean' EXIT
-        _GH_TRAP_PID="$BASHPID"
-    fi
-}
-_gh_tries_say() {
-    local n="${GH_TRIES:-4}" w d h
-    case "$n" in ''|*[!0-9]*) n=4 ;; esac
-    if [ "${LANG_CODE:-ru}" = en ]; then
-        if [ "$n" -eq 1 ]; then w="time"; else w="times"; fi
-        printf 'Tried %s %s per request, waiting up to %s s.' "$n" "$w" "$GH_MT"
-    else
-        d=$(( 10#$n % 10 )); h=$(( 10#$n % 100 ))
-        if [ "$d" -ge 2 ] && [ "$d" -le 4 ] && { [ "$h" -lt 12 ] || [ "$h" -gt 14 ]; }; then w="раза"
-        else w="раз"; fi
-        printf 'Пробовал %s %s на каждый запрос, ожидание до %s с.' "$n" "$w" "$GH_MT"
-    fi
-}
-_ik_dir_mtime() {
-    local mt
-    mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || return 1
-    case "$mt" in ''|*[!0-9]*) return 1 ;; esac
-    printf '%s' "$mt"
-}
-_ik_wall_now() {
-    local t=""
-    if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 2 ]; }; then
-        printf -v t '%(%s)T' -1 2>/dev/null || t=""
-    fi
-    [ -n "$t" ] || t=$(date +%s 2>/dev/null) || t=0
-    printf '%s' "$t"
-}
-_menu_next_v() {  # _menu_next_v <var> <текущий> <шаг> — ход с пропуском разделителей
-    local __mn_cur="$2" __mn_step="$3" __mn_n="${#MENU_KEY[@]}" __mn_i=0
-    while [ "$__mn_i" -lt "$__mn_n" ]; do
-        __mn_cur=$(( (__mn_cur + __mn_step + __mn_n) % __mn_n ))
-        [ "${MENU_KEY[$__mn_cur]}" = "-" ] || { printf -v "$1" '%s' "$__mn_cur"; return 0; }
-        __mn_i=$((__mn_i+1))
-    done
-    printf -v "$1" '%s' "$2"
-}
-_pad_to_v() {  # _pad_to_v <var> <строка> <ширина>
-    local __pt_s="$2" __pt_w="$3" __pt_n=0
-    _str_len_v __pt_n "$__pt_s"
-    if [ "$__pt_n" -gt "$__pt_w" ]; then _cut_to_v "$1" "$__pt_s" "$__pt_w"; return 0; fi
-    printf -v "$1" '%s%*s' "$__pt_s" "$((__pt_w-__pt_n))" ''
-}
-_preflight_run() {
-    local id="$1" mode="${2:-pro}" line proto port level what holders h proc pid owner addr
-    local self_reinstall="no" osl
-    PF_MUST=0; PF_SOFT=0; PF_OSMUST=0; PF_LINES=""
-    # Для экрана «Аркады»: строки таблицы «порт|ok|bad|note|info|что это|кто
-    # держит» и сообщения правил. Печать при этом прежняя.
-    PF_ROWS=(); PF_MSGS=()
-    scan_listeners
-    # Контейнеры — здесь, а не только внутри $(port_holders …): там это
-    # подоболочка, и причина отказа docker (DOCKER_ERR) до строки таблицы
-    # не доходила.
-    scan_docker
-    scan_registry
-
-    print_header "$(bi "Проверка перед установкой" "Pre-install check"): $(prod_name "$id")$( prod_has_modes "$id" && printf ' (%s)' "$(mode_name "$mode")")"
-
-    # ОС
-    PF_CAPTURE=1
-    while IFS= read -r osl; do
-        [ -n "$osl" ] || continue
-        level="${osl%%|*}"; what="${osl#*|}"
-        if [ "$level" = "must" ]; then err "$what"; PF_MUST=$((PF_MUST+1)); PF_OSMUST=$((PF_OSMUST+1)); _pf_add "os|must|$what"
-        else warn "$what"; PF_SOFT=$((PF_SOFT+1)); _pf_add "os|soft|$what"; fi
-    done < <(prod_os_check "$id")
-    PF_CAPTURE=""
-
-    if prod_installed "$id"; then
-        local free
-        if free=$(prod_free_edition "$id"); then
-            say "$(bi "Стоит бесплатный ${free} из инструкции — $(prod_name "$id") встанет поверх него; порты ${free} считаются своими." "The free ${free} from the guide is installed — $(prod_name "$id") installs over it; the ${free} ports count as its own.")"
-        else
-            say "$(bi "$(prod_name "$id") уже установлен — это переустановка/обновление; его собственные порты не считаются занятыми." "$(prod_name "$id") is already installed — this is a reinstall/upgrade; its own ports do not count as busy.")"
-        fi
-        self_reinstall="yes"
-    fi
-
-    # Порты
-    echo "" >&2
-    # Колонка статуса — один символ: ✓ свободен/свой, ✗ занят (препятствие),
-    # ! занят (замечание), · занят (к сведению). Слова со статусом — в
-    # хвосте строки: printf '%-9s' считает БАЙТЫ, и кириллица разъезжается.
-    # Вся таблица — в stderr, как и say/warn/err: иначе через пайп строки
-    # двух потоков перемешиваются.
-    echo -e "  ${DIM}$(bi "✓ свободен или свой   ✗ занят, препятствие   ! занят, замечание   · занят, к сведению" "✓ free or own   ✗ busy, blocker   ! busy, remark   · busy, note")${NC}" >&2
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        IFS='|' read -r proto port level what <<<"$line"
-        holders=$(port_holders "$proto" "$port")
-        if [ -z "$holders" ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s\n" "$port/$proto" "$what" >&2
-            _pf_add "$port/$proto|free|$level"
-            PF_ROWS+=("$port/$proto|ok|$what|")
-            continue
-        fi
-        # Берём первого держателя — для решения его достаточно.
-        h="${holders%%$'\n'*}"
-        IFS='|' read -r proc pid owner addr <<<"$h"
-        # Чужую панель 3X-UI установщик goVLESS pro не сносит, а берёт себе:
-        # xray на её портах остаётся тем же. Что при этом меняется — в
-        # правилах соседства ниже.
-        # Прежний MTProxy установщик goTelegram pro останавливает сам (миграция
-        # v1): порт достаётся telemt.
-        if [ "$id" = gotelegram ] && [ "$owner" = mtproxy ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "прежний MTProxy, его остановит" "earlier MTProxy, stopped by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
-            _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "прежний MTProxy" "earlier MTProxy")")
-            continue
-        fi
-        if [ "$id" = govless ] && [ "$owner" = xui ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "панель 3X-UI, её возьмёт" "3X-UI panel, taken over by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
-            _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "панель 3X-UI" "3X-UI panel")")
-            continue
-        fi
-        # «Свой» — только при переустановке. Если продукт по маркерам не
-        # стоит, а его юниты держат порты, это остатки прежней установки,
-        # и их надо назвать: установщик продукта на них споткнётся.
-        if [ "$owner" = "$id" ] && [ "$self_reinstall" = "yes" ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "свой" "own"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
-            _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "свой: " "own: ")$proc")
-            continue
-        fi
-        local who
-        if [ "$proc" = docker-proxy ] && [ "$self_reinstall" = yes ] && prod_uses_docker "$id"; then
-            # Порт держит контейнер, а чей — docker не сказал (не ответил или
-            # отказал). Продукт стоит и сам держит свои порты в контейнерах:
-            # при его обновлении это почти наверняка его же контейнер, и
-            # запрещать обновление из-за него нельзя. Причину называем.
-            who="docker-proxy ($(bi "контейнер не опознан, при обновлении $(prod_name "$id") это, скорее всего, его собственный" "container not identified; when updating $(prod_name "$id") it is most likely its own")${DOCKER_ERR:+; docker: $DOCKER_ERR})"
-            [ "$level" = must ] && level=soft
-        elif [ "$owner" = "$id" ] && [ "${proc#docker:}" != "$proc" ]; then
-            # Контейнер AmneziaWG приложения Amnezia (или прежней установки):
-            # первый экран мастера goAmnezia pro предлагает подхватить его
-            # вместе с людьми, Ленивый pro подхватывает без вопроса, и порт
-            # остаётся за тем же контейнером. Поэтому это замечание, а не
-            # препятствие; откажется человек от подхвата — pro без UDP 443
-            # не встанет, и это скажет уже сам мастер.
-            who="$proc ($(bi "контейнер AmneziaWG уже на машине — $(prod_name "$id") предложит подхватить его вместе с людьми" "an AmneziaWG container is already here — $(prod_name "$id") offers to adopt it along with its users"))"
-            [ "$level" = must ] && level=soft
-        elif [ "$id" = gowarp ] && [ "$port" = 40000 ] && [ "$owner" = godns ] && _godns_warp_managed; then
-            who="$proc → $(prod_name godns)"
-            [ "$level" = must ] && level=soft
-        elif [ "$owner" = "$id" ]; then who="$proc ($(bi "остатки прежней установки" "leftovers of a previous install") $(prod_name "$owner"))"
-        elif [ "$owner" = "$proc" ] || [ "$owner" = "system" ] || [ "$owner" = "nginx" ]; then who="$proc"
-        else who="$proc → $(prod_name "$owner")"; fi
-        local whou="$who"
-        [ -n "$pid" ] && who="$who, pid $pid"
-        case "$level" in
-            must) PF_ROWS+=("$port/$proto|bad|$what|$whou") ;;
-            soft) PF_ROWS+=("$port/$proto|note|$what|$whou") ;;
-            *)    PF_ROWS+=("$port/$proto|info|$what|$whou") ;;
-        esac
-        case "$level" in
-            must)
-                printf "  %-11s ${RED}✗${NC}  %s ${RED}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
-                PF_MUST=$((PF_MUST+1)); _pf_add "$port/$proto|busy|must|$owner|$proc" ;;
-            soft)
-                printf "  %-11s ${YELLOW}!${NC}  %s ${YELLOW}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
-                PF_SOFT=$((PF_SOFT+1)); _pf_add "$port/$proto|busy|soft|$owner|$proc" ;;
-            info)
-                printf "  %-11s ${DIM}·  %s — $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
-                _pf_add "$port/$proto|busy|info|$owner|$proc" ;;
-        esac
-    done < <(prod_ports "$id" "$mode"; prod_ports_opt "$id")
-    echo "" >&2
-
-    # Особые правила соседства — то, чего таблица портов не выражает.
-    PF_CAPTURE=1
-    preflight_extra "$id" "$mode"
-    PF_CAPTURE=""
-
-    # Итог
-    if [ "$PF_MUST" -gt 0 ] && [ "$PF_MUST" -eq "$PF_OSMUST" ]; then
-        err "$(bi "Ставить нельзя: на этой системе $(prod_name "$id") не ставится — см. выше." "Cannot install: $(prod_name "$id") does not install on this system — see above.")"
-        osup_hint_ok "$id" && say "$(osup_hint_text)"
-        return 1
-    elif [ "$PF_MUST" -gt 0 ]; then
-        err "$(bi "Ставить нельзя: препятствий — ${PF_MUST}. Снимите препятствия выше и запустите проверку снова." "Cannot install: ${PF_MUST} blocker(s). Remove the blockers above and re-run the check.")"
-        return 1
-    elif [ "$PF_SOFT" -gt 0 ]; then
-        warn "$(bi "Препятствий нет, замечаний — ${PF_SOFT}. Установщик продукта предложит запасные варианты." "No blockers, ${PF_SOFT} remark(s). The product installer will offer fallbacks.")"
-        return 2
-    fi
-    ok "$(bi "Порты свободны, требования выполнены." "Ports are free, requirements are met.")"
-    return 0
-}
-_prod_readiness_run() {
-    local id="$1" rc m first="" i=0 modes=()
-    read -r -a modes <<<"$(prod_modes "$id")"
-    [ "${#modes[@]}" -gt 0 ] || modes=(pro)
-    for m in "${modes[@]}"; do
-        if [ "${_PF_CACHE_ID:-}" = "$id" ] && [ "${_PF_CACHE_MODE:-}" = "$m" ]; then
-            rc="$_PF_CACHE_RC"; PF_LINES="$_PF_CACHE_LINES"
-        else
-            preflight "$id" "$m" >/dev/null 2>&1; rc=$?
-        fi
-        if [ "$i" -eq 0 ]; then
-            case "$rc" in
-                0) printf 'g:%s' "$(bi "готов" "ready")"; return 0 ;;
-                2)
-                    # Замечание, которое меняет суть, — своим словом, а не
-                    # общим «есть замечания».
-                    if grep -q '^rule|soft|godns-beside-443|' <<<"$PF_LINES"; then printf 'y:%s' "$(bi "не на 443" "not on 443")"; return 0; fi
-                    printf 'y:%s' "$(bi "готов, есть замечания" "ready, with remarks")"; return 0 ;;
-            esac
-            # Причину берём сразу: следующий вызов preflight перепишет PF_LINES.
-            first=$(_pf_first_blocker)
-        elif [ "$rc" -ne 1 ]; then
-            # Скромный режим проходит там, где требовательный нет. Сказать об
-            # этом в строке меню важнее, чем назвать препятствие: человек
-            # иначе считает продукт вовсе неустановимым.
-            printf 'y:%s %s' "$(bi "только" "only")" "$(mode_name "$m")"; return 0
-        fi
-        i=$((i+1))
-    done
-    printf 'r:%s' "$first"
-}
-_safe_rm_dir() {
-    local p="${1:-}" c
-    [ -n "$p" ] || return 1
-    case "$p" in /*) ;; *) return 1 ;; esac
-    case "/$p/" in */../*|*/./*) return 1 ;; esac
-    c="$p"
-    while [[ "$c" == *//* ]]; do c="${c//\/\//\/}"; done
-    while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
-    [ -L "$c" ] && return 1
-    case "$c" in /*/*) ;; *) return 1 ;; esac
-    case "$c" in
-        /usr/bin|/usr/sbin|/usr/lib|/usr/local|/usr/local/bin|/usr/share|/var/lib|/var/log|/etc/systemd|/etc/systemd/system|/etc/profile.d|/etc/ssh) return 1 ;;
-    esac
-    return 0
-}
-_shield_when_v() {  # _shield_when_v <var> <время> [d] → «02.11 18:40»; en — «2 Nov 18:40»
-    local __sw_v="$1" __sw_t="$2" __sw_d="${3:-}" __sw_dd="" __sw_mm="" __sw_hm=""
-    local -a __sw_M=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-    if [ "${LANG_CODE:-ru}" != en ]; then _fmt_epoch_v "$__sw_v" '%d.%m %H:%M' "$__sw_t"; return 0; fi
-    _fmt_epoch_v __sw_dd '%d' "$__sw_t"; _fmt_epoch_v __sw_mm '%m' "$__sw_t"
-    if [ "$__sw_d" = d ]; then printf -v "$__sw_v" '%s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}"
-    else _fmt_epoch_v __sw_hm '%H:%M' "$__sw_t"; printf -v "$__sw_v" '%s %s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}" "$__sw_hm"; fi
-}
-_st_color_v() {  # _st_color_v <var> <код>
-    case "$2" in
-        g) printf -v "$1" '%s' "$GREEN" ;; y) printf -v "$1" '%s' "$YELLOW" ;;
-        r) printf -v "$1" '%s' "$RED" ;;  *) printf -v "$1" '%s' "$DIM" ;;
-    esac
-}
-_str_cut_v() {  # _str_cut_v <var> <строка> <сколько символов>
-    local __sc_u='─' __sc_s="$2" __sc_w="$3"
-    if [ "$__sc_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
-    if [ "${#__sc_u}" -eq 1 ]; then printf -v "$1" '%s' "${__sc_s:0:$__sc_w}"; return 0; fi
-    local __sc_out="" __sc_i=0 __sc_n=0 __sc_len=${#__sc_s}
-    while [ "$__sc_i" -lt "$__sc_len" ] && [ "$__sc_n" -lt "$__sc_w" ]; do
-        __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1))
-        while [ "$__sc_i" -lt "$__sc_len" ]; do
-            case "${__sc_s:__sc_i:1}" in
-                [$'\x80'-$'\xbf']) __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1)) ;;
-                *) break ;;
-            esac
-        done
-        __sc_n=$((__sc_n+1))
-    done
-    printf -v "$1" '%s' "$__sc_out"
-}
-_str_len_v() {  # _str_len_v <var> <строка>
-    local __sl_u='─' __sl_s="$2"
-    if [ "${#__sl_u}" -eq 1 ]; then printf -v "$1" '%s' "${#__sl_s}"; return 0; fi
-    __sl_s="${__sl_s//[$'\x80'-$'\xbf']/}"
-    printf -v "$1" '%s' "${#__sl_s}"
-}
-ui_poll_count() {
-    local n=0 id
-    [ -n "${UI_POLLDIR:-}" ] || { UI_POLL=""; return 0; }
-    [ -e "$UI_POLLDIR/self" ] && n=$(( n + 1 ))
-    [ -e "$UI_POLLDIR/key" ] && n=$(( n + 1 ))
-    for id in "${PRODUCTS[@]}"; do [ -e "$UI_POLLDIR/p_$id" ] && n=$(( n + 1 )); done
-    UI_POLL="$n"
-    return 0
-}
-
 lang_file() { printf '%s' "${GOINST_LANG_FILE:-${GOINST_DIR}/.language}"; }
 
 # _lang_marker <файл> — «ru» или «en» из маркера языка, иначе rc 1.
@@ -496,9 +59,12 @@ _lang_marker() {
     local v=""
     [ -r "$1" ] || return 1
     IFS= read -r v < "$1" 2>/dev/null || true
-    case "$v" in
-        ru*) printf 'ru' ;;
-        en*) printf 'en' ;;
+    v="${v%$'\r'}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    case "${v,,}" in
+        ru|ru[-_.]*) printf 'ru' ;;
+        en|en[-_.]*) printf 'en' ;;
         *) return 1 ;;
     esac
 }
@@ -507,11 +73,19 @@ _lang_marker() {
 # goAmnezia пишет такой же маркер; пока его не читали, выбор, сделанный в
 # нём, установщик не видел.
 lang_neighbour() {
-    local r="${GOINST_FS_ROOT:-}" f
+    local r="${GOINST_FS_ROOT:-}" f kl=""
     for f in "$r/opt/godns/.language" "$r/opt/govless/.language" \
              "$r/opt/gotelegram/.language" "$r/opt/goamnezia/.language"; do
         _lang_marker "$f" && return 0
     done
+    f="$r/etc/kaskad/config"
+    if [ -r "$f" ]; then
+        kl=$(sed -n -E 's/^[[:space:]]*KASKAD_LANG=["'"'"']?([A-Za-z0-9._-]+)["'"'"']?[[:space:]]*$/\1/p' "$f" 2>/dev/null | tail -1) || kl=""
+        case "${kl,,}" in
+            ru|ru[-_.]*) printf 'ru'; return 0 ;;
+            en|en[-_.]*) printf 'en'; return 0 ;;
+        esac
+    fi
     return 1
 }
 
@@ -528,6 +102,20 @@ _pick_lang() {
 }
 LANG_CODE="${GOINST_LANG:-$(_pick_lang)}"
 bi() { if [ "$LANG_CODE" = "en" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
+# Bash 4.2+ built-in date formatting with Bash 4.0-4.1 fallback.
+_BASH_PRINTF_T=0
+if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 2 ]; }; then
+    _BASH_PRINTF_T=1
+fi
+_fmt_epoch_v() {  # _fmt_epoch_v <var> <fmt> [epoch|-1]
+    local __fe_v="$1" __fe_f="$2" __fe_e="${3:--1}" __fe_r=""
+    if [ "$_BASH_PRINTF_T" = 1 ]; then printf -v "$__fe_v" "%(${__fe_f})T" "$__fe_e"; return 0; fi
+    if [ "$__fe_e" = -1 ]; then __fe_r=$(date "+${__fe_f}" 2>/dev/null) || __fe_r=""
+    else __fe_r=$(date -d "@${__fe_e}" "+${__fe_f}" 2>/dev/null || date -r "${__fe_e}" "+${__fe_f}" 2>/dev/null) || __fe_r=""; fi
+    printf -v "$__fe_v" '%s' "$__fe_r"
+}
+_fmt_epoch() { local __fe_out=""; _fmt_epoch_v __fe_out "$1" "${2:--1}"; printf '%s' "$__fe_out"; }
 
 # Наличие команды; GOINST_FAKE_CMDS="warp-cli" — подмена для тестов.
 have_cmd() {
@@ -570,7 +158,7 @@ read_line() {
     fi
     printf -v "$__var" '%s' "$__v"
     [ -n "$__v" ] && return 0
-    echo ""; return 1
+    echo "" >&2; return 1
 }
 
 # confirm <вопрос> <умолчание y|n>
@@ -609,6 +197,7 @@ confirm() {
             *) warn "$(bi "Ответьте цифрой: 1 — да, 2 — нет." "Answer with a digit: 1 for yes, 2 for no.")" ;;
         esac
     done
+    CONFIRM_BAD=1
     return 1
 }
 
@@ -837,7 +426,8 @@ lang_persist() {
     local f d
     [ "$LANG_ASKED" = "yes" ] || return 0
     f=$(lang_file); d=$(dirname "$f")
-    mkdir -p "$d" 2>/dev/null || return 0
+    ( umask 077; mkdir -p "$d" ) 2>/dev/null || return 0
+    chmod 700 "$d" 2>/dev/null || true
     printf '%s\n' "$LANG_CODE" > "$f" 2>/dev/null || return 0
     chmod 644 "$f" 2>/dev/null || true
     LANG_ASKED=""
@@ -845,39 +435,56 @@ lang_persist() {
 }
 
 # ── продукты: имена и описания ──────────────────────────────────────────
-prod_name() {
-    case "$1" in
-        govless)    printf 'goVLESS pro' ;;
-        gotelegram) printf 'goTelegram pro' ;;
-        godns)      printf 'goDNS pro' ;;
-        gokaskad)   printf 'goKaskad pro' ;;
-        gowarp)     printf 'goWARP pro' ;;
-        goamnezia)  printf 'goAmnezia pro' ;;
-        gocdn)      printf 'gocdn' ;;
-        xui)        printf '3X-UI' ;;
-        mtproxy)    printf 'MTProxy (mtg)' ;;
-        *)          printf '%s' "$1" ;;
+_prod_name_v() {
+    case "$2" in
+        govless)    printf -v "$1" 'goVLESS pro' ;;
+        gotelegram) printf -v "$1" 'goTelegram pro' ;;
+        godns)      printf -v "$1" 'goDNS pro' ;;
+        gokaskad)   printf -v "$1" 'goKaskad pro' ;;
+        gowarp)     printf -v "$1" 'goWARP pro' ;;
+        goamnezia)  printf -v "$1" 'goAmnezia pro' ;;
+        gocdn)      printf -v "$1" 'gocdn' ;;
+        xui)        printf -v "$1" '3X-UI' ;;
+        mtproxy)    printf -v "$1" 'MTProxy (mtg)' ;;
+        *)          printf -v "$1" '%s' "$2" ;;
     esac
 }
+prod_name() { local __pn=""; _prod_name_v __pn "$1"; printf '%s' "$__pn"; }
 
-prod_desc() {
-    case "$1" in
-        govless)    bi "VLESS Reality/TLS на 3X-UI, бот, mini-app" "VLESS Reality/TLS on 3X-UI, bot, mini-app" ;;
-        gotelegram) bi "MTProxy (telemt), сайт-маска, бот, панель" "MTProxy (telemt), mask site, bot, panel" ;;
-        godns)      bi "DoH/DoT-резолвер на сертификате соседа" "DoH/DoT resolver on a neighbour's certificate" ;;
-        gokaskad)   bi "каскад портов (iptables), бот, прокси для API Telegram" "port cascade (iptables), bot, Telegram API egress" ;;
-        gowarp)     bi "Cloudflare WARP как SOCKS5 для 3X-UI" "Cloudflare WARP as SOCKS5 for 3X-UI" ;;
-        goamnezia)  bi "AmneziaWG в Docker, сайт-маска, бот, панель" "AmneziaWG in Docker, mask site, bot, panel" ;;
-    esac
+_prod_desc_v() {
+    if [ "${LANG_CODE:-ru}" = en ]; then
+        case "$2" in
+            govless)    printf -v "$1" 'VLESS Reality/TLS on 3X-UI, bot, mini-app' ;;
+            gotelegram) printf -v "$1" 'MTProxy (telemt), mask site, bot, panel' ;;
+            godns)      printf -v "$1" "DoH/DoT resolver on a neighbour's certificate" ;;
+            gokaskad)   printf -v "$1" 'K-3 gateway and cascade, panel, bot, Telegram API egress' ;;
+            gowarp)     printf -v "$1" 'Cloudflare WARP as SOCKS5 for 3X-UI' ;;
+            goamnezia)  printf -v "$1" 'AmneziaWG in Docker, mask site, bot, panel' ;;
+            *)          printf -v "$1" '' ;;
+        esac
+    else
+        case "$2" in
+            govless)    printf -v "$1" 'VLESS Reality/TLS на 3X-UI, бот, mini-app' ;;
+            gotelegram) printf -v "$1" 'MTProxy (telemt), сайт-маска, бот, панель' ;;
+            godns)      printf -v "$1" 'DoH/DoT-резолвер на сертификате соседа' ;;
+            gokaskad)   printf -v "$1" 'шлюз и каскад K-3, панель, бот, прокси для API Telegram' ;;
+            gowarp)     printf -v "$1" 'Cloudflare WARP как SOCKS5 для 3X-UI' ;;
+            goamnezia)  printf -v "$1" 'AmneziaWG в Docker, сайт-маска, бот, панель' ;;
+            *)          printf -v "$1" '' ;;
+        esac
+    fi
 }
+prod_desc() { local __pd=""; _prod_desc_v __pd "$1"; printf '%s' "$__pd"; }
 
-prod_cmd() {
-    case "$1" in
-        govless) printf 'govless' ;; gotelegram) printf 'gotelegram' ;;
-        godns) printf 'godns' ;; gokaskad) printf 'gokaskad' ;; gowarp) printf 'gowarp' ;;
-        goamnezia) printf 'goamnezia' ;;
+_prod_cmd_v() {
+    case "$2" in
+        govless) printf -v "$1" 'govless' ;; gotelegram) printf -v "$1" 'gotelegram' ;;
+        godns) printf -v "$1" 'godns' ;; gokaskad) printf -v "$1" 'gokaskad' ;;
+        gowarp) printf -v "$1" 'gowarp' ;; goamnezia) printf -v "$1" 'goamnezia' ;;
+        *) printf -v "$1" '' ;;
     esac
 }
+prod_cmd() { local __pc=""; _prod_cmd_v __pc "$1"; printf '%s' "$__pc"; }
 
 # Признак «установлен» — тот же, каким пользуется сам продукт.
 # GOINST_FAKE_INSTALLED="godns govless" — подмена для тестов: они гоняют
@@ -890,10 +497,10 @@ prod_installed() {
     if [ -n "${GOINST_FAKE_INSTALLED+x}" ]; then
         case " ${GOINST_FAKE_INSTALLED} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
     fi
-    local r="${GOINST_FS_ROOT:-}"
+    local r="${GOINST_FS_ROOT:-}" _cf=""
     case "$1" in
-        govless)    [ -f "$r/usr/local/x-ui/x-ui" ] && [ -f "$(prod_config_file govless)" ] ;;
-        gotelegram) [ -x "$r/usr/local/bin/telemt" ] && [ -f "$(prod_config_file gotelegram)" ] ;;
+        govless)    _prod_config_file_v _cf govless; [ -f "$r/usr/local/x-ui/x-ui" ] && [ -f "$_cf" ] ;;
+        gotelegram) _prod_config_file_v _cf gotelegram; [ -x "$r/usr/local/bin/telemt" ] && [ -f "$_cf" ] ;;
         godns)      _godns_state_present ;;
         gokaskad)   [ -x "$r/usr/local/bin/gokaskad" ] || [ -f "$r/etc/kaskad/config" ] ;;
         gowarp)     [ -f "$r/etc/warp-manager/config" ] || { [ -x "$r/usr/local/bin/gowarp" ] && { [ -d "$r/etc/warp-manager" ] || [ -f "${GOINST_SYSTEMD_DIR:-$r/etc/systemd/system}/gowarp-bot.service" ] || [ -f "${GOINST_SYSTEMD_DIR:-$r/etc/systemd/system}/warp-bot.service" ]; }; } ;;
@@ -903,66 +510,59 @@ prod_installed() {
 }
 
 # ── бесплатный Lite из инструкции на месте goVLESS pro ──────────────────
-# goVLESS Lite из бесплатной инструкции ставится туда же, куда goVLESS pro:
-# код — клоном в /opt/govless-installer, настройки — в /opt/govless/config.json,
-# команда — govless. По признакам установки он неотличим от pro, и goInstaller
-# показывал его как «goVLESS pro установлен 1.3.6», а пункт «Открыть меню
-# продукта» запускал меню Lite. Отличает их сам код в каталоге: у pro в корне
-# клона есть bootstrap.sh (отдельный репозиторий) или govless/bootstrap.sh
-# и go-installer.sh (монорепозиторий); у Lite в корне только install.sh,
-# govless.sh и lib. Признак — файлы, а не имя репозитория: имя `go-all`
-# у монорепозитория pro и у Lite совпадало, и pro принимался за Lite.
-# Список известных клонов Lite пуст: отдельного репозитория у сборки нет,
-# Lite узнаётся по коду (нет bootstrap.sh / go-installer.sh в корне клона).
+# goVLESS Lite из бесплатной инструкции (potap1978/go-all)
+# ставится туда же, куда goVLESS pro: код — клоном в /opt/govless-installer,
+# настройки — в /opt/govless/config.json, команда — govless. По признакам
+# установки он неотличим от pro, и goInstaller показывал его как «goVLESS pro
+# установлен 1.3.6», а пункт «Открыть меню продукта» запускал меню Lite.
+# Отличает их только то, откуда взят код: клон Lite смотрит в репозиторий Lite.
 GOVLESS_LITE_REPOS=""
+GOVLESS_LITE_REPO=""
 
 # git_origin <каталог> — адрес origin клона. Читается прямо из .git/config:
 # git на машине может не стоять, а в тестах дерево подложено. Без awk:
 # mawk 1.3.3 из Debian 10 не знает классов вроде [[:space:]].
-git_origin() {
-    local cfg="$1/.git/config" line sect="" url=""
-    [ -r "$cfg" ] || return 1
-    while IFS= read -r line || [ -n "$line" ]; do
-        line="${line#"${line%%[![:space:]]*}"}"
-        line="${line%"${line##*[![:space:]]}"}"
-        case "$line" in
-            '['*) sect="$line"; continue ;;
+_git_origin_v() {
+    local __go_out="$1" __go_cfg="$2/.git/config" __go_line="" __go_sect="" __go_url=""
+    printf -v "$__go_out" ''
+    [ -r "$__go_cfg" ] || return 1
+    while IFS= read -r __go_line || [ -n "$__go_line" ]; do
+        __go_line="${__go_line#"${__go_line%%[![:space:]]*}"}"
+        __go_line="${__go_line%"${__go_line##*[![:space:]]}"}"
+        case "$__go_line" in
+            '['*) __go_sect="$__go_line"; continue ;;
         esac
-        [ "$sect" = '[remote "origin"]' ] || continue
-        case "$line" in
+        [ "$__go_sect" = '[remote "origin"]' ] || continue
+        case "$__go_line" in
             url=*|url[[:space:]]*=*)
-                url="${line#*=}"; url="${url#"${url%%[![:space:]]*}"}"
+                __go_url="${__go_line#*=}"; __go_url="${__go_url#"${__go_url%%[![:space:]]*}"}"
                 break ;;
         esac
-    done < "$cfg"
-    [ -n "$url" ] || return 1
-    printf '%s' "$url"
+    done < "$__go_cfg"
+    [ -n "$__go_url" ] || return 1
+    printf -v "$__go_out" '%s' "$__go_url"
+    return 0
 }
+git_origin() { local __go_r=""; _git_origin_v __go_r "$1" || return 1; printf '%s' "$__go_r"; }
 
 # repo_slug <адрес> — «owner/repo» строчными: https, ssh, адрес с ключом и
 # адрес без .git — один репозиторий, а GitHub не различает регистр в именах.
-repo_slug() {
-    local u="${1%/}"
-    u="${u%.git}"; u="${u#*://}"; u="${u#*@}"; u="${u/github.com:/github.com/}"
-    u="${u#github.com/}"
-    printf '%s' "${u,,}"
+_repo_slug_v() {
+    local __rs_u="${2%/}"
+    __rs_u="${__rs_u%.git}"; __rs_u="${__rs_u#*://}"; __rs_u="${__rs_u#*@}"; __rs_u="${__rs_u/github.com:/github.com/}"
+    __rs_u="${__rs_u#github.com/}"
+    printf -v "$1" '%s' "${__rs_u,,}"
 }
+repo_slug() { local __rs_r=""; _repo_slug_v __rs_r "$1"; printf '%s' "$__rs_r"; }
 
 # prod_free_lite <id> — код продукта на сервере взят из бесплатного Lite.
 # Установленным продукт при этом остаётся: Lite держит те же порты и юниты,
 # и соседям он мешает ровно так же, как goVLESS pro в режиме Lite.
 prod_free_lite() {
-    local dir="${GOINST_FS_ROOT:-}/opt/govless-installer" url r
+    # B+ monorepo: any /opt/govless-installer tree without pro markers is the free goVLESS Lite.
+    local dir="${GOINST_FS_ROOT:-}/opt/govless-installer"
     [ "$1" = govless ] || return 1
     [ -d "$dir" ] || return 1
-    # Клон известного репозитория Lite — Lite, даже если в нём появится файл pro.
-    if url=$(git_origin "$dir"); then
-        for r in $GOVLESS_LITE_REPOS; do
-            [ "$(repo_slug "$url")" = "$r" ] && return 0
-        done
-    fi
-    # Дальше решает код: bootstrap.sh — отдельный репозиторий pro,
-    # govless/bootstrap.sh и go-installer.sh — монорепозиторий pro.
     [ -f "$dir/bootstrap.sh" ] && return 1
     [ -f "$dir/govless/bootstrap.sh" ] && return 1
     [ -f "$dir/go-installer.sh" ] && return 1
@@ -975,9 +575,9 @@ prod_free_lite() {
 # строка версии: KASKAD_VERSION= есть в каждом коммите pro и ни в одной
 # бесплатной версии.
 _gokaskad_free() {
-    local f="${GOINST_FS_ROOT:-}/usr/local/bin/gokaskad"
+    local f="${GOINST_FS_ROOT:-}/usr/local/bin/gokaskad" _kv=""
     [ -f "$f" ] || return 1
-    ! ver_extract "$f" KASKAD_VERSION >/dev/null 2>&1
+    ! _ver_extract_v _kv "$f" KASKAD_VERSION
 }
 
 # Бесплатный MTProxy (potap1978/go-all) при каждом запуске копирует
@@ -1002,51 +602,67 @@ _gotelegram_free_code() {
 # это номер pro, чей код бесплатный скрипт подменил (prod_free_shows_version).
 prod_free_shows_version() { [ "$1" = govless ]; }
 
-prod_free_edition() {
-    case "$1" in
-        govless)  prod_free_lite govless || return 1; printf 'Lite' ;;
-        gokaskad) _gokaskad_free || return 1; printf 'Kaskad' ;;
-        gotelegram) _gotelegram_free_code || return 1; printf 'MTProxy' ;;
+_prod_free_edition_v() {
+    printf -v "$1" ''
+    case "$2" in
+        govless)    prod_free_lite govless || return 1; printf -v "$1" 'Lite' ;;
+        gokaskad)   _gokaskad_free || return 1; printf -v "$1" 'Kaskad' ;;
+        gotelegram) _gotelegram_free_code || return 1; printf -v "$1" 'MTProxy' ;;
         *) return 1 ;;
     esac
 }
+prod_free_edition() { local __pfe=""; _prod_free_edition_v __pfe "$1" || return 1; printf '%s' "$__pfe"; }
 
 # Где продукт держит свои настройки. Оттуда же читается режим.
-prod_config_file() {
-    local r="${GOINST_FS_ROOT:-}"
-    case "$1" in
-        govless)    printf '%s' "${GOINST_GOVLESS_CONFIG:-$r/opt/govless/config.json}" ;;
-        gotelegram) printf '%s' "${GOINST_GOTELEGRAM_CONFIG:-$r/opt/gotelegram/config.json}" ;;
-        goamnezia)  printf '%s' "${GOINST_GOAMNEZIA_CONFIG:-$r/opt/goamnezia/config.json}" ;;
-        godns)      printf '%s' "${GOINST_GODNS_CONFIG:-$r/opt/godns/config.json}" ;;
+_prod_config_file_v() {
+    local __pcf_r="${GOINST_FS_ROOT:-}"
+    case "$2" in
+        govless)    printf -v "$1" '%s' "${GOINST_GOVLESS_CONFIG:-$__pcf_r/opt/govless/config.json}" ;;
+        gotelegram) printf -v "$1" '%s' "${GOINST_GOTELEGRAM_CONFIG:-$__pcf_r/opt/gotelegram/config.json}" ;;
+        goamnezia)  printf -v "$1" '%s' "${GOINST_GOAMNEZIA_CONFIG:-$__pcf_r/opt/goamnezia/config.json}" ;;
+        godns)      printf -v "$1" '%s' "${GOINST_GODNS_CONFIG:-$__pcf_r/opt/godns/config.json}" ;;
         *) return 1 ;;
     esac
 }
+prod_config_file() { local __pcf_out=""; _prod_config_file_v __pcf_out "$1" || return 1; printf '%s' "$__pcf_out"; }
 
 # Режим установленного продукта. Все три продукта с режимами пишут его
 # одним и тем же ключом `mode` в свой config.json — спрашивать человека о
 # том, что уже записано на диске, незачем.
-prod_installed_mode() {
-    local id="$1" f m
-    f=$(prod_config_file "$id") || return 1
-    [ -r "$f" ] || return 1
-    m=$(sed -n -E 's/.*"mode"[[:space:]]*:[[:space:]]*"([a-z_]+)".*/\1/p' "$f" 2>/dev/null | head -1) || m=""
-    [ -n "$m" ] || return 1
+_prod_installed_mode_v() {
+    local __pim_out="$1" __pim_id="$2" __pim_f="" __pim_m="" __pim_modes=""
+    _prod_config_file_v __pim_f "$__pim_id" || return 1
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ] && [ -n "${_CFG_MODE[$__pim_f]+x}" ]; then
+        __pim_m="${_CFG_MODE[$__pim_f]}"
+    else
+        [ -r "$__pim_f" ] || return 1
+        __pim_m=$(sed -n -E '/"mode"[[:space:]]*:[[:space:]]*"[a-z_]+"/{s/.*"mode"[[:space:]]*:[[:space:]]*"([a-z_]+)".*/\1/p;q;}' "$__pim_f" 2>/dev/null) || __pim_m=""
+    fi
+    [ -n "$__pim_m" ] || return 1
     # Значение должно быть из списка режимов ЭТОГО продукта: чужое или
     # незнакомое слово режимом не считается, иначе проверка портов пойдёт
     # по пустому набору и скажет «всё свободно».
-    case " $(prod_modes "$id") " in
-        *" $m "*) printf '%s' "$m"; return 0 ;;
+    case "$__pim_id" in
+        govless|gotelegram) __pim_modes="pro lite" ;;
+        goamnezia)          __pim_modes="pro lite_site lite" ;;
+        *)                  __pim_modes="" ;;
+    esac
+    case " $__pim_modes " in
+        *" $__pim_m "*) printf -v "$__pim_out" '%s' "$__pim_m"; return 0 ;;
     esac
     return 1
 }
+prod_installed_mode() { local __pim_r=""; _prod_installed_mode_v __pim_r "$1" || return 1; printf '%s' "$__pim_r"; }
 
 # goAmnezia сам считает себя установленным по ключу `.installed` в своём
 # config.json, а не по наличию файла: файл появляется раньше, чем мастер
 # доходит до конца.
 _goamnezia_installed() {
-    local f
-    f=$(prod_config_file goamnezia)
+    local f=""
+    _prod_config_file_v f goamnezia
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ] && [ "${_CFG_GOAMNEZIA_PATH:-}" = "$f" ] && [ -n "${_CFG_GOAMNEZIA_RC:-}" ]; then
+        return "$_CFG_GOAMNEZIA_RC"
+    fi
     [ -f "$f" ] || return 1
     grep -qE '"installed"[[:space:]]*:[[:space:]]*true' "$f" 2>/dev/null
 }
@@ -1175,18 +791,45 @@ _prod_incomplete() {
 
 # У goDNS config.json появляется уже при выборе языка; «стоит» — только
 # когда есть домен, отпечаток применённой конфигурации или версия.
+_GODNS_STATE_KEY=""
+_GODNS_STATE_RC=""
 _godns_state_present() {
-    local f=/opt/godns/config.json
-    [ -f "$f" ] || return 1
-    command -v python3 >/dev/null 2>&1 || { grep -qE '"(domain|applied_fingerprint|godns_version)"[[:space:]]*:[[:space:]]*"[^"]+"' "$f"; return; }
-    python3 - "$f" <<'PY' 2>/dev/null
+    local f="" key rc=0
+    _prod_config_file_v f godns
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ] && [ "${_CFG_GODNS_PATH:-}" = "$f" ] && [ -n "${_CFG_GODNS_RC:-}" ]; then
+        return "$_CFG_GODNS_RC"
+    fi
+    if [ "${GOINST_SCAN_CACHE:-0}" = 1 ]; then
+        key="${_SCAN_CACHE_GEN:-0}|${GOINST_FS_ROOT:-}|$f"
+        if [ "${_GODNS_STATE_KEY:-}" = "$key" ] && [ -n "${_GODNS_STATE_RC:-}" ]; then
+            return "$_GODNS_STATE_RC"
+        fi
+    fi
+    if [ ! -f "$f" ]; then
+        rc=1
+    elif ! command -v python3 >/dev/null 2>&1; then
+        grep -qE '"(domain|applied_fingerprint|godns_version)"[[:space:]]*:[[:space:]]*"[^"]+"' "$f" || rc=1
+    else
+        python3 -I - "$f" <<'PY' 2>/dev/null || rc=1
 import json, sys
 try:
-    d = json.load(open(sys.argv[1]))
+    with open(sys.argv[1], "rb") as fh:
+        raw = fh.read(1048577)
+    if len(raw) > 1048576:
+        sys.exit(1)
+    d = json.loads(raw.decode("utf-8"))
 except Exception:
+    sys.exit(1)
+if not isinstance(d, dict):
     sys.exit(1)
 sys.exit(0 if any(d.get(k) for k in ("domain", "applied_fingerprint", "godns_version")) else 1)
 PY
+    fi
+    if [ "${GOINST_SCAN_CACHE:-0}" = 1 ]; then
+        _GODNS_STATE_KEY="$key"
+        _GODNS_STATE_RC="$rc"
+    fi
+    return "$rc"
 }
 
 # Версия — как получится: у каждого продукта она лежит по-своему.
@@ -1197,15 +840,23 @@ PY
 # по разным правилам, и совет «обновиться нечем» врал бы молча.
 #
 # prod_ver_spec <id> → "путь_в_репозитории|переменная"
-prod_ver_spec() {
-    case "$1" in
-        govless)    printf 'lib/common.sh|GOVLESS_VERSION' ;;
-        gotelegram) printf 'lib/common.sh|GOTELEGRAM_VERSION' ;;
-        godns)      printf 'lib/common.sh|GODNS_VERSION' ;;
-        gokaskad)   printf 'install.sh|KASKAD_VERSION' ;;
-        gowarp)     printf 'warp.sh|WARP_VERSION' ;;
-        goamnezia)  printf 'lib/common.sh|GOAMNEZIA_VERSION' ;;
+_prod_ver_spec_v() {
+    local __pvs_p="$1" __pvs_v="$2"
+    printf -v "$__pvs_p" ''; printf -v "$__pvs_v" ''
+    case "$3" in
+        govless)    printf -v "$__pvs_p" 'lib/common.sh'; printf -v "$__pvs_v" 'GOVLESS_VERSION' ;;
+        gotelegram) printf -v "$__pvs_p" 'lib/common.sh'; printf -v "$__pvs_v" 'GOTELEGRAM_VERSION' ;;
+        godns)      printf -v "$__pvs_p" 'lib/common.sh'; printf -v "$__pvs_v" 'GODNS_VERSION' ;;
+        gokaskad)   printf -v "$__pvs_p" 'install.sh';    printf -v "$__pvs_v" 'KASKAD_VERSION' ;;
+        gowarp)     printf -v "$__pvs_p" 'warp.sh';       printf -v "$__pvs_v" 'WARP_VERSION' ;;
+        goamnezia)  printf -v "$__pvs_p" 'lib/common.sh'; printf -v "$__pvs_v" 'GOAMNEZIA_VERSION' ;;
+        *) return 1 ;;
     esac
+}
+prod_ver_spec() {
+    local __pvs_fp="" __pvs_fv=""
+    _prod_ver_spec_v __pvs_fp __pvs_fv "$1" || return 0
+    printf '%s|%s' "$__pvs_fp" "$__pvs_fv"
 }
 
 # Каталоги, где на сервере лежит КОД установленного продукта. Их несколько:
@@ -1214,46 +865,64 @@ prod_ver_spec() {
 # в /usr/local/bin.
 # GOINST_FS_ROOT — префикс для тестов: версию установленного продукта иначе
 # нечем проверить, кроме как на машине, где он стоит.
-prod_local_dirs() {
-    local r="${GOINST_FS_ROOT:-}"
+_PLD_DIRS=()
+_prod_local_dirs_v() {
+    local __pld_r="${GOINST_FS_ROOT:-}"
     case "$1" in
-        govless)    printf '%s\n' "$r/opt/govless-installer" "$r$HOME/goVLESS" "$r/root/goVLESS" ;;
-        gotelegram) printf '%s\n' "$r/opt/gotelegram" ;;
-        godns)      printf '%s\n' "$r/opt/godns-installer" ;;
-        gokaskad)   printf '%s\n' "$r/usr/local/bin" ;;
-        gowarp)     printf '%s\n' "$r/usr/local/bin" ;;
-        goamnezia)  printf '%s\n' "$r/opt/goamnezia" ;;
+        govless)    _PLD_DIRS=("$__pld_r/opt/govless-installer" "$__pld_r$HOME/goVLESS" "$__pld_r/root/goVLESS") ;;
+        gotelegram) _PLD_DIRS=("$__pld_r/opt/gotelegram") ;;
+        godns)      _PLD_DIRS=("$__pld_r/opt/godns-installer") ;;
+        gokaskad)   _PLD_DIRS=("$__pld_r/usr/local/bin") ;;
+        gowarp)     _PLD_DIRS=("$__pld_r/usr/local/bin") ;;
+        goamnezia)  _PLD_DIRS=("$__pld_r/opt/goamnezia") ;;
+        *)          _PLD_DIRS=() ;;
     esac
+}
+prod_local_dirs() {
+    _prod_local_dirs_v "$1"
+    [ "${#_PLD_DIRS[@]}" -gt 0 ] && printf '%s\n' "${_PLD_DIRS[@]}"
 }
 
 # Имя файла на диске: у Kaskad и goWARP оно другое, чем в репозитории.
-prod_local_file() {
-    case "$1" in
-        gokaskad) printf 'gokaskad' ;;
-        gowarp)   printf 'gowarp' ;;
-        *)        printf '%s' "${2}" ;;
+_prod_local_file_v() {
+    case "$2" in
+        gokaskad) printf -v "$1" 'gokaskad' ;;
+        gowarp)   printf -v "$1" 'gowarp' ;;
+        *)        printf -v "$1" '%s' "$3" ;;
     esac
 }
+prod_local_file() { local __plf_r=""; _prod_local_file_v __plf_r "$1" "$2"; printf '%s' "$__plf_r"; }
 
 # Достать номер версии из файла. Присваивание ищем в начале строки:
 # упоминание переменной в комментарии или в сообщении версией не является.
-ver_extract() {
-    local file="$1" var="$2" v
-    [ -r "$file" ] || return 1
-    v=$(sed -n -E "s/^[[:space:]]*${var}=\"?([0-9][^\"[:space:]]*)\"?.*/\1/p" "$file" 2>/dev/null | head -1) || v=""
-    [ -n "$v" ] || return 1
-    printf '%s' "$v"
+_ver_extract_v() {
+    local __ve_out="$1" __ve_file="$2" __ve_var="$3" __ve_ln="" __ve_v="" __ve_q="'" __ve_re
+    [ -r "$__ve_file" ] || return 1
+    __ve_re="^[[:space:]]*${__ve_var}=[\"${__ve_q}]?([0-9][^\"${__ve_q}[:space:]]*)"
+    while IFS= read -r __ve_ln || [ -n "$__ve_ln" ]; do
+        case "$__ve_ln" in
+            *"${__ve_var}="*)
+                if [[ "$__ve_ln" =~ $__ve_re ]]; then
+                    __ve_v="${BASH_REMATCH[1]}"
+                    break
+                fi ;;
+        esac
+    done < "$__ve_file"
+    [[ "$__ve_v" =~ ^[0-9][A-Za-z0-9._+-]{0,63}$ ]] || return 1
+    printf -v "$__ve_out" '%s' "$__ve_v"
+    return 0
 }
+ver_extract() { local __ve_r=""; _ver_extract_v __ve_r "$1" "$2" || return 1; printf '%s' "$__ve_r"; }
 
 # То же, но без знания имени переменной: годится любая
 # «ЧТО_ТО_VERSION="1.2.3"» в начале строки. Нужна, когда продукт переехал и
 # таблица-подсказка устарела: список продуктов не должен требовать правки
 # установщика ради переименованной переменной.
 ver_extract_any() {
-    local file="$1" v
+    local file="$1" v q="'"
     [ -r "$file" ] || return 1
-    v=$(sed -n -E 's/^[[:space:]]*[A-Z][A-Z0-9_]*VERSION=\"?([0-9][^\"[:space:]]*)\"?.*/\1/p' "$file" 2>/dev/null | head -1) || v=""
-    [ -n "$v" ] || return 1
+    v=$(sed -n -E "/^[[:space:]]*[A-Z][A-Z0-9_]*VERSION=[\"${q}]?[0-9]/{s/^[[:space:]]*[A-Z][A-Z0-9_]*VERSION=[\"${q}]?([0-9][^\"${q}[:space:]]*)[\"${q}]?.*/\1/p;q;}" "$file" 2>/dev/null) || v=""
+    [[ "$v" =~ ^[0-9][A-Za-z0-9._+-]{0,63}$ ]] || return 1
     printf '%s' "$v"
 }
 
@@ -1271,22 +940,85 @@ prod_ver_paths() {
     done
 }
 
-prod_version() {
-    local id="$1" spec path var d f v
-    spec=$(prod_ver_spec "$id") || return 0
-    path="${spec%%|*}"; var="${spec#*|}"
-    while IFS= read -r d; do
-        [ -n "$d" ] || continue
-        f="$d/$(prod_local_file "$id" "$path")"
-        if v=$(ver_extract "$f" "$var"); then printf '%s' "$v"; return 0; fi
-    done < <(prod_local_dirs "$id")
+_prod_version_v() {
+    local __pv_out="$1" __pv_id="$2" __pv_rpath="" __pv_path="" __pv_var="" __pv_d __pv_f="" __pv_v=""
+    printf -v "$__pv_out" ''
+    _prod_ver_spec_v __pv_rpath __pv_var "$__pv_id" || return 0
+    _prod_local_file_v __pv_path "$__pv_id" "$__pv_rpath"
+    _prod_local_dirs_v "$__pv_id"
+    for __pv_d in ${_PLD_DIRS[@]+"${_PLD_DIRS[@]}"}; do
+        [ -n "$__pv_d" ] || continue
+        __pv_f="$__pv_d/$__pv_path"
+        if _ver_extract_v __pv_v "$__pv_f" "$__pv_var"; then printf -v "$__pv_out" '%s' "$__pv_v"; return 0; fi
+    done
     # goDNS дополнительно штампует версию в состоянии — годится, когда
     # каталог программы снесли, а состояние осталось.
-    if [ "$id" = "godns" ]; then
-        v=$(sed -n -E 's/.*"godns_version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "${GOINST_GODNS_CONFIG:-/opt/godns/config.json}" 2>/dev/null | head -1) || v=""
-        [ -n "$v" ] && printf '%s' "$v"
+    if [ "$__pv_id" = "godns" ]; then
+        _prod_config_file_v __pv_f godns
+        if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ] && [ "${_CFG_FILE_OK[$__pv_f]:-}" = 1 ]; then
+            __pv_v="${_CFG_STR["${__pv_f}"$'\x1f'"godns_version"]:-}"
+        elif [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ] && [ "${_CFG_FILE_OK[$__pv_f]:-}" = 0 ]; then
+            __pv_v=""
+        else
+            __pv_v=$(sed -n -E '/"godns_version"[[:space:]]*:[[:space:]]*"[^"]+"/{s/.*"godns_version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p;q;}' "$__pv_f" 2>/dev/null) || __pv_v=""
+        fi
+        [[ "$__pv_v" =~ ^[0-9][A-Za-z0-9._+-]{0,63}$ ]] && printf -v "$__pv_out" '%s' "$__pv_v"
     fi
     return 0
+}
+prod_version() { local __pv_res=""; _prod_version_v __pv_res "$1"; printf '%s' "$__pv_res"; }
+
+# Быстрый вызов *_v в обход подоболочки, если публичная функция не подменена
+# (в тестах подменяют ver_cache_get, self_refs, prod_version и др.).
+_ORIG_FNS_DEPTH=0 _ORIG_VC=0 _ORIG_SR=0 _ORIG_PV=0 _ORIG_PIR=0 _ORIG_PFE=0
+_orig_fns_begin() {
+    _ORIG_FNS_DEPTH=$(( _ORIG_FNS_DEPTH + 1 ))
+    [ "$_ORIG_FNS_DEPTH" -eq 1 ] || return 0
+    _ORIG_VC=0; _ORIG_SR=0; _ORIG_PV=0; _ORIG_PIR=0; _ORIG_PFE=0
+    local _od=""
+    _od=$(declare -f ver_cache_get self_refs prod_version prod_installed_ref prod_free_edition 2>/dev/null) || _od=""
+    case "$_od" in *'_ver_cache_get_v __vc_r'*) _ORIG_VC=1 ;; esac
+    case "$_od" in *'_self_refs_v __sr_r'*) _ORIG_SR=1 ;; esac
+    case "$_od" in *'_prod_version_v __pv_res'*) _ORIG_PV=1 ;; esac
+    case "$_od" in *'_prod_installed_ref_v __pir_r'*) _ORIG_PIR=1 ;; esac
+    case "$_od" in *'_prod_free_edition_v __pfe'*) _ORIG_PFE=1 ;; esac
+}
+_orig_fns_end() {
+    if [ "$_ORIG_FNS_DEPTH" -le 1 ]; then
+        _ORIG_FNS_DEPTH=0; _ORIG_VC=0; _ORIG_SR=0; _ORIG_PV=0; _ORIG_PIR=0; _ORIG_PFE=0
+    else
+        _ORIG_FNS_DEPTH=$(( _ORIG_FNS_DEPTH - 1 ))
+    fi
+}
+_vc_get_v() {
+    if [ "${_ORIG_VC:-0}" = 1 ]; then _ver_cache_get_v "$1" "$2" "$3"; return; fi
+    local __vcg=""
+    __vcg=$(ver_cache_get "$2" "$3") || { printf -v "$1" ''; return 1; }
+    printf -v "$1" '%s' "$__vcg"
+}
+_sr_get_v() {
+    if [ "${_ORIG_SR:-0}" = 1 ]; then _self_refs_v "$1"; return; fi
+    local __srg=""
+    __srg=$(self_refs) || __srg=""
+    printf -v "$1" '%s' "$__srg"
+}
+_pv_get_v() {
+    if [ "${_ORIG_PV:-0}" = 1 ]; then _prod_version_v "$1" "$2"; return; fi
+    local __pvg=""
+    __pvg=$(prod_version "$2") || __pvg=""
+    printf -v "$1" '%s' "$__pvg"
+}
+_pir_get_v() {
+    if [ "${_ORIG_PIR:-0}" = 1 ]; then _prod_installed_ref_v "$1" "$2" "${3:-}"; return; fi
+    local __pirg=""
+    __pirg=$(prod_installed_ref "$2" "${3:-}") || { printf -v "$1" ''; return 1; }
+    printf -v "$1" '%s' "$__pirg"
+}
+_pfe_get_v() {
+    if [ "${_ORIG_PFE:-0}" = 1 ]; then _prod_free_edition_v "$1" "$2"; return; fi
+    local __pfeg=""
+    __pfeg=$(prod_free_edition "$2") || { printf -v "$1" ''; return 1; }
+    printf -v "$1" '%s' "$__pfeg"
 }
 
 # Ветки спрашиваем у самого GitHub. Зашитый список устаревает молча: пока
@@ -1333,24 +1065,31 @@ ref_stable() { case "$1" in main|master) return 0 ;; esac; return 1; }
 # прежний вид (стабильная и отладочная), по его сроку решается, пора ли
 # спрашивать; «<id>.@branches» — полный список с test, его читает prod_refs.
 refs_fetch_one() {
-    # B+ монорепо: набор веток статический (см. prod_refs).
-    return 0
-}
-refs_fetch_one_real() {
-    local id="$1" cfg="$2" repo names
+    local id="$1" cfg="$2" repo names="" rc=0
     repo=$(prod_repo "$id")
+    case "$id" in
+        gotelegram|godns|gokaskad|goamnezia|govless|gowarp) return 0 ;;
+    esac
     if [ -n "${GOINST_BRANCHES_FIXTURE:-}" ]; then
-        names=$(sed -n -E "s#^${repo}=(.*)\$#\1#p" "$GOINST_BRANCHES_FIXTURE" 2>/dev/null | head -1 | tr ' ' '\n')
+        local _fk _fv
+        if [ -r "$GOINST_BRANCHES_FIXTURE" ]; then
+            while IFS='=' read -r _fk _fv || [ -n "$_fk" ]; do
+                if [ "$_fk" = "$repo" ]; then names="${_fv// /$'\n'}"; break; fi
+            done < "$GOINST_BRANCHES_FIXTURE"
+        fi
     else
-        local tmp rc=0
+        local tmp
         tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-refs.XXXXXX") || return 0
+        GH_GET_CODE=""
         gh_get "https://api.github.com/repos/${repo}/branches?per_page=100" "$cfg" "$tmp" || rc=$?
-        if [ "$rc" -eq 2 ]; then
-            # Лимит: прежний список остаётся, штамп свежий — иначе его
-            # спрашивали бы на каждом такте.
+        if [ "$rc" -eq 2 ] || { [ "$rc" -ne 0 ] && { { [ -n "${GH_DOWN_FILE:-}" ] && [ -s "$GH_DOWN_FILE" ]; } || [[ "${GH_GET_CODE:-000}" =~ ^(000|5[0-9][0-9]|429|408)$ ]]; }; }; then
+            # Лимит или сбой сети/5xx: прежний список остаётся, штамп свежий —
+            # иначе его спрашивали бы на каждом такте.
             rm -f "$tmp"; ver_cache_touch "$id" "@refs"; return 0
         fi
-        names=$(sed -n -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmp" 2>/dev/null) || names=""
+        if [ "$rc" -eq 0 ]; then
+            names=$(sed -n -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmp" 2>/dev/null) || names=""
+        fi
         rm -f "$tmp"
     fi
     names=$(printf '%s\n' "$names" | refs_sort)
@@ -1367,28 +1106,29 @@ refs_fetch_one_real() {
 # (у goWARP pro её нет). Ветку стоящего берём у него самого; goKaskad pro 3
 # свою сверяет со списком веток — на время этой сверки список полный
 # (_REFS_FALLBACK), иначе вызов ушёл бы сам в себя.
-prod_refs() {
-    local v="GOINST_REFS_$1" cached inst
-    if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return 0; fi
-    # B+ монорепо: набор веток статический — main всегда, dev — только у продуктов,
-    # у кого каталог dev/ есть. refs_fetch_one() в монорепо не опрашивает GitHub.
-    case "$1" in
-        gotelegram|godns|gokaskad|goamnezia) printf 'main dev'; return 0 ;;
-        govless|gowarp)                    printf 'main';     return 0 ;;
+_prod_refs_v() {
+    local __pr_out="$1" __pr_id="$2" __pr_v="GOINST_REFS_$2" __pr_cached="" __pr_inst=""
+    printf -v "$__pr_out" ''
+    if [ -n "${!__pr_v:-}" ]; then printf -v "$__pr_out" '%s' "${!__pr_v}"; return 0; fi
+    # B+ монорепо: набор веток статический — main всегда, dev — только у продуктов с каталогом dev/.
+    case "$__pr_id" in
+        gotelegram|godns|gokaskad|goamnezia) printf -v "$__pr_out" 'main dev'; return 0 ;;
+        govless|gowarp)                    printf -v "$__pr_out" 'main';     return 0 ;;
     esac
-    if cached=$(ver_cache_get "$1" "@branches") && [ -n "$cached" ]; then
-        printf '%s' "$cached"; return 0
+    if _vc_get_v __pr_cached "$__pr_id" "@branches" && [ -n "$__pr_cached" ]; then
+        printf -v "$__pr_out" '%s' "$__pr_cached"; return 0
     fi
-    if cached=$(ver_cache_get "$1" "@refs") && [ -n "$cached" ]; then
-        printf '%s' "$cached"; return 0
+    if _vc_get_v __pr_cached "$__pr_id" "@refs" && [ -n "$__pr_cached" ]; then
+        printf -v "$__pr_out" '%s' "$__pr_cached"; return 0
     fi
-    [ -z "${_REFS_FALLBACK:-}" ] || { printf 'main test dev'; return 0; }
-    inst=$(_REFS_FALLBACK=1; prod_installed_ref "$1" 2>/dev/null) || inst=""
-    case "$inst" in
-        ''|main|-*|*[!A-Za-z0-9._/-]*) printf 'main' ;;
-        *) printf 'main %s' "$inst" ;;
+    [ -z "${_REFS_FALLBACK:-}" ] || { printf -v "$__pr_out" 'main test dev'; return 0; }
+    _REFS_FALLBACK=1 _pir_get_v __pr_inst "$__pr_id" || __pr_inst=""
+    case "$__pr_inst" in
+        ''|main|-*|*[!A-Za-z0-9._/-]*) printf -v "$__pr_out" 'main' ;;
+        *) printf -v "$__pr_out" 'main %s' "$__pr_inst" ;;
     esac
 }
+prod_refs() { local __pr_r=""; _prod_refs_v __pr_r "$1"; printf '%s' "$__pr_r"; }
 # Список веток узнан (задан человеком или получен от GitHub), а не запасной.
 prod_refs_known() {
     local v="GOINST_REFS_$1" cached
@@ -1411,16 +1151,46 @@ prod_refs_probe() {
 
 # ── ОС ──────────────────────────────────────────────────────────────────
 # /etc/os-release не source-им: файл управляем извне.
+_osr_clean() {
+    local __oc_v="$2"
+    __oc_v="${__oc_v%$'\r'}"
+    if [[ "$__oc_v" == \"*\" ]]; then __oc_v="${__oc_v#\"}"; __oc_v="${__oc_v%\"}"
+    elif [[ "$__oc_v" == \'*\' ]]; then __oc_v="${__oc_v#\'}"; __oc_v="${__oc_v%\'}"; fi
+    __oc_v="${__oc_v//[[:cntrl:]\\]/}"
+    printf -v "$1" '%s' "$__oc_v"
+}
 osr() {
-    local v
-    v=$(sed -n -E "s/^[[:space:]]*$1=(.*)\$/\1/p" "${GOINST_OS_RELEASE:-/etc/os-release}" 2>/dev/null) || v=""
-    v="${v%%$'\n'*}"; v="${v%\"}"; v="${v#\"}"; printf '%s' "$v"
+    local key="$1" f="${GOINST_OS_RELEASE:-/etc/os-release}" ln v=""
+    [ -r "$f" ] || return 0
+    while IFS= read -r ln || [ -n "$ln" ]; do
+        ln="${ln#"${ln%%[![:space:]]*}"}"
+        case "$ln" in
+            "${key}="*)
+                _osr_clean v "${ln#*=}"
+                printf '%s' "$v"
+                return 0 ;;
+        esac
+    done < "$f"
+    return 0
 }
 OS_ID=""; OS_VER=""; OS_PRETTY=""; OS_LIKE=""; OS_MAJ=0; OS_MIN=0; OS_ARCH=""
 os_detect() {
     OS_ARCH="${GOINST_ARCH:-$(uname -m 2>/dev/null)}"
-    OS_ID="$(osr ID)"; OS_VER="$(osr VERSION_ID)"; OS_PRETTY="$(osr PRETTY_NAME)"; OS_LIKE="$(osr ID_LIKE)"
-    local maj="${OS_VER%%.*}" min="${OS_VER#*.}"; min="${min%%.*}"
+    OS_ID=""; OS_VER=""; OS_PRETTY=""; OS_LIKE=""
+    local f="${GOINST_OS_RELEASE:-/etc/os-release}" ln
+    if [ -r "$f" ]; then
+        while IFS= read -r ln || [ -n "$ln" ]; do
+            ln="${ln#"${ln%%[![:space:]]*}"}"
+            case "$ln" in
+                ID=*)          [ -z "$OS_ID" ]     && _osr_clean OS_ID "${ln#ID=}" ;;
+                VERSION_ID=*)  [ -z "$OS_VER" ]    && _osr_clean OS_VER "${ln#VERSION_ID=}" ;;
+                PRETTY_NAME=*) [ -z "$OS_PRETTY" ] && _osr_clean OS_PRETTY "${ln#PRETTY_NAME=}" ;;
+                ID_LIKE=*)     [ -z "$OS_LIKE" ]   && _osr_clean OS_LIKE "${ln#ID_LIKE=}" ;;
+            esac
+        done < "$f"
+    fi
+    local maj="${OS_VER%%.*}" min=0
+    case "$OS_VER" in *.*) min="${OS_VER#*.}"; min="${min%%.*}" ;; esac
     case "$maj" in ''|*[!0-9]*) maj=0 ;; esac
     case "$min" in ''|*[!0-9]*) min=0 ;; esac
     OS_MAJ=$((10#$maj)); OS_MIN=$((10#$min))
@@ -1502,8 +1272,13 @@ _SCAN_STAMP=""
 # на каждый продукт, и без кеша это семь вызовов ss на одну перерисовку.
 # Включает и выключает его только menu_items_main — во всех остальных местах
 # снимок обязан быть свежим.
-scan_cache_begin() { _SCAN_STAMP=""; _DOCKER_STAMP=""; GOINST_SCAN_CACHE=1; }
-scan_cache_end()   { unset GOINST_SCAN_CACHE; _SCAN_STAMP=""; _DOCKER_STAMP=""; }
+_SCAN_CACHE_GEN=0
+_GODNS_STATE_KEY=""
+_GODNS_STATE_RC=""
+_UNIT_FX_STAMP=""
+declare -gA _UNIT_FX_MAP=()
+scan_cache_begin() { _SCAN_STAMP=""; _DOCKER_STAMP=""; _REG_STAMP=""; _UNIT_FX_STAMP=""; _UNIT_FX_MAP=(); _SCAN_CACHE_GEN=$(( _SCAN_CACHE_GEN + 1 )); _GODNS_STATE_KEY=""; _GODNS_STATE_RC=""; GOINST_SCAN_CACHE=1; }
+scan_cache_end()   { unset GOINST_SCAN_CACHE; _SCAN_STAMP=""; _DOCKER_STAMP=""; _REG_STAMP=""; _UNIT_FX_STAMP=""; _UNIT_FX_MAP=(); _GODNS_STATE_KEY=""; _GODNS_STATE_RC=""; }
 # with_scan_cache <команда…> — один скан ss и docker на всё время команды.
 # Внутри уже открытого кеша — просто команда: конец вложенного кеша закрыл
 # бы внешний, и остаток пересборки снова звал бы docker ps на каждый порт.
@@ -1514,76 +1289,111 @@ with_scan_cache() {
     return "$rc"
 }
 scan_listeners() {
-    local raw
+    local raw=""
     if [ -n "${GOINST_SCAN_CACHE:-}" ] && [ -n "$_SCAN_STAMP" ]; then return 0; fi
     _SCAN_STAMP="done"
     if [ -n "${GOINST_SS_FIXTURE:-}" ]; then
-        raw=$(cat "$GOINST_SS_FIXTURE" 2>/dev/null) || raw=""
+        [ -r "$GOINST_SS_FIXTURE" ] && raw=$(<"$GOINST_SS_FIXTURE") || raw=""
     else
         raw=$(ss -H -lntup 2>/dev/null) || raw=""
     fi
+    if [ -z "$raw" ]; then LISTENERS=""; return 0; fi
     LISTENERS=$(printf '%s\n' "$raw" | awk '
         NF >= 5 {
-            proto = $1; local = $5; users = "";
-            for (i = 6; i <= NF; i++) if ($i ~ /^users:/) users = $i;
+            proto = $1; local = $5;
             n = split(local, a, ":"); port = a[n];
             addr = substr(local, 1, length(local) - length(port) - 1);
             gsub(/^\[|\]$/, "", addr); sub(/%.*$/, "", addr);
             proc = ""; pid = "";
-            if (match(users, /\("[^"]+",pid=[0-9]+/)) {
-                s = substr(users, RSTART + 2, RLENGTH - 2);
+            if (match($0, /users:\(\("[^"]+",pid=[0-9]+/)) {
+                s = substr($0, RSTART + 9, RLENGTH - 9);
                 split(s, b, "\",pid="); proc = b[1]; pid = b[2];
+                gsub(/[|\001-\037\177]/, "", proc);
+                if (pid !~ /^[0-9]+$/) pid = "";
             }
+            gsub(/[|\001-\037\177]/, "", proto);
+            gsub(/[|\001-\037\177]/, "", addr);
             if (port ~ /^[0-9]+$/) print proto "|" addr "|" port "|" proc "|" pid;
         }')
 }
 
 # Юнит systemd по PID: /proc/<pid>/cgroup → «…/dnsdist.service».
-pid_unit() {
-    local pid="$1" line
-    [ -n "$pid" ] || return 0
+_pid_unit_v() {
+    local __pu_out="$1" __pu_pid="$2" __pu_line="" __pu_k __pu_v
+    printf -v "$__pu_out" ''
+    [ -n "$__pu_pid" ] || return 0
     if [ -n "${GOINST_UNIT_FIXTURE:-}" ]; then
-        sed -n -E "s/^${pid}=//p" "$GOINST_UNIT_FIXTURE" 2>/dev/null | head -1; return 0
+        if [ -n "${GOINST_SCAN_CACHE:-}" ]; then
+            if [ "$_UNIT_FX_STAMP" != "$GOINST_UNIT_FIXTURE" ]; then
+                _UNIT_FX_MAP=()
+                _UNIT_FX_STAMP="$GOINST_UNIT_FIXTURE"
+                if [ -r "$GOINST_UNIT_FIXTURE" ]; then
+                    while IFS= read -r __pu_line || [ -n "$__pu_line" ]; do
+                        case "$__pu_line" in
+                            *=*)
+                                __pu_k="${__pu_line%%=*}"
+                                __pu_v="${__pu_line#*=}"
+                                [ -n "$__pu_k" ] && [ -z "${_UNIT_FX_MAP[$__pu_k]+x}" ] && _UNIT_FX_MAP[$__pu_k]="$__pu_v" ;;
+                        esac
+                    done < "$GOINST_UNIT_FIXTURE"
+                fi
+            fi
+            printf -v "$__pu_out" '%s' "${_UNIT_FX_MAP[$__pu_pid]:-}"
+            return 0
+        fi
+        [ -r "$GOINST_UNIT_FIXTURE" ] || return 0
+        while IFS= read -r __pu_line || [ -n "$__pu_line" ]; do
+            case "$__pu_line" in "${__pu_pid}="*) printf -v "$__pu_out" '%s' "${__pu_line#"${__pu_pid}="}"; return 0 ;; esac
+        done < "$GOINST_UNIT_FIXTURE"
+        return 0
     fi
-    line=$(sed -n -E 's#^0::.*/([^/]+\.service)$#\1#p' "/proc/$pid/cgroup" 2>/dev/null | head -1) || line=""
-    printf '%s' "$line"
+    [ -r "/proc/$__pu_pid/cgroup" ] || return 0
+    while IFS= read -r __pu_line || [ -n "$__pu_line" ]; do
+        if [[ "$__pu_line" =~ ^(0::|[0-9]+:name=systemd:).*/([^/]+\.service)$ ]]; then
+            printf -v "$__pu_out" '%s' "${BASH_REMATCH[2]}"; return 0
+        fi
+    done < "/proc/$__pu_pid/cgroup"
+    return 0
 }
+pid_unit() { local __pu_r=""; _pid_unit_v __pu_r "$1"; printf '%s' "$__pu_r"; }
 
 # Кому принадлежит слушатель: id продукта, «nginx», «system» или имя процесса.
-holder_product() {
-    local proc="$1" pid="$2" unit
-    unit=$(pid_unit "$pid")
-    case "$unit" in
-        goamnezia*) printf 'goamnezia'; return ;;
-        x-ui.service) _xui_owner; return ;;
-        govless*|govlessctl*|cloudflared*|webapp-frontend*|tunnel-health*) printf 'govless'; return ;;
-        telemt.service|gotelegram*) printf 'gotelegram'; return ;;
-        dnsdist.service|godns*) printf 'godns'; return ;;
-        kaskad*) printf 'gokaskad'; return ;;
+_holder_product_v() {
+    local __hp_out="$1" __hp_proc="$2" __hp_pid="$3" __hp_unit=""
+    _pid_unit_v __hp_unit "$__hp_pid"
+    case "$__hp_unit" in
+        goamnezia*) printf -v "$__hp_out" 'goamnezia'; return ;;
+        x-ui.service) _xui_owner_v "$__hp_out"; return ;;
+        govless*|govlessctl*|cloudflared*|webapp-frontend*|tunnel-health*) printf -v "$__hp_out" 'govless'; return ;;
+        telemt.service|gotelegram*) printf -v "$__hp_out" 'gotelegram'; return ;;
+        dnsdist.service|godns*) printf -v "$__hp_out" 'godns'; return ;;
+        kaskad*) printf -v "$__hp_out" 'gokaskad'; return ;;
         warp-svc.service)
-            if ! prod_installed gowarp && _godns_warp_managed; then printf 'godns'; else printf 'gowarp'; fi; return ;;
-        warp-bot.service|gowarp*) printf 'gowarp'; return ;;
-        gocdn*) printf 'gocdn'; return ;;
-        nginx.service) _nginx_owner; return ;;
-        systemd-resolved.service|sshd.service|ssh.service|chrony*|cups*|rpcbind*|exim*|postfix*) printf 'system'; return ;;
+            if ! prod_installed gowarp && _godns_warp_managed; then printf -v "$__hp_out" 'godns'; else printf -v "$__hp_out" 'gowarp'; fi; return ;;
+        warp-bot.service|gowarp*) printf -v "$__hp_out" 'gowarp'; return ;;
+        gocdn*) printf -v "$__hp_out" 'gocdn'; return ;;
+        nginx.service) _nginx_owner_v "$__hp_out"; return ;;
+        systemd-resolved.service|sshd.service|ssh.service|chrony*|cups*|rpcbind*|exim*|postfix*) printf -v "$__hp_out" 'system'; return ;;
     esac
-    case "$proc" in
-        xray|xray-linux*|x-ui) _xui_owner ;;
-        telemt) printf 'gotelegram' ;;
-        dnsdist) printf 'godns' ;;
-        warp-svc) if ! prod_installed gowarp && _godns_warp_managed; then printf 'godns'; else printf 'gowarp'; fi ;;
-        nginx) _nginx_owner ;;
-        systemd-resolve|systemd-resolved|sshd|chronyd|ntpd) printf 'system' ;;
-        *) printf '%s' "${proc:-?}" ;;
+    case "$__hp_proc" in
+        xray|xray-linux*|x-ui) _xui_owner_v "$__hp_out" ;;
+        telemt) printf -v "$__hp_out" 'gotelegram' ;;
+        dnsdist) printf -v "$__hp_out" 'godns' ;;
+        warp-svc) if ! prod_installed gowarp && _godns_warp_managed; then printf -v "$__hp_out" 'godns'; else printf -v "$__hp_out" 'gowarp'; fi ;;
+        nginx) _nginx_owner_v "$__hp_out" ;;
+        systemd-resolve|systemd-resolved|sshd|chronyd|ntpd) printf -v "$__hp_out" 'system' ;;
+        *) printf -v "$__hp_out" '%s' "${__hp_proc:-?}" ;;
     esac
 }
+holder_product() { local __hp_r=""; _holder_product_v __hp_r "$1" "$2"; printf '%s' "$__hp_r"; }
 
 # x-ui — штатный юнит ЛЮБОЙ панели 3X-UI, а не только goVLESS pro: панель
 # ставили и по старым инструкциям, и руками. Порты такой панели проверка
 # звала «остатками прежней установки goVLESS pro» и запрещала ставить, хотя
 # установщик goVLESS pro на ней не спотыкается, а берёт её себе. Панель —
 # goVLESS pro, только когда он сам стоит (бесплатный Lite тоже считается).
-_xui_owner() { if prod_installed govless; then printf 'govless'; else printf 'xui'; fi; }
+_xui_owner_v() { if prod_installed govless; then printf -v "$1" 'govless'; else printf -v "$1" 'xui'; fi; }
+_xui_owner() { local __xo=""; _xui_owner_v __xo; printf '%s' "$__xo"; }
 
 # Панель 3X-UI есть, а goVLESS pro нет.
 govless_foreign_panel() {
@@ -1591,14 +1401,15 @@ govless_foreign_panel() {
 }
 
 # nginx общий: смотрим, чей сайт включён.
-_nginx_owner() {
-    local root="${GOINST_NGINX_ROOT:-${GOINST_FS_ROOT:-}/etc/nginx}"
-    if [ -e "$root/sites-enabled/gotelegram" ] || [ -e "$root/stream-conf.d/gotelegram-shared443.conf" ] || [ -e "$root/stream-conf.d/gotelegram-web-front.conf" ]; then printf 'gotelegram'
-    elif [ -e "$root/sites-enabled/govless" ]; then printf 'govless'
-    elif [ -e "$root/sites-enabled/goamnezia" ]; then printf 'goamnezia'
-    elif [ -e "$root/sites-enabled/kaskad" ] || [ -e "$root/sites-enabled/kaskad-acme" ]; then printf 'gokaskad'
-    else printf 'nginx'; fi
+_nginx_owner_v() {
+    local __no_r="${GOINST_NGINX_ROOT:-${GOINST_FS_ROOT:-}/etc/nginx}"
+    if [ -e "$__no_r/sites-enabled/gotelegram" ] || [ -e "$__no_r/stream-conf.d/gotelegram-shared443.conf" ] || [ -e "$__no_r/stream-conf.d/gotelegram-web-front.conf" ]; then printf -v "$1" 'gotelegram'
+    elif [ -e "$__no_r/sites-enabled/govless" ]; then printf -v "$1" 'govless'
+    elif [ -e "$__no_r/sites-enabled/goamnezia" ]; then printf -v "$1" 'goamnezia'
+    elif [ -e "$__no_r/sites-enabled/kaskad" ] || [ -e "$__no_r/sites-enabled/kaskad-acme" ]; then printf -v "$1" 'gokaskad'
+    else printf -v "$1" 'nginx'; fi
 }
+_nginx_owner() { local __no=""; _nginx_owner_v __no; printf '%s' "$__no"; }
 
 # ── порты, занятые контейнерами ─────────────────────────────────────────
 # Опубликованный порт контейнера виден в `ss` как docker-proxy, а при
@@ -1632,8 +1443,8 @@ _docker_ps() {
         fi
         if [ "$rc" -ne 0 ]; then
             DOCKER_PS=""; err="${err%%$'\n'*}"; err="${err//[|]//}"; err="${err//[^[:print:]]/}"
-            [ "$rc" -eq 124 ] && err="docker ps не ответил за ${dt} с"
-            DOCKER_ERR="${err:0:120}"; [ -n "$DOCKER_ERR" ] || DOCKER_ERR="docker ps: код $rc"
+            [ "$rc" -eq 124 ] && err="$(bi "docker ps не ответил за ${dt} с" "docker ps did not answer in ${dt} s")"
+            DOCKER_ERR="${err:0:120}"; [ -n "$DOCKER_ERR" ] || DOCKER_ERR="$(bi "docker ps: код ${rc}" "docker ps: code ${rc}")"
         fi
     fi
     [ "$errf" = /dev/null ] || rm -f "$errf"
@@ -1641,19 +1452,23 @@ _docker_ps() {
 }
 
 scan_docker() {
-    local raw name rest tok p port proto
+    local raw="" name rest tok p port proto
     if [ -n "${GOINST_SCAN_CACHE:-}" ] && [ -n "$_DOCKER_STAMP" ]; then return 0; fi
     _DOCKER_STAMP="done"; DOCKER_PORTS=""; DOCKER_ERR=""
     if [ -n "${GOINST_DOCKER_FIXTURE:-}" ]; then
-        raw=$(cat "$GOINST_DOCKER_FIXTURE" 2>/dev/null) || raw=""
+        [ -r "$GOINST_DOCKER_FIXTURE" ] && raw=$(<"$GOINST_DOCKER_FIXTURE") || raw=""
     elif command -v docker >/dev/null 2>&1; then
         _docker_ps; raw="$DOCKER_PS"
     else
         return 0
     fi
+    [ -n "$raw" ] || return 0
     while read -r name rest; do
+        name="${name//[[:cntrl:]|]/}"
         [ -n "$name" ] || continue
-        for tok in $(printf '%s' "$rest" | tr ',' ' '); do
+        local -a toks=()
+        IFS=', ' read -ra toks <<<"$rest"
+        for tok in ${toks[@]+"${toks[@]}"}; do
             case "$tok" in
                 *'->'*)
                     # Порт — со стороны сервера, до «->»: его и держит
@@ -1681,59 +1496,131 @@ scan_docker() {
 # Продукт, который держит свои порты в контейнерах Docker.
 prod_uses_docker() { case "$1" in goamnezia) return 0 ;; *) return 1 ;; esac; }
 
-container_product() {
-    case "$1" in
-        amnezia-awg[0-9]*|amnezia-awg) printf 'goamnezia' ;;
+_container_product_v() {
+    case "$2" in
+        amnezia-awg[0-9]*|amnezia-awg) printf -v "$1" 'goamnezia' ;;
         # Прежний MTProxy на mtg: бесплатная версия из инструкции
         # (potap1978/go-all) и goTelegram pro первой версии держат
         # прокси в контейнере с этим именем.
-        mtproto-proxy) printf 'mtproxy' ;;
-        *) printf '%s' "$1" ;;
+        mtproto-proxy) printf -v "$1" 'mtproxy' ;;
+        *) printf -v "$1" '%s' "$2" ;;
     esac
 }
+container_product() { local __cp_r=""; _container_product_v __cp_r "$1"; printf '%s' "$__cp_r"; }
 
-# port_holders <proto> <port> → строки "proc|pid|owner|addr" (может быть несколько)
-port_holders() {
-    local proto="$1" port="$2" l p a po pr pi found=0 name
+# _port_holders_v <out_var> <proto> <port> → строки "proc|pid|owner|addr" без подоболочки
+_port_holders_v() {
+    local __ph_out="$1" __ph_proto="$2" __ph_port="$3" __ph_l __ph_p __ph_a __ph_po __ph_pr __ph_pi __ph_found=0 __ph_name="" __ph_own="" __ph_res=""
+    printf -v "$__ph_out" ''
     if [ -n "$LISTENERS" ]; then
-        while IFS= read -r l; do
-            [ -n "$l" ] || continue
-            IFS='|' read -r p a po pr pi <<<"$l"
-            [ "$p" = "$proto" ] && [ "$po" = "$port" ] || continue
-            # docker-proxy сам по себе ничего не говорит: за ним стоит
-            # контейнер, и назвать надо его.
-            if [ "$pr" = "docker-proxy" ]; then
-                name=$(_docker_holder "$proto" "$port") || name=""
-                if [ -n "$name" ]; then
-                    printf '%s|%s|%s|%s\n' "docker:${name}" "$pi" "$(container_product "$name")" "$a"
-                    found=1; continue
+        while IFS= read -r __ph_l; do
+            [ -n "$__ph_l" ] || continue
+            IFS='|' read -r __ph_p __ph_a __ph_po __ph_pr __ph_pi <<<"$__ph_l"
+            [ "$__ph_p" = "$__ph_proto" ] && [ "$__ph_po" = "$__ph_port" ] || continue
+            if [ "$__ph_pr" = "docker-proxy" ]; then
+                if _docker_holder_v __ph_name "$__ph_proto" "$__ph_port" && [ -n "$__ph_name" ]; then
+                    _container_product_v __ph_own "$__ph_name"
+                    __ph_res+="docker:${__ph_name}|${__ph_pi}|${__ph_own}|${__ph_a}"$'\n'
+                    __ph_found=1; continue
                 fi
             fi
-            printf '%s|%s|%s|%s\n' "$pr" "$pi" "$(holder_product "$pr" "$pi")" "$a"
-            found=1
+            _holder_product_v __ph_own "$__ph_pr" "$__ph_pi"
+            __ph_res+="${__ph_pr}|${__ph_pi}|${__ph_own}|${__ph_a}"$'\n'
+            __ph_found=1
         done <<<"$LISTENERS"
     fi
-    [ "$found" -eq 1 ] && return 0
-    # Слушателя нет — порт всё ещё может держать контейнер через DNAT.
-    if name=$(_docker_holder "$proto" "$port") && [ -n "$name" ]; then
-        printf 'docker:%s||%s|0.0.0.0\n' "$name" "$(container_product "$name")"
+    if [ "$__ph_found" -eq 1 ]; then printf -v "$__ph_out" '%s' "${__ph_res%$'\n'}"; return 0; fi
+    if _docker_holder_v __ph_name "$__ph_proto" "$__ph_port" && [ -n "$__ph_name" ]; then
+        _container_product_v __ph_own "$__ph_name"
+        printf -v "$__ph_out" 'docker:%s||%s|0.0.0.0' "$__ph_name" "$__ph_own"
         return 0
     fi
-    # …или он записан в реестре портов (К11.2): хозяин выбрал его, а
-    # слушателя пока не видно (перенаправления SSH, служба лежит).
-    name=$(reg_owner "$proto" "$port") || return 0
-    printf 'registry:%s||%s|0.0.0.0\n' "$name" "$name"
+    if [ -n "${REG_PORTS:-}" ] || [ -z "${_REG_STAMP:-}" ]; then
+        __ph_name=$(reg_owner "$__ph_proto" "$__ph_port") || return 0
+        printf -v "$__ph_out" 'registry:%s||%s|0.0.0.0' "$__ph_name" "$__ph_name"
+    fi
+    return 0
+}
+port_holders() {
+    local __ph_r=""
+    _port_holders_v __ph_r "$1" "$2"
+    [ -n "$__ph_r" ] && printf '%s\n' "$__ph_r"
+    return 0
 }
 
-_docker_holder() {
-    local proto="$1" port="$2" l p po name
+_docker_holder_v() {
+    local __dh_out="$1" __dh_proto="$2" __dh_port="$3" __dh_p __dh_po __dh_name
+    printf -v "$__dh_out" ''
     scan_docker
     [ -n "$DOCKER_PORTS" ] || return 1
-    while IFS='|' read -r p po name; do
-        [ "$p" = "$proto" ] && [ "$po" = "$port" ] || continue
-        printf '%s' "$name"; return 0
+    while IFS='|' read -r __dh_p __dh_po __dh_name; do
+        [ "$__dh_p" = "$__dh_proto" ] && [ "$__dh_po" = "$__dh_port" ] || continue
+        printf -v "$__dh_out" '%s' "$__dh_name"; return 0
     done <<<"$DOCKER_PORTS"
     return 1
+}
+_docker_holder() { local __dh_r=""; _docker_holder_v __dh_r "$1" "$2" || return 1; printf '%s' "$__dh_r"; }
+
+# Сортировка строк с разделителем «|» по числовому полю (порт) и опциональному
+# строковому полю (протокол). Пропускает внешний `sort` для <=1 строки и
+# небольших списков (<=64 строк). Результат — в массиве _SORTED_LINES.
+_SORTED_LINES=()
+_sort_pipe_num() {  # _sort_pipe_num <text> <num_col 2|3> [tie_col1 0|1]
+    local raw="$1" ncol="$2" tie="${3:-0}" ln f1 f2 f3 rest
+    _SORTED_LINES=()
+    raw="${raw%$'\n'}"
+    [ -n "$raw" ] || return 0
+    if [[ "$raw" != *$'\n'* ]]; then
+        _SORTED_LINES=("$raw")
+        return 0
+    fi
+    local -a ls=() kn=() kt=()
+    local n=0 i j tk tn tl
+    while IFS= read -r ln; do
+        [ -n "$ln" ] || continue
+        ls[n]="$ln"
+        f1="${ln%%|*}"; rest="${ln#*|}"
+        f2="${rest%%|*}"
+        if [ "$ncol" = 3 ]; then
+            rest="${rest#*|}"
+            f3="${rest%%|*}"
+            case "$f3" in ''|*[!0-9]*) kn[n]=0 ;; *) kn[n]=$((10#$f3)) ;; esac
+        else
+            case "$f2" in ''|*[!0-9]*) kn[n]=0 ;; *) kn[n]=$((10#$f2)) ;; esac
+        fi
+        kt[n]="$f1"
+        n=$(( n + 1 ))
+    done <<<"$raw"
+    if [ "$n" -le 1 ]; then
+        _SORTED_LINES=(${ls[@]+"${ls[@]}"})
+        return 0
+    fi
+    if [ "$n" -gt 64 ]; then
+        if [ "$tie" = 1 ]; then
+            mapfile -t _SORTED_LINES < <(printf '%s\n' "$raw" | sort -t'|' -k"${ncol},${ncol}n" -k1,1)
+        else
+            mapfile -t _SORTED_LINES < <(printf '%s\n' "$raw" | sort -t'|' -k"${ncol},${ncol}n")
+        fi
+        return 0
+    fi
+    for ((i = 1; i < n; i++)); do
+        tn="${kn[i]}"; tk="${kt[i]}"; tl="${ls[i]}"
+        j=$(( i - 1 ))
+        if [ "$tie" = 1 ]; then
+            while (( j >= 0 )) && { (( kn[j] > tn )) || { (( kn[j] == tn )) && [[ "${kt[j]}" > "$tk" ]]; }; }; do
+                kn[j+1]="${kn[j]}"; kt[j+1]="${kt[j]}"; ls[j+1]="${ls[j]}"
+                j=$(( j - 1 ))
+            done
+        else
+            while (( j >= 0 && kn[j] > tn )); do
+                kn[j+1]="${kn[j]}"; ls[j+1]="${ls[j]}"
+                j=$(( j - 1 ))
+            done
+        fi
+        kn[j+1]="$tn"; kt[j+1]="$tk"; ls[j+1]="$tl"
+    done
+    _SORTED_LINES=("${ls[@]}")
+    return 0
 }
 
 # ── порты: что нужно каждому продукту ───────────────────────────────────
@@ -1741,53 +1628,61 @@ _docker_holder() {
 # продукт не встанет; soft — у продукта есть запасной вариант, но
 # предупредить надо; info — просто сказать, что порт станет занят.
 # Каждая строка снята с кода продукта (см. README, таблица портов).
-prod_ports() {
+_PP_LINES=()
+_pp_add() {
+    if [ "${LANG_CODE:-ru}" = en ]; then _PP_LINES+=("$1|$2|$3|$5")
+    else _PP_LINES+=("$1|$2|$3|$4"); fi
+}
+_prod_ports_collect() {
     local id="$1" mode="${2:-pro}"
+    _PP_LINES=()
     case "$id" in
         govless)
-            echo "tcp|443|must|$(bi "VLESS inbound xray — жёстко 443 в обоих режимах" "VLESS inbound (xray) — hardcoded 443 in both modes")"
+            _pp_add tcp 443 must "VLESS inbound xray — жёстко 443 в обоих режимах" "VLESS inbound (xray) — hardcoded 443 in both modes"
             if [ "$mode" = "pro" ]; then
-                echo "tcp|80|must|$(bi "nginx: сайт-маска и ACME-проверка certbot" "nginx: mask site and certbot ACME challenge")"
+                _pp_add tcp 80 must "nginx: сайт-маска и ACME-проверка certbot" "nginx: mask site and certbot ACME challenge"
             else
-                echo "tcp|80|soft|$(bi "nginx-заглушка и acme.sh (standalone HTTP-01) для сертификата панели" "nginx stub and acme.sh (standalone HTTP-01) for the panel certificate")"
+                _pp_add tcp 80 soft "nginx-заглушка и acme.sh (standalone HTTP-01) для сертификата панели" "nginx stub and acme.sh (standalone HTTP-01) for the panel certificate"
             fi
-            echo "tcp|8443|soft|$(bi "loopback: mini-app бота (режим Lite)" "loopback: bot mini-app (Lite mode)")"
-            echo "tcp|10808|soft|$(bi "loopback: SOCKS5 прокси для API Telegram" "loopback: SOCKS5 Telegram API egress")"
-            echo "tcp|10851|soft|$(bi "loopback: API xray для балансировщика прокси" "loopback: xray API for the egress balancer")"
-            echo "tcp|18181|soft|$(bi "loopback: метрики cloudflared (режим Lite)" "loopback: cloudflared metrics (Lite mode)")"
-            echo "tcp|62789|info|$(bi "loopback: API xray панели 3X-UI" "loopback: 3X-UI xray API")"
+            _pp_add tcp 8443 soft "loopback: mini-app бота (режим Lite)" "loopback: bot mini-app (Lite mode)"
+            _pp_add tcp 10808 soft "loopback: SOCKS5 прокси для API Telegram" "loopback: SOCKS5 Telegram API egress"
+            _pp_add tcp 10851 soft "loopback: API xray для балансировщика прокси" "loopback: xray API for the egress balancer"
+            _pp_add tcp 18181 soft "loopback: метрики cloudflared (режим Lite)" "loopback: cloudflared metrics (Lite mode)"
+            _pp_add tcp 62789 info "loopback: API xray панели 3X-UI" "loopback: 3X-UI xray API"
             ;;
         gotelegram)
             if [ "$mode" = "pro" ]; then
-                echo "tcp|443|must|$(bi "telemt MTProxy — жёстко 443 в режиме pro" "telemt MTProxy — hardcoded 443 in pro mode")"
-                echo "tcp|80|must|$(bi "nginx: ACME-проверка certbot и редирект на https" "nginx: certbot ACME challenge and https redirect")"
-                echo "tcp|8443|must|$(bi "loopback: nginx с сайтом-маской за telemt" "loopback: nginx mask site behind telemt")"
+                _pp_add tcp 443 must "telemt MTProxy — жёстко 443 в режиме pro" "telemt MTProxy — hardcoded 443 in pro mode"
+                _pp_add tcp 80 must "nginx: ACME-проверка certbot и редирект на https" "nginx: certbot ACME challenge and https redirect"
+                _pp_add tcp 8443 must "loopback: nginx с сайтом-маской за telemt" "loopback: nginx mask site behind telemt"
             else
-                echo "tcp|443|soft|$(bi "telemt MTProxy — порт по умолчанию, можно выбрать другой" "telemt MTProxy — default port, another can be chosen")"
+                _pp_add tcp 443 soft "telemt MTProxy — порт по умолчанию, можно выбрать другой" "telemt MTProxy — default port, another can be chosen"
             fi
-            echo "tcp|9090|must|$(bi "loopback: метрики telemt (Prometheus)" "loopback: telemt metrics (Prometheus)")"
-            echo "tcp|9091|must|$(bi "loopback: локальный API telemt" "loopback: telemt local API")"
-            echo "tcp|1984|soft|$(bi "loopback: веб-панель (если ставить бота)" "loopback: admin web panel (if the bot is installed)")"
-            echo "tcp|18080|soft|$(bi "loopback: WEB-транспорт telemt (если включён)" "loopback: telemt WEB transport (if enabled)")"
-            echo "tcp|8444|soft|$(bi "loopback: decoy-хост nginx для WEB-транспорта" "loopback: nginx decoy vhost for WEB transport")"
+            _pp_add tcp 9090 must "loopback: метрики telemt (Prometheus)" "loopback: telemt metrics (Prometheus)"
+            _pp_add tcp 9091 must "loopback: локальный API telemt" "loopback: telemt local API"
+            _pp_add tcp 1984 soft "loopback: веб-панель (если ставить бота)" "loopback: admin web panel (if the bot is installed)"
+            if [ "$mode" = "pro" ]; then
+                _pp_add tcp 18080 soft "loopback: WEB-транспорт telemt (если включён)" "loopback: telemt WEB transport (if enabled)"
+                _pp_add tcp 8444 soft "loopback: decoy-хост nginx для WEB-транспорта" "loopback: nginx decoy vhost for WEB transport"
+            fi
             ;;
         godns)
-            echo "tcp|443|info|$(bi "DoH: возьмёт 443 только если свободен и соседей нет" "DoH: takes 443 only if free and no neighbours")"
-            echo "tcp|4443|soft|$(bi "DoH: первый кандидат при занятом 443 (дальше 8453 9444 5443 7444)" "DoH: first candidate when 443 is busy (then 8453 9444 5443 7444)")"
-            echo "tcp|853|soft|$(bi "DoT (запасные 8853 9853 1853)" "DoT (fallbacks 8853 9853 1853)")"
-            echo "tcp|5199|must|$(bi "loopback: консоль dnsdist" "loopback: dnsdist console")"
-            echo "tcp|53|info|$(bi "loopback: обычный DNS 127.0.0.1:53, при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53, moves to 127.0.0.2 if busy")"
-            echo "udp|53|info|$(bi "loopback: обычный DNS 127.0.0.1:53 (UDP), при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53 (UDP), moves to 127.0.0.2 if busy")"
-            echo "tcp|9445|soft|$(bi "веб-панель (кандидаты 9446 9447 8446 8447 9448 9449)" "web panel (candidates 9446 9447 8446 8447 9448 9449)")"
-            echo "tcp|8642|soft|$(bi "loopback: внутренний порт веб-панели (8643…8646)" "loopback: web panel internal port (8643…8646)")"
-            echo "tcp|80|info|$(bi "нужен ТОЛЬКО если выпускать свой сертификат, а не брать у соседа" "needed ONLY when issuing an own certificate instead of reusing a neighbour's")"
+            _pp_add tcp 443 info "DoH: возьмёт 443 только если свободен и соседей нет" "DoH: takes 443 only if free and no neighbours"
+            _pp_add tcp 4443 soft "DoH: первый кандидат при занятом 443 (дальше 8453 9444 5443 7444)" "DoH: first candidate when 443 is busy (then 8453 9444 5443 7444)"
+            _pp_add tcp 853 soft "DoT (запасные 8853 9853 1853)" "DoT (fallbacks 8853 9853 1853)"
+            _pp_add tcp 5199 must "loopback: консоль dnsdist" "loopback: dnsdist console"
+            _pp_add tcp 53 info "loopback: обычный DNS 127.0.0.1:53, при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53, moves to 127.0.0.2 if busy"
+            _pp_add udp 53 info "loopback: обычный DNS 127.0.0.1:53 (UDP), при занятости уедет на 127.0.0.2" "loopback: plain DNS 127.0.0.1:53 (UDP), moves to 127.0.0.2 if busy"
+            _pp_add tcp 9445 soft "веб-панель (кандидаты 9446 9447 8446 8447 9448 9449)" "web panel (candidates 9446 9447 8446 8447 9448 9449)"
+            _pp_add tcp 8642 soft "loopback: внутренний порт веб-панели (8643…8646)" "loopback: web panel internal port (8643…8646)"
+            _pp_add tcp 80 info "нужен ТОЛЬКО если выпускать свой сертификат, а не брать у соседа" "needed ONLY when issuing an own certificate instead of reusing a neighbour's"
             ;;
         gokaskad)
-            echo "tcp|10808|soft|$(bi "loopback: SOCKS5 прокси для API Telegram (если включить)" "loopback: SOCKS5 Telegram API egress (if enabled)")"
-            echo "tcp|10851|soft|$(bi "loopback: API xray прокси (если включить)" "loopback: xray API of the egress (if enabled)")"
+            _pp_add tcp 10808 soft "loopback: SOCKS5 прокси для API Telegram (если включить)" "loopback: SOCKS5 Telegram API egress (if enabled)"
+            _pp_add tcp 10851 soft "loopback: API xray прокси (если включить)" "loopback: xray API of the egress (if enabled)"
             ;;
         gowarp)
-            echo "tcp|40000|must|$(bi "loopback: SOCKS5 WARP (сам продукт занятость не проверяет)" "loopback: WARP SOCKS5 (the product itself never checks it)")"
+            _pp_add tcp 40000 soft "loopback: SOCKS5 WARP (порт по умолчанию, при занятости можно выбрать другой)" "loopback: WARP SOCKS5 (default port, another can be chosen if busy)"
             ;;
         goamnezia)
             # Как на первом экране мастера goAmnezia pro 1.0: Ленивый pro, pro,
@@ -1800,62 +1695,74 @@ prod_ports() {
             # не нужен вовсе: сайта нет, порты AmneziaWG случайные.
             case "$mode" in
                 lazy|pro|lite_site)
-                    echo "tcp|443|must|$(bi "nginx: сайт на домене с сертификатом Let's Encrypt" "nginx: site on the domain with a Let's Encrypt certificate")"
-                    echo "tcp|80|must|$(bi "nginx: проверка Let's Encrypt и редирект на https" "nginx: Let's Encrypt challenge and https redirect")"
+                    _pp_add tcp 443 must "nginx: сайт на домене с сертификатом Let's Encrypt" "nginx: site on the domain with a Let's Encrypt certificate"
+                    _pp_add tcp 80 must "nginx: проверка Let's Encrypt и редирект на https" "nginx: Let's Encrypt challenge and https redirect"
                     ;;
             esac
             case "$mode" in
-                pro)  echo "udp|443|must|$(bi "AmneziaWG на UDP 443: без него pro невозможен, встанет только Semi-pro" "AmneziaWG on UDP 443: pro is impossible without it, only Semi-pro installs")" ;;
-                lazy) echo "udp|443|soft|$(bi "AmneziaWG 2.0 на UDP 443; занят — Ленивый pro встанет Semi-pro" "AmneziaWG 2.0 on UDP 443; if taken, Lazy pro ends up as Semi-pro")" ;;
+                pro)  _pp_add udp 443 must "AmneziaWG на UDP 443: без него pro невозможен, встанет только Semi-pro" "AmneziaWG on UDP 443: pro is impossible without it, only Semi-pro installs" ;;
+                lazy) _pp_add udp 443 soft "AmneziaWG 2.0 на UDP 443; занят — Ленивый pro встанет Semi-pro" "AmneziaWG 2.0 on UDP 443; if taken, Lazy pro ends up as Semi-pro" ;;
             esac
-            echo "tcp|1985|soft|$(bi "loopback: веб-панель (1984 занят goTelegram pro)" "loopback: admin panel (1984 belongs to goTelegram pro)")"
-            echo "tcp|1986|info|$(bi "loopback: MCP по HTTP, по умолчанию выключен" "loopback: MCP over HTTP, off by default")"
+            _pp_add tcp 1985 soft "loopback: веб-панель (1984 занят goTelegram pro)" "loopback: admin panel (1984 belongs to goTelegram pro)"
+            _pp_add tcp 1986 info "loopback: MCP по HTTP, по умолчанию выключен" "loopback: MCP over HTTP, off by default"
             case "$mode" in
                 lazy|pro|lite_site)
-                    echo "tcp|1987|info|$(bi "loopback: страницы подключения, с первой страницей" "loopback: connection pages, from the first page on")" ;;
+                    _pp_add tcp 1987 info "loopback: страницы подключения, с первой страницей" "loopback: connection pages, from the first page on" ;;
             esac
             ;;
     esac
+}
+prod_ports() {
+    _prod_ports_collect "$1" "${2:-pro}"
+    [ "${#_PP_LINES[@]}" -gt 0 ] && printf '%s\n' "${_PP_LINES[@]}"
+    return 0
 }
 
 # prod_ports_opt <id> — порты дополнительных функций, которые встают не при
 # установке, а когда их включают в меню самого продукта. Проверка портов и
 # карта портов их показывают, строка «НУЖНЫ» в карточке — нет: продукту они
-# для установки не нужны. Уровень всегда info. goKaskad pro 3 (ветка dev)
+# для установки не нужны. Уровень всегда info. goKaskad pro 3 (K-3)
 # занятый порт видит сам: протоколу шлюза берёт другой свободный, сайт на
-# занятый 443 не встаёт. Сняты с ядра 3.3.3: panel/conf.py,
-# gw/inbounds/{wg,ocserv,openvpn,socks5,vless,accel,l2tp,ikev2}.py,
-# site/front.py, ipcert/http01.py. Случайные порты (AmneziaWG, открытая
-# панель) и внутренние на 127.0.0.1 (xray шлюза) — не строки таблицы.
-prod_ports_opt() {
+# занятый 443 не встаёт. Сняты с K-3 3.5.10 (NEIGHBOURS.md, panel/conf.py,
+# gw/xray.py, gw/inbounds/*.py, site/front.py, ipcert/http01.py). Случайные
+# порты (AmneziaWG, открытая панель) и внутренние порты не входят в таблицу.
+_prod_ports_opt_collect() {
+    _PP_LINES=()
     case "$1" in
         godns)
-            echo "tcp|10443|info|$(bi "loopback: SNI-прокси DoH/DoT" "loopback: DoH/DoT SNI proxy")"
-            echo "tcp|40000|info|$(bi "loopback: SOCKS5 Cloudflare WARP (если включить)" "loopback: Cloudflare WARP SOCKS5 (if enabled)")"
+            _pp_add tcp 10443 info "loopback: SNI-прокси DoH/DoT" "loopback: DoH/DoT SNI proxy"
+            _pp_add tcp 40000 info "loopback: SOCKS5 Cloudflare WARP (если включить)" "loopback: Cloudflare WARP SOCKS5 (if enabled)"
             ;;
         gokaskad)
-            echo "tcp|1980|info|$(bi "3.x, loopback: веб-панель (если включить)" "3.x, loopback: web panel (if enabled)")"
-            echo "tcp|443|info|$(bi "3.x: VLESS шлюза и сайт на домене (если включить; занят — VLESS на 8443, сайт не встаёт)" "3.x: gateway VLESS and the domain site (if enabled; busy — VLESS on 8443, no site)")"
-            echo "tcp|8443|info|$(bi "3.x, шлюз: VLESS, когда 443 занят (если включить)" "3.x, gateway: VLESS when 443 is busy (if enabled)")"
-            echo "udp|443|info|$(bi "3.x, шлюз: Hysteria2 на UDP 443 (если включить; занят — 8443 или другой)" "3.x, gateway: Hysteria2 on UDP 443 (if enabled; busy — 8443 or another)")"
-            echo "udp|8443|info|$(bi "3.x, шлюз: Hysteria2, когда UDP 443 занят (если включить)" "3.x, gateway: Hysteria2 when UDP 443 is busy (if enabled)")"
-            echo "tcp|80|info|$(bi "3.x: сертификат на IP при быстрой настройке, сайт на домене (если включить)" "3.x: IP certificate in the quick setup, the domain site (if enabled)")"
-            echo "tcp|13090|info|$(bi "3.x, loopback: вход TrustTunnel за nginx (если включить)" "3.x, loopback: TrustTunnel behind nginx (if enabled)")"
-            echo "tcp|10854|info|$(bi "3.x, loopback: API xray шлюза (если включить)" "3.x, loopback: gateway xray API (if enabled)")"
-            echo "udp|10853|info|$(bi "3.x, loopback: DNS шлюза для xray (если включить)" "3.x, loopback: gateway DNS for xray (if enabled)")"
-            echo "udp|51820|info|$(bi "3.x, шлюз: WireGuard по умолчанию (если включить; занят — другой)" "3.x, gateway: WireGuard default (if enabled; busy — another)")"
-            echo "tcp|4443|info|$(bi "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)")"
-            echo "udp|4443|info|$(bi "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)")"
-            echo "udp|1194|info|$(bi "3.x, шлюз: OpenVPN по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenVPN default (if enabled; busy — another)")"
-            echo "tcp|1080|info|$(bi "3.x, шлюз: SOCKS5 по умолчанию (если включить; занят — другой)" "3.x, gateway: SOCKS5 default (if enabled; busy — another)")"
-            echo "udp|1080|info|$(bi "3.x, шлюз: SOCKS5 по умолчанию (если включить; занят — другой)" "3.x, gateway: SOCKS5 default (if enabled; busy — another)")"
-            echo "tcp|4433|info|$(bi "3.x, шлюз: SSTP по умолчанию (если включить; занят — другой)" "3.x, gateway: SSTP default (if enabled; busy — another)")"
-            echo "udp|500|info|$(bi "3.x, шлюз: IKEv2 и L2TP/IPsec, постоянный (если включить)" "3.x, gateway: IKEv2 and L2TP/IPsec, fixed (if enabled)")"
-            echo "udp|4500|info|$(bi "3.x, шлюз: IKEv2 и L2TP/IPsec, постоянный (если включить)" "3.x, gateway: IKEv2 and L2TP/IPsec, fixed (if enabled)")"
-            echo "udp|1701|info|$(bi "3.x, шлюз: L2TP, постоянный (если включить)" "3.x, gateway: L2TP, fixed (if enabled)")"
-            echo "tcp|1723|info|$(bi "3.x, шлюз: PPTP, постоянный (если включить)" "3.x, gateway: PPTP, fixed (if enabled)")"
+            _pp_add tcp 1980 info "3.x, loopback: веб-панель (если включить)" "3.x, loopback: web panel (if enabled)"
+            _pp_add tcp 443 info "3.x: VLESS шлюза и сайт на домене (если включить; занят — VLESS на 8443, сайт не встаёт)" "3.x: gateway VLESS and the domain site (if enabled; busy — VLESS on 8443, no site)"
+            _pp_add tcp 8443 info "3.x, шлюз: VLESS, когда 443 занят (если включить)" "3.x, gateway: VLESS when 443 is busy (if enabled)"
+            _pp_add udp 443 info "3.x, шлюз: Hysteria2 на UDP 443 (если включить; занят — 8443 или другой)" "3.x, gateway: Hysteria2 on UDP 443 (if enabled; busy — 8443 or another)"
+            _pp_add udp 8443 info "3.x, шлюз: Hysteria2, когда UDP 443 занят (если включить)" "3.x, gateway: Hysteria2 when UDP 443 is busy (if enabled)"
+            _pp_add tcp 80 info "3.x: сертификат на IP при быстрой настройке, сайт на домене (если включить)" "3.x: IP certificate in the quick setup, the domain site (if enabled)"
+            _pp_add tcp 13090 info "3.x, loopback: вход TrustTunnel за nginx (если включить)" "3.x, loopback: TrustTunnel behind nginx (if enabled)"
+            _pp_add udp 13090 info "3.x, loopback: вход TrustTunnel за nginx (UDP, если включить)" "3.x, loopback: TrustTunnel behind nginx (UDP, if enabled)"
+            _pp_add tcp 10854 info "3.x, loopback: API xray шлюза (если включить)" "3.x, loopback: gateway xray API (if enabled)"
+            _pp_add udp 10853 info "3.x, loopback: DNS шлюза для xray (если включить)" "3.x, loopback: gateway DNS for xray (if enabled)"
+            _pp_add udp 10855 info "3.x, loopback: резервный DNS шлюза для xray (если включить)" "3.x, loopback: secondary gateway DNS for xray (if enabled)"
+            _pp_add udp 51820 info "3.x, шлюз: WireGuard по умолчанию (если включить; занят — другой)" "3.x, gateway: WireGuard default (if enabled; busy — another)"
+            _pp_add tcp 4443 info "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)"
+            _pp_add udp 4443 info "3.x, шлюз: OpenConnect по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenConnect default (if enabled; busy — another)"
+            _pp_add udp 1194 info "3.x, шлюз: OpenVPN по умолчанию (если включить; занят — другой)" "3.x, gateway: OpenVPN default (if enabled; busy — another)"
+            _pp_add tcp 1080 info "3.x, шлюз: SOCKS5 по умолчанию (если включить; занят — другой)" "3.x, gateway: SOCKS5 default (if enabled; busy — another)"
+            _pp_add udp 1080 info "3.x, шлюз: SOCKS5 по умолчанию (если включить; занят — другой)" "3.x, gateway: SOCKS5 default (if enabled; busy — another)"
+            _pp_add tcp 4433 info "3.x, шлюз: SSTP по умолчанию (если включить; занят — другой)" "3.x, gateway: SSTP default (if enabled; busy — another)"
+            _pp_add udp 500 info "3.x, шлюз: IKEv2 и L2TP/IPsec, постоянный (если включить)" "3.x, gateway: IKEv2 and L2TP/IPsec, fixed (if enabled)"
+            _pp_add udp 4500 info "3.x, шлюз: IKEv2 и L2TP/IPsec, постоянный (если включить)" "3.x, gateway: IKEv2 and L2TP/IPsec, fixed (if enabled)"
+            _pp_add udp 1701 info "3.x, шлюз: L2TP, постоянный (если включить)" "3.x, gateway: L2TP, fixed (if enabled)"
+            _pp_add tcp 1723 info "3.x, шлюз: PPTP, постоянный (если включить)" "3.x, gateway: PPTP, fixed (if enabled)"
             ;;
     esac
+}
+prod_ports_opt() {
+    _prod_ports_opt_collect "$1"
+    [ "${#_PP_LINES[@]}" -gt 0 ] && printf '%s\n' "${_PP_LINES[@]}"
+    return 0
 }
 
 # Продукту нужен режим? Порты goVLESS и goTelegram зависят от Lite/pro.
@@ -1875,24 +1782,26 @@ prod_modes() {
 # это не режим, а сценарий установки (итог — pro, при занятом UDP 443 —
 # Semi-pro), поэтому в prod_modes его нет: config.json его не хранит, а
 # готовность считается по режимам, которые в итоге встают.
-prod_mode_choices() {
-    case "$1" in
-        goamnezia) printf 'lazy pro lite_site lite' ;;
-        *)         prod_modes "$1" ;;
+_prod_mode_choices_v() {
+    case "$2" in
+        goamnezia)          printf -v "$1" 'lazy pro lite_site lite' ;;
+        govless|gotelegram) printf -v "$1" 'pro lite' ;;
+        *)                  printf -v "$1" '' ;;
     esac
 }
+prod_mode_choices() { local __pmc=""; _prod_mode_choices_v __pmc "$1"; printf '%s' "$__pmc"; }
 
 # prod_mode_default <id> — ответ на Enter в вопросе о режиме. У goAmnezia pro
 # — Lite, как в его мастере («Enter — 4, Lite»): ни домена, ни TCP-портов.
 # У остальных — первый, самый требовательный.
-prod_mode_default() {
-    local m=""
-    case "$1" in
-        goamnezia) printf 'lite'; return 0 ;;
+_prod_mode_default_v() {
+    case "$2" in
+        goamnezia)          printf -v "$1" 'lite' ;;
+        govless|gotelegram) printf -v "$1" 'pro' ;;
+        *)                  printf -v "$1" '' ;;
     esac
-    read -r m _ <<<"$(prod_modes "$1")"
-    printf '%s' "$m"
 }
+prod_mode_default() { local __pmd=""; _prod_mode_default_v __pmd "$1"; printf '%s' "$__pmd"; }
 
 # mode_ok <id> <режим> — слово из вопроса о режиме этого продукта. Опечатка в
 # `--check goamnezia Pro` иначе проверила бы пустой набор портов и ответила
@@ -1963,6 +1872,9 @@ PF_MUST=0; PF_SOFT=0; PF_OSMUST=0; PF_LINES=""
 _pf_add() { PF_LINES+="$1"$'\n'; }
 
 preflight() {
+    with_scan_cache _preflight_run "$@"
+}
+_preflight_run() {
     local id="$1" mode="${2:-pro}" line proto port level what holders h proc pid owner addr
     local self_reinstall="no" osl
     PF_MUST=0; PF_SOFT=0; PF_OSMUST=0; PF_LINES=""
@@ -1974,8 +1886,13 @@ preflight() {
     # подоболочка, и причина отказа docker (DOCKER_ERR) до строки таблицы
     # не доходила.
     scan_docker
+    scan_registry
 
-    print_header "$(bi "Проверка перед установкой" "Pre-install check"): $(prod_name "$id")$( prod_has_modes "$id" && printf ' (%s)' "$(mode_name "$mode")")"
+    local _pf_pn="" _pf_hdr=""
+    _prod_name_v _pf_pn "$id"
+    ut "Проверка перед установкой" "Pre-install check"; _pf_hdr="${UI_TX}: ${_pf_pn}"
+    if prod_has_modes "$id"; then _ui_modename "$mode"; _pf_hdr+=" ($UI_TX)"; fi
+    print_header "$_pf_hdr"
 
     # ОС
     PF_CAPTURE=1
@@ -1988,27 +1905,35 @@ preflight() {
     PF_CAPTURE=""
 
     if prod_installed "$id"; then
-        local free
-        if free=$(prod_free_edition "$id"); then
-            say "$(bi "Стоит бесплатный ${free} из инструкции — $(prod_name "$id") встанет поверх него; порты ${free} считаются своими." "The free ${free} from the guide is installed — $(prod_name "$id") installs over it; the ${free} ports count as its own.")"
+        local free=""
+        if _pfe_get_v free "$id"; then
+            say "$(bi "Стоит бесплатный ${free} из инструкции — ${_pf_pn} встанет поверх него; порты ${free} считаются своими." "The free ${free} from the guide is installed — ${_pf_pn} installs over it; the ${free} ports count as its own.")"
         else
-            say "$(bi "$(prod_name "$id") уже установлен — это переустановка/обновление; его собственные порты не считаются занятыми." "$(prod_name "$id") is already installed — this is a reinstall/upgrade; its own ports do not count as busy.")"
+            say "$(bi "${_pf_pn} уже установлен — это переустановка/обновление; его собственные порты не считаются занятыми." "${_pf_pn} is already installed — this is a reinstall/upgrade; its own ports do not count as busy.")"
         fi
         self_reinstall="yes"
     fi
 
     # Порты
-    echo ""
+    echo "" >&2
     # Колонка статуса — один символ: ✓ свободен/свой, ✗ занят (препятствие),
     # ! занят (замечание), · занят (к сведению). Слова со статусом — в
     # хвосте строки: printf '%-9s' считает БАЙТЫ, и кириллица разъезжается.
     # Вся таблица — в stderr, как и say/warn/err: иначе через пайп строки
     # двух потоков перемешиваются.
-    echo -e "  ${DIM}$(bi "✓ свободен или свой   ✗ занят, препятствие   ! занят, замечание   · занят, к сведению" "✓ free or own   ✗ busy, blocker   ! busy, remark   · busy, note")${NC}" >&2
-    while IFS= read -r line; do
+    ut "✓ свободен или свой   ✗ занят, препятствие   ! занят, замечание   · занят, к сведению" "✓ free or own   ✗ busy, blocker   ! busy, remark   · busy, note"
+    echo -e "  ${DIM}${UI_TX}${NC}" >&2
+    local -a _pf_all_ports=()
+    _prod_ports_collect "$id" "$mode"
+    _pf_all_ports=(${_PP_LINES[@]+"${_PP_LINES[@]}"})
+    _prod_ports_opt_collect "$id"
+    _pf_all_ports+=(${_PP_LINES[@]+"${_PP_LINES[@]}"})
+    for line in ${_pf_all_ports[@]+"${_pf_all_ports[@]}"}; do
         [ -n "$line" ] || continue
-        IFS='|' read -r proto port level what <<<"$line"
-        holders=$(port_holders "$proto" "$port")
+        proto="${line%%|*}"; line="${line#*|}"
+        port="${line%%|*}"; line="${line#*|}"
+        level="${line%%|*}"; what="${line#*|}"
+        _port_holders_v holders "$proto" "$port"
         if [ -z "$holders" ]; then
             printf "  %-11s ${GREEN}✓${NC}  %s\n" "$port/$proto" "$what" >&2
             _pf_add "$port/$proto|free|$level"
@@ -2017,40 +1942,47 @@ preflight() {
         fi
         # Берём первого держателя — для решения его достаточно.
         h="${holders%%$'\n'*}"
-        IFS='|' read -r proc pid owner addr <<<"$h"
+        proc="${h%%|*}"; h="${h#*|}"
+        pid="${h%%|*}"; h="${h#*|}"
+        owner="${h%%|*}"; addr="${h#*|}"
         # Чужую панель 3X-UI установщик goVLESS pro не сносит, а берёт себе:
         # xray на её портах остаётся тем же. Что при этом меняется — в
         # правилах соседства ниже.
         # Прежний MTProxy установщик goTelegram pro останавливает сам (миграция
         # v1): порт достаётся telemt.
         if [ "$id" = gotelegram ] && [ "$owner" = mtproxy ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "прежний MTProxy, его остановит" "earlier MTProxy, stopped by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            ut "прежний MTProxy, его остановит" "earlier MTProxy, stopped by"
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— %s %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$_pf_pn" "$proc" >&2
             _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "прежний MTProxy" "earlier MTProxy")")
+            ut "прежний MTProxy" "earlier MTProxy"
+            PF_ROWS+=("$port/$proto|ok|$what|$UI_TX")
             continue
         fi
         if [ "$id" = govless ] && [ "$owner" = xui ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "панель 3X-UI, её возьмёт" "3X-UI panel, taken over by") $(prod_name "$id"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            ut "панель 3X-UI, её возьмёт" "3X-UI panel, taken over by"
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— %s %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$_pf_pn" "$proc" >&2
             _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "панель 3X-UI" "3X-UI panel")")
+            ut "панель 3X-UI" "3X-UI panel"
+            PF_ROWS+=("$port/$proto|ok|$what|$UI_TX")
             continue
         fi
         # «Свой» — только при переустановке. Если продукт по маркерам не
         # стоит, а его юниты держат порты, это остатки прежней установки,
         # и их надо назвать: установщик продукта на них споткнётся.
         if [ "$owner" = "$id" ] && [ "$self_reinstall" = "yes" ]; then
-            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— $(bi "свой" "own"): %s${NC}\n" "$port/$proto" "$what" "$proc" >&2
+            ut "свой" "own"
+            printf "  %-11s ${GREEN}✓${NC}  %s ${DIM}— %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$proc" >&2
             _pf_add "$port/$proto|own|$level|$owner"
-            PF_ROWS+=("$port/$proto|ok|$what|$(bi "свой: " "own: ")$proc")
+            PF_ROWS+=("$port/$proto|ok|$what|${UI_TX}: $proc")
             continue
         fi
-        local who
+        local who _own_nm=""
         if [ "$proc" = docker-proxy ] && [ "$self_reinstall" = yes ] && prod_uses_docker "$id"; then
             # Порт держит контейнер, а чей — docker не сказал (не ответил или
             # отказал). Продукт стоит и сам держит свои порты в контейнерах:
             # при его обновлении это почти наверняка его же контейнер, и
             # запрещать обновление из-за него нельзя. Причину называем.
-            who="docker-proxy ($(bi "контейнер не опознан, при обновлении $(prod_name "$id") это, скорее всего, его собственный" "container not identified; when updating $(prod_name "$id") it is most likely its own")${DOCKER_ERR:+; docker: $DOCKER_ERR})"
+            who="docker-proxy ($(bi "контейнер не опознан, при обновлении ${_pf_pn} это, скорее всего, его собственный" "container not identified; when updating ${_pf_pn} it is most likely its own")${DOCKER_ERR:+; docker: $DOCKER_ERR})"
             [ "$level" = must ] && level=soft
         elif [ "$owner" = "$id" ] && [ "${proc#docker:}" != "$proc" ]; then
             # Контейнер AmneziaWG приложения Amnezia (или прежней установки):
@@ -2059,14 +1991,14 @@ preflight() {
             # остаётся за тем же контейнером. Поэтому это замечание, а не
             # препятствие; откажется человек от подхвата — pro без UDP 443
             # не встанет, и это скажет уже сам мастер.
-            who="$proc ($(bi "контейнер AmneziaWG уже на машине — $(prod_name "$id") предложит подхватить его вместе с людьми" "an AmneziaWG container is already here — $(prod_name "$id") offers to adopt it along with its users"))"
+            who="$proc ($(bi "контейнер AmneziaWG уже на машине — ${_pf_pn} предложит подхватить его вместе с людьми" "an AmneziaWG container is already here — ${_pf_pn} offers to adopt it along with its users"))"
             [ "$level" = must ] && level=soft
         elif [ "$id" = gowarp ] && [ "$port" = 40000 ] && [ "$owner" = godns ] && _godns_warp_managed; then
-            who="$proc → $(prod_name godns)"
+            _prod_name_v _own_nm godns; who="$proc → $_own_nm"
             [ "$level" = must ] && level=soft
-        elif [ "$owner" = "$id" ]; then who="$proc ($(bi "остатки прежней установки" "leftovers of a previous install") $(prod_name "$owner"))"
+        elif [ "$owner" = "$id" ]; then _prod_name_v _own_nm "$owner"; ut "остатки прежней установки" "leftovers of a previous install"; who="$proc ($UI_TX $_own_nm)"
         elif [ "$owner" = "$proc" ] || [ "$owner" = "system" ] || [ "$owner" = "nginx" ]; then who="$proc"
-        else who="$proc → $(prod_name "$owner")"; fi
+        else _prod_name_v _own_nm "$owner"; who="$proc → $_own_nm"; fi
         local whou="$who"
         [ -n "$pid" ] && who="$who, pid $pid"
         case "$level" in
@@ -2074,18 +2006,19 @@ preflight() {
             soft) PF_ROWS+=("$port/$proto|note|$what|$whou") ;;
             *)    PF_ROWS+=("$port/$proto|info|$what|$whou") ;;
         esac
+        ut "занят" "held by"
         case "$level" in
             must)
-                printf "  %-11s ${RED}✗${NC}  %s ${RED}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                printf "  %-11s ${RED}✗${NC}  %s ${RED}— %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$who" >&2
                 PF_MUST=$((PF_MUST+1)); _pf_add "$port/$proto|busy|must|$owner|$proc" ;;
             soft)
-                printf "  %-11s ${YELLOW}!${NC}  %s ${YELLOW}— $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                printf "  %-11s ${YELLOW}!${NC}  %s ${YELLOW}— %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$who" >&2
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "$port/$proto|busy|soft|$owner|$proc" ;;
             info)
-                printf "  %-11s ${DIM}·  %s — $(bi "занят" "held by"): %s${NC}\n" "$port/$proto" "$what" "$who" >&2
+                printf "  %-11s ${DIM}·  %s — %s: %s${NC}\n" "$port/$proto" "$what" "$UI_TX" "$who" >&2
                 _pf_add "$port/$proto|busy|info|$owner|$proc" ;;
         esac
-    done < <(prod_ports "$id" "$mode"; prod_ports_opt "$id")
+    done
     echo "" >&2
 
     # Особые правила соседства — то, чего таблица портов не выражает.
@@ -2095,17 +2028,21 @@ preflight() {
 
     # Итог
     if [ "$PF_MUST" -gt 0 ] && [ "$PF_MUST" -eq "$PF_OSMUST" ]; then
-        err "$(bi "Ставить нельзя: на этой системе $(prod_name "$id") не ставится — см. выше." "Cannot install: $(prod_name "$id") does not install on this system — see above.")"
+        ut "Ставить нельзя: на этой системе ${_pf_pn} не ставится — см. выше." "Cannot install: ${_pf_pn} does not install on this system — see above."
+        err "$UI_TX"
         osup_hint_ok "$id" && say "$(osup_hint_text)"
         return 1
     elif [ "$PF_MUST" -gt 0 ]; then
-        err "$(bi "Ставить нельзя: препятствий — ${PF_MUST}. Снимите препятствия выше и запустите проверку снова." "Cannot install: ${PF_MUST} blocker(s). Remove the blockers above and re-run the check.")"
+        ut "Ставить нельзя: препятствий — ${PF_MUST}. Снимите препятствия выше и запустите проверку снова." "Cannot install: ${PF_MUST} blocker(s). Remove the blockers above and re-run the check."
+        err "$UI_TX"
         return 1
     elif [ "$PF_SOFT" -gt 0 ]; then
-        warn "$(bi "Препятствий нет, замечаний — ${PF_SOFT}. Установщик продукта предложит запасные варианты." "No blockers, ${PF_SOFT} remark(s). The product installer will offer fallbacks.")"
+        ut "Препятствий нет, замечаний — ${PF_SOFT}. Установщик продукта предложит запасные варианты." "No blockers, ${PF_SOFT} remark(s). The product installer will offer fallbacks."
+        warn "$UI_TX"
         return 2
     fi
-    ok "$(bi "Порты свободны, требования выполнены." "Ports are free, requirements are met.")"
+    ut "Порты свободны, требования выполнены." "Ports are free, requirements are met."
+    ok "$UI_TX"
     return 0
 }
 
@@ -2115,7 +2052,7 @@ preflight_extra() {
     case "$id" in
         govless)
             if [ "$mode" = "pro" ]; then
-                h=$(port_holders tcp 443 | head -1)
+                h=$(port_holders tcp 443); h="${h%%$'\n'*}"
                 if [ -n "$h" ]; then
                     IFS='|' read -r proc _ owner _ <<<"$h"
                     if [ "$owner" != "govless" ] && [ "$owner" != "xui" ]; then
@@ -2150,7 +2087,7 @@ preflight_extra() {
                 warn "$(bi "На сервере прежний MTProxy на mtg (контейнер mtproto-proxy): бесплатная версия из инструкции или goTelegram pro первой версии. Установщик $(prod_name gotelegram) сам предложит его остановить. Секрет не переносится, клиентам понадобится новая ссылка. Старый прокси остановится сразу после ответа «да», ещё до выбора режима." "An earlier MTProxy on mtg is here (container mtproto-proxy): the free edition from the guide or goTelegram pro v1. The $(prod_name gotelegram) installer offers to stop it itself. The secret is not carried over, clients need a new link. The old proxy stops right after you answer yes, before the mode choice.")"
                 PF_SOFT=$((PF_SOFT+1)); _pf_add "rule|soft|gotelegram-old-mtproxy|mtproxy"
             fi
-            h=$(port_holders tcp 443 | head -1)
+            h=$(port_holders tcp 443); h="${h%%$'\n'*}"
             if [ -n "$h" ]; then
                 IFS='|' read -r proc _ owner _ <<<"$h"
                 case "$owner" in
@@ -2171,7 +2108,7 @@ preflight_extra() {
             # это не отказ: DoH уйдёт на 4443 (или следующий свободный), DoT
             # останется на 853. Сказать это прямо: строка «· к сведению» в
             # таблице и «готов» в меню читались как «встанет на 443».
-            h=$(port_holders tcp 443 | head -1)
+            h=$(port_holders tcp 443); h="${h%%$'\n'*}"
             if [ -n "$h" ]; then
                 IFS='|' read -r proc _ owner _ <<<"$h"
                 if [ "$owner" != godns ]; then
@@ -2198,7 +2135,7 @@ preflight_extra() {
             # Главное, что надо сказать про этот продукт: занятый TCP 443 не
             # мешает VPN. Сайт без него не поставить, а AmneziaWG живёт на
             # UDP, и UDP 443 у соседей по серии не занят никем.
-            h=$(port_holders tcp 443 | head -1)
+            h=$(port_holders tcp 443); h="${h%%$'\n'*}"
             if [ -n "$h" ] && [ "$mode" != "lite" ]; then
                 IFS='|' read -r proc _ owner _ <<<"$h"
                 if [ "$owner" != "goamnezia" ]; then
@@ -2235,37 +2172,63 @@ preflight_extra() {
 
 # ── карта портов ────────────────────────────────────────────────────────
 show_ports() {
-    local dl dproto dport dname h
+    local dproto dport dname proto addr port proc pid owner label disp _ln own_cache=""
+    local -A seen_port=() seen_dk=()
+    if [ -z "${GOINST_SCAN_CACHE:-}" ]; then scan_cache_begin; own_cache=1; fi
     scan_listeners
     scan_docker
     print_header "$(bi "Кто какие порты держит" "Who holds which ports")"
-    if [ -z "$LISTENERS" ]; then say "$(bi "Слушателей нет (или ss недоступен)." "No listeners (or ss is unavailable).")"; return 0; fi
+    if [ -z "$LISTENERS" ] && [ -z "$DOCKER_PORTS" ]; then
+        say "$(bi "Слушателей нет (или ss недоступен)." "No listeners (or ss is unavailable).")"
+        [ -n "$own_cache" ] && scan_cache_end
+        return 0
+    fi
     # Заголовок латиницей: %-Ns считает байты, кириллица разъехалась бы.
     printf "  ${DIM}%-5s %-22s %-26s %s${NC}\n" "proto" "address" "process (pid)" "$(bi "→ продукт" "→ product")" >&2
-    printf '%s\n' "$LISTENERS" | sort -t'|' -k3,3n -k1,1 | while IFS='|' read -r proto addr port proc pid; do
-        [ -n "$port" ] || continue
-        local owner label
-        owner=$(holder_product "$proc" "$pid")
-        case "$owner" in
-            govless|gotelegram|godns|gokaskad|gowarp|gocdn) label="${GREEN}$(prod_name "$owner")${NC}" ;;
-            system) label="${DIM}$(bi "система" "system")${NC}" ;;
-            xui)    label="${YELLOW}$(prod_name xui) ($(bi "без" "without") $(prod_name govless))${NC}" ;;
-            mtproxy) label="${YELLOW}$(prod_name mtproxy)${NC}" ;;
-            nginx)  label="${DIM}nginx ($(bi "ничей сайт" "no product site"))${NC}" ;;
-            *)      label="${YELLOW}$(bi "чужой" "foreign")${NC}" ;;
-        esac
-        printf "  %-5s %-22s %-26s ${label}\n" "$proto" "${addr:-*}:$port" "${proc:-?}${pid:+ ($pid)}" >&2
-    done
+    if [ -n "$LISTENERS" ]; then
+        _sort_pipe_num "$LISTENERS" 3 1
+        for _ln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r proto addr port proc pid <<<"$_ln"
+            [ -n "$port" ] || continue
+            seen_port["$proto|$port"]=1
+            disp="${proc:-?}${pid:+ ($pid)}"
+            if [ "$proc" = docker-proxy ] && _docker_holder_v dname "$proto" "$port"; then
+                _container_product_v owner "$dname"
+                disp="docker: $dname"
+            else
+                _holder_product_v owner "$proc" "$pid"
+            fi
+            case "$owner" in
+                govless|gotelegram|godns|gokaskad|gowarp|goamnezia|gocdn) label="${GREEN}$(prod_name "$owner")${NC}" ;;
+                system) label="${DIM}$(bi "система" "system")${NC}" ;;
+                xui)    label="${YELLOW}$(prod_name xui) ($(bi "без" "without") $(prod_name govless))${NC}" ;;
+                mtproxy) label="${YELLOW}$(prod_name mtproxy)${NC}" ;;
+                nginx)  label="${DIM}nginx ($(bi "ничей сайт" "no product site"))${NC}" ;;
+                *)      label="${YELLOW}$(bi "чужой" "foreign")${NC}" ;;
+            esac
+            printf "  %-5s %-22s %-26s %b\n" "$proto" "${addr:-*}:$port" "$disp" "$label" >&2
+        done
+    fi
     # Контейнеры: при `userland-proxy: false` слушателя на хосте нет вовсе,
     # и в списке выше такой порт не появится.
     if [ -n "$DOCKER_PORTS" ]; then
-        while IFS='|' read -r dproto dport dname; do
+        _sort_pipe_num "$DOCKER_PORTS" 2 1
+        for _ln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r dproto dport dname <<<"$_ln"
             [ -n "$dport" ] || continue
-            h=$(port_holders "$dproto" "$dport") || h=""
-            [ -n "$h" ] && grep -qv '^docker:' <<<"$h" && continue
-            printf "  %-5s %-22s %-26s ${GREEN}%s${NC}\n" "$dproto" "0.0.0.0:$dport" "docker: $dname" "$(prod_name "$(container_product "$dname")")" >&2
-        done <<<"$DOCKER_PORTS"
+            [ -z "${seen_port[$dproto|$dport]:-}" ] || continue
+            [ -z "${seen_dk[$dproto|$dport|$dname]:-}" ] || continue
+            seen_dk["$dproto|$dport|$dname"]=1
+            _container_product_v owner "$dname"
+            case "$owner" in
+                govless|gotelegram|godns|gokaskad|gowarp|goamnezia|gocdn) label="${GREEN}$(prod_name "$owner")${NC}" ;;
+                mtproxy) label="${YELLOW}$(prod_name mtproxy)${NC}" ;;
+                *) label="${YELLOW}$(bi "чужой" "foreign")${NC}" ;;
+            esac
+            printf "  %-5s %-22s %-26s %b\n" "$dproto" "0.0.0.0:$dport" "docker: $dname" "$label" >&2
+        done
     fi
+    [ -n "$own_cache" ] && scan_cache_end
     echo "" >&2
 }
 
@@ -2290,7 +2253,9 @@ TOKEN_DENIED=""        # репозитории, до которых ключ н
 # при живом GitHub. Заказчик: максимальная отказоустойчивость, и человек
 # видит, что происходит и почему.
 GH_CT="${GOINST_GH_CONNECT_TIMEOUT:-30}"   # соединение: DNS, TCP, TLS
+[[ "$GH_CT" =~ ^[0-9]{1,3}$ ]] || GH_CT=30
 GH_MT="${GOINST_GH_TIMEOUT:-60}"           # весь запрос, одна попытка
+[[ "$GH_MT" =~ ^[0-9]{1,3}$ ]] || GH_MT=60
 GH_TRIES="${GOINST_GH_TRIES:-4}"           # попыток на запрос
 GH_DELAY="${GOINST_GH_RETRY_DELAY:-2}"     # первая пауза, дальше вдвое
 GH_PINS=""; GH_PIN_DONE=""
@@ -2324,12 +2289,16 @@ gh_pin_slow_dns() {
     [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_PIN_TEST:-}" ] && return 0
     [ -n "${GOINST_HTTP_FIXTURE:-}" ] && return 0
     [ -n "${GOINST_PIN_TEST:-}" ] || _gh_has_v4 || return 0
-    local h a t0
+    local h a t0 ip joined
     for h in api.github.com raw.githubusercontent.com; do
         _ui_now_ms; t0="$UI_NOW"
         a=$(_net_resolve "$h")
         _ui_now_ms
-        a=$(printf '%s\n' "$a" | awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/ { s = s (s ? "," : "") $0 } END { print s }')
+        joined=""
+        while IFS= read -r ip; do
+            [[ "$ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] && joined+="${joined:+,}$ip"
+        done <<<"$a"
+        a="$joined"
         [ -n "$a" ] || continue
         [ $(( UI_NOW - t0 )) -ge 1000 ] && GH_PINS+="resolve = \"${h}:443:${a}\""$'\n'
     done
@@ -2338,8 +2307,11 @@ gh_pin_slow_dns() {
 # Строки конфига curl для GitHub: ожидание и закреплённые адреса. В группе
 # «{ …; } > cfg» — та же оболочка, поэтому закрепление делается один раз.
 gh_cfg_net() {
+    local ct="$GH_CT"
+    [[ "$ct" =~ ^[0-9]{1,3}$ ]] || ct=30
     gh_pin_slow_dns
-    printf 'connect-timeout = %s\n' "$GH_CT"
+    printf 'connect-timeout = %s\n' "$(( 10#$ct ))"
+    printf 'proto = "=https"\nproto-redir = "=https"\n'
     if { [ -z "${GOINST_TEST:-}" ] || [ -n "${GOINST_NET_V4_TEST:-}" ]; } && _gh_has_v4 && ! _gh_has_v6; then
         printf 'ipv4\n'
     fi
@@ -2439,21 +2411,83 @@ gh_curl() {
     return "$rc"
 }
 
+# Реестр временных конфигов curl с ключом и вспомогательных файлов/PID для уборки при выходе.
+_GH_TMP_CFGS=()
+_GOINST_TMPS=()
+_GOINST_BG_PIDS=()
+_GH_TRAP_PID=""
+_UI_TRAP_PID=""
+_PICK_MENU_TRAP_PID=""
+_gh_cfg_clean() {
+    local f p
+    for p in ${_GOINST_BG_PIDS[@]+"${_GOINST_BG_PIDS[@]}"}; do
+        [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
+    done
+    _GOINST_BG_PIDS=()
+    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
+        [ -n "$f" ] && rm -f -- "$f" 2>/dev/null
+    done
+    _GH_TMP_CFGS=()
+    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
+        [ -n "$f" ] && rm -rf -- "$f" 2>/dev/null
+    done
+    _GOINST_TMPS=()
+}
+_gh_trap_ensure() {
+    if [ "${_UI_TRAP_PID:-}" != "$BASHPID" ] && [ "${_UI_POLL_TRAP_PID:-}" != "$BASHPID" ] && [ "${_PICK_MENU_TRAP_PID:-}" != "$BASHPID" ] && [ "${_GH_TRAP_PID:-}" != "$BASHPID" ]; then
+        _GH_TMP_CFGS=()
+        _GOINST_TMPS=()
+        _GOINST_BG_PIDS=()
+        trap '_gh_cfg_clean' EXIT
+        _GH_TRAP_PID="$BASHPID"
+    fi
+}
+_gh_cfg_add() {
+    [ -n "${1:-}" ] || return 0
+    _gh_trap_ensure
+    _GH_TMP_CFGS+=("$1")
+    return 0
+}
+_gh_cfg_del() {
+    local target="${1:-}" f
+    local -a keep=()
+    [ -n "$target" ] && rm -f -- "$target" 2>/dev/null
+    for f in ${_GH_TMP_CFGS[@]+"${_GH_TMP_CFGS[@]}"}; do
+        [ "$f" = "$target" ] || keep+=("$f")
+    done
+    _GH_TMP_CFGS=(${keep[@]+"${keep[@]}"})
+}
+_gh_tmp_add() {
+    [ -n "${1:-}" ] || return 0
+    _gh_trap_ensure
+    _GOINST_TMPS+=("$1")
+    return 0
+}
+_gh_tmp_del() {
+    local target="${1:-}" f
+    local -a keep=()
+    [ -n "$target" ] && rm -rf -- "$target" 2>/dev/null
+    for f in ${_GOINST_TMPS[@]+"${_GOINST_TMPS[@]}"}; do
+        [ "$f" = "$target" ] || keep+=("$f")
+    done
+    _GOINST_TMPS=(${keep[@]+"${keep[@]}"})
+}
+_gh_bg_set() { _gh_trap_ensure; _GOINST_BG_PIDS=("$@"); }
+_gh_bg_clear() { _GOINST_BG_PIDS=(); }
+
 token_load() {
     local env_tok="${GH_TOKEN:-${GOTELEGRAM_PAT:-${GITHUB_PAT:-${GOINST_TOKEN:-}}}}"
-    if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
+    if [ -n "$env_tok" ]; then
+        env_tok="${env_tok//[[:space:][:cntrl:]\"\\]/}"
+        if [ -n "$env_tok" ]; then TOKEN="$env_tok"; TOKEN_FROM="env"; return 0; fi
+    fi
     if [ -r "$TOKEN_FILE" ]; then
-        TOKEN=$(head -1 "$TOKEN_FILE" 2>/dev/null) || TOKEN=""
-        TOKEN="${TOKEN//[[:space:]]/}"
+        TOKEN=""; IFS= read -r TOKEN < "$TOKEN_FILE" 2>/dev/null || true
+        TOKEN="${TOKEN//[[:space:][:cntrl:]\"\\]/}"
         [ -n "$TOKEN" ] && { TOKEN_FROM="file"; return 0; }
     fi
     TOKEN=""; TOKEN_FROM=""; return 1
 }
-
-# token_required — требуется ли ключ доступа. Репозиторий potap1978/go-all
-# публичный: ключ не нужен ни для скачивания, ни для опроса версий.
-# 0 = true = ключ требуется; 1 = false = не требуется.
-token_required() { return 1; }
 
 # Сохраняем так, чтобы ключ не оказался доступен никому, кроме root:
 # каталог 0700, файл 0600, режим выставляется ДО записи через umask.
@@ -2480,7 +2514,13 @@ _token_probe() {
     local hdr key etag
     local -a cond=()
     if [ -n "${GOINST_HTTP_FIXTURE:-}" ]; then
-        code=$(sed -n -E "s#^${repo}=([0-9]+|RL)\$#\1#p" "$GOINST_HTTP_FIXTURE" 2>/dev/null | head -1) || code=""
+        local _fk _fv
+        code=""
+        if [ -r "$GOINST_HTTP_FIXTURE" ]; then
+            while IFS='=' read -r _fk _fv || [ -n "$_fk" ]; do
+                if [ "$_fk" = "$repo" ] && [[ "$_fv" =~ ^([0-9]+|RL)$ ]]; then code="$_fv"; break; fi
+            done < "$GOINST_HTTP_FIXTURE"
+        fi
         printf '%s' "${code:-000}"; return 0
     fi
     # Лимит уже исчерпан — спрашивать незачем: ответ известен заранее.
@@ -2488,8 +2528,13 @@ _token_probe() {
     # Условный запрос: 304 приходит только тому, кто прошёл проверку ключа,
     # а в лимит не засчитывается.
     key="token_${repo//[^A-Za-z0-9._-]/_}"; etag="$GH_HTTP_CACHE/$key.etag"
-    [ -s "$etag" ] && cond=(-H "If-None-Match: $(head -1 "$etag")")
+    if [ -s "$etag" ]; then
+        local et=""
+        IFS= read -r et < "$etag" 2>/dev/null || true
+        [[ "$et" =~ ^(W/)?\"[^\"[:cntrl:]]{1,128}\"$ ]] && cond=(-H "If-None-Match: $et")
+    fi
     hdr=$(mktemp "${TMPDIR:-/tmp}/goinst-hdr.XXXXXX") || { printf '000'; return 0; }
+    _gh_tmp_add "$hdr"
     # Код ответа берём из -w, а не из кода выхода: с опцией fail curl
     # выходит с ошибкой на любой 4xx, и «|| code=000» стирал бы 403 —
     # единственное, по чему лимит отличается от обрыва сети.
@@ -2504,7 +2549,7 @@ _token_probe() {
         304) code=200 ;;
         403|429) gh_limit_mark "$hdr" && code="RL" ;;
     esac
-    rm -f "$hdr"
+    _gh_tmp_del "$hdr"
     # Ответа не было — к коду добавляем код выхода curl: по нему причина.
     [ "$code" = 000 ] && [ "$rc" -ne 0 ] && code="000/${rc}"
     printf '%s' "${code:-000}"
@@ -2524,10 +2569,12 @@ token_check() {
     if [ -n "${GOINST_NO_NET:-}" ]; then TOKEN_STATUS="ok"; return 0; fi
     command -v curl >/dev/null 2>&1 || { TOKEN_STATUS="ok"; return 0; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-tok.XXXXXX") || { TOKEN_STATUS="nonet"; return 1; }
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
     { echo 'silent'; echo 'location'; gh_cfg_net
       printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/goinst-tokd.XXXXXX") || { rm -f "$cfg"; TOKEN_STATUS="nonet"; return 1; }
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/goinst-tokd.XXXXXX") || { _gh_cfg_del "$cfg"; TOKEN_STATUS="nonet"; return 1; }
+    _gh_tmp_add "$tmp"
     # Шесть проверок идут разом: о повторах каждая пишет в общий журнал, а
     # человеку — одна строка после. Свой журнал и метку «сети нет» берём,
     # только если их не задал вызывающий (фоновый опрос задаёт свои).
@@ -2540,13 +2587,15 @@ token_check() {
         ( GH_SAY=""; printf '%s' "$(_token_probe "$repo" "$cfg")" > "$tmp/$id" ) &
         pids+=("$!")
     done
+    _gh_bg_set "${pids[@]}"
     if [ -n "$own_log" ]; then gh_wait_report "${pids[@]}"; else wait "${pids[@]}"; fi
+    _gh_bg_clear
     TOKEN_RETRIES=0
     [ -s "$GH_RETRY_LOG" ] && TOKEN_RETRIES=$(wc -l < "$GH_RETRY_LOG" | tr -d ' ')
     local retry_rc=""; [ "$TOKEN_RETRIES" -gt 0 ] && retry_rc=$(awk 'END{print $1}' "$GH_RETRY_LOG")
     [ -n "$own_log" ] && GH_RETRY_LOG=""
     [ -n "$own_down" ] && GH_DOWN_FILE=""
-    rm -f "$cfg"
+    _gh_cfg_del "$cfg"
     for id in "${PRODUCTS[@]}"; do
         code=$(cat "$tmp/$id" 2>/dev/null) || code="000"
         case "$code" in
@@ -2558,7 +2607,7 @@ token_check() {
             *)   neterr=$((neterr+1)) ;;
         esac
     done
-    rm -rf "$tmp"
+    _gh_tmp_del "$tmp"
     # Исчерпанный лимит — не приговор ключу: GitHub отвечает 403 и так, а
     # ключ исправен и после сброса снова заработает. Раньше такой отказ
     # читался как «ключ не принят»: ключ стирался на каждом сервере клуба,
@@ -2584,10 +2633,24 @@ token_check() {
 token_where() {
     echo "" >&2
     echo -e "  ${BOLD}$(bi "Где взять ключ" "Where to get the key")${NC}" >&2
-    echo -e "  ${DIM}$(bi "Ключ на чтение выдаётся подписчикам в закрытой группе «закрытая группа»," "The read-only key is given to subscribers in the private «закрытая группа» group,")${NC}" >&2
+    echo -e "  ${DIM}$(bi "Ключ на чтение выдаётся подписчикам в закрытой группе «potap1978»," "The read-only key is given to subscribers in the private «potap1978» group,")${NC}" >&2
     echo -e "  ${DIM}$(bi "в ветке" "in the") ${NC}${CYAN}${CLUB_TOPIC}${NC}${DIM}.${NC}" >&2
     echo -e "  $(bi "Подписка" "Subscription"): ${CYAN}${BOOSTY_URL}${NC}" >&2
     echo "" >&2
+}
+
+_gh_tries_say() {
+    local n="${GH_TRIES:-4}" w d h
+    case "$n" in ''|*[!0-9]*) n=4 ;; esac
+    if [ "${LANG_CODE:-ru}" = en ]; then
+        if [ "$n" -eq 1 ]; then w="time"; else w="times"; fi
+        printf 'Tried %s %s per request, waiting up to %s s.' "$n" "$w" "$GH_MT"
+    else
+        d=$(( 10#$n % 10 )); h=$(( 10#$n % 100 ))
+        if [ "$d" -ge 2 ] && [ "$d" -le 4 ] && { [ "$h" -lt 12 ] || [ "$h" -gt 14 ]; }; then w="раза"
+        else w="раз"; fi
+        printf 'Пробовал %s %s на каждый запрос, ожидание до %s с.' "$n" "$w" "$GH_MT"
+    fi
 }
 
 # Спросить ключ и проверить его на месте. Непроверенный ключ сохранять
@@ -2600,7 +2663,7 @@ token_prompt() {
         attempt=$((attempt+1))
         if ! IFS= read -rsp "  $(bi "Ключ (ввод скрыт)" "Key (input hidden)"): " t; then echo "" >&2; return 1; fi
         echo "" >&2
-        t="${t//[[:space:]]/}"
+        t="${t//[[:space:][:cntrl:]\"\\]/}"
         # Пустой ответ — это «не сейчас», а не промах. Считать его ошибкой и
         # спрашивать ещё дважды значит держать человека, который всего лишь
         # хотел посмотреть занятые порты.
@@ -2622,7 +2685,7 @@ token_prompt() {
                 return 0 ;;
             nonet)
                 warn "$(bi "До GitHub не достучаться — ключ проверить нечем. Сохраняю как есть." "GitHub is unreachable — the key cannot be checked. Saving as is.")"
-                [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(bi "Пробовал ${GH_TRIES} раза на каждый запрос, ожидание до ${GH_MT} с." "Tried ${GH_TRIES} times per request, waiting up to ${GH_MT} s.")"
+                [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(_gh_tries_say)"
                 token_save "$t"
                 return 0 ;;
             limited)
@@ -2638,21 +2701,21 @@ token_prompt() {
 }
 
 # Вызывается перед всем, чему ключ нужен.
+token_required() { return 1; }   # B+ monorepo potap1978/go-all is public: no access key is required
+
 ensure_token() {
-    # Публичный репозиторий: ключ не требуется.
-    token_required || return 0
+    # B+ monorepo is public: downloads work anonymously; a key only raises GitHub API limits.
     [ -n "$TOKEN" ] && return 0
     token_load && return 0
-    token_prompt
+    return 0
 }
 
 # Проверка при запуске. Отсутствие ключа установку не отменяет: проверка
 # портов и карта портов работают и без него, а требовать ключ ради того,
 # чтобы посмотреть занятые порты, было бы враньём про необходимость.
 token_startup() {
-    # Публичный репозиторий: ключ не требуется.
-    token_required || { [ -n "$TOKEN" ] || token_load; return 0; }
     [ -n "${GOINST_NO_TOKEN_CHECK:-}" ] && { [ -n "$TOKEN" ] || token_load; return 0; }
+    token_required || { [ -n "$TOKEN" ] || token_load; return 0; }
     if [ -z "$TOKEN" ] && ! token_load; then
         say "$(bi "Ключа доступа нет — без него не скачать ни один продукт." "No access key — no product can be downloaded without it.")"
         token_prompt || warn "$(bi "Продолжаю без ключа: доступны проверка портов и карта портов." "Continuing without a key: the port check and the port map still work.")"
@@ -2666,7 +2729,7 @@ token_startup() {
             # Ключ, принесённый в переменной, сохраняем: иначе установка
             # одной командой работает ровно один раз, а следующий запуск
             # снова спрашивает ключ, который человек уже дал.
-            if [ "$TOKEN_FROM" = "env" ] && [ "$TOKEN" != "$(head -1 "$TOKEN_FILE" 2>/dev/null)" ]; then
+            if [ "$TOKEN_FROM" = "env" ] && [ ! -s "$TOKEN_FILE" ]; then
                 token_save "$TOKEN" && ok "$(bi "Ключ сохранён в ${TOKEN_FILE} (0600) — спрашивать не буду." "The key is saved to ${TOKEN_FILE} (0600) — it will not be asked again.")"
             fi ;;
         denied)
@@ -2674,12 +2737,16 @@ token_startup() {
             token_where ;;
         nonet)
             warn "$(bi "До GitHub не достучаться. Ключ оставляю как есть — он, скорее всего, ни при чём." "GitHub is unreachable. Keeping the key as is — it is most likely not the cause.")"
-            [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(bi "Пробовал ${GH_TRIES} раза на каждый запрос, ожидание до ${GH_MT} с." "Tried ${GH_TRIES} times per request, waiting up to ${GH_MT} s.")" ;;
+            [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(_gh_tries_say)" ;;
         limited)
             warn "$(bi "GitHub временно не отвечает по ключу клуба: исчерпан общий лимит — 5000 запросов в час на всех. Снова заработает к $(gh_reset_text). Ключ исправен и остаётся на месте." "GitHub is temporarily refusing the club key: its shared limit of 5000 requests an hour for everyone is used up. It works again by $(gh_reset_text). The key is fine and stays in place.")" ;;
         *)
-            err "$(bi "Сохранённый ключ больше не работает: GitHub его не принимает." "The saved key no longer works: GitHub rejects it.")"
-            token_forget
+            if [ "$TOKEN_FROM" = "file" ]; then
+                err "$(bi "Сохранённый ключ больше не работает: GitHub его не принимает." "The saved key no longer works: GitHub rejects it.")"
+                token_forget
+            else
+                err "$(bi "Переданный ключ больше не работает: GitHub его не принимает." "The provided key no longer works: GitHub rejects it.")"
+            fi
             TOKEN=""; TOKEN_FROM=""
             token_prompt || warn "$(bi "Продолжаю без ключа: доступны проверка портов и карта портов." "Continuing without a key: the port check and the port map still work.")" ;;
     esac
@@ -2687,8 +2754,8 @@ token_startup() {
 }
 
 prod_needs_token() {
-    # Репозиторий публичный: токен не требуется ни для одного продукта.
-    return 1
+    local v="GOINST_SRC_$1"
+    [ -z "${!v:-}" ]
 }
 
 # Похоже ли скачанное на скрипт. Проверяем ПЕРВУЮ СТРОКУ, без конвейера.
@@ -2734,21 +2801,22 @@ ref_sha() {
 # fetch_raw <owner/repo> <ref> <path> <dest>
 # Ключ — в конфиг-файле curl с режимом 0600, не в argv.
 fetch_raw() {
-    local repo="$1" ref="$2" path="$3" dest="$4" cfg url rc sha
+    local repo="$1" ref="$2" path="$3" dest="$4" cfg url rc=0 sha code=""
     # Скачивание идёт на глазах у человека: о каждом повторе — сразу, и про
     # хеш ветки, и про сам файл.
     local GH_SAY=1 GH_DOWN_FILE="" GH_WHAT=""
     # Метка «сети нет» на одно скачивание: исчерпал попытки запрос хеша —
     # сам файл не ждёт по второму кругу.
     GH_DOWN_FILE=$(mktemp "${TMPDIR:-/tmp}/goinst-down.XXXXXX") || GH_DOWN_FILE=""
+    [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_add "$GH_DOWN_FILE"; _gh_tmp_add "${GH_DOWN_FILE}.v4"; }
     : > "${GH_DOWN_FILE:-/dev/null}" 2>/dev/null
-    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-curl.XXXXXX") || return 1
+    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-curl.XXXXXX") || { [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }; return 1; }
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
     {
-        echo 'silent'; echo 'location'; echo 'fail'
+        echo 'silent'; echo 'location'
         gh_cfg_net; echo 'max-time = 180'
-        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"
-' "$TOKEN"
+        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"\n' "$TOKEN"
     } > "$cfg"
     # Качаем по хешу коммита, а не по имени ветки: см. ref_sha.
     GH_WHAT="$(bi "Хеш ветки" "Branch hash") ${ref}"
@@ -2775,45 +2843,23 @@ fetch_raw() {
         url="https://raw.githubusercontent.com/${repo}/${ref}/${path}"
     fi
     GH_WHAT="${path}"
-    # Репозиторий публичный, а запись в $dest может быть недоступна (место, права,
-    # FS). Качаем во временный файл в TMPDIR, потом копируем в $dest.
-    local ftmp
-    ftmp=$(mktemp "${TMPDIR:-/tmp}/goinst-fetch.XXXXXX") || { rm -f "$cfg"; err "$(bi "Не создать временный файл для скачивания" "Cannot create a temporary file for the download")"; return 1; }
-    gh_curl --config "$cfg" -o "$ftmp" "$url" >/dev/null; rc=$?
-    if [ "$rc" -ne 0 ] || [ ! -s "$ftmp" ]; then
-        local t
-        for t in "$sha" "$ref"; do
-            [ -n "$t" ] || continue
-            url="https://raw.githubusercontent.com/${repo}/${t}/${path}"
-            curl -fsSL --connect-timeout 15 --max-time 60 -o "$ftmp" "$url" >/dev/null 2>&1
-            rc=$?
-            [ "$rc" -eq 0 ] && [ -s "$ftmp" ] && break
-        done
-    fi
-    rm -f "$cfg" "${GH_DOWN_FILE:-}" "${GH_DOWN_FILE:+${GH_DOWN_FILE}.v4}"
-    if [ "$rc" -ne 0 ] || [ ! -s "$ftmp" ]; then
-        rm -f "$ftmp"
-        err "$(bi "Не скачалось: ${repo}@${ref}/${path} (curl ${rc}). Проверьте сеть: curl -I https://raw.githubusercontent.com" "Download failed: ${repo}@${ref}/${path} (curl ${rc}). Check the network: curl -I https://raw.githubusercontent.com")"
+    code=$(gh_curl --config "$cfg" -o "$dest" -w '%{http_code}' "$url"); rc=$?
+    _gh_cfg_del "$cfg"
+    [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }
+    if [ "$rc" -ne 0 ] || [ "$code" != 200 ] || [ ! -s "$dest" ]; then
+        rm -f "$dest"
+        # Ни до какого ответа GitHub дело не дошло: имя, соединение, TLS,
+        # обрыв. Ключ тут не проверялся, винить его нельзя.
+        if _gh_net_rc "$rc"; then
+            err "$(bi "Не скачалось: ${repo}@${ref}/${path}. GitHub не ответил ни на одну из ${GH_TRIES} попыток. Причина: $(gh_net_reason "$rc") (код curl ${rc}). Ключ тут ни при чём." "Download failed: ${repo}@${ref}/${path}. GitHub answered none of ${GH_TRIES} attempts. Cause: $(gh_net_reason "$rc") (curl code ${rc}). The key is not at fault.")"
+            return 1
+        fi
+        err "$(bi "Не скачалось: ${repo}@${ref}/${path}. Проверьте ключ (нужен доступ на чтение к ${repo}), ветку и сеть." "Download failed: ${repo}@${ref}/${path}. Check the key (read access to ${repo} is required), the branch and the network.")"
         return 1
     fi
-    local ddir
-    ddir=$(dirname "$dest")
-    if ! mkdir -p "$ddir" 2>/dev/null; then
-        rm -f "$ftmp"
-        err "$(bi "Не создать каталог ${ddir} — нет прав или FS read-only" "Cannot create the ${ddir} directory — no permission or the FS is read-only")"
-        return 1
-    fi
-    if ! cp -f "$ftmp" "$dest" 2>/dev/null; then
-        local dfree
-        dfree=$(df -h "$ddir" 2>/dev/null | tail -1 | awk '{print $4}')
-        rm -f "$ftmp"
-        err "$(bi "Не записать ${dest} (свободно: ${dfree:-?}). Проверьте место и права на ${ddir}" "Cannot write ${dest} (free: ${dfree:-?}). Check space and permissions on ${ddir}")"
-        return 1
-    fi
-    rm -f "$ftmp"
     # Страховка от страницы ошибки вместо скрипта.
     if ! looks_like_script "$dest"; then
-        err "$(bi "Скачанный файл не похож на скрипт (нет shebang) — вероятно, 404 или страница ошибки." "The downloaded file does not look like a script (no shebang) — probably a 404 or an error page.")"
+        err "$(bi "Скачанный файл не похож на скрипт (нет shebang) — вероятно, 404 или неверный ключ." "The downloaded file does not look like a script (no shebang) — probably a 404 or a wrong key.")"
         return 1
     fi
     return 0
@@ -2823,22 +2869,13 @@ fetch_raw() {
 prod_repo() {
     local v="GOINST_REPO_$1"
     if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi
-    case "$1" in
-        govless)    printf 'potap1978/go-all' ;;
-        gotelegram) printf 'potap1978/go-all' ;;
-        godns)      printf 'potap1978/go-all' ;;
-        gokaskad)   printf 'potap1978/go-all' ;;
-        gowarp)     printf 'potap1978/go-all' ;;
-        goamnezia)  printf 'potap1978/go-all' ;;
-    esac
+    # B+ monorepo: every product lives in potap1978/go-all.
+    printf 'potap1978/go-all'
 }
 prod_ref() {
     local v="GOINST_REF_$1"
     if [ -n "${!v:-}" ]; then printf '%s' "${!v}"; return; fi
-    case "$1" in
-        godns) printf 'main' ;;  # в монорепо potap1978/go-all
-        *)     printf 'main' ;;
-    esac
+    printf 'main'
 }
 # Файл, который надо скачать и запустить.
 prod_entry() {
@@ -2858,8 +2895,7 @@ prod_entry() {
         *)           printf '%s/%s/%s' "$base" "$ref" "$name" ;;
     esac
 }
-
-# prod_dir <id> [ref] — подкаталог продукта. main — <product>, dev — <product>/dev.
+# prod_dir <id> [ref] — подкаталог продукта в монорепо B+.
 prod_dir() {
     local id="$1" ref="${2:-main}" base
     case "$id" in
@@ -2879,7 +2915,8 @@ prod_dir() {
 
 # stdin: при `curl | bash` он занят самим скриптом — перецепляем на терминал.
 reattach_tty() {
-    if [ ! -t 0 ] && { true < /dev/tty; } 2>/dev/null; then
+    [ -n "${GOINST_TEST:-}" ] && [ -z "${GOINST_TEST_REATTACH:-}" ] && return 0
+    if [ ! -t 0 ] && [ -p /dev/stdin ] && { true < /dev/tty; } 2>/dev/null; then
         exec < /dev/tty
     fi
 }
@@ -3040,35 +3077,31 @@ run_product_installer() {
 
     ensure_token || { _rpi_ret 1; return $?; }
     say "$(bi "Скачиваю ${entry} из ${repo}@${ref}…" "Downloading ${entry} from ${repo}@${ref}…")"
-    # B+ монорепо: entry содержит подкаталог (goamnezia/bootstrap.sh).
-    # Качаем в $work/<basename>, чтобы запускать ./<basename> из $work
-    # (раньше файл ложился в $work/<product>/<file>, а запускался из $work → rc 127).
-    local base
     base=$(basename "$entry")
     fetch_raw "$repo" "main" "$entry" "$work/$base" || { _rpi_ret 1; return $?; }
     chmod 700 "$work/$base"
-    echo ""
-    hr
-    echo -e "  ${BOLD}$(bi "Передаю управление установщику" "Handing over to the installer") $(prod_name "$id")${NC}"
-    hr
-    echo ""
+    echo "" >&2
+    hr >&2
+    echo -e "  ${BOLD}$(bi "Передаю управление установщику" "Handing over to the installer") $(prod_name "$id")${NC}" >&2
+    hr >&2
+    echo "" >&2
     case "$id" in
         # bootstrap goVLESS клонирует репозиторий в /opt/govless-installer; ключ читает из GH_TOKEN.
         # Смену ветки у установленного загрузчик goVLESS делает сам с 1.3.7;
         # итог сверяет installer_postcheck.
-        govless)    ( cd "$work" && GH_TOKEN="$TOKEN" GOVLESS_BRANCH="$ref" bash "./$base" ); rc=$? ;;
+        govless)    ( _mutate_lock_close_child; cd "$work" && GH_TOKEN="$TOKEN" GOVLESS_BRANCH="$ref" bash "./$base" ); rc=$? ;;
         # bootstrap goTelegram качает файлы по SHA ветки; ключ — GOTELEGRAM_PAT.
-        gotelegram) ( cd "$work" && GOTELEGRAM_PAT="$TOKEN" GOTELEGRAM_BRANCH="$ref" bash "./$base" ); rc=$? ;;
+        gotelegram) ( _mutate_lock_close_child; cd "$work" && GOTELEGRAM_PAT="$TOKEN" GOTELEGRAM_BRANCH="$ref" bash "./$base" ); rc=$? ;;
         # install.sh goDNS тянет tarball через api.github.com; ключ — GH_TOKEN.
-        godns)      ( cd "$work" && GH_TOKEN="$TOKEN" GODNS_REF="$ref" bash "./$base" ); rc=$? ;;
+        godns)      ( _mutate_lock_close_child; cd "$work" && GH_TOKEN="$TOKEN" GODNS_REF="$ref" bash "./$base" ); rc=$? ;;
         # Kaskad и goWARP — сами себе программа: копируют $0 в /usr/local/bin,
         # поэтому запускать их надо ИЗ ФАЙЛА, а не из подстановки процесса.
         # 3.x записывает KASKAD_BRANCH ветвью обновлений; 2.x ни её, ни KASKAD_LANG не читает.
-        gokaskad)   ( cd "$work" && KASKAD_BRANCH="$ref" KASKAD_LANG="$(gokaskad_lang_env)" "./$base" ); rc=$? ;;
-        gowarp)     ( _mutate_lock_close_child; cd "$work" && GOWARP_KEY="$key" GH_TOKEN="$TOKEN" GOWARP_BRANCH="$ref" bash ./warp.sh ); rc=$? ;;
+        gokaskad)   ( _mutate_lock_close_child; cd "$work" && KASKAD_BRANCH="$ref" KASKAD_LANG="$(gokaskad_lang_env)" "./$base" ); rc=$? ;;
+        gowarp)     ( _mutate_lock_close_child; cd "$work" && GOWARP_KEY="$key" GH_TOKEN="$TOKEN" GOWARP_BRANCH="$ref" bash "./$base" ); rc=$? ;;
         # bootstrap goAmnezia качает срез ветки по SHA; ключ — GOAMNEZIA_PAT.
         # ${amz[@]+…}: пустой массив под set -u в bash до 4.4 — «unbound variable».
-        goamnezia)  ( cd "$work" && GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$ref" bash "./$base" ${amz[@]+"${amz[@]}"} ); rc=$? ;;
+        goamnezia)  ( _mutate_lock_close_child; cd "$work" && GOAMNEZIA_PAT="$TOKEN" GOAMNEZIA_BRANCH="$ref" bash "./$base" ${amz[@]+"${amz[@]}"} ); rc=$? ;;
     esac
     _rpi_ret "$rc"; return $?
 }
@@ -3103,13 +3136,15 @@ _hhmm() { date -d "@$1" +%H:%M 2>/dev/null || date -r "$1" +%H:%M 2>/dev/null ||
 # gh_limited → 0, пока действует отметка об исчерпанном лимите; печатает
 # время сброса «ЧЧ:ММ». Прошедшая отметка удаляется.
 gh_limited() {
-    local until="" now
+    local until="" now u
     [ -r "$GH_LIMIT_FILE" ] || return 1
     read -r until < "$GH_LIMIT_FILE" 2>/dev/null || true
-    case "$until" in ''|*[!0-9]*) return 1 ;; esac
+    case "$until" in ''|*[!0-9]*) rm -f "$GH_LIMIT_FILE" 2>/dev/null; return 1 ;; esac
+    if [ "${#until}" -gt 10 ]; then rm -f "$GH_LIMIT_FILE" 2>/dev/null; return 1; fi
     now=$(_ver_now)
-    if [ "$now" -ge "$until" ]; then rm -f "$GH_LIMIT_FILE" 2>/dev/null; return 1; fi
-    _hhmm "$until"
+    u=$(( 10#$until ))
+    if [ "$now" -ge "$u" ] || [ "$u" -gt $(( now + 86400 )) ]; then rm -f "$GH_LIMIT_FILE" 2>/dev/null; return 1; fi
+    _hhmm "$u"
     return 0
 }
 # «к 15:00» или «к началу следующего часа», когда отметки нет.
@@ -3122,23 +3157,34 @@ gh_reset_text() {
 # записана. Признаки: x-ratelimit-remaining: 0 (основной лимит) или
 # retry-after (вторичный, за частоту).
 gh_limit_mark() {
-    local h rem reset retry now until
+    local h rem reset retry now until max_u
     [ -r "$1" ] || return 1
     h=$(tr -d '\r' < "$1" | tr '[:upper:]' '[:lower:]')
-    rem=$(sed -n -E 's/^x-ratelimit-remaining:[[:space:]]*([0-9]+).*/\1/p' <<<"$h" | tail -1)
-    reset=$(sed -n -E 's/^x-ratelimit-reset:[[:space:]]*([0-9]+).*/\1/p' <<<"$h" | tail -1)
-    retry=$(sed -n -E 's/^retry-after:[[:space:]]*([0-9]+).*/\1/p' <<<"$h" | tail -1)
+    rem=$(sed -n -E 's/^x-ratelimit-remaining:[[:space:]]*([0-9]{1,10})[[:space:]]*$/\1/p' <<<"$h" | tail -1)
+    reset=$(sed -n -E 's/^x-ratelimit-reset:[[:space:]]*([0-9]{1,10})[[:space:]]*$/\1/p' <<<"$h" | tail -1)
+    retry=$(sed -n -E 's/^retry-after:[[:space:]]*([0-9]{1,5})[[:space:]]*$/\1/p' <<<"$h" | tail -1)
     now=$(_ver_now)
-    if [ -n "$retry" ]; then until=$(( now + retry ))
-    elif [ "$rem" = "0" ]; then until="${reset:-$(( now + 3600 ))}"
+    max_u=$(( now + 86400 ))
+    if [ -n "$retry" ]; then until=$(( now + 10#$retry ))
+    elif [ "$rem" = "0" ]; then
+        if [ -n "$reset" ]; then until=$(( 10#$reset ))
+        else until=$(( now + 3600 )); fi
     else return 1; fi
-    mkdir -p "$VER_CACHE" 2>/dev/null || true
-    printf '%s\n' "$until" > "$GH_LIMIT_FILE" 2>/dev/null || true
+    [ "$until" -gt "$max_u" ] && until="$max_u"
+    ( umask 077; mkdir -p "$VER_CACHE" 2>/dev/null && chmod 700 "$VER_CACHE" 2>/dev/null; printf '%s\n' "$until" > "$GH_LIMIT_FILE" ) 2>/dev/null || true
+    chmod 600 "$GH_LIMIT_FILE" 2>/dev/null || true
     return 0
 }
 
 _gh_etag_save() {  # _gh_etag_save <заголовки> <файл метки>
-    tr -d '\r' < "$1" | sed -n -E 's/^[Ee][Tt][Aa][Gg]:[[:space:]]*(.+)$/\1/p' | head -1 > "$2" 2>/dev/null || true
+    local et
+    et=$(tr -d '\r' < "$1" | sed -n -E 's/^[Ee][Tt][Aa][Gg]:[[:space:]]*(.+)$/\1/p' | tail -1) || et=""
+    et="${et%"${et##*[![:space:]]}"}"
+    if [[ "$et" =~ ^(W/)?\"[^\"[:cntrl:]]{1,128}\"$ ]]; then
+        ( umask 077; printf '%s\n' "$et" > "$2" ) 2>/dev/null || true
+    else
+        rm -f -- "$2" 2>/dev/null || true
+    fi
 }
 
 # gh_get <url> <cfg> <куда> [Accept] → 0 и тело в файле; 2 — лимит
@@ -3152,8 +3198,13 @@ gh_get() {
     body="$GH_HTTP_CACHE/$key.body"; etag="$GH_HTTP_CACHE/$key.etag"
     mkdir -p "$GH_HTTP_CACHE" 2>/dev/null && chmod 700 "$GH_HTTP_CACHE" 2>/dev/null
     [ -n "$accept" ] && extra+=(-H "Accept: $accept")
-    if [ -s "$body" ] && [ -s "$etag" ]; then extra+=(-H "If-None-Match: $(head -1 "$etag")"); fi
+    if [ -s "$body" ] && [ -s "$etag" ]; then
+        local et=""
+        IFS= read -r et < "$etag" 2>/dev/null || true
+        [[ "$et" =~ ^(W/)?\"[^\"[:cntrl:]]{1,128}\"$ ]] && extra+=(-H "If-None-Match: $et")
+    fi
     hdr=$(mktemp "${TMPDIR:-/tmp}/goinst-hdr.XXXXXX") || return 1
+    _gh_tmp_add "$hdr"
     rm -f "$out"
     # ${extra[@]+…}: пустой массив под set -u в bash до 4.4 — «unbound variable».
     code=$(gh_curl --config "$cfg" --max-time "${GOINST_VER_TIMEOUT:-$GH_MT}" ${extra[@]+"${extra[@]}"} \
@@ -3163,20 +3214,20 @@ gh_get() {
         200)
             cp -f "$out" "$body" 2>/dev/null || true
             _gh_etag_save "$hdr" "$etag"
-            rm -f "$hdr"; return 0 ;;
+            _gh_tmp_del "$hdr"; return 0 ;;
         304)
             # На 304 тела нет, и curl файла не создаёт.
-            rm -f "$hdr"
+            _gh_tmp_del "$hdr"
             cp -f "$body" "$out" 2>/dev/null && return 0
             return 1 ;;
         403|429)
-            if gh_limit_mark "$hdr"; then rm -f "$hdr" "$out"; return 2; fi ;;
+            if gh_limit_mark "$hdr"; then _gh_tmp_del "$hdr"; rm -f "$out"; return 2; fi ;;
     esac
-    rm -f "$hdr" "$out"
+    _gh_tmp_del "$hdr"; rm -f "$out"
     return 1
 }
 
-_ver_now() { printf '%s' "$(date +%s)"; }
+_ver_now() { if [ "$_BASH_PRINTF_T" = 1 ]; then printf '%(%s)T' -1; else date +%s; fi; }
 
 # Файл кеша: одна строка "<штамп> <версия>"; пустая версия — «спрашивали,
 # там нет».
@@ -3189,13 +3240,13 @@ _ver_cache_file() {
 }
 
 ver_cache_read() {   # ver_cache_read <id> <ref> → версия; rc 1 — нет свежего
-    local f stamp rest now
-    f=$(_ver_cache_file "$1" "$2")
+    local f="${VER_CACHE}/${1//[^A-Za-z0-9@_.-]/_}.${2//[^A-Za-z0-9@_.-]/_}" stamp rest now
     [ -r "$f" ] || return 1
     read -r stamp rest < "$f" 2>/dev/null || return 1
     case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
-    now=$(_ver_now)
-    [ $(( now - stamp )) -lt "$VER_TTL" ] || return 1
+    [ "${#stamp}" -le 12 ] || return 1
+    _fmt_epoch_v now '%s' -1
+    [ $(( now - 10#$stamp )) -lt "$VER_TTL" ] || return 1
     printf '%s' "$rest"
     return 0
 }
@@ -3204,30 +3255,36 @@ ver_cache_read() {   # ver_cache_read <id> <ref> → версия; rc 1 — не
 # решает, пора ли спросить GitHub заново, а не то, можно ли показать
 # последнее известное. Иначе через минуту после опроса колонка версий
 # пустела бы до следующего такта, хотя ответ лежит на диске.
-ver_cache_get() {
-    local f stamp rest
-    f=$(_ver_cache_file "$1" "$2")
-    [ -r "$f" ] || return 1
-    read -r stamp rest < "$f" 2>/dev/null || return 1
-    case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
-    printf '%s' "$rest"
+_ver_cache_get_v() {
+    local __vc_out="$1" __vc_f="${VER_CACHE}/${2//[^A-Za-z0-9@_.-]/_}.${3//[^A-Za-z0-9@_.-]/_}" __vc_stamp __vc_rest
+    printf -v "$__vc_out" ''
+    [ -r "$__vc_f" ] || return 1
+    read -r __vc_stamp __vc_rest < "$__vc_f" 2>/dev/null || return 1
+    case "$__vc_stamp" in ''|*[!0-9]*) return 1 ;; esac
+    printf -v "$__vc_out" '%s' "$__vc_rest"
     return 0
 }
+ver_cache_get() { local __vc_r=""; _ver_cache_get_v __vc_r "$1" "$2" || return 1; printf '%s' "$__vc_r"; }
 
-ver_cache_write() { local f; f=$(_ver_cache_file "$1" "$2"); printf '%s %s\n' "$(_ver_now)" "${3:-}" > "$f" 2>/dev/null || true; }
+ver_cache_write() {
+    local f="${VER_CACHE}/${1//[^A-Za-z0-9@_.-]/_}.${2//[^A-Za-z0-9@_.-]/_}" now
+    _fmt_epoch_v now '%s' -1
+    printf '%s %s\n' "$now" "${3:-}" > "$f" 2>/dev/null || true
+}
 # Прежнее значение с новым штампом: сведения не терялись, а переспрос ждал TTL.
 ver_cache_touch() { local v; v=$(ver_cache_get "$1" "$2") || v=""; ver_cache_write "$1" "$2" "$v"; }
 
 # Один запрос: сырой файл из ветки → номер версии. Ошибки молчат: отсутствие
 # ветки и отсутствие сети для этого экрана — не событие.
 _ver_fetch_one() {
-    local id="$1" ref="$2" cfg="$3" repo spec var path url tmp v=""
+    local id="$1" ref="$2" cfg="$3" repo spec var path url tmp v="" code="" rc=0 fail_net=0
     repo=$(prod_repo "$id")
     dir=$(prod_dir "$id" "$ref")
     spec=$(prod_ver_spec "$id") || spec=""
     var="${spec#*|}"; [ "$var" = "$spec" ] && var=""
+    if gh_limited >/dev/null; then ver_cache_touch "$id" "$ref"; return 0; fi
     tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-ver.XXXXXX") || return 0
-    # B+ монорепо: любой ref живёт в git-ветке main, подкаталог задаёт dir.
+    # B+ монорепо: ветка всегда main (или её SHA), подкаталог продукта — в dir.
     local at="main" sha="" shaf s0="" v0=""
     sha=$(ref_sha "$repo" "main" "$cfg") && at="$sha"
     # Версия на коммите не меняется никогда: тот же хеш — тот же ответ, и
@@ -3240,14 +3297,24 @@ _ver_fetch_one() {
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         url="https://raw.githubusercontent.com/${repo}/${at}/${dir:+$dir/}${path}"
-        gh_curl --config "$cfg" --max-time "${GOINST_VER_TIMEOUT:-$GH_MT}" -o "$tmp" "$url" >/dev/null 2>&1 || continue
-        # Сначала ищем названную переменную, потом любую «…VERSION=».
-        # Второе спасает, когда продукт переименовал её у себя.
-        if [ -n "$var" ] && v=$(ver_extract "$tmp" "$var"); then break; fi
-        if v=$(ver_extract_any "$tmp"); then break; fi
-        v=""
+        rc=0
+        code=$(gh_curl --config "$cfg" --max-time "${GOINST_VER_TIMEOUT:-$GH_MT}" -o "$tmp" -w '%{http_code}' "$url" 2>/dev/null) || rc=$?
+        if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
+            # Сначала ищем названную переменную, потом любую «…VERSION=».
+            # Второе спасает, когда продукт переименовал её у себя.
+            if [ -n "$var" ] && v=$(ver_extract "$tmp" "$var"); then break; fi
+            if v=$(ver_extract_any "$tmp"); then break; fi
+            v=""
+        elif _gh_net_rc "$rc" || [ "$code" = 000 ] || { [ -n "${GH_DOWN_FILE:-}" ] && [ -s "$GH_DOWN_FILE" ]; } || [[ "$code" =~ ^(5[0-9][0-9]|429|408)$ ]]; then
+            fail_net=1
+            break
+        fi
     done < <(prod_ver_paths "$id")
     rm -f "$tmp"
+    if [ -z "$v" ] && [ "$fail_net" = 1 ]; then
+        ver_cache_touch "$id" "$ref"
+        return 0
+    fi
     ver_cache_write "$id" "$ref" "$v"
     if [ -n "$sha" ] && [ -n "$v" ]; then printf '%s %s\n' "$sha" "$v" > "$shaf" 2>/dev/null || true; fi
     return 0
@@ -3258,96 +3325,150 @@ _ver_fetch_one() {
 # остальных спросить неоткуда. Нужна как умолчание при
 # обновлении: человек, сидящий на стабильной ветке, не должен переезжать на
 # отладочную оттого, что промахнулся по Enter.
-prod_installed_ref() {
-    local r="${GOINST_FS_ROOT:-}" f v
+_parse_kv_file_v() {  # _parse_kv_file_v <var> <file> <key> [last]
+    local __pk_out="$1" __pk_f="$2" __pk_k="$3" __pk_last="${4:-0}" __pk_ln="" __pk_v="" __pk_q="'" __pk_re
+    printf -v "$__pk_out" ''
+    [ -r "$__pk_f" ] || return 1
+    __pk_re="^[[:space:]]*${__pk_k}=[[:space:]]*[\"${__pk_q}]?([^\"${__pk_q}[:space:]]+)[\"${__pk_q}]?[[:space:]]*$"
+    while IFS= read -r __pk_ln || [ -n "$__pk_ln" ]; do
+        __pk_ln="${__pk_ln%$'\r'}"
+        case "$__pk_ln" in
+            *"${__pk_k}="*)
+                if [[ "$__pk_ln" =~ $__pk_re ]]; then
+                    __pk_v="${BASH_REMATCH[1]}"
+                    [ "$__pk_last" = 1 ] || break
+                fi ;;
+        esac
+    done < "$__pk_f"
+    [ -n "$__pk_v" ] || return 1
+    printf -v "$__pk_out" '%s' "$__pk_v"
+    return 0
+}
+
+_prod_installed_ref_v() {
+    local __pir_out="$1" __pir_id="$2" __pir_raw="${3:-}" __pir_root="${GOINST_FS_ROOT:-}" __pir_f="" __pir_v=""
+    printf -v "$__pir_out" ''
     # goVLESS не пишет .install-source: его код лежит git-клоном, и ветка —
     # это просто HEAD клона.
-    if [ "$1" = "govless" ]; then
+    if [ "$__pir_id" = "govless" ]; then
         # Клон бесплатного Lite — не ветка pro. У Lite своя dev, и её HEAD,
         # взятый умолчанием, увёл бы человека на отладочную ветку pro.
         prod_free_lite govless && return 1
-        f="$r/opt/govless-installer"
-        v=""
-        if [ -f "$f/.git/HEAD" ] && IFS= read -r v < "$f/.git/HEAD" 2>/dev/null; then
-            v="${v%$'\r'}"
-            case "$v" in
-                'ref: refs/heads/'*) v="${v#'ref: refs/heads/'}" ;;
-                *) v="" ;;
+        __pir_f="$__pir_root/opt/govless-installer"
+        __pir_v=""
+        if [ -f "$__pir_f/.git/HEAD" ] && IFS= read -r __pir_v < "$__pir_f/.git/HEAD" 2>/dev/null; then
+            __pir_v="${__pir_v%$'\r'}"
+            case "$__pir_v" in
+                'ref: refs/heads/'*) __pir_v="${__pir_v#'ref: refs/heads/'}" ;;
+                *) __pir_v="" ;;
             esac
-        elif [ -e "$f/.git" ]; then
-            v=$(git -C "$f" rev-parse --abbrev-ref HEAD 2>/dev/null) || v=""
+        elif [ -e "$__pir_f/.git" ]; then
+            __pir_v=$(git -C "$__pir_f" rev-parse --abbrev-ref HEAD 2>/dev/null) || __pir_v=""
         fi
-        case "$v" in ''|HEAD)
-            v=""
-            local gvf
-            for gvf in "$r/opt/govless/.gopack-ref" "$r/opt/govless-installer/.gopack-ref"; do
-                if [ -r "$gvf" ] && IFS= read -r v < "$gvf" 2>/dev/null; then
-                    v="${v%$'\r'}"; v="${v//[[:space:]]/}"
-                    [ -n "$v" ] && [ "$v" != "HEAD" ] && break
-                    v=""
+        case "$__pir_v" in ''|HEAD)
+            __pir_v=""
+            local __pir_gvf
+            for __pir_gvf in "$__pir_root/opt/govless/.gopack-ref" "$__pir_root/opt/govless-installer/.gopack-ref"; do
+                if [ -r "$__pir_gvf" ] && IFS= read -r __pir_v < "$__pir_gvf" 2>/dev/null; then
+                    __pir_v="${__pir_v%$'\r'}"; __pir_v="${__pir_v//[[:space:]]/}"
+                    [ -n "$__pir_v" ] && [ "$__pir_v" != "HEAD" ] && break
+                    __pir_v=""
                 fi
             done
-            if [ -z "$v" ]; then
-                for gvf in "$r/opt/govless/.install-source" "$r/opt/govless-installer/.install-source"; do
-                    [ -r "$gvf" ] || continue
-                    v=$(sed -n -E '/^[[:space:]]*branch=.+/{s/^[[:space:]]*branch=[[:space:]]*["'"'"']?([^"'"'"'[:space:]]+)["'"'"']?[[:space:]]*$/\1/p;q;}' "$gvf" 2>/dev/null) || v=""
-                    v="${v%$'\r'}"
-                    [ -n "$v" ] && [ "$v" != "HEAD" ] && break
-                    v=""
+            if [ -z "$__pir_v" ]; then
+                for __pir_gvf in "$__pir_root/opt/govless/.install-source" "$__pir_root/opt/govless-installer/.install-source"; do
+                    [ -r "$__pir_gvf" ] || continue
+                    _parse_kv_file_v __pir_v "$__pir_gvf" branch 0 || __pir_v=""
+                    [ -n "$__pir_v" ] && [ "$__pir_v" != "HEAD" ] && break
+                    __pir_v=""
                 done
             fi ;;
         esac
-        case "$v" in ''|HEAD) return 1 ;; esac
-        printf '%s' "$v"
+        case "$__pir_v" in ''|HEAD) return 1 ;; esac
+        printf -v "$__pir_out" '%s' "$__pir_v"
         return 0
     fi
-    # goKaskad pro 3 пишет ветку обновлений в свои настройки (KASKAD_BRANCH).
-    # 2.x веток не знает: строка, оставшаяся от 3.x после возврата на 2.x,
-    # ветку не означает. 3.x живёт в dev (на main — 2.x), а сам себе пишет
-    # и k3, и test (цепочка обновления main → test → k3), или ничего, если
-    # ставили без переменной. Ветка не из списка — значит dev: иначе
-    # умолчанием стала бы main, и Enter откатил бы 3.x на 2.x. Сверке после
-    # установки (второй аргумент raw) нужна записанная ветка как есть: k3
-    # после оборванного установщика — не «стоит с dev».
-    if [ "$1" = "gokaskad" ]; then
-        local rf
-        v=$(prod_version gokaskad 2>/dev/null) || v=""
-        case "$v" in [3-9].*|[1-9][0-9]*.*) ;; *) return 1 ;; esac
-        f="$r/etc/kaskad/config"
-        v=$(sed -n -E 's/^[[:space:]]*KASKAD_BRANCH=["'"'"']?([A-Za-z0-9._/-]+)["'"'"']?[[:space:]]*$/\1/p' "$f" 2>/dev/null | tail -1) || v=""
-        if [ "${2:-}" = raw ]; then [ -n "$v" ] || return 1; printf '%s' "$v"; return 0; fi
-        for rf in $(prod_refs gokaskad); do [ "$rf" = "$v" ] && { printf '%s' "$v"; return 0; }; done
-        for rf in $(prod_refs gokaskad); do [ "$rf" = dev ] && { printf 'dev'; return 0; }; done
-        return 1
+    # goKaskad pro 3 (K-3) пишет ветку обновлений в /etc/kaskad/config
+    # (KASKAD_BRANCH) и /etc/kaskad/.install-source (branch=). 2.x веток не
+    # знает: строка, оставшаяся от 3.x после возврата на 2.x, ветку не
+    # означает. Явная историческая запись k3 означает dev; незаписанная 3.x
+    # уходит в dev ТОЛЬКО если в main кеша ещё лежит 2.x, иначе — main (K-3
+    # 3.5.10+). Сверке после установки (второй аргумент raw) нужна записанная
+    # ветка как есть: k3 после оборванного установщика — не «стоит с dev».
+    if [ "$__pir_id" = "gokaskad" ]; then
+        local __pir_rf __pir_mv="" __pir_first="" __pir_hm=0 __pir_hd=0 __pir_kl="" __pir_kq="'" __pir_kre="" __pir_krefs=""
+        _pv_get_v __pir_v gokaskad
+        case "$__pir_v" in [3-9].*|[1-9][0-9]*.*) ;; *) return 1 ;; esac
+        __pir_f="$__pir_root/etc/kaskad/config"
+        __pir_v=""
+        if [ -r "$__pir_f" ]; then
+            __pir_kre="^[[:space:]]*KASKAD_BRANCH=[\"${__pir_kq}]?([A-Za-z0-9._/-]+)[\"${__pir_kq}]?[[:space:]]*$"
+            while IFS= read -r __pir_kl || [ -n "$__pir_kl" ]; do
+                __pir_kl="${__pir_kl%$'\r'}"
+                case "$__pir_kl" in
+                    *KASKAD_BRANCH=*) [[ "$__pir_kl" =~ $__pir_kre ]] && __pir_v="${BASH_REMATCH[1]}" ;;
+                esac
+            done < "$__pir_f"
+        fi
+        if [ -z "$__pir_v" ] && [ -r "$__pir_root/etc/kaskad/.install-source" ]; then
+            _parse_kv_file_v __pir_v "$__pir_root/etc/kaskad/.install-source" branch 0 || __pir_v=""
+        fi
+        if [ "$__pir_raw" = raw ]; then [ -n "$__pir_v" ] || return 1; printf -v "$__pir_out" '%s' "$__pir_v"; return 0; fi
+        _prod_refs_v __pir_krefs gokaskad
+        for __pir_rf in $__pir_krefs; do
+            [ -n "$__pir_first" ] || __pir_first="$__pir_rf"
+            [ "$__pir_rf" = main ] && __pir_hm=1
+            [ "$__pir_rf" = dev ] && __pir_hd=1
+            [ "$__pir_rf" = "$__pir_v" ] && { printf -v "$__pir_out" '%s' "$__pir_v"; return 0; }
+        done
+        if [ "$__pir_v" = "k3" ] && [ "$__pir_hd" -eq 1 ]; then
+            printf -v "$__pir_out" 'dev'; return 0
+        fi
+        _vc_get_v __pir_mv gokaskad main || __pir_mv=""
+        case "$__pir_mv" in
+            2.*)
+                [ "$__pir_hd" -eq 1 ] && { printf -v "$__pir_out" 'dev'; return 0; } ;;
+        esac
+        if [ "$__pir_hm" -eq 1 ]; then printf -v "$__pir_out" 'main'; return 0; fi
+        if [ -n "$__pir_first" ]; then printf -v "$__pir_out" '%s' "$__pir_first"; return 0; fi
+        printf -v "$__pir_out" 'main'; return 0
     fi
-    case "$1" in
-        gotelegram) f="$r/opt/gotelegram/.install-source" ;;
-        goamnezia)  f="$r/opt/goamnezia/.install-source" ;;
+    case "$__pir_id" in
+        gotelegram) __pir_f="$__pir_root/opt/gotelegram/.install-source" ;;
+        goamnezia)  __pir_f="$__pir_root/opt/goamnezia/.install-source" ;;
         godns)
-            f="$r/opt/godns/.install-source"
-            [ -r "$f" ] || f="$r/opt/godns-installer/.install-source" ;;
+            __pir_f="$__pir_root/opt/godns/.install-source"
+            [ -r "$__pir_f" ] || __pir_f="$__pir_root/opt/godns-installer/.install-source" ;;
         gowarp)
-            f="$r/etc/warp-manager/.install-source"
-            [ -r "$f" ] || f="$r/etc/gowarp/.install-source"
-            [ -r "$f" ] || f="$r/opt/gowarp/.install-source" ;;
+            __pir_f="$__pir_root/etc/warp-manager/.install-source"
+            [ -r "$__pir_f" ] || __pir_f="$__pir_root/etc/gowarp/.install-source"
+            [ -r "$__pir_f" ] || __pir_f="$__pir_root/opt/gowarp/.install-source" ;;
         *) return 1 ;;
     esac
-    [ -r "$f" ] || return 1
-    v=$(sed -n -E 's/^[[:space:]]*branch=(.+)$/\1/p' "$f" 2>/dev/null | head -1) || v=""
-    v="${v%$'\r'}"
-    [ -n "$v" ] || return 1
-    printf '%s' "$v"
+    _parse_kv_file_v __pir_v "$__pir_f" branch 0 || return 1
+    printf -v "$__pir_out" '%s' "$__pir_v"
+    return 0
 }
+prod_installed_ref() { local __pir_r=""; _prod_installed_ref_v __pir_r "$1" "${2:-}" || return 1; printf '%s' "$__pir_r"; }
 
 # Read installed 40-hex commit SHA for a product (strictly ^[0-9a-f]{40}$).
 _parse_install_source_sha() {
-    local f="$1" k v
+    local f="$1" ln="" q="'" re_s re_c re_r vs="" vc="" vr=""
     [ -r "$f" ] || return 1
-    for k in sha commit ref; do
-        v=$(sed -n -E "/^[[:space:]]*${k}=.+/{s/^[[:space:]]*${k}=[[:space:]]*[\"']?([^\"'[:space:]]+)[\"']?[[:space:]]*\$/\\1/p;q;}" "$f" 2>/dev/null) || v=""
-        v="${v%$'\r'}"
-        if [[ "$v" =~ ^[0-9a-f]{40}$ ]]; then
-            printf '%s' "$v"
+    re_s="^[[:space:]]*sha=[[:space:]]*[\"${q}]?([^\"${q}[:space:]]+)[\"${q}]?[[:space:]]*$"
+    re_c="^[[:space:]]*commit=[[:space:]]*[\"${q}]?([^\"${q}[:space:]]+)[\"${q}]?[[:space:]]*$"
+    re_r="^[[:space:]]*ref=[[:space:]]*[\"${q}]?([^\"${q}[:space:]]+)[\"${q}]?[[:space:]]*$"
+    while IFS= read -r ln || [ -n "$ln" ]; do
+        ln="${ln%$'\r'}"
+        case "$ln" in
+            *sha=*)    [ -z "$vs" ] && [[ "$ln" =~ $re_s ]] && vs="${BASH_REMATCH[1]}" ;;
+            *commit=*) [ -z "$vc" ] && [[ "$ln" =~ $re_c ]] && vc="${BASH_REMATCH[1]}" ;;
+            *ref=*)    [ -z "$vr" ] && [[ "$ln" =~ $re_r ]] && vr="${BASH_REMATCH[1]}" ;;
+        esac
+    done < "$f"
+    for ln in "$vs" "$vc" "$vr"; do
+        if [[ "$ln" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s' "$ln"
             return 0
         fi
     done
@@ -3394,10 +3515,17 @@ prod_installed_sha() {
             return 1 ;;
         gokaskad)
             prod_free_edition gokaskad >/dev/null 2>&1 && return 1
+            local _kl="" _kq="'" _kre
+            _kre="^[[:space:]]*KASKAD_COMMIT=[[:space:]]*[\"${_kq}]?([0-9a-f]{40})[\"${_kq}]?[[:space:]]*$"
             for f in "$r/etc/kaskad/config" "$r/usr/local/bin/gokaskad"; do
                 [ -r "$f" ] || continue
-                v=$(sed -n -E 's/^[[:space:]]*KASKAD_COMMIT=[[:space:]]*["'"'"']?([0-9a-f]{40})["'"'"']?[[:space:]]*$/\1/p' "$f" 2>/dev/null | tail -1) || v=""
-                v="${v%$'\r'}"
+                v=""
+                while IFS= read -r _kl || [ -n "$_kl" ]; do
+                    _kl="${_kl%$'\r'}"
+                    case "$_kl" in
+                        *KASKAD_COMMIT=*) [[ "$_kl" =~ $_kre ]] && v="${BASH_REMATCH[1]}" ;;
+                    esac
+                done < "$f"
                 [[ "$v" =~ ^[0-9a-f]{40}$ ]] && { printf '%s' "$v"; return 0; }
             done
             for f in "$r/etc/kaskad/.install-source" "$r/opt/gokaskad/.install-source"; do
@@ -3475,20 +3603,35 @@ _ref_risky() {  # _ref_risky <ветка> "<список веток>" <ветк�
     return 0
 }
 
+# _gokaskad_major_upgrade <id> <from_v> <to_v> — переход goKaskad pro 2.x → 3.x (K-3).
+_gokaskad_major_upgrade() {
+    [ "$1" = "gokaskad" ] || return 1
+    case "$2" in 2.*) ;; *) return 1 ;; esac
+    case "$3" in [3-9].*|[1-9][0-9]*.*) return 0 ;; esac
+    return 1
+}
+
 # ref_change_note <id> <ветка> → REF_NOTE: «сейчас: … → станет: …» для
 # стоящего продукта, пусто — если он не стоит (или стоит бесплатная версия:
-# её ветка и номер — не pro). REF_DOWN=1 — версия станет ниже. Пишет в
-# переменные, а не в stdout: из $(…) признак понижения не вернулся бы.
-REF_NOTE=""; REF_DOWN=""
+# её ветка и номер — не pro). REF_DOWN=1 — версия станет ниже; REF_MAJOR=1 —
+# крупный переход 2.x → 3.x (K-3). Пишет в переменные, а не в stdout: из
+# $(…) признак понижения не вернулся бы.
+REF_NOTE=""; REF_DOWN=""; REF_MAJOR=""
 ref_change_note() {
-    local id="$1" ref="$2" cur curv newv
-    REF_NOTE=""; REF_DOWN=""
+    local id="$1" ref="$2" cur curv newv _mj
+    REF_NOTE=""; REF_DOWN=""; REF_MAJOR=""
     prod_installed "$id" || return 0
     prod_free_edition "$id" >/dev/null 2>&1 && return 0
     cur=$(prod_installed_ref "$id" 2>/dev/null) || cur=""
     curv=$(prod_version "$id" 2>/dev/null) || curv=""
     newv=$(ver_cache_get "$id" "$ref") || newv=""
     _ref_change "$ref" "$newv" "$cur" "$curv"
+    if _gokaskad_major_upgrade "$id" "$curv" "$newv"; then
+        REF_MAJOR=1
+        _mj=$(bi "переход 2.x → 3.x (K-3)" "major upgrade 2.x → 3.x (K-3)")
+        if [ -n "$REF_NOTE" ]; then REF_NOTE="${REF_NOTE} — ${_mj}"
+        else REF_NOTE="${_mj} (${curv} → ${newv})"; fi
+    fi
 }
 # Сама строка — по готовым данным (её же зовёт «Аркада» со своей модели).
 _ref_change() {  # _ref_change <ветка> <её версия> <ветка стоящего или пусто> <версия стоящего>
@@ -3504,12 +3647,13 @@ _ref_change() {  # _ref_change <ветка> <её версия> <ветка ст
     REF_NOTE="$(bi "сейчас" "now"): ${cur}${curv:+ ${curv}} → $(bi "станет" "after"): ${ref}${newv:+ ${newv}}"
     return 0
 }
-# Напечатать её перед запуском: понижение версии — отдельным словом и как
-# замечание, а не как справка.
+# Напечатать её перед запуском: понижение версии и крупный переход 2.x → 3.x —
+# отдельным словом и как замечание, а не как справка.
 ref_change_say() {
     ref_change_note "$1" "$2"
     [ -n "$REF_NOTE" ] || return 0
     if [ -n "$REF_DOWN" ]; then warn "${REF_NOTE} — $(bi "понижение версии" "version downgrade")"
+    elif [ -n "$REF_MAJOR" ]; then warn "$REF_NOTE"
     else say "$REF_NOTE"; fi
 }
 # Слова о нестабильной ветке перед вопросом с «Нет» по умолчанию.
@@ -3578,7 +3722,7 @@ versions_fetch() {
             return 0
         fi
     fi
-    [ -n "$TOKEN" ] || { _ver_mark_ok "${ids[@]}"; return 0; }
+    : # B+ public monorepo: anonymous version queries allowed
     command -v curl >/dev/null 2>&1 || { _ver_mark_ok "${ids[@]}"; return 0; }
     # Лимит исчерпан — до сброса сеть не трогаем: прежние сведения из кеша
     # остаются на экране, а новый вопрос получил бы тот же отказ.
@@ -3587,11 +3731,12 @@ versions_fetch() {
     chmod 700 "$VER_CACHE" 2>/dev/null || true
     [ "$need" -eq 1 ] || { VER_NET_TRIED="yes"; _ver_mark_ok "${ids[@]}"; return 0; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-vercurl.XXXXXX") || return 0
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
     {
-        echo 'silent'; echo 'location'; echo 'fail'
+        echo 'silent'; echo 'location'
         gh_cfg_net
-        printf 'header = "Authorization: token %s"\n' "$TOKEN"
+        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"\n' "$TOKEN"
     } > "$cfg"
     say "$(bi "Спрашиваю GitHub про ветки и версии…" "Asking GitHub about branches and versions…")"
     VER_NET_TRIED="yes"
@@ -3599,6 +3744,7 @@ versions_fetch() {
     # задал вызывающий. После — одна строка о том, что было и почему.
     local vrun="" vdir=""
     if [ -z "$GH_DOWN_FILE" ] && vdir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-vrun.XXXXXX"); then
+        _gh_tmp_add "$vdir"
         GH_DOWN_FILE="$vdir/down"; GH_RETRY_LOG="$vdir/retries"; vrun=1
     fi
     # Ветки — первым заходом: какие версии спрашивать, известно только
@@ -3609,7 +3755,9 @@ versions_fetch() {
         refs_fetch_one "$id" "$cfg" &
         vp+=("$!")
     done
-    if [ -n "$vrun" ]; then gh_wait_report ${vp[@]+"${vp[@]}"}; else wait; fi
+    _gh_bg_set ${vp[@]+"${vp[@]}"}
+    if [ -n "$vrun" ]; then gh_wait_report ${vp[@]+"${vp[@]}"}; elif [ "${#vp[@]}" -gt 0 ]; then wait "${vp[@]}" 2>/dev/null; fi
+    _gh_bg_clear
     vp=()
     for id in "${ids[@]}"; do
         for ref in $(prod_refs_probe "$id"); do
@@ -3620,8 +3768,10 @@ versions_fetch() {
     done
     # Ключ лежит в файле, пока идут запросы: удалять его можно только
     # после того, как все дочерние curl закончили им пользоваться.
-    if [ -n "$vrun" ]; then gh_wait_report ${vp[@]+"${vp[@]}"}; else wait; fi
-    rm -f "$cfg"
+    _gh_bg_set ${vp[@]+"${vp[@]}"}
+    if [ -n "$vrun" ]; then gh_wait_report ${vp[@]+"${vp[@]}"}; elif [ "${#vp[@]}" -gt 0 ]; then wait "${vp[@]}" 2>/dev/null; fi
+    _gh_bg_clear
+    _gh_cfg_del "$cfg"
     if [ -n "$vrun" ] && gh_can_say; then
         if [ -s "$GH_DOWN_FILE" ]; then
             warn "$(bi "GitHub не отвечает: $(gh_net_reason "$(head -1 "$GH_DOWN_FILE")"). Показываю прежние сведения о версиях." "GitHub does not answer: $(gh_net_reason "$(head -1 "$GH_DOWN_FILE")"). Showing the previous version data.")"
@@ -3629,7 +3779,7 @@ versions_fetch() {
             say "$(bi "Связь с GitHub неустойчива: сведения получены после повторов ($(wc -l < "$GH_RETRY_LOG" | tr -d ' ')). Причина сбоев: $(gh_net_reason "$(awk 'END{print $1}' "$GH_RETRY_LOG")")." "The GitHub connection is unstable: the data came after retries ($(wc -l < "$GH_RETRY_LOG" | tr -d ' ')). Cause of the failures: $(gh_net_reason "$(awk 'END{print $1}' "$GH_RETRY_LOG")").")"
         fi
     fi
-    [ -n "$vrun" ] && { rm -rf "$vdir"; GH_DOWN_FILE=""; GH_RETRY_LOG=""; }
+    [ -n "$vrun" ] && { _gh_tmp_del "$vdir"; GH_DOWN_FILE=""; GH_RETRY_LOG=""; }
     _ver_mark_ok "${ids[@]}"
     return 0
 }
@@ -3641,7 +3791,7 @@ versions_fetch() {
 ver_fill_refs() {
     local id="$1" ref cfg need=0
     [ -z "${GOINST_NO_NET:-}" ] || return 0
-    [ -n "$TOKEN" ] || return 0
+    : # B+ anonymous allowed
     command -v curl >/dev/null 2>&1 || return 0
     mkdir -p "$VER_CACHE" 2>/dev/null || return 0
     for ref in $(prod_refs "$id"); do
@@ -3649,27 +3799,34 @@ ver_fill_refs() {
     done
     [ "$need" -eq 1 ] || return 0
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-vercurl.XXXXXX") || return 0
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
     {
-        echo 'silent'; echo 'location'; echo 'fail'
+        echo 'silent'; echo 'location'
         gh_cfg_net
-        printf 'header = "Authorization: token %s"\n' "$TOKEN"
+        [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"
+' "$TOKEN"
     } > "$cfg"
     local fdir="" fown=""
-    if [ -z "$GH_DOWN_FILE" ] && fdir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-frun.XXXXXX"); then GH_DOWN_FILE="$fdir/down"; fown=1; fi
+    local -a fpids=()
+    if [ -z "$GH_DOWN_FILE" ] && fdir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-frun.XXXXXX"); then _gh_tmp_add "$fdir"; GH_DOWN_FILE="$fdir/down"; fown=1; fi
     for ref in $(prod_refs "$id"); do
         ver_cache_read "$id" "$ref" >/dev/null && continue
         _ver_fetch_one "$id" "$ref" "$cfg" &
+        fpids+=("$!")
     done
-    wait
-    rm -f "$cfg"
-    [ -n "$fown" ] && { rm -rf "$fdir"; GH_DOWN_FILE=""; }
+    _gh_bg_set ${fpids[@]+"${fpids[@]}"}
+    [ "${#fpids[@]}" -gt 0 ] && wait "${fpids[@]}" 2>/dev/null
+    _gh_bg_clear
+    _gh_cfg_del "$cfg"
+    [ -n "$fown" ] && { _gh_tmp_del "$fdir"; GH_DOWN_FILE=""; }
     return 0
 }
 
 # Забыть опрошенное: пункт «обновить сведения» обязан спрашивать заново, а
 # не показывать то же самое из кеша. @feed-rev сохраняется против отката.
-versions_forget() { rm -f "${VER_CACHE}"/*.* "${VER_CACHE}/@feed-ts" "${VER_CACHE}"/@feed-etag.* "${VER_CACHE}/@mirror-health" 2>/dev/null || true; VER_NET_TRIED="no"; VER_NET_OK="no"; }
+_FEED_OUTAGE_MEMO=""
+versions_forget() { rm -f "${VER_CACHE}"/*.* "${VER_CACHE}/@feed-ts" "${VER_CACHE}"/@feed-etag.* "${VER_CACHE}/@mirror-health" 2>/dev/null || true; VER_NET_TRIED="no"; VER_NET_OK="no"; _FEED_OUTAGE_MEMO=""; }
 
 # ver_newer <a> <b> — rc 0, если b строго новее a. `sort -V` не путается на
 # 0.9.0 против 0.10.0, чего не умеет ни строковое сравнение, ни разбор по
@@ -3679,6 +3836,20 @@ ver_newer() {
     [ -n "$b" ] || return 1
     [ -n "$a" ] || return 0
     [ "$a" = "$b" ] && return 1
+    if [ "${#a}" -le 18 ] && [ "${#b}" -le 18 ] && \
+       [[ "$a" =~ ^([0-9]|[1-9][0-9]*)(\.([0-9]|[1-9][0-9]*))*$ ]] && \
+       [[ "$b" =~ ^([0-9]|[1-9][0-9]*)(\.([0-9]|[1-9][0-9]*))*$ ]]; then
+        local -a pa=() pb=()
+        local i na nb va vb
+        IFS='.' read -ra pa <<<"$a"
+        IFS='.' read -ra pb <<<"$b"
+        na=${#pa[@]}; nb=${#pb[@]}
+        for ((i = 0; i < na && i < nb; i++)); do
+            va="${pa[$i]}"; vb="${pb[$i]}"
+            if [ "$va" -ne "$vb" ]; then [ "$vb" -gt "$va" ]; return $?; fi
+        done
+        [ "$nb" -gt "$na" ]; return $?
+    fi
     top=$(printf '%s\n%s\n' "$a" "$b" | sort -V 2>/dev/null | tail -1) || return 1
     [ "$top" = "$b" ]
 }
@@ -3700,22 +3871,23 @@ prod_best_remote() {
 # — из ветки, а не из того, что записано в нём самом.
 SELF_ID="@self"
 
-self_refs() {
-    local cached="" saved
-    if [ -n "${GOINST_SELF_REFS:-}" ]; then printf '%s' "$GOINST_SELF_REFS"; return 0; fi
-    cached=$(ver_cache_get "$SELF_ID" "@branches") || cached=""
-    [ -n "$cached" ] || cached=$(ver_cache_get "$SELF_ID" "@refs") || cached=""
-    [ -n "$cached" ] || cached="$GOINST_SELF_REF"
-    # Своя ветка (self_ref_remember) — к main, test и dev, если она не из них.
-    if saved=$(self_ref_saved); then
-        case " ${cached} " in *" ${saved} "*) ;; *) cached="${cached}"$'\n'"${saved}" ;; esac
+_self_refs_v() {
+    local __sr_out="$1" __sr_cached="" __sr_saved=""
+    if [ -n "${GOINST_SELF_REFS:-}" ]; then printf -v "$__sr_out" '%s' "$GOINST_SELF_REFS"; return 0; fi
+    _vc_get_v __sr_cached "$SELF_ID" "@branches" || __sr_cached=""
+    [ -n "$__sr_cached" ] || _vc_get_v __sr_cached "$SELF_ID" "@refs" || __sr_cached=""
+    [ -n "$__sr_cached" ] || __sr_cached="$GOINST_SELF_REF"
+    if _self_ref_saved_v __sr_saved; then
+        case " ${__sr_cached} " in *" ${__sr_saved} "*) ;; *) __sr_cached="${__sr_cached}"$'\n'"${__sr_saved}" ;; esac
     fi
-    printf '%s' "$cached"
+    printf -v "$__sr_out" '%s' "$__sr_cached"
 }
+self_refs() { local __sr_r=""; _self_refs_v __sr_r; printf '%s' "$__sr_r"; }
 # Своя ветка: запомненная, иначе GOINST_SELF_REF (main). Обновление идёт
 # ТОЛЬКО в ней (решение владельца 11.11): до 1.3.1 бралась самая новая из
 # всех веток, и с test в списке весь клуб уехал бы на предвыпускную.
-self_own_ref() { self_ref_saved || printf '%s' "$GOINST_SELF_REF"; }
+_self_own_ref_v() { _self_ref_saved_v "$1" || printf -v "$1" '%s' "$GOINST_SELF_REF"; }
+self_own_ref() { local __so_r=""; _self_own_ref_v __so_r; printf '%s' "$__so_r"; }
 
 # ── своя ветка ──────────────────────────────────────────────────────────
 # Из `bash <(curl …/test-shield/go-installer.sh)` скрипт не знает, из какой
@@ -3735,13 +3907,16 @@ _self_ref_ok() {
     case "$1" in ''|-*|/*|*/|*..*|*//*|*[!A-Za-z0-9._/-]*) return 1 ;; esac
     [ "${#1}" -le 100 ]
 }
-self_ref_saved() {
-    local r=""
+_self_ref_saved_v() {
+    local __srs_r=""
+    printf -v "$1" ''
     [ -r "$SELF_REF_FILE" ] || return 1
-    IFS= read -r r < "$SELF_REF_FILE" 2>/dev/null || true
-    _self_ref_ok "$r" || return 1
-    printf '%s' "$r"
+    IFS= read -r __srs_r < "$SELF_REF_FILE" 2>/dev/null || true
+    _self_ref_ok "$__srs_r" || return 1
+    printf -v "$1" '%s' "$__srs_r"
+    return 0
 }
+self_ref_saved() { local __srs_out=""; _self_ref_saved_v __srs_out || return 1; printf '%s' "$__srs_out"; }
 # Ветка по умолчанию (main) — это отсутствие записи: прежняя стирается.
 # Любая другая, и dev с test тоже, запоминается: с 1.3.1 обновление идёт
 # только в своей ветке, и «не запомнили dev» значило бы «вернулись на main».
@@ -3784,30 +3959,46 @@ self_fetch_versions() {
             return 0
         fi
     fi
-    [ -n "$TOKEN" ] || return 0
+    : # B+ anonymous allowed
     command -v curl >/dev/null 2>&1 || return 0
     gh_limited >/dev/null && return 0
     mkdir -p "$VER_CACHE" 2>/dev/null || return 0
     [ "$need" -eq 1 ] || { _self_ref_caught; return 0; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
-    { echo 'silent'; echo 'location'; echo 'fail'; gh_cfg_net
-      printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
+    { echo 'silent'; echo 'location'; gh_cfg_net
+      [ -n "$TOKEN" ] && printf 'header = "Authorization: token %s"
+' "$TOKEN"; } > "$cfg"
+    local sdir="" sown=""
+    if [ -z "$GH_DOWN_FILE" ] && sdir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-srun.XXXXXX"); then _gh_tmp_add "$sdir"; GH_DOWN_FILE="$sdir/down"; sown=1; fi
     if ! ver_cache_read "$SELF_ID" "@refs" >/dev/null; then
-        local names
+        local names="" rc=0 keep_old=0
         if [ -n "${GOINST_BRANCHES_FIXTURE:-}" ]; then
-            names=$(sed -n -E "s#^${GOINST_SELF_REPO}=(.*)\$#\1#p" "$GOINST_BRANCHES_FIXTURE" 2>/dev/null | head -1 | tr ' ' '\n')
-        else
-            local tmpb rc=0
-            names=""
-            if tmpb=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX"); then
-                gh_get "https://api.github.com/repos/${GOINST_SELF_REPO}/branches?per_page=100" "$cfg" "$tmpb" || rc=$?
-                names=$(sed -n -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmpb" 2>/dev/null) || names=""
-                rm -f "$tmpb"
+            local _fk _fv
+            if [ -r "$GOINST_BRANCHES_FIXTURE" ]; then
+                while IFS='=' read -r _fk _fv || [ -n "$_fk" ]; do
+                    if [ "$_fk" = "$GOINST_SELF_REPO" ]; then names="${_fv// /$'\n'}"; break; fi
+                done < "$GOINST_BRANCHES_FIXTURE"
             fi
-            [ "$rc" -eq 2 ] && ver_cache_touch "$SELF_ID" "@refs"
+        else
+            local tmpb
+            if tmpb=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX"); then
+                _gh_tmp_add "$tmpb"
+                GH_GET_CODE=""
+                gh_get "https://api.github.com/repos/${GOINST_SELF_REPO}/branches?per_page=100" "$cfg" "$tmpb" || rc=$?
+                if [ "$rc" -eq 2 ] || { [ "$rc" -ne 0 ] && { { [ -n "${GH_DOWN_FILE:-}" ] && [ -s "$GH_DOWN_FILE" ]; } || [[ "${GH_GET_CODE:-000}" =~ ^(000|5[0-9][0-9]|429|408)$ ]]; }; }; then
+                    keep_old=1
+                    ver_cache_touch "$SELF_ID" "@refs"
+                elif [ "$rc" -eq 0 ]; then
+                    names=$(sed -n -E 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tmpb" 2>/dev/null) || names=""
+                fi
+                _gh_tmp_del "$tmpb"
+            else
+                keep_old=1
+            fi
         fi
-        if [ "${rc:-0}" -ne 2 ]; then
+        if [ "$keep_old" = 0 ]; then
             local sorted; sorted=$(printf '%s\n' "$names" | refs_sort)
             ver_cache_write "$SELF_ID" "@branches" "$sorted"
             ver_cache_write "$SELF_ID" "@refs" "$(refs_legacy "$sorted")"
@@ -3816,28 +4007,43 @@ self_fetch_versions() {
         local saved
         if [ -n "$names" ] && saved=$(self_ref_saved) && ! grep -qxF -- "$saved" <<<"$names"; then rm -f "$SELF_REF_FILE" 2>/dev/null; fi
     fi
-    local tmp v at s shaf s0 v0
+    local tmp v at s shaf s0 v0 code frc fail_net
+    local -a spids=()
     for ref in $(self_refs); do
         ver_cache_read "$SELF_ID" "$ref" >/dev/null && continue
         (
             tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-selfv.XXXXXX") || exit 0
-            v=""; at=""; s=""
+            v=""; at=""; s=""; fail_net=0
             at="$ref"; s=$(ref_sha "$GOINST_SELF_REPO" "$ref" "$cfg") && at="$s"
             shaf="$(_ver_cache_file "$SELF_ID" "$ref").sha"; s0=""; v0=""
             if [ -n "$s" ] && [ -r "$shaf" ]; then read -r s0 v0 < "$shaf" 2>/dev/null || s0=""; fi
             if [ -n "$s" ] && [ "$s0" = "$s" ] && [ -n "$v0" ]; then
                 v="$v0"
-            elif gh_curl --config "$cfg" --max-time "${GOINST_VER_TIMEOUT:-$GH_MT}" -o "$tmp" \
-                 "https://raw.githubusercontent.com/${GOINST_SELF_REPO}/${at}/go-installer.sh" >/dev/null 2>&1; then
-                v=$(ver_extract "$tmp" "GOINST_VERSION") || v=""
-                if [ -n "$s" ] && [ -n "$v" ]; then printf '%s %s\n' "$s" "$v" > "$shaf" 2>/dev/null || true; fi
+            else
+                frc=0
+                code=$(gh_curl --config "$cfg" --max-time "${GOINST_VER_TIMEOUT:-$GH_MT}" -o "$tmp" -w '%{http_code}' \
+                     "https://raw.githubusercontent.com/${GOINST_SELF_REPO}/${at}/go-installer.sh" 2>/dev/null) || frc=$?
+                if [ "$frc" -eq 0 ] && [ "$code" = 200 ]; then
+                    v=$(ver_extract "$tmp" "GOINST_VERSION") || v=""
+                    if [ -n "$s" ] && [ -n "$v" ]; then printf '%s %s\n' "$s" "$v" > "$shaf" 2>/dev/null || true; fi
+                elif _gh_net_rc "$frc" || [ "$code" = 000 ] || { [ -n "${GH_DOWN_FILE:-}" ] && [ -s "$GH_DOWN_FILE" ]; } || [[ "$code" =~ ^(5[0-9][0-9]|429|408)$ ]]; then
+                    fail_net=1
+                fi
             fi
             rm -f "$tmp"
-            ver_cache_write "$SELF_ID" "$ref" "$v"
+            if [ -z "$v" ] && [ "$fail_net" = 1 ]; then
+                ver_cache_touch "$SELF_ID" "$ref"
+            else
+                ver_cache_write "$SELF_ID" "$ref" "$v"
+            fi
         ) &
+        spids+=("$!")
     done
-    wait
-    rm -f "$cfg"
+    _gh_bg_set ${spids[@]+"${spids[@]}"}
+    [ "${#spids[@]}" -gt 0 ] && wait "${spids[@]}" 2>/dev/null
+    _gh_bg_clear
+    _gh_cfg_del "$cfg"
+    [ -n "$sown" ] && { _gh_tmp_del "$sdir"; GH_DOWN_FILE=""; }
     _self_ref_caught
     return 0
 }
@@ -3846,12 +4052,15 @@ self_fetch_versions() {
 # «есть новее»: пункт «u», экран «Аркады», сводка при входе. Чужие ветки
 # сюда не заглядывают — на другую переходят только выбором человека
 # (пункт «Ветка goInstaller») или словом в `--self-update <ветка>`.
-self_best() {
-    local ref v
-    ref=$(self_own_ref)
-    v=$(ver_cache_get "$SELF_ID" "$ref") && [ -n "$v" ] || return 1
-    printf '%s %s' "$ref" "$v"
+_self_best_v() {
+    local __sb_ref="" __sb_v=""
+    printf -v "$1" ''
+    _self_own_ref_v __sb_ref
+    _vc_get_v __sb_v "$SELF_ID" "$__sb_ref" && [ -n "$__sb_v" ] || return 1
+    printf -v "$1" '%s %s' "$__sb_ref" "$__sb_v"
+    return 0
 }
+self_best() { local __sb_r=""; _self_best_v __sb_r || return 1; printf '%s' "$__sb_r"; }
 
 # ── сводка версий для всего клуба ──────────────────────────────────────
 # Таймер сводки при входе стоит на сотнях серверов клуба, и каждый опрашивал
@@ -3902,6 +4111,10 @@ digest_build() {
         [ -n "$all" ] || all="$refs"
         for ref in $all; do
             v=$(ver_cache_get "$id" "$ref") || v=""
+            if [ -z "$v" ]; then
+                err "$(bi "${id}@${ref}: версия не получена." "${id}@${ref}: version not fetched.")"
+                bad=1
+            fi
             sha=""; read -r sha rest < "$(_ver_cache_file "$id" "$ref").sha" 2>/dev/null || sha=""
             printf '%s %s %s %s\n' "$id" "$ref" "${v:--}" "${sha:--}"
         done
@@ -3914,10 +4127,15 @@ digest_build() {
 # не пишется ничего. Каждое поле сверяется со строгим образцом: значения
 # попадают на экран и в имена файлов кеша.
 digest_apply() {
-    local f="$1" l fmt="" gen="" now id ref rest v sha seen=" "
+    local f="$1" l fmt="" gen="" now id ref rest v sha seen=" " sz nlines=0 g
     local -a rows=()
     [ -r "$f" ] || return 1
+    sz=$(wc -c < "$f" 2>/dev/null) || return 1
+    sz="${sz//[^0-9]/}"
+    [ -n "$sz" ] && [ "$sz" -le 65536 ] || return 1
     while IFS= read -r l || [ -n "$l" ]; do
+        nlines=$(( nlines + 1 ))
+        [ "$nlines" -le 256 ] || return 1
         case "$l" in
             format=*)    fmt="${l#format=}" ;;
             generated=*) gen="${l#generated=}" ;;
@@ -3927,22 +4145,37 @@ digest_apply() {
     done < "$f"
     [ "$fmt" = 1 ] || return 1
     case "$gen" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#gen}" -le 10 ] || return 1
     now=$(_ver_now)
-    [ $(( now - gen )) -lt "$DIGEST_MAX_AGE" ] || return 1
+    g=$(( 10#$gen ))
+    [ "$g" -le $(( now + 300 )) ] || return 1
+    [ $(( now - g )) -lt "$DIGEST_MAX_AGE" ] || return 1
     # Сначала проверить всё, потом писать: полсводки в кеше хуже старого кеша.
     # Незнакомый продукт пропускаем, а не отвергаем сводку: её собирает
     # goInstaller из main, и новый продукт появится в ней раньше, чем
     # обновятся серверы, — иначе все они разом ушли бы спрашивать сами.
     local -a mine=()
+    local -A ref_cnt=()
     for l in ${rows[@]+"${rows[@]}"}; do
         read -r id ref rest <<<"$l"
         case " ${PRODUCTS[*]} $SELF_ID " in *" $id "*) mine+=("$l") ;; *) continue ;; esac
         if [ "$ref" = "@refs" ]; then
-            [[ "$rest" =~ ^[A-Za-z0-9._-]+(\ [A-Za-z0-9._-]+)*$ ]] || return 1
+            [[ "$rest" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(\ [A-Za-z0-9][A-Za-z0-9._-]*)*$ ]] || return 1
+            case " $rest " in *.sha\ *|*..*) return 1 ;; esac
+            local r_tok rc_n=0
+            for r_tok in $rest; do
+                [ "${#r_tok}" -le 64 ] || return 1
+                rc_n=$(( rc_n + 1 )); [ "$rc_n" -le 8 ] || return 1
+            done
             seen+="$id "
         else
-            [[ "$ref" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+            [ "${#ref}" -le 64 ] || return 1
+            [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+            case "$ref" in *.sha|*..*) return 1 ;; esac
+            ref_cnt[$id]=$(( ${ref_cnt[$id]:-0} + 1 ))
+            [ "${ref_cnt[$id]}" -le 8 ] || return 1
             read -r v sha <<<"$rest"
+            [ "${#v}" -le 64 ] || return 1
             [[ "$v" =~ ^(-|[0-9][A-Za-z0-9._+-]*)$ ]] || return 1
             [[ "$sha" =~ ^(-|[0-9a-f]{40})$ ]] || return 1
         fi
@@ -3950,7 +4183,8 @@ digest_apply() {
     for id in "${PRODUCTS[@]}" "$SELF_ID"; do
         case "$seen" in *" $id "*) ;; *) return 1 ;; esac
     done
-    mkdir -p "$VER_CACHE" 2>/dev/null || return 1
+    ( umask 077; mkdir -p "$VER_CACHE" ) 2>/dev/null || return 1
+    chmod 700 "$VER_CACHE" 2>/dev/null || true
     # Полный список веток (@branches) собирается из строки @refs и строки
     # версии test: ветка test есть, когда у неё названа версия.
     local -A dg_refs=() dg_test=()
@@ -3990,22 +4224,26 @@ _refs_with_test() {
 # 1 — сводки нет или ей нельзя верить (зовущий спрашивает сам). Запрос
 # условный: пока сводка та же, GitHub отвечает 304 и в лимит его не пишет.
 digest_fetch() {
-    local cfg out rc=0
+    local cfg out rc=0 ddir="" down=""
     [ -z "${GOINST_NO_NET:-}" ] || return 1
     [ -n "${TOKEN:-}" ] || return 1
     command -v curl >/dev/null 2>&1 || return 1
     mkdir -p "$VER_CACHE" 2>/dev/null || return 1
     chmod 700 "$VER_CACHE" 2>/dev/null || true
-    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-dg.XXXXXX") || return 1
+    if [ -z "$GH_DOWN_FILE" ] && ddir=$(mktemp -d "${TMPDIR:-/tmp}/goinst-dgrun.XXXXXX"); then _gh_tmp_add "$ddir"; GH_DOWN_FILE="$ddir/down"; down=1; fi
+    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-dg.XXXXXX") || { [ -n "$down" ] && { _gh_tmp_del "$ddir"; GH_DOWN_FILE=""; }; return 1; }
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
-    { echo 'silent'; echo 'location'; gh_cfg_net
+    { echo 'silent'; echo 'location'; echo 'max-filesize = 65536'; gh_cfg_net
       printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
-    out=$(mktemp "${TMPDIR:-/tmp}/goinst-dgo.XXXXXX") || { rm -f "$cfg"; return 1; }
+    out=$(mktemp "${TMPDIR:-/tmp}/goinst-dgo.XXXXXX") || { _gh_cfg_del "$cfg"; [ -n "$down" ] && { _gh_tmp_del "$ddir"; GH_DOWN_FILE=""; }; return 1; }
+    _gh_tmp_add "$out"
     gh_get "https://api.github.com/repos/${GOINST_SELF_REPO}/contents/${DIGEST_PATH}?ref=${DIGEST_REF}" \
         "$cfg" "$out" "application/vnd.github.raw" || rc=$?
-    rm -f "$cfg"
+    _gh_cfg_del "$cfg"
+    [ -n "$down" ] && { _gh_tmp_del "$ddir"; GH_DOWN_FILE=""; }
     if [ "$rc" -eq 0 ] && ! digest_apply "$out"; then rc=1; fi
-    rm -f "$out"
+    _gh_tmp_del "$out"
     return "$rc"
 }
 
@@ -4073,7 +4311,11 @@ self_update() {
 # ветку, в которой goInstaller живёт дальше. rc 0 — скрипт на диске заменён
 # (меню пора закрыть), 1 — ничего не менялось.
 self_branch_flow() {
-    local refs=() own r i=0 c v kind kw=0 kl mark pick pv def=y
+    local refs=() own r i=0 c v kind kw=0 kl mark pick pv def=y rc=0
+    if osup_busy_refuse; then
+        echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
+        return 1
+    fi
     ensure_token || return 1
     self_fetch_versions
     own=$(self_own_ref)
@@ -4099,9 +4341,10 @@ self_branch_flow() {
     read_line c || return 1
     [ -n "$c" ] || return 1
     case "$c" in
-        [0-9]*) [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; } ;;
-        *) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
+        ''|*[!0-9]*) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
     esac
+    c=$(( 10#$c ))
+    [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; }
     pick="${refs[$((c-1))]}"
     pv=$(ver_cache_get "$SELF_ID" "$pick") || pv=""
     if [ -z "$pv" ]; then
@@ -4125,8 +4368,11 @@ self_branch_flow() {
         say "$(bi "Когда ${GOINST_SELF_REF} догонит эту ветку по версии, обновления вернутся на ${GOINST_SELF_REF}." "Once ${GOINST_SELF_REF} catches up with this branch, updates return to ${GOINST_SELF_REF}.")"
     fi
     confirm "$(bi "Перевести goInstaller на ветку" "Switch goInstaller to branch") ${pick}, ${pv}?" "$def" || return 1
-    self_update "$pick" || true
-    return 0
+    self_update "$pick" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
+    fi
+    return "$rc"
 }
 
 # ── самоустановка ───────────────────────────────────────────────────────
@@ -4192,13 +4438,17 @@ self_ref_find() {
     gh_limited >/dev/null && { echo limit; return 2; }
     mkdir -p "$VER_CACHE" 2>/dev/null || { echo fail; return 2; }
     cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || { echo fail; return 2; }
+    _gh_cfg_add "$cfg"
     chmod 600 "$cfg"
-    { echo 'silent'; echo 'location'; echo 'fail'; gh_cfg_net
+    { echo 'silent'; echo 'location'; gh_cfg_net
       printf 'header = "Authorization: token %s"\n' "$TOKEN"; } > "$cfg"
     # Сети нет — первый исчерпавший попытки запрос ставит метку, прочие не ждут.
     GH_DOWN_FILE=$(mktemp "${TMPDIR:-/tmp}/goinst-down.XXXXXX") || GH_DOWN_FILE=""
-    list=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX") || { rm -f "$cfg" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}; echo fail; return 2; }
-    res=$(mktemp -d "${TMPDIR:-/tmp}/goinst-selfv.XXXXXX") || { rm -f "$cfg" "$list" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}; echo fail; return 2; }
+    [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_add "$GH_DOWN_FILE"; _gh_tmp_add "${GH_DOWN_FILE}.v4"; }
+    list=$(mktemp "${TMPDIR:-/tmp}/goinst-selfr.XXXXXX") || { _gh_cfg_del "$cfg"; [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }; echo fail; return 2; }
+    _gh_tmp_add "$list"
+    res=$(mktemp -d "${TMPDIR:-/tmp}/goinst-selfv.XXXXXX") || { _gh_cfg_del "$cfg"; _gh_tmp_del "$list"; [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }; echo fail; return 2; }
+    _gh_tmp_add "$res"
     # Поиск идёт на глазах: без строки до ответа на мёртвой сети было бы
     # минуты тишины. Повторы списка — на экран (GH_SAY=1), проб — нет: они
     # параллельные, строки перемешались бы.
@@ -4240,7 +4490,9 @@ self_ref_find() {
         pids+=("$!")
     done <<<"$cands"
     # Ждём только свои запросы: у меню бывают другие фоновые задачи.
+    _gh_bg_set ${pids[@]+"${pids[@]}"}
     [ "${#pids[@]}" -gt 0 ] && wait "${pids[@]}" 2>/dev/null
+    _gh_bg_clear
     # Каждая ветка этой версии — целиком, с той же проверкой, что у
     # self_update: скрипт, эта версия, разбирается bash. Тот же хеш — тот же
     # файл, второй раз не качаем.
@@ -4258,11 +4510,13 @@ self_ref_find() {
             at="$sha"; [ "$at" = - ] && at="$ref"
             f="$res/f.$k"
             GH_WHAT="go-installer.sh ($(bi "ветка" "branch") ${ref})"
-            if ! { gh_curl --config "$cfg" --max-time 180 -o "$f" \
-                       "https://raw.githubusercontent.com/${GOINST_SELF_REPO}/${at}/go-installer.sh" >/dev/null &&
+            local fcode="" frc=0
+            fcode=$(gh_curl --config "$cfg" --max-time 180 -o "$f" -w '%{http_code}' \
+                       "https://raw.githubusercontent.com/${GOINST_SELF_REPO}/${at}/go-installer.sh") || frc=$?
+            if ! { [ "$frc" -eq 0 ] && [ "$fcode" = 200 ] &&
                    looks_like_script "$f" && [ "$(ver_extract "$f" "GOINST_VERSION")" = "$GOINST_VERSION" ] &&
                    bash -n "$f" 2>/dev/null; }; then
-                fail=1; continue
+                rm -f "$f"; fail=1; continue
             fi
         fi
         hits+=("$ref"); hfile+=("$f"); hsha+=("$sha")
@@ -4280,7 +4534,9 @@ self_ref_find() {
         elif [ "$lrc" -ne 0 ] || [ -z "$pairs" ] || [ "$fail" -eq 1 ] || [ "${#hits[@]}" -gt 0 ]; then n=fail
         fi
     fi
-    rm -rf "$cfg" "$list" "$res" ${GH_DOWN_FILE:+"$GH_DOWN_FILE" "${GH_DOWN_FILE}.v4"}
+    _gh_cfg_del "$cfg"
+    _gh_tmp_del "$list"; _gh_tmp_del "$res"
+    [ -n "$GH_DOWN_FILE" ] && { _gh_tmp_del "$GH_DOWN_FILE"; _gh_tmp_del "${GH_DOWN_FILE}.v4"; }
     case "$n" in
         ok) printf '%s' "${hits[0]}"; return 0 ;;
         "") return 1 ;;
@@ -4306,12 +4562,12 @@ _self_find_why() {
 # версия в нескольких ветках, а goinstall есть, — обновить его из нужной;
 # иначе — запуск из файла. Команда — в конце, без точки: её копируют.
 self_fix_hint() {
-    if [ -n "$SELF_REF_HIT" ] && ! grep -qx "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
+    if [ -n "$SELF_REF_HIT" ] && ! grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
         bi "запустите goinstall снова, обновив команду: goinstall --self-update ${SELF_REF_HIT}" "start goinstall again after updating the command: goinstall --self-update ${SELF_REF_HIT}"
         return 0
     fi
     if [ -n "$SELF_REF_MANY" ] && [ -f "$GOINST_BIN" ] && looks_like_script "$GOINST_BIN" &&
-       ! grep -qx "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
+       ! grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then
         bi "обновите команду из нужной ветки (${SELF_REF_MANY// /, }) и запустите goinstall снова: goinstall --self-update <ветка>" "update the command from the right branch (${SELF_REF_MANY// /, }) and start goinstall again: goinstall --self-update <branch>"
         return 0
     fi
@@ -4334,54 +4590,13 @@ _self_put() {
     return 1
 }
 
-# _self_valid_exact <файл> — годится ли файл как копия запущенной версии.
-# ver_extract читает присваивание GOINST_VERSION, а не упоминание в тексте.
-_self_valid_exact() {
-    local f="$1" v
-    looks_like_script "$f" || return 1
-    v=$(ver_extract "$f" GOINST_VERSION) || return 1
-    [ "$v" = "$GOINST_VERSION" ] || return 1
-    return 0
-}
-
-# _self_fetch_exact <назначение> — скачать скрипт ровно ЭТОЙ версии.
-# Публичный монорепо часто живёт вперёд релиза: stale asset v1.2.8 при main
-# 1.3.4 ставил в goinstall чужую версию, и shield_offer не находил источник
-# своей версии. Поэтому сначала берём ассет v${GOINST_VERSION}, а ветку
-# GOINST_SELF_REF принимаем только после сверки версии. Ни один источник не
-# должен молча заменить goinstall другой версией.
-_self_fetch_exact() {
-    local dst="$1" cfg url rc
-    [ -n "$dst" ] || return 1
-    cfg=$(mktemp "${TMPDIR:-/tmp}/goinst-selfcfg.XXXXXX") || return 1
-    chmod 600 "$cfg"
-    {
-        echo 'silent'; echo 'location'; echo 'fail'
-        gh_cfg_net; echo 'max-time = 180'
-    } > "$cfg"
-    rm -f "$dst"
-    url="https://github.com/${GOINST_SELF_REPO}/releases/download/v${GOINST_VERSION}/go-installer.sh"
-    gh_curl --config "$cfg" -o "$dst" "$url" >/dev/null 2>&1; rc=$?
-    if [ "$rc" -eq 0 ] && _self_valid_exact "$dst"; then
-        rm -f "$cfg"
-        return 0
-    fi
-    rm -f "$dst"
-    if fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$dst" >/dev/null 2>&1 &&
-       _self_valid_exact "$dst"; then
-        rm -f "$cfg"
-        return 0
-    fi
-    rm -f "$dst" "$cfg"
-    return 1
-}
-
 # Чтобы после первого запуска была команда goinstall. При `bash <(curl…)`
-# $0 — не файл; тогда качаем копию ровно запущенной версии (_self_fetch_exact):
-# сначала ассет релиза, потом ветку GOINST_SELF_REF, но только если её файл
-# содержит ту же GOINST_VERSION. Чужую версию не ставим ни при ключе, ни без
-# него: иначе goinstall уходит вперёд запущенного скрипта, а таймер защиты
-# остаётся без источника своей версии.
+# $0 — не файл; тогда качаем свою копию из репозитория (ключ уже есть):
+# ветку ровно этой версии. Не нашлась: goinstall нет — ставим
+# GOINST_SELF_REF, как раньше; goinstall есть — другой версией его молча не
+# заменяем, а говорим, как быть. Сеть не отвечает или версия в нескольких
+# ветках с разным содержимым — не ставим и GOINST_SELF_REF: в первом случае
+# ждали бы второй круг повторов, во втором таймер защиты получил бы чужой код.
 # Запись .self-ref — ветка того, что стоит в goinstall: поставили не из
 # найденной ветки — запись стирается (self_ref_remember GOINST_SELF_REF),
 # иначе обновления без ветки уводили бы на прежнюю.
@@ -4420,24 +4635,7 @@ self_install() {
         fi
         return 0
     fi
-    # Репозиторий публичный: без токена ставим goinstall только файлом ЭТОЙ
-    # версии. main другой версии не годится — он ломает привязку таймера
-    # защиты к версии запущенного скрипта.
-    if [ -z "$TOKEN" ]; then
-        local tmp_nt
-        tmp_nt=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
-        if _self_fetch_exact "$tmp_nt"; then
-            if _self_put "$tmp_nt"; then
-                ok "$(bi "Команда goinstall установлена." "The goinstall command is installed.")"
-            fi
-        elif [ -f "$GOINST_BIN" ]; then
-            warn "$(bi "Команда goinstall оставлена прежней: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is left unchanged: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
-        else
-            warn "$(bi "Команда goinstall не установлена: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is not installed: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
-        fi
-        rm -f "$tmp_nt"
-        return 0
-    fi
+    [ -n "$TOKEN" ] || return 0
     local tmp ref rc=0 hv why
     tmp=$(mktemp "${TMPDIR:-/tmp}/goinst-self.XXXXXX") || return 0
     if ref=$(self_ref_find "$tmp"); then
@@ -4460,7 +4658,7 @@ self_install() {
             warn "$(bi "Команда goinstall оставлена прежней (версия ${hv}): ${why}. Другой версией её не заменяю. Чтобы goinstall стал версией ${GOINST_VERSION}, $(self_fix_hint)" "The goinstall command is left as it was (version ${hv}): ${why}. I do not replace it with another version. To make goinstall version ${GOINST_VERSION}, $(self_fix_hint)")"
         elif [ "$rc" -eq 2 ] && { [ "$ref" = net ] || [ -n "$SELF_REF_MANY" ]; }; then
             warn "$(bi "Команда goinstall не установлена: ${why}. Чтобы она появилась, $(self_fix_hint)" "The goinstall command is not installed: ${why}. To get it, $(self_fix_hint)")"
-        elif _self_fetch_exact "$tmp"; then
+        elif fetch_raw "$GOINST_SELF_REPO" "$GOINST_SELF_REF" "go-installer.sh" "$tmp" 2>/dev/null; then
             if _self_put "$tmp"; then
                 mcp_sync_bundle >/dev/null 2>&1 || true
                 self_ref_remember "$GOINST_SELF_REF"
@@ -4468,8 +4666,6 @@ self_install() {
                 shield_self_update_note "$GOINST_BIN"
                 [ -n "$had" ] && shield_self_update_refresh "$GOINST_BIN"
             fi
-        else
-            warn "$(bi "Команда goinstall оставлена прежней: файл версии ${GOINST_VERSION} не найден. $(self_fix_hint)" "The goinstall command is left unchanged: no ${GOINST_VERSION} script was found. $(self_fix_hint)")"
         fi
     fi
     rm -f "$tmp"
@@ -4488,95 +4684,126 @@ self_install() {
 MENU_TITLE=""; MENU_SUB=""; MENU_ITEMS=(); PICK_KEY=""
 MENU_ROW=(); MENU_KEY=()
 
-# Длина в СИМВОЛАХ. `${#s}` считает символы только при UTF-8-локали, а на
-# сервере часто LANG=C — там кириллица в колонке разъезжается ровно вдвое.
-# Продолжающие байты UTF-8 (10xxxxxx) символа не начинают: вычитаем их.
-str_len() {
-    local s="$1"
-    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-        *[Uu][Tt][Ff]*) printf '%s' "${#s}"; return 0 ;;
-    esac
-    s="${s//[$'\x80'-$'\xbf']/}"
-    printf '%s' "${#s}"
+# Предвычисленный флаг байтового режима (LC_ALL=C без UTF-8) и готовые
+# 256-символьные строки для O(1)-срезов в ui_rep / _pad_to_v / ui_padr.
+_UI_BM=0
+_ui_bm_sync() {
+    local __bm_u='─'
+    if [ "${#__bm_u}" -eq 1 ]; then _UI_BM=0; else _UI_BM=1; fi
 }
+_ui_bm_sync
+_UI_R_EQ='════════════════════════════════════════════════════════════════'
+_UI_R_EQ+="$_UI_R_EQ$_UI_R_EQ$_UI_R_EQ"
+_UI_R_DA='────────────────────────────────────────────────────────────────'
+_UI_R_DA+="$_UI_R_DA$_UI_R_DA$_UI_R_DA"
+_UI_R_SH='░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░'
+_UI_R_SH+="$_UI_R_SH$_UI_R_SH$_UI_R_SH"
+_UI_R_BL='████████████████████████████████████████████████████████████████'
+_UI_R_BL+="$_UI_R_BL$_UI_R_BL$_UI_R_BL"
+_UI_R_SP='                                                                '
+_UI_R_SP+="$_UI_R_SP$_UI_R_SP$_UI_R_SP"
+
+# Длина в СИМВОЛАХ. `${#s}` считает символы только при настоящей UTF-8-локали,
+# а на сервере бывает LANG=C или неустановленная локаль — там кириллица в
+# колонке разъезжается вдвое. Проба по живому UTF-8-знаку (без вилок) точнее
+# имени переменной. Продолжающие байты UTF-8 (10xxxxxx) символа не начинают.
+_str_len_v() {  # _str_len_v <var> <строка>
+    local __sl_s="$2" __sl_u='─'
+    if [ "${#__sl_u}" -eq 1 ]; then printf -v "$1" '%s' "${#__sl_s}"; return 0; fi
+    __sl_s="${__sl_s//[$'\x80'-$'\xbf']/}"
+    printf -v "$1" '%s' "${#__sl_s}"
+}
+str_len() { local __out=""; _str_len_v __out "$1"; printf '%s' "$__out"; }
 
 # str_cut <строка> <сколько символов> — обрезать, не порвав символ.
-# Одна реализация на обе локали: в UTF-8 `${s:i:1}` возвращает символ и
-# внутренний цикл просто не срабатывает, в C-локали — байт, и цикл
-# дочитывает продолжения. Отдельной ветки «в C не режем» быть не должно:
-# LANG под sudo и cron часто не задан вовсе, и такая ветка означала бы, что
-# колонки разъезжаются именно там, где никто не смотрит.
-str_cut() {
-    local s="$1" w="$2" out="" i=0 n=0 len=${#s}
-    while [ "$i" -lt "$len" ] && [ "$n" -lt "$w" ]; do
-        out+="${s:i:1}"; i=$((i+1))
-        while [ "$i" -lt "$len" ]; do
-            case "${s:i:1}" in
-                [$'\x80'-$'\xbf']) out+="${s:i:1}"; i=$((i+1)) ;;
+# В живом UTF-8 — за O(1) срезом bash; в байтовой C-локали дочитывает
+# продолжающие байты UTF-8.
+_str_cut_v() {  # _str_cut_v <var> <строка> <сколько символов>
+    local __sc_s="$2" __sc_w="$3" __sc_u='─'
+    if [ "$__sc_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    if [ "${#__sc_u}" -eq 1 ]; then printf -v "$1" '%s' "${__sc_s:0:$__sc_w}"; return 0; fi
+    local __sc_out="" __sc_i=0 __sc_n=0 __sc_len=${#__sc_s}
+    while [ "$__sc_i" -lt "$__sc_len" ] && [ "$__sc_n" -lt "$__sc_w" ]; do
+        __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1))
+        while [ "$__sc_i" -lt "$__sc_len" ]; do
+            case "${__sc_s:__sc_i:1}" in
+                [$'\x80'-$'\xbf']) __sc_out+="${__sc_s:__sc_i:1}"; __sc_i=$((__sc_i+1)) ;;
                 *) break ;;
             esac
         done
-        n=$((n+1))
+        __sc_n=$((__sc_n+1))
     done
-    printf '%s' "$out"
+    printf -v "$1" '%s' "$__sc_out"
 }
+str_cut() { local __out=""; _str_cut_v __out "$1" "$2"; printf '%s' "$__out"; }
 
 # cut_to <строка> <ширина> — обрезать до ширины, отметив обрез многоточием.
-cut_to() {
-    local s="$1" w="$2"
-    if [ "$(str_len "$s")" -gt "$w" ]; then printf '%s…' "$(str_cut "$s" "$((w-1))")"
-    else printf '%s' "$s"; fi
+_cut_to_v() {  # _cut_to_v <var> <строка> <ширина>
+    local __ct_s="$2" __ct_w="$3" __ct_n=0 __ct_r=""
+    if [ "$__ct_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    _str_len_v __ct_n "$__ct_s"
+    if [ "$__ct_n" -gt "$__ct_w" ]; then
+        if [ "$__ct_w" -eq 1 ]; then printf -v "$1" '…'; return 0; fi
+        _str_cut_v __ct_r "$__ct_s" "$((__ct_w-1))"
+        printf -v "$1" '%s…' "$__ct_r"
+    else
+        printf -v "$1" '%s' "$__ct_s"
+    fi
 }
+cut_to() { local __out=""; _cut_to_v __out "$1" "$2"; printf '%s' "$__out"; }
 
 # cut_words <строка> <ширина> — как cut_to, но по границе слова: пояснение
 # «продукты оста…» теряло смысл. Последнее слово отбрасывается, только если
 # до него остаётся хотя бы половина ширины; висящие «,;:—» перед многоточием
 # убираются.
-cut_words() {
-    local s="$1" w="$2" t n rest
-    if [ "$(str_len "$s")" -le "$w" ]; then printf '%s' "$s"; return 0; fi
-    [ "$w" -ge 2 ] || { cut_to "$s" "$w"; return 0; }
-    t=$(str_cut "$s" "$((w-1))"); n=$(str_cut "$s" "$w"); rest="${n#"$t"}"
-    if [ "$rest" != " " ] && [[ "$t" == *" "* ]] && [ "$(str_len "${t% *}")" -ge $(( w / 2 )) ]; then t="${t% *}"; fi
+_cut_words_v() {  # _cut_words_v <var> <строка> <ширина>
+    local __cw_s="$2" __cw_w="$3" __cw_l=0 __cw_t="" __cw_n="" __cw_rest="" __cw_pl=0
+    if [ "$__cw_w" -le 0 ]; then printf -v "$1" ''; return 0; fi
+    _str_len_v __cw_l "$__cw_s"
+    if [ "$__cw_l" -le "$__cw_w" ]; then printf -v "$1" '%s' "$__cw_s"; return 0; fi
+    if [ "$__cw_w" -lt 2 ]; then _cut_to_v "$1" "$__cw_s" "$__cw_w"; return 0; fi
+    _str_cut_v __cw_t "$__cw_s" "$((__cw_w-1))"; _str_cut_v __cw_n "$__cw_s" "$__cw_w"; __cw_rest="${__cw_n#"$__cw_t"}"
+    if [ "$__cw_rest" != " " ] && [[ "$__cw_t" == *" "* ]]; then
+        _str_len_v __cw_pl "${__cw_t% *}"
+        [ "$__cw_pl" -ge $(( __cw_w / 2 )) ] && __cw_t="${__cw_t% *}"
+    fi
     while :; do
-        case "$t" in
-            *" ") t="${t% }" ;;  *",") t="${t%,}" ;;  *";") t="${t%;}" ;;
-            *":") t="${t%:}" ;;  *"—") t="${t%—}" ;;  *"-") t="${t%-}" ;;
+        case "$__cw_t" in
+            *" ") __cw_t="${__cw_t% }" ;;  *",") __cw_t="${__cw_t%,}" ;;  *";") __cw_t="${__cw_t%;}" ;;
+            *":") __cw_t="${__cw_t%:}" ;;  *"—") __cw_t="${__cw_t%—}" ;;  *"-") __cw_t="${__cw_t%-}" ;;
             *) break ;;
         esac
     done
-    printf '%s…' "$t"
+    printf -v "$1" '%s…' "$__cw_t"
 }
+cut_words() { local __out=""; _cut_words_v __out "$1" "$2"; printf '%s' "$__out"; }
 
 # pad_to <строка> <ширина> — дополнить пробелами до ширины в символах.
 # Слишком длинное обрезаем: одно длинное имя иначе сдвигает всю строку.
-pad_to() {
-    local s="$1" w="$2" n
-    n=$(str_len "$s")
-    if [ "$n" -gt "$w" ]; then cut_to "$s" "$w"; return 0; fi
-    printf '%s%*s' "$s" "$((w-n))" ''
+_pad_to_v() {  # _pad_to_v <var> <строка> <ширина>
+    local __pt_s="$2" __pt_w="$3" __pt_n=0 __pt_d
+    _str_len_v __pt_n "$__pt_s"
+    if [ "$__pt_n" -gt "$__pt_w" ]; then _cut_to_v "$1" "$__pt_s" "$__pt_w"; return 0; fi
+    __pt_d=$(( __pt_w - __pt_n ))
+    if (( __pt_d <= 256 )); then printf -v "$1" '%s%s' "$__pt_s" "${_UI_R_SP:0:__pt_d}"
+    else printf -v "$1" '%s%*s' "$__pt_s" "$__pt_d" ''; fi
 }
+pad_to() { local __out=""; _pad_to_v __out "$1" "$2"; printf '%s' "$__out"; }
 
-_st_color() {
-    case "$1" in
-        g) printf '%s' "$GREEN" ;; y) printf '%s' "$YELLOW" ;;
-        r) printf '%s' "$RED" ;;  *) printf '%s' "$DIM" ;;
+_st_color_v() {  # _st_color_v <var> <код>
+    case "$2" in
+        g) printf -v "$1" '%s' "$GREEN" ;; y) printf -v "$1" '%s' "$YELLOW" ;;
+        r) printf -v "$1" '%s' "$RED" ;;  *) printf -v "$1" '%s' "$DIM" ;;
     esac
 }
+_st_color() { local __out=""; _st_color_v __out "$1"; printf '%s' "$__out"; }
 
 # Строки готовим ЗАРАНЕЕ: перерисовка по нажатию клавиши должна быть чистым
-# printf. Сборка строки дёргает pad_to и _st_color, и делать это на каждое
-# нажатие — тот самый «список, который перезагружается».
+# printf. Сборка строки работает без подоболочек (*_v).
 menu_build_rows() {
     MENU_ROW=(); MENU_KEY=()
-    local it key name st extra sub stc sttext exc extext
+    local it key name st extra sub stc sttext exc extext _nl _sl _stl _exl _pn _ps _pe _cs _ce _cw
     local w_name="${MENU_W_NAME:-16}" w_st="${MENU_W_STATUS:-22}" w_ex="${MENU_W_EXTRA:-0}"
-    # Служебные пункты главного меню (MENU_SVC: без колонки «доступно», с
-    # пояснением) — пояснения в ОДНОЙ колонке svc_col и целиком: «продукты
-    # оста…» теряло смысл. Колонка — первая, где помещаются все их пояснения и
-    # подписи без состояния («Обновить сведения о версиях»): общая с
-    # описаниями продуктов, потом сразу за самой длинной такой подписью, потом
-    # сразу за состоянием (тогда длинное пояснение режется по слову).
     local svc="" svc_col=0 c ok nl sl
     if [ -n "${MENU_SVC:-}" ] && [ -n "${MENU_W_ROW:-}" ]; then
         local -a sn=() ss=()
@@ -4584,13 +4811,13 @@ menu_build_rows() {
             IFS='|' read -r key name st extra sub <<<"$it"
             [ "$key" = "-" ] || [ -z "$sub" ] || [ -n "${extra#?:}" ] && continue
             svc=1
-            if [ "$(str_len "$name")" -gt "$w_name" ]; then
-                # Длинная подпись с состоянием («o) Ubuntu 22.04 → 24.04») —
-                # всегда своя раскладка, колонку она не решает.
+            _str_len_v _nl "$name"
+            if [ "$_nl" -gt "$w_name" ]; then
                 [ -n "${st#?:}" ] && continue
-                sn+=("$(str_len "$name")")
+                sn+=("$_nl")
             fi
-            ss+=("$(str_len "$sub")")
+            _str_len_v _sl "$sub"
+            ss+=("$_sl")
         done
         if [ -n "$svc" ]; then
             local base=$(( w_name + 2 + w_st + 2 )) c0
@@ -4603,18 +4830,12 @@ menu_build_rows() {
                 for nl in ${sn[@]+"${sn[@]}"}; do [ "$nl" -le $(( c - 2 )) ] || ok=""; done
                 [ -n "$ok" ] && break
             done
-            # Не влезло нигде — за самой длинной подписью: подписи выровнены,
-            # длинное пояснение режется по слову.
             [ -n "$ok" ] || c=$c0
             svc_col=$c
         fi
     fi
     for it in "${MENU_ITEMS[@]}"; do
         IFS='|' read -r key name st extra sub <<<"$it"
-        # «-» — разделитель. С подписью — строка для чтения: видна, но не
-        # выбирается (движки продуктов в меню «Компоненты»).
-        # Без имени, с подписью — строка пояснения под пунктом (кто обновляет
-        # движок, как починить окружение бота); «r:» — красным.
         if [ "$key" = "-" ] && [ -z "$name" ] && [ -n "$sub" ]; then
             case "$sub" in r:*) MENU_ROW+=("${RED}${sub#r:}${NC}") ;; g:*) MENU_ROW+=("${GREEN}${sub#g:}${NC}") ;;
                 y:*) MENU_ROW+=("${YELLOW}${sub#y:}${NC}") ;; *) MENU_ROW+=("${DIM}${sub}${NC}") ;; esac
@@ -4626,64 +4847,75 @@ menu_build_rows() {
         case "$stc" in g|y|r|d) ;; *) stc="d"; sttext="$st" ;; esac
         exc="${extra%%:*}"; extext="${extra#*:}"
         case "$exc" in g|y|r|d) ;; *) exc="d"; extext="$extra" ;; esac
-        # Подпись шире колонки имени (колонку держат пояснения продуктов) —
-        # строка своей раскладкой: имя целиком, состояние, пояснение — сколько
-        # влезет в окно. Иначе «Ubuntu 22.04 → 24.04» резалось бы посередине.
-        if [ -n "${MENU_W_ROW:-}" ] && [ "$(str_len "$name")" -gt "$w_name" ]; then
+        _str_len_v _nl "$name"
+        if [ -n "${MENU_W_ROW:-}" ] && [ "$_nl" -gt "$w_name" ]; then
             local row="$name" room col
-            # Ни состояния, ни версии («r) Обновить сведения о версиях», «x)
-            # Удалить goInstaller») — пояснение в колонку служебных пунктов,
-            # если имя до неё помещается, а пояснение за ней — целиком: своя
-            # раскладка ставила его вплотную к имени.
-            if [ -n "$svc" ] && [ -z "$sttext" ] && [ -z "$extext" ] && [ -n "$sub" ] && [ "$(str_len "$name")" -le $(( svc_col - 2 )) ] \
-                && [ "$(str_len "$sub")" -le $(( MENU_W_ROW - svc_col )) ]; then
-                MENU_ROW+=("$(pad_to "$name" "$svc_col")${DIM}${sub}${NC}"); MENU_KEY+=("$key"); continue
+            _str_len_v _sl "$sub"
+            if [ -n "$svc" ] && [ -z "$sttext" ] && [ -z "$extext" ] && [ -n "$sub" ] && [ "$_nl" -le $(( svc_col - 2 )) ] \
+                && [ "$_sl" -le $(( MENU_W_ROW - svc_col )) ]; then
+                _pad_to_v _pn "$name" "$svc_col"
+                MENU_ROW+=("${_pn}${DIM}${sub}${NC}"); MENU_KEY+=("$key"); continue
             fi
             col=$(( w_name + 2 + w_st + 2 )); [ "$w_ex" -gt 0 ] && col=$(( col + w_ex + 2 ))
-            if [ -z "$svc" ] && [ -z "$sttext" ] && [ -z "$extext" ] && [ -n "$sub" ] && [ "$(str_len "$name")" -le $(( col - 2 )) ]; then
+            if [ -z "$svc" ] && [ -z "$sttext" ] && [ -z "$extext" ] && [ -n "$sub" ] && [ "$_nl" -le $(( col - 2 )) ]; then
                 case "${MENU_W_SUB:-}" in ''|*[!0-9]*|0) ;; *)
-                    MENU_ROW+=("$(pad_to "$name" "$col")${DIM}$(cut_words "$sub" "$MENU_W_SUB")${NC}"); MENU_KEY+=("$key"); continue ;;
+                    _pad_to_v _pn "$name" "$col"; _cut_words_v _cw "$sub" "$MENU_W_SUB"
+                    MENU_ROW+=("${_pn}${DIM}${_cw}${NC}"); MENU_KEY+=("$key"); continue ;;
                 esac
             fi
-            room=$(( MENU_W_ROW - $(str_len "$name") ))
-            [ -n "$sttext" ] && { row+="  $(_st_color "$stc")${sttext}${NC}"; room=$(( room - 2 - $(str_len "$sttext") )); }
-            [ -n "$extext" ] && [ "$w_ex" -gt 0 ] && { row+="  $(_st_color "$exc")${extext}${NC}"; room=$(( room - 2 - $(str_len "$extext") )); }
-            if [ -n "$sub" ] && [ "$room" -ge 10 ]; then row+="  ${DIM}$(cut_words "$sub" $(( room - 2 )))${NC}"; fi
+            room=$(( MENU_W_ROW - _nl ))
+            if [ -n "$sttext" ]; then _st_color_v _cs "$stc"; _str_len_v _stl "$sttext"; row+="  ${_cs}${sttext}${NC}"; room=$(( room - 2 - _stl )); fi
+            if [ -n "$extext" ] && [ "$w_ex" -gt 0 ]; then _st_color_v _ce "$exc"; _str_len_v _exl "$extext"; row+="  ${_ce}${extext}${NC}"; room=$(( room - 2 - _exl )); fi
+            if [ -n "$sub" ] && [ "$room" -ge 10 ]; then _cut_words_v _cw "$sub" $(( room - 2 )); row+="  ${DIM}${_cw}${NC}"; fi
             MENU_ROW+=("$row"); MENU_KEY+=("$key"); continue
         fi
-        # Пункт-действие без колонок («a) Обновить всё (3)») — имя целиком:
-        # колонка имени ему не нужна, а обрезанное число теряло смысл.
         if [ -z "$st" ] && [ -z "$extra" ]; then
-            [ -n "$sub" ] && case "${MENU_W_SUB:-}" in ''|*[!0-9]*|0) ;; *) sub=$(cut_to "$sub" $(( MENU_W_SUB + w_name + w_st - $(str_len "$name") ))) ;; esac
-            MENU_ROW+=("$(printf '%s  %s%s%s' "$name" "$DIM" "$sub" "$NC")"); MENU_KEY+=("$key"); continue
+            if [ -n "$sub" ]; then
+                case "${MENU_W_SUB:-}" in ''|*[!0-9]*|0) ;; *) _cut_to_v sub "$sub" $(( MENU_W_SUB + w_name + w_st - _nl )) ;; esac
+                MENU_ROW+=("${name}  ${DIM}${sub}${NC}")
+            else
+                MENU_ROW+=("${name}")
+            fi
+            MENU_KEY+=("$key"); continue
         fi
-        # Подпись обрезаем по ширине окна: перенос длинной строки сбил бы
-        # раскладку экрана — на каждый пункт стало бы по две строки.
-        # Служебный пункт — пояснение в колонке svc_col.
+        _pad_to_v _pn "$name" "$w_name"; _st_color_v _cs "$stc"
         if [ -n "$svc" ] && [ -z "$extext" ] && [ -n "$sub" ]; then
-            if [ $(( MENU_W_ROW - svc_col )) -ge 12 ]; then sub=$(cut_words "$sub" $(( MENU_W_ROW - svc_col ))); else sub=""; fi
-            MENU_ROW+=("$(printf '%s  %s%s%s  %s%s%s' \
-                "$(pad_to "$name" "$w_name")" \
-                "$(_st_color "$stc")" "$(pad_to "$sttext" $(( svc_col - w_name - 4 )))" "$NC" \
-                "$DIM" "$sub" "$NC")")
+            if [ $(( MENU_W_ROW - svc_col )) -ge 12 ]; then _cut_words_v sub "$sub" $(( MENU_W_ROW - svc_col )); else sub=""; fi
+            if [ -n "$sub" ]; then
+                _pad_to_v _ps "$sttext" $(( svc_col - w_name - 4 ))
+                MENU_ROW+=("${_pn}  ${_cs}${_ps}${NC}  ${DIM}${sub}${NC}")
+            elif [ -n "$sttext" ]; then
+                MENU_ROW+=("${_pn}  ${_cs}${sttext}${NC}")
+            else
+                MENU_ROW+=("${name}")
+            fi
             MENU_KEY+=("$key"); continue
         fi
         case "${MENU_W_SUB:-}" in
             ''|*[!0-9]*) ;;
             0) sub="" ;;
-            *) sub=$(cut_words "$sub" "$MENU_W_SUB") ;;
+            *) _cut_words_v sub "$sub" "$MENU_W_SUB" ;;
         esac
         if [ "$w_ex" -gt 0 ]; then
-            MENU_ROW+=("$(printf '%s  %s%s%s  %s%s%s  %s%s%s' \
-                "$(pad_to "$name" "$w_name")" \
-                "$(_st_color "$stc")" "$(pad_to "$sttext" "$w_st")" "$NC" \
-                "$(_st_color "$exc")" "$(pad_to "$extext" "$w_ex")" "$NC" \
-                "$DIM" "$sub" "$NC")")
+            _st_color_v _ce "$exc"
+            if [ -n "$sub" ]; then
+                _pad_to_v _ps "$sttext" "$w_st"; _pad_to_v _pe "$extext" "$w_ex"
+                MENU_ROW+=("${_pn}  ${_cs}${_ps}${NC}  ${_ce}${_pe}${NC}  ${DIM}${sub}${NC}")
+            elif [ -n "$extext" ]; then
+                _pad_to_v _ps "$sttext" "$w_st"
+                MENU_ROW+=("${_pn}  ${_cs}${_ps}${NC}  ${_ce}${extext}${NC}")
+            elif [ -n "$sttext" ]; then
+                MENU_ROW+=("${_pn}  ${_cs}${sttext}${NC}")
+            else
+                MENU_ROW+=("${name}")
+            fi
+        elif [ -n "$sub" ]; then
+            _pad_to_v _ps "$sttext" "$w_st"
+            MENU_ROW+=("${_pn}  ${_cs}${_ps}${NC}  ${DIM}${sub}${NC}")
+        elif [ -n "$sttext" ]; then
+            MENU_ROW+=("${_pn}  ${_cs}${sttext}${NC}")
         else
-            MENU_ROW+=("$(printf '%s  %s%s%s  %s%s%s' \
-                "$(pad_to "$name" "$w_name")" \
-                "$(_st_color "$stc")" "$(pad_to "$sttext" "$w_st")" "$NC" \
-                "$DIM" "$sub" "$NC")")
+            MENU_ROW+=("${name}")
         fi
         MENU_KEY+=("$key")
     done
@@ -4714,14 +4946,21 @@ menu_fit_widths() {
         [ "$key" = "-" ] && [ -z "$st$extra$sub" ] && continue
         # shellcheck disable=SC2254
         [ -n "$keys" ] && case "$key" in $keys) ;; *) continue ;; esac
-        l=$(str_len "$name"); [ "$l" -gt "$w" ] && w=$l
+        _str_len_v l "$name"; [ "$l" -gt "$w" ] && w=$l
     done
     fixed=$(( 6 + 2 + MENU_W_STATUS ))
     [ "${MENU_W_EXTRA:-0}" -gt 0 ] && fixed=$(( fixed + MENU_W_EXTRA + 2 ))
+    if [ "$cols" -lt 60 ] && [ "$fixed" -gt $(( cols - 10 )) ]; then
+        local cap=$(( cols - 16 )); [ "$cap" -lt 6 ] && cap=6
+        [ "$MENU_W_STATUS" -gt "$cap" ] && MENU_W_STATUS=$cap
+        fixed=$(( 6 + 2 + MENU_W_STATUS ))
+        [ "${MENU_W_EXTRA:-0}" -gt 0 ] && fixed=$(( fixed + MENU_W_EXTRA + 2 ))
+    fi
     [ "$w" -gt $(( cols - fixed )) ] && w=$(( cols - fixed ))
     [ "$msub" -gt 0 ] && [ "$w" -gt $(( cols - fixed - 2 - msub )) ] && w=$(( cols - fixed - 2 - msub ))
     [ "$w" -lt "$min" ] && w=$min
-    MENU_W_NAME=$w; MENU_W_ROW=$(( cols - 6 ))
+    if [ "$cols" -lt 60 ] && [ "$w" -gt $(( cols - 10 )) ]; then w=$(( cols - 10 )); [ "$w" -lt 4 ] && w=4; fi
+    MENU_W_NAME=$w; MENU_W_ROW=$(( cols - 6 )); [ "$MENU_W_ROW" -lt 10 ] && MENU_W_ROW=10
     if [ -n "$keys" ]; then MENU_SVC=1; else MENU_SVC=""; fi
     MENU_W_SUB=$(( cols - fixed - w - 2 ))
     [ "$MENU_W_SUB" -lt 12 ] && MENU_W_SUB=0
@@ -4741,16 +4980,18 @@ menu_is_interactive() {
     [ "$lines" -ge "$need" ]
 }
 
-_menu_next() {  # _menu_next <текущий> <шаг> — ход с пропуском разделителей
-    local cur="$1" step="$2" n="${#MENU_KEY[@]}" i=0
-    while [ "$i" -lt "$n" ]; do
-        cur=$(( (cur + step + n) % n ))
-        [ "${MENU_KEY[$cur]}" = "-" ] || { printf '%s' "$cur"; return 0; }
-        i=$((i+1))
+_menu_next_v() {  # _menu_next_v <var> <текущий> <шаг> — ход с пропуском разделителей
+    local __mn_cur="$2" __mn_step="$3" __mn_n="${#MENU_KEY[@]}" __mn_i=0
+    while [ "$__mn_i" -lt "$__mn_n" ]; do
+        __mn_cur=$(( (__mn_cur + __mn_step + __mn_n) % __mn_n ))
+        [ "${MENU_KEY[$__mn_cur]}" = "-" ] || { printf -v "$1" '%s' "$__mn_cur"; return 0; }
+        __mn_i=$((__mn_i+1))
     done
-    printf '%s' "$1"
+    printf -v "$1" '%s' "$2"
 }
+_menu_next() { local __out=""; _menu_next_v __out "$1" "$2"; printf '%s' "$__out"; }
 
+_MENU_HR='────────────────────────────────────────────────────────────'
 _menu_paint() {
     local cur="$1" i n hint cols _ml hr_w
     if [ "$LANG_CODE" = en ]; then hint="↑↓ move · Enter open · digit jumps · q quit"
@@ -4760,7 +5001,7 @@ _menu_paint() {
     printf '\033[H'
     printf '  %b\033[K\n' "${CYAN}${BOLD}${MENU_TITLE}${NC}"
     [ -n "$MENU_SUB" ] && printf '  %b\033[K\n' "${DIM}${MENU_SUB}${NC}"
-    printf '  %b\033[K\n' "${DIM}$(printf '─%.0s' {1..60})${NC}"
+    printf '  %b\033[K\n' "${DIM}${_MENU_HR:0:$hr_w}${NC}"
     n=${#MENU_ROW[@]}
     for ((i=0; i<n; i++)); do
         if [ "${MENU_KEY[$i]}" = "-" ]; then printf '    %b\033[K\n' "${MENU_ROW[$i]}"; continue; fi
@@ -4773,7 +5014,7 @@ _menu_paint() {
     printf '\033[K\n'
     if [ "${MENU_ALLOW_W:-0}" = 1 ] && [ -n "${MENU_CL_HINT:-}" ]; then printf '  %b%s%b\033[K\n' "$DIM" "$MENU_CL_HINT" "$NC"; fi
     if [ -n "${MENU_FOOTER_INFO:-}" ]; then printf '  %b\033[K\n' "${DIM}${MENU_FOOTER_INFO}${NC}"; fi
-    printf '  %b\033[K\n' "${DIM}$(bi "↑↓ выбрать · Enter открыть · цифра сразу · q выход" "↑↓ move · Enter open · digit jumps · q quit")${NC}"
+    printf '  %b\033[K\n' "${DIM}${hint}${NC}"
     printf '\033[J'
 }
 
@@ -4781,7 +5022,7 @@ _menu_paint() {
 # процесс на КАЖДОЕ нажатие.
 KEY=""
 _menu_read_key() {
-    local k rest="" rc t="${1:-}"
+    local k rest="" rc t="${1:-}" ch more
     KEY=""
     if [ -n "$t" ]; then IFS= read -rsn1 -t "$t" k; rc=$?
     else IFS= read -rsn1 k; rc=$?; fi
@@ -4792,18 +5033,42 @@ _menu_read_key() {
         return 0
     fi
     case "$k" in
-        '')  KEY="enter"; return 0 ;;                        # Enter — открыть
-        q|Q) KEY="quit";  return 0 ;;
+        ''|$'\r')
+            while IFS= read -rsn1 -t 0.01 more; do
+                case "$more" in ''|$'\r') ;; *) while IFS= read -rsn1 -t 0.01 more; do :; done; KEY="other"; return 0 ;; esac
+            done
+            KEY="enter"; return 0 ;;                         # Enter — открыть
         $'\033')
             IFS= read -rsn2 -t 0.2 rest 2>/dev/null || rest=""
             case "$rest" in
-                '[A') KEY="up" ;;   '[B') KEY="down" ;;
-                '[C') KEY="enter" ;; '[D') KEY="quit" ;;
+                '[A'|OA) KEY="up" ;;   '[B'|OB) KEY="down" ;;
+                '[C'|OC) KEY="enter" ;; '[D'|OD) KEY="quit" ;;
                 '')   KEY="quit" ;;                          # голый Esc
-                *)    KEY="other" ;;
+                '['[A-Za-z~]|O?) KEY="other" ;;
+                '['*)
+                    # Дочитываем хвост CSI до конечного байта: без этого F2 (\033[12~)
+                    # проливает «2» в следующее чтение и открывает второй продукт.
+                    while IFS= read -rsn1 -t 0.02 ch; do
+                        case "$ch" in '~'|[A-Za-z]) break ;; esac
+                    done
+                    KEY="other" ;;
+                *)
+                    while IFS= read -rsn1 -t 0.02 ch; do :; done
+                    KEY="other" ;;
             esac
             return 0 ;;
-        *) KEY="$k"; return 0 ;;
+        *)
+            if IFS= read -rsn1 -t 0.01 more; then
+                local burst="$more"
+                while IFS= read -rsn1 -t 0.01 more; do burst+="$more"; done
+                burst="${burst//$'\r'/}"; burst="${burst//"$k"/}"
+                if [ -n "$burst" ]; then KEY="other"; return 0; fi
+            fi
+            case "$k" in
+                q|Q) KEY="quit" ;;
+                *) KEY="$k" ;;
+            esac
+            return 0 ;;
     esac
 }
 
@@ -4825,41 +5090,59 @@ pick_menu() {
     local cur n i left refresh="${MENU_REFRESH_SEC:-0}" next_at=0
     n=${#MENU_KEY[@]}
     [ "$n" -gt 0 ] || return 1
-    cur=0; [ "${MENU_KEY[0]}" = "-" ] && cur=$(_menu_next 0 1)
-    # Ctrl-C не должен оставить терминал без курсора. EXIT не трогаем:
-    # ловушка на нём — общая для скрипта, и своя её бы затёрла.
-    trap '_menu_restore; exit 130' INT
+    cur=0; [ "${MENU_KEY[0]}" = "-" ] && _menu_next_v cur 0 1
+    # Ctrl-C / TERM / HUP не должны оставить терминал без курсора.
+    _PICK_MENU_TRAP_PID="$BASHPID"
+    _MENU_WINCH=0
+    trap '_MENU_WINCH=1' WINCH
+    trap '_menu_restore; _gh_cfg_clean; exit 130' INT
+    trap '_menu_restore; _gh_cfg_clean; exit 143' TERM
+    trap '_menu_restore; _gh_cfg_clean; exit 129' HUP
     case "$refresh" in ''|*[!0-9]*) refresh=0 ;; esac
     [ "$refresh" -gt 0 ] && next_at=$(( SECONDS + refresh ))
     printf '\033[?25l'; clear
     while true; do
+        if [ "$_MENU_WINCH" = 1 ]; then
+            _MENU_WINCH=0
+            menu_build_rows
+            n=${#MENU_KEY[@]}
+            [ "$n" -gt 0 ] || { PICK_KEY=""; break; }
+            [ "$cur" -lt "$n" ] || cur=0
+            [ "${MENU_KEY[$cur]}" = "-" ] && _menu_next_v cur "$cur" 1
+            clear
+        fi
         _menu_paint "$cur"
         # Отсчёт от SECONDS, а не «тайм-аут на каждое чтение»: иначе любое
         # нажатие клавиши отодвигало бы обновление ещё на три минуты.
+        # Шаг чтения ≤ 1 с: SIGWINCH и сигналы обрабатываются без задержки.
         if [ "$refresh" -gt 0 ]; then
             left=$(( next_at - SECONDS )); [ "$left" -ge 1 ] || left=1
+            [ "$left" -gt 1 ] && left=1
             _menu_read_key "$left"
         else
-            _menu_read_key
+            _menu_read_key 1
         fi
         case "$KEY" in
             tick)
-                # Обновление на месте: без clear и без выхода из меню, курсор
-                # остаётся где был. Иначе раз в три минуты человека
-                # выбрасывало бы наверх списка посреди чтения.
-                if [ -n "${MENU_REFRESH_HOOK:-}" ]; then "$MENU_REFRESH_HOOK" >/dev/null 2>&1 || true; fi
-                menu_build_rows
-                n=${#MENU_KEY[@]}
-                [ "$n" -gt 0 ] || { PICK_KEY=""; break; }
-                [ "$cur" -lt "$n" ] || cur=0
-                [ "${MENU_KEY[$cur]}" = "-" ] && cur=$(_menu_next "$cur" 1)
-                next_at=$(( SECONDS + refresh )) ;;
-            up)    cur=$(_menu_next "$cur" -1) ;;
-            down)  cur=$(_menu_next "$cur" 1) ;;
+                if [ "$refresh" -gt 0 ] && [ "$SECONDS" -ge "$next_at" ]; then
+                    # Обновление на месте: без clear и без выхода из меню, курсор
+                    # остаётся где был. Иначе раз в три минуты человека
+                    # выбрасывало бы наверх списка посреди чтения.
+                    if [ -n "${MENU_REFRESH_HOOK:-}" ]; then "$MENU_REFRESH_HOOK" >/dev/null 2>&1 || true; fi
+                    menu_build_rows
+                    n=${#MENU_KEY[@]}
+                    [ "$n" -gt 0 ] || { PICK_KEY=""; break; }
+                    [ "$cur" -lt "$n" ] || cur=0
+                    [ "${MENU_KEY[$cur]}" = "-" ] && _menu_next_v cur "$cur" 1
+                    next_at=$(( SECONDS + refresh ))
+                fi ;;
+            up)    _menu_next_v cur "$cur" -1 ;;
+            down)  _menu_next_v cur "$cur" 1 ;;
             enter) PICK_KEY="${MENU_KEY[$cur]}"; break ;;
             quit)  PICK_KEY=""; break ;;
             other) ;;
             *)
+                case "$KEY" in [A-Z]) KEY="${KEY,}" ;; esac
                 _menu_ru_key
                 [ "$KEY" = quit ] && { PICK_KEY=""; break; }
                 for ((i=0; i<n; i++)); do
@@ -4868,7 +5151,8 @@ pick_menu() {
                 if [ "$KEY" = w ] && [ "${MENU_ALLOW_W:-0}" = 1 ]; then PICK_KEY=w; break; fi ;;
         esac
     done
-    trap - INT
+    trap - WINCH INT TERM HUP
+    _PICK_MENU_TRAP_PID=""
     printf '\033[?25h'; clear
     [ -n "$PICK_KEY" ] || return 1
     return 0
@@ -4893,8 +5177,12 @@ _pick_menu_plain() {
         for ((i=0; i<n; i++)); do
             if [ "${MENU_KEY[$i]}" = "$c" ]; then PICK_KEY="$c"; return 0; fi
         done
-        # Русская раскладка — как в стрелочном меню: «ы» — s, «з» — p.
-        KEY="$c"; _menu_ru_key
+        # Заглавная латиница и русская раскладка — как в стрелочном меню: «Q»/«й» — выход, «ы» — s, «з» — p.
+        KEY="$c"
+        case "$KEY" in [A-Z]) KEY="${KEY,}" ;; esac
+        [ "$KEY" = q ] && { PICK_KEY=""; return 1; }
+        _menu_ru_key
+        [ "$KEY" = quit ] && { PICK_KEY=""; return 1; }
         for ((i=0; i<n; i++)); do
             if [ "${MENU_KEY[$i]}" = "$KEY" ]; then PICK_KEY="$KEY"; return 0; fi
         done
@@ -4930,11 +5218,18 @@ _pf_first_blocker() {
 }
 
 prod_readiness() {
+    with_scan_cache _prod_readiness_run "$@"
+}
+_prod_readiness_run() {
     local id="$1" rc m first="" i=0 modes=()
     read -r -a modes <<<"$(prod_modes "$id")"
     [ "${#modes[@]}" -gt 0 ] || modes=(pro)
     for m in "${modes[@]}"; do
-        preflight "$id" "$m" >/dev/null 2>&1; rc=$?
+        if [ "${_PF_CACHE_ID:-}" = "$id" ] && [ "${_PF_CACHE_MODE:-}" = "$m" ]; then
+            rc="$_PF_CACHE_RC"; PF_LINES="$_PF_CACHE_LINES"
+        else
+            preflight "$id" "$m" >/dev/null 2>&1; rc=$?
+        fi
         if [ "$i" -eq 0 ]; then
             case "$rc" in
                 0) printf 'g:%s' "$(bi "готов" "ready")"; return 0 ;;
@@ -4977,12 +5272,12 @@ ask_mode() {
         *" lazy "*) again=$(bi "Установщик продукта спросит режим ещё раз — кроме Ленивого pro: он запускается сразу." "The product installer asks the mode again — except Lazy pro, which starts straight away.") ;;
         *)          again=$(bi "Установщик продукта спросит ещё раз." "The product installer asks again.") ;;
     esac
-    echo ""
-    echo -e "  $(bi "Какой режим планируете? Здесь это нужно, чтобы проверить правильный набор портов." "Which mode do you plan? Here it selects the right port set to check.") ${again}"
+    echo "" >&2
+    echo -e "  $(bi "Какой режим планируете? Здесь это нужно, чтобы проверить правильный набор портов." "Which mode do you plan? Here it selects the right port set to check.") ${again}" >&2
     for m in "${modes[@]}"; do
         i=$((i+1))
         [ "$m" = "$def" ] && defidx=$i
-        echo -e "  ${CYAN}${i})${NC} $(mode_name "$m") ${DIM}— $(mode_desc "$id" "$m")${NC}"
+        echo -e "  ${CYAN}${i})${NC} $(mode_name "$m") ${DIM}— $(mode_desc "$id" "$m")${NC}" >&2
     done
     # Что значит Enter, сказано вслух: у goAmnezia pro это Lite, как у его
     # мастера, у остальных — первый пункт.
@@ -4990,8 +5285,9 @@ ask_mode() {
     [ -z "$c" ] && c=$defidx
     # «1a» раньше доходил до `[ -ge ]` и сыпал в экран «integer expression expected».
     case "$c" in
-        *[!0-9]*) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
+        ''|*[!0-9]*) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
     esac
+    c=$(( 10#$c ))
     if [ "$c" -lt 1 ] || [ "$c" -gt "${#modes[@]}" ]; then
         warn "$(bi "Неверный ввод." "Invalid input.")"; return 1
     fi
@@ -5034,20 +5330,23 @@ ask_ref() {
         [ -n "$found" ] || def=""
     fi
 
-    echo ""
-    echo -e "  $(bi "С какой ветки ставить?" "Which branch to install from?")"
+    echo "" >&2
+    echo -e "  $(bi "С какой ветки ставить?" "Which branch to install from?")" >&2
     # Пометки разной длины («стабильная», «предвыпускная проверка»): колонку
     # версий ровняем по самой длинной, в символах.
     local kw=0 kl
-    for r in "${refs[@]}"; do kl=$(str_len "$(ref_kind "$r")"); [ "$kl" -gt "$kw" ] && kw="$kl"; done
+    for r in "${refs[@]}"; do _str_len_v kl "$(ref_kind "$r")"; [ "$kl" -gt "$kw" ] && kw="$kl"; done
     i=0
     for r in "${refs[@]}"; do
         i=$((i+1))
         v=$(ver_cache_get "$id" "$r") || v=""
-        kind=$(pad_to "$(ref_kind "$r")" "$kw")
+        _pad_to_v kind "$(ref_kind "$r")" "$kw"
         mark=""
         if [ -n "$v" ] && [ -n "$inst" ] && ver_newer "$inst" "$v"; then
             mark=" ${GREEN}$(bi "новее установленной" "newer than installed") ${inst}${NC}"
+            if _gokaskad_major_upgrade "$id" "$inst" "$v"; then
+                mark="${mark} ${YELLOW}· $(bi "переход 2.x → 3.x (K-3)" "major upgrade 2.x → 3.x (K-3)")${NC}"
+            fi
         elif [ -n "$v" ] && [ -n "$inst" ] && [ "$v" = "$inst" ]; then
             mark=" ${DIM}$(bi "та же, что стоит" "same as installed")${NC}"
         fi
@@ -5058,16 +5357,14 @@ ask_ref() {
             else v="${DIM}$(bi "версия не спрошена" "version not fetched")${NC}"; fi
         fi
         [ -n "$def" ] && [ "$r" = "$def" ] && mark="${mark} ${DIM}· $(bi "сейчас стоит с неё" "installed from it now")${NC}"
-        printf "  ${CYAN}%d)${NC} %-7s ${DIM}%s${NC}  %b%b\n" "$i" "$r" "$kind" "$v" "$mark"
+        printf "  ${CYAN}%d)${NC} %-7s ${DIM}%s${NC}  %b%b\n" "$i" "$r" "$kind" "$v" "$mark" >&2
     done
-    if [ -n "$def" ]; then echo -e "  ${DIM}$(bi "Enter — оставить ту, с которой стоит" "Enter keeps the branch it is installed from"): ${refs[$((defidx-1))]}${NC}"
-    else echo -e "  ${DIM}Enter — ${refs[0]}${NC}"; fi
+    if [ -n "$def" ]; then echo -e "  ${DIM}$(bi "Enter — оставить ту, с которой стоит" "Enter keeps the branch it is installed from"): ${refs[$((defidx-1))]}${NC}" >&2
+    else echo -e "  ${DIM}Enter — ${refs[0]}${NC}" >&2; fi
     read_line c || return 1
     [ -z "$c" ] && c="$defidx"
     case "$c" in
-        [0-9]*) [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; }
-                REF="${refs[$((c-1))]}" ;;
-        *) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
+        ''|*[!0-9]*) warn "$(bi "Неверный ввод." "Invalid input.")"; return 1 ;;
     esac
     c=$(( 10#$c ))
     [ "$c" -ge 1 ] && [ "$c" -le "${#refs[@]}" ] || { warn "$(bi "Неверный ввод." "Invalid input.")"; return 1; }
@@ -5115,23 +5412,23 @@ free_takeover_note() {
 
 install_flow() {
     local id="$1" rc
-    if osup_busy_refuse; then echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true; return 0; fi
+    if osup_busy_refuse; then echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true; return 0; fi
     free_takeover_note "$id"
     if ! mode_resolve "$id"; then ask_mode "$id" || return 0; fi
     preflight "$id" "$MODE"; rc=$?
     if [ "$rc" -eq 1 ]; then
-        echo ""
+        echo "" >&2
         if [ -n "${GOINST_FORCE:-}" ]; then
             warn "$(bi "GOINST_FORCE задан — продолжаю несмотря на препятствия." "GOINST_FORCE is set — continuing despite blockers.")"
         else
             # Мешает только ОС — порты ни при чём, к карте портов не зовём.
             [ "$PF_MUST" -gt "$PF_OSMUST" ] && say "$(bi "Карта портов: пункт «p» в главном меню." "Port map: item 'p' in the main menu.")"
-            echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true
+            echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
             return 0
         fi
     fi
     ask_ref "$id" || return 0
-    echo ""
+    echo "" >&2
     local vsel; vsel=$(ver_cache_get "$id" "$REF") || vsel=""
     # Что изменится — до вопроса: «сейчас → станет», понижение версии словом.
     ref_change_say "$id" "$REF"
@@ -5153,11 +5450,11 @@ install_flow() {
         confirm "$(bi "Запустить установщик" "Launch the installer") $(prod_name "$id") — $(bi "ветка" "branch") ${REF}${vsel:+, ${vsel}}?" "$cdef" || return 0
     fi
     run_product_installer "$id"; rc=$?
-    echo ""
+    echo "" >&2
     [ "$rc" -eq 0 ] && ok "$(bi "Установщик $(prod_name "$id") завершился." "The $(prod_name "$id") installer has finished.")"
     installer_postcheck "$id" "$REF" "$rc" || true
     shield_postcheck "$id"
-    echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") "; read -r || true
+    echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true
     return 0
 }
 
@@ -5211,7 +5508,9 @@ menu_items_product() {
             avail="$(bi "поставится" "will install") ${ref}: ${rv}"
         fi
         name="$(bi "Поставить" "Install") $(prod_name "$id") $(bi "поверх" "over") ${free}"
-        [ "$(str_len "$name")" -gt "$MENU_W_NAME" ] && MENU_W_NAME=$(str_len "$name")
+        local _nm_l=0
+        _str_len_v _nm_l "$name"
+        [ "$_nm_l" -gt "$MENU_W_NAME" ] && MENU_W_NAME="$_nm_l"
         prod_free_shows_version "$id" || v=""
         MENU_ITEMS+=("1|${name}|y:$(bi "бесплатный" "free") ${free}${v:+ $v}||${avail}")
     elif prod_installed "$id"; then
@@ -5366,42 +5665,55 @@ menu_items_main() {
     for it in "${MENU_ITEMS[@]}"; do
         IFS='|' read -r k nm a b _ <<<"$it"
         [ "$k" = "-" ] && continue
-        l=$(str_len "${a#?:}"); [ "$l" -gt "$ws" ] && ws=$l
-        l=$(str_len "${b#?:}"); [ "$l" -gt "$we" ] && we=$l
+        _str_len_v l "${a#?:}"; [ "$l" -gt "$ws" ] && ws=$l
+        _str_len_v l "${b#?:}"; [ "$l" -gt "$we" ] && we=$l
     done
     [ "$ws" -le 22 ] || ws=22; [ "$we" -le 16 ] || we=16
     MENU_W_STATUS=$ws; [ "$MENU_W_EXTRA" -gt 0 ] && MENU_W_EXTRA=$we
     menu_fit_widths 16 14 '[1-9]*'
-    local _m_id _m_v _m_rv _m_ref _m_top="" _m_cols=80
+    local _m_id _m_v _m_rv _m_ref _m_top="" _m_cols=80 _m_upd_cnt=0 _m_first_id="" _m_first_ref="" _m_any_cl=0
     _m_cols=$(menu_cols || printf 80)
     for _m_id in "${PRODUCTS[@]}"; do
+        if [ "$_m_any_cl" -eq 0 ] && changelog_has "$_m_id"; then _m_any_cl=1; fi
         prod_installed "$_m_id" || continue
         prod_free_edition "$_m_id" >/dev/null 2>&1 && continue
         _m_v=$(prod_version "$_m_id" 2>/dev/null) || _m_v=""
         _m_rv=$(prod_best_remote "$_m_id" 2>/dev/null) || continue
         _m_ref="${_m_rv%% *}"; _m_rv="${_m_rv#* }"
-        if [ -n "$_m_v" ] && ver_newer "$_m_v" "$_m_rv" && changelog_has "$_m_id" "$_m_ref"; then
-            _m_top=$(changelog_top_bullet "$_m_id" "$_m_ref" 2>/dev/null) || _m_top=""
-            if [ -n "$_m_top" ]; then
-                _cut_words_v _m_top "$_m_top" $(( _m_cols > 62 ? _m_cols - 28 : 34 ))
-                MENU_CL_HINT="$(bi "Что нового в" "What's new in") $(prod_name "$_m_id"): ${_m_top}  (goinstall --changelog ${_m_id})"
-            else
-                MENU_CL_HINT="$(bi "Что нового" "What's new"): goinstall --changelog ${_m_id}"
+        if [ -n "$_m_v" ] && ver_newer "$_m_v" "$_m_rv"; then
+            _m_upd_cnt=$(( _m_upd_cnt + 1 ))
+            if [ -z "$_m_first_id" ] && changelog_has "$_m_id" "$_m_ref"; then
+                _m_first_id="$_m_id"; _m_first_ref="$_m_ref"
             fi
-            break
         fi
     done
-    if [ -z "$MENU_CL_HINT" ]; then
-        if srv=$(self_best 2>/dev/null) && ver_newer "$GOINST_VERSION" "${srv#* }" && changelog_has "@self" "${srv%% *}"; then
-            _m_top=$(changelog_top_bullet "@self" "${srv%% *}" 2>/dev/null) || _m_top=""
-            if [ -n "$_m_top" ]; then
-                _cut_words_v _m_top "$_m_top" $(( _m_cols > 60 ? _m_cols - 24 : 36 ))
-                MENU_CL_HINT="$(bi "Что нового (w)" "What's new (w)"): ${_m_top}  (goinstall --changelog @self)"
-            fi
+    local _m_self_upd=0 _m_self_ref=""
+    if srv=$(self_best 2>/dev/null) && ver_newer "$GOINST_VERSION" "${srv#* }"; then
+        _m_self_upd=1; _m_self_ref="${srv%% *}"
+        _m_upd_cnt=$(( _m_upd_cnt + 1 ))
+    fi
+    if [ "$_m_upd_cnt" -ge 2 ]; then
+        MENU_CL_HINT="$(bi "Что нового (w · обновлений: ${_m_upd_cnt}): goinstall --changelog all" "What's new (w · updates: ${_m_upd_cnt}): goinstall --changelog all")"
+    elif [ -n "$_m_first_id" ]; then
+        _m_top=$(changelog_top_bullet "$_m_first_id" "$_m_first_ref" 2>/dev/null) || _m_top=""
+        if [ -n "$_m_top" ]; then
+            _cut_words_v _m_top "$_m_top" $(( _m_cols > 62 ? _m_cols - 28 : 34 ))
+            MENU_CL_HINT="$(bi "Что нового в" "What's new in") $(prod_name "$_m_first_id"): ${_m_top}  (goinstall --changelog ${_m_first_id})"
+        else
+            MENU_CL_HINT="$(bi "Что нового" "What's new"): goinstall --changelog ${_m_first_id}"
         fi
-        if [ -z "$MENU_CL_HINT" ] && changelog_has "@self"; then
-            MENU_CL_HINT="$(bi "w — что нового и коммиты (CLI: goinstall --changelog <id>)" "w — what's new and commits (CLI: goinstall --changelog <id>)")"
+    elif [ "$_m_self_upd" -eq 1 ] && changelog_has "@self" "$_m_self_ref"; then
+        _m_top=$(changelog_top_bullet "@self" "$_m_self_ref" 2>/dev/null) || _m_top=""
+        if [ -n "$_m_top" ]; then
+            _cut_words_v _m_top "$_m_top" $(( _m_cols > 60 ? _m_cols - 24 : 36 ))
+            MENU_CL_HINT="$(bi "Что нового (w)" "What's new (w)"): ${_m_top}  (goinstall --changelog @self)"
+        else
+            MENU_CL_HINT="$(bi "Что нового (w)" "What's new (w)"): goinstall --changelog @self"
         fi
+    elif [ "$_m_upd_cnt" -eq 1 ]; then
+        MENU_CL_HINT="$(bi "Что нового (w)" "What's new (w)"): goinstall --changelog all"
+    elif [ "$_m_any_cl" -eq 1 ] || changelog_has "@self"; then
+        MENU_CL_HINT="$(bi "w — что нового и коммиты (CLI: goinstall --changelog all)" "w — what's new and commits (CLI: goinstall --changelog all)")"
     fi
 }
 
@@ -5457,6 +5769,9 @@ main_menu() {
             s) shield_menu ;;
             o) osup_menu ;;
             w) changelog_cli "@self" --commits || true
+               if _any_update_available; then
+                   printf "  ${DIM}%s: goinstall --changelog all${NC}\n" "$(bi "Все доступные обновления" "All pending updates")" >&2
+               fi
                echo -ne "  $(bi "Нажмите Enter, чтобы вернуться" "Press Enter to return") " >&2; read -r || true ;;
             x) goinst_uninstall && [ ! -e "$GOINST_BIN" ] && exit 0 ;;
             0) return 0 ;;
@@ -5470,8 +5785,9 @@ main_menu() {
 # крупный ответ GitHub с сертификатом застревает на узком месте, и TLS
 # рвётся по таймауту: curl (28), то при опросе версий, то при скачивании
 # установщика. Ключ при этом ни при чём, а сообщение винило его.
-# Это единственное место, где goInstaller меняет систему, и только по
-# ответу «1) Да»: так решил заказчик (5.10). Без согласия — лишь сказать.
+# Одно из четырёх исключений (наряду с пакетами apt, обновлением Ubuntu и
+# защитой от сканеров), где goInstaller меняет систему, и только по ответу
+# «1) Да»: так решил заказчик (5.10). Без согласия — лишь сказать.
 NET_TARGET="${GOINST_NET_TARGET:-api.github.com}"
 NET_DEV=""; NET_IFMTU=""; NET_PMTU=""; NET_IP=""
 
@@ -5480,7 +5796,7 @@ NET_DEV=""; NET_IFMTU=""; NET_PMTU=""; NET_IP=""
 # пакеты вовсе (20.250.119.72 для api.github.com отвечал только на 56 байт),
 # и тогда по нему размер не узнать никогда.
 _net_resolve() { getent ahostsv4 "$1" 2>/dev/null | awk '!s[$1]++{print $1}'; }
-_net_route_dev() { ip -4 route get "$1" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1; }
+_net_route_dev() { local r; r=$(ip -4 route get "$1" 2>/dev/null) || r=""; sed -n '/ dev [^ ]/{s/.* dev \([^ ]*\).*/\1/p;q;}' <<<"$r"; }
 _net_if_mtu() { cat "/sys/class/net/$1/mtu" 2>/dev/null; }
 # _net_ping_df <ip> <размер данных> [ожидание, с] → вывод ping; rc 0 — пакет прошёл.
 _net_ping_df() { LC_ALL=C ping -4 -n -c1 -W"${3:-2}" -M do -s "$2" "$1" 2>&1; }
@@ -5532,9 +5848,10 @@ net_mtu_probe() {
             [ "$cur" -lt "$NET_IFMTU" ] && { NET_PMTU="$cur"; return 1; }
             return 0
         fi
-        m=$(printf '%s\n' "$out" | sed -n -E 's/.*mtu ?= ?([0-9]+).*/\1/p' | head -1)
+        m=$(printf '%s\n' "$out" | sed -n -E '/mtu ?= ?[0-9]/{s/.*mtu ?= ?([0-9]{1,5}).*/\1/p;q;}')
         case "$m" in ''|*[!0-9]*) m="" ;; esac
-        if [ -n "$m" ] && [ "$m" -lt "$cur" ]; then cur="$m"; quiet=0; continue; fi
+        [ -n "$m" ] && m=$(( 10#$m ))
+        if [ -n "$m" ] && [ "$m" -ge 1228 ] && [ "$m" -lt "$cur" ]; then cur="$m"; quiet=0; continue; fi
         # Тот же размер ещё раз — ядро могло не успеть запомнить ответ.
         quiet=$((quiet + 1)); [ "$quiet" -ge 2 ] && break
     done
@@ -5558,12 +5875,24 @@ net_mtu_probe() {
 # именно эту карту, а не просто наличие файлов.
 net_persist_kind() {
     local dev="$1" r="${GOINST_FS_ROOT:-}" f
-    if [ -r "$r/etc/network/interfaces" ] && grep -Eq "^[[:space:]]*iface[[:space:]]+${dev}[[:space:]]+inet" "$r/etc/network/interfaces"; then
+    if [ -r "$r/etc/network/interfaces" ] && awk -v dev="$dev" '$1 == "iface" && $2 == dev && $3 == "inet" { f = 1; exit } END { exit !f }' "$r/etc/network/interfaces" 2>/dev/null; then
         printf 'ifupdown'; return 0
     fi
     for f in "$r"/etc/netplan/*.yaml; do
         [ -r "$f" ] || continue
-        grep -Eq "^[[:space:]]+${dev}:[[:space:]]*$" "$f" && { printf 'netplan'; return 0; }
+        awk -v dev="$dev" '
+            /^[ \t]*ethernets:[ \t]*$/ { match($0, /^[ \t]*/); ei = RLENGTH; in_eth = 1; next }
+            in_eth && /^[ \t]*[^ \t#]/ {
+                match($0, /^[ \t]*/)
+                if (RLENGTH <= ei) { in_eth = 0 }
+                else {
+                    s = substr($0, RLENGTH + 1)
+                    sub(/[ \t]*$/, "", s)
+                    if (s == dev ":") { f = 1; exit }
+                }
+            }
+            END { exit !f }
+        ' "$f" 2>/dev/null && { printf 'netplan'; return 0; }
     done
     printf 'none'
 }
@@ -5638,7 +5967,7 @@ net_mtu_offer() {
     local asking=1
     [ -t 0 ] || [ -n "${GOINST_NET_TEST:-}" ] || asking=0
     echo "" >&2
-    warn "$(bi "Сетевая карта ${NET_DEV} настроена на пакеты в ${NET_IFMTU} байт, а путь до GitHub пропускает только ${NET_PMTU}. Из-за этого соединения с GitHub могут рваться: «SSL connection timeout» при опросе версий и при скачивании установщиков. Доступ к GitHub тут ни при чём." "Network card ${NET_DEV} is set to ${NET_IFMTU}-byte packets, but the path to GitHub carries only ${NET_PMTU}. Because of that GitHub connections may break: «SSL connection timeout» while checking versions and downloading installers. GitHub access is not at fault.")"
+    warn "$(bi "Сетевая карта ${NET_DEV} настроена на пакеты в ${NET_IFMTU} байт, а путь до GitHub пропускает только ${NET_PMTU}. Из-за этого соединения с GitHub могут рваться: «SSL connection timeout» при опросе версий и при скачивании установщиков. Ключ тут ни при чём." "Network card ${NET_DEV} is set to ${NET_IFMTU}-byte packets, but the path to GitHub carries only ${NET_PMTU}. Because of that GitHub connections may break: «SSL connection timeout» while checking versions and downloading installers. The key is not at fault.")"
     kind=$(net_persist_kind "$NET_DEV")
     case "$kind" in
         ifupdown) say "$(bi "Исправление: размер ${NET_PMTU} для ${NET_DEV} сейчас и запись в /etc/network/interfaces (с копией рядом) — чтобы пережило перезагрузку." "Fix: size ${NET_PMTU} for ${NET_DEV} now, plus a line in /etc/network/interfaces (backed up) so it survives a reboot.")" ;;
@@ -5649,8 +5978,12 @@ net_mtu_offer() {
         say "$(bi "Исправить: goinstall --net, или вручную ip link set dev ${NET_DEV} mtu ${NET_PMTU}." "To fix: goinstall --net, or by hand ip link set dev ${NET_DEV} mtu ${NET_PMTU}.")"
         return 0
     fi
+    CONFIRM_EOF=""; CONFIRM_BAD=""
     if ! confirm "$(bi "Изменить размер пакета сетевой карты ${NET_DEV} на ${NET_PMTU}?" "Change the packet size of network card ${NET_DEV} to ${NET_PMTU}?")" y; then
-        mkdir -p "$(dirname "$NET_DECLINE_FILE")" 2>/dev/null && printf '%s\n' "${NET_DEV}:${NET_PMTU}" > "$NET_DECLINE_FILE" 2>/dev/null
+        if [ -z "${CONFIRM_EOF:-}" ] && [ -z "${CONFIRM_BAD:-}" ]; then
+            mkdir -p "$(dirname "$NET_DECLINE_FILE")" 2>/dev/null && chmod 700 "$(dirname "$NET_DECLINE_FILE")" 2>/dev/null
+            ( umask 077; printf '%s\n' "${NET_DEV}:${NET_PMTU}" > "$NET_DECLINE_FILE" ) 2>/dev/null; chmod 600 "$NET_DECLINE_FILE" 2>/dev/null
+        fi
         say "$(bi "Оставил как есть. Вручную: ip link set dev ${NET_DEV} mtu ${NET_PMTU}. Спросить снова: goinstall --net" "Left as is. By hand: ip link set dev ${NET_DEV} mtu ${NET_PMTU}. Ask again: goinstall --net")"
         return 0
     fi
@@ -5720,6 +6053,24 @@ goinst_remove_list() {  # что именно уйдёт — для показа
     return 0
 }
 
+# Безопасный путь каталога для rm -rf: абсолютный, без «..», минимум два сегмента,
+# не системный каталог.
+_safe_rm_dir() {
+    local p="${1:-}" c
+    [ -n "$p" ] || return 1
+    case "$p" in /*) ;; *) return 1 ;; esac
+    case "/$p/" in */../*|*/./*) return 1 ;; esac
+    c="$p"
+    while [[ "$c" == *//* ]]; do c="${c//\/\//\/}"; done
+    while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
+    [ -L "$c" ] && return 1
+    case "$c" in /*/*) ;; *) return 1 ;; esac
+    case "$c" in
+        /usr/bin|/usr/sbin|/usr/lib|/usr/local|/usr/local/bin|/usr/share|/var/lib|/var/log|/etc/systemd|/etc/systemd/system|/etc/profile.d|/etc/ssh) return 1 ;;
+    esac
+    return 0
+}
+
 # goinst_remove <keep|drop> — сделать, без вопросов. rc 1 — каталог странный.
 goinst_remove() {
     local key="$1" f atgt gdir sdir mcp_reg="${GOINST_FS_ROOT:-}/etc/go-ports.d/goinstaller.json"
@@ -5758,7 +6109,10 @@ goinst_remove() {
     # Защита от сканеров: таймер, служба и своя таблица nft — до каталога,
     # иначе таймер звал бы удалённую команду. Таблица не снялась — сказать.
     shield_teardown || warn "$(bi "Таблицу nft защиты от сканеров снять не вышло: nft delete table inet ${SHIELD_TABLE}" "Could not remove the scanner protection nft table: nft delete table inet ${SHIELD_TABLE}")"
-    case "$SHIELD_DIR" in "$GOINST_DIR"/*) ;; /*/*) rm -rf "$SHIELD_DIR" ;; esac
+    _shield_paths
+    sdir="${SHIELD_DIR:-}"
+    while [ "${#sdir}" -gt 1 ] && [ "${sdir%/}" != "$sdir" ]; do sdir="${sdir%/}"; done
+    case "$sdir" in "$gdir"/*) ;; *) [ ! -L "$sdir" ] && _safe_rm_dir "$sdir" && rm -rf -- "$sdir" ;; esac
     # Следы прерванного обновления Ubuntu: скрипт входа, служба, apt.conf.d.
     _osup_paths; rm -f "$OSUP_HOOK" 2>/dev/null
     { [ -e "$OSUP_UNITF" ] || [ -e "$OSUP_APTCONF" ]; } && osup_cleanup
@@ -5768,8 +6122,10 @@ goinst_remove() {
         [ "$_had_mcp" = 1 ] && systemctl reset-failed goinstall-mcp-http.service >/dev/null 2>&1 || true
     fi
     # Псевдоним — только если это наш: ссылка на goinstall или наш скрипт.
-    if [ -L "$GOINST_BIN_ALIAS" ]; then rm -f "$GOINST_BIN_ALIAS"
-    elif grep -q '^GOINST_VERSION=' "$GOINST_BIN_ALIAS" 2>/dev/null; then rm -f "$GOINST_BIN_ALIAS"; fi
+    if [ -L "$GOINST_BIN_ALIAS" ]; then
+        atgt=$(readlink "$GOINST_BIN_ALIAS" 2>/dev/null) || atgt=""
+        case "$atgt" in "$GOINST_BIN"|goinstall|*/goinstall) rm -f -- "$GOINST_BIN_ALIAS" ;; esac
+    elif grep -q '^GOINST_VERSION=' "$GOINST_BIN_ALIAS" 2>/dev/null; then rm -f -- "$GOINST_BIN_ALIAS"; fi
     if [ -e "$GOINST_BIN" ] && ! grep -q '^GOINST_VERSION=' "$GOINST_BIN" 2>/dev/null; then
         warn "$(bi "${GOINST_BIN} — не goInstaller, оставляю." "${GOINST_BIN} is not goInstaller, leaving it.")"
     else
@@ -5777,13 +6133,13 @@ goinst_remove() {
     fi
     [ -L "$gdir" ] && { mutate_lock_release; return 1; }
     if [ "$key" = keep ] && [ -f "$TOKEN_FILE" ]; then
-        for f in "$GOINST_DIR"/* "$GOINST_DIR"/.[!.]*; do
-            [ -e "$f" ] || continue
-            [ "$f" = "$TOKEN_FILE" ] && continue
-            rm -rf "$f"
+        for f in "$gdir"/* "$gdir"/.[!.]* "$gdir"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            if [ "$f" = "$TOKEN_FILE" ] || [ "$f" -ef "$TOKEN_FILE" ]; then continue; fi
+            rm -rf -- "$f"
         done
     else
-        rm -rf "$GOINST_DIR"
+        rm -rf -- "$gdir"
     fi
     mutate_lock_release
     return 0
@@ -5797,7 +6153,7 @@ goinst_remove_done() {  # goinst_remove_done <keep|drop>
 
 # goinst_uninstall [--yes] [--keep-key|--drop-key] — команда --uninstall.
 goinst_uninstall() {
-    local yes="" key="" a list
+    local yes="" key="" a list f
     for a in "$@"; do
         case "$a" in
             --yes|-y) yes=1 ;;
@@ -5817,7 +6173,7 @@ goinst_uninstall() {
     fi
     print_header "$(bi "Удаление goInstaller" "Removing goInstaller")"
     say "$(bi "Будет удалено:" "Will be removed:")"
-    printf '      %s\n' $list >&2
+    while IFS= read -r f; do [ -n "$f" ] && printf '      %s\n' "$f" >&2; done <<<"$list"
     if shield_installed; then say "$(bi "Защита от сканеров снимется вместе с ним: правила nft, таймер, списки, статистика." "Scanner protection goes with it: the nft rules, the timer, the lists, the statistics.")"
     elif _shield_has_stats; then say "$(bi "Статистика защиты от сканеров удалится вместе с ним." "Scanner protection statistics go with it.")"; fi
     say "$(bi "Не тронется: продукты, их команды и настройки; размер пакета сетевой карты." "Untouched: the products, their commands and settings; the network card packet size.")"
@@ -5883,7 +6239,7 @@ goInstaller ${GOINST_VERSION}
                                   $(bi "есть ли адрес в списке сканеров, в сетях ВК, в исключениях; --json — одной строкой JSON; код: 0 нигде, 1 найден, 2 защиты нет или выключена, 3 ошибка, 64 неверный вызов — подробно в README" "whether an address is in the scanner list, in VK networks, in the exclusions; --json — one JSON line; rc: 0 nowhere, 1 found, 2 no protection or it is off, 3 error, 64 wrong call — details in README")
   goinstall --list --json | --ports --json
                                   $(bi "то же одной строкой JSON (порты — с хозяином owner)" "the same as one JSON line (ports with their owner)")
-  goinstall --changelog [<id|@self>] [--branch <$(bi "ветка" "branch")>] [--from <v1>] [--to <v2>] [--history] [--commits] [--json]
+  goinstall --changelog [<id|@self|all>] [--pending] [--branch <$(bi "ветка" "branch")>] [--from <v1>] [--to <v2>] [--history] [--commits] [--json]
                                   $(bi "что нового, таблица оптимизации, ссылки релиза и очищенная история коммитов" "what is new, optimization metrics, release links and filtered commit history")
   goinstall --mirrors [list|add <https_url>|del <url|N>|test] [--json]
                                   $(bi "зеркала подписанной Ed25519 ленты обновлений v1 (без расхода ключа GitHub)" "mirrors of the Ed25519-signed v1 update feed (zero GitHub key usage)")
@@ -5917,11 +6273,38 @@ _ik_pending_rollback() {
     printf '%s' "$pend"
 }
 
+_any_update_available() {
+    local n inst br rv self_ref self_v
+    self_ref=$(self_own_ref 2>/dev/null || printf 'main')
+    if _vc_get_v self_v "$SELF_ID" "$self_ref" && [ -n "$self_v" ] && ver_newer "$GOINST_VERSION" "$self_v"; then
+        return 0
+    fi
+    for n in "${PRODUCTS[@]}"; do
+        prod_installed "$n" || continue
+        prod_free_edition "$n" >/dev/null 2>&1 && continue
+        _pv_get_v inst "$n"
+        [ -n "$inst" ] || continue
+        _pir_get_v br "$n" || br=$(prod_default_ref "$n" 2>/dev/null) || br="main"
+        if _vc_get_v rv "$n" "$br" && [ -n "$rv" ] && ver_newer "$inst" "$rv"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 list_products() {
-    local n pend=""
+    local n pend="" own_cfg="" has_upd=0
+    _orig_fns_begin
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
     for n in "${PRODUCTS[@]}"; do
         printf "  %-16s %s\n" "$(prod_name "$n")" "$(status_line "$n")"
     done
+    _any_update_available && has_upd=1
+    [ -n "$own_cfg" ] && cfg_scan_clear
+    _orig_fns_end
+    if [ "$has_upd" -eq 1 ]; then
+        printf "  ${DIM}%s: goinstall --changelog all${NC}\n" "$(bi "Что нового" "What's new")" >&2
+    fi
     pend=$(_ik_pending_rollback) || pend=""
     if [ -n "$pend" ]; then
         printf '\n' >&2
@@ -5932,24 +6315,29 @@ list_products() {
 
 # Таблица версий: что стоит на сервере и что лежит в каждой ветке.
 show_versions() {
-    local n ref v inst cell shown free
+    local n ref v inst cell shown free _p1="" _p2="" own_cfg="" has_upd=0
     versions_fetch
     self_fetch_versions
+    _orig_fns_begin
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
     print_header "$(bi "Версии: на сервере и в ветках" "Versions: on this server and on the branches")"
-    if [ -z "$TOKEN" ] && [ -z "${GOINST_NO_NET:-}" ]; then
+    if [ -z "$TOKEN" ] && [ -z "${GOINST_NO_NET:-}" ] && [ "${VER_NET_OK:-}" != "yes" ]; then
         warn "$(bi "Ветки не опрошены: нет ключа. Задайте GH_TOKEN." "Branches not queried: no key. Set GH_TOKEN.")"
     fi
-    # Колонки через pad_to: `printf '%-16s'` считает БАЙТЫ, и «goTelegram pro»
+    # Колонки через _pad_to_v: `printf '%-16s'` считает БАЙТЫ, и «goTelegram pro»
     # рядом с «goДНС» разъехалось бы на длину кириллицы.
-    printf "  ${DIM}%s %s %s${NC}\n" "$(pad_to "$(bi "продукт" "product")" 16)" \
-        "$(pad_to "$(bi "на сервере" "on server")" 12)" "$(bi "в ветках" "on branches")" >&2
+    ut "продукт" "product"; _pad_to_v _p1 "$UI_TX" 16
+    ut "на сервере" "on server"; _pad_to_v _p2 "$UI_TX" 12
+    ut "в ветках" "on branches"
+    printf "  ${DIM}%s %s %s${NC}\n" "$_p1" "$_p2" "$UI_TX" >&2
     cell=""
     for ref in $(self_refs); do
-        v=$(ver_cache_get "$SELF_ID" "$ref") || v=""
+        _vc_get_v v "$SELF_ID" "$ref" || v=""
         [ -n "$v" ] || continue
         if ver_newer "$GOINST_VERSION" "$v"; then cell+="${ref} ${v} ↑  "; else cell+="${ref} ${v}  "; fi
     done
-    printf "  %s %s %s\n" "$(pad_to "goInstaller" 16)" "$(pad_to "$GOINST_VERSION" 12)" "${cell:-—}" >&2
+    _pad_to_v _p1 "goInstaller" 16; _pad_to_v _p2 "$GOINST_VERSION" 12
+    printf "  %s %s %s\n" "$_p1" "$_p2" "${cell:-—}" >&2
     for n in "${PRODUCTS[@]}"; do
         inst=$(prod_version "$n")
         prod_installed "$n" || inst=""
@@ -5959,13 +6347,20 @@ show_versions() {
         fi
         cell=""
         for ref in $(prod_refs "$n"); do
-            v=$(ver_cache_get "$n" "$ref") || v=""
+            _vc_get_v v "$n" "$ref" || v=""
             [ -n "$v" ] || continue
             if [ -n "$inst" ] && ver_newer "$inst" "$v"; then cell+="${ref} ${v} ↑  "
             else cell+="${ref} ${v}  "; fi
         done
-        printf "  %s %s %s\n" "$(pad_to "$(prod_name "$n")" 16)" "$(pad_to "$shown" 12)" "${cell:-—}" >&2
+        _pad_to_v _p1 "$(prod_name "$n")" 16; _pad_to_v _p2 "$shown" 12
+        printf "  %s %s %s\n" "$_p1" "$_p2" "${cell:-—}" >&2
     done
+    _any_update_available && has_upd=1
+    [ -n "$own_cfg" ] && cfg_scan_clear
+    _orig_fns_end
+    if [ "$has_upd" -eq 1 ]; then
+        printf "  ${DIM}%s: goinstall --changelog all${NC}\n" "$(bi "Что нового" "What's new")" >&2
+    fi
     echo "" >&2
 }
 
@@ -6052,7 +6447,21 @@ comp_apt_ok() {
 _comp_dpkg()   { dpkg-query -W -f='${Package}|${Version}|${source:Package}|${db:Status-Abbrev}\n' 2>/dev/null; }
 _comp_policy() { LC_ALL=C apt-cache policy "$@" 2>/dev/null; }
 _comp_holds()  { apt-mark showhold 2>/dev/null; }
-_comp_t() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+_comp_t() {
+    if command -v timeout >/dev/null 2>&1; then
+        if [ "${1:-}" = --fg ]; then
+            shift
+            timeout --foreground "$@"
+            local rc=$?
+            if [ "$rc" -eq 125 ] && ! timeout --foreground 1 true 2>/dev/null; then timeout "$@"; return $?; fi
+            return "$rc"
+        fi
+        timeout "$@"
+    else
+        [ "${1:-}" = --fg ] && shift
+        shift; "$@"
+    fi
+}
 # _deb_newer <стоит> <кандидат> — кандидат новее. dpkg сравнивает по правилам
 # Debian; без него (тесты на macOS) — просто «другая версия».
 _deb_newer() {
@@ -6066,7 +6475,7 @@ comp_py_name() {
     l=$(readlink "$r/usr/bin/python3" 2>/dev/null) || l=""
     l="${l##*/}"
     case "$l" in python3.[0-9]*) printf '%s' "$l"; return 0 ;; esac
-    if [ -z "$r" ] && l=$(python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])' 2>/dev/null); then printf '%s' "$l"; return 0; fi
+    if [ -z "$r" ] && l=$(python3 -I -c 'import sys; print("python%d.%d" % sys.version_info[:2])' 2>/dev/null); then printf '%s' "$l"; return 0; fi
     return 1
 }
 # Продукты строки: сначала стоящие; не стоит ни один — весь список, приглушённо
@@ -6115,9 +6524,9 @@ comp_lists_age() {
 comp_lists_when() {
     local now
     [ "$COMP_LISTS_T" -gt 0 ] || { COMP_LISTS_TXT=""; return 0; }
-    printf -v now '%(%s)T' -1
-    if [ $(( now - COMP_LISTS_T )) -lt 86400 ]; then printf -v COMP_LISTS_TXT '%(%H:%M)T' "$COMP_LISTS_T"
-    else printf -v COMP_LISTS_TXT '%(%d.%m)T' "$COMP_LISTS_T"; fi
+    _fmt_epoch_v now '%s' -1
+    if [ $(( now - 10#$COMP_LISTS_T )) -lt 86400 ]; then _fmt_epoch_v COMP_LISTS_TXT '%H:%M' "$(( 10#$COMP_LISTS_T ))"
+    else _fmt_epoch_v COMP_LISTS_TXT '%d.%m' "$(( 10#$COMP_LISTS_T ))"; fi
 }
 # Подпись свежести: «списки apt от 14:05» / «списки apt не скачаны».
 comp_lists_label() {
@@ -6129,8 +6538,8 @@ comp_lists_stale() {
     local now max="${GOINST_APT_MAXAGE:-43200}"
     case "$max" in ''|*[!0-9]*) max=43200 ;; esac
     [ "$COMP_LISTS_T" -gt 0 ] || return 0
-    printf -v now '%(%s)T' -1
-    [ $(( now - COMP_LISTS_T )) -gt "$max" ]
+    _fmt_epoch_v now '%s' -1
+    [ $(( now - 10#$COMP_LISTS_T )) -gt $(( 10#$max )) ]
 }
 
 # comp_apt_load — строки компонентов apt. Массивы по строкам:
@@ -6149,18 +6558,19 @@ comp_apt_load() {
     comp_lists_age; comp_lists_when
     comp_apt_ok || return 1
     COMP_APT=1
-    local -A ver=() srcof=() held=() cand=() inme=()
+    local -A ver=() srcof=() by_src=() held=() cand=() inme=()
     local -a names=() grp=() own=() want=()
     while IFS='|' read -r p v s st; do
         [ -n "$p" ] || continue
         case "${st:1:1}" in i|U|F|W|t) ;; *) continue ;; esac
-        p="${p%%:*}"; ver[$p]="$v"; s="${s%% *}"; srcof[$p]="${s:-$p}"; names+=("$p")
+        p="${p%%:*}"; ver[$p]="$v"; s="${s%% *}"; s="${s:-$p}"; srcof[$p]="$s"
+        by_src[$s]+="${by_src[$s]:+ }$p"; names+=("$p")
     done < <(_comp_dpkg)
     while read -r p; do [ -n "$p" ] && held[${p%%:*}]=1; done < <(_comp_holds)
     py=$(comp_py_name) || py=""
     if [ -z "$py" ]; then
         # /usr/bin/python3 не прочитать — самый новый стоящий python3.X.
-        for p in "${names[@]}"; do case "$p" in python3.[0-9]|python3.[0-9][0-9]) [ -z "$py" ] || [ "${p#python3.}" -gt "${py#python3.}" ] && py="$p" ;; esac; done
+        for p in ${names[@]+"${names[@]}"}; do case "$p" in python3.[0-9]|python3.[0-9][0-9]) [ -z "$py" ] || [ "${p#python3.}" -gt "${py#python3.}" ] && py="$p" ;; esac; done
     fi
     # Проход 1: стоящие пакеты каждой группы и их родня по исходному пакету.
     for id in "${COMP_IDS[@]}"; do
@@ -6168,27 +6578,28 @@ comp_apt_load() {
         if [ "$id" = python3 ]; then [ -n "$py" ] || continue; mains="${mains//@py/$py}"; extras="${extras//@py/$py}"; fi
         m=""
         for p in $mains; do [ -n "${ver[$p]:-}" ] && { m="$p"; break; }; done
+        [ "$id" = tools ] || [ -n "$m" ] || continue
         members=""; inme=()
         [ -n "$m" ] && { members="$m"; inme[$m]=1; }
         set -f
         for pat in $extras; do
             case "$pat" in
-                *[\*\?]*) for p in "${names[@]}"; do [[ "$p" == $pat ]] && [ -z "${inme[$p]:-}" ] && { members+=" $p"; inme[$p]=1; }; done ;;
+                *[\*\?]*) for p in ${names[@]+"${names[@]}"}; do [[ "$p" == $pat ]] && [ -z "${inme[$p]:-}" ] && { members+=" $p"; inme[$p]=1; }; done ;;
                 *) [ -n "${ver[$pat]:-}" ] && [ -z "${inme[$pat]:-}" ] && { members+=" $pat"; inme[$pat]=1; } ;;
             esac
         done
         set +f
-        if [ "$id" = tools ]; then [ -n "$members" ] || continue
-        else [ -n "$m" ] || continue; fi
+        [ -n "$members" ] || continue
         cnt=0; for p in $members; do cnt=$(( cnt + 1 )); done
         own+=("$members")
         # Родня по исходному пакету: nginx тянет nginx-common и
         # libnginx-mod-stream той же версии. Зависимости из других исходных
         # пакетов apt дотянет сам.
-        src=" "; for p in $members; do src+="${srcof[$p]} "; done
-        for p in "${names[@]}"; do
-            [ -z "${inme[$p]:-}" ] || continue
-            case "$src" in *" ${srcof[$p]} "*) members+=" $p"; inme[$p]=1 ;; esac
+        local _mb="$members" _sib
+        for p in $_mb; do
+            for _sib in ${by_src[${srcof[$p]}]:-}; do
+                [ -z "${inme[$_sib]:-}" ] && { members+=" $_sib"; inme[$_sib]=1; }
+            done
         done
         CA_ID+=("$id"); CA_MAIN+=("$m"); CA_VER+=("${m:+${ver[$m]}}"); CA_N+=("$cnt"); grp+=("$members")
         CA_NAME+=("$(comp_title "$id" "$py")")
@@ -6219,7 +6630,7 @@ comp_apt_load() {
         # у утилит curl считается один раз, хоть с ним и libcurl.
         for p in ${own[$i]}; do case "$upsrc" in *" ${srcof[$p]} "*) k=$(( k + 1 )) ;; esac; done
         CA_UP+=("$up"); CA_HOLD+=("$hd"); CA_UPN+=("$k")
-        if [ -n "$up" ] && [ -n "$m" ] && _deb_newer "${ver[$m]}" "${cand[$m]:-}"; then CA_CAND+=("${cand[$m]}"); else CA_CAND+=(""); fi
+        if [ -n "$up" ] && [ -n "$m" ] && [[ " $up " == *" $m="* ]]; then CA_CAND+=("${cand[$m]}"); else CA_CAND+=(""); fi
         [ -n "$up" ] && COMP_NUP=$(( COMP_NUP + 1 ))
         spec=$(comp_spec "$id"); comp_prods "${spec##*|}"
         CA_PROD+=("$COMP_PRODS"); CA_PRODM+=("$COMP_PRODM")
@@ -6267,7 +6678,7 @@ comp_bots_load() {
     for id in govless gotelegram godns goamnezia; do
         d="$r$(comp_bot_venv "$id")"; cfg="$d/pyvenv.cfg"
         [ -f "$cfg" ] || continue
-        vv=$(sed -n -E 's/^version(_info)?[[:space:]]*=[[:space:]]*([0-9]+\.[0-9]+).*/\2/p' "$cfg" 2>/dev/null | head -1) || vv=""
+        vv=$(sed -n -E '/^version(_info)?[[:space:]]*=[[:space:]]*[0-9]+\.[0-9]+/{s/^version(_info)?[[:space:]]*=[[:space:]]*([0-9]+\.[0-9]+).*/\2/p;q;}' "$cfg" 2>/dev/null) || vv=""
         rv=$(_comp_t 5 "$d/bin/python" -V 2>&1) || rv=""
         [[ "$rv" =~ Python[[:space:]]+([0-9]+\.[0-9]+) ]] && rv="${BASH_REMATCH[1]}" || rv=""
         CB_ID+=("$id"); CB_VENV+=("${d#"$r"}"); CB_VER+=("${vv:-$rv}")
@@ -6319,8 +6730,18 @@ comp_engines_load() {
     # на любой Ubuntu; нет его — строки нет, а не догадка.
     f="$(prod_config_file goamnezia)"; v=""
     if [ -r "$f" ] && grep -q '"image_tag"' "$f" 2>/dev/null && command -v python3 >/dev/null 2>&1; then
-        v=$(_comp_t 5 python3 -I -c 'import json, re, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
+        v=$(_comp_t 5 python3 -I -c 'import json, os, re, stat, sys
+try:
+    st = os.stat(sys.argv[1])
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+        sys.exit(0)
+    with open(sys.argv[1], "rb") as fh:
+        raw = fh.read(1048577)
+    if len(raw) > 1048576:
+        sys.exit(0)
+    d = json.loads(raw.decode("utf-8"))
+except Exception:
+    sys.exit(0)
 p = d.get("profiles") if isinstance(d, dict) else None
 t = set()
 for x in (p.values() if isinstance(p, dict) else []):
@@ -6367,29 +6788,31 @@ print(", ".join(sorted(t)))' "$f" 2>/dev/null) || v=""
 # Журнал: ${GOINST_DIR}/logs/components-<дата>.log, каталог 0700.
 comp_log_file() {
     local d="${GOINST_DIR}/logs" f
-    mkdir -p "$d" 2>/dev/null; chmod 700 "$d" 2>/dev/null
+    ( umask 077; mkdir -p "$d" ) 2>/dev/null; chmod 700 "$d" 2>/dev/null
     f="$d/components-$(date +%Y-%m-%d).log"
     # Полный вывод apt — только root: файл 0600, как и каталог.
-    [ -e "$f" ] || { : > "$f"; } 2>/dev/null; chmod 600 "$f" 2>/dev/null
+    ( umask 077; [ -e "$f" ] || : > "$f" ) 2>/dev/null; chmod 600 "$f" 2>/dev/null
     printf '%s' "$f"
 }
 # Отметка последней попытки apt-get update, удачной или нет: без неё экран
 # при недоступных зеркалах начинал новую проверку на каждом входе.
 comp_try_file() { printf '%s/.apt-check' "$GOINST_DIR"; }
 comp_try_mark() {
-    mkdir -p "$GOINST_DIR" 2>/dev/null
-    printf '%(%s)T\n' -1 > "$(comp_try_file)" 2>/dev/null || true
+    ( umask 077; mkdir -p "$GOINST_DIR" ) 2>/dev/null; chmod 700 "$GOINST_DIR" 2>/dev/null || true
+    ( umask 077; printf '%s\n' "$(_ver_now)" > "$(comp_try_file)" ) 2>/dev/null || true
 }
 # Пора ли проверить списки при входе на экран: списки старше 12 часов И
 # прошлая попытка старше часа (GOINST_APT_RETRY, секунды).
 comp_autocheck_due() {
-    local now t retry="${GOINST_APT_RETRY:-3600}"
+    local now t="" tf retry="${GOINST_APT_RETRY:-3600}"
     case "$retry" in ''|*[!0-9]*) retry=3600 ;; esac
     comp_lists_stale || return 1
-    t=$(head -1 "$(comp_try_file)" 2>/dev/null) || t=""
+    tf=$(comp_try_file)
+    [ -r "$tf" ] && IFS= read -r t < "$tf" 2>/dev/null || true
     case "$t" in ''|*[!0-9]*) return 0 ;; esac
-    printf -v now '%(%s)T' -1
-    [ $(( now - t )) -ge "$retry" ]
+    [ "${#t}" -le 12 ] || return 0
+    _fmt_epoch_v now '%s' -1
+    [ $(( now - 10#$t )) -ge $(( 10#$retry )) ]
 }
 # comp_refresh — apt-get update с ограничением времени; вывод в журнал.
 # rc 0 — списки свежие; иначе причина словами в COMP_REFRESH_WHY.
@@ -6399,9 +6822,9 @@ comp_refresh() {
     if osup_busy; then COMP_REFRESH_WHY=$(osup_busy_text); return 1; fi
     comp_try_mark
     log=$(comp_log_file)
-    out=$(LC_ALL=C _comp_t 180 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=60 update 2>&1) || rc=$?
+    out=$(LC_ALL=C _comp_t --fg 180 apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=60 update 2>&1) || rc=$?
     { printf '== %s apt-get update (rc=%s)\n' "$(date '+%F %T')" "$rc"; printf '%s\n' "$out"; } >> "$log" 2>/dev/null
-    if [ "$rc" -eq 0 ]; then printf '%(%s)T\n' -1 > "$(comp_ok_file)" 2>/dev/null; return 0; fi
+    if [ "$rc" -eq 0 ]; then printf '%s\n' "$(_ver_now)" > "$(comp_ok_file)" 2>/dev/null; return 0; fi
     case "$out" in
         *"Could not get lock"*|*"Unable to lock"*|*"is held by process"*) COMP_REFRESH_WHY=$(bi "apt занят другим процессом" "apt is busy with another process") ;;
         *"Temporary failure resolving"*|*"Could not resolve"*|*"Failed to fetch"*|*"Unable to connect"*|*"Connection failed"*) COMP_REFRESH_WHY=$(bi "нет связи с репозиториями" "the repositories are unreachable") ;;
@@ -6510,47 +6933,65 @@ comp_before() {  # comp_before <индекс…> → COMP_BEFORE
 # Колонки — по самому длинному значению: версии Debian и список образов
 # резать нельзя, ради них команду и зовут.
 comp_table() {
-    local i v a l w1=9 w2=5 w3=8 wv=6 wn=10
+    local i v a l=0 w1=9 w2=5 w3=8 wv=6 wn=10 _p1="" _p2="" _p3="" _h_hold="" _h_none="" _h_of="" _h_pkgs="" _h_ni="" own_cfg=""
     local -a cv=() ca=()
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
     comp_apt_load >/dev/null 2>&1
     comp_engines_load
-    print_header "$(bi "Компоненты: системные пакеты продуктов" "Components: the products' system packages")"
+    [ -n "$own_cfg" ] && cfg_scan_clear
+    ut "Компоненты: системные пакеты продуктов" "Components: the products' system packages"
+    print_header "$UI_TX"
     if [ "${COMP_APT:-0}" != 1 ]; then warn "$(bi "apt недоступен — показывать нечего." "apt is unavailable — nothing to show.")"
     else
+        ut "пакетов" "packages"; _h_pkgs="$UI_TX"
+        ut "из" "of"; _h_of="$UI_TX"
+        ut "закреплён" "held"; _h_hold="$UI_TX"
+        ut "новее нет" "nothing newer"; _h_none="$UI_TX"
+        ut "не стоят" "not installed"; _h_ni="$UI_TX"
         for ((i = 0; i < ${#CA_ID[@]}; i++)); do
             v="${CA_VER[$i]}"; a="${CA_CAND[$i]}"
-            if [ "${CA_ID[$i]}" = tools ]; then v="${CA_N[$i]} $(bi "пакетов" "packages")"; fi
+            if [ "${CA_ID[$i]}" = tools ]; then v="${CA_N[$i]} ${_h_pkgs}"; fi
             if [ -n "${CA_UP[$i]}" ]; then
-                [ -n "$a" ] || a="${CA_UPN[$i]:-?} $(bi "из" "of") ${CA_N[$i]}"
+                [ -n "$a" ] || a="${CA_UPN[$i]:-?} ${_h_of} ${CA_N[$i]}"
                 a="↑ $a"
-            elif [ -n "${CA_HOLD[$i]}" ]; then a="! $(bi "закреплён" "held")"
-            else a=$(bi "новее нет" "nothing newer"); fi
+            elif [ -n "${CA_HOLD[$i]}" ]; then a="! ${_h_hold}"
+            else a="$_h_none"; fi
             cv+=("$v"); ca+=("$a")
-            l=$(str_len "${CA_NAME[$i]}"); [ "$l" -gt "$w1" ] && w1=$l
-            l=$(str_len "$v"); [ "$l" -gt "$w2" ] && w2=$l
-            l=$(str_len "$a"); [ "$l" -gt "$w3" ] && w3=$l
+            _str_len_v l "${CA_NAME[$i]}"; [ "$l" -gt "$w1" ] && w1=$l
+            _str_len_v l "$v"; [ "$l" -gt "$w2" ] && w2=$l
+            _str_len_v l "$a"; [ "$l" -gt "$w3" ] && w3=$l
         done
-        printf "  ${DIM}%s  %s  %s  %s${NC}\n" "$(pad_to "$(bi "компонент" "component")" "$w1")" "$(pad_to "$(bi "стоит" "installed")" "$w2")" \
-            "$(pad_to "$(bi "доступно" "available")" "$w3")" "$(bi "для" "for")" >&2
+        ut "компонент" "component"; _pad_to_v _p1 "$UI_TX" "$w1"
+        ut "стоит" "installed"; _pad_to_v _p2 "$UI_TX" "$w2"
+        ut "доступно" "available"; _pad_to_v _p3 "$UI_TX" "$w3"
+        ut "для" "for"
+        printf "  ${DIM}%s  %s  %s  %s${NC}\n" "$_p1" "$_p2" "$_p3" "$UI_TX" >&2
+        ut "закреплён (apt-mark hold):" "held (apt-mark hold):"; _h_hold="$UI_TX"
         for ((i = 0; i < ${#CA_ID[@]}; i++)); do
             # Ни один продукт строки не стоит — список приглушён и помечен.
-            if [ "${CA_PRODM[$i]}" = 1 ]; then v="${DIM}${CA_PROD[$i]} ($(bi "не стоят" "not installed"))${NC}"; else v="${CA_PROD[$i]}"; fi
-            printf "  %s  %s  %s  %b\n" "$(pad_to "${CA_NAME[$i]}" "$w1")" "$(pad_to "${cv[$i]}" "$w2")" "$(pad_to "${ca[$i]}" "$w3")" "$v" >&2
-            [ -n "${CA_HOLD[$i]}" ] && printf "      ${YELLOW}! %s %s${NC}\n" "$(bi "закреплён (apt-mark hold):" "held (apt-mark hold):")" "${CA_HOLD[$i]}" >&2
+            if [ "${CA_PRODM[$i]}" = 1 ]; then v="${DIM}${CA_PROD[$i]} (${_h_ni})${NC}"; else v="${CA_PROD[$i]}"; fi
+            _pad_to_v _p1 "${CA_NAME[$i]}" "$w1"
+            _pad_to_v _p2 "${cv[$i]}" "$w2"
+            _pad_to_v _p3 "${ca[$i]}" "$w3"
+            printf "  %s  %s  %s  %b\n" "$_p1" "$_p2" "$_p3" "$v" >&2
+            [ -n "${CA_HOLD[$i]}" ] && printf "      ${YELLOW}! %s %s${NC}\n" "$_h_hold" "${CA_HOLD[$i]}" >&2
         done
     fi
     if [ "${#CE_ID[@]}" -gt 0 ]; then
         for ((i = 0; i < ${#CE_ID[@]}; i++)); do
-            l=$(str_len "${CE_FULL[$i]}"); [ "$l" -gt "$wn" ] && wn=$l
-            l=$(str_len "${CE_VER[$i]}"); [ "$l" -gt "$wv" ] && wv=$l
+            _str_len_v l "${CE_FULL[$i]}"; [ "$l" -gt "$wn" ] && wn=$l
+            _str_len_v l "${CE_VER[$i]}"; [ "$l" -gt "$wv" ] && wv=$l
         done
         echo "" >&2
-        echo -e "  ${BOLD}$(bi "Движки продуктов (обновляет продукт)" "Product engines (updated by the product)")${NC}" >&2
+        ut "Движки продуктов (обновляет продукт)" "Product engines (updated by the product)"
+        echo -e "  ${BOLD}${UI_TX}${NC}" >&2
         for ((i = 0; i < ${#CE_ID[@]}; i++)); do
+            _pad_to_v _p1 "${CE_FULL[$i]}" "$wn"
             if [ "${CE_BAD[$i]}" = 1 ]; then
-                printf "  %s  ${RED}✗ %s${NC}\n" "$(pad_to "${CE_FULL[$i]}" "$wn")" "${CE_MSG[$i]}" >&2
+                printf "  %s  ${RED}✗ %s${NC}\n" "$_p1" "${CE_MSG[$i]}" >&2
             else
-                printf "  %s  %s  %s\n" "$(pad_to "${CE_FULL[$i]}" "$wn")" "$(pad_to "${CE_VER[$i]}" "$wv")" "${CE_PROD[$i]}" >&2
+                _pad_to_v _p2 "${CE_VER[$i]}" "$wv"
+                printf "  %s  %s  %s\n" "$_p1" "$_p2" "${CE_PROD[$i]}" >&2
             fi
             printf "      ${DIM}%s${NC}\n" "${CE_HINT[$i]}" >&2
         done
@@ -6581,9 +7022,14 @@ comp_update() {
     fi
     comp_apt_ok || { err "$(bi "apt недоступен." "apt is unavailable.")"; return 1; }
     comp_apt_load >/dev/null 2>&1
+    local -A seen_idx=()
     for a in "${ids[@]}"; do
-        if [ "$a" = all ]; then for ((i = 0; i < ${#CA_ID[@]}; i++)); do [ -n "${CA_UP[$i]}" ] && idx+=("$i"); done
-        elif comp_idx "$a" && [ -n "${CA_UP[$COMP_I]}" ]; then idx+=("$COMP_I")
+        if [ "$a" = all ]; then
+            for ((i = 0; i < ${#CA_ID[@]}; i++)); do
+                if [ -n "${CA_UP[$i]}" ] && [ -z "${seen_idx[$i]:-}" ]; then seen_idx[$i]=1; idx+=("$i"); fi
+            done
+        elif comp_idx "$a" && [ -n "${CA_UP[$COMP_I]}" ]; then
+            if [ -z "${seen_idx[$COMP_I]:-}" ]; then seen_idx[$COMP_I]=1; idx+=("$COMP_I"); fi
         else say "$(comp_title "$a"): $(if comp_idx "$a"; then if [ -n "${CA_HOLD[$COMP_I]}" ]; then bi "закреплён (apt-mark hold), не обновляется" "held (apt-mark hold), not updated"; else bi "новее нет" "nothing newer"; fi; else bi "не стоит" "not installed"; fi)"; fi
     done
     [ "${#idx[@]}" -gt 0 ] || { ok "$(bi "Обновлять нечего." "Nothing to update.")"; return 2; }
@@ -6640,7 +7086,7 @@ _comp_menu_note() {  # _comp_menu_note <текст> [r]
     local l pre="${2:+$2:}" w
     w=$(( $(menu_cols) - 9 )); [ "$w" -ge 20 ] || w=20
     ui_wrap "$1" "$w"
-    for l in "${UI_WRAP[@]}"; do MENU_ITEMS+=("-||||${pre}  ${l}"); done
+    for l in ${UI_WRAP[@]+"${UI_WRAP[@]}"}; do MENU_ITEMS+=("-||||${pre}  ${l}"); done
 }
 menu_items_components() {
     local i k st ex l ws=0 we=0 up
@@ -6661,11 +7107,11 @@ menu_items_components() {
             if [ -n "${CA_CAND[$i]}" ]; then ex="d:${CA_CAND[$i]}"; else ex="d:${CA_UPN[$i]:-?} $(bi "из" "of") ${CA_N[$i]}"; fi
         elif [ -n "${CA_HOLD[$i]}" ]; then st="y:! ${st}"; ex="y:$(bi "закреплён" "held")"
         else st="d:✓ ${st}"; ex="d:$(bi "новее нет" "nothing newer")"; fi
-        l=$(str_len "${st#*:}"); [ "$l" -gt "$ws" ] && ws=$l
-        l=$(str_len "${ex#*:}"); [ "$l" -gt "$we" ] && we=$l
+        _str_len_v l "${st#*:}"; [ "$l" -gt "$ws" ] && ws=$l
+        _str_len_v l "${ex#*:}"; [ "$l" -gt "$we" ] && we=$l
         rows+=("${k}|${CA_NAME[$i]}|${st}|${ex}|${CA_PROD[$i]}")
     done
-    for ((i = 0; i < ${#CE_ID[@]}; i++)); do l=$(str_len "x ${CE_VER[$i]}"); [ "$l" -gt "$ws" ] && ws=$l; done
+    for ((i = 0; i < ${#CE_ID[@]}; i++)); do _str_len_v l "x ${CE_VER[$i]}"; [ "$l" -gt "$ws" ] && ws=$l; done
     [ "$ws" -ge 12 ] || ws=12; [ "$we" -ge 10 ] || we=10
     MENU_W_STATUS=$ws; MENU_W_EXTRA=$we
     up=$(bi "Обновить всё" "Update all")
@@ -6688,7 +7134,9 @@ menu_items_components() {
                 # «для кого: кто обновляет» — в строку, если влезает целиком,
                 # иначе строкой ниже.
                 l="${CE_PROD[$i]}: ${CE_HINT[$i]}"; [ "${CE_HINT[$i]}" = "—" ] && l="${CE_PROD[$i]}"
-                if [ "$MENU_W_SUB" -gt 0 ] && [ "$(str_len "${CE_PROD[$i]}")" -le "$MENU_W_EXTRA" ] && [ "$(str_len "${CE_HINT[$i]}")" -le "$MENU_W_SUB" ]; then
+                local _pl=0 _hl=0
+                _str_len_v _pl "${CE_PROD[$i]}"; _str_len_v _hl "${CE_HINT[$i]}"
+                if [ "$MENU_W_SUB" -gt 0 ] && [ "$_pl" -le "$MENU_W_EXTRA" ] && [ "$_hl" -le "$MENU_W_SUB" ]; then
                     MENU_ITEMS+=("-|${CE_NAME[$i]}|${st}|d:${CE_PROD[$i]}|${CE_HINT[$i]}")
                 else
                     MENU_ITEMS+=("-|${CE_NAME[$i]}|${st}|d:|")
@@ -6756,7 +7204,7 @@ SHIELD_TVK="TVK-AS"
 # vkplay.ru, cloud.vk.com — в сетях blacklist-vk-v4 (подписи сетей в
 # blacklist_with_comments: VKONTAKTE-FRONT, ODNOKLASSNIKI-FRONT, VK pochta
 # mail.ru, VKCS «VK Cloud Solutions», VK-FRONT «VK Services»). Чего в сетях
-# ВК-сети не пишем.
+# ВК нет (внешние сервисы), не пишем.
 SHIELD_VK_SVC_RU=$'ВКонтакте и VK Видео\nОдноклассники\nMail.ru (почта, облако)\nмессенджер Макс\nДзен\nRuStore\nЮла\nVK Play\nVK Cloud\nи другие сервисы VK'
 SHIELD_VK_SVC_EN=$'VKontakte and VK Video\nOdnoklassniki (OK)\nMail.ru (mail, cloud)\nMax messenger\nDzen\nRuStore\nYoula\nVK Play\nVK Cloud\nand other VK services'
 SHIELD_UNIT="goinstall-shield"
@@ -6807,16 +7255,19 @@ _shield_paths() {
     SHIELD_UNITD="${GOINST_SYSTEMD_DIR:-/etc/systemd/system}"
 }
 # Набор задаёт «сейчас» (сводка при входе сверяет с ним возраст снимка).
-_shield_now() {
-    if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_SHIELD_NOW:-}" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$GOINST_SHIELD_NOW"; return 0; fi
-    printf '%(%s)T' -1
+_shield_now_v() {
+    if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_SHIELD_NOW:-}" =~ ^[0-9]{1,12}$ ]]; then
+        printf -v "$1" '%s' "$GOINST_SHIELD_NOW"; return 0
+    fi
+    _fmt_epoch_v "$1" '%s' -1
 }
+_shield_now() { local __sn=""; _shield_now_v __sn; printf '%s' "$__sn"; }
 
 # Все вызовы nft — только здесь (страж в наборе). В наборе — только
 # заглушка GOINST_SHIELD_NFT: настоящий nft тесты не трогают никогда.
 _shield_nft_bin() {
     local b d dirs="/usr/sbin /sbin /usr/local/sbin"
-    b=$(command -v nft 2>/dev/null) && [ -x "$b" ] && { printf '%s' "$b"; return 0; }
+    b=$(command -v nft 2>/dev/null) && case "$b" in /*) [ -x "$b" ] && { printf '%s' "$b"; return 0; } ;; esac
     if [ -n "${GOINST_TEST:-}" ]; then
         [ -n "${GOINST_SHIELD_SBIN:-}" ] || return 1
         dirs="$GOINST_SHIELD_SBIN"
@@ -6980,10 +7431,11 @@ def cmd_list(path, fam, dst, wide=None, chk_pub=None):
         if len(seen) > MAXN:
             fail(4, 'many %d' % MAXN)
     res = sorted(seen)
-    if chk_pub == 'pub' and res and all(any(n.overlaps(m) for m in SPECIAL[fam]) for n in res):
+    pub_res = [n for n in res if not any(n.overlaps(m) for m in SPECIAL[fam])]
+    if chk_pub == 'pub' and res and not pub_res:
         fail(5, 'special')
     write(dst, res)
-    print('%d %d' % (len(res), units(res, fam)))
+    print('%d %d' % (len(pub_res), units(pub_res, fam)))
 
 def cmd_within(sub, sup):
     # Каждая сеть sub — внутри какой-то сети sup. sup слит: сети не
@@ -7005,6 +7457,8 @@ def cmd_hits(l4, l6, exf, *addrs):
             a = ipaddress.ip_address(s.strip())
         except ValueError:
             continue
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
         if any(m.version == a.version and a in m for m in ex):
             continue
         for n in nets:
@@ -7044,6 +7498,8 @@ def cmd_casc(d, scan, vk, addrf, *addrs):
             a = ipaddress.ip_address(s.strip())
         except ValueError:
             continue
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
         if find(allow, a) is not None:
             continue
         for name, t in sets:
@@ -7202,7 +7658,10 @@ def cmd_tvk(path, name, l4, l6, d4, d6):
     # Формат файла (02.11.2026): блок «---» / «# Networks announced by ASn» /
     # «# AS-Name (ORG): ИМЯ (ORG)», под ним голые сети до следующего блока;
     # либо «# NET-Name: сеть ИМЯ …» и сеть следующей строкой.
-    scan = {4: load(l4), 6: load(l6)}
+    import bisect
+    scan = {4: collapse(load(l4)), 6: collapse(load(l6))}
+    keys = {f: [int(n.network_address) for n in scan[f]] for f in (4, 6)}
+    minp = {4: 16, 6: 32}
     found = {4: set(), 6: set()}
     who = re.compile(r'(?<![A-Za-z0-9-])' + re.escape(name) + r'(?![A-Za-z0-9-])')
     try:
@@ -7226,12 +7685,23 @@ def cmd_tvk(path, name, l4, l6, d4, d6):
                 n = ipaddress.ip_network(tok, strict=False)
             except ValueError:
                 continue
-            if n.prefixlen < WIDE[n.version]:
+            f = n.version
+            if n.prefixlen < minp[f]:
                 continue
-            if any(n.overlaps(m) for m in scan[n.version]):
-                found[n.version].add(n)
-    r4 = collapse(found[4])[:1000]
-    r6 = collapse(found[6])[:1000]
+            sc = scan[f]
+            i = bisect.bisect_right(keys[f], int(n.network_address)) - 1
+            if i >= 0 and n.subnet_of(sc[i]):
+                found[f].add(n)
+    r4 = collapse(found[4])
+    r6 = collapse(found[6])
+    if units(r4, 4) > 128:
+        r4 = []
+    else:
+        r4 = r4[:1000]
+    if units(r6, 6) > 1024:
+        r6 = []
+    else:
+        r6 = r6[:1000]
     write(d4, r4)
     write(d6, r6)
     print(len(r4) + len(r6))
@@ -7559,9 +8029,9 @@ def rd(path, limit=LIMIT):
 def wr(path, rows):
     tmp = path + '.tmp'
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as fh:
         fh.write(''.join(r + '\n' for r in rows))
-    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 def kvr(path):
@@ -7982,6 +8452,8 @@ FILES = ('hours', 'days', 'ports', 'ports_all', 'pprev', 'addrs', 'own_h', 'own_
 
 class St:
     def __init__(self, sd):
+        if os.path.islink(sd):
+            raise OSError(1, 'link')
         self.sd = sd
     def p(self, n):
         return os.path.join(self.sd, n)
@@ -8117,14 +8589,14 @@ RXPP = re.compile(r'[0-9]{1,5}/(?:tcp|udp)')
 RXPEER = re.compile(r'[0-9]{1,12} [0-9]{1,12} [0-9]{1,6} [0-9]{1,12} [0-9]{1,12} '
                     r'(?:\*|-|[0-9]{1,5}/(?:tcp|udp)(?:,[0-9]{1,5}/(?:tcp|udp)){0,2})')
 
-def peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now):
+def peer_snap(S, pad, pval, ppl, pidx, pu_c, pu_del, pu_last, now):
     # Пишет peer.tmp, → владельцы его строк. Память — по PEERMAX, а не по
     # числу адресов такта (в pair4/pair6 их до 49 тыс.): из новых адресов —
     # не больше PEERMAX лучших (не больше 3 портов в такте, больше попыток),
     # порты и время — вторым проходом только по отобранным; прежние строки
     # держатся строкой и разбираются, только если адрес есть в такте.
-    # pw — адрес → [вес, пар такта], pdel — попытки такта, lastp — адрес →
-    # ~владелец (после прохода по базе — у всех адресов пар).
+    # pidx — адрес → индекс, pu_c — пар такта, pu_del — попытки такта,
+    # pu_last — ~владелец (после прохода по базе — у всех адресов пар).
     import heapq
     lo = hb(now) - 2 * 86400
     R = {}
@@ -8133,19 +8605,19 @@ def peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now):
         if len(p) == 2 and addr_ok(p[0]) and RXPEER.fullmatch(p[1]) and int(p[1].split(' ', 2)[1]) >= lo:
             R[p[0]] = p[1]
     hp = []
-    for ad, x in pw.items():
+    for ad, ix in pidx.items():
         if ad in R:
             continue
-        att = pdel.get(ad, 0)
+        att = pu_del[ix]
         if att <= 0:
             continue
-        k = (x[1] <= 3, att, ad)
+        k = (pu_c[ix] <= 3, att, ad)
         if len(hp) < PEERMAX:
             heapq.heappush(hp, k)
         elif k > hp[0]:
             heapq.heapreplace(hp, k)
     # T: адрес → [последний раз, номера портов (не больше 4: 4 — это «*»)].
-    T = {ad: [0] for ad in R if ad in pw}
+    T = {ad: [0] for ad in R if ad in pidx}
     for _, _, ad in hp:
         T[ad] = [0]
     hp = None
@@ -8168,7 +8640,8 @@ def peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now):
                  None if q[5] == '*' else set() if q[5] == '-' else set(q[5].split(','))]
             if h > r[1]:
                 r[1] = h; r[2] += 1
-        r[3] += pdel.get(ad, 0); r[4] = ~lastp[ad]
+        ix = pidx[ad]
+        r[3] += pu_del[ix]; r[4] = ~pu_last[ix]
         if r[5] is not None:
             r[5] |= ps
             if len(r[5]) > 3 or not all(RXPP.fullmatch(y) for y in r[5]):
@@ -8408,15 +8881,21 @@ def cmd_snap(sd, live, ownf, boot, now):
     def hv(v):
         c = (v >> 36) - 1
         return v & MASK, (None if c < 0 else c)
-    # Последний порт адреса — по самой свежей паре (lastp: адрес → упакованная
-    # пара; после прохода по базе — ~владелец, если адрес в базе).
-    lastp = {}
+    # Последний порт адреса — по самой свежей паре: один словарь pidx (адрес →
+    # индекс) и плотные массивы вместо трёх отдельных словарей по 49 тыс. ключей.
+    # pu_last: упакованная пара, после прохода по базе — ~владелец; pu_del —
+    # попытки за такт (Python int, безопасно для 19-значных счётчиков).
+    pidx = {}
+    pu_last = array('q')
     for ad, v in zip(pad, pval):
-        x = lastp.get(ad)
-        if x is None or v & MASK >= x & MASK:
-            lastp[ad] = v
-    # Попытки за такт у адресов с парами — вес их портов у владельца.
-    pdel = {}
+        ix = pidx.get(ad)
+        if ix is None:
+            pidx[ad] = len(pu_last)
+            pu_last.append(v)
+        elif (v & MASK) >= (pu_last[ix] & MASK):
+            pu_last[ix] = v
+    m_p = len(pu_last)
+    pu_del = [0] * m_p
     # Проход по базе: строки без перемен — как есть, адреса из листинга — с
     # новыми числами, затем новые адреса. По ходу — числа для сводки и
     # «последний раз» каждой строки (предел базы).
@@ -8438,8 +8917,8 @@ def cmd_snap(sd, live, ownf, boot, now):
                 continue
             ad = p[0]
             h = hits.pop(ad, None)
-            lp = lastp.get(ad)
-            if h is None and lp is None:
+            ix = pidx.get(ad)
+            if h is None and ix is None:
                 try:
                     la = int(p[2]); o = int(p[4])
                 except ValueError:
@@ -8455,11 +8934,11 @@ def cmd_snap(sd, live, ownf, boot, now):
                     if reown:
                         row[3] = owner(ad)
                     d = hit(row, False, *hv(h))
-                    if lp is not None:
-                        pdel[ad] = d
-                if lp is not None:
-                    row[8] = ppl[lp >> 36]
-                    lastp[ad] = ~row[3]
+                    if ix is not None:
+                        pu_del[ix] = d
+                if ix is not None:
+                    row[8] = ppl[pu_last[ix] >> 36]
+                    pu_last[ix] = ~row[3]
                 out.write(fmt_row(ad, row))
                 la = row[1]; o = row[3]
             lasts.append(la)
@@ -8478,11 +8957,11 @@ def cmd_snap(sd, live, ownf, boot, now):
             if not back:
                 naddr += 1
             d = hit(row, not back, last, cnt)
-            lp = lastp.get(ad)
-            if lp is not None:
-                pdel[ad] = d
-                row[8] = ppl[lp >> 36]
-                lastp[ad] = ~o
+            ix = pidx.get(ad)
+            if ix is not None:
+                pu_del[ix] = d
+                row[8] = ppl[pu_last[ix] >> 36]
+                pu_last[ix] = ~o
             out.write(fmt_row(ad, row))
             lasts.append(last)
             used.add(o)
@@ -8509,29 +8988,31 @@ def cmd_snap(sd, live, ownf, boot, now):
     # (К8-ЗАМ1: +1 за пару в такте ставило 3389 с 8 попытками выше 18080 с
     # 70): попытки адреса за такт делятся между его портами такта по
     # попыткам этих портов; счётчиков нет — поровну; не меньше 1 на пару.
-    pw = {}
+    pu_w = [0] * m_p
+    pu_c = array('I', [0]) * m_p
     for ad, v in zip(pad, pval):
-        x = pw.get(ad)
-        if x is None:
-            x = pw[ad] = [0, 0]
-        x[0] += dpc.get(ppl[v >> 36], 0); x[1] += 1
+        ix = pidx[ad]
+        pu_w[ix] += dpc.get(ppl[v >> 36], 0)
+        pu_c[ix] += 1
     for ad, v in zip(pad, pval):
-        x = lastp[ad]
+        ix = pidx[ad]
+        x = pu_last[ix]
         if x < 0:
             o = ~x
         else:
-            o = owner(ad); lastp[ad] = ~o
+            o = owner(ad); pu_last[ix] = ~o
         pp = ppl[v >> 36]; last = v & MASK
-        d = pdel.get(ad, 0); x = pw[ad]
-        w = max(1, d * dpc.get(pp, 0) // x[0] if x[0] > 0 else d // x[1])
+        d = pu_del[ix]; sw = pu_w[ix]
+        w = max(1, d * dpc.get(pp, 0) // sw if sw > 0 else d // pu_c[ix])
         for R, k in ((dOH, (hb(last), o)), (dOD, (dkx(last), o))):
-            x = oagg(R, k)
-            if x[3] is None:
-                x[3] = {}
-            x[3][pp] = x[3].get(pp, 0) + w
+            ag = oagg(R, k)
+            if ag[3] is None:
+                ag[3] = {}
+            ag[3][pp] = ag[3].get(pp, 0) + w
         c = oall(o)[3]; c[pp] = c.get(pp, 0) + w
-    poid = peer_snap(S, pad, pval, ppl, pw, pdel, lastp, now)
-    pad = pval = lastp = pdel = pw = None
+    own = oid = pu_w = None
+    poid = peer_snap(S, pad, pval, ppl, pidx, pu_c, pu_del, pu_last, now)
+    pad = pval = pidx = pu_c = pu_del = pu_last = None
     # Предел базы: лишние — по давности последнего раза, вытесненные — в
     # фильтр Gone. С запасом 5 %: иначе каждый такт на пределе переписывал
     # бы базу второй раз.
@@ -8540,10 +9021,47 @@ def cmd_snap(sd, live, ownf, boot, now):
         os.replace(nw, S.p('addrs') + '.tmp')
     else:
         keep = MAXADDR - MAXADDR // 20
-        s = sorted(lasts)
-        thr = s[n - keep]
-        tie = keep - (n - bisect.bisect_right(s, thr))
-        s = None
+        bk = {}
+        for x in lasts:
+            b = x >> 12
+            bk[b] = bk.get(b, 0) + 1
+        if len(bk) <= 65536:
+            rem = n - keep
+            tb = 0
+            for b in sorted(bk):
+                c = bk[b]
+                if rem < c:
+                    tb = b
+                    break
+                rem -= c
+            bk = None
+            sub = {}
+            gt = 0
+            lo_b = tb << 12
+            hi_b = lo_b + 4095
+            for x in lasts:
+                if x > hi_b:
+                    gt += 1
+                elif x >= lo_b:
+                    sub[x] = sub.get(x, 0) + 1
+            thr = lo_b
+            for x in sorted(sub):
+                c = sub[x]
+                if rem < c:
+                    thr = x
+                    break
+                rem -= c
+            for x, c in sub.items():
+                if x > thr:
+                    gt += c
+            sub = None
+            tie = keep - gt
+        else:
+            bk = None
+            s = sorted(lasts)
+            thr = s[n - keep]
+            tie = keep - (n - bisect.bisect_right(s, thr))
+            s = None
         na24 = {}
         away = 0
         used = set()
@@ -8793,8 +9311,8 @@ def fmt(x, f):
 def footer(C):
     P = [t('Списки сетей — открытый проект AS_Network_List · ' + LINK + ' (BSD-2)',
            'Network lists: open project AS_Network_List · ' + LINK + ' (BSD-2)'),
-         t('Спасибо автору C24Be за данные и идею. Защита в goInstaller.',
-           'Thanks to C24Be for the data and the idea. goInstaller protection.')]
+         t('Спасибо автору C24Be за данные и идею. Защита в goInstaller — potap1978.',
+           'Thanks to C24Be for the data and the idea. goInstaller protection — potap1978.')]
     return ['# ' + l for p in P for l in wrap(p, C - 2, [LINK])]
 
 def perlab(p):
@@ -9120,8 +9638,7 @@ def cmd_ui(sd, infof, now):
         nw = rp = '-'
         if p != 'all':
             lo = now - PER[p]
-            nw = sum(1 for r in X.A.values() if r[1] >= lo and r[0] >= lo)
-            rp = sum(1 for r in X.A.values() if r[1] >= lo and r[0] < lo)
+            nw, rp = X.A.newrep(lo)
         P('per', p, fi, X.naddr(p), fw + sr, nw, rp)
     hs = h24(now)
     vin = []
@@ -9266,7 +9783,7 @@ _shield_stats_tick() {
     [ $(( $(_shield_now) - s )) -ge 300 ] || return 0
     shield_stats_snap
 }
-_shield_has_stats() { _shield_stats_paths; [ -f "$SHIELD_STATS/meta" ]; }
+_shield_has_stats() { _shield_stats_paths; [ ! -L "$SHIELD_STATS" ] && [ -f "$SHIELD_STATS/meta" ]; }
 # Сведения для отчёта: режимы, список, имя сервера, чей порт (SSH — по
 # настройкам sshd, прочие — по слушателю; нет слушателя — «свободен»).
 _shield_stats_info() {  # _shield_stats_info <куда>
@@ -9302,7 +9819,7 @@ _shield_stats_info() {  # _shield_stats_info <куда>
             case "$po" in ''|*[!0-9]*) continue ;; esac
             [ -z "${seen[$po/$pr]:-}" ] || continue
             seen["$po/$pr"]=1
-            l=$(port_holders "$pr" "$po" | head -n 1)
+            l=$(port_holders "$pr" "$po"); l="${l%%$'\n'*}"
             IFS='|' read -r who _ l _ <<<"$l"
             # Ничей порт контейнера — «docker:имя»: подпись — имя контейнера.
             case "$l" in ''|system) l="${who#*:}" ;; *) l=$(prod_name "$l") ;; esac
@@ -9323,7 +9840,10 @@ shield_stats_cli() {
     case "$a:$b" in top:|top:24h|top:7d|top:30d|top:all|reset:|size:|*:) ;; *) usage; return 64 ;; esac
     command -v python3 >/dev/null 2>&1 || { err "$(bi "Нет python3 — статистику не прочесть." "python3 is missing — cannot read the statistics.")"; return 1; }
     if [ "$a" = reset ]; then
-        _shield_has_stats || { say "$(bi "Статистики нет — обнулять нечего." "There are no statistics — nothing to reset.")"; return 0; }
+        osup_busy_refuse && return 1
+        if [ ! -L "$SHIELD_STATS" ]; then
+            _shield_has_stats || { say "$(bi "Статистики нет — обнулять нечего." "There are no statistics — nothing to reset.")"; return 0; }
+        fi
         if [ -z "$yes" ]; then
             if [ ! -t 0 ]; then err "$(bi "Без терминала спросить некого: goinstall --shield stats reset --yes" "No terminal to ask: goinstall --shield stats reset --yes")"; return 64; fi
             if shield_installed; then
@@ -9337,6 +9857,10 @@ shield_stats_cli() {
         if [ -n "${SHIELD_GONE:-}" ]; then ok "$(bi "Статистика удалена: ${SHIELD_STATS}." "The statistics are deleted: ${SHIELD_STATS}.")"; return 0; fi
         ok "$(bi "Статистика обнулена. Списки сетей и правила защиты не менялись." "The statistics are reset. Network lists and protection rules are unchanged.")"
         return 0
+    fi
+    if [ -L "$SHIELD_STATS" ]; then
+        err "$(bi "${SHIELD_STATS} — ссылка, а не каталог; через ссылку не читаю — удалите её сами" "${SHIELD_STATS} is a link, not a directory; I do not read through a link — remove it yourself")"
+        return 1
     fi
     if ! _shield_has_stats && ! shield_installed; then
         say "$(bi "Защита от сканеров не стоит, статистики нет." "Scanner protection is not installed, there are no statistics.")"; return 3
@@ -9366,7 +9890,7 @@ _shield_stats_size_print() {
     done <<<"$1"
     kb=$(( (by + 1023) / 1024 ))
     printf '%s\n' "$(pad_to "$(bi "на диске" "on disk")" 22)${kb} $(bi "КБ" "KB")"
-    printf '%s\n' "$(pad_to "$(bi "собирается с" "collected since")" 22)$([ "$st" -gt 0 ] && printf '%(%d.%m.%Y %H:%M)T' "$st" || printf '—')"
+    printf '%s\n' "$(pad_to "$(bi "собирается с" "collected since")" 22)$([ "$st" -gt 0 ] && _fmt_epoch '%d.%m.%Y %H:%M' "$st" || printf '—')"
     printf '%s\n' "$(pad_to "$(bi "адресов в базе" "addresses in the base")" 22)${rows} $(bi "из" "of") ${mx}"
     printf '%s\n' "$(pad_to "$(bi "адресов всего" "addresses in total")" 22)${na}"
     printf '%s\n' "$(pad_to "$(bi "каталог" "directory")" 22)${SHIELD_STATS}"
@@ -9386,7 +9910,7 @@ shield_stats_reset() {
     _shield_lock_say || { SHIELD_ERR=$(bi "защита занята" "the protection is busy"); return 1; }
     # rm -r: внутри бывают каталоги (недописанный .tmp); ссылка внутри
     # удаляется сама, без того, на что она указывает.
-    for f in "$SHIELD_STATS"/* "$SHIELD_STATS"/.[!.]*; do
+    for f in "$SHIELD_STATS"/* "$SHIELD_STATS"/.[!.]* "$SHIELD_STATS"/..?*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         rm -rf -- "$f"
     done
@@ -9409,15 +9933,28 @@ shield_stats_reset() {
 }
 
 # Ключ=значение в своих файлах: читаем сами, не source.
-_shield_get() {  # _shield_get <файл> <ключ>
-    local l
-    [ -r "$1" ] || return 1
-    while IFS= read -r l || [ -n "$l" ]; do
-        case "$l" in "$2="*) printf '%s' "${l#*=}"; return 0 ;; esac
-    done < "$1"
+_shield_get_v() {  # _shield_get_v <var> <файл> <ключ>
+    local __sg_out="$1" __sg_f="$2" __sg_k="$3" __sg_l=""
+    printf -v "$__sg_out" ''
+    [ -r "$__sg_f" ] || return 1
+    while IFS= read -r __sg_l || [ -n "$__sg_l" ]; do
+        case "$__sg_l" in "$__sg_k="*) printf -v "$__sg_out" '%s' "${__sg_l#*=}"; return 0 ;; esac
+    done < "$__sg_f"
     return 1
 }
-_shield_num() { local v; v=$(_shield_get "$1" "$2") || v=0; case "$v" in ''|*[!0-9]*) v=0 ;; esac; printf '%s' "$v"; }
+_shield_get() {
+    if [ -n "${3:-}" ]; then _shield_get_v "$3" "$1" "$2"; return; fi
+    local __sg_r=""
+    _shield_get_v __sg_r "$1" "$2" || return 1
+    printf '%s' "$__sg_r"
+}
+_shield_num_v() {
+    local __sn_v=""
+    _shield_get_v __sn_v "$2" "$3" || __sn_v=0
+    case "$__sn_v" in ''|*[!0-9]*) __sn_v=0 ;; esac
+    printf -v "$1" '%s' "$__sn_v"
+}
+_shield_num() { local __sn_r=""; _shield_num_v __sn_r "$1" "$2"; printf '%s' "$__sn_r"; }
 _shield_set() {  # _shield_set <файл> <ключ=значение…> — заменить эти ключи, прочее оставить
     local f="$1" l kv k skip
     shift
@@ -9430,7 +9967,7 @@ _shield_set() {  # _shield_set <файл> <ключ=значение…> — з�
         done < "$f"
     fi
     for kv in "$@"; do kv="${kv//$'\n'/ }"; out+=("${kv//$'\r'/ }"); done
-    printf '%s\n' "${out[@]}" > "$f.tmp" 2>/dev/null && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f"
+    ( umask 077; printf '%s\n' ${out[@]+"${out[@]}"} > "$f.tmp" ) 2>/dev/null && chmod 600 "$f.tmp" && mv -f "$f.tmp" "$f"
 }
 # Текст из чужого вывода (ответ nft, ошибка) — одной строкой, без
 # управляющих символов: в журнал и на экран (echo -e не должен ничего раскрыть).
@@ -9439,12 +9976,12 @@ _shield_clean() { printf '%s' "$1" | tr -d '\000-\010\013-\037\177\\' | tr '\n\t
 shield_log() {
     _shield_paths
     [ -d "$SHIELD_DIR" ] || return 0
-    printf '[%(%F %T)T] %s\n' -1 "$*" >> "$SHIELD_LOG" 2>/dev/null
+    ( umask 077; printf '[%s] %s\n' "$(_fmt_epoch '%F %T' -1)" "$*" >> "$SHIELD_LOG" ) 2>/dev/null
     chmod 600 "$SHIELD_LOG" 2>/dev/null
     local s
     s=$(wc -c < "$SHIELD_LOG" 2>/dev/null) || s=0; s="${s//[^0-9]/}"
     if [ "${s:-0}" -gt 262144 ]; then
-        tail -n 2000 "$SHIELD_LOG" > "$SHIELD_LOG.tmp" 2>/dev/null && chmod 600 "$SHIELD_LOG.tmp" 2>/dev/null && mv -f "$SHIELD_LOG.tmp" "$SHIELD_LOG"
+        ( umask 077; tail -n 2000 "$SHIELD_LOG" > "$SHIELD_LOG.tmp" ) 2>/dev/null && chmod 600 "$SHIELD_LOG.tmp" 2>/dev/null && mv -f "$SHIELD_LOG.tmp" "$SHIELD_LOG"
     fi
     return 0
 }
@@ -9464,12 +10001,16 @@ _shield_lock_say() {  # _shield_lock_say [секунд ожидания]
 _shield_lock() {  # _shield_lock [секунд ожидания]
     if [ "${SHIELD_LOCKN:-0}" -gt 0 ]; then SHIELD_LOCKN=$(( SHIELD_LOCKN + 1 )); return 0; fi
     _shield_paths
-    if command -v flock >/dev/null 2>&1 && mkdir -p "$SHIELD_DIR" 2>/dev/null; then
-        chmod 700 "$SHIELD_DIR" 2>/dev/null
-        if exec {SHIELD_LOCKFD}>>"$SHIELD_DIR/.lock"; then
-            chmod 600 "$SHIELD_DIR/.lock" 2>/dev/null
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$SHIELD_DIR" 2>/dev/null || return 1
+        chmod 700 "$SHIELD_DIR" 2>/dev/null || true
+        ( umask 077; [ -e "$SHIELD_DIR/.lock" ] || : > "$SHIELD_DIR/.lock" ) 2>/dev/null || true
+        if { exec {SHIELD_LOCKFD}>>"$SHIELD_DIR/.lock"; } 2>/dev/null; then
+            chmod 600 "$SHIELD_DIR/.lock" 2>/dev/null || true
             if ! flock -w "${1:-60}" "$SHIELD_LOCKFD"; then exec {SHIELD_LOCKFD}>&-; SHIELD_LOCKFD=""; return 1; fi
-        else SHIELD_LOCKFD=""; fi
+        else
+            SHIELD_LOCKFD=""; return 1
+        fi
     fi
     SHIELD_LOCKN=1
     return 0
@@ -9523,6 +10064,8 @@ shield_ssh_ports() {
     local p out=" "
     for p in $(osup_ssh_ports --daemon 2>/dev/null) $(osup_ssh_cfg_ports 2>/dev/null) $(shield_ssh_sock_ports); do
         case "$p" in ''|*[!0-9]*) continue ;; esac
+        [ "${#p}" -le 5 ] || continue
+        p=$(( 10#$p ))
         [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || continue
         case "$out" in *" $p "*) ;; *) out+="$p " ;; esac
     done
@@ -9656,6 +10199,7 @@ _shield_gh_addrs() {
     if ! command -v getent >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then printf -- '-%s\n' getent; return 0; fi
     for h in api.github.com raw.githubusercontent.com github.com codeload.github.com; do
         {
+            [ -n "${SHIELD_LOCKFD:-}" ] && exec {SHIELD_LOCKFD}>&- 2>/dev/null || true
             a=$(timeout 10 getent ahosts "$h" 2>/dev/null | awk '!s[$1]++ { print $1 }')
             if [ -n "$a" ]; then printf '%s\n' "$a"; else printf -- '-%s\n' "$h"; fi
         } &
@@ -9690,7 +10234,7 @@ _shield_gh_note() {
 _shield_vk_gh() {  # _shield_vk_gh <vk4> <vk6>
     local out rc
     SHIELD_GHNET=""; SHIELD_GHADDR=""
-    out=$(_shield_py hits "$1" "$2" "$SHIELD_DIR/exclude" "${SHIELD_GH[@]}" 2>/dev/null); rc=$?
+    out=$(_shield_py hits "$1" "$2" "$SHIELD_DIR/exclude" ${SHIELD_GH[@]+"${SHIELD_GH[@]}"} 2>/dev/null); rc=$?
     [ "$rc" = 7 ] && read -r _ SHIELD_GHNET SHIELD_GHADDR <<<"$out"
     return "$rc"
 }
@@ -9715,6 +10259,7 @@ shield_accept() {
         case "$dst" in vk*) [ -z "$SHIELD_VKERR" ] || continue ;; esac
         e=""; wl=""; pub=""
         case "$dst" in
+            scan4) pub="pub" ;;
             vk4) wl="$SHIELD_WIDE_VK4"; pub="pub" ;;
             vk6) pub="pub" ;;
         esac
@@ -9770,7 +10315,7 @@ shield_accept() {
     if [ -n "$SHIELD_ERR" ]; then rm -rf "$new"; return 1; fi
     # Сеть ВК с адресом GitHub отрезала бы сервер от обновлений (vk_output).
     # Не разрешились адреса — строка в журнал (REVIEW-3 №2а).
-    if [ -z "$SHIELD_VKERR" ] && ! _shield_vk_empty "$new"; then
+    if [ -z "${_IK_SHIELD_LISTS:-}" ] && [ -z "$SHIELD_VKERR" ] && ! _shield_vk_empty "$new"; then
         _shield_gh_resolve
         if _shield_gh_note; then
             _shield_vk_gh "$new/vk4" "$new/vk6"; rc=$?
@@ -10187,7 +10732,7 @@ _shield_check_stale() {  # правила на месте; список стар
 # (не скачался — upderr; скачался, но отклонён — rejwhy).
 _shield_stale_why() {  # _shield_stale_why <дата списка, с>
     local st="$SHIELD_DIR/status" w r
-    w=$(bi "список не обновлялся больше 3 суток (от $(printf '%(%d.%m)T' "$1"))" "the list has not updated for over 3 days (since $(printf '%(%d.%m)T' "$1"))")
+    w=$(bi "список не обновлялся больше 3 суток (от $(_fmt_epoch '%d.%m' "$1"))" "the list has not updated for over 3 days (since $(_fmt_epoch '%d.%m' "$1"))")
     r=$(_shield_get "$st" upderr) || r=""
     if [ -n "$r" ]; then w+=" — $(bi "не скачался" "the download failed"): ${r}"
     else
@@ -10417,7 +10962,7 @@ shield_runner_src() {
     local f
     for f in "$GOINST_BIN" "$GOINST_SELF_PATH"; do
         [ -f "$f" ] || continue
-        grep -qx "GOINST_VERSION=\"${GOINST_VERSION}\"" "$f" 2>/dev/null || continue
+        grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$f" 2>/dev/null || continue
         grep -q '^shield_cli()' "$f" 2>/dev/null || continue
         printf '%s' "$f"; return 0
     done
@@ -10603,7 +11148,7 @@ shield_install() {
         err "$(bi "Таймеру защиты нечего запускать: нет файла скрипта версии ${GOINST_VERSION} (скрипт запущен не из файла, а goinstall другой версии). Чтобы поставить защиту, $(self_fix_hint)" "The protection timer would have nothing to run: no ${GOINST_VERSION} script file (the script is not running from a file, and goinstall is another version). To set up the protection, $(self_fix_hint)")"
         return 1
     fi
-    mkdir -p "$SHIELD_DIR" && chmod 700 "$SHIELD_DIR" || { err "$(bi "Не создать ${SHIELD_DIR}." "Cannot create ${SHIELD_DIR}.")"; return 1; }
+    ( umask 077; mkdir -p "$SHIELD_DIR" ) && chmod 700 "$SHIELD_DIR" || { err "$(bi "Не создать ${SHIELD_DIR}." "Cannot create ${SHIELD_DIR}.")"; return 1; }
     _shield_lock_say || return 1
     d=$(mktemp -d "${TMPDIR:-/tmp}/goinst-shield.XXXXXX") || { _shield_unlock; return 1; }
     say "$(bi "Скачиваю списки AS_Network_List…" "Downloading the AS_Network_List lists…")"
@@ -10703,24 +11248,27 @@ shield_install() {
     # списком: что не будет работать (решение владельца 03.11.2026).
     [ "$vk" = 1 ] && _shield_vk_say on
     say "$(bi "Списки обновляются сами раз в сутки. «ВК: не выпускать» и исключения — в меню «Защита от сканеров»." "The lists update themselves daily. “VK: block outbound” and exclusions are in the “Scanner protection” menu.")"
-    _shield_casc_offer
-    [ "$vk" = 1 ] && _shield_tty && _shield_vkc_ask
-    _shield_node_say
+    if [ -z "${_IK_SHIELD_LISTS:-}" ]; then
+        _shield_casc_offer
+        [ "$vk" = 1 ] && _shield_tty && _shield_vkc_ask
+        _shield_node_say
+    fi
     return 0
 }
 
-_shield_nets() {  # _shield_nets <N> → «N сеть|сети|сетей»
-    local n="${1:-0}" w
-    case "$n" in ''|*[!0-9]*) n=0 ;; esac
-    if [ "${LANG_CODE:-ru}" = en ]; then if [ "$n" = 1 ]; then w=network; else w=networks; fi
+_shield_nets_v() {  # _shield_nets_v <var> <N> → «N сеть|сети|сетей»
+    local __sn_n="${2:-0}" __sn_w
+    case "$__sn_n" in ''|*[!0-9]*) __sn_n=0 ;; esac
+    if [ "${LANG_CODE:-ru}" = en ]; then if [ "$__sn_n" = 1 ]; then __sn_w=network; else __sn_w=networks; fi
     else
-        case $(( n % 100 )) in
-            11|12|13|14) w=сетей ;;
-            *) case $(( n % 10 )) in 1) w=сеть ;; 2|3|4) w=сети ;; *) w=сетей ;; esac ;;
+        case $(( __sn_n % 100 )) in
+            11|12|13|14) __sn_w=сетей ;;
+            *) case $(( __sn_n % 10 )) in 1) __sn_w=сеть ;; 2|3|4) __sn_w=сети ;; *) __sn_w=сетей ;; esac ;;
         esac
     fi
-    printf '%s %s' "$n" "$w"
+    printf -v "$1" '%s %s' "$__sn_n" "$__sn_w"
 }
+_shield_nets() { local __sn_r=""; _shield_nets_v __sn_r "${1:-0}"; printf '%s' "$__sn_r"; }
 
 # shield_state [--live] — состояние для меню, сводки и status.
 # → SHS_ST (none|off|ok|bad), SHS_WHY, SHS_SCAN, SHS_VK, SHS_N, SHS_NX, SHS_DATE
@@ -10733,28 +11281,57 @@ _shield_nets() {  # _shield_nets <N> → «N сеть|сети|сетей»
 # SHS_TEXT/SHS_TOK — строка меню. --live спрашивает nft и при поломке
 # восстанавливает (как такт таймера).
 shield_state() {
-    local st m d c now r
+    local st m d=0 c=0 now=0 r=0 _ln="" _k="" _v="" _res="" _why="" _wk="" _rejwhy="" _applied=0 _cnt=0
     _shield_paths
     SHS_ST=none; SHS_WHY=""; SHS_SCAN=0; SHS_VK=0; SHS_N=0; SHS_NX=0; SHS_DATE=""; SHS_AGE=0; SHS_CHECK=""
     SHS_DROPS=""; SHS_REJS=""; SHS_REJ=""; SHS_NEX=0; SHS_NBL=0; SHS_UNSUP=""; SHS_UPDERR=""; SHS_SINCE=""; SHS_VKREJ=""; SHS_WHYS=""; SHS_VKEMPTY=0
     st="$SHIELD_DIR/status"; m="$SHIELD_DIR/lists/meta"
     if [ ! -f "$SHIELD_DIR/settings" ]; then
-        r=$(head -1 "$SHIELD_DIR/declined" 2>/dev/null) || r=""
-        case "$r" in unsupported*) SHS_UNSUP="${r#unsupported }" ;; esac
+        if [ -r "$SHIELD_DIR/declined" ] && IFS= read -r _ln < "$SHIELD_DIR/declined" 2>/dev/null; then
+            case "$_ln" in unsupported*) SHS_UNSUP="${_ln#unsupported }" ;; esac
+        fi
         _shield_text; return 0
     fi
-    [ "$(_shield_get "$SHIELD_DIR/settings" scan)" = 1 ] && SHS_SCAN=1
-    [ "$(_shield_get "$SHIELD_DIR/settings" vk)" = 1 ] && SHS_VK=1
-    now=$(_shield_now); d=$(_shield_num "$m" date)
-    [ "$d" -gt 0 ] && { SHS_DATE=$(printf '%(%d.%m)T' "$d"); SHS_AGE=$(( now - d )); }
-    SHS_N=$(_shield_num "$st" nets); SHS_NX=$(_shield_num "$st" nx)
-    c=$(_shield_num "$st" check); [ "$c" -gt 0 ] && SHS_CHECK=$(printf '%(%d.%m %H:%M)T' "$c")
-    r=$(_shield_num "$st" rej); [ "$r" -gt 0 ] && [ "$r" -ge "$d" ] && SHS_REJ=$(_shield_get "$st" rejwhy)
-    SHS_UPDERR=$(_shield_get "$st" upderr) || SHS_UPDERR=""
-    SHS_VKREJ=$(_shield_get "$st" vkwhy) || SHS_VKREJ=""
+    local _shs_scan="" _shs_vk=""
+    _shield_get "$SHIELD_DIR/settings" scan _shs_scan || _shs_scan=""
+    _shield_get "$SHIELD_DIR/settings" vk _shs_vk || _shs_vk=""
+    [ "$_shs_scan" = 1 ] && SHS_SCAN=1
+    [ "$_shs_vk" = 1 ] && SHS_VK=1
+    _shield_now_v now
+    _shield_num_v d "$m" date
+    [ "$d" -gt 0 ] && { _fmt_epoch_v SHS_DATE '%d.%m' "$(( 10#$d ))"; SHS_AGE=$(( now - 10#$d )); }
+    if [ -r "$st" ]; then
+        local _got_nets=0 _got_nx=0 _got_chk=0 _got_rej=0 _got_rw=0 _got_ue=0 _got_vw=0 _got_res=0 _got_why=0 _got_wk=0 _got_app=0
+        while IFS= read -r _ln || [ -n "$_ln" ]; do
+            _k="${_ln%%=*}"; _v="${_ln#*=}"
+            case "$_k" in
+                nets)    [ "$_got_nets" = 0 ] && { _got_nets=1; case "$_v" in ''|*[!0-9]*) ;; *) SHS_N="$_v" ;; esac; } ;;
+                nx)      [ "$_got_nx" = 0 ]   && { _got_nx=1;   case "$_v" in ''|*[!0-9]*) ;; *) SHS_NX="$_v" ;; esac; } ;;
+                check)   [ "$_got_chk" = 0 ]  && { _got_chk=1;  case "$_v" in ''|*[!0-9]*) ;; *) c="$_v" ;; esac; } ;;
+                rej)     [ "$_got_rej" = 0 ]  && { _got_rej=1;  case "$_v" in ''|*[!0-9]*) ;; *) r="$_v" ;; esac; } ;;
+                rejwhy)  [ "$_got_rw" = 0 ]   && { _got_rw=1;   _rejwhy="$_v"; } ;;
+                upderr)  [ "$_got_ue" = 0 ]   && { _got_ue=1;   SHS_UPDERR="$_v"; } ;;
+                vkwhy)   [ "$_got_vw" = 0 ]   && { _got_vw=1;   SHS_VKREJ="$_v"; } ;;
+                result)  [ "$_got_res" = 0 ]  && { _got_res=1;  _res="$_v"; } ;;
+                why)     [ "$_got_why" = 0 ]  && { _got_why=1;  _why="$_v"; } ;;
+                wk)      [ "$_got_wk" = 0 ]   && { _got_wk=1;   _wk="$_v"; } ;;
+                applied) [ "$_got_app" = 0 ]  && { _got_app=1;  case "$_v" in ''|*[!0-9]*) ;; *) _applied="$_v" ;; esac; } ;;
+            esac
+        done < "$st"
+    fi
+    [ "$c" -gt 0 ] && _fmt_epoch_v SHS_CHECK '%d.%m %H:%M' "$c"
+    [ "$r" -gt 0 ] && [ "$r" -ge "$d" ] && SHS_REJ="$_rejwhy"
     _shield_vk_empty && SHS_VKEMPTY=1
-    [ -s "$SHIELD_DIR/exclude" ] && SHS_NEX=$(grep -c . "$SHIELD_DIR/exclude")
-    [ -s "$SHIELD_DIR/block" ] && SHS_NBL=$(grep -c . "$SHIELD_DIR/block")
+    if [ -s "$SHIELD_DIR/exclude" ]; then
+        _cnt=0
+        while IFS= read -r _ln || [ -n "$_ln" ]; do [ -n "$_ln" ] && _cnt=$(( _cnt + 1 )); done < "$SHIELD_DIR/exclude"
+        SHS_NEX="$_cnt"
+    fi
+    if [ -s "$SHIELD_DIR/block" ]; then
+        _cnt=0
+        while IFS= read -r _ln || [ -n "$_ln" ]; do [ -n "$_ln" ] && _cnt=$(( _cnt + 1 )); done < "$SHIELD_DIR/block"
+        SHS_NBL="$_cnt"
+    fi
     if [ "$SHS_SCAN" = 0 ] && [ "$SHS_VK" = 0 ]; then SHS_ST=off; _shield_text; return 0; fi
     SHS_ST=ok
     if [ "${1:-}" = --live ]; then
@@ -10763,26 +11340,42 @@ shield_state() {
         if _shield_lock 0; then
             shield_check --quiet
             _shield_unlock
-            [ "$(_shield_get "$st" result)" = fail ] && { SHS_ST=bad; SHS_WHY=$(_shield_get "$st" why); SHS_WHYS=$(_shield_why_short "$(_shield_get "$st" wk)"); }
-        elif ! shield_live_ok || [ "$(_shield_get "$st" result)" = fail ]; then
-            SHS_ST=bad; SHS_WHY=$(_shield_get "$st" why); SHS_WHYS=$(_shield_why_short "$(_shield_get "$st" wk)")
+            _shield_get_v _res "$st" result || _res=""
+            if [ "$_res" = fail ]; then
+                SHS_ST=bad
+                _shield_get_v SHS_WHY "$st" why || SHS_WHY=""
+                _shield_get_v _wk "$st" wk || _wk=""
+                SHS_WHYS=$(_shield_why_short "$_wk")
+            fi
+        elif ! shield_live_ok || [ "$_res" = fail ]; then
+            SHS_ST=bad; SHS_WHY="$_why"; SHS_WHYS=$(_shield_why_short "$_wk")
             [ -n "$SHS_WHY" ] || { SHS_WHY=$(_shield_live_text "$SHIELD_LIVE"); SHS_WHYS=$(_shield_why_short rules); }
         fi
-    elif [ "$(_shield_get "$st" result)" = fail ]; then SHS_ST=bad; SHS_WHY=$(_shield_get "$st" why); SHS_WHYS=$(_shield_why_short "$(_shield_get "$st" wk)")
+        _shield_num_v _applied "$st" applied
+    elif [ "$_res" = fail ]; then
+        SHS_ST=bad; SHS_WHY="$_why"; SHS_WHYS=$(_shield_why_short "$_wk")
     fi
     if [ "$SHS_ST" = ok ] && [ "$SHS_AGE" -gt 259200 ]; then
         SHS_ST=bad; SHS_WHY=$(_shield_stale_why "$d"); SHS_WHYS=$(_shield_why_short stale)
     fi
-    c=$(_shield_num "$st" applied); [ "$c" -gt 0 ] && SHS_SINCE=$(printf '%(%d.%m %H:%M)T' "$c")
+    [ "$_applied" -gt 0 ] && _fmt_epoch_v SHS_SINCE '%d.%m %H:%M' "$_applied"
     _shield_text
 }
 _shield_text() {
+    local _sn="" _a="" _b=""
     case "$SHS_ST" in
         ok)  SHS_TOK=ok
-             if [ "$SHS_SCAN" = 1 ]; then SHS_TEXT="$(bi "вкл" "on") · $(_shield_nets "$SHS_N") · $(bi "список от" "list from") ${SHS_DATE:-—}"
-             else SHS_TEXT="$(bi "ВК вкл · список от" "VK on · list from") ${SHS_DATE:-—}"; fi ;;
-        bad) SHS_TOK=err; SHS_TEXT="✗ $(bi "не работает" "not working")" ;;
-        *)   SHS_TOK=muted; SHS_TEXT=$(bi "выкл" "off") ;;
+             if [ "$SHS_SCAN" = 1 ]; then
+                 ut "вкл" "on"; _a="$UI_TX"
+                 _shield_nets_v _sn "$SHS_N"
+                 ut "список от" "list from"; _b="$UI_TX"
+                 SHS_TEXT="${_a} · ${_sn} · ${_b} ${SHS_DATE:-—}"
+             else
+                 ut "ВК вкл · список от" "VK on · list from"
+                 SHS_TEXT="${UI_TX} ${SHS_DATE:-—}"
+             fi ;;
+        bad) SHS_TOK=err; ut "не работает" "not working"; SHS_TEXT="✗ ${UI_TX}" ;;
+        *)   SHS_TOK=muted; ut "выкл" "off"; SHS_TEXT="$UI_TX" ;;
     esac
 }
 # Строка главного меню: короткое состояние в колонку, остальное — в пояснение
@@ -10813,7 +11406,12 @@ _shield_why_short() {  # _shield_why_short <stale|gh|ports|rules|…>
 # Замечание для меню и сводки при входе (как у компонентов) → SHIELD_PROBS.
 shield_probs() {
     SHIELD_PROBS=()
-    [ "${SHS_ST:-}" = bad ] && SHIELD_PROBS+=("$(bi "Защита от сканеров" "Scanner protection")|$(bi "не работает" "not working"): ${SHS_WHY:-?}|$(bi "Защита от сканеров" "Scanner protection"): ${SHS_WHYS:-$(bi "не работает" "not working")}|goinstall --shield check|err")
+    if [ "${SHS_ST:-}" = bad ]; then
+        local _sp_n="" _sp_nw=""
+        ut "Защита от сканеров" "Scanner protection"; _sp_n="$UI_TX"
+        ut "не работает" "not working"; _sp_nw="$UI_TX"
+        SHIELD_PROBS+=("${_sp_n}|${_sp_nw}: ${SHS_WHY:-?}|${_sp_n}: ${SHS_WHYS:-${_sp_nw}}|goinstall --shield check|err")
+    fi
     # Узлы каскада в списках (решение владельца 04.11.2026).
     _shield_casc_probs
     _shield_peer_probs
@@ -10954,13 +11552,13 @@ if mode == 'pro' or (mode != 'lite' and dom in (None, '')):
 if not isinstance(dom, str):
     sys.exit(2)
 d = dom.strip().lower().rstrip('.')
-if len(d) > 253 or '..' in d or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*\.[a-z]{2,}', d):
+if len(d) > 253 or '..' in d or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})', d):
     sys.exit(2)
 print(d)
 PY
 }
 # Домены ВК — на случай, когда адреса домена не разрешились (нет сети, DNS).
-# Сверено с сетями списка ВК; не здесь.
+# Сверены 03.11.2026 с сетями списка ВК; внешних сервисов в них нет — не здесь.
 _shield_mask_known() {
     case ".$1" in
         *.vk.com|*.vk.ru|*.vk.me|*.vk.company|*.vkontakte.ru|*.vkvideo.ru|*.userapi.com|*.vk-cdn.net|*.vkuser.net) return 0 ;;
@@ -11085,6 +11683,7 @@ _shield_vkc_leak() {
 shield_set_vkc() {  # <all|direct>
     local old f
     shield_installed || return 3
+    osup_busy_refuse && return 1
     f="$SHIELD_DIR/settings"
     if ! _shield_kaskad_pro 3; then
         err "$(bi "Режим ВК для клиентов каскада — только на узле $(prod_name gokaskad) 3.x, а его здесь нет." "The VK mode for cascade clients is only for a $(prod_name gokaskad) 3.x node, and there is none here.")"
@@ -11144,7 +11743,7 @@ _shield_vkc_ask() {
     if [ "$want" = "$cur" ]; then say "$(bi "Оставил как есть:" "Left as is:") $(_shield_vkc_name "$cur")."; return 0; fi
     shield_set_vkc "$want"
 }
-shield_do_vkc() { _shield_vkc_ask; }
+shield_do_vkc() { osup_busy_refuse && return 1; _shield_vkc_ask; }
 # Строка status (только goKaskad pro).
 _shield_vkc_status() {
     local m
@@ -11330,12 +11929,15 @@ def read(path, limit=MAXF):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = b''
-        while len(data) <= limit:
+        chunks = []
+        tot = 0
+        while tot <= limit:
             b = os.read(fd, 65536)
             if not b:
                 break
-            data += b
+            chunks.append(b)
+            tot += len(b)
+        data = b''.join(chunks)
     except OSError:
         return None
     finally:
@@ -11371,7 +11973,7 @@ def src_nat(t):
                 s = tag('dnat', p.group(1) if p else '', q.group(1) if q else '')
             node(addr_port(m.group(1)), s)
             continue
-        m = re.search(r'(?:^|[ \t])dnat(?:[ \t]+ip6?)?[ \t]+to[ \t]+(\[[0-9A-Fa-f:.]{2,45}\]|[0-9A-Fa-f:.]{2,45})(?:[ \t]|$)', l)
+        m = re.search(r'(?:^|[ \t])dnat(?:[ \t]+ip6?)?[ \t]+to[ \t]+(\[[0-9A-Fa-f:.]{2,45}\](?::[0-9]{1,5})?|[0-9A-Fa-f:.]{2,45})(?:[ \t;]|$)', l)
         if m:
             c = re.search(r'comment[ \t]+"kaskad:([0-9]{1,5}):(tcp|udp)"', l)
             if c:
@@ -11500,7 +12102,8 @@ def krun(path, args, tmo):
     except (OSError, ValueError):
         return None, False, None
     end = time.monotonic() + tmo
-    data = b''
+    chunks = []
+    nbytes = 0
     late = big = False
     rc = None
     fd = p.stdout.fileno()
@@ -11517,8 +12120,9 @@ def krun(path, args, tmo):
             b = os.read(fd, 65536)
             if not b:
                 break
-            data += b
-            if len(data) > MAXF:
+            chunks.append(b)
+            nbytes += len(b)
+            if nbytes > MAXF:
                 big = True
                 break
         if not late and not big:
@@ -11538,7 +12142,7 @@ def krun(path, args, tmo):
         p.stdout.close()
     if late or big:
         return None, late, None
-    return data, False, rc
+    return b''.join(chunks), False, rc
 
 def kbad(x):
     raise ValueError(x)
@@ -11867,7 +12471,7 @@ _shield_kctl() {  # _shield_kctl <tick|ui>
     now=$(_shield_now)
     if [ "${1:-ui}" != tick ]; then
         at=$(_shield_num "$d/meta" at)
-        [ "$at" -gt 0 ] && [ "$now" -ge "$at" ] && [ $(( now - at )) -lt 900 ] && return 0
+        [ "$at" -gt 0 ] && [ "$now" -ge $(( 10#$at )) ] && [ $(( now - 10#$at )) -lt 900 ] && return 0
     fi
     if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f -- "$d"; fi
     [ -d "$d" ] || mkdir -m 700 "$d" 2>/dev/null || return 0
@@ -12338,7 +12942,7 @@ _shield_peer_scan() {
     shield_installed || return 1
     command -v python3 >/dev/null 2>&1 || return 1
     # Порты VPN (ss и docker ps) — только когда в статистике есть кандидаты.
-    if [ -s "$SHIELD_STATS/peer" ]; then
+    if [ ! -L "$SHIELD_STATS" ] && [ -s "$SHIELD_STATS/peer" ]; then
         while read -r p x; do
             [[ "$p" =~ ^[0-9]{1,5}/(tcp|udp)$ ]] && [[ "$x" =~ ^[a-z]{1,12}$ ]] || continue
             VP[$p]="$x"; vp+=("$p")
@@ -12504,6 +13108,7 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         [ -n "$out" ] || say "$(bi "Исключений нет." "No exclusions.")"
         return 0
     fi
+    osup_busy_refuse && return 1
     command -v python3 >/dev/null 2>&1 || { err "$(bi "Нет python3." "python3 is missing.")"; return 3; }
     if [ "$op" = add ]; then
         if ! shield_installed; then
@@ -12513,7 +13118,7 @@ shield_exclude_cli() {  # shield_exclude_cli <add|del|list> [значение…
         return $?
     fi
     _shield_lock_say || return 3
-    shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
+    ( umask 077; shield_addrs > "$SHIELD_DIR/addrs" ) 2>/dev/null; chmod 600 "$SHIELD_DIR/addrs" 2>/dev/null || true
     # Сначала каждое значение — в запись файла: номер — как в list, до
     # удаления (после него номера сдвинутся); иначе строка как записана,
     # потом — после приведения (5.188.140.17 → 5.188.140.17/32).
@@ -12592,11 +13197,13 @@ _shield_peer_pending() {
 # Включить/выключить часть: scan|vk 0|1. Выключено всё — таблица остаётся
 # ради счёта статистики (1.2.4); без счёта (stl=0) — снимается.
 shield_toggle() {  # shield_toggle <scan|vk> <0|1>
-    local scan vk
+    local scan vk old_scan old_vk
     shield_installed || return 3
+    osup_busy_refuse && return 1
     _shield_lock_say || return 1
     scan=$(_shield_get "$SHIELD_DIR/settings" scan) || scan=0
     vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+    old_scan="$scan"; old_vk="$vk"
     if [ "$1:$2" = vk:1 ]; then
         # Уже включён — менять нечего; находку такта (ghhit) не трогаем.
         [ "$vk" = 1 ] && { _shield_unlock; ok "$(bi "«ВК: не выпускать» уже включено." "“VK: block outbound” is already on.")"; return 0; }
@@ -12610,6 +13217,7 @@ shield_toggle() {  # shield_toggle <scan|vk> <0|1>
     fi
     _shield_set "$SHIELD_DIR/settings" "scan=$scan" "vk=$vk"
     if ! shield_apply; then
+        _shield_set "$SHIELD_DIR/settings" "scan=$old_scan" "vk=$old_vk"
         err "$(bi "Не применилось: ${SHIELD_ERR}" "Did not apply: ${SHIELD_ERR}")"
         shield_log "$(bi "переключение $1=$2 не применилось: ${SHIELD_ERR}" "switching $1=$2 did not apply: ${SHIELD_ERR}")"
         _shield_unlock; return 1
@@ -12647,16 +13255,29 @@ shield_toggle() {  # shield_toggle <scan|vk> <0|1>
 # Удалить защиту: правила, юниты, файлы. Отказ записывается — само больше
 # не предложит; меню даёт включить снова.
 shield_remove() {
+    local sdir
     _shield_paths
+    osup_busy_refuse && return 1
+    _shield_paths
+    sdir="${SHIELD_DIR:-}"
+    while [ "${#sdir}" -gt 1 ] && [ "${sdir%/}" != "$sdir" ]; do sdir="${sdir%/}"; done
+    if [ -L "$sdir" ] || ! _safe_rm_dir "$sdir"; then
+        warn "$(bi "Каталог защиты задан странно (${SHIELD_DIR:-пусто}) — ничего не удаляю." "The protection directory looks wrong (${SHIELD_DIR:-empty}) — removing nothing.")"
+        return 1
+    fi
     _shield_lock_say || return 1
     # Последний час счёта — в статистику до снятия таблицы; сама статистика
     # остаётся (stats/), стирает её --shield stats reset.
     shield_stats_snap
-    shield_teardown || warn "$(bi "Таблицу ${SHIELD_TABLE} снять не вышло." "Could not remove the ${SHIELD_TABLE} table.")"
-    case "$SHIELD_DIR" in
-        /*/*) find "$SHIELD_DIR" -mindepth 1 -maxdepth 1 ! -name .lock ! -name stats -exec rm -rf {} + 2>/dev/null ;;
-    esac
-    printf 'removed\n' > "$SHIELD_DIR/declined" 2>/dev/null; chmod 600 "$SHIELD_DIR/declined" 2>/dev/null
+    if ! shield_teardown; then
+        warn "$(bi "Таблицу ${SHIELD_TABLE} снять не вышло." "Could not remove the ${SHIELD_TABLE} table.")"
+        _shield_unlock
+        return 1
+    fi
+    if [ ! -L "$sdir" ] && _safe_rm_dir "$sdir"; then
+        find -P "$sdir" -mindepth 1 -maxdepth 1 ! -name .lock ! -name stats -exec rm -rf -- {} + 2>/dev/null
+    fi
+    ( umask 077; printf 'removed\n' > "$sdir/declined" ) 2>/dev/null; chmod 600 "$sdir/declined" 2>/dev/null
     _shield_unlock
     ok "$(bi "Защита от сканеров удалена: таблица, таймер и списки сняты." "Scanner protection is removed: the table, the timer and the lists are gone.")"
     if [ -z "${_IK_NO_STATS_NOTE:-}" ] && _shield_has_stats; then
@@ -12672,7 +13293,7 @@ shield_list_add() {  # shield_list_add <exclude|block> <адрес/сеть>
     local kind="$1" v h out rc f n
     SHIELD_ADDED_HOST=""; SHIELD_DUP=""
     _shield_paths; f="$SHIELD_DIR/$kind"
-    shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
+    ( umask 077; shield_addrs > "$SHIELD_DIR/addrs" ) 2>/dev/null; chmod 600 "$SHIELD_DIR/addrs" 2>/dev/null || true
     if [ "$kind" = block ]; then out=$(_shield_py addr block "$2" "$SHIELD_DIR/addrs" 2>/dev/null); rc=$?
     else out=$(_shield_py addr allow "$2" "$SHIELD_DIR/addrs" 2>/dev/null); rc=$?; fi
     case "$rc" in
@@ -12744,9 +13365,12 @@ shield_offer() {
     # Умолчание «Да» — решение владельца; поэтому Enter, нажатый заранее
     # (отсчёт сводки, вопрос о MTU), не должен стать ответом.
     [ -t 0 ] && ui_flush_input
+    CONFIRM_EOF=""; CONFIRM_BAD=""
     if ! confirm "$(bi "Включить защиту от сканеров?" "Turn on scanner protection?")" y; then
-        mkdir -p "$SHIELD_DIR" 2>/dev/null && chmod 700 "$SHIELD_DIR" 2>/dev/null
-        printf 'declined\n' > "$SHIELD_DIR/declined" 2>/dev/null; chmod 600 "$SHIELD_DIR/declined" 2>/dev/null
+        if [ -z "${CONFIRM_EOF:-}" ] && [ -z "${CONFIRM_BAD:-}" ]; then
+            mkdir -p "$SHIELD_DIR" 2>/dev/null && chmod 700 "$SHIELD_DIR" 2>/dev/null
+            ( umask 077; printf 'declined\n' > "$SHIELD_DIR/declined" ) 2>/dev/null; chmod 600 "$SHIELD_DIR/declined" 2>/dev/null
+        fi
         say "$(bi "Не включаю. Включить потом: меню → «Защита от сканеров» или goinstall --shield on" "Not turning it on. Later: menu → “Scanner protection” or goinstall --shield on")"
         return 0
     fi
@@ -12792,7 +13416,8 @@ shield_cli() {
         status) shield_status_print; return $? ;;
         check)  case "$b" in
                     --json) shift 2; shield_check_json "$@"; return $? ;;
-                    ''|-*) ;;
+                    '') ;;
+                    -*) usage; return 64 ;;
                     *) shift; shield_check_text "$@"; return $? ;;
                 esac
                 shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
@@ -12814,6 +13439,7 @@ shield_cli() {
                     shift
                 done
                 shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
+                osup_busy_refuse && return 1
                 _shield_lock_say || return 1
                 shield_update ${uf:+"$uf"}; rc=$?; _shield_unlock
                 return "$rc" ;;
@@ -12824,6 +13450,7 @@ shield_cli() {
                 shield_install; rc=$?; [ "$rc" -eq 0 ] || return 1; return 0 ;;
         off|remove)
                 shield_installed || { say "$(bi "Защита от сканеров не стоит." "Scanner protection is not installed.")"; return 3; }
+                osup_busy_refuse && return 1
                 if [ -z "$yes" ]; then
                     if [ ! -t 0 ]; then err "$(bi "Без терминала спросить некого: goinstall --shield ${a} --yes" "No terminal to ask: goinstall --shield ${a} --yes")"; return 64; fi
                     if [ "$a" = off ]; then confirm "$(bi "Выключить защиту от сканеров и ботов?" "Turn off the scanner and bot protection?")" n || { say "$(bi "Оставил как есть." "Left as is.")"; return 0; }
@@ -12954,11 +13581,13 @@ _shield_pause() { echo -ne "  $(bi "Нажмите Enter, чтобы верну�
 # обычном терминале): вопросы «1) Да / 2) Нет» и итог словами.
 shield_do_on() { osup_busy_refuse || shield_install; }
 shield_do_scan() {
+    osup_busy_refuse && return 1
     if [ "$(_shield_get "$SHIELD_DIR/settings" scan)" = 1 ]; then
         confirm "$(bi "Выключить защиту от сканеров и ботов? Порты сервера снова будут видны сетям из списка." "Turn off the scanner and bot protection? The server's ports become visible to the listed networks again.")" n && shield_toggle scan 0
     else shield_toggle scan 1; fi
 }
 shield_do_vk() {
+    osup_busy_refuse && return 1
     if [ "$(_shield_get "$SHIELD_DIR/settings" vk)" = 1 ]; then shield_toggle vk 0; return $?; fi
     # Пустой ВК — сразу отказ, без вопроса (его повторит и shield_toggle).
     _shield_vk_empty_refuse || return 1
@@ -12968,8 +13597,9 @@ shield_do_vk() {
     _shield_vk_say ask "${SHIELD_MASKITEM:-}"
     confirm "$(bi "Включить «ВК: не выпускать»?" "Turn on “VK: block outbound”?")" n && SHIELD_VKLISTED=1 shield_toggle vk 1
 }
-shield_do_update() { _shield_lock_say || return 1; shield_update; local rc=$?; _shield_unlock; return "$rc"; }
+shield_do_update() { osup_busy_refuse && return 1; _shield_lock_say || return 1; shield_update; local rc=$?; _shield_unlock; return "$rc"; }
 shield_do_remove() {
+    osup_busy_refuse && return 1
     confirm "$(bi "Удалить защиту от сканеров: правила, таймер, списки?" "Remove scanner protection: the rules, the timer, the lists?")" n && shield_remove
 }
 shield_menu() {
@@ -13000,6 +13630,7 @@ shield_menu() {
 shield_list_menu() {  # shield_list_menu <exclude|block>
     local kind="$1" a i l
     local -a rows=()
+    osup_busy_refuse && return 1
     _shield_paths
     while true; do
         rows=()
@@ -13094,8 +13725,8 @@ _osup_paths() {
     OSUP_UNITF="${GOINST_SYSTEMD_DIR:-$r/etc/systemd/system}/$OSUP_UNIT"
     OSUP_HOOK="${GOINST_OSUP_HOOK:-$r/etc/profile.d/goinstall-osupgrade.sh}"
 }
-_osup_now() { printf '%(%s)T' -1; }
-osup_log() { _osup_paths; mkdir -p "$OSUP_DIR" 2>/dev/null; printf '[%(%F %T)T] %s\n' -1 "$*" >> "$OSUP_LOG" 2>/dev/null; return 0; }
+_osup_now() { _ver_now; }
+osup_log() { _osup_paths; ( umask 077; mkdir -p "$OSUP_DIR" && chmod 700 "$OSUP_DIR"; printf '[%s] %s\n' "$(_fmt_epoch '%F %T' -1)" "$*" >> "$OSUP_LOG" ) 2>/dev/null; chmod 600 "$OSUP_LOG" 2>/dev/null; return 0; }
 
 # Состояние: OSU[ключ], заметки итога OSU_NOTES («имя|что|коротко|шаг|sev»,
 # как UD_PROB) и сделанное OSU_DID. Время шагов — «t:<метка>=начало конец»,
@@ -13119,12 +13750,14 @@ osup_load() {  # rc 1 — состояния нет
     for k in reboots attempt started finished seen kick; do
         case "${OSU[$k]:-}" in ''|*[!0-9]*) [ -n "${OSU[$k]:-}" ] && OSU[$k]=0 ;; esac
     done
-    for k in "${!OSU[@]}"; do
-        case "$k" in
-            n:*) case "${OSU[$k]}" in ''|*[!0-9]*) OSU[$k]=0 ;; esac ;;
-            t:*) [[ "${OSU[$k]}" =~ ^[0-9]+( [0-9]+)?$ ]] || unset "OSU[$k]" ;;
-        esac
-    done
+    if [ "${#OSU[@]}" -gt 0 ]; then
+        for k in "${!OSU[@]}"; do
+            case "$k" in
+                n:*) case "${OSU[$k]}" in ''|*[!0-9]*) OSU[$k]=0 ;; esac ;;
+                t:*) [[ "${OSU[$k]}" =~ ^[0-9]+( [0-9]+)?$ ]] || unset "OSU[$k]" ;;
+            esac
+        done
+    fi
     # «Идёт» без живого исполнителя — прервано: службу сняли вручную, enable
     # не прошёл, исполнитель упал. Иначе запреты висели бы вечно. Сам
     # исполнитель (OSUP_IN_RUNNER) видит состояние как есть.
@@ -13197,7 +13830,7 @@ osup_save() {
     tmp="$OSUP_STATE.tmp"
     {
         for k in status from to target started finished reboots attempt step msg seen kick; do printf '%s=%s\n' "$k" "${OSU[$k]:-}"; done
-        for k in "${!OSU[@]}"; do case "$k" in t:*|n:*) printf '%s=%s\n' "$k" "${OSU[$k]}" ;; esac; done
+        [ "${#OSU[@]}" -gt 0 ] && for k in "${!OSU[@]}"; do case "$k" in t:*|n:*) printf '%s=%s\n' "$k" "${OSU[$k]}" ;; esac; done
         for n in ${OSU_DID[@]+"${OSU_DID[@]}"}; do printf 'did=%s\n' "$n"; done
         for n in ${OSU_NOTES[@]+"${OSU_NOTES[@]}"}; do printf 'note=%s\n' "$n"; done
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$OSUP_STATE"
@@ -13206,7 +13839,15 @@ osup_set() { local v="${2//$'\n'/ }"; OSU[$1]="${v//$'\r'/}"; }
 osup_note() { OSU_NOTES+=("${1//$'\n'/ }"); }    # «имя|что|коротко|шаг|sev»
 osup_did() { OSU_DID+=("${1//$'\n'/ }"); }
 # Идёт ли обновление: без разбора всего состояния.
-osup_busy() { _osup_paths; grep -qx 'status=running' "$OSUP_STATE" 2>/dev/null && osup_alive; }
+osup_busy() {
+    local _ob_l=""
+    _osup_paths
+    [ -r "$OSUP_STATE" ] || return 1
+    while IFS= read -r _ob_l || [ -n "$_ob_l" ]; do
+        [ "$_ob_l" = "status=running" ] && { osup_alive; return $?; }
+    done < "$OSUP_STATE"
+    return 1
+}
 osup_busy_text() { bi "идёт обновление Ubuntu — дождитесь окончания (goinstall покажет ход)" "an Ubuntu upgrade is running — wait until it finishes (goinstall shows the progress)"; }
 osup_busy_refuse() { osup_busy || return 1; err "$(osup_busy_text)"; return 0; }
 
@@ -13332,11 +13973,11 @@ _osup_ufw_active() { local s; s=$(LC_ALL=C ufw status 2>/dev/null) || s=""; grep
 # ListenAddress с портом слушает свой порт, без порта (в том числе «::») —
 # порты Port; Port нет — 22. Нет ни sshd -T, ни файлов — пусто: нет и SSH.
 osup_ssh_cfg_ports() {
-    local r="${GOINST_FS_ROOT:-}" f t n any=0 out=""
+    local r="${GOINST_FS_ROOT:-}" f t n any=0 out="" norm="" p
     local -a P=() L=()
     if t=$(sshd -T 2>/dev/null) && [ -n "$t" ]; then
-        out=$(sed -n -E 's/^listenaddress[[:space:]]+.*:([0-9]+)([[:space:]].*)?$/\1/p' <<<"$t")
-        [ -n "$out" ] || out=$(sed -n -E 's/^port[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' <<<"$t")
+        out=$(sed -n -E 's/^listenaddress[[:space:]]+.*:([0-9]{1,5})([[:space:]].*)?$/\1/p' <<<"$t")
+        [ -n "$out" ] || out=$(sed -n -E 's/^port[[:space:]]+([0-9]{1,5})[[:space:]]*$/\1/p' <<<"$t")
     fi
     if [ -z "$out" ]; then
         n=0
@@ -13344,21 +13985,28 @@ osup_ssh_cfg_ports() {
             [ -r "$f" ] || continue
             any=1
             # shellcheck disable=SC2207
-            P+=($(sed -n -E 's/^[[:space:]]*[Pp]ort[[:space:]]*[=[:space:]][[:space:]]*([0-9]+).*/\1/p' "$f"))
+            P+=($(sed -n -E 's/^[[:space:]]*[Pp][Oo][Rr][Tt][[:space:]]*[=[:space:]][[:space:]]*([0-9]{1,5})([[:space:]]|#|$).*/\1/p' "$f"))
             # ListenAddress host:port и [v6]:port (Д3).
             # shellcheck disable=SC2207
-            L+=($(sed -n -E -e 's/^[[:space:]]*[Ll]isten[Aa]ddress[[:space:]]*[=[:space:]][[:space:]]*\[[^]]*\]:([0-9]+).*/\1/p' \
-                            -e 's/^[[:space:]]*[Ll]isten[Aa]ddress[[:space:]]*[=[:space:]][[:space:]]*[^:[:space:]]+:([0-9]+)([[:space:]].*)?$/\1/p' "$f"))
-            t=$(grep -c -E '^[[:space:]]*[Ll]isten[Aa]ddress[[:space:]]*[=[:space:]]' "$f" 2>/dev/null) || t=0
+            L+=($(sed -n -E -e 's/^[[:space:]]*[Ll][Ii][Ss][Tt][Ee][Nn][Aa][Dd][Dd][Rr][Ee][Ss][Ss][[:space:]]*[=[:space:]][[:space:]]*\[[^]]*\]:([0-9]{1,5})([[:space:]]|#|$).*/\1/p' \
+                            -e 's/^[[:space:]]*[Ll][Ii][Ss][Tt][Ee][Nn][Aa][Dd][Dd][Rr][Ee][Ss][Ss][[:space:]]*[=[:space:]][[:space:]]*[^:[:space:]]+:([0-9]{1,5})([[:space:]]|#|$).*/\1/p' "$f"))
+            t=$(grep -c -E '^[[:space:]]*[Ll][Ii][Ss][Tt][Ee][Nn][Aa][Dd][Dd][Rr][Ee][Ss][Ss][[:space:]]*[=[:space:]]' "$f" 2>/dev/null) || t=0
             n=$(( n + ${t:-0} ))
         done
         [ "$any" = 1 ] || return 0
         [ "${#P[@]}" -gt 0 ] || P=(22)
         # Адреса без порта (или ListenAddress нет вовсе) слушают порты Port.
-        if [ "$n" -eq 0 ] || [ "$n" -gt "${#L[@]}" ]; then out="${P[*]} ${L[*]}"; else out="${L[*]}"; fi
+        if [ "$n" -eq 0 ] || [ "$n" -gt "${#L[@]}" ]; then out="${P[*]} ${L[*]:-}"; else out="${L[*]:-}"; fi
     fi
-    # shellcheck disable=SC2086
-    out=$(printf '%s\n' $out | sort -un | tr '\n' ' ')
+    for p in $out; do
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        [ "${#p}" -le 5 ] || continue
+        p=$(( 10#$p ))
+        [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || continue
+        norm+="$p"$'\n'
+    done
+    out=""
+    [ -n "$norm" ] && out=$(printf '%s' "$norm" | sort -un | tr '\n' ' ')
     printf '%s' "$out"
 }
 # Слушатель sshd — сам демон, а не процесс сессии: родитель 1 (0 — sshd
@@ -13389,7 +14037,7 @@ osup_ssh_ports() {
     local acc p a po pr pi out=" " all=" " dm=0
     [ "${1:-}" = --daemon ] && { dm=1; shift; }
     if [ "$#" -gt 0 ]; then acc=" $1 "; else acc=" $(osup_ssh_cfg_ports) "; fi
-    _SCAN_STAMP=""; scan_listeners
+    [ "${GOINST_SCAN_CACHE:-0}" = 1 ] || _SCAN_STAMP=""; scan_listeners
     while IFS='|' read -r p a po pr pi; do
         [ "$p" = tcp ] || continue
         case "$pr" in
@@ -13423,7 +14071,7 @@ osup_comp_installed() {
         spec=$(comp_spec "$id"); pats+=" ${spec%%|*}"; spec="${spec#*|}"; pats+=" ${spec%%|*}"
     done
     set -f
-    for p in "${names[@]}"; do
+    for p in ${names[@]+"${names[@]}"}; do
         for pat in $pats; do
             case "$pat" in *@py*) continue ;; esac
             # shellcheck disable=SC2053
@@ -13432,7 +14080,7 @@ osup_comp_installed() {
     done
     set +f
 }
-_osup_has_pkg() { grep -qx "$1" <<<"$OSUP_PKGS"; }
+_osup_has_pkg() { grep -qxF -- "$1" <<<"$OSUP_PKGS"; }
 _osup_pkgs_now() { OSUP_PKGS=$(_comp_dpkg | awk -F'|' '$1 != "" && substr($4,2,1) ~ /[iUFWt]/ {sub(/:.*/, "", $1); print $1}'); }
 # Службы, которые сверяются до и после.
 osup_units_watch() {
@@ -13448,7 +14096,7 @@ osup_units_watch() {
     printf '%s' "$out"
 }
 _osup_docker_names() { command -v docker >/dev/null 2>&1 || return 0; _comp_t 10 docker ps --format '{{.Names}}' 2>/dev/null; }
-_osup_prompt() { sed -n -E 's/^[[:space:]]*Prompt[[:space:]]*=[[:space:]]*([a-z]+).*/\1/p' "$OSUP_RU" 2>/dev/null | head -1; }
+_osup_prompt() { sed -n -E '/^[[:space:]]*Prompt[[:space:]]*=[[:space:]]*[a-z]+/{s/^[[:space:]]*Prompt[[:space:]]*=[[:space:]]*([a-z]+).*/\1/p;q;}' "$OSUP_RU" 2>/dev/null; }
 _osup_set_prompt() {  # _osup_set_prompt <значение>; без sed -i: на macOS он другой
     local tmp="$OSUP_RU.goinst"
     [ -f "$OSUP_RU" ] || return 0
@@ -13629,8 +14277,8 @@ _osup_start_inner() {
     # Копия скрипта для службы — ТОЙ ЖЕ версии, что запущена: старая не знает
     # --os-upgrade-run, и служба падала бы на каждой загрузке. Из bash <(curl …)
     # $0 — не файл, тогда goinstall, но только этой же версии.
-    if [ -f "$GOINST_SELF_PATH" ] && grep -qx "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_SELF_PATH" 2>/dev/null; then src="$GOINST_SELF_PATH"
-    elif [ -f "$GOINST_BIN" ] && grep -qx "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then src="$GOINST_BIN"; fi
+    if [ -f "$GOINST_SELF_PATH" ] && grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_SELF_PATH" 2>/dev/null; then src="$GOINST_SELF_PATH"
+    elif [ -f "$GOINST_BIN" ] && grep -qxF -- "GOINST_VERSION=\"${GOINST_VERSION}\"" "$GOINST_BIN" 2>/dev/null; then src="$GOINST_BIN"; fi
     if [ -z "$src" ]; then OSUP_ERR=$(bi "сначала обновите команду goinstall (запустите goinstall) — для службы нужен скрипт версии ${GOINST_VERSION}" "update the goinstall command first (run goinstall) — the unit needs the ${GOINST_VERSION} script"); return 1; fi
     mkdir -p "$OSUP_DIR" 2>/dev/null && chmod 700 "$OSUP_DIR" 2>/dev/null || { OSUP_ERR=$(bi "не создать ${OSUP_DIR}" "cannot create ${OSUP_DIR}"); return 1; }
     if [ "$retry" = 0 ] || [ ! -d "$OSUP_BEFORE" ]; then rm -rf "$OSUP_BEFORE"; osup_before || { OSUP_ERR=$(bi "не записать снимок «до»" "cannot write the “before” snapshot"); return 1; }; fi
@@ -13638,14 +14286,16 @@ _osup_start_inner() {
         # Повтор: сделанные шаги остаются, оборванный пойдёт заново. Начатый
         # прыжок, после которого выпуск уже вырос, остаётся начатым: его
         # пакеты исполнитель доведёт до отметки (обрыв после base-files).
-        for k in "${!OSU[@]}"; do
-            case "$k" in
-                t:rel-*) [[ "${OSU[$k]}" == *" "* ]] && continue
-                         [ "$(_osup_vnum "$OS_VER")" -gt "$(_osup_vnum "${k#t:rel-}")" ] || unset "OSU[$k]" ;;
-                t:*) [[ "${OSU[$k]}" == *" "* ]] || unset "OSU[$k]" ;;
-                n:*) unset "OSU[$k]" ;;
-            esac
-        done
+        if [ "${#OSU[@]}" -gt 0 ]; then
+            for k in "${!OSU[@]}"; do
+                case "$k" in
+                    t:rel-*) [[ "${OSU[$k]}" == *" "* ]] && continue
+                             [ "$(_osup_vnum "$OS_VER")" -gt "$(_osup_vnum "${k#t:rel-}")" ] || unset "OSU[$k]" ;;
+                    t:*) [[ "${OSU[$k]}" == *" "* ]] || unset "OSU[$k]" ;;
+                    n:*) unset "OSU[$k]" ;;
+                esac
+            done
+        fi
         osup_set status running; osup_set attempt "$a"; osup_set reboots 0; osup_set msg ""; osup_set finished ""; osup_set step ""; osup_set seen 0
         OSU_NOTES=(); OSU_DID=()
         osup_log "=== повтор, попытка ${a}"
@@ -13790,20 +14440,52 @@ osup_dru() {  # osup_dru <выпуск, с которого прыжок>
 # --os-upgrade-run при работающей службе). flock есть в util-linux; без него —
 # по живому run.pid.
 osup_run() {
-    local rc fd p
+    local rc=0 fd="" locked=0 p child="" sig="" ot_t ot_i ot_h had_m=0
     _osup_paths
     OSUP_IN_RUNNER=1
-    mkdir -p "$OSUP_DIR" 2>/dev/null
+    ( umask 077; mkdir -p "$OSUP_DIR" ) 2>/dev/null; chmod 700 "$OSUP_DIR" 2>/dev/null || true
     if command -v flock >/dev/null 2>&1; then
-        if { exec {fd}>>"$OSUP_DIR/run.lock"; } 2>/dev/null && ! flock -n "$fd"; then
-            osup_log "исполнитель уже работает — второй не запускаю"; return 0
+        if { exec {fd}>>"$OSUP_DIR/run.lock"; } 2>/dev/null; then
+            chmod 600 "$OSUP_DIR/run.lock" 2>/dev/null || true
+            if ! flock -n "$fd"; then
+                exec {fd}>&-
+                osup_log "исполнитель уже работает — второй не запускаю"; return 0
+            fi
+            locked=1
         fi
     elif p=$(osup_runner_pid) && [ "$p" != "$$" ]; then
         osup_log "исполнитель уже работает (pid ${p}) — второй не запускаю"; return 0
     fi
-    printf '%s\n' "$$" > "$OSUP_DIR/run.pid" 2>/dev/null
-    _osup_run; rc=$?
+    ( umask 077; printf '%s\n' "$$" > "$OSUP_DIR/run.pid" ) 2>/dev/null
+    ot_t=$(trap -p TERM); ot_i=$(trap -p INT); ot_h=$(trap -p HUP)
+    [[ $- == *m* ]] && had_m=1
+    set -m
+    if [ "$locked" = 1 ]; then
+        ( exec {fd}>&-; _osup_run ) &
+    else
+        ( _osup_run ) &
+    fi
+    child=$!
+    [ "$had_m" = 1 ] || set +m
+    trap 'sig=143; kill -TERM -- "-$child" 2>/dev/null || true' TERM
+    trap 'sig=130; kill -TERM -- "-$child" 2>/dev/null || true' INT
+    trap 'sig=129; kill -TERM -- "-$child" 2>/dev/null || true' HUP
+    while :; do
+        rc=0
+        wait "$child" || rc=$?
+        if [ -n "$sig" ]; then
+            kill -0 -- "-$child" 2>/dev/null || break
+            sleep 0.05
+        else
+            kill -0 "$child" 2>/dev/null || break
+        fi
+    done
+    if [ -n "$ot_t" ]; then eval "$ot_t"; else trap - TERM; fi
+    if [ -n "$ot_i" ]; then eval "$ot_i"; else trap - INT; fi
+    if [ -n "$ot_h" ]; then eval "$ot_h"; else trap - HUP; fi
     rm -f "$OSUP_DIR/run.pid" 2>/dev/null
+    [ "$locked" = 1 ] && exec {fd}>&-
+    [ -n "$sig" ] && return "$sig"
     return "$rc"
 }
 _osup_run() {
@@ -14048,15 +14730,23 @@ osup_fix_lists() {
         fi
         txt=$(sed -E 's/(^|[[:space:]])(focal|jammy)([-[:space:]]|$)/\1noble\3/g' "$f" 2>/dev/null) || txt=""
         okk=1
+        local active=0 kind="" rest="" url_rx='^https?://[][A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$' suite_rx='^[A-Za-z0-9._/-]+$'
         while IFS= read -r line; do
-            case "$line" in deb\ *|deb-src\ *) ;; *) continue ;; esac
-            line="${line#* }"; line=$(sed -E 's/^\[[^]]*\][[:space:]]*//' <<<"$line")
-            url="${line%% *}"; line="${line#* }"; suite="${line%% *}"
-            [ -n "$url" ] && [ -n "$suite" ] || continue
-            _comp_t 20 curl -sfI -o /dev/null --max-time 20 "${url%/}/dists/${suite}/InRelease" 2>/dev/null \
-                || _comp_t 20 curl -sfI -o /dev/null --max-time 20 "${url%/}/dists/${suite}/Release" 2>/dev/null \
+            kind=""; rest=""
+            read -r kind rest <<<"$line" || continue
+            case "$kind" in deb|deb-src) ;; *) continue ;; esac
+            while [[ "$rest" =~ ^\[[^]]*\][[:space:]]*(.*)$ ]]; do rest="${BASH_REMATCH[1]}"; done
+            url=""; suite=""
+            read -r url suite _ <<<"$rest" || true
+            if [ -z "$url" ] || [ -z "$suite" ] || ! [[ "$url" =~ $url_rx ]] || ! [[ "$suite" =~ $suite_rx ]] || [[ "/$suite/" == *"/../"* ]] || [[ "/$suite/" == *"/./"* ]]; then
+                okk=0; osup_log "источник ${short}: не разобрать строку ${kind}"; continue
+            fi
+            active=$(( active + 1 ))
+            _comp_t 20 curl -sfIL -o /dev/null --max-time 20 --proto =https,http --proto-redir =https,http -- "${url%/}/dists/${suite}/InRelease" 2>/dev/null \
+                || _comp_t 20 curl -sfIL -o /dev/null --max-time 20 --proto =https,http --proto-redir =https,http -- "${url%/}/dists/${suite}/Release" 2>/dev/null \
                 || { okk=0; osup_log "источник ${short}: нет ${suite} в ${url}"; }
         done <<<"$txt"
+        [ "$active" -gt 0 ] || okk=0
         if [ "$okk" = 1 ] && [ -n "$txt" ] && printf '%s\n' "$txt" > "$a" 2>/dev/null; then
             chmod 644 "$a" 2>/dev/null; rm -f "$f"
             osup_did "$(bi "источник apt ${short} снова включён — на noble" "apt source ${short} is enabled again — on noble")"; osup_log "источник ${short} включён на noble"
@@ -14267,7 +14957,7 @@ osup_dismiss() {
     local t
     osup_load || return 0
     [ "${OSU[status]:-}" = failed ] || return 1
-    t=$(printf '%(%Y%m%d-%H%M%S)T' -1)
+    _fmt_epoch_v t '%Y%m%d-%H%M%S' -1
     mv -f "$OSUP_STATE" "$OSUP_DIR/state.failed-$t" 2>/dev/null || return 1
     rm -f "$OSUP_HOOK" 2>/dev/null
     osup_cleanup
@@ -14317,17 +15007,19 @@ osup_stall() {
     OSUP_STALLTX=""
     osup_progress
     now=$(_osup_now)
-    [ $(( now - OSUP_CURT )) -ge "${GOINST_OSUP_STALL_STEP:-3600}" ] || return 1
+    [ $(( now - 10#${OSUP_CURT:-0} )) -ge "${GOINST_OSUP_STALL_STEP:-3600}" ] || return 1
     m=0
     for lf in "$OSUP_LOG" "$main"; do
         t=$(_osup_mtime "$lf") || t=""
         case "$t" in ''|*[!0-9]*) continue ;; esac
+        [ "${#t}" -le 12 ] || continue
+        t=$(( 10#$t ))
         [ "$t" -gt "$m" ] && m=$t
     done
     [ "$m" -gt 0 ] || return 1
-    [ $(( now - m )) -ge "${GOINST_OSUP_STALL_LOG:-1200}" ] || return 1
+    [ $(( now - 10#$m )) -ge "${GOINST_OSUP_STALL_LOG:-1200}" ] || return 1
     case "$OSUP_CUR" in rel-*) f="/var/log/dist-upgrade/main.log" ;; *) f="$OSUP_LOG" ;; esac
-    OSUP_STALLTX=$(bi "журнал не растёт $(( (now - m) / 60 )) мин — возможно, зависло: ${f}" "the log has not grown for $(( (now - m) / 60 )) min — it may be stuck: ${f}")
+    OSUP_STALLTX=$(bi "журнал не растёт $(( (now - 10#$m) / 60 )) мин — возможно, зависло: ${f}" "the log has not grown for $(( (now - 10#$m) / 60 )) min — it may be stuck: ${f}")
     return 0
 }
 
@@ -14504,6 +15196,7 @@ UI_COLOR="true"; UI_BG="dark"; UI_ASCII=0
 UI_C=80; UI_R=24; UI_COLS=80; UI_LINES=24
 UI_BODY=(); UI_INFO=""; UI_KEYS=""
 UI_GRADN=0
+declare -A UI_SGR=() UI_SGRSEL=() UI_ASC=() UI_MVBAD=() UI_MVNOTES=()
 
 # Токены «Аркады»: снято с design/handoff/spec/tokens.json.
 # имя|тёмный|светлый|256 тёмный|256 светлый|ANSI-16|без цвета|жирный|текст выделения на тёмном
@@ -14534,25 +15227,35 @@ out|#9fe3ff|#4a97c9|153|68|96|-|0|-'
 # статуса своя буква (✓ v, ✚ +, ◆ ~).
 # Полосы и сетка статистики защиты — design/shield/handoff-stats/.../spec/ascii-fallback-shield.json;
 # «×» (всплеск) и «№» (топ) там не названы, а в экранах есть — x и #.
-_UI_ASC='─ - ━ - │ | ┌ + ┐ + └ + ┘ + ├ + ┤ + ┬ + ┴ + ┼ + ╭ + ╮ + ╰ + ╯ + ═ = ║ | ╔ + ╗ + ╚ + ╝ + █ # ▓ # ▒ = ░ . ▀ " ▄ _ ▌ [ ▐ ] ▏ = ▎ = ▍ = ▋ = ▊ = ▉ = ▕ ] ● * ○ o ▲ ^ ▼ V ▸ > ◆ ~ ✓ v ✗ x ✚ + · . → > ← < ↑ ^ ↓ v … . — - « " » " – - ⠋ | ⠙ / ⠹ - ⠸ \ ⠼ | ⠴ / ⠦ - ⠧ \ ⠇ | ⠏ / ▁ _ ▂ _ ▃ - ▅ = ▇ # ┊ : × x № #'
+_UI_ASC='─ - ━ - │ | ┌ + ┐ + └ + ┘ + ├ + ┤ + ┬ + ┴ + ┼ + ╭ + ╮ + ╰ + ╯ + ═ = ║ | ╔ + ╗ + ╚ + ╝ + █ # ▓ # ▒ = ░ . ▀ " ▄ _ ▌ [ ▐ ] ▏ = ▎ = ▍ = ▋ = ▊ = ▉ = ▕ ] ● * ○ o ▲ ^ ▼ V ▸ > ◆ ~ ✓ v ✗ x ✚ + · . → > ← < ↑ ^ ↓ v … . — - « " » " “ " ” " – - ⠋ | ⠙ / ⠹ - ⠸ \ ⠼ | ⠴ / ⠦ - ⠧ \ ⠇ | ⠏ / ▁ _ ▂ _ ▃ - ▅ = ▇ # ┊ : × x № #'
 
 # Локаль сессии не установлена (SSH принёс ru_RU.UTF-8, а на сервере её
 # нет) — bash считает байты вместо символов, и кириллица рвёт рамки.
 # C.UTF-8 есть на любой современной Ubuntu и Debian; нет и её — ASCII.
 ui_locale_fix() {
-    local cm la
-    if [ -n "${GOINST_ASCII:-}" ]; then UI_ASCII=1; return 0; fi
-    cm=$(locale charmap 2>/dev/null) || cm=""
-    case "$cm" in UTF-8|utf8|UTF8) UI_ASCII=0; return 0 ;; esac
-    # Список — в переменную, не в `| grep -q`: под pipefail grep закрывает
-    # канал на первом совпадении, locale -a ловит SIGPIPE, и «C.UTF-8 нет»
-    # выходило там, где она есть (на macOS — каждый раз).
-    la=$(locale -a 2>/dev/null) || la=""
-    if grep -qiE '^c\.utf-?8$' <<<"$la"; then
-        export LC_ALL=C.UTF-8
-        UI_ASCII=0; return 0
+    local _u='─' cm la
+    if [ "${#_u}" -eq 1 ]; then
+        UI_ASCII=0
+        _UI_BM=0
+    else
+        cm=$(locale charmap 2>/dev/null) || cm=""
+        case "$cm" in
+            UTF-8|utf8|UTF8) UI_ASCII=0 ;;
+            *)
+                # Список — в переменную, не в `| grep -q`: под pipefail grep закрывает
+                # канал на первом совпадении, locale -a ловит SIGPIPE, и «C.UTF-8 нет»
+                # выходило там, где она есть (на macOS — каждый раз).
+                la=$(locale -a 2>/dev/null) || la=""
+                if grep -qiE '^c\.utf-?8$' <<<"$la"; then
+                    export LC_ALL=C.UTF-8
+                    UI_ASCII=0
+                else
+                    UI_ASCII=1
+                fi ;;
+        esac
+        _ui_bm_sync
     fi
-    UI_ASCII=1
+    [ -n "${GOINST_ASCII:-}" ] && UI_ASCII=1
     return 0
 }
 
@@ -14603,9 +15306,6 @@ ui_size_next() {  # следующий размер по кругу, запом�
 }
 ui_size() {
     local c l m
-    c="${GOINST_UI_COLS:-$(tput cols 2>/dev/null)}"; l="${GOINST_UI_LINES:-$(tput lines 2>/dev/null)}"
-    case "$c" in ''|*[!0-9]*) c=80 ;; esac
-    case "$l" in ''|*[!0-9]*) l=24 ;; esac
     _tty_size c l
     UI_COLS="$c"; UI_LINES="$l"; UI_PADL=0; UI_PADT=0; UI_SMALL=0
     if [ "$c" -lt 46 ] || [ "$l" -lt 24 ]; then
@@ -14645,22 +15345,30 @@ _ui_to256() {
 }
 
 # Последовательности цвета для каждого токена в текущем режиме и фоне.
+declare -ga UI_GRAD_EQ=()
 ui_tokens() {
-    declare -gA UI_SGR=() UI_SGRSEL=()
-    UI_GRAD=(); UI_GRADN=0
-    local name td tl nd nl a16 nc bold selfg fg n256 rgb code codes sel_bg="" sel_fg="" sel256 hexs a b c r g bb n
-    local line
-    # Фон и текст выделенной строки.
+    UI_SGR=(); UI_SGRSEL=()
+    UI_GRAD=(); UI_GRAD_EQ=(); UI_GRADN=0
+    local name td tl nd nl a16 nc bold selfg fg n256 rgb code codes sel_bg="" sel_fg="" sel256 hexs r g bb n grad_hexs=""
+    # Фон и текст выделенной строки + сбор строки grad за один проход до раздачи.
     while IFS='|' read -r name td tl nd nl a16 nc bold selfg; do
-        [ "$name" = sel ] || continue
-        if [ "$UI_BG" = dark ]; then hexs="$td"; sel256="$nd"; else hexs="$tl"; sel256="$nl"; fi
-        _ui_rgb rgb "$hexs"
-        case "$UI_COLOR" in
-            true) sel_bg="48;2;$rgb" ;;
-            256) sel_bg="48;5;$sel256" ;;
+        case "$name" in
+            sel)
+                if [ "$UI_BG" = dark ]; then hexs="$td"; sel256="$nd"; else hexs="$tl"; sel256="$nl"; fi
+                _ui_rgb rgb "$hexs"
+                case "$UI_COLOR" in
+                    true) sel_bg="48;2;$rgb" ;;
+                    256) sel_bg="48;5;$sel256" ;;
+                esac
+                if [ "$UI_BG" = dark ] && [ "$selfg" != "-" ]; then sel_fg="$selfg"; fi ;;
+            grad)
+                if [ "$UI_BG" = dark ]; then grad_hexs="$td"; else grad_hexs="$tl"; fi ;;
         esac
-        if [ "$UI_BG" = dark ] && [ "$selfg" != "-" ]; then sel_fg="$selfg"; fi
     done <<<"$_UI_TOKENS"
+    local sel_fg_code=""
+    if [ -n "$sel_fg" ]; then
+        if [ "$UI_COLOR" = true ]; then _ui_rgb rgb "$sel_fg"; sel_fg_code="38;2;$rgb"; else sel_fg_code="38;5;231"; fi
+    fi
     while IFS='|' read -r name td tl nd nl a16 nc bold selfg; do
         [ -n "$name" ] || continue
         if [ "$UI_BG" = dark ]; then fg="$td"; n256="$nd"; else fg="$tl"; n256="$nl"; fi
@@ -14669,10 +15377,12 @@ ui_tokens() {
             none)
                 [ "$nc" != "-" ] && codes="$nc"
                 UI_SGR[$name]=$'\033[0'"${codes:+;$codes}m"
-                UI_SGRSEL[$name]=$'\033[0'"${codes:+;$codes};7m" ;;
+                UI_SGRSEL[$name]=$'\033[0'"${codes:+;$codes};7m"
+                UI_SGR["${name}+sel"]="${UI_SGRSEL[$name]}" ;;
             16)
                 UI_SGR[$name]=$'\033[0;'"${a16}m"
-                UI_SGRSEL[$name]=$'\033[0;'"${a16};7m" ;;
+                UI_SGRSEL[$name]=$'\033[0;'"${a16};7m"
+                UI_SGR["${name}+sel"]="${UI_SGRSEL[$name]}" ;;
             256|true)
                 [ "$bold" = 1 ] && codes="1;"
                 if [ "$name" = grad ]; then
@@ -14681,93 +15391,177 @@ ui_tokens() {
                     if [ "$UI_COLOR" = true ]; then _ui_rgb rgb "$fg"; code="38;2;$rgb"
                     else code="38;5;$n256"; fi
                     UI_SGR[$name]=$'\033[0;'"${codes}${code}m"
-                    if [ -n "$sel_fg" ]; then
-                        if [ "$UI_COLOR" = true ]; then _ui_rgb rgb "$sel_fg"; code="38;2;$rgb"; else code="38;5;231"; fi
-                    fi
+                    [ -n "$sel_fg_code" ] && code="$sel_fg_code"
                     UI_SGRSEL[$name]=$'\033[0;'"${codes}${code}${sel_bg:+;$sel_bg}m"
+                    UI_SGR["${name}+sel"]="${UI_SGRSEL[$name]}"
                 fi ;;
         esac
     done <<<"$_UI_TOKENS"
     # Перелив рамки: цвет клетки по номеру колонки, от первого цвета ко второму.
-    if [ "$UI_COLOR" = true ] || [ "$UI_COLOR" = 256 ]; then
-        while IFS='|' read -r name td tl nd nl a16 nc bold selfg; do
-            [ "$name" = grad ] || continue
-            if [ "$UI_BG" = dark ]; then hexs="$td"; else hexs="$tl"; fi
-            local ha="${hexs%%:*}" hb="${hexs##*:}" ar ag ab br bg2 bb2 i den
-            ar=$((16#${ha:1:2})); ag=$((16#${ha:3:2})); ab=$((16#${ha:5:2}))
-            br=$((16#${hb:1:2})); bg2=$((16#${hb:3:2})); bb2=$((16#${hb:5:2}))
-            den=$(( UI_C - 1 )); [ "$den" -lt 1 ] && den=1
-            for ((i = 0; i < UI_C; i++)); do
-                r=$(( ar + ( (br - ar) * i * 2 + den ) / (2 * den) ))
-                g=$(( ag + ( (bg2 - ag) * i * 2 + den ) / (2 * den) ))
-                bb=$(( ab + ( (bb2 - ab) * i * 2 + den ) / (2 * den) ))
-                if [ "$UI_COLOR" = true ]; then UI_GRAD[$i]=$'\033[0;'"38;2;$r;$g;${bb}m"
-                else _ui_to256 n "$r" "$g" "$bb"; UI_GRAD[$i]=$'\033[0;'"38;5;${n}m"; fi
-            done
-            UI_GRADN="$UI_C"
-        done <<<"$_UI_TOKENS"
+    if { [ "$UI_COLOR" = true ] || [ "$UI_COLOR" = 256 ]; } && [ -n "$grad_hexs" ]; then
+        local ha="${grad_hexs%%:*}" hb="${grad_hexs##*:}" ar ag ab br bg2 bb2 i den
+        ar=$((16#${ha:1:2})); ag=$((16#${ha:3:2})); ab=$((16#${ha:5:2}))
+        br=$((16#${hb:1:2})); bg2=$((16#${hb:3:2})); bb2=$((16#${hb:5:2}))
+        den=$(( UI_C - 1 )); [ "$den" -lt 1 ] && den=1
+        local dr=$(( br - ar )) dg=$(( bg2 - ag )) db=$(( bb2 - ab ))
+        for ((i = 0; i < UI_C; i++)); do
+            r=$(( ar + ( dr >= 0 ? dr * i * 2 + den : dr * i * 2 - den ) / (2 * den) ))
+            g=$(( ag + ( dg >= 0 ? dg * i * 2 + den : dg * i * 2 - den ) / (2 * den) ))
+            bb=$(( ab + ( db >= 0 ? db * i * 2 + den : db * i * 2 - den ) / (2 * den) ))
+            if [ "$UI_COLOR" = true ]; then UI_GRAD[$i]=$'\033[0;'"38;2;$r;$g;${bb}m"
+            else _ui_to256 n "$r" "$g" "$bb"; UI_GRAD[$i]=$'\033[0;'"38;5;${n}m"; fi
+            UI_GRAD_EQ[$i]="${UI_GRAD[$i]}═"
+        done
+        UI_GRADN="$UI_C"
     fi
-    declare -gA UI_ASC=()
-    local k v
-    set -f
-    # shellcheck disable=SC2086
-    set -- $_UI_ASC
-    set +f
-    while [ $# -ge 2 ]; do UI_ASC["$1"]="$2"; shift 2; done
+    if [ "${#UI_ASC[@]}" -eq 0 ]; then
+        set -f
+        # shellcheck disable=SC2086
+        set -- $_UI_ASC
+        set +f
+        while [ $# -ge 2 ]; do UI_ASC["$1"]="$2"; shift 2; done
+    fi
     return 0
 }
 
 # ── сегменты ───────────────────────────────────────────────────────────
 # ui_len <сегменты> → UI_N — длина строки в клетках.
 ui_len() {
-    local s="$1" t n=0
-    while [ -n "$s" ]; do
-        t="${s%%"${UI_RS}"*}"; s="${s#*"${UI_RS}"}"
-        t="${t#*"${UI_US}"}"; n=$(( n + ${#t} ))
-    done
+    local seg txt n=0 _ng=0
+    local IFS="$UI_RS"
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    if (( _UI_BM == 0 )); then
+        for seg in $1; do
+            txt="${seg#*"$UI_US"}"
+            (( n += ${#txt} ))
+        done
+    else
+        for seg in $1; do
+            txt="${seg#*"$UI_US"}"
+            txt="${txt//[$'\x80'-$'\xbf']/}"
+            (( n += ${#txt} ))
+        done
+    fi
+    (( _ng )) && set +f
     UI_N=$n
 }
 # ui_padr <текст> <ширина> → UI_P: дополнить пробелами или обрезать с «…».
 ui_padr() {
-    local s="$1" n="$2"
-    if [ "${#s}" -gt "$n" ]; then UI_P="${s:0:$(( n - 1 ))}…"
-    else printf -v UI_P '%s%*s' "$s" "$(( n - ${#s} ))" ''; fi
+    local s="$1" n="$2" l _c d
+    if (( _UI_BM == 0 )); then l=${#s}
+    else _c="${s//[$'\x80'-$'\xbf']/}"; l=${#_c}; fi
+    if (( l > n )); then
+        if (( n <= 0 )); then UI_P=""
+        elif (( n == 1 )); then UI_P="…"
+        elif (( _UI_BM == 0 )); then UI_P="${s:0:n-1}…"
+        else _str_cut_v UI_P "$s" "$(( n - 1 ))"; UI_P+="…"; fi
+    else
+        d=$(( n - l ))
+        if (( d <= 256 )); then UI_P="${s}${_UI_R_SP:0:d}"
+        else printf -v UI_P '%s%*s' "$s" "$d" ''; fi
+    fi
 }
 # ui_rep <символ> <сколько> → UI_P
-ui_rep() { local i s=""; for ((i = 0; i < $2; i++)); do s+="$1"; done; UI_P="$s"; }
+ui_rep() {
+    local n="$2"
+    if (( n <= 0 )); then UI_P=""; return 0; fi
+    if (( _UI_BM == 0 && n <= 256 )); then
+        case "$1" in
+            '═') UI_P="${_UI_R_EQ:0:n}"; return 0 ;;
+            '─') UI_P="${_UI_R_DA:0:n}"; return 0 ;;
+            '░') UI_P="${_UI_R_SH:0:n}"; return 0 ;;
+            '█') UI_P="${_UI_R_BL:0:n}"; return 0 ;;
+            ' ') UI_P="${_UI_R_SP:0:n}"; return 0 ;;
+        esac
+    elif (( n <= 256 )) && [ "$1" = ' ' ]; then
+        UI_P="${_UI_R_SP:0:n}"; return 0
+    fi
+    local i s=""
+    for ((i = 0; i < n; i++)); do s+="$1"; done
+    UI_P="$s"
+}
 # ui_fit <сегменты> <ширина> → UI_FIT и UI_FITN: не шире W, хвост — «…».
-ui_fit() {
-    local s="$1" w="$2" seg tok txt used=0 out="" l
-    while [ -n "$s" ]; do
-        [ "$used" -ge "$w" ] && break
-        seg="${s%%"${UI_RS}"*}"; s="${s#*"${UI_RS}"}"
-        tok="${seg%%"${UI_US}"*}"; txt="${seg#*"${UI_US}"}"
-        l=${#txt}
-        if [ $(( used + l )) -gt "$w" ]; then txt="${txt:0:$(( w - used - 1 ))}…"; l=${#txt}; fi
-        out+="$tok${UI_US}$txt${UI_RS}"; used=$(( used + l ))
+_ui_fit_trunc() {
+    local w="$2" seg tok txt used=0 out="" l rem _c _ng=0
+    local IFS="$UI_RS"
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    for seg in $1; do
+        (( used >= w )) && break
+        tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
+        if (( _UI_BM == 0 )); then l=${#txt}
+        else _c="${txt//[$'\x80'-$'\xbf']/}"; l=${#_c}; fi
+        if (( used + l > w )); then
+            rem=$(( w - used ))
+            if (( rem <= 1 )); then txt="…"; l=1
+            elif (( _UI_BM == 0 )); then txt="${txt:0:rem-1}…"; l=$rem
+            else _str_cut_v txt "$txt" "$(( rem - 1 ))"; txt+="…"; l=$rem; fi
+        fi
+        out+="$tok${UI_US}$txt${UI_RS}"; (( used += l ))
     done
+    (( _ng )) && set +f
     UI_FIT="$out"; UI_FITN="$used"
+}
+ui_fit() {
+    local w="$2" seg txt used=0 _ng=0
+    if [ -z "$1" ]; then UI_FIT=""; UI_FITN=0; return 0; fi
+    if (( _UI_BM == 0 )); then
+        local IFS="$UI_RS"
+        [[ $- == *f* ]] || { set -f; _ng=1; }
+        for seg in $1; do
+            txt="${seg#*"$UI_US"}"
+            (( used += ${#txt} ))
+            if (( used > w )); then
+                (( _ng )) && set +f
+                _ui_fit_trunc "$1" "$w"
+                return 0
+            fi
+        done
+        (( _ng )) && set +f
+        UI_FIT="$1"; UI_FITN="$used"
+        return 0
+    fi
+    _ui_fit_trunc "$1" "$w"
 }
 # ui_sel <сегменты> → UI_P: те же сегменты, выделенные.
 ui_sel() {
-    local s="$1" seg tok out=""
-    while [ -n "$s" ]; do
-        seg="${s%%"${UI_RS}"*}"; s="${s#*"${UI_RS}"}"
-        tok="${seg%%"${UI_US}"*}"
+    local seg tok out="" _ng=0
+    local IFS="$UI_RS"
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    for seg in $1; do
+        tok="${seg%%"$UI_US"*}"
         case "$tok" in *+sel) ;; *) tok="$tok+sel" ;; esac
-        out+="$tok${UI_US}${seg#*"${UI_US}"}${UI_RS}"
+        out+="$tok${UI_US}${seg#*"$UI_US"}${UI_RS}"
     done
+    (( _ng )) && set +f
     UI_P="$out"
 }
-# ui_wrap <текст> <ширина> → массив UI_WRAP: перенос по словам.
+# ui_wrap <текст> <ширина> → массив UI_WRAP: перенос по словам (без глоббинга).
 ui_wrap() {
-    local text="$1" w="$2" word line=""
+    local text="$1" w="$2" word line="" ll wl _c _ng=0
+    local -a _w=()
     UI_WRAP=()
-    for word in $text; do
-        if [ -z "$line" ]; then line="$word"
-        elif [ $(( ${#line} + 1 + ${#word} )) -le "$w" ]; then line+=" $word"
-        else UI_WRAP+=("$line"); line="$word"; fi
-    done
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    local IFS=$' \t\n'
+    # shellcheck disable=SC2206
+    _w=($text)
+    (( _ng )) && set +f
+    if (( _UI_BM == 0 )); then
+        for word in ${_w[@]+"${_w[@]}"}; do
+            if [ -z "$line" ]; then line="$word"
+            elif (( ${#line} + 1 + ${#word} <= w )); then line+=" $word"
+            else UI_WRAP+=("$line"); line="$word"; fi
+        done
+    else
+        for word in ${_w[@]+"${_w[@]}"}; do
+            if [ -z "$line" ]; then line="$word"
+            else
+                _c="${line//[$'\x80'-$'\xbf']/}"; ll=${#_c}
+                _c="${word//[$'\x80'-$'\xbf']/}"; wl=${#_c}
+                if (( ll + 1 + wl <= w )); then line+=" $word"
+                else UI_WRAP+=("$line"); line="$word"; fi
+            fi
+        done
+    fi
     [ -n "$line" ] && UI_WRAP+=("$line")
     return 0
 }
@@ -14775,7 +15569,9 @@ ui_wrap() {
 ui_spread() {
     local g
     ui_len "$1"; g=$UI_N; ui_len "$2"; g=$(( $3 - g - UI_N ))
-    if [ "$g" -ge 1 ]; then printf -v UI_P '%s%s%*s%s%s' "$1" "text${UI_US}" "$g" '' "${UI_RS}" "$2"
+    if (( g >= 1 )); then
+        if (( g <= 256 )); then UI_P="${1}text${UI_US}${_UI_R_SP:0:g}${UI_RS}${2}"
+        else printf -v UI_P '%s%s%*s%s%s' "$1" "text${UI_US}" "$g" '' "${UI_RS}" "$2"; fi
     else UI_P="$1"; fi
 }
 # ui_bar <доля в тысячных> <ширина> <токен> → UI_BAR: шкала с шагом ⅛ клетки.
@@ -14799,7 +15595,7 @@ ui_lpush() { UI_LS+=("$1"); UI_LSEL+=("${2:-0}"); }
 # ui_frame2 <W> <H> <заголовок-сегменты> <правая метка-сегменты или ""> → UI_FR
 # Верх «╔═ заголовок ═══ метка ═╗», бока «║…║», низ «╚══╝». Не влезает метка — её нет.
 ui_frame2() {
-    local W="$1" H="$2" title="$3" right="$4" top tr fill i l s pad
+    local W="$1" H="$2" title="$3" right="$4" top tr fill i l s pad iw=$(( $1 - 2 )) ps
     UI_FR=()
     top="grad${UI_US}╔═ ${UI_RS}$title""grad${UI_US} ${UI_RS}"
     if [ -n "$right" ]; then tr="grad${UI_US} ${UI_RS}$right""grad${UI_US} ═╗${UI_RS}"; else tr="grad${UI_US}═╗${UI_RS}"; fi
@@ -14810,46 +15606,147 @@ ui_frame2() {
     ui_fit "$top""grad${UI_US}$UI_P${UI_RS}$tr" "$W"; UI_FR+=("$UI_FIT")
     for ((i = 0; i < H; i++)); do
         l="${UI_LS[$i]:-}"; s="${UI_LSEL[$i]:-0}"
-        if [ "$s" = 1 ]; then ui_sel "$l"; l="$UI_P"; fi
-        ui_fit "$l" $(( W - 2 ))
-        pad=$(( W - 2 - UI_FITN ))
-        if [ "$s" = 1 ]; then printf -v l '%*s' "$pad" ''; l="text+sel${UI_US}$l${UI_RS}"
-        else printf -v l '%*s' "$pad" ''; l="text${UI_US}$l${UI_RS}"; fi
+        if [ -z "$l" ]; then
+            UI_FIT=""; pad=$iw
+        else
+            if [ "$s" = 1 ]; then ui_sel "$l"; l="$UI_P"; fi
+            ui_fit "$l" "$iw"
+            pad=$(( iw - UI_FITN ))
+        fi
+        if (( pad > 0 )); then
+            if (( pad <= 256 )); then ps="${_UI_R_SP:0:pad}"
+            else printf -v ps '%*s' "$pad" ''; fi
+            if [ "$s" = 1 ]; then l="text+sel${UI_US}${ps}${UI_RS}"
+            else l="text${UI_US}${ps}${UI_RS}"; fi
+        else
+            l=""
+        fi
         UI_FR+=("grad${UI_US}║${UI_RS}$UI_FIT$l""grad${UI_US}║${UI_RS}")
     done
-    ui_rep '═' $(( W - 2 )); UI_FR+=("grad${UI_US}╚${UI_P}╝${UI_RS}")
+    ui_rep '═' "$iw"; UI_FR+=("grad${UI_US}╚${UI_P}╝${UI_RS}")
 }
 
 # ── экран ──────────────────────────────────────────────────────────────
+_UI_PF_W=0
+_UI_PF_S=()
+_UI_PF_KEYS_W=0
+_UI_PF_KEYS=""
 ui_body() { UI_BODY+=("$1"); }
+_ui_body_fit() {
+    local _idx=${#UI_BODY[@]}
+    UI_BODY+=("$1")
+    if [ "$_UI_PF_W" != "$UI_C" ]; then _UI_PF_W="$UI_C"; _UI_PF_S=(); fi
+    _UI_PF_S[_idx]="$1"
+}
 # Подсказка клавиш: «клавиша|подпись|короткая|вид». Не влезает — ступенями:
 # 1 — без подписи помеченные lab (s: «Защита» и так видна в меню), 2 — все
 # подписи короткие (как в 1.1.0), 3 — второстепенных (opt: их буква видна у
 # пункта) нет совсем. На 80 колонках строка — 1.1.0 плюс «s» (REVIEW-2 №3).
 ui_keys() {
     local short="${1:-0}"; shift
-    local s="text${UI_US}  ${UI_RS}" i=0 k l sh opt lab item
+    local s="text${UI_US}  ${UI_RS}" i=0 k l sh opt lab item _r _n=2 _c
     for item in "$@"; do
-        IFS='|' read -r k l sh opt <<<"$item"
-        [ "$short" -ge 3 ] && [ "$opt" = opt ] && continue
-        if [ "$short" -ge 2 ] || { [ "$short" = 1 ] && [ "$opt" = lab ]; }; then lab="$sh"; else lab="$l"; fi
-        [ "$i" -gt 0 ] && s+="muted${UI_US} · ${UI_RS}"
+        k="${item%%|*}"; _r="${item#*|}"
+        if [ "$_r" = "$item" ]; then l=""; sh=""; opt=""
+        else
+            l="${_r%%|*}"; _r="${_r#*|}"
+            if [ "$_r" = "$l" ] && [[ "${item#*|}" != *"|"* ]]; then sh=""; opt=""
+            else
+                sh="${_r%%|*}"; opt="${_r#*|}"
+                [ "$opt" = "$_r" ] && opt=""
+            fi
+        fi
+        [ "$short" -ge 4 ] && [ "$opt" = opt ] && continue
+        if [ "$short" -ge 3 ] || { [ "$short" -eq 2 ] && { [ "$opt" = lab ] || [ "$opt" = lab2 ]; }; } || { [ "$short" -eq 1 ] && [ "$opt" = lab ]; }; then
+            lab="$sh"
+        else
+            lab="$l"
+        fi
+        if [ "$i" -gt 0 ]; then s+="muted${UI_US} · ${UI_RS}"; (( _n += 3 )); fi
         s+="key${UI_US}$k${UI_RS}"
-        [ -n "$lab" ] && s+="muted${UI_US} $lab${UI_RS}"
+        if (( _UI_BM == 0 )); then (( _n += ${#k} ))
+        else _c="${k//[$'\x80'-$'\xbf']/}"; (( _n += ${#_c} )); fi
+        if [ -n "$lab" ]; then
+            s+="muted${UI_US} $lab${UI_RS}"
+            if (( _UI_BM == 0 )); then (( _n += 1 + ${#lab} ))
+            else _c="${lab//[$'\x80'-$'\xbf']/}"; (( _n += 1 + ${#_c} )); fi
+        fi
         i=$(( i + 1 ))
     done
-    UI_P="$s"
+    UI_P="$s"; UI_N=$_n
 }
 ui_keys_fit() {
-    local lv
-    for lv in 0 1 2 3; do ui_keys "$lv" "$@"; ui_len "$UI_P"; [ "$UI_N" -le "$UI_C" ] && break; done
-    UI_KEYS="$UI_P"
+    local lv i n item k l sh opt _r _c _w _cnt _lab _best=4
+    local -a items=("$@") kk=() kl=() ksh=() kopt=() klk=() kll=() kls=()
+    # Подсказка про размер — только там, где выбирать есть из чего; через
+    # ui_keys_fit, чтобы в режиме center/compact (80×24) не резалась в «…».
+    if [ "${UI_COLS:-80}" -gt 80 ] && [ "${UI_LINES:-24}" -ge 24 ]; then
+        ut "размер" "size"
+        items+=("F2|${UI_TX}|${UI_TX}")
+    fi
+    n=${#items[@]}
+    for ((i = 0; i < n; i++)); do
+        item="${items[i]}"
+        k="${item%%|*}"; _r="${item#*|}"
+        if [ "$_r" = "$item" ]; then l=""; sh=""; opt=""
+        else
+            l="${_r%%|*}"; _r="${_r#*|}"
+            if [ "$_r" = "$l" ] && [[ "${item#*|}" != *"|"* ]]; then sh=""; opt=""
+            else
+                sh="${_r%%|*}"; opt="${_r#*|}"
+                [ "$opt" = "$_r" ] && opt=""
+            fi
+        fi
+        kk[i]="$k"; kl[i]="$l"; ksh[i]="$sh"; kopt[i]="$opt"
+        if (( _UI_BM == 0 )); then
+            klk[i]=${#k}
+            if [ -n "$l" ]; then kll[i]=$(( 1 + ${#l} )); else kll[i]=0; fi
+            if [ -n "$sh" ]; then kls[i]=$(( 1 + ${#sh} )); else kls[i]=0; fi
+        else
+            _c="${k//[$'\x80'-$'\xbf']/}"; klk[i]=${#_c}
+            if [ -n "$l" ]; then _c="${l//[$'\x80'-$'\xbf']/}"; kll[i]=$(( 1 + ${#_c} )); else kll[i]=0; fi
+            if [ -n "$sh" ]; then _c="${sh//[$'\x80'-$'\xbf']/}"; kls[i]=$(( 1 + ${#_c} )); else kls[i]=0; fi
+        fi
+    done
+    for lv in 0 1 2 3 4; do
+        _w=2; _cnt=0
+        for ((i = 0; i < n; i++)); do
+            opt="${kopt[i]}"
+            (( lv >= 4 )) && [ "$opt" = opt ] && continue
+            (( _cnt > 0 )) && (( _w += 3 ))
+            (( _w += klk[i] ))
+            if (( lv >= 3 )) || { (( lv == 2 )) && { [ "$opt" = lab ] || [ "$opt" = lab2 ]; }; } || { (( lv == 1 )) && [ "$opt" = lab ]; }; then
+                (( _w += kls[i] ))
+            else
+                (( _w += kll[i] ))
+            fi
+            (( _cnt += 1 ))
+        done
+        if (( _w <= UI_C )); then _best=$lv; break; fi
+    done
+    local s="text${UI_US}  ${UI_RS}"
+    _cnt=0
+    for ((i = 0; i < n; i++)); do
+        opt="${kopt[i]}"
+        (( _best >= 4 )) && [ "$opt" = opt ] && continue
+        if (( _best >= 3 )) || { (( _best == 2 )) && { [ "$opt" = lab ] || [ "$opt" = lab2 ]; }; } || { (( _best == 1 )) && [ "$opt" = lab ]; }; then
+            _lab="${ksh[i]}"
+        else
+            _lab="${kl[i]}"
+        fi
+        (( _cnt > 0 )) && s+="muted${UI_US} · ${UI_RS}"
+        s+="key${UI_US}${kk[i]}${UI_RS}"
+        [ -n "$_lab" ] && s+="muted${UI_US} $_lab${UI_RS}"
+        (( _cnt += 1 ))
+    done
+    UI_P="$s"; UI_N=$_w; UI_KEYS="$s"
+    if (( _w <= UI_C )); then _UI_PF_KEYS_W="$UI_C"; _UI_PF_KEYS="$s"; else _UI_PF_KEYS_W=0; _UI_PF_KEYS=""; fi
 }
 
 # ui_compose → UI_ROWS: тело, добитое до UI_R строк, внизу сведения и клавиши.
 # Выделенная строка тела помечается префиксом «+» и заливается до края.
 ui_compose() {
-    local foot=0 i row n
+    local foot=0 i row n pd
     UI_ROWS=()
     [ -n "$UI_INFO" ] && foot=$(( foot + 1 )); [ -n "$UI_KEYS" ] && foot=$(( foot + 1 ))
     n=$(( UI_R - foot ))
@@ -14858,8 +15755,14 @@ ui_compose() {
         if [ "${row:0:1}" = $'\x1d' ]; then
             row="${row:1}"; ui_fit "$row" "$UI_C"; row="$UI_FIT"
             ui_sel "$row"; row="$UI_P"
-            printf -v UI_P '%*s' $(( UI_C - UI_FITN )) ''
+            pd=$(( UI_C - UI_FITN ))
+            if (( pd <= 256 )); then UI_P="${_UI_R_SP:0:pd}"
+            else printf -v UI_P '%*s' "$pd" ''; fi
             row+="text+sel${UI_US}$UI_P${UI_RS}"
+        elif [ -z "$row" ]; then
+            row=""
+        elif [ "${_UI_PF_W:-0}" = "$UI_C" ] && [ "${_UI_PF_S[$i]:-}" = "$row" ]; then
+            :
         else
             ui_fit "$row" "$UI_C"; row="$UI_FIT"
         fi
@@ -14867,13 +15770,11 @@ ui_compose() {
     done
     [ -n "$UI_INFO" ] && { ui_fit "$UI_INFO" "$UI_C"; UI_ROWS+=("$UI_FIT"); }
     if [ -n "$UI_KEYS" ]; then
-        local keys="$UI_KEYS" f2
-        # Подсказка про размер — только там, где выбирать есть из чего.
-        if [ "${UI_COLS:-80}" -gt 80 ] && [ "${UI_LINES:-24}" -ge 24 ]; then
-            ut "размер" "size"; f2="$UI_TX"
-            keys+="muted${UI_US} · ${UI_RS}key${UI_US}F2${UI_RS}muted${UI_US} ${f2}${UI_RS}"
+        if [ "${_UI_PF_KEYS_W:-0}" = "$UI_C" ] && [ "${_UI_PF_KEYS:-}" = "$UI_KEYS" ]; then
+            UI_ROWS+=("$UI_KEYS")
+        else
+            ui_fit "$UI_KEYS" "$UI_C"; UI_ROWS+=("$UI_FIT")
         fi
-        ui_fit "$keys" "$UI_C"; UI_ROWS+=("$UI_FIT")
     fi
     return 0
 }
@@ -14883,7 +15784,9 @@ ui_selrow() { UI_BODY+=($'\x1d'"$1"); }
 # ui_ascii <текст> → UI_P: замены по таблице, каждая в одну клетку.
 ui_ascii() {
     local s="$1" k
-    for k in "${!UI_ASC[@]}"; do [[ "$s" == *"$k"* ]] && s="${s//"$k"/"${UI_ASC[$k]}"}"; done
+    if [[ "$s" == *[![:ascii:]]* ]]; then
+        for k in "${!UI_ASC[@]}"; do [[ "$s" == *"$k"* ]] && s="${s//"$k"/"${UI_ASC[$k]}"}"; done
+    fi
     UI_P="$s"
 }
 
@@ -14891,32 +15794,63 @@ ui_ascii() {
 # гасит хвост, в конце — остаток экрана. Последняя строка без перевода:
 # иначе на окне ровно в 24 строки экран прокрутится.
 ui_emit() {
-    local out=$'\033[H' row seg tok txt sel s col k i=0 n="${#UI_ROWS[@]}" pad="" t
+    local out=$'\033[H' row seg tok txt col k i=0 n="${#UI_ROWS[@]}" pad="" t _c _tl _ng=0 _has_g=0 _ifs_g
     # Отступы до холста — по выбранному размеру (ui_size): по центру окна.
     for ((t = 0; t < ${UI_PADT:-0}; t++)); do out+=$'\033[K\n'; done
-    [ "${UI_PADL:-0}" -gt 0 ] && printf -v pad '%*s' "$UI_PADL" ''
-    for row in "${UI_ROWS[@]}"; do
+    if (( ${UI_PADL:-0} > 0 )); then
+        if (( UI_PADL <= 256 )); then pad="${_UI_R_SP:0:UI_PADL}"
+        else printf -v pad '%*s' "$UI_PADL" ''; fi
+    fi
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    local IFS="$UI_RS"
+    for row in ${UI_ROWS[@]+"${UI_ROWS[@]}"}; do
         out+="$pad"
-        col=0
-        while [ -n "$row" ]; do
-            seg="${row%%"${UI_RS}"*}"; row="${row#*"${UI_RS}"}"
-            tok="${seg%%"${UI_US}"*}"; txt="${seg#*"${UI_US}"}"
-            [ -n "$txt" ] || continue
-            [ "$UI_ASCII" = 1 ] && { ui_ascii "$txt"; txt="$UI_P"; }
-            sel=0; case "$tok" in *+sel) sel=1; tok="${tok%+sel}" ;; esac
-            if [ "$tok" = grad ] && [ "$UI_GRADN" -gt 0 ]; then
-                for ((k = 0; k < ${#txt}; k++)); do out+="${UI_GRAD[$(( col + k < UI_GRADN ? col + k : UI_GRADN - 1 ))]}${txt:k:1}"; done
-            else
-                if [ "$sel" = 1 ]; then s="${UI_SGRSEL[$tok]:-}"; else s="${UI_SGR[$tok]:-}"; fi
-                out+="$s$txt"
-            fi
-            col=$(( col + ${#txt} ))
-        done
+        if (( UI_GRADN > 0 )) && [[ "$row" == *grad"${UI_US}"* || "$row" == *grad+sel"${UI_US}"* ]]; then
+            _has_g=1
+        else
+            _has_g=0
+        fi
+        if (( _has_g == 0 )); then
+            for seg in $row; do
+                tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
+                [ -n "$txt" ] || continue
+                out+="${UI_SGR[$tok]:-}$txt"
+            done
+        else
+            col=0
+            for seg in $row; do
+                tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
+                [ -n "$txt" ] || continue
+                if [ "$tok" = grad ] || [ "$tok" = "grad+sel" ]; then
+                    if (( _UI_BM == 0 )); then
+                        _tl=${#txt}
+                        if (( _tl == 1 )); then
+                            out+="${UI_GRAD[col < UI_GRADN ? col : UI_GRADN - 1]}$txt"
+                        elif (( _tl <= 256 && col + _tl <= UI_GRADN )) && [ "$txt" = "${_UI_R_EQ:0:_tl}" ]; then
+                            _ifs_g="$IFS"; IFS=''; out+="${UI_GRAD_EQ[*]:col:_tl}"; IFS="$_ifs_g"
+                        elif (( _tl >= 3 && _tl <= 258 && col + _tl <= UI_GRADN )) && [ "$txt" = "╚${_UI_R_EQ:0:_tl-2}╝" ]; then
+                            _ifs_g="$IFS"; IFS=''; out+="${UI_GRAD[col]}╚${UI_GRAD_EQ[*]:col+1:_tl-2}${UI_GRAD[col+_tl-1]}╝"; IFS="$_ifs_g"
+                        else
+                            for ((k = 0; k < _tl; k++)); do out+="${UI_GRAD[col + k < UI_GRADN ? col + k : UI_GRADN - 1]}${txt:k:1}"; done
+                        fi
+                    else
+                        [ "$UI_ASCII" = 1 ] && { ui_ascii "$txt"; txt="$UI_P"; }
+                        for ((k = 0; k < ${#txt}; k++)); do out+="${UI_GRAD[col + k < UI_GRADN ? col + k : UI_GRADN - 1]}${txt:k:1}"; done
+                    fi
+                else
+                    out+="${UI_SGR[$tok]:-}$txt"
+                fi
+                if (( _UI_BM == 0 )); then (( col += ${#txt} ))
+                else _c="${txt//[$'\x80'-$'\xbf']/}"; (( col += ${#_c} )); fi
+            done
+        fi
         i=$(( i + 1 ))
         out+=$'\033[0m\033[K'
         [ "$i" -lt "$n" ] && out+=$'\n'
     done
+    (( _ng )) && set +f
     out+=$'\033[J'
+    [ "$UI_ASCII" = 1 ] && { ui_ascii "$out"; out="$UI_P"; }
     printf '%s' "$out"
 }
 # ui_dump — строки экрана для сверки: «текст␉токен:длина,…».
@@ -15010,9 +15944,14 @@ ui_hud() {
     # целиком.
     UI_SEG=""; _s title " goInstaller"; _s muted " $UD_VER"
     if [ "$n" = 0 ]; then
+        local hl=0
         ui_len "$UI_SEG"; lw=$UI_N; ui_len "$right"
         room=$(( UI_C - lw - 5 - UI_N - 2 ))
-        if [ "${#h}" -gt "$room" ]; then if [ "$room" -ge 4 ]; then h="${h:0:$(( room - 1 ))}…"; else h=""; fi; fi
+        _str_len_v hl "$h"
+        if [ "$hl" -gt "$room" ]; then
+            if [ "$room" -ge 4 ]; then _str_cut_v h "$h" $(( room - 1 )); h+="…"
+            else h=""; fi
+        fi
         [ -n "$h" ] && _s text "  ·  $h"
     fi
     left="$UI_SEG"
@@ -15057,30 +15996,51 @@ ui_menu_keys() {
     if [ -n "$UD_VERNEW" ]; then ut "обновить" "update"; a+=("u|$UI_TX|"); fi
     [ -n "${UD_OSUP:-}" ] && a+=("o|Ubuntu|")
     ut "защита" "protection"; a+=("s|$UI_TX||lab")
+    ut "новое" "news"; a+=("w|$UI_TX||lab2")
     ut "порты" "ports"; a+=("p|$UI_TX||opt"); ut "ключ" "key"; a+=("r|$UI_TX||opt"); ut "язык" "language"; a+=("l|$UI_TX||opt")
     ut "выход" "quit"; a+=("0|$UI_TX|$UI_TX")
     ui_keys_fit "${a[@]}"
 }
 # Замечания под меню: полная строка на 80 колонках, короткая на 46.
 ui_alerts() {  # ui_alerts <80|46> [сколько строк есть]
-    local p name msg short step sev g t i=0 n="${#UD_PROB[@]}" max="${2:-}"
+    local p name msg short step sev g t i=0 used=0 n="${#UD_PROB[@]}" max="${2:-}" _sl=0 _wi=0 _rem_items=0 _wcap=0
     case "$max" in ''|*[!0-9]*) max=$n ;; esac
-    for p in "${UD_PROB[@]}"; do
+    for p in ${UD_PROB[@]+"${UD_PROB[@]}"}; do
         # Не влезают все — последняя строка «… ещё N»: молча пропавшая
         # тревога хуже обрезанного списка.
-        if [ "$n" -gt "$max" ] && [ "$i" -ge $(( max - 1 )) ]; then
+        if [ $(( used + (n - i) )) -gt "$max" ] && [ "$used" -ge $(( max - 1 )) ]; then
             [ "$max" -gt 0 ] || return 0
             UI_SEG=""; ut "ещё $(( n - i ))" "$(( n - i )) more"
             if [ "$1" = 80 ]; then _s muted " … "; else _s muted "  … "; fi
             _s text "$UI_TX"; ui_body "$UI_SEG"; return 0
         fi
         i=$(( i + 1 ))
-        IFS='|' read -r name msg short step sev <<<"$p"
+        local _r="$p"
+        name="${_r%%|*}"; _r="${_r#*|}"
+        msg="${_r%%|*}"; _r="${_r#*|}"
+        short="${_r%%|*}"; _r="${_r#*|}"
+        step="${_r%%|*}"
+        if [ "$step" = "$_r" ]; then sev=""; else sev="${_r#*|}"; fi
         case "$sev" in err) g='✗'; t=err ;; ok) g='✓'; t=ok ;; *) g='!'; t=warn ;; esac
         UI_SEG=""
-        if [ "$1" = 80 ]; then _s "$t" " $g "; _s text "$name: $msg"; _s muted " → "; _s key "$step"
-        else _s "$t" "  $g "; _s text "$short"; fi
-        ui_body "$UI_SEG"
+        if [ "$1" = 80 ]; then
+            _s "$t" " $g "; _s text "$name: $msg"; _s muted " → "; _s key "$step"
+            ui_body "$UI_SEG"; used=$(( used + 1 ))
+        else
+            _str_len_v _sl "$short"
+            _rem_items=$(( n - i ))
+            _wcap=$(( max - used - _rem_items ))
+            if [ $(( 4 + _sl )) -gt "${UI_C:-46}" ] && [ "$_wcap" -ge 2 ]; then
+                ui_wrap "$short" $(( ${UI_C:-46} - 4 ))
+                _s "$t" "  $g "; _s text "${UI_WRAP[0]:-$short}"; ui_body "$UI_SEG"; used=$(( used + 1 ))
+                for ((_wi = 1; _wi < ${#UI_WRAP[@]} && _wi < _wcap; _wi++)); do
+                    UI_SEG=""; _s text "    ${UI_WRAP[$_wi]}"; ui_body "$UI_SEG"; used=$(( used + 1 ))
+                done
+            else
+                _s "$t" "  $g "; _s text "$short"
+                ui_body "$UI_SEG"; used=$(( used + 1 ))
+            fi
+        fi
     done
 }
 
@@ -15220,16 +16180,55 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
                 if [ "$i" = 0 ]; then ut "ПОРТЫ" "PORTS"; ui_padr "$UI_TX" 8; else ui_padr "" 8; fi
                 _P "muted${UI_US}$UI_P${UI_RS}text${UI_US}${UI_WRAP[$i]}${UI_RS}"
             done
-            UI_SEG=""; ut "СЛУЖБЫ" "UNITS"; ui_padr "$UI_TX" 8; _s muted "$UI_P"
-            local k=0 ok
+            # Службы: упавшие (✗) всегда первыми, перенос до 2 строк с
+            # сворачиванием хвоста (● +N / ○ +M), чтобы ✗ никогда не терялись.
+            local -a _uf=() _ur=() _uo=() _ua=()
+            local _ok _uw=$(( IW - 10 )) _row=0 _clen=0 _idx _tot _ust _unm _ul=0 _sp _rf _rr _ro _af _ar _ao _sfx _sxl=0
+            [ "$_uw" -lt 16 ] && _uw=16
             for u in ${UD_SVC[$p]:-}; do
-                ok=1; case " ${UD_SVCOK[$p]:-} " in *" $u:0 "*) ok=0 ;; *" $u:2 "*) ok=2 ;; esac
-                local sp=""; [ "$k" -gt 0 ] && sp="  "
-                case "$ok" in 1) _s ok "${sp}● " ;; 2) _s muted "${sp}○ " ;; *) _s err "${sp}✗ " ;; esac
-                _s text "$u"; k=$(( k + 1 ))
+                _ok=1; case " ${UD_SVCOK[$p]:-} " in *" $u:0 "*) _ok=0 ;; *" $u:2 "*) _ok=2 ;; esac
+                case "$_ok" in 0) _uf+=("0|$u") ;; 1) _ur+=("1|$u") ;; *) _uo+=("2|$u") ;; esac
             done
-            [ "$k" -gt 0 ] || _s text "—"
-            _P "$UI_SEG"
+            _ua=(${_uf[@]+"${_uf[@]}"} ${_ur[@]+"${_ur[@]}"} ${_uo[@]+"${_uo[@]}"})
+            _tot=${#_ua[@]}
+            if [ "$_tot" -eq 0 ]; then
+                UI_SEG=""; ut "СЛУЖБЫ" "UNITS"; ui_padr "$UI_TX" 8; _s muted "$UI_P"; _s text "—"
+                _P "$UI_SEG"
+            else
+                _rf=${#_uf[@]}; _rr=${#_ur[@]}; _ro=${#_uo[@]}
+                UI_SEG=""; ut "СЛУЖБЫ" "UNITS"; ui_padr "$UI_TX" 8; _s muted "$UI_P"
+                for ((_idx = 0; _idx < _tot; _idx++)); do
+                    _ust="${_ua[$_idx]%%|*}"; _unm="${_ua[$_idx]#*|}"
+                    _str_len_v _ul "$_unm"
+                    _sp=""; [ "$_clen" -gt 0 ] && _sp="  "
+                    local _need=$(( ${#_sp} + 2 + _ul ))
+                    if [ "$_row" -eq 0 ] && [ "$_clen" -gt 0 ] && [ $(( _clen + _need )) -gt "$_uw" ]; then
+                        _P "$UI_SEG"
+                        _row=1; _clen=0; _sp=""; _need=$(( 2 + _ul ))
+                        UI_SEG=""; ui_padr "" 8; _s muted "$UI_P"
+                    fi
+                    if [ "$_row" -eq 1 ]; then
+                        _af=$_rf; _ar=$_rr; _ao=$_ro
+                        case "$_ust" in 0) _af=$(( _af - 1 )) ;; 1) _ar=$(( _ar - 1 )) ;; *) _ao=$(( _ao - 1 )) ;; esac
+                        _sfx=""
+                        [ "$_af" -gt 0 ] && _sfx+="${_sfx:+  }✗ +${_af}"
+                        [ "$_ar" -gt 0 ] && _sfx+="${_sfx:+  }● +${_ar}"
+                        [ "$_ao" -gt 0 ] && _sfx+="${_sfx:+  }○ +${_ao}"
+                        _sxl=0; [ -n "$_sfx" ] && { _str_len_v _sxl "$_sfx"; _sxl=$(( _sxl + 2 )); }
+                        if [ "$_clen" -gt 0 ] && [ $(( _clen + _need + _sxl )) -gt "$_uw" ]; then
+                            [ "$_rf" -gt 0 ] && { _s err "  ✗ +${_rf}"; }
+                            [ "$_rr" -gt 0 ] && { _s ok "  ● +${_rr}"; }
+                            [ "$_ro" -gt 0 ] && { _s muted "  ○ +${_ro}"; }
+                            break
+                        fi
+                    fi
+                    case "$_ust" in 1) _s ok "${_sp}● " ;; 2) _s muted "${_sp}○ " ;; *) _s err "${_sp}✗ " ;; esac
+                    _s text "$_unm"
+                    _clen=$(( _clen + _need ))
+                    case "$_ust" in 0) _rf=$(( _rf - 1 )) ;; 1) _rr=$(( _rr - 1 )) ;; *) _ro=$(( _ro - 1 )) ;; esac
+                done
+                _P "$UI_SEG"
+            fi
         else
             ui_wrap "${UD_NEED[$p]:-—}" $(( IW - 10 ))
             for ((i = 0; i < ${#UI_WRAP[@]} && i < 2; i++)); do
@@ -15325,8 +16324,11 @@ ui_arcade_card() {  # ui_arcade_card <пункт> <IW> <H> [в меню прод
 # Главное меню. От 80 колонок — два окна (arcadeMenu), уже — список (g1).
 ui_scr_menu() {  # ui_scr_menu <cur>
     local cur="$1" i LW=37 RW H=16 lf rf p db="" room cnt=0 l
-    UI_BODY=(); UI_INFO=""; UI_KEYS=""
+    UI_BODY=(); _UI_PF_S=(); _UI_PF_W="$UI_C"; UI_INFO=""; UI_KEYS=""
     ui_menu_items
+    [ "$cur" -lt "${#MI_KEY[@]}" ] || cur=$(( ${#MI_KEY[@]} - 1 ))
+    [ "$cur" -lt 0 ] && cur=0
+    UI_CUR="$cur"
     if [ "$UI_C" -ge 80 ]; then
         LW=$(( 37 + (UI_C - 80) / 6 ))
         RW=$(( UI_C - LW - 2 ))
@@ -15337,10 +16339,10 @@ ui_scr_menu() {  # ui_scr_menu <cur>
         ui_frame2 "$RW" "$H" "$UI_CT" "$UI_CR"; rf=("${UI_FR[@]}")
         for ((i = 0; i < H + 2; i++)); do
             if [ "$i" = 0 ]; then p=" "; else p="░"; fi
-            ui_body "${lf[$i]}shadow${UI_US}$p${UI_RS}${rf[$i]}shadow${UI_US}$p${UI_RS}"
+            _ui_body_fit "${lf[$i]}shadow${UI_US}$p${UI_RS}${rf[$i]}shadow${UI_US}$p${UI_RS}"
         done
         ui_rep '░' "$LW"; lf="$UI_P"; ui_rep '░' "$RW"
-        ui_body "text${UI_US} ${UI_RS}""shadow${UI_US}$lf${UI_RS}""text${UI_US} ${UI_RS}""shadow${UI_US}$UI_P${UI_RS}"
+        _ui_body_fit "text${UI_US} ${UI_RS}""shadow${UI_US}$lf${UI_RS}""text${UI_US} ${UI_RS}""shadow${UI_US}$UI_P${UI_RS}"
         ui_alerts 80 $(( UI_R - 2 - ${#UI_BODY[@]} ))
     else
         ui_main_title; ui_hdr "$UI_MT" "$UD_HOST"
@@ -15474,7 +16476,7 @@ ui_choicerows() {  # ui_choicerows <cur> [below 0|1]
 }
 ui_keys_nav() {
     local a b c
-    ut "выбрать" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; c="$UI_TX"; ut "сразу" "jumps"
+    ut "пункт" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; c="$UI_TX"; ut "сразу" "jumps"
     local d="$UI_TX"; ut "назад" "back"
     ui_keys_fit "↑↓|$a|" "Enter|$b|" "$c|$d|" "0|$UI_TX|$UI_TX"
 }
@@ -15485,10 +16487,16 @@ ui_keys_nav() {
 # (UD_MAIN, UD_DEV) — из них и собираем.
 UI_BR=(); UI_BV=()
 ui_branches() {  # ui_branches <продукт> → UI_BR, UI_BV
-    local p="$1"
+    local p="$1" _ng=0
     UI_BR=(); UI_BV=()
     if [ -n "${UD_REFS[$p]:-}" ]; then
-        read -r -a UI_BR <<<"${UD_REFS[$p]}"; read -r -a UI_BV <<<"${UD_VERS[$p]:-}"
+        [[ $- == *f* ]] || { set -f; _ng=1; }
+        local IFS=$' \t\n'
+        # shellcheck disable=SC2206
+        UI_BR=(${UD_REFS[$p]})
+        # shellcheck disable=SC2206
+        UI_BV=(${UD_VERS[$p]:-})
+        (( _ng )) && set +f
     else
         UI_BR=(main); UI_BV=("${UD_MAIN[$p]:-}")
         if [ -n "${UD_DEV[$p]:-}" ]; then UI_BR+=("${UD_DEVREF[$p]:-dev}"); UI_BV+=("${UD_DEV[$p]}"); fi
@@ -15523,13 +16531,19 @@ ui_branch_risky() {  # ui_branch_risky <продукт> <ветка> — под�
     for r in "${UI_BR[@]}"; do list+="${list:+ }$r"; done
     _ref_risky "$2" "$list" "$UI_P"
 }
-ui_branch_change() {  # ui_branch_change <продукт> <ветка> → REF_NOTE, REF_DOWN
+ui_branch_change() {  # ui_branch_change <продукт> <ветка> → REF_NOTE, REF_DOWN, REF_MAJOR
     local v=""
-    REF_NOTE=""; REF_DOWN=""
+    REF_NOTE=""; REF_DOWN=""; REF_MAJOR=""
     [ "${UD_INST[$1]:-0}" = 1 ] && [ "${UD_ST[$1]:-}" != free ] || return 0
     ui_branches "$1"; ui_branch_idx "$2" && v="${UI_BV[$UI_I]:-}"
     _ui_inst_ref "$1"
     _ref_change "$2" "$v" "$UI_P" "${UD_SRV[$1]:-}"
+    if _gokaskad_major_upgrade "${PRODUCTS[$1]:-}" "${UD_SRV[$1]:-}" "$v"; then
+        REF_MAJOR=1
+        ut "переход 2.x → 3.x (K-3)" "major upgrade 2.x → 3.x (K-3)"
+        if [ -n "$REF_NOTE" ]; then REF_NOTE="${REF_NOTE} — ${UI_TX}"
+        else REF_NOTE="${UI_TX} (${UD_SRV[$1]:-} → ${v})"; fi
+    fi
 }
 # На подтверждение: у нестабильной ветки курсор — на «Нет», Enter — отказ.
 ui_confirm_go() { if ui_branch_risky "$UI_WP" "${UI_PBRANCH:-}"; then ui_go confirm 1; else ui_go confirm 0; fi; }
@@ -15615,14 +16629,14 @@ ui_shell2() {
     else
         W=$(( UI_C - 1 ))
         [ -n "${SH_STEPS46:-}" ] && ui_body "$SH_STEPS46"
-        "${SH_RBUILD46:-$SH_RBUILD}" $(( W - 2 )); main=("${UI_LS[@]}"); mains=("${UI_LSEL[@]}")
+        "${SH_RBUILD46:-$SH_RBUILD}" $(( W - 2 )); main=(${UI_LS[@]+"${UI_LS[@]}"}); mains=(${UI_LSEL[@]+"${UI_LSEL[@]}"})
         if [ "${SH_LLIST:-0}" = 1 ] && [ "${SH_WIDE:-0}" = 0 ]; then
             if [ "${#main[@]}" -gt 0 ]; then ui_rep '─' $(( W - 4 )); main+=("rule${UI_US} ${UI_P}${UI_RS}"); mains+=(0); fi
-            "$SH_LBUILD" $(( W - 2 )); main+=("${UI_LS[@]}"); mains+=("${UI_LSEL[@]}")
+            "$SH_LBUILD" $(( W - 2 )); main+=(${UI_LS[@]+"${UI_LS[@]}"}); mains+=(${UI_LSEL[@]+"${UI_LSEL[@]}"})
         fi
         nb="${#UI_BODY[@]}"
         H2=$(( UI_R - 2 - nb - 3 - ${SH_EXTRA:-0} )); [ "${#main[@]}" -lt "$H2" ] && H2="${#main[@]}"; [ "$H2" -lt 1 ] && H2=1
-        UI_LS=("${main[@]}"); UI_LSEL=("${mains[@]}")
+        UI_LS=(${main[@]+"${main[@]}"}); UI_LSEL=(${mains[@]+"${mains[@]}"})
         ui_frame2 "$W" "$H2" "$SH_RTITLE" "${SH_RRIGHT46:-}"
         for ((i = 0; i < ${#UI_FR[@]}; i++)); do
             if [ "$i" = 0 ]; then p=" "; else p="░"; fi
@@ -15634,6 +16648,11 @@ ui_shell2() {
 }
 
 # ── Д. меню продукта ───────────────────────────────────────────────────
+_ui_prod_has_cl() {  # _ui_prod_has_cl <idx> [branch]
+    local p="$1" br="${2:-${UD_BRANCH[$1]:-main}}"
+    [ "${UD_CL_HAS[$p]:-0}" = 1 ] && return 0
+    [ -n "${PRODUCTS[$p]:-}" ] && changelog_has "${PRODUCTS[$p]}" "$br"
+}
 ui_items_product() {  # ui_items_product <продукт>
     local p="$1" a
     ui_items_clear
@@ -15654,7 +16673,7 @@ ui_items_product() {  # ui_items_product <продукт>
         ut "Установить" "Install"; ui_item 1 "$UI_TX" wizard "$UI_SW" "$nt"
         ut "Проверить порты" "Check ports"; ui_item 2 "$UI_TX" check
     fi
-    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+    if _ui_prod_has_cl "$p"; then
         ut "Что нового и коммиты" "What's new and commits"
         ui_item w "$UI_TX" changelog "${UD_CL_NOTE[$p]:-}" muted
     fi
@@ -15681,7 +16700,35 @@ _ui_b_prod_card46() {  # одно окно: описание, строка со�
     if [ "${UD_UPD[$p]:-0}" = 1 ]; then _s update "  ↑ ${UD_UPDV[$p]:-${UD_MAIN[$p]}}"
     elif [ "${UD_NEW[$p]:-0}" = 1 ]; then ut "новое" "new"; _s new "  ✚ $UI_TX"; fi
     ui_lpush "$UI_SEG" 0
-    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+    if [ "${UD_INST[$p]:-0}" = 1 ] && [ -n "${UD_SVC[$p]:-}" ] && [ -n "${UD_SVCOK[$p]:-}" ]; then
+        local _u _nf=0 _nr=0 _no=0 _f1="" _cnt_s="" _cnl=0 _fmax=0 _fs=""
+        for _u in ${UD_SVC[$p]}; do
+            case " ${UD_SVCOK[$p]} " in
+                *" $_u:0 "*) _nf=$(( _nf + 1 )); [ -n "$_f1" ] || _f1="$_u" ;;
+                *" $_u:2 "*) _no=$(( _no + 1 )) ;;
+                *)           _nr=$(( _nr + 1 )) ;;
+            esac
+        done
+        UI_SEG=""
+        if [ "$_nf" -gt 0 ]; then
+            [ "$_nf" -gt 1 ] && _cnt_s+=" +$(( _nf - 1 ))"
+            [ "$_nr" -gt 0 ] && _cnt_s+="  ● ${_nr}"
+            [ "$_no" -gt 0 ] && _cnt_s+="  ○ ${_no}"
+            _str_len_v _cnl "$_cnt_s"
+            _fmax=$(( W - 4 - _cnl )); [ "$_fmax" -lt 8 ] && _fmax=8
+            _cut_to_v _fs "$_f1" "$_fmax"
+            _s err " ✗ "; _s text "$_fs"
+            [ "$_nf" -gt 1 ] && _s err " +$(( _nf - 1 ))"
+            [ "$_nr" -gt 0 ] && _s ok "  ● ${_nr}"
+            [ "$_no" -gt 0 ] && _s muted "  ○ ${_no}"
+        else
+            ut "Службы:" "Units:"; _s muted " ${UI_TX}"
+            [ "$_nr" -gt 0 ] && _s ok " ● ${_nr}"
+            [ "$_no" -gt 0 ] && _s muted "  ○ ${_no}"
+        fi
+        ui_lpush "$UI_SEG" 0
+    fi
+    if _ui_prod_has_cl "$p"; then
         local _cl46="${UD_CL_TOP[$p]:-}"
         if [ -n "$_cl46" ]; then
             _cut_words_v _cl46 "$_cl46" $(( W - 7 ))
@@ -15697,12 +16744,21 @@ ui_scr_product() {  # ui_scr_product <продукт> <cur>
     UI_WP="$p"; UI_CUR="$2"
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_items_product "$p"
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     MI_KIND=(p); MI_P=("$p"); ui_arcade_card 0 36 17 1
     ut "ДЕЙСТВИЯ" "ACTIONS"
     SH_LW=40; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LLIST=1; SH_LBUILD=_ui_b_prod_actions
     SH_RTITLE="$UI_CT"; SH_RRIGHT="$UI_CR"; SH_RBUILD=_ui_b_prod_card; SH_RBUILD46=_ui_b_prod_card46
     ui_shell2
-    ui_keys_nav
+    if _ui_prod_has_cl "$p"; then
+        local a b c d kw
+        ut "пункт" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; c="$UI_TX"; ut "сразу" "jumps"; d="$UI_TX"
+        ut "новое" "news"; kw="$UI_TX"; ut "назад" "back"
+        ui_keys_fit "↑↓|$a|" "Enter|$b|" "$c|$d||opt" "w|$kw||lab" "0|$UI_TX|$UI_TX"
+    else
+        ui_keys_nav
+    fi
 }
 
 # ── Ж. вопросы: режим, ветка, подтверждение, язык ──────────────────────
@@ -15749,6 +16805,8 @@ ui_scr_mode() {  # ui_scr_mode <продукт> <cur> [только провер
     UI_WP="$p"; UI_CUR="$2"; UI_PMODE=""; UI_PBRANCH=""
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_items_mode "$p"
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     for m in ${UD_MODES[$p]}; do [ "$m" = "${UD_DEFMODE[$p]}" ] && di=$i; i=$(( i + 1 )); done
     _ui_modename "${UD_DEFMODE[$p]}"
     local hint="muted${UI_US}Enter — $(( di + 1 )), ${UI_TX}${UI_RS}"
@@ -15776,13 +16834,19 @@ ui_scr_branch() {  # ui_scr_branch <продукт> <cur>
     for ((i = 0; i < ${#UI_BR[@]}; i++)); do
         r="${UI_BR[$i]}"; v="${UI_BV[$i]:-}"
         note=$(ref_kind "$r")
-        if [ "${UD_INST[$p]:-0}" = 1 ] && [ "$i" = "$di" ]; then
+        if [ "${UD_INST[$p]:-0}" = 1 ] && [ "${UD_ST[$p]:-}" != free ] && [ "$i" = "$di" ]; then
             ut "сейчас стоит " "installed now "; note+="${note:+; }$UI_TX${UD_SRV[$p]}"
             if [ "${UD_UPD[$p]:-0}" = 1 ]; then ut "; ↑ новее" "; ↑ newer"; note+="$UI_TX"; fi
+        fi
+        if [ "${UD_INST[$p]:-0}" = 1 ] && [ "${UD_ST[$p]:-}" != free ] && _gokaskad_major_upgrade "${PRODUCTS[$p]:-}" "${UD_SRV[$p]:-}" "$v"; then
+            ut "переход 2.x → 3.x (K-3)" "major upgrade 2.x → 3.x (K-3)"
+            note+="${note:+; }${UI_TX}"
         fi
         ui_item $(( i + 1 )) "$r${v:+ $v}" "branch:$r" "$note"
     done
     ui_item_back
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_wiz_steps "$p"; ui_step_idx "Ветка" "Branch"; UI_WIDX=$UI_I
     ut "УСТАНОВКА" "INSTALL"; SH_LW=26; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LBUILD=_ui_b_steps
     ui_steps_row "$UI_I"; SH_STEPS46="$UI_P"
@@ -15796,7 +16860,10 @@ _ui_b_confirm() {
     ui_lclear
     ui_wrap "$UI_Q" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "title${UI_US} ${l}${UI_RS}" 0; done
     ui_lpush "" 0
-    # Переход между ветками и нестабильная ветка — словами до пунктов ответа.
+    # Пояснение о бесплатной версии, переход между ветками и нестабильная ветка — словами до пунктов ответа.
+    if [ -n "${UI_QFREE:-}" ]; then
+        ui_wrap "$UI_QFREE" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "muted${UI_US} ${l}${UI_RS}" 0; done; n=1
+    fi
     if [ -n "${UI_QCHG:-}" ]; then
         ui_wrap "$UI_QCHG" $(( W - 2 )); for l in "${UI_WRAP[@]}"; do ui_lpush "${UI_QCHGT:-muted}${UI_US} ${l}${UI_RS}" 0; done; n=1
     fi
@@ -15812,7 +16879,7 @@ _ui_b_confirm() {
     fi
     if [ -n "${UI_QCLURL:-}" ]; then
         local _qurl="${UI_QCLURL#https://}"
-        [ $(( $(str_len "$_qurl") + 1 )) -le "$W" ] || _cut_to_v _qurl "$_qurl" $(( W - 1 ))
+        [ $(( $(str_len "$_qurl") + 2 )) -le "$W" ] || _cut_to_v _qurl "$_qurl" $(( W - 2 ))
         ui_lpush "key${UI_US} ${_qurl}${UI_RS}" 0; n=1
     fi
     [ "$n" = 1 ] && ui_lpush "" 0
@@ -15842,18 +16909,21 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
     ui_branch_change "$p" "$pbr"
     if [ -n "${REF_NOTE:-}" ]; then
         UI_QCHG="$REF_NOTE"
-        if [ -n "${REF_DOWN:-}" ]; then ut "понижение версии" "version downgrade"; UI_QCHG+=" — $UI_TX"; UI_QCHGT=warn; fi
+        if [ -n "${REF_DOWN:-}" ]; then ut "понижение версии" "version downgrade"; UI_QCHG+=" — $UI_TX"; UI_QCHGT=warn
+        elif [ -n "${REF_MAJOR:-}" ]; then UI_QCHGT=warn; fi
     fi
     if ui_branch_risky "$p" "$pbr"; then
         risky=1; kind=$(ref_kind "$pbr")
         ut "не стабильная ветка" "not the stable branch"; UI_QRISK="${pbr}${kind:+ — ${kind}}: $UI_TX"
     fi
-    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+    local has_cl=0
+    if _ui_prod_has_cl "$p" "$pbr"; then
+        has_cl=1
         UI_QCL=$(changelog_top_bullet "${PRODUCTS[$p]:-}" "$pbr") || UI_QCL=""
         UI_QCLURL=$(changelog_release_url "${PRODUCTS[$p]:-}" "$pbr" "$ver") || UI_QCLURL=""
     fi
     ui_items_clear; ut "Да" "Yes"; ui_item 1 "$UI_TX" yes; ut "Нет" "No"; ui_item 2 "$UI_TX" no
-    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
+    if [ "$has_cl" = 1 ]; then
         ut "Подробно и коммиты" "Details and commits"; ui_item 3 "$UI_TX" changelog
     fi
     ui_wiz_steps "$p"; ui_step_idx "Установка" "Install"; UI_WIDX=$UI_I
@@ -15865,10 +16935,11 @@ ui_scr_confirm() {  # ui_scr_confirm <продукт> <cur>  (UI_PBRANCH — в�
     ut "ПОДТВЕРЖДЕНИЕ" "CONFIRM"; SH_RTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_RRIGHT="$hint"; SH_RRIGHT46="$hint"; SH_RBUILD=_ui_b_confirm
     ui_shell2
     ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"
-    if [ "${UD_CL_HAS[$p]:-0}" = 1 ]; then
-        ut "подробно" "details"
-        if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$b|" "3|$UI_TX||opt" "w|$UI_TX||opt" "Enter|2|2"
-        else ui_keys_fit "1|$a|" "2|$b|" "3|$UI_TX||opt" "w|$UI_TX||opt" "Enter|1|1"; fi
+    if [ "$has_cl" = 1 ]; then
+        local cw
+        ut "подробно" "details"; cw="$UI_TX"
+        if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$b|" "w|$cw||lab" "Enter|2|2"
+        else ui_keys_fit "1|$a|" "2|$b|" "w|$cw||lab" "Enter|1|1"; fi
     else
         if [ "$risky" = 1 ]; then ui_keys_fit "1|$a|" "2|$b|" "Enter|2|2"; else ui_keys_fit "1|$a|" "2|$b|" "Enter|1|1"; fi
     fi
@@ -15899,13 +16970,14 @@ ui_scr_lang() {  # ui_scr_lang <cur>
 # описание, кто держит), правила — UI_PFU_* (значок, токен, текст).
 _ui_pfg() { case "$1" in ok) UI_G='✓'; UI_GT=ok ;; bad) UI_G='✗'; UI_GT=err ;; note) UI_G='!'; UI_GT=warn ;; *) UI_G='·'; UI_GT=muted ;; esac; }
 _ui_b_check() {
-    local W="$1" i n=0 HW=20 DW g l k
+    local W="$1" i n=0 HW=20 DW g l k maxH th budget pkeep mkeep
+    local -a prows=() mrows=()
     ui_lclear
     [ "$W" -lt 50 ] && n=1
     DW=$(( W - 13 - HW ))
     if [ "$n" = 0 ]; then
         ut "ПОРТ" "PORT"; ui_padr "$UI_TX" 10; l="$UI_P"; ut "ЧТО ЭТО" "WHAT FOR"; ui_padr "$UI_TX" "$DW"; local a="$UI_P"; ut "КТО ДЕРЖИТ" "HELD BY"
-        ui_lpush "muted${UI_US} ${l}  ${a}${UI_TX}${UI_RS}" 0
+        prows+=("muted${UI_US} ${l}  ${a}${UI_TX}${UI_RS}")
     fi
     for ((i = 0; i < ${#UI_PFR_PORT[@]}; i++)); do
         _ui_pfg "${UI_PFR_ST[$i]}"
@@ -15920,18 +16992,45 @@ _ui_b_check() {
             case "${UI_PFR_ST[$i]}" in bad) k=err ;; ok) k=muted ;; *) k=text ;; esac
             _s "$k" "${UI_PFR_H[$i]}"
         fi
-        ui_lpush "$UI_SEG" 0
+        prows+=("$UI_SEG")
     done
-    ui_lpush "" 0
+    mrows+=("")
     for ((i = 0; i < ${#UI_PFU_TXT[@]}; i++)); do
         ui_wrap "${UI_PFU_TXT[$i]}" $(( W - 4 ))
         for ((k = 0; k < ${#UI_WRAP[@]}; k++)); do
             if [ "$k" = 0 ]; then g="${UI_PFU_G[$i]}"; else g=" "; fi
-            ui_lpush "${UI_PFU_T[$i]}${UI_US} ${g} ${UI_RS}text${UI_US}${UI_WRAP[$k]}${UI_RS}" 0
+            mrows+=("${UI_PFU_T[$i]}${UI_US} ${g} ${UI_RS}text${UI_US}${UI_WRAP[$k]}${UI_RS}")
         done
     done
+    # Итог и пункты «1 Продолжить / 0 Назад» должны остаться на экране: на узком
+    # окне (46×24) при множестве портов/замечаний подрезаем верх с «…».
+    maxH=$(( ${UI_R:-24} - 6 ))
+    [ -n "${SH_STEPS46:-}" ] && maxH=$(( ${UI_R:-24} - 7 ))
+    [ "$maxH" -lt 8 ] && maxH=17
+    th=$(( 2 + ${#IT_KEY[@]} ))
+    budget=$(( maxH - th ))
+    [ "$budget" -lt 2 ] && budget=2
+    if [ $(( ${#prows[@]} + ${#mrows[@]} )) -gt "$budget" ]; then
+        mkeep=$(( budget - ${#prows[@]} ))
+        if [ "$mkeep" -lt 2 ] && [ "${#prows[@]}" -gt $(( budget - 2 )) ]; then
+            pkeep=$(( budget - 2 ))
+            [ "$pkeep" -lt 1 ] && pkeep=1
+            if [ "${#prows[@]}" -gt "$pkeep" ]; then
+                if [ "$pkeep" -gt 1 ]; then prows=("${prows[@]:0:$(( pkeep - 1 ))}" "muted${UI_US} …${UI_RS}")
+                else prows=("muted${UI_US} …${UI_RS}"); fi
+            fi
+            mkeep=$(( budget - ${#prows[@]} ))
+        fi
+        if [ "${#mrows[@]}" -gt "$mkeep" ]; then
+            if [ "$mkeep" -ge 2 ]; then mrows=("${mrows[@]:0:$(( mkeep - 1 ))}" "muted${UI_US} …${UI_RS}")
+            elif [ "$mkeep" -eq 1 ]; then mrows=("muted${UI_US} …${UI_RS}")
+            else mrows=(); fi
+        fi
+    fi
+    for l in ${prows[@]+"${prows[@]}"} ${mrows[@]+"${mrows[@]}"}; do ui_lpush "$l" 0; done
     if [ "${UI_PF_BAD:-0}" -gt 0 ]; then
-        ut "Ставить нельзя: препятствий — ${UI_PF_BAD}." "Cannot install: ${UI_PF_BAD} obstacles."
+        ui_pl "${UI_PF_BAD}" "препятствие" "препятствия" "препятствий" "obstacle" "obstacles"
+        ut "Ставить нельзя: препятствий — ${UI_PF_BAD}." "Cannot install: ${UI_PF_BAD} ${UI_P}."
         ui_lpush "err${UI_US} ✗ ${UI_RS}err${UI_US}${UI_TX}${UI_RS}" 0
     elif [ "${UI_PF_NOTES:-0}" -gt 0 ]; then
         ut "Можно ставить: препятствий нет, замечаний — ${UI_PF_NOTES}." "Ready to install: no obstacles, ${UI_PF_NOTES} note(s)."
@@ -15950,7 +17049,11 @@ ui_scr_check() {  # ui_scr_check <продукт> <cur> <мастер 0|1>  (UI_
     ui_items_clear
     if [ "$wiz" = 1 ]; then
         if [ "${UI_PF_BAD:-0}" -gt 0 ]; then
-            if [ -n "${UD_MODES[$p]:-}" ]; then ut "Выбрать другой режим" "Pick another mode"; ui_item 1 "$UI_TX" back; fi
+            local k=1
+            if [ -n "${UD_MODES[$p]:-}" ]; then ut "Выбрать другой режим" "Pick another mode"; ui_item "$k" "$UI_TX" back; k=$(( k + 1 )); fi
+            if [ -n "${GOINST_FORCE:-}" ]; then
+                ut "Продолжить" "Continue"; ui_item "$k" "$UI_TX" continue "GOINST_FORCE=1" warn
+            fi
         else
             ui_branches "$p"
             if [ "${#UI_BR[@]}" -gt 1 ]; then ut "дальше — выбор ветки" "next: branch"; else ut "дальше — подтверждение" "next: confirm"; fi
@@ -16053,22 +17156,41 @@ ui_scr_result() {  # ui_scr_result <продукт> <cur>  (UI_PBRANCH, UI_MISM,
 # Группы: UI_PG_NAME[] и строки UI_PG_ROWS[] — «порт|процесс|что это;…».
 _ui_b_ports_list() { ui_lclear; ui_optlines "$UI_CUR" "$1" 0 $(( $1 - 9 )); }
 _ui_b_ports_group() {
-    local W="$1" g n=0 row port proc what l
+    local W="$1" g n=0 row port proc what l maxr hdr=0 avail i more
+    local -a drows=()
     ui_lclear
     [ "$W" -lt 50 ] && n=1
     g="${UI_PG_CUR:-0}"
     if [ "$n" = 0 ]; then
         ut "ПОРТ" "PORT"; ui_padr "$UI_TX" 11; l="$UI_P"; ut "ПРОЦЕСС" "PROCESS"; ui_padr "$UI_TX" 12; local a="$UI_P"; ut "ЧТО ЭТО" "WHAT FOR"
         ui_lpush "muted${UI_US} ${l}${a}${UI_TX}${UI_RS}" 0
+        hdr=1
     fi
+    if [ "${UI_C:-80}" -ge 80 ]; then
+        maxr=$(( 17 + ${UI_R:-24} - 24 ))
+    else
+        maxr=$(( ${UI_R:-24} - 6 - 1 - ${#IT_KEY[@]} ))
+        [ "$maxr" -lt 2 ] && maxr=2
+    fi
+    avail=$(( maxr - hdr )); [ "$avail" -lt 1 ] && avail=1
     local IFS_OLD="$IFS"; IFS=';'
     for row in ${UI_PG_ROWS[$g]}; do
+        [ -n "$row" ] || continue
         IFS='|' read -r port proc what <<<"$row"
         # Пробел после процесса — всегда: обрезанное «systemd-res…» слипалось с «что это».
         if [ "$n" = 1 ]; then ui_padr "$port" 10; l="$UI_P"; ui_padr "$proc" 8; else ui_padr "$port" 11; l="$UI_P"; ui_padr "$proc" 11; fi; UI_P+=" "
-        ui_lpush "text${UI_US} ${l}${UI_RS}key${UI_US}${UI_P}${UI_RS}muted${UI_US}${what}${UI_RS}" 0
+        drows+=("text${UI_US} ${l}${UI_RS}key${UI_US}${UI_P}${UI_RS}muted${UI_US}${what}${UI_RS}")
     done
     IFS="$IFS_OLD"
+    if [ "${#drows[@]}" -gt "$avail" ]; then
+        local keep=$(( avail - 1 ))
+        more=$(( ${#drows[@]} - keep ))
+        for ((i = 0; i < keep; i++)); do ui_lpush "${drows[$i]}" 0; done
+        ut "… ещё ${more}" "… ${more} more"
+        ui_lpush "muted${UI_US} ${UI_TX}${UI_RS}" 0
+    else
+        for l in ${drows[@]+"${drows[@]}"}; do ui_lpush "$l" 0; done
+    fi
 }
 ui_scr_ports() {  # ui_scr_ports <cur>
     local i
@@ -16076,15 +17198,18 @@ ui_scr_ports() {  # ui_scr_ports <cur>
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_items_clear
     for ((i = 0; i < ${#UI_PG_NAME[@]}; i++)); do
-        local rows="${UI_PG_ROWS[$i]}" c=1; rows="${rows//[!;]/}"; c=$(( ${#rows} + 1 ))
+        local rows="${UI_PG_ROWS[$i]}" c=""
+        if [ -n "$rows" ]; then rows="${rows//[!;]/}"; c=$(( ${#rows} + 1 )); fi
         ui_item "$(( i + 1 ))" "${UI_PG_NAME[$i]}" "group:$i" "$c"
     done
     ui_item_back
-    UI_PG_CUR="$UI_CUR"; [ "$UI_PG_CUR" -ge "${#UI_PG_NAME[@]}" ] && UI_PG_CUR=$(( ${#UI_PG_NAME[@]} - 1 ))
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
+    UI_PG_CUR="$UI_CUR"; [ "$UI_PG_CUR" -ge "${#UI_PG_NAME[@]}" ] && UI_PG_CUR=$(( ${#UI_PG_NAME[@]} - 1 )); [ "$UI_PG_CUR" -lt 0 ] && UI_PG_CUR=0
     ut "КТО ДЕРЖИТ" "HOLDERS"; SH_LW=28; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LLIST=1; SH_LBUILD=_ui_b_ports_list
     SH_RTITLE="title${UI_US}${UI_PG_NAME[$UI_PG_CUR]}${UI_RS}"; SH_RRIGHT="muted${UI_US}goinstall --ports${UI_RS}"; SH_RBUILD=_ui_b_ports_group
     ui_shell2
-    local a b; ut "выбрать" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; local c="$UI_TX"; ut "сразу" "jumps"; local d="$UI_TX"; ut "назад" "back"
+    local a b; ut "пункт" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; local c="$UI_TX"; ut "сразу" "jumps"; local d="$UI_TX"; ut "назад" "back"
     ui_keys_fit "↑↓|$a|" "Enter|$b|" "$c|$d|" "0|$UI_TX|$UI_TX"
 }
 
@@ -16093,6 +17218,13 @@ _ui_b_key_list() { ui_lclear; ui_optlines "$UI_CUR" "$1" 0; }
 _ui_b_key_card() {
     local W="$1" l
     ui_lclear
+    if [ -z "${TOKEN:-}" ] && ! token_saved && { [ -z "${TOKEN_STATUS:-}" ] || [ "${TOKEN_STATUS:-}" = none ] || [ "${TOKEN_STATUS:-}" = bad ]; } && [ -z "${UD_KEYDENIED:-}" ]; then
+        ut "ключа нет" "no key"; ui_lpush "warn${UI_US} ○ ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" 0
+        ui_lpush "" 0
+        ut "Введите ключ пунктом 2 или командой goinstall --key set." "Enter a key via item 2 or with goinstall --key set."
+        ui_wrap "$UI_TX" $(( W - 4 )); for l in "${UI_WRAP[@]}"; do ui_lpush "muted${UI_US}   ${l}${UI_RS}" 0; done
+        return 0
+    fi
     # «Сохранён … 0600» — только когда файл есть: ключ из окружения до
     # проверки живёт лишь в памяти.
     if token_saved; then
@@ -16108,11 +17240,11 @@ _ui_b_key_card() {
         ut "открывает ${UD_KEYOK:-5} из 6" "opens ${UD_KEYOK:-5} of 6"; ui_lpush "warn${UI_US} ! ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" 0
         ut "нет доступа" "no access"; ui_lpush "warn${UI_US}   ${UD_KEYDENIED} — ${UI_TX}${UI_RS}" 0
         ui_lpush "" 0
-        ut "Возьмите свежий ключ в «закрытая группа», ветка «goinstall», и введите его пунктом 2." "Get a fresh key in “закрытая группа”, topic “goinstall”, and enter it via item 2."
+        ut "Возьмите свежий ключ в «potap1978», ветка «goinstall», и введите его пунктом 2." "Get a fresh key in “potap1978”, topic “goinstall”, and enter it via item 2."
         ui_wrap "$UI_TX" $(( W - 4 )); for l in "${UI_WRAP[@]}"; do ui_lpush "muted${UI_US}   ${l}${UI_RS}" 0; done
     elif [ "${TOKEN_STATUS:-}" = ok ]; then
         ut "открывает 6 из 6" "opens 6 of 6"; ui_lpush "ok${UI_US} ✓ ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" 0
-        ut "проверен в " "checked at "; ui_lpush "muted${UI_US}   ${UI_TX}${UD_KEYAT:-$UD_SVED}${UI_RS}" 0
+        ut "проверен в " "checked at "; ui_lpush "muted${UI_US}   ${UI_TX}${UI_KEYAT:-$UD_SVED}${UI_RS}" 0
     else
         # Проверки не было или она не дошла — «открывает 6 из 6» было бы выдумкой.
         case "${TOKEN_STATUS:-}" in
@@ -16133,7 +17265,10 @@ ui_scr_key() {  # ui_scr_key <cur>
     ut "Удалить ключ" "Forget the key"; ui_item 3 "$UI_TX" keyforget "goinstall --key forget"
     ui_item_back
     ut "ДЕЙСТВИЯ" "ACTIONS"; SH_LW=30; SH_LTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_LLIST=1; SH_LBUILD=_ui_b_key_list
-    if [ -n "${UD_KEYDENIED:-}" ]; then SH_RRIGHT="warn${UI_US}! ${UD_KEYOK:-5}/6${UI_RS}"; else SH_RRIGHT="ok${UI_US}✓ 6/6${UI_RS}"; fi
+    if [ -n "${UD_KEYDENIED:-}" ]; then SH_RRIGHT="warn${UI_US}! ${UD_KEYOK:-5}/6${UI_RS}"
+    elif [ "${TOKEN_STATUS:-}" = ok ]; then SH_RRIGHT="ok${UI_US}✓ 6/6${UI_RS}"
+    elif [ -z "${TOKEN:-}" ]; then SH_RRIGHT=""
+    else SH_RRIGHT="warn${UI_US}! ?/6${UI_RS}"; fi
     ut "КЛЮЧ ДОСТУПА" "ACCESS KEY"; SH_RTITLE="title${UI_US}${UI_TX}${UI_RS}"; SH_RBUILD=_ui_b_key_card
     ui_shell2
     ui_keys_nav
@@ -16143,21 +17278,32 @@ ui_scr_key() {  # ui_scr_key <cur>
 # ui_box <заголовок-сегменты> <правая метка-сегменты или ""> <низ-сегменты>;
 # строки внутри — UI_BX[] («SEP» — пустая строка-разделитель).
 ui_box() {
-    local title="$1" right="$2" bottom="$3" Wb=$(( UI_C - 1 )) iw top tr n l bl
+    local title="$1" right="$2" bottom="$3" Wb=$(( UI_C - 1 )) iw top tr n l bl fill
     iw=$(( Wb - 4 ))
     top="grad${UI_US}╔═ ${UI_RS}${title}grad${UI_US} ${UI_RS}"
     if [ -n "$right" ]; then tr="grad${UI_US} ${UI_RS}${right}grad${UI_US} ═╗${UI_RS}"; else tr="grad${UI_US}═╗${UI_RS}"; fi
     ui_len "$top"; n=$UI_N; ui_len "$tr"
     if [ $(( Wb - n - UI_N )) -lt 1 ]; then tr="grad${UI_US}═╗${UI_RS}"; ui_len "$tr"; fi
-    ui_rep '═' $(( Wb - n - UI_N ))
+    fill=$(( Wb - n - UI_N ))
+    if [ "$fill" -lt 0 ]; then
+        ui_fit "$title" $(( Wb - 6 ))
+        top="grad${UI_US}╔═ ${UI_RS}${UI_FIT}grad${UI_US} ${UI_RS}"
+        ui_len "$top"; n=$UI_N
+        fill=$(( Wb - n - UI_N ))
+        [ "$fill" -lt 0 ] && fill=0
+    fi
+    ui_rep '═' "$fill"
     ui_body "${top}grad${UI_US}${UI_P}${UI_RS}${tr}text${UI_US} ${UI_RS}"
-    for l in "${UI_BX[@]}"; do
+    for l in ${UI_BX[@]+"${UI_BX[@]}"}; do
         if [ "$l" = SEP ]; then ui_rep ' ' $(( Wb - 2 )); ui_body "grad${UI_US}║${UI_P}║${UI_RS}shadow${UI_US}░${UI_RS}"; continue; fi
-        ui_fit "$l" "$iw"; printf -v UI_P '%*s' $(( iw - UI_FITN )) ''
+        ui_fit "$l" "$iw"
+        local _bp=$(( iw - UI_FITN ))
+        if (( _bp <= 256 )); then UI_P="${_UI_R_SP:0:_bp}"; else printf -v UI_P '%*s' "$_bp" ''; fi
         ui_body "grad${UI_US}║ ${UI_RS}${UI_FIT}text${UI_US}${UI_P}${UI_RS}grad${UI_US} ║${UI_RS}shadow${UI_US}░${UI_RS}"
     done
     bl="grad${UI_US}╚═ ${UI_RS}${bottom}grad${UI_US} ${UI_RS}"
-    ui_len "$bl"; ui_rep '═' $(( Wb - UI_N - 1 ))
+    ui_len "$bl"; fill=$(( Wb - UI_N - 1 )); [ "$fill" -lt 0 ] && fill=0
+    ui_rep '═' "$fill"
     ui_body "${bl}grad${UI_US}${UI_P}${UI_RS}grad${UI_US}╝${UI_RS}shadow${UI_US}░${UI_RS}"
     ui_rep '░' "$Wb"; ui_body "text${UI_US} ${UI_RS}shadow${UI_US}${UI_P}${UI_RS}"
 }
@@ -16167,10 +17313,14 @@ ui_scr_nokey() {  # ui_scr_nokey <cur>
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_main_title; ui_hdr "$UI_MT" ""; ui_body ""
     UI_BX=()
-    if [ "${UI_KEYBAD:-0}" = 1 ]; then ut "Сохранённый ключ больше не работает: GitHub его не принимает." "The saved key no longer works: GitHub rejects it."; UI_BX+=("text${UI_US} ${UI_RS}err${UI_US}${UI_TX}${UI_RS}"); fi
+    if [ "${UI_KEYBAD:-0}" = 1 ]; then
+        if [ "${UI_KEYBAD_SRC:-}" = env ]; then ut "Переданный ключ больше не работает: GitHub его не принимает." "The provided key no longer works: GitHub rejects it."
+        else ut "Сохранённый ключ больше не работает: GitHub его не принимает." "The saved key no longer works: GitHub rejects it."; fi
+        UI_BX+=("text${UI_US} ${UI_RS}err${UI_US}${UI_TX}${UI_RS}")
+    fi
     ut "Репозитории продуктов закрытые: без ключа не скачивается ни один." "Product repositories are private: nothing downloads without a key."
     UI_BX+=("text${UI_US} ${UI_RS}text${UI_US}${UI_TX}${UI_RS}"); UI_BX+=("")
-    ut "Ключ на чтение выдаётся подписчикам в закрытой группе «закрытая группа», в ветке «goinstall». Подписка: example.com" "A read key is given to subscribers in the private “закрытая группа” group, topic “goinstall”. Subscription: example.com"
+    ut "Ключ на чтение выдаётся подписчикам в закрытой группе «potap1978», в ветке «goinstall». Подписка: github.com/potap1978/go-all" "A read key is given to subscribers in the private “potap1978” group, topic “goinstall”. Subscription: github.com/potap1978/go-all"
     ui_wrap "$UI_TX" $(( UI_C - 6 )); for l in "${UI_WRAP[@]}"; do UI_BX+=("text${UI_US} ${UI_RS}muted${UI_US}${l}${UI_RS}"); done
     ut "Нужен ключ доступа" "An access key is needed"
     ui_box "warn${UI_US}${UI_TX}${UI_RS}" "" "key${UI_US}goinstall --key set${UI_RS}"
@@ -16181,10 +17331,11 @@ ui_scr_nokey() {  # ui_scr_nokey <cur>
     # Пояснение целиком не влезает за подписью (7 — отступ, курсор, номер;
     # 2 — промежуток) — короткое, но с тем же смыслом: обрезанное «…; устан…»
     # теряло «после ключа».
-    local nt lb
+    local nt lb _lbl=0 _ntl=0
     ut "Продолжить без ключа" "Continue without a key"; lb="$UI_TX"
     ut "карта портов и проверка; установка — после ключа" "port map and check; install after a key"; nt="$UI_TX"
-    if [ $(( 7 + $(str_len "$lb") + 2 + $(str_len "$nt") )) -gt "$UI_C" ]; then ut "установка — после ключа" "install after a key"; nt="$UI_TX"; fi
+    _str_len_v _lbl "$lb"; _str_len_v _ntl "$nt"
+    if [ $(( 7 + _lbl + 2 + _ntl )) -gt "$UI_C" ]; then ut "установка — после ключа" "install after a key"; nt="$UI_TX"; fi
     ui_item 2 "$lb" nokeygo "$nt"
     ut "Выход" "Quit"; ui_item 0 "$UI_TX" quit
     ui_choicerows "$UI_CUR"
@@ -16201,17 +17352,33 @@ ui_need_key() {
 }
 # Ввод ключа: символы звёздочками, Enter — проверить, Esc — назад.
 ui_scr_keyinput() {  # ui_scr_keyinput <сколько введено> [состояние: checking|ok|bad]
-    local n="$1" st="${2:-}"
+    local n="$1" st="${2:-}" l k
+    _ki_st() {  # _ki_st <токен> <значок> <текст>
+        local j
+        ui_wrap "$3" $(( UI_C - 6 ))
+        for ((j = 0; j < ${#UI_WRAP[@]}; j++)); do
+            if [ "$j" = 0 ]; then ui_body "$1${UI_US}  $2 ${UI_RS}${4:-text}${UI_US}${UI_WRAP[$j]}${UI_RS}"
+            else ui_body "text${UI_US}    ${UI_RS}${4:-text}${UI_US}${UI_WRAP[$j]}${UI_RS}"; fi
+        done
+    }
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ut "Ключ доступа" "Access key"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" ""; ui_body ""
     ut "Вставьте ключ и нажмите Enter." "Paste the key and press Enter."; ui_body "text${UI_US}  ${UI_TX}${UI_RS}"
-    ut "Он сохранится в /opt/go-installer/token, режим 0600." "It is saved to /opt/go-installer/token, mode 0600."; ui_body "muted${UI_US}  ${UI_TX}${UI_RS}"; ui_body ""
+    ut "Он сохранится в /opt/go-installer/token, режим 0600." "It is saved to /opt/go-installer/token, mode 0600."
+    ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done; ui_body ""
     [ "$n" -gt $(( UI_C - 12 )) ] && n=$(( UI_C - 12 ))
     ui_rep '*' "$n"; ut "ключ: " "key: "; ui_body "muted${UI_US}  ${UI_TX}${UI_RS}text${UI_US}${UI_P}${UI_RS}cursor${UI_US}█${UI_RS}"; ui_body ""
     case "$st" in
-        checking) ut "проверяю…" "checking…"; ui_body "cursor${UI_US}  ${UI_SPIN:-⠋} ${UI_RS}muted${UI_US}${UI_TX}${UI_RS}" ;;
-        ok) ut "ключ подошёл: открывает 6 из 6" "the key works: opens 6 of 6"; ui_body "ok${UI_US}  ✓ ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" ;;
-        bad) ut "GitHub этот ключ не принял. Проверьте, что скопирован он целиком." "GitHub rejected this key. Check that it was copied in full."; ui_body "err${UI_US}  ✗ ${UI_RS}text${UI_US}${UI_TX}${UI_RS}" ;;
+        checking) ut "проверяю…" "checking…"; _ki_st cursor "${UI_SPIN:-⠋}" "$UI_TX" muted ;;
+        ok) ut "ключ подошёл: открывает 6 из 6" "the key works: opens 6 of 6"; _ki_st ok '✓' "$UI_TX" ;;
+        denied)
+            local _dk=0 _dw
+            for _dw in ${TOKEN_DENIED:-}; do [ "$_dw" = pro ] && _dk=$(( _dk + 1 )); done
+            ut "ключ сохранён: открывает $(( 6 - _dk )) из 6 (нет доступа: ${TOKEN_DENIED% })" "key saved: opens $(( 6 - _dk )) of 6 (no access: ${TOKEN_DENIED% })"
+            _ki_st warn '!' "$UI_TX" ;;
+        nonet) ut "ключ сохранён как есть: GitHub недоступен, проверить не вышло" "key saved as is: GitHub is unreachable, could not check"; _ki_st warn '!' "$UI_TX" ;;
+        limited) ut "ключ сохранён как есть: лимит GitHub, проверить не вышло" "key saved as is: GitHub rate limit, could not check"; _ki_st warn '!' "$UI_TX" ;;
+        bad) ut "GitHub этот ключ не принял. Проверьте, что скопирован он целиком." "GitHub rejected this key. Check that it was copied in full."; _ki_st err '✗' "$UI_TX" ;;
     esac
     local a; ut "сохранить" "save"; a="$UI_TX"; ut "назад" "back"; ui_keys_fit "Enter|$a|" "Esc|$UI_TX|$UI_TX"
 }
@@ -16327,9 +17494,15 @@ ui_summary() {
         return 0
     fi
     UI_BX=()
-    local urg=""
+    local urg="" _ur=""
     for u in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do
-        IFS='|' read -r g tk nm vv what urg <<<"$u"
+        _ur="$u"
+        g="${_ur%%|*}"; _ur="${_ur#*|}"
+        tk="${_ur%%|*}"; _ur="${_ur#*|}"
+        nm="${_ur%%|*}"; _ur="${_ur#*|}"
+        vv="${_ur%%|*}"; _ur="${_ur#*|}"
+        what="${_ur%%|*}"
+        if [ "$what" = "$_ur" ]; then urg=""; else urg="${_ur#*|}"; fi
         UI_SEG=""
         if [ "$n" = 1 ]; then
             _s "$tk" "$g"; ui_padr "$nm" 15; _s name " $UI_P"; _s "$tk" "$vv"
@@ -16349,15 +17522,54 @@ ui_summary() {
     done
     if [ "${#UD_PROB[@]}" -gt 0 ]; then
         [ "${#UD_NEWS[@]}" -gt 0 ] && UI_BX+=(SEP)
-        for p in "${UD_PROB[@]}"; do
-            IFS='|' read -r name msg short step sev <<<"$p"
+        local _biw=$(( ${UI_C:-80} - 5 )) _wi _one _stpl=0 _ind
+        [ "$_biw" -lt 20 ] && _biw=20
+        for p in ${UD_PROB[@]+"${UD_PROB[@]}"}; do
+            _ur="$p"
+            name="${_ur%%|*}"; _ur="${_ur#*|}"
+            msg="${_ur%%|*}"; _ur="${_ur#*|}"
+            short="${_ur%%|*}"; _ur="${_ur#*|}"
+            step="${_ur%%|*}"
+            if [ "$step" = "$_ur" ]; then sev=""; else sev="${_ur#*|}"; fi
             case "$sev" in err) g='✗'; tk=err ;; ok) g='✓'; tk=ok ;; *) g='!'; tk=warn ;; esac
             if [ "$n" = 1 ]; then
-                UI_BX+=("${tk}${UI_US}${g}${UI_RS}text${UI_US} ${short}${UI_RS}")
-                UI_BX+=("muted${UI_US}  → ${UI_RS}key${UI_US}${step}${UI_RS}")
+                ui_wrap "$short" $(( _biw - 2 ))
+                UI_BX+=("${tk}${UI_US}${g}${UI_RS}text${UI_US} ${UI_WRAP[0]:-$short}${UI_RS}")
+                for ((_wi = 1; _wi < ${#UI_WRAP[@]}; _wi++)); do
+                    UI_BX+=("text${UI_US}  ${UI_WRAP[$_wi]}${UI_RS}")
+                done
+                _str_len_v _stpl "$step"
+                if [ $(( 4 + _stpl )) -le "$_biw" ]; then
+                    UI_BX+=("muted${UI_US}  → ${UI_RS}key${UI_US}${step}${UI_RS}")
+                else
+                    ui_wrap "$step" $(( _biw - 4 ))
+                    UI_BX+=("muted${UI_US}  → ${UI_RS}key${UI_US}${UI_WRAP[0]:-$step}${UI_RS}")
+                    for ((_wi = 1; _wi < ${#UI_WRAP[@]}; _wi++)); do
+                        UI_BX+=("key${UI_US}    ${UI_WRAP[$_wi]}${UI_RS}")
+                    done
+                fi
             else
                 ui_padr "$name" 17
-                UI_BX+=("${tk}${UI_US} ${g}${UI_RS}name${UI_US} ${UI_P}${UI_RS}text${UI_US}${msg}${UI_RS}muted${UI_US} → ${UI_RS}key${UI_US}${step}${UI_RS}")
+                _one="${tk}${UI_US} ${g}${UI_RS}name${UI_US} ${UI_P}${UI_RS}text${UI_US}${msg}${UI_RS}muted${UI_US} → ${UI_RS}key${UI_US}${step}${UI_RS}"
+                ui_len "$_one"
+                if [ "$UI_N" -le "$_biw" ]; then
+                    UI_BX+=("$_one")
+                else
+                    local _np="$UI_P" _mw=$(( _biw - 20 ))
+                    [ "$_mw" -lt 16 ] && _mw=16
+                    ui_wrap "$msg" "$_mw"
+                    UI_BX+=("${tk}${UI_US} ${g}${UI_RS}name${UI_US} ${_np}${UI_RS}text${UI_US}${UI_WRAP[0]:-$msg}${UI_RS}")
+                    for ((_wi = 1; _wi < ${#UI_WRAP[@]}; _wi++)); do
+                        UI_BX+=("text${UI_US}                    ${UI_WRAP[$_wi]}${UI_RS}")
+                    done
+                    _str_len_v _stpl "$step"
+                    if [ $(( 22 + _stpl )) -le "$_biw" ]; then
+                        _ind="                    "
+                    else
+                        _ind="   "
+                    fi
+                    UI_BX+=("muted${UI_US}${_ind}→ ${UI_RS}key${UI_US}${step}${UI_RS}")
+                fi
             fi
         done
         ut "диск ${UD_DISK:-0} % · память ${UD_MEM:-0} % · нагрузка ${UD_LOAD:-}" "disk ${UD_DISK:-0} % · memory ${UD_MEM:-0} % · load ${UD_LOAD:-}"
@@ -16376,7 +17588,7 @@ ui_summary() {
 # Значок в приглашении: [go ↑2 ✚1 !2] — сколько обновлений, нового, замечаний.
 ui_badge() {
     local u nu=0 nn=0 np=0
-    for u in "${UD_NEWS[@]}"; do case "$u" in '↑|'*) nu=$(( nu + 1 )) ;; '✚|'*) nn=$(( nn + 1 )) ;; esac; done
+    for u in ${UD_NEWS[@]+"${UD_NEWS[@]}"}; do case "$u" in '↑|'*) nu=$(( nu + 1 )) ;; '✚|'*) nn=$(( nn + 1 )) ;; esac; done
     # «✓ Ubuntu обновлена» — сведение, а не замечание.
     for u in ${UD_PROB[@]+"${UD_PROB[@]}"}; do case "$u" in *'|ok') ;; *) np=$(( np + 1 )) ;; esac; done
     [ -n "${UD_SHOFF:-}" ] && np=$(( np + 1 ))
@@ -16408,33 +17620,102 @@ ui_scr_login() {  # ui_scr_login [отсчёт: сколько осталось,
 
 # ── живые данные ───────────────────────────────────────────────────────
 # Системные службы продукта: что показывать в карточке «СЛУЖБЫ».
-prod_units() {
-    case "$1" in
-        govless)    printf 'x-ui nginx govlessctl govless-bot govless-egress govless-egress-probe webapp-frontend cloudflared-quick cloudflared-url tunnel-health' ;;
-        gotelegram) printf 'telemt gotelegram-bot gotelegram-admin wg-quick@gtwarp gotelegram-warp-egress gotelegram-warp-watch gotelegram-mekofix gotelegram-mekofix-v4 gotelegram-stats gotelegram-metrics' ;;
-        godns)      printf 'dnsdist godns-bot godns-botd godns-web godns-sni godns-ipcert godns-cert-reload' ;;
-        gokaskad)   printf 'kaskad-panel kaskad-bot kaskad-monitor kaskad-net kaskad-net-watch kaskad-dns kaskad-egress kaskad-egress-probe kaskad-gw-collect kaskad-gw-xray kaskad-gw-tt kaskad-gw-sni kaskad-gw-encrypted-dns' ;;
-        gowarp)     printf 'warp-svc warp-bot gowarp-bot gowarp-health gowarp-awg-watch' ;;
-        goamnezia)  printf 'goamnezia-admin goamnezia-bot goamnezia-mcp-http goamnezia-pages goamnezia-isolation goamnezia-watch' ;;
-        *)          printf '' ;;
+_prod_units_v() {
+    case "$2" in
+        govless)    printf -v "$1" 'x-ui nginx govlessctl govless-bot govless-egress govless-egress-probe webapp-frontend cloudflared-quick cloudflared-url tunnel-health' ;;
+        gotelegram) printf -v "$1" 'telemt gotelegram-bot gotelegram-admin wg-quick@gtwarp gotelegram-warp-egress gotelegram-warp-watch gotelegram-mekofix gotelegram-mekofix-v4 gotelegram-stats gotelegram-metrics' ;;
+        godns)      printf -v "$1" 'dnsdist godns-bot godns-botd godns-web godns-sni godns-ipcert godns-cert-reload' ;;
+        gokaskad)   printf -v "$1" 'kaskad-panel kaskad-bot kaskad-monitor kaskad-net kaskad-net-watch kaskad-dns kaskad-egress kaskad-egress-probe kaskad-gw-collect kaskad-gw-xray kaskad-gw-tt kaskad-gw-sni kaskad-gw-encrypted-dns' ;;
+        gowarp)     printf -v "$1" 'warp-svc warp-bot gowarp-bot gowarp-health gowarp-awg-watch' ;;
+        goamnezia)  printf -v "$1" 'goamnezia-admin goamnezia-bot goamnezia-mcp-http goamnezia-pages goamnezia-isolation goamnezia-watch' ;;
+        *)          printf -v "$1" '' ;;
     esac
 }
+prod_units() { local __pu=""; _prod_units_v __pu "$1"; printf '%s' "$__pu"; }
 # Состояние службы продукта: run — работает; down — включена, но не
 # работает (сбой); off — стоит выключенной (решение человека, не сбой);
 # none — на машине её нет. prod_units — все службы продукта, а стоят не все:
 # goWARP pro ставит warp-svc только для 3X-UI, gowarp-bot (прежде warp-bot) — только с ботом. До
 # 1.0.8 сводка при входе звала отсутствующие службы упавшими.
-unit_state() {
-    local load="" act="" sub="" ufs="" utype="" rem="" res="" cond="" cond_ts="" trig="" partof=""
-    local raw="" _k="" _v="" _depth="${_UST_DEPTH:-0}"
-    local _p="" _pst="" _tok="" _tr="" _trst="" _seen=0 _e="" _tr_run=0 _tr_down=0 _tr_off=0
-    local -a _arr=() _cands=()
-    # Без --value: его нет до systemd 230, и там все службы выпали бы молча.
-    raw=$(systemctl show -p LoadState -p ActiveState -p SubState -p UnitFileState \
+declare -gA _UST_CACHE=()
+UNIT_STATE=""
+unit_state_prefetch_clear() { _UST_CACHE=(); }
+
+# unit_state_prefetch <unit>... — одним вызовом `systemctl show -p Id ...`
+# снимает свойства всех служб и их .timer/.path в _UST_CACHE. Блок кладётся
+# в кеш ТОЛЬКО когда вывод содержит Id=: старые одноаргументные заглушки без
+# Id= оставляют _UST_CACHE пустым, и _unit_state_calc прозрачно идёт своим
+# прежним поштучным вызовом.
+unit_state_prefetch() {
+    _UST_CACHE=()
+    [ "$#" -gt 0 ] || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local u _uk
+    local -A _seen_u=()
+    local -a _all=()
+    for u in "$@"; do
+        [ -n "$u" ] || continue
+        case "$u" in
+            *.service|*.timer|*.path|*.socket)
+                if [ -z "${_seen_u[$u]+x}" ]; then _seen_u[$u]=1; _all+=("$u"); fi ;;
+            *)
+                for _uk in "${u}.service" "${u}.timer" "${u}.path"; do
+                    if [ -z "${_seen_u[$_uk]+x}" ]; then _seen_u[$_uk]=1; _all+=("$_uk"); fi
+                done ;;
+        esac
+    done
+    [ "${#_all[@]}" -gt 0 ] || return 0
+    local _raw="" _line="" _cid="" _blk="" _nf=0
+    _raw=$(systemctl show -p Id -p LoadState -p ActiveState -p SubState -p UnitFileState \
         -p Type -p RemainAfterExit -p Result -p ConditionResult -p ConditionTimestampMonotonic \
         -p TriggeredBy -p PartOf \
-        "$1" 2>/dev/null) || raw=""
-    while IFS='=' read -r _k _v; do
+        -- "${_all[@]}" 2>/dev/null) || _raw=""
+    [ -n "$_raw" ] || return 0
+    while IFS= read -r _line; do
+        if [ -z "$_line" ]; then
+            if [ -n "$_cid" ]; then
+                if [ "$_nf" = 1 ]; then _UST_CACHE[$_cid]="LoadState=not-found"
+                else _UST_CACHE[$_cid]="$_blk"; fi
+            fi
+            _cid=""; _blk=""; _nf=0
+        else
+            case "$_line" in
+                Id=*) _cid="${_line#Id=}" ;;
+                LoadState=not-found) _nf=1 ;;
+            esac
+            [ "$_nf" = 0 ] && _blk+="${_line}"$'\n'
+        fi
+    done <<<"$_raw"
+    if [ -n "$_cid" ]; then
+        if [ "$_nf" = 1 ]; then _UST_CACHE[$_cid]="LoadState=not-found"
+        else _UST_CACHE[$_cid]="$_blk"; fi
+    fi
+    return 0
+}
+
+_unit_state_calc() {
+    local _u="$1" _depth="${2:-${_UST_DEPTH:-0}}"
+    local load="" act="" sub="" ufs="" utype="" rem="" res="" cond="" cond_ts="" trig="" partof=""
+    local raw="" _k="" _v="" _uk="" _ln="" _ng=0
+    local _p="" _pst="" _tok="" _tr="" _trst="" _seen=0 _e="" _tr_run=0 _tr_down=0 _tr_off=0
+    local -a _arr=() _cands=()
+    UNIT_STATE=""
+    _uk="$_u"
+    case "$_uk" in *.service|*.timer|*.path|*.socket) ;; *) _uk="${_uk}.service" ;; esac
+    if [ "${#_UST_CACHE[@]}" -gt 0 ] && [[ "$_uk" =~ ^[A-Za-z0-9_.@:-]+$ ]] && [ -n "${_UST_CACHE[$_uk]+x}" ]; then
+        raw="${_UST_CACHE[$_uk]}"
+        if [ "$raw" = "LoadState=not-found" ]; then UNIT_STATE=none; return 0; fi
+    else
+        # Без --value: его нет до systemd 230, и там все службы выпали бы молча.
+        raw=$(systemctl show -p LoadState -p ActiveState -p SubState -p UnitFileState \
+            -p Type -p RemainAfterExit -p Result -p ConditionResult -p ConditionTimestampMonotonic \
+            -p TriggeredBy -p PartOf \
+            "$_u" 2>/dev/null) || raw=""
+    fi
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    local IFS=$'\n'
+    for _ln in $raw; do
+        _k="${_ln%%=*}"; _v="${_ln#*=}"
         case "$_k" in
             LoadState)                   load="$_v" ;;
             ActiveState)                 act="$_v" ;;
@@ -16448,41 +17729,43 @@ unit_state() {
             TriggeredBy)                 trig="$_v" ;;
             PartOf)                      partof="$_v" ;;
         esac
-    done <<<"$raw"
-    case "$load" in loaded|masked) ;; *) printf 'none'; return 0 ;; esac
+    done
+    (( _ng )) && set +f
+    IFS=$' \t\n'
+    case "$load" in loaded|masked) ;; *) UNIT_STATE=none; return 0 ;; esac
     if [ -z "$act" ]; then
-        if systemctl is-active --quiet "$1" 2>/dev/null; then printf 'run'
-        elif systemctl is-enabled --quiet "$1" 2>/dev/null; then printf 'down'
-        else printf 'off'; fi
+        if systemctl is-active --quiet "$_u" 2>/dev/null; then UNIT_STATE=run
+        elif systemctl is-enabled --quiet "$_u" 2>/dev/null; then UNIT_STATE=down
+        else UNIT_STATE=off; fi
         return 0
     fi
     case "$act" in
-        active|reloading) printf 'run'; return 0 ;;
+        active|reloading) UNIT_STATE=run; return 0 ;;
     esac
     if [ "$load" = masked ] || [ "$ufs" = masked ] || [ "$ufs" = masked-runtime ]; then
-        printf 'off'; return 0
+        UNIT_STATE=off; return 0
     fi
     case "$act" in
-        failed) printf 'down'; return 0 ;;
+        failed) UNIT_STATE=down; return 0 ;;
         activating)
-            if [ "$sub" = auto-restart ]; then printf 'down'; return 0; fi
+            if [ "$sub" = auto-restart ]; then UNIT_STATE=down; return 0; fi
             if [ -n "$res" ] && [ "$res" != success ] && [ "$res" != exec-condition ]; then
-                printf 'down'; return 0
+                UNIT_STATE=down; return 0
             fi
-            printf 'run'; return 0 ;;
+            UNIT_STATE=run; return 0 ;;
     esac
     if [ -n "$res" ] && [ "$res" != success ] && [ "$res" != exec-condition ]; then
-        printf 'down'; return 0
+        UNIT_STATE=down; return 0
     fi
     if { [ "$cond" = no ] && [ -n "$cond_ts" ] && [ "$cond_ts" != 0 ]; } || [ "$res" = exec-condition ]; then
-        printf 'off'; return 0
+        UNIT_STATE=off; return 0
     fi
     if [ "$_depth" -eq 0 ] && [ -n "$partof" ]; then
         _arr=()
         read -r -a _arr <<<"$partof"
         for _p in ${_arr[@]+"${_arr[@]}"}; do
-            _pst=$(_UST_DEPTH=1 unit_state "$_p")
-            if [ "$_pst" = off ]; then printf 'off'; return 0; fi
+            _unit_state_calc "$_p" 1; _pst="$UNIT_STATE"
+            if [ "$_pst" = off ]; then UNIT_STATE=off; return 0; fi
         done
     fi
     if [ "$_depth" -eq 0 ] && { { [ "$utype" = oneshot ] && [ "$rem" != yes ]; } || [ "$ufs" = static ] || [ "$ufs" = indirect ]; }; then
@@ -16496,41 +17779,68 @@ unit_state() {
                     [ "$_seen" -eq 0 ] && _cands+=("$_tok") ;;
             esac
         done
-        case "$1" in
+        case "$_u" in
             *.timer|*.path|*.socket) ;;
             *)
-                for _tok in "${1%.service}.timer" "${1%.service}.path"; do
+                for _tok in "${_u%.service}.timer" "${_u%.service}.path"; do
                     _seen=0
                     for _e in ${_cands[@]+"${_cands[@]}"}; do [ "$_e" = "$_tok" ] && { _seen=1; break; }; done
                     [ "$_seen" -eq 0 ] && _cands+=("$_tok")
                 done ;;
         esac
         for _tr in ${_cands[@]+"${_cands[@]}"}; do
-            _trst=$(_UST_DEPTH=1 unit_state "$_tr")
+            _unit_state_calc "$_tr" 1; _trst="$UNIT_STATE"
             case "$_trst" in
                 down) _tr_down=1 ;;
                 run)  _tr_run=1 ;;
                 off)  _tr_off=1 ;;
             esac
         done
-        if [ "$_tr_down" -eq 1 ]; then printf 'down'; return 0
-        elif [ "$_tr_run" -eq 1 ]; then printf 'run'; return 0
-        elif [ "$_tr_off" -eq 1 ]; then printf 'off'; return 0
-        elif [ "$utype" = oneshot ] && [ "$rem" != yes ]; then printf 'off'; return 0
+        if [ "$_tr_down" -eq 1 ]; then UNIT_STATE=down; return 0
+        elif [ "$_tr_run" -eq 1 ]; then UNIT_STATE=run; return 0
+        elif [ "$_tr_off" -eq 1 ]; then UNIT_STATE=off; return 0
+        elif [ "$utype" = oneshot ] && [ "$rem" != yes ]; then UNIT_STATE=off; return 0
         fi
     fi
     case "$ufs" in
-        enabled|enabled-runtime|alias) printf 'down' ;;
-        *) printf 'off' ;;
+        enabled|enabled-runtime|alias) UNIT_STATE=down ;;
+        *) UNIT_STATE=off ;;
     esac
+}
+
+unit_state() {
+    _unit_state_calc "$1"
+    printf '%s' "$UNIT_STATE"
 }
 # Диск, память, нагрузка — для строки состояния.
 ui_sysload() {
-    local d m l
+    local d="" m="" l="" _k _v _mt=0 _ma=0
     if [ -n "${GOINST_UI_SYS:-}" ]; then read -r UD_DISK UD_MEM UD_LOAD <<<"$GOINST_UI_SYS"; return 0; fi
     d=$(df -P / 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}') || d=""
-    m=$(awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {if (t > 0) printf "%d", (t - a) * 100 / t}' /proc/meminfo 2>/dev/null) || m=""
-    l=$(awk '{printf "%.1f", $1}' /proc/loadavg 2>/dev/null) || l=""
+    if [ -r /proc/meminfo ]; then
+        while read -r _k _v _; do
+            case "$_k" in
+                MemTotal:) _mt="${_v:-0}" ;;
+                MemAvailable:) _ma="${_v:-0}"; [ "$_mt" -gt 0 ] && break ;;
+            esac
+        done < /proc/meminfo
+        case "$_mt:$_ma" in *[!0-9:]*) ;; *) [ "$_mt" -gt 0 ] && m=$(( (_mt - _ma) * 100 / _mt )) ;; esac
+    fi
+    if [ -r /proc/loadavg ]; then
+        read -r l _ < /proc/loadavg 2>/dev/null || l=""
+        if [[ "$l" =~ ^([0-9]+)\.([0-9])([0-9])? ]]; then
+            local _i="${BASH_REMATCH[1]}" _t="${BASH_REMATCH[2]}" _h="${BASH_REMATCH[3]:-0}"
+            if [ "$_h" -ge 5 ]; then
+                _t=$(( _t + 1 ))
+                if [ "$_t" -ge 10 ]; then _t=0; _i=$(( _i + 1 )); fi
+            fi
+            l="${_i}.${_t}"
+        elif [[ "$l" =~ ^[0-9]+$ ]]; then
+            l="${l}.0"
+        else
+            l=""
+        fi
+    fi
     case "$d" in ''|*[!0-9]*) d=0 ;; esac; case "$m" in ''|*[!0-9]*) m=0 ;; esac
     UD_DISK="$d"; UD_MEM="$m"; UD_LOAD="${l:-0.0}"
 }
@@ -16538,12 +17848,19 @@ ui_sysload() {
 # запуск запоминает всё, что есть, — иначе новым оказалось бы всё сразу.
 UI_SEEN_FILE="${GOINST_SEEN_FILE:-${GOINST_DIR}/seen}"
 ui_seen_init() {
-    local id
+    local id _sv=""
     [ -e "$UI_SEEN_FILE" ] && return 0
     mkdir -p "$(dirname "$UI_SEEN_FILE")" 2>/dev/null || return 0
-    for id in "${PRODUCTS[@]}"; do ver_cache_get "$id" main >/dev/null 2>&1 && printf '%s:main\n' "$id"; done > "$UI_SEEN_FILE" 2>/dev/null || true
+    for id in "${PRODUCTS[@]}"; do _vc_get_v _sv "$id" main && printf '%s:main\n' "$id"; done > "$UI_SEEN_FILE" 2>/dev/null || true
 }
-ui_is_new() { [ -r "$UI_SEEN_FILE" ] && ! grep -qx "$1:main" "$UI_SEEN_FILE" 2>/dev/null; }
+ui_is_new() {
+    local _ln="" _want="$1:main"
+    [ -r "$UI_SEEN_FILE" ] || return 1
+    while IFS= read -r _ln || [ -n "$_ln" ]; do
+        [ "$_ln" = "$_want" ] && return 1
+    done < "$UI_SEEN_FILE"
+    return 0
+}
 ui_mark_seen() { ui_is_new "$1" && printf '%s:main\n' "$1" >> "$UI_SEEN_FILE" 2>/dev/null; return 0; }
 
 # Число по-русски: 1 день, 2 дня, 5 дней; по-английски — one/many (день по умолчанию).
@@ -16556,8 +17873,14 @@ ui_plural() {  # ui_plural <n> <один> <два> <пять> [one] [many] → U
 }
 # Сколько дней осталось сертификату: -checkend вместо разбора даты — он
 # одинаков в openssl и LibreSSL и не зависит от GNU date.
-_cert_days() {  # _cert_days <файл> → UI_DAYS (−1 — истёк)
-    local f="$1" lo=0 hi=400 mid
+_cert_days() {  # _cert_days <файл> [порог] → UI_DAYS (−1 — истёк)
+    local f="$1" lim="${2:-}" lo=0 hi=400 mid
+    if [ -n "$lim" ] && [[ "$lim" =~ ^[1-9][0-9]*$ ]]; then
+        if openssl x509 -checkend $(( 10#$lim * 86400 )) -noout -in "$f" >/dev/null 2>&1; then
+            UI_DAYS=$(( 10#$lim )); return 0
+        fi
+        hi=$(( 10#$lim - 1 ))
+    fi
     if ! openssl x509 -checkend 0 -noout -in "$f" >/dev/null 2>&1; then UI_DAYS=-1; return 0; fi
     while [ "$lo" -lt "$hi" ]; do
         mid=$(( (lo + hi + 1) / 2 ))
@@ -16565,100 +17888,408 @@ _cert_days() {  # _cert_days <файл> → UI_DAYS (−1 — истёк)
     done
     UI_DAYS=$lo
 }
-_json_str() { sed -n -E "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\\1/p" "$1" 2>/dev/null | head -1; }
+_CFG_PREFETCH_ACTIVE=0
+_CFG_PREFETCH_SCOPE=""
+_CFG_GODNS_PATH=""
+_CFG_GODNS_RC=""
+_CFG_GOAMNEZIA_PATH=""
+_CFG_GOAMNEZIA_RC=""
+declare -gA _CFG_FILE_OK=() _CFG_STR=() _CFG_MISS=() _CFG_MODE=() _CFG_CERT_LIVE=()
+
+cfg_scan_clear() {
+    _CFG_PREFETCH_ACTIVE=0
+    _CFG_PREFETCH_SCOPE=""
+    _CFG_GODNS_PATH=""; _CFG_GODNS_RC=""
+    _CFG_GOAMNEZIA_PATH=""; _CFG_GOAMNEZIA_RC=""
+    _CFG_FILE_OK=(); _CFG_STR=(); _CFG_MISS=(); _CFG_MODE=(); _CFG_CERT_LIVE=()
+}
+
+_cfg_scan_scope() {
+    local _le="${GOINST_LE_ROOT:-/etc/letsencrypt}" _f1="" _f2="" _f3="" _f4=""
+    _prod_config_file_v _f1 govless
+    _prod_config_file_v _f2 gotelegram
+    _prod_config_file_v _f3 goamnezia
+    _prod_config_file_v _f4 godns
+    printf -v "$1" '%s\x1f%s\x1f%s\x1f%s\x1f%s' "$_le" "$_f1" "$_f2" "$_f3" "$_f4"
+}
+
+# cfg_scan_prefetch — за один запуск python3 -I читает существующие config.json
+# четырёх продуктов и проверяет симлинки Let's Encrypt (_cert_live_path),
+# наполняя кеши для _json_str, _cert_live_path, prod_installed (godns/goamnezia),
+# prod_installed_mode и prod_version (godns). Вне области — прежний одиночный путь.
+cfg_scan_prefetch() {
+    cfg_scan_clear
+    local le="${GOINST_LE_ROOT:-/etc/letsencrypt}" f1="" f2="" f3="" f4="" scope=""
+    _prod_config_file_v f1 govless
+    _prod_config_file_v f2 gotelegram
+    _prod_config_file_v f3 goamnezia
+    _prod_config_file_v f4 godns
+    printf -v scope '%s\x1f%s\x1f%s\x1f%s\x1f%s' "$le" "$f1" "$f2" "$f3" "$f4"
+    if [ ! -e "$f1" ] && [ ! -e "$f2" ] && [ ! -e "$f3" ] && [ ! -e "$f4" ]; then
+        _CFG_FILE_OK[$f1]=0; _CFG_FILE_OK[$f2]=0; _CFG_FILE_OK[$f3]=0; _CFG_FILE_OK[$f4]=0
+        _CFG_MODE[$f1]=""; _CFG_MODE[$f2]=""; _CFG_MODE[$f3]=""; _CFG_MODE[$f4]=""
+        _CFG_GODNS_PATH="$f4"; _CFG_GODNS_RC=1
+        _CFG_GOAMNEZIA_PATH="$f3"; _CFG_GOAMNEZIA_RC=1
+        _CFG_PREFETCH_SCOPE="$scope"
+        _CFG_PREFETCH_ACTIVE=1
+        return 0
+    fi
+    command -v python3 >/dev/null 2>&1 || return 0
+    local out="" _tag _a _b _c
+    out=$(python3 -I - "$le" "$f1" "$f2" "$f3" "$f4" <<'CFGPY' 2>/dev/null
+import json, os, re, stat, sys
+
+US = "\x1f"
+le = sys.argv[1]
+items = [
+    ("govless", sys.argv[2]),
+    ("gotelegram", sys.argv[3]),
+    ("goamnezia", sys.argv[4]),
+    ("godns", sys.argv[5]),
+]
+dom_rx = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
+mode_rx = re.compile(r'"mode"\s*:\s*"([a-z_]+)"')
+inst_rx = re.compile(r'"installed"\s*:\s*true')
+
+def emit(*fields):
+    sys.stdout.write(US.join(fields) + "\n")
+
+doms = set()
+for pid, path in items:
+    if "\n" in path or "\r" in path or US in path:
+        continue
+    try:
+        st = os.stat(path)
+    except OSError:
+        emit("F", path, "0")
+        emit("D", path, "=")
+        if pid == "godns":
+            emit("G", path, "1")
+        elif pid == "goamnezia":
+            emit("A", path, "1")
+        continue
+    if not stat.S_ISREG(st.st_mode):
+        emit("F", path, "0")
+        if pid == "godns":
+            emit("G", path, "1")
+        continue
+    if st.st_size > 1048576:
+        emit("F", path, "2")
+        if pid == "godns":
+            emit("G", path, "1")
+        continue
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(1048577)
+    except OSError:
+        emit("F", path, "0")
+        emit("D", path, "=")
+        if pid == "godns":
+            emit("G", path, "1")
+        elif pid == "goamnezia":
+            emit("A", path, "1")
+        continue
+    if len(raw) > 1048576:
+        emit("F", path, "2")
+        if pid == "godns":
+            emit("G", path, "1")
+        continue
+    txt = raw.decode("utf-8", "replace")
+    obj = None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        if isinstance(parsed, dict):
+            obj = parsed
+    except Exception:
+        obj = None
+    if obj is not None:
+        emit("F", path, "1")
+        for k, v in obj.items():
+            if not isinstance(v, str):
+                continue
+            if "\n" in k or "\r" in k or US in k:
+                continue
+            if "\n" in v or "\r" in v or US in v:
+                emit("M", path, k)
+            else:
+                emit("S", path, k, "=" + v)
+        mv = obj.get("mode")
+        if isinstance(mv, str) and re.fullmatch(r"[a-z_]+", mv):
+            emit("D", path, "=" + mv)
+        else:
+            mm = mode_rx.search(txt)
+            emit("D", path, "=" + (mm.group(1) if mm else ""))
+        if pid == "godns":
+            ok = any(obj.get(k) for k in ("domain", "applied_fingerprint", "godns_version"))
+            emit("G", path, "0" if ok else "1")
+        elif pid == "goamnezia":
+            ok = bool(inst_rx.search(txt))
+            emit("A", path, "0" if ok else "1")
+        dv = obj.get("domain")
+        if isinstance(dv, str):
+            d = dv.strip().lower().rstrip(".")
+            if d and len(d) <= 253 and ".." not in d and dom_rx.match(d):
+                doms.add(d)
+    else:
+        emit("F", path, "2")
+        mm = mode_rx.search(txt)
+        emit("D", path, "=" + (mm.group(1) if mm else ""))
+        if pid == "godns":
+            emit("G", path, "1")
+        elif pid == "goamnezia":
+            ok = bool(inst_rx.search(txt))
+            emit("A", path, "0" if ok else "1")
+
+if doms and "\n" not in le and "\r" not in le and US not in le:
+    live = os.path.realpath(os.path.join(le, "live"))
+    arch = os.path.realpath(os.path.join(le, "archive"))
+    for dom in sorted(doms):
+        ddir = os.path.join(le, "live", dom)
+        cert_ok = ""
+        if not os.path.islink(ddir):
+            rdir = os.path.realpath(ddir)
+            if rdir.startswith(live + os.sep) and rdir != live:
+                cert = os.path.join(ddir, "cert.pem")
+                rcert = os.path.realpath(cert)
+                if (rcert.startswith(live + os.sep) or rcert.startswith(arch + os.sep)) and os.path.isfile(rcert):
+                    if "\n" not in cert and "\r" not in cert and US not in cert:
+                        cert_ok = cert
+        emit("C", le, dom, "=" + cert_ok)
+CFGPY
+    ) || return 0
+    while IFS=$'\x1f' read -r _tag _a _b _c; do
+        case "$_tag" in
+            F) _CFG_FILE_OK[$_a]="$_b" ;;
+            S) _CFG_STR["${_a}"$'\x1f'"${_b}"]="${_c#=}" ;;
+            M) _CFG_MISS["${_a}"$'\x1f'"${_b}"]=1 ;;
+            D) _CFG_MODE[$_a]="${_b#=}" ;;
+            G) _CFG_GODNS_PATH="$_a"; _CFG_GODNS_RC="$_b" ;;
+            A) _CFG_GOAMNEZIA_PATH="$_a"; _CFG_GOAMNEZIA_RC="$_b" ;;
+            C) _CFG_CERT_LIVE["${_a}"$'\x1f'"${_b}"]="${_c#=}" ;;
+        esac
+    done <<<"$out"
+    _CFG_PREFETCH_SCOPE="$scope"
+    _CFG_PREFETCH_ACTIVE=1
+    return 0
+}
+
+_json_str_v() {  # _json_str_v <var> <file> <key>
+    local __js_out="$1" __js_f="$2" __js_k="$3" __js_st="" __js_ck="" __js_v=""
+    printf -v "$__js_out" ''
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ]; then
+        __js_st="${_CFG_FILE_OK[$__js_f]:-}"
+        if [ "$__js_st" = 0 ] || [ "$__js_st" = 2 ]; then return 1; fi
+        if [ "$__js_st" = 1 ]; then
+            __js_ck="${__js_f}"$'\x1f'"${__js_k}"
+            if [ -n "${_CFG_STR[$__js_ck]+x}" ]; then
+                printf -v "$__js_out" '%s' "${_CFG_STR[$__js_ck]}"
+                return 0
+            elif [ -z "${_CFG_MISS[$__js_ck]+x}" ]; then
+                return 1
+            fi
+        fi
+    fi
+    command -v python3 >/dev/null 2>&1 || return 1
+    __js_v=$(python3 -I - "$__js_f" "$__js_k" <<'PY' 2>/dev/null
+import json, os, stat, sys
+try:
+    st = os.stat(sys.argv[1])
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+        sys.exit(1)
+    with open(sys.argv[1], "rb") as fh:
+        raw = fh.read(1048577)
+    if len(raw) > 1048576:
+        sys.exit(1)
+    obj = json.loads(raw.decode("utf-8"))
+except Exception:
+    sys.exit(1)
+if not isinstance(obj, dict):
+    sys.exit(1)
+v = obj.get(sys.argv[2])
+if not isinstance(v, str):
+    sys.exit(1)
+print(v)
+PY
+    ) || return 1
+    printf -v "$__js_out" '%s' "$__js_v"
+    return 0
+}
+_json_str() { local __js_r=""; _json_str_v __js_r "$1" "$2" || return 1; printf '%s\n' "$__js_r"; }
+
+_cert_live_path_v() {  # _cert_live_path_v <var> <le> <dom>
+    local __cl_out="$1" __cl_le="$2" __cl_dom="$3" __cl_lk="" __cl_v=""
+    printf -v "$__cl_out" ''
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" = 1 ]; then
+        __cl_lk="${__cl_le}"$'\x1f'"${__cl_dom}"
+        if [ -n "${_CFG_CERT_LIVE[$__cl_lk]+x}" ]; then
+            __cl_v="${_CFG_CERT_LIVE[$__cl_lk]}"
+            [ -n "$__cl_v" ] || return 1
+            printf -v "$__cl_out" '%s' "$__cl_v"
+            return 0
+        fi
+    fi
+    command -v python3 >/dev/null 2>&1 || return 1
+    __cl_v=$(python3 -I - "$__cl_le" "$__cl_dom" <<'PY' 2>/dev/null
+import os, sys
+le, dom = sys.argv[1], sys.argv[2]
+live = os.path.realpath(os.path.join(le, "live"))
+arch = os.path.realpath(os.path.join(le, "archive"))
+ddir = os.path.join(le, "live", dom)
+if os.path.islink(ddir):
+    sys.exit(1)
+rdir = os.path.realpath(ddir)
+if not (rdir.startswith(live + os.sep) and rdir != live):
+    sys.exit(1)
+cert = os.path.join(ddir, "cert.pem")
+rcert = os.path.realpath(cert)
+if not (rcert.startswith(live + os.sep) or rcert.startswith(arch + os.sep)):
+    sys.exit(1)
+if not os.path.isfile(rcert):
+    sys.exit(1)
+print(cert)
+PY
+    ) || return 1
+    printf -v "$__cl_out" '%s' "$__cl_v"
+    return 0
+}
+_cert_live_path() { local __cl_r=""; _cert_live_path_v __cl_r "$1" "$2" || return 1; printf '%s\n' "$__cl_r"; }
+
 # Сертификаты по карте продуктов (design/README.md): владелец — по домену в
 # config.json продукта, подсказка — проверка, которая подходит ему.
 cert_scan() {
-    local r="${GOINST_FS_ROOT:-}" le="${GOINST_LE_ROOT:-/etc/letsencrypt}" id d f hint seen=" " name msg short
+    local r="${GOINST_FS_ROOT:-}" le="${GOINST_LE_ROOT:-/etc/letsencrypt}" id d="" f="" cf="" hint seen=" " name msg short own_cfg="" cur_scope="" _cv=""
+    local dom_rx='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$'
+    local -a _c_dom=() _c_file=() _c_hint=() _c_lim=()
     UI_CERTP=()
-    _cert_one() {  # _cert_one <домен или IP> <файл> <подсказка> <порог дней>
-        local sev=warn
+    _cfg_scan_scope cur_scope
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ] || [ "${_CFG_PREFETCH_SCOPE:-}" != "$cur_scope" ]; then
+        cfg_scan_prefetch
+        own_cfg=1
+    fi
+    _cert_queue() {  # _cert_queue <домен или IP> <файл> <подсказка> <порог дней>
         [ -r "$2" ] || return 0
-        _cert_days "$2"
-        [ "$UI_DAYS" -lt "$4" ] || return 0
+        _c_dom+=("$1"); _c_file+=("$2"); _c_hint+=("$3"); _c_lim+=("$4")
+    }
+    _cert_emit() {  # _cert_emit <домен или IP> <подсказка> <порог дней> <дней>
+        local sev=warn _days="$4"
+        [ "$_days" -lt "$3" ] || return 0
         # Истёк — препятствие ✗. Доменному (порог 14) меньше 3 дней — тоже:
         # certbot продлевает за 30, и раз не продлил, сам уже не успеет.
-        if [ "$UI_DAYS" -lt 0 ] || { [ "$4" -ge 14 ] && [ "$UI_DAYS" -lt 3 ]; }; then sev=err; fi
-        if [ "$UI_DAYS" -lt 0 ]; then ut "сертификат истёк" "certificate has expired"; msg="$UI_TX"; ut "сертификат $1: истёк" "$1 cert: expired"; short="$UI_TX"
+        if [ "$_days" -lt 0 ] || { [ "$3" -ge 14 ] && [ "$_days" -lt 3 ]; }; then sev=err; fi
+        if [ "$_days" -lt 0 ]; then ut "сертификат истёк" "certificate has expired"; msg="$UI_TX"; ut "сертификат $1: истёк" "$1 cert: expired"; short="$UI_TX"
         # Меньше суток — так и сказать: «через 0 дней» читается как «уже».
-        elif [ "$UI_DAYS" -eq 0 ]; then ut "сертификат истекает меньше чем через сутки" "certificate expires in less than a day"; msg="$UI_TX"
+        elif [ "$_days" -eq 0 ]; then ut "сертификат истекает меньше чем через сутки" "certificate expires in less than a day"; msg="$UI_TX"
              ut "сертификат $1: меньше суток" "$1 cert: under a day left"; short="$UI_TX"
-        else ui_plural "$UI_DAYS" день дня дней; local dd="$UI_TX"
+        else ui_plural "$_days" день дня дней; local dd="$UI_TX"
              ut "сертификат истекает через $dd" "certificate expires in $dd"; msg="$UI_TX"
              ut "сертификат $1: $dd" "$1 cert: $dd left"; short="$UI_TX"; fi
-        UI_CERTP+=("$1|$msg|$short|$3|$sev")
+        UI_CERTP+=("$1|$msg|$short|$2|$sev")
     }
     for id in govless gotelegram goamnezia godns; do
         prod_installed "$id" || continue
-        f=$(prod_config_file "$id") || continue
+        _prod_config_file_v f "$id" || continue
         [ -r "$f" ] || continue
-        d=$(_json_str "$f" domain)
+        _json_str_v d "$f" domain || d=""
+        d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"; d="${d,,}"; d="${d%.}"
+        if [ -z "$d" ] || [ "${#d}" -gt 253 ] || [[ "$d" == *..* ]] || ! [[ "$d" =~ $dom_rx ]]; then d=""; fi
         case "$id" in
             govless)    hint="certbot certificates" ;;
-            gotelegram) [ "$(prod_installed_mode gotelegram 2>/dev/null)" = pro ] || d=""; hint="gotelegram: Сайт / SSL"; ut "gotelegram: Сайт / SSL" "gotelegram: Site / SSL"; hint="$UI_TX" ;;
-            goamnezia)  grep -q '"cert"[[:space:]]*:[[:space:]]*"letsencrypt"' "$f" 2>/dev/null || d=""; ut "goamnezia: Сертификат" "goamnezia: Certificate"; hint="$UI_TX" ;;
-            godns)      grep -q '"cert_owned_by_godns"[[:space:]]*:[[:space:]]*"yes"' "$f" 2>/dev/null || d=""; ut "godns: Сертификат" "godns: Certificate"; hint="$UI_TX" ;;
+            gotelegram) _prod_installed_mode_v _cv gotelegram || _cv=""; [ "$_cv" = pro ] || d=""; ut "gotelegram: Сайт / SSL" "gotelegram: Site / SSL"; hint="$UI_TX" ;;
+            goamnezia)  _json_str_v _cv "$f" cert || _cv=""; [ "$_cv" = letsencrypt ] || d=""; ut "goamnezia: Сертификат" "goamnezia: Certificate"; hint="$UI_TX" ;;
+            godns)      _json_str_v _cv "$f" cert_owned_by_godns || _cv=""; [ "$_cv" = yes ] || d=""; ut "godns: Сертификат" "godns: Certificate"; hint="$UI_TX" ;;
         esac
         [ -n "$d" ] || continue
         case "$seen" in *" $d "*) continue ;; esac
         seen+="$d "
-        _cert_one "$d" "$le/live/$d/cert.pem" "$hint" 14
+        _cert_live_path_v cf "$le" "$d" || continue
+        _cert_queue "$d" "$cf" "$hint" 14
     done
     # Панель goVLESS pro в Lite: IP-сертификат acme.sh живёт около 6 дней,
     # поэтому тревога — только когда осталось меньше двух.
     if prod_installed govless; then
         for f in "$r"/root/cert/ip/*.crt; do
             [ -r "$f" ] || continue
-            d=$(basename "$f" .crt); _cert_one "$d" "$f" "acme.sh --list" 2
+            d="${f##*/}"; d="${d%.crt}"; d="${d//[[:cntrl:]|]/}"
+            [ -n "$d" ] || continue
+            _cert_queue "$d" "$f" "acme.sh --list" 2
         done
     fi
     # goDNS pro в режиме IP-сертификата (/etc/godns/tls/ip/current/fullchain.pem):
     # короткоживущий сертификат (~6 дней), тревога при остатке меньше 2 суток.
     if prod_installed godns && [ -r "$r/etc/godns/tls/ip/current/fullchain.pem" ]; then
         local _gdf="" _gdcm="" _gddom="" _gdip=""
-        _gdf=$(prod_config_file godns) || _gdf=""
+        _prod_config_file_v _gdf godns || _gdf=""
         if [ -r "$_gdf" ]; then
-            _gdcm=$(_json_str "$_gdf" cert_mode 2>/dev/null) || _gdcm=""
-            _gddom=$(_json_str "$_gdf" domain 2>/dev/null) || _gddom=""
+            _json_str_v _gdcm "$_gdf" cert_mode || _gdcm=""
+            _json_str_v _gddom "$_gdf" domain || _gddom=""
         fi
         _gddom="${_gddom//[[:space:]]/}"
         if [ "$_gdcm" = ip ] || { [ -z "$_gdcm" ] && [ -z "$_gddom" ]; }; then
             if [ -r "$_gdf" ]; then
-                _gdip=$(_json_str "$_gdf" cert_host 2>/dev/null) || _gdip=""
-                [ -n "$_gdip" ] || _gdip=$(_json_str "$_gdf" ip_cert_ip 2>/dev/null) || _gdip=""
-                [ -n "$_gdip" ] || _gdip=$(_json_str "$_gdf" public_ip 2>/dev/null) || _gdip=""
+                _json_str_v _gdip "$_gdf" cert_host || _gdip=""
+                [ -n "$_gdip" ] || _json_str_v _gdip "$_gdf" ip_cert_ip || _gdip=""
+                [ -n "$_gdip" ] || _json_str_v _gdip "$_gdf" public_ip || _gdip=""
             fi
             _gdip="${_gdip//[[:cntrl:]|[:space:]]/}"
             [ -n "$_gdip" ] || _gdip="goDNS pro IP"
             ut "godns: Сертификат" "godns: Certificate"; hint="$UI_TX"
-            _cert_one "$_gdip" "$r/etc/godns/tls/ip/current/fullchain.pem" "$hint" 2
+            _cert_queue "$_gdip" "$r/etc/godns/tls/ip/current/fullchain.pem" "$hint" 2
         fi
     fi
+    local _cn="${#_c_dom[@]}"
+    if [ "$_cn" -eq 1 ]; then
+        _cert_days "${_c_file[0]}" "${_c_lim[0]}"
+        _cert_emit "${_c_dom[0]}" "${_c_hint[0]}" "${_c_lim[0]}" "$UI_DAYS"
+    elif [ "$_cn" -ge 2 ]; then
+        local -a _cfds=() _cpids=()
+        local _ci _cfd _cdays=""
+        for ((_ci = 0; _ci < _cn; _ci++)); do
+            exec {_cfd}< <(_cert_days "${_c_file[_ci]}" "${_c_lim[_ci]}" >/dev/null 2>&1; printf '%s\n' "${UI_DAYS:-0}")
+            _cfds[_ci]=$_cfd
+            _cpids[_ci]=$!
+        done
+        for ((_ci = 0; _ci < _cn; _ci++)); do
+            _cfd="${_cfds[_ci]}"
+            _cdays=""
+            IFS= read -r _cdays <&"$_cfd" || _cdays=""
+            exec {_cfd}<&-
+            [ -n "${_cpids[_ci]:-}" ] && wait "${_cpids[_ci]}" 2>/dev/null || true
+            if [[ "$_cdays" =~ ^-?[0-9]+$ ]]; then UI_DAYS="$_cdays"; else UI_DAYS=0; fi
+            _cert_emit "${_c_dom[_ci]}" "${_c_hint[_ci]}" "${_c_lim[_ci]}" "$UI_DAYS"
+        done
+    fi
+    [ -n "$own_cfg" ] && cfg_scan_clear
     return 0
 }
 
 # ui_model_load — модель экрана из системы: продукты, версии, готовность,
 # порты, службы, сертификаты, ключ.
 ui_model_load() {
-    local i id v inst free st rv refs m rest u us ok k c bv
+    local i id v="" inst free st rv m rest u us ok k c bv="" _srefs="" _punits=""
+    local -a refs=()
     # Один скан портов и контейнеров на всю пересборку: без этого каждая
     # проверка каждого продукта снова звала ss и docker ps, и на сервере с
     # Docker меню замирало на секунды.
-    local own_cache=""
+    local own_cache="" own_cfg=""
+    _orig_fns_begin
     if [ -z "${GOINST_SCAN_CACHE:-}" ]; then scan_cache_begin; own_cache=1; fi
-    UD_HOST=$(hostname -s 2>/dev/null) || UD_HOST=""; [ -n "$UD_HOST" ] || UD_HOST=server
+    UD_HOST="${HOSTNAME%%.*}"
+    [ -n "$UD_HOST" ] || UD_HOST=$(hostname -s 2>/dev/null) || UD_HOST=""
+    [ -n "$UD_HOST" ] || UD_HOST=server
     UD_OS="${OS_PRETTY:-}"; UD_VER="$GOINST_VERSION"
     # Своя версия — из своей ветки, той же, что у нумерованного меню
     # (self_best): запомненная, иначе main. На другую ветку — только выбором
     # человека на экране «Ветка goInstaller» (решение владельца 11.11); до
     # 1.3.1 бралась самая новая из всех веток.
-    UD_VERNEW=""; UD_SELFREF=""; UD_SELFOWN=$(self_own_ref); UD_SELFREFS=""; UD_SELFVERS=""
-    if v=$(self_best 2>/dev/null) && ver_newer "$GOINST_VERSION" "${v#* }"; then UD_VERNEW="${v#* }"; UD_SELFREF="${v%% *}"; fi
-    for id in $(self_refs); do
-        v=$(ver_cache_get "$SELF_ID" "$id" 2>/dev/null) || v=""
+    UD_VERNEW=""; UD_SELFREF=""; UD_SELFOWN=""; UD_SELFREFS=""; UD_SELFVERS=""
+    _self_own_ref_v UD_SELFOWN
+    if _self_best_v v && ver_newer "$GOINST_VERSION" "${v#* }"; then UD_VERNEW="${v#* }"; UD_SELFREF="${v%% *}"; fi
+    _sr_get_v _srefs
+    for id in $_srefs; do
+        _vc_get_v v "$SELF_ID" "$id" || v=""
         UD_SELFREFS+="${UD_SELFREFS:+ }$id"; UD_SELFVERS+="${UD_SELFVERS:+ }${v:-?}"
     done
-    UD_SVED="${UI_SVED:-$(date +%H:%M)}"
+    if [ -n "${UI_SVED:-}" ]; then UD_SVED="$UI_SVED"; else _fmt_epoch_v UD_SVED '%H:%M' -1; fi
     ui_sysload
     scan_listeners; scan_docker
     UD_NAME=(); UD_CMD=(); UD_DESC=(); UD_INST=(); UD_SRV=(); UD_MAIN=(); UD_DEV=(); UD_BRANCH=(); UD_UPD=(); UD_NEW=()
@@ -16667,26 +18298,153 @@ ui_model_load() {
     UD_ST=(); UD_STTXT=(); UD_MODES=(); UD_DEFMODE=(); UD_SVC=(); UD_SVCOK=(); UD_HELD=(); UD_HELDP=(); UD_NEED=(); UD_VBAD=(); UD_VNOTES=(); UD_VWHY=()
     UD_NEWS=(); UD_PROB=(); UD_NINST=0
     ui_seen_init
+    # Предзагрузка конфигов+сертификатов и списков изменений за один python3 -I
+    # (и служб за один systemctl show) вместо десятков отдельных запусков.
+    local -a _pf_inst=() _pf_free=() _pf_ver=() _pf_refs=() _pf_br=() _pf_brk=() _pf_rv=() _pf_units=() _pf_cl_specs=()
+    local _pf_dirs="" _pf_iv="" _self_tv="" _rfs="${GOINST_FS_ROOT:-}" _use_combined=0
+    [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ] && _use_combined=1
     for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
         id="${PRODUCTS[$i]}"
-        UD_NAME[i]=$(prod_name "$id"); UD_CMD[i]=$(prod_cmd "$id"); UD_DESC[i]=$(prod_desc "$id")
-        inst=0; prod_installed "$id" && inst=1
-        free=""; [ "$inst" = 1 ] && free=$(prod_free_edition "$id" 2>/dev/null)
-        v=$(prod_version "$id" 2>/dev/null) || v=""
+        _pf_inst[i]=-1
+        _pf_free[i]=""
+        if [ "$_use_combined" = 0 ] || [ -n "${GOINST_FAKE_INSTALLED+x}" ] || { [ "$id" != godns ] && [ "$id" != goamnezia ]; }; then
+            _pf_inst[i]=0; prod_installed "$id" && _pf_inst[i]=1
+            [ "${_pf_inst[i]}" = 1 ] && { _pfe_get_v "_pf_free[$i]" "$id" || _pf_free[i]=""; }
+        fi
+        if [ "$_use_combined" = 1 ] && [ "$_ORIG_PV" = 1 ] && [ "$id" = godns ]; then
+            _pf_ver[i]=""
+            local _gdrp="" _gdvar="" _gdfp="" _gdd=""
+            if _prod_ver_spec_v _gdrp _gdvar godns; then
+                _prod_local_file_v _gdfp godns "$_gdrp"
+                _prod_local_dirs_v godns
+                for _gdd in ${_PLD_DIRS[@]+"${_PLD_DIRS[@]}"}; do
+                    [ -n "$_gdd" ] || continue
+                    _ver_extract_v "_pf_ver[$i]" "$_gdd/$_gdfp" "$_gdvar" && break
+                done
+            fi
+        else
+            _pv_get_v "_pf_ver[$i]" "$id"
+        fi
+        _prod_refs_v "_pf_refs[$i]" "$id"
+        read -r -a refs <<<"${_pf_refs[i]}"
+        _pir_get_v "_pf_br[$i]" "$id" || _pf_br[i]=""
+        _pf_brk[i]=1
+        [ -n "${_pf_br[i]}" ] || { _pf_brk[i]=0; _pf_br[i]="${refs[0]:-main}"; }
+        _vc_get_v v "$id" "${_pf_br[i]}" || v=""
+        _pf_rv[i]="$v"
+        if changelog_has "$id" "${_pf_br[i]}"; then
+            UD_CL_HAS[i]=1
+            _prod_local_dirs_v "$id"
+            _pf_dirs=""
+            local _pdd=""
+            for _pdd in ${_PLD_DIRS[@]+"${_PLD_DIRS[@]}"}; do
+                _pf_dirs+="${_pf_dirs:+,}$_pdd"
+            done
+            _pf_iv=""
+            if [ "${_pf_inst[i]}" = -1 ]; then
+                _pf_iv="?${_pf_ver[i]}"
+            elif [ "${_pf_inst[i]}" = 1 ] && [ -z "${_pf_free[i]}" ]; then
+                if [ "$_use_combined" = 1 ] && [ "$_ORIG_PV" = 1 ] && [ "$id" = godns ] && [ -z "${_pf_ver[i]}" ]; then
+                    _pf_iv="=godns_cfg"
+                else
+                    _pf_iv="${_pf_ver[i]}"
+                fi
+            fi
+            _pf_cl_specs+=("${id}|${_pf_br[i]}|${_pf_iv}|${_pf_rv[i]}|${_pf_dirs}")
+        else
+            UD_CL_HAS[i]=0
+        fi
+    done
+    if changelog_has "@self" "${UD_SELFOWN:-main}"; then
+        UD_SELFCL=1
+        _vc_get_v _self_tv "$SELF_ID" "${UD_SELFOWN:-main}" || _self_tv=""
+        _pf_cl_specs+=("@self|${UD_SELFOWN:-main}|${GOINST_VERSION}|${_self_tv}|")
+    fi
+    if [ "$_use_combined" = 1 ] && [ "${#_pf_cl_specs[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
+        _model_batch_prefetch "${_pf_cl_specs[@]}"
+        own_cfg=1
+    else
+        if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
+        if [ "${#_pf_cl_specs[@]}" -gt 0 ]; then
+            changelog_model_prefetch "${_pf_cl_specs[@]}"
+        else
+            _CLM_TOP=(); _CLM_BADGE=(); _CLM_URG=()
+        fi
+    fi
+    for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
+        id="${PRODUCTS[$i]}"
+        if [ "${_pf_inst[i]}" = -1 ]; then
+            _pf_inst[i]=0; prod_installed "$id" && _pf_inst[i]=1
+            [ "${_pf_inst[i]}" = 1 ] && { _pfe_get_v "_pf_free[$i]" "$id" || _pf_free[i]=""; }
+        fi
+        if [ "$id" = godns ] && [ -z "${_pf_ver[i]}" ]; then
+            _pv_get_v "_pf_ver[$i]" godns
+        fi
+        if [ "${_pf_inst[i]}" = 1 ]; then
+            _prod_units_v _punits "$id"
+            for u in $_punits; do _pf_units+=("$u"); done
+        fi
+    done
+    if [ "${#_pf_units[@]}" -gt 0 ] && command -v systemctl >/dev/null 2>&1; then
+        unit_state_prefetch "${_pf_units[@]}"
+    fi
+    # Порты слушателей и контейнеров — после cfg_scan_prefetch, чтобы
+    # holder_product (warp-svc → godns/gowarp) использовал уже тёплый кеш.
+    local -A _m_held=() _m_heldp=() _m_seen=()
+    if [ -n "$LISTENERS" ]; then
+        local _p _a _po _pr _pi _own="" _dn="" _sln
+        _sort_pipe_num "$LISTENERS" 3 0
+        for _sln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r _p _a _po _pr _pi <<<"$_sln"
+            [ -n "$_po" ] || continue
+            if [ "$_pr" = docker-proxy ] && _docker_holder_v _dn "$_p" "$_po"; then
+                _container_product_v _own "$_dn"; _pr="docker:$_dn"
+            else
+                _holder_product_v _own "$_pr" "$_pi"
+            fi
+            case "$_own" in govless|gotelegram|godns|gokaskad|gowarp|goamnezia)
+                [ -z "${_m_seen[$_own|$_po/$_p]:-}" ] || continue
+                _m_seen["$_own|$_po/$_p"]=1
+                _m_held[$_own]+="${_m_held[$_own]:+ }$_po/$_p"
+                _m_heldp[$_own]+="${_m_heldp[$_own]:+ }$_po/$_p=$_pr" ;;
+            esac
+        done
+    fi
+    if [ -n "$DOCKER_PORTS" ]; then
+        local _dp _dpo _dn _down="" _dln
+        _sort_pipe_num "$DOCKER_PORTS" 2 0
+        for _dln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r _dp _dpo _dn <<<"$_dln"
+            [ -n "$_dpo" ] || continue
+            _container_product_v _down "$_dn"
+            case "$_down" in govless|gotelegram|godns|gokaskad|gowarp|goamnezia)
+                [ -z "${_m_seen[$_down|$_dpo/$_dp]:-}" ] || continue
+                _m_seen["$_down|$_dpo/$_dp"]=1
+                _m_held[$_down]+="${_m_held[$_down]:+ }$_dpo/$_dp"
+                _m_heldp[$_down]+="${_m_heldp[$_down]:+ }$_dpo/$_dp=docker:$_dn" ;;
+            esac
+        done
+    fi
+    for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
+        id="${PRODUCTS[$i]}"
+        _prod_name_v "UD_NAME[$i]" "$id"; _prod_cmd_v "UD_CMD[$i]" "$id"; _prod_desc_v "UD_DESC[$i]" "$id"
+        inst="${_pf_inst[i]}"
+        free="${_pf_free[i]}"
+        v="${_pf_ver[i]}"
         UD_INST[i]=$inst
-        read -r -a refs <<<"$(prod_refs "$id")"
-        UD_MAIN[i]=$(ver_cache_get "$id" "${refs[0]:-main}" 2>/dev/null) || UD_MAIN[i]=""
+        read -r -a refs <<<"${_pf_refs[i]}"
+        _vc_get_v bv "$id" "${refs[0]:-main}" || bv=""
+        UD_MAIN[i]="$bv"
         # Все ветки и версии — списком (экран ветки, карточка). UD_DEVREF и
         # UD_DEV остаются «второй веткой»: первая не стабильная и не test.
         UD_REFS[i]=""; UD_VERS[i]=""; UD_DEV[i]=""; UD_DEVREF[i]=""; UD_UPDV[i]=""
         for rv in ${refs[@]+"${refs[@]}"}; do
-            bv=$(ver_cache_get "$id" "$rv" 2>/dev/null) || bv=""
+            _vc_get_v bv "$id" "$rv" || bv=""
             UD_REFS[i]+="${UD_REFS[i]:+ }$rv"; UD_VERS[i]+="${UD_VERS[i]:+ }${bv:-?}"
             if [ -z "${UD_DEVREF[i]}" ] && [ "$rv" != "${refs[0]}" ] && [ "$rv" != test ]; then UD_DEVREF[i]="$rv"; UD_DEV[i]="${bv:-?}"; fi
         done
-        UD_BRANCH[i]=$(prod_installed_ref "$id" 2>/dev/null) || UD_BRANCH[i]=""
-        UD_BRK[i]=1
-        [ -n "${UD_BRANCH[i]}" ] || { UD_BRK[i]=0; UD_BRANCH[i]="${refs[0]:-main}"; }
+        UD_BRANCH[i]="${_pf_br[i]}"
+        UD_BRK[i]="${_pf_brk[i]}"
         UD_UPD[i]=0; UD_NEW[i]=0; UD_STTXT[i]=""
         if [ "$inst" = 1 ]; then
             UD_NINST=$(( UD_NINST + 1 ))
@@ -16695,14 +18453,11 @@ ui_model_load() {
                 if prod_free_shows_version "$id" && [ -n "$v" ]; then UD_SRV[i]="$v"; else UD_SRV[i]="—"; fi
             else
                 UD_ST[i]=installed; UD_SRV[i]="${v:-?}"
-                rv=$(ver_cache_get "$id" "${UD_BRANCH[i]}" 2>/dev/null) || rv=""
+                rv="${_pf_rv[i]}"
                 if [ -n "$rv" ] && [ -n "$v" ] && ver_newer "$v" "$rv"; then
                     UD_UPD[i]=1; UD_UPDV[i]="$rv"
                     ut "обновление в ${UD_BRANCH[i]}" "update in ${UD_BRANCH[i]}"
-                    local _nurg=""
-                    if changelog_has "$id" "${UD_BRANCH[i]}"; then
-                        _nurg=$(changelog_urgency "$id" "${UD_BRANCH[i]}" 2>/dev/null) || _nurg=""
-                    fi
+                    local _nurg="${_CLM_URG[$id]:-}"
                     if [ -n "$_nurg" ]; then
                         UD_NEWS+=("↑|update|${UD_NAME[i]}|$v → $rv|${UI_TX}|${_nurg}")
                     else
@@ -16712,7 +18467,18 @@ ui_model_load() {
             fi
         else
             UD_SRV[i]="—"
+            _prod_mode_default_v "UD_DEFMODE[$i]" "$id"
+            local _pfrc=0
+            preflight "$id" "${UD_DEFMODE[i]:-pro}" >/dev/null 2>&1 || _pfrc=$?
+            UD_VBAD[i]="$PF_MUST"; UD_VNOTES[i]="$PF_SOFT"
+            UD_VWHY[i]=""
+            for m in ${PF_MSGS[@]+"${PF_MSGS[@]}"}; do case "$m" in e\|*|w\|*) UD_VWHY[i]="${m#?|}"; break ;; esac; done
+            if [ "$PF_MUST" -gt 0 ] && [ "$PF_MUST" -eq "$PF_OSMUST" ] && osup_hint_ok "$id"; then
+                ut "обновить Ubuntu: пункт o" "upgrade Ubuntu: item o"; UD_VWHY[i]+=" ${UI_TX}"
+            fi
+            _PF_CACHE_ID="$id"; _PF_CACHE_MODE="${UD_DEFMODE[i]:-pro}"; _PF_CACHE_RC="$_pfrc"; _PF_CACHE_LINES="$PF_LINES"
             st=$(prod_readiness "$id" 2>/dev/null) || st="g:"
+            _PF_CACHE_ID=""; _PF_CACHE_MODE=""; _PF_CACHE_RC=""; _PF_CACHE_LINES=""
             rest="${st#*:}"
             case "$st" in
                 g:*) UD_ST[i]=ready ;;
@@ -16725,66 +18491,59 @@ ui_model_load() {
                 UD_NEWS+=("✚|new|${UD_NAME[i]}|${UD_MAIN[i]}|$UI_TX")
             fi
         fi
-        m=$(prod_mode_choices "$id")
+        _prod_mode_choices_v m "$id"
         [ "$inst" = 1 ] && m="${m//lazy /}"
         UD_MODES[i]="$m"
-        if [ "$inst" = 1 ] && v=$(prod_installed_mode "$id" 2>/dev/null); then UD_DEFMODE[i]="$v"; else UD_DEFMODE[i]=$(prod_mode_default "$id"); fi
+        if [ "$inst" = 1 ]; then
+            if _prod_installed_mode_v v "$id"; then UD_DEFMODE[i]="$v"; else _prod_mode_default_v "UD_DEFMODE[$i]" "$id"; fi
+        fi
         # Службы и порты.
-        UD_SVC[i]=$(prod_units "$id"); UD_SVCOK[i]=""
+        _prod_units_v _punits "$id"
+        UD_SVC[i]="$_punits"; UD_SVCOK[i]=""
         if [ "$inst" = 1 ] && command -v systemctl >/dev/null 2>&1; then
             UD_SVC[i]=""
-            for u in $(prod_units "$id"); do
-                us=$(unit_state "$u")
+            for u in $_punits; do
+                _unit_state_calc "$u"; us="$UNIT_STATE"
                 case "$us" in
                     none) continue ;;
                     run)  UD_SVCOK[i]+=" $u:1" ;;
                     off)  UD_SVCOK[i]+=" $u:2" ;;
                     *)    UD_SVCOK[i]+=" $u:0"; ut "$u не работает" "$u is not running"
-                          UD_PROB+=("${UD_NAME[i]}|$UI_TX|${UD_NAME[i]}: $UI_TX|journalctl -u $u") ;;
+                          local _pshort=""
+                          case "$id:$u" in
+                              gokaskad:kaskad-*) _pshort="$UI_TX" ;;
+                              *) if [ "${u#"$id"}" != "$u" ]; then _pshort="$UI_TX"; else _pshort="${UD_NAME[i]}: $UI_TX"; fi ;;
+                          esac
+                          UD_PROB+=("${UD_NAME[i]}|$UI_TX|${_pshort}|journalctl -u $u") ;;
                 esac
                 UD_SVC[i]+="${UD_SVC[i]:+ }$u"
             done
         fi
         UD_HELD[i]=""; UD_HELDP[i]=""
         if [ "$inst" = 1 ]; then
-            local l p a po pr pi own seen=" "
-            while IFS='|' read -r p a po pr pi; do
-                [ -n "$po" ] || continue
-                own=$(holder_product "$pr" "$pi")
-                [ "$own" = "$id" ] || continue
-                case "$seen" in *" $po/$p "*) continue ;; esac
-                seen+="$po/$p "; UD_HELD[i]+="${UD_HELD[i]:+ }$po/$p"; UD_HELDP[i]+="${UD_HELDP[i]:+ }$po/$p=$pr"
-            done < <(printf '%s\n' "$LISTENERS" | sort -t'|' -k3,3n)
+            UD_HELD[i]="${_m_held[$id]:-}"; UD_HELDP[i]="${_m_heldp[$id]:-}"
         else
-            UD_NEED[i]=$(prod_ports "$id" "${UD_DEFMODE[i]:-pro}" | awk -F'|' '{printf "%s%s/%s", (NR>1?" ":""), $2, $1}')
-            preflight "$id" "${UD_DEFMODE[i]:-pro}" >/dev/null 2>&1
-            UD_VBAD[i]="$PF_MUST"; UD_VNOTES[i]="$PF_SOFT"
-            # Первое замечание или препятствие словами — для карточки: одно
-            # число «замечаний: 1» не говорит, что именно не так.
-            UD_VWHY[i]=""
-            for m in ${PF_MSGS[@]+"${PF_MSGS[@]}"}; do case "$m" in e\|*|w\|*) UD_VWHY[i]="${m#?|}"; break ;; esac; done
-            # Мешает только ОС, а обновление Ubuntu это лечит — сказать, где оно.
-            if [ "$PF_MUST" -gt 0 ] && [ "$PF_MUST" -eq "$PF_OSMUST" ] && osup_hint_ok "$id"; then
-                ut "обновить Ubuntu: пункт o" "upgrade Ubuntu: item o"; UD_VWHY[i]+=" ${UI_TX}"
-            fi
+            _prod_ports_collect "$id" "${UD_DEFMODE[i]:-pro}"
+            local _pp _ppr _ppo _need=""
+            for _pp in ${_PP_LINES[@]+"${_PP_LINES[@]}"}; do
+                _ppr="${_pp%%|*}"; _ppo="${_pp#*|}"; _ppo="${_ppo%%|*}"
+                _need+="${_need:+ }${_ppo}/${_ppr}"
+            done
+            UD_NEED[i]="$_need"
         fi
-        UD_CL_HAS[i]=0; UD_CL_TOP[i]=""; UD_CL_NOTE[i]=""
-        if changelog_has "$id" "${UD_BRANCH[i]}"; then
-            UD_CL_HAS[i]=1
-            UD_CL_TOP[i]=$(changelog_top_bullet "$id" "${UD_BRANCH[i]}") || UD_CL_TOP[i]=""
-            UD_CL_NOTE[i]=$(changelog_badge_short "$id" "${UD_BRANCH[i]}") || UD_CL_NOTE[i]=""
-        fi
+        UD_CL_TOP[i]="${_CLM_TOP[$id]:-}"
+        UD_CL_NOTE[i]="${_CLM_BADGE[$id]:-}"
     done
+    unit_state_prefetch_clear
     # Сам goInstaller.
-    if changelog_has "@self" "${UD_SELFOWN:-main}"; then
-        UD_SELFCL=1
-        UD_SELFCL_TOP=$(changelog_top_bullet "@self" "${UD_SELFOWN:-main}") || UD_SELFCL_TOP=""
+    if [ "${UD_SELFCL:-0}" = 1 ]; then
+        UD_SELFCL_TOP="${_CLM_TOP[@self]:-}"
     fi
     if [ -n "$UD_VERNEW" ]; then
         ut "новая версия установщика" "new installer version"
         local _surg=""
         if [ "${UD_SELFCL:-0}" = 1 ]; then
-            _surg=$(changelog_urgency "@self" "${UD_SELFOWN:-main}" 2>/dev/null) || _surg=""
+            _surg="${_CLM_URG[@self]:-}"
         fi
         if [ -n "$_surg" ]; then
             UD_NEWS+=("↑|update|goInstaller|$GOINST_VERSION → $UD_VERNEW|${UI_TX}|${_surg}")
@@ -16805,7 +18564,7 @@ ui_model_load() {
     shield_state --live; shield_probs
     # Числа статистики защиты — только для открытой «Аркады».
     if [ "${UI_COMPS:-0}" = 1 ]; then ui_sh_model; fi
-    UD_PROB=(${OSUP_PROBS[@]+"${OSUP_PROBS[@]}"} ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"} "${UI_CERTP[@]}" ${UD_PROB[@]+"${UD_PROB[@]}"} ${COMP_BOTP[@]+"${COMP_BOTP[@]}"})
+    UD_PROB=(${OSUP_PROBS[@]+"${OSUP_PROBS[@]}"} ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"} ${UI_CERTP[@]+"${UI_CERTP[@]}"} ${UD_PROB[@]+"${UD_PROB[@]}"} ${COMP_BOTP[@]+"${COMP_BOTP[@]}"})
     # Компоненты apt — только для открытой «Аркады» (UI_COMPS): таймеру сводки
     # при входе они не нужны.
     UD_COMPUP=0
@@ -16821,7 +18580,9 @@ ui_model_load() {
         *)       if [ -n "${TOKEN:-}" ]; then ut "сохранён" "saved"; UD_KEYNOTE="$UI_TX"; else ut "ключа нет" "no key"; UD_KEYNOTE="$UI_TX"; UD_KEYTOK=warn; fi ;;
     esac
     if [ "${LANG_CODE:-ru}" = en ]; then UD_LANGNOTE="English"; else UD_LANGNOTE="русский"; fi
+    [ -n "$own_cfg" ] && cfg_scan_clear
     [ -n "$own_cache" ] && scan_cache_end
+    _orig_fns_end
     return 0
 }
 
@@ -16833,8 +18594,12 @@ ui_pf_load() {  # ui_pf_load <id> <режим>
     # Свободные порты функций, которые включают потом (prod_ports_opt), —
     # одной строкой: у goKaskad pro 3 их полтора десятка, и экран без
     # прокрутки терял пункт «Продолжить». Занятые — каждый своей строкой.
-    local opt nopt=0
-    opt=" $(prod_ports_opt "$1" | awk -F'|' '{printf "%s/%s ", $2, $1}')"
+    local opt=" " nopt=0 _pp _ppr _ppo
+    _prod_ports_opt_collect "$1"
+    for _pp in ${_PP_LINES[@]+"${_PP_LINES[@]}"}; do
+        _ppr="${_pp%%|*}"; _ppo="${_pp#*|}"; _ppo="${_ppo%%|*}"
+        opt+="${_ppo}/${_ppr} "
+    done
     for r in ${PF_ROWS[@]+"${PF_ROWS[@]}"}; do
         IFS='|' read -r port st what who <<<"$r"
         if [ "$st" = ok ] && [[ "$opt" == *" $port "* ]]; then nopt=$(( nopt + 1 )); continue; fi
@@ -16855,7 +18620,7 @@ ui_pf_load() {  # ui_pf_load <id> <режим>
 # Итог проверки для каждого режима — тег в вопросе о режиме.
 ui_modes_load() {  # ui_modes_load <индекс продукта>
     local m id="${PRODUCTS[$1]}"
-    declare -gA UI_MVBAD=() UI_MVNOTES=()
+    UI_MVBAD=(); UI_MVNOTES=()
     _ui_modes_scan() {
         for m in ${UD_MODES[$1]}; do
             preflight "$id" "$m" >/dev/null 2>&1
@@ -16866,23 +18631,80 @@ ui_modes_load() {  # ui_modes_load <индекс продукта>
 }
 # Карта портов: группы по владельцу — продукты серии, потом система и прочие.
 ui_ports_load() {
-    local p a po pr pi own id what key i
-    declare -A rows=() seenp=()
+    local p a po pr pi own="" id what key dname="" _ln m _pp _ppr _ppo _pd _pl own_cache=""
+    declare -A rows=() seenp=() pdesc=() ploaded=()
+    if [ -z "${GOINST_SCAN_CACHE:-}" ]; then scan_cache_begin; own_cache=1; fi
     scan_listeners; scan_docker
-    while IFS='|' read -r p a po pr pi; do
-        [ -n "$po" ] || continue
-        [ -z "${seenp[$po/$p]:-}" ] || continue
-        seenp[$po/$p]=1
-        own=$(holder_product "$pr" "$pi")
-        what="$pr"
-        for id in "${PRODUCTS[@]}"; do
-            [ "$own" = "$id" ] || continue
-            what=$({ for m in $(prod_modes "$id") pro; do prod_ports "$id" "$m"; done; prod_ports_opt "$id"; } | awk -F'|' -v P="$po" -v Q="$p" '$1==Q && $2==P {print $4; exit}')
-            [ -n "$what" ] || what="$pr"
+    _upl_fill_desc() {
+        local _pid="$1" _ms="" _m _entry _ep _epo _er _ed
+        [ -z "${ploaded[$_pid]:-}" ] || return 0
+        ploaded[$_pid]=1
+        case "$_pid" in
+            govless|gotelegram) _ms="pro lite" ;;
+            goamnezia)          _ms="pro lite_site lite" ;;
+            *)                  _ms="pro" ;;
+        esac
+        for _m in $_ms; do
+            _prod_ports_collect "$_pid" "$_m"
+            for _entry in ${_PP_LINES[@]+"${_PP_LINES[@]}"}; do
+                _ep="${_entry%%|*}"; _er="${_entry#*|}"
+                _epo="${_er%%|*}"; _er="${_er#*|}"
+                _ed="${_er#*|}"
+                [ -z "${pdesc[$_pid|$_ep|$_epo]+x}" ] && pdesc["$_pid|$_ep|$_epo"]="$_ed"
+            done
         done
-        case "$own" in govless|gotelegram|godns|gokaskad|gowarp|goamnezia) key="$own" ;; system) key="@system" ;; *) key="@other" ;; esac
-        rows[$key]+="${rows[$key]:+;}$po/$p|$pr|$what"
-    done < <(printf '%s\n' "$LISTENERS" | sort -t'|' -k3,3n -k1,1)
+        _prod_ports_opt_collect "$_pid"
+        for _entry in ${_PP_LINES[@]+"${_PP_LINES[@]}"}; do
+            _ep="${_entry%%|*}"; _er="${_entry#*|}"
+            _epo="${_er%%|*}"; _er="${_er#*|}"
+            _ed="${_er#*|}"
+            [ -z "${pdesc[$_pid|$_ep|$_epo]+x}" ] && pdesc["$_pid|$_ep|$_epo"]="$_ed"
+        done
+    }
+    if [ -n "$LISTENERS" ]; then
+        _sort_pipe_num "$LISTENERS" 3 1
+        for _ln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r p a po pr pi <<<"$_ln"
+            [ -n "$po" ] || continue
+            [ -z "${seenp[$po/$p]:-}" ] || continue
+            seenp[$po/$p]=1
+            if [ "$pr" = docker-proxy ] && _docker_holder_v dname "$p" "$po"; then
+                _container_product_v own "$dname"; pr="docker:$dname"
+            else
+                _holder_product_v own "$pr" "$pi"
+            fi
+            what="$pr"
+            case "$own" in
+                govless|gotelegram|godns|gokaskad|gowarp|goamnezia)
+                    _upl_fill_desc "$own"
+                    what="${pdesc[$own|$p|$po]:-$pr}"
+                    key="$own" ;;
+                system) key="@system" ;;
+                *)      key="@other" ;;
+            esac
+            rows[$key]+="${rows[$key]:+;}$po/$p|$pr|$what"
+        done
+    fi
+    if [ -n "$DOCKER_PORTS" ]; then
+        _sort_pipe_num "$DOCKER_PORTS" 2 1
+        for _ln in ${_SORTED_LINES[@]+"${_SORTED_LINES[@]}"}; do
+            IFS='|' read -r p po dname <<<"$_ln"
+            [ -n "$po" ] || continue
+            [ -z "${seenp[$po/$p]:-}" ] || continue
+            seenp[$po/$p]=1
+            _container_product_v own "$dname"
+            pr="docker:$dname"; what="$pr"
+            case "$own" in
+                govless|gotelegram|godns|gokaskad|gowarp|goamnezia)
+                    _upl_fill_desc "$own"
+                    what="${pdesc[$own|$p|$po]:-$pr}"
+                    key="$own" ;;
+                *) key="@other" ;;
+            esac
+            rows[$key]+="${rows[$key]:+;}$po/$p|$pr|$what"
+        done
+    fi
+    [ -n "$own_cache" ] && scan_cache_end
     UI_PG_NAME=(); UI_PG_ROWS=()
     for id in "${PRODUCTS[@]}"; do [ -n "${rows[$id]:-}" ] && { UI_PG_NAME+=("$(prod_name "$id")"); UI_PG_ROWS+=("${rows[$id]}"); }; done
     if [ -n "${rows[@system]:-}" ]; then ut "система" "system"; UI_PG_NAME+=("$UI_TX"); UI_PG_ROWS+=("${rows[@system]}"); fi
@@ -16929,15 +18751,18 @@ ui_poll_start() {
     [ -n "${UI_POLLSWEPT:-}" ] || { UI_POLLSWEPT=1; ui_poll_sweep; }
     UI_POLLDIR=$(mktemp -d "${TMPDIR:-/tmp}/goinst-poll.XXXXXX") || return 1
     UI_POLLT0=$SECONDS
-    (
+    UI_PI_DONE=(); UI_PI_CACHE_KEY=""
+    UI_POLLPID=$(set -m; (
         # Конфиг curl с ключом — внутри UI_POLLDIR (0700): меню при выходе и
         # при падении стирает каталог целиком. Подоболочку меню гасит TERM-ом —
         # без ловушки она умирала до `rm -f "$cfg"`, и ключ GitHub оставался в
-        # /tmp/goinst-pollc.* (стенд Kaskad, Н-93). Фоновые запросы опроса не
-        # гасим, но и их временные файлы (конфиги с ключом goinst-tok.*,
-        # goinst-self.*) — в том же каталоге: TMPDIR опроса указывает туда.
+        # /tmp/goinst-pollc.* (стенд Kaskad, Н-93). Фоновые запросы опроса
+        # идут в той же группе процессов (set -m), а их временные файлы —
+        # в том же каталоге (TMPDIR="$UI_POLLDIR").
         cfg="$UI_POLLDIR/cfg"; export TMPDIR="$UI_POLLDIR"
-        trap 'rm -f "$cfg"' EXIT
+        _GH_TMP_CFGS=()
+        _UI_POLL_TRAP_PID="$BASHPID"
+        trap '_gh_cfg_clean; rm -f "$cfg"' EXIT
         trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
         if [ "$has_tok" = 1 ]; then
             ( umask 077; : > "$cfg" ) 2>/dev/null || exit 0
@@ -16985,8 +18810,8 @@ ui_poll_start() {
         fi
         rm -f "$cfg"
         : > "$UI_POLLDIR/all"
-    ) </dev/null >/dev/null 2>&1 &
-    UI_POLLPID=$!
+    ) </dev/null >/dev/null 2>&1 & printf '%s' "$!") || UI_POLLPID=""
+    case "$UI_POLLPID" in ''|*[!0-9]*) UI_POLLPID=""; rm -rf -- "$UI_POLLDIR"; UI_POLLDIR=""; return 1 ;; esac
     return 0
 }
 # Остатки прежних запусков: до 1.3.3 конфиг с ключом лежал отдельно
@@ -16996,27 +18821,51 @@ ui_poll_start() {
 ui_poll_sweep() {
     local d="${TMPDIR:-/tmp}"
     [ -d "$d" ] || return 0
-    find "$d" -maxdepth 1 -user "$EUID" -mmin +30 \( \( -name 'goinst-pollc.*' -type f \) -o \( -name 'goinst-poll.*' -type d \) \) \
-        -exec rm -rf -- {} + 2>/dev/null
+    find "$d" -maxdepth 1 -user "$EUID" -mmin +30 \( \
+        \( \( -name 'goinst-pollc.*' -o -name 'goinst-tok.*' -o -name 'goinst-curl.*' -o -name 'goinst-vercurl.*' -o -name 'goinst-self.*' -o -name 'goinst-dg.*' \) -type f \) \
+        -o \( -name 'goinst-poll.*' -type d \) \
+    \) -exec rm -rf -- {} + 2>/dev/null
+    return 0
+}
+# Лёгкий подсчёт ответивших для главного меню — без подоболочек и чтения кеша.
+ui_poll_count() {
+    local n=0 id
+    [ -n "${UI_POLLDIR:-}" ] || { UI_POLL=""; return 0; }
+    [ -e "$UI_POLLDIR/self" ] && n=$(( n + 1 ))
+    [ -e "$UI_POLLDIR/key" ] && n=$(( n + 1 ))
+    for id in "${PRODUCTS[@]}"; do [ -e "$UI_POLLDIR/p_$id" ] && n=$(( n + 1 )); done
+    UI_POLL="$n"
     return 0
 }
 # Состояние опроса → строки заставки UI_PI_* и счётчик UI_POLL.
+# Готовые строки кешируются в UI_PI_DONE[], чтобы 10 Гц спиннер на заставке не
+# пересобирал их сотней подоболочек на каждом тике.
+UI_PI_CACHE_KEY=""; UI_PI_DONE=()
 ui_poll_state() {
-    local i id n=0 st res tok k den
+    local i id n=0 st res tok k den key="${UI_POLLDIR:-}|${UI_C:-80}|${LANG_CODE:-ru}" idx
     UI_PI_NOTE=""
     if [ -s "$UI_POLLDIR/retries" ]; then
-        local lrc ltry ltot
-        read -r lrc ltry ltot < <(tail -n 1 "$UI_POLLDIR/retries")
+        local _rl="" _last="" lrc ltry ltot
+        while IFS= read -r _rl || [ -n "$_rl" ]; do [ -n "$_rl" ] && _last="$_rl"; done < "$UI_POLLDIR/retries"
+        read -r lrc ltry ltot <<<"$_last"
         UI_PI_NOTE="$(bi "GitHub отвечает с трудом, повтор ${ltry} из ${ltot}" "GitHub answers with difficulty, retry ${ltry} of ${ltot}"): $(gh_net_reason "$lrc")"
     fi
-    UI_PI_NAME=("goInstaller"); ut "ключ доступа" "access key"; UI_PI_NAME+=("$UI_TX")
-    for id in "${PRODUCTS[@]}"; do UI_PI_NAME+=("$(prod_name "$id")"); done
-    UI_PI_ST=(); UI_PI_RES=(); UI_PI_TOK=()
-    if [ -e "$UI_POLLDIR/self" ]; then
+    if [ "$UI_PI_CACHE_KEY" != "$key" ] || [ "${#UI_PI_NAME[@]}" -ne $(( ${#PRODUCTS[@]} + 2 )) ]; then
+        UI_PI_CACHE_KEY="$key"
+        UI_PI_NAME=("goInstaller"); ut "ключ доступа" "access key"; UI_PI_NAME+=("$UI_TX")
+        for id in "${PRODUCTS[@]}"; do UI_PI_NAME+=("$(prod_name "$id")"); done
+        UI_PI_ST=(); UI_PI_RES=(); UI_PI_TOK=(); UI_PI_DONE=()
+        for ((i = 0; i < ${#UI_PI_NAME[@]}; i++)); do
+            UI_PI_ST[i]=run; UI_PI_RES[i]=""; UI_PI_TOK[i]=text; UI_PI_DONE[i]=0
+        done
+    fi
+    if [ "${UI_PI_DONE[0]:-0}" != 1 ] && [ -e "$UI_POLLDIR/self" ]; then
         local sv; sv=$(ver_cache_get "$SELF_ID" "$(self_own_ref)" 2>/dev/null) || sv=""
-        UI_PI_ST+=(done); UI_PI_RES+=("${sv:-$GOINST_VERSION}"); if [ -n "$sv" ] && ver_newer "$GOINST_VERSION" "$sv"; then UI_PI_TOK+=(update); else UI_PI_TOK+=(text); fi
-    else UI_PI_ST+=(run); UI_PI_RES+=(""); UI_PI_TOK+=(text); fi
-    if [ -e "$UI_POLLDIR/key" ]; then
+        UI_PI_ST[0]=done; UI_PI_RES[0]="${sv:-$GOINST_VERSION}"
+        if [ -n "$sv" ] && ver_newer "$GOINST_VERSION" "$sv"; then UI_PI_TOK[0]=update; else UI_PI_TOK[0]=text; fi
+        UI_PI_DONE[0]=1
+    fi
+    if [ "${UI_PI_DONE[1]:-0}" != 1 ] && [ -e "$UI_POLLDIR/key" ]; then
         IFS='|' read -r st den _ < "$UI_POLLDIR/key"
         k=0; for id in $den; do [ "$id" = pro ] && k=$(( k + 1 )); done
         case "$st" in
@@ -17025,31 +18874,37 @@ ui_poll_state() {
             bad) ut "401: ключ не принят" "401: key rejected"; UI_PI_ST[1]=fail; UI_PI_RES[1]="$UI_TX"; UI_PI_TOK[1]=err ;;
             *) UI_PI_ST[1]=fail; UI_PI_RES[1]=""; UI_PI_TOK[1]=err ;;
         esac
-    else UI_PI_ST+=(run); UI_PI_RES+=(""); UI_PI_TOK+=(text); fi
+        UI_PI_DONE[1]=1
+    fi
     for ((i = 0; i < ${#PRODUCTS[@]}; i++)); do
+        idx=$(( i + 2 ))
+        [ "${UI_PI_DONE[$idx]:-0}" = 1 ] && continue
         id="${PRODUCTS[$i]}"
-        if [ -e "$UI_POLLDIR/p_$id" ]; then
-            if [ -s "$UI_POLLDIR/p_$id" ]; then UI_PI_ST+=(fail); UI_PI_RES+=(""); UI_PI_TOK+=(err); continue; fi
-            # Ветки — сколько встанет в строку: в окне 46 это две, в 80 — все
-            # три. Не вставшие — числом: обрезанный номер версии врал бы.
-            local refs mv dv room=60 cand shown=0 left; read -r -a refs <<<"$(prod_refs "$id")"
-            [ "${UI_C:-80}" -lt 60 ] && room=26
-            res=""
-            for dv in ${refs[@]+"${refs[@]}"}; do
-                mv=$(ver_cache_get "$id" "$dv" 2>/dev/null) || mv=""
-                cand="${res:+$res · }${dv} ${mv:-—}"; left=$(( ${#refs[@]} - shown - 1 ))
-                if [ -n "$res" ] && [ $(( $(str_len "$cand") + (left > 0 ? 3 : 0) )) -gt "$room" ]; then break; fi
-                res="$cand"; shown=$(( shown + 1 ))
-            done
-            [ "$shown" -lt "${#refs[@]}" ] && res+=" +$(( ${#refs[@]} - shown ))"
-            [ -n "$res" ] || res="main —"
-            # «Есть новее» — в ветке по умолчанию: у стоящего это его ветка.
-            mv=$(prod_best_remote "$id" 2>/dev/null) || mv=""; mv="${mv#* }"
-            tok=text
-            if prod_installed "$id"; then local lv; lv=$(prod_version "$id" 2>/dev/null) || lv=""; [ -n "$lv" ] && [ -n "$mv" ] && ver_newer "$lv" "$mv" && tok=update
-            elif ui_is_new "$id"; then tok=new; fi
-            UI_PI_ST+=(done); UI_PI_RES+=("$res"); UI_PI_TOK+=("$tok")
-        else UI_PI_ST+=(run); UI_PI_RES+=(""); UI_PI_TOK+=(text); fi
+        [ -e "$UI_POLLDIR/p_$id" ] || continue
+        if [ -s "$UI_POLLDIR/p_$id" ]; then
+            UI_PI_ST[$idx]=fail; UI_PI_RES[$idx]=""; UI_PI_TOK[$idx]=err; UI_PI_DONE[$idx]=1; continue
+        fi
+        # Ветки — сколько встанет в строку: в окне 46 это две, в 80 — все
+        # три. Не вставшие — числом: обрезанный номер версии врал бы.
+        local refs mv dv room=60 cand shown=0 left _clen
+        read -r -a refs <<<"$(prod_refs "$id")"
+        [ "${UI_C:-80}" -lt 60 ] && room=26
+        res=""
+        for dv in ${refs[@]+"${refs[@]}"}; do
+            mv=$(ver_cache_get "$id" "$dv" 2>/dev/null) || mv=""
+            cand="${res:+$res · }${dv} ${mv:-—}"; left=$(( ${#refs[@]} - shown - 1 ))
+            _str_len_v _clen "$cand"
+            if [ -n "$res" ] && [ $(( _clen + (left > 0 ? 3 : 0) )) -gt "$room" ]; then break; fi
+            res="$cand"; shown=$(( shown + 1 ))
+        done
+        [ "$shown" -lt "${#refs[@]}" ] && res+=" +$(( ${#refs[@]} - shown ))"
+        [ -n "$res" ] || res="main —"
+        # «Есть новее» — в ветке по умолчанию: у стоящего это его ветка.
+        mv=$(prod_best_remote "$id" 2>/dev/null) || mv=""; mv="${mv#* }"
+        tok=text
+        if prod_installed "$id"; then local lv; lv=$(prod_version "$id" 2>/dev/null) || lv=""; [ -n "$lv" ] && [ -n "$mv" ] && ver_newer "$lv" "$mv" && tok=update
+        elif ui_is_new "$id"; then tok=new; fi
+        UI_PI_ST[$idx]=done; UI_PI_RES[$idx]="$res"; UI_PI_TOK[$idx]="$tok"; UI_PI_DONE[$idx]=1
     done
     for st in "${UI_PI_ST[@]}"; do case "$st" in done|fail) n=$(( n + 1 )) ;; esac; done
     UI_POLL="$n"
@@ -17063,14 +18918,14 @@ ui_poll_finish() {
     if [ -r "$UI_POLLDIR/key" ]; then IFS='|' read -r st den UI_NETRC < "$UI_POLLDIR/key"; TOKEN_STATUS="$st"; TOKEN_DENIED="$den"; UI_KEYAT=$(date +%H:%M); fi
     # Ключ из окружения сохраняем, когда он подтвердился: иначе установка
     # одной командой работала бы ровно один раз.
-    if [ "${TOKEN_FROM:-}" = env ] && [ "${TOKEN_STATUS:-}" = ok ] && [ "$TOKEN" != "$(head -1 "$TOKEN_FILE" 2>/dev/null)" ]; then token_save "$TOKEN" >/dev/null 2>&1 || true; fi
+    if [ "${TOKEN_FROM:-}" = env ] && [ "${TOKEN_STATUS:-}" = ok ] && [ ! -s "$TOKEN_FILE" ]; then token_save "$TOKEN" >/dev/null 2>&1 || true; fi
     UI_POLLERR=""
     if gh_limited >/dev/null; then UI_POLLERR=rate; UI_RESET=$(gh_reset_text)
     elif [ "${TOKEN_STATUS:-}" = nonet ]; then UI_POLLERR=github
     else UI_SVED=$(date +%H:%M); fi
     UI_POLLOK=0; local s; for s in ${UI_PI_ST[@]+"${UI_PI_ST[@]}"}; do [ "$s" = done ] && UI_POLLOK=$(( UI_POLLOK + 1 )); done
     VER_NET_TRIED="yes"; _ver_mark_ok "${PRODUCTS[@]}"
-    rm -rf "$UI_POLLDIR"; UI_POLLDIR=""; UI_POLL=""; UI_POLLPID=""
+    rm -rf "$UI_POLLDIR"; UI_POLLDIR=""; UI_POLL=""; UI_POLLPID=""; UI_PI_DONE=(); UI_PI_CACHE_KEY=""
 }
 
 # ── клавиши ────────────────────────────────────────────────────────────
@@ -17080,7 +18935,7 @@ ui_poll_finish() {
 # иначе вставленная команда нажимала бы пункты меню буква за буквой.
 ui_read_key() {
     local k rest="" rc t="${1:-}" more
-    UI_KEY=""; UI_ARROW=""
+    UI_KEY=""; UI_ARROW=""; UI_RAWKEY=""
     if [ -n "$t" ]; then IFS= read -rsn1 -t "$t" k; rc=$?; else IFS= read -rsn1 k; rc=$?; fi
     if [ "$rc" -ne 0 ]; then if [ "$rc" -gt 128 ]; then UI_KEY=tick; else UI_KEY=eof; fi; return 0; fi
     case "$k" in
@@ -17109,9 +18964,10 @@ ui_read_key() {
                 # (rxvt, PuTTY), «\033[[B» (консоль Linux). F1, F10, F11 не
                 # берём: их перехватывают система и терминалы.
                 OQ) UI_KEY=f2 ;; OR) UI_KEY=f3 ;; OS) UI_KEY=f4 ;;
-                '[1'|'[['|'[4'|'[5'|'[6'|'[7'|'[8')
+                '['[A-Za-z~]|O?) UI_KEY=other ;;
+                '['*)
                     local tail="" ch
-                    while IFS= read -rsn1 -t 0.05 ch; do tail+="$ch"; case "$ch" in '~'|[A-E]) break ;; esac; done
+                    while IFS= read -rsn1 -t 0.05 ch; do tail+="$ch"; case "$ch" in '~'|[A-Za-z]) break ;; esac; done
                     case "$rest$tail" in
                         '[12~'|'[[B'|'[1;1Q'|'[1Q') UI_KEY=f2 ;;
                         '[13~'|'[[C'|'[1R') UI_KEY=f3 ;;
@@ -17137,6 +18993,7 @@ ui_read_key() {
         burst="${burst//$'\r'/}"; burst="${burst//"$k"/}"
         if [ -n "$burst" ]; then UI_KEY=paste; return 0; fi
     fi
+    UI_RAWKEY="$k"
     if [ "${UI_INPUT:-0}" = 0 ]; then
         case "$k" in
             [A-Z]) k="${k,}" ;;
@@ -17181,8 +19038,12 @@ ui_back_to() {  # ui_back_to <экран> — назад до него, нет �
     ui_root menu
 }
 
-ui_enter_screen() { printf '\033[?1049h\033[?25l' >/dev/tty 2>/dev/null || printf '\033[?1049h\033[?25l'; UI_ALT=1; }
-ui_leave_screen() { printf '\033[0m\033[?25h\033[?1049l' >/dev/tty 2>/dev/null || printf '\033[0m\033[?25h\033[?1049l'; UI_ALT=0; }
+ui_enter_screen() { printf '\033[?1049h\033[?25l\033[?2004l' >/dev/tty 2>/dev/null || printf '\033[?1049h\033[?25l\033[?2004l'; UI_ALT=1; }
+ui_leave_screen() {
+    printf '\033[0m\033[?25h\033[?1049l' >/dev/tty 2>/dev/null || printf '\033[0m\033[?25h\033[?1049l'
+    [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true
+    UI_ALT=0
+}
 
 # Нарисовать текущий экран.
 ui_draw() {
@@ -17201,7 +19062,7 @@ ui_draw() {
     fi
     UI_SCR_DRAWN="$UI_SCR"
     case "$UI_SCR" in
-        menu)    [ -n "${UI_POLLDIR:-}" ] && ui_poll_state; ui_scr_menu "$UI_CUR" ;;
+        menu)    [ -n "${UI_POLLDIR:-}" ] && ui_poll_count; ui_scr_menu "$UI_CUR" ;;
         splash)  ui_poll_state; ui_scr_splash ;;
         product) ui_scr_product "$p" "$UI_CUR" ;;
         mode)    ui_scr_mode "$p" "$UI_CUR" "${UI_ONLY:-0}" ;;
@@ -17262,6 +19123,8 @@ ui_scr_uninstall() {
     ut "Удалить вместе с ключом" "Remove, key included"; ui_item 1 "$UI_TX" uninstall_drop
     if [ -f "$TOKEN_FILE" ]; then ut "Удалить, ключ оставить" "Remove, keep the key"; ui_item 2 "$UI_TX" uninstall_keep; fi
     ut "Назад" "Back"; ui_item 0 "$UI_TX" back
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_choicerows "$UI_CUR"
     local a; ut "выбрать" "choose"; a="$UI_TX"; ut "назад" "back"; ui_keys_fit "1–2|$a|" "0|$UI_TX|"
 }
@@ -17312,7 +19175,9 @@ ui_scr_selfupd() {
             ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
         fi
     fi
+    local has_scl=0
     if [ "${UD_SELFCL:-0}" = 1 ] || changelog_has "@self" "$r"; then
+        has_scl=1
         local _scl_top=""
         _scl_top=$(changelog_top_bullet "@self" "$r" 2>/dev/null) || _scl_top="${UD_SELFCL_TOP:-}"
         if [ -n "$_scl_top" ]; then
@@ -17331,14 +19196,14 @@ ui_scr_selfupd() {
     # С экрана обновления — к выбору ветки: пункт один на оба пути.
     ui_self_branches
     if [ -z "${UI_SELFPICK:-}" ] && [ "${#UI_BR[@]}" -gt 1 ]; then ut "Другая ветка" "Another branch"; ui_item 3 "$UI_TX" selfref; fi
-    if [ "${UD_SELFCL:-0}" = 1 ]; then ut "Подробно и коммиты" "Details and commits"; ui_item w "$UI_TX" selfchangelog; fi
+    if [ "$has_scl" = 1 ]; then ut "Подробно и коммиты" "Details and commits"; ui_item w "$UI_TX" selfchangelog; fi
     [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
     [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_choicerows "$UI_CUR"
     local a b cw; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"
-    if [ "${UD_SELFCL:-0}" = 1 ]; then
+    if [ "$has_scl" = 1 ]; then
         local _bk="$UI_TX"; ut "подробно" "details"; cw="$UI_TX"
-        ui_keys_fit "1|$a|" "2|$b|" "w|$cw||opt" "0|$_bk|"
+        ui_keys_fit "1|$a|" "2|$b|" "w|$cw||lab" "0|$_bk|"
     else
         ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
     fi
@@ -17354,6 +19219,18 @@ ui_scr_selfref() {
     ui_body "title${UI_US}  goInstaller ${UI_RS}text${UI_US}${UD_VER}${UI_RS}muted${UI_US} · ${UI_TX} ${own}${UI_RS}"
     ut "Обновления идут только в выбранной ветке." "Updates come only from the chosen branch."
     ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
+    if [ "${UD_SELFCL:-0}" = 1 ] || changelog_has "@self" "$own"; then
+        local _srf_top=""
+        _srf_top="${UD_SELFCL_TOP:-}"
+        [ -n "$_srf_top" ] || _srf_top=$(changelog_top_bullet "@self" "$own" 2>/dev/null) || _srf_top=""
+        if [ -n "$_srf_top" ]; then
+            ui_body ""
+            ut "Что нового · " "What's new · "
+            ui_body "muted${UI_US}  ${UI_TX}${UI_RS}key${UI_US}[w]${UI_RS}"
+            ui_wrap "$_srf_top" $(( UI_C - 4 ))
+            for ((i = 0; i < ${#UI_WRAP[@]} && i < 2; i++)); do ui_body "text${UI_US}  ${UI_WRAP[$i]}${UI_RS}"; done
+        fi
+    fi
     ui_body ""
     ui_self_branches
     ui_items_clear
@@ -17366,13 +19243,18 @@ ui_scr_selfref() {
         [ "$UI_C" -lt 60 ] && [ -n "$note" ] && lab+=" · $note"
         ui_item $(( i + 1 )) "$lab" "selfref:$r" "$note"
     done
+    ut "Что нового и история" "What's new & history"
+    ui_item w "$UI_TX" selfchangelog
     ui_item_back
     ui_choicerows "$UI_CUR"
     if [ "${#UI_BR[@]}" -le 1 ]; then
         ui_body ""; ut "Других веток GitHub не назвал — выбирать не из чего." "GitHub named no other branches — nothing to choose from."
         ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
     fi
-    ui_keys_nav
+    local a b c d kw
+    ut "пункт" "move"; a="$UI_TX"; ut "выбрать" "select"; b="$UI_TX"; ut "цифра" "digit"; c="$UI_TX"; ut "сразу" "jumps"; d="$UI_TX"
+    ut "новое" "news"; kw="$UI_TX"; ut "назад" "back"
+    ui_keys_fit "↑↓|$a|" "Enter|$b|" "$c|$d||opt" "w|$kw||lab" "0|$UI_TX|$UI_TX"
 }
 # Открыть экран «Ветка goInstaller»: курсор — на своей ветке.
 ui_selfref_open() {
@@ -17652,7 +19534,7 @@ ui_scr_compconfirm() {  # ui_scr_compconfirm <cur>
     ut "Обновить компоненты" "Update the components"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" "$(comp_lists_label)"; ui_body ""
     for i in $UI_CSEL; do
         UI_SEG=""; ui_padr "${CA_NAME[$i]}" 14; _s name "  $UI_P"
-        if [ -n "${CA_CAND[$i]}" ]; then _s text "${CA_VER[$i]}"; _s muted " → "; _s update "${CA_CAND[$i]}"
+        if [ -n "${CA_CAND[$i]}" ]; then _ui_vshort "${CA_VER[$i]}" "${CA_CAND[$i]}"; _s text "${CA_VER[$i]}"; _s muted " → "; _s update "$UI_P"
         else ut "пакеты группы" "group packages"; _s update "↑ $UI_TX"; fi
         M+=("$UI_SEG")
     done
@@ -17666,7 +19548,8 @@ ui_scr_compconfirm() {  # ui_scr_compconfirm <cur>
         # Не больше двух строк имён; не влезли — «и ещё N», а не молча.
         ui_wrap "$COMP_DRY_INST" $(( UI_C - 6 ))
         if [ "${#UI_WRAP[@]}" -gt 2 ]; then
-            local -a pk=($COMP_DRY_INST); local k
+            local -a pk=(); local k
+            read -r -a pk <<<"$COMP_DRY_INST"
             for ((k = ${#pk[@]} - 1; k > 0; k--)); do
                 ut "и ещё $(( ${#pk[@]} - k ))" "and $(( ${#pk[@]} - k )) more"
                 ui_wrap "${pk[*]:0:k} ${UI_TX}" $(( UI_C - 6 ))
@@ -17697,8 +19580,15 @@ ui_scr_compconfirm() {  # ui_scr_compconfirm <cur>
         [ -z "$COMP_DRY_ERR" ] && { ut "apt ничего не обновит." "apt will upgrade nothing."; ui_body "muted${UI_US}  ${UI_TX}${UI_RS}"; ui_body ""; }
         ut "Назад" "Back"; ui_item 0 "$UI_TX" back
     fi
+    [ "$UI_CUR" -lt "${#IT_KEY[@]}" ] || UI_CUR=$(( ${#IT_KEY[@]} - 1 ))
+    [ "$UI_CUR" -lt 0 ] && UI_CUR=0
     ui_choicerows "$UI_CUR"
-    local a b; ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+    local a b
+    if [ -z "$COMP_DRY_ERR" ] && [ "$n" -gt 0 ]; then
+        ut "да" "yes"; a="$UI_TX"; ut "нет" "no"; b="$UI_TX"; ut "назад" "back"; ui_keys_fit "1|$a|" "2|$b|" "0|$UI_TX|"
+    else
+        ut "назад" "back"; ui_keys_fit "0|$UI_TX|"
+    fi
 }
 # Войти на экран: свежие сведения; списки старше 12 часов — проверить в фоне.
 ui_comps_open() {
@@ -17739,8 +19629,11 @@ ui_nfs() {
 }
 # ui_padn <текст> <ширина> → UI_P: прижать вправо, длинное — как есть (без «…»).
 ui_padn() {
-    local s="$1" n="$2"
-    if [ "${#s}" -ge "$n" ]; then UI_P="$s"; else printf -v UI_P '%*s%s' "$(( n - ${#s} ))" '' "$s"; fi
+    local s="$1" n="$2" l _c
+    if (( _UI_BM == 0 )); then l=${#s}; else _c="${s//[$'\x80'-$'\xbf']/}"; l=${#_c}; fi
+    if (( l >= n )); then UI_P="$s"
+    elif (( n - l <= 256 )); then UI_P="${_UI_R_SP:0:n-l}${s}"
+    else printf -v UI_P '%*s%s' "$(( n - l ))" '' "$s"; fi
 }
 # ui_dec <десятые> → UI_P: «2,8» (en «2.8»).
 ui_dec() { local d=","; [ "${LANG_CODE:-ru}" = en ] && d="."; UI_P="$(( $1 / 10 ))$d$(( $1 % 10 ))"; }
@@ -17755,20 +19648,31 @@ ui_pl() {
 }
 # ui_padl / ui_padc <текст> <ширина> → UI_P: прижать вправо / по центру.
 ui_padl() {
-    local s="$1" n="$2"
-    if [ "${#s}" -gt "$n" ]; then UI_P="${s:0:$(( n - 1 ))}…"
-    else printf -v UI_P '%*s%s' "$(( n - ${#s} ))" '' "$s"; fi
+    local s="$1" n="$2" l _c
+    if (( _UI_BM == 0 )); then l=${#s}; else _c="${s//[$'\x80'-$'\xbf']/}"; l=${#_c}; fi
+    if (( l > n )); then
+        if (( n <= 0 )); then UI_P=""
+        elif (( n == 1 )); then UI_P="…"
+        elif (( _UI_BM == 0 )); then UI_P="${s:0:n-1}…"
+        else _str_cut_v UI_P "$s" "$(( n - 1 ))"; UI_P+="…"; fi
+    elif (( n - l <= 256 )); then UI_P="${_UI_R_SP:0:n-l}${s}"
+    else printf -v UI_P '%*s%s' "$(( n - l ))" '' "$s"; fi
 }
 ui_padc() {
-    local s="$1" n="$2" l
-    if [ "${#s}" -ge "$n" ]; then UI_P="${s:0:$n}"; return 0; fi
-    l=$(( (n - ${#s}) / 2 ))
-    printf -v UI_P '%*s%s%*s' "$l" '' "$s" "$(( n - ${#s} - l ))" ''
+    local s="$1" n="$2" l sl _c
+    if (( _UI_BM == 0 )); then sl=${#s}; else _c="${s//[$'\x80'-$'\xbf']/}"; sl=${#_c}; fi
+    if (( sl >= n )); then
+        if (( _UI_BM == 0 )); then UI_P="${s:0:n}"; else _str_cut_v UI_P "$s" "$n"; fi
+        return 0
+    fi
+    l=$(( (n - sl) / 2 ))
+    if (( n - sl <= 256 )); then UI_P="${_UI_R_SP:0:l}${s}${_UI_R_SP:0:n-sl-l}"
+    else printf -v UI_P '%*s%s%*s' "$l" '' "$s" "$(( n - sl - l ))" ''; fi
 }
 # ui_wrapk <текст> <ширина> [слово] → UI_WRAP: перенос, «·» держится за
 # словом слева, слово (ссылка) — всегда с новой строки (wrap макета).
 ui_wrapk() {
-    local w="$2" keep="${3:-}" word line=""
+    local w="$2" keep="${3:-}" word line="" _ll _wl
     local -a ws=() wl=()
     read -r -a wl <<<"$1"
     for word in ${wl[@]+"${wl[@]}"}; do
@@ -17777,7 +19681,10 @@ ui_wrapk() {
     UI_WRAP=()
     for word in ${ws[@]+"${ws[@]}"}; do
         if [ -z "$line" ]; then line="$word"
-        elif [ "$word" != "$keep" ] && [ $(( ${#line} + 1 + ${#word} )) -le "$w" ]; then line+=" $word"
+        elif [ "$word" != "$keep" ]; then
+            _str_len_v _ll "$line"; _str_len_v _wl "$word"
+            if [ $(( _ll + 1 + _wl )) -le "$w" ]; then line+=" $word"
+            else UI_WRAP+=("$line"); line="$word"; fi
         else UI_WRAP+=("$line"); line="$word"; fi
     done
     [ -n "$line" ] && UI_WRAP+=("$line")
@@ -17792,7 +19699,7 @@ ui_sh_mon() {  # ui_sh_mon <1–12> → UI_P
     local -a a
     if [ "${LANG_CODE:-ru}" = en ]; then a=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
     else a=(янв фев мар апр май июн июл авг сен окт ноя дек); fi
-    UI_P="${a[$(( $1 - 1 ))]:-?}"
+    UI_P="${a[$(( 10#$1 - 1 ))]:-?}"
 }
 # Подпись дня (dlab макета): «вт 03.11» / «Tu 3 Nov» от 80 колонок, уже — «вт 03».
 ui_sh_dlab3() {  # ui_sh_dlab3 <dd> <mm> <день недели> <C> → UI_P
@@ -17891,7 +19798,7 @@ ui_sh_live() { case "${SHS_ST:-none}" in ok|off) [ "${SM_OK:-0}" = 1 ] ;; *) ret
 ui_sh_alarms() {  # ui_sh_alarms <ширина>
     local w="$1" l t
     UI_SHA=()
-    _sha() { ui_wrap "$2" "$w"; for l in "${UI_WRAP[@]}"; do UI_SHA+=("$1${UI_US}$l${UI_RS}"); done; }
+    _sha() { ui_wrap "$2" "$w"; for l in ${UI_WRAP[@]+"${UI_WRAP[@]}"}; do UI_SHA+=("$1${UI_US}$l${UI_RS}"); done; }
     [ "${SHS_ST:-}" = bad ] && { ut "✗ Не работает:" "✗ Not working:"; _sha err "$UI_TX ${SHS_WHY}"; }
     [ -n "${SHS_REJ:-}" ] && { ut "! Последний список отклонён:" "! The last list was rejected:"; _sha warn "$UI_TX ${SHS_REJ}"; }
     [ -n "${SHS_UPDERR:-}" ] && { ut "! Последнее обновление не скачалось:" "! The last update did not download:"; _sha warn "$UI_TX ${SHS_UPDERR}"; }
@@ -18109,8 +20016,8 @@ _sh_pn() {  # _sh_pn <порт> <число> <pw> <nw> <cw>
 _sh_nrow() { ui_nf "$1"; [ "${#UI_P}" -gt 9 ] && ui_nfs "$1"; ui_padn "$UI_P" 8; }
 # Ширина столбца чисел ПОРТОВ периода v: самое длинное из _sh_num, не меньше nw → UI_P.
 _sh_pnw() {  # _sh_pnw <v> <nw>
-    local j w="$2"
-    for ((j = $1 * 4; j < $1 * 4 + SM_PN[$1]; j++)); do _sh_num 1 "${SM_PV[j]}" "$2"; [ "${#UI_P}" -gt "$w" ] && w=${#UI_P}; done
+    local j w="$2" _l
+    for ((j = $1 * 4; j < $1 * 4 + SM_PN[$1]; j++)); do _sh_num 1 "${SM_PV[j]}" "$2"; _str_len_v _l "$UI_P"; [ "$_l" -gt "$w" ] && w=$_l; done
     UI_P=$w
 }
 # Карточка «Защиты» (card макета) для главного меню и меню «Защита» →
@@ -18205,7 +20112,7 @@ shield_items() {
 ui_sh_footer() {
     local l p link="github.com/C24Be/AS_Network_List" a b
     ut "Списки сетей — открытый проект AS_Network_List · $link (BSD-2)" "Network lists: open project AS_Network_List · $link (BSD-2)"; a="$UI_TX"
-    ut "Спасибо автору C24Be за данные и идею. Защита в goInstaller." "Thanks to C24Be for the data and the idea. goInstaller protection."; b="$UI_TX"
+    ut "Спасибо автору C24Be за данные и идею. Защита в goInstaller — potap1978." "Thanks to C24Be for the data and the idea. goInstaller protection — potap1978."; b="$UI_TX"
     for p in "$a" "$b"; do
         ui_wrapk "$p" $(( UI_C - 2 )) "$link"
         for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  $l${UI_RS}"; done
@@ -18313,8 +20220,15 @@ ui_scr_shield() {  # ui_scr_shield <cur>
         if [ "${#UI_SHA[@]}" -gt 0 ]; then
             for ((i = 0; i < 3; i++)); do
                 l="${UI_SHA[i]:-}"
-                if [ "$i" = 2 ] && [ "${#UI_SHA[@]}" -gt 3 ]; then ui_len "$l"; [ "$UI_N" -ge 41 ] || l+="text${UI_US} …${UI_RS}"; ui_fit "$l" 41; l="$UI_FIT"
-                    [ "$UI_FITN" -ge 41 ] && { l="${l%"${UI_RS}"}"; l="${l%?}…${UI_RS}"; }; fi
+                if [ "$i" = 2 ] && [ "${#UI_SHA[@]}" -gt 3 ]; then
+                    ui_len "$l"; [ "$UI_N" -ge 41 ] || l+="text${UI_US} …${UI_RS}"; ui_fit "$l" 41; l="$UI_FIT"
+                    if [ "$UI_FITN" -ge 41 ]; then
+                        local _st="${l%"${UI_RS}"}" _sh _sx _sl
+                        _sh="${_st%"${UI_US}"*}"; _sx="${_st##*"${UI_US}"}"
+                        _str_len_v _sl "$_sx"
+                        if [ "$_sl" -gt 0 ]; then _str_cut_v _sx "$_sx" $(( _sl - 1 )); l="${_sh}${UI_US}${_sx}…${UI_RS}"; fi
+                    fi
+                fi
                 _P1 "$l"
             done
         else
@@ -18695,7 +20609,7 @@ ui_sh_reset() {
     fi
     ut "Обнуляю статистику…" "Resetting the statistics…"; UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 60 )); ui_draw
     if shield_stats_reset >/dev/null 2>&1; then
-        UI_NOTE=""; UI_SHH=done; printf -v UI_SHRT '%(%d.%m.%Y %H:%M)T' -1
+        UI_NOTE=""; UI_SHH=done; _fmt_epoch_v UI_SHRT '%d.%m.%Y %H:%M' -1
         ui_sh_model
     else
         ut "Не обнулилось: " "Did not reset: "; UI_NOTE="$UI_TX${SHIELD_ERR:-?}"; UI_NOTE_T=$(( SECONDS + 6 )); UI_SHH=main
@@ -18747,31 +20661,44 @@ ui_comp_refresh_start() {
     # породилось после снимка дерева. Подоболочка $( ) выходит сразу —
     # строк о завершении задания на экране нет.
     UI_APTPID=$(set -m; ( comp_refresh >/dev/null 2>&1; printf '%s|%s\n' "$?" "$COMP_REFRESH_WHY" > "$UI_APTDIR/rc.tmp" 2>/dev/null && mv -f "$UI_APTDIR/rc.tmp" "$UI_APTDIR/rc" 2>/dev/null ) </dev/null >/dev/null 2>&1 & printf '%s' "$!") || UI_APTPID=""
-    case "$UI_APTPID" in ''|*[!0-9]*) UI_APTPID="" ;; esac
+    case "$UI_APTPID" in ''|*[!0-9]*) UI_APTPID=""; rm -rf -- "$UI_APTDIR"; UI_APTDIR=""; return 1 ;; esac
     return 0
 }
 # Фоновая проверка живёт, только пока открыт экран «Компоненты»: установщик
 # продукта, самообновление и apt самого человека иначе упёрлись бы в замок
 # списков apt, а после выхода из меню она висела бы до 180 с. Гасим всё:
 # группу останавливаем (STOP — новых процессов не будет), снимаем дерево
-# (timeout уходит в свою группу, но остаётся потомком), шлём TERM группе и
-# дереву (apt убирает за собой), даём до 0,5 с и добиваем KILL. Итог уже
+# (timeout без --foreground уходит в свою группу, но остаётся потомком),
+# останавливаем и его, переснимаем дерево, шлём TERM и добиваем KILL. Итог уже
 # записан (rc) — проверка кончилась, номер мог достаться чужому: не трогаем.
 _proc_tree() { local c; printf '%s ' "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do _proc_tree "$c"; done; }
 ui_comp_refresh_stop() {
-    local g="${UI_APTPID:-}" t="" i
+    local g="${UI_APTPID:-}" t="" t2="" p pg pgs="" my_pg="" i
     if [ -n "$g" ] && [ ! -e "${UI_APTDIR:-/nonexistent}/rc" ]; then
+        my_pg=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ') || my_pg=""
         kill -STOP -- "-$g" 2>/dev/null
         t=$(_proc_tree "$g")
+        for p in $t; do
+            pg=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ') || pg=""
+            case "$pg" in ''|*[!0-9]*|0) continue ;; esac
+            [ "$pg" = "$g" ] || [ "$pg" = "$my_pg" ] && continue
+            case " $pgs " in *" $pg "*) ;; *) pgs+="$pg " ;; esac
+        done
         # shellcheck disable=SC2086
-        { kill -TERM -- "-$g"; kill -TERM $t; kill -CONT -- "-$g"; kill -CONT $t; } 2>/dev/null
+        kill -STOP $t 2>/dev/null
+        for pg in $pgs; do kill -STOP -- "-$pg" 2>/dev/null; done
+        t2=$(_proc_tree "$g")
+        for p in $t2; do case " $t " in *" $p "*) ;; *) t+=" $p" ;; esac; done
+        # shellcheck disable=SC2086
+        { kill -TERM -- "-$g"; for pg in $pgs; do kill -TERM -- "-$pg"; done; kill -TERM $t
+          kill -CONT -- "-$g"; for pg in $pgs; do kill -CONT -- "-$pg"; done; kill -CONT $t; } 2>/dev/null
         for ((i = 0; i < 10; i++)); do
             # shellcheck disable=SC2086
             { kill -0 -- "-$g" || kill -0 $t; } 2>/dev/null || break
             command sleep 0.05
         done
         # shellcheck disable=SC2086
-        [ "$i" -lt 10 ] || { kill -KILL -- "-$g"; kill -KILL $t; } 2>/dev/null
+        [ "$i" -lt 10 ] || { kill -KILL -- "-$g"; for pg in $pgs; do kill -KILL -- "-$pg"; done; kill -KILL $t; } 2>/dev/null
     fi
     [ -n "${UI_APTDIR:-}" ] && rm -rf "$UI_APTDIR"
     UI_APTDIR=""; UI_APTPID=""
@@ -18829,9 +20756,11 @@ ui_comp_run() {
     print_header "$(bi "Обновление компонентов" "Updating the components"): ${ids}"
     # shellcheck disable=SC2086
     comp_before $UI_CSEL
+    trap ':' INT
     # shellcheck disable=SC2086
     comp_run $pkgs || rc=$?
-    [ -n "$st" ] && stty "$st" 2>/dev/null
+    [ -n "$st" ] && stty "$st" 2>/dev/null || { [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true; }
+    if [ "${_UI_TRAP_PID:-}" = "$BASHPID" ]; then trap 'ui_leave_screen; exit 130' INT; else trap - INT; fi
     echo "" >&2
     # shellcheck disable=SC2086
     comp_after "$rc" $ids
@@ -18888,7 +20817,7 @@ ui_osup_cardlines() {  # ui_osup_cardlines <W>
     _ocw() {  # _ocw <метка> <токен> <текст> — строка «МЕТКА  текст» с переносом
         local lab="$1" tok="$2" first=1
         ui_wrap "$3" $(( W - 10 ))
-        for l in "${UI_WRAP[@]}"; do
+        for l in ${UI_WRAP[@]+"${UI_WRAP[@]}"}; do
             if [ "$first" = 1 ]; then ui_padr "$lab" 10; else ui_padr "" 10; fi
             _oc "muted${UI_US}${UI_P}${UI_RS}${tok}${UI_US}${l}${UI_RS}"; first=0
         done
@@ -18969,17 +20898,27 @@ ui_osup_start() {
 }
 # Строки журнала для экрана: без управляющих символов, последние N.
 _ui_osup_tail() {
-    local e; e=$(printf '\033')
-    tail -n 60 "$OSUP_LOG" 2>/dev/null | tr '\r' '\n' | LC_ALL=C sed "s/${e}\[[0-9;]*[A-Za-z]//g" | grep -v '^[[:space:]]*$' | tail -n "${1:-3}"
+    local e b
+    e=$(printf '\033'); b=$(printf '\007')
+    tail -n 60 "$OSUP_LOG" 2>/dev/null \
+        | tr '\r' '\n' \
+        | LC_ALL=C sed -E \
+            -e "s/${e}\][^${b}${e}]*(${b}|${e}\\\\)//g" \
+            -e "s/${e}\[[0-9;?]*[ -/]*[@-~]//g" \
+            -e "s/${e}[()][A-Za-z0-9]//g" \
+            -e "s/${e}[^\\[]//g" \
+        | LC_ALL=C tr -d '\000-\011\013-\037\177' \
+        | grep -v '^[[:space:]]*$' \
+        | tail -n "${1:-3}"
 }
 ui_scr_osupg() {  # ui_scr_osupg <cur>
-    local st W=$(( UI_C - 4 )) M=() l i k a b g t h max sw=30 ins
+    local st W=$(( UI_C - 4 )) M=() l i k a b g t h max sw=30 ins _tl
     UI_CUR="$1"; UI_BODY=(); UI_INFO=""; UI_KEYS=""; UI_OSUPRUN=0
     [ "$UI_C" -lt 60 ] && sw=22
     _osupg_w() {  # _osupg_w <токен значка> <значок> <токен текста> <текст> — с переносом
         local first=1
         ui_wrap "$4" $(( W - 2 ))
-        for l in "${UI_WRAP[@]}"; do
+        for l in ${UI_WRAP[@]+"${UI_WRAP[@]}"}; do
             if [ "$first" = 1 ]; then M+=("text${UI_US}  ${UI_RS}$1${UI_US}$2 ${UI_RS}$3${UI_US}${l}${UI_RS}"); else M+=("text${UI_US}    ${UI_RS}$3${UI_US}${l}${UI_RS}"); fi
             first=0
         done
@@ -18989,8 +20928,8 @@ ui_scr_osupg() {  # ui_scr_osupg <cur>
     case "$st" in
         running)
             UI_OSUPRUN=1
-            ut "Обновление Ubuntu идёт" "Ubuntu upgrade is running"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" "${UD_HOST:-} · $(printf '%(%H:%M)T' -1)"; ui_body ""
-            _ui_osup_steps "$sw"; M+=("${UI_OSTEPS[@]}"); M+=("")
+            ut "Обновление Ubuntu идёт" "Ubuntu upgrade is running"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" "${UD_HOST:-} · $(_fmt_epoch '%H:%M' -1)"; ui_body ""
+            _ui_osup_steps "$sw"; M+=(${UI_OSTEPS[@]+"${UI_OSTEPS[@]}"}); M+=("")
             ut "Последнее из журнала:" "Latest from the log:"; M+=("muted${UI_US}  ${UI_TX}${UI_RS}")
             while IFS= read -r l; do M+=("muted${UI_US}    ${l}${UI_RS}"); done < <(_ui_osup_tail 3)
             ut "Журнал: " "Log: "; M+=("muted${UI_US}  ${UI_TX}${UI_RS}text${UI_US}${OSUP_LOG}${UI_RS}"); M+=("")
@@ -19004,7 +20943,7 @@ ui_scr_osupg() {  # ui_scr_osupg <cur>
             ut "Обновление Ubuntu прервано" "Ubuntu upgrade interrupted"; ui_hdr "title${UI_US}${UI_TX}${UI_RS}" "${UD_HOST:-}"; ui_body ""
             _osupg_w err '✗' text "${OSU[msg]:-?}"
             ut "попытка ${OSU[attempt]:-1} из 3 · журнал: " "attempt ${OSU[attempt]:-1} of 3 · log: "; M+=("muted${UI_US}    ${UI_TX}${UI_RS}text${UI_US}${OSUP_LOG}${UI_RS}"); M+=("")
-            _ui_osup_steps "$sw" failed; M+=("${UI_OSTEPS[@]}")
+            _ui_osup_steps "$sw" failed; M+=(${UI_OSTEPS[@]+"${UI_OSTEPS[@]}"})
             if [ "${OSU[attempt]:-1}" -lt 3 ]; then ut "Попробовать снова" "Try again"; ui_item 1 "$UI_TX" osupretry; fi
             # «Обновлять не буду»: иначе отметка висела бы вечно — и в меню,
             # и при каждом входе.
@@ -19051,19 +20990,19 @@ ui_scr_osupg() {  # ui_scr_osupg <cur>
             for ((i = 0; i < ${#UI_FR[@]}; i++)); do if [ "$i" = 0 ]; then g=" "; else g="░"; fi; M+=("text${UI_US}  ${UI_RS}${UI_FR[$i]}shadow${UI_US}${g}${UI_RS}"); done
             ui_rep '░' $(( W - 1 )); M+=("text${UI_US}   ${UI_RS}shadow${UI_US}${UI_P}${UI_RS}"); M+=("")
             # Проверка: препятствия, замечания, что сделает сам, ✓ одной строкой, сведения.
-            for k in "${OSUP_CHK[@]}"; do case "$k" in bad\|*) _osupg_w err '✗' text "${k#*|}" ;; esac; done
-            for k in "${OSUP_CHK[@]}"; do case "$k" in warn\|*) _osupg_w warn '!' text "${k#*|}" ;; esac; done
+            for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in bad\|*) _osupg_w err '✗' text "${k#*|}" ;; esac; done
+            for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in warn\|*) _osupg_w warn '!' text "${k#*|}" ;; esac; done
             ins=0
-            for k in "${OSUP_CHK[@]}"; do case "$k" in do\|*)
+            for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in do\|*)
                 [ "$ins" = 0 ] && { ut "goInstaller сделает сам:" "goInstaller will do itself:"; M+=("muted${UI_US}  ${UI_TX}${UI_RS}"); ins=1; }
                 _osupg_w ok '✓' text "${k#*|}" ;; esac; done
             UI_SEG=""; _s text " "; h=1
-            for k in "${OSUP_CHK[@]}"; do case "$k" in ok\|*)
-                t="${k#*|}"; ui_len "$UI_SEG"
-                if [ $(( UI_N + ${#t} + 4 )) -gt "$W" ] && [ "$h" = 0 ]; then M+=("$UI_SEG"); UI_SEG=""; _s text " "; fi
+            for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in ok\|*)
+                t="${k#*|}"; ui_len "$UI_SEG"; _str_len_v _tl "$t"
+                if [ $(( UI_N + _tl + 4 )) -gt "$W" ] && [ "$h" = 0 ]; then M+=("$UI_SEG"); UI_SEG=""; _s text " "; fi
                 _s text " "; _s ok "✓ "; _s text "$t"; h=0 ;; esac; done
             [ "$h" = 0 ] && M+=("$UI_SEG")
-            for k in "${OSUP_CHK[@]}"; do case "$k" in info\|*) _osupg_w muted '·' muted "${k#*|}" ;; esac; done
+            for k in ${OSUP_CHK[@]+"${OSUP_CHK[@]}"}; do case "$k" in info\|*) _osupg_w muted '·' muted "${k#*|}" ;; esac; done
             if [ "$OSUP_BAD" -eq 0 ]; then ut "Бэкап сделан — обновить до ${OSUP_TARGET}" "The backup is done — upgrade to ${OSUP_TARGET}"; ui_item 1 "$UI_TX" osupgo; fi
             ui_item_back
             ut "обновить" "upgrade"; a="$UI_TX"; ut "назад" "back"
@@ -19073,7 +21012,7 @@ ui_scr_osupg() {  # ui_scr_osupg <cur>
     # Пункты должны остаться на экране: лишнее внизу текста — «…».
     max=$(( UI_R - ${#UI_BODY[@]} - 1 - ${#IT_KEY[@]} - 1 ))
     if [ "${#M[@]}" -gt "$max" ]; then M=("${M[@]:0:$(( max - 1 ))}"); M+=("muted${UI_US}  …${UI_RS}"); fi
-    for l in "${M[@]}"; do ui_body "$l"; done
+    for l in ${M[@]+"${M[@]}"}; do ui_body "$l"; done
     ui_body ""
     ui_choicerows "$UI_CUR"
 }
@@ -19109,8 +21048,8 @@ ui_wizard() {  # ui_wizard <индекс продукта>
     local p="$1" id="${PRODUCTS[$1]}" m
     UI_WP="$p"; UI_WIZ=1; UI_ONLY=0; UI_PMODE=""; UI_PBRANCH=""
     if [ -n "${UD_MODES[$p]:-}" ]; then
-        # Режим стоящего продукта записан в его настройках — не спрашиваем.
-        if [ "${UD_INST[$p]:-0}" = 1 ] && [ "${UD_ST[$p]}" != free ] && m=$(prod_installed_mode "$id" 2>/dev/null); then
+        # Режим стоящего продукта записан в его настройках — не спрашиваем (если не задано GOINST_ASK_MODE).
+        if [ -z "${GOINST_ASK_MODE:-}" ] && [ "${UD_INST[$p]:-0}" = 1 ] && m=$(prod_installed_mode "$id" 2>/dev/null); then
             UI_PMODE="$m"; ui_pf_load "$id" "$m"; ui_go check 0
         else
             ui_modes_load "$p"; ui_go mode 0
@@ -19122,7 +21061,7 @@ ui_check_only() {  # ui_check_only <индекс продукта>
     local p="$1" id="${PRODUCTS[$1]}" m
     UI_WP="$p"; UI_WIZ=0
     if [ -n "${UD_MODES[$p]:-}" ]; then
-        if [ "${UD_INST[$p]:-0}" = 1 ] && m=$(prod_installed_mode "$id" 2>/dev/null); then UI_PMODE="$m"; ui_pf_load "$id" "$m"; ui_go check 0
+        if [ -z "${GOINST_ASK_MODE:-}" ] && [ "${UD_INST[$p]:-0}" = 1 ] && m=$(prod_installed_mode "$id" 2>/dev/null); then UI_PMODE="$m"; ui_pf_load "$id" "$m"; ui_go check 0
         else UI_ONLY=1; ui_modes_load "$p"; ui_go mode 0; fi
     else UI_PMODE=""; ui_pf_load "$id" pro; ui_go check 0; fi
 }
@@ -19134,13 +21073,15 @@ ui_run_installer() {
     st=$(stty -g 2>/dev/null) || st=""
     MODE="${UI_PMODE:-pro}"; REF="${UI_PBRANCH:-$(prod_ref "$id")}"
     free_takeover_note "$id"
+    trap ':' INT
     run_product_installer "$id"; rc=$?
-    [ -n "$st" ] && stty "$st" 2>/dev/null
-    echo ""
+    [ -n "$st" ] && stty "$st" 2>/dev/null || { [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true; }
+    if [ "${_UI_TRAP_PID:-}" = "$BASHPID" ]; then trap 'ui_leave_screen; exit 130' INT; else trap - INT; fi
+    echo "" >&2
     if [ "$rc" -eq 0 ]; then ok "$(bi "Установщик $(prod_name "$id") завершился." "The $(prod_name "$id") installer has finished.")"
     else warn "$(bi "Установщик $(prod_name "$id") вышел с кодом ${rc}." "The $(prod_name "$id") installer exited with code ${rc}.")"; fi
     shield_postcheck "$id"
-    echo -ne "  $(bi "Нажмите Enter — сверка итога" "Press Enter — verify the result") "; read -r || true
+    echo -ne "  $(bi "Нажмите Enter — сверка итога" "Press Enter — verify the result") " >&2; read -r || true
     ui_flush_input
     say "$(bi "Сверяю итог…" "Verifying the result…")"
     ui_model_load
@@ -19163,9 +21104,11 @@ ui_open_product() {
     # оставить его «сырым» (без icrnl), и построчный read («Нажмите Enter»)
     # тогда ждал бы Ctrl-J вместо Enter.
     st=$(stty -g 2>/dev/null) || st=""
+    trap ':' INT
     if command -v "$cmd" >/dev/null 2>&1; then "$cmd" || true
     else warn "$(bi "Команды ${cmd} нет в PATH — запустите обновление." "Command ${cmd} is not in PATH — run the update.")"; sleep 2; fi
-    [ -n "$st" ] && stty "$st" 2>/dev/null
+    [ -n "$st" ] && stty "$st" 2>/dev/null || { [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true; }
+    if [ "${_UI_TRAP_PID:-}" = "$BASHPID" ]; then trap 'ui_leave_screen; exit 130' INT; else trap - INT; fi
     # Экран — сразу, сведения — потом: пересборка занимает секунды, и
     # пустое окно всё это время выглядело зависшим.
     ui_flush_input
@@ -19199,9 +21142,24 @@ ui_act() {  # ui_act <действие пункта>
                  UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 6 )) ;;
         no) ui_back_to product ;;
         group:*) UI_CUR="${a#group:}" ;;
-        keycheck) token_check; UI_KEYAT=$(date +%H:%M); ui_model_load ;;
+        keycheck)
+            if [ -z "${TOKEN:-}" ]; then
+                ut "Ключа нет — сначала введите его пунктом 2" "No key — enter one via item 2 first"
+                UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 ))
+            else
+                UI_KEYCHECKING=1; ui_draw
+                token_check; UI_KEYCHECKING=""
+                UI_KEYAT=$(date +%H:%M)
+                if [ "${TOKEN_STATUS:-}" = bad ]; then
+                    UI_KEYBAD_SRC="${TOKEN_FROM:-file}"
+                    [ "${TOKEN_FROM:-}" = file ] && token_forget
+                    TOKEN=""; TOKEN_STATUS=""; UI_KEYBAD=1; ui_model_load; ui_root nokey
+                else
+                    ui_model_load
+                fi
+            fi ;;
         keyinput) UI_KEYBUF=""; UI_KEYST=""; UI_INPUT=1; ui_go keyinput 0 ;;
-        keyforget) token_forget; TOKEN=""; TOKEN_STATUS=""; ui_root nokey ;;
+        keyforget) ui_poll_stop; token_forget; TOKEN=""; TOKEN_STATUS=""; UI_KEYBAD=0; UI_KEYBAD_SRC=""; ui_root nokey ;;
         lang:*) LANG_CODE="${a#lang:}"; LANG_ASKED=yes; lang_persist; ui_model_load; ui_back ;;
         retry) ui_poll_start && ui_root splash ;;
         sumyes) summary_enable; ui_first_screen ;;
@@ -19224,7 +21182,7 @@ ui_act() {  # ui_act <действие пункта>
               elif [ -n "${UI_APTDIR:-}" ]; then ut "Проверка уже идёт" "The check is already running"; UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 ))
               elif [ "${COMP_APT:-0}" = 1 ]; then ui_comp_refresh_start
               else ut "apt недоступен — проверять нечем" "apt is unavailable — nothing to check with"; UI_NOTE="$UI_TX"; UI_NOTE_T=$(( SECONDS + 4 )); fi ;;
-        cyes) ui_comp_run ;;
+        cyes) ui_osup_guard || ui_comp_run ;;
         # Защита от сканеров: каждое действие — в обычном терминале.
         sh:on) ui_shield_run shield_do_on ;;
         sh:scan) ui_shield_run shield_do_scan ;;
@@ -19243,8 +21201,9 @@ ui_act() {  # ui_act <действие пункта>
         selfref) ui_selfref_open ;;
         selfref:*) ui_self_pick "${a#selfref:}" ;;
         # Ветка — выбранная на экране «Ветка goInstaller», иначе своя.
-        selfyes) ui_osup_guard && return 0; ui_comp_refresh_stop
-                 ui_leave_screen; clear 2>/dev/null || true; self_update "${UI_SELFPICK:-${UD_SELFREF:-$(self_own_ref)}}"; echo -ne "  $(bi "Нажмите Enter" "Press Enter") "; read -r || true
+        selfyes) ui_osup_guard && return 0; ui_comp_refresh_stop; ui_poll_stop
+                 ui_leave_screen; clear 2>/dev/null || true; self_update "${UI_SELFPICK:-${UD_SELFREF:-$(self_own_ref)}}"; echo -ne "  $(bi "Нажмите Enter" "Press Enter") " >&2; read -r || true
+                 _gh_cfg_clean
                  if [ -x "$GOINST_BIN" ]; then exec "$GOINST_BIN"; fi; UI_SCR=quit ;;
     esac
 }
@@ -19252,7 +21211,7 @@ ui_act() {  # ui_act <действие пункта>
 # Первый экран: нет ключа — ввод ключа; сведения свежие — меню; иначе
 # заставка с опросом GitHub.
 ui_first_screen() {
-    if token_required && [ -z "${TOKEN:-}" ]; then ui_root nokey
+    if [ -z "${TOKEN:-}" ]; then ui_root nokey
     elif [ -n "${GOINST_NO_NET:-}" ]; then ui_root menu
     elif ver_cache_read "${PRODUCTS[0]}" main >/dev/null 2>&1; then ui_root menu
     elif ui_poll_start; then ui_root splash
@@ -19278,8 +21237,12 @@ ui_main() {
     # Компоненты apt считаются для открытой «Аркады»: счётчик «↑N» в меню.
     UI_COMPS=1
     ui_detect
+    UI_STTY=$(stty -g 2>/dev/null) || UI_STTY=""
+    _UI_TRAP_PID="$BASHPID"
     trap 'UI_RESIZED=1' WINCH
-    trap 'ui_leave_screen; exit 130' INT TERM
+    trap 'ui_leave_screen; exit 130' INT
+    trap 'ui_leave_screen; exit 143' TERM
+    trap 'ui_leave_screen; exit 129' HUP
     # Упали посреди экрана — вернуть терминал из альтернативного экрана с
     # видимым курсором, иначе человек остаётся перед пустым окном.
     trap 'ui_crash_exit' EXIT
@@ -19306,15 +21269,16 @@ ui_main() {
         ui_read_key "$tick"
         UI_SPINS="${UI_SPINS:1}${UI_SPINS:0:1}"
         if [ -n "${UI_APTDIR:-}" ] && [ -s "$UI_APTDIR/rc" ]; then ui_comp_refresh_finish; dirty=1; fi
-        if [ -n "${UI_POLLDIR:-}" ] && ui_poll_state; then
+        if [ -n "${UI_POLLDIR:-}" ] && [ -e "$UI_POLLDIR/all" ]; then
+            ui_poll_state || true
             ui_poll_finish; last_poll=$SECONDS; dirty=1
             # Ключ отвергнут — стираем и просим новый (исчерпанный лимит сюда
             # не попадает: это состояние limited, ключ остаётся).
-            if [ "${TOKEN_STATUS:-}" = bad ]; then token_forget; TOKEN=""; UI_KEYBAD=1; ui_model_load; ui_root nokey; continue; fi
+            if [ "${TOKEN_STATUS:-}" = bad ]; then UI_KEYBAD_SRC="${TOKEN_FROM:-file}"; [ "${TOKEN_FROM:-}" = file ] && token_forget; TOKEN=""; TOKEN_STATUS=""; UI_KEYBAD=1; ui_model_load; ui_root nokey; continue; fi
             ui_model_load
             if [ "$UI_SCR" = splash ]; then if [ -n "$UI_POLLERR" ]; then ui_root err; else ui_root menu; fi; fi
         fi
-        if [ "$UI_SCR" = menu ] && [ "$refresh" -gt 0 ] && [ -z "${UI_POLLDIR:-}" ] && [ $(( SECONDS - last_poll )) -ge "$refresh" ] && ! gh_limited >/dev/null; then
+        if [ "$UI_SCR" = menu ] && [ "$refresh" -gt 0 ] && { [ -n "${TOKEN:-}" ] || updates_feed_enabled; } && [ -z "${UI_POLLDIR:-}" ] && [ $(( SECONDS - last_poll )) -ge "$refresh" ] && ! gh_limited >/dev/null; then
             ui_poll_start; last_poll=$SECONDS
         fi
         # ←→ на графике статистики, у карточки «Защиты» и на вкладках «Что нового» листают.
@@ -19334,28 +21298,38 @@ ui_main() {
         fi
         case "$UI_KEY" in tick|paste|other|swallow) continue ;; esac
         dirty=1
-        # Ввод ключа: всё — символы ключа, кроме Enter, Backspace и Esc.
+        # Ввод ключа: всё — символы ключа, кроме Enter, Backspace и Esc;
+        # служебные и стрелки сюда не попадают (UI_ARROW отличает ←→ от Esc/Enter).
         if [ "$UI_SCR" = keyinput ]; then
             case "$UI_KEY" in
                 f2) _ui_f2_cycle ;;
-                esc|eof) UI_INPUT=0; UI_KEYBUF=""; UI_KEYTHEN=""; ui_back ;;
+                up|down|home|end|pgup|pgdn|f3|f4|f5) continue ;;
+                $'\x15') UI_KEYBUF=""; UI_KEYST="" ;;
+                esc|eof)
+                    [ -n "${UI_ARROW:-}" ] && continue
+                    UI_INPUT=0; UI_KEYBUF=""; UI_KEYTHEN=""; ui_back ;;
                 back) UI_KEYBUF="${UI_KEYBUF%?}" ;;
                 enter)
+                    [ -n "${UI_ARROW:-}" ] && continue
+                    UI_KEYBUF="${UI_KEYBUF//[[:space:][:cntrl:]\"\\]/}"
                     [ -n "$UI_KEYBUF" ] || continue
                     UI_KEYST=checking; ui_draw
                     TOKEN="$UI_KEYBUF"; TOKEN_FROM="asked"; token_check
                     case "$TOKEN_STATUS" in
-                        ok|denied|nonet|limited) token_save "$UI_KEYBUF" >/dev/null 2>&1; UI_KEYST=ok; ui_draw; sleep 1
-                                                 UI_INPUT=0; UI_KEYBUF=""; UI_KEYAT=$(date +%H:%M); ui_model_load
-                                                 if [ -n "${UI_KEYTHEN:-}" ]; then
-                                                     # Ключ брали ради установки — назад к мастеру
-                                                     # продукта; версии подтянутся опросом в фоне.
-                                                     n="$UI_KEYTHEN"; UI_KEYTHEN=""; ui_poll_start
-                                                     ui_root menu; UI_CUR="$n"; UI_WP="$n"; ui_go product 0; ui_wizard "$n"
-                                                 elif ui_poll_start; then ui_root splash; else ui_root menu; fi ;;
+                        ok|denied|nonet|limited)
+                            token_save "$UI_KEYBUF" >/dev/null 2>&1
+                            UI_KEYST="$TOKEN_STATUS"; ui_draw; sleep 1
+                            UI_INPUT=0; UI_KEYBUF=""; UI_KEYBAD=0; UI_KEYBAD_SRC=""; UI_KEYAT=$(date +%H:%M); ui_model_load
+                            if [ -n "${UI_KEYTHEN:-}" ]; then
+                                # Ключ брали ради установки — назад к мастеру
+                                # продукта; версии подтянутся опросом в фоне.
+                                n="$UI_KEYTHEN"; UI_KEYTHEN=""; ui_poll_start
+                                ui_root menu; UI_CUR="$n"; UI_WP="$n"; ui_go product 0; ui_wizard "$n"
+                            elif ui_poll_start; then ui_root splash; else ui_root menu; fi ;;
                         *) UI_KEYST=bad; TOKEN="" ;;
                     esac ;;
-                *) UI_KEYBUF+="$UI_KEY"; UI_KEYST="" ;;
+                *) [[ "$UI_KEY" == *[[:cntrl:]]* ]] && continue
+                   UI_KEYBUF+="$UI_KEY"; UI_KEYST="" ;;
             esac
             continue
         fi
@@ -19385,12 +21359,12 @@ ui_main() {
                 elif ui_item_by_key "$UI_KEY"; then UI_CUR="$UI_I"; ui_item_act "$UI_I"
                 else case "$UI_KEY" in
                     0) ui_back ;;
-                    p|f3) ui_ports_load; ui_go ports 0 ;;
+                    p|f3) case "$UI_SCR" in ports|sumask) ;; *) ui_ports_load; ui_go ports 0 ;; esac ;;
                     # Компоненты — с любого экрана, как карта портов.
-                    c) case "$UI_SCR" in comps|compconfirm) ;; *) ui_comps_open ;; esac ;;
-                    s) case "$UI_SCR" in shield|shstats|shtop|shset|comps|compconfirm) ;; *) ui_shield_open ;; esac ;;
+                    c) case "$UI_SCR" in comps|compconfirm|sumask) ;; *) ui_comps_open ;; esac ;;
+                    s) case "$UI_SCR" in shield|shstats|shtop|shset|comps|compconfirm|sumask) ;; *) ui_shield_open ;; esac ;;
                     f2) _ui_f2_cycle ;;
-                    r) [ "$UI_SCR" = key ] || ui_go key 0 ;;
+                    r) case "$UI_SCR" in key|sumask|nokey) ;; *) ui_go key 0 ;; esac ;;
                     l|f4) [ "$UI_SCR" = lang ] || ui_go lang "$([ "${LANG_CODE:-ru}" = en ] && echo 1 || echo 0)" ;;
                     u) [ "$UI_SCR" != sumask ] && [ -n "${UD_VERNEW:-}" ] && [ "$UI_SCR" != selfupd ] && { UI_SELFPICK=""; UI_SELFPICKV=""; ui_go selfupd 0; } ;;
                     o) [ "$UI_SCR" != sumask ] && [ -n "${UD_OSUP:-}" ] && [ "$UI_SCR" != osupg ] && ui_osupg_open ;;
@@ -19404,6 +21378,8 @@ ui_main() {
                                fi ;;
                            product|mode|check|branch|confirm|result)
                                ui_changelog_open "${PRODUCTS[${UI_WP:-0}]}" "${UI_PBRANCH:-${UD_BRANCH[${UI_WP:-0}]:-main}}" ;;
+                           selfupd|selfref)
+                               ui_changelog_open "@self" "${UI_SELFPICK:-${UD_SELFREF:-${UD_SELFOWN:-main}}}" ;;
                            *) ui_changelog_open "@self" "${UD_SELFOWN:-main}" ;;
                        esac ;;
                 esac; fi ;;
@@ -19420,10 +21396,11 @@ ui_main() {
         [ -n "${UI_APTDIR:-}" ] && [ "$UI_SCR" != comps ] && ui_comp_refresh_stop
     done
     ui_leave_screen
-    [ -n "${UI_POLLPID:-}" ] && kill "$UI_POLLPID" 2>/dev/null
-    [ -n "${UI_POLLDIR:-}" ] && rm -rf "$UI_POLLDIR"
+    ui_poll_stop
+    _gh_cfg_clean
     ui_comp_refresh_stop
-    trap - WINCH INT TERM EXIT
+    trap - WINCH INT TERM HUP EXIT
+    _UI_TRAP_PID=""; _GH_TRAP_PID=""; UI_STTY=""
     return 0
 }
 ui_crash_exit() {
@@ -19432,8 +21409,9 @@ ui_crash_exit() {
     ui_comp_refresh_stop
     [ -n "${UI_SHTMP:-}" ] && rm -f "$UI_SHTMP"
     # Опрос — до проверки экрана: в его каталоге конфиг curl с ключом.
-    [ -n "${UI_POLLPID:-}" ] && kill "$UI_POLLPID" 2>/dev/null
-    [ -n "${UI_POLLDIR:-}" ] && rm -rf "$UI_POLLDIR"
+    ui_poll_stop
+    _gh_cfg_clean
+    [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" 2>/dev/null || true
     [ "${UI_ALT:-0}" = 1 ] || return 0
     ui_leave_screen
     printf '\n  %s\n' "$(bi "Меню goInstaller упало. Прежнее меню: GOINST_PLAIN_MENU=1 goinstall" "The goInstaller menu crashed. The previous menu: GOINST_PLAIN_MENU=1 goinstall")" >&2
@@ -19466,6 +21444,7 @@ summary_watch() {
         _self_ref_caught
     fi
     if [ "$feed_ok" = 0 ]; then
+        [ -n "${TOKEN:-}" ] || return 0
         digest_fetch || rc=$?
         if [ "$rc" -eq 0 ]; then ok=1
         elif [ "$rc" -ne 2 ] && ! gh_limited >/dev/null; then
@@ -19488,7 +21467,8 @@ summary_watch() {
     if [ "$ok" = 1 ]; then UI_SVED=$(date +%H:%M)
     else prev=$(sed -n 's/^sved=//p' "$SUM_FILE" 2>/dev/null) || prev=""; UI_SVED="${prev%%$'\n'*}"; UI_SVED="${UI_SVED:-—}"; fi
     ui_model_load
-    mkdir -p "$(dirname "$SUM_FILE")" 2>/dev/null || return 1
+    ( umask 077; mkdir -p "$(dirname "$SUM_FILE")" ) 2>/dev/null || return 1
+    chmod 700 "$(dirname "$SUM_FILE")" 2>/dev/null || true
     tmp="$SUM_FILE.tmp"
     (
         umask 077
@@ -19510,26 +21490,54 @@ summary_watch() {
 # ui_emit_inline — те же строки, но просто вниз по экрану: сводка печатается
 # перед приглашением командной строки, а не поверх окна.
 ui_emit_inline() {  # ui_emit_inline [noeol] — noeol: последняя строка без перевода
-    local out="" row seg tok txt sel s col k i=0 n="${#UI_ROWS[@]}"
-    for row in "${UI_ROWS[@]}"; do
+    local out="" row seg tok txt col k i=0 n="${#UI_ROWS[@]}" _c _tl _ng=0 _has_g=0 _ifs_g
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    local IFS="$UI_RS"
+    for row in ${UI_ROWS[@]+"${UI_ROWS[@]}"}; do
         i=$(( i + 1 ))
-        col=0
-        while [ -n "$row" ]; do
-            seg="${row%%"$UI_RS"*}"; row="${row#*"$UI_RS"}"
-            tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
-            [ -n "$txt" ] || continue
-            [ "$UI_ASCII" = 1 ] && { ui_ascii "$txt"; txt="$UI_P"; }
-            sel=0; case "$tok" in *+sel) sel=1; tok="${tok%+sel}" ;; esac
-            if [ "$tok" = grad ] && [ "$UI_GRADN" -gt 0 ]; then
-                for ((k = 0; k < ${#txt}; k++)); do out+="${UI_GRAD[$(( col + k < UI_GRADN ? col + k : UI_GRADN - 1 ))]}${txt:k:1}"; done
-            else
-                if [ "$sel" = 1 ]; then s="${UI_SGRSEL[$tok]:-}"; else s="${UI_SGR[$tok]:-}"; fi
-                out+="$s$txt"
-            fi
-            col=$(( col + ${#txt} ))
-        done
+        if (( UI_GRADN > 0 )) && [[ "$row" == *grad"${UI_US}"* || "$row" == *grad+sel"${UI_US}"* ]]; then
+            _has_g=1
+        else
+            _has_g=0
+        fi
+        if (( _has_g == 0 )); then
+            for seg in $row; do
+                tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
+                [ -n "$txt" ] || continue
+                out+="${UI_SGR[$tok]:-}$txt"
+            done
+        else
+            col=0
+            for seg in $row; do
+                tok="${seg%%"$UI_US"*}"; txt="${seg#*"$UI_US"}"
+                [ -n "$txt" ] || continue
+                if [ "$tok" = grad ] || [ "$tok" = "grad+sel" ]; then
+                    if (( _UI_BM == 0 )); then
+                        _tl=${#txt}
+                        if (( _tl == 1 )); then
+                            out+="${UI_GRAD[col < UI_GRADN ? col : UI_GRADN - 1]}$txt"
+                        elif (( _tl <= 256 && col + _tl <= UI_GRADN )) && [ "$txt" = "${_UI_R_EQ:0:_tl}" ]; then
+                            _ifs_g="$IFS"; IFS=''; out+="${UI_GRAD_EQ[*]:col:_tl}"; IFS="$_ifs_g"
+                        elif (( _tl >= 3 && _tl <= 258 && col + _tl <= UI_GRADN )) && [ "$txt" = "╚${_UI_R_EQ:0:_tl-2}╝" ]; then
+                            _ifs_g="$IFS"; IFS=''; out+="${UI_GRAD[col]}╚${UI_GRAD_EQ[*]:col+1:_tl-2}${UI_GRAD[col+_tl-1]}╝"; IFS="$_ifs_g"
+                        else
+                            for ((k = 0; k < _tl; k++)); do out+="${UI_GRAD[col + k < UI_GRADN ? col + k : UI_GRADN - 1]}${txt:k:1}"; done
+                        fi
+                    else
+                        [ "$UI_ASCII" = 1 ] && { ui_ascii "$txt"; txt="$UI_P"; }
+                        for ((k = 0; k < ${#txt}; k++)); do out+="${UI_GRAD[col + k < UI_GRADN ? col + k : UI_GRADN - 1]}${txt:k:1}"; done
+                    fi
+                else
+                    out+="${UI_SGR[$tok]:-}$txt"
+                fi
+                if (( _UI_BM == 0 )); then (( col += ${#txt} ))
+                else _c="${txt//[$'\x80'-$'\xbf']/}"; (( col += ${#_c} )); fi
+            done
+        fi
         if [ "${1:-}" = noeol ] && [ "$i" -eq "$n" ]; then out+=$'\033[0m'; else out+=$'\033[0m\n'; fi
     done
+    (( _ng )) && set +f
+    [ "$UI_ASCII" = 1 ] && { ui_ascii "$out"; out="$UI_P"; }
     printf '%s' "$out"
 }
 # --motd: сводка из записанного файла, без сети; ширина и цвет — терминала.
@@ -19538,23 +21546,19 @@ ui_emit_inline() {  # ui_emit_inline [noeol] — noeol: последняя ст�
 # прошлого показа (stats/seen) и разложить по строкам. Нет сводки, уровень 0
 # (nft не умеет счётчиков), защита не работает или снята — строк нет.
 # Сканеры выкл — блок «Б»: сводка в рамке с отсчётом и замечание в значке.
-_shield_nf() {  # число с разделителем тысяч: ru — пробел, en — запятая
-    local n="$1" r="" sep=" "
-    [ "${LANG_CODE:-ru}" = en ] && sep=","
-    while [ "${#n}" -gt 3 ]; do r="${sep}${n: -3}${r}"; n="${n:0:$(( ${#n} - 3 ))}"; done
-    printf '%s%s' "$n" "$r"
-}
+_shield_nf() { ui_nf "$1"; printf '%s' "$UI_P"; }
 _shield_pl() {  # _shield_pl <n> <один> <два> <пять> <one> <many> → UI_TX «1 284 попытки»
-    ui_plural "$@"; UI_TX="$(_shield_nf "$1")${UI_TX#"$1"}"
+    ui_plural "$@"; ui_nf "$1"; UI_TX="${UI_P}${UI_TX#"$1"}"
 }
-_shield_when() {  # _shield_when <время> [d] → «02.11 18:40»; en — «2 Nov 18:40» (d — без времени)
-    local d m
-    local -a M=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-    if [ "${LANG_CODE:-ru}" != en ]; then printf '%(%d.%m %H:%M)T' "$1"; return 0; fi
-    printf -v d '%(%d)T' "$1"; printf -v m '%(%m)T' "$1"
-    printf '%s %s' "$(( 10#$d ))" "${M[$(( 10#$m - 1 ))]}"
-    [ "${2:-}" = d ] || printf ' %(%H:%M)T' "$1"
+_shield_when_v() {  # _shield_when_v <var> <время> [d] → «02.11 18:40»; en — «2 Nov 18:40»
+    local __sw_v="$1" __sw_t="$2" __sw_d="${3:-}" __sw_dd="" __sw_mm="" __sw_hm=""
+    local -a __sw_M=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+    if [ "${LANG_CODE:-ru}" != en ]; then _fmt_epoch_v "$__sw_v" '%d.%m %H:%M' "$__sw_t"; return 0; fi
+    _fmt_epoch_v __sw_dd '%d' "$__sw_t"; _fmt_epoch_v __sw_mm '%m' "$__sw_t"
+    if [ "$__sw_d" = d ]; then printf -v "$__sw_v" '%s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}"
+    else _fmt_epoch_v __sw_hm '%H:%M' "$__sw_t"; printf -v "$__sw_v" '%s %s %s' "$(( 10#$__sw_dd ))" "${__sw_M[$(( 10#$__sw_mm - 1 ))]}" "$__sw_hm"; fi
 }
+_shield_when() { local __out=""; _shield_when_v __out "$1" "${2:-}"; printf '%s' "$__out"; }
 _shield_sum_load() {
     local f se l k v at upto cin cfw csr
     UD_SH=""; UD_SHOFF=""; UD_SH_OLD=""
@@ -19579,8 +21583,20 @@ _shield_sum_load() {
         esac
     done < "$f"
     [ "$UD_SS_lvl" -ge 1 ] || return 0
-    at=$(_shield_num "$se" at); upto=$(_shield_num "$se" upto)
-    cin=$(_shield_num "$se" cin); cfw=$(_shield_num "$se" cfw); csr=$(_shield_num "$se" csr)
+    at=0; upto=0; cin=0; cfw=0; csr=0
+    if [ -r "$se" ]; then
+        local _ga=0 _gu=0 _gi=0 _gf=0 _gs=0
+        while IFS= read -r l || [ -n "$l" ]; do
+            k="${l%%=*}"; v="${l#*=}"
+            case "$k" in
+                at)   [ "$_ga" = 0 ] && { _ga=1; case "$v" in ''|*[!0-9]*) ;; *) at="$v" ;; esac; } ;;
+                upto) [ "$_gu" = 0 ] && { _gu=1; case "$v" in ''|*[!0-9]*) ;; *) upto="$v" ;; esac; } ;;
+                cin)  [ "$_gi" = 0 ] && { _gi=1; case "$v" in ''|*[!0-9]*) ;; *) cin="$v" ;; esac; } ;;
+                cfw)  [ "$_gf" = 0 ] && { _gf=1; case "$v" in ''|*[!0-9]*) ;; *) cfw="$v" ;; esac; } ;;
+                csr)  [ "$_gs" = 0 ] && { _gs=1; case "$v" in ''|*[!0-9]*) ;; *) csr="$v" ;; esac; } ;;
+            esac
+        done < "$se"
+    fi
     # Отметка старше начала статистики (обнулили) — как не было.
     if [ "$upto" -lt "$UD_SS_started" ]; then at=0; upto=0; cin=0; cfw=0; csr=0; fi
     [ "$at" -gt 0 ] || at="$UD_SS_started"
@@ -19590,7 +21606,9 @@ _shield_sum_load() {
     if [ "$UD_SS_snap" -le "$upto" ]; then UD_SH_AD=0; else UD_SH_AD="$UD_SS_away_n"; fi
     # Снимок раз в час. Старше 3 ч — снимки встали (ошибка, нет места,
     # stats/ ссылкой…): числа — на время снимка, «за сутки» их не выдавать.
-    if [ "$UD_SS_snap" -gt 0 ] && [ $(( $(_shield_now) - UD_SS_snap )) -gt 10800 ]; then UD_SH_OLD="$UD_SS_snap"; fi
+    local _shnow=0
+    _shield_now_v _shnow
+    if [ "$UD_SS_snap" -gt 0 ] && [ $(( _shnow - UD_SS_snap )) -gt 10800 ]; then UD_SH_OLD="$UD_SS_snap"; fi
     if [ "${SHS_SCAN:-0}" = 1 ]; then UD_SH=A; else UD_SH=B; UD_SHOFF=1; fi
     return 0
 }
@@ -19637,21 +21655,24 @@ _shield_sum_away() {  # _shield_sum_away <отступ> <сканеры 0|1>
 }
 # Снимки встали — строка «данные от …» (REVIEW-6 №4); 0 — снимки свежие.
 _shield_sum_old() {  # _shield_sum_old <отступ>
+    local wh
     [ -n "${UD_SH_OLD:-}" ] || return 1
-    if [ "$UI_C" -lt 60 ]; then ut " данные от $(_shield_when "$UD_SH_OLD")" " data as of $(_shield_when "$UD_SH_OLD")"
-    else ut " Данные от $(_shield_when "$UD_SH_OLD") — статистика не обновляется" " Data as of $(_shield_when "$UD_SH_OLD") — statistics are not updating"; fi
+    _shield_when_v wh "$UD_SH_OLD"
+    if [ "$UI_C" -lt 60 ]; then ut " данные от ${wh}" " data as of ${wh}"
+    else ut " Данные от ${wh} — статистика не обновляется" " Data as of ${wh} — statistics are not updating"; fi
     UI_BX+=("warn${UI_US}${1}!${UI_RS}warn${UI_US}${UI_TX}${UI_RS}")
 }
 # Блок «А» (сканеры вкл) или «Б» (выкл) — в рамку сводки, строки UI_BX.
 _shield_sum_box() {
-    local n=0 x w i e asn nm att ad tok ind pl d sn sa
+    local n=0 x w i e asn nm att ad tok ind pl d sn sa wh dec
     [ "$UI_C" -lt 60 ] && n=1
     if [ "$UD_SH" = B ]; then
         if [ "$n" = 0 ]; then
             ut " Защита от сканеров: " " Scanner protection: "; x="$UI_TX"; ut "выкл" "off"; w="$UI_TX"
             ut " · сервер не блокирует, только считает" " · the server does not block, only counts"
             UI_BX+=("warn${UI_US} !${UI_RS}name${UI_US}${x}${UI_RS}warn${UI_US}${w}${UI_RS}muted${UI_US}${UI_TX}${UI_RS}")
-            ut "   Пока вас не было (с $(_shield_when "$UD_SH_AT")):" "   While you were away (since $(_shield_when "$UD_SH_AT")):"
+            _shield_when_v wh "$UD_SH_AT"
+            ut "   Пока вас не было (с ${wh}):" "   While you were away (since ${wh}):"
             UI_BX+=("text${UI_US}${UI_TX}${UI_RS}")
             _shield_sum_away "     " 0
             _shield_sum_old "   "
@@ -19659,7 +21680,8 @@ _shield_sum_box() {
             UI_BX+=("text${UI_US}${x}${UI_RS}key${UI_US}goinstall${UI_RS}muted${UI_US} → ${UI_RS}key${UI_US}s${UI_RS}text${UI_US}${w}${UI_RS}muted${UI_US} → ${UI_RS}key${UI_US}1${UI_RS}text${UI_US}${UI_TX}${UI_RS}")
         else
             ut " Защита: " " Protection: "; x="$UI_TX"; ut "выкл" "off"; w="$UI_TX"
-            ut " · с $(_shield_when "$UD_SH_AT"):" " · since $(_shield_when "$UD_SH_AT" d):"
+            _shield_when_v wh "$UD_SH_AT" d
+            ut " · с ${wh}:" " · since ${wh}:"
             UI_BX+=("warn${UI_US}!${UI_RS}name${UI_US}${x}${UI_RS}warn${UI_US}${w}${UI_RS}muted${UI_US}${UI_TX}${UI_RS}")
             _shield_sum_away "  " 0
             _shield_sum_old "  "
@@ -19668,13 +21690,14 @@ _shield_sum_box() {
         fi
         return 0
     fi
+    _shield_when_v wh "$UD_SH_AT"
     if [ "$n" = 0 ]; then
         ut " Защита от сканеров" " Scanner protection"; x="$UI_TX"
-        ut " · пока вас не было (с $(_shield_when "$UD_SH_AT")):" " · while you were away (since $(_shield_when "$UD_SH_AT")):"
+        ut " · пока вас не было (с ${wh}):" " · while you were away (since ${wh}):"
         UI_BX+=("ok${UI_US} ✓${UI_RS}name${UI_US}${x}${UI_RS}muted${UI_US}${UI_TX}${UI_RS}")
         ind="   "
     else
-        ut " Защита" " Protection"; x="$UI_TX"; ut " · с $(_shield_when "$UD_SH_AT"):" " · since $(_shield_when "$UD_SH_AT"):"
+        ut " Защита" " Protection"; x="$UI_TX"; ut " · с ${wh}:" " · since ${wh}:"
         UI_BX+=("ok${UI_US}✓${UI_RS}name${UI_US}${x}${UI_RS}muted${UI_US}${UI_TX}${UI_RS}")
         ind="  "
     fi
@@ -19684,12 +21707,13 @@ _shield_sum_box() {
     e=""
     if [ "$UD_SS_spike_x10" -gt 0 ] && [ "$UD_SS_spike_h" -gt 0 ]; then
         e=1
-        x="$(( UD_SS_spike_x10 / 10 ))$(bi , .)$(( UD_SS_spike_x10 % 10 ))"
-        printf -v w '%(%H:%M)T' "$UD_SS_spike_h"
-        sn=$(_shield_nf "$UD_SS_spike_n")
+        dec=","; [ "${LANG_CODE:-ru}" = en ] && dec="."
+        x="$(( UD_SS_spike_x10 / 10 ))${dec}$(( UD_SS_spike_x10 % 10 ))"
+        _fmt_epoch_v w '%H:%M' "$UD_SS_spike_h"
+        ui_nf "$UD_SS_spike_n"; sn="$UI_P"
         # К7-ЗАМ1: всплеск раньше отметки «с …» — не «пока вас не было»: с
         # датой и «за сутки»; медиана часа 0 — «обычно 0», а не «в 37,0 раза».
-        d=""; [ "$UD_SS_spike_h" -lt "$UD_SH_AT" ] && d=$(_shield_when "$UD_SS_spike_h")
+        d=""; [ "$UD_SS_spike_h" -lt "$UD_SH_AT" ] && _shield_when_v d "$UD_SS_spike_h"
         if [ "$n" = 0 ]; then
             if [ "$UD_SS_spike_md" = 0 ]; then
                 _shield_pl "$UD_SS_spike_n" попытка попытки попыток attempt attempts; sa="$UI_TX"
@@ -19731,21 +21755,23 @@ _shield_sum_box() {
         case "$att" in ''|*[!0-9]*) att=0 ;; esac; case "$ad" in ''|*[!0-9]*) ad=0 ;; esac
         tok=name; [ -n "$nm" ] || { ut "без подписи в списке" "no label in the list"; nm="$UI_TX"; tok=muted; }
         ui_padr "$asn" 9; x="$UI_P"; ui_padr "$nm" 40; nm="$UI_P"
-        printf -v w '%6s' "$(_shield_nf "$att")"
-        UI_BX+=("text${UI_US}     ${x}${UI_RS}${tok}${UI_US}${nm}${UI_RS}text${UI_US}${w} · $(_shield_nf "$ad")${UI_RS}")
+        ui_nf "$att"; printf -v w '%6s' "$UI_P"
+        ui_nf "$ad"
+        UI_BX+=("text${UI_US}     ${x}${UI_RS}${tok}${UI_US}${nm}${UI_RS}text${UI_US}${w} · ${UI_P}${UI_RS}")
     done
 }
 # Тихая форма (sh-c): одна строка за сутки.
 _shield_sum_quiet() {
-    local n=0 a b
+    local n=0 a b wh
     [ "$UI_C" -lt 60 ] && n=1
     UI_SEG=""; _s ok "✓ "; ut "Защита: вкл" "Protection: on"; _s text "$UI_TX"
     if [ -n "${UD_SH_OLD:-}" ]; then
-        if [ "$n" = 1 ]; then ut " · данные от $(_shield_when "$UD_SH_OLD")" " · data as of $(_shield_when "$UD_SH_OLD")"
-        else ut " · статистика не обновлялась с $(_shield_when "$UD_SH_OLD")" " · statistics not updated since $(_shield_when "$UD_SH_OLD")"; fi
+        _shield_when_v wh "$UD_SH_OLD"
+        if [ "$n" = 1 ]; then ut " · данные от ${wh}" " · data as of ${wh}"
+        else ut " · статистика не обновлялась с ${wh}" " · statistics not updated since ${wh}"; fi
     elif [ "$n" = 1 ]; then
-        a="$(_shield_nf "$UD_SS_d24_in")"
-        if [ "${SHS_VK:-0}" = 1 ]; then b="$(_shield_nf $(( UD_SS_d24_fw + UD_SS_d24_sr )))"; else ut "выкл" "off"; b="$UI_TX"; fi
+        ui_nf "$UD_SS_d24_in"; a="$UI_P"
+        if [ "${SHS_VK:-0}" = 1 ]; then ui_nf $(( UD_SS_d24_fw + UD_SS_d24_sr )); b="$UI_P"; else ut "выкл" "off"; b="$UI_TX"; fi
         ut " · сутки: вход ${a} · выход ${b}" " · 24 h: in ${a} · out ${b}"
     else
         _shield_pl "$UD_SS_d24_in" попытка попытки попыток attempt attempts; a="$UI_TX"
@@ -19774,7 +21800,10 @@ summary_print() {
     UD_PROB=(${OSUP_PROBS[@]+"${OSUP_PROBS[@]}"} ${SHIELD_PROBS[@]+"${SHIELD_PROBS[@]}"} ${UD_PROB[@]+"${UD_PROB[@]}"})
     ui_sysload
     ui_detect
-    [ "$UI_C" = 40 ] && UI_C=46
+    if [ "${UI_SMALL:-0}" = 1 ] || [ "$UI_C" = 40 ]; then UI_C=46; UI_SMALL=0
+    elif [ "${UI_COLS:-80}" -ge 46 ] && [ "${UI_COLS:-80}" -lt 60 ]; then UI_C="$UI_COLS"
+    elif [ "${UI_COLS:-80}" -ge 60 ] && [ "${UI_COLS:-80}" -lt 80 ]; then UI_C=59
+    fi
     UI_R=0; UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_summary
     UI_ROWS=(); for l in "${UI_BODY[@]}"; do ui_fit "$l" "$UI_C"; UI_ROWS+=("$UI_FIT"); done
@@ -19803,12 +21832,16 @@ summary_countdown() {
         ut " — goinstall · другая клавиша — консоль" " — goinstall · other key — shell"
         # Строка макета — во всю ширину 46, а пишем на знак уже окна: в 46
         # она обрезалась «…консо…» (К5-15, стенд 03.11) — тогда короче.
-        [ $(( 7 + $(str_len "$UI_TX") )) -le "$w" ] || ut " — goinstall · иначе — консоль" " — goinstall · else — shell"
+        local _txl=0
+        _str_len_v _txl "$UI_TX"
+        [ $(( 7 + _txl )) -le "$w" ] || ut " — goinstall · иначе — консоль" " — goinstall · else — shell"
     else ut " — открыть goinstall · любая другая клавиша — в консоль" " — open goinstall · any other key — shell"; fi
     _s muted "$UI_TX"; ui_fit "$UI_SEG" "$w"; UI_ROWS=("$UI_FIT"); ui_emit_inline
     st=$(stty -g 2>/dev/null) || st=""
-    # Прервали Ctrl-C — стереть отсчёт, вернуть терминал и отдать консоль.
+    # Прервали Ctrl-C / TERM / HUP — стереть отсчёт, вернуть терминал и отдать консоль.
     trap '[ -n "$st" ] && stty "$st" 2>/dev/null; printf "\r\033[K\033[1A\033[K"; exit 0' INT
+    trap '[ -n "$st" ] && stty "$st" 2>/dev/null; printf "\r\033[K\033[1A\033[K"; exit 143' TERM
+    trap '[ -n "$st" ] && stty "$st" 2>/dev/null; printf "\r\033[K\033[1A\033[K"; exit 129' HUP
     rem="$total"
     while [ "$rem" -gt 0 ]; do
         UI_SEG=""; _s text "  "; ui_bar $(( rem * 1000 / total )) $(( n ? 20 : 24 )) cursor; UI_SEG+="$UI_BAR"
@@ -19818,14 +21851,14 @@ summary_countdown() {
             # Стрелка или функциональная клавиша — это несколько байт: хвост
             # «[A» иначе ушёл бы в оболочку командой.
             if [ "$k" = $'\033' ]; then while IFS= read -rsn1 -t 0.02 _r; do :; done; fi
-            printf '\r\033[K\033[1A\033[K'; trap - INT
+            printf '\r\033[K\033[1A\033[K'; trap - INT TERM HUP
             [ -n "$st" ] && stty "$st" 2>/dev/null
             case "$k" in ''|$'\r') return 10 ;; esac
             return 0
         fi
         rem=$(( rem - step ))
     done
-    printf '\r\033[K\033[1A\033[K'; trap - INT
+    printf '\r\033[K\033[1A\033[K'; trap - INT TERM HUP
     [ -n "$st" ] && stty "$st" 2>/dev/null
     return 0
 }
@@ -19860,7 +21893,7 @@ summary_hook_write() {
 # для root, только в терминале и не для ~/.hushlogin.
 summary_enable() {
     mkdir -p "$SUM_UNIT_DIR" "$(dirname "$SUM_HOOK")" "$(dirname "$SUM_CHOICE")" 2>/dev/null || return 1
-    cat > "$SUM_UNIT_DIR/goinstall-watch.service" <<UNIT
+    cat > "$SUM_UNIT_DIR/goinstall-watch.service" <<UNIT || return 1
 [Unit]
 Description=goInstaller: опрос обновлений для сводки при входе
 After=network-online.target
@@ -19870,7 +21903,7 @@ Type=oneshot
 Nice=10
 ExecStart=${GOINST_BIN} --watch
 UNIT
-    cat > "$SUM_UNIT_DIR/goinstall-watch.timer" <<UNIT
+    cat > "$SUM_UNIT_DIR/goinstall-watch.timer" <<UNIT || return 1
 [Unit]
 Description=goInstaller: опрос обновлений раз в 30 минут
 
@@ -19883,9 +21916,9 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
-    summary_hook_write
+    summary_hook_write || return 1
     chmod 644 "$SUM_HOOK" "$SUM_UNIT_DIR/goinstall-watch.service" "$SUM_UNIT_DIR/goinstall-watch.timer" 2>/dev/null
-    printf 'yes\n' > "$SUM_CHOICE"
+    ( umask 077; printf 'yes\n' > "$SUM_CHOICE" ) 2>/dev/null || return 1
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true
         systemctl enable --now goinstall-watch.timer >/dev/null 2>&1 || true
@@ -19912,7 +21945,7 @@ ui_scr_sumask() {
     UI_CUR="$1"
     UI_BODY=(); UI_INFO=""; UI_KEYS=""
     ui_main_title; ui_hdr "$UI_MT" ""; ui_body ""
-    ut "Показывать сводку при входе на сервер?" "Show a summary when you log in to the server?"; ui_body "title${UI_US}  ${UI_TX}${UI_RS}"; ui_body ""
+    ut "Показывать сводку при входе на сервер?" "Show a summary on SSH login?"; ui_body "title${UI_US}  ${UI_TX}${UI_RS}"; ui_body ""
     ut "Вошли по SSH — и сразу видно, что вышли обновления, появились новые продукты или скоро истекает сертификат. Для этого goInstaller поставит таймер: раз в 30 минут он тихо спрашивает GitHub. Вход сети не ждёт — сводка берётся из записанного." "Log in over SSH and see right away that updates are out, new products appeared or a certificate is about to expire. goInstaller installs a timer for it: every 30 minutes it quietly asks GitHub. Logging in never waits for the network — the summary comes from saved data."
     ui_wrap "$UI_TX" $(( UI_C - 4 )); for l in "${UI_WRAP[@]}"; do ui_body "muted${UI_US}  ${l}${UI_RS}"; done
     ui_body ""
@@ -19969,6 +22002,7 @@ IK_MIN_MEM=1800; IK_MIN_DISK=2048
 # задать; IK_EUID_SIM — только для набора, подключающего файл ради функций
 # (обнуляется при загрузке, окружением не задаётся).
 IK_EUID_SIM=""
+IK_CHILD_PGID=""
 ik_env_reset() {
     [ -n "${GOINST_TEST:-}" ] && [ "${IK_EUID_SIM:-$EUID}" != 0 ] && return 0
     local v ver="$GOINST_VERSION" sp="$GOINST_SELF_PATH"
@@ -19978,16 +22012,39 @@ ik_env_reset() {
                 unset "$v" ;;
         esac
     done
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    IFS=$' \t\n'
     GOINST_VERSION="$ver"; GOINST_SELF_PATH="$sp"
     GOINST_DIR=/opt/go-installer; GOINST_BIN=/usr/local/bin/goinstall; GOINST_BIN_ALIAS=/usr/local/bin/go-installer
     GOINST_SELF_REPO=potap1978/go-all; GOINST_SELF_REF=main
     SELF_REF_FILE="${GOINST_DIR}/.self-ref"
+    TOKEN_FILE="${GOINST_DIR}/token"
+    VER_CACHE="${GOINST_DIR}/versions"
+    GH_HTTP_CACHE="${VER_CACHE}/http"
+    GH_LIMIT_FILE="${VER_CACHE}/@ratelimit"
+    NET_DECLINE_FILE="${GOINST_DIR}/.mtu-declined"
+    UI_SEEN_FILE="${GOINST_DIR}/seen"
+    SUM_FILE="${GOINST_DIR}/summary"
+    SUM_CHOICE="${GOINST_DIR}/.summary"
+    SUM_UNIT_DIR="/etc/systemd/system"
+    SUM_HOOK="/etc/profile.d/goinstall-summary.sh"
     TOKEN=""
     _ensure_sbin_path
 }
 
 ik_cleanup() {
-    [ -n "${IK_LOCKED:-}" ] && [ -n "${IK_LOCK:-}" ] && rm -rf -- "${IK_LOCK:-}" 2>/dev/null
+    if [[ "${IK_CHILD_PGID:-}" =~ ^[1-9][0-9]*$ ]]; then
+        kill -TERM -- "-$IK_CHILD_PGID" 2>/dev/null || true
+        local _i
+        for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            kill -0 -- "-$IK_CHILD_PGID" 2>/dev/null || break
+            sleep 0.05
+        done
+        kill -KILL -- "-$IK_CHILD_PGID" 2>/dev/null || true
+        wait "$IK_CHILD_PGID" 2>/dev/null || true
+        IK_CHILD_PGID=""
+    fi
+    [ -n "${IK_LOCKED:-}" ] && [ -n "${IK_LOCK:-}" ] && rm -rf -- "$IK_LOCK" 2>/dev/null
     IK_LOCKED=""
     if [ -n "${IK_DIR:-}" ]; then
         rm -f -- "$IK_DIR/journal.json.tmp.$$" "$IK_DIR/progress.json.tmp.$$" "$IK_DIR/done.json.tmp.$$" 2>/dev/null || true
@@ -20030,7 +22087,7 @@ ik_tok() {  # ik_tok <строка> — годится для detail и JSON к�
 }
 ik_now() {
     if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_NOW:-}" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$GOINST_IK_NOW"; return 0; fi
-    printf '%(%s)T' -1
+    _ver_now
 }
 ik_bindir() { if [ -n "${GOINST_TEST:-}" ] && [ -n "${GOINST_IK_BIN_DIR:-}" ]; then printf '%s' "$GOINST_IK_BIN_DIR"; else printf '/usr/local/bin'; fi; }
 
@@ -20038,23 +22095,79 @@ ik_bindir() { if [ -n "${GOINST_TEST:-}" ] && [ -n "${GOINST_IK_BIN_DIR:-}" ]; t
 # В /run, а не в /opt: отказ не должен оставлять следов, а установка всё
 # равно не переживает перезагрузку.
 ik_lock_path() { IK_LOCK="${GOINST_IK_RUN:-/run}/goinstall-install-key.lock"; }
-ik_lock_pid() { local p=""; IFS= read -r p < "$IK_LOCK/pid" 2>/dev/null || true; printf '%s' "$p"; }
+ik_lock_pid() { local p=""; [ -r "$IK_LOCK/pid" ] && IFS= read -r p < "$IK_LOCK/pid" 2>/dev/null || true; printf '%s' "$p"; }
+_ik_wall_now() {
+    local t=""
+    if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 2 ]; }; then
+        printf -v t '%(%s)T' -1 2>/dev/null || t=""
+    fi
+    [ -n "$t" ] || t=$(date +%s 2>/dev/null) || t=0
+    printf '%s' "$t"
+}
+_ik_dir_mtime() {
+    local mt
+    mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || return 1
+    case "$mt" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$mt"
+}
 ik_busy() {
-    local p
+    local p now mt
     [ -d "$IK_LOCK" ] || return 1
     [ -n "$IK_LOCKED" ] && return 1
     p=$(ik_lock_pid)
-    [[ "$p" =~ ^[0-9]+$ ]] || return 0
-    kill -0 "$p" 2>/dev/null
+    if [[ "$p" =~ ^[1-9][0-9]*$ ]] && [ "${#p}" -le 10 ]; then
+        kill -0 "$p" 2>/dev/null; return $?
+    fi
+    now=$(_ik_wall_now)
+    mt=$(_ik_dir_mtime "$IK_LOCK") || mt="$now"
+    [ $(( now - 10#$mt )) -lt 5 ]
 }
 ik_lock_take() {
-    local p
-    if mkdir -m 700 "$IK_LOCK" 2>/dev/null; then printf '%s\n' "$$" > "$IK_LOCK/pid"; IK_LOCKED=1; return 0; fi
+    local p stale="" still_stale="" now mt rdir="${IK_LOCK}.reclaim"
+    if mkdir -m 700 "$IK_LOCK" 2>/dev/null; then
+        if ( umask 077; printf '%s\n' "$$" > "$IK_LOCK/pid" ) 2>/dev/null; then IK_LOCKED=1; return 0; fi
+        rm -rf -- "$IK_LOCK" 2>/dev/null; return 1
+    fi
     p=$(ik_lock_pid)
-    # Хозяин замка умер — замок ничей.
-    if [[ "$p" =~ ^[0-9]+$ ]] && ! kill -0 "$p" 2>/dev/null; then
-        rm -rf -- "$IK_LOCK"
-        mkdir -m 700 "$IK_LOCK" 2>/dev/null && { printf '%s\n' "$$" > "$IK_LOCK/pid"; IK_LOCKED=1; return 0; }
+    if [[ "$p" =~ ^[1-9][0-9]*$ ]] && [ "${#p}" -le 10 ]; then
+        kill -0 "$p" 2>/dev/null || stale=1
+    else
+        sleep 0.05
+        p=$(ik_lock_pid)
+        if [[ "$p" =~ ^[1-9][0-9]*$ ]] && [ "${#p}" -le 10 ]; then
+            kill -0 "$p" 2>/dev/null || stale=1
+        else
+            now=$(_ik_wall_now)
+            mt=$(_ik_dir_mtime "$IK_LOCK") || mt="$now"
+            [ $(( now - 10#$mt )) -ge 5 ] && stale=1
+        fi
+    fi
+    # Хозяин замка умер (или каталог завис без pid) — атомарно забираем мёртвый замок.
+    if [ -n "$stale" ]; then
+        if ! mkdir -m 700 "$rdir" 2>/dev/null; then
+            now=$(_ik_wall_now)
+            mt=$(_ik_dir_mtime "$rdir") || mt="$now"
+            [ $(( now - 10#$mt )) -ge 10 ] && rmdir "$rdir" 2>/dev/null || true
+            mkdir -m 700 "$rdir" 2>/dev/null || rdir=""
+        fi
+        if [ -n "$rdir" ]; then
+            p=$(ik_lock_pid)
+            if [[ "$p" =~ ^[1-9][0-9]*$ ]] && [ "${#p}" -le 10 ]; then
+                kill -0 "$p" 2>/dev/null || still_stale=1
+            elif [ -d "$IK_LOCK" ]; then
+                now=$(_ik_wall_now)
+                mt=$(_ik_dir_mtime "$IK_LOCK") || mt="$now"
+                [ $(( now - 10#$mt )) -ge 5 ] && still_stale=1
+            fi
+            if [ -n "$still_stale" ] && mv "$IK_LOCK" "${IK_LOCK}.stale.$$" 2>/dev/null; then
+                rm -rf -- "${IK_LOCK}.stale.$$" 2>/dev/null
+            fi
+            rmdir "$rdir" 2>/dev/null || true
+        fi
+        if mkdir -m 700 "$IK_LOCK" 2>/dev/null; then
+            if ( umask 077; printf '%s\n' "$$" > "$IK_LOCK/pid" ) 2>/dev/null; then IK_LOCKED=1; return 0; fi
+            rm -rf -- "$IK_LOCK" 2>/dev/null; return 1
+        fi
     fi
     return 1
 }
@@ -20062,19 +22175,23 @@ ik_lock_take() {
 # ── журнал, ход, итог на диске ──────────────────────────────────────────
 ik_log() {
     [ -n "$IK_DIR" ] || return 0
-    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_IID" "$*" >> "$IK_DIR/log" 2>/dev/null
+    ( umask 077; printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_IID" "$*" >> "$IK_DIR/log" ) 2>/dev/null
     chmod 600 "$IK_DIR/log" 2>/dev/null
     return 0
 }
 ik_put() {  # ik_put <файл> <содержимое> — через временный файл и переименование
     local t="$1.tmp.$$"
-    ( umask 077; printf '%s\n' "$2" > "$t" ) && mv -f "$t" "$1"
+    if ( umask 077; printf '%s\n' "$2" > "$t" ) 2>/dev/null && mv -f "$t" "$1" 2>/dev/null; then
+        return 0
+    fi
+    rm -f -- "$t" 2>/dev/null || true
+    return 1
 }
 IK_STARTED=0
 ik_progress() {  # ik_progress <state> <step> <index> <total>
     [ -n "$IK_DIR" ] || return 0
     ik_put "$IK_DIR/progress.json" "$(printf '{"contract":1,"iid":"%s","state":"%s","step":"%s","index":%d,"total":%d,"started":%d,"updated":%d}' \
-        "$IK_IID" "$1" "$2" "$3" "$4" "$IK_STARTED" "$(printf '%(%s)T' -1)")"
+        "$IK_IID" "$1" "$2" "$3" "$4" "$IK_STARTED" "$(_ver_now)")"
 }
 _ik_jarr() { local x o="" ; for x in "$@"; do o="${o:+$o,}\"$x\""; done; printf '[%s]' "$o"; }
 ik_journal() {
@@ -20087,7 +22204,7 @@ ik_journal() {
 _ik_b() { if [ "$1" = 1 ]; then printf true; else printf false; fi; }
 ik_done() {  # ik_done <status> <code> <rolled_back 0|1>
     ik_put "$IK_DIR/done.json" "$(printf '{"contract":1,"iid":"%s","key_sha256":"%s","status":"%s","code":"%s","rolled_back":%s,"finished":%d}' \
-        "$IK_IID" "$IK_KEYSHA" "$1" "$2" "$(_ik_b "$3")" "$(printf '%(%s)T' -1)")"
+        "$IK_IID" "$IK_KEYSHA" "$1" "$2" "$(_ik_b "$3")" "$(_ver_now)")"
 }
 
 # ── разбор ключа (К4 п. 1–11) ───────────────────────────────────────────
@@ -20119,7 +22236,7 @@ ik_node_facts() {
     if [ -z "${GOINST_TEST:-}" ] && command -v dpkg >/dev/null 2>&1; then a=$(dpkg --print-architecture 2>/dev/null) || a="$OS_ARCH"; fi
     case "$a" in x86_64) a=amd64 ;; aarch64) a=arm64 ;; esac
     IK_ARCH=$(ik_tok "$a"); [ -n "$IK_ARCH" ] || IK_ARCH=unknown
-    m=$(sed -n -E 's/^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB.*/\1/p' "${GOINST_IK_MEMINFO:-/proc/meminfo}" 2>/dev/null | head -1) || m=""
+    m=$(sed -n -E '/^MemTotal:[[:space:]]+[0-9]+[[:space:]]+kB/{s/^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB.*/\1/p;q;}' "${GOINST_IK_MEMINFO:-/proc/meminfo}" 2>/dev/null) || m=""
     case "$m" in ''|*[!0-9]*) m=0 ;; esac
     IK_MEM=$(( m / 1024 ))
     if [ -n "${GOINST_TEST:-}" ] && [[ "${GOINST_IK_DISK_MB:-}" =~ ^[0-9]+$ ]]; then d="$GOINST_IK_DISK_MB"
@@ -20202,7 +22319,7 @@ ik_checks() {  # ik_checks <каталог пакета или пусто>
     done
     # п. 18: TCP и UDP — разные порты; занят «не тем, кто просит».
     scan_cache_begin; scan_listeners
-    for e in "${IK_PORTS[@]}"; do
+    for e in ${IK_PORTS[@]+"${IK_PORTS[@]}"}; do
         read -r id proto port bind <<< "$e"
         h=""
         if a=$(reg_owner "$proto" "$port") && [ "$a" != "$id" ]; then h="$a"
@@ -20265,7 +22382,7 @@ ik_shield_json() {
         "$(_ik_jarr ${IK_ALLOW[@]+"${IK_ALLOW[@]}"})")"
 }
 ik_step_shield() {
-    local a vk rc=0
+    local a sc vk rc=0
     _shield_paths
     J_SH_B=0; J_SH_D=0; J_SH_X=0; J_ADDED=()
     shield_installed && J_SH_B=1
@@ -20284,11 +22401,17 @@ ik_step_shield() {
         if [ "$IK_SCAN" = 0 ]; then shield_toggle scan 0 </dev/null >&2 || return 1; fi
         vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
         if [ "$IK_VK" = 0 ] && [ "$vk" = 1 ]; then shield_toggle vk 0 </dev/null >&2 || return 1; fi
+        sc=$(_shield_get "$SHIELD_DIR/settings" scan) || sc=0
+        vk=$(_shield_get "$SHIELD_DIR/settings" vk) || vk=0
+        if [ "$sc" != "$IK_SCAN" ] || [ "$vk" != "$IK_VK" ]; then
+            ik_log "shield state mismatch: got scan=$sc vk=$vk want scan=$IK_SCAN vk=$IK_VK"
+            return 1
+        fi
         ik_log "shield on"
     fi
     if [ "${#IK_ALLOW[@]}" -gt 0 ]; then
         _shield_lock_say || return 1
-        shield_addrs > "$SHIELD_DIR/addrs" 2>/dev/null
+        ( umask 077; shield_addrs > "$SHIELD_DIR/addrs" ) 2>/dev/null; chmod 600 "$SHIELD_DIR/addrs" 2>/dev/null || true
         for a in "${IK_ALLOW[@]}"; do
             # Частную или служебную сеть защита не блокирует никогда — исключение
             # уже действует, записывать нечего (адреса для документации из
@@ -20314,7 +22437,7 @@ ik_step_shield() {
 # ik_run_product <срок> <stdin> <stdout> [ПЕРЕМЕННАЯ=значение…] -- <команда…>
 # Окружение продукта — только PATH, HOME, LANG и переменные стыка К7.2.
 ik_run_product() {
-    local tmo="$1" in="$2" out="$3" path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    local tmo="$1" in="$2" out="$3" path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" pid rc=0 had_m=0
     local -a envs=() to=()
     shift 3
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -20322,7 +22445,15 @@ ik_run_product() {
     [ -n "${GOINST_TEST:-}" ] && path="$PATH"
     command -v timeout >/dev/null 2>&1 && to=(timeout -k 30 "$tmo")
     ( umask 077; : > "$out" )
-    ${to[@]+"${to[@]}"} env -i PATH="$path" HOME=/root LANG=C.UTF-8 ${envs[@]+"${envs[@]}"} "$@" < "$in" > "$out"
+    [[ $- == *m* ]] && had_m=1
+    set -m
+    ${to[@]+"${to[@]}"} env -i PATH="$path" HOME=/root LANG=C.UTF-8 ${envs[@]+"${envs[@]}"} "$@" < "$in" > "$out" &
+    pid=$!
+    [ "$had_m" = 1 ] || set +m
+    IK_CHILD_PGID="$pid"
+    wait "$pid" || rc=$?
+    IK_CHILD_PGID=""
+    return "$rc"
 }
 # → 0 ok; 1 отказ продукта; 2 сбой; 3 вышел срок. Код и detail — IK_FC/IK_FD.
 ik_step_product() {
@@ -20334,7 +22465,7 @@ ik_step_product() {
         J_PRODS+=("$id")
         sha=$(_ik_py treesha "$IK_PD/$id") || sha=""
         [[ "$sha" =~ ^[0-9a-f]{64}$ ]] && J_TREES+=("$id/$ref/$sha")
-        for e in "${IK_PORTS[@]}"; do
+        for e in ${IK_PORTS[@]+"${IK_PORTS[@]}"}; do
             read -r a b c d <<< "$e"; [ "$a" = "$id" ] && J_PORTS+=("$id/$b/$c")
         done
         ik_journal
@@ -20564,12 +22695,18 @@ ik_undo() {  # ik_undo <journal.json> → 0 полностью; что оста�
         if [ "$sd" = 1 ] && [ -d "$SHIELD_DIR" ]; then
             # Каталога не было — удалится целиком, вместе со статистикой:
             # фраза «статистика осталась» была бы неправдой.
+            local sh_had=0
             if [ "$sx" = 0 ]; then _IK_NO_STATS_NOTE=1; fi
-            { shield_installed || [ "$sx" = 0 ]; } && IK_UNDO_CHANGED=1
-            shield_remove </dev/null >&2 || IK_LEFT+=(shield)
-            _IK_NO_STATS_NOTE=""
-            # Каталога не было — не оставляем и отметку «удалено».
-            if [ "$sx" = 0 ]; then case "$SHIELD_DIR" in /*/*) rm -rf -- "$SHIELD_DIR" ;; esac; fi
+            { shield_installed || [ "$sx" = 0 ]; } && sh_had=1
+            if shield_remove </dev/null >&2; then
+                _IK_NO_STATS_NOTE=""
+                [ "$sh_had" = 1 ] && IK_UNDO_CHANGED=1
+                # Каталога не было — не оставляем и отметку «удалено».
+                if [ "$sx" = 0 ] && _safe_rm_dir "$SHIELD_DIR"; then rm -rf -- "$SHIELD_DIR"; fi
+            else
+                _IK_NO_STATS_NOTE=""
+                IK_LEFT+=(shield)
+            fi
         fi
     elif [ "${#added[@]}" -gt 0 ]; then
         if _shield_lock_say; then
@@ -20610,7 +22747,7 @@ ik_apply() {
     IK_DIR="$GOINST_DIR/install-key/$IK_IID"
     ( umask 077; mkdir -p "$IK_DIR" ) && chmod 700 "$GOINST_DIR/install-key" "$IK_DIR" 2>/dev/null \
         || { ik_emit E_INTERNAL 0 0 0; return $?; }
-    IK_STARTED=$(printf '%(%s)T' -1)
+    IK_STARTED=$(_ver_now)
     n="${#IK_PIDS[@]}"; total=$(( n + 4 ))
     if [ -n "$IK_REPLAY" ]; then
         ik_log "replay"
@@ -20688,6 +22825,7 @@ ik_apply() {
 ik_rollback() {
     local iid="$1" out k a
     IK_IID="$iid"; printf '%s\n' "$iid" > "$IK_WD/iid"
+    [ "$(ik_uid)" = 0 ] || { ik_emit E_NOT_ROOT 0 0 0; return $?; }
     ik_lock_take || { ik_emit E_BUSY 0 0 0; return $?; }
     IK_DIR="$GOINST_DIR/install-key/$iid"
     # Записи нет (чужая или неизвестная установка) — откатывать нечего.
@@ -20706,7 +22844,7 @@ ik_rollback() {
         ik_log "rollback again: the node is not clean"
         rm -f "$IK_DIR/rollback.json"
     fi
-    IK_KEYSHA=$(sed -n -E 's/.*"key_sha256":"([0-9a-f]{64})".*/\1/p' "$IK_DIR/journal.json" | head -1)
+    IK_KEYSHA=$(sed -n -E '/"key_sha256":"[0-9a-f]{64}"/{s/.*"key_sha256":"([0-9a-f]{64})".*/\1/p;q;}' "$IK_DIR/journal.json" 2>/dev/null) || IK_KEYSHA=""
     while read -r k a; do [ "$k" = lang ] && { IK_LANG="$a"; LANG_CODE="$a"; printf '%s\n' "$a" > "$IK_WD/lang"; }; done < <(_ik_py jread "$IK_DIR/journal.json")
     ik_log "rollback"
     ik_progress running rollback 1 1
@@ -20829,7 +22967,7 @@ ik_uemit() {  # ik_uemit <code> [detail k=строка…] — отказ фор
 ik_ulog() {  # ik_ulog <код> <rc> — общий журнал режима ключа: install-key/log
     [ -n "$IK_UACT" ] || return 0
     ( umask 077; mkdir -p "$GOINST_DIR/install-key" ) 2>/dev/null && chmod 700 "$GOINST_DIR/install-key" 2>/dev/null || return 0
-    printf '%s %s %s %s rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_UACT" "$IK_UPID" "$1" "$2" >> "$GOINST_DIR/install-key/log" 2>/dev/null
+    ( umask 077; printf '%s %s %s %s rc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$IK_UACT" "$IK_UPID" "$1" "$2" >> "$GOINST_DIR/install-key/log" ) 2>/dev/null
     chmod 600 "$GOINST_DIR/install-key/log" 2>/dev/null
     return 0
 }
@@ -20888,20 +23026,23 @@ ik_user() {  # ik_user <user-add|user-del> <id>
 
 # ── машинный вывод К7.3 ─────────────────────────────────────────────────
 list_json() {
-    local p inst v r m
+    local p inst v r m own_cfg=""
     local -a rows=("@base=$GOINST_DIR/install-key")
+    if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
     for p in "${PRODUCTS[@]}"; do
         inst=0; v=""; r=""; m=""
         if prod_installed "$p"; then
             inst=1
             v=$(ik_tok "$(prod_version "$p" 2>/dev/null)")
             r=$(ik_tok "$(prod_installed_ref "$p" 2>/dev/null)")
-            m=$(ik_tok "$(prod_installed_mode "$p" 2>/dev/null)")
+            _prod_installed_mode_v m "$p" || m=""
+            m=$(ik_tok "$m")
         elif _prod_incomplete "$p"; then
             rows+=("@incomplete=$p")
         fi
         rows+=("$p|$inst|$v|$r|$m")
     done
+    [ -n "$own_cfg" ] && cfg_scan_clear
     _ik_py listjson "${rows[@]}"
 }
 _ik_owner() {  # продукт серии, kaskad-node или other
@@ -20913,7 +23054,7 @@ ports_json() {
     scan_cache_begin; scan_listeners; scan_docker; scan_registry
     while IFS='|' read -r p a po pr pi; do
         [ -n "$p" ] || continue
-        case "$a" in 127.*|::1) bind=loopback ;; *) bind=public ;; esac
+        case "$a" in 127.*|::1|::ffff:127.*|::FFFF:127.*) bind=loopback ;; *) bind=public ;; esac
         o=""; role=-; note=-
         while read -r rp rpo rb ro rr rn; do
             [ "$rp" = "$p" ] && [ "$rpo" = "$po" ] && { o="$ro"; role="$rr"; note="$rn"; break; }
@@ -20929,7 +23070,9 @@ ports_json() {
     while IFS='|' read -r p po name; do
         [ -n "$p" ] || continue
         grep -q "^${p}|${po}|" "$t" 2>/dev/null && continue
-        printf '%s|%s|public|%s|%s|-|-\n' "$p" "$po" "$(_ik_owner "$(container_product "$name")")" "$(ik_tok "$name" || true)" >> "$t"
+        h=$(ik_tok "$name" 2>/dev/null) || h=""
+        [ -n "$h" ] || h=unknown
+        printf '%s|%s|public|%s|%s|-|-\n' "$p" "$po" "$(_ik_owner "$(container_product "$name")")" "$h" >> "$t"
     done <<< "$DOCKER_PORTS"
     while read -r rp rpo rb ro rr rn; do
         [ -n "$rp" ] || continue
@@ -21480,6 +23623,10 @@ def cmd_state(base, iid, keysha):
             verdict = "conflict"
         elif d.get("status") == "ok":
             verdict = "replay"
+    else:
+        j = read_small_json(os.path.join(base, iid, "journal.json"), nofollow=True)
+        if j is not None and j.get("key_sha256") != keysha:
+            verdict = "conflict"
     say("state", verdict)
     pend = find_pending_rollback(base)
     if pend is not None:
@@ -21504,7 +23651,7 @@ def manifest_ok(m, iid):
         return False
     if m["contract"] != 1 or not is_int(m["contract"]) or m["iid"] != iid or not NONNEG(m["created"]):
         return False
-    if not isinstance(m["arch"], str) or not isinstance(m["components"], list) or not m["components"]:
+    if not isinstance(m["arch"], str) or m["arch"] not in ("amd64", "arm64") or not isinstance(m["components"], list) or not m["components"]:
         return False
     names = set()
     for c in m["components"]:
@@ -21546,8 +23693,14 @@ def gopack_sums_ok(cdir):
         return False
     want = {}
     with open(lst, "rb") as f:
-        raw = f.read(4 * 1024 * 1024)
-    for line in raw.decode("ascii", "strict").splitlines():
+        raw = f.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        return False
+    try:
+        text = raw.decode("ascii", "strict")
+    except UnicodeDecodeError:
+        return False
+    for line in text.splitlines():
         m = re.match(r"\A([0-9a-f]{64})  ([A-Za-z0-9._/+-]{1,255})\Z", line)
         if not m:
             return False
@@ -21599,6 +23752,7 @@ def cmd_treeok(cdir, pid, want):
     сверено при установке (сумма списка), и сходится со своим списком."""
     if pid not in ("goamnezia", "govless") or not re.match(r"\A[0-9a-f]{64}\Z", want):
         return 1
+    cdir = cdir.rstrip("/") or "/"
     if os.path.islink(cdir) or not os.path.isdir(cdir):
         return 1
     lst = os.path.join(cdir, "gopack.sha256")
@@ -21621,6 +23775,9 @@ def cmd_pkg(wd, pd, arch, shield_files):
         with open(os.path.join(wd, "detail.json"), "w") as f:
             f.write(jdump(detail))
         return 0
+    pd = pd.rstrip("/") or "/"
+    if os.path.islink(pd) or not os.path.isdir(pd):
+        return fail("E_PKG_MISSING", {"name": "manifest.json"})
     mpath = os.path.join(pd, "manifest.json")
     if o["pkg"] is None or os.path.islink(mpath) or not os.path.isfile(mpath):
         return fail("E_PKG_MISSING", {"name": "manifest.json"})
@@ -21628,6 +23785,8 @@ def cmd_pkg(wd, pd, arch, shield_files):
         return fail("E_PKG_CHECKSUM", {"name": "manifest.json"})
     man = read_small_json(mpath, 1 << 20)
     if not manifest_ok(man, o["iid"]):
+        return fail("E_PKG_CHECKSUM", {"name": "manifest.json"})
+    if man.get("arch") != arch:
         return fail("E_PKG_CHECKSUM", {"name": "manifest.json"})
     comps = {c["name"]: c for c in man["components"]}
     need = ["goinstaller"]
@@ -21655,6 +23814,8 @@ def cmd_pkg(wd, pd, arch, shield_files):
             if n in ("goamnezia", "govless") and not os.path.isfile(os.path.join(cdir(n), "bootstrap.sh")):
                 return fail("E_PKG_MISSING", {"name": n})
         elif n == "site-template":
+            if tree_files(cdir(n)) is None:
+                return fail("E_PKG_CHECKSUM", {"name": n})
             p = os.path.join(cdir(n), "index.html")
             if os.path.islink(p) or not os.path.isfile(p):
                 return fail("E_PKG_MISSING", {"name": n})
@@ -21671,15 +23832,18 @@ def cmd_pkg(wd, pd, arch, shield_files):
                     return fail("E_PKG_MISSING", {"name": n})
         elif n == "govless-xui":
             g = gopack_json(cdir("govless")) or {}
+            deps = g.get("deps")
+            if not isinstance(deps, list):
+                return fail("E_PKG_CHECKSUM", {"name": n})
             dep = None
-            for d in g.get("deps") or []:
+            for d in deps:
                 if isinstance(d, dict) and d.get("name") == "govless-xui":
                     dep = d
             if dep is None or not isinstance(dep.get("asset"), str) or not isinstance(dep.get("sha256"), dict):
                 return fail("E_PKG_CHECKSUM", {"name": n})
             asset = dep["asset"].replace("{arch}", arch)
             want = dep["sha256"].get(arch)
-            if not re.match(r"\A[A-Za-z0-9._-]{1,128}\Z", asset):
+            if asset in (".", "..") or not re.match(r"\A[A-Za-z0-9._-]{1,128}\Z", asset):
                 return fail("E_PKG_CHECKSUM", {"name": n})
             p = os.path.join(cdir(n), asset)
             if os.path.islink(p) or not os.path.isfile(p):
@@ -21699,13 +23863,18 @@ def cmd_pkg(wd, pd, arch, shield_files):
     if g.get("version") != comps["goinstaller"]["version"]:
         gv = g.get("version") if isinstance(g.get("version"), str) and COMP_RE.match(g.get("version")) else None
         return fail("E_PKG_VERSION", {"name": "goinstaller", "want": comps["goinstaller"]["version"], "got": gv})
+    if not isinstance(g.get("contract"), list) or not any(is_int(x) and x == 1 for x in g["contract"]):
+        return fail("E_UNSUPPORTED", {"product": "goinstaller", "what": "contract"})
     for pr in o["products"]:
         g = gopack_json(cdir(pr["id"]))
-        if not isinstance(g.get("contract"), list) or 1 not in g["contract"]:
+        if not isinstance(g.get("contract"), list) or not any(is_int(x) and x == 1 for x in g["contract"]):
             return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "contract"})
         if not isinstance(g.get("modes"), list) or pr["mode"] not in g["modes"]:
             return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "mode:" + pr["mode"]})
-        if any(u["family"] == 6 for u in pr["users"]) and "family6" not in (g.get("features") or []):
+        feats = g.get("features")
+        if feats is not None and not isinstance(feats, list):
+            return fail("E_PKG_CHECKSUM", {"name": pr["id"]})
+        if any(u["family"] == 6 for u in pr["users"]) and (not isinstance(feats, list) or "family6" not in feats):
             return fail("E_UNSUPPORTED", {"product": pr["id"], "what": "feature:family6"})
     # Ветка goInstaller из манифеста — запомнит шаг self (1.3.1): ручной
     # `goinstall --self-update` на ноде останется в ней. Только три имени.
@@ -22050,7 +24219,12 @@ def cmd_wleft(store, wd, root=""):
     left = left_live(left, root)
     if left or os.path.exists(store):
         tmp = store + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(jdump(left))
         os.replace(tmp, store)
@@ -22262,14 +24436,22 @@ def cmd_emit(wd, version, code, changed, rolled, replayed, rfile, *detail):
     line = jdump(res)
     if rfile != "-":
         brief = {"contract": 1, "iid": iid, "status": status, "code": code}
+        tmp = None
+        created = False
         try:
             d = os.path.dirname(rfile) or "."
             tmp = os.path.join(d, ".%s.%d.tmp" % (os.path.basename(rfile), os.getpid()))
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(line + "\n")
             os.replace(tmp, rfile)
         except OSError:
+            if created and tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             brief["status"], brief["code"] = "failed", "E_INTERNAL"
             sys.stdout.write(jdump(brief) + "\n")
             return 1
@@ -22454,25 +24636,27 @@ IKPY
 
 _goinst_w1_py() {
     python3 -I - "$@" <<'W1PY'
-import base64
-import datetime
-import errno
-import hashlib
-import io
-import ipaddress
 import json
 import os
 import re
-import shutil
-import signal
-import socket
 import stat
-import subprocess
 import sys
-import tarfile
-import tempfile
 import time
-import urllib.parse
+
+if len(sys.argv) < 2 or sys.argv[1] not in ("changelog_batch", "model_batch"):
+    import base64
+    import datetime
+    import errno
+    import hashlib
+    import io
+    import ipaddress
+    import shutil
+    import signal
+    import socket
+    import subprocess
+    import tarfile
+    import tempfile
+    import urllib.parse
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -22632,6 +24816,7 @@ def atomic_write_bytes(dest_path, data, mode=0o600):
 
 
 def extract_member_from_b64(b64_bytes, member_name):
+    import base64, io, tarfile
     tgz = base64.b64decode(b64_bytes)
     with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as tf:
         for m in tf.getmembers():
@@ -23399,11 +25584,16 @@ def pick_lang(val, lang):
 
 def load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
     slug = "goinstaller" if product == "@self" else product
+    safe_br = (
+        branch
+        if (isinstance(branch, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", branch) and ".." not in branch)
+        else ""
+    )
     cl_dir = os.path.join(ver_cache_dir, "changelogs") if ver_cache_dir else ""
     candidates = []
     if cl_dir:
-        if branch:
-            candidates.append(os.path.join(cl_dir, "%s.%s.json" % (slug, branch)))
+        if safe_br:
+            candidates.append(os.path.join(cl_dir, "%s.%s.json" % (slug, safe_br)))
         candidates.append(os.path.join(cl_dir, "%s.main.json" % slug))
         candidates.append(os.path.join(cl_dir, "%s.dev.json" % slug))
     if product == "@self" and goinst_dir:
@@ -23428,7 +25618,7 @@ def load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_f
             try:
                 idx = strict_json_loads(safe_read_bytes(idx_p, 1024 * 1024).decode("utf-8"))
                 entries = idx.get("entries") or {}
-                ent = entries.get("%s.%s" % (product, branch)) or entries.get("%s.main" % product) or entries.get("%s.dev" % product)
+                ent = (entries.get("%s.%s" % (product, safe_br)) if safe_br else None) or entries.get("%s.main" % product) or entries.get("%s.dev" % product)
                 if isinstance(ent, dict) and isinstance(ent.get("recent"), list):
                     rels = []
                     for r in ent["recent"]:
@@ -23447,7 +25637,7 @@ def load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_f
                             "metrics": [],
                             "commits": [],
                         })
-                    return {"product": product, "branch": ent.get("branch", branch), "releases": rels}
+                    return {"product": product, "branch": ent.get("branch") or safe_br or "main", "releases": rels}
             except Exception:
                 pass
     # Embedded fallback for @self
@@ -23519,8 +25709,14 @@ def normalize_release(rel, lang, include_commits=True):
     }
 
 
-def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
-    doc = load_product_changelog_doc(product, branch, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv)
+def _build_changelog_full(product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
+    raw_br = clean_str(branch or "main")
+    branch_c = raw_br if (re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw_br) and ".." not in raw_br) else "main"
+    inst_c = clean_str(inst_ver)
+    tgt_c = clean_str(tgt_ver)
+    from_c = clean_str(from_v)
+    to_c = clean_str(to_v)
+    doc = load_product_changelog_doc(product, branch_c, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv)
     pname = PRODUCT_NAMES.get(product, product)
     if not doc:
         return {
@@ -23528,18 +25724,18 @@ def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, h
             "contract": 1,
             "product": product,
             "product_name": pname,
-            "branch": branch or "main",
-            "installed_version": inst_ver or None,
-            "target_version": tgt_ver or None,
+            "branch": branch_c,
+            "installed_version": inst_c or None,
+            "target_version": (to_c or tgt_c) or None,
             "missed_count": 0,
             "breaking_in_range": False,
             "security_in_range": False,
             "releases": [],
-        }
+        }, None, False
     all_rels = [normalize_release(r, lang, include_commits=commits) for r in (doc.get("releases") or []) if isinstance(r, dict)]
     all_rels.sort(key=lambda r: ver_key(r.get("version", "")), reverse=True)
-    eff_to = to_v or tgt_ver or (all_rels[0]["version"] if all_rels else "")
-    eff_from = from_v if from_v else inst_ver
+    eff_to = clean_str(to_c or tgt_c or (all_rels[0]["version"] if all_rels else ""))
+    eff_from = from_c if from_c else inst_c
     has_pending_window = bool(eff_from and eff_to and ver_gt(eff_to, eff_from))
     pending_rels = (
         [r for r in all_rels if ver_gt(r["version"], eff_from) and ver_le(r["version"], eff_to)]
@@ -23547,40 +25743,293 @@ def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, h
         else []
     )
     if history:
-        if from_v:
-            chosen = [r for r in all_rels if ver_gt(r["version"], from_v) and (not eff_to or ver_le(r["version"], eff_to))]
+        if from_c:
+            chosen = [r for r in all_rels if ver_gt(r["version"], from_c) and (not eff_to or ver_le(r["version"], eff_to))]
         else:
             chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))]
     elif has_pending_window:
         chosen = list(pending_rels)
-    elif from_v:
-        chosen = [r for r in all_rels if ver_gt(r["version"], from_v) and (not eff_to or ver_le(r["version"], eff_to))]
-    elif to_v:
-        chosen = [r for r in all_rels if r["version"] == to_v][:1]
+    elif from_c:
+        chosen = [r for r in all_rels if ver_gt(r["version"], from_c) and (not eff_to or ver_le(r["version"], eff_to))]
+    elif to_c:
+        chosen = [r for r in all_rels if r["version"] == to_c][:1]
     else:
         chosen = [r for r in all_rels if (not eff_to or ver_le(r["version"], eff_to))][:1]
     missed = len(pending_rels) if has_pending_window else 0
     chosen = chosen[:max_rel]
     range_for_flags = (
         pending_rels
-        if (has_pending_window or (history and bool(eff_from) and not from_v))
+        if (has_pending_window or (history and bool(eff_from) and not from_c))
         else chosen
     )
     brk = any(r["breaking"] or bool(r["highlights"].get("breaking_notes")) for r in range_for_flags)
     sec = any(r["urgency"] == "security" or bool(r["highlights"].get("security")) for r in range_for_flags)
+    latest_pub = all_rels[0] if all_rels else None
+    pend_unpub = bool(not chosen and all_rels)
     return {
         "status": "success",
         "contract": 1,
         "product": product,
         "product_name": pname,
-        "branch": str(doc.get("branch") or branch or "main"),
-        "installed_version": inst_ver or None,
+        "branch": clean_str(doc.get("branch") or branch_c or "main") or "main",
+        "installed_version": inst_c or None,
         "target_version": eff_to or None,
         "missed_count": missed,
         "breaking_in_range": brk,
         "security_in_range": sec,
         "releases": chosen,
-    }
+    }, latest_pub, pend_unpub
+
+
+def build_changelog_response(product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv=""):
+    resp, _latest_pub, _pend_unpub = _build_changelog_full(
+        product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
+    )
+    return resp
+
+
+def _cl_pick_top_bullet(rel):
+    if not rel:
+        return ""
+    for cat in ("security", "breaking_notes", "fixed", "added", "changed"):
+        items = rel["highlights"].get(cat) or []
+        if items:
+            return items[0]
+    if rel.get("title"):
+        return rel["title"]
+    if rel.get("summary"):
+        return rel["summary"]
+    return ""
+
+
+def cmd_changelog_batch(lang, ver_cache_dir, goinst_dir, b64_file="", *specs):
+    US = "\x1f"
+    for spec in specs:
+        parts = spec.split("|", 4)
+        if len(parts) < 5:
+            continue
+        product, branch, inst_ver, tgt_ver, prod_dirs_csv = parts
+        resp, latest_pub, _pend_unpub = _build_changelog_full(
+            product, branch, inst_ver, tgt_ver, "", "", False, False, 10, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
+        )
+        rels = resp["releases"]
+        eff_rels = rels if rels else ([latest_pub] if latest_pub else [])
+        top_b = clean_str(_cl_pick_top_bullet(eff_rels[0])) if eff_rels else ""
+        badge = ""
+        if resp["missed_count"] > 0:
+            badge = ("↑ %d new" % resp["missed_count"]) if lang == "en" else ("↑ новых: %d" % resp["missed_count"])
+        elif eff_rels:
+            badge = clean_str((eff_rels[0].get("version") or "").replace("\\", "").replace("|", ""))
+        urg = ""
+        if rels and resp.get("missed_count", 0) > 0:
+            sec = bool(resp.get("security_in_range"))
+            brk = bool(resp.get("breaking_in_range"))
+            if sec and brk:
+                urg = "security+breaking"
+            elif sec:
+                urg = "security"
+            elif brk:
+                urg = "breaking"
+        sys.stdout.write("%s%s%s%s%s%s%s\n" % (product, US, top_b, US, badge, US, urg))
+    return 0
+
+
+def cmd_model_batch(le, f1, f2, f3, f4, lang, ver_cache_dir, goinst_dir, b64_file="", *specs):
+    US = "\x1f"
+    items = [
+        ("govless", f1),
+        ("gotelegram", f2),
+        ("goamnezia", f3),
+        ("godns", f4),
+    ]
+    dom_rx = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
+    mode_rx = re.compile(r'"mode"\s*:\s*"([a-z_]+)"')
+    inst_rx = re.compile(r'"installed"\s*:\s*true')
+    inst_rx_b = re.compile(rb'"installed"[ \t\r\n\f\v]*:[ \t\r\n\f\v]*true')
+    gdv_rx_b = re.compile(rb'"godns_version"[ \t\r\n\f\v]*:[ \t\r\n\f\v]*"([^"]+)"')
+    ver_rx = re.compile(r"^[0-9][A-Za-z0-9._+-]{0,63}$")
+
+    def emit(*fields):
+        sys.stdout.write(US.join(fields) + "\n")
+
+    def _stream_rx(fpath, rx_b):
+        prev = b""
+        try:
+            with open(fpath, "rb") as sfh:
+                while True:
+                    chunk = sfh.read(65536)
+                    if not chunk:
+                        return None
+                    buf = prev + chunk
+                    m = rx_b.search(buf)
+                    if m:
+                        return m
+                    prev = buf[-128:]
+        except OSError:
+            return None
+
+    doms = set()
+    godns_ok = False
+    godns_cfg_ver = ""
+    goamnezia_ok = False
+
+    for pid, path in items:
+        if "\n" in path or "\r" in path or US in path:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            emit("F", path, "0")
+            emit("D", path, "=")
+            if pid == "godns":
+                emit("G", path, "1")
+            elif pid == "goamnezia":
+                emit("A", path, "1")
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            emit("F", path, "0")
+            if pid == "godns":
+                emit("G", path, "1")
+            continue
+        if st.st_size > 1048576:
+            emit("F", path, "2")
+            if pid == "godns":
+                emit("G", path, "1")
+                gm = _stream_rx(path, gdv_rx_b)
+                if gm:
+                    gv = gm.group(1).decode("utf-8", "ignore")
+                    if ver_rx.match(gv):
+                        godns_cfg_ver = gv
+            elif pid == "goamnezia":
+                goamnezia_ok = bool(_stream_rx(path, inst_rx_b))
+            continue
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(1048577)
+        except OSError:
+            emit("F", path, "0")
+            emit("D", path, "=")
+            if pid == "godns":
+                emit("G", path, "1")
+            elif pid == "goamnezia":
+                emit("A", path, "1")
+            continue
+        if len(raw) > 1048576:
+            emit("F", path, "2")
+            if pid == "godns":
+                emit("G", path, "1")
+                gm = _stream_rx(path, gdv_rx_b)
+                if gm:
+                    gv = gm.group(1).decode("utf-8", "ignore")
+                    if ver_rx.match(gv):
+                        godns_cfg_ver = gv
+            elif pid == "goamnezia":
+                goamnezia_ok = bool(_stream_rx(path, inst_rx_b))
+            continue
+        txt = raw.decode("utf-8", "replace")
+        obj = None
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                obj = parsed
+        except Exception:
+            obj = None
+        if obj is not None:
+            emit("F", path, "1")
+            for k, v in obj.items():
+                if not isinstance(v, str):
+                    continue
+                if "\n" in k or "\r" in k or US in k:
+                    continue
+                if "\n" in v or "\r" in v or US in v:
+                    emit("M", path, k)
+                else:
+                    emit("S", path, k, "=" + v)
+            mv = obj.get("mode")
+            if isinstance(mv, str) and re.fullmatch(r"[a-z_]+", mv):
+                emit("D", path, "=" + mv)
+            else:
+                mm = mode_rx.search(txt)
+                emit("D", path, "=" + (mm.group(1) if mm else ""))
+            if pid == "godns":
+                godns_ok = any(obj.get(k) for k in ("domain", "applied_fingerprint", "godns_version"))
+                gv = obj.get("godns_version")
+                if isinstance(gv, str) and ver_rx.match(gv):
+                    godns_cfg_ver = gv
+                emit("G", path, "0" if godns_ok else "1")
+            elif pid == "goamnezia":
+                goamnezia_ok = bool(inst_rx.search(txt))
+                emit("A", path, "0" if goamnezia_ok else "1")
+            dv = obj.get("domain")
+            if isinstance(dv, str):
+                d = dv.strip().lower().rstrip(".")
+                if d and len(d) <= 253 and ".." not in d and dom_rx.match(d):
+                    doms.add(d)
+        else:
+            emit("F", path, "2")
+            mm = mode_rx.search(txt)
+            emit("D", path, "=" + (mm.group(1) if mm else ""))
+            if pid == "godns":
+                emit("G", path, "1")
+                gm = gdv_rx_b.search(raw)
+                if gm:
+                    gv = gm.group(1).decode("utf-8", "ignore")
+                    if ver_rx.match(gv):
+                        godns_cfg_ver = gv
+            elif pid == "goamnezia":
+                goamnezia_ok = bool(inst_rx.search(txt))
+                emit("A", path, "0" if goamnezia_ok else "1")
+
+    if doms and "\n" not in le and "\r" not in le and US not in le:
+        live = os.path.realpath(os.path.join(le, "live"))
+        arch = os.path.realpath(os.path.join(le, "archive"))
+        for dom in sorted(doms):
+            ddir = os.path.join(le, "live", dom)
+            cert_ok = ""
+            if not os.path.islink(ddir):
+                rdir = os.path.realpath(ddir)
+                if rdir.startswith(live + os.sep) and rdir != live:
+                    cert = os.path.join(ddir, "cert.pem")
+                    rcert = os.path.realpath(cert)
+                    if (rcert.startswith(live + os.sep) or rcert.startswith(arch + os.sep)) and os.path.isfile(rcert):
+                        if "\n" not in cert and "\r" not in cert and US not in cert:
+                            cert_ok = cert
+            emit("C", le, dom, "=" + cert_ok)
+
+    for spec in specs:
+        parts = spec.split("|", 4)
+        if len(parts) < 5:
+            continue
+        product, branch, inst_ver, tgt_ver, prod_dirs_csv = parts
+        if product == "godns" and inst_ver.startswith("?"):
+            inst_ver = (inst_ver[1:] or godns_cfg_ver) if godns_ok else ""
+        elif product == "godns" and inst_ver == "=godns_cfg":
+            inst_ver = godns_cfg_ver
+        elif product == "goamnezia" and inst_ver.startswith("?"):
+            inst_ver = inst_ver[1:] if goamnezia_ok else ""
+        resp, latest_pub, _pend_unpub = _build_changelog_full(
+            product, branch, inst_ver, tgt_ver, "", "", False, False, 10, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
+        )
+        rels = resp["releases"]
+        eff_rels = rels if rels else ([latest_pub] if latest_pub else [])
+        top_b = clean_str(_cl_pick_top_bullet(eff_rels[0])) if eff_rels else ""
+        badge = ""
+        if resp["missed_count"] > 0:
+            badge = ("↑ %d new" % resp["missed_count"]) if lang == "en" else ("↑ новых: %d" % resp["missed_count"])
+        elif eff_rels:
+            badge = clean_str((eff_rels[0].get("version") or "").replace("\\", "").replace("|", ""))
+        urg = ""
+        if rels and resp.get("missed_count", 0) > 0:
+            sec = bool(resp.get("security_in_range"))
+            brk = bool(resp.get("breaking_in_range"))
+            if sec and brk:
+                urg = "security+breaking"
+            elif sec:
+                urg = "security"
+            elif brk:
+                urg = "breaking"
+        emit("CL", product, "=" + top_b, "=" + badge, "=" + urg)
+    return 0
 
 
 def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, history_s, commits_s, max_s, lang, ver_cache_dir, goinst_dir, b64_file="", prod_dirs_csv="", width_s="76"):
@@ -23589,7 +26038,7 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
     commits = commits_s == "1"
     max_rel = max(1, min(30, int(max_s))) if str(max_s).isdigit() else 10
     width = max(34, int(width_s)) if str(width_s).isdigit() else 76
-    resp = build_changelog_response(
+    resp, latest_pub, pend_unpub = _build_changelog_full(
         product, branch, inst_ver, tgt_ver, from_v, to_v, history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
     )
     rels = resp["releases"]
@@ -23667,33 +26116,27 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
             return 0
         return 1
     if mode == "top_bullet":
-        if not rels:
-            return 1
-        r0 = rels[0]
-        for cat in ("security", "breaking_notes", "fixed", "added", "changed"):
-            items = r0["highlights"].get(cat) or []
-            if items:
-                sys.stdout.write(items[0] + "\n")
-                return 0
-        if r0.get("title"):
-            sys.stdout.write(r0["title"] + "\n")
-            return 0
-        if r0.get("summary"):
-            sys.stdout.write(r0["summary"] + "\n")
+        eff_r = rels[0] if rels else latest_pub
+        tb = _cl_pick_top_bullet(eff_r)
+        if tb:
+            sys.stdout.write(tb + "\n")
             return 0
         return 1
     if mode == "top_title":
-        if not rels:
+        eff_r = rels[0] if rels else latest_pub
+        if not eff_r:
             return 1
-        sys.stdout.write((rels[0].get("title") or "") + "\n")
+        sys.stdout.write((eff_r.get("title") or "") + "\n")
         return 0
     if mode == "release_url":
-        if not rels or not rels[0].get("release_url"):
+        eff_r = rels[0] if rels else latest_pub
+        if not eff_r or not eff_r.get("release_url"):
             return 1
-        sys.stdout.write(rels[0]["release_url"] + "\n")
+        sys.stdout.write(eff_r["release_url"] + "\n")
         return 0
     if mode == "badge":
-        if not rels:
+        eff_r = rels[0] if rels else latest_pub
+        if not eff_r:
             return 1
         if resp["missed_count"] > 0:
             if lang == "en":
@@ -23701,7 +26144,7 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
             else:
                 sys.stdout.write("↑ новых: %d\n" % resp["missed_count"])
         else:
-            bver = (rels[0].get("version") or "").replace("\\", "").replace("|", "")
+            bver = (eff_r.get("version") or "").replace("\\", "").replace("|", "")
             sys.stdout.write("%s\n" % bver)
         return 0
     if mode == "compact":
@@ -23738,7 +26181,24 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
         def seg(tok, txt):
             return "%s%s%s%s" % (tok, US, txt, RS)
         lines = []
-        if not rels:
+        show_rels = rels
+        fallback_notice = ""
+        if not show_rels and pend_unpub and latest_pub is not None:
+            show_rels = [latest_pub]
+            tv_disp = resp.get("target_version") or ""
+            if lang == "en":
+                fallback_notice = (
+                    "Notes for %s are not published yet; showing the latest release (full history: tab 2 / --history)." % tv_disp
+                    if tv_disp
+                    else "No new release notes in this range; showing the latest release (full history: tab 2 / --history)."
+                )
+            else:
+                fallback_notice = (
+                    "Заметки для %s ещё не опубликованы — показан последний релиз (история: вкладка 2 / --history)." % tv_disp
+                    if tv_disp
+                    else "Для этого диапазона заметок нет — показан последний релиз (история: вкладка 2 / --history)."
+                )
+        if not show_rels:
             cli_arg = "" if product == "@self" else (" " + product)
             if lang == "en":
                 t_msg = "No changelog entries yet."
@@ -23768,7 +26228,40 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                 lines.append(seg("muted", "   " + c_lbl.strip()))
                 lines.append(seg("key", "     " + c_cmd))
         elif tab == "0":
-            for idx, r in enumerate(rels):
+            eff_to = resp.get("target_version") or ""
+            has_pending = bool(inst_ver and eff_to and ver_gt(eff_to, inst_ver))
+            if fallback_notice:
+                for fn_i, wln in enumerate(_wrap_lines(fallback_notice, tw, " ! ", "   ")):
+                    lines.append(seg("warn" if fn_i == 0 else "muted", wln))
+                lines.append("")
+            elif not has_pending:
+                br_disp = resp.get("branch") or branch or "main"
+                if inst_ver:
+                    st_msg = (
+                        "Up to date: %s (branch %s)." % (inst_ver, br_disp)
+                        if lang == "en"
+                        else "Установлена актуальная версия %s (ветка %s)." % (inst_ver, br_disp)
+                    )
+                    for st_i, wln in enumerate(_wrap_lines(st_msg, tw, " ✓ ", "   ")):
+                        if st_i == 0:
+                            lines.append(seg("ok", " ✓ ") + seg("title", wln[3:]))
+                        else:
+                            lines.append(seg("text", wln))
+                else:
+                    lat_v = eff_to or (show_rels[0].get("version") or "")
+                    st_msg = (
+                        "Not installed · branch %s%s." % (br_disp, (" · latest %s" % lat_v) if lat_v else "")
+                        if lang == "en"
+                        else "Не установлен · ветка %s%s." % (br_disp, (" · последняя %s" % lat_v) if lat_v else "")
+                    )
+                    for st_i, wln in enumerate(_wrap_lines(st_msg, tw, " ○ ", "   ")):
+                        if st_i == 0:
+                            lines.append(seg("muted", " ○ ") + seg("text", wln[3:]))
+                        else:
+                            lines.append(seg("muted", wln))
+                lines.append("")
+                lines.append(seg("muted", " Latest release:" if lang == "en" else " Последний релиз:"))
+            for idx, r in enumerate(show_rels):
                 if idx > 0:
                     lines.append("")
                 urg = r["urgency"]
@@ -23822,7 +26315,7 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                     for m in r["metrics"]:
                         tail = " (%s)" % m["delta"] if m["delta"] else ""
                         mtxt = "%s: %s → %s%s" % (m["label"], m["before"], m["after"], tail)
-                        for mln in _wrap_lines(mtxt, tw, "    ⚡ ", "      "):
+                        for mln in _wrap_lines(mtxt, tw, "    ▸ ", "      "):
                             lines.append(seg("text", mln))
                 if r["release_url"]:
                     rurl = r["release_url"]
@@ -23839,8 +26332,30 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                         lines.append(seg("muted", "   " + rlbl.strip()))
                         for uln in _wrap_lines(disp_u, tw, "    ", "    "):
                             lines.append(seg("key", uln))
+            if not has_pending:
+                lines.append("")
+                if lang == "en":
+                    if len("   Press 2 for version history or 3 for commits") <= tw:
+                        lines.append(
+                            seg("muted", "   Press ") + seg("key", "2")
+                            + seg("muted", " for version history or ") + seg("key", "3")
+                            + seg("muted", " for commits")
+                        )
+                    else:
+                        for hln in _wrap_lines("Press 2 for version history or 3 for commits.", tw, "   ", "   "):
+                            lines.append(seg("muted", hln))
+                else:
+                    if len("   Нажмите 2 — история версий, 3 — коммиты") <= tw:
+                        lines.append(
+                            seg("muted", "   Нажмите ") + seg("key", "2")
+                            + seg("muted", " — история версий, ") + seg("key", "3")
+                            + seg("muted", " — коммиты")
+                        )
+                    else:
+                        for hln in _wrap_lines("Нажмите 2 для истории версий или 3 для коммитов.", tw, "   ", "   "):
+                            lines.append(seg("muted", hln))
         elif tab == "1":
-            for r in rels:
+            for r in show_rels:
                 badges = ""
                 if _is_sec(r):
                     badges += " [SEC]"
@@ -23877,7 +26392,7 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
                         break
         else:
             any_c = False
-            for r in rels:
+            for r in show_rels:
                 if not r["commits"]:
                     continue
                 any_c = True
@@ -23938,7 +26453,26 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
     rng_sfx = ("  " + " ".join(rng_badges)) if rng_badges else ""
     sys.stderr.write("\n  %s%s%s (%s · %s)%s\n" % (C_CYAN + C_BOLD, resp["product_name"], C_NC, resp["branch"], hdr_ver, rng_sfx))
     sys.stderr.write("  %s%s%s\n" % (C_DIM, "─" * min(64, max(38, hw - 2)), C_NC))
-    if not rels:
+    cli_rels = rels
+    if not cli_rels and pend_unpub and latest_pub is not None:
+        cli_rels = [latest_pub]
+        cli_arg = "" if product == "@self" else (" " + product)
+        tv_disp = resp.get("target_version") or ""
+        if lang == "en":
+            n_msg = (
+                "Notes for %s are not published yet; showing the latest published release (full history: goinstall --changelog%s --history)." % (tv_disp, cli_arg)
+                if tv_disp
+                else "No release notes in this range; showing the latest published release (full history: goinstall --changelog%s --history)." % cli_arg
+            )
+        else:
+            n_msg = (
+                "Заметки для %s ещё не опубликованы; показан последний опубликованный релиз (вся история: goinstall --changelog%s --history)." % (tv_disp, cli_arg)
+                if tv_disp
+                else "Для этого диапазона заметок нет; показан последний опубликованный релиз (вся история: goinstall --changelog%s --history)." % cli_arg
+            )
+        for nln in _wrap_lines(n_msg, hw, "  ! ", "    "):
+            sys.stderr.write("%s%s%s\n" % (C_YELLOW, nln, C_NC))
+    if not cli_rels:
         msg = "No changelog data available." if lang == "en" else "Сведений об изменениях пока нет."
         hint_m = "Check update mirrors: goinstall --mirrors test" if lang == "en" else "Проверить зеркала обновлений: goinstall --mirrors test"
         sys.stderr.write("  %s\n  %s%s%s\n" % (msg, C_DIM, hint_m, C_NC))
@@ -23950,7 +26484,7 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
         "added": ("Added" if lang == "en" else "Добавлено", C_CYAN),
         "changed": ("Changed" if lang == "en" else "Изменено", C_BOLD),
     }
-    for r in rels:
+    for r in cli_rels:
         d_clean = (r.get("date") or "").strip()
         d_part = (" (%s)" % d_clean) if d_clean else ""
         r_badges = []
@@ -24009,6 +26543,219 @@ def cmd_changelog(mode, product, branch, inst_ver, tgt_ver, from_v, to_v, histor
         next_cmd = "goinstall --changelog%s%s" % (cli_target, next_flags)
         tip_lbl = "More" if lang == "en" else "Подробно"
         sys.stderr.write("\n  %s%s: %s%s\n" % (C_DIM, tip_lbl, next_cmd, C_NC))
+    return 0
+
+
+def cmd_changelog_all(as_json_s, pending_s, history_s, commits_s, max_s, lang, ver_cache_dir, goinst_dir, b64_file="", width_s="76", *specs):
+    import textwrap
+    as_json = as_json_s == "1"
+    history = history_s == "1"
+    pending_only = (pending_s == "1") or (not history)
+    commits = (commits_s == "1") or as_json
+    max_rel = max(1, min(30, int(max_s))) if str(max_s).isdigit() else 10
+    width = max(34, int(width_s)) if str(width_s).isdigit() else 76
+
+    def _wrap_lines(txt, max_w, init_i="", sub_i=""):
+        if not txt:
+            return []
+        tw = textwrap.TextWrapper(
+            width=max(20, max_w),
+            initial_indent=init_i,
+            subsequent_indent=sub_i,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        return tw.wrap(txt)
+
+    all_items = []
+    meta_rows = []
+    for spec in specs:
+        parts = spec.split("|", 5)
+        if len(parts) < 6:
+            continue
+        product, branch, inst_flag, inst_ver, tgt_ver, prod_dirs_csv = parts
+        is_installed = inst_flag == "1"
+        eff_inst = inst_ver if is_installed else ""
+        resp, latest_pub, pend_unpub = _build_changelog_full(
+            product, branch, eff_inst, tgt_ver, "", "", history, commits, max_rel, lang, ver_cache_dir, goinst_dir, b64_file, prod_dirs_csv
+        )
+        eff_to = resp.get("target_version") or ""
+        is_pending = bool(is_installed and eff_inst and eff_to and ver_gt(eff_to, eff_inst))
+        rels = resp["releases"]
+        eff_rels = rels if rels else ([latest_pub] if latest_pub else [])
+        top_b = clean_str(_cl_pick_top_bullet(eff_rels[0])) if eff_rels else ""
+        rel_url = (eff_rels[0].get("release_url") or "") if eff_rels else ""
+        item = {
+            "product": resp["product"],
+            "product_name": resp["product_name"],
+            "branch": resp["branch"],
+            "installed": is_installed,
+            "installed_version": resp["installed_version"],
+            "target_version": resp["target_version"],
+            "pending": is_pending,
+            "missed_count": resp["missed_count"],
+            "breaking_in_range": resp["breaking_in_range"],
+            "security_in_range": resp["security_in_range"],
+            "top_bullet": top_b,
+            "release_url": rel_url,
+            "releases": rels,
+        }
+        all_items.append(item)
+        meta_rows.append((item, latest_pub, pend_unpub))
+
+    pending_count = sum(1 for x in all_items if x["pending"])
+    out_items = [x for x in all_items if x["pending"]] if pending_only else all_items
+
+    if as_json:
+        payload = {
+            "status": "success",
+            "contract": 1,
+            "scope": "all",
+            "pending_only": pending_only,
+            "pending_count": pending_count,
+            "items": out_items,
+        }
+        sys.stdout.write(jdump(payload) + "\n")
+        return 0
+
+    hw = max(44, min(width - 2, 104))
+    use_color = (
+        sys.stderr.isatty()
+        and os.environ.get("GOINST_COLOR") != "none"
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM", "dumb") not in ("", "dumb")
+    )
+    C_BOLD = "\033[1m" if use_color else ""
+    C_DIM = "\033[2m" if use_color else ""
+    C_CYAN = "\033[0;36m" if use_color else ""
+    C_GREEN = "\033[0;32m" if use_color else ""
+    C_YELLOW = "\033[1;33m" if use_color else ""
+    C_RED = "\033[0;31m" if use_color else ""
+    C_NC = "\033[0m" if use_color else ""
+
+    if pending_only and pending_count == 0:
+        st_line = (
+            "All installed products are up to date."
+            if lang == "en"
+            else "Все установленные продукты актуальны."
+        )
+        sys.stderr.write("\n  %s✓ %s%s\n" % (C_GREEN + C_BOLD, st_line, C_NC))
+        sys.stderr.write("  %s%s%s\n" % (C_DIM, "─" * min(64, max(38, hw - 2)), C_NC))
+        shown_rows = [row for row in meta_rows if row[0]["installed"]]
+        if not shown_rows:
+            shown_rows = meta_rows[:1]
+        for item, latest_pub, _pu in shown_rows:
+            ver_s = item["installed_version"] or item["target_version"] or "—"
+            sys.stderr.write("  %s%-16s%s %s(%s · %s)%s\n" % (C_BOLD, item["product_name"], C_NC, C_DIM, item["branch"], ver_s, C_NC))
+            if item["top_bullet"]:
+                for bln in _wrap_lines(item["top_bullet"], hw, "    • ", "      "):
+                    sys.stderr.write("%s%s%s\n" % (C_DIM, bln, C_NC))
+        tip_lbl = "Release history for all products" if lang == "en" else "История релизов всех продуктов"
+        sys.stderr.write("\n  %s%s: goinstall --changelog all --history%s\n" % (C_DIM, tip_lbl, C_NC))
+        return 0
+
+    if pending_only:
+        hdr_s = (
+            "Pending updates (%d)" % pending_count
+            if lang == "en"
+            else "Доступные обновления (%d)" % pending_count
+        )
+    else:
+        hdr_s = (
+            "Release history · all products (%d pending)" % pending_count
+            if lang == "en"
+            else "История релизов · все продукты (обновлений: %d)" % pending_count
+        )
+    sys.stderr.write("\n  %s%s%s\n" % (C_CYAN + C_BOLD, hdr_s, C_NC))
+    sys.stderr.write("  %s%s%s\n" % (C_DIM, "─" * min(64, max(38, hw - 2)), C_NC))
+    if not pending_only and pending_count == 0:
+        st_line = (
+            "All installed products are up to date."
+            if lang == "en"
+            else "Все установленные продукты актуальны."
+        )
+        sys.stderr.write("  %s✓ %s%s\n" % (C_GREEN, st_line, C_NC))
+
+    sel_rows = [row for row in meta_rows if row[0]["pending"]] if pending_only else meta_rows
+    for item, latest_pub, pend_unpub in sel_rows:
+        badges = []
+        if item["security_in_range"]:
+            badges.append("%s[SECURITY]%s" % (C_RED + C_BOLD, C_NC))
+        if item["breaking_in_range"]:
+            badges.append("%s[BREAKING]%s" % (C_YELLOW, C_NC))
+        b_sfx = ("  " + " ".join(badges)) if badges else ""
+        if item["pending"]:
+            v_str = "%s → %s ↑" % (item["installed_version"], item["target_version"])
+            v_col = C_YELLOW
+        elif item["installed"]:
+            v_str = "%s ✓" % (item["installed_version"] or "—")
+            v_col = C_GREEN
+        else:
+            lbl_ni = "not installed" if lang == "en" else "не установлен"
+            v_str = ("%s · %s" % (lbl_ni, item["target_version"])) if item["target_version"] else lbl_ni
+            v_col = C_DIM
+        sys.stderr.write("\n  %s%s%s (%s · %s%s%s)%s\n" % (C_BOLD, item["product_name"], C_NC, item["branch"], v_col, v_str, C_NC, b_sfx))
+        disp_rels = item["releases"] if item["releases"] else ([latest_pub] if latest_pub else [])
+        if not item["releases"] and pend_unpub and latest_pub is not None:
+            fn = (
+                "Notes for %s are not published yet; latest published release:" % (item["target_version"] or "")
+                if lang == "en"
+                else "Заметки для %s ещё не опубликованы; последний опубликованный релиз:" % (item["target_version"] or "")
+            )
+            for nln in _wrap_lines(fn, hw, "    ! ", "      "):
+                sys.stderr.write("%s%s%s\n" % (C_YELLOW, nln, C_NC))
+        if not disp_rels:
+            msg_no = "No changelog entries yet." if lang == "en" else "Сведений об изменениях пока нет."
+            sys.stderr.write("    %s%s%s\n" % (C_DIM, msg_no, C_NC))
+            continue
+        if pending_only:
+            bullets = []
+            metrics_seen = []
+            for r in disp_rels:
+                for ck in ("security", "breaking_notes", "fixed", "added", "changed"):
+                    for b in (r["highlights"].get(ck) or []):
+                        if b not in bullets:
+                            bullets.append(b)
+                for m in (r.get("metrics") or []):
+                    metrics_seen.append(m)
+            for b in bullets[:3]:
+                for bln in _wrap_lines(b, hw, "    • ", "      "):
+                    sys.stderr.write(bln + "\n")
+            for m in metrics_seen[:2]:
+                d_s = (" (%s)" % m["delta"]) if m.get("delta") else ""
+                m_txt = "%s: %s → %s%s" % (m["label"], m["before"], m["after"], d_s)
+                for mln in _wrap_lines(m_txt, hw, "    ▸ ", "      "):
+                    sys.stderr.write("%s%s%s\n" % (C_CYAN, mln, C_NC))
+            if commits_s == "1":
+                for r in disp_rels[:2]:
+                    for c in (r.get("commits") or [])[:5]:
+                        sc = ("(%s)" % c["scope"]) if c.get("scope") else ""
+                        c_head = "    %s  %s%s: " % ((c["sha"][:8] or "—"), c["type"], sc)
+                        for cln in _wrap_lines(c["subject"], hw, c_head, " " * len(c_head)):
+                            sys.stderr.write("%s%s%s\n" % (C_DIM, cln, C_NC))
+            if item["release_url"]:
+                rlbl = "Release" if lang == "en" else "Релиз"
+                sys.stderr.write("    %s: %s%s%s\n" % (rlbl, C_CYAN, item["release_url"], C_NC))
+            cli_t = "" if item["product"] == "@self" else (" " + item["product"])
+            dlbl = "Details" if lang == "en" else "Подробно"
+            sys.stderr.write("    %s%s: goinstall --changelog%s --commits%s\n" % (C_DIM, dlbl, cli_t, C_NC))
+        else:
+            cap = min(max_rel, 3) if max_s == "10" else max_rel
+            for r in disp_rels[:cap]:
+                d_s = (" (%s)" % r["date"]) if r.get("date") else ""
+                ttl = r.get("title") or _cl_pick_top_bullet(r) or "—"
+                head = "    [%s]%s — " % (r["version"], d_s)
+                for rln in _wrap_lines(ttl, hw, head, "      "):
+                    sys.stderr.write(rln + "\n")
+                if commits_s == "1" and r.get("commits"):
+                    for c in r["commits"][:5]:
+                        sc = ("(%s)" % c["scope"]) if c.get("scope") else ""
+                        c_head = "      %s  %s%s: " % ((c["sha"][:8] or "—"), c["type"], sc)
+                        for cln in _wrap_lines(c["subject"], hw, c_head, " " * len(c_head)):
+                            sys.stderr.write("%s%s%s\n" % (C_DIM, cln, C_NC))
+    if pending_only:
+        tip_lbl = "Full history" if lang == "en" else "Вся история"
+        sys.stderr.write("\n  %s%s: goinstall --changelog all --history%s\n" % (C_DIM, tip_lbl, C_NC))
     return 0
 
 
@@ -24661,6 +27408,9 @@ def main(argv):
         "feed_commit": cmd_feed_commit,
         "feed_sync": cmd_feed_sync,
         "changelog": cmd_changelog,
+        "changelog_all": cmd_changelog_all,
+        "changelog_batch": cmd_changelog_batch,
+        "model_batch": cmd_model_batch,
         "url_validate": cmd_url_validate,
         "watch_hook_set": cmd_watch_hook_set,
         "watch_hook_status": cmd_watch_hook_status,
@@ -24711,15 +27461,57 @@ updates_feed_enabled() {
 
 GOINST_MIRROR_COOLDOWN="${GOINST_MIRROR_COOLDOWN:-900}"
 
+_mirror_token_ok() {
+    local u="$1"
+    [ -n "$u" ] || return 1
+    case "$u" in
+        *[[:space:][:cntrl:]]*|*'"'*|*"'"*|*'\'*|*'<'*|*'>'*|*'|'*) return 1 ;;
+        *://*@*) return 1 ;;
+    esac
+    if [ -n "${GOINST_TEST:-}" ] && [ "${GOINST_WATCH_ALLOW_LOCAL:-0}" = "1" ]; then
+        case "$u" in https://*|http://*|file://*) return 0 ;; *) return 1 ;; esac
+    fi
+    case "$u" in https://*) return 0 ;; *) return 1 ;; esac
+}
+
+_mirrors_default_urls() {
+    local raw="${GOINST_UPDATES_DEFAULT_URLS:-$GOINST_UPDATES_DEFAULT_URL}" u _ng=0
+    local -A seen=()
+    local IFS=$' \t\n'
+    MIRROR_URLS=()
+    raw="${raw//,/ }"
+    [[ $- == *f* ]] || { set -f; _ng=1; }
+    for u in $raw; do
+        while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+        _mirror_token_ok "$u" || continue
+        [ -z "${seen[$u]:-}" ] || continue
+        seen[$u]=1
+        MIRROR_URLS+=("$u")
+    done
+    (( _ng )) && set +f
+    if [ "${#MIRROR_URLS[@]}" -eq 0 ] && [ -n "${GOINST_UPDATES_DEFAULT_URL:-}" ]; then
+        u="${GOINST_UPDATES_DEFAULT_URL}"
+        while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+        MIRROR_URLS=("$u")
+    fi
+}
+
 mirrors_collect_urls() {
-    local raw="" l u conf
+    local raw="" l u conf _ng=0
+    local -A seen=()
     MIRROR_URLS=()
     if [ -n "${GOINST_UPDATES_URLS:-}" ]; then
+        local IFS=$' \t\n'
         raw="${GOINST_UPDATES_URLS//,/ }"
+        [[ $- == *f* ]] || { set -f; _ng=1; }
         for u in $raw; do
-            u="${u%/}"
-            [ -n "$u" ] && MIRROR_URLS+=("$u")
+            while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+            _mirror_token_ok "$u" || continue
+            [ -z "${seen[$u]:-}" ] || continue
+            seen[$u]=1
+            MIRROR_URLS+=("$u")
         done
+        (( _ng )) && set +f
     else
         conf=$(mirrors_conf_file)
         if [ -r "$conf" ] && [ ! -L "$conf" ]; then
@@ -24727,13 +27519,16 @@ mirrors_collect_urls() {
                 l="${l%%#*}"
                 l="${l#"${l%%[![:space:]]*}"}"
                 l="${l%"${l##*[![:space:]]}"}"
-                l="${l%/}"
-                [ -n "$l" ] && MIRROR_URLS+=("$l")
+                while [ "${l%/}" != "$l" ]; do l="${l%/}"; done
+                _mirror_token_ok "$l" || continue
+                [ -z "${seen[$l]:-}" ] || continue
+                seen[$l]=1
+                MIRROR_URLS+=("$l")
             done < "$conf"
         fi
     fi
     if [ "${#MIRROR_URLS[@]}" -eq 0 ]; then
-        MIRROR_URLS=("${GOINST_UPDATES_DEFAULT_URL%/}")
+        _mirrors_default_urls
     fi
 }
 
@@ -24750,6 +27545,11 @@ updates_feed_fetch() {
     [ -z "${GOINST_NO_NET:-}" ] || return 1
     command -v curl >/dev/null 2>&1 || return 1
     command -v python3 >/dev/null 2>&1 || return 1
+    if [ "$force" = "--force" ]; then
+        _FEED_OUTAGE_MEMO=""
+    elif [ "${_FEED_OUTAGE_MEMO:-}" = "1" ]; then
+        return 1
+    fi
     if [ "$force" != "--force" ] && [ "${VER_TTL:-60}" -gt 0 ] && [ -r "$ts_file" ]; then
         read -r stamp < "$ts_file" 2>/dev/null || stamp=""
         if [[ "$stamp" =~ ^[0-9]{1,12}$ ]] && [ -r "${VER_CACHE}/changelogs/index.json" ]; then
@@ -24767,6 +27567,7 @@ updates_feed_fetch() {
         "$proto_rule" "$redir_rule" "${GH_IPV4_ONLY:-0}" "${GOINST_MIRROR_COOLDOWN:-900}" \
         "${b64t:-}" "${MIRROR_URLS[@]}" >/dev/null 2>&1 || rc=$?
     [ -n "$b64t" ] && rm -f "$b64t"
+    if [ "$rc" -eq 0 ]; then _FEED_OUTAGE_MEMO=""; else _FEED_OUTAGE_MEMO="1"; fi
     return "$rc"
 }
 
@@ -24909,7 +27710,9 @@ MPY
             if [ -r "$conf" ] && [ ! -L "$conf" ]; then
                 mapfile -t cur < <(mirrors_list_urls)
             else
-                cur=("${GOINST_UPDATES_DEFAULT_URL%/}")
+                local -a MIRROR_URLS=()
+                _mirrors_default_urls
+                cur=("${MIRROR_URLS[@]}")
             fi
             for x in "${cur[@]}"; do
                 if [ "$x" = "$url" ]; then
@@ -24988,7 +27791,9 @@ MPY
                     c1=$(curl -q --config "$cfg" -o "$td/idx" -w '%{http_code}' "${url}/index.json" 2>/dev/null) || c1=000
                     c2=$(curl -q --config "$cfg" -o "$td/sig" -w '%{http_code}' "${url}/index.json.sig" 2>/dev/null) || c2=000
                     if [ "$c1" = 200 ] && [ "$c2" = 200 ]; then
-                        if vo=$(_goinst_w1_py feed_verify "$td/idx" "$td/sig" "$GOINST_UPDATES_PUBKEY" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" 2>/dev/null); then
+                        local vrc=0
+                        vo=$(_goinst_w1_py feed_verify "$td/idx" "$td/sig" "$GOINST_UPDATES_PUBKEY" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" 2>/dev/null) || vrc=$?
+                        if [ "$vrc" -eq 0 ]; then
                             ff_spec=$(python3 -I - "$td/idx" <<'FFPY' 2>/dev/null || true
 import json, re, sys
 doc = json.load(open(sys.argv[1], "r", encoding="utf-8"))
@@ -25030,14 +27835,19 @@ FFPY
                                 rev=$(awk '$1=="REV"{print $2; exit}' <<<"$vo")
                             fi
                         else
-                            mst="verify_failed"
+                            case "$vrc" in
+                                10) mst="format_error" ;;
+                                11) mst="bad_signature" ;;
+                                12) mst="rollback" ;;
+                                *)  mst="verify_failed" ;;
+                            esac
                         fi
                     fi
                 fi
                 _ui_now_ms; lat_ms=$(( UI_NOW - _mt0 ))
                 [ "$lat_ms" -lt 1 ] && [ "$mst" != "invalid_url" ] && lat_ms=1
                 [ "$lat_ms" -lt 0 ] && lat_ms=0
-                printf '%s|%s|%s|%s|%s/%s\n' "$url" "$mst" "${rev:--}" "$lat_ms" "$c1" "$c2" >> "$rows_file"
+                printf '%s|%s|%s|%s/%s|%s\n' "$mst" "${rev:--}" "$lat_ms" "$c1" "$c2" "${url//|/}" >> "$rows_file"
             done
             # Refresh @mirror-health when VER_CACHE exists (clears primary cooldown once Mirror #1 recovers)
             python3 -I - "$rows_file" "$VER_CACHE" "${GOINST_MIRROR_COOLDOWN:-900}" <<'MHUP' 2>/dev/null || true
@@ -25050,8 +27860,8 @@ def _sync_mh():
     with open(rows_p, "r", encoding="utf-8") as fh:
         for ln in fh:
             parts = ln.rstrip("\n").split("|", 4)
-            if len(parts) >= 3:
-                rows.append((parts[0], parts[1], parts[2]))
+            if len(parts) == 5:
+                rows.append((parts[4], parts[0], parts[1]))
     if not rows:
         return
     prim_u, prim_st, _ = rows[0]
@@ -25111,12 +27921,14 @@ def _emit_test():
     with open(rows_p, "r", encoding="utf-8") as fh:
         for ln in fh:
             parts = ln.rstrip("\n").split("|", 4)
-            if len(parts) >= 4:
-                raw_rows.append((parts[0], parts[1], parts[2], parts[3]))
+            if len(parts) == 5:
+                raw_rows.append((parts[4], parts[0], parts[1], parts[2]))
     urls = [r[0] for r in raw_rows]
     now_ts = int(time.time())
     prim_u = urls[0] if urls else ""
-    act_u = st.get("active_mirror") or (next((u for u, s, _, _ in raw_rows if s == "ok"), "") if ok_cnt > 0 else "")
+    first_ok_u = next((u for u, s, _, _ in raw_rows if s == "ok"), "") if ok_cnt > 0 else ""
+    raw_act = st.get("active_mirror") or ""
+    act_u = raw_act if raw_act in urls else first_ok_u
     cd_cfg = int(cd_s) if cd_s.isdigit() else 900
     mh_cd = mh.get("cooldown_sec")
     max_cd = max(cd_cfg, int(mh_cd) if isinstance(mh_cd, int) and not isinstance(mh_cd, bool) else cd_cfg, 1)
@@ -25124,7 +27936,7 @@ def _emit_test():
     cd_active = bool(prim_u and len(urls) > 1 and now_ts < cd_until <= (now_ts + max_cd) and mh.get("healthy_mirror") in urls[1:])
     cd_rem = max(0, cd_until - now_ts) if cd_active else 0
     pref_u = mh.get("healthy_mirror") if cd_active else (prim_u or None)
-    eff_act = "" if (cd_active and act_u == prim_u) else act_u
+    eff_act = first_ok_u if (cd_active and act_u == prim_u) else act_u
     items = []
     for idx, (u, mst, rev, lat_s) in enumerate(raw_rows, 1):
         is_prim_cd = (idx == 1 and cd_active and mst != "ok")
@@ -25157,10 +27969,10 @@ MTPY
                 local _th_st _th_lt _th_vf _th_ur _ti=0 _tu _tmst _trev _tlat _thttp _trole _tcol _tvf _cs _cl _cv _first_ok=0 _prim_st=""
                 _pad_to_v _th_st "$(bi "СТАТУС" "STATUS")" 16
                 _pad_to_v _th_lt "$(bi "ЗАДЕРЖКА" "LATENCY")" 10
-                _pad_to_v _th_vf "$(bi "ПРОВЕРКА" "VERIFY")" 20
+                _pad_to_v _th_vf "$(bi "ПРОВЕРКА" "VERIFY")" 22
                 _th_ur="$(bi "ЗЕРКАЛО" "MIRROR")"
                 printf '  %-3s %s  %s  %s  %s\n' "#" "$_th_st" "$_th_lt" "$_th_vf" "$_th_ur" >&2
-                while IFS='|' read -r _tu _tmst _trev _tlat _thttp; do
+                while IFS='|' read -r _tmst _trev _tlat _thttp _tu; do
                     [ -n "$_tu" ] || continue
                     _ti=$(( _ti + 1 ))
                     [ "$_ti" -eq 1 ] && _prim_st="$_tmst"
@@ -25180,7 +27992,7 @@ MTPY
                     fi
                     _pad_to_v _cs "$_trole" 16
                     _pad_to_v _cl "${_tlat} ms" 10
-                    _pad_to_v _cv "$_tvf" 20
+                    _pad_to_v _cv "$_tvf" 22
                     printf '  %-3s %b%s%b  %s  %b%s%b  %s\n' "${_ti})" "$_tcol" "$_cs" "$NC" "$_cl" "$DIM" "$_cv" "$NC" "$_tu" >&2
                 done < "$rows_file"
                 if [ "$okn" -gt 0 ]; then
@@ -25264,6 +28076,62 @@ _changelog_query() {  # _changelog_query <mode> <id> <branch> <from_v> <to_v> <h
     return "$rc"
 }
 
+declare -gA _CLM_TOP=() _CLM_BADGE=() _CLM_URG=()
+_model_batch_prefetch() {  # _model_batch_prefetch <cl_spec>...
+    cfg_scan_clear
+    _CLM_TOP=(); _CLM_BADGE=(); _CLM_URG=()
+    local le="${GOINST_LE_ROOT:-/etc/letsencrypt}" f1="" f2="" f3="" f4="" scope="" b64t="" out="" _sp _tag _a _b _c _d
+    _prod_config_file_v f1 govless
+    _prod_config_file_v f2 gotelegram
+    _prod_config_file_v f3 goamnezia
+    _prod_config_file_v f4 godns
+    printf -v scope '%s\x1f%s\x1f%s\x1f%s\x1f%s' "$le" "$f1" "$f2" "$f3" "$f4"
+    if [ ! -s "${GOINST_DIR}/changelog.json" ]; then
+        for _sp in "$@"; do
+            case "$_sp" in @self\|*) b64t=$(_w1_embed_b64_tmp 2>/dev/null || true); break ;; esac
+        done
+    fi
+    out=$(_goinst_w1_py model_batch "$le" "$f1" "$f2" "$f3" "$f4" "${LANG_CODE:-ru}" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" "$@" 2>/dev/null) || out=""
+    [ -n "$b64t" ] && rm -f "$b64t"
+    [ -n "$out" ] || return 0
+    while IFS=$'\x1f' read -r _tag _a _b _c _d; do
+        case "$_tag" in
+            F)  _CFG_FILE_OK[$_a]="$_b" ;;
+            S)  _CFG_STR["${_a}"$'\x1f'"${_b}"]="${_c#=}" ;;
+            M)  _CFG_MISS["${_a}"$'\x1f'"${_b}"]=1 ;;
+            D)  _CFG_MODE[$_a]="${_b#=}" ;;
+            G)  _CFG_GODNS_PATH="$_a"; _CFG_GODNS_RC="$_b" ;;
+            A)  _CFG_GOAMNEZIA_PATH="$_a"; _CFG_GOAMNEZIA_RC="$_b" ;;
+            C)  _CFG_CERT_LIVE["${_a}"$'\x1f'"${_b}"]="${_c#=}" ;;
+            CL) [ -n "$_a" ] && { _CLM_TOP[$_a]="${_b#=}"; _CLM_BADGE[$_a]="${_c#=}"; _CLM_URG[$_a]="${_d#=}"; } ;;
+        esac
+    done <<<"$out"
+    _CFG_PREFETCH_SCOPE="$scope"
+    _CFG_PREFETCH_ACTIVE=1
+    return 0
+}
+changelog_model_prefetch() {  # changelog_model_prefetch <spec>...
+    _CLM_TOP=(); _CLM_BADGE=(); _CLM_URG=()
+    [ "$#" -gt 0 ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local b64t="" out="" _sp _cid _ctop _cbadge _curg
+    if [ ! -s "${GOINST_DIR}/changelog.json" ]; then
+        for _sp in "$@"; do
+            case "$_sp" in @self\|*) b64t=$(_w1_embed_b64_tmp 2>/dev/null || true); break ;; esac
+        done
+    fi
+    out=$(_goinst_w1_py changelog_batch "${LANG_CODE:-ru}" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" "$@" 2>/dev/null) || out=""
+    [ -n "$b64t" ] && rm -f "$b64t"
+    [ -n "$out" ] || return 0
+    while IFS=$'\x1f' read -r _cid _ctop _cbadge _curg; do
+        [ -n "$_cid" ] || continue
+        _CLM_TOP[$_cid]="$_ctop"
+        _CLM_BADGE[$_cid]="$_cbadge"
+        _CLM_URG[$_cid]="$_curg"
+    done <<<"$out"
+    return 0
+}
+
 changelog_top_bullet() { _changelog_query top_bullet "$1" "${2:-}" "" "" 0 0 5 "${LANG_CODE:-ru}"; }
 changelog_top_title()  { _changelog_query top_title  "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
 changelog_release_url(){ _changelog_query release_url "$1" "${2:-}" "" "${3:-}" 0 0 5 "${LANG_CODE:-ru}"; }
@@ -25272,34 +28140,104 @@ changelog_urgency()    { _changelog_query urgency    "$1" "${2:-}" "" "" 0 0 10 
 changelog_compact_diff(){ _changelog_query compact   "$1" "${2:-}" "" "${3:-}" 0 0 10 "${LANG_CODE:-ru}"; }
 
 changelog_cli() {
-    local id="@self" id_set=0 br="" fv="" tv="" hi=0 cm=0 js=0 mx=10 lg="${LANG_CODE:-ru}"
+    local id="@self" id_set=0 br="" fv="" tv="" hi=0 cm=0 js=0 pend=0 mx=10 lg="${LANG_CODE:-ru}" _arg=""
+    for _arg in "$@"; do [ "$_arg" = "--json" ] && js=1; done
+    _cl_bad_args() {
+        if [ "$js" -eq 1 ]; then
+            printf '{"status":"error","contract":1,"code":"invalid_args","message":"Invalid changelog arguments"}\n'
+        else
+            usage >&2
+        fi
+        return 64
+    }
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) js=1 ;;
             --history) hi=1 ;;
             --commits) cm=1 ;;
-            --branch) shift; [ "$#" -ge 1 ] || { usage; return 64; }; br="$1" ;;
+            --pending) pend=1 ;;
+            --branch) shift; [ "$#" -ge 1 ] || { _cl_bad_args; return 64; }; br="$1" ;;
             --branch=*) br="${1#--branch=}" ;;
-            --from) shift; [ "$#" -ge 1 ] || { usage; return 64; }; fv="$1" ;;
+            --from) shift; [ "$#" -ge 1 ] || { _cl_bad_args; return 64; }; fv="$1" ;;
             --from=*) fv="${1#--from=}" ;;
-            --to) shift; [ "$#" -ge 1 ] || { usage; return 64; }; tv="$1" ;;
+            --to) shift; [ "$#" -ge 1 ] || { _cl_bad_args; return 64; }; tv="$1" ;;
             --to=*) tv="${1#--to=}" ;;
-            --max) shift; [ "$#" -ge 1 ] || { usage; return 64; }; mx="$1" ;;
+            --max) shift; [ "$#" -ge 1 ] || { _cl_bad_args; return 64; }; mx="$1" ;;
             --max=*) mx="${1#--max=}" ;;
-            --lang) shift; [ "$#" -ge 1 ] || { usage; return 64; }; lg="$1" ;;
+            --lang) shift; [ "$#" -ge 1 ] || { _cl_bad_args; return 64; }; lg="$1" ;;
             --lang=*) lg="${1#--lang=}" ;;
-            -*) usage; return 64 ;;
+            -*) _cl_bad_args; return 64 ;;
             *)
-                [ "$id_set" -eq 0 ] || { usage; return 64; }
+                [ "$id_set" -eq 0 ] || { _cl_bad_args; return 64; }
                 id="$1"; id_set=1 ;;
         esac
         shift
     done
+    if [ -n "$br" ] && { ! [[ "$br" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || [[ "$br" == *..* ]]; }; then
+        _cl_bad_args; return 64
+    fi
+    if [ -n "$fv" ] && { ! [[ "$fv" =~ ^[vV]?[0-9][A-Za-z0-9._+-]{0,63}$ ]] || [[ "$fv" == *..* ]]; }; then
+        _cl_bad_args; return 64
+    fi
+    if [ -n "$tv" ] && { ! [[ "$tv" =~ ^[vV]?[0-9][A-Za-z0-9._+-]{0,63}$ ]] || [[ "$tv" == *..* ]]; }; then
+        _cl_bad_args; return 64
+    fi
+    if ! [[ "$mx" =~ ^[0-9]{1,3}$ ]]; then
+        _cl_bad_args; return 64
+    fi
+    case "$lg" in
+        ru|en) ;;
+        *) _cl_bad_args; return 64 ;;
+    esac
+    if [ "$id_set" -eq 0 ] && [ "$pend" -eq 1 ]; then
+        id="all"
+    fi
+    if [ "$id" = "all" ]; then
+        if [ ! -s "${VER_CACHE}/changelogs/index.json" ] && updates_feed_enabled; then
+            updates_feed_fetch >/dev/null 2>&1 || true
+        fi
+        local own_cfg="" b64t="" rc=0 sbr="" stv="" p="" pinst=0 piv="" pbr="" ptv="" pdirs="" _pdd=""
+        local -a specs=()
+        _orig_fns_begin
+        if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
+        sbr="${br:-$(self_own_ref 2>/dev/null || printf 'main')}"
+        [[ "$sbr" =~ ^[A-Za-z0-9._-]{1,64}$ ]] && [[ "$sbr" != *..* ]] || sbr="main"
+        _vc_get_v stv "$SELF_ID" "$sbr" || stv=""
+        stv="${stv//[|$'\r'$'\n']/}"
+        specs+=("@self|${sbr}|1|${GOINST_VERSION}|${stv}|")
+        for p in "${PRODUCTS[@]}"; do
+            pinst=0; piv=""; pbr="${br:-}"; ptv=""; pdirs=""
+            if prod_installed "$p" && ! prod_free_edition "$p" >/dev/null 2>&1; then
+                pinst=1
+                _pv_get_v piv "$p"
+                [ -n "$pbr" ] || _pir_get_v pbr "$p" || pbr=""
+            fi
+            [ -n "$pbr" ] || pbr=$(prod_default_ref "$p" 2>/dev/null || printf 'main')
+            [[ "$pbr" =~ ^[A-Za-z0-9._-]{1,64}$ ]] && [[ "$pbr" != *..* ]] || pbr="main"
+            _vc_get_v ptv "$p" "$pbr" || ptv=""
+            piv="${piv//[|$'\r'$'\n']/}"
+            ptv="${ptv//[|$'\r'$'\n']/}"
+            _prod_local_dirs_v "$p"
+            for _pdd in ${_PLD_DIRS[@]+"${_PLD_DIRS[@]}"}; do
+                [ -n "$_pdd" ] && pdirs+="${pdirs:+,}$_pdd"
+            done
+            specs+=("${p}|${pbr}|${pinst}|${piv}|${ptv}|${pdirs}")
+        done
+        [ -n "$own_cfg" ] && cfg_scan_clear
+        _orig_fns_end
+        if [ ! -s "${GOINST_DIR}/changelog.json" ]; then
+            b64t=$(_w1_embed_b64_tmp 2>/dev/null || true)
+        fi
+        _goinst_w1_py changelog_all "$js" "$pend" "$hi" "$cm" "$mx" "$lg" "$VER_CACHE" "$GOINST_DIR" "${b64t:-}" \
+            "${GOINST_CL_WIDTH:-$(menu_cols || printf 76)}" "${specs[@]}" || rc=$?
+        [ -n "$b64t" ] && rm -f "$b64t"
+        return "$rc"
+    fi
     if [ "$id" != "@self" ] && ! valid_id "$id"; then
         if [ "$js" -eq 1 ]; then
             printf '{"status":"error","contract":1,"code":"invalid_product","message":"Unknown product: %s"}\n' "${id//[^A-Za-z0-9_@-]/}"
         else
-            usage
+            usage >&2
         fi
         return 64
     fi
@@ -25364,8 +28302,9 @@ ui_changelog_open() {
 }
 ui_cl_key() {
     [ "$UI_SCR" = changelog ] || return 1
+    if [ "$UI_KEY" = g ] && [ "${UI_RAWKEY:-}" = G ]; then UI_KEY=G; return 0; fi
     case "$UI_KEY" in
-        1|2|3|w|b|back|u|left|right|up|down|pgup|pgdn|home|end) return 0 ;;
+        1|2|3|w|b|back|u|left|right|up|down|pgup|pgdn|home|end|j|k|g|G|' '|$'\t'|о|О|л|Л|п|П) return 0 ;;
     esac
     return 1
 }
@@ -25375,14 +28314,14 @@ ui_cl_do() {
     mx=$(( n - vh )); [ "$mx" -lt 0 ] && mx=0
     case "$k" in
         1|2|3) UI_CL_TAB=$(( k - 1 )); UI_CL_OFF=0; ui_cl_load ;;
-        right|w) UI_CL_TAB=$(( (UI_CL_TAB + 1) % 3 )); UI_CL_OFF=0; ui_cl_load ;;
+        right|w|$'\t') UI_CL_TAB=$(( (UI_CL_TAB + 1) % 3 )); UI_CL_OFF=0; ui_cl_load ;;
         left) UI_CL_TAB=$(( (UI_CL_TAB + 2) % 3 )); UI_CL_OFF=0; ui_cl_load ;;
-        up) [ "$UI_CL_OFF" -gt 0 ] && UI_CL_OFF=$(( UI_CL_OFF - 1 )) ;;
-        down) [ "$UI_CL_OFF" -lt "$mx" ] && UI_CL_OFF=$(( UI_CL_OFF + 1 )) ;;
+        up|k|л|Л) [ "$UI_CL_OFF" -gt 0 ] && UI_CL_OFF=$(( UI_CL_OFF - 1 )) ;;
+        down|j|о|О) [ "$UI_CL_OFF" -lt "$mx" ] && UI_CL_OFF=$(( UI_CL_OFF + 1 )) ;;
         pgup) UI_CL_OFF=$(( UI_CL_OFF - vh )); [ "$UI_CL_OFF" -lt 0 ] && UI_CL_OFF=0 ;;
-        pgdn) UI_CL_OFF=$(( UI_CL_OFF + vh )); [ "$UI_CL_OFF" -gt "$mx" ] && UI_CL_OFF=$mx ;;
-        home) UI_CL_OFF=0 ;;
-        end) UI_CL_OFF=$mx ;;
+        pgdn|' ') UI_CL_OFF=$(( UI_CL_OFF + vh )); [ "$UI_CL_OFF" -gt "$mx" ] && UI_CL_OFF=$mx ;;
+        home|g|п) UI_CL_OFF=0 ;;
+        end|G|П) UI_CL_OFF=$mx ;;
         b|back) ui_back ;;
         u)
             if _ui_cl_can_update; then
@@ -25445,13 +28384,13 @@ ui_scr_changelog() {
         ui_body "${UI_FR[$i]}shadow${UI_US}${p}${UI_RS}"
     done
     ui_rep '░' "$W"; ui_body "text${UI_US} ${UI_RS}shadow${UI_US}${UI_P}${UI_RS}"
-    local kt ks kb ku
-    ut "вкладка" "tab"; kt="$UI_TX"; ut "прокрутка" "scroll"; ks="$UI_TX"; ut "назад" "back"; kb="$UI_TX"
+    local kt ks kp kb ku
+    ut "вкладка" "tab"; kt="$UI_TX"; ut "прокрутка" "scroll"; ks="$UI_TX"; ut "стр." "pg"; kp="$UI_TX"; ut "назад" "back"; kb="$UI_TX"
     if _ui_cl_can_update; then
         ut "обновить" "update"; ku="$UI_TX"
-        ui_keys_fit "1–3 ←→|$kt|" "↑↓ PgUp/Dn|$ks||lab" "u|$ku|" "Esc/b|$kb|$kb"
+        ui_keys_fit "1–3/Tab|$kt|" "↑↓/jk|$ks||lab" "Space/g/G|$kp||opt" "u|$ku|" "Esc/b|$kb|$kb"
     else
-        ui_keys_fit "1–3 ←→|$kt|" "↑↓ PgUp/Dn|$ks||lab" "Esc/b|$kb|$kb"
+        ui_keys_fit "1–3/Tab|$kt|" "↑↓/jk|$ks||lab" "Space/g/G|$kp||opt" "Esc/b|$kb|$kb"
     fi
 }
 
@@ -25767,21 +28706,31 @@ _kaskadctl_update_help() {  # _kaskadctl_update_help <kctl_bin> → prints bound
     return 0
 }
 
+_kaskadctl_bin() {
+    local r="${GOINST_FS_ROOT:-}"
+    if [ -x "$r/usr/local/bin/kaskadctl" ]; then
+        printf '%s' "$r/usr/local/bin/kaskadctl"; return 0
+    elif [ -x "$r/opt/kaskad/bin/kaskadctl" ]; then
+        printf '%s' "$r/opt/kaskad/bin/kaskadctl"; return 0
+    elif [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; then
+        command -v kaskadctl; return 0
+    fi
+    return 1
+}
+
 _prod_headless_update_probe() {  # _prod_headless_update_probe <id> [want_branch] → 0 if headless update available
-    local id="$1" want_br="${2:-}" r="${GOINST_FS_ROOT:-}" d bin kctl="" khelp="" inst_br=""
+    local id="$1" want_br="${2:-}" r="${GOINST_FS_ROOT:-}" d bin kctl="" khelp="" inst_br="" kver=""
     [ "${GOINST_HEADLESS_UPDATE:-}" = "1" ] && return 0
     [ "${GOINST_HEADLESS_UPDATE:-}" = "0" ] && return 1
     if [ "$id" = "gokaskad" ]; then
-        if [ -x "$r/usr/local/bin/kaskadctl" ]; then
-            kctl="$r/usr/local/bin/kaskadctl"
-        elif [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; then
-            kctl=$(command -v kaskadctl)
-        fi
+        kver=$(prod_version gokaskad 2>/dev/null) || kver=""
+        case "$kver" in [3-9].*|[1-9][0-9]*.*) ;; *) return 1 ;; esac
+        kctl=$(_kaskadctl_bin) || kctl=""
         if [ -n "$kctl" ] && khelp=$(_kaskadctl_update_help "$kctl"); then
             case "$khelp" in
                 *--expect-version*)
                     if [ -n "$want_br" ]; then
-                        inst_br=$(prod_installed_ref gokaskad 2>/dev/null || prod_default_ref gokaskad 2>/dev/null || printf 'dev')
+                        inst_br=$(prod_installed_ref gokaskad 2>/dev/null || prod_default_ref gokaskad 2>/dev/null || printf 'main')
                         if [ "$want_br" != "$inst_br" ]; then
                             case "$khelp" in *--branch*) ;; *) return 1 ;; esac
                         fi
@@ -25858,14 +28807,18 @@ action_cli() {
                     VER_TTL=0 digest_fetch >/dev/null 2>&1 || true
                 fi
             fi
-            local host_n kern is_cont="false" sref srem supd="false" pend_rb="" os_busy="false" os_st="idle" mut_busy="false" apt_lck="false" rl_until=""
+            local host_n kern is_cont="false" sref srem="" supd="false" pend_rb="" os_busy="false" os_st="idle" mut_busy="false" apt_lck="false" rl_until="" own_cfg=""
             local -a inc_list=() m_urls=()
-            host_n=$(hostname -s 2>/dev/null) || host_n="server"
+            _orig_fns_begin
+            if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
+            host_n="${HOSTNAME%%.*}"
+            [ -n "$host_n" ] || host_n=$(hostname -s 2>/dev/null) || host_n="server"
             [ -n "$host_n" ] || host_n="server"
             kern=$(uname -r 2>/dev/null || printf 'unknown')
             osup_container && is_cont="true"
-            sref=$(self_own_ref 2>/dev/null || printf 'main')
-            srem=$(ver_cache_get "$SELF_ID" "$sref" 2>/dev/null) || srem=""
+            _self_own_ref_v sref
+            [ -n "$sref" ] || sref="main"
+            _vc_get_v srem "$SELF_ID" "$sref" || srem=""
             if [ -n "$srem" ] && ver_newer "$GOINST_VERSION" "$srem"; then supd="true"; fi
             pend_rb=$(_ik_pending_rollback 2>/dev/null) || pend_rb=""
             for k in goamnezia govless; do _prod_incomplete "$k" && inc_list+=("$k"); done
@@ -25874,15 +28827,17 @@ action_cli() {
             mutate_lock_probe && mut_busy="true"
             [ -n "$(osup_lock_holder 2>/dev/null)" ] && apt_lck="true"
             rl_until=$(gh_limited 2>/dev/null) || rl_until=""
-            local p_cnt=0 id pbr plv prv
+            local p_cnt=0 id pbr="" plv="" prv="" _pfr=""
             [ "$supd" = "true" ] && p_cnt=$(( p_cnt + 1 ))
             for id in "${PRODUCTS[@]}"; do
-                prod_installed "$id" && ! prod_free_edition "$id" >/dev/null 2>&1 || continue
-                plv=$(prod_version "$id" 2>/dev/null) || plv=""
-                pbr=$(prod_installed_ref "$id" 2>/dev/null) || pbr="main"
-                prv=$(ver_cache_get "$id" "$pbr" 2>/dev/null) || prv=""
+                prod_installed "$id" && ! _pfe_get_v _pfr "$id" || continue
+                _pv_get_v plv "$id"
+                _pir_get_v pbr "$id" || pbr="main"
+                _vc_get_v prv "$id" "$pbr" || prv=""
                 [ -n "$plv" ] && [ -n "$prv" ] && ver_newer "$plv" "$prv" && p_cnt=$(( p_cnt + 1 ))
             done
+            [ -n "$own_cfg" ] && cfg_scan_clear
+            _orig_fns_end
             mapfile -t m_urls < <(mirrors_list_urls)
             local tok_st="${TOKEN_STATUS:-}"
             if [ -z "$tok_st" ]; then
@@ -26028,43 +28983,61 @@ OVPY
             _act_emit "$resp"; return 0 ;;
 
         products-list)
-            local want="${fl[product]:-all}" id pend_rb="" td
+            local want="${fl[product]:-all}" id pend_rb="" td own_cfg=""
             local -a pids=()
             if [ "$want" = "all" ]; then pids=("${PRODUCTS[@]}")
             elif valid_id "$want"; then pids=("$want")
             else resp=$(_act_err "invalid_product" "Unknown product: $want"); _act_emit "$resp"; return 64; fi
+            _orig_fns_begin
+            if [ "${_CFG_PREFETCH_ACTIVE:-0}" != 1 ]; then cfg_scan_prefetch; own_cfg=1; fi
             pend_rb=$(_ik_pending_rollback 2>/dev/null) || pend_rb=""
-            td=$(mktemp "${TMPDIR:-/tmp}/goinst-pl.XXXXXX") || return 1
+            td=$(mktemp "${TMPDIR:-/tmp}/goinst-pl.XXXXXX") || { [ -n "$own_cfg" ] && cfg_scan_clear; _orig_fns_end; return 1; }
+            local -a _pl_units=()
+            local _pl_us=""
+            if command -v systemctl >/dev/null 2>&1; then
+                local _plu
+                for id in "${pids[@]}"; do
+                    _prod_units_v _pl_us "$id"
+                    for _plu in $_pl_us; do _pl_units+=("$_plu"); done
+                done
+                [ "${#_pl_units[@]}" -gt 0 ] && unit_state_prefetch "${_pl_units[@]}"
+            fi
             for id in "${pids[@]}"; do
-                local inst=0 free="" inc="" ver="" br="" sha="" md="" refs_kv="" upd=0 tver="" tsha="" units_kv="" hi_ok=0 hu_ok=0 htier=2 r rv rsha u ust shaf
+                local inst=0 free="" inc="" ver="" br="" sha="" md="" refs_kv="" upd=0 tver="" tsha="" units_kv="" hi_ok=0 hu_ok=0 htier=2 r rv="" rsha u ust shaf _pnm="" _prs="" _pus=""
                 if prod_installed "$id"; then
                     inst=1
-                    free=$(prod_free_edition "$id" 2>/dev/null) || free=""
-                    ver=$(prod_version "$id" 2>/dev/null) || ver=""
+                    _pfe_get_v free "$id" || free=""
+                    _pv_get_v ver "$id"
                     if [ -z "$free" ]; then
-                        br=$(prod_installed_ref "$id" 2>/dev/null) || br=""
+                        _pir_get_v br "$id" || br=""
                         sha=$(prod_installed_sha "$id" 2>/dev/null) || sha=""
-                        md=$(prod_installed_mode "$id" 2>/dev/null) || md=""
+                        _prod_installed_mode_v md "$id" || md=""
                     fi
                 elif _prod_incomplete "$id"; then
                     inc="incomplete"
                 fi
-                for r in $(prod_refs "$id"); do
-                    rv=$(ver_cache_get "$id" "$r" 2>/dev/null) || rv=""
+                _prod_refs_v _prs "$id"
+                for r in $_prs; do
+                    _vc_get_v rv "$id" "$r" || rv=""
                     refs_kv+="${refs_kv:+,}${r}=${rv}"
                 done
-                [ -n "$br" ] || br=$(prod_default_ref "$id" 2>/dev/null || printf 'main')
-                tver=$(ver_cache_get "$id" "$br" 2>/dev/null) || tver=""
+                if [ -z "$br" ]; then
+                    br="${_prs%% *}"
+                    [ -n "$br" ] || br="main"
+                fi
+                _vc_get_v tver "$id" "$br" || tver=""
                 shaf="$(_ver_cache_file "$id" "$br").sha"
                 if [ -r "$shaf" ]; then read -r tsha _ < "$shaf" 2>/dev/null || tsha=""; fi
                 if [ "$inst" = 1 ] && [ -z "$free" ] && [ -n "$ver" ] && [ -n "$tver" ] && ver_newer "$ver" "$tver"; then
                     upd=1
                 fi
                 local _uf
-                for u in $(prod_units "$id"); do
+                _prod_units_v _pus "$id"
+                for u in $_pus; do
                     ust="unknown"
                     if command -v systemctl >/dev/null 2>&1; then
-                        case "$(unit_state "$u")" in
+                        _unit_state_calc "$u"
+                        case "$UNIT_STATE" in
                             run) ust="active" ;; off) ust="inactive" ;; down) ust="failed" ;; none) continue ;;
                         esac
                     fi
@@ -26073,10 +29046,14 @@ OVPY
                 done
                 case "$id" in goamnezia|govless) hi_ok=1; htier=1 ;; esac
                 if [ "$inst" = 1 ] && [ -z "$free" ] && _prod_headless_update_probe "$id"; then hu_ok=1; fi
+                _prod_name_v _pnm "$id"
                 printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
-                    "$id" "$(prod_name "$id")" "$inst" "$free" "$inc" "$ver" "$br" "$sha" "$md" \
+                    "$id" "$_pnm" "$inst" "$free" "$inc" "$ver" "$br" "$sha" "$md" \
                     "$refs_kv" "$upd" "$tver" "$tsha" "$units_kv" "$htier" "$hi_ok" "$hu_ok" >> "$td"
             done
+            unit_state_prefetch_clear
+            [ -n "$own_cfg" ] && cfg_scan_clear
+            _orig_fns_end
             resp=$(python3 -I - "$td" "$pend_rb" <<'PLPY'
 import json, sys
 items = []
@@ -26318,18 +29295,26 @@ real_root = os.path.realpath(r) if r else ""
 def p(path):
     return (r + path) if r else path
 def exists_in_root(path, require_file=False):
-    cand = p(path)
-    if not os.path.lexists(cand):
-        return False
-    if real_root:
-        try:
-            rp = os.path.realpath(cand)
-        except OSError:
+    cur = p(path)
+    if not r:
+        return os.path.isfile(cur) if require_file else os.path.exists(cur)
+    abs_root = os.path.abspath(r)
+    for _ in range(8):
+        if not os.path.lexists(cur):
             return False
-        if rp != real_root and not rp.startswith(real_root + os.sep):
+        if not os.path.islink(cur):
+            abs_cur = os.path.abspath(cur)
+            if os.path.commonpath([abs_root, abs_cur]) != abs_root:
+                return False
+            return os.path.isfile(abs_cur) if require_file else os.path.exists(abs_cur)
+        target = os.readlink(cur)
+        if os.path.isabs(target):
+            cur = os.path.normpath(os.path.join(abs_root, target.lstrip("/")))
+        else:
+            cur = os.path.normpath(os.path.join(os.path.dirname(cur), target))
+        if os.path.commonpath([abs_root, cur]) != abs_root:
             return False
-        return os.path.isfile(rp) if require_file else os.path.exists(rp)
-    return os.path.isfile(cand) if require_file else os.path.exists(cand)
+    return False
 def tcp_up(port):
     s = None
     try:
@@ -26573,7 +29558,7 @@ NDPY
             local def_pjson='{}'
             local op="${fl[operation]:-}" tgt="${fl[target]:-}" br="${fl[branch]:-}" md="${fl[mode]:-}" pjson="${fl[params-json]:-$def_pjson}"
             local elig="true" bcode="" breason="" req_tty="false" ssh_cmd="" from_v="" to_v="" t_sha="" brk="false" urg="normal"
-            local -a r_units=() cl_dig=()
+            local -a r_units=() cl_dig=() plan_warns=()
             if osup_busy; then
                 elig="false"; bcode="busy"; breason="Ubuntu OS upgrade is currently running"
             elif mutate_lock_probe; then
@@ -26610,6 +29595,9 @@ NDPY
                             elif [ -z "$to_v" ]; then
                                 elig="false"; bcode="version_unknown"
                                 breason="Target version for $(prod_name "$tgt") on branch ${br} is unknown (refresh version cache first)"
+                            fi
+                            if _gokaskad_major_upgrade "$tgt" "$from_v" "$to_v"; then
+                                plan_warns+=("$(bi "переход 2.x → 3.x (K-3): крупное обновление архитектуры (${from_v} → ${to_v})" "major upgrade 2.x → 3.x (K-3): major architecture upgrade (${from_v} → ${to_v})")")
                             fi
                             if changelog_has "$tgt" "$br"; then
                                 local tb clj cl_meta
@@ -26718,10 +29706,13 @@ SCLMPY
                             breason="No install-key rollback journal found for iid $rb_iid"
                         fi ;;
                     service_control)
-                        local su=""
-                        su=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print(p.get("unit") or sys.argv[2])' "$pjson" "$tgt" 2>/dev/null) || su="$tgt"
+                        local su="" sc_act="" _sc_pair=""
+                        _sc_pair=$(python3 -I -c 'import json,sys; p=json.loads(sys.argv[1]); print((p.get("unit") or sys.argv[2]) + "|" + str(p.get("action") or ""))' "$pjson" "$tgt" 2>/dev/null) || _sc_pair="${tgt}|"
+                        su="${_sc_pair%%|*}"
+                        sc_act="${_sc_pair#*|}"
                         case "$su" in
-                            goinstall-watch.timer|goinstall-shield.service|goinstall-shield.timer|goinstall-shield.path) r_units+=("$su") ;;
+                            goinstall-watch.timer|goinstall-shield.service|goinstall-shield.timer|goinstall-shield.path)
+                                [ "$sc_act" = "status" ] || r_units+=("$su") ;;
                             *) elig="false"; bcode="forbidden_unit"; breason="Only goinstall-* units are allowed" ;;
                         esac ;;
                     components_upgrade)
@@ -26808,9 +29799,13 @@ CDPY
                         resp=$(_act_err "invalid_operation" "Unknown operation: $op"); _act_emit "$resp"; return 64 ;;
                 esac
             fi
-            resp=$(python3 -I - "$elig" "$bcode" "$breason" "$req_tty" "$ssh_cmd" "$from_v" "$to_v" "$t_sha" "$brk" "$urg" "$pjson" "${r_units[*]:-}" "${cl_dig[0]:-}" "$br" <<'UPPY'
+            local _pw_s=""
+            if [ "${#plan_warns[@]}" -gt 0 ]; then
+                printf -v _pw_s '%s\n' "${plan_warns[@]}"
+            fi
+            resp=$(python3 -I - "$elig" "$bcode" "$breason" "$req_tty" "$ssh_cmd" "$from_v" "$to_v" "$t_sha" "$brk" "$urg" "$pjson" "${r_units[*]:-}" "${cl_dig[0]:-}" "$br" "$_pw_s" <<'UPPY'
 import json, sys
-(elig, bcode, breason, rtty, ssh_cmd, fv, tv, tsha, brk, urg, pjson, units_s, cl0, br_s) = sys.argv[1:15]
+(elig, bcode, breason, rtty, ssh_cmd, fv, tv, tsha, brk, urg, pjson, units_s, cl0, br_s, warns_s) = sys.argv[1:16]
 p = json.loads(pjson) if pjson else {}
 tv = tv or str(p.get("target_version") or "")
 tsha = tsha or str(p.get("target_sha") or "")
@@ -26834,6 +29829,7 @@ out = {
         "tunnel_drop": False,
         "rollback_available": True,
     },
+    "warnings": [w for w in warns_s.splitlines() if w],
     "changelog_digest": [cl0] if cl0 else [],
 }
 sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -26889,11 +29885,14 @@ UPPY
                     "$(printf '{"ssh_fallback_cmd":"goinstall --install %s %s"}' "$pid" "$br")")
                 _act_emit "$resp"; return 1
             fi
-            local urc=0 r="${GOINST_FS_ROOT:-}"
-            if [ "$pid" = "gokaskad" ] && { [ -x "$r/usr/local/bin/kaskadctl" ] || { [ -z "$r" ] && command -v kaskadctl >/dev/null 2>&1; }; }; then
-                local kctl="$r/usr/local/bin/kaskadctl" khelp=""
+            local urc=0 r="${GOINST_FS_ROOT:-}" kctl="" kver=""
+            if [ "$pid" = "gokaskad" ]; then
+                kver=$(prod_version gokaskad 2>/dev/null) || kver=""
+                case "$kver" in [3-9].*|[1-9][0-9]*.*) kctl=$(_kaskadctl_bin) || kctl="" ;; esac
+            fi
+            if [ "$pid" = "gokaskad" ] && [ -n "$kctl" ]; then
+                local khelp=""
                 local -a kargs=(update run --expect-version "$want_v")
-                [ -x "$kctl" ] || kctl=$(command -v kaskadctl)
                 khelp=$(_kaskadctl_update_help "$kctl") || khelp=""
                 case "$khelp" in *--yes*) kargs+=(--yes) ;; esac
                 case "$khelp" in *--json*) kargs+=(--json) ;; esac
@@ -26996,11 +29995,8 @@ UPPY
                         bash "$pkgd/govless/bootstrap.sh" --action=key-install --json ) || irc=$?
                 fi
             else
-                if [ -z "${TOKEN:-}" ]; then
-                    rm -rf -- "$wdir"; mutate_lock_release
-                    resp=$(_act_err "token_missing" "Club access key is required to download private product bootstrap.sh"); _act_emit "$resp"; return 1
-                fi
-                if ! fetch_raw "$(prod_repo "$pid")" "$br" "bootstrap.sh" "$wdir/bootstrap.sh"; then
+                _he_entry=$(prod_entry "$pid" "$br" 2>/dev/null || printf 'bootstrap.sh')
+                if ! fetch_raw "$(prod_repo "$pid")" "main" "$_he_entry" "$wdir/bootstrap.sh"; then
                     rm -rf -- "$wdir"; mutate_lock_release
                     resp=$(_act_err "download_failed" "Could not download bootstrap.sh"); _act_emit "$resp"; return 1
                 fi
@@ -27325,1224 +30321,1495 @@ RBPY
 }
 
 # BEGIN_GOINST_EMBED
-GOINST_MCP_BUNDLE_SHA="f23d08bf34bb89873e69ceb2c56673b81554bc3b9e21fb2860380f2c9676b88a"
+GOINST_MCP_BUNDLE_SHA="46e3d850ef68ef6e608c3dff61eef431d3852a9a9d0a49b706dcd0cca5726953"
 goinst_embed_payload() {
 cat <<'GOINST_EMBED_EOF'
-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
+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
+n18//7Kf/x/QdgcmAKAFAA==
 GOINST_EMBED_EOF
 }
 # END_GOINST_EMBED
@@ -28632,7 +31899,7 @@ main() {
         --versions) show_versions; exit 0 ;;
         # Без слова — в своей ветке (запомненной, иначе main); со словом —
         # переход на названную ветку, она и запоминается.
-        --self-update) self_update "${2:-}"; exit $? ;;
+        --self-update) reattach_tty; self_update "${2:-}"; exit $? ;;
         --watch) os_detect; shield_sync; summary_watch; exit 0 ;;
         --net) reattach_tty; net_mtu_offer force; exit $? ;;
         --components) shift; reattach_tty; comp_cli "$@"; exit $? ;;
@@ -28647,15 +31914,12 @@ main() {
         --mcp-http) shift; mcp_http_cli "$@"; exit $? ;;
         --summary)
             case "${2:-}" in
-                on)  summary_enable && ok "$(bi "Сводка при входе включена: опрос раз в 30 минут." "Login summary is on: polling every 30 minutes.")"; exit 0 ;;
+                on)  if summary_enable; then ok "$(bi "Сводка при входе включена: опрос раз в 30 минут." "Login summary is on: polling every 30 minutes.")"; exit 0
+                     else err "$(bi "Не удалось включить сводку при входе." "Could not enable the login summary.")"; exit 1; fi ;;
                 off) summary_disable; ok "$(bi "Сводка при входе выключена, таймер снят." "Login summary is off, the timer is removed.")"; exit 0 ;;
                 *) usage; exit 64 ;;
             esac ;;
         --key)
-            # Репозиторий публичный: ключ не нужен. --key без аргумента — краткий ответ.
-            if [ -z "${2:-}" ]; then
-                echo "$(bi "Ключ не нужен: репозиторий публичный." "No key needed: repository is public.")"; exit 0
-            fi
             case "${2:-}" in
                 forget) token_forget; ok "$(bi "Сохранённый ключ удалён." "The saved key is removed.")"; exit 0 ;;
                 check)  token_load || { err "$(bi "Ключа нет." "No key.")"; exit 1; }
@@ -28664,12 +31928,12 @@ main() {
                             ok)     ok "$(bi "Ключ читает все репозитории продуктов." "The key reads every product repository.")"; exit 0 ;;
                             denied) warn "$(bi "Ключ не открывает: ${TOKEN_DENIED}" "The key does not open: ${TOKEN_DENIED}")"; exit 2 ;;
                             nonet)  warn "$(bi "До GitHub не достучаться." "GitHub is unreachable.")"
-                                    [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(bi "Пробовал ${GH_TRIES} раза на каждый запрос, ожидание до ${GH_MT} с." "Tried ${GH_TRIES} times per request, waiting up to ${GH_MT} s.")"
+                                    [ -n "${TOKEN_NETRC:-}" ] && say "$(bi "Причина" "Cause"): $(gh_net_reason "$TOKEN_NETRC"). $(_gh_tries_say)"
                                     exit 3 ;;
-                            limited) warn "$(bi "Исчерпан общий лимит запросов GitHub, снова заработает к $(gh_reset_text). Ключ не виноват." "The shared GitHub request limit is used up until $(gh_reset_text). GitHub access is not at fault.")"; exit 4 ;;
+                            limited) warn "$(bi "Исчерпан общий лимит запросов GitHub, снова заработает к $(gh_reset_text). Ключ не виноват." "The shared GitHub request limit is used up until $(gh_reset_text). The key is not at fault.")"; exit 4 ;;
                             *)      err "$(bi "GitHub этот ключ не принимает." "GitHub rejects this key.")"; exit 1 ;;
                         esac ;;
-                ''|set)  TOKEN=""; TOKEN_FROM=""; token_prompt; exit $? ;;
+                ''|set)  reattach_tty; TOKEN=""; TOKEN_FROM=""; token_prompt; exit $? ;;
                 *) usage; exit 64 ;;
             esac ;;
         --check)
@@ -28692,12 +31956,17 @@ main() {
             mode_arg "$2" "$im" || exit 64
             osup_busy_refuse && exit 1
             reattach_tty; net_mtu_offer; self_install; shield_offer
+            if [ -z "${TOKEN:-}" ] && [ -z "${GOINST_NO_NET:-}" ] && prod_needs_token "$2" && [ -t 0 ]; then
+                ensure_token || exit 1
+            fi
             versions_fetch "$2"
             ref_arg "$2" "$ir" || exit 64
             REF="$ir"
             free_takeover_note "$2"
             if [ -n "$im" ]; then MODE="$im"
             elif ! mode_resolve "$2"; then ask_mode "$2" || exit 1; fi
+            preflight "$2" "$MODE"; local rc=$?
+            if [ "$rc" -eq 1 ] && [ -z "${GOINST_FORCE:-}" ]; then exit 1; fi
             # Ветка: названная в команде — согласие, вопроса нет. Не названа и
             # терминала нет — стоящая или стабильная (ref_headless), молча на
             # нестабильную не уходим. С терминалом — выбор человека, а на
@@ -28717,8 +31986,6 @@ main() {
             else
                 ref_change_say "$2" "$REF"
             fi
-            preflight "$2" "$MODE"; local rc=$?
-            if [ "$rc" -eq 1 ] && [ -z "${GOINST_FORCE:-}" ]; then exit 1; fi
             run_product_installer "$2"; rc=$?
             installer_postcheck "$2" "${REF:-$(prod_ref "$2")}" "$rc" || true
             shield_postcheck "$2"
