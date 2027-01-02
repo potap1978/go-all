@@ -26,13 +26,15 @@ REV_FORK351 = "13fb1216107a179f9c66da2d4a67fe3f8a434e64"
 REV_FORK353 = "756ece7593bf0b023c74bea67d59424c1418ff41"
 REV_FORK354 = "d7350a7f249d4cdbeb393ba59a64b28f2d649850"
 REV_FORK355 = "20dcbaf97ab36d98835bf9e442c4e49371b0df67"
+REV_FORK357 = "02f614eac26bd2b028bf4052c4beace06782652b"
 REV_FORK356 = "1348c9d660f5d47bbd0dcdc50d712d703a757751"
-FORK356_SUM = "fa1d4b21365ead7d2cea9d4d9fc0ca6214271bb60150bf68bf1c7db9c15eaeb0"
-FORK355_SUM = "49a406b8d4557cd2ef962ca3daa0cbb3eefd6a05a51e0e86cba5c7a4f17c775b"
-FORK354_SUM = "6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a"
-FORK353_SUM = "3b1382ad79cdcadc9e53d3b9ef1771afc233da9280282e0205fc159d961566ae"
-FORK351_SUM = "dbea1163e588d58b4a797186ceda07f9c4e35fc7194cbd649578ffb5ee863c57"
-FORK35_SUM = "b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312"
+FORK357_SUM = "749e95a6a466e03732ab09ea0ae2694c5f031564c8bb656c63b33c0306630934"
+FORK356_SUM = "f0cfa048d2868b2a40aa295243a200a8eaab93ad77a8368a44ca3a6daadd09fe"
+FORK355_SUM = "527bdefe645583415552b483abe67e54ce6114d01789a51d981520be1287079f"
+FORK354_SUM = "31de7ec09d62da25fe70ad935bc3646fd97bb6737be247df969da11f6f63114e"
+FORK353_SUM = "9a275fdbc07a99dd31c73ffc379695a0233826a4aec343e52f17aa3d561f93fb"
+FORK351_SUM = "961498eb8151ff7f5e2ac1f2a06eec22226351ca4108a426bc882cc462a1a02a"
+FORK35_SUM = "a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e"
 REV3411 = "f179611d7b47f0d502410cc3ed62c0b32d6e7a06"
 REV_FORK3411 = "35a533a9c30914fa369615255a23dd5e76aca035"
 REV3410 = "f264643e94a26c40d772143a5632f0db0bbcdb8f"
@@ -356,33 +358,18 @@ class Release34Test(unittest.TestCase):
         part = self.readme[self.readme.index("### Как откатить"):]
         part = part[:part.index("\n### ", 1)]
         ru, en = part.split("*In English.*", 1)
-        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.5.10 на 3.5.9**"))
-        self.assertTrue(en.startswith(" **Rolling back from 3.5.10 to 3.5.9**"))
-        ru359 = ru.index("**Откат с 3.5.9 на 3.5.8**")
-        en359 = en.index("**Rolling back from 3.5.9 to 3.5.8**")
-        for sec in (ru[:ru359], en[:en359]):
-            self.assertIn("kaskad-pro/%s/install.sh" % REV359, sec)
-            self.assertIn("--proto-redir =https", sec)
-            self.assertIn("sha256sum -c -", sec)
-            self.assertIn("cebee40a3b925aa9d7c853260182f8cc668ee232da35e135b1fe1b8788fa2b6e  installer-3.5.9.sh", sec)
-            self.assertNotIn(REV358, sec)
-        ru358 = ru.index("**Откат с 3.5.8 на 3.5.7**")
-        en358 = en.index("**Rolling back from 3.5.8 to 3.5.7**")
-        for sec in (ru[:ru358], en[:en358]):
-            self.assertIn("kaskad-pro/%s/install.sh" % REV358, sec)
-            self.assertIn("--proto-redir =https", sec)
-            self.assertIn("sha256sum -c -", sec)
-            self.assertIn("a81bbb3fa87103ffeca2c5cdfe6b28c06fbda9063de045aa30f113885b7669ca  installer-3.5.8.sh", sec)
+        self.assertTrue(ru[len("### Как откатить"):].lstrip().startswith("**Откат с 3.5.10 на 3.5.7**"))
+        self.assertTrue(en.startswith(" **Rolling back from 3.5.10 to 3.5.7**"))
         ru357 = ru.index("**Откат с 3.5.7 на 3.5.6**")
         en357 = en.index("**Rolling back from 3.5.7 to 3.5.6**")
-        for sec in (ru[ru358:ru357], en[en358:en357]):
-            self.assertIn("kaskad-pro/%s/install.sh" % REV357, sec)
+        for sec in (ru[:ru357], en[:en357]):
+            self.assertIn("potap1978/go-all/%s/gokaskad/dev/install.sh" % REV_FORK357, sec)
             self.assertIn("--proto-redir =https", sec)
             self.assertIn("sha256sum -c -", sec)
-            self.assertIn("2a2ffd652ec9d6cf4e0e2a253bfc545aad1c9f163e74d6578f4e44c514d77caf  installer-3.5.7.sh", sec)
+            self.assertIn("%s  installer-3.5.7.sh" % FORK357_SUM, sec)
         ru356 = ru.index("**Откат с 3.5.6 на 3.5.5**")
         en356 = en.index("**Rolling back from 3.5.6 to 3.5.5**")
-        for sec in (ru[:ru356], en[:en356]):
+        for sec in (ru[ru357:ru356], en[en357:en356]):
             self.assertIn("potap1978/go-all/%s/gokaskad/dev/install.sh" % REV_FORK356, sec)
             self.assertIn("--proto-redir =https", sec)
             self.assertIn("sha256sum -c -", sec)
@@ -427,7 +414,7 @@ class Release34Test(unittest.TestCase):
             self.assertIn("potap1978/go-all/%s/gokaskad/dev/install.sh" % REV_FORK3411, sec)
             self.assertIn("--proto-redir =https", sec)
             self.assertIn("sha256sum -c -", sec)
-            self.assertIn("d78420cfab944a35822078646b3b64d480a618c433f27edddedd2bfec02eeb83  installer-3.4.11.sh", sec)
+            self.assertIn("0cd07e7f0b04270461596b2437edeb4aaf9de15ca4a954bc9762befafce4e908  installer-3.4.11.sh", sec)
         self.assertNotIn("kaskad-pro/", part)
         self.assertNotIn("anten-ka", part)
         # Blocks that do exist in the fork README, with their fork checksums.

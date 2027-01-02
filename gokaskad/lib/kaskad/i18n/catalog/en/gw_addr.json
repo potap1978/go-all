@@ -1,0 +1,19 @@
+{
+ "gw_addr.err.base_format": "the gateway’s address base must be a network like 10.77.0.0/16, not {value}",
+ "gw_addr.err.base_private": "the gateway network must be a /16 within 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, not {net}",
+ "gw_addr.err.base_rfc1918": "the gateway network must be a /16 within 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, not {net}",
+ "gw_addr.err.no_free": "No free network for the gateway: {why}",
+ "gw_addr.err.no_subnet": "inbound {kind} has no subnet of its own",
+ "gw_addr.err.pool_full": "subnet {net} is out of addresses ({count} devices)",
+ "gw_addr.err.unknown_pool": "unknown address pool {pool}",
+ "gw_addr.why.address": "address {cidr} on {dev}",
+ "gw_addr.why.route": "route {net}",
+ "gw_addr.why.route_dev": "route {net} via {dev}",
+ "gw_addr.why.taken": "{net} is taken: {why}",
+ "gw_addr.err.pool_format": "the network of a protocol looks like 10.77.42.0/24, not {value}",
+ "gw_addr.err.pool_host": "{value} is an address inside a network, not the network itself; did you mean {net}?",
+ "gw_addr.err.pool_size": "the network of a protocol is a /24 only (256 addresses), not {net}",
+ "gw_addr.err.pool_private": "the network of a protocol is private only: inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, not {net}",
+ "gw_addr.err.pool_outside": "the network of a protocol is a /24 inside the gateway network {base}, and {net} is outside it; another range — by changing the gateway network (Settings › Gateway › Gateway network)",
+ "gw_addr.err.pool_dns": "{net} holds the gateway DNS {dns}; choose another /24"
+}

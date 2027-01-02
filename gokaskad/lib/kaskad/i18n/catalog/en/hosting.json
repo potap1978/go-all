@@ -1,0 +1,11 @@
+{
+  "hosting.cabinet": "Sign in on the partner website. Enter your password and verification code there only. Choose “Check login” to test a connected profile.",
+  "hosting.change_ip": "Include the VPS ID and current IPv4 in the ticket. Ask for a quote and expected downtime. Request that support wait for approval. Afterwards check server networking, VPN and A records.",
+  "hosting.add_ipv4": "Select the VPS, open Upgrade options, add one IP and continue. Check the prorated fee and new renewal price. After payment, agree on a reboot time in the ticket.",
+  "hosting.dns_a": "Open Domains → DNS hosting and select the authoritative zone. Enter the record name and IPv4. Review the old value and TTL before saving. If the zone is hosted elsewhere, make the change there.",
+  "hosting.buy_domain": "Check availability and both registration and renewal prices. Enter registrant details only with the registrar. Confirm the term and price in the cart. After registration configure NS and an A record.",
+  "hosting.tickets": "Open support tickets in the dashboard. Check the subject, number and latest reply before sending. Never include passwords, keys or sign-in codes.",
+  "hosting.web_add_ipv4": "Select a VPS and open network management. Check both the initial and recurring fees for the extra IPv4. Confirm the purchase in the dashboard.",
+  "hosting.web_dns_a": "Open DNS management for the delegated zone. Check the record name, previous IPv4 and TTL. Confirm creation or editing in the dashboard.",
+  "hosting.web_change_ip": "Select the server and primary IPv4. Review the replacement price, downtime and server access. Update A records after confirming the change."
+}

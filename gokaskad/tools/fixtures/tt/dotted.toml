@@ -1,0 +1,17 @@
+loglevel = "info"
+vpn_mode = "general"
+killswitch_enabled = true
+exclusions = []
+endpoint.hostname = "vpn.example.com"
+endpoint.addresses = ["203.0.113.30:443", "[2001:db8::30]:443"]
+endpoint.has_ipv6 = true
+endpoint.username = "myuser"
+endpoint.password = 'my"literal\pass'
+endpoint.client_random = "aabbcc"
+endpoint.skip_verification = false
+endpoint.certificate = ""
+endpoint.dns_upstreams = ["tls://1.1.1.1"]
+endpoint.upstream_protocol = "http3"
+endpoint.tls_profile = "chrome"
+endpoint.anti_dpi = true
+endpoint.name = "Example VPN"

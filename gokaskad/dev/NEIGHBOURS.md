@@ -42,7 +42,7 @@
 ## Признаки установки, пути и интеграция с `goInstaller`
 
 - **Признак установки:** исполняемый `/usr/local/bin/gokaskad` (и `/opt/kaskad/bin/kaskadctl` для ядра 3.x), версия в начале `/usr/local/bin/gokaskad` (`KASKAD_VERSION="3.x.y"`).
-- **Источник установки:** `/etc/kaskad/.install-source` (`branch=...`, `sha=...`, `repo=anten-ka/kaskad-pro`) и `KASKAD_COMMIT` / `KASKAD_BRANCH` в `/etc/kaskad/config`.
+- **Источник установки:** `/etc/kaskad/.install-source` (`branch=...`, `sha=...`, `repo=potap1978/go-all`) и `KASKAD_COMMIT` / `KASKAD_BRANCH` в `/etc/kaskad/config`.
 - **Безголовое обновление:** `kaskadctl update run --yes --json --expect-version <ver> [--branch <branch>]`.
 - **Описание MCP для федерации `goinstall-mcp`:** `/etc/go-mcp.d/gokaskad.json` (`0644`, без секретов; `owner: "gokaskad"`, `stdio_bin: "/usr/local/bin/kaskad-mcp"`, `http_url: "http://127.0.0.1:1980/api/v1/mcp"`), удаляется при полном удалении продукта.
 - **Свои файлы в `nginx`:** `/etc/nginx/sites-available/kaskad` (`sites-enabled/kaskad`) и `/etc/nginx/sites-available/kaskad-acme` (`sites-enabled/kaskad-acme`); конфиги соседей (`govless`, `gotelegram`, `goamnezia`, `godns`) не изменяются.

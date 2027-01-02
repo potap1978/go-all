@@ -1,0 +1,63 @@
+/* Kaskad · окно видео-подсказки (vid.js). Подключается после ../tokens.css и ../components.css: цвета, радиусы и тени —
+   токенами, кнопки шапки — как .gx-close панели. CSP style-src 'self': место и размер окна — переменные CSS, которые
+   ставит vid.js (--qsv-x, --qsv-y, --qsv-w); состояния — атрибутами data-*.
+   Слой: плавающее окно — выше страницы, ниже её окон и шторок (qs.css: .qs-modal 20, .qs-backdrop 24, .qs-sheet 25,
+   .qs-toast 40); во весь экран — над окнами и шторками страницы (они под ним inert), ниже всплывающих сообщений. */
+.qs-vid { position: fixed; z-index: 15; left: var(--qsv-x, 16px); top: var(--qsv-y, 16px); width: var(--qsv-w, 420px); display: flex; flex-direction: column;
+  overflow: hidden; border-radius: var(--r-tile); background: var(--surface); color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--border), var(--overlay-shadow); font: 400 var(--fs-md)/1.4 var(--font); animation: hero-fade .15s; }
+/* кромка — тенью, а не рамкой: ширина окна равна ширине кадра, высота — шапка + 16:9 + нижняя кромка (расчёт vid.js) */
+.qs-vid:focus { outline: none; }
+.qs-vid:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.qs-vid :is(button):focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; box-shadow: none; }
+
+/* шапка: за неё окно тянут; «рука» слева — то же с клавиатуры (стрелки) */
+.qs-vid__head { flex: none; height: 44px; display: flex; align-items: center; gap: 2px; padding: 0 4px; cursor: grab; touch-action: none;
+  user-select: none; -webkit-user-select: none; }
+.qs-vid[data-drag="move"] .qs-vid__head { cursor: grabbing; }
+.qs-vid__title { flex: 1; min-width: 0; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--fs-md) var(--font); }
+.qs-vid__grip, .qs-vid__btn { width: 36px; height: 36px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--r-btn);
+  background: transparent; color: var(--text-2); cursor: pointer; }
+.qs-vid__grip { color: var(--text-3); cursor: inherit; }
+.qs-vid__btn:hover { background: var(--surface-2); color: var(--foreground); }
+.qs-vid__min > .gi { transition: transform .15s var(--ease); }
+.qs-vid[data-min] .qs-vid__min > .gi { transform: rotate(180deg); }
+/* «смотреть / пауза» в шапке — только у свёрнутого окна (у развёрнутого — кнопки самого ролика) */
+.qs-vid__play { display: none; }
+.qs-vid[data-min] .qs-vid__play { display: grid; }
+.qs-vid__i-pause, .qs-vid[data-playing] .qs-vid__i-play { display: none; }
+.qs-vid[data-playing] .qs-vid__i-pause { display: inline-flex; }
+
+/* кадр 16:9; строка состояния поверх него */
+.qs-vid__body { position: relative; flex: none; aspect-ratio: 16 / 9; background: #000; }
+.qs-vid__v { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.qs-vid[data-drag] .qs-vid__v { pointer-events: none; }
+.qs-vid__msg { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); padding: 4px 10px; border-radius: var(--r-field); background: rgba(0, 0, 0, .6);
+  color: #fff; font-size: var(--fs-sm); pointer-events: none; }
+.qs-vid__msg:empty, .qs-vid__body[data-state="ok"] > .qs-vid__msg { display: none; }
+.qs-vid__body[data-state="fail"] > .qs-vid__msg { inset: 0; max-width: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-3); padding: var(--sp-4); border-radius: 0; background: var(--surface-2); color: var(--text-2); font-size: var(--fs-md); text-align: center;
+  text-wrap: pretty; pointer-events: auto; }
+.qs-vid__body[data-state="fail"] > .qs-vid__v { visibility: hidden; }
+
+/* нижняя кромка с уголком размера: не поверх кнопок самого ролика */
+.qs-vid__foot { flex: none; height: 14px; display: flex; justify-content: flex-end; }
+.qs-vid__size { position: relative; width: 28px; height: 14px; flex: none; padding: 0; border: 0; border-radius: 0 0 var(--r-tile) 0; background: transparent;
+  cursor: nwse-resize; touch-action: none; }
+.qs-vid__size::before { content: ""; position: absolute; right: 5px; bottom: 4px; width: 7px; height: 7px; border-right: 2px solid var(--text-3);
+  border-bottom: 2px solid var(--text-3); border-radius: 0 0 2px 0; }
+.qs-vid__size:hover::before, .qs-vid[data-drag="size"] .qs-vid__size::before { border-color: var(--foreground); }
+.qs-vid[data-min] .qs-vid__body, .qs-vid[data-min] .qs-vid__foot { display: none; }
+
+/* во весь экран (телефон, планшет, узкое окно): шапка с названием и × справа, под ней кадр 16:9 по центру на чёрном
+   (и лёжа); вырезы экрана — отступами; не тянется, не меняет размер и не сворачивается. Страница под окном не
+   прокручивается (data-qsv="full" на <html>; прокрутку мастера держит qs.css) */
+.qs-vid[data-dock="full"] { inset: 0; width: auto; height: auto; z-index: 30; border-radius: 0; box-shadow: none; background: #000; color: #fff;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); overscroll-behavior: contain; }
+.qs-vid[data-dock="full"] .qs-vid__head { height: 52px; padding: 0 4px 0 16px; cursor: default; touch-action: auto; }
+.qs-vid[data-dock="full"] :is(.qs-vid__grip, .qs-vid__min, .qs-vid__play, .qs-vid__foot) { display: none; }
+.qs-vid[data-dock="full"] .qs-vid__btn { width: 44px; height: 44px; color: #fff; }
+.qs-vid[data-dock="full"] .qs-vid__btn:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.qs-vid[data-dock="full"] .qs-vid__body { flex: 1; min-height: 0; aspect-ratio: auto; }
+html[data-qsv="full"], html[data-qsv="full"] body { overflow: hidden; }
+@media (prefers-reduced-motion: reduce) { .qs-vid, .qs-vid * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

@@ -1,0 +1,5 @@
+# Kaskad 3 gateway: TrustTunnel TLS host. Written by kaskadctl, edits are lost.
+[[main_hosts]]
+hostname = "vpn.example.com"
+cert_chain_path = "/opt/kaskad/gw/tt/tls/cert.pem"
+private_key_path = "/opt/kaskad/gw/tt/tls/key.pem"

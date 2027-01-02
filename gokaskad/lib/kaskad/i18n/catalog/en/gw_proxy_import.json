@@ -1,0 +1,18 @@
+{
+ "gw_proxy_import.bad_row": "Check the address, port and credentials. Enclose IPv6 addresses in square brackets.",
+ "gw_proxy_import.protocol": "Set Protocol to SOCKS5, HTTP or HTTP / SOCKS5.",
+ "gw_proxy_import.bad_udp": "Use yes or no in the UDP column. Use udp=1 or udp=0 in a link.",
+ "gw_proxy_import.http_udp": "HTTP CONNECT only supports TCP. Disable UDP or choose SOCKS5.",
+ "gw_proxy_import.options": "Check the proxy protocol and UDP mode.",
+ "gw_proxy_import.too_big": "Import up to {rows} rows and {kb} KB at a time.",
+ "gw_proxy_import.uri_limit": "The converted links exceed {kb} KB. Split the list into smaller batches.",
+ "gw_proxy_import.xlsx": "Cannot read the first XLSX sheet. Save the values without formulas as UTF-8 CSV and try again.",
+ "gw_proxy_import.bad_file": "Paste a list or select an XLSX, TXT or CSV file. Save text files as UTF-8.",
+ "gw_proxy_import.empty": "The list contains no proxy rows.",
+ "gw_proxy_import.repeat": "Duplicate of row {row}.",
+ "gw_proxy_import.rejected": "The gateway rejected this proxy. Check that the address does not point back to this server.",
+ "gw_proxy_import.no_valid": "No valid proxies. Check the highlighted rows.",
+ "gw_proxy_import.full": "This row would exceed the pool limit of {max} exits.",
+ "gw_proxy_import.failed": "Could not add proxies. Refresh the exits and check the group and remaining pool capacity.",
+ "gw_proxy_import.warning": "The gateway reported warnings while adding proxies. Check the status of the exits."
+}

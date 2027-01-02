@@ -1,0 +1,36 @@
+/* Kaskad 3.3.7.17 — English texts of the «TrustTunnel» part (pages/tt.js). Same keys as tt-i18n-ru.js; laid over the
+   Russian one (a missing key stays Russian). */
+window.KASKAD_I18N_ADD_EN = window.KASKAD_I18N_ADD_EN || {};
+window.KASKAD_I18N_ADD_EN["tt"] = {
+  "tt.h3": "HTTP/3",
+  "tt.on": "on",
+  "tt.off": "off",
+  "tt.h3D": "a second link over UDP, the same port",
+  "tt.linkTcp": "main · TCP",
+  "tt.linkUdp": "second · UDP",
+  "tt.cert": "Certificate",
+  "tt.certLe": "domain {domain} · Let’s Encrypt until {date}",
+  "tt.certDom": "domain {domain}",
+  "tt.leUntil": "Let’s Encrypt until {date}",
+  "tt.certSelf": "self-signed until {date}",
+  "tt.certSelfNo": "self-signed",
+  "tt.certRo": "The domain certificate — changed in “Domain and site”.",
+  "tt.on443": "On 443",
+  "tt.on443Off": "off — needs",
+  "tt.sniName": "“Shared port 443”",
+  "tt.sniNode": "sorted by name",
+  "tt.on443Sw": "TrustTunnel on 443",
+  "tt.on443D": "over TCP, by the name {host}",
+  "tt.on443Dn": "over TCP, by a name in the domain",
+  "tt.on443Na": "Unavailable: “Shared port 443” is off.",
+  "tt.on443Go": "Turn on in “Domain and site”",
+  "tt.udp": "UDP",
+  "tt.udpOn": "by the shared path of the TrustTunnel devices",
+  "tt.udpMixed": "closed — the devices have different paths",
+  "tt.udpNone": "no devices",
+  "tt.portOne": "One number for both TCP and UDP; UDP is needed only for HTTP/3.",
+  "tt.udpOnT": "UDP (calls, QUIC) over TrustTunnel: yes — by the shared path of the TrustTunnel devices, without the “Russian sites direct” rules and the user’s lists.",
+  "tt.udpMixedT": "UDP (calls, QUIC) over TrustTunnel is closed: the TrustTunnel devices have different paths. UDP works when all TrustTunnel devices share one path.",
+  "tt.ping": "ping does not work over TrustTunnel — that is normal; check the connection by opening a site.",
+  "tt.self": "No domain — a self-signed certificate: it is in the link itself, and the app checks exactly that one. A domain is more robust."
+};

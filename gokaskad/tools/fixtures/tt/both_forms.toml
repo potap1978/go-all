@@ -1,0 +1,24 @@
+hostname = "a.example.com"
+loglevel = "info"
+vpn_mode = "general"
+killswitch_enabled = true
+exclusions = []
+
+[endpoint]
+hostname = "vpn.example.com"
+addresses = ["203.0.113.30:443", "[2001:db8::30]:443"]
+has_ipv6 = true
+username = "myuser"
+password = 'my"literal\pass'
+client_random = "aabbcc"
+skip_verification = false
+certificate = ""
+dns_upstreams = ["tls://1.1.1.1"]
+upstream_protocol = "http3"
+tls_profile = "chrome"
+anti_dpi = true
+name = "Example VPN"
+
+[listener.tun]
+included_routes = ["0.0.0.0/0", "2000::/3"]
+mtu_size = 1350

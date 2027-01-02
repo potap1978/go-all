@@ -41,10 +41,10 @@ K3_REPO="${K3_REPO:-potap1978/go-all}"
 # go-all monorepo: kaskad lives under gokaskad/<branch>/. Map a ref to its path in the repo.
 k3_mono_path() {
     case "$1" in
-        dev)  echo "main/gokaskad/dev" ;;
-        main) echo "main/gokaskad" ;;
-        test) echo "main/gokaskad/test" ;;
-        *)    echo "$1" ;;
+        dev)      echo "main/gokaskad/dev" ;;
+        main|test) echo "main/gokaskad" ;;
+        k-2retro) echo "main/gokaskad/k-2retro" ;;
+        *)        echo "$1" ;;
     esac
 }
 K3_SELF="${BASH_SOURCE[0]:-$0}"; case "$K3_SELF" in /*) ;; *) K3_SELF="$PWD/$K3_SELF" ;; esac

@@ -1,0 +1,5 @@
+{
+ "gw_in_v6cap.cap_off": "The device’s own IPv6 may bypass the server: IPv6 is disabled on the server.",
+ "gw_in_v6cap.ppp": "The device’s own IPv6 bypasses the server — turn IPv6 off on the device or use WireGuard.",
+ "gw_in_v6cap.ip6_cap": "ip6 {chain} has {n} rules, {want} needed (IPv6 of the capture to the server itself)"
+}

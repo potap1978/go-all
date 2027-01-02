@@ -1,0 +1,19 @@
+{
+ "gw_ndp.status.ok": "IPv6 NDP шлюза ({iface} -> {gw}): OK",
+ "gw_ndp.status.workaround_on": "IPv6 NDP шлюза ({iface} -> {gw}): unicast-NDP блокируется хостером, работает встроенный keepalive (выходы IPv6 защищены)",
+ "gw_ndp.status.workaround_down": "IPv6 NDP шлюза ({iface} -> {gw}): unicast-NDP блокируется хостером, встроенный keepalive не запущен",
+ "gw_ndp.status.upstream_down": "IPv6 NDP шлюза ({iface} -> {gw}): шлюз IPv6 не отвечает, защита выключена",
+ "gw_ndp.status.absent": "IPv6 NDP шлюза: внешний IPv6 отсутствует (не требуется)",
+ "gw_ndp.status.error": "IPv6 NDP шлюза: не удалось проверить ({reason})",
+ "gw_ndp.status.unknown": "IPv6 NDP шлюза: ещё не проверялось",
+ "gw_ndp.panel.warning": "IPv6 NDP шлюза — фильтр хостера блокирует unicast-NDP ({iface} -> {gw}), включена встроенная защита keepalive",
+ "gw_ndp.check.broken_off": "IPv6 unicast-NDP на {iface} -> {gw} заблокирован, но служба защиты kaskad-gw-ndp не работает",
+ "gw_ndp.check.down_generic": "служба защиты IPv6 NDP ({unit}) не работает",
+ "gw_ndp.check.stale_on": "защита IPv6 NDP оставлена включённой, хотя unicast-NDP работает или внешний IPv6 отсутствует",
+ "gw_ndp.log.enabled": "GW IPv6 NDP: фильтр блокирует unicast-NDP ({iface} -> {gw}) — включена встроенная защита keepalive",
+ "gw_ndp.log.disabled_ok": "GW IPv6 NDP: unicast-NDP заработал — встроенная защита выключена, настройки sysctl возвращены",
+ "gw_ndp.log.disabled_upstream": "GW IPv6 NDP: шлюз IPv6 не отвечает — встроенная защита выключена, настройки sysctl возвращены",
+ "gw_ndp.log.disabled_away": "GW IPv6 NDP: внешний IPv6 или шлюз ушёл ({reason}) — встроенная защита выключена, настройки sysctl возвращены",
+ "gw_ndp.log.restarted": "GW IPv6 NDP: служба {unit} запущена заново",
+ "gw_ndp.purge": "защита IPv6 NDP"
+}

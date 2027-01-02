@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/egress_parser_selftest.sh — парсер ключей «Прокси для API Telegram» (VLESS + AmneziaWG 1.0–3.1).
+# tools/egress_parser_selftest.sh — парсер ключей выходов (VLESS, AmneziaWG 1.0–3.1, с 3.3.7.17 — TrustTunnel tt:// и TOML).
 # Без root и без сети: парсер берётся из install.sh (egress_ensure_parser во временный каталог),
 # ключи синтетические. Проверяет и бесшовность: строки пула, записанные парсером v6 (Kaskad 2.8–2.12,
 # копия в tools/fixtures/egress_parse_v6.py), новый парсер обязан читать так же, как старый.
@@ -20,11 +20,15 @@ EG="$TMP/egress"
 ensure() { EG="$EG" bash -c 'source "$1" --lib >/dev/null 2>&1 || exit 97; EGRESS_DIR="$EG"; EGRESS_PARSE_PY="$EG/egress_parse.py"; egress_ensure_parser; echo "RC=$?"' _ "$S"; }
 o=$(ensure); P="$EG/egress_parse.py"
 has "RC=0" "$o" && [ -s "$P" ] && ok "парсер записан" || no "парсер не записан" "$o"
-grep -q '^# PARSER_VER=9 ' "$P" && ok "PARSER_VER=9" || no "нет строки PARSER_VER=9"
+# номер — один и тот же в метке для людей и в PARSER_VERSION для ядра (gw/exits.py PARSER_MIN = 18)
+VER=$(sed -n 's/^PARSER_VERSION = \([0-9][0-9]*\).*/\1/p' "$P" | head -n 1)
+[ -n "$VER" ] && [ "$VER" -ge 9 ] && grep -q "^# PARSER_VER=$VER " "$P" && ok "PARSER_VER=$VER (и PARSER_VERSION для ядра, не ниже 9)" \
+    || no "метка PARSER_VER и PARSER_VERSION расходятся или ниже 9" "$(grep -E '^(# PARSER_VER=|PARSER_VERSION = )' "$P")"
+cp "$P" "$TMP/p.cur"
 python3 -m py_compile "$P" 2>/dev/null && ok "python компилирует парсер" || no "парсер не компилируется"
 left(){ ls "$EG"/.parse.* >/dev/null 2>&1; }
 ! left && ok "временного файла не осталось" || no "остался временный файл $(ls "$EG"/.parse.* 2>/dev/null)"
-cp "$V6" "$P"; ensure >/dev/null; grep -q '^# PARSER_VER=9 ' "$P" && ok "парсер v6 на диске переписан (сервер после self_update)" || no "v6 не переписан"
+cp "$V6" "$P"; ensure >/dev/null; cmp -s "$P" "$TMP/p.cur" && ok "парсер v6 на диске переписан (сервер после self_update)" || no "v6 не переписан"
 cp "$P" "$TMP/p.ok"; printf '# правка без нового номера\n' >> "$P"; ensure >/dev/null
 cmp -s "$P" "$TMP/p.ok" && ok "та же метка PARSER_VER, другое содержимое — всё равно переписан (сравнение по содержимому)" || no "парсер с той же меткой, но другим содержимым не переписан"
 ! left && ok "после подмены временных файлов нет" || no "после подмены остался временный файл"
@@ -191,6 +195,20 @@ o=$(printf '%s\n%s\n%s\n' "$bad1" "$bad2" "$good" | PY awginfo); rc=$?
 [ "$rc" = "0" ] && [ "$o" = "3	3.1	ok" ] && ok "битые строки пула не мешают awginfo: ключ 3.1 на месте" || no "битые строки ломают awginfo" "rc=$rc [$o]"
 o=$(printf '%s\n%s\n%s\n' "$bad1" "$bad2" "$good" | PY awglist); [ "$(printf '%s\n' "$o" | cut -f1,2)" = "3	kawg3" ] && ok "битые строки пула не мешают awglist" || no "awglist" "$o"
 
+echo "── 4b. правило против #226 (ключи 3.1 с RandomTrailers): предупреждение, ключ принят ──"
+w226=$(sed -e 's/^S1 = 12$/S1 = 47/' -e 's/^S2 = 12$/S2 = 77/' -e 's/^S3 = 12$/S3 = 29/' -e 's/^S4 = 12$/S4 = 18/' \
+           -e 's/^H1 = 1$/H1 = 100000000-199999999/' -e 's/^H2 = 2$/H2 = 200000000-299999999/' \
+           -e 's/^H3 = 3$/H3 = 300000000-399999999/' -e 's/^H4 = 4$/H4 = 400000000-499999999/' "$F/c31.conf")
+a=$(printf '%s\n' "$w226" | PY extract | PY awginfo)
+[ "$a" = "1	3.1	loss226" ] && ok "разные S и диапазоны H при RandomTrailers → loss226" || no "loss226 не замечен" "$a"
+a=$(printf '%s\n' "$w226" | sed 's/^RandomTrailers = on$/RandomTrailers = off/' | PY extract | PY awginfo)
+[ "$a" = "1	3.1	ok" ] && ok "без RandomTrailers — ok" || no "loss226 без хвостов" "$a"
+b=$(printf '%s\n' "$w226" | sed -e 's/^H\([1-4]\) = \([0-9]*\)-.*$/H\1 = \2/' | PY extract | PY awginfo)
+[ "$b" = "1	3.1	ok" ] && ok "одиночные H при разных S — ok" || no "одиночные H" "$b"
+c=$(printf '%s\n' "$w226" | sed -e 's/^S2 = 77$/S2 = 47/' -e 's/^S3 = 29$/S3 = 47/' -e 's/^S4 = 18$/S4 = 47/' | PY extract | PY awginfo)
+[ "$c" = "1	3.1	ok" ] && ok "равные S1–S4 при диапазонах H — ok" || no "равные S" "$c"
+[ -n "$(printf '%s\n' "$w226" | PY extract | PY awgconf 1)" ] && ok "ключ в зоне #226 всё равно даёт конфиг ноги (принят)" || no "ключ #226 отвергнут"
+
 echo "── 5. бесшовность: пул, записанный парсером v6 (Kaskad 2.8–2.12) ──"
 for f in c10.conf c15.conf c20.conf c20.vpn; do V6PY extract < "$F/$f"; done > "$TMP/pool_v6.txt"
 cat "$F/vless.txt" >> "$TMP/pool_v6.txt"
@@ -200,15 +218,123 @@ same=1; for i in 1 2 3 4 6; do
     [ "$(V6PY awgconf "$i" < "$TMP/pool_v6.txt")" = "$(PY awgconf "$i" < "$TMP/pool_v6.txt")" ] || { same=0; no "awgconf #$i отличается от v6" "$(diff <(V6PY awgconf "$i" < "$TMP/pool_v6.txt") <(PY awgconf "$i" < "$TMP/pool_v6.txt") | tr '\n' '|')"; }
 done; [ "$same" = 1 ] && ok "awgconf для всех строк v6 — байт в байт как у v6"
 [ "$(V6PY awglist < "$TMP/pool_v6.txt")" = "$(PY awglist < "$TMP/pool_v6.txt")" ] && ok "awglist — как у v6" || no "awglist отличается"
-[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null)" ] && ok "конфиг xray — как у v6" || no "конфиг xray отличается от v6"
+# T-M6 №9: новый парсер выключает access-лог xray; 3.4.12: VLESS XUDP mux (xudpConcurrency=64, Vision UDP:443 reject) — в остальном как у v6
+[ "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | python3 -c 'import json,sys; c=json.load(sys.stdin); vl=[o for o in c["outbounds"] if o.get("protocol")=="vless"][0]; fl=((vl["settings"]["vnext"][0]["users"][0]).get("flow") or ""); want={"enabled":True,"concurrency":-1,"xudpConcurrency":64,"xudpProxyUDP443":"reject" if fl=="xtls-rprx-vision" else "allow"}; print(vl.get("mux")==want)')" = "True" ] \
+  && ok "конфиг xray: VLESS XUDP mux (xudpConcurrency=64, Vision UDP:443 guard)" || no "mux конфига xray"
+norm() { python3 -c 'import json,sys; c=json.load(sys.stdin); c["log"]["access"]="none"; [o.pop("mux",None) for o in c.get("outbounds",[]) if o.get("protocol")=="vless"]; print(json.dumps(c, sort_keys=True))'; }
+[ "$(V6PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" = "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | norm)" ] && ok "конфиг xray — как у v6 (кроме access-лога и XUDP mux)" || no "конфиг xray отличается от v6"
+[ "$(PY config --mss 1000 < "$TMP/pool_v6.txt" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["log"])')" = "{'loglevel': 'warning', 'access': 'none'}" ] \
+  && ok "конфиг xray: loglevel warning, access-лог выключен (api-in раз в 10 с не пишется в журнал)" || no "log конфига xray"
 [ "$(V6PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" = "$(PY list < "$TMP/pool_v6.txt" | cut -f1,2,4)" ] && ok "list: имя, узел, сеть — как у v6 (меняется только подпись линии)" || no "list отличается не только подписью"
 a=$(PY awginfo < "$TMP/pool_v6.txt" | tr '\n' ' '); [ "$a" = "1	1.0	ok 2	1.5	ok 3	2.0	ok 4	2.0	ok 6	1.0	ok " ] && ok "awginfo старого пула: 1.0/1.5/2.0, без lost3x, VLESS пропущен" || no "awginfo старого пула" "$a"
+
+echo "── 5b. подписка goAmnezia pro: all.txt (amneziawg://), all.vpn (vpn://), base64 ──"
+ga=$(python3 - "$F/c31.conf" "$F/c20.conf" <<'PYGA'
+import base64, sys, urllib.parse
+for p, name in zip(sys.argv[1:], ("Аня · AmneziaWG 3.1", "Аня · AmneziaWG 2.0")):
+    conf = open(p).read()
+    print("amneziawg://%s#%s" % (base64.urlsafe_b64encode(conf.encode()).decode().rstrip("="), urllib.parse.quote(name)))
+PYGA
+)
+o=$(printf '%s\n' "$ga" | PY extract); l=$(printf '%s\n' "$o" | PY list)
+[ "$(printf '%s\n' "$o" | grep -c '^awg://')" = 2 ] && has "Аня · AmneziaWG 3.1" "$l" && has "amnezia-3.1	udp" "$l" && has "amnezia-2.0	udp" "$l" \
+  && ok "all.txt (incy): amneziawg:// → две строки awg://, имя из #фрагмента, линии 3.1 и 2.0" || no "amneziawg://" "$l"
+[ "$(printf '%s\n' "$o" | PY awgconf 1)" = "$(PY extract < "$F/c31.conf" | PY awgconf 1)" ] \
+  && ok "amneziawg:// даёт тот же конфиг ноги, что и сам .conf" || no "amneziawg:// и .conf расходятся"
+o=$(printf '%s\n' "$ga" | base64 | PY extract); [ "$(printf '%s\n' "$o" | grep -c '^awg://')" = 2 ] \
+  && ok "all.txt в base64 — тоже две строки" || no "base64 amneziawg://" "$o"
+o=$(cat "$F/c31.vpn" "$F/c20.vpn" "$F/vless.txt" | base64 | PY extract); [ "$(printf '%s\n' "$o" | grep -c .)" = 3 ] \
+  && ok "подписка base64 со смесью vpn:// и vless:// — три ключа" || no "base64 vpn+vless" "$o"
 
 echo "── 6. ключ 3.1, сохранённый парсером v6 (поля 3.x потеряны) ──"
 V6PY extract < "$F/c31.conf" > "$TMP/pool_lost.txt"; V6PY extract < "$F/c31.vpn" >> "$TMP/pool_lost.txt"
 a=$(PY awginfo < "$TMP/pool_lost.txt" | tr '\n' ' '); [ "$a" = "1	2.0	lost3x 2	2.0	lost3x " ] && ok "awginfo помечает оба как lost3x" || no "lost3x" "$a"
 o=$(PY awgconf 1 < "$TMP/pool_lost.txt"); [ "$(val PersistentKeepalive "$o")" = "25" ] && ! has "HeaderProtectionKey" "$o" && ok "awgconf такого ключа: без 3.x, keepalive 25" || no "awgconf lost3x" "$o"
 o=$(PY extract < "$F/c31.conf" | PY awginfo); [ "$o" = "1	3.1	ok" ] && ok "тот же ключ, добавленный заново, — 3.1/ok" || no "повторное добавление" "$o"
+
+echo "── 7. TrustTunnel: tt:// и конфиг TOML из вставки (SPEC-TT §3.2; фикстуры tools/fixtures/tt) ──"
+TT="$ROOT_DIR/tools/fixtures/tt"
+n=0; bad=""
+while IFS=$'\t' read -r name want link; do
+    case "$name" in ''|'#'*) continue ;; esac
+    n=$((n+1))
+    out=$(printf '%s\n' "$link" | PY extract --tt 2> "$TMP/tt.err"); err=$(cat "$TMP/tt.err")
+    if [ "$want" = ok ]; then
+        low="tt${link#[tT][tT]}"
+        [ "$out" = "$low" ] && [ -z "$err" ] || bad+=" $name(ok→${err:-?})"
+    else
+        [ -z "$out" ] && [ "$(cut -f1,2 <<< "$err")" = "K3SKIP	$want" ] || bad+=" $name($want→${err:-$out})"
+    fi
+    case "$err$out" in *assword*|*secret*|*Traceback*) bad+=" $name(утечка или падение)" ;; esac
+done < "$TT/links.tsv"
+[ "$n" -ge 80 ] && [ -z "$bad" ] && ok "$n ссылок tt://: каждая — свой код отказа дословно (или принята), без секрета в stderr" \
+    || no "ссылки tt:// ($n)" "$bad"
+l=$(awk -F'\t' '$1=="up_name_dns"{print $3}' "$TT/links.tsv"); vl=$(grep -m 1 '^vless://' "$F/vless.txt")
+o=$(printf '%s\n' "$l" | PY list); [ "$o" = "My Server	203.0.113.10:443	tt	h2" ] && ok "list: имя из тега 0x0C, первый адрес, tt/h2" || no "list tt://" "$o"
+o=$(printf '%s\n' "$l" | PY endpoint); [ "$o" = "203.0.113.10	443	trusttunnel" ] && ok "endpoint: первый адрес, вид trusttunnel" || no "endpoint tt://" "$o"
+o=$(printf '%s\n%s\n' "$l" "$vl" | PY config 2>/dev/null | grep -c '"protocol": "vless"')
+[ "$o" = 1 ] && ok "config: у tt:// нет outbound xray (сайдкар — у Kaskad), VLESS рядом — свой" || no "config tt://" "$o"
+n=0; bad=""; has_toml=$(python3 -c 'import importlib.util as u; print(1 if u.find_spec("tomllib") or u.find_spec("tomli") else 0)')
+while IFS=$'\t' read -r name want; do
+    case "$name" in ''|'#'*) continue ;; esac
+    n=$((n+1))
+    out=$(PY extract --tt --paste < "$TT/$name" 2> "$TMP/tt.err"); err=$(cat "$TMP/tt.err")
+    [ -z "$(PY extract --tt < "$TT/$name" 2>&1)" ] || bad+=" $name(без --paste что-то взято)"
+    [ "$has_toml" = 1 ] || { [ -z "$out" ] && [ "$err" = "K3SKIP	toml_unsupported	TrustTunnel (TOML)" ] || bad+=" $name(нет tomllib→$err)"; continue; }
+    case "$want" in
+        tt://*) [ "$out" = "$want" ] && [ -z "$err" ] || bad+=" $name(ссылка)" ;;
+        *) [ -z "$out" ] && [ "$(cut -f1,2 <<< "$err")" = "K3SKIP	$want" ] || bad+=" $name($want→$err)" ;;
+    esac
+    case "$err" in *assword*|*literal*|*s3cret*) bad+=" $name(секрет в stderr)" ;; esac
+done < "$TT/toml.tsv"
+[ "$n" -ge 10 ] && [ -z "$bad" ] && ok "$n конфигов TOML: --paste → ссылка tt:// (как ttlink.encode) или код; без --paste (подписка) — ничего" \
+    || no "TOML ($n)" "$bad"
+NOTOML='import sys, runpy; sys.modules["tomllib"] = None; sys.modules["tomli"] = None; sys.argv = [sys.argv[1]] + sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")'
+out=$( { cat "$TT/client.toml"; printf '\n%s\n%s\n' "$l" "$vl"; } | python3 -c "$NOTOML" "$P" extract --tt --paste 2> "$TMP/tt.err")
+[ "$(printf '%s\n' "$out" | grep -c '^tt://\|^vless://')" = 2 ] && [ "$(cat "$TMP/tt.err")" = "K3SKIP	toml_unsupported	TrustTunnel (TOML)" ] \
+    && ok "без tomllib: vless:// и tt:// разобраны, TOML — toml_unsupported" || no "без tomllib" "$out / $(cat "$TMP/tt.err")"
+
+# без --tt (bash меню: egress_replace_now берёт только схемы xray и AWG) — tt:// не в пул, «схема не поддерживается»
+out=$(printf '%s\n%s\n' "$l" "$vl" | PY extract 2> "$TMP/tt.err")
+[ "$out" = "$vl" ] && [ "$(cat "$TMP/tt.err")" = "K3SKIP	unsupported_scheme	TrustTunnel" ] \
+    && ok "без --tt (меню bash): tt:// — unsupported_scheme «TrustTunnel», VLESS рядом взят" || no "без --tt" "$out / $(cat "$TMP/tt.err")"
+
+echo "── 8. Z3 / q19: 2+ AWG на одном домене с разными портами (peers --awg-dp) ──"
+z3=$(python3 - <<'PYZ3'
+import base64, json
+def mk(ep, name):
+    rec = {
+        "name": name,
+        "address": "10.8.0.2/32",
+        "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "peer": {
+            "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            "endpoint": ep,
+            "allowed_ips": "0.0.0.0/0",
+        },
+        "awg": {"Jc": "4", "Jmin": "40", "Jmax": "70"},
+    }
+    return "awg://" + base64.b64encode(json.dumps(rec, separators=(",", ":")).encode()).decode()
+print(mk("vpn.example.com:51820", "A1"))
+print(mk("vpn.example.com:51821", "A2"))
+print(mk("VPN.EXAMPLE.COM:51820", "A1dup"))
+print(mk("198.51.100.10:51822", "Aip"))
+PYZ3
+)
+p_plain=$(printf '%s\n' "$z3" | PY peers)
+p_dp=$(printf '%s\n' "$z3" | PY peers --awg-dp)
+h1=$(printf '%s\n' "$p_plain" | sed -n '1p')
+h2=$(printf '%s\n' "$p_plain" | sed -n '2p')
+h4=$(printf '%s\n' "$p_plain" | sed -n '4p')
+[ -n "$h1" ] && [ "$h1" = "$h2" ] && [ "$h1" = "$h4" ] \
+    && ok "peers (без --awg-dp): один отпечаток у той же пары ключей AWG (обратная совместимость)" || no "peers plain" "$p_plain"
+d1=$(printf '%s\n' "$p_dp" | sed -n '1p')
+d2=$(printf '%s\n' "$p_dp" | sed -n '2p')
+d3=$(printf '%s\n' "$p_dp" | sed -n '3p')
+d4=$(printf '%s\n' "$p_dp" | sed -n '4p')
+[ "$d1" = "${h1}	vpn.example.com	51820" ] && [ "$d2" = "${h1}	vpn.example.com	51821" ] \
+    && [ "$d3" = "${h1}	vpn.example.com	51820" ] && [ "$d4" = "$h1" ] \
+    && ok "peers --awg-dp: домен+порт для доменных AWG (в нижнем регистре), без домена для IP" || no "peers --awg-dp" "$p_dp"
 
 echo "────────────────────────────"
 echo "  PASS=$pass  FAIL=$fail"

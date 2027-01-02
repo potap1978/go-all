@@ -3783,11 +3783,19 @@ When the choice arrives:
 
 ### Как откатить
 
+**Откат с 3.5.10 на 3.5.7** — сохраните копию настроек. Версия 3.5.7 (форк-сборка, коммит `02f614e`) возвращает прежний набор функций MCP-панели без изменений 3.5.10; формат сохранённых настроек совместим.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/02f614eac26bd2b028bf4052c4beace06782652b/gokaskad/dev/install.sh -o installer-3.5.7.sh &&
+  echo '749e95a6a466e03732ab09ea0ae2694c5f031564c8bb656c63b33c0306630934  installer-3.5.7.sh' | sha256sum -c - &&
+  bash installer-3.5.7.sh
+```
+
 **Откат с 3.5.7 на 3.5.6** — сохраните копию настроек. В 3.5.6 вернутся прежний запуск read-only команд MCP через отдельные подпроцессы без in-process кэша, прежний admission gate и лимит `MemoryMax` панели. Формат сохранённых настроек совместим.
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/1348c9d660f5d47bbd0dcdc50d712d703a757751/gokaskad/dev/install.sh -o installer-3.5.6.sh &&
-  echo 'fa1d4b21365ead7d2cea9d4d9fc0ca6214271bb60150bf68bf1c7db9c15eaeb0  installer-3.5.6.sh' | sha256sum -c - &&
+  echo 'f0cfa048d2868b2a40aa295243a200a8eaab93ad77a8368a44ca3a6daadd09fe  installer-3.5.6.sh' | sha256sum -c - &&
   bash installer-3.5.6.sh
 ```
 
@@ -3795,7 +3803,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/20dcbaf97ab36d98835bf9e442c4e49371b0df67/gokaskad/dev/install.sh -o installer-3.5.5.sh &&
-  echo '49a406b8d4557cd2ef962ca3daa0cbb3eefd6a05a51e0e86cba5c7a4f17c775b  installer-3.5.5.sh' | sha256sum -c - &&
+  echo '527bdefe645583415552b483abe67e54ce6114d01789a51d981520be1287079f  installer-3.5.5.sh' | sha256sum -c - &&
   bash installer-3.5.5.sh
 **Откат с 3.5.5 на 3.5.4** — сохраните копию настроек. В 3.5.4 вернутся прежний парсер `PARSER_VER=30`, выбор активного входа на «Схеме» по трафику и спарклайны активности за 24 ч; отключатся проверка фильтрации foreign-сайтов и нормализация `fp` в `safari`. Формат сохранённых настроек совместим.
 
@@ -3804,7 +3812,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/d7350a7f249d4cdbeb393ba59a64b28f2d649850/gokaskad/dev/install.sh -o installer-3.5.4.sh &&
-  echo '6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a  installer-3.5.4.sh' | sha256sum -c - &&
+  echo '31de7ec09d62da25fe70ad935bc3646fd97bb6737be247df969da11f6f63114e  installer-3.5.4.sh' | sha256sum -c - &&
   bash installer-3.5.4.sh
 ```
 
@@ -3815,7 +3823,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/756ece7593bf0b023c74bea67d59424c1418ff41/gokaskad/dev/install.sh -o installer-3.5.3.sh &&
-  echo '3b1382ad79cdcadc9e53d3b9ef1771afc233da9280282e0205fc159d961566ae  installer-3.5.3.sh' | sha256sum -c - &&
+  echo '9a275fdbc07a99dd31c73ffc379695a0233826a4aec343e52f17aa3d561f93fb  installer-3.5.3.sh' | sha256sum -c - &&
   bash installer-3.5.3.sh
 ```
 
@@ -3823,14 +3831,14 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/13fb1216107a179f9c66da2d4a67fe3f8a434e64/gokaskad/dev/install.sh -o installer-3.5.1.sh &&
-  echo 'dbea1163e588d58b4a797186ceda07f9c4e35fc7194cbd649578ffb5ee863c57  installer-3.5.1.sh' | sha256sum -c - &&
+  echo '961498eb8151ff7f5e2ac1f2a06eec22226351ca4108a426bc882cc462a1a02a  installer-3.5.1.sh' | sha256sum -c - &&
   bash installer-3.5.1.sh
 ```
 
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
-  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  echo 'a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e  installer-3.5.sh' | sha256sum -c - &&
   bash installer-3.5.sh
 ```
 
@@ -3838,7 +3846,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
-  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  echo 'a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e  installer-3.5.sh' | sha256sum -c - &&
   bash installer-3.5.sh
 ```
 
@@ -3846,7 +3854,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
-  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  echo 'a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e  installer-3.5.sh' | sha256sum -c - &&
   bash installer-3.5.sh
 ```
 
@@ -3854,7 +3862,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/35a533a9c30914fa369615255a23dd5e76aca035/gokaskad/dev/install.sh -o installer-3.4.11.sh &&
-  echo 'd78420cfab944a35822078646b3b64d480a618c433f27edddedd2bfec02eeb83  installer-3.4.11.sh' | sha256sum -c - &&
+  echo '0cd07e7f0b04270461596b2437edeb4aaf9de15ca4a954bc9762befafce4e908  installer-3.4.11.sh' | sha256sum -c - &&
   bash installer-3.4.11.sh
 ```
 
@@ -4226,11 +4234,19 @@ nft flush chain ip6 kaskad6 gw_edge6; nft delete chain ip6 kaskad6 gw_edge6; nft
 адреса, которые сторож убрал из выдачи, она выдаёт снова.
 
 
+*In English.* **Rolling back from 3.5.10 to 3.5.7** — back up your settings. Version 3.5.7 (fork build, commit `02f614e`) restores the previous MCP/panel feature set without the 3.5.10 changes; saved settings stay compatible.
+
+```bash
+curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/02f614eac26bd2b028bf4052c4beace06782652b/gokaskad/dev/install.sh -o installer-3.5.7.sh &&
+  echo '749e95a6a466e03732ab09ea0ae2694c5f031564c8bb656c63b33c0306630934  installer-3.5.7.sh' | sha256sum -c - &&
+  bash installer-3.5.7.sh
+```
+
 *In English.* **Rolling back from 3.5.7 to 3.5.6** — back up your settings. Version 3.5.6 restores subprocess-per-call execution for read-only MCP tools without the in-process singleflight cache, along with the previous admission gate and panel `MemoryMax`. Saved settings remain compatible.
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/1348c9d660f5d47bbd0dcdc50d712d703a757751/gokaskad/dev/install.sh -o installer-3.5.6.sh &&
-  echo 'fa1d4b21365ead7d2cea9d4d9fc0ca6214271bb60150bf68bf1c7db9c15eaeb0  installer-3.5.6.sh' | sha256sum -c - &&
+  echo 'f0cfa048d2868b2a40aa295243a200a8eaab93ad77a8368a44ca3a6daadd09fe  installer-3.5.6.sh' | sha256sum -c - &&
   bash installer-3.5.6.sh
 ```
 
@@ -4238,7 +4254,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/20dcbaf97ab36d98835bf9e442c4e49371b0df67/gokaskad/dev/install.sh -o installer-3.5.5.sh &&
-  echo '49a406b8d4557cd2ef962ca3daa0cbb3eefd6a05a51e0e86cba5c7a4f17c775b  installer-3.5.5.sh' | sha256sum -c - &&
+  echo '527bdefe645583415552b483abe67e54ce6114d01789a51d981520be1287079f  installer-3.5.5.sh' | sha256sum -c - &&
   bash installer-3.5.5.sh
 ```
 
@@ -4246,7 +4262,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/d7350a7f249d4cdbeb393ba59a64b28f2d649850/gokaskad/dev/install.sh -o installer-3.5.4.sh &&
-  echo '6a2f299b0cf5fc306205949c6abb0d843924a14f4c46d24f088d74698d78734a  installer-3.5.4.sh' | sha256sum -c - &&
+  echo '31de7ec09d62da25fe70ad935bc3646fd97bb6737be247df969da11f6f63114e  installer-3.5.4.sh' | sha256sum -c - &&
   bash installer-3.5.4.sh
 ```
 
@@ -4254,7 +4270,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/756ece7593bf0b023c74bea67d59424c1418ff41/gokaskad/dev/install.sh -o installer-3.5.3.sh &&
-  echo '3b1382ad79cdcadc9e53d3b9ef1771afc233da9280282e0205fc159d961566ae  installer-3.5.3.sh' | sha256sum -c - &&
+  echo '9a275fdbc07a99dd31c73ffc379695a0233826a4aec343e52f17aa3d561f93fb  installer-3.5.3.sh' | sha256sum -c - &&
   bash installer-3.5.3.sh
 ```
 
@@ -4262,7 +4278,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/13fb1216107a179f9c66da2d4a67fe3f8a434e64/gokaskad/dev/install.sh -o installer-3.5.1.sh &&
-  echo 'dbea1163e588d58b4a797186ceda07f9c4e35fc7194cbd649578ffb5ee863c57  installer-3.5.1.sh' | sha256sum -c - &&
+  echo '961498eb8151ff7f5e2ac1f2a06eec22226351ca4108a426bc882cc462a1a02a  installer-3.5.1.sh' | sha256sum -c - &&
   bash installer-3.5.1.sh
 ```
 
@@ -4270,7 +4286,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
-  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  echo 'a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e  installer-3.5.sh' | sha256sum -c - &&
   bash installer-3.5.sh
 ```
 
@@ -4278,7 +4294,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/b32bce47630b6a3cdbd24135db3b101244ebe408/gokaskad/dev/install.sh -o installer-3.5.sh &&
-  echo 'b62ea3634ba104ec6950aefffa9c0af6aaf53a40b900fb3a4dd43468475d7312  installer-3.5.sh' | sha256sum -c - &&
+  echo 'a31b12dbb1d93ce8587eaac13c2b879021c0894a862f7b64cb10b83755ae1f7e  installer-3.5.sh' | sha256sum -c - &&
   bash installer-3.5.sh
 ```
 
@@ -4286,7 +4302,7 @@ curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-a
 
 ```bash
 curl -fsSL --proto-redir =https https://raw.githubusercontent.com/potap1978/go-all/35a533a9c30914fa369615255a23dd5e76aca035/gokaskad/dev/install.sh -o installer-3.4.11.sh &&
-  echo 'd78420cfab944a35822078646b3b64d480a618c433f27edddedd2bfec02eeb83  installer-3.4.11.sh' | sha256sum -c - &&
+  echo '0cd07e7f0b04270461596b2437edeb4aaf9de15ca4a954bc9762befafce4e908  installer-3.4.11.sh' | sha256sum -c - &&
   bash installer-3.4.11.sh
 ```
 

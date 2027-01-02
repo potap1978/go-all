@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>goKaskad K-3</title>
+<link rel="stylesheet" href="./app.css">
+<script defer src="./ai-dictation.js"></script>
+<script defer src="./app.js"></script>
+</head>
+<body>
+<svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="star" x1=".1" y1=".05" x2=".85" y2="1"><stop stop-color="#ffd597"/><stop offset=".27" stop-color="#ff9dca"/><stop offset=".55" stop-color="#a5a0ff"/><stop offset=".82" stop-color="#69bcff"/><stop offset="1" stop-color="#54f0d6"/></linearGradient>
+  <symbol id="spark" viewBox="0 0 24 24"><path fill="url(#star)" stroke="none" d="M11 2Q12 0 13 2C14.2 7.6 16.4 9.8 22 11Q24 12 22 13C16.4 14.2 14.2 16.4 13 22Q12 24 11 22C9.8 16.4 7.6 14.2 2 13Q0 12 2 11C7.6 9.8 9.8 7.6 11 2"/></symbol>
+  <symbol id="logo" viewBox="0 0 16 16" stroke="none"><defs>
+<linearGradient id="swiftSun" x2="0" y2="1"><stop stop-color="#ffd258"/><stop offset=".52" stop-color="#ff923c"/><stop offset="1" stop-color="#fc5058"/></linearGradient>
+<linearGradient id="swiftSea"><stop stop-color="#1fe6ba"/><stop offset="1" stop-color="#00aace"/></linearGradient>
+<linearGradient id="swiftWave"><stop stop-color="#289bff"/><stop offset="1" stop-color="#723ef9"/></linearGradient>
+</defs>
+<path fill="url(#swiftSun)" fill-rule="evenodd" d="M1.5 8A6.5 6.5 0 0 1 14.5 8ZM3.6 4.55Q6 4.1 7.85 5.35Q9.3 3.55 12 3.6Q9.8 4.65 8 7.22Q6.5 5.5 3.6 4.55Z"/>
+<rect x="1" y="9" width="11" height="2.3" rx="1.15" fill="url(#swiftSea)"/>
+<circle cx="14.05" cy="10.15" r="1.15" fill="#11cfb2"/>
+<rect x="3" y="12.7" width="10" height="2.3" rx="1.15" fill="url(#swiftWave)"/></symbol>
+</defs>
+</svg>
+<section id="gate" role="status">
+  <div class="start-mark" aria-hidden="true">
+    <!-- k3-motion -->
+    <svg class="still"><use href="#logo"/></svg>
+  </div>
+  <b>goKaskad <span>K-3</span></b>
+  <noscript>Для входа нужен JavaScript. JavaScript is required.</noscript>
+</section>
+<!-- k3-panel-template -->
+<iframe id="admin" title="goKaskad K-3" referrerpolicy="no-referrer" hidden></iframe>
+<div id="workspace" hidden>
+<header>
+<button id="home" class="logo"><svg aria-hidden="true" class="mark"><use href="#logo"/></svg><span><b>goKaskad K-3</b><small id="role"></small></span></button>
+<button id="switcher" aria-haspopup="true" aria-expanded="false"><span id="title"></span></button>
+<nav><button id="panel"></button><button id="terminal"></button><button id="activity"></button></nav>
+<button id="chat"></button>
+<button id="account" aria-expanded="false"></button>
+</header>
+<div id="popup" hidden></div>
+<div id="runs" hidden></div>
+<main id="conversation" hidden>
+<section id="messages" class="scroll" role="log" aria-live="polite"><div class="wrap" id="thread"></div></section>
+<footer>
+<div id="hint" role="status"></div>
+<form id="composer">
+<textarea id="text" rows="1" maxlength="8000"></textarea>
+<div class="controls">
+<button type="button" id="more" aria-expanded="false"></button>
+<button type="button" id="model"></button>
+<button type="button" id="mode"></button>
+<button type="button" id="mic"></button>
+<button id="send" disabled></button>
+</div>
+</form>
+<input id="audio" type="file" accept="audio/*" capture hidden>
+</footer>
+</main>
+<main id="console" hidden><div class="wrap">
+<div id="terminal-bar"></div>
+<div id="screen" class="scroll" role="log" aria-live="polite"></div>
+<div id="terminal-foot"></div>
+</div></main>
+<main id="events" class="scroll" hidden><div class="wrap" id="journal"></div></main>
+<div id="notice" role="status" hidden></div>
+</div>
+</body>
+</html>

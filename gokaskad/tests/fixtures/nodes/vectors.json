@@ -1,0 +1,868 @@
+{
+ "contract": 1,
+ "note": "Контрольные примеры к SPEC-exit-node-install-key-2026-11-10.md, п. К15. Значения тестовые: адреса из диапазонов для документации, ключ Kaskad не настоящий, номера версий продуктов условные. В result поля со значением <текст>, <версия>, <секрет> не сравниваются; остальные — буква в букву.",
+ "test_pubkey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMzlDSTX2J5k+cRZ9seKLFWLi4ujJlysgaXWlpf0BPHm",
+ "vectors": [
+  {
+   "name": "V1-min-ok",
+   "stage": 1,
+   "what": "верный минимальный: goAmnezia Лайт, один профиль, один выход IPv4",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.3e4f259a0146d1ef",
+   "now": 1794312600,
+   "node": {
+    "os": "ubuntu-24.04",
+    "arch": "amd64",
+    "mem_mb": 1968,
+    "busy": [],
+    "installed": []
+   },
+   "manifest": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "created": 1794312000,
+    "arch": "amd64",
+    "components": [
+     {
+      "name": "goinstaller",
+      "version": "1.3.0",
+      "ref": "main",
+      "commit": "1111111111111111111111111111111111111111",
+      "file": "goinstaller.tar.gz",
+      "size": 262144,
+      "sha256": "b2758a45f057f7dcef8309a7af31720f59e02c08b6371a64f0b1083cc966c202"
+     },
+     {
+      "name": "goamnezia",
+      "version": "1.0.14",
+      "ref": "main",
+      "commit": "2222222222222222222222222222222222222222",
+      "file": "goamnezia.tar.gz",
+      "size": 3145728,
+      "sha256": "079182f221ccb49e680cd837f8fa3a50eb2acdca5c453fab372d03eb636baa96"
+     },
+     {
+      "name": "shield-lists",
+      "version": "2026-11-10",
+      "ref": "main",
+      "commit": "3333333333333333333333333333333333333333",
+      "file": "shield-lists.tar.gz",
+      "size": 524288,
+      "sha256": "208458d4093c71fcaf37493fbdb3e2a3877be53c6ffd9fdb3e04f67bf687e0b4"
+     }
+    ]
+   },
+   "rc": 0,
+   "result": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "status": "ok",
+    "code": "OK",
+    "message": "<текст>",
+    "detail": {},
+    "changed": true,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": {
+     "os": "ubuntu-24.04",
+     "arch": "amd64",
+     "mem_mb": 1968
+    },
+    "shield": {
+     "scan": true,
+     "vk": true,
+     "allow": []
+    },
+    "products": [
+     {
+      "contract": 1,
+      "iid": "7f3a9c21d4e85b60",
+      "id": "goamnezia",
+      "status": "ok",
+      "code": "OK",
+      "message": "<текст>",
+      "detail": {},
+      "changed": true,
+      "replayed": false,
+      "version": "1.0.14",
+      "ref": "main",
+      "mode": "lite",
+      "domain": null,
+      "ports": [
+       {
+        "proto": "udp",
+        "port": 443,
+        "bind": "public",
+        "role": "awg",
+        "note": "awg2"
+       }
+      ],
+      "exits": [
+       {
+        "name": "k-7f3a9c21-awg2-v4",
+        "kind": "awg",
+        "profile": "awg2",
+        "line": "2.0",
+        "family": 4,
+        "host": "192.0.2.10",
+        "port": 443,
+        "transport": "udp",
+        "format": "conf",
+        "key": "<секрет>"
+       }
+      ],
+      "access": [],
+      "warnings": []
+     }
+    ],
+    "warnings": []
+   },
+   "product_tasks": [
+    {
+     "contract": 1,
+     "iid": "7f3a9c21d4e85b60",
+     "lang": "ru",
+     "node": {
+      "addr4": "192.0.2.10",
+      "addr6": null
+     },
+     "pkg_dir": "/var/lib/kaskad-node/pkg/7f3a9c21d4e85b60",
+     "product": {
+      "id": "goamnezia",
+      "ref": "main",
+      "version": "1.0.14",
+      "mode": "lite",
+      "domain": null,
+      "site": null,
+      "terms": {
+       "accepted": true,
+       "at": 1794312000
+      },
+      "profiles": [
+       {
+        "profile": "awg2",
+        "line": "2.0",
+        "port": 443,
+        "preset": "default"
+       }
+      ],
+      "dns": [
+       "192.0.2.53",
+       "198.51.100.53"
+      ],
+      "users": [
+       {
+        "name": "k-7f3a9c21-awg2-v4",
+        "profile": "awg2",
+        "family": 4
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "V2-full-ok",
+   "stage": 2,
+   "what": "верный полный: goAmnezia Лайт (2 профиля, IPv4+IPv6) + goVLESS с доменом, исключения защиты, EN",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6IjBmMWUyZDNjNGI1YTY5Nzg4Nzk2YTViNGMzZDJlMWYwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjJiOWU0ZDdhMWM2ZjMwNTgiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6ImVuIiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6IjIwMDE6ZGI4OjEwOjoyIn0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJlNDk0YjIxYWQzMDBiMGNiZTg3NjIyZWZiNWZkNzA3ZmI1MjA1ODlmY2Q5NWViNDQ5ZjIyNzRlZGE1NjQ5MjM2In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9LHsibGluZSI6IjMuMSIsInBvcnQiOjQwNDQzLCJwcmVzZXQiOiJxdWljIiwicHJvZmlsZSI6ImF3ZzMifV0sInJlZiI6Im1haW4iLCJzaXRlIjpudWxsLCJ0ZXJtcyI6eyJhY2NlcHRlZCI6dHJ1ZSwiYXQiOjE3OTQzMTIwMDB9LCJ1c2VycyI6W3siZmFtaWx5Ijo0LCJuYW1lIjoiay0yYjllNGQ3YS1hd2cyLXY0IiwicHJvZmlsZSI6ImF3ZzIifSx7ImZhbWlseSI6NiwibmFtZSI6ImstMmI5ZTRkN2EtYXdnMi12NiIsInByb2ZpbGUiOiJhd2cyIn0seyJmYW1pbHkiOjQsIm5hbWUiOiJrLTJiOWU0ZDdhLWF3ZzMtdjQiLCJwcm9maWxlIjoiYXdnMyJ9LHsiZmFtaWx5Ijo2LCJuYW1lIjoiay0yYjllNGQ3YS1hd2czLXY2IiwicHJvZmlsZSI6ImF3ZzMifV0sInZlcnNpb24iOiIxLjAuMTQifSx7ImRvbWFpbiI6InZwbi5leGFtcGxlLmNvbSIsImZwIjoic2FmYXJpIiwiaWQiOiJnb3ZsZXNzIiwibW9kZSI6InBybyIsInBhbmVsX3BvcnQiOjI4NDQzLCJyZWYiOiJtYWluIiwic2l0ZSI6eyJ0ZW1wbGF0ZSI6InJhbmRvbSJ9LCJzbmkiOm51bGwsInN1Yl9wb3J0IjoyODQ0NCwidGVybXMiOnsiYWNjZXB0ZWQiOnRydWUsImF0IjoxNzk0MzEyMDAwfSwidHJhbnNwb3J0IjoidGNwIiwidXNlcnMiOlt7ImZhbWlseSI6NCwibmFtZSI6ImstMmI5ZTRkN2Etdmxlc3MtdjQifSx7ImZhbWlseSI6NiwibmFtZSI6ImstMmI5ZTRkN2Etdmxlc3MtdjYifV0sInZlcnNpb24iOiIxLjUuMCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbIjE5OC41MS4xMDAuNyIsIjIwMDE6ZGI4OjE6OjciXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.26fbeacca9444508",
+   "now": 1794312600,
+   "node": {
+    "os": "ubuntu-24.04",
+    "arch": "amd64",
+    "mem_mb": 1968,
+    "busy": [],
+    "installed": [],
+    "dns": {
+     "vpn.example.com": {
+      "A": [
+       "192.0.2.10"
+      ],
+      "AAAA": []
+     }
+    }
+   },
+   "manifest": {
+    "contract": 1,
+    "iid": "2b9e4d7a1c6f3058",
+    "created": 1794312000,
+    "arch": "amd64",
+    "components": [
+     {
+      "name": "goinstaller",
+      "version": "1.3.0",
+      "ref": "main",
+      "commit": "1111111111111111111111111111111111111111",
+      "file": "goinstaller.tar.gz",
+      "size": 262144,
+      "sha256": "b2758a45f057f7dcef8309a7af31720f59e02c08b6371a64f0b1083cc966c202"
+     },
+     {
+      "name": "goamnezia",
+      "version": "1.0.14",
+      "ref": "main",
+      "commit": "2222222222222222222222222222222222222222",
+      "file": "goamnezia.tar.gz",
+      "size": 3145728,
+      "sha256": "079182f221ccb49e680cd837f8fa3a50eb2acdca5c453fab372d03eb636baa96"
+     },
+     {
+      "name": "shield-lists",
+      "version": "2026-11-10",
+      "ref": "main",
+      "commit": "3333333333333333333333333333333333333333",
+      "file": "shield-lists.tar.gz",
+      "size": 524288,
+      "sha256": "208458d4093c71fcaf37493fbdb3e2a3877be53c6ffd9fdb3e04f67bf687e0b4"
+     },
+     {
+      "name": "govless",
+      "version": "1.5.0",
+      "ref": "main",
+      "commit": "4444444444444444444444444444444444444444",
+      "file": "govless.tar.gz",
+      "size": 2097152,
+      "sha256": "782d7e54dae6043d38a40dc6de540029ca8bac68178c717d12cb82793ee24e9f"
+     },
+     {
+      "name": "govless-xui",
+      "version": "v3.11.0",
+      "ref": "v3.11.0",
+      "commit": "5555555555555555555555555555555555555555",
+      "file": "govless-xui.tar.gz",
+      "size": 83886080,
+      "sha256": "16fbe5f1c19f90cc4d2ea93661a0f30f71486d640772189e6a4d1caa5c325ca6"
+     },
+     {
+      "name": "site-template",
+      "version": "random",
+      "ref": "main",
+      "commit": "6666666666666666666666666666666666666666",
+      "file": "site-template.tar.gz",
+      "size": 1048576,
+      "sha256": "22bb0b4dec4561619144b03afcb31e7023d7072b17663b7f934a02b5185a7394"
+     }
+    ]
+   },
+   "rc": 0,
+   "result": {
+    "contract": 1,
+    "iid": "2b9e4d7a1c6f3058",
+    "status": "ok",
+    "code": "OK",
+    "message": "<текст>",
+    "detail": {},
+    "changed": true,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": {
+     "os": "ubuntu-24.04",
+     "arch": "amd64",
+     "mem_mb": 1968
+    },
+    "shield": {
+     "scan": true,
+     "vk": true,
+     "allow": [
+      "198.51.100.7",
+      "2001:db8:1::7"
+     ]
+    },
+    "products": [
+     {
+      "contract": 1,
+      "iid": "2b9e4d7a1c6f3058",
+      "id": "goamnezia",
+      "status": "ok",
+      "code": "OK",
+      "message": "<текст>",
+      "detail": {},
+      "changed": true,
+      "replayed": false,
+      "version": "1.0.14",
+      "ref": "main",
+      "mode": "lite",
+      "domain": null,
+      "ports": [
+       {
+        "proto": "udp",
+        "port": 443,
+        "bind": "public",
+        "role": "awg",
+        "note": "awg2"
+       },
+       {
+        "proto": "udp",
+        "port": 40443,
+        "bind": "public",
+        "role": "awg",
+        "note": "awg3"
+       }
+      ],
+      "exits": [
+       {
+        "name": "k-2b9e4d7a-awg2-v4",
+        "kind": "awg",
+        "profile": "awg2",
+        "line": "2.0",
+        "family": 4,
+        "host": "192.0.2.10",
+        "port": 443,
+        "transport": "udp",
+        "format": "conf",
+        "key": "<секрет>"
+       },
+       {
+        "name": "k-2b9e4d7a-awg2-v6",
+        "kind": "awg",
+        "profile": "awg2",
+        "line": "2.0",
+        "family": 6,
+        "host": "2001:db8:10::2",
+        "port": 443,
+        "transport": "udp",
+        "format": "conf",
+        "key": "<секрет>"
+       },
+       {
+        "name": "k-2b9e4d7a-awg3-v4",
+        "kind": "awg",
+        "profile": "awg3",
+        "line": "3.1",
+        "family": 4,
+        "host": "192.0.2.10",
+        "port": 40443,
+        "transport": "udp",
+        "format": "conf",
+        "key": "<секрет>"
+       },
+       {
+        "name": "k-2b9e4d7a-awg3-v6",
+        "kind": "awg",
+        "profile": "awg3",
+        "line": "3.1",
+        "family": 6,
+        "host": "2001:db8:10::2",
+        "port": 40443,
+        "transport": "udp",
+        "format": "conf",
+        "key": "<секрет>"
+       }
+      ],
+      "access": [],
+      "warnings": []
+     },
+     {
+      "contract": 1,
+      "iid": "2b9e4d7a1c6f3058",
+      "id": "govless",
+      "status": "ok",
+      "code": "OK",
+      "message": "<текст>",
+      "detail": {},
+      "changed": true,
+      "replayed": false,
+      "version": "1.5.0",
+      "ref": "main",
+      "mode": "pro",
+      "domain": "vpn.example.com",
+      "ports": [
+       {
+        "proto": "tcp",
+        "port": 443,
+        "bind": "public",
+        "role": "vless",
+        "note": "xray"
+       },
+       {
+        "proto": "tcp",
+        "port": 80,
+        "bind": "public",
+        "role": "acme",
+        "note": "nginx"
+       },
+       {
+        "proto": "tcp",
+        "port": 28443,
+        "bind": "public",
+        "role": "panel",
+        "note": "x-ui"
+       },
+       {
+        "proto": "tcp",
+        "port": 28444,
+        "bind": "public",
+        "role": "sub",
+        "note": "x-ui"
+       },
+       {
+        "proto": "tcp",
+        "port": 62789,
+        "bind": "loopback",
+        "role": "api",
+        "note": "xray"
+       }
+      ],
+      "exits": [
+       {
+        "name": "k-2b9e4d7a-vless-v4",
+        "kind": "vless",
+        "profile": null,
+        "line": null,
+        "family": 4,
+        "host": "192.0.2.10",
+        "port": 443,
+        "transport": "tcp",
+        "format": "uri",
+        "key": "<секрет>"
+       },
+       {
+        "name": "k-2b9e4d7a-vless-v6",
+        "kind": "vless",
+        "profile": null,
+        "line": null,
+        "family": 6,
+        "host": "2001:db8:10::2",
+        "port": 443,
+        "transport": "tcp",
+        "format": "uri",
+        "key": "<секрет>"
+       }
+      ],
+      "access": [
+       {
+        "kind": "panel",
+        "url": "<секрет>",
+        "login": "<секрет>",
+        "password": "<секрет>"
+       }
+      ],
+      "warnings": []
+     }
+    ],
+    "warnings": []
+   },
+   "product_tasks": [
+    {
+     "contract": 1,
+     "iid": "2b9e4d7a1c6f3058",
+     "lang": "en",
+     "node": {
+      "addr4": "192.0.2.10",
+      "addr6": "2001:db8:10::2"
+     },
+     "pkg_dir": "/var/lib/kaskad-node/pkg/2b9e4d7a1c6f3058",
+     "product": {
+      "id": "goamnezia",
+      "ref": "main",
+      "version": "1.0.14",
+      "mode": "lite",
+      "domain": null,
+      "site": null,
+      "terms": {
+       "accepted": true,
+       "at": 1794312000
+      },
+      "profiles": [
+       {
+        "profile": "awg2",
+        "line": "2.0",
+        "port": 443,
+        "preset": "default"
+       },
+       {
+        "profile": "awg3",
+        "line": "3.1",
+        "port": 40443,
+        "preset": "quic"
+       }
+      ],
+      "dns": [
+       "192.0.2.53",
+       "198.51.100.53"
+      ],
+      "users": [
+       {
+        "name": "k-2b9e4d7a-awg2-v4",
+        "profile": "awg2",
+        "family": 4
+       },
+       {
+        "name": "k-2b9e4d7a-awg2-v6",
+        "profile": "awg2",
+        "family": 6
+       },
+       {
+        "name": "k-2b9e4d7a-awg3-v4",
+        "profile": "awg3",
+        "family": 4
+       },
+       {
+        "name": "k-2b9e4d7a-awg3-v6",
+        "profile": "awg3",
+        "family": 6
+       }
+      ]
+     }
+    },
+    {
+     "contract": 1,
+     "iid": "2b9e4d7a1c6f3058",
+     "lang": "en",
+     "node": {
+      "addr4": "192.0.2.10",
+      "addr6": "2001:db8:10::2"
+     },
+     "pkg_dir": "/var/lib/kaskad-node/pkg/2b9e4d7a1c6f3058",
+     "product": {
+      "id": "govless",
+      "ref": "main",
+      "version": "1.5.0",
+      "mode": "pro",
+      "domain": "vpn.example.com",
+      "site": {
+       "template": "random"
+      },
+      "sni": null,
+      "terms": {
+       "accepted": true,
+       "at": 1794312000
+      },
+      "transport": "tcp",
+      "fp": "safari",
+      "panel_port": 28443,
+      "sub_port": 28444,
+      "users": [
+       {
+        "name": "k-2b9e4d7a-vless-v4",
+        "family": 4
+       },
+       {
+        "name": "k-2b9e4d7a-vless-v6",
+        "family": 6
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "V3-unknown-field",
+   "stage": 1,
+   "what": "неизвестное поле products[0].colour",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJjb2xvdXIiOiJyZWQiLCJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.77acfe41048d7bc8",
+   "now": 1794312600,
+   "node": null,
+   "manifest": null,
+   "rc": 2,
+   "result": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "status": "refused",
+    "code": "E_KEY_FIELD_UNKNOWN",
+    "message": "<текст>",
+    "detail": {
+     "path": "products[0].colour"
+    },
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": null,
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  },
+  {
+   "name": "V4-unknown-version",
+   "stage": 1,
+   "what": "версия формата 2 (KIK2)",
+   "key": "KIK2.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoyfQ.1fb24e37416ba390",
+   "now": 1794312600,
+   "node": null,
+   "manifest": null,
+   "rc": 2,
+   "result": {
+    "contract": 1,
+    "iid": null,
+    "status": "refused",
+    "code": "E_KEY_VERSION",
+    "message": "<текст>",
+    "detail": {
+     "got": 2,
+     "supported": [
+      1
+     ]
+    },
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": null,
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": null,
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  },
+  {
+   "name": "V5-port-busy",
+   "stage": 1,
+   "what": "ключ V1, на ноде UDP 443 держит openvpn",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.3e4f259a0146d1ef",
+   "now": 1794312600,
+   "node": {
+    "os": "ubuntu-24.04",
+    "arch": "amd64",
+    "mem_mb": 1968,
+    "busy": [
+     {
+      "proto": "udp",
+      "port": 443,
+      "holder": "openvpn"
+     }
+    ],
+    "installed": []
+   },
+   "manifest": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "created": 1794312000,
+    "arch": "amd64",
+    "components": [
+     {
+      "name": "goinstaller",
+      "version": "1.3.0",
+      "ref": "main",
+      "commit": "1111111111111111111111111111111111111111",
+      "file": "goinstaller.tar.gz",
+      "size": 262144,
+      "sha256": "b2758a45f057f7dcef8309a7af31720f59e02c08b6371a64f0b1083cc966c202"
+     },
+     {
+      "name": "goamnezia",
+      "version": "1.0.14",
+      "ref": "main",
+      "commit": "2222222222222222222222222222222222222222",
+      "file": "goamnezia.tar.gz",
+      "size": 3145728,
+      "sha256": "079182f221ccb49e680cd837f8fa3a50eb2acdca5c453fab372d03eb636baa96"
+     },
+     {
+      "name": "shield-lists",
+      "version": "2026-11-10",
+      "ref": "main",
+      "commit": "3333333333333333333333333333333333333333",
+      "file": "shield-lists.tar.gz",
+      "size": 524288,
+      "sha256": "208458d4093c71fcaf37493fbdb3e2a3877be53c6ffd9fdb3e04f67bf687e0b4"
+     }
+    ]
+   },
+   "rc": 3,
+   "result": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "status": "refused",
+    "code": "E_PORT_BUSY",
+    "message": "<текст>",
+    "detail": {
+     "product": "goamnezia",
+     "proto": "udp",
+     "port": 443,
+     "holder": "openvpn"
+    },
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": {
+     "os": "ubuntu-24.04",
+     "arch": "amd64",
+     "mem_mb": 1968
+    },
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  },
+  {
+   "name": "V6-bad-checksum",
+   "stage": 1,
+   "what": "ключ V1 с изменённым последним знаком суммы",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.3e4f259a0146d1e0",
+   "now": 1794312600,
+   "node": null,
+   "manifest": null,
+   "rc": 2,
+   "result": {
+    "contract": 1,
+    "iid": null,
+    "status": "refused",
+    "code": "E_KEY_CHECKSUM",
+    "message": "<текст>",
+    "detail": {},
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": null,
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": null,
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  },
+  {
+   "name": "V7-tag-expired",
+   "stage": 1,
+   "what": "срок метки истёк (expires < now)",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMDE4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMDAwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMwMDAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.dc3ccd589b65551f",
+   "now": 1794312600,
+   "node": null,
+   "manifest": null,
+   "rc": 2,
+   "result": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "status": "refused",
+    "code": "E_TAG_EXPIRED",
+    "message": "<текст>",
+    "detail": {
+     "expires": 1794301800
+    },
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": null,
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  },
+  {
+   "name": "V8-mem-low",
+   "stage": 1,
+   "what": "ключ V1, на ноде 976 МБ памяти (тариф 1 ГБ)",
+   "key": "KIK1.eyJiaW5kIjp7ImV4cGlyZXMiOjE3OTQzMTM4MDAsInRhZyI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1YzZkN2U4ZjkwIn0sImNyZWF0ZWQiOjE3OTQzMTIwMDAsImlpZCI6IjdmM2E5YzIxZDRlODViNjAiLCJrYXNrYWQiOnsicHVia2V5Ijoic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSU16bERTVFgySjVrK2NSWjlzZUtMRldMaTR1akpseXNnYVhXbHBmMEJQSG0ifSwibGFuZyI6InJ1Iiwibm9kZSI6eyJhZGRyNCI6IjE5Mi4wLjIuMTAiLCJhZGRyNiI6bnVsbH0sInBrZyI6eyJtYW5pZmVzdF9zaGEyNTYiOiJjM2IzMzgzOGFiYzA3OTYxMmMzMmFkN2UwMDAwOTczYzMzNjdlNDAxYTI3MDU1NWEyYjMwM2JiOTE0M2JkMWU4In0sInByb2R1Y3RzIjpbeyJkbnMiOlsiMTkyLjAuMi41MyIsIjE5OC41MS4xMDAuNTMiXSwiZG9tYWluIjpudWxsLCJpZCI6ImdvYW1uZXppYSIsIm1vZGUiOiJsaXRlIiwicHJvZmlsZXMiOlt7ImxpbmUiOiIyLjAiLCJwb3J0Ijo0NDMsInByZXNldCI6ImRlZmF1bHQiLCJwcm9maWxlIjoiYXdnMiJ9XSwicmVmIjoibWFpbiIsInNpdGUiOm51bGwsInRlcm1zIjp7ImFjY2VwdGVkIjp0cnVlLCJhdCI6MTc5NDMxMjAwMH0sInVzZXJzIjpbeyJmYW1pbHkiOjQsIm5hbWUiOiJrLTdmM2E5YzIxLWF3ZzItdjQiLCJwcm9maWxlIjoiYXdnMiJ9XSwidmVyc2lvbiI6IjEuMC4xNCJ9XSwic2hpZWxkIjp7ImFsbG93IjpbXSwic2NhbiI6dHJ1ZSwidmsiOnRydWV9LCJ2IjoxfQ.3e4f259a0146d1ef",
+   "now": 1794312600,
+   "node": {
+    "os": "ubuntu-24.04",
+    "arch": "amd64",
+    "mem_mb": 976,
+    "busy": [],
+    "installed": []
+   },
+   "manifest": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "created": 1794312000,
+    "arch": "amd64",
+    "components": [
+     {
+      "name": "goinstaller",
+      "version": "1.3.0",
+      "ref": "main",
+      "commit": "1111111111111111111111111111111111111111",
+      "file": "goinstaller.tar.gz",
+      "size": 262144,
+      "sha256": "b2758a45f057f7dcef8309a7af31720f59e02c08b6371a64f0b1083cc966c202"
+     },
+     {
+      "name": "goamnezia",
+      "version": "1.0.14",
+      "ref": "main",
+      "commit": "2222222222222222222222222222222222222222",
+      "file": "goamnezia.tar.gz",
+      "size": 3145728,
+      "sha256": "079182f221ccb49e680cd837f8fa3a50eb2acdca5c453fab372d03eb636baa96"
+     },
+     {
+      "name": "shield-lists",
+      "version": "2026-11-10",
+      "ref": "main",
+      "commit": "3333333333333333333333333333333333333333",
+      "file": "shield-lists.tar.gz",
+      "size": 524288,
+      "sha256": "208458d4093c71fcaf37493fbdb3e2a3877be53c6ffd9fdb3e04f67bf687e0b4"
+     }
+    ]
+   },
+   "rc": 3,
+   "result": {
+    "contract": 1,
+    "iid": "7f3a9c21d4e85b60",
+    "status": "refused",
+    "code": "E_MEM_LOW",
+    "message": "<текст>",
+    "detail": {
+     "mem_mb": 976,
+     "min_mb": 1800
+    },
+    "changed": false,
+    "rolled_back": false,
+    "replayed": false,
+    "bind": {
+     "tag": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "installer": {
+     "id": "goinstaller",
+     "version": "<версия>"
+    },
+    "node": {
+     "os": "ubuntu-24.04",
+     "arch": "amd64",
+     "mem_mb": 976
+    },
+    "shield": null,
+    "products": [],
+    "warnings": []
+   },
+   "product_tasks": []
+  }
+ ]
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru" data-hero="" data-theme="dark" data-tint="neutral" data-density="detailed" data-btn="pill" data-cards="shadow" data-fs="m" data-vibrant="false" data-motion="on" data-device="desktop" data-demo="">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="__CSP__">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <title>goKaskad K‑3 — демо</title>
+  <!-- The installer replay (tools/demo/site/install.html → install/index.html): demo/replay.js plays
+       demo/replay-data.js (tools/demo/install-replay.json, strings of install.sh). -->
+  <script src="../demo/pre.js?v=__V__"></script>
+  <script src="../demo/data.js?v=__V__"></script>
+  <script src="../app/boot.js?v=__V__"></script>
+  <link rel="stylesheet" href="../app/tokens.css?v=__V__">
+  <link rel="stylesheet" href="../demo/demo.css?v=__V__">
+</head>
+<body class="kd-page">
+  <main class="kd-wrap" id="main">
+    <div class="kd-rp__head">
+      <h1 class="kd-rp__title"><span data-l="ru">Установка goKaskad K‑3</span><span data-l="en">Installing goKaskad K‑3</span></h1>
+    </div>
+    <p class="kd-rp__note" data-l="ru">Запись установки на чистом сервере Ubuntu. Адрес сервера и ссылка на мастер вымышлены. Партнёрские ссылки и QR-код хостинга настоящие.</p>
+    <p class="kd-rp__note" data-l="en">Watch the installer run on a fresh Ubuntu server. The server address and wizard link are fictional. The partner links and hosting QR code are real.</p>
+    <div class="kd-rp">
+      <div>
+        <div class="kd-term">
+          <div class="kd-term__bar" aria-hidden="true"><span class="kd-term__dot"></span><span class="kd-term__dot"></span><span class="kd-term__dot"></span><span class="kd-term__name">root@demo-node: ~ — ssh</span></div>
+          <div class="kd-term__scr" id="kd-scr" tabindex="0" role="log" aria-live="off"></div>
+        </div>
+        <div class="kd-prog" aria-hidden="true"><div class="kd-prog__v" id="kd-prog"></div></div>
+        <div class="kd-ctl">
+          <button type="button" class="kd-btn kd-btn--main" id="kd-play"></button>
+          <button type="button" class="kd-btn kd-btn--ghost" id="kd-restart"><span data-l="ru">Сначала</span><span data-l="en">Restart</span></button>
+          <div class="kd-speed" role="group" id="kd-speed"></div>
+          <span class="kd-ctl__sp"></span>
+          <button type="button" class="kd-btn kd-btn--ghost" id="kd-end"><span data-l="ru">К концу</span><span data-l="en">Skip to end</span></button>
+        </div>
+      </div>
+      <aside>
+        <nav class="kd-chap" id="kd-chap-nav"><p class="kd-chap__t"><span data-l="ru">Шаги установки</span><span data-l="en">Install steps</span></p><ol id="kd-chap"></ol></nav>
+        <div class="kd-next">
+          <p data-l="ru">Ссылку из терминала открывают в браузере — дальше мастер «Быстрый старт» ведёт по шагам.</p>
+          <p data-l="en">The link from the terminal opens in a browser — then the Quick Start wizard walks you through.</p>
+          <a class="kd-btn kd-btn--main" href="../app/setup/" data-go=""><span data-l="ru">Дальше → мастер</span><span data-l="en">Next → wizard</span></a>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <script defer src="../demo/replay-data.js?v=__V__"></script>
+  <script defer src="../demo/land.js?v=__V__"></script>
+  <script defer src="../demo/replay.js?v=__V__"></script>
+  <script defer src="../demo/bar.js?v=__V__"></script>
+</body>
+</html>

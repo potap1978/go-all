@@ -1,0 +1,16 @@
+{
+ "gw_v6route.removed": "ip -6 rule {pref} {text} removed",
+ "gw_v6route.raised": "GW routing IPv6: {hijacks} — the rules of IPv6 of the devices moved higher (pref {start}–{end})",
+ "gw_v6route.failed": "GW IPv6 of the devices: routing not set up, IPv6 forwarding not switched on — {err}",
+ "gw_v6route.no_kill": "table {table} of IPv6 has someone else’s routes ({routes}) — without the kill switch IPv6 forwarding of the devices stays off",
+ "gw_v6route.busy": "table {table} of IPv6 holds someone else’s routes ({routes}) — goKaskad K-3 leaves it alone, IPv6 of the devices does not go through it",
+ "gw_v6route.missing": "no ip -6 rule «{rule}» (IPv6 of the devices)",
+ "gw_v6route.stale": "ip -6 rule {pref} {text} is left from a former network of IPv6 of the devices",
+ "gw_v6route.moved": "the rules of IPv6 of the devices are out of place ({ids}): their place is pref {start}–{end}",
+ "gw_v6route.no_kill_route": "table {table} of IPv6 has no unreachable default — the kill switch of IPv6 of the devices does not work",
+ "gw_v6route.no_local": "table {table} of IPv6 has no local ::/0 dev lo — the xray exits do not work over IPv6",
+ "gw_v6route.hijack": "IPv6 of the devices: {text}",
+ "gw_v6route.compat": "no ip6tables rule «{comment}» — UFW or Docker cut IPv6 of the devices",
+ "gw_v6route.left": "IPv6 of the devices is off, but its rules and system settings are left",
+ "gw_v6route.left_stays": "not everything was undone — the former values stay in {file}"
+}

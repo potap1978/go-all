@@ -1,0 +1,56 @@
+/* Kaskad 3.3.7.17 — «Домен и сайт › Общий порт 443» (часть pages/sni443.js, шаг С3). Перенос классов kk-ttv-sni* доски
+   Claude Design «Kaskad TrustTunnel и IPv6 r2» (css/ttv-r2.css, кадры t5, t5-on, t5-confirm, t5-na, p-t5) под именем
+   kk-sni-*: схема «кто на 443», строка «Перед откатом версии», строка TrustTunnel. Только токены (tokens.css), текст —
+   в rem; значки — 14 / 16 / 20. */
+
+/* схема «кто на 443»: порт → (разбор по имени) → кто принимает; UDP 443 — отдельной строкой */
+.kk-sni { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--r-tile); background: var(--tile-bg); min-width: 0; }
+.kk-sni__r { display: grid; grid-template-columns: 5.5rem 40px minmax(0, 1fr); align-items: center; gap: 0 10px; min-width: 0; }
+.kk-sni.is-on .kk-sni__r { grid-template-columns: 5.5rem 40px 10rem 40px minmax(0, 1fr); }
+.kk-sni.is-on .kk-sni__r:not(.is-fan) > .kk-sni__a { grid-column: 2 / 5; }
+.kk-sni__p { justify-self: start; padding: 3px 10px; border-radius: var(--r-pill); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); font: 500 .8125rem/1.125rem var(--mono); color: var(--foreground); }
+.kk-sni__a { position: relative; height: 2px; margin-right: 6px; border-radius: 1px; background: var(--text-3); }
+.kk-sni__a::after { content: ""; position: absolute; right: -6px; top: -4px; border: 5px solid transparent; border-left: 7px solid var(--text-3); border-right: 0; }
+.kk-sni__n { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--r-field); background: var(--accent-soft); color: var(--accent-text); font: 500 var(--fs-sm)/1.125rem var(--font); }
+.kk-sni__n > .gi { flex: none; }
+.kk-sni__fan { display: grid; gap: 6px; min-width: 0; padding-left: 12px; border-left: 2px solid var(--text-3); }
+.kk-sni__t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 6px 12px; border-radius: var(--r-field); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-sm); line-height: 1.125rem; }
+.kk-sni__t > b { font-weight: 600; color: var(--foreground); }
+.kk-sni__s { color: var(--text-2); overflow-wrap: anywhere; }
+.kk-sni__s > code { font: 500 .78125rem/1.125rem var(--mono); color: var(--foreground); }
+.kk-sni__t.is-dash { background: none; box-shadow: none; outline: 1px dashed var(--text-3); outline-offset: -1px; }
+/* окно подтверждения (560) и телефон: сверху вниз (ответ доски на вопрос вида 3) */
+.kk-sni.is-col .kk-sni__r { grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
+.kk-sni.is-col .kk-sni__r:not(.is-fan) > .kk-sni__a { grid-column: auto; }
+.kk-sni.is-col .kk-sni__a { width: 2px; height: 14px; margin: 0 0 6px 18px; }
+.kk-sni.is-col .kk-sni__a::after { right: -4px; top: auto; bottom: -7px; border: 5px solid transparent; border-top: 7px solid var(--text-3); border-bottom: 0; }
+.kk-sni.is-col .kk-sni__fan, .kk-sni.is-col .kk-sni__t { justify-self: stretch; }
+.kk-sni.is-col .kk-sni__fan { margin-left: 18px; }
+@container (max-width: 640px) {
+  .kk-sni__r, .kk-sni.is-on .kk-sni__r { grid-template-columns: minmax(0, 1fr); gap: 6px; justify-items: start; }
+  .kk-sni.is-on .kk-sni__r:not(.is-fan) > .kk-sni__a { grid-column: auto; }
+  .kk-sni__a { width: 2px; height: 14px; margin: 0 0 6px 18px; }
+  .kk-sni__a::after { right: -4px; top: auto; bottom: -7px; border: 5px solid transparent; border-top: 7px solid var(--text-3); border-bottom: 0; }
+  .kk-sni__fan { justify-self: stretch; margin-left: 18px; }
+  .kk-sni__t { justify-self: stretch; }
+  .kk-sni-line__dot { display: none; }                 /* узкая карточка: ссылка переносится, точка в конце строки лишняя */
+}
+
+/* карточка: переключатель во всю ширину, «Перед откатом версии» с командой, строка TrustTunnel, причины */
+.kk-snic > .kk-sni { margin-top: 4px; }
+.kk-snic .gx-sw { max-width: none; }
+.kk-snic .gx-impact { padding-top: 2px; }
+.kk-sni-cmd { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; padding: 6px 6px 6px 14px; border-radius: var(--r-field); background: var(--field-background, var(--surface)); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.kk-sni-cmd > span { flex: none; }
+.kk-sni-cmd > code { flex: 1 1 200px; min-width: 0; font: 500 .78125rem/1.125rem var(--mono); color: var(--foreground); overflow-wrap: anywhere; }
+.kk-sni-cmd > .ga-btn { flex: none; }
+.kk-sni-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+.kk-sni-line .ga-btn.gx-link { font-size: inherit; }
+.kk-sni-line__dot { margin-left: -4px; }
+.kk-sni-why { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); text-wrap: pretty; }
+.kk-sni-why > .gi { flex: none; margin-top: 2px; color: var(--text-3); }
+.kk-sni-why--warn > .gi { color: var(--warning-text); }
+.kk-sni-busy { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-sm); line-height: 1.125rem; color: var(--text-2); }
+
+/* хост карточки в разделе (app.js siteSniCard): место в столбце раздела, своей разметки нет */
+.kk-snihost { min-width: 0; }

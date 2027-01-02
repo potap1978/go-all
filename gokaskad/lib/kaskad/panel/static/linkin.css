@@ -1,0 +1,11 @@
+/* Kaskad — the page of a one-time link (lib/kaskad/panel/linkpage.py): the panel's sign-in card (styles.css .kk-login,
+   mobile.css on a phone) on the tokens of tokens.css; the button and the texts — components.css. */
+.kk-lk { min-height: 100%; display: grid; place-items: center; padding: 16px; background: var(--background); color: var(--foreground); font-family: var(--font); }
+.kk-lk__box { width: min(420px, 100%); display: grid; gap: var(--sp-4); padding: var(--sp-8) var(--sp-6); border-radius: var(--r-card); background: var(--card-bg); border: 1px solid var(--card-bd); box-shadow: var(--card-sh); }
+.kk-lk__logo { width: 48px; height: 48px; border-radius: 13px; background: var(--brand-grad); color: #fff; display: grid; place-items: center; }
+.kk-lk__t { margin: 0; font: 600 var(--fs-h2)/1.75rem var(--font-head); }
+.kk-lk__box .gx-hint[hidden] { display: none; }
+@media (max-width: 767px) {
+  .kk-lk { align-items: start; padding: calc(env(safe-area-inset-top, 0px) + 48px) 24px 24px; }
+  .kk-lk__box { max-width: none; padding: 0; background: none; border: 0; box-shadow: none; gap: var(--sp-5); }
+}
