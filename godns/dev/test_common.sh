@@ -2403,6 +2403,236 @@ fi
   || bad "v1.3.6: godns_bot_setup_venv versioned fallback failed" "pass" "fail"
 
 # ═══════════════════════════════════════════════════════════════════════
+section "v1.3.14 Wave 1: in-process config.json cache (bash 4+ & bash 3.2 fallback)"
+# ═══════════════════════════════════════════════════════════════════════
+# 1) Pure behaviour under the current shell (works identically on bash 3.2 and 4/5)
+_cc_dir="${TEST_DIR}/cfgcache"
+mkdir -p "$_cc_dir"
+_cc_saved="$GODNS_CONFIG"
+GODNS_CONFIG="${_cc_dir}/c1.json"
+cat > "$GODNS_CONFIG" <<'EOF'
+{
+  "domain": "dns.example.test",
+  "doh_port": "443",
+  "empty_str": "",
+  "flag_on": true,
+  "flag_off": false,
+  "null_val": null,
+  "list_val": [1, 2],
+  "nested": { "port": 8443 },
+  "pipe_val": "custom-1|dot|1.1.1.1|853|one.one.one.one||My DNS",
+  "cyrillic": "Привет мир"
+}
+EOF
+eq "cfgcache: reads domain"           "dns.example.test" "$(config_get domain "")"
+eq "cfgcache: empty string stays ''"  ""                 "$(config_get empty_str DEF)"
+eq "cfgcache: bool true"              "true"             "$(config_get flag_on DEF)"
+eq "cfgcache: bool false"             "false"            "$(config_get flag_off DEF)"
+eq "cfgcache: null → default"         "DEF"              "$(config_get null_val DEF)"
+eq "cfgcache: array → default"        "DEF"              "$(config_get list_val DEF)"
+eq "cfgcache: object → default"       "DEF"              "$(config_get nested DEF)"
+eq "cfgcache: dotted key falls back"  "8443"             "$(json_get "$GODNS_CONFIG" nested.port DEF)"
+eq "cfgcache: pipes/spaces intact"    "custom-1|dot|1.1.1.1|853|one.one.one.one||My DNS" "$(config_get pipe_val "")"
+eq "cfgcache: cyrillic intact"        "Привет мир"       "$(config_get cyrillic "")"
+
+# External overwrite with SAME size and SAME inode (in-place redirect `>`)
+printf '{"k":"AAAA"}' > "$GODNS_CONFIG"
+eq "cfgcache: initial external value" "AAAA" "$(config_get k "")"
+printf '{"k":"BBBB"}' > "$GODNS_CONFIG"
+eq "cfgcache: detects same-size/same-inode overwrite" "BBBB" "$(config_get k "")"
+
+# Atomic mv replacement
+printf '{"k":"CCCC"}' > "${_cc_dir}/c1.tmp"
+mv -f "${_cc_dir}/c1.tmp" "$GODNS_CONFIG"
+eq "cfgcache: detects atomic mv replacement" "CCCC" "$(config_get k "")"
+
+# Switching GODNS_CONFIG path
+printf '{"k":"OTHER"}' > "${_cc_dir}/c2.json"
+GODNS_CONFIG="${_cc_dir}/c2.json"
+eq "cfgcache: detects GODNS_CONFIG path change" "OTHER" "$(config_get k "")"
+
+# Deleting GODNS_CONFIG never serves stale cache
+rm -f "$GODNS_CONFIG"
+eq "cfgcache: deleted file returns default" "GONE" "$(config_get k GONE)"
+GODNS_CONFIG="$_cc_saved"
+
+# 2) Bash 4+ zero-python3-on-hit + config_set + fingerprint parity verification
+_cc_bash4=""
+for _b in /opt/homebrew/bin/bash /usr/local/bin/bash "$BASH" bash; do
+    if command -v "$_b" >/dev/null 2>&1 \
+       && "$_b" -c '[ "${BASH_VERSINFO[0]:-0}" -ge 4 ]' 2>/dev/null; then
+        _cc_bash4="$_b"
+        break
+    fi
+done
+if [ -n "$_cc_bash4" ]; then
+    _cc_out=$("$_cc_bash4" -euo pipefail -c '
+        ROOT="$1"; SB="$2/b4cache"
+        mkdir -p "$SB"
+        export GODNS_CONFIG="$SB/config.json"
+        . "$ROOT/lib/common.sh"
+        [ "$_GODNS_CFG_CACHE_OK" -eq 1 ] || { echo "CACHE_DISABLED"; exit 1; }
+
+        cat > "$GODNS_CONFIG" <<JSON
+{"domain":"cache.example.test","doh_port":"443","dot_port":"853","doh_path":"SecPath99999","dot_enabled":"yes","empty":"","flag":true,"nullv":null,"arr":[1],"nested":{"sub":"ok"},"uni":"Тест пробел"}
+JSON
+        # First read populates cache in 1 python3 pass
+        v1=$(config_get domain "")
+        # Direct call populates parent shell cache
+        config_get domain "" >/dev/null
+        [ -n "$_GODNS_CFG_CACHE_SIG" ] || { echo "NO_SIG"; exit 1; }
+
+        # Shadow python3 to prove ZERO python3 spawns on cache hits!
+        py_hits="$SB/py.hits"
+        : > "$py_hits"
+        python3() { echo "PY" >> "$py_hits"; command python3 "$@"; }
+
+        for _i in 1 2 3 4 5; do
+            [ "$(config_get domain "")" = "cache.example.test" ] || { echo "BAD_DOM"; exit 1; }
+            [ "$(config_get doh_port "")" = "443" ] || { echo "BAD_PORT"; exit 1; }
+            [ "$(config_get empty DEF)" = "" ] || { echo "BAD_EMPTY"; exit 1; }
+            [ "$(config_get flag DEF)" = "true" ] || { echo "BAD_BOOL"; exit 1; }
+            [ "$(config_get nullv DEF)" = "DEF" ] || { echo "BAD_NULL"; exit 1; }
+            [ "$(config_get arr DEF)" = "DEF" ] || { echo "BAD_ARR"; exit 1; }
+            [ "$(config_get missing DEF)" = "DEF" ] || { echo "BAD_MISS"; exit 1; }
+            [ "$(config_get uni "")" = "Тест пробел" ] || { echo "BAD_UNI"; exit 1; }
+        done
+        [ ! -s "$py_hits" ] || { echo "PY_CALLED_ON_HIT:$(wc -l < "$py_hits")"; exit 1; }
+
+        # Dotted key falls back to python3 cleanly
+        [ "$(json_get "$GODNS_CONFIG" nested.sub DEF)" = "ok" ] || { echo "BAD_NESTED"; exit 1; }
+        [ "$(wc -l < "$py_hits" | tr -d " ")" = "1" ] || { echo "NESTED_NO_FALLBACK"; exit 1; }
+
+        # config_set updates disk + refreshes cache in 1 python3 call, then reads hit cache with 0 python3 calls
+        : > "$py_hits"
+        config_set doh_port "8443"
+        [ "$(wc -l < "$py_hits" | tr -d " ")" = "1" ] || { echo "SET_PY_COUNT"; exit 1; }
+        [ "$(config_get doh_port "")" = "8443" ] || { echo "BAD_AFTER_SET"; exit 1; }
+        [ "$(wc -l < "$py_hits" | tr -d " ")" = "1" ] || { echo "POST_SET_PY_CALLED"; exit 1; }
+
+        # External modification invalidates automatically
+        printf "{\"doh_port\":\"9443\"}" > "$GODNS_CONFIG"
+        [ "$(config_get doh_port "")" = "9443" ] || { echo "BAD_AFTER_EXT"; exit 1; }
+
+        # Fingerprint parity: cached vs uncached (disabled cache) must match byte-for-byte
+        unset -f python3
+        config_set domain "fp.example.test"
+        config_set doh_port "443"
+        config_set ratelimit_qps "200"
+        fp_cached=$(godns_config_fingerprint)
+        _GODNS_CFG_CACHE_OK=0
+        fp_uncached=$(godns_config_fingerprint)
+        [ "$fp_cached" = "$fp_uncached" ] || { echo "FP_MISMATCH:$fp_cached!=$fp_uncached"; exit 1; }
+        echo "OK"
+    ' _ "$SCRIPT_DIR" "$TEST_DIR" 2>&1) || _cc_out="FAIL:$_cc_out"
+    eq "v1.3.14: bash 4+ config cache has 0 python3 calls on hits, invalidates on config_set/external writes & matches fingerprint" "OK" "$_cc_out"
+else
+    skip "bash 4+ not found for associative-array cache test"
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+section "v1.3.14 Wave 2: stats.py O(M) buckets/user-report, ipmap.py port-index & pad_label"
+# ═══════════════════════════════════════════════════════════════════════
+_w2_py_out=$(python3 - "$SCRIPT_DIR" <<'PYW2'
+import argparse, contextlib, io, json, os, sys, tempfile
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import stats, ipmap
+
+now = 1760000000
+base_m = now - (now % 60)
+base_h = now - (now % 3600) - 86400
+
+with tempfile.TemporaryDirectory() as td:
+    # 1) stats.py: buckets/cmd_report with gaps + peaks + size line
+    st_p = os.path.join(td, "st.tsv")
+    st = stats.State()
+    st.raw = (now, "m1", 1000, 400, 5)
+    st.mins[base_m] = [1, 50, 20, 0, 0]
+    st.mins[base_m - 60] = [1, 30, 10, 0, 0]
+    st.mins[base_m - 300] = [1, 90, 40, 1, 0]
+    stats.save(st_p, st)
+    end, vals, peak = stats.buckets(st, 6, 2, now)
+    assert end == base_m + 60 and peak == 90, (end, peak)
+    assert vals[-1] == 80 and vals[-2] is None and vals[-3] == 90, vals
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        stats.cmd_report(st_p, now)
+    out = buf.getvalue()
+    assert "\nsize\t" in out and "\nseries\t1h\t" in out and "\nseries\t24h\t" in out
+
+    # 2) stats.py: user-ingest batch rollup + user-report queries_24h == sum(series_24h)
+    up = os.path.join(td, "ust.tsv")
+    lines = [
+        f"{base_m - 7200}\tm1\tu_aaaa0001\t100\t10\n",
+        f"{base_m - 7140}\tm1\tu_aaaa0001\t140\t15\n",
+        f"{base_m - 60}\tm1\tu_aaaa0001\t200\t25\n",
+        f"{base_m}\tm1\tu_aaaa0001\t230\t30\n",
+    ]
+    old_in = sys.stdin
+    sys.stdin = io.StringIO("".join(lines))
+    try:
+        stats.cmd_user_ingest(up)
+    finally:
+        sys.stdin = old_in
+    buf2 = io.StringIO()
+    with contextlib.redirect_stdout(buf2):
+        stats.cmd_user_report(up, "json", now)
+    rep = json.loads(buf2.getvalue())["u_aaaa0001"]
+    assert rep["queries_24h"] == sum(rep["series_24h"]) == 130, rep
+    assert rep["queries_1h"] == 90 and rep["blocked_24h"] == 20, rep
+
+    # 3) ipmap.py: port-indexed build_ip_map + cmd_check_port with IPv6 v6only coexistence
+    env_p = {
+        "GODNS_IPMAP_ADDR_OUT": "\n".join([
+            "2: eth0    inet 203.0.113.10/24 scope global eth0",
+            "2: eth0    inet 203.0.113.11/24 scope global eth0",
+            "2: eth0    inet6 2001:db8::10/64 scope global eth0",
+        ]),
+        "GODNS_IPMAP_ROUTE_OUT": "1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.10",
+        "GODNS_IPMAP_ROUTE6_OUT": "2606:4700:4700::1111 via fe80::1 dev eth0 src 2001:db8::10",
+        "GODNS_IPMAP_LINK_JSON": "[]",
+        "GODNS_IPMAP_SS_OUT": "\n".join([
+            'LISTEN 0 4096 203.0.113.10:443 0.0.0.0:* users:(("nginx",pid=10,fd=6))',
+            'LISTEN 0 4096 [::]:443 [::]:* users:(("nginx",pid=10,fd=7))',
+            'LISTEN 0 4096 [::]:853 [::]:* users:(("caddy",pid=20,fd=8))',
+        ]),
+        "GODNS_IPMAP_SYSTEMCTL_OUT": "nginx.service loaded active running",
+        "GODNS_IPMAP_ROOT": td,
+        "GODNS_CONFIG": os.path.join(td, "config.json"),
+    }
+    old_e = {k: os.environ.get(k) for k in env_p}
+    os.environ.update(env_p)
+    try:
+        m = ipmap.build_ip_map()
+        by_ip = {e["ip"]: e for e in m["ips"]}
+        assert by_ip["203.0.113.10"]["verdict_443"] == "ip_busy"
+        assert by_ip["203.0.113.11"]["verdict_443"] == "free"
+        # [::]:853 without IPv4 socket is dual-stack -> blocks IPv4 target
+        assert by_ip["203.0.113.11"]["ports"]["853"]["state"] == "wildcard_busy"
+        # cmd_check_port agrees on both
+        ns_free = argparse.Namespace(port="443", bind_ip="203.0.113.11", ignore_pid=[], proto="tcp")
+        ns_busy = argparse.Namespace(port="853", bind_ip="203.0.113.11", ignore_pid=[], proto="tcp")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert ipmap.cmd_check_port(ns_free) == 1
+            assert ipmap.cmd_check_port(ns_busy) == 0
+    finally:
+        for k, v in old_e.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+print("OK")
+PYW2
+) || _w2_py_out="FAIL"
+eq "v1.3.14 Wave 2: stats.py O(M) buckets/user-report & ipmap.py port-index parity" "OK" "$_w2_py_out"
+
+_pl_ru=$(pad_label "Сертификат" 16)
+_pl_en=$(pad_label "Certificate" 16)
+eq "v1.3.14 Wave 2: pad_label Cyrillic width == 16" "16" "$(str_width "$_pl_ru")"
+eq "v1.3.14 Wave 2: pad_label ASCII width == 16"    "16" "$(str_width "$_pl_en")"
+
+# ═══════════════════════════════════════════════════════════════════════
 printf "\n────────────────────────────────────────────────────────────\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ all %d checks passed\033[0m\n\n" "$PASS"

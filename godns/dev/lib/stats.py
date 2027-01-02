@@ -75,19 +75,24 @@ class State:
 
 def _int(s, default=0):
     try:
-        return int(float(s))
+        return int(s)
     except (TypeError, ValueError):
-        return default
+        try:
+            return int(float(s))
+        except (TypeError, ValueError):
+            return default
 
 
-def load(path):
+def _load_with_meta(path):
     st = State()
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, "rb") as fh:
+            raw = fh.read()
     except OSError:
-        return st
-    for line in lines:
+        return st, 0, 0
+    n_lines = raw.count(b"\n")
+    n_bytes = len(raw)
+    for line in raw.decode("utf-8", "replace").splitlines():
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
@@ -100,7 +105,11 @@ def load(path):
             row = [_int(parts[2]), _int(parts[3]), _int(parts[4]),
                    _int(parts[5]), 1 if parts[6] == "1" else 0]
             (st.mins if tag == "M" else st.hours)[ts] = row
-    return st
+    return st, n_lines, n_bytes
+
+
+def load(path):
+    return _load_with_meta(path)[0]
 
 
 def save(path, st):
@@ -275,16 +284,30 @@ def buckets(st, nchars, k, now):
         return None, [], None
     newest = max(st.mins)
     end = newest + SLICE
-    span = nchars * k * SLICE
-    vals = []
-    for i in range(nchars):
-        lo = end - span + i * k * SLICE
-        hi = lo + k * SLICE
-        cell = [r for ts, r in st.mins.items() if lo <= ts < hi]
-        vals.append(sum(r[1] for r in cell) if cell else None)
-    peak_rows = [r[1] for ts, r in st.mins.items() if end - span <= ts < end]
-    peak = max(peak_rows) if peak_rows else None
+    step = k * SLICE
+    span = nchars * step
+    start = end - span
+    sums = [0] * nchars
+    seen = [False] * nchars
+    peak = None
+    for ts, r in st.mins.items():
+        if start <= ts < end:
+            idx = (ts - start) // step
+            dq = r[1]
+            sums[idx] += dq
+            seen[idx] = True
+            if peak is None or dq > peak:
+                peak = dq
+    vals = [sums[i] if seen[i] else None for i in range(nchars)]
     return end, vals, peak
+
+
+def _format_series_row(name, k, end, vals, peak):
+    if end is None:
+        return "series\t%s\t-\t-\t-\t-" % name
+    body = ",".join("-" if v is None else str(v) for v in vals)
+    return "series\t%s\t%d\t%d\t%s\t%s" % (
+        name, k * SLICE, end, body, peak if peak is not None else "-")
 
 
 def series_row(st, name, nchars, k, now):
@@ -294,16 +317,10 @@ def series_row(st, name, nchars, k, now):
     Прочерк вместо значения — слот без данных, ровно как «·» в терминале.
     """
     end, vals, peak = buckets(st, nchars, k, now)
-    if end is None:
-        return "series\t%s\t-\t-\t-\t-" % name
-    body = ",".join("-" if v is None else str(v) for v in vals)
-    return "series\t%s\t%d\t%d\t%s\t%s" % (
-        name, k * SLICE, end, body, peak if peak is not None else "-")
+    return _format_series_row(name, k, end, vals, peak)
 
 
-def sparkline(st, nchars, k, now):
-    """N знаков по K минутных срезов; '·' — слот без данных."""
-    end, vals, peak = buckets(st, nchars, k, now)
+def _format_sparkline(end, vals, peak):
     if end is None:
         return "-", None
     top = max((v for v in vals if v), default=0)
@@ -318,6 +335,12 @@ def sparkline(st, nchars, k, now):
     return "".join(chars), peak
 
 
+def sparkline(st, nchars, k, now):
+    """N знаков по K минутных срезов; '·' — слот без данных."""
+    end, vals, peak = buckets(st, nchars, k, now)
+    return _format_sparkline(end, vals, peak)
+
+
 def fmt_rate(rate):
     if rate is None:
         return "-"
@@ -329,7 +352,7 @@ def fmt_rate(rate):
 
 
 def cmd_report(path, now):
-    st = load(path)
+    st, n_lines, n_bytes = _load_with_meta(path)
     for name, dq, hum, mark, rate, cache, df in window_stats(st, now):
         print("w\t%s\t%s\t%s\t%s\t%s\t%s\t%s" % (
             name,
@@ -337,12 +360,14 @@ def cmd_report(path, now):
             hum, mark, fmt_rate(rate),
             cache if cache is not None else "-",
             df if df is not None else "-"))
-    chars, peak = sparkline(st, 30, 2, now)
+    b1 = buckets(st, 30, 2, now)
+    b24 = buckets(st, 48, 30, now)
+    chars, peak = _format_sparkline(*b1)
     print("spark\t%s\t%s" % (chars, peak if peak is not None else "-"))
-    chars, peak = sparkline(st, 48, 30, now)
+    chars, peak = _format_sparkline(*b24)
     print("spark24\t%s\t%s" % (chars, peak if peak is not None else "-"))
-    print(series_row(st, "1h", 30, 2, now))
-    print(series_row(st, "24h", 48, 30, now))
+    print(_format_series_row("1h", 2, *b1))
+    print(_format_series_row("24h", 30, *b24))
     newest_m = max(st.mins, default=None)
     if st.raw and st.raw[0] >= (newest_m or 0):
         print("last\t%d" % max(0, now - st.raw[0]))
@@ -350,12 +375,7 @@ def cmd_report(path, now):
         print("last\t%d" % max(0, now - newest_m))
     else:
         print("last\t-")
-    try:
-        with open(path, "rb") as fh:
-            data = fh.read()
-        print("size\t%d\t%d" % (data.count(b"\n"), len(data)))
-    except OSError:
-        print("size\t0\t0")
+    print("size\t%d\t%d" % (n_lines, n_bytes))
     return 0
 
 
@@ -680,7 +700,6 @@ def cmd_user_ingest(path):
                 changed = True
                 if ts > max_ts:
                     max_ts = ts
-                    user_rollup(ust, max_ts)
         if changed:
             if max_ts > 0:
                 user_rollup(ust, max_ts)
@@ -690,14 +709,24 @@ def cmd_user_ingest(path):
     return 0
 
 
-def _user_key_metrics(ust, ks, now):
+def _covered_hours_set(ust, now):
+    cov = set(ust.cov_hours)
+    for m_ts in ust.cov_mins:
+        if m_ts <= now:
+            cov.add(m_ts - (m_ts % 3600))
+    return cov
+
+
+def _user_key_metrics(ust, ks, now, _cov_hours=None):
     cut_1h = now - 3600
     cut_7d = now - 7 * 86400
     cur_hour = now - (now % 3600)
     start_24h = cur_hour - 23 * 3600
+    end_24h = start_24h + 24 * 3600
 
     q_1h = b_1h = 0
     q_7d = b_7d = 0
+    min_by_hour = {}
 
     for ts, (dq, db) in ks.mins.items():
         if ts > now:
@@ -708,6 +737,14 @@ def _user_key_metrics(ust, ks, now):
         if ts >= cut_7d:
             q_7d += dq
             b_7d += db
+        if start_24h <= ts < end_24h:
+            h_slot = ts - (ts % 3600)
+            mb = min_by_hour.get(h_slot)
+            if mb is None:
+                min_by_hour[h_slot] = [dq, db]
+            else:
+                mb[0] += dq
+                mb[1] += db
 
     for ts, (dq, db) in ks.hours.items():
         if ts > now:
@@ -719,6 +756,8 @@ def _user_key_metrics(ust, ks, now):
             q_7d += dq
             b_7d += db
 
+    cov_hours = _covered_hours_set(ust, now) if _cov_hours is None else _cov_hours
+
     # Compute 24h totals from the exact same 24 hourly slots as series_24h so
     # queries_24h == sum(series_24h) with zero 1-hour boundary skew.
     q_24h = b_24h = 0
@@ -726,20 +765,14 @@ def _user_key_metrics(ust, ks, now):
     covered_flags = []
     for i in range(24):
         slot_h = start_24h + i * 3600
-        hq, hb = ks.hours.get(slot_h, [0, 0])
-        slot_q = hq
-        slot_b = hb
-        for m_ts, (dq, db) in ks.mins.items():
-            if slot_h <= m_ts < slot_h + 3600 and m_ts <= now:
-                slot_q += dq
-                slot_b += db
+        hq, hb = ks.hours.get(slot_h, (0, 0))
+        mb = min_by_hour.get(slot_h)
+        slot_q = hq + (mb[0] if mb is not None else 0)
+        slot_b = hb + (mb[1] if mb is not None else 0)
         q_24h += slot_q
         b_24h += slot_b
         series_24h.append(slot_q)
-        cov = (slot_h in ust.cov_hours) or any(
-            slot_h <= m_ts < slot_h + 3600 and m_ts <= now for m_ts in ust.cov_mins
-        )
-        covered_flags.append(cov)
+        covered_flags.append(slot_h in cov_hours)
 
     top = max(series_24h) if series_24h else 0
     chars = []
@@ -776,9 +809,10 @@ def _ordered_user_keys(keys):
 def cmd_user_report(path, fmt, now):
     ust = user_load(path)
     ordered = _ordered_user_keys(ust.keys)
+    cov_hours = _covered_hours_set(ust, now)
     if fmt == "tsv":
         for key in ordered:
-            m = _user_key_metrics(ust, ust.keys[key], now)
+            m = _user_key_metrics(ust, ust.keys[key], now, _cov_hours=cov_hours)
             series_str = ",".join(str(v) for v in m["series_24h"])
             print("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s" % (
                 key,
@@ -790,7 +824,7 @@ def cmd_user_report(path, fmt, now):
 
     report = {}
     for key in ordered:
-        report[key] = _user_key_metrics(ust, ust.keys[key], now)
+        report[key] = _user_key_metrics(ust, ust.keys[key], now, _cov_hours=cov_hours)
     print(json.dumps(report, ensure_ascii=False))
     return 0
 

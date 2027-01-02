@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -544,14 +545,18 @@ def test_user_telemetry_and_30d_analytics() -> None:
         live_now = int(time.time() * 1000)
         qdb.ingest_datagram(_dg("ups", "u_ram", "198.51.100.77", "DoH", "claude.ai", 0, 9000, 0, "sni"), ts_ms=live_now)
         t_ram1 = qdb.user_telemetry()
+        cache_ts1 = qdb._telem_cache[0] if qdb._telem_cache else 0.0
         t_ram2 = qdb.user_telemetry()
-        assert t_ram1 is t_ram2, "expected 0.5s micro-cache hit on identical (bus.seq, clear_gen)"
+        cache_ts2 = qdb._telem_cache[0] if qdb._telem_cache else -1.0
+        assert cache_ts1 > 0.0 and cache_ts1 == cache_ts2, "expected micro-cache hit on identical (bus.seq, write_gen, clear_gen)"
+        assert t_ram1 == t_ram2 and t_ram1 is not t_ram2, "expected defensive copy on micro-cache hit"
         assert t_ram1["u_ram"]["windows"]["1h"] == {"queries": 1, "blocked": 0, "sni_queries": 1, "paused": 0}
         assert t_ram1["u_ram"]["last_domain"] == "claude.ai"
         # New query immediately busts micro-cache (bus.seq incremented)
         qdb.ingest_datagram(_dg("self", "u_ram", "198.51.100.77", "DoH", "doubleclick.net", 3, 500, 1, "oisd"), ts_ms=live_now + 100)
         t_ram3 = qdb.user_telemetry()
-        assert t_ram3 is not t_ram1 and t_ram3["u_ram"]["windows"]["1h"] == {"queries": 2, "blocked": 1, "sni_queries": 1, "paused": 0}
+        assert qdb._telem_cache is not None and qdb._telem_cache[0] > cache_ts2
+        assert t_ram3["u_ram"]["windows"]["1h"] == {"queries": 2, "blocked": 1, "sni_queries": 1, "paused": 0}
         qdb.stop()
     print(f"  ✓ querydb: user_telemetry() ({dt_ms:.2f}ms, 1h/24h/7d/30d, unflushed, RAM-only, cache) & 30d buckets_1h")
 
@@ -2775,6 +2780,808 @@ def test_v1310_gemini_wide_cgnat_open_attribution() -> None:
     print("  ✓ v1.3.10 Wave 1A: 75-domain Gemini parity, wide /16 CGNAT (30m) & open-mode user attribution")
 
 
+# ── 16. v1.3.14 Wave 1 (data-core): querydb single-pass/cache, sni_proxy memo/dirty-gen & filters fast-path ─
+def test_v1314_wave1_querydb() -> None:
+    """Verify single-pass user_telemetry() exact parity with fallback SQL & 1.0s write-gen cache invalidation."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        db_p = td_p / "w1_qdb.db"
+        sock_p = td_p / "w1_qdb.sock"
+        users_p = td_p / "users.json"
+        users_p.write_text(json.dumps({
+            "version": 1,
+            "users": [
+                {"id": "u_alice", "name": "Alice", "slug": "alice", "enabled": True, "sni_enabled": True},
+                {"id": "u_bob", "name": "Bob", "slug": "bob", "enabled": True, "sni_enabled": True},
+            ],
+        }), encoding="utf-8")
+
+        qdb = querydb.QueryDB(db_path=db_p, sock_path=sock_p, users_file=users_p, max_mb=128)
+        # Empty DB edge cases
+        assert qdb.user_telemetry() == {}
+        top_empty = qdb.top_domains(window="24h", limit=10)
+        assert top_empty["domains"] == [] and top_empty["blocked_domains"] == [] and top_empty["clients"] == []
+
+        conn = qdb._open_writer_conn_locked()
+        now_ms = int(time.time() * 1000)
+        span_ms = 25 * 86400 * 1000
+        N = 40_100  # Exceeds COVERING_FASTPATH_MIN_ROWS (40,000)
+        step = span_ms // N
+        start_ms = now_ms - span_ms
+
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO q_clients(id, user_id, ip, proto) VALUES (?, ?, ?, ?)",
+            [
+                (1, "_admin", "198.51.100.1", "DoH"),
+                (2, "_dot", "198.51.100.2", "DoT"),
+                (3, "u_alice", "198.51.100.10", "DoH"),
+                (4, "u_bob", "198.51.100.20", "DoH"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO q_domains(id, name) VALUES (?, ?)",
+            [
+                (1, "chatgpt.com"),
+                (2, "doubleclick.net"),
+                (3, "gemini.google.com"),
+                (4, "paused.example.org"),
+                (5, "github.com"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO q_sources(id, name) VALUES (?, ?)",
+            [(1, "cf-dot"), (2, "oisd"), (3, "sni_proxy"), (4, "paused"), (5, "custom")],
+        )
+        outcomes_cycle = (0, 1, 2, 3, 7, 5, 0, 1, 0, 1)
+        rows = []
+        for i in range(1, N + 1):
+            cid = (i % 4) + 1
+            oc = outcomes_cycle[i % len(outcomes_cycle)]
+            # Ensure client 4 (u_bob) ends on OUTCOME_PAUSED to exercise last-active lookup
+            if i == N and cid != 4:
+                cid = 4
+                oc = 5
+            elif i > N - 4 and cid == 4:
+                oc = 5
+            did = 4 if oc == 5 else (2 if oc in (2, 3) else (3 if oc == 7 else ((i % 2) * 4 + 1)))
+            sid = 4 if oc == 5 else (2 if oc == 2 else (5 if oc == 3 else (3 if oc == 7 else 1)))
+            rows.append((i, start_ms + i * step, cid, did, 1, 5 if oc == 5 else 0, oc, sid, 60, 1500))
+        conn.executemany("INSERT INTO queries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.execute("COMMIT")
+        qdb._rows_count = N
+        qdb._unique_domains = 5
+        qdb._max_flushed_id = N
+        qdb.bus.seed_seq(N)
+        qdb._bump_write_gen()
+
+        # 1) Exact parity between single-pass covering fast-path and general SQL fallback
+        tel_fast = qdb.user_telemetry(now_ms=now_ms)
+        orig_min = querydb.COVERING_FASTPATH_MIN_ROWS
+        try:
+            querydb.COVERING_FASTPATH_MIN_ROWS = N + 10_000
+            tel_slow = qdb.user_telemetry(now_ms=now_ms)
+        finally:
+            querydb.COVERING_FASTPATH_MIN_ROWS = orig_min
+        assert tel_fast == tel_slow, "single-pass covering user_telemetry diverged from general SQL path"
+        assert tel_fast["u_bob"]["last_outcome"] == "paused"
+        assert tel_fast["u_bob"]["last_active_domain"] != "paused.example.org"
+
+        # 2) 1.0s write-gen cache hit, defensive copy isolation & immediate invalidation on ingest, flush, prune, pruned-device, users, clear
+        t1 = qdb.user_telemetry()
+        telem_entry1 = qdb._telem_cache
+        t1["u_alice"]["windows"]["1h"]["queries"] = 999_999
+        t1["u_alice"]["devices"].clear()
+        t2 = qdb.user_telemetry()
+        assert qdb._telem_cache is telem_entry1, "expected user_telemetry cache hit"
+        assert t2 is not t1 and t2["u_alice"]["windows"]["1h"]["queries"] != 999_999 and len(t2["u_alice"]["devices"]) > 0
+
+        top_key = ("30d", "", None, 10)
+        top1 = qdb.top_domains(window="30d", limit=10)
+        top_entry1 = qdb._top_cache[top_key]
+        orig_top_len = len(top1["domains"])
+        top1["domains"].clear()
+        top2 = qdb.top_domains(window="30d", limit=10)
+        assert qdb._top_cache[top_key] is top_entry1, "expected top_domains cache hit"
+        assert top2 is not top1 and len(top2["domains"]) == orig_top_len
+
+        top_adm = qdb.top_domains(user="_admin_all", window="30d", limit=10)
+        assert {c["user_id"] for c in top_adm["clients"]} == {"_admin", "_dot"}
+        top_blk = qdb.top_domains(window="30d", outcome="blocked", limit=10)
+        assert top_blk["domains"] and top_blk["blocked_domains"][0]["domain"] == top_blk["domains"][0]["domain"]
+
+        # Invalidate on ingest_datagram (bus.seq bump)
+        qdb.ingest_datagram(_dg("ups", "u_alice", "198.51.100.10", "DoH", "new-live.example", 0, 2000, 0, ""), ts_ms=now_ms + 10)
+        t3 = qdb.user_telemetry()
+        telem_entry3 = qdb._telem_cache
+        assert telem_entry3 is not telem_entry1 and t3["u_alice"]["last_domain"] == "new-live.example"
+        qdb.top_domains(window="30d", limit=10)
+        top_entry3 = qdb._top_cache[top_key]
+        assert top_entry3 is not top_entry1
+
+        # Invalidate on flush() (write_gen bump)
+        wg0 = qdb.write_generation
+        qdb.flush(checkpoint=False)
+        assert qdb.write_generation > wg0 and qdb._telem_cache is None and len(qdb._top_cache) == 0
+        qdb.user_telemetry()
+        telem_entry4 = qdb._telem_cache
+        qdb.top_domains(window="30d", limit=10)
+        top_entry4 = qdb._top_cache[top_key]
+        assert telem_entry4 is not telem_entry3 and top_entry4 is not top_entry3
+
+        # Invalidate on prune_inactive_devices() (pruned-device change)
+        wg1 = qdb.write_generation
+        pruned_n = qdb.prune_inactive_devices(
+            extra_devices=[{"prefix": "198.51.100.99/32", "ip": "198.51.100.99", "user_id": "u_alice", "last_seen": 1}],
+        )
+        assert pruned_n >= 1 and qdb.write_generation > wg1 and qdb._telem_cache is None
+        qdb.user_telemetry()
+        qdb.top_domains(window="30d", limit=10)
+        assert qdb._telem_cache is not telem_entry4 and qdb._top_cache[top_key] is not top_entry4
+
+        # Invalidate on invalidate_users_cache()
+        top_entry5 = qdb._top_cache[top_key]
+        wg2 = qdb.write_generation
+        qdb.invalidate_users_cache()
+        assert qdb.write_generation > wg2 and len(qdb._top_cache) == 0
+        qdb.top_domains(window="30d", limit=10)
+        assert qdb._top_cache[top_key] is not top_entry5
+
+        # Invalidate on clear() & RAM-only fallback
+        qdb.clear()
+        assert qdb.user_telemetry() == {}
+        assert qdb.top_domains(window="30d", limit=10)["domains"] == []
+        qdb.set_config(max_mb=0)
+        qdb.ingest_datagram(_dg("ups", "_admin", "198.51.100.1", "DoH", "ram-top.example", 0, 1000, 0, ""), ts_ms=int(time.time() * 1000))
+        top_ram1 = qdb.top_domains(window="24h", limit=10)
+        ram_entry1 = qdb._top_cache[("24h", "", None, 10)]
+        top_ram2 = qdb.top_domains(window="24h", limit=10)
+        assert qdb._top_cache[("24h", "", None, 10)] is ram_entry1
+        assert top_ram1 == top_ram2 and top_ram1 is not top_ram2 and top_ram1["source"] == "ram" and top_ram1["domains"][0]["domain"] == "ram-top.example"
+        qdb.stop()
+    print("  ✓ v1.3.14 Wave 1 (querydb): single-pass user_telemetry parity, defensive copies & 1.0s write-gen cache invalidation")
+
+
+def test_v1314_wave1_sni_proxy() -> None:
+    """Verify bounded 4096 SNI route cache, reload clearing & TrafficStats.flush_stats dirty-gen gating."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        stats_p = td_p / "live-stats.json"
+        persist_p = td_p / "persist-stats.json"
+
+        srv = sni_proxy.SNIProxyServer(
+            config={
+                "own_domain": "dns.example.org",
+                "presets": ["gemini", "openai", "claude"],
+                "warp_presets": ["openai"],
+                "warp_domains": ["api.anthropic.com"],
+                "exclude_domains": ["blocked.openai.com"],
+                "exit_mode": "direct",
+                "stats_path": str(stats_p),
+                "persist_stats_path": str(persist_p),
+            },
+        )
+        assert srv.classify_sni("dns.example.org") == ("own", "", "", False)
+        assert srv.classify_sni("gemini.google.com") == ("target", "gemini", "direct", False)
+        assert srv.classify_sni("chatgpt.com") == ("target", "openai", "warp", False)
+        assert srv.classify_sni("api.anthropic.com") == ("target", "claude", "warp", False)
+        assert srv.classify_sni("blocked.openai.com") == ("deny", "", "", False)
+        assert srv.classify_sni("www.google.com") == ("deny", "", "", False)
+        assert srv.classify_sni("developers.openai.com") == ("target", "openai", "warp", True)
+        assert len(srv._sni_route_cache) == 7
+
+        # Bound enforcement at SNI_ROUTE_CACHE_MAX (4096)
+        for i in range(4500):
+            srv.classify_sni(f"host-{i}.chatgpt.com")
+        assert len(srv._sni_route_cache) == sni_proxy.SNI_ROUTE_CACHE_MAX == 4096
+
+        # Direct exit_mode change invalidates route cache immediately
+        srv.config["exit_mode"] = "warp"
+        assert srv.classify_sni("gemini.google.com") == ("target", "gemini", "warp", False)
+        assert len(srv._sni_route_cache) == 1
+
+        # reload() clears caches cleanly
+        srv.config["exit_mode"] = "direct"
+        srv.config["warp_presets"] = ["gemini"]
+        srv.reload()
+        assert len(srv._sni_route_cache) == 0 and len(srv._exit_mode_cache) == 0
+        assert srv.classify_sni("gemini.google.com") == ("target", "gemini", "warp", False)
+        assert srv.classify_sni("chatgpt.com") == ("target", "openai", "direct", False)
+
+        # TrafficStats.flush_stats() dirty-generation gate skips idle snapshot/disk writes
+        ts = sni_proxy.TrafficStats()
+        snap_calls = [0]
+        orig_snap = ts.snapshot
+
+        def _counting_snap(now=None):
+            snap_calls[0] += 1
+            return orig_snap(now=now)
+
+        ts.snapshot = _counting_snap  # type: ignore[method-assign]
+        assert ts.dirty is True and ts.dirty_gen == 1
+        assert ts.flush_stats(stats_p, persist_p, persist=False) is True
+        assert snap_calls[0] == 1 and ts.dirty is False
+
+        # Idle ticks: zero snapshot() calls, zero disk writes
+        st_before = os.stat(stats_p)
+        assert ts.flush_stats(stats_p, persist_p, persist=False) is False
+        assert ts.flush_stats(stats_p, persist_p, persist=False) is False
+        assert snap_calls[0] == 1
+        st_after = os.stat(stats_p)
+        assert st_before.st_ino == st_after.st_ino and st_before.st_mtime_ns == st_after.st_mtime_ns
+
+        # Traffic mutation bumps dirty_gen -> flush writes
+        g0 = ts.dirty_gen
+        ts.record_target_start("chatgpt.com", "openai", "u1", "Alice")
+        assert ts.dirty_gen > g0 and ts.dirty is True and ts.persist_dirty is True
+        assert ts.flush_stats(stats_p, persist_p, persist=True) is True
+        assert snap_calls[0] == 2 and ts.dirty is False and ts.persist_dirty is False
+        assert persist_p.is_file()
+
+        # Forced flush on reload/shutdown honors force=True even when clean
+        assert ts.flush_stats(stats_p, persist_p, persist=True, force=True) is True
+        assert snap_calls[0] == 3
+
+        # Heartbeat liveness flush (`force_live=True`) refreshes updated_at_ms while idle
+        snap_before_hb = json.loads(stats_p.read_text(encoding="utf-8"))
+        time.sleep(0.01)
+        assert ts.flush_stats(stats_p, persist_p, persist=False) is False
+        assert ts.flush_stats(stats_p, persist_p, persist=False, force_live=True) is True
+        snap_after_hb = json.loads(stats_p.read_text(encoding="utf-8"))
+        assert snap_after_hb["updated_at_ms"] > snap_before_hb["updated_at_ms"]
+
+        # End-to-end `_flush_loop()` test: skips idle ticks before LIVE_HEARTBEAT_INTERVAL_S, then refreshes updated_at_ms
+        async def _verify_flush_loop_heartbeat() -> None:
+            hb_stats_p = td_p / "hb-live-stats.json"
+            hb_srv = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["gemini"],
+                    "acl_mode": "open",
+                    "stats_path": str(hb_stats_p),
+                    "persist_stats_path": str(td_p / "hb-persist.json"),
+                },
+            )
+            orig_live_iv = sni_proxy.LIVE_FLUSH_INTERVAL_S
+            orig_hb_iv = sni_proxy.LIVE_HEARTBEAT_INTERVAL_S
+            try:
+                sni_proxy.LIVE_FLUSH_INTERVAL_S = 0.02
+                sni_proxy.LIVE_HEARTBEAT_INTERVAL_S = 0.12
+                hb_srv.flush_stats(persist=False, force=True)
+                st0 = os.stat(hb_stats_p)
+                ts0 = json.loads(hb_stats_p.read_text(encoding="utf-8"))["updated_at_ms"]
+                loop_task = asyncio.create_task(hb_srv._flush_loop())
+                try:
+                    # Before 0.12s heartbeat: idle 0.02s ticks must NOT write
+                    await asyncio.sleep(0.05)
+                    st_mid = os.stat(hb_stats_p)
+                    assert st_mid.st_ino == st0.st_ino and st_mid.st_mtime_ns == st0.st_mtime_ns
+                    # After 0.12s heartbeat: liveness flush writes a fresh updated_at_ms
+                    await asyncio.sleep(0.11)
+                    st_hb = os.stat(hb_stats_p)
+                    ts_hb = json.loads(hb_stats_p.read_text(encoding="utf-8"))["updated_at_ms"]
+                    assert st_hb.st_ino != st0.st_ino or st_hb.st_mtime_ns != st0.st_mtime_ns
+                    assert ts_hb > ts0
+                finally:
+                    loop_task.cancel()
+                    try:
+                        await loop_task
+                    except asyncio.CancelledError:
+                        pass
+            finally:
+                sni_proxy.LIVE_FLUSH_INTERVAL_S = orig_live_iv
+                sni_proxy.LIVE_HEARTBEAT_INTERVAL_S = orig_hb_iv
+
+        asyncio.run(_verify_flush_loop_heartbeat())
+    print("  ✓ v1.3.14 Wave 1 (sni_proxy): bounded 4096 route cache, reload clear, dirty-gen gate & 60s liveness heartbeat")
+
+
+def test_v1314_wave1_filters() -> None:
+    """Verify lib/filters.py ASCII fast-path, ||domain^, 0.0.0.0, IDNA, allowlists & 4-tier precedence."""
+    flt = _load_mod("filters_v1314_t", "lib/filters.py")
+
+    # Domain normalization edge cases (ASCII fast-path, uppercase, trailing dot, IDNA, rejections)
+    assert flt.normalize_domain("ads.example.com") == "ads.example.com"
+    assert flt.normalize_domain("ADS.Example.COM.") == "ads.example.com"
+    assert flt.normalize_domain("_dmarc.example.com") == "_dmarc.example.com"
+    assert flt.normalize_domain("пример.рф") == "xn--e1afmkfd.xn--p1ai"
+    assert flt.normalize_domain("a" * 63 + ".com") == "a" * 63 + ".com"
+    assert flt.normalize_domain("a" * 64 + ".com") is None
+    for bad_d in (
+        "", "localhost", "localhost.localdomain", "sub.localhost", "ip6-loopback.local",
+        "1.2.3.4", "bad-.example.com", "-bad.example.com", "a..b.com", "a.-b.com", "a.com-",
+        "foo.123", "bad host.com", "a.com/x",
+    ):
+        assert flt.normalize_domain(bad_d) is None, bad_d
+
+    # Rule line parsing across all syntaxes
+    assert flt.parse_rule_line("||ads.example.com^") == ("ok", (("block_suffix", "ads.example.com", False),))
+    assert flt.parse_rule_line("||*.sub.example.com^") == ("ok", (("block_suffix", "sub.example.com", False),))
+    assert flt.parse_rule_line("0.0.0.0 trk.example.com") == ("ok", (("block_exact", "trk.example.com", False),))
+    assert flt.parse_rule_line("0.0.0.0 a.example.com b.example.com # note") == (
+        "ok",
+        (("block_exact", "a.example.com", False), ("block_exact", "b.example.com", False)),
+    )
+    assert flt.parse_rule_line("0.0.0.0 localhost") == ("empty", ())
+    assert flt.parse_rule_line("0.0.0.0 localhost.localdomain") == ("empty", ())
+    assert flt.parse_rule_line("plain.example.com") == ("ok", (("block_suffix", "plain.example.com", False),))
+    assert flt.parse_rule_line("@@||safe.example.com^$important") == ("ok", (("allow_suffix", "safe.example.com", True),))
+    assert flt.parse_rule_line("||пример.рф^") == ("ok", (("block_suffix", "xn--e1afmkfd.xn--p1ai", False),))
+    assert flt.parse_rule_line("||ads.example.com/banner.js^")[0] == "unsupported"
+    assert flt.parse_rule_line("||ads.example.com^$third-party")[0] == "unsupported"
+    assert flt.parse_rule_line("example.com##.ad-banner")[0] == "unsupported"
+    assert flt.parse_rule_line("||1.2.3.4^")[0] == "invalid"
+    assert flt.parse_rule_line("||bad-.example.com^")[0] == "invalid"
+
+    # 4-tier precedence + suffix dedup + stream parser parity
+    sample_lines = [
+        "! Title: Test",
+        "||example.com^",
+        "||sub.example.com^",
+        "0.0.0.0 deep.sub.example.com",
+        "@@||safe.example.com^",
+        "||imp.safe.example.com^$important",
+        "@@||ok.imp.safe.example.com^$important",
+        "@@||other.net^",
+        "||imp.other.net^$important",
+        "0.0.0.0 exact.only.net",
+        "||тест.пример.рф^",
+    ]
+    import io
+    m_stream = {"allow_suffix": {}, "allow_exact": {}, "block_suffix": {}, "block_exact": {}}
+    st = flt._parse_stream_into_maps(io.StringIO("\n".join(sample_lines) + "\n"), m_stream, 1_000_000)
+    assert st["rules_count"] == 10 and st["allow_count"] == 3 and st["block_count"] == 7
+    a_s, a_e, b_s, b_e, ia_s, ia_e, ib_s, ib_e = flt.compile_rule_maps_full(
+        m_stream["allow_suffix"], m_stream["allow_exact"], m_stream["block_suffix"], m_stream["block_exact"],
+    )
+    assert "example.com" in b_s and "sub.example.com" not in b_s
+    assert "deep.sub.example.com" not in b_e and "exact.only.net" in b_e
+    assert "safe.example.com" in a_s and "other.net" in a_s
+    assert "imp.safe.example.com" in ib_s
+    assert "imp.other.net" in ib_s and "imp.other.net" in b_s
+    assert "ok.imp.safe.example.com" in ia_s
+    assert "xn--e1aybc.xn--e1afmkfd.xn--p1ai" in b_s
+    print("  ✓ v1.3.14 Wave 1 (filters): ASCII fast-path, ||domain^, 0.0.0.0, IDNA & 4-tier precedence parity")
+
+
+class TestV1314Wave1DataCore(unittest.TestCase):
+    """Unittest entrypoints for `python3 -m unittest test_sni_proxy.py`."""
+
+    def test_querydb_single_pass_and_cache(self) -> None:
+        test_v1314_wave1_querydb()
+
+    def test_sni_proxy_route_cache_and_dirty_flush(self) -> None:
+        test_v1314_wave1_sni_proxy()
+
+    def test_filters_ascii_fastpath_and_compile(self) -> None:
+        test_v1314_wave1_filters()
+
+
+def test_v1314_wave2_sni_proxy() -> None:
+    """Verify TCP_NODELAY/SO_KEEPALIVE on direct & WARP relay sockets, DNS cache TTL/eviction & splice_bidirectional."""
+    import socket as _sock
+    import struct as _struct
+
+    async def _run_async() -> None:
+        # 1) Verify TCP_NODELAY & SO_KEEPALIVE on accepted client socket + direct upstream socket
+        observed_opts: dict[str, tuple[int, int]] = {}
+        orig_splice = sni_proxy.splice_bidirectional
+
+        async def _spy_splice(cr, cw, ur, uw, **kw):
+            cs = cw.get_extra_info("socket")
+            us = uw.get_extra_info("socket")
+            assert cs is not None and us is not None
+            observed_opts["client"] = (
+                cs.getsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY),
+                cs.getsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE),
+            )
+            observed_opts["upstream"] = (
+                us.getsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY),
+                us.getsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE),
+            )
+            return await orig_splice(cr, cw, ur, uw, **kw)
+
+        payload_up = b"U" * (192 * 1024 + 137)
+        payload_dn = b"D" * (320 * 1024 + 519)
+
+        async def _direct_echo(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            try:
+                hello = await asyncio.wait_for(r.readexactly(len(hello_bytes)), timeout=3.0)
+                assert hello == hello_bytes
+                got = await asyncio.wait_for(r.readexactly(len(payload_up)), timeout=5.0)
+                assert got == payload_up
+                w.write(payload_dn)
+                await w.drain()
+                if w.can_write_eof():
+                    w.write_eof()
+            finally:
+                w.close()
+
+        hello_bytes = _build_client_hello("chatgpt.com")
+        up_srv = await asyncio.start_server(_direct_echo, "127.0.0.1", 0)
+        up_port = up_srv.sockets[0].getsockname()[1]
+
+        async def _lookup(_h: str):
+            return ["127.0.0.1"]
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            srv = sni_proxy.SNIProxyServer(
+                config={
+                    "listen_ips": ["127.0.0.1"],
+                    "listen_port": 0,
+                    "presets": ["openai"],
+                    "acl_mode": "open",
+                    "target_port": up_port,
+                    "stats_path": str(td_p / "w2-s.json"),
+                    "persist_stats_path": str(td_p / "w2-p.json"),
+                },
+                lookup_fn=_lookup,
+                allow_unsafe_test_targets=True,
+            )
+            sni_proxy.splice_bidirectional = _spy_splice  # type: ignore[assignment]
+            try:
+                await srv.start()
+                p = srv.bound_addresses[0][1]
+                cr, cw = await asyncio.open_connection("127.0.0.1", p)
+                try:
+                    cw.write(hello_bytes + payload_up)
+                    await cw.drain()
+                    if cw.can_write_eof():
+                        cw.write_eof()
+                    got_dn = bytearray()
+                    while True:
+                        chunk = await asyncio.wait_for(cr.read(65536), timeout=5.0)
+                        if not chunk:
+                            break
+                        got_dn.extend(chunk)
+                    assert bytes(got_dn) == payload_dn, f"down payload len={len(got_dn)}"
+                finally:
+                    cw.close()
+                    await cw.wait_closed()
+            finally:
+                sni_proxy.splice_bidirectional = orig_splice  # type: ignore[assignment]
+                await srv.stop()
+                up_srv.close()
+                await up_srv.wait_closed()
+
+        assert observed_opts["client"][0] != 0 and observed_opts["client"][1] != 0, observed_opts
+        assert observed_opts["upstream"][0] != 0 and observed_opts["upstream"][1] != 0, observed_opts
+
+        # 2) Verify TCP_NODELAY & SO_KEEPALIVE on dial_socks5 (WARP egress relay socket)
+        async def _mock_socks5(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            try:
+                greet = await asyncio.wait_for(r.readexactly(3), timeout=2.0)
+                assert greet == b"\x05\x01\x00"
+                w.write(b"\x05\x00")
+                await w.drain()
+                hdr = await asyncio.wait_for(r.readexactly(5), timeout=2.0)
+                assert hdr[:4] == b"\x05\x01\x00\x03"
+                hlen = hdr[4]
+                _ = await asyncio.wait_for(r.readexactly(hlen + 2), timeout=2.0)
+                w.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x01\xbb")
+                await w.drain()
+                data = await asyncio.wait_for(r.read(64), timeout=2.0)
+                w.write(b"OK:" + data)
+                await w.drain()
+            finally:
+                w.close()
+
+        s5_srv = await asyncio.start_server(_mock_socks5, "127.0.0.1", 0)
+        s5_port = s5_srv.sockets[0].getsockname()[1]
+        try:
+            sr, sw = await sni_proxy.dial_socks5("127.0.0.1", s5_port, "gemini.google.com", 443, timeout=3.0)
+            try:
+                ss = sw.get_extra_info("socket")
+                assert ss is not None
+                assert ss.getsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY) != 0
+                assert ss.getsockopt(_sock.SOL_SOCKET, _sock.SO_KEEPALIVE) != 0
+                sw.write(b"hello-warp")
+                await sw.drain()
+                assert await asyncio.wait_for(sr.read(64), timeout=2.0) == b"OK:hello-warp"
+            finally:
+                sw.close()
+                await sw.wait_closed()
+        finally:
+            s5_srv.close()
+            await s5_srv.wait_closed()
+
+        # 3) Verify splice_bidirectional short idle_timeout still fires promptly
+        async def _silent_peer(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            try:
+                await asyncio.sleep(2.0)
+            finally:
+                w.close()
+
+        sil_srv = await asyncio.start_server(_silent_peer, "127.0.0.1", 0)
+        sil_port = sil_srv.sockets[0].getsockname()[1]
+        try:
+            r1, w1 = await asyncio.open_connection("127.0.0.1", sil_port)
+            r2, w2 = await asyncio.open_connection("127.0.0.1", sil_port)
+            try:
+                t0 = time.monotonic()
+                res_to = await sni_proxy.splice_bidirectional(r1, w1, r2, w2, idle_timeout=0.08, half_close_timeout=0.05)
+                dt = time.monotonic() - t0
+                assert res_to == (0, 0), res_to
+                assert 0.05 <= dt <= 0.60, f"unexpected idle_timeout elapsed: {dt:.3f}s"
+            finally:
+                w1.close()
+                w2.close()
+                await asyncio.gather(w1.wait_closed(), w2.wait_closed(), return_exceptions=True)
+        finally:
+            sil_srv.close()
+            await sil_srv.wait_closed()
+
+        # 4) Verify UpstreamDNSResolver AAAA-NODATA TTL preservation, clamping, expired-first eviction & list isolation
+        def _dns_reply(req: bytes, ip4: str | None, ttl: int) -> bytes:
+            qid = req[:2]
+            # Find end of QNAME + QTYPE(2) + QCLASS(2)
+            pos = 12
+            while pos < len(req) and req[pos] != 0:
+                pos += 1 + req[pos]
+            q_end = pos + 5
+            question = req[12:q_end]
+            if ip4 is None:
+                return qid + _struct.pack(">HHHHH", 0x8180, 1, 0, 0, 0) + question
+            rdata = _sock.inet_aton(ip4)
+            ans = b"\xc0\x0c" + _struct.pack(">HHIH", 1, 1, ttl, 4) + rdata
+            return qid + _struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0) + question + ans
+
+        resolver = sni_proxy.UpstreamDNSResolver(query_aaaa=True)
+        resolver.max_cache = 2
+
+        async def _fake_udp(req: bytes) -> bytes:
+            pos = 12
+            while pos < len(req) and req[pos] != 0:
+                pos += 1 + req[pos]
+            qtype = _struct.unpack(">H", req[pos + 1 : pos + 3])[0]
+            if qtype == 28:  # AAAA -> NODATA (empty answers)
+                return _dns_reply(req, None, 0)
+            return _dns_reply(req, "1.1.1.1", 300)
+
+        resolver._udp_query = _fake_udp  # type: ignore[method-assign]
+        t_before = time.monotonic()
+        ips = await resolver.resolve("ipv4-only.example.com")
+        assert ips == ["1.1.1.1"], ips
+        exp_ts, cached_tuple = resolver._cache["ipv4-only.example.com"]
+        # Must keep full 300s A TTL rather than clamping to 30s from empty AAAA NODATA
+        assert (exp_ts - t_before) >= 290.0, f"TTL wrongly clamped to {exp_ts - t_before:.1f}s"
+        assert isinstance(cached_tuple, tuple)
+        ips.append("9.9.9.9")
+        assert await resolver.resolve("ipv4-only.example.com") == ["1.1.1.1"]
+
+        # Clamp low (5s -> 30s) and high (86400s -> 3600s), plus expired-first cache eviction
+        async def _fake_udp_low(req: bytes) -> bytes:
+            return _dns_reply(req, "8.8.8.8", 5)
+
+        resolver._udp_query = _fake_udp_low  # type: ignore[method-assign]
+        resolver.query_aaaa = False
+        # Seed one expired entry + one fresh entry at max_cache=2; inserting a 3rd must purge the expired entry first
+        resolver._cache.clear()
+        now_m = time.monotonic()
+        resolver._cache["stale.example"] = (now_m - 5.0, ("1.0.0.1",))
+        resolver._cache["fresh.example"] = (now_m + 500.0, ("1.0.0.2",))
+        t_low = time.monotonic()
+        assert await resolver.resolve("clamped-low.example") == ["8.8.8.8"]
+        assert "stale.example" not in resolver._cache
+        assert "fresh.example" in resolver._cache and "clamped-low.example" in resolver._cache
+        low_ttl = resolver._cache["clamped-low.example"][0] - t_low
+        assert sni_proxy.DNS_TTL_MIN - 2.0 <= low_ttl <= sni_proxy.DNS_TTL_MIN + 2.0, low_ttl
+
+        async def _fake_udp_high(req: bytes) -> bytes:
+            return _dns_reply(req, "9.9.9.9", 86400)
+
+        resolver._udp_query = _fake_udp_high  # type: ignore[method-assign]
+        t_hi = time.monotonic()
+        assert await resolver.resolve("clamped-high.example") == ["9.9.9.9"]
+        hi_ttl = resolver._cache["clamped-high.example"][0] - t_hi
+        assert sni_proxy.DNS_TTL_MAX - 2.0 <= hi_ttl <= sni_proxy.DNS_TTL_MAX + 2.0, hi_ttl
+
+    asyncio.run(_run_async())
+    print("  ✓ v1.3.14 Wave 2 (sni_proxy): TCP_NODELAY/SO_KEEPALIVE direct+SOCKS5, DNS TTL/eviction & splice_bidirectional")
+
+
+def test_v1314_wave2_querydb() -> None:
+    """Verify QueryDB domain=/q=/ip= search optimization, complement NOT IN, streaming export parity & <90 B/row."""
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        db_p = td_p / "w2_qdb.db"
+        qdb = querydb.QueryDB(db_path=db_p, sock_path=td_p / "q.sock", max_mb=64)
+        conn = qdb._open_writer_conn_locked()
+        now_ms = 1_767_000_000_000
+
+        # Populate 1,205 unique domains (> _INLINE_DOMAIN_ID_LIMIT=800) + 4 clients + 4,000 rows
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO q_clients(id, user_id, ip, proto) VALUES (?, ?, ?, ?)",
+            [
+                (1, "_admin", "198.51.100.1", "DoH"),
+                (2, "_dot", "198.51.100.2", "DoT"),
+                (3, "u_alice", "198.51.100.10", "DoH"),
+                (4, "u_bob", "198.51.100.20", "DoH"),
+            ],
+        )
+        doms = [
+            (1, "chatgpt.com"),
+            (2, "doubleclick.net"),
+            (3, "rare-unique-hit.internal.org"),
+            (4, "198.51.100.10.in-addr.arpa"),
+            (5, "example.com"),
+        ] + [(i, f"h{i % 100}.svc{i // 100}.example.com") for i in range(6, 1206)]
+        conn.executemany("INSERT INTO q_domains(id, name) VALUES (?, ?)", doms)
+        conn.executemany(
+            "INSERT INTO q_sources(id, name) VALUES (?, ?)",
+            [(1, "cf-dot"), (2, "oisd"), (3, "custom"), (4, "cache")],
+        )
+        N = 4000
+        rows = []
+        for i in range(1, N + 1):
+            cid = ((i - 1) % 4) + 1
+            if i in (500, 1500, 2500):
+                did = 3
+            elif i in (700, 1700):
+                did = 4  # IP-like PTR domain
+            elif i % 200 == 0:
+                did = 1  # chatgpt.com (20 rows)
+            elif i % 50 == 0:
+                did = 2  # doubleclick.net
+            else:
+                did = ((i * 17) % 1201) + 5  # example.com / *.example.com
+            oc = 2 if (i % 7 == 0) else (3 if (i % 19 == 0) else (1 if (i % 2 == 0) else 0))
+            sid = 2 if oc == 2 else (3 if oc == 3 else (4 if oc == 1 else 1))
+            rows.append((i, now_ms - (N - i) * 1000, cid, did, 1 if i % 3 else 28, 3 if oc in (2, 3) else 0, oc, sid, 60, 1250))
+        conn.executemany("INSERT INTO queries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.execute("COMMIT")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        qdb._rows_count = N
+        qdb._unique_domains = len(doms)
+        qdb._max_flushed_id = N
+        qdb.bus.seed_seq(N)
+
+        # Add 2 unflushed RAM events (one matching *.example.com, one matching chatgpt.com)
+        qdb.ingest_datagram(_dg("ups", "u_alice", "198.51.100.10", "DoH", "live.svc1.example.com", 0, 2000, 0, ""), ts_ms=now_ms + 1000)
+        qdb.ingest_datagram(_dg("blk", "u_bob", "198.51.100.20", "DoH", "chatgpt.com", 3, 500, 1, "block_suffix"), ts_ms=now_ms + 2000)
+
+        # Reference oracle: materialize full unfiltered dataset in Python via single pass
+        all_rows = list(qdb.iter_export_rows(limit=10000, batch_size=250))
+        assert len(all_rows) == N + 2
+        assert all_rows[0]["id"] > all_rows[-1]["id"]
+        assert all(all_rows[k]["id"] > all_rows[k + 1]["id"] for k in range(len(all_rows) - 1))
+
+        def _oracle(**kw):
+            u_norm = qdb._normalize_user_filter(kw.get("user", ""))
+            ip_n = kw.get("ip", "")
+            q_n = kw.get("q", "").strip().lower()
+            dom_n = kw.get("domain", "").strip().lower()
+            ocs = querydb.parse_outcomes_filter(kw.get("outcome", ""))
+            qt_n = querydb.parse_qtype_filter(kw.get("qtype", ""))
+            s_ms = int(kw.get("since_ms", 0) or 0)
+            u_ms = int(kw.get("until_ms", 0) or 0)
+            out = []
+            for ev in all_rows:
+                if u_ms > 0 and int(ev["ts_ms"]) > u_ms:
+                    continue
+                if qdb._matches_event_py(
+                    ev,
+                    user_norm=u_norm,
+                    ip_norm=ip_n,
+                    q_norm=q_n,
+                    domain_norm=dom_n,
+                    outcomes=ocs,
+                    qtype_num=qt_n,
+                    since_ms=s_ms,
+                    before_id=0,
+                ):
+                    out.append(ev)
+            return out
+
+        filter_cases = [
+            {"domain": "chatgpt.com"},
+            {"domain": "=chatgpt.com"},
+            {"domain": "*.example.com"},
+            {"domain": "nonexistent.invalid"},
+            {"q": "chatgpt"},
+            {"q": "*.example.com"},
+            {"q": "rare-unique-hit"},
+            {"q": "198.51.100.10"},
+            {"ip": "198.51.100.10"},
+            {"domain": "*.example.com", "q": "svc1"},
+            {"domain": "*.example.com", "q": "198.51.100.10"},
+            {"domain": "in-addr.arpa", "q": "198.51.100.10"},
+            {"user": "u_alice", "q": "198.51.100.20"},
+            {"user": "_admin_all"},
+            {"outcome": "blocked"},
+            {"user": "_admin_all", "outcome": "blocked", "domain": "*.example.com"},
+        ]
+
+        for kw in filter_cases:
+            exp = _oracle(**kw)
+            # Check query_logs (page 1 + total_matched + page 2 pagination)
+            ql1 = qdb.query_logs(limit=40, **kw)
+            assert ql1["items"] == exp[:40], f"query_logs mismatch for {kw}"
+            assert ql1["total_matched"] == len(exp), f"total_matched mismatch for {kw}: {ql1['total_matched']} != {len(exp)}"
+            assert ql1["has_more"] == (len(exp) > 40), f"has_more mismatch for {kw}"
+            if ql1["has_more"]:
+                ql2 = qdb.query_logs(limit=40, before_id=ql1["next_before_id"], **kw)
+                assert ql2["items"] == exp[40:80], f"query_logs page2 mismatch for {kw}"
+
+            # Check iter_export_rows full parity
+            got_exp = list(qdb.iter_export_rows(limit=10000, batch_size=120, **kw))
+            assert got_exp == exp, f"iter_export_rows mismatch for {kw}: {len(got_exp)} != {len(exp)}"
+
+        # Check since_ms + until_ms + forced bounded dom_cache eviction in iter_export_rows
+        s_ms = now_ms - 2000 * 1000
+        u_ms = now_ms - 500 * 1000
+        orig_dom_cap = querydb._EXPORT_DOM_CACHE_MAX
+        orig_cli_pre = querydb._EXPORT_CLI_PRELOAD_MAX
+        try:
+            querydb._EXPORT_DOM_CACHE_MAX = 64
+            querydb._EXPORT_CLI_PRELOAD_MAX = 1  # forces lazy bounded cli_cache path too
+            got_win = list(qdb.iter_export_rows(since_ms=s_ms, until_ms=u_ms, limit=10000, batch_size=80))
+            assert got_win == _oracle(since_ms=s_ms, until_ms=u_ms)
+        finally:
+            querydb._EXPORT_DOM_CACHE_MAX = orig_dom_cap
+            querydb._EXPORT_CLI_PRELOAD_MAX = orig_cli_pre
+
+        # RAM-only mode domain= + q= parity
+        qdb.set_config(max_mb=0)
+        qdb.ingest_datagram(_dg("ups", "u_alice", "198.51.100.10", "DoH", "a.svc1.example.com", 0, 1000, 0, ""), ts_ms=now_ms + 3000)
+        qdb.ingest_datagram(_dg("ups", "u_bob", "198.51.100.20", "DoH", "other.net", 0, 1000, 0, ""), ts_ms=now_ms + 4000)
+        ram_ql = qdb.query_logs(domain="*.example.com", q="svc1", limit=20)
+        assert ram_ql["source"] == "ram"
+        assert [it["domain"] for it in ram_ql["items"]] == ["a.svc1.example.com", "live.svc1.example.com"]
+        ram_ex = list(qdb.iter_export_rows(domain="*.example.com", q="svc1", limit=20))
+        assert ram_ex == ram_ql["items"]
+        qdb.stop()
+    print("  ✓ v1.3.14 Wave 2 (querydb): domain=/q=/ip= search parity, complement NOT IN, bounded streaming export & RAM fallback")
+
+
+def test_v1314_wave2_filters() -> None:
+    """Additional Wave 2 edge-case regression checks for lib/filters.py."""
+    flt = _load_mod("filters_v1314_w2_t", "lib/filters.py")
+
+    # 63-char vs 64-char labels, 253-char max FQDN, IDN mixed-case + $important, tabs & inline comments
+    ok63 = "a" * 63 + "." + "b" * 63 + "." + "c" * 63 + "." + "d" * 60
+    assert len(ok63) == 252 and flt.normalize_domain(ok63) == ok63
+    too_long = "a" * 63 + "." + "b" * 63 + "." + "c" * 63 + "." + "d" * 62
+    assert len(too_long) == 254 and flt.normalize_domain(too_long) is None
+    assert flt.parse_rule_line("||ПРИМЕР.РФ^$important") == ("ok", (("block_suffix", "xn--e1afmkfd.xn--p1ai", True),))
+    assert flt.parse_rule_line("@@||ПРИМЕР.РФ^$important") == ("ok", (("allow_suffix", "xn--e1afmkfd.xn--p1ai", True),))
+    assert flt.parse_rule_line("0.0.0.0\ta.example.org\tb.example.org\t# inline") == (
+        "ok",
+        (("block_exact", "a.example.org", False), ("block_exact", "b.example.org", False)),
+    )
+    assert flt.parse_rule_line("127.0.0.1   c.example.org") == ("ok", (("block_exact", "c.example.org", False),))
+    assert flt.parse_rule_line("::1   d.example.org") == ("ok", (("block_exact", "d.example.org", False),))
+
+    # compile_rule_maps_full: exact allow-important overrides block-important, suffix dedup preserves unrelated exact
+    a_s, a_e, b_s, b_e, ia_s, ia_e, ib_s, ib_e = flt.compile_rule_maps_full(
+        {"example.org": False},
+        {"vip.sub.example.org": True},
+        {"sub.example.org": True},
+        {"vip.sub.example.org": True, "other.sub.example.org": False, "solo.net": False},
+    )
+    assert "example.org" in a_s
+    assert "sub.example.org" in ib_s
+    assert "vip.sub.example.org" in ia_e and "vip.sub.example.org" not in ib_e
+    assert "other.sub.example.org" not in b_e and "solo.net" in b_e
+    print("  ✓ v1.3.14 Wave 2 (filters): 253-char FQDN, IDN mixed-case $important, tabs & exact/suffix precedence")
+
+
+class TestV1314Wave2DataCore(unittest.TestCase):
+    """Unittest entrypoints for Wave 2 data-core regression tests."""
+
+    def test_sni_proxy_tcp_nodelay_dns_ttl_and_splice(self) -> None:
+        test_v1314_wave2_sni_proxy()
+
+    def test_querydb_search_complement_and_streaming_export(self) -> None:
+        test_v1314_wave2_querydb()
+
+    def test_filters_wave2_edge_cases(self) -> None:
+        test_v1314_wave2_filters()
+
+
 def main() -> int:
     print("== v1.3.5 Wave 1A: sni_proxy.py & querydb.py unit/integration tests ==")
     test_blocked_devices_acl()
@@ -2792,7 +3599,13 @@ def main() -> int:
     test_v137_phase_a_catalog_hybrid_isolate_series()
     test_v139_custom_blocks()
     test_v1310_gemini_wide_cgnat_open_attribution()
-    print("  ✓ test_sni_proxy.py: all 15 sections passed")
+    test_v1314_wave1_querydb()
+    test_v1314_wave1_sni_proxy()
+    test_v1314_wave1_filters()
+    test_v1314_wave2_sni_proxy()
+    test_v1314_wave2_querydb()
+    test_v1314_wave2_filters()
+    print("  ✓ test_sni_proxy.py: all 21 sections passed")
     return 0
 
 

@@ -113,15 +113,17 @@ show_dashboard() {
     # ГРАБЛИ: шапка рисовалась в 54 знака ОТ КРАЯ ЭКРАНА, а строки под ней —
     # с отступа 2. Левый край главного экрана получался рваным, и линейка
     # шапки не сходилась ни с одной другой линейкой в программе.
-    local w=55
     echo ""
     echo -e "  ${MAGENTA}$(printf '*%.0s' $(seq 1 $w))${NC}"
     echo -e "  ${MAGENTA}potap1978  ·  ${BOLD}goDNS Pro${NC}${MAGENTA} v${GODNS_VERSION}${NC}"
     echo -e "  ${MAGENTA}$(t banner_subtitle)${NC}"
-    echo -e "  ${MAGENTA}$(printf '*%.0s' $(seq 1 $w))${NC}"
+    echo -e "  ${MAGENTA}${_GODNS_STARS55}${NC}"
 
     local running="no" state_txt domain cert_mode="" cert_host="" host_disp="" dot_host_disp="" doh_port dot_port policy ups days secret
     local raw_bip="" raw_bip6="" bip="" bip6="" bip_txt="" u_tot="0" u_act="0" f_en="no" f_cnt="0" free_443_ip=""
+    local _u_tok=""
+    local -a _u_arr=()
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     engine_is_running && running="yes"
     if [ "$running" = "yes" ]; then
         state_txt="${GREEN}● $(t state_running)${NC}"
@@ -262,7 +264,11 @@ show_dashboard() {
 
     ups=$(config_get upstream_ids "") || ups=""
     if [ -n "$ups" ]; then
-        local n; n=$(printf '%s' "$ups" | tr ',' '\n' | grep -c . ) || n=0
+        local n=0
+        IFS=',' read -r -a _u_arr <<< "$ups"
+        for _u_tok in "${_u_arr[@]}"; do
+            [ -n "$_u_tok" ] && n=$((n + 1))
+        done
         # Полный список из 10 id — это 130+ колонок: в терминале 80 строка
         # переносится и ломает панель. Режем по последней ЦЕЛОЙ запятой,
         # честно показывая «,…» — полный список живёт в меню апстримов.
@@ -1408,7 +1414,7 @@ _ups_select() {
         fi
         printf '\033[K\n'
         printf '  %b%s%b\033[K\n' "${BOLD}${WHITE}" "$(t prov_menu_title)" "$NC"
-        printf '  %b%s%b\033[K\n' "$DIM" "$(printf '─%.0s' $(seq 1 55))" "$NC"
+        printf '  %b%s%b\033[K\n' "$DIM" "${_GODNS_RULE55}" "$NC"
         printf '  %b%s%b\033[K\n' "$DIM" "$(t prov_group_unfiltered)" "$NC"
         local k
         for ((k = 0; k < total; k++)); do
@@ -2048,10 +2054,10 @@ wizard_full() {
     # закончил настройку и сейчас закроет терминал. Строкой в общем потоке
     # она тонет между выводом самопроверки и подсказками клиентам.
     echo ""
-    echo -e "  ${DIM}$(printf -- '─%.0s' $(seq 1 55))${NC}"
+    echo -e "  ${DIM}${_GODNS_RULE55}${NC}"
     echo -e "  ${BOLD}$(t wiz_menu_label)${NC}  ${CYAN}${BOLD}godns${NC}"
     echo -e "  ${DIM}$(t wiz_menu_note)${NC}"
-    echo -e "  ${DIM}$(printf -- '─%.0s' $(seq 1 55))${NC}"
+    echo -e "  ${DIM}${_GODNS_RULE55}${NC}"
     return 0
 }
 
@@ -2243,7 +2249,7 @@ main_menu() {
         echo -e "  ${CYAN} 4)${NC} $(t menu_godns)"
         echo -e "  ${CYAN} 5)${NC} $(t menu_remote)"
         echo -e "  ${CYAN} 0)${NC} $(t exit)"
-        echo -e "  ${DIM}$(printf -- '─%.0s' $(seq 1 55))${NC}"
+        echo -e "  ${DIM}${_GODNS_RULE55}${NC}"
         _menu_stats_paint
 
         # Истёкший таймаут read возвращает код >128, а НЕДОБРАННЫЙ ввод
@@ -2305,6 +2311,7 @@ main_menu() {
 submenu_connect() {
     local dom="" cm="" ch="" host="" host_dot="" doh="" dot="" u_tot="0" u_act="0" choice=""
     while true; do
+        _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
         print_header "$(t menu_connect)"
         dom=$(config_get domain "") || dom=""
         cm=$(config_get cert_mode "") || cm=""
@@ -2451,6 +2458,7 @@ submenu_dns() {
     local fl_en="no" fl_cnt="0" fl_state="" fl_sched="" fl_sched_lbl="" fl_act="" fl_act_lbl="" rl_state="" choice=""
     local sni_en="no" sni_st="" sni_state="" sni_p_csv="" sni_p_n=0 sni_p_tok="" sni_presets_badge="" warp_badge=""
     while true; do
+        _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
         print_header "$(t menu_dns)"
         pol=$(config_get policy "roundrobin") || pol="roundrobin"
         case "$pol" in
@@ -2619,6 +2627,7 @@ submenu_dns() {
 # ── Раздел 4: настройки самого goDNS ────────────────────────────────────
 submenu_godns() {
     while true; do
+        _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
         print_header "$(t menu_godns)"
         local sched lang
         sched=$(config_get backup_schedule "off") || sched="off"
@@ -2676,7 +2685,9 @@ submenu_godns() {
 
 
 cert_show_current() {
-    local c; c=$(config_get cert_path "") || c=""
+    local c=""
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
+    c=$(config_get cert_path "") || c=""
     if [ -z "$c" ] || [ ! -f "$c" ]; then
         log_warning "$(t cert_none_configured)"
         return 0
@@ -5017,6 +5028,7 @@ cli_webui_access_screen() {
     local https_badge="" adm_cnt="0" tg_txt="" mini_txt=""
     local ssh_p="22" ssh_ip="" ssh_flag="" tok="" step2_url="" notok_txt=""
 
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     if [ "$(config_get webui_password_pending "no")" = "yes" ]; then
         cli_webui_ensure_initial_password || true
     fi
@@ -5281,6 +5293,7 @@ submenu_remote() {
     local bot_st="" web_st="" pw_tsv="" pw_set="" pw_rest="" pw_login="" pw_badge=""
     local pub_en="" pub_port="" pub_badge="" tun_en="" tun_badge="" choice=""
     while true; do
+        _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
         print_header "$(t menu_remote)"
         if godns_bot_installed 2>/dev/null; then
             if godns_bot_running; then
@@ -5373,7 +5386,7 @@ submenu_about() {
     echo -e "  ${DIM}$(t about_caps):${NC}"
     local c
     for c in can_enforce_doh_path can_true_roundrobin can_reload_certs_live has_console; do
-        printf '    %-24s %s\n' "$c" "$(engine_cap "$c")"
+        printf '    %s %s\n' "$(pad_label "$c" 24)" "$(engine_cap "$c")"
     done
     echo ""
     print_rule
@@ -5388,8 +5401,9 @@ submenu_about() {
 cli_setup_link() {
     local rotate="no" as_json="no" srv_py="" host="" port="" out="" rc=0
     local url="" self_signed="no" fp="" bip="" bip6="" target_ip=""
-    local cur_dom="" cur_cm=""
+    local cur_dom="" cur_cm="" parsed="" rest=""
     local -a ipcert_args=() cmd_args=()
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --new)  rotate="yes"; shift ;;
@@ -5487,9 +5501,23 @@ cli_setup_link() {
         return 0
     fi
 
-    url=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))' 2>/dev/null) || url=""
-    self_signed=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if (d.get("self_signed") or d.get("cert_kind")=="self") else "no")' 2>/dev/null) || self_signed="no"
-    fp=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("fingerprint") or d.get("fingerprint_sha256") or "")' 2>/dev/null) || fp=""
+    parsed=$(printf '%s' "$out" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+ss = "yes" if (d.get("self_signed") or d.get("cert_kind") == "self") else "no"
+fp = str(d.get("fingerprint") or d.get("fingerprint_sha256") or "")
+sys.stdout.write("%s\t%s\t%s" % (str(d.get("url") or ""), ss, fp))
+' 2>/dev/null) || parsed=""
+    url="${parsed%%$'\t'*}"
+    rest="${parsed#*$'\t'}"
+    if [ "$rest" = "$parsed" ]; then
+        self_signed="no"
+        fp=""
+    else
+        self_signed="${rest%%$'\t'*}"
+        fp="${rest#*$'\t'}"
+        [ "$fp" = "$rest" ] && fp=""
+    fi
     if [ -z "$url" ]; then
         log_error "$(t setup_link_failed)"
         return 1
@@ -5530,9 +5558,37 @@ wizard_entry() {
     return 0
 }
 
+_cli_parse_update_json() {
+    python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+ok = "yes" if d.get("ok") else "no"
+reason = str(d.get("reason") or "network").replace("\t", " ").replace("\n", " ")
+remote = str(d.get("remote") or "").replace("\t", " ").replace("\n", " ")
+sha = str(d.get("short_sha") or "").replace("\t", " ").replace("\n", " ")
+avail = "yes" if d.get("update_available") else "no"
+same = "yes" if d.get("same_version_new_sha") else "no"
+sys.stdout.write("%s\t%s\t%s\t%s\t%s\t%s\n" % (ok, reason, remote, sha, avail, same))
+for b in (d.get("whats_new") or []):
+    if not isinstance(b, dict):
+        continue
+    hdr = str(b.get("version") or "") + (" — " + str(b["title"]) if b.get("title") else "")
+    if hdr:
+        sys.stdout.write("  " + hdr + "\n")
+    for it in (b.get("items") or []):
+        sys.stdout.write("    • " + str(it) + "\n")
+' 2>/dev/null
+    return 0
+}
+
 cli_update_interactive() {
     local br="" cur="" chk="" ok_flag="" reason="" remote="" short_sha="" avail="" same_sha=""
-    local wn="" tok=""
+    local wn="" tok="" parsed="" head_line=""
     print_header "$(t upd_check_title)"
     br=$(godns_update_branch_get)
     cur="${GODNS_VERSION:-0.0.0}"
@@ -5541,9 +5597,12 @@ cli_update_interactive() {
     echo ""
 
     chk=$(godns_update_check --json --branch "$br") || true
-    ok_flag=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
+    parsed=$(printf '%s' "$chk" | _cli_parse_update_json) || parsed=""
+    head_line="${parsed%%$'\n'*}"
+    if [ "$head_line" != "$parsed" ]; then wn="${parsed#*$'\n'}"; else wn=""; fi
+    IFS=$'\t' read -r ok_flag reason remote short_sha avail same_sha <<< "$head_line"
+    ok_flag="${ok_flag:-no}"; reason="${reason:-network}"
     if [ "$ok_flag" != "yes" ]; then
-        reason=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason","network"))' 2>/dev/null) || reason="network"
         case "$reason" in
             token_needed)
                 log_warning "$(t upd_err_token_needed)"
@@ -5554,7 +5613,11 @@ cli_update_interactive() {
                         if [ -n "$tok" ] && godns_gh_token_save "$tok"; then
                             log_success "$(t gh_token_saved)"
                             chk=$(godns_update_check --json --branch "$br") || true
-                            ok_flag=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("ok") else "no")' 2>/dev/null) || ok_flag="no"
+                            parsed=$(printf '%s' "$chk" | _cli_parse_update_json) || parsed=""
+                            head_line="${parsed%%$'\n'*}"
+                            if [ "$head_line" != "$parsed" ]; then wn="${parsed#*$'\n'}"; else wn=""; fi
+                            IFS=$'\t' read -r ok_flag reason remote short_sha avail same_sha <<< "$head_line"
+                            ok_flag="${ok_flag:-no}"
                         elif [ -n "$tok" ]; then
                             log_error "$(t gh_token_bad)"
                         fi
@@ -5568,22 +5631,12 @@ cli_update_interactive() {
         [ "$ok_flag" = "yes" ] || return 0
     fi
 
-    remote=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("remote",""))' 2>/dev/null) || remote="$cur"
-    short_sha=$(printf '%s' "$chk" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("short_sha",""))' 2>/dev/null) || short_sha=""
-    avail=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("update_available") else "no")' 2>/dev/null) || avail="no"
-    same_sha=$(printf '%s' "$chk" | python3 -c 'import json,sys; print("yes" if json.load(sys.stdin).get("same_version_new_sha") else "no")' 2>/dev/null) || same_sha="no"
+    [ -n "$remote" ] || remote="$cur"
+    avail="${avail:-no}"; same_sha="${same_sha:-no}"
     kv_row "$(t upd_check_remote)" "${WHITE}${remote}${NC}${short_sha:+ ${DIM}(${short_sha})${NC}}" 17
 
     if [ "$avail" = "yes" ] || [ "$same_sha" = "yes" ]; then
         log_success "$(tf upd_check_available "$cur" "$remote" "$br" "$short_sha")"
-        wn=$(printf '%s' "$chk" | python3 -c '
-import json, sys
-for b in json.load(sys.stdin).get("whats_new") or []:
-    hdr = b["version"] + (" — " + b["title"] if b.get("title") else "")
-    print("  " + hdr)
-    for it in b.get("items") or []:
-        print("    • " + it)
-' 2>/dev/null) || wn=""
         if [ -n "$wn" ]; then
             echo ""
             printf '%s\n' "$wn"
@@ -6047,15 +6100,15 @@ main() {
             ;;
         -h|--help)
             printf 'goDNS pro %s\n\n' "$GODNS_VERSION"
-            printf '  godns                 %s\n' "$(t cli_help_menu)"
-            printf '  godns --setup-link    %s\n' "$(t cli_help_setup_link)"
-            printf '  godns --install-headless %s\n' "$(t cli_help_headless)"
-            printf '  godns --update-check  %s\n' "$(t cli_help_update_check)"
-            printf '  godns --self-update   %s\n' "$(t cli_help_self_update)"
-            printf '  godns --ipcert-tick   %s\n' "$(t cli_help_ipcert_tick)"
-            printf '  godns --ip-map        %s\n' "$(t cli_help_ipmap)"
-            printf '  godns --version       %s\n' "$(t cli_help_version)"
-            printf '  godns --help          %s\n' "$(t cli_help_help)"
+            printf '  %s %s\n' "$(pad_label "godns" 25)" "$(t cli_help_menu)"
+            printf '  %s %s\n' "$(pad_label "godns --setup-link" 25)" "$(t cli_help_setup_link)"
+            printf '  %s %s\n' "$(pad_label "godns --install-headless" 25)" "$(t cli_help_headless)"
+            printf '  %s %s\n' "$(pad_label "godns --update-check" 25)" "$(t cli_help_update_check)"
+            printf '  %s %s\n' "$(pad_label "godns --self-update" 25)" "$(t cli_help_self_update)"
+            printf '  %s %s\n' "$(pad_label "godns --ipcert-tick" 25)" "$(t cli_help_ipcert_tick)"
+            printf '  %s %s\n' "$(pad_label "godns --ip-map" 25)" "$(t cli_help_ipmap)"
+            printf '  %s %s\n' "$(pad_label "godns --version" 25)" "$(t cli_help_version)"
+            printf '  %s %s\n' "$(pad_label "godns --help" 25)" "$(t cli_help_help)"
             exit 0
             ;;
     esac

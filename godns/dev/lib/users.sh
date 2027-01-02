@@ -946,11 +946,19 @@ users_ensure_init() {
 }
 
 users_count() {
+    if [ ! -e "$GODNS_USERS_FILE" ]; then
+        printf '0\n'
+        return 0
+    fi
     _users_py count all || return 1
     return 0
 }
 
 users_active_count() {
+    if [ ! -e "$GODNS_USERS_FILE" ]; then
+        printf '0\n'
+        return 0
+    fi
     _users_py count active || return 1
     return 0
 }

@@ -129,7 +129,40 @@ DEFAULT_PRUNE_CHUNK_ROWS = 2500
 MAX_PRUNE_CHUNK_ROWS = 4000
 PRUNE_VACUUM_PAGES = 256
 COVERING_FASTPATH_MIN_ROWS = 40000
+USER_TELEMETRY_CACHE_TTL_S = 1.0
+TOP_DOMAINS_CACHE_TTL_S = 1.0
+TOP_DOMAINS_CACHE_MAX = 64
 MIN_SAFETY_RESERVE_BYTES = 1024 * 1024 * 1024  # 1 GiB
+# Characters that can appear inside normalized IPv4/IPv6 addresses (or '?' placeholder).
+# Any `q=` filter containing characters outside this set cannot match `q_clients.ip`.
+_IP_SEARCH_CHARS = frozenset("0123456789abcdef.:?")
+# SQLite >= 3.32 supports 32766 bind variables (older: 999); keep inline IN lists
+# safely below the bind limit so selective domain searches avoid LIKE subqueries.
+_INLINE_DOMAIN_ID_LIMIT = 800 if sqlite3.sqlite_version_info >= (3, 32, 0) else 400
+_EXPORT_DOM_CACHE_MAX = 8192
+_EXPORT_CLI_PRELOAD_MAX = 10000
+_EXPORT_CLI_CACHE_MAX = 4096
+
+
+def _match_domain_pattern_py(dom: str, pat: str) -> bool:
+    """Match a lowercased domain name against `*.suffix`, `=exact`, or substring pattern."""
+    if pat.startswith("*."):
+        base = pat[2:].rstrip(".")
+        return dom == base or dom.endswith("." + base)
+    if pat.startswith("="):
+        return dom == pat[1:].rstrip(".")
+    return pat in dom
+
+
+def _resolve_uid_from_map(users_map: dict[str, tuple[str, str]], uid: str) -> tuple[str, str]:
+    if not uid or uid == "_admin":
+        return "Admin", "admin"
+    if uid == "_dot":
+        return "DoT", "dot"
+    hit = users_map.get(uid)
+    if hit is not None:
+        return hit
+    return uid, ""
 EST_DEFAULT_BYTES_PER_ROW = 80.0
 _PROTECTED_SOCK_PARENTS = frozenset({
     "/",
@@ -1445,6 +1478,34 @@ def _sni_client_prefix(raw_ip: str) -> str:
     return str(ipaddress.IPv6Network((ip, 64), strict=False))
 
 
+def _copy_top_domains_result(res: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "window": res["window"],
+        "domains": [dict(d) for d in res["domains"]],
+        "blocked_domains": [dict(d) for d in res["blocked_domains"]],
+        "clients": [dict(c) for c in res["clients"]],
+        "source": res["source"],
+    }
+
+
+def _copy_user_telemetry_result(res: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for uid, u in res.items():
+        out[uid] = {
+            "windows": {k: dict(v) for k, v in u["windows"].items()},
+            "last_seen_ms": u["last_seen_ms"],
+            "last_domain": u["last_domain"],
+            "last_ip": u["last_ip"],
+            "last_proto": u["last_proto"],
+            "last_outcome": u["last_outcome"],
+            "last_active_seen_ms": u["last_active_seen_ms"],
+            "last_active_domain": u["last_active_domain"],
+            "paused_seen_ms": u["paused_seen_ms"],
+            "devices": [dict(d) for d in u["devices"]],
+        }
+    return out
+
+
 class QueryDB:
     """Compact SQLite WAL query log collector, storage manager, and query engine."""
 
@@ -1520,9 +1581,14 @@ class QueryDB:
         self._policy_override_blocked: list[ipaddress.IPv4Network | ipaddress.IPv6Network] | None = None
         self._last_flushed_policy_sig: Any = None
 
-        # 0.5s micro-cache for user_telemetry() keyed by (bus.seq, clear_gen)
+        # Write-generation-keyed short-TTL (1.0s) caches for user_telemetry() & top_domains()
+        self._write_gen = 0
         self._telem_lock = threading.Lock()
-        self._telem_cache: tuple[float, int, int, dict[str, dict[str, Any]]] | None = None
+        self._telem_cache: tuple[float, int, int, int, dict[str, dict[str, Any]]] | None = None
+        self._top_cache_lock = threading.Lock()
+        self._top_cache: collections.OrderedDict[
+            tuple[Any, ...], tuple[float, int, int, int, dict[str, Any]]
+        ] = collections.OrderedDict()
 
         self.bus = QueryBus(ring_size=ring_size)
         self._live_enabled = bool(live_enabled)
@@ -1589,11 +1655,23 @@ class QueryDB:
     def clear_generation(self) -> int:
         return self._clear_gen
 
+    @property
+    def write_generation(self) -> int:
+        return self._write_gen
+
+    def _bump_write_gen(self) -> None:
+        self._write_gen += 1
+        with self._telem_lock:
+            self._telem_cache = None
+        with self._top_cache_lock:
+            self._top_cache.clear()
+
     # ── Users.json mtime-cached lookup ───────────────────────────────────
     def invalidate_users_cache(self) -> None:
         with self._users_lock:
             self._users_checked_at = 0.0
             self._users_stamp = None
+        self._bump_write_gen()
 
     def _refresh_users_locked(self, now: float) -> None:
         self._users_checked_at = now
@@ -1632,9 +1710,12 @@ class QueryDB:
                             by_alias[name.lower()] = uid
             except Exception:
                 pass
+        prev_stamp = self._users_stamp
         self._users_by_id = by_id
         self._users_by_alias = by_alias
         self._users_stamp = stamp
+        if prev_stamp is not None and stamp != prev_stamp:
+            self._bump_write_gen()
 
     def _resolve_user(self, uid: str) -> tuple[str, str]:
         if not uid or uid == "_admin":
@@ -1649,6 +1730,14 @@ class QueryDB:
         if hit is not None:
             return hit
         return uid, ""
+
+    def _snapshot_users(self) -> dict[str, tuple[str, str]]:
+        """Return a shallow snapshot of user_id -> (name, slug) under a single lock acquisition."""
+        now = time.monotonic()
+        with self._users_lock:
+            if (now - self._users_checked_at) >= 1.0:
+                self._refresh_users_locked(now)
+            return dict(self._users_by_id)
 
     def _normalize_user_filter(self, raw_user: str) -> str:
         s = (raw_user or "").strip()
@@ -2627,6 +2716,7 @@ class QueryDB:
                 self._pruned_devices.pop(oldest_k, None)
 
         pruned = 0
+        pruned_changed = False
         with self._auth_lock:
             for pref, rec in list(self._auth_clients.items()):
                 rec_uid = str(rec.get("user_id") or "")
@@ -2648,6 +2738,7 @@ class QueryDB:
                     self._auth_clients.pop(pref, None)
                     _record_pruned_locked(pref, max(ts, last_seen))
                     pruned += 1
+                    pruned_changed = True
 
             # Also record inactive/stale devices lingering only in 30d telemetry or SNI by_device history
             for ext in extra_devices or ():
@@ -2675,11 +2766,14 @@ class QueryDB:
                     prev_p = self._pruned_devices.get(pref, 0.0)
                     if prev_p < max(ts, last_seen) or pref not in self._pruned_devices:
                         _record_pruned_locked(pref, max(ts, last_seen))
+                        pruned_changed = True
                         if prev_p == 0.0:
                             pruned += 1
 
             if pruned > 0 or (self._sni_auth_file is not None and self._sni_auth_file.exists()):
                 self._flush_sni_auth_locked(ts)
+        if pruned_changed:
+            self._bump_write_gen()
         return pruned
 
     def _record_sni_auth_client(
@@ -2700,10 +2794,12 @@ class QueryDB:
         norm_proto = _norm_proto(proto)
         now_s = now_ms / 1000.0
         _dis, _act, _blk, cur_sig = self._load_sni_policy()
+        unpruned = False
         with self._auth_lock:
             pruned_ts = self._pruned_devices.get(pref)
             if pruned_ts is not None and now_s > pruned_ts:
                 self._pruned_devices.pop(pref, None)
+                unpruned = True
             exp_s = now_s + self._sni_auth_ttl_s
             prev = self._auth_clients.get(pref)
             is_new = prev is None
@@ -2748,6 +2844,8 @@ class QueryDB:
                 self._auth_clients.move_to_end(pref)
             if is_new or user_changed or need_debounce_flush or file_missing or policy_changed:
                 self._flush_sni_auth_locked(now_s)
+        if unpruned:
+            self._bump_write_gen()
 
     # ── Ingestion ────────────────────────────────────────────────────────
     def ingest_datagram(self, raw: bytes | str, ts_ms: int | None = None) -> dict[str, Any] | None:
@@ -2897,6 +2995,7 @@ class QueryDB:
         with self._pending_lock:
             while self._unflushed_events and int(self._unflushed_events[0]["id"]) <= self._max_flushed_id:
                 self._unflushed_events.popleft()
+        self._bump_write_gen()
 
     def _prune_if_needed_locked(self, force: bool = False) -> bool:
         """Bounded micro-batch incremental ring pruning so no write lock exceeds ~25 ms."""
@@ -3042,6 +3141,7 @@ class QueryDB:
                 pass
             self._last_prune_max_tx_ms = round(max_tx_ms, 2)
             self._chmod_db_files()
+            self._bump_write_gen()
         return pruned_any
 
     def _writer_loop(self) -> None:
@@ -3129,6 +3229,7 @@ class QueryDB:
                     if rem <= 0:
                         break
                     self._pending_cond.wait(timeout=rem)
+            self._bump_write_gen()
             return
 
         # Writer thread not running (direct unit test ingestion): flush synchronously
@@ -3149,6 +3250,7 @@ class QueryDB:
                     except sqlite3.Error:
                         pass
                 self._chmod_db_files()
+        self._bump_write_gen()
 
     # ── Runtime Configuration & Clear ────────────────────────────────────
     def _drop_disk_db(self) -> None:
@@ -3183,6 +3285,7 @@ class QueryDB:
                 except OSError:
                     pass
         self._disk_stats(force=True)
+        self._bump_write_gen()
 
     def set_config(
         self,
@@ -3211,6 +3314,7 @@ class QueryDB:
             return
 
         self._init_db_if_needed()
+        self._bump_write_gen()
         if lowered:
             with self._pending_cond:
                 self._prune_requested = True
@@ -3224,6 +3328,7 @@ class QueryDB:
     def clear(self) -> None:
         """Truncate all query history & dictionaries cleanly and reclaim disk space."""
         self._clear_gen += 1
+        self._bump_write_gen()
         with self._auth_lock:
             self._pruned_devices.clear()
         with self._pending_lock:
@@ -3263,6 +3368,7 @@ class QueryDB:
                     pass
                 self._chmod_db_files()
         self._disk_stats(force=True)
+        self._bump_write_gen()
 
     # ── Parameterized Read & Analytics Queries ───────────────────────────
     def _matches_event_py(
@@ -3272,6 +3378,7 @@ class QueryDB:
         user_norm: str,
         ip_norm: str,
         q_norm: str,
+        domain_norm: str = "",
         outcomes: tuple[int, ...] | None,
         qtype_num: int | None,
         since_ms: int,
@@ -3296,17 +3403,17 @@ class QueryDB:
             return False
         if qtype_num is not None and int(ev.get("qtype_num", -1)) != qtype_num:
             return False
+        if domain_norm:
+            dom = str(ev.get("domain") or "").lower()
+            if not _match_domain_pattern_py(dom, domain_norm):
+                return False
         if q_norm:
             dom = str(ev.get("domain") or "").lower()
-            ev_ip = str(ev.get("ip") or "").lower()
-            if q_norm.startswith("*."):
-                base = q_norm[2:].rstrip(".")
-                if not (dom == base or dom.endswith("." + base)):
-                    return False
-            elif q_norm.startswith("="):
-                if dom != q_norm[1:].rstrip("."):
+            if q_norm.startswith("*.") or q_norm.startswith("="):
+                if not _match_domain_pattern_py(dom, q_norm):
                     return False
             else:
+                ev_ip = str(ev.get("ip") or "").lower()
                 if q_norm not in dom and q_norm not in ev_ip:
                     return False
         return True
@@ -3327,6 +3434,231 @@ class QueryDB:
         ).fetchone()
         return int(row[0]) if (row and row[0] is not None) else -1
 
+    def _resolve_domain_filter(
+        self,
+        conn: sqlite3.Connection,
+        pat: str,
+        *,
+        allow_ip: bool,
+    ) -> dict[str, Any]:
+        """Resolve a domain/search pattern against q_domains (and q_clients when IP-compatible).
+
+        Caps initial fetch at `_INLINE_DOMAIN_ID_LIMIT + 1` rows so broad wildcards
+        never allocate huge Python lists; when truncated, resolves a compact `<= 400`
+        complement (`NOT (...) LIMIT 401`) or `all_domains` inside the WAL snapshot.
+        """
+        c_match: list[int] = []
+        if pat.startswith("*."):
+            base = pat[2:].rstrip(".")
+            d_cond = "name = ? OR name LIKE ? ESCAPE '\\'"
+            d_params: list[Any] = [base, f"%.{_like_escape(base)}"]
+        elif pat.startswith("="):
+            base = pat[1:].rstrip(".")
+            d_cond = "name = ?"
+            d_params = [base]
+        else:
+            esc = _like_escape(pat)
+            d_cond = "name LIKE ? ESCAPE '\\'"
+            d_params = [f"%{esc}%"]
+            if allow_ip and _IP_SEARCH_CHARS.issuperset(pat):
+                c_match = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT id FROM q_clients WHERE ip LIKE ? ESCAPE '\\'",
+                        (f"%{esc}%",),
+                    ).fetchall()
+                ]
+
+        d_sql = f"SELECT id FROM q_domains WHERE {d_cond}"
+        d_ids = [
+            r[0]
+            for r in conn.execute(
+                f"{d_sql} LIMIT ?",
+                (*d_params, _INLINE_DOMAIN_ID_LIMIT + 1),
+            ).fetchall()
+        ]
+        truncated = len(d_ids) > _INLINE_DOMAIN_ID_LIMIT
+        neg_dids: list[int] | None = None
+        all_domains = False
+        if truncated:
+            neg_rows = conn.execute(
+                f"SELECT id FROM q_domains WHERE NOT ({d_cond}) LIMIT 401",
+                d_params,
+            ).fetchall()
+            if not neg_rows:
+                all_domains = True
+            elif len(neg_rows) <= 400:
+                neg_dids = [r[0] for r in neg_rows]
+
+        return {
+            "d_ids": d_ids,
+            "truncated": truncated,
+            "neg_dids": neg_dids,
+            "all_domains": all_domains,
+            "d_sql": d_sql,
+            "d_params": d_params,
+            "c_ids": c_match,
+        }
+
+    def _resolve_search_filters(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        cids: list[int] | None,
+        domain_norm: str,
+        q_norm: str,
+    ) -> dict[str, Any] | None:
+        """Resolve and combine `cids`, `domain=`, and `q=` filters inside a WAL snapshot.
+
+        Returns None when provably empty (0 DB matches), else predicate components.
+        """
+        q_dids: list[int] | None = None
+        q_neg_dids: list[int] | None = None
+        q_d_sql = ""
+        q_d_params: list[Any] = []
+        q_cids: list[int] | None = None
+        dom_dids: list[int] | None = None
+        dom_neg_dids: list[int] | None = None
+        dom_sql = ""
+        dom_params: list[Any] = []
+
+        d1 = self._resolve_domain_filter(conn, domain_norm, allow_ip=False) if domain_norm else None
+        if d1 is not None and not d1["d_ids"]:
+            return None
+
+        q1 = self._resolve_domain_filter(conn, q_norm, allow_ip=True) if q_norm else None
+        if q1 is not None and not q1["d_ids"] and not q1["c_ids"]:
+            return None
+
+        if d1 is not None and q1 is None:
+            if not d1["all_domains"]:
+                if d1["neg_dids"]:
+                    q_neg_dids = d1["neg_dids"]
+                else:
+                    q_dids = d1["d_ids"]
+                    q_d_sql = d1["d_sql"]
+                    q_d_params = d1["d_params"]
+        elif d1 is None and q1 is not None:
+            if not q1["all_domains"]:
+                if q1["neg_dids"]:
+                    q_neg_dids = q1["neg_dids"]
+                elif q1["d_ids"]:
+                    q_dids = q1["d_ids"]
+                    q_d_sql = q1["d_sql"]
+                    q_d_params = q1["d_params"]
+                if q1["c_ids"]:
+                    q_cids = q1["c_ids"]
+        elif d1 is not None and q1 is not None:
+            # Both domain= and q= specified: must satisfy D1 AND (D2 OR C2)
+            if not q1["c_ids"]:
+                if d1["all_domains"] and q1["all_domains"]:
+                    pass
+                elif d1["all_domains"]:
+                    if q1["neg_dids"]:
+                        q_neg_dids = q1["neg_dids"]
+                    else:
+                        q_dids = q1["d_ids"]
+                        q_d_sql = q1["d_sql"]
+                        q_d_params = q1["d_params"]
+                elif q1["all_domains"]:
+                    if d1["neg_dids"]:
+                        q_neg_dids = d1["neg_dids"]
+                    else:
+                        q_dids = d1["d_ids"]
+                        q_d_sql = d1["d_sql"]
+                        q_d_params = d1["d_params"]
+                elif not d1["truncated"] and not q1["truncated"]:
+                    inter = sorted(set(d1["d_ids"]).intersection(q1["d_ids"]))
+                    if not inter:
+                        return None
+                    q_dids = inter
+                elif not q1["truncated"] and d1["neg_dids"]:
+                    neg_s = set(d1["neg_dids"])
+                    inter = [x for x in q1["d_ids"] if x not in neg_s]
+                    if not inter:
+                        return None
+                    q_dids = inter
+                elif not d1["truncated"] and q1["neg_dids"]:
+                    neg_s = set(q1["neg_dids"])
+                    inter = [x for x in d1["d_ids"] if x not in neg_s]
+                    if not inter:
+                        return None
+                    q_dids = inter
+                else:
+                    if d1["neg_dids"]:
+                        dom_neg_dids = d1["neg_dids"]
+                    else:
+                        dom_dids = d1["d_ids"]
+                        dom_sql = d1["d_sql"]
+                        dom_params = d1["d_params"]
+                    if q1["neg_dids"]:
+                        q_neg_dids = q1["neg_dids"]
+                    else:
+                        q_dids = q1["d_ids"]
+                        q_d_sql = q1["d_sql"]
+                        q_d_params = q1["d_params"]
+            else:
+                if q1["all_domains"]:
+                    if not d1["all_domains"]:
+                        if d1["neg_dids"]:
+                            q_neg_dids = d1["neg_dids"]
+                        else:
+                            q_dids = d1["d_ids"]
+                            q_d_sql = d1["d_sql"]
+                            q_d_params = d1["d_params"]
+                elif not q1["d_ids"]:
+                    if cids is not None:
+                        c_inter = sorted(set(cids).intersection(q1["c_ids"]))
+                        if not c_inter:
+                            return None
+                        cids = c_inter
+                    else:
+                        cids = q1["c_ids"]
+                    if not d1["all_domains"]:
+                        if d1["neg_dids"]:
+                            q_neg_dids = d1["neg_dids"]
+                        else:
+                            q_dids = d1["d_ids"]
+                            q_d_sql = d1["d_sql"]
+                            q_d_params = d1["d_params"]
+                else:
+                    if not d1["all_domains"]:
+                        if d1["neg_dids"]:
+                            dom_neg_dids = d1["neg_dids"]
+                        else:
+                            dom_dids = d1["d_ids"]
+                            dom_sql = d1["d_sql"]
+                            dom_params = d1["d_params"]
+                    if q1["neg_dids"]:
+                        q_neg_dids = q1["neg_dids"]
+                    else:
+                        q_dids = q1["d_ids"]
+                        q_d_sql = q1["d_sql"]
+                        q_d_params = q1["d_params"]
+                    q_cids = q1["c_ids"]
+
+        # Fold pure client-only q_cids into cids when there is no q-domain OR branch
+        if q_cids and not q_dids and not q_neg_dids:
+            if cids is not None:
+                c_inter = sorted(set(cids).intersection(q_cids))
+                if not c_inter:
+                    return None
+                cids = c_inter
+                q_cids = None
+
+        return {
+            "cids": cids,
+            "q_dids": q_dids,
+            "q_neg_dids": q_neg_dids,
+            "q_d_sql": q_d_sql,
+            "q_d_params": q_d_params,
+            "q_cids": q_cids,
+            "dom_dids": dom_dids,
+            "dom_neg_dids": dom_neg_dids,
+            "dom_sql": dom_sql,
+            "dom_params": dom_params,
+        }
+
     def _build_query_ids_sql(
         self,
         *,
@@ -3342,11 +3674,27 @@ class QueryDB:
         fetch_limit: int,
         since_ms: int = 0,
         until_ms: int = 0,
+        q_neg_dids: list[int] | None = None,
+        dom_dids: list[int] | None = None,
+        dom_neg_dids: list[int] | None = None,
+        dom_sql: str = "",
+        dom_params: list[Any] | None = None,
+        select_full: bool = False,
     ) -> tuple[str, list[Any], list[str], list[Any]]:
-        """Build 100% parameterized top-N IDs SQL avoiding temp B-tree sorts on IN filters.
+        """Build 100% parameterized top-N SQL avoiding temp B-tree sorts on IN filters.
 
-        Returns (ids_sql, ids_params, count_where_parts, count_params).
+        When `select_full=True` and the plan streams strictly in `q.id DESC` order without
+        requiring a temp B-tree sort (or uses a <=3-branch UNION ALL), returns all 10
+        `queries` columns directly in a single pass; otherwise returns `q.id` (covering).
+        Returns (sql, params, count_where_parts, count_params).
         """
+        _FULL_COLS = (
+            "q.id, q.ts_ms, q.client_id, q.domain_id, q.qtype, q.rcode, "
+            "q.outcome, q.source_id, q.ttl, q.lat_us"
+        )
+        _BARE_COLS = "id, ts_ms, client_id, domain_id, qtype, rcode, outcome, source_id, ttl, lat_us"
+        dom_params_eff = dom_params if dom_params is not None else []
+
         base_where: list[str] = []
         base_params: list[Any] = []
         if min_id > 0:
@@ -3381,19 +3729,37 @@ class QueryDB:
                 parts.append(f"q.outcome IN ({ph})")
                 prms.extend(vals)
 
+        def _append_dom_pred(
+            parts: list[str],
+            prms: list[Any],
+            dids: list[int] | None,
+            neg_dids: list[int] | None,
+            d_sql_s: str,
+            d_prms: list[Any],
+        ) -> None:
+            if neg_dids:
+                if len(neg_dids) == 1:
+                    parts.append("q.domain_id != ?")
+                    prms.append(neg_dids[0])
+                else:
+                    ph = ",".join("?" for _ in neg_dids)
+                    parts.append(f"q.domain_id NOT IN ({ph})")
+                    prms.extend(neg_dids)
+            elif dids:
+                if len(dids) == 1:
+                    parts.append("q.domain_id = ?")
+                    prms.append(dids[0])
+                elif len(dids) <= _INLINE_DOMAIN_ID_LIMIT:
+                    ph = ",".join("?" for _ in dids)
+                    parts.append(f"q.domain_id IN ({ph})")
+                    prms.extend(dids)
+                else:
+                    parts.append(f"q.domain_id IN ({d_sql_s})")
+                    prms.extend(d_prms)
+
         def _append_q_pred(parts: list[str], prms: list[Any]) -> None:
             or_clauses: list[str] = []
-            if q_dids:
-                if len(q_dids) == 1:
-                    or_clauses.append("q.domain_id = ?")
-                    prms.append(q_dids[0])
-                elif len(q_dids) <= 400:
-                    ph = ",".join("?" for _ in q_dids)
-                    or_clauses.append(f"q.domain_id IN ({ph})")
-                    prms.extend(q_dids)
-                else:
-                    or_clauses.append(f"q.domain_id IN ({q_d_sql})")
-                    prms.extend(q_d_params)
+            _append_dom_pred(or_clauses, prms, q_dids, q_neg_dids, q_d_sql, q_d_params)
             if q_cids:
                 if len(q_cids) == 1:
                     or_clauses.append("q.client_id = ?")
@@ -3409,7 +3775,9 @@ class QueryDB:
 
         if cids:
             _append_cids(count_where, count_params, cids)
-        if q_dids or q_cids:
+        if dom_dids or dom_neg_dids:
+            _append_dom_pred(count_where, count_params, dom_dids, dom_neg_dids, dom_sql, dom_params_eff)
+        if q_dids or q_neg_dids or q_cids:
             _append_q_pred(count_where, count_params)
         if outcomes is not None:
             _append_outcomes(count_where, count_params, outcomes)
@@ -3418,7 +3786,8 @@ class QueryDB:
             count_params.append(qtype_num)
 
         # Check if a single small multi-value indexed column can use UNION ALL per-value top-N
-        has_q_or = bool(q_dids and q_cids)
+        has_q_or = bool((q_dids or q_neg_dids) and q_cids)
+        has_dom_multi = bool(dom_dids and len(dom_dids) > 1)
         union_col = ""
         union_vals: list[int] = []
         extra_where = list(base_where)
@@ -3426,11 +3795,13 @@ class QueryDB:
         if before_id > 0:
             extra_where.append("q.id < ?")
             extra_params.append(before_id)
+        if dom_dids or dom_neg_dids:
+            _append_dom_pred(extra_where, extra_params, dom_dids, dom_neg_dids, dom_sql, dom_params_eff)
         if qtype_num is not None:
             extra_where.append("q.qtype = ?")
             extra_params.append(qtype_num)
 
-        if not has_q_or:
+        if not has_q_or and not has_dom_multi:
             if (
                 outcomes is not None
                 and 2 <= len(outcomes) <= 16
@@ -3442,7 +3813,7 @@ class QueryDB:
                 union_vals = list(outcomes)
                 if cids:
                     _append_cids(extra_where, extra_params, cids)
-                if q_dids or q_cids:
+                if q_dids or q_neg_dids or q_cids:
                     _append_q_pred(extra_where, extra_params)
             elif (
                 cids
@@ -3453,13 +3824,14 @@ class QueryDB:
             ):
                 union_col = "client_id"
                 union_vals = list(cids)
-                if q_dids:
+                if q_dids or q_neg_dids:
                     _append_q_pred(extra_where, extra_params)
                 if outcomes is not None:
                     _append_outcomes(extra_where, extra_params, outcomes)
             elif (
                 q_dids
                 and 2 <= len(q_dids) <= 16
+                and not q_neg_dids
                 and not q_cids
                 and (outcomes is None or len(outcomes) == 1)
                 and (not cids or len(cids) == 1)
@@ -3474,6 +3846,7 @@ class QueryDB:
                 q_cids
                 and 2 <= len(q_cids) <= 16
                 and not q_dids
+                and not q_neg_dids
                 and (outcomes is None or len(outcomes) == 1)
                 and (not cids or len(cids) == 1)
             ):
@@ -3488,17 +3861,31 @@ class QueryDB:
             branches: list[str] = []
             u_params: list[Any] = []
             extra_sql = (" AND " + " AND ".join(extra_where)) if extra_where else ""
+            stream_union_full = select_full and len(union_vals) <= 3
             for val in union_vals:
-                branches.append(
-                    f"SELECT id FROM ("
-                    f"SELECT q.id AS id FROM queries q WHERE q.{union_col} = ?{extra_sql} "
-                    f"ORDER BY q.id DESC LIMIT ?"
-                    f")"
-                )
+                if stream_union_full:
+                    branches.append(
+                        f"SELECT {_BARE_COLS} FROM ("
+                        f"SELECT {_FULL_COLS} FROM queries q WHERE q.{union_col} = ?{extra_sql} "
+                        f"ORDER BY q.id DESC LIMIT ?"
+                        f")"
+                    )
+                else:
+                    branches.append(
+                        f"SELECT id FROM ("
+                        f"SELECT q.id AS id FROM queries q WHERE q.{union_col} = ?{extra_sql} "
+                        f"ORDER BY q.id DESC LIMIT ?"
+                        f")"
+                    )
                 u_params.append(val)
                 u_params.extend(extra_params)
                 u_params.append(fetch_limit)
-            ids_sql = "SELECT id FROM (" + " UNION ALL ".join(branches) + ") ORDER BY id DESC LIMIT ?"
+            outer_cols = _BARE_COLS if stream_union_full else "id"
+            ids_sql = (
+                f"SELECT {outer_cols} FROM ("
+                + " UNION ALL ".join(branches)
+                + ") ORDER BY id DESC LIMIT ?"
+            )
             u_params.append(fetch_limit)
             return ids_sql, u_params, count_where, count_params
 
@@ -3508,7 +3895,17 @@ class QueryDB:
             full_where.append("q.id < ?")
             full_params.append(before_id)
         where_sql = ("WHERE " + " AND ".join(full_where)) if full_where else ""
-        ids_sql = f"SELECT q.id FROM queries q {where_sql} ORDER BY q.id DESC LIMIT ?"
+        can_stream_full = (
+            select_full
+            and not has_q_or
+            and (not cids or len(cids) == 1)
+            and (not q_dids or len(q_dids) == 1)
+            and (not q_cids or len(q_cids) == 1)
+            and (not dom_dids or len(dom_dids) == 1)
+            and (outcomes is None or len(outcomes) == 1)
+        )
+        sel_cols = _FULL_COLS if can_stream_full else "q.id"
+        ids_sql = f"SELECT {sel_cols} FROM queries q {where_sql} ORDER BY q.id DESC LIMIT ?"
         full_params.append(fetch_limit)
         return ids_sql, full_params, count_where, count_params
 
@@ -3549,8 +3946,8 @@ class QueryDB:
             "FROM ("
             "  SELECT q.domain_id AS domain_id, "
             "         COUNT(*) AS hits, "
-            "         SUM(CASE WHEN q.outcome IN (2, 3) THEN 1 ELSE 0 END) AS blocked_hits, "
-            "         SUM(CASE WHEN q.outcome = 1 THEN 1 ELSE 0 END) AS cached_hits, "
+            "         COUNT(*) FILTER (WHERE q.outcome IN (2, 3)) AS blocked_hits, "
+            "         COUNT(*) FILTER (WHERE q.outcome = 1) AS cached_hits, "
             "         MAX(q.ts_ms) AS last_ts_ms, "
             "         AVG(q.lat_us) / 1000.0 AS avg_lat_ms, "
             "         COUNT(DISTINCT c.user_id) AS users_count "
@@ -3572,6 +3969,7 @@ class QueryDB:
         user: str = "",
         ip: str = "",
         q: str = "",
+        domain: str = "",
         outcome: str = "",
         qtype: str = "",
         window: str = "live",
@@ -3591,6 +3989,7 @@ class QueryDB:
         if ip_norm == "?":
             ip_norm = (ip or "").strip()
         q_norm = (q or "").strip().lower()
+        domain_norm = (domain or "").strip().lower()
         outcomes = parse_outcomes_filter(outcome)
         qtype_num = parse_qtype_filter(qtype)
         cur_seq = self.bus.seq
@@ -3616,6 +4015,7 @@ class QueryDB:
                     user_norm=user_norm,
                     ip_norm=ip_norm,
                     q_norm=q_norm,
+                    domain_norm=domain_norm,
                     outcomes=outcomes,
                     qtype_num=qtype_num,
                     since_ms=since_ms,
@@ -3644,6 +4044,7 @@ class QueryDB:
                 user_norm=user_norm,
                 ip_norm=ip_norm,
                 q_norm=q_norm,
+                domain_norm=domain_norm,
                 outcomes=outcomes,
                 qtype_num=qtype_num,
                 since_ms=since_ms,
@@ -3664,197 +4065,259 @@ class QueryDB:
                 "total_matched": len(ram_items),
             }
 
-        has_filters = False
-        min_id = 0
-        if since_ms > 0:
-            has_filters = True
-            min_id = self._resolve_min_id(conn, since_ms)
-            if min_id == -1:
-                has_more = len(ram_items) > lim
-                items = ram_items[:lim]
-                return {
-                    "items": items,
-                    "next_before_id": int(items[-1]["id"]) if (has_more and items) else 0,
-                    "has_more": has_more,
-                    "seq": cur_seq,
-                    "source": "sqlite",
-                    "total_matched": len(ram_items),
-                }
+        users_map = self._snapshot_users()
+        has_filters = bool(since_ms > 0 or user_norm or ip_norm or q_norm or domain_norm or outcomes is not None or qtype_num is not None)
+        raw_rows: list[Any] = []
+        cli_map: dict[int, tuple[str, str, str, str, str]] = {}
+        dom_map: dict[int, str] = {}
+        src_map: dict[int, str] = {}
+        db_total_matched = 0
+        short_circuit = False
 
-        # Resolve client_id filter (user / ip) against small q_clients table
-        cids: list[int] | None = None
-        if user_norm or ip_norm:
-            has_filters = True
-            c_where: list[str] = []
-            c_params: list[Any] = []
-            if user_norm:
-                if user_norm == "_admin_all":
-                    c_where.append("user_id IN (?, ?)")
-                    c_params.extend(("_admin", "_dot"))
-                else:
-                    c_where.append("user_id = ?")
-                    c_params.append(user_norm)
-            if ip_norm:
-                try:
-                    ipaddress.ip_address(ip_norm)
-                    c_where.append("ip = ?")
-                    c_params.append(ip_norm)
-                except ValueError:
-                    c_where.append("ip LIKE ? ESCAPE '\\'")
-                    c_params.append(f"%{_like_escape(ip_norm)}%")
-            cids = [
-                int(r[0])
-                for r in conn.execute(
-                    "SELECT id FROM q_clients WHERE " + " AND ".join(c_where),
-                    c_params,
-                ).fetchall()
-            ]
-            if not cids:
-                has_more = len(ram_items) > lim
-                items = ram_items[:lim]
-                return {
-                    "items": items,
-                    "next_before_id": int(items[-1]["id"]) if (has_more and items) else 0,
-                    "has_more": has_more,
-                    "seq": cur_seq,
-                    "source": "sqlite",
-                    "total_matched": len(ram_items),
-                }
+        with _wal_read_snapshot(conn):
+            min_id = 0
+            if since_ms > 0:
+                min_id = self._resolve_min_id(conn, since_ms)
+                if min_id == -1:
+                    short_circuit = True
 
-        # Resolve search string q (domain substring / exact / *.suffix OR client IP)
-        q_dids: list[int] | None = None
-        q_cids: list[int] | None = None
-        d_sql = ""
-        d_params: list[Any] = []
-        if q_norm:
-            has_filters = True
-            if q_norm.startswith("*."):
-                base = q_norm[2:].rstrip(".")
-                d_sql = "SELECT id FROM q_domains WHERE name = ? OR name LIKE ? ESCAPE '\\'"
-                d_params = [base, f"%.{_like_escape(base)}"]
-                c_match: list[int] = []
-            elif q_norm.startswith("="):
-                base = q_norm[1:].rstrip(".")
-                d_sql = "SELECT id FROM q_domains WHERE name = ?"
-                d_params = [base]
-                c_match = []
-            else:
-                esc = _like_escape(q_norm)
-                d_sql = "SELECT id FROM q_domains WHERE name LIKE ? ESCAPE '\\'"
-                d_params = [f"%{esc}%"]
-                c_match = [
+            cids: list[int] | None = None
+            if not short_circuit and (user_norm or ip_norm):
+                c_where: list[str] = []
+                c_params: list[Any] = []
+                if user_norm:
+                    if user_norm == "_admin_all":
+                        c_where.append("user_id IN (?, ?)")
+                        c_params.extend(("_admin", "_dot"))
+                    else:
+                        c_where.append("user_id = ?")
+                        c_params.append(user_norm)
+                if ip_norm:
+                    try:
+                        ipaddress.ip_address(ip_norm)
+                        c_where.append("ip = ?")
+                        c_params.append(ip_norm)
+                    except ValueError:
+                        c_where.append("ip LIKE ? ESCAPE '\\'")
+                        c_params.append(f"%{_like_escape(ip_norm)}%")
+                cids = [
                     int(r[0])
                     for r in conn.execute(
-                        "SELECT id FROM q_clients WHERE ip LIKE ? ESCAPE '\\'",
-                        (f"%{esc}%",),
+                        "SELECT id FROM q_clients WHERE " + " AND ".join(c_where),
+                        c_params,
                     ).fetchall()
                 ]
-            d_ids = [int(r[0]) for r in conn.execute(d_sql, d_params).fetchall()]
-            if not d_ids and not c_match:
-                has_more = len(ram_items) > lim
-                items = ram_items[:lim]
-                return {
-                    "items": items,
-                    "next_before_id": int(items[-1]["id"]) if (has_more and items) else 0,
-                    "has_more": has_more,
-                    "seq": cur_seq,
-                    "source": "sqlite",
-                    "total_matched": len(ram_items),
-                }
-            q_dids = d_ids or None
-            q_cids = c_match or None
+                if not cids:
+                    short_circuit = True
 
-        if outcomes is not None or qtype_num is not None:
-            has_filters = True
+            resolved: dict[str, Any] | None = None
+            if not short_circuit:
+                resolved = self._resolve_search_filters(
+                    conn, cids=cids, domain_norm=domain_norm, q_norm=q_norm
+                )
+                if resolved is None:
+                    short_circuit = True
 
-        # Select winning <= lim + 1 IDs FIRST (zero temp B-tree sort on IN lists), then hydrate
-        ids_sql, ids_params, count_where, count_params = self._build_query_ids_sql(
-            min_id=min_id,
-            before_id=bid,
-            cids=cids,
-            q_dids=q_dids,
-            q_d_sql=d_sql,
-            q_d_params=d_params,
-            q_cids=q_cids,
-            outcomes=outcomes,
-            qtype_num=qtype_num,
-            fetch_limit=lim + 1,
-        )
-        matched_ids = [int(r[0]) for r in conn.execute(ids_sql, ids_params).fetchall()]
+            if not short_circuit and resolved is not None:
+                cids = resolved["cids"]
+                q_dids = resolved["q_dids"]
+                q_neg_dids = resolved["q_neg_dids"]
+                q_d_sql = resolved["q_d_sql"]
+                q_d_params = resolved["q_d_params"]
+                q_cids = resolved["q_cids"]
+                dom_dids = resolved["dom_dids"]
+                dom_neg_dids = resolved["dom_neg_dids"]
+                dom_sql = resolved["dom_sql"]
+                dom_params = resolved["dom_params"]
 
+                ids_sql, ids_params, count_where, count_params = self._build_query_ids_sql(
+                    min_id=min_id,
+                    before_id=bid,
+                    cids=cids,
+                    q_dids=q_dids,
+                    q_neg_dids=q_neg_dids,
+                    q_d_sql=q_d_sql,
+                    q_d_params=q_d_params,
+                    q_cids=q_cids,
+                    dom_dids=dom_dids,
+                    dom_neg_dids=dom_neg_dids,
+                    dom_sql=dom_sql,
+                    dom_params=dom_params,
+                    outcomes=outcomes,
+                    qtype_num=qtype_num,
+                    fetch_limit=lim + 1,
+                    select_full=True,
+                )
+                fetched = conn.execute(ids_sql, ids_params).fetchall()
+                if fetched and len(fetched[0]) == 1:
+                    matched_ids = [int(r[0]) for r in fetched]
+                    ph = ",".join("?" for _ in matched_ids)
+                    raw_rows = conn.execute(
+                        "SELECT id, ts_ms, client_id, domain_id, qtype, rcode, outcome, source_id, ttl, lat_us "
+                        f"FROM queries WHERE id IN ({ph}) ORDER BY id DESC",
+                        matched_ids,
+                    ).fetchall()
+                else:
+                    raw_rows = fetched
+
+                # Hydrate only distinct dictionary IDs referenced by this page (zero per-row JOINs)
+                if raw_rows:
+                    need_cids = list({int(r[2]) for r in raw_rows})
+                    if len(need_cids) == 1:
+                        c_rows = conn.execute(
+                            "SELECT id, user_id, ip, proto FROM q_clients WHERE id = ?",
+                            (need_cids[0],),
+                        ).fetchall()
+                    else:
+                        ph_c = ",".join("?" for _ in need_cids)
+                        c_rows = conn.execute(
+                            f"SELECT id, user_id, ip, proto FROM q_clients WHERE id IN ({ph_c})",
+                            need_cids,
+                        ).fetchall()
+                    for cid_r, uid_r, ip_r, proto_r in c_rows:
+                        uid_s = str(uid_r)
+                        uname, uslug = _resolve_uid_from_map(users_map, uid_s)
+                        cli_map[int(cid_r)] = (uid_s, uname, uslug, str(ip_r), str(proto_r))
+
+                    need_dids = list({int(r[3]) for r in raw_rows})
+                    if len(need_dids) == 1:
+                        d_rows = conn.execute(
+                            "SELECT id, name FROM q_domains WHERE id = ?",
+                            (need_dids[0],),
+                        ).fetchall()
+                    else:
+                        ph_d = ",".join("?" for _ in need_dids)
+                        d_rows = conn.execute(
+                            f"SELECT id, name FROM q_domains WHERE id IN ({ph_d})",
+                            need_dids,
+                        ).fetchall()
+                    for did_r, dname_r in d_rows:
+                        dom_map[int(did_r)] = str(dname_r)
+
+                    need_sids = list({int(r[7]) for r in raw_rows})
+                    if len(need_sids) == 1:
+                        s_rows = conn.execute(
+                            "SELECT id, name FROM q_sources WHERE id = ?",
+                            (need_sids[0],),
+                        ).fetchall()
+                    else:
+                        ph_s = ",".join("?" for _ in need_sids)
+                        s_rows = conn.execute(
+                            f"SELECT id, name FROM q_sources WHERE id IN ({ph_s})",
+                            need_sids,
+                        ).fetchall()
+                    for sid_r, sname_r in s_rows:
+                        src_map[int(sid_r)] = str(sname_r)
+
+                # Compute DB match count inside the same WAL snapshot
+                if not has_filters:
+                    db_total_matched = self._rows_count
+                elif bid == 0 and len(raw_rows) <= lim:
+                    # Fetched fewer than lim + 1 rows with no before_id -> len(raw_rows) is exact
+                    db_total_matched = len(raw_rows)
+                elif (
+                    q_neg_dids
+                    and not dom_dids
+                    and not dom_neg_dids
+                    and not cids
+                    and not q_cids
+                    and outcomes is None
+                    and qtype_num is None
+                    and min_id == 0
+                ):
+                    ph_neg = ",".join("?" for _ in q_neg_dids)
+                    neg_cnt = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM queries WHERE domain_id IN ({ph_neg})",
+                            q_neg_dids,
+                        ).fetchone()[0]
+                        or 0
+                    )
+                    db_tot = int(conn.execute("SELECT COUNT(*) FROM queries").fetchone()[0] or 0)
+                    db_total_matched = min(100001, max(0, db_tot - neg_cnt))
+                elif not count_where:
+                    db_tot = int(conn.execute("SELECT COUNT(*) FROM queries").fetchone()[0] or 0)
+                    db_total_matched = min(100001, db_tot)
+                else:
+                    cw_sql = "WHERE " + " AND ".join(count_where)
+                    c_row = conn.execute(
+                        f"SELECT COUNT(*) FROM (SELECT 1 FROM queries q {cw_sql} LIMIT 100001)",
+                        count_params,
+                    ).fetchone()
+                    db_total_matched = int(c_row[0] or 0)
+
+        if short_circuit:
+            has_more = len(ram_items) > lim
+            items = ram_items[:lim]
+            return {
+                "items": items,
+                "next_before_id": int(items[-1]["id"]) if (has_more and items) else 0,
+                "has_more": has_more,
+                "seq": cur_seq,
+                "source": "sqlite",
+                "total_matched": len(ram_items),
+            }
+
+        _qtype_get = QTYPE_MAP.get
+        _rcode_get = RCODE_MAP.get
+        _outcome_get = OUTCOME_NAMES.get
+        _cli_get = cli_map.get
+        _dom_get = dom_map.get
+        _src_get = src_map.get
+        _round = round
         db_items: list[dict[str, Any]] = []
-        if matched_ids:
-            ph = ",".join("?" for _ in matched_ids)
-            rows = conn.execute(
-                "SELECT q.id, q.ts_ms, c.user_id, c.ip, c.proto, d.name, "
-                "       q.qtype, q.rcode, q.outcome, s.name, q.ttl, q.lat_us "
-                "FROM queries q "
-                "JOIN q_clients c ON c.id = q.client_id "
-                "JOIN q_domains d ON d.id = q.domain_id "
-                "JOIN q_sources s ON s.id = q.source_id "
-                f"WHERE q.id IN ({ph}) "
-                "ORDER BY q.id DESC",
-                matched_ids,
-            ).fetchall()
-            for r in rows:
-                qid = int(r[0])
-                uid = str(r[2])
-                uname, uslug = self._resolve_user(uid)
-                qt = int(r[6])
-                rc = int(r[7])
-                oc = int(r[8])
-                lat_us = int(r[11])
-                db_items.append({
-                    "id": qid,
-                    "ts_ms": int(r[1]),
-                    "user_id": uid,
-                    "user_name": uname,
-                    "user_slug": uslug,
-                    "ip": str(r[3]),
-                    "proto": str(r[4]),
-                    "domain": str(r[5]),
-                    "qtype": qtype_name(qt),
-                    "qtype_num": qt,
-                    "rcode": rcode_name(rc),
-                    "rcode_num": rc,
-                    "outcome": OUTCOME_NAMES.get(oc, "upstream"),
-                    "outcome_code": oc,
-                    "source": str(r[9]),
-                    "ttl": int(r[10]),
-                    "lat_us": lat_us,
-                    "lat_ms": round(lat_us / 1000.0, 2),
-                })
+        _db_append = db_items.append
+        for qid, ts_ms, cid, did, qt, rc, oc, sid, ttl, lat_us in raw_rows:
+            c_info = _cli_get(cid)
+            d_name = _dom_get(did)
+            s_name = _src_get(sid)
+            if c_info is None or d_name is None or s_name is None:
+                continue
+            _db_append({
+                "id": qid,
+                "ts_ms": ts_ms,
+                "user_id": c_info[0],
+                "user_name": c_info[1],
+                "user_slug": c_info[2],
+                "ip": c_info[3],
+                "proto": c_info[4],
+                "domain": d_name,
+                "qtype": _qtype_get(qt) or f"TYPE{qt}",
+                "qtype_num": qt,
+                "rcode": _rcode_get(rc) or f"RCODE{rc}",
+                "rcode_num": rc,
+                "outcome": _outcome_get(oc, "upstream"),
+                "outcome_code": oc,
+                "source": s_name,
+                "ttl": ttl,
+                "lat_us": lat_us,
+                "lat_ms": _round(lat_us / 1000.0, 2),
+            })
 
         # Merge unflushed RAM items + SQLite items deduplicated by id (desc)
-        seen: set[int] = set()
-        merged: list[dict[str, Any]] = []
-        for ev in ram_items:
-            eid = int(ev["id"])
-            if eid not in seen:
-                seen.add(eid)
-                merged.append(ev)
-        for ev in db_items:
-            eid = int(ev["id"])
-            if eid not in seen:
-                seen.add(eid)
-                merged.append(ev)
-        merged.sort(key=lambda x: int(x["id"]), reverse=True)
+        if not ram_items:
+            merged = db_items
+        else:
+            seen: set[int] = set()
+            merged = []
+            for ev in ram_items:
+                eid = int(ev["id"])
+                if eid not in seen:
+                    seen.add(eid)
+                    merged.append(ev)
+            for ev in db_items:
+                eid = int(ev["id"])
+                if eid not in seen:
+                    seen.add(eid)
+                    merged.append(ev)
+            merged.sort(key=lambda x: int(x["id"]), reverse=True)
 
         has_more = len(merged) > lim
         items = merged[:lim]
         next_bid = int(items[-1]["id"]) if (has_more and items) else 0
 
-        # Compute total_matched quickly (O(1) when unfiltered, bounded scan otherwise)
         unflushed_extra = sum(1 for ev in ram_items if int(ev["id"]) > self._max_flushed_id)
-        if not has_filters:
-            total_matched = self._rows_count + unflushed_extra
-        else:
-            cw_sql = ("WHERE " + " AND ".join(count_where)) if count_where else ""
-            c_row = conn.execute(
-                f"SELECT COUNT(*) FROM (SELECT 1 FROM queries q {cw_sql} LIMIT 100001)",
-                count_params,
-            ).fetchone()
-            total_matched = int(c_row[0] or 0) + unflushed_extra
+        total_matched = db_total_matched + unflushed_extra
 
         return {
             "items": items,
@@ -3872,6 +4335,7 @@ class QueryDB:
         user: str = "",
         ip: str = "",
         q: str = "",
+        domain: str = "",
         outcome: str = "",
         qtype: str = "",
         window: str = "",
@@ -3907,6 +4371,7 @@ class QueryDB:
         if ip_norm == "?":
             ip_norm = raw_ip
         q_norm = (q or "").strip().lower()
+        domain_norm = (domain or "").strip().lower()
         outcomes = parse_outcomes_filter(outcome)
         qtype_num = parse_qtype_filter(qtype)
 
@@ -3929,6 +4394,7 @@ class QueryDB:
                     user_norm=user_norm,
                     ip_norm=ip_norm,
                     q_norm=q_norm,
+                    domain_norm=domain_norm,
                     outcomes=outcomes,
                     qtype_num=qtype_num,
                     since_ms=eff_since_ms,
@@ -3951,6 +4417,7 @@ class QueryDB:
                 user_norm=user_norm,
                 ip_norm=ip_norm,
                 q_norm=q_norm,
+                domain_norm=domain_norm,
                 outcomes=outcomes,
                 qtype_num=qtype_num,
                 since_ms=eff_since_ms,
@@ -3969,83 +4436,94 @@ class QueryDB:
         if conn is None:
             return
 
+        users_map = self._snapshot_users()
         min_id = 0
-        if eff_since_ms > 0:
-            min_id = self._resolve_min_id(conn, eff_since_ms)
-            if min_id == -1:
-                return
-
-        # Resolve client_id & search filters once up front against small dictionary tables
-        cids: list[int] | None = None
-        if user_norm or ip_norm:
-            c_where: list[str] = []
-            c_params: list[Any] = []
-            if user_norm:
-                if user_norm == "_admin_all":
-                    c_where.append("user_id IN (?, ?)")
-                    c_params.extend(("_admin", "_dot"))
-                else:
-                    c_where.append("user_id = ?")
-                    c_params.append(user_norm)
-            if ip_norm:
-                try:
-                    ipaddress.ip_address(ip_norm)
-                    c_where.append("ip = ?")
-                    c_params.append(ip_norm)
-                except ValueError:
-                    c_where.append("ip LIKE ? ESCAPE '\\'")
-                    c_params.append(f"%{_like_escape(ip_norm)}%")
-            cids = [
-                int(r[0])
-                for r in conn.execute(
-                    "SELECT id FROM q_clients WHERE " + " AND ".join(c_where),
-                    c_params,
-                ).fetchall()
-            ]
-            if not cids:
-                return
-
-        q_dids: list[int] | None = None
-        q_cids: list[int] | None = None
-        d_sql = ""
-        d_params: list[Any] = []
-        if q_norm:
-            if q_norm.startswith("*."):
-                base = q_norm[2:].rstrip(".")
-                d_sql = "SELECT id FROM q_domains WHERE name = ? OR name LIKE ? ESCAPE '\\'"
-                d_params = [base, f"%.{_like_escape(base)}"]
-                c_match: list[int] = []
-            elif q_norm.startswith("="):
-                base = q_norm[1:].rstrip(".")
-                d_sql = "SELECT id FROM q_domains WHERE name = ?"
-                d_params = [base]
-                c_match = []
-            else:
-                esc = _like_escape(q_norm)
-                d_sql = "SELECT id FROM q_domains WHERE name LIKE ? ESCAPE '\\'"
-                d_params = [f"%{esc}%"]
-                c_match = [
-                    int(r[0])
-                    for r in conn.execute(
-                        "SELECT id FROM q_clients WHERE ip LIKE ? ESCAPE '\\'",
-                        (f"%{esc}%",),
-                    ).fetchall()
-                ]
-            d_ids = [int(r[0]) for r in conn.execute(d_sql, d_params).fetchall()]
-            if not d_ids and not c_match:
-                return
-            q_dids = d_ids or None
-            q_cids = c_match or None
-
         before_id = 0
-        if eff_until_ms > 0:
-            hi_row = conn.execute(
-                "SELECT MAX(id) FROM queries INDEXED BY idx_q_ts WHERE ts_ms <= ?",
-                (eff_until_ms,),
-            ).fetchone()
+        cids: list[int] | None = None
+        resolved: dict[str, Any] | None = None
+        src_map: dict[int, str] = {}
+        cli_map: dict[int, tuple[str, str, str, str, str]] | None = None
+
+        # Resolve bounds, dictionary filters, and compact lookup maps inside one brief WAL snapshot
+        with _wal_read_snapshot(conn):
+            if eff_since_ms > 0:
+                min_id = self._resolve_min_id(conn, eff_since_ms)
+                if min_id == -1:
+                    return
+
+            if eff_until_ms > 0:
+                hi_row = conn.execute(
+                    "SELECT MAX(id) FROM queries INDEXED BY idx_q_ts WHERE ts_ms <= ?",
+                    (eff_until_ms,),
+                ).fetchone()
+            else:
+                hi_row = conn.execute("SELECT MAX(id) FROM queries").fetchone()
             if not hi_row or hi_row[0] is None:
                 return
             before_id = int(hi_row[0]) + 1
+
+            if user_norm or ip_norm:
+                c_where: list[str] = []
+                c_params: list[Any] = []
+                if user_norm:
+                    if user_norm == "_admin_all":
+                        c_where.append("user_id IN (?, ?)")
+                        c_params.extend(("_admin", "_dot"))
+                    else:
+                        c_where.append("user_id = ?")
+                        c_params.append(user_norm)
+                if ip_norm:
+                    try:
+                        ipaddress.ip_address(ip_norm)
+                        c_where.append("ip = ?")
+                        c_params.append(ip_norm)
+                    except ValueError:
+                        c_where.append("ip LIKE ? ESCAPE '\\'")
+                        c_params.append(f"%{_like_escape(ip_norm)}%")
+                cids = [
+                    int(r[0])
+                    for r in conn.execute(
+                        "SELECT id FROM q_clients WHERE " + " AND ".join(c_where),
+                        c_params,
+                    ).fetchall()
+                ]
+                if not cids:
+                    return
+
+            resolved = self._resolve_search_filters(
+                conn, cids=cids, domain_norm=domain_norm, q_norm=q_norm
+            )
+            if resolved is None:
+                return
+
+            src_map = {int(r[0]): str(r[1]) for r in conn.execute("SELECT id, name FROM q_sources")}
+            cli_cnt = int(conn.execute("SELECT COUNT(*) FROM q_clients").fetchone()[0] or 0)
+            if cli_cnt <= _EXPORT_CLI_PRELOAD_MAX:
+                cli_map = {}
+                for cid_r, uid_r, ip_r, proto_r in conn.execute(
+                    "SELECT id, user_id, ip, proto FROM q_clients"
+                ):
+                    uid_s = str(uid_r)
+                    uname, uslug = _resolve_uid_from_map(users_map, uid_s)
+                    cli_map[int(cid_r)] = (uid_s, uname, uslug, str(ip_r), str(proto_r))
+
+        cids = resolved["cids"]
+        q_dids = resolved["q_dids"]
+        q_neg_dids = resolved["q_neg_dids"]
+        q_d_sql = resolved["q_d_sql"]
+        q_d_params = resolved["q_d_params"]
+        q_cids = resolved["q_cids"]
+        dom_dids = resolved["dom_dids"]
+        dom_neg_dids = resolved["dom_neg_dids"]
+        dom_sql = resolved["dom_sql"]
+        dom_params = resolved["dom_params"]
+
+        # Bounded O(1)-RAM per-stream caches (cleared automatically if cardinality exceeds cap)
+        dom_cache: dict[int, str] = {}
+        cli_cache: dict[int, tuple[str, str, str, str, str]] = {}
+        _qtype_get = QTYPE_MAP.get
+        _rcode_get = RCODE_MAP.get
+        _outcome_get = OUTCOME_NAMES.get
 
         while remaining > 0:
             chunk_lim = min(bsize, remaining + len(seen_unflushed)) if seen_unflushed else min(bsize, remaining)
@@ -4055,75 +4533,121 @@ class QueryDB:
                 before_id=before_id,
                 cids=cids,
                 q_dids=q_dids,
-                q_d_sql=d_sql,
-                q_d_params=d_params,
+                q_neg_dids=q_neg_dids,
+                q_d_sql=q_d_sql,
+                q_d_params=q_d_params,
                 q_cids=q_cids,
+                dom_dids=dom_dids,
+                dom_neg_dids=dom_neg_dids,
+                dom_sql=dom_sql,
+                dom_params=dom_params,
                 outcomes=outcomes,
                 qtype_num=qtype_num,
                 fetch_limit=chunk_lim,
                 since_ms=eff_since_ms,
                 until_ms=eff_until_ms,
+                select_full=True,
             )
-            matched_ids = [int(r[0]) for r in conn.execute(ids_sql, ids_params).fetchall()]
-            if not matched_ids:
+            fetched = conn.execute(ids_sql, ids_params).fetchall()
+            if not fetched:
                 break
 
+            if len(fetched[0]) == 1:
+                matched_ids = [int(r[0]) for r in fetched]
+                raw_rows: list[Any] = []
+                for off in range(0, len(matched_ids), _INLINE_DOMAIN_ID_LIMIT):
+                    sub_ids = matched_ids[off : off + _INLINE_DOMAIN_ID_LIMIT]
+                    ph = ",".join("?" for _ in sub_ids)
+                    raw_rows.extend(
+                        conn.execute(
+                            "SELECT id, ts_ms, client_id, domain_id, qtype, rcode, outcome, source_id, ttl, lat_us "
+                            f"FROM queries WHERE id IN ({ph}) ORDER BY id DESC",
+                            sub_ids,
+                        ).fetchall()
+                    )
+                last_id = matched_ids[-1]
+                fetched_cnt = len(matched_ids)
+            else:
+                raw_rows = fetched
+                last_id = int(raw_rows[-1][0])
+                fetched_cnt = len(raw_rows)
+
+            # Hydrate uncached domain_ids in bounded O(1) RAM
+            missing_dids = {r[3] for r in raw_rows if r[3] not in dom_cache}
+            if missing_dids:
+                if len(dom_cache) + len(missing_dids) > _EXPORT_DOM_CACHE_MAX:
+                    dom_cache.clear()
+                    missing_dids = {r[3] for r in raw_rows}
+                miss_d = list(missing_dids)
+                for off in range(0, len(miss_d), _INLINE_DOMAIN_ID_LIMIT):
+                    sub_d = miss_d[off : off + _INLINE_DOMAIN_ID_LIMIT]
+                    ph_d = ",".join("?" for _ in sub_d)
+                    for did_r, dname_r in conn.execute(
+                        f"SELECT id, name FROM q_domains WHERE id IN ({ph_d})", sub_d
+                    ):
+                        dom_cache[did_r] = dname_r
+
+            cli_lookup = cli_map if cli_map is not None else cli_cache
+            if cli_map is None:
+                missing_cids = {r[2] for r in raw_rows if r[2] not in cli_cache}
+                if missing_cids:
+                    if len(cli_cache) + len(missing_cids) > _EXPORT_CLI_CACHE_MAX:
+                        cli_cache.clear()
+                        missing_cids = {r[2] for r in raw_rows}
+                    miss_c = list(missing_cids)
+                    for off in range(0, len(miss_c), _INLINE_DOMAIN_ID_LIMIT):
+                        sub_c = miss_c[off : off + _INLINE_DOMAIN_ID_LIMIT]
+                        ph_c = ",".join("?" for _ in sub_c)
+                        for cid_r, uid_r, ip_r, proto_r in conn.execute(
+                            f"SELECT id, user_id, ip, proto FROM q_clients WHERE id IN ({ph_c})", sub_c
+                        ):
+                            uname, uslug = _resolve_uid_from_map(users_map, uid_r)
+                            cli_cache[cid_r] = (uid_r, uname, uslug, ip_r, proto_r)
+
+            _cli_get = cli_lookup.get
+            _dom_get = dom_cache.get
+            _src_get = src_map.get
+            _round = round
             batch_rows: list[dict[str, Any]] = []
-            # Hydrate in chunks <= 900 to stay below SQLite SQLITE_MAX_VARIABLE_NUMBER
-            for off in range(0, len(matched_ids), 900):
-                sub_ids = matched_ids[off : off + 900]
-                ph = ",".join("?" for _ in sub_ids)
-                rows = conn.execute(
-                    "SELECT q.id, q.ts_ms, c.user_id, c.ip, c.proto, d.name, "
-                    "       q.qtype, q.rcode, q.outcome, s.name, q.ttl, q.lat_us "
-                    "FROM queries q "
-                    "JOIN q_clients c ON c.id = q.client_id "
-                    "JOIN q_domains d ON d.id = q.domain_id "
-                    "JOIN q_sources s ON s.id = q.source_id "
-                    f"WHERE q.id IN ({ph}) "
-                    "ORDER BY q.id DESC",
-                    sub_ids,
-                ).fetchall()
-                for r in rows:
-                    qid = int(r[0])
-                    if qid in seen_unflushed:
-                        continue
-                    uid = str(r[2])
-                    uname, uslug = self._resolve_user(uid)
-                    qt = int(r[6])
-                    rc = int(r[7])
-                    oc = int(r[8])
-                    lat_us = int(r[11])
-                    batch_rows.append({
-                        "id": qid,
-                        "ts_ms": int(r[1]),
-                        "user_id": uid,
-                        "user_name": uname,
-                        "user_slug": uslug,
-                        "ip": str(r[3]),
-                        "proto": str(r[4]),
-                        "domain": str(r[5]),
-                        "qtype": qtype_name(qt),
-                        "qtype_num": qt,
-                        "rcode": rcode_name(rc),
-                        "rcode_num": rc,
-                        "outcome": OUTCOME_NAMES.get(oc, "upstream"),
-                        "outcome_code": oc,
-                        "source": str(r[9]),
-                        "ttl": int(r[10]),
-                        "lat_us": lat_us,
-                        "lat_ms": round(lat_us / 1000.0, 2),
-                    })
+            _batch_append = batch_rows.append
+            for qid, ts_ms, cid, did, qt, rc, oc, sid, ttl, lat_us in raw_rows:
+                if seen_unflushed and qid in seen_unflushed:
+                    continue
+                c_info = _cli_get(cid)
+                dom_name = _dom_get(did)
+                src_name = _src_get(sid)
+                if c_info is None or dom_name is None or src_name is None:
+                    continue
+                _batch_append({
+                    "id": qid,
+                    "ts_ms": ts_ms,
+                    "user_id": c_info[0],
+                    "user_name": c_info[1],
+                    "user_slug": c_info[2],
+                    "ip": c_info[3],
+                    "proto": c_info[4],
+                    "domain": dom_name,
+                    "qtype": _qtype_get(qt) or f"TYPE{qt}",
+                    "qtype_num": qt,
+                    "rcode": _rcode_get(rc) or f"RCODE{rc}",
+                    "rcode_num": rc,
+                    "outcome": _outcome_get(oc, "upstream"),
+                    "outcome_code": oc,
+                    "source": src_name,
+                    "ttl": ttl,
+                    "lat_us": lat_us,
+                    "lat_ms": _round(lat_us / 1000.0, 2),
+                })
 
             # Cursor is completely drained above before yielding -> zero long read lock held
-            before_id = matched_ids[-1]
+            before_id = last_id
             for item in batch_rows:
                 if remaining <= 0:
                     return
                 remaining -= 1
                 yield item
 
-            if len(matched_ids) < chunk_lim or before_id <= 1:
+            if fetched_cnt < chunk_lim or before_id <= 1:
                 break
 
     def top_domains(
@@ -4150,16 +4674,42 @@ class QueryDB:
         if outcomes is not None and len(outcomes) == 0:
             return {"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"}
 
+        cur_seq = self.bus.seq
+        cur_wgen = self._write_gen
+        cur_cgen = self._clear_gen
+        cache_key = (win, user_norm, outcomes, lim)
+        mono_now = time.monotonic()
+        with self._top_cache_lock:
+            hit = self._top_cache.get(cache_key)
+            if (
+                hit is not None
+                and hit[1] == cur_seq
+                and hit[2] == cur_wgen
+                and hit[3] == cur_cgen
+                and (mono_now - hit[0]) < TOP_DOMAINS_CACHE_TTL_S
+            ):
+                self._top_cache.move_to_end(cache_key)
+                return _copy_top_domains_result(hit[4])
+
+        def _store_top_cache(res: dict[str, Any]) -> dict[str, Any]:
+            with self._top_cache_lock:
+                if self.bus.seq == cur_seq and self._write_gen == cur_wgen and self._clear_gen == cur_cgen:
+                    self._top_cache[cache_key] = (time.monotonic(), cur_seq, cur_wgen, cur_cgen, res)
+                    self._top_cache.move_to_end(cache_key)
+                    while len(self._top_cache) > TOP_DOMAINS_CACHE_MAX:
+                        self._top_cache.popitem(last=False)
+            return _copy_top_domains_result(res)
+
         if not self._persistence_enabled() or (self._rows_count == 0 and self.bus.ring_len() > 0):
-            return self._top_domains_ram(win, since_ms, user_norm, outcomes, lim)
+            return _store_top_cache(self._top_domains_ram(win, since_ms, user_norm, outcomes, lim))
 
         conn = self._get_reader_conn()
         if conn is None:
-            return self._top_domains_ram(win, since_ms, user_norm, outcomes, lim)
+            return _store_top_cache(self._top_domains_ram(win, since_ms, user_norm, outcomes, lim))
 
         min_id = self._resolve_min_id(conn, since_ms)
         if min_id == -1:
-            return {"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"}
+            return _store_top_cache({"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"})
 
         cids: list[int] | None = None
         if user_norm:
@@ -4177,7 +4727,7 @@ class QueryDB:
                     for r in conn.execute("SELECT id FROM q_clients WHERE user_id = ?", (user_norm,)).fetchall()
                 ]
             if not cids:
-                return {"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"}
+                return _store_top_cache({"window": win, "domains": [], "blocked_domains": [], "clients": [], "source": "sqlite"})
 
         dom_sql, dom_params = self._build_top_domains_sql(
             min_id=min_id, cids=cids, outcomes=outcomes, limit=lim
@@ -4196,25 +4746,39 @@ class QueryDB:
             for r in dom_rows
         ]
 
-        blk_sql, blk_params = self._build_top_domains_sql(
-            min_id=min_id,
-            cids=cids,
-            outcomes=(OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM),
-            limit=lim,
-        )
-        blk_rows = conn.execute(blk_sql, blk_params).fetchall()
-        blocked_domains = [
-            {
-                "domain": str(r[0]),
-                "hits": int(r[1]),
-                "blocked_hits": int(r[2] or 0),
-                "cached_hits": 0,
-                "last_ts_ms": int(r[4] or 0),
-                "avg_lat_ms": round(float(r[5] or 0.0), 2),
-                "users_count": int(r[6] or 0),
-            }
-            for r in blk_rows
-        ]
+        if outcomes == (OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM):
+            blocked_domains = [
+                {
+                    "domain": d["domain"],
+                    "hits": d["hits"],
+                    "blocked_hits": d["blocked_hits"],
+                    "cached_hits": 0,
+                    "last_ts_ms": d["last_ts_ms"],
+                    "avg_lat_ms": d["avg_lat_ms"],
+                    "users_count": d["users_count"],
+                }
+                for d in domains
+            ]
+        else:
+            blk_sql, blk_params = self._build_top_domains_sql(
+                min_id=min_id,
+                cids=cids,
+                outcomes=(OUTCOME_BLOCKED_LIST, OUTCOME_BLOCKED_CUSTOM),
+                limit=lim,
+            )
+            blk_rows = conn.execute(blk_sql, blk_params).fetchall()
+            blocked_domains = [
+                {
+                    "domain": str(r[0]),
+                    "hits": int(r[1]),
+                    "blocked_hits": int(r[2] or 0),
+                    "cached_hits": 0,
+                    "last_ts_ms": int(r[4] or 0),
+                    "avg_lat_ms": round(float(r[5] or 0.0), 2),
+                    "users_count": int(r[6] or 0),
+                }
+                for r in blk_rows
+            ]
 
         cli_where: list[str] = []
         cli_params: list[Any] = []
@@ -4230,15 +4794,24 @@ class QueryDB:
                 cli_where.append(f"q.client_id IN ({ph})")
                 cli_params.extend(cids)
         cw_sql = ("WHERE " + " AND ".join(cli_where)) if cli_where else ""
+        # Group by client_id first so q_clients join runs once per unique client (~50 rows)
+        # instead of once per query row (50k-300k rows), then roll up by user_id.
         cli_rows = conn.execute(
-            "SELECT c.user_id, COUNT(*) AS hits, "
-            "       SUM(CASE WHEN q.outcome IN (2, 3) THEN 1 ELSE 0 END) AS blocked_hits, "
-            "       SUM(CASE WHEN q.outcome = 1 THEN 1 ELSE 0 END) AS cached_hits, "
-            "       MAX(q.ts_ms) AS last_ts_ms "
-            "FROM queries q "
-            "JOIN q_clients c ON c.id = q.client_id "
-            f"{cw_sql} "
-            "GROUP BY +c.user_id "
+            "SELECT c.user_id, SUM(t.hits) AS hits, "
+            "       SUM(t.blocked_hits) AS blocked_hits, "
+            "       SUM(t.cached_hits) AS cached_hits, "
+            "       MAX(t.last_ts_ms) AS last_ts_ms "
+            "FROM ("
+            "  SELECT q.client_id AS client_id, COUNT(*) AS hits, "
+            "         COUNT(*) FILTER (WHERE q.outcome IN (2, 3)) AS blocked_hits, "
+            "         COUNT(*) FILTER (WHERE q.outcome = 1) AS cached_hits, "
+            "         MAX(q.ts_ms) AS last_ts_ms "
+            "  FROM queries q "
+            f"  {cw_sql} "
+            "  GROUP BY +q.client_id"
+            ") t "
+            "JOIN q_clients c ON c.id = t.client_id "
+            "GROUP BY c.user_id "
             "ORDER BY hits DESC "
             "LIMIT ?",
             cli_params + [lim],
@@ -4258,13 +4831,13 @@ class QueryDB:
                 "last_ts_ms": int(r[4] or 0),
             })
 
-        return {
+        return _store_top_cache({
             "window": win,
             "domains": domains,
             "blocked_domains": blocked_domains,
             "clients": clients,
             "source": "sqlite",
-        }
+        })
 
     def _top_domains_ram(
         self,
@@ -5471,13 +6044,20 @@ class QueryDB:
         """Return per-user 1h/24h/7d/30d DNS query telemetry (excluding OUTCOME_PAUSED from active counts) & devices."""
         use_cache = now_ms is None
         cur_seq = self.bus.seq
+        cur_wgen = self._write_gen
         cur_cgen = self._clear_gen
         if use_cache:
             mono_now = time.monotonic()
             with self._telem_lock:
                 hit = self._telem_cache
-                if hit is not None and hit[1] == cur_seq and hit[2] == cur_cgen and (mono_now - hit[0]) < 0.5:
-                    return hit[3]
+                if (
+                    hit is not None
+                    and hit[1] == cur_seq
+                    and hit[2] == cur_wgen
+                    and hit[3] == cur_cgen
+                    and (mono_now - hit[0]) < USER_TELEMETRY_CACHE_TTL_S
+                ):
+                    return _copy_user_telemetry_result(hit[4])
 
         ref_ms = int(now_ms) if now_ms is not None else int(time.time() * 1000)
         c1h = ref_ms - 3600_000
@@ -5652,63 +6232,57 @@ class QueryDB:
                                 ).fetchone()
                                 if ooo is None:
                                     telem_fast = True
-                                    tot_30d: dict[int, tuple[int, int]] = {}
-                                    for cid_r, cnt_r, mid_r in conn.execute(
-                                        "SELECT client_id, COUNT(*), MAX(id) FROM queries INDEXED BY idx_q_client "
+                                    # Single-pass conditional aggregation over covering idx_q_client
+                                    # (replaces 4 separate per-window GROUP BY scans with 1 pass).
+                                    tot_by_cid: dict[int, tuple[int, int, int, int, int]] = {}
+                                    for cid_r, c30_r, mid_r, c7_r, c24_r, c1_r in conn.execute(
+                                        "SELECT client_id, COUNT(*), MAX(id), "
+                                        "       COUNT(*) FILTER (WHERE id >= ?), "
+                                        "       COUNT(*) FILTER (WHERE id >= ?), "
+                                        "       COUNT(*) FILTER (WHERE id >= ?) "
+                                        "FROM queries INDEXED BY idx_q_client "
                                         "WHERE id >= ? GROUP BY client_id",
-                                        (min_id,),
+                                        (id_7d, id_24h, id_1h, min_id),
                                     ).fetchall():
-                                        tot_30d[int(cid_r)] = (int(cnt_r or 0), int(mid_r or 0))
-                                    tot_7d: dict[int, int] = {}
-                                    if id_7d <= sql_max_id:
-                                        for cid_r, cnt_r in conn.execute(
-                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
-                                            "WHERE id >= ? GROUP BY client_id",
-                                            (id_7d,),
-                                        ).fetchall():
-                                            tot_7d[int(cid_r)] = int(cnt_r or 0)
-                                    tot_24h: dict[int, int] = {}
-                                    if id_24h <= sql_max_id:
-                                        for cid_r, cnt_r in conn.execute(
-                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
-                                            "WHERE id >= ? GROUP BY client_id",
-                                            (id_24h,),
-                                        ).fetchall():
-                                            tot_24h[int(cid_r)] = int(cnt_r or 0)
-                                    tot_1h: dict[int, int] = {}
-                                    if id_1h <= sql_max_id:
-                                        for cid_r, cnt_r in conn.execute(
-                                            "SELECT client_id, COUNT(*) FROM queries INDEXED BY idx_q_client "
-                                            "WHERE id >= ? GROUP BY client_id",
-                                            (id_1h,),
-                                        ).fetchall():
-                                            tot_1h[int(cid_r)] = int(cnt_r or 0)
+                                        tot_by_cid[int(cid_r)] = (
+                                            int(c30_r or 0),
+                                            int(mid_r or 0),
+                                            int(c7_r or 0),
+                                            int(c24_r or 0),
+                                            int(c1_r or 0),
+                                        )
 
-                                    # Single-pass idx_q_outcome for blocked/sni/paused splits across all 4 windows
-                                    # spec[cid] = [b1,s1,p1, b24,s24,p24, b7,s7,p7, b30,s30,p30, last_psd_ts]
+                                    # Single-pass SQL-side conditional aggregation over idx_q_outcome
+                                    # for blocked/sni/paused splits across all 4 windows.
+                                    # spec_c[cid] = [b1,s1,p1, b24,s24,p24, b7,s7,p7, b30,s30,p30, last_psd_ts]
                                     spec_c: dict[int, list[int]] = {}
-                                    for cid_r, oc_r, ts_r in conn.execute(
-                                        "SELECT client_id, outcome, ts_ms FROM queries INDEXED BY idx_q_outcome "
-                                        "WHERE outcome IN (2, 3, 5, 7) AND id >= ?",
-                                        (min_id,),
-                                    ):
-                                        sr = spec_c.get(cid_r)
+                                    for cid_r, oc_r, n30, n7, n24, n1, psd_ts in conn.execute(
+                                        "SELECT client_id, outcome, "
+                                        "       COUNT(*), "
+                                        "       COUNT(*) FILTER (WHERE ts_ms >= ?), "
+                                        "       COUNT(*) FILTER (WHERE ts_ms >= ?), "
+                                        "       COUNT(*) FILTER (WHERE ts_ms >= ?), "
+                                        "       MAX(ts_ms) FILTER (WHERE outcome = 5) "
+                                        "FROM queries INDEXED BY idx_q_outcome "
+                                        "WHERE outcome IN (2, 3, 5, 7) AND id >= ? "
+                                        "GROUP BY client_id, outcome",
+                                        (c7d, c24h, c1h, min_id),
+                                    ).fetchall():
+                                        cid_i = int(cid_r)
+                                        sr = spec_c.get(cid_i)
                                         if sr is None:
                                             sr = [0] * 13
-                                            spec_c[cid_r] = sr
+                                            spec_c[cid_i] = sr
                                         off_oc = 0 if oc_r in (2, 3) else (1 if oc_r == 7 else 2)
-                                        sr[9 + off_oc] += 1
-                                        if ts_r >= c7d:
-                                            sr[6 + off_oc] += 1
-                                            if ts_r >= c24h:
-                                                sr[3 + off_oc] += 1
-                                                if ts_r >= c1h:
-                                                    sr[off_oc] += 1
-                                        if oc_r == OUTCOME_PAUSED and ts_r > sr[12]:
-                                            sr[12] = ts_r
+                                        sr[9 + off_oc] += int(n30 or 0)
+                                        sr[6 + off_oc] += int(n7 or 0)
+                                        sr[3 + off_oc] += int(n24 or 0)
+                                        sr[off_oc] += int(n1 or 0)
+                                        if oc_r == OUTCOME_PAUSED and psd_ts and int(psd_ts) > sr[12]:
+                                            sr[12] = int(psd_ts)
 
-                                    # Hydrate q_clients metadata and latest/last-active query IDs
-                                    all_cids = list(tot_30d.keys())
+                                    # Hydrate q_clients metadata and latest/last-active query IDs in 1 batch
+                                    all_cids = list(tot_by_cid.keys())
                                     cli_meta: dict[int, tuple[str, str, str]] = {}
                                     for off in range(0, len(all_cids), 900):
                                         ch_c = all_cids[off : off + 900]
@@ -5719,17 +6293,28 @@ class QueryDB:
                                         ).fetchall():
                                             cli_meta[int(ck)] = (str(uk or "_admin"), str(ipk or ""), str(prk or "DoH"))
 
-                                    mid_set = sorted({v[1] for v in tot_30d.values() if v[1] > 0})
+                                    mid_set = sorted({v[1] for v in tot_by_cid.values() if v[1] > 0})
                                     q_peek: dict[int, tuple[int, int]] = {}
-                                    for off in range(0, len(mid_set), 900):
-                                        ch_q = mid_set[off : off + 900]
+                                    for off in range(0, len(mid_set), 500):
+                                        ch_q = mid_set[off : off + 500]
                                         ph_q = ",".join("?" for _ in ch_q)
-                                        for qk, tsk, ock in conn.execute(
-                                            f"SELECT id, ts_ms, outcome FROM queries WHERE id IN ({ph_q})", ch_q
+                                        for qk, dname_r, ock, tsk in conn.execute(
+                                            "SELECT q.id, d.name, q.outcome, q.ts_ms "
+                                            "FROM queries q JOIN q_domains d ON d.id = q.domain_id "
+                                            f"WHERE q.id IN ({ph_q})",
+                                            ch_q,
                                         ).fetchall():
-                                            q_peek[int(qk)] = (int(tsk or 0), int(ock or 0))
+                                            qk_i = int(qk)
+                                            ock_i = int(ock or 0)
+                                            tsk_i = int(tsk or 0)
+                                            q_peek[qk_i] = (tsk_i, ock_i)
+                                            latest_by_id[qk_i] = (
+                                                str(dname_r or ""),
+                                                OUTCOME_NAMES.get(ock_i, "upstream"),
+                                                tsk_i,
+                                            )
 
-                                    for cid_i, (cnt30, mid_i) in tot_30d.items():
+                                    for cid_i, (cnt30, mid_i, cnt7, cnt24, cnt1) in tot_by_cid.items():
                                         uid_s, ip_s, proto_s = cli_meta.get(cid_i, ("_admin", "", "DoH"))
                                         sr = spec_c.get(cid_i) or [0] * 13
                                         b1, s1, p1 = sr[0], sr[1], sr[2]
@@ -5737,9 +6322,9 @@ class QueryDB:
                                         b7, s7, p7 = sr[6], sr[7], sr[8]
                                         b30, s30, p30 = sr[9], sr[10], sr[11]
                                         psd_lts = sr[12]
-                                        q1 = max(0, tot_1h.get(cid_i, 0) - p1)
-                                        q24 = max(0, tot_24h.get(cid_i, 0) - p24)
-                                        q7 = max(0, tot_7d.get(cid_i, 0) - p7)
+                                        q1 = max(0, cnt1 - p1)
+                                        q24 = max(0, cnt24 - p24)
+                                        q7 = max(0, cnt7 - p7)
                                         q30 = max(0, cnt30 - p30)
                                         lts, loc_code = q_peek.get(mid_i, (0, 0))
                                         if loc_code != OUTCOME_PAUSED:
@@ -5805,15 +6390,14 @@ class QueryDB:
                                 (c1h, c1h, c1h, c1h, c24h, c24h, c24h, c24h, c7d, c7d, c7d, c7d, min_id, c30d),
                             ).fetchall()
 
-                        # Batch PK lookup for latest overall & latest non-paused query per client_id
+                        # Batch PK lookup for any latest/last-active IDs not yet hydrated
                         lookup_ids_set: set[int] = set()
                         for r in rows:
-                            if r[19]:
+                            if r[19] and int(r[19]) not in latest_by_id:
                                 lookup_ids_set.add(int(r[19]))
-                            if r[21]:
+                            if r[21] and int(r[21]) not in latest_by_id:
                                 lookup_ids_set.add(int(r[21]))
                         max_ids = sorted(lookup_ids_set)
-                        latest_by_id: dict[int, tuple[str, str, int]] = {}
                         for off in range(0, len(max_ids), 500):
                             chunk = max_ids[off : off + 500]
                             ph = ",".join("?" for _ in chunk)
@@ -5915,6 +6499,7 @@ class QueryDB:
 
         if use_cache:
             with self._telem_lock:
-                if self._clear_gen == cur_cgen:
-                    self._telem_cache = (time.monotonic(), cur_seq, cur_cgen, result)
+                if self.bus.seq == cur_seq and self._write_gen == cur_wgen and self._clear_gen == cur_cgen:
+                    self._telem_cache = (time.monotonic(), cur_seq, cur_wgen, cur_cgen, result)
+            return _copy_user_telemetry_result(result)
         return result

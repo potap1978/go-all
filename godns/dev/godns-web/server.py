@@ -148,7 +148,12 @@ def _setup_api() -> Any:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load setup_api from {mod_path}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
     _SETUP_API_MOD = mod
     return mod
 
@@ -162,7 +167,12 @@ def _querydb_mod() -> Any:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load querydb from {mod_path}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
     _QUERYDB_MOD = mod
     return mod
 
@@ -176,7 +186,12 @@ def _sni_catalog_mod() -> Any:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load sni_catalog from {mod_path}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
     _SNI_CATALOG_MOD = mod
     return mod
 
@@ -265,9 +280,46 @@ _JSON_FILE_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _JSON_FILE_CACHE: dict[str, tuple[tuple[str, int, int, int, bytes], Any]] = {}
 
 
+_API_GET_CACHE_LOCK = threading.Lock()
+_API_GET_MUTATION_GEN = 0
+_API_GET_CACHE: dict[str, tuple[float, tuple[Any, ...], bytes, bytes | None]] = {}
+API_GET_CACHE_TTL = 2.0
+API_GET_CACHE_MAX = 64
+_READ_ONLY_POST_PATHS = frozenset({
+    "/api/filters/test",
+    "/api/upstreams/custom/probe",
+    "/api/sni/test",
+    "/api/cert/dns-check",
+    "/api/auth/request",
+    "/api/auth/verify",
+    "/api/auth/password",
+    "/api/auth/miniapp",
+    "/api/auth/logout",
+})
+
+
+def api_mutation_gen() -> int:
+    with _API_GET_CACHE_LOCK:
+        return _API_GET_MUTATION_GEN
+
+
+def bump_api_mutation_gen() -> int:
+    """Bump global mutation generation and drop all cached read-only GET API responses."""
+    global _API_GET_MUTATION_GEN
+    with _API_GET_CACHE_LOCK:
+        _API_GET_MUTATION_GEN += 1
+        _API_GET_CACHE.clear()
+        return _API_GET_MUTATION_GEN
+
+
+def invalidate_api_get_cache() -> None:
+    bump_api_mutation_gen()
+
+
 def invalidate_json_file_cache() -> None:
     with _JSON_FILE_CACHE_LOCK:
         _JSON_FILE_CACHE.clear()
+    bump_api_mutation_gen()
 
 
 def _json_file_cached_nosymlink(path: Path) -> Any:
@@ -446,7 +498,7 @@ def reset_query_db(**kwargs: Any) -> Any:
 # Показывается, только если в config.json нет godns_version. Отставал на
 # 27 выпусков (0.5.3) и молча врал бы на экране «О программе». Держится
 # равным GODNS_VERSION структурным стражем — иначе снова отстанет.
-VERSION_FALLBACK = "1.3.14"  # живое значение читается из config.json
+VERSION_FALLBACK = "1.3.15"  # живое значение читается из config.json
 
 TOKEN_HEADER = "X-GoDNS-Token"
 TOKEN_PARAM = "token"
@@ -638,6 +690,7 @@ def invalidate_config_cache() -> None:
     global _CFG_STAMP
     with _CFG_LOCK:
         _CFG_STAMP = None
+    bump_api_mutation_gen()
 
 
 def _config_mtime_ns() -> tuple[int, int] | None:
@@ -928,26 +981,48 @@ def _bot_token_from_env() -> str:
 ADMIN_ID_KEYS = ("ADMIN_IDS", "ALLOWED_IDS", "ADMIN_ID", "CHAT_ID")
 
 
+_LIB_CONST_LOCK = threading.Lock()
+_LIB_CONST_CACHE: dict[str, tuple[tuple[str, tuple[int, int, int] | None], int]] = {}
+
+
 def _backup_keep() -> int:
     """Сколько копий оставляет уборка. Источник истины — lib/backup.sh."""
+    p = PROGRAM_DIR / "lib" / "backup.sh"
+    sig = (str(p), _stat_sig_ino(p))
+    with _LIB_CONST_LOCK:
+        hit = _LIB_CONST_CACHE.get("backup_keep")
+        if hit is not None and hit[0] == sig:
+            return hit[1]
     try:
-        raw = (PROGRAM_DIR / "lib" / "backup.sh").read_text(encoding="utf-8", errors="ignore")
+        raw = p.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return 10
     m = re.search(r'GODNS_BACKUP_KEEP="\$\{GODNS_BACKUP_KEEP:-(\d+)\}"', raw)
-    return int(m.group(1)) if m else 10
+    val = int(m.group(1)) if m else 10
+    with _LIB_CONST_LOCK:
+        _LIB_CONST_CACHE["backup_keep"] = (sig, val)
+    return val
 
 
 def _custom_max() -> int:
     """Предел своих апстримов. Источник истины — lib/providers.sh
     (PROV_CUSTOM_MAX): панель лишь прячет форму заранее, а проверяет
     prov_custom_add."""
+    p = PROGRAM_DIR / "lib" / "providers.sh"
+    sig = (str(p), _stat_sig_ino(p))
+    with _LIB_CONST_LOCK:
+        hit = _LIB_CONST_CACHE.get("custom_max")
+        if hit is not None and hit[0] == sig:
+            return hit[1]
     try:
-        raw = (PROGRAM_DIR / "lib" / "providers.sh").read_text(encoding="utf-8", errors="ignore")
+        raw = p.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return 8
     m = re.search(r"^PROV_CUSTOM_MAX=(\d+)", raw, re.M)
-    return int(m.group(1)) if m else 8
+    val = int(m.group(1)) if m else 8
+    with _LIB_CONST_LOCK:
+        _LIB_CONST_CACHE["custom_max"] = (sig, val)
+    return val
 
 
 def _bot_admin_ids() -> set[str]:
@@ -1127,6 +1202,7 @@ def _invalidate_auth_gen() -> None:
         _GEN_CACHE["value"] = ""
         _GEN_CACHE["at"] = 0.0
         _GEN_CACHE["pwd_stamp"] = None
+    bump_api_mutation_gen()
 
 
 def auth_generation(now: float | None = None) -> str:
@@ -1978,13 +2054,13 @@ def allowed_hosts() -> set[str]:
 # ═══════════════════════════════════════════════════════════════════════
 _LOGIN_ACCENTS: dict[str, dict[str, tuple[str, str]]] = {
     "light": {
-        "dns": ("oklch(0.51 0.145 232)", "oklch(0.9911 0 0)"),
-        "ga": ("oklch(0.50 0.13 222)", "oklch(0.9911 0 0)"),
-        "blue": ("oklch(0.52 0.195 253.83)", "oklch(0.9911 0 0)"),
-        "sky": ("oklch(0.72 0.13 228)", "oklch(0.2103 0.0059 285.89)"),
-        "lavender": ("oklch(0.52 0.19 293)", "oklch(0.9911 0 0)"),
-        "mint": ("oklch(0.74 0.15 163)", "oklch(0.2103 0.0059 285.89)"),
-        "coral": ("oklch(0.53 0.19 33)", "oklch(0.9911 0 0)"),
+        "dns": ("oklch(0.48 0.145 232)", "oklch(0.9911 0 0)"),
+        "ga": ("oklch(0.47 0.13 222)", "oklch(0.9911 0 0)"),
+        "blue": ("oklch(0.49 0.195 253.83)", "oklch(0.9911 0 0)"),
+        "sky": ("oklch(0.47 0.13 228)", "oklch(0.9911 0 0)"),
+        "lavender": ("oklch(0.49 0.19 293)", "oklch(0.9911 0 0)"),
+        "mint": ("oklch(0.46 0.125 163)", "oklch(0.9911 0 0)"),
+        "coral": ("oklch(0.50 0.185 33)", "oklch(0.9911 0 0)"),
         "graphite": ("oklch(0.24 0.006 286)", "oklch(0.9911 0 0)"),
     },
     "dark": {
@@ -2052,7 +2128,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
    --r-btn:9999px;
    --bg:oklch(.9702 0 0);--card:oklch(100% 0 0);--surface:oklch(.9524 .0013 286.37);
    --default:oklch(94% .001 286.375);--line:oklch(90% .004 286.32);--line-hi:oklch(84% .006 286.32);
-   --fg:var(--eclipse);--hi:var(--eclipse);--dim:oklch(.48 .014 285.94);
+   --fg:var(--eclipse);--hi:var(--eclipse);--dim:oklch(.44 .014 285.94);
    --act:var(--accent);--act-fg:var(--accent-fg);
    --ok:oklch(.52 .16 150.81);--bad:oklch(.54 .21 25.74);
    --shadow:0 2px 6px rgba(0,0,0,.04),0 16px 40px -12px rgba(15,23,42,.12);
@@ -2065,7 +2141,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
    color-scheme:dark;
    --bg:oklch(12% .005 285.823);--card:oklch(.2103 .0059 285.89);--surface:oklch(.257 .0037 286.14);
    --default:oklch(27.4% .006 286.033);--line:oklch(28% .006 286.033);--line-hi:oklch(35% .008 286.033);
-   --fg:var(--snow);--hi:var(--snow);--dim:oklch(72% .015 286.067);
+   --fg:var(--snow);--hi:var(--snow);--dim:oklch(75% .015 286.067);
    --act:var(--accent-dark);--act-fg:var(--accent-fg-dark);
    --ok:oklch(.76 .16 150.81);--bad:oklch(.72 .18 24.63);
    --shadow:0 0 0 1px rgba(255,255,255,.08) inset,0 24px 56px -12px rgba(0,0,0,.6);
@@ -2080,13 +2156,14 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
       display:flex;min-height:100vh;min-height:100dvh;align-items:center;justify-content:center;margin:0;padding:16px}
  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-card);
        box-shadow:var(--shadow);padding:26px;max-width:416px;width:100%}
- .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
- .brand{display:flex;align-items:center;gap:10px;min-width:0}
+ .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+ .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 auto}
  .brand-badge{width:34px;height:34px;flex:none;border-radius:10px;
               background:linear-gradient(135deg,var(--act),color-mix(in oklab,var(--act) 72%,#000 28%));
               color:var(--act-fg);display:inline-grid;place-items:center;font:800 11px/1 var(--font);letter-spacing:-.02em}
- h1{font:600 17px/1.25 var(--font);margin:0;color:var(--hi);letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- h1 span{color:var(--dim);font-weight:500}
+ .brand-txt{display:flex;flex-direction:column;gap:1px;min-width:0}
+ h1{font:600 16px/1.2 var(--font);margin:0;color:var(--hi);letter-spacing:-.015em;white-space:nowrap}
+ .brand-sub{font:500 12px/1.25 var(--font);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  .ctrls{display:inline-flex;align-items:center;gap:6px;flex:none}
  .icbtn{width:34px;height:34px;border:0;border-radius:var(--r-btn);background:var(--default);color:var(--fg);
         display:inline-grid;place-items:center;cursor:pointer;padding:0;transition:background .15s}
@@ -2110,9 +2187,10 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
  .otp-input{font:700 20px/1 var(--mono);font-variant-numeric:tabular-nums;letter-spacing:6px;text-indent:6px;text-align:center;height:46px}
  .ttl-wrap{margin:10px 0 6px}
  .ttl-lbl{font:500 12.5px/1.3 var(--font);color:var(--dim);margin-bottom:6px}
- .ttl-seg{display:grid;grid-template-columns:minmax(0,1.25fr) repeat(4,minmax(0,1fr));gap:3px;
+ .ttl-seg{display:grid;grid-template-columns:minmax(0,1.35fr) repeat(4,minmax(0,1fr));align-items:center;gap:3px;
           background:var(--default);border-radius:var(--r-btn);padding:3px}
  .ttl-pill{border:0;background:transparent;color:var(--dim);font:500 12px/1 var(--font);
+           display:inline-flex;align-items:center;justify-content:center;
            height:30px;padding:0 4px;min-width:0;border-radius:var(--r-btn);cursor:pointer;
            white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
            font-variant-numeric:tabular-nums;transition:background .15s,color .15s,box-shadow .15s}
@@ -2128,12 +2206,20 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
  .btn-secondary{background:var(--default);color:var(--hi);border:0}
  .btn-secondary:hover:not([disabled]){background:color-mix(in oklab,var(--default) 90%,var(--fg) 10%)}
  :focus-visible{outline:2px solid var(--act);outline-offset:2px}
+ .ttl-pill:focus-visible,.tab:focus-visible,.langseg>button:focus-visible,.icbtn:focus-visible{position:relative;z-index:1}
  .msg{margin-top:14px;font-size:13px;min-height:19px;line-height:1.45;font-variant-numeric:tabular-nums}
  .err{color:var(--bad)} .ok{color:var(--ok)}
  @media (max-width:699.98px){
    input{font-size:16px;height:44px}
    .ttl-pill{height:34px;font-size:11.5px}
    button.btn-primary,button.btn-secondary{height:44px}
+ }
+ @media (max-width:420px){
+   body{padding:12px}
+   .card{padding:20px 18px}
+   .top{gap:8px}
+   .ttl-seg{gap:2px}
+   .ttl-pill{font-size:11.5px;padding:0 3px}
  }
 </style>
 <script>
@@ -2153,7 +2239,7 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
       var h=parseInt(ls.hue,10);
       h=Math.max(0,Math.min(359,isNaN(h)?205:h));
       var W='oklch(0.9911 0 0)',E='oklch(0.2103 0.0059 285.89)',D='oklch(0.14 0.01 286)';
-      var AL={dns:['oklch(0.51 0.145 232)',W],ga:['oklch(0.50 0.13 222)',W],blue:['oklch(0.52 0.195 253.83)',W],sky:['oklch(0.72 0.13 228)',E],lavender:['oklch(0.52 0.19 293)',W],mint:['oklch(0.74 0.15 163)',E],coral:['oklch(0.53 0.19 33)',W],graphite:['oklch(0.24 0.006 286)',W],custom:['oklch(0.51 0.16 '+h+')',W]};
+      var AL={dns:['oklch(0.48 0.145 232)',W],ga:['oklch(0.47 0.13 222)',W],blue:['oklch(0.49 0.195 253.83)',W],sky:['oklch(0.47 0.13 228)',W],lavender:['oklch(0.49 0.19 293)',W],mint:['oklch(0.46 0.125 163)',W],coral:['oklch(0.50 0.185 33)',W],graphite:['oklch(0.24 0.006 286)',W],custom:['oklch(0.48 0.155 '+h+')',W]};
       var AD={dns:['oklch(0.64 0.145 232)',D],ga:['oklch(0.64 0.13 222)',D],blue:['oklch(0.68 0.175 253.83)',D],sky:['oklch(0.72 0.13 228)',E],lavender:['oklch(0.66 0.18 293)',D],mint:['oklch(0.74 0.15 163)',E],coral:['oklch(0.68 0.18 33)',D],graphite:['oklch(0.95 0 0)',E],custom:['oklch(0.66 0.16 '+h+')',D]};
       if(ls.accent&&AL[ls.accent]){
         r.style.setProperty('--accent',AL[ls.accent][0]);
@@ -2173,7 +2259,10 @@ LOGIN_PAGE_HTML = r"""<!doctype html>
   <div class="top">
     <div class="brand">
       <span class="brand-badge" aria-hidden="true">DNS</span>
-      <h1>goDNS pro <span>· <em style="font-style:normal" data-i18n="panel">{{ui_title_panel}}</em></span></h1>
+      <div class="brand-txt">
+        <h1>goDNS pro</h1>
+        <span class="brand-sub" data-i18n="panel">{{ui_title_panel}}</span>
+      </div>
     </div>
     <div class="ctrls">
       <button type="button" class="icbtn" id="thBtn" data-i18n-aria="theme" aria-label="{{ui_lk_theme}}" title="{{ui_lk_theme}}">
@@ -2386,7 +2475,7 @@ def render_login_page(code: str, data: dict[str, str]) -> bytes:
     acc_name = str(ap.get("accent", "dns"))
     hue = int(ap.get("hue", 205))
     if acc_name == "custom":
-        acc_l = (f"oklch(0.51 0.16 {hue})", "oklch(0.9911 0 0)")
+        acc_l = (f"oklch(0.48 0.155 {hue})", "oklch(0.9911 0 0)")
         acc_d = (f"oklch(0.66 0.16 {hue})", "oklch(0.14 0.01 286)")
     else:
         acc_l = _LOGIN_ACCENTS["light"].get(acc_name, _LOGIN_ACCENTS["light"]["dns"])
@@ -2479,6 +2568,9 @@ def render_login_page(code: str, data: dict[str, str]) -> bytes:
         .replace("__LG_PANES__", panes_html)
         .replace("__LG_DICT__", _safe_json_for_script(lg_dict))
     )
+    _css_v, _app_v, fav_ver, _imp, _lvers = _static_manifest()
+    if fav_ver:
+        page = page.replace('href="./favicon.svg"', f'href="./favicon.svg?v={fav_ver}"', 1)
     return apply_lang(page, code, data).encode("utf-8")
 
 
@@ -2515,6 +2607,14 @@ def _stat_sig(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def _stat_sig_ino(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 # Shared leaf worker pool for background SWR refreshes and cold-cache fan-out.
 # Never submit parent functions that themselves submit to _BG_POOL (deadlock-free by design).
 _BG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="godns-bg")
@@ -2541,6 +2641,7 @@ STATS_CACHE_TTL = 5.0
 def invalidate_stats_cache() -> None:
     with _STATS_LOCK:
         _STATS_BY_LANG.clear()
+    bump_api_mutation_gen()
 
 
 def stats_payload() -> dict[str, Any] | None:
@@ -2657,6 +2758,7 @@ def invalidate_service_cache() -> None:
         _SVC_CACHE.update({"at": 0.0, "state": "", "refreshing": False})
         _UNITS_CACHE.update({"at": 0.0, "units": None, "refreshing": False})
         _UNIT_ACTIVE_CACHE.clear()
+    bump_api_mutation_gen()
 
 
 def _unit_active_cached(unit: str, ttl: float = UNIT_ACTIVE_TTL) -> bool:
@@ -2958,6 +3060,7 @@ CERT_INFO_TTL = 60.0
 def invalidate_cert_info_cache() -> None:
     with _CERT_INFO_LOCK:
         _CERT_INFO_CACHE.clear()
+    bump_api_mutation_gen()
 
 
 def _cert_info_cached(cert: str) -> dict[str, Any]:
@@ -3086,6 +3189,7 @@ def invalidate_drift_cache() -> None:
     global _DRIFT
     with _DRIFT_LOCK:
         _DRIFT = None
+    bump_api_mutation_gen()
 
 
 def _drift_stamp() -> tuple[Any, ...]:
@@ -3226,6 +3330,7 @@ def _catalog_invalidate() -> None:
         _CATALOG_AT = 0.0
         _CATALOG_BY_LANG.clear()
         _CATALOG_REFRESHING.clear()
+    bump_api_mutation_gen()
 
 
 
@@ -3390,6 +3495,7 @@ def invalidate_logs_status_cache() -> None:
         _LOGS_STATUS_CACHE.clear()
         _LOGS_STATUS_REFRESHING.clear()
     invalidate_overview_analytics_cache()
+    bump_api_mutation_gen()
 
 
 def _default_query_log_state() -> str:
@@ -3936,6 +4042,7 @@ def _ipmap_env_sig() -> tuple[str, str, str]:
 def invalidate_ipmap_cache() -> None:
     with _IPMAP_LOCK:
         _IPMAP_CACHE.update({"at": 0.0, "data": None, "refreshing": False, "env_sig": None})
+    bump_api_mutation_gen()
 
 
 def _ip_map_fetch(env_sig: tuple[str, str, str]) -> dict[str, Any]:
@@ -4013,6 +4120,7 @@ USTATS_CACHE_TTL = 5.0
 def invalidate_user_stats_cache() -> None:
     with _USTATS_LOCK:
         _USTATS_CACHE.update({"key": None, "at": 0.0, "data": None})
+    bump_api_mutation_gen()
 
 
 def user_stats_map() -> dict[str, dict[str, Any]]:
@@ -4629,11 +4737,11 @@ def _sni_live_auth_prefixes(now_s: float | None = None) -> set[str]:
     return out
 
 
-def _safe_qdb_detected_devices() -> list[dict[str, Any]]:
+def _safe_qdb_detected_devices(own_ips: set[str] | None = None) -> list[dict[str, Any]]:
     try:
         qdb = query_db()
         try:
-            qdb.set_own_server_ips(_server_own_ips_set())
+            qdb.set_own_server_ips(own_ips if own_ips is not None else _server_own_ips_set())
         except Exception:
             pass
         res = qdb.list_detected_devices()
@@ -4920,7 +5028,7 @@ def _build_user_devices_view(
     return devs[:32]
 
 
-def users_payload() -> dict[str, Any]:
+def users_payload(*, _ctx_out: dict[str, Any] | None = None) -> dict[str, Any]:
     dom = cfg("domain").strip()
     doh_host = dom or (cfg("cert_host").strip() if cfg("cert_mode", "").strip().lower() == "ip" else "")
     doh_p = cfg("doh_port", "443") or "443"
@@ -4947,8 +5055,9 @@ def users_payload() -> dict[str, Any]:
                 if cuid:
                     by_client_map[cuid] = cl
 
+    own_ips = _server_own_ips_set()
     telem_map = _safe_qdb_telemetry()
-    detected_list = _safe_qdb_detected_devices()
+    detected_list = _safe_qdb_detected_devices(own_ips=own_ips)
     detected_by_prefix: dict[str, dict[str, Any]] = {
         str(d.get("prefix") or ""): d for d in detected_list if isinstance(d, dict) and d.get("prefix")
     }
@@ -4968,10 +5077,23 @@ def users_payload() -> dict[str, Any]:
                 raw_users = []
         users_out = [_clean_user_obj(u) for u in raw_users]
 
-    own_ips = _server_own_ips_set()
     pruned_map = _safe_qdb_pruned_devices()
     live_auth_prefs = _sni_live_auth_prefixes()
     acl_mode_cur = str(sni_cfg.get("acl_mode") or "authorized").strip().lower()
+    if _ctx_out is not None:
+        umap: dict[str, str] = {"_admin": "Admin", "_dot": "DoT"}
+        for u in users_out:
+            uid_k = str(u.get("id") or "").strip()
+            if uid_k:
+                umap[uid_k] = str(u.get("name") or uid_k).strip() or uid_k
+        _ctx_out.update({
+            "sni_cfg": sni_cfg,
+            "stats_doc": stats_doc,
+            "has_rt_stats": has_rt_stats,
+            "sni_running": sni_running,
+            "sni_win": sni_win,
+            "user_name_map": umap,
+        })
     for u in users_out:
         uid = str(u.get("id") or "")
         u_en = bool(u.get("enabled", True))
@@ -5039,8 +5161,20 @@ def users_cockpit_payload(user: str = "_admin_all", window: str = "24h", limit: 
         raise ValueError(f"invalid user filter: {user!r}")
     lim = max(1, min(500, int(limit)))
 
-    u_data = users_payload()
-    a_data = overview_analytics_payload(window=win, user=uid_f)
+    shared_ctx: dict[str, Any] = {}
+    u_data = users_payload(_ctx_out=shared_ctx)
+    pre_sni = _sni_analytics_snapshot(
+        sni_cfg=shared_ctx.get("sni_cfg"),
+        stats_doc=shared_ctx.get("stats_doc"),
+        has_runtime_stats=shared_ctx.get("has_rt_stats"),
+        sni_win=shared_ctx.get("sni_win"),
+    ) if shared_ctx else None
+    a_data = overview_analytics_payload(
+        window=win,
+        user=uid_f,
+        preloaded_sni_stats=pre_sni,
+        preloaded_user_map=shared_ctx.get("user_name_map"),
+    )
     qdb = query_db()
     q_items = (qdb.query_logs(user=uid_f, window="live", limit=lim) or {}).get("items") or []
     return {
@@ -5839,6 +5973,7 @@ def invalidate_warp_status_cache() -> None:
         _WARP_PROBE_CACHE.clear()
     with _GEMINI_GEO_CACHE_LOCK:
         _GEMINI_GEO_CACHE.update({"at": 0.0, "direct": None, "warp": None, "checked_at": 0})
+    bump_api_mutation_gen()
 
 
 def _warp_manager_socks_port() -> int | None:
@@ -6127,12 +6262,19 @@ def _sni_eligibility() -> tuple[bool, str, str, str, str]:
     return True, "", doh_port, spoof_v4, spoof_v6
 
 
-def _sni_analytics_snapshot() -> dict[str, Any]:
+def _sni_analytics_snapshot(
+    *,
+    sni_cfg: dict[str, Any] | None = None,
+    stats_doc: dict[str, Any] | None = None,
+    has_runtime_stats: bool | None = None,
+    sni_win: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Read SNI status & stats safely (symlink-checked, mtime-cached, zero forks, zero sockets) for overview & analytics."""
     cat = _sni_catalog_mod()
     enabled = cfg("sni_proxy_enabled", "no") == "yes"
     eligible, _reason, _doh_p, _v4, _v6 = _sni_eligibility()
-    sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    if sni_cfg is None:
+        sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
 
     raw_presets = sni_cfg.get("presets")
     if isinstance(raw_presets, list):
@@ -6147,9 +6289,10 @@ def _sni_analytics_snapshot() -> dict[str, Any]:
     raw_wp = sni_cfg.get("warp_presets")
     warp_presets = [p for p in raw_wp if isinstance(p, str) and p in allowed_wp] if isinstance(raw_wp, list) else []
 
-    stats_doc, has_runtime_stats, stats_sig = _sni_stats_doc_cached()
+    if stats_doc is None or has_runtime_stats is None or sni_win is None:
+        stats_doc, has_runtime_stats, stats_sig = _sni_stats_doc_cached()
+        sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
     running = bool(enabled and has_runtime_stats and _sni_stats_is_fresh(stats_doc))
-    sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
     return {
         "enabled": enabled,
         "running": running,
@@ -6208,7 +6351,13 @@ def _valid_analytics_user_filter(raw: str) -> bool:
     return raw in ("", "_admin", "_dot", "_admin_all") or bool(USER_ID_RE.fullmatch(raw))
 
 
-def overview_analytics_payload(window: str = "24h", user: str = "") -> dict[str, Any]:
+def overview_analytics_payload(
+    window: str = "24h",
+    user: str = "",
+    *,
+    preloaded_sni_stats: dict[str, Any] | None = None,
+    preloaded_user_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Cached (2.0s TTL per (window, user), invalidated on QueryDB.clear()) overview analytics payload."""
     win = (window or "24h").strip().lower()
     if win not in ("1h", "24h", "7d", "30d"):
@@ -6233,8 +6382,8 @@ def overview_analytics_payload(window: str = "24h", user: str = "") -> dict[str,
                 return hit[2]
         oa_kwargs: dict[str, Any] = {
             "window": win,
-            "sni_stats": _sni_analytics_snapshot(),
-            "user_map": _users_name_map_fast(),
+            "sni_stats": preloaded_sni_stats if preloaded_sni_stats is not None else _sni_analytics_snapshot(),
+            "user_map": preloaded_user_map if preloaded_user_map is not None else _users_name_map_fast(),
         }
         try:
             if "user" in inspect.signature(qdb.overview_analytics).parameters:
@@ -6252,9 +6401,9 @@ def overview_analytics_payload(window: str = "24h", user: str = "") -> dict[str,
         return data
 
 
-def _sni_authorized_clients_count() -> int:
+def _sni_authorized_clients_count(auth_doc: dict[str, Any] | None = None) -> int:
     now_s = time.time()
-    doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
+    doc = auth_doc if isinstance(auth_doc, dict) else _sni_read_json_nosymlink(SNI_AUTH_FILE)
     raw_clients = doc.get("clients")
     if isinstance(raw_clients, dict):
         cnt = 0
@@ -6285,6 +6434,10 @@ def _sni_build_access_and_devices(
     blocked_strs: list[str],
     blocked_nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
     detected_list: list[dict[str, Any]],
+    *,
+    own_ips: set[str] | None = None,
+    auth_doc: dict[str, Any] | None = None,
+    sni_cfg: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """Build synchronized users_access, authorized_devices, and user_name_map."""
     now_s = time.time()
@@ -6309,7 +6462,8 @@ def _sni_build_access_and_devices(
     act_user = sni_win.get("active_by_user") if sni_running and isinstance(sni_win.get("active_by_user"), dict) else {}
     by_user_win = sni_win.get("by_user") if isinstance(sni_win.get("by_user"), dict) else {}
 
-    own_ips = _server_own_ips_set()
+    if own_ips is None:
+        own_ips = _server_own_ips_set()
     dev_map: dict[str, dict[str, Any]] = {}
 
     def _upsert_dev(
@@ -6399,7 +6553,8 @@ def _sni_build_access_and_devices(
         )
 
     # 2) authorized_clients.json non-expired entries
-    auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
+    if auth_doc is None:
+        auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
     raw_auth_clients = auth_doc.get("clients")
     live_auth_prefixes: set[str] = set()
     if isinstance(raw_auth_clients, dict):
@@ -6453,7 +6608,7 @@ def _sni_build_access_and_devices(
         _upsert_dev(bpref, ip_s=bpref.split("/", 1)[0], proto_s="")
 
     pruned_map = _safe_qdb_pruned_devices()
-    sni_cfg_acl = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
+    sni_cfg_acl = sni_cfg if isinstance(sni_cfg, dict) else _sni_read_json_nosymlink(SNI_CONFIG_FILE)
     acl_open = str(sni_cfg_acl.get("acl_mode") or "authorized").strip().lower() in ("all", "open")
 
     authorized_devices: list[dict[str, Any]] = []
@@ -6771,6 +6926,7 @@ _SNI_COMPILED_COUNT_CACHE: dict[str, Any] = {"key": None, "count": 0}
 def invalidate_sni_compiled_count_cache() -> None:
     with _SNI_COMPILED_COUNT_LOCK:
         _SNI_COMPILED_COUNT_CACHE.update({"key": None, "count": 0})
+    bump_api_mutation_gen()
 
 
 def _sni_ext_lists_dir_sig(lists_cache_dir: Path, external_lists_view: list[dict[str, Any]]) -> tuple[Any, ...]:
@@ -6828,9 +6984,10 @@ def sni_status_payload() -> dict[str, Any]:
     sni_cfg = _sni_read_json_nosymlink(SNI_CONFIG_FILE)
 
     # Ensure authorized_clients.json is materialized from QueryDB cleanly (safe if unstarted)
+    own_ips = _server_own_ips_set()
     try:
         qdb = query_db()
-        qdb.set_own_server_ips(_server_own_ips_set())
+        qdb.set_own_server_ips(own_ips)
         qdb.ensure_sni_auth_materialized()
     except Exception:
         pass
@@ -6904,9 +7061,11 @@ def sni_status_payload() -> dict[str, Any]:
     status_str = "running" if running else ("stopped" if enabled else "disabled")
     sni_win = _sni_windows_summary_cached(stats_doc, stats_sig)
 
-    detected_list = _safe_qdb_detected_devices()
+    detected_list = _safe_qdb_detected_devices(own_ips=own_ips)
+    auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
     users_access, authorized_devices, user_name_map = _sni_build_access_and_devices(
-        sni_win, running, blocked_devices, blocked_nets, detected_list
+        sni_win, running, blocked_devices, blocked_nets, detected_list,
+        own_ips=own_ips, auth_doc=auth_doc, sni_cfg=sni_cfg,
     )
 
     active_domains_by_preset: dict[str, dict[str, dict[str, Any]]] = {}
@@ -7011,7 +7170,7 @@ def sni_status_payload() -> dict[str, Any]:
         "auth_ttl_hours": auth_ttl_hours,
         "allow_cidrs": allow_cidrs,
         "blocked_devices": blocked_devices,
-        "authorized_clients_count": _sni_authorized_clients_count(),
+        "authorized_clients_count": _sni_authorized_clients_count(auth_doc=auth_doc),
         "users_access": users_access,
         "authorized_devices": authorized_devices,
         "exit_mode": exit_mode,
@@ -7772,12 +7931,12 @@ def _users_toggle_sni(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
 
 _PULSE_CACHE_LOCK = threading.Lock()
 _PULSE_CACHE_TTL = 0.8
-_PULSE_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "payload": None}
+_PULSE_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "payload": None, "frame": None, "active": False}
 
 
 def invalidate_pulse_cache() -> None:
     with _PULSE_CACHE_LOCK:
-        _PULSE_CACHE.update({"at": 0.0, "key": None, "payload": None})
+        _PULSE_CACHE.update({"at": 0.0, "key": None, "payload": None, "frame": None, "active": False})
 
 
 def _sni_files_sig() -> tuple[Any, ...]:
@@ -7849,8 +8008,10 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
     except Exception:
         detected_list = []
 
+    auth_doc = _sni_read_json_nosymlink(SNI_AUTH_FILE)
     users_access, authorized_devices, user_name_map = _sni_build_access_and_devices(
-        sni_win, sni_run, blocked_strs, blocked_nets, detected_list
+        sni_win, sni_run, blocked_strs, blocked_nets, detected_list,
+        auth_doc=auth_doc, sni_cfg=sni_cfg,
     )
 
     # Read cached legacy stats without forking stats.py
@@ -7953,7 +8114,7 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
             "enabled": sni_en,
             "running": sni_run,
             "active_conns": int(stats_doc.get("active_conns") or 0) if sni_run else 0,
-            "authorized_clients_count": _sni_authorized_clients_count(),
+            "authorized_clients_count": _sni_authorized_clients_count(auth_doc=auth_doc),
             "conns_total": int(stats_doc.get("conns_total") or 0),
             "conns_denied_acl": int(stats_doc.get("conns_denied_acl") or 0),
             "conns_denied_sni": int(stats_doc.get("conns_denied_sni") or 0),
@@ -7967,9 +8128,14 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
     }
 
     # Keep pulse compact (~2-4 KB typical, hard-bounded <= 8 KB on large deployments)
-    # with a single json.dumps() pass in the common <= 3950 B path.
+    # with a single json.dumps() pass in the common <= 3950 B path, reusing the
+    # encoded bytes directly as the pre-built SSE frame (zero duplicate serialization).
+    last_json = b""
+
     def _pbytes() -> int:
-        return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        nonlocal last_json
+        last_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return len(last_json)
 
     p_len = _pbytes()
     if p_len > 3950:
@@ -8000,13 +8166,48 @@ def _build_live_pulse_payload(qdb: Any) -> dict[str, Any]:
                 for urec in payload["users_live"].values():
                     if isinstance(urec, dict) and urec.get("active_conns", 0) == 0 and urec.get("windows", {}).get("30d", {}).get("sni_conns", 0) == 0:
                         urec.pop("sni_series", None)
+                _pbytes()
+    frame_bytes = b"event: pulse\ndata: " + last_json + b"\n\n"
+    is_active = bool((payload.get("sni_live") or {}).get("active_conns", 0) > 0)
     with _PULSE_CACHE_LOCK:
         # Re-read _sni_files_sig() after build so first-call lazy materialization of
         # authorized_clients.json doesn't cause an immediate false miss on the next caller,
         # while keeping initial qdb seq/clear_generation so mid-build ingests still bust cache.
         post_key = (cache_key[0], cache_key[1], cache_key[2], cache_key[3], _sni_files_sig())
-        _PULSE_CACHE.update({"at": time.monotonic(), "key": post_key, "payload": payload})
+        _PULSE_CACHE.update({
+            "at": time.monotonic(),
+            "key": post_key,
+            "payload": payload,
+            "frame": frame_bytes,
+            "active": is_active,
+        })
     return copy.deepcopy(payload)
+
+
+def _build_live_pulse_frame(qdb: Any) -> tuple[bytes, bool]:
+    """Return pre-encoded SSE pulse frame bytes + active_conns flag (zero deepcopy / zero re-serialize on hit)."""
+    _stats_doc, _has_rt, stats_sig = _sni_stats_doc_cached()
+    cache_key = (
+        id(qdb),
+        int(qdb.bus.seq),
+        int(getattr(qdb, "clear_generation", 0)),
+        stats_sig,
+        _sni_files_sig(),
+    )
+    now_m = time.monotonic()
+    with _PULSE_CACHE_LOCK:
+        if (
+            _PULSE_CACHE["key"] == cache_key
+            and isinstance(_PULSE_CACHE.get("frame"), bytes)
+            and (now_m - float(_PULSE_CACHE["at"])) < _PULSE_CACHE_TTL
+        ):
+            return _PULSE_CACHE["frame"], bool(_PULSE_CACHE.get("active", False))
+    payload = _build_live_pulse_payload(qdb)
+    with _PULSE_CACHE_LOCK:
+        if isinstance(_PULSE_CACHE.get("frame"), bytes):
+            return _PULSE_CACHE["frame"], bool(_PULSE_CACHE.get("active", False))
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return b"event: pulse\ndata: " + raw + b"\n\n", bool((payload.get("sni_live") or {}).get("active_conns", 0) > 0)
 
 
 def _sni_test_payload(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -9249,51 +9450,101 @@ def _safe_json_for_script(obj: Any) -> str:
     )
 
 
-def _static_manifest() -> tuple[str, str, dict[str, str]]:
-    """Return (styles_css_ver, app_js_ver, js_import_map) for immutable ?v= static URLs."""
+def _static_manifest() -> tuple[str, str, str, dict[str, str], dict[str, str]]:
+    """Return (styles_css_ver, app_js_ver, favicon_ver, js_import_map, lang_vers) for immutable ?v= URLs.
+
+    Keyed by per-file (ino, mtime_ns, size) across styles.css, favicon.svg, lang/*.json, and
+    all *.js under STATIC_DIR, pages/, and sections/ so in-place edits bust cache immediately
+    while steady-state requests hit memory in microseconds and lang/*.json stay pre-gzipped.
+    """
     try:
         base = STATIC_DIR.resolve()
     except OSError:
-        return "", "", {}
+        return "", "", "", {}, {}
     if not base.is_dir():
-        return "", "", {}
-    now_m = time.monotonic()
-    dir_sig = (str(base), _stat_sig(base), _stat_sig(base / "pages"), _stat_sig(base / "sections"))
+        return "", "", "", {}, {}
+
+    sig_items: list[tuple[str, int, int, int]] = []
+    js_files: list[tuple[str, Path]] = []
+    lang_files: list[tuple[str, Path]] = []
+    css_p = base / "styles.css"
+    fav_p = base / "favicon.svg"
+    for rel_name, path_obj in (("styles.css", css_p), ("favicon.svg", fav_p)):
+        s = _stat_sig_ino(path_obj)
+        if s is not None:
+            sig_items.append((rel_name, s[0], s[1], s[2]))
+
+    lang_dir = base / "lang"
+    if lang_dir.is_dir():
+        try:
+            for de in sorted(os.scandir(lang_dir), key=lambda d: d.name):
+                if not de.name.endswith(".json"):
+                    continue
+                try:
+                    if not de.is_file():
+                        continue
+                    st = de.stat()
+                except OSError:
+                    continue
+                rel_posix = f"lang/{de.name}"
+                sig_items.append((rel_posix, st.st_ino, st.st_mtime_ns, st.st_size))
+                lang_files.append((de.name[:-5], Path(de.path)))
+        except OSError:
+            pass
+
+    for sub_rel, sub_dir in (("", base), ("pages/", base / "pages"), ("sections/", base / "sections")):
+        if not sub_dir.is_dir():
+            continue
+        try:
+            entries = sorted(os.scandir(sub_dir), key=lambda de: de.name)
+        except OSError:
+            continue
+        for de in entries:
+            if not de.name.endswith(".js"):
+                continue
+            try:
+                if not de.is_file():
+                    continue
+                st = de.stat()
+            except OSError:
+                continue
+            rel_posix = f"{sub_rel}{de.name}"
+            sig_items.append((rel_posix, st.st_ino, st.st_mtime_ns, st.st_size))
+            js_files.append((f"./{rel_posix}", Path(de.path)))
+
+    file_sig = (str(base), tuple(sig_items))
     with _STATIC_CACHE_LOCK:
-        if (
-            _MANIFEST_CACHE.get("sig") == dir_sig
-            and (now_m - float(_MANIFEST_CACHE.get("at") or 0.0)) < 2.0
-        ):
-            c_css, c_app, c_imp = _MANIFEST_CACHE["val"]
-            return c_css, c_app, dict(c_imp)
+        if _MANIFEST_CACHE.get("sig") == file_sig:
+            c_css, c_app, c_fav, c_imp, c_lv = _MANIFEST_CACHE["val"]
+            return c_css, c_app, c_fav, dict(c_imp), dict(c_lv)
+
     css_ver = ""
+    fav_ver = ""
     app_ver = ""
     imports: dict[str, str] = {}
-    css_p = base / "styles.css"
+    lang_vers: dict[str, str] = {}
     if css_p.is_file():
         e = _static_entry(css_p)
         if e:
             css_ver = e["ver"]
-    candidates: list[Path] = []
-    for sub in (base, base / "pages", base / "sections"):
-        if sub.is_dir():
-            try:
-                candidates.extend(sorted(sub.glob("*.js")))
-            except OSError:
-                pass
-    for js_p in candidates:
-        if not js_p.is_file():
-            continue
+    if fav_p.is_file():
+        e = _static_entry(fav_p)
+        if e:
+            fav_ver = e["ver"]
+    for code_k, lp in lang_files:
+        e = _static_entry(lp)
+        if e:
+            lang_vers[code_k] = e["ver"]
+    for rel_spec, js_p in js_files:
         e = _static_entry(js_p)
         if not e:
             continue
-        rel = "./" + js_p.relative_to(base).as_posix()
-        imports[rel] = f"{rel}?v={e['ver']}"
-        if rel == "./app.js":
+        imports[rel_spec] = f"{rel_spec}?v={e['ver']}"
+        if rel_spec == "./app.js":
             app_ver = e["ver"]
     with _STATIC_CACHE_LOCK:
-        _MANIFEST_CACHE.update({"sig": dir_sig, "at": now_m, "val": (css_ver, app_ver, dict(imports))})
-    return css_ver, app_ver, imports
+        _MANIFEST_CACHE.update({"sig": file_sig, "val": (css_ver, app_ver, fav_ver, dict(imports), dict(lang_vers))})
+    return css_ver, app_ver, fav_ver, imports, lang_vers
 
 
 _PRELOAD_SHELL_MODS = (
@@ -9302,15 +9553,16 @@ _PRELOAD_SHELL_MODS = (
     "./api.js",
     "./i18n.js",
     "./appearance.js",
+    "./live.js",
     "./tg-webapp.js",
 )
 
 
 def inject_lang(body: bytes) -> bytes:
-    """Inject versioned importmap, shell modulepreload hints, language dict, and appearance before first render."""
+    """Inject versioned importmap, shell modulepreload hints, language dict, lang versions, and appearance before first render."""
     code, data = panel_dict()
     ap = appearance_get()
-    css_ver, app_ver, imports = _static_manifest()
+    css_ver, app_ver, fav_ver, imports, lang_vers = _static_manifest()
     imap_tag = ""
     preload_tags = ""
     if imports:
@@ -9323,8 +9575,13 @@ def inject_lang(body: bytes) -> bytes:
         if links:
             preload_tags = "\n".join(links) + "\n"
     blob = (
-        "<script>window.__GODNS_LANG__=%s;window.__GODNS_I18N__=%s;window.__GODNS_APPEARANCE__=%s;</script>"
-        % (_safe_json_for_script(code), _safe_json_for_script(data), _safe_json_for_script(ap))
+        "<script>window.__GODNS_LANG__=%s;window.__GODNS_I18N__=%s;window.__GODNS_APPEARANCE__=%s;window.__GODNS_LANG_VER__=%s;</script>"
+        % (
+            _safe_json_for_script(code),
+            _safe_json_for_script(data),
+            _safe_json_for_script(ap),
+            _safe_json_for_script(lang_vers),
+        )
     )
     inject_block = imap_tag + preload_tags + blob
     text = body.decode("utf-8", "replace")
@@ -9332,6 +9589,8 @@ def inject_lang(body: bytes) -> bytes:
     text = apply_lang(text, code, data)
     if css_ver:
         text = text.replace('href="./styles.css"', f'href="./styles.css?v={css_ver}"', 1)
+    if fav_ver:
+        text = text.replace('href="./favicon.svg"', f'href="./favicon.svg?v={fav_ver}"', 1)
     if app_ver:
         text = text.replace('src="./app.js"', f'src="./app.js?v={app_ver}"', 1)
     head_end = text.find("</head>")
@@ -9346,10 +9605,10 @@ def inject_lang(body: bytes) -> bytes:
 
 
 _STATIC_CACHE_LOCK = threading.Lock()
-_STATIC_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_STATIC_CACHE: dict[tuple[str, int, int, int], dict[str, Any]] = {}
 _INDEX_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
 _LOGIN_CACHE: dict[tuple[Any, ...], tuple[bytes, bytes | None]] = {}
-_MANIFEST_CACHE: dict[str, Any] = {"sig": None, "val": ("", "", {})}
+_MANIFEST_CACHE: dict[str, Any] = {"sig": None, "val": ("", "", "", {}, {})}
 STATIC_CACHE_MAX = 128
 MAX_KEEPALIVE_REQUESTS = 100
 REQUEST_TIMEOUT = 30.0
@@ -9365,7 +9624,7 @@ def invalidate_html_cache() -> None:
     with _STATIC_CACHE_LOCK:
         _INDEX_CACHE.clear()
         _LOGIN_CACHE.clear()
-        _MANIFEST_CACHE.update({"sig": None, "at": 0.0, "val": ("", "", {})})
+        _MANIFEST_CACHE.update({"sig": None, "val": ("", "", "", {}, {})})
     with _LANG_LOCK:
         _LANG_CACHE.clear()
 
@@ -9394,7 +9653,7 @@ def _static_entry(target: Path) -> dict[str, Any] | None:
         rel_key = target.relative_to(STATIC_DIR.resolve()).as_posix()
     except Exception:
         rel_key = str(target)
-    key = (rel_key, st.st_mtime_ns, st.st_size)
+    key = (rel_key, st.st_ino, st.st_mtime_ns, st.st_size)
     with _STATIC_CACHE_LOCK:
         hit = _STATIC_CACHE.get(key)
         if hit is not None:
@@ -9417,14 +9676,14 @@ def _static_entry(target: Path) -> dict[str, Any] | None:
 
 
 def _rendered_index_cached(target: Path) -> tuple[bytes, bytes | None] | None:
-    st_sig = _stat_sig(target)
+    st_sig = _stat_sig_ino(target)
     if st_sig is None:
         return None
     lang_code = panel_lang()
-    lang_sig = _stat_sig(LANG_DIR / f"{lang_code}.json")
-    ap_sig = _stat_sig(APPEARANCE_FILE)
-    css_ver, app_ver, imports = _static_manifest()
-    man_sig = (css_ver, app_ver, len(imports), tuple(sorted(imports.items())))
+    lang_sig = _stat_sig_ino(LANG_DIR / f"{lang_code}.json")
+    ap_sig = _stat_sig_ino(APPEARANCE_FILE)
+    css_ver, app_ver, fav_ver, imports, lang_vers = _static_manifest()
+    man_sig = (css_ver, app_ver, fav_ver, len(imports), tuple(sorted(imports.items())), tuple(sorted(lang_vers.items())))
     cache_key = (str(target), st_sig, lang_code, lang_sig, ap_sig, man_sig)
     with _STATIC_CACHE_LOCK:
         hit = _INDEX_CACHE.get(cache_key)
@@ -9445,11 +9704,12 @@ def _rendered_index_cached(target: Path) -> tuple[bytes, bytes | None] | None:
 
 def _rendered_login_cached() -> tuple[bytes, bytes | None]:
     lang_code = panel_lang()
-    lang_sig = _stat_sig(LANG_DIR / f"{lang_code}.json")
-    ap_sig = _stat_sig(APPEARANCE_FILE)
+    lang_sig = _stat_sig_ino(LANG_DIR / f"{lang_code}.json")
+    ap_sig = _stat_sig_ino(APPEARANCE_FILE)
     pwd_on = password_configured()
     bot_on = bool(_bot_token_from_env() and _bot_admin_ids())
-    cache_key = (lang_code, lang_sig, ap_sig, pwd_on, bot_on)
+    _css_v, _app_v, fav_ver, _imp, _lvers = _static_manifest()
+    cache_key = (lang_code, lang_sig, ap_sig, pwd_on, bot_on, fav_ver)
     with _STATIC_CACHE_LOCK:
         hit = _LOGIN_CACHE.get(cache_key)
         if hit is not None:
@@ -9463,6 +9723,268 @@ def _rendered_login_cached() -> tuple[bytes, bytes | None]:
             _LOGIN_CACHE.clear()
         _LOGIN_CACHE[cache_key] = val
     return val
+
+
+def _api_cert_file_sig() -> tuple[str, tuple[int, int, int] | None]:
+    c_map = load_config()
+    cert = str(c_map.get("cert_path") or c_map.get("cert_fullchain") or "").strip()
+    if not cert:
+        dom = str(c_map.get("domain") or "").strip()
+        if dom:
+            cert = str(LE_ROOT / "live" / dom / "fullchain.pem")
+    return (cert, _stat_sig_ino(Path(cert)) if cert else None)
+
+
+def _api_catalog_lang_stamp(lang: str) -> float:
+    with _CATALOG_LOCK:
+        if _CATALOG_AT == 0.0:
+            return 0.0
+        hit = _CATALOG_BY_LANG.get(lang)
+        if hit:
+            return float(hit[0])
+        return float(_CATALOG_AT)
+
+
+def _qdb_state_sig() -> tuple[int, int, int, int]:
+    qdb = query_db()
+    return (
+        id(qdb),
+        int(qdb.bus.seq),
+        int(getattr(qdb, "clear_generation", 0)),
+        int(getattr(qdb, "_write_gen", 0)),
+    )
+
+
+def _sni_lists_files_sig(lists_dir: Path) -> tuple[Any, ...]:
+    dir_sig = _stat_sig_ino(lists_dir)
+    if dir_sig is None:
+        return (None, ())
+    items: list[tuple[str, int, int, int]] = []
+    try:
+        for de in sorted(os.scandir(lists_dir), key=lambda d: d.name):
+            if not de.name.endswith(".list"):
+                continue
+            try:
+                st = de.stat()
+                items.append((de.name, st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return (dir_sig, tuple(items))
+
+
+def _api_get_cache_sig(route: str, *, local_listener: bool = False) -> tuple[Any, ...]:
+    """Build mtime/inode + mutation-generation signature for short-TTL GET response caching."""
+    lang = panel_lang()
+    gen = api_mutation_gen()
+    cfg_sig = _stat_sig_ino(GODNS_CONFIG)
+
+    if route == "overview":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(USERS_FILE),
+            _stat_sig_ino(FILTERS_ETC / "sources.json"),
+            _stat_sig_ino(FILTERS_ETC / "custom.rules"),
+            _stat_sig_ino(FILTERS_VAR / "meta.json"),
+            _stat_sig_ino(SNI_CONFIG_FILE),
+            _stat_sig_ino(SNI_DOMAINS_FILE),
+            _stat_sig_ino(SNI_STATS_FILE),
+            _stat_sig_ino(SNI_PERSIST_STATS_FILE),
+            _stat_sig_ino(STATS_FILE),
+            _stat_sig_ino(USER_STATS_FILE),
+            _stat_sig_ino(BOT_ENV),
+            _stat_sig_ino(PASSWORD_FILE),
+            _api_cert_file_sig(),
+            _stat_sig_ino(TLS_IP_DIR / "current" / "fullchain.pem"),
+            _stat_sig_ino(TLS_SELF_DIR / "fullchain.pem"),
+            os.getenv("GODNS_STATS_NOW", ""),
+            _api_catalog_lang_stamp(lang),
+        )
+    if route == "network":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(SNI_CONFIG_FILE),
+            _api_cert_file_sig(),
+            _stat_sig_ino(TLS_IP_DIR / "current" / "fullchain.pem"),
+            _stat_sig_ino(TLS_SELF_DIR / "fullchain.pem"),
+            _stat_sig_ino(LE_ROOT / "renewal-hooks" / "deploy" / "50-godns.sh"),
+        )
+    if route == "upstreams":
+        with _MEASURE_LOCK:
+            m_at = int(_MEASURE_AT)
+            m_len = len(_MEASURE)
+            m_snap = tuple((k, v.get("warm") if isinstance(v, dict) else None) for k, v in sorted(_MEASURE.items())) if m_len <= 64 else m_len
+            lr_len = len(_LIVE_UPSTREAMS_ROWS)
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(MEASURE_CACHE_FILE),
+            _stat_sig_ino(PROGRAM_DIR / "lib" / "providers.sh"),
+            _api_catalog_lang_stamp(lang),
+            m_at,
+            m_snap,
+            lr_len,
+            id(bridge_data),
+        )
+    if route == "filters":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(FILTERS_ETC / "sources.json"),
+            _stat_sig_ino(FILTERS_ETC / "custom.rules"),
+            _stat_sig_ino(FILTERS_VAR / "meta.json"),
+            _stat_sig_ino(FILTERS_ETC / "lists"),
+            _stat_sig_ino(USER_STATS_FILE),
+            id(bridge_data),
+        )
+    if route == "panel_access":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(BOT_ENV),
+            _stat_sig_ino(PASSWORD_FILE),
+            _stat_sig_ino(TOKEN_FILE),
+            _stat_sig_ino(SSHD_CONFIG),
+            _api_cert_file_sig(),
+        )
+    if route == "service":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(USERS_FILE),
+            _stat_sig_ino(FILTERS_ETC / "sources.json"),
+            _stat_sig_ino(FILTERS_ETC / "custom.rules"),
+            _stat_sig_ino(FILTERS_VAR / "meta.json"),
+            _stat_sig_ino(SNI_CONFIG_FILE),
+            _stat_sig_ino(SNI_STATS_FILE),
+            _stat_sig_ino(SNI_PERSIST_STATS_FILE),
+        )
+    if route == "backups":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(BACKUP_DIR),
+            _stat_sig_ino(PROGRAM_DIR / "lib" / "backup.sh"),
+            id(bridge_data),
+        )
+    if route == "github":
+        return (
+            lang,
+            gen,
+            _stat_sig_ino(_github_env_path()),
+            _stat_sig_ino(_install_source_path()),
+        )
+    if route == "update_status":
+        return (
+            lang,
+            gen,
+            cfg_sig,
+            _stat_sig_ino(UPDATE_STATUS_FILE),
+            _stat_sig_ino(_github_env_path()),
+            _stat_sig_ino(_install_source_path()),
+        )
+    if route == "auth_methods":
+        return (
+            lang,
+            gen,
+            bool(local_listener),
+            cfg_sig,
+            _stat_sig_ino(BOT_ENV),
+            _stat_sig_ino(PASSWORD_FILE),
+            _api_cert_file_sig(),
+        )
+    if route in ("users", "users_cockpit"):
+        return (
+            lang,
+            gen,
+            _qdb_state_sig(),
+            cfg_sig,
+            _stat_sig_ino(USERS_FILE),
+            _stat_sig_ino(USER_STATS_FILE),
+            _stat_sig_ino(SNI_CONFIG_FILE),
+            _stat_sig_ino(SNI_STATS_FILE),
+            _stat_sig_ino(SNI_PERSIST_STATS_FILE),
+            _stat_sig_ino(SNI_AUTH_FILE),
+            _api_cert_file_sig(),
+            id(bridge_data),
+        )
+    if route == "sni_status":
+        return (
+            lang,
+            gen,
+            _qdb_state_sig(),
+            cfg_sig,
+            _stat_sig_ino(USERS_FILE),
+            _stat_sig_ino(SNI_CONFIG_FILE),
+            _stat_sig_ino(SNI_DOMAINS_FILE),
+            _stat_sig_ino(SNI_STATS_FILE),
+            _stat_sig_ino(SNI_PERSIST_STATS_FILE),
+            _stat_sig_ino(SNI_AUTH_FILE),
+            _sni_lists_files_sig(SNI_LISTS_DIR),
+            id(bridge_data),
+        )
+    if route == "logs_queries":
+        return (
+            gen,
+            _qdb_state_sig(),
+            cfg_sig,
+            _stat_sig_ino(USERS_FILE),
+        )
+    return (lang, gen, cfg_sig)
+
+
+def _api_get_cached_bytes(
+    route: str,
+    builder: Any,
+    *,
+    ttl: float = API_GET_CACHE_TTL,
+    local_listener: bool = False,
+    should_cache: Any = None,
+    subkey: str = "",
+) -> tuple[bytes, bytes | None]:
+    """Thread-safe, short-TTL (1-2s) pre-serialized + pre-gzipped GET API response cache.
+
+    Guards against read/write races by capturing mutation generation before computing
+    and refusing to populate cache if any mutation bumped the generation in flight.
+    """
+    lang = panel_lang()
+    if route == "auth_methods":
+        cache_key = f"{route}:{lang}:{int(local_listener)}"
+    elif subkey:
+        cache_key = f"{route}:{lang}:{subkey}"
+    else:
+        cache_key = f"{route}:{lang}"
+    gen_before = api_mutation_gen()
+    sig = _api_get_cache_sig(route, local_listener=local_listener)
+    now_m = time.monotonic()
+    with _API_GET_CACHE_LOCK:
+        hit = _API_GET_CACHE.get(cache_key)
+        if hit is not None and hit[1] == sig and (now_m - hit[0]) < ttl:
+            return hit[2], hit[3]
+
+    data = builder()
+    raw = json.dumps({"ok": True, "data": data}, ensure_ascii=False).encode("utf-8")
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 1024 else None
+
+    if should_cache is None or bool(should_cache(data)):
+        sig_after = _api_get_cache_sig(route, local_listener=local_listener)
+        now_store = time.monotonic()
+        with _API_GET_CACHE_LOCK:
+            if _API_GET_MUTATION_GEN == gen_before:
+                if len(_API_GET_CACHE) >= API_GET_CACHE_MAX and cache_key not in _API_GET_CACHE:
+                    _API_GET_CACHE.clear()
+                _API_GET_CACHE[cache_key] = (now_store, sig_after, raw, gz)
+    return raw, gz
 
 
 def _etag_matches(header_val: str, etag: str) -> bool:
@@ -9514,6 +10036,8 @@ class WebHandler(BaseHTTPRequestHandler):
         self._security_headers_sent = False
         self._head_only = False
         self._conn_close_sent = False
+        self._api_path = ""
+        self._mut_bumped = False
         # Соединение keep-alive обслуживает НЕСКОЛЬКО запросов одним
         # обработчиком — флаг выдачи cookie обязан сбрасываться на каждом.
         self._grant_session = False
@@ -9574,7 +10098,18 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         self.wfile.write(body)
 
+    def _maybe_bump_post_mutation(self) -> None:
+        if (
+            self.command == "POST"
+            and getattr(self, "_api_path", "")
+            and self._api_path not in _READ_ONLY_POST_PATHS
+            and not getattr(self, "_mut_bumped", False)
+        ):
+            self._mut_bumped = True
+            bump_api_mutation_gen()
+
     def send_json(self, payload: Any, status: int = 200, extra_headers: list[tuple[str, str]] | None = None) -> None:
+        self._maybe_bump_post_mutation()
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         use_gz = self._accepts_gzip() and len(raw) >= 1024
         body = gzip.compress(raw, compresslevel=5) if use_gz else raw
@@ -9599,6 +10134,35 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def send_ok(self, data: Any = None) -> None:
         self.send_json({"ok": True, "data": data})
+
+    def send_ok_cached(
+        self,
+        route: str,
+        builder: Any,
+        *,
+        ttl: float = API_GET_CACHE_TTL,
+        should_cache: Any = None,
+        subkey: str = "",
+    ) -> None:
+        raw, gz = _api_get_cached_bytes(
+            route,
+            builder,
+            ttl=ttl,
+            local_listener=self.is_local_listener(),
+            should_cache=should_cache,
+            subkey=subkey,
+        )
+        use_gz = self._accepts_gzip() and gz is not None
+        body = gz if use_gz else raw
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Accept-Encoding")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self._write_body(body)
 
     def read_json_body(self, max_bytes: int = 1024 * 1024) -> dict[str, Any]:
         # Кривое тело — обычный ввод из интернета, а не сбой сервера: 400.
@@ -10024,27 +10588,29 @@ class WebHandler(BaseHTTPRequestHandler):
                 pass
             return
         if path == "/api/auth/methods":
-            rec = password_record()
-            bot_ok = bool(_bot_token_from_env() and _bot_admin_ids())
-            cert, key = cert_paths()
-            has_cert = bool(cfg("domain") and cert and key and Path(cert).is_file() and Path(key).is_file())
-            self.send_ok({
-                "password_enabled": bool(rec),
-                "login": password_login(),
-                "bot_enabled": bot_ok,
-                "miniapp_enabled": bool(bot_ok and public_panel_enabled() and has_cert and panel_public_url()),
-                "local_listener": self.is_local_listener(),
-                "trust_tunnel": trust_tunnel_enabled(),
-            })
+            def _build_auth_methods() -> dict[str, Any]:
+                rec = password_record()
+                bot_ok = bool(_bot_token_from_env() and _bot_admin_ids())
+                cert, key = cert_paths()
+                has_cert = bool(cfg("domain") and cert and key and Path(cert).is_file() and Path(key).is_file())
+                return {
+                    "password_enabled": bool(rec),
+                    "login": password_login(),
+                    "bot_enabled": bot_ok,
+                    "miniapp_enabled": bool(bot_ok and public_panel_enabled() and has_cert and panel_public_url()),
+                    "local_listener": self.is_local_listener(),
+                    "trust_tunnel": trust_tunnel_enabled(),
+                }
+            self.send_ok_cached("auth_methods", _build_auth_methods)
             return
         if path == "/api/appearance":
             self.send_ok(appearance_get())
             return
         if path == "/api/panel/access":
-            self.send_ok(panel_access_payload(include_qr=True))
+            self.send_ok_cached("panel_access", lambda: panel_access_payload(include_qr=True))
             return
         if path == "/api/users":
-            self.send_ok(users_payload())
+            self.send_ok_cached("users", users_payload, ttl=1.5)
             return
         if path == "/api/users/cockpit":
             q = urllib.parse.parse_qs(parsed.query)
@@ -10059,8 +10625,19 @@ class WebHandler(BaseHTTPRequestHandler):
             if not (1 <= lim_i <= 500):
                 self.send_error_json(400, "limit must be in 1..500")
                 return
+            if raw_w not in ("1h", "24h", "7d", "30d"):
+                self.send_error_json(400, f"invalid window: {raw_w!r}")
+                return
+            if not _valid_analytics_user_filter(raw_u):
+                self.send_error_json(400, f"invalid user filter: {raw_u!r}")
+                return
             try:
-                self.send_ok(users_cockpit_payload(user=raw_u, window=raw_w, limit=lim_i))
+                self.send_ok_cached(
+                    "users_cockpit",
+                    lambda: users_cockpit_payload(user=raw_u, window=raw_w, limit=lim_i),
+                    ttl=1.5,
+                    subkey=f"{raw_u}|{raw_w}|{lim_i}",
+                )
             except ValueError as exc:
                 self.send_error_json(400, str(exc))
             return
@@ -10073,13 +10650,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send_error_json(404, wt_fb("web_user_not_found"))
             return
         if path == "/api/filters":
-            self.send_ok(filters_payload())
+            self.send_ok_cached("filters", filters_payload)
             return
         if path == "/api/network":
-            self.send_ok(network_payload())
+            self.send_ok_cached("network", network_payload)
             return
         if path == "/api/sni/status":
-            self.send_ok(sni_status_payload())
+            self.send_ok_cached("sni_status", sni_status_payload, ttl=1.5)
             return
         if path == "/api/warp/status":
             q = urllib.parse.parse_qs(parsed.query)
@@ -10132,17 +10709,28 @@ class WebHandler(BaseHTTPRequestHandler):
             if before_id < 0 or not (1 <= limit <= 500):
                 self.send_error_json(400, "before_id must be >= 0 and limit in 1..500")
                 return
-            self.send_ok(
-                query_db().query_logs(
-                    user=(q.get("user") or [""])[0],
-                    ip=(q.get("ip") or [""])[0],
-                    q=(q.get("q") or [""])[0],
-                    outcome=(q.get("outcome") or [""])[0],
-                    qtype=(q.get("qtype") or [""])[0],
-                    window=(q.get("window") or ["live"])[0],
+            u_f = (q.get("user") or [""])[0]
+            ip_f = (q.get("ip") or [""])[0]
+            q_f = (q.get("q") or [""])[0]
+            dom_f = (q.get("domain") or [""])[0]
+            out_f = (q.get("outcome") or [""])[0]
+            qt_f = (q.get("qtype") or [""])[0]
+            win_f = (q.get("window") or ["live"])[0]
+            self.send_ok_cached(
+                "logs_queries",
+                lambda: query_db().query_logs(
+                    user=u_f,
+                    ip=ip_f,
+                    q=q_f,
+                    domain=dom_f,
+                    outcome=out_f,
+                    qtype=qt_f,
+                    window=win_f,
                     before_id=before_id,
                     limit=limit,
-                )
+                ),
+                ttl=1.0,
+                subkey=f"{u_f}\0{ip_f}\0{q_f}\0{dom_f}\0{out_f}\0{qt_f}\0{win_f}\0{before_id}\0{limit}",
             )
             return
         if path == "/api/logs/export":
@@ -10186,7 +10774,7 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_ok(overview_analytics_payload(window=raw_win, user=raw_user))
             return
         if path == "/api/overview":
-            self.send_ok(overview_payload())
+            self.send_ok_cached("overview", overview_payload)
         elif path == "/api/cert":
             cert, _key = cert_paths()
             dom = cfg("domain")
@@ -10204,20 +10792,22 @@ class WebHandler(BaseHTTPRequestHandler):
                 "renew_hook": renew_hook_state(),
             })
         elif path == "/api/upstreams":
-            with _MEASURE_LOCK:
-                _measure_load_cached_locked()
-                measure = dict(_MEASURE)
-                measured_at = int(_MEASURE_AT)
-                live_rows = [dict(r) for r in _LIVE_UPSTREAMS_ROWS]
-            self.send_ok({
-                "catalog": upstream_catalog(),
-                "current": [i for i in cfg("upstream_ids").split(",") if i.strip()],
-                "policy": cfg("policy", "roundrobin"),
-                "measure": measure,
-                "measured_at": measured_at,
-                "live_rows": live_rows,
-                "custom_max": _custom_max(),
-            })
+            def _build_upstreams() -> dict[str, Any]:
+                with _MEASURE_LOCK:
+                    _measure_load_cached_locked()
+                    measure = dict(_MEASURE)
+                    measured_at = int(_MEASURE_AT)
+                    live_rows = [dict(r) for r in _LIVE_UPSTREAMS_ROWS]
+                return {
+                    "catalog": upstream_catalog(),
+                    "current": [i for i in cfg("upstream_ids").split(",") if i.strip()],
+                    "policy": cfg("policy", "roundrobin"),
+                    "measure": measure,
+                    "measured_at": measured_at,
+                    "live_rows": live_rows,
+                    "custom_max": _custom_max(),
+                }
+            self.send_ok_cached("upstreams", _build_upstreams)
         elif path == "/api/ports":
             self.send_ok({
                 "doh_port": cfg("doh_port"),
@@ -10228,26 +10818,28 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/check":
             self.send_ok({"domain": cfg("domain")})
         elif path == "/api/service":
-            state = service_state()
-            show = _systemctl_show("dnsdist", ["MainPID", "ActiveEnterTimestamp"])
-            listen = []
-            dom = cfg("domain")
-            if cfg("doh_port"):
-                listen.append(f"DoH :{cfg('doh_port')}")
-            if cfg("dot_enabled", "no") == "yes":
-                listen.append(f"DoT :{cfg('dot_port', '853')}")
-            ver = dnsdist_version_cached()
-            self.send_ok({
-                "service": state,
-                "engine": "dnsdist",
-                "engine_version": ver,
-                "main_pid": show.get("MainPID", "") if state == "running" else "",
-                "since": show.get("ActiveEnterTimestamp", "") if state == "running" else "",
-                "listen": listen,
-                "drift": drift(),
-                "domain": dom,
-                "units": _annotate_service_units(service_units()),
-            })
+            def _build_service() -> dict[str, Any]:
+                state = service_state()
+                show = _systemctl_show("dnsdist", ["MainPID", "ActiveEnterTimestamp"])
+                listen = []
+                dom = cfg("domain")
+                if cfg("doh_port"):
+                    listen.append(f"DoH :{cfg('doh_port')}")
+                if cfg("dot_enabled", "no") == "yes":
+                    listen.append(f"DoT :{cfg('dot_port', '853')}")
+                ver = dnsdist_version_cached()
+                return {
+                    "service": state,
+                    "engine": "dnsdist",
+                    "engine_version": ver,
+                    "main_pid": show.get("MainPID", "") if state == "running" else "",
+                    "since": show.get("ActiveEnterTimestamp", "") if state == "running" else "",
+                    "listen": listen,
+                    "drift": drift(),
+                    "domain": dom,
+                    "units": _annotate_service_units(service_units()),
+                }
+            self.send_ok_cached("service", _build_service)
         elif path == "/api/service/config":
             code, text = bridge("show_config", timeout=30)
             # Ключ консоли — секрет: в браузер не отдаём даже админу.
@@ -10264,23 +10856,25 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/backups/download":
             self._handle_backup_download(parsed)
         elif path == "/api/backups":
-            code, out = bridge_data("backup_list", timeout=30)
-            items = []
-            if code == 0:
-                for line in out.splitlines():
-                    f = line.split("\t")
-                    if len(f) >= 6:
-                        items.append({"name": f[0], "version": f[1], "created": f[2],
-                                      "domain": f[3], "size": f[4], "encrypted": f[5] == "yes"})
-            self.send_ok({
-                "items": items,
-                "dir": str(BACKUP_DIR),
-                "schedule": cfg("backup_schedule", "off"),
-                # Число берём у самой уборки, а не выдумываем: подпись у
-                # кнопки называет его пользователю, а прибиралось до 10 —
-                # панель говорила «останутся 5» и не сверялась ни с чем.
-                "keep": _backup_keep(),
-            })
+            def _build_backups() -> dict[str, Any]:
+                code, out = bridge_data("backup_list", timeout=30)
+                items = []
+                if code == 0:
+                    for line in out.splitlines():
+                        f = line.split("\t")
+                        if len(f) >= 6:
+                            items.append({"name": f[0], "version": f[1], "created": f[2],
+                                          "domain": f[3], "size": f[4], "encrypted": f[5] == "yes"})
+                return {
+                    "items": items,
+                    "dir": str(BACKUP_DIR),
+                    "schedule": cfg("backup_schedule", "off"),
+                    # Число берём у самой уборки, а не выдумываем: подпись у
+                    # кнопки называет его пользователю, а прибиралось до 10 —
+                    # панель говорила «останутся 5» и не сверялась ни с чем.
+                    "keep": _backup_keep(),
+                }
+            self.send_ok_cached("backups", _build_backups)
         elif path == "/api/connect":
             dom = cfg("domain")
             dot_on = cfg("dot_enabled", "no") == "yes"
@@ -10341,9 +10935,16 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path == "/api/github":
             q = urllib.parse.parse_qs(parsed.query)
             verify = (q.get("verify") or ["0"])[0].strip() in ("1", "true", "yes")
-            self.send_ok(github_status_payload(verify=verify))
+            if verify:
+                self.send_ok(github_status_payload(verify=True))
+            else:
+                self.send_ok_cached("github", lambda: github_status_payload(verify=False))
         elif path == "/api/update/status":
-            self.send_ok(update_status_payload())
+            self.send_ok_cached(
+                "update_status",
+                update_status_payload,
+                should_cache=lambda d: not (isinstance(d, dict) and bool(d.get("running"))),
+            )
         elif path.startswith("/api/jobs/"):
             jid = path[len("/api/jobs/"):]
             j = job_get(jid)
@@ -10639,6 +11240,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     _MEASURE_AT = ts_now
                     _MEASURE_LOADED = True
                 _measure_save_disk(parsed_res, ts_now)
+                bump_api_mutation_gen()
                 okc = sum(1 for r in parsed_res.values() if r.get("warm") is not None)
                 return "done", wt("web_bench_summary", len(parsed_res), okc)
 
@@ -11626,13 +12228,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 return
 
             last_pulse_sig = _pulse_change_sig(qdb)
-            init_pulse = _build_live_pulse_payload(qdb)
-            if not self._sse_write(self._sse_frame("pulse", init_pulse)):
+            init_frame, last_pulse_active = _build_live_pulse_frame(qdb)
+            if not self._sse_write(init_frame):
                 return
             now_init = time.monotonic()
             last_pulse_at = now_init
             last_pulse_check = now_init
-            last_pulse_active = bool((init_pulse.get("sni_live") or {}).get("active_conns", 0) > 0)
 
             if missed:
                 for off in range(0, len(missed), SSE_BATCH_MAX):
@@ -11657,13 +12258,13 @@ class WebHandler(BaseHTTPRequestHandler):
                 periodic_active = last_pulse_active and (now_m - last_pulse_at) >= SSE_PULSE_ACTIVE_INTERVAL
                 if cur_sig == last_pulse_sig and not periodic_active:
                     return True
-                pulse_obj = _build_live_pulse_payload(qdb)
-                if not self._sse_write(self._sse_frame("pulse", pulse_obj)):
+                pulse_frame, pulse_active = _build_live_pulse_frame(qdb)
+                if not self._sse_write(pulse_frame):
                     return False
                 last_pulse_sig = cur_sig
                 last_pulse_at = now_m
                 last_tx = now_m
-                last_pulse_active = bool((pulse_obj.get("sni_live") or {}).get("active_conns", 0) > 0)
+                last_pulse_active = pulse_active
                 return True
 
             while not slot.closed:
@@ -11949,6 +12550,7 @@ class WebHandler(BaseHTTPRequestHandler):
         user_f = raw_user or raw_client
         ip_f = (q.get("ip") or [""])[0]
         q_f = (q.get("q") or [""])[0]
+        dom_f = (q.get("domain") or [""])[0]
         outcome_f = (q.get("outcome") or [""])[0]
         qtype_f = (q.get("qtype") or [""])[0]
         raw_win = (q.get("window") or [""])[0].strip().lower()
@@ -11979,6 +12581,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     user=raw_user,
                     ip=ip_f,
                     q=q_f,
+                    domain=dom_f,
                     outcome=outcome_f,
                     qtype=qtype_f,
                     window=raw_win,
@@ -11999,6 +12602,7 @@ class WebHandler(BaseHTTPRequestHandler):
                     user=user_f,
                     ip=ip_f,
                     q=q_f,
+                    domain=dom_f,
                     outcome=outcome_f,
                     qtype=qtype_f,
                     window=eff_win,
@@ -12172,10 +12776,14 @@ class WebHandler(BaseHTTPRequestHandler):
                     pass
                 return
             if path.startswith("/api/"):
+                self._api_path = path
                 if self.command in {"GET", "HEAD"}:
                     self._safe(self.route_get_api, parsed, path)
                 elif self.command == "POST":
-                    self._safe(self.route_post_api, parsed, path)
+                    try:
+                        self._safe(self.route_post_api, parsed, path)
+                    finally:
+                        self._maybe_bump_post_mutation()
                 else:
                     self.send_error_json(405, "method not allowed")
             elif path.startswith("/profile/"):
@@ -12360,6 +12968,7 @@ def github_save_token(token: str) -> None:
         except OSError:
             pass
         raise
+    bump_api_mutation_gen()
 
 
 def github_clear_token() -> None:
@@ -12368,6 +12977,7 @@ def github_clear_token() -> None:
         target.unlink()
     except FileNotFoundError:
         pass
+    bump_api_mutation_gen()
 
 
 def github_install_source() -> tuple[str, str]:
@@ -12414,6 +13024,7 @@ def github_save_install_source(repo: str, branch: str) -> None:
         except OSError:
             pass
         raise
+    bump_api_mutation_gen()
 
 
 def _github_api_base() -> str:

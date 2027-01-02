@@ -88,6 +88,10 @@ source "${GODNS_BOT_LIB}/bot.sh"
 
 trap cleanup_temp_files EXIT
 
+# Pre-warm in-process config.json cache once so subsequent $(config_get ...)
+# subshells across every bot_act_* handler hit memory with zero python3 forks.
+_godns_cfg_cache_ensure "$GODNS_CONFIG" || true
+
 # Язык — тот, что выбран в SSH-меню goDNS: у бота свой i18n для СВОИХ фраз,
 # а отчёты библиотеки должны говорить на языке, который оператор уже выбрал.
 load_language "$(detect_language)" >/dev/null 2>&1 || true
@@ -106,14 +110,17 @@ _bot_human_date() {
 }
 
 _bot_live_metrics_json() {
+    local mode="${1:-json}"
     local db_path="${GODNS_QUERYLOG_DB:-${GODNS_STATS_DIR:-/var/lib/godns}/querylog.db}"
     local sni_rt="${GODNS_SNI_STATS_FILE:-${GODNS_SNI_RUN_DIR:-/run/godns-sni}/stats.json}"
     local sni_ps="${GODNS_SNI_STATS_PERSIST:-${GODNS_STATS_DIR:-/var/lib/godns}/sni-stats.json}"
     local legacy_tsv="${GODNS_STATS_FILE:-${GODNS_STATS_DIR:-/var/lib/godns}/stats.tsv}"
-    python3 - "$db_path" "$sni_rt" "$sni_ps" "$legacy_tsv" <<'LMPY' 2>/dev/null || printf '{}'
+    local fallback='{}'
+    [ "$mode" = "--tsv" ] && fallback=$'no\t0\t0\t0\t0\t0'
+    python3 - "$db_path" "$sni_rt" "$sni_ps" "$legacy_tsv" "$mode" <<'LMPY' 2>/dev/null || printf '%s' "$fallback"
 import json, os, sqlite3, sys, time
 
-db_path, sni_rt, sni_ps, legacy_tsv = sys.argv[1:5]
+db_path, sni_rt, sni_ps, legacy_tsv, mode = sys.argv[1:6]
 now_s = int(time.time())
 now_ms = now_s * 1000
 cut_1h_ms = now_ms - 3600 * 1000
@@ -254,7 +261,17 @@ if sni_doc:
                     "up": int(c.get("bytes_up") or 0),
                 }
 
-sys.stdout.write(json.dumps(res, ensure_ascii=False))
+if mode == "--tsv":
+    sys.stdout.write("\t".join([
+        "yes" if res.get("qdb_present") else "no",
+        str(int(res.get("q24") or 0)),
+        str(int(res.get("b24") or 0)),
+        str(int(res.get("sni_active_conns") or 0)),
+        str(int(res.get("sni_24h_down") or 0)),
+        str(int(res.get("sni_24h_up") or 0)),
+    ]))
+else:
+    sys.stdout.write(json.dumps(res, ensure_ascii=False))
 LMPY
 }
 
@@ -277,11 +294,11 @@ CHPY
 }
 
 bot_act_panel() {
-    local state="not_installed"
+    local state="not_installed" drift="no"
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     if engine_is_running; then state="running"
     elif engine_is_installed; then state="stopped"; fi
 
-    local drift="no"
     if godns_config_drifted; then drift="yes"; fi
 
     # Домен и сертификат — РАЗНЫЕ сроки. Раньше бот печатал одно
@@ -320,20 +337,8 @@ bot_act_panel() {
     f_en=$(config_get filters_enabled "no") || f_en="no"
     f_cnt=$(json_get "${GODNS_FILTERS_VAR:-${GODNS_STATS_DIR:-/var/lib/godns}/filters}/meta.json" "total_effective" "0" 2>/dev/null) || f_cnt="0"
     sni_en=$(config_get sni_proxy_enabled "no") || sni_en="no"
-    lm_json=$(_bot_live_metrics_json) || lm_json="{}"
-    IFS=$'\t' read -r qdb_live q24 b24 sni_act sni_d24 sni_u24 <<<"$(GODNS_LM="$lm_json" python3 - <<'LPPY' 2>/dev/null || printf 'no\t0\t0\t0\t0\t0'
-import json, os, sys
-d = json.loads(os.environ.get("GODNS_LM") or "{}")
-sys.stdout.write("\t".join([
-    "yes" if d.get("qdb_present") else "no",
-    str(int(d.get("q24") or 0)),
-    str(int(d.get("b24") or 0)),
-    str(int(d.get("sni_active_conns") or 0)),
-    str(int(d.get("sni_24h_down") or 0)),
-    str(int(d.get("sni_24h_up") or 0)),
-]))
-LPPY
-    )"
+    lm_json=$(_bot_live_metrics_json --tsv) || lm_json=$'no\t0\t0\t0\t0\t0'
+    IFS=$'\t' read -r qdb_live q24 b24 sni_act sni_d24 sni_u24 <<<"$lm_json"
 
     printf 'version\t%s\n'      "$GODNS_VERSION"
     printf 'state\t%s\n'        "$state"
@@ -905,8 +910,6 @@ bot_act_custom_remove() {
 # ── Personal DNS users (/dns/<token>) ───────────────────────────────────
 bot_act_users_list() {
     local ujson="" lm_json="{}"
-    users_list_tsv >/dev/null 2>&1 || true
-    godns_user_stats_tsv >/dev/null 2>&1 || true
     ujson=$(users_list_json) || ujson="[]"
     lm_json=$(_bot_live_metrics_json) || lm_json="{}"
     GODNS_USERS_JSON="$ujson" GODNS_LM="$lm_json" python3 - <<'UPY'
@@ -1489,7 +1492,7 @@ bot_act_users_remove() {
 # ── DNS Filter lists & domain tester ────────────────────────────────────
 bot_act_filters_status() {
     local sjson="" h_state="" s_on="" s_off="" h_act="" h_sched="" h_rules=""
-    local k_preset="" k_custom="" u_rules="" total_blk="0" total_alw="0" cust_cnt="0" r_line=""
+    local k_preset="" k_custom="" u_rules="" r_fmt=""
     sjson=$(filters_status_json) || return 1
     h_state="$(t filters_bot_hdr_state)"
     s_on="$(t filters_bot_state_on)"
@@ -1500,10 +1503,7 @@ bot_act_filters_status() {
     k_preset="$(t filters_bot_kind_preset)"
     k_custom="$(t filters_bot_kind_custom)"
     u_rules="$(t filters_bot_rules_unit)"
-    total_blk=$(python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print((d.get("compiled") or {}).get("total_block",0))' "$sjson" 2>/dev/null) || total_blk="0"
-    total_alw=$(python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print((d.get("compiled") or {}).get("total_allow",0))' "$sjson" 2>/dev/null) || total_alw="0"
-    cust_cnt=$(python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print((d.get("custom") or {}).get("rules_count",0))' "$sjson" 2>/dev/null) || cust_cnt="0"
-    r_line="$(tf filters_bot_rules_fmt "$total_blk" "$total_alw" "$cust_cnt")"
+    r_fmt="$(tf filters_bot_rules_fmt '__BLK__' '__ALW__' '__CUST__')"
     GODNS_FSJSON="$sjson" \
     GODNS_FH_STATE="$h_state" \
     GODNS_FS_ON="$s_on" \
@@ -1511,7 +1511,7 @@ bot_act_filters_status() {
     GODNS_FH_ACT="$h_act" \
     GODNS_FH_SCHED="$h_sched" \
     GODNS_FH_RULES="$h_rules" \
-    GODNS_FR_LINE="$r_line" \
+    GODNS_FR_FMT="$r_fmt" \
     GODNS_FK_PRESET="$k_preset" \
     GODNS_FK_CUSTOM="$k_custom" \
     GODNS_FU_RULES="$u_rules" \
@@ -1519,10 +1519,21 @@ bot_act_filters_status() {
 import json, os, sys
 st = json.loads(os.environ.get("GODNS_FSJSON", "{}") or "{}")
 en = os.environ["GODNS_FS_ON"] if st.get("enabled") else os.environ["GODNS_FS_OFF"]
+comp = st.get("compiled") or {}
+cust = st.get("custom") or {}
+total_blk = comp.get("total_block", 0)
+total_alw = comp.get("total_allow", 0)
+cust_cnt = cust.get("rules_count", 0)
+r_fmt = os.environ["GODNS_FR_FMT"]
+r_line = (
+    r_fmt.replace("__BLK__", str(total_blk))
+    .replace("__ALW__", str(total_alw))
+    .replace("__CUST__", str(cust_cnt))
+)
 sys.stdout.write("%s: %s\n" % (os.environ["GODNS_FH_STATE"], en))
 sys.stdout.write("%s: %s\n" % (os.environ["GODNS_FH_ACT"], st.get("action") or "nxdomain"))
 sys.stdout.write("%s: %s\n" % (os.environ["GODNS_FH_SCHED"], st.get("schedule") or "off"))
-sys.stdout.write("%s: %s\n\n" % (os.environ["GODNS_FH_RULES"], os.environ["GODNS_FR_LINE"]))
+sys.stdout.write("%s: %s\n\n" % (os.environ["GODNS_FH_RULES"], r_line))
 for src in st.get("sources") or []:
     mark = "[x]" if src.get("enabled") else "[ ]"
     kind = os.environ["GODNS_FK_PRESET"] if src.get("preset") else os.environ["GODNS_FK_CUSTOM"]

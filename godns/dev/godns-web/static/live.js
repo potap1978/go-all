@@ -336,6 +336,7 @@ export function formatAgeMs(tsMs, nowMs = Date.now()) {
 }
 
 export function tickClocks(root) {
+  if (typeof document !== 'undefined' && document.hidden) return;
   const scope = root || (typeof document !== 'undefined' ? document : null);
   if (!scope || typeof scope.querySelectorAll !== 'function') return;
   const now = Date.now();

@@ -67,6 +67,10 @@ PROXY_V2_FAM_TCP6 = 0x21
 SPLICE_BUF_BYTES = 65536
 WRITE_BUFFER_HIGH = SPLICE_BUF_BYTES * 4
 WRITE_BUFFER_LOW = SPLICE_BUF_BYTES
+TCP_KEEPALIVE_IDLE_S = 60
+TCP_KEEPALIVE_INTVL_S = 15
+TCP_KEEPALIVE_CNT = 4
+_HAS_ASYNCIO_TIMEOUT = hasattr(asyncio, "timeout")
 STATS_COALESCE_BYTES = 262144
 STATS_COALESCE_INTERVAL_S = 0.25
 DEFAULT_HELLO_TIMEOUT = 10.0
@@ -84,6 +88,7 @@ DEFAULT_CGNAT_WIDE_PREFIXLEN = 16
 DEFAULT_CGNAT_WIDE_MAX_AGE_S = 1800.0
 
 DNS_CACHE_MAX = 4096
+SNI_ROUTE_CACHE_MAX = 4096
 DNS_TTL_MIN = 30.0
 DNS_TTL_MAX = 600.0
 DNS_QUERY_TIMEOUT = 2.5
@@ -690,7 +695,7 @@ class UpstreamDNSResolver:
         self.max_cache = max(64, int(max_cache))
         self.query_aaaa = bool(query_aaaa)
         self.max_concurrent = max(4, int(max_concurrent))
-        self._cache: collections.OrderedDict[str, tuple[float, list[str]]] = collections.OrderedDict()
+        self._cache: collections.OrderedDict[str, tuple[float, tuple[str, ...]]] = collections.OrderedDict()
         self._inflight: dict[str, asyncio.Task[list[str]]] = {}
         self._sem_loop: asyncio.AbstractEventLoop | None = None
         self._sem: asyncio.Semaphore | None = None
@@ -728,6 +733,7 @@ class UpstreamDNSResolver:
             asyncio.open_connection(self.server_host, self.server_port, local_addr=local_addr),
             timeout=self.timeout,
         )
+        _tune_tcp_socket(writer)
         try:
             writer.write(struct.pack(">H", len(payload)) + payload)
             await asyncio.wait_for(writer.drain(), timeout=self.timeout)
@@ -771,14 +777,16 @@ class UpstreamDNSResolver:
 
         v4: list[str] = []
         v6: list[str] = []
-        min_ttl = DNS_TTL_MAX
+        min_ttl: float | None = None
         any_ok = False
         for qt, res in zip(qtypes, results):
             if isinstance(res, Exception):
                 continue
             any_ok = True
             ips_q, ttl_q = res
-            if ttl_q < min_ttl:
+            # Ignore empty NODATA answers (e.g. IPv4-only hosts with no AAAA) when computing
+            # cache TTL so a synthetic 30s empty-AAAA TTL never clamps a valid 300s A TTL.
+            if ips_q and (min_ttl is None or ttl_q < min_ttl):
                 min_ttl = ttl_q
             if qt == 1:
                 for ip in ips_q:
@@ -798,26 +806,48 @@ class UpstreamDNSResolver:
                 merged.append(v6[idx])
 
         if any_ok and merged:
-            ttl = max(DNS_TTL_MIN, min(DNS_TTL_MAX, min_ttl))
-            self._cache[key] = (time.monotonic() + ttl, merged)
-            self._cache.move_to_end(key)
-            while len(self._cache) > self.max_cache:
-                self._cache.popitem(last=False)
+            now = time.monotonic()
+            ttl = max(DNS_TTL_MIN, min(DNS_TTL_MAX, min_ttl if min_ttl is not None else DNS_TTL_MIN))
+            cache = self._cache
+            cache[key] = (now + ttl, tuple(merged))
+            cache.move_to_end(key)
+            if len(cache) > self.max_cache:
+                # Purge expired oldest entries first, then enforce strict LRU bound.
+                while cache:
+                    _ok, (oldest_exp, _) = next(iter(cache.items()))
+                    if oldest_exp <= now:
+                        cache.popitem(last=False)
+                    else:
+                        break
+                while len(cache) > self.max_cache:
+                    cache.popitem(last=False)
         return merged
 
     async def resolve(self, host: str) -> list[str]:
         """Resolve `host` to a deduplicated list of IPv4/IPv6 strings (cancellation-safe coalescing)."""
-        key = (host or "").strip().lower().rstrip(".")
-        if not key:
+        if not host:
             return []
-        now = time.monotonic()
-        cached = self._cache.get(key)
+        cache = self._cache
+        cached = cache.get(host)
         if cached is not None:
             exp, ips = cached
-            if now < exp:
-                self._cache.move_to_end(key)
+            if time.monotonic() < exp:
+                cache.move_to_end(host)
                 return list(ips)
-            self._cache.pop(key, None)
+            cache.pop(host, None)
+            key = host
+        else:
+            key = host.strip().lower().rstrip(".")
+            if not key:
+                return []
+            if key != host:
+                cached = cache.get(key)
+                if cached is not None:
+                    exp, ips = cached
+                    if time.monotonic() < exp:
+                        cache.move_to_end(key)
+                        return list(ips)
+                    cache.pop(key, None)
 
         task = self._inflight.get(key)
         if task is None or task.done():
@@ -1271,6 +1301,7 @@ async def dial_socks5(
         asyncio.open_connection(proxy_host, int(proxy_port), limit=SPLICE_BUF_BYTES),
         timeout=_rem(),
     )
+    _tune_tcp_socket(writer)
     try:
         use_auth = bool(username)
         if use_auth:
@@ -1345,10 +1376,12 @@ async def dial_happy_eyeballs(
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise asyncio.TimeoutError("dial timeout exceeded")
-        return await asyncio.wait_for(
+        r, w = await asyncio.wait_for(
             asyncio.open_connection(ip, int(port), limit=SPLICE_BUF_BYTES),
             timeout=rem,
         )
+        _tune_tcp_socket(w)
+        return r, w
 
     try:
         for idx, ip in enumerate(targets):
@@ -1425,8 +1458,79 @@ class TrafficStats:
         self.buckets_1h: dict[int, dict[str, int]] = {}
         self.dim_1m: dict[int, dict[str, list[int]]] = {}
         self.dim_1h: dict[int, dict[str, list[int]]] = {}
-        self.dirty: bool = True
-        self.persist_dirty: bool = False
+        self._dirty_gen: int = 1
+        self._persist_gen: int = 0
+        self._flushed_live_gen: int = 0
+        self._flushed_persist_gen: int = 0
+
+    @property
+    def dirty_gen(self) -> int:
+        return self._dirty_gen
+
+    @property
+    def persist_gen(self) -> int:
+        return self._persist_gen
+
+    @property
+    def dirty(self) -> bool:
+        return self._dirty_gen != self._flushed_live_gen
+
+    @dirty.setter
+    def dirty(self, val: bool) -> None:
+        if val:
+            self._dirty_gen += 1
+        else:
+            self._flushed_live_gen = self._dirty_gen
+
+    @property
+    def persist_dirty(self) -> bool:
+        return self._persist_gen != self._flushed_persist_gen
+
+    @persist_dirty.setter
+    def persist_dirty(self, val: bool) -> None:
+        if val:
+            self._persist_gen += 1
+        else:
+            self._flushed_persist_gen = self._persist_gen
+
+    def flush_stats(
+        self,
+        stats_path: str | Path = "",
+        persist_path: str | Path = "",
+        *,
+        persist: bool = False,
+        force_live: bool = False,
+        force: bool = False,
+    ) -> bool:
+        """Atomically flush stats JSON, gated by dirty-generation counters unless forced."""
+        sp = str(stats_path or "").strip()
+        pp = str(persist_path or "").strip()
+        live_gen = self._dirty_gen
+        persist_gen = self._persist_gen
+        live_dirty = live_gen != self._flushed_live_gen
+        persist_dirty = persist_gen != self._flushed_persist_gen
+
+        need_live = bool(sp) and (live_dirty or force_live or force or (persist and not Path(sp).exists()))
+        need_persist = bool(persist and pp) and (persist_dirty or force or not Path(pp).exists())
+        if not need_live and not need_persist:
+            return False
+
+        snap = self.snapshot()
+        wrote_live = False
+        if need_live:
+            try:
+                _atomic_write_json(Path(sp), snap, mode=0o640, do_fsync=False)
+                self._flushed_live_gen = live_gen
+                wrote_live = True
+            except OSError as exc:
+                LOG.warning("failed writing stats %s: %s", sp, exc)
+        if need_persist:
+            try:
+                _atomic_write_json(Path(pp), snap, mode=0o640, do_fsync=True)
+                self._flushed_persist_gen = persist_gen
+            except OSError as exc:
+                LOG.warning("failed persisting stats %s: %s", pp, exc)
+        return wrote_live
 
     def inc_active(self, user_id: str, preset: str, device_prefix: str = "") -> None:
         cid = user_id or "unknown"
@@ -2489,7 +2593,27 @@ def _tune_tcp_socket(writer: asyncio.StreamWriter) -> None:
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     except OSError:
-        pass
+        return
+    # Tune keepalive timers where supported (Linux TCP_KEEPIDLE / macOS TCP_KEEPALIVE)
+    # so dead NAT/mobile peers clear in ~2 min instead of OS default 2 hours.
+    idle_opt = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    if idle_opt is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, idle_opt, TCP_KEEPALIVE_IDLE_S)
+        except OSError:
+            pass
+    intvl_opt = getattr(socket, "TCP_KEEPINTVL", None)
+    if intvl_opt is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, intvl_opt, TCP_KEEPALIVE_INTVL_S)
+        except OSError:
+            pass
+    cnt_opt = getattr(socket, "TCP_KEEPCNT", None)
+    if cnt_opt is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, cnt_opt, TCP_KEEPALIVE_CNT)
+        except OSError:
+            pass
 
 
 async def _close_writer(writer: asyncio.StreamWriter) -> None:
@@ -2526,41 +2650,108 @@ async def splice_bidirectional(
         direction: int,  # 0 = up (client->upstream), 1 = down (upstream->client)
     ) -> None:
         pending_bytes = 0
-        last_report = time.monotonic()
+        mono = time.monotonic
+        last_report = mono()
+        last_activity = last_report
+        read_fn = src.read
+        write_fn = dst.write
+        drain_fn = dst.drain
+        buf_sz = SPLICE_BUF_BYTES
+        write_high = WRITE_BUFFER_HIGH
+        coal_sz = STATS_COALESCE_BYTES
+        coal_iv = STATS_COALESCE_INTERVAL_S
+        use_timeout_cm = _HAS_ASYNCIO_TIMEOUT
 
-        def _flush_pending() -> None:
+        def _flush_pending(now_m: float | None = None) -> None:
             nonlocal pending_bytes, last_report
             if pending_bytes > 0 and on_bytes is not None:
                 n_rep = pending_bytes
                 pending_bytes = 0
-                last_report = time.monotonic()
+                last_report = now_m if now_m is not None else mono()
                 if direction == 0:
                     on_bytes(n_rep, 0)
                 else:
                     on_bytes(0, n_rep)
 
         try:
-            while True:
-                to = half_close_timeout if half_closed[0] else idle_timeout
-                chunk = await asyncio.wait_for(src.read(SPLICE_BUF_BYTES), timeout=to)
-                if not chunk:
-                    break
-                if on_activity is not None:
-                    on_activity()
-                dst.write(chunk)
+            if use_timeout_cm:
+                loop_time = asyncio.get_running_loop().time
+                set_deadline = 0.0
+                idle_step = min(0.5, idle_timeout * 0.05)
+                half_step = min(0.5, half_close_timeout * 0.05)
+                async with asyncio.timeout(None) as timeout_cm:
+                    reschedule = timeout_cm.reschedule
+                    while True:
+                        if half_closed[0]:
+                            to = half_close_timeout
+                            step = half_step
+                        else:
+                            to = idle_timeout
+                            step = idle_step
+                        now_m = loop_time()
+                        want = now_m + to
+                        if set_deadline == 0.0 or want < set_deadline or (want - set_deadline) >= step:
+                            reschedule(want)
+                            set_deadline = want
+                        chunk = await read_fn(buf_sz)
+                        if not chunk:
+                            break
+                        write_fn(chunk)
+                        transport = dst.transport
+                        if transport is None or transport.get_write_buffer_size() >= write_high:
+                            now_m = loop_time()
+                            want = now_m + to
+                            if want < set_deadline or (want - set_deadline) >= step:
+                                reschedule(want)
+                                set_deadline = want
+                            await drain_fn()
+                        nbytes = len(chunk)
+                        totals[direction] += nbytes
+                        if on_bytes is not None:
+                            pending_bytes += nbytes
+                            if pending_bytes >= coal_sz or (now_m - last_report) >= coal_iv:
+                                _flush_pending(now_m)
+                        if on_activity is not None:
+                            if (now_m - last_activity) >= 0.05 or nbytes < buf_sz:
+                                last_activity = now_m
+                                on_activity()
+                    # Ensure buffered tail bytes flush cleanly before signaling EOF
+                    transport = dst.transport
+                    if transport is not None and transport.get_write_buffer_size() > 0 and not dst.is_closing():
+                        reschedule(loop_time() + half_close_timeout)
+                        await drain_fn()
+                    reschedule(None)
+            else:
+                while True:
+                    to = half_close_timeout if half_closed[0] else idle_timeout
+                    chunk = await asyncio.wait_for(read_fn(buf_sz), timeout=to)
+                    if not chunk:
+                        break
+                    write_fn(chunk)
+                    transport = dst.transport
+                    if transport is None or transport.get_write_buffer_size() >= write_high:
+                        await asyncio.wait_for(drain_fn(), timeout=to)
+                    nbytes = len(chunk)
+                    totals[direction] += nbytes
+                    now_m_fb: float | None = None
+                    if on_bytes is not None:
+                        pending_bytes += nbytes
+                        if pending_bytes >= coal_sz:
+                            now_m_fb = mono()
+                            _flush_pending(now_m_fb)
+                        else:
+                            now_m_fb = mono()
+                            if (now_m_fb - last_report) >= coal_iv:
+                                _flush_pending(now_m_fb)
+                    if on_activity is not None:
+                        if now_m_fb is None:
+                            now_m_fb = mono()
+                        if (now_m_fb - last_activity) >= 0.05 or nbytes < buf_sz:
+                            last_activity = now_m_fb
+                            on_activity()
                 transport = dst.transport
-                if transport is None or transport.get_write_buffer_size() >= SPLICE_BUF_BYTES:
-                    await asyncio.wait_for(dst.drain(), timeout=to)
-                nbytes = len(chunk)
-                totals[direction] += nbytes
-                if on_bytes is not None:
-                    pending_bytes += nbytes
-                    if pending_bytes >= STATS_COALESCE_BYTES or (time.monotonic() - last_report) >= STATS_COALESCE_INTERVAL_S:
-                        _flush_pending()
-            # Ensure buffered tail bytes flush cleanly before signaling EOF
-            transport = dst.transport
-            if transport is not None and transport.get_write_buffer_size() > 0 and not dst.is_closing():
-                await asyncio.wait_for(dst.drain(), timeout=half_close_timeout)
+                if transport is not None and transport.get_write_buffer_size() > 0 and not dst.is_closing():
+                    await asyncio.wait_for(drain_fn(), timeout=half_close_timeout)
             half_closed[0] = True
             if not dst.is_closing() and dst.can_write_eof():
                 try:
@@ -2772,6 +2963,9 @@ class SNIProxyServer:
         self._warp_presets: set[str] = set()
         self._warp_matcher: sni_catalog.DomainMatcher = sni_catalog.DomainMatcher(default_excludes_enabled=False)
         self._isolate_matcher: sni_catalog.DomainMatcher = sni_catalog.DomainMatcher(default_excludes_enabled=False)
+        self._sni_route_cache: dict[str, tuple[str, str, str, bool]] = {}
+        self._exit_mode_cache: dict[tuple[str, str], str] = {}
+        self._route_cache_exit_mode: Any = None
         self.acl: ClientACL = ClientACL()
         self.rate_limiter: ConnRateLimiter = ConnRateLimiter()
         self.resolver: UpstreamDNSResolver = UpstreamDNSResolver()
@@ -2889,6 +3083,16 @@ class SNIProxyServer:
                 server_port=dns_port,
                 source_ip=dns_src,
             )
+        self.clear_route_cache()
+
+    def clear_route_cache(self) -> None:
+        """Clear bounded SNI hostname & route-decision memoization caches."""
+        self._sni_route_cache.clear()
+        self._exit_mode_cache.clear()
+        self._route_cache_exit_mode = self.config.get("exit_mode")
+        self.matcher.clear_cache()
+        self._warp_matcher.clear_cache()
+        self._isolate_matcher.clear_cache()
 
     def reload(self) -> None:
         """Hot-reload configuration and domain matcher in place (SIGHUP-safe)."""
@@ -2899,6 +3103,9 @@ class SNIProxyServer:
                 LOG.error("reload failed reading %s: %s", self.config_path, exc)
                 return
         self._apply_config_runtime()
+        stats_p = str(self.config.get("stats_path") or "").strip()
+        if self._servers or (stats_p and Path(stats_p).exists()):
+            self.flush_stats(persist=False, force=True)
         LOG.info("reloaded SNI config: rules=%d acl=%s exit=%s",
                  self.matcher.rule_count, self.acl.mode, self.config.get("exit_mode"))
 
@@ -2913,9 +3120,8 @@ class SNIProxyServer:
             return True
         return False
 
-    def effective_exit_mode(self, sni: str, preset_id: str) -> str:
-        """Return effective exit mode (`direct` / `warp` / `socks5`) honoring hybrid WARP rules."""
-        exit_mode = str(self.config.get("exit_mode") or "direct").strip().lower()
+    def _compute_exit_mode(self, sni: str, preset_id: str, raw_exit: Any) -> str:
+        exit_mode = str(raw_exit or "direct").strip().lower()
         if exit_mode == "direct":
             if preset_id and preset_id in self._warp_presets:
                 return "warp"
@@ -2923,12 +3129,67 @@ class SNIProxyServer:
                 return "warp"
         return exit_mode
 
+    def effective_exit_mode(self, sni: str, preset_id: str) -> str:
+        """Return effective exit mode (`direct` / `warp` / `socks5`) honoring hybrid WARP rules."""
+        raw_exit = self.config.get("exit_mode")
+        if raw_exit != self._route_cache_exit_mode:
+            self._sni_route_cache.clear()
+            self._exit_mode_cache.clear()
+            self._route_cache_exit_mode = raw_exit
+        key = (sni, preset_id)
+        cache = self._exit_mode_cache
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        res = self._compute_exit_mode(sni, preset_id, raw_exit)
+        if len(cache) >= SNI_ROUTE_CACHE_MAX:
+            cache.pop(next(iter(cache)))
+        cache[key] = res
+        return res
+
+    def classify_sni(self, sni: str) -> tuple[str, str, str, bool]:
+        """Bounded O(1) memoized SNI route classifier: returns `(kind, preset_id, exit_mode, is_isolated)`.
+
+        `kind` is `'own'`, `'target'`, or `'deny'`. Cleared on every `reload()` and whenever
+        `config['exit_mode']` changes.
+        """
+        raw_exit = self.config.get("exit_mode")
+        if raw_exit != self._route_cache_exit_mode:
+            self._sni_route_cache.clear()
+            self._exit_mode_cache.clear()
+            self._route_cache_exit_mode = raw_exit
+        cache = self._sni_route_cache
+        hit = cache.get(sni)
+        if hit is not None:
+            return hit
+        if self.is_own_sni(sni):
+            res = ("own", "", "", False)
+        else:
+            matched, preset_id = self.matcher.match(sni)
+            if not matched:
+                res = ("deny", "", "", False)
+            else:
+                exit_mode = self._compute_exit_mode(sni, preset_id, raw_exit)
+                isolated = self._is_isolated(sni)
+                res = ("target", preset_id, exit_mode, isolated)
+        if len(cache) >= SNI_ROUTE_CACHE_MAX:
+            cache.pop(next(iter(cache)))
+        cache[sni] = res
+        return res
+
     def _is_isolated(self, sni: str) -> bool:
         return self._isolate_matcher.rule_count > 0 and self._isolate_matcher.match(sni)[0]
 
-    def _evict_isolated_siblings(self, client_bucket: str, sni: str) -> int:
+    def _evict_isolated_siblings(
+        self,
+        client_bucket: str,
+        sni: str,
+        *,
+        is_isolated: bool | None = None,
+    ) -> int:
         """Close idle same-zone HTTP/2 sibling relays for `client_bucket` to prevent Cloudflare 1016/421."""
-        if not client_bucket or not self._is_isolated(sni):
+        isolated = self._is_isolated(sni) if is_isolated is None else is_isolated
+        if not client_bucket or not isolated:
             return 0
         zone = _parent_zone(sni)
         if not zone:
@@ -2950,29 +3211,14 @@ class SNIProxyServer:
                         pass
         return evicted
 
-    def flush_stats(self, persist: bool = False, force_live: bool = False) -> bool:
-        stats_p = str(self.config.get("stats_path") or "").strip()
-        persist_p = str(self.config.get("persist_stats_path") or "").strip()
-        need_live = bool(stats_p) and (self.stats.dirty or force_live or (persist and not Path(stats_p).exists()))
-        need_persist = bool(persist and persist_p) and (self.stats.persist_dirty or not Path(persist_p).exists())
-        if not need_live and not need_persist:
-            return False
-        snap = self.stats.snapshot()
-        wrote_live = False
-        if need_live:
-            try:
-                _atomic_write_json(Path(stats_p), snap, mode=0o640, do_fsync=False)
-                self.stats.dirty = False
-                wrote_live = True
-            except OSError as exc:
-                LOG.warning("failed writing stats %s: %s", stats_p, exc)
-        if need_persist:
-            try:
-                _atomic_write_json(Path(persist_p), snap, mode=0o640, do_fsync=True)
-                self.stats.persist_dirty = False
-            except OSError as exc:
-                LOG.warning("failed persisting stats %s: %s", persist_p, exc)
-        return wrote_live
+    def flush_stats(self, persist: bool = False, force_live: bool = False, force: bool = False) -> bool:
+        return self.stats.flush_stats(
+            stats_path=str(self.config.get("stats_path") or "").strip(),
+            persist_path=str(self.config.get("persist_stats_path") or "").strip(),
+            persist=persist,
+            force_live=force_live,
+            force=force,
+        )
 
     async def _flush_loop(self) -> None:
         last_live = time.monotonic()
@@ -3020,14 +3266,16 @@ class SNIProxyServer:
                 await _close_writer(writer)
                 return
 
+            # Cached O(1) SNI classification & route decision (own vs target/direct|warp vs deny)
+            route_kind, preset_id, exit_mode, is_isolated = self.classify_sni(info.sni)
+
             # Route 1: Own SNI (or empty SNI) -> internal dnsdist DoH listener
-            if self.is_own_sni(info.sni):
+            if route_kind == "own":
                 await self._relay_own(reader, writer, raw_hello, src_ip_raw, src_port, dst_ip_raw, dst_port)
                 return
 
             # Route 2: Target SNI -> matcher -> rate limit -> strict ACL -> dial -> splice
-            matched, preset_id = self.matcher.match(info.sni)
-            if not matched:
+            if route_kind != "target":
                 self.stats.record_denied("sni")
                 await _close_writer(writer)
                 return
@@ -3055,12 +3303,14 @@ class SNIProxyServer:
                 dev_prefix = client_prefix(src_ip_raw)
             except ValueError:
                 dev_prefix = ""
-            self._evict_isolated_siblings(dev_prefix or client_key, info.sni)
+            if is_isolated:
+                self._evict_isolated_siblings(dev_prefix or client_key, info.sni, is_isolated=True)
             await self._relay_target(
                 reader, writer, raw_hello, info.sni, preset_id, user_id, user_name,
                 dst_ip=dst_ip_raw,
                 src_ip=client_key,
                 device_prefix=dev_prefix,
+                exit_mode=exit_mode,
             )
         finally:
             self.stats.active_conns = max(0, self.stats.active_conns - 1)
@@ -3122,8 +3372,10 @@ class SNIProxyServer:
         sni: str,
         preset_id: str = "",
         extra_self_ip: str = "",
+        *,
+        exit_mode: str | None = None,
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
-        exit_mode = self.effective_exit_mode(sni, preset_id)
+        eff_exit = exit_mode if exit_mode is not None else self.effective_exit_mode(sni, preset_id)
         # Production strictly locks target port to 443; custom ports only allowed in Python unit tests
         target_port = (
             _bounded_int(self.config.get("target_port"), 443, 1, 65535)
@@ -3132,10 +3384,10 @@ class SNIProxyServer:
         )
         dial_to = _finite_float(self.config.get("dial_timeout_s"), DEFAULT_DIAL_TIMEOUT, 0.2, 60.0)
 
-        if exit_mode in {"warp", "socks5"}:
+        if eff_exit in {"warp", "socks5"}:
             raw_addr = (
                 str(self.config.get("warp_socks5") or "127.0.0.1:40000")
-                if exit_mode == "warp"
+                if eff_exit == "warp"
                 else str(self.config.get("socks5_addr") or "")
             )
             phost, pport = parse_hostport(raw_addr, default_port=1080)
@@ -3143,7 +3395,7 @@ class SNIProxyServer:
                 self.stats.record_dial_error()
                 return None
             try:
-                use_auth = exit_mode == "socks5"
+                use_auth = eff_exit == "socks5"
                 return await dial_socks5(
                     phost,
                     pport,
@@ -3202,8 +3454,9 @@ class SNIProxyServer:
         dst_ip: str = "",
         src_ip: str = "",
         device_prefix: str = "",
+        exit_mode: str | None = None,
     ) -> None:
-        dialed = await self._dial_target(sni, preset_id=preset_id, extra_self_ip=dst_ip)
+        dialed = await self._dial_target(sni, preset_id=preset_id, extra_self_ip=dst_ip, exit_mode=exit_mode)
         if dialed is None:
             return
         u_reader, u_writer = dialed
@@ -3307,6 +3560,10 @@ class SNIProxyServer:
                 is_v6 = ":" in host
                 sock = socket.socket(socket.AF_INET6 if is_v6 else socket.AF_INET, socket.SOCK_STREAM)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
                 if is_v6:
                     try:
                         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
@@ -3321,7 +3578,7 @@ class SNIProxyServer:
             await self.stop()
             raise
 
-        self.flush_stats(persist=False)
+        self.flush_stats(persist=False, force=True)
         self._flush_task = asyncio.create_task(self._flush_loop())
         self._stop_event = asyncio.Event()
         LOG.info("SNI proxy listening on %s (rules=%d, acl=%s, exit=%s)",
@@ -3330,7 +3587,7 @@ class SNIProxyServer:
     async def stop(self) -> None:
         """Stop listeners without hanging on Python 3.12+ keepalive sockets, persisting stats safely."""
         # Persist current stats immediately so an abrupt SIGKILL can never lose counters
-        self.flush_stats(persist=True)
+        self.flush_stats(persist=True, force=True)
 
         servers = list(self._servers)
         self._servers = []
@@ -3382,7 +3639,7 @@ class SNIProxyServer:
 
             await asyncio.gather(*(_wait_one(s) for s in servers), return_exceptions=True)
 
-        self.flush_stats(persist=True)
+        self.flush_stats(persist=True, force=True)
 
     async def serve_forever(self) -> None:
         await self.start()

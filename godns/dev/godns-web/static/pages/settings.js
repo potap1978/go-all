@@ -188,12 +188,13 @@ function openBackupUploadDrawer(ctx) {
     pickedFile = file;
     isEnc = /\.enc$/i.test(nm);
     fileInfoEl.textContent = '';
-    fileInfoEl.append(
+    const fileInfoNodes = [
       icon('file-text', 15),
       el('span', { class: 'gx-bk-picked__name gx-mono', text: nm, title: nm }),
       U.chip(fmtBytes(file.size), 'default', { tiny: true, mono: true, nodot: true }),
       isEnc ? U.chip(t('ui_bk_badge_encrypted'), 'warning', { tiny: true, nodot: true }) : null,
-    );
+    ].filter(Boolean);
+    fileInfoEl.append(...fileInfoNodes);
     fileInfoEl.hidden = false;
     pwdWrap.hidden = !isEnc;
     syncCanSubmit();
@@ -515,6 +516,10 @@ export default {
 
   render(host, payload, ctx) {
     host.innerHTML = '';
+    const tabParam = ctx && ctx.params && ctx.params.get('tab');
+    if (tabParam && ['access', 'updates', 'backups', 'look', 'about'].includes(tabParam)) {
+      activeTab = tabParam;
+    }
     const acc = (payload && payload.access) || {};
     const bk = (payload && payload.backups) || {};
     const gh = (payload && payload.github) || {};
@@ -527,7 +532,9 @@ export default {
       activeTab = nextId;
       if (ctx.params) ctx.params.set('tab', nextId);
       const nextHash = `#settings?tab=${nextId}`;
-      if (location.hash !== nextHash) {
+      if (typeof ctx.syncHash === 'function') {
+        ctx.syncHash(nextHash);
+      } else if (location.hash !== nextHash) {
         history.replaceState(null, '', location.pathname + location.search + nextHash);
       }
       this.render(host, payload, ctx);
@@ -734,7 +741,7 @@ export default {
 
     // ── SUB-TAB 1B: UPDATES & GITHUB ("Обновление и GitHub") ────────────
     if (activeTab === 'updates') {
-      const curVer = upd.version || ov.version || '1.3.14';
+      const curVer = upd.version || ov.version || '1.3.15';
       const curBranch = (gh.branch === 'dev' || upd.branch === 'dev') ? 'dev' : 'main';
       const lastChk = upd.last_check || null;
       const liveSlot = el('div', { class: 'gx-plain' });
@@ -1234,20 +1241,27 @@ export default {
                         { text: r.size || '—', mono: true, al: 'right' },
                         {
                           al: 'right',
-                          chip: r.encrypted ? U.chip(t('ui_bk_enc_ssh_only'), 'default', { tiny: true }) : null,
-                          btns: [
-                            U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
-                              icon: 'arrow-down-to-line',
-                              tip: `${t('ui_bk_btn_download')}: ${r.name}`,
-                            }),
-                            ...(r.encrypted
-                              ? []
-                              : [U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' })]),
-                          ],
+                          node: r.encrypted
+                            ? el('span', { class: 'gx-bk-acts' },
+                                U.chip(t('ui_bk_enc_ssh_only'), 'default', { tiny: true, nodot: true }),
+                                U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
+                                  icon: 'arrow-down-to-line',
+                                  tip: `${t('ui_bk_btn_download')}: ${r.name}`,
+                                }))
+                            : null,
+                          btns: r.encrypted
+                            ? []
+                            : [
+                                U.btn(t('ui_bk_btn_download'), 'tertiary', () => downloadBackupArchive(r.name), {
+                                  icon: 'arrow-down-to-line',
+                                  tip: `${t('ui_bk_btn_download')}: ${r.name}`,
+                                }),
+                                U.btn(t('ui_bk_btn_restore'), 'dsoft', () => restoreBackup(r.name), { icon: 'arrow-rotate-left' }),
+                              ],
                         },
                       ],
                     })),
-                    { cols: 'minmax(180px, 2.2fr) 76px 142px 86px 246px', minW: '740px' },
+                    { cols: 'minmax(180px, 2.2fr) 76px 142px 86px minmax(248px, auto)', minW: '740px' },
                   ),
                   { limit: 5, totalCount: items.length, surface: 'card', collapsedHeight: '248px' },
                 )
@@ -1263,8 +1277,10 @@ export default {
             ],
           },
         ),
-        bkTermOutput ? U.term(bkTermOutput, { title: 'backup' }) : null,
       );
+      if (bkTermOutput) {
+        host.append(U.term(bkTermOutput, { title: 'backup' }));
+      }
       return;
     }
 
@@ -1286,12 +1302,12 @@ export default {
 
     // ── SUB-TAB 4: LANGUAGE, SERVICES & ABOUT ("О программе") ───────────
     const curLang = getLang();
-    const ver = ov.version || '1.3.14';
+    const ver = ov.version || '1.3.15';
     const svc = (payload && payload.service) || {};
     const svcUnits = Array.isArray(svc.units) ? svc.units : [];
     const svcActiveCnt = svcUnits.filter((u) => u && (u.active || isWarpStandbyUnit(u, ov))).length;
 
-    host.append(
+    const aboutBlocks = [
       U.sec(
         t('ui_set_lang_title'),
         '',
@@ -1334,6 +1350,7 @@ export default {
         ],
         { icon: 'shield-check' },
       ),
-    );
+    ].filter(Boolean);
+    host.append(...aboutBlocks);
   },
 };

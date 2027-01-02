@@ -96,10 +96,16 @@ function removeSavebar() {
   activeSavebarEl = null;
 }
 
+let sniVisHandler = null;
+
 function cleanupSniLive(releaseBus = false) {
   if (unsubSniLive) {
     unsubSniLive();
     unsubSniLive = null;
+  }
+  if (sniVisHandler) {
+    document.removeEventListener('visibilitychange', sniVisHandler);
+    sniVisHandler = null;
   }
   if (sniClockTimer) {
     clearInterval(sniClockTimer);
@@ -1007,10 +1013,14 @@ export default {
     }
 
     const initLive = live.getState();
-    const liveChipDot = el('span', { class: `gx-snidot${initLive.connected ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
+    const sniActiveLive = Boolean(liveSni.enabled && liveSni.running);
+    const liveChipDot = el('span', { class: `gx-snidot${(sniActiveLive && initLive.connected) ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
     const liveChipLbl = el('span', { text: initLive.connected ? t('ui_live_badge') : t('ui_live_reconn') });
-    const liveChip = el('span', { class: `gx-livechip${initLive.connected ? '' : ' is-off'}` }, liveChipDot, liveChipLbl);
+    const liveChip = el('span', { class: `gx-livechip${initLive.connected ? '' : ' is-off'}`, hidden: !sniActiveLive }, liveChipDot, liveChipLbl);
     const syncLiveChip = (isConn) => {
+      const active = Boolean(liveSni.enabled && liveSni.running);
+      liveChip.hidden = !active;
+      if (!active) return;
       liveChip.classList.toggle('is-off', !isConn);
       liveChipDot.classList.toggle('gx-snidot--pulse', Boolean(isConn));
       liveChipDot.classList.toggle('gx-snidot--idle', !isConn);
@@ -2041,7 +2051,7 @@ export default {
 
       const ipNode = el('div', { class: 'gx-dev-ipcell' },
         el('div', { class: 'gx-dev-iprow' },
-          el('span', { class: 'gx-mono', text: dev.ip || dev.prefix || '—', title: dev.prefix || dev.ip || '' }),
+          el('span', { class: 'gx-mono gx-dev-ip', text: dev.ip || dev.prefix || '—', title: dev.prefix || dev.ip || '' }),
           dev.proto ? U.chip(String(dev.proto), 'default', { tiny: true, nodot: true }) : null));
 
       const sniDown = Number(dev.bytes_down) || 0;
@@ -2343,6 +2353,7 @@ export default {
       },
     });
     devSearchInp.dataset.focusKey = 'sni-dev-search';
+    devSearchInp.dataset.searchInput = '1';
 
     const cgnatSwBtn = buildInlineSwitch(
       devGroupCgnat,
@@ -2415,6 +2426,7 @@ export default {
       if (!nextStatus || typeof nextStatus !== 'object') return;
       liveSni.enabled = nextStatus.enabled !== undefined ? Boolean(nextStatus.enabled) : liveSni.enabled;
       liveSni.running = nextStatus.running !== undefined ? Boolean(nextStatus.running) : liveSni.running;
+      syncLiveChip(Boolean(live.getState().connected));
       if (nextStatus.authorized_clients_count !== undefined) {
         liveSni.authorized_clients_count = Number(nextStatus.authorized_clients_count) || 0;
       }
@@ -2476,10 +2488,10 @@ export default {
         syncLiveChip(Boolean(ev.connected !== false && st.connected));
       }
       if (ev.type === 'pulse' && ev.sni_live && typeof ev.sni_live === 'object') {
-        syncLiveChip(true);
         const sl = ev.sni_live;
         liveSni.enabled = sl.enabled !== undefined ? Boolean(sl.enabled) : liveSni.enabled;
         liveSni.running = sl.running !== undefined ? Boolean(sl.running) : liveSni.running;
+        syncLiveChip(true);
         if (sl.authorized_clients_count !== undefined) {
           liveSni.authorized_clients_count = Number(sl.authorized_clients_count) || 0;
         }
@@ -2585,12 +2597,35 @@ export default {
       }
     };
 
+    let sniHiddenPulse = null;
+    const handleSniLiveEvent = (ev) => {
+      if (!ev) return;
+      if (document.hidden) {
+        if (ev.type === 'pulse') sniHiddenPulse = ev;
+        return;
+      }
+      applyPulseEvent(ev);
+    };
+
+    sniVisHandler = () => {
+      if (document.hidden || activeSniHost !== host) return;
+      live.tickClocks(host);
+      if (sniHiddenPulse) {
+        const pending = sniHiddenPulse;
+        sniHiddenPulse = null;
+        applyPulseEvent(pending);
+      }
+    };
+    document.addEventListener('visibilitychange', sniVisHandler);
+
     sniLiveState = { applyStatus: applyLiveStatus };
     live.acquire('sni');
-    unsubSniLive = live.subscribe(applyPulseEvent);
-    sniClockTimer = setInterval(() => live.tickClocks(host), 1000);
+    unsubSniLive = live.subscribe(handleSniLiveEvent);
+    sniClockTimer = setInterval(() => {
+      if (!document.hidden) live.tickClocks(host);
+    }, 1000);
     const cachedPulse = live.getLastPulse();
-    if (cachedPulse) applyPulseEvent({ type: 'pulse', ...cachedPulse });
+    if (cachedPulse) handleSniLiveEvent({ type: 'pulse', ...cachedPulse });
 
     // 4. Collapsible Settings: Custom Domains, Default Exclusions & External HTTPS Domain Lists
     const countCustomBadge = () => parseSniLines(sniDraft.customText).length
@@ -3492,6 +3527,7 @@ export default {
       onInput: (val) => { sniTestDomain = val; },
       onEnter: () => { if (sniTestBtn) sniTestBtn.click(); else runSniTest(); },
     });
+    sniTestInp.dataset.searchFallback = '1';
     sniTestBtn = U.btn(t('ui_sni_btn_test'), 'tertiary', () => runSniTest(), { icon: 'magnifier', md: true });
     geoCheckBtn = U.btn(
       t('ui_sni_geo_btn'),
@@ -3513,7 +3549,7 @@ export default {
         onclick: () => runSniTest(dom),
       }, el('b', { text: dom }))));
 
-    host.append(U.sec(
+    const testSec = U.sec(
       t('ui_sni_test_title'),
       t('ui_sni_test_desc'),
       [
@@ -3523,7 +3559,25 @@ export default {
         geoResultSlot,
       ],
       { icon: 'magnifier' },
-    ));
+    );
+    host.append(testSec);
+
+    if (ctx && ctx.params && ctx.params.get('action') === 'geo') {
+      if (typeof ctx.scrubParams === 'function') {
+        ctx.scrubParams(['action']);
+      } else {
+        if (location.hash.includes('?')) {
+          history.replaceState(null, '', location.pathname + location.search + location.hash.split('?')[0]);
+        }
+        ctx.params.delete('action');
+      }
+      setTimeout(() => {
+        if (testSec && typeof testSec.scrollIntoView === 'function') {
+          testSec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        runGeminiGeoProbe({ force: true, quiet: false });
+      }, 40);
+    }
 
     // Mount floating sticky savebar if draft is already dirty on re-render
     syncSavebar();

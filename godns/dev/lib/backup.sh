@@ -899,6 +899,9 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$cfg_in" 2>/dev/null; then
         return 1
     fi
     chmod 0600 "$GODNS_CONFIG" 2>/dev/null || true
+    if declare -F _godns_cfg_cache_invalidate >/dev/null 2>&1; then
+        _godns_cfg_cache_invalidate
+    fi
     log_success "$(t bk_restored_config)"
 
     if [ -f "${base}/state/language" ]; then

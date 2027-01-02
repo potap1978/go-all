@@ -144,15 +144,58 @@ const appState = {
   pageData: {},
   pageDataAt: {},
   pageDataSig: {},
+  pageScroll: {},
   overviewSnap: null,
   usersSnap: null,
   authMethods: null,
   updateSnap: null,
   staleError: '',
   moreOpen: false,
+  revalidating: false,
+  syncedHash: '',
+  initialized: false,
+  lastShellSig: '',
   pollTimer: null,
   loadSeq: 0,
 };
+
+function setRevalidating(active) {
+  const on = Boolean(active);
+  appState.revalidating = on;
+  const head = document.getElementById('head');
+  if (head) {
+    head.classList.toggle('is-revalidating', on);
+    head.dataset.revalidating = on ? '1' : '0';
+  }
+  if (document.documentElement) {
+    document.documentElement.dataset.revalidating = on ? '1' : '0';
+  }
+}
+
+function shellMetaSig() {
+  const ov = appState.overviewSnap || {};
+  const upd = appState.updateSnap || {};
+  return JSON.stringify([
+    appState.page,
+    getNavMode(),
+    getLang(),
+    getResolvedTheme(),
+    getLook().density,
+    ov.domain || '',
+    ov.service || '',
+    ov.version || '',
+    Boolean(ov.drift),
+    ov.cert_days ?? '',
+    ov.users_summary ? `${ov.users_summary.active ?? ''}/${ov.users_summary.total ?? ''}` : '',
+    ov.filters_summary ? Boolean(ov.filters_summary.enabled) : false,
+    ov.sni_summary ? `${Boolean(ov.sni_summary.enabled)}:${ov.sni_summary.exit_mode || ''}:${ov.sni_summary.warp_presets_count || 0}` : '',
+    Boolean(upd.running),
+    upd.last_check ? `${Boolean(upd.last_check.update_available)}:${upd.last_check.remote_version || ''}` : '',
+    Boolean(isTunnelSession()),
+    Boolean(canLogout()),
+    appState.staleError || '',
+  ]);
+}
 
 const tg = initTelegram();
 
@@ -223,9 +266,11 @@ export function navigate(pageId, paramsObj = null) {
   const nextHash = `#${target}${qs ? `?${qs}` : ''}`;
   if (location.hash === nextHash) {
     appState.params = merged;
-    loadCurrentPage(true);
+    const hasCached = Boolean(appState.pageData[target] && LOADED_PAGES[target]);
+    loadCurrentPage(true, { preserveView: hasCached }).then(() => scheduleNextPoll());
   } else {
     location.hash = nextHash;
+    syncRouteFromHash();
   }
 }
 
@@ -409,7 +454,7 @@ function renderSidebar(mode) {
   if (!visible) return;
 
   const tunnel = isTunnelSession();
-  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.14';
+  const ver = (appState.overviewSnap && appState.overviewSnap.version) || '1.3.15';
 
   if (mode === 'icons') {
     side.append(
@@ -488,14 +533,16 @@ function renderHeader(mode) {
   const kbd = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? '⌘K' : 'Ctrl K';
 
   if (mode === 'phone') {
-    head.className = 'gx-phead';
+    head.className = `gx-phead${appState.revalidating ? ' is-revalidating' : ''}`;
+    head.dataset.revalidating = appState.revalidating ? '1' : '0';
     const phoneNodes = [
       el('div', { class: 'gx-logo gx-logo--sm', 'aria-hidden': 'true', text: 'DNS' }),
       el('div', { class: 'gx-phead__t' },
         el('div', { class: 'gx-phead__host' },
           el('span', { class: 'gx-phead__dom', text: hostSubtitle() }),
-          serviceChip()),
-        el('h1', { class: 'gx-phead__title', text: titleText })),
+          serviceChip(),
+          el('span', { class: 'gx-reval-dot', 'aria-hidden': 'true' })),
+        el('h1', { class: 'gx-phead__title', text: titleText, title: titleText })),
       buildUpdatePill(true),
       el('button', {
         type: 'button',
@@ -516,7 +563,8 @@ function renderHeader(mode) {
     return;
   }
 
-  head.className = 'gx-head';
+  head.className = `gx-head${appState.revalidating ? ' is-revalidating' : ''}`;
+  head.dataset.revalidating = appState.revalidating ? '1' : '0';
   if (mode === 'top') {
     head.append(
       el('div', { class: 'gx-logo gx-logo--sm', 'aria-hidden': 'true', text: 'DNS' }),
@@ -532,8 +580,9 @@ function renderHeader(mode) {
         el('span', { text: titleText })));
     }
     titleWrap.append(el('div', { class: 'gx-h1row' },
-      el('h1', { class: 'gx-h1', text: titleText }),
-      serviceChip()));
+      el('h1', { class: 'gx-h1', text: titleText, title: titleText }),
+      serviceChip(),
+      el('span', { class: 'gx-reval-dot', 'aria-hidden': 'true' })));
     head.append(titleWrap);
   }
 
@@ -549,6 +598,7 @@ function renderHeader(mode) {
     el('button', {
       type: 'button',
       class: 'gx-iconbtn',
+      'data-role': 'refresh',
       'aria-label': t('ui_btn_refresh'),
       title: t('ui_btn_refresh'),
       html: ic('arrow-rotate-right', 17),
@@ -559,7 +609,7 @@ function renderHeader(mode) {
         b.classList.add('is-spin');
         setTimeout(() => b.classList.remove('is-spin'), 700);
         refreshOverviewSnap();
-        loadCurrentPage(true);
+        loadCurrentPage(true, { preserveView: true });
       },
     }),
     el('button', {
@@ -662,6 +712,35 @@ export function renderShell() {
   renderHeader(mode);
   renderMobileTabs(mode);
   renderDriftAndStale();
+  appState.lastShellSig = shellMetaSig();
+}
+
+function renderShellIfChanged() {
+  const nextSig = shellMetaSig();
+  if (nextSig !== appState.lastShellSig) {
+    renderShell();
+  } else {
+    renderDriftAndStale();
+  }
+}
+
+function syncHashInPlace(nextHash) {
+  if (typeof location !== 'undefined' && location.hash !== nextHash) {
+    if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+      history.replaceState(null, '', location.pathname + location.search + nextHash);
+    }
+  }
+  appState.syncedHash = (typeof location !== 'undefined' && location.hash) || nextHash || '';
+}
+
+function scrubParams(keys = null) {
+  if (keys && Array.isArray(keys)) {
+    keys.forEach((k) => appState.params.delete(k));
+  } else {
+    appState.params = new URLSearchParams();
+  }
+  const qs = appState.params.toString();
+  syncHashInPlace(`#${appState.page}${qs ? `?${qs}` : ''}`);
 }
 
 function makeCtx(paramsOverride = null) {
@@ -669,6 +748,8 @@ function makeCtx(paramsOverride = null) {
     api,
     go: navigate,
     params: paramsOverride || appState.params,
+    scrubParams,
+    syncHash: syncHashInPlace,
     overview: appState.overviewSnap,
     get users() {
       return appState.usersSnap;
@@ -690,6 +771,18 @@ function makeCtx(paramsOverride = null) {
   };
 }
 
+function isEditableElement(node) {
+  if (!node) return false;
+  if (node.isContentEditable) return true;
+  const tag = (node.tagName || '').toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const kind = (node.type || 'text').toLowerCase();
+    return !['button', 'submit', 'reset', 'checkbox', 'radio'].includes(kind);
+  }
+  return false;
+}
+
 function hasEditingFocus() {
   const elAct = document.activeElement;
   if (!elAct) return false;
@@ -697,17 +790,72 @@ function hasEditingFocus() {
   return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(elAct.isContentEditable);
 }
 
+function isNodeVisible(node) {
+  if (!node || !node.isConnected || node.disabled || node.hidden) return false;
+  if (typeof node.closest === 'function' && node.closest('[hidden]')) return false;
+  if (typeof node.getBoundingClientRect === 'function') {
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+  }
+  return true;
+}
+
+const PAGE_SEARCH_SELECTORS = {
+  users: ['#usrSearchInput', '.gx-ucock-search'],
+  sni: ['[data-focus-key="sni-dev-search"]', '[data-search-fallback="1"]'],
+  logs: ['#logFilterInput'],
+  filters: ['#fltTestInput'],
+  upstreams: ['#upsSearchInput'],
+};
+
+function focusActivePageSearch() {
+  const host = document.querySelector(`section[data-page="${appState.page}"]`);
+  if (!host || host.hidden) return false;
+  const candidates = [];
+  host.querySelectorAll('[data-search-input="1"]').forEach((n) => candidates.push(n));
+  const fallbackSels = PAGE_SEARCH_SELECTORS[appState.page] || [];
+  fallbackSels.forEach((sel) => {
+    const found = host.querySelector(sel);
+    if (found && !candidates.includes(found)) candidates.push(found);
+  });
+  const target = candidates.find(isNodeVisible);
+  if (!target) return false;
+  try {
+    target.focus({ preventScroll: false });
+    if (typeof target.select === 'function' && target.value) {
+      target.select();
+    }
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  } catch (e) { /* ignore */ }
+  return true;
+}
+
 function captureInputFocus(host) {
   const elAct = document.activeElement;
   if (!elAct || !host || !host.contains(elAct)) return null;
-  if ((elAct.tagName || '').toUpperCase() !== 'INPUT') return null;
-  const focusKey = elAct.id || (elAct.dataset && elAct.dataset.focusKey) || '';
-  if (!focusKey) return null;
-  const snap = { key: focusKey, isId: Boolean(elAct.id), start: null, end: null, dir: 'none' };
+  const tag = (elAct.tagName || '').toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return null;
+  const snap = {
+    tag,
+    id: elAct.id || '',
+    focusKey: (elAct.dataset && elAct.dataset.focusKey) || '',
+    fieldIndex: -1,
+    start: null,
+    end: null,
+    dir: 'none',
+  };
+  if (!snap.id && !snap.focusKey) {
+    const allFields = Array.from(host.querySelectorAll(tag.toLowerCase()));
+    snap.fieldIndex = allFields.indexOf(elAct);
+  }
   try {
-    snap.start = elAct.selectionStart;
-    snap.end = elAct.selectionEnd;
-    snap.dir = elAct.selectionDirection || 'none';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      snap.start = elAct.selectionStart;
+      snap.end = elAct.selectionEnd;
+      snap.dir = elAct.selectionDirection || 'none';
+    }
   } catch (e) { /* range/checkbox inputs don't expose selectionStart */ }
   return snap;
 }
@@ -715,11 +863,14 @@ function captureInputFocus(host) {
 function restoreInputFocus(host, snap) {
   if (!snap || !host) return;
   let target = null;
-  if (snap.isId) {
-    target = document.getElementById(snap.key);
+  if (snap.id) {
+    target = document.getElementById(snap.id);
     if (target && !host.contains(target)) target = null;
-  } else {
-    target = host.querySelector(`[data-focus-key="${snap.key.replace(/"/g, '\\"')}"]`);
+  } else if (snap.focusKey) {
+    target = host.querySelector(`[data-focus-key="${snap.focusKey.replace(/"/g, '\\"')}"]`);
+  } else if (snap.fieldIndex >= 0) {
+    const allFields = host.querySelectorAll(snap.tag.toLowerCase());
+    target = allFields[snap.fieldIndex] || null;
   }
   if (!target) return;
   try {
@@ -747,17 +898,29 @@ function ensurePageSection(pageId) {
   return sec;
 }
 
-function renderActivePage() {
+function renderActivePage(opts = {}) {
   const pageId = appState.page;
   const mod = LOADED_PAGES[pageId];
   const host = ensurePageSection(pageId);
   const data = appState.pageData[pageId];
   if (!mod || !host || !data) return;
+  const main = document.getElementById('main');
+  const prevScroll = main ? main.scrollTop : 0;
   const focusSnap = captureInputFocus(host);
   const loader = document.getElementById('pageLoader');
   if (loader) loader.hidden = true;
   try {
     mod.render(host, data, makeCtx());
+    if (parseLocationHash().id === pageId) {
+      appState.syncedHash = location.hash || '';
+    }
+    if (main) {
+      if (opts && opts.restoreScrollTop !== undefined && opts.restoreScrollTop !== null) {
+        main.scrollTop = Math.max(0, Number(opts.restoreScrollTop) || 0);
+      } else if (opts && opts.preserveScroll) {
+        main.scrollTop = prevScroll;
+      }
+    }
     restoreInputFocus(host, focusSnap);
   } catch (err) {
     host.innerHTML = '';
@@ -777,12 +940,15 @@ async function loadCurrentPage(manual = false, opts = {}) {
   const pageId = appState.page;
   if (!PAGE_LOADERS[pageId]) return;
   const silent = Boolean(opts && opts.silent);
+  const preserveView = Boolean((opts && opts.preserveView) || silent);
   const mySeq = ++appState.loadSeq;
   const host = ensurePageSection(pageId);
   const loader = document.getElementById('pageLoader');
   const hasCached = Boolean(appState.pageData[pageId]);
   const hasRenderedDom = Boolean(host && host.childElementCount > 0);
-  if (loader) loader.hidden = hasCached || hasRenderedDom;
+  const hasVisibleContent = hasCached || hasRenderedDom;
+  if (loader) loader.hidden = hasVisibleContent;
+  if (hasVisibleContent) setRevalidating(true);
 
   try {
     const mod = await ensurePage(pageId);
@@ -791,6 +957,9 @@ async function loadCurrentPage(manual = false, opts = {}) {
     const inflight = (!hasCached && !hasParams && PREWARM_PROMISES[pageId]) || null;
     const data = inflight ? await inflight : await mod.load(makeCtx(), { manual });
     if (mySeq !== appState.loadSeq || pageId !== appState.page) return;
+    if (parseLocationHash().id === pageId) {
+      appState.syncedHash = location.hash || '';
+    }
     const prevSig = appState.pageDataSig[pageId] || '';
     const liveSelfManaged = !manual && typeof mod.isLiveManaged === 'function' && mod.isLiveManaged();
     const nextSig = liveSelfManaged ? '' : stableSig(data);
@@ -820,17 +989,23 @@ async function loadCurrentPage(manual = false, opts = {}) {
     }
     appState.staleError = '';
     if (loader) loader.hidden = true;
-    const shouldRender = manual || !hasRenderedDom || (!liveSelfManaged && (!silent || nextSig !== prevSig));
+    const selectFocused = Boolean(
+      silent
+      && host
+      && document.activeElement
+      && host.contains(document.activeElement)
+      && (document.activeElement.tagName || '').toUpperCase() === 'SELECT',
+    );
+    const shouldRender = !selectFocused && (manual || !hasRenderedDom || (!liveSelfManaged && (!silent || nextSig !== prevSig)));
     if (shouldRender) {
-      renderShell();
-      renderActivePage();
+      if (silent) renderShellIfChanged();
+      else renderShell();
+      renderActivePage({ preserveScroll: preserveView });
     } else {
       if (liveSelfManaged && typeof mod.onSilentData === 'function') {
         try { mod.onSilentData(data, makeCtx()); } catch (err) { /* ignore */ }
       }
-      if (pageId === 'overview') {
-        renderShell();
-      }
+      renderShellIfChanged();
     }
     schedulePagePrefetch();
   } catch (err) {
@@ -847,7 +1022,10 @@ async function loadCurrentPage(manual = false, opts = {}) {
       }));
     }
   } finally {
-    if (loader && mySeq === appState.loadSeq) loader.hidden = true;
+    if (mySeq === appState.loadSeq) {
+      if (loader) loader.hidden = true;
+      setRevalidating(false);
+    }
   }
 }
 
@@ -860,19 +1038,30 @@ function scheduleNextPoll() {
   if (!interval) return;
   appState.pollTimer = setTimeout(async () => {
     if (!document.hidden && !hasOpenModal() && !api.isBusy() && !hasEditingFocus()) {
-      await loadCurrentPage(false);
+      await loadCurrentPage(false, { silent: true, preserveView: true });
     }
     scheduleNextPoll();
   }, interval);
 }
 
-function syncRouteFromHash() {
+function syncRouteFromHash(force = false) {
+  const curHash = location.hash || '';
+  if (!force && appState.initialized && appState.syncedHash === curHash) return;
+  appState.syncedHash = curHash;
+  appState.initialized = true;
+
   const { id, params } = parseLocationHash();
   const prevPage = appState.page;
   const prevParamsStr = appState.params ? appState.params.toString() : '';
   const nextParamsStr = params.toString();
   const changed = id !== prevPage;
   const paramsChanged = nextParamsStr !== prevParamsStr;
+  const main = document.getElementById('main');
+
+  if (changed && main && !prevParamsStr) {
+    appState.pageScroll[prevPage] = main.scrollTop;
+  }
+
   if (changed || (paramsChanged && id === 'users')) {
     const prevMod = LOADED_PAGES[prevPage];
     if (prevMod && typeof prevMod.unmount === 'function') {
@@ -881,28 +1070,46 @@ function syncRouteFromHash() {
   }
   appState.page = id;
   appState.params = params;
-  ensurePageSection(id);
+  setRevalidating(false);
+  const host = ensurePageSection(id);
   document.querySelectorAll('section[data-page]').forEach((sec) => {
     sec.hidden = sec.dataset.page !== id;
   });
   if (changed) {
     closeMoreSheet();
     closeAllLayers();
-    const main = document.getElementById('main');
-    if (main) main.scrollTop = 0;
   }
   renderShell();
   syncTgBackButton();
+
   const hasCached = Boolean(appState.pageData[id] && LOADED_PAGES[id]);
-  if (hasCached && !(paramsChanged && nextParamsStr !== '')) {
-    renderActivePage();
+  const needsParamFetch = Boolean(
+    nextParamsStr !== '' && (
+      (id === 'users' && params.has('user'))
+      || (id === 'logs' && (params.has('view') || params.has('user') || params.has('q') || params.has('outcome')))
+    ),
+  );
+
+  if (hasCached && !needsParamFetch) {
+    const loader = document.getElementById('pageLoader');
+    if (loader) loader.hidden = true;
+    const restoreScrollTop = changed
+      ? (!nextParamsStr ? (appState.pageScroll[id] || 0) : 0)
+      : null;
+    renderActivePage({ preserveScroll: !changed, restoreScrollTop });
     const age = Date.now() - (appState.pageDataAt[id] || 0);
     if (!paramsChanged && age < SWR_FRESH_MS) {
       scheduleNextPoll();
       return;
     }
-    loadCurrentPage(paramsChanged, { silent: !paramsChanged }).then(() => scheduleNextPoll());
+    loadCurrentPage(false, { silent: true, preserveView: true }).then(() => scheduleNextPoll());
     return;
+  }
+
+  if (changed && main) main.scrollTop = 0;
+  if (host && host.childElementCount > 0 && !needsParamFetch) {
+    const loader = document.getElementById('pageLoader');
+    if (loader) loader.hidden = true;
   }
   loadCurrentPage(true).then(() => scheduleNextPoll());
 }
@@ -918,17 +1125,19 @@ function buildCommandItems() {
     group: grpSec,
     icon: n.icon,
     label: n.label(),
-    keys: `${n.id} ${n.id === 'sni' ? 'sni proxy warp bypass ai gemini chatgpt claude' : ''} ${n.id === 'network' ? 'tls cert ip ports dot doh' : ''} ${n.id === 'logs' ? 'queries live feed selftest diagnostics' : ''}`,
+    keys: `${n.id} ${n.id === 'sni' ? 'sni proxy warp bypass ai gemini chatgpt claude прокси обход' : ''} ${n.id === 'network' ? 'tls cert ip ports dot doh сеть сертификат порты' : ''} ${n.id === 'logs' ? 'queries live feed selftest diagnostics журнал логи лента диагностика' : ''}`,
     go: () => navigate(n.id),
   }));
 
   items.push(
-    { group: grpSec, icon: 'key', label: t('ui_set_tab_access'), keys: 'settings access password tunnel ssh 2fa login', go: () => navigate('settings', { tab: 'access' }) },
-    { group: grpSec, icon: 'arrow-down-to-line', label: t('ui_set_tab_updates'), keys: 'settings update github version branch pat token upgrade', go: () => navigate('settings', { tab: 'updates' }) },
-    { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'settings backup restore archive', go: () => navigate('settings', { tab: 'backups' }) },
-    { group: grpSec, icon: 'palette', label: t('ui_cmd_set_look'), keys: 'settings theme dark light accent appearance look', go: () => navigate('settings', { tab: 'look' }) },
-    { group: grpSec, icon: 'circle-info', label: t('ui_cmd_set_about'), keys: 'settings about version language ru en', go: () => navigate('settings', { tab: 'about' }) },
-    { group: grpSni, icon: 'plug-connection', label: t('ui_sni_cmd_label'), keys: 'sni proxy services bypass ai warp', go: () => navigate('sni') },
+    { group: grpSec, icon: 'eye', label: t('ui_log_tab_feed'), hint: t('ui_nav_logs'), keys: 'live query feed queries dns stream logs лента запросов журнал онлайн', go: () => navigate('logs', { view: 'feed' }) },
+    { group: grpSec, icon: 'key', label: t('ui_set_tab_access'), keys: 'settings access password tunnel ssh 2fa login доступ пароль вход', go: () => navigate('settings', { tab: 'access' }) },
+    { group: grpSec, icon: 'arrow-down-to-line', label: t('ui_set_tab_updates'), keys: 'settings update github version branch pat token upgrade обновления', go: () => navigate('settings', { tab: 'updates' }) },
+    { group: grpSec, icon: 'database', label: t('ui_set_tab_backups'), keys: 'settings backup restore archive бэкап копии восстановить', go: () => navigate('settings', { tab: 'backups' }) },
+    { group: grpSec, icon: 'palette', label: t('ui_cmd_set_look'), keys: 'settings theme dark light accent appearance look тема оформление вид', go: () => navigate('settings', { tab: 'look' }) },
+    { group: grpSec, icon: 'circle-info', label: t('ui_cmd_set_about'), keys: 'settings about version language ru en версия язык о программе', go: () => navigate('settings', { tab: 'about' }) },
+    { group: grpSni, icon: 'plug-connection', label: t('ui_sni_cmd_label'), hint: t('ui_nav_sni'), keys: 'sni proxy services bypass ai warp прокси обход сервисы', go: () => navigate('sni') },
+    { group: grpSni, icon: 'globe', label: t('ui_sni_geo_btn'), hint: 'SNI Proxy', keys: 'sni proxy gemini geo ip check region warp google проверка гео', go: () => navigate('sni', { action: 'geo' }) },
     { group: grpSni, icon: 'globe', label: t('ui_sni_pr_gemini'), hint: 'SNI Proxy', keys: 'sni proxy gemini google aistudio ai', go: () => navigate('sni', { preset: 'gemini' }) },
     { group: grpSni, icon: 'paper-plane', label: t('ui_sni_pr_openai'), hint: 'SNI Proxy', keys: 'sni proxy chatgpt openai gpt sora ai', go: () => navigate('sni', { preset: 'openai' }) },
     { group: grpSni, icon: 'shield-check', label: t('ui_sni_pr_claude'), hint: 'SNI Proxy', keys: 'sni proxy claude anthropic ai', go: () => navigate('sni', { preset: 'claude' }) },
@@ -944,7 +1153,7 @@ function buildCommandItems() {
     icon: 'shield-check',
     label: t('ui_cmd_admin_cockpit'),
     hint: 'Admin · DoT',
-    keys: 'admin administrator root dot doh stats cockpit',
+    keys: 'admin administrator root dot doh stats cockpit админ статистика',
     go: () => navigate('users', { user: '_admin_all' }),
   });
 
@@ -961,14 +1170,16 @@ function buildCommandItems() {
   });
 
   items.push(
-    { group: grpAct, icon: 'plus', label: t('ui_usr_btn_add'), keys: 'add create user dns', go: () => navigate('users', { action: 'add' }) },
-    { group: grpAct, icon: 'arrow-rotate-right', label: t('ui_flt_btn_sync_now'), keys: 'sync update filter blocklist adguard', go: () => navigate('filters', { action: 'sync' }) },
-    { group: grpAct, icon: 'magnifier', label: t('ui_flt_test_title'), keys: 'test check domain filter', go: () => navigate('filters', { action: 'test' }) },
-    { group: grpAct, icon: 'clock', label: t('ui_ups_btn_measure'), keys: 'benchmark latency rtt upstream', go: () => navigate('upstreams') },
-    { group: grpAct, icon: 'stethoscope', label: t('ui_chk_quick'), keys: 'selftest check diagnostic', go: () => navigate('logs') },
-    { group: grpAct, icon: 'palette', label: t('ui_lk_title'), keys: 'theme dark light accent appearance drawer', go: () => openAppearanceDrawer() },
-    { group: grpAct, icon: dark ? 'sun' : 'moon', label: dark ? t('ui_lk_light') : t('ui_lk_dark'), keys: 'theme dark light', go: () => setLook({ theme: dark ? 'light' : 'dark' }) },
-    { group: grpAct, icon: 'globe', label: getLang() === 'ru' ? 'Switch to English' : 'Переключить на русский', keys: 'lang language ru en', go: () => setLang(getLang() === 'ru' ? 'en' : 'ru') },
+    { group: grpAct, icon: 'plus', label: t('ui_usr_btn_add'), hint: t('ui_nav_users'), keys: 'add create user dns новый пользователь добавить', go: () => navigate('users', { action: 'add' }) },
+    { group: grpAct, icon: 'magnifier', label: t('ui_flt_test_title'), hint: t('ui_nav_filters'), keys: 'test check domain filter проверка домена фильтр', go: () => navigate('filters', { action: 'test' }) },
+    { group: grpAct, icon: 'clock', label: t('ui_ups_btn_measure'), hint: t('ui_nav_upstreams'), keys: 'benchmark latency rtt upstream measure ping замер апстрим скорость', go: () => navigate('upstreams', { action: 'measure' }) },
+    { group: grpAct, icon: 'globe', label: t('ui_sni_geo_btn'), hint: 'SNI Proxy', keys: 'gemini geo ip check sni warp region проверка гео', go: () => navigate('sni', { action: 'geo' }) },
+    { group: grpAct, icon: 'eye', label: t('ui_log_tab_feed'), hint: t('ui_nav_logs'), keys: 'live query feed stream dns лента запросов', go: () => navigate('logs', { view: 'feed' }) },
+    { group: grpAct, icon: 'arrow-rotate-right', label: t('ui_flt_btn_sync_now'), hint: t('ui_nav_filters'), keys: 'sync update filter blocklist adguard обновить списки', go: () => navigate('filters', { action: 'sync' }) },
+    { group: grpAct, icon: 'stethoscope', label: t('ui_chk_quick'), hint: t('ui_log_tab_diag'), keys: 'selftest check diagnostic проверка диагностика', go: () => navigate('logs', { view: 'diag' }) },
+    { group: grpAct, icon: 'palette', label: t('ui_lk_title'), keys: 'theme dark light accent appearance drawer тема оформление', go: () => openAppearanceDrawer() },
+    { group: grpAct, icon: dark ? 'sun' : 'moon', label: dark ? t('ui_lk_light') : t('ui_lk_dark'), keys: 'theme dark light тема светлая темная', go: () => setLook({ theme: dark ? 'light' : 'dark' }) },
+    { group: grpAct, icon: 'globe', label: getLang() === 'ru' ? 'Switch to English' : 'Переключить на русский', keys: 'lang language ru en язык', go: () => setLang(getLang() === 'ru' ? 'en' : 'ru') },
   );
 
   return items;
@@ -1031,7 +1242,7 @@ async function start() {
     }
   });
 
-  window.addEventListener('hashchange', syncRouteFromHash);
+  window.addEventListener('hashchange', () => syncRouteFromHash());
   if (tg.inside) {
     tg.onBackButton(handleTgBackPress);
     const layersHost = document.getElementById('layers');
@@ -1042,7 +1253,7 @@ async function start() {
   }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !hasOpenModal() && !api.isBusy()) {
-      loadCurrentPage(false);
+      loadCurrentPage(false, { silent: true, preserveView: true });
     }
   });
 
@@ -1050,6 +1261,22 @@ async function start() {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
       openCommandPalette(buildCommandItems);
+      return;
+    }
+    if (
+      ev.key === '/'
+      && !ev.metaKey
+      && !ev.ctrlKey
+      && !ev.altKey
+      && !ev.isComposing
+      && !ev.defaultPrevented
+      && !hasOpenModal()
+      && !appState.moreOpen
+      && !isEditableElement(document.activeElement)
+    ) {
+      if (focusActivePageSearch()) {
+        ev.preventDefault();
+      }
       return;
     }
     if (ev.key === 'Escape') {
@@ -1077,7 +1304,7 @@ async function start() {
     refreshOverviewSnap().then(() => renderShell());
   }
 
-  syncRouteFromHash();
+  syncRouteFromHash(true);
 }
 
 start();

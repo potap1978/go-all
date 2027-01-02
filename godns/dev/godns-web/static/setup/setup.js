@@ -72,8 +72,14 @@
       s0_trust_ip_d: "Доверенный сертификат на IP (≈ {0} ч осталось, автопродление каждые 12 ч).",
       s0_trust_dom: "HTTPS-сертификат домена · соединение защищено",
       s0_trust_dom_d: "Браузер доверяет сертификату сервера.",
+      s0_trust_dom_ip: "Сертификат домена {0} уже установлен",
+      s0_trust_dom_ip_d: "Мастер открыт не по имени домена; для доверенного HTTPS откройте адрес через {0}.",
+      s0_trust_tunnel: "Локальный SSH-туннель · соединение защищено",
+      s0_trust_tunnel_d: "Мастер открыт через зашифрованный SSH-туннель на 127.0.0.1.",
       s0_trust_self: "Самоподписанный TLS · сверьте SHA-256",
       s0_trust_self_d: "Это нормально на первом запуске без домена. Сверьте отпечаток с выводом SSH:",
+      s0_trust_self_nofp: "Самоподписанный TLS · первичный запуск",
+      s0_trust_self_nofp_d: "Это нормально на первом запуске без домена. После настройки домена браузер начнёт доверять сертификату автоматически.",
       s0_gen: "Сгенерировать",
       s0_show: "Показать",
       s0_hide: "Скрыть",
@@ -409,8 +415,14 @@
       s0_trust_ip_d: "Trusted IP certificate (≈ {0} h left, auto-renews every 12 h).",
       s0_trust_dom: "Domain HTTPS certificate · trusted",
       s0_trust_dom_d: "Browser trusts the server's domain certificate.",
+      s0_trust_dom_ip: "Domain certificate for {0} is already installed",
+      s0_trust_dom_ip_d: "Opened by IP address or tunnel; open via {0} for browser-trusted HTTPS.",
+      s0_trust_tunnel: "Local SSH tunnel · encrypted connection",
+      s0_trust_tunnel_d: "Quick Setup is open over a local SSH tunnel on 127.0.0.1.",
       s0_trust_self: "Self-signed TLS · verify SHA-256",
       s0_trust_self_d: "Expected on a bare VPS before issuing a certificate. Match this fingerprint with SSH:",
+      s0_trust_self_nofp: "Self-signed TLS · initial setup",
+      s0_trust_self_nofp_d: "Expected on a bare VPS before issuing a certificate. Once a domain is configured, browsers will trust the certificate automatically.",
       s0_gen: "Generate",
       s0_show: "Show",
       s0_hide: "Hide",
@@ -1393,14 +1405,26 @@
   // ── Stage 0: Welcome & Admin Password + Backup Restore ───────────────
   function renderStagePassword() {
     var srv = (state.doc && state.doc.server) || {};
+    var fp = String(srv.fingerprint || "").trim();
+    var hostLow = String(location.hostname || "").toLowerCase();
+    var isLoopback = hostLow === "127.0.0.1" || hostLow === "localhost" || hostLow === "::1" || hostLow === "[::1]";
     var trustTone = "warning";
-    var trustTitle = msg("s0_trust_self");
-    var trustDesc = msg("s0_trust_self_d");
-    var fp = srv.fingerprint || "";
-    if (srv.has_domain_cert && srv.domain && location.hostname === srv.domain) {
+    var trustTitle = fp ? msg("s0_trust_self") : msg("s0_trust_self_nofp");
+    var trustDesc = fp ? msg("s0_trust_self_d") : msg("s0_trust_self_nofp_d");
+    if (isLoopback && location.protocol === "http:") {
+      trustTone = "success";
+      trustTitle = msg("s0_trust_tunnel");
+      trustDesc = msg("s0_trust_tunnel_d");
+      fp = "";
+    } else if (srv.has_domain_cert && srv.domain && hostLow === String(srv.domain).toLowerCase()) {
       trustTone = "success";
       trustTitle = msg("s0_trust_dom");
       trustDesc = msg("s0_trust_dom_d");
+      fp = "";
+    } else if (srv.has_domain_cert && srv.domain && !fp) {
+      trustTone = "accent";
+      trustTitle = msg("s0_trust_dom_ip", srv.domain);
+      trustDesc = msg("s0_trust_dom_ip_d", srv.domain);
       fp = "";
     } else if (srv.ip_cert_kind === "ip") {
       trustTone = "success";
@@ -1410,7 +1434,7 @@
     }
 
     var trustBanner = h("div", { class: "qs-note", "data-tone": trustTone },
-      h("span", { class: "qs-note__dot", text: trustTone === "success" ? "✓" : "!" }),
+      h("span", { class: "qs-note__dot", text: trustTone === "success" ? "✓" : (trustTone === "accent" ? "i" : "!") }),
       h("div", { class: "qs-note__body" },
         h("span", { class: "qs-note__t", text: trustTitle }),
         h("span", { class: "qs-note__d", text: trustDesc }),

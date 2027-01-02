@@ -12,7 +12,7 @@
 #   • Every menu action goes through run_action.
 
 # ── Version & paths ─────────────────────────────────────────────────────
-GODNS_VERSION="1.3.14"
+GODNS_VERSION="1.3.15"
 GODNS_SCHEMA="2"
 GODNS_DIR="${GODNS_DIR:-/opt/godns}"
 GODNS_ETC="${GODNS_ETC:-/etc/godns}"
@@ -92,13 +92,16 @@ run_action() {
 }
 
 # ── Header / separators ─────────────────────────────────────────────────
+_GODNS_RULE55="───────────────────────────────────────────────────────"
+_GODNS_STARS55="*******************************************************"
+
 print_header() {
     echo ""
     echo -e "  ${BOLD}${WHITE}$1${NC}"
-    echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"
+    echo -e "  ${DIM}${_GODNS_RULE55}${NC}"
 }
 
-print_rule() { echo -e "  ${DIM}$(printf '─%.0s' {1..55})${NC}"; }
+print_rule() { echo -e "  ${DIM}${_GODNS_RULE55}${NC}"; }
 
 # ── Confirm ─────────────────────────────────────────────────────────────
 # Last command must not be `[ … ] && …` — on a false condition the function
@@ -472,9 +475,164 @@ ensure_packages() {
 
 # ── JSON — python3, not jq ──────────────────────────────────────────────
 # python3 присутствует на всех образах Ubuntu 22.04/24.04; jq — нет.
+#
+# In-process bash 4.0+ cache for flat scalar keys of $GODNS_CONFIG.
+# Keyed by a stat signature (path:mtime:size:inode — GNU stat -c first,
+# BSD/macOS stat -f fallback) with a zero-fork raw-read fast path for normal
+# <64 KiB config files. Guarded behind BASH_VERSINFO[0] >= 4 so lib/common.sh
+# stays 100% compatible with macOS bash 3.2.
+_GODNS_CFG_CACHE_OK=0
+_GODNS_CFG_CACHE_SIG=""
+_GODNS_CFG_CACHE_RAW=""
+_GODNS_CFG_CACHE_SKIP_N=0
+_GODNS_STAT_FLAVOR=""
+_GODNS_STAT_SIG=""
+if (( ${BASH_VERSINFO[0]:-0} >= 4 )); then
+    if (( ${BASH_VERSINFO[0]:-0} > 4 || ${BASH_VERSINFO[1]:-0} >= 2 )); then
+        declare -gA _GODNS_CFG_CACHE=()
+        declare -gA _GODNS_CFG_CACHE_SKIP=()
+    else
+        declare -A _GODNS_CFG_CACHE=()
+        declare -A _GODNS_CFG_CACHE_SKIP=()
+    fi
+    _GODNS_CFG_CACHE_OK=1
+fi
+
+_godns_cfg_cache_invalidate() {
+    _GODNS_CFG_CACHE_SIG=""
+    _GODNS_CFG_CACHE_RAW=""
+    _GODNS_CFG_CACHE_SKIP_N=0
+    if [ "$_GODNS_CFG_CACHE_OK" -eq 1 ]; then
+        _GODNS_CFG_CACHE=()
+        _GODNS_CFG_CACHE_SKIP=()
+    fi
+    return 0
+}
+
+# Compute path:mtime:size:inode signature (GNU stat -c first, macOS stat -f fallback).
+_godns_cfg_stat_sig() {
+    local file="$1" out=""
+    if [ "$_GODNS_STAT_FLAVOR" = "gnu" ]; then
+        out=$(stat -L -c '%Y:%y:%s:%i' "$file" 2>/dev/null) || out=""
+    elif [ "$_GODNS_STAT_FLAVOR" = "bsd" ]; then
+        out=$(stat -L -f '%Fm:%z:%i' "$file" 2>/dev/null) || out=""
+    else
+        if out=$(stat -L -c '%Y:%y:%s:%i' "$file" 2>/dev/null) && [ -n "$out" ]; then
+            _GODNS_STAT_FLAVOR="gnu"
+        elif out=$(stat -L -f '%Fm:%z:%i' "$file" 2>/dev/null) && [ -n "$out" ]; then
+            _GODNS_STAT_FLAVOR="bsd"
+        else
+            out=""
+        fi
+    fi
+    if [ -n "$out" ]; then
+        _GODNS_STAT_SIG="${file}:${out}"
+        return 0
+    fi
+    _GODNS_STAT_SIG=""
+    return 1
+}
+
+# Populate _GODNS_CFG_CACHE in ONE python3 pass on miss; zero forks/subshells on hit.
+_godns_cfg_cache_ensure() {
+    local file="${1:-$GODNS_CONFIG}" raw="" raw2="" rrc=0 rrc2=0 sig1="" ok="" tag="" k="" v=""
+    [ "$_GODNS_CFG_CACHE_OK" -eq 1 ] || return 1
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        _godns_cfg_cache_invalidate
+        return 1
+    fi
+    # Zero-subshell, zero-fork fast path for normal config.json (<64 KiB, no NUL bytes).
+    # `read -n 65536 -d ''` returns 1 on clean EOF before NUL and before 65536 chars.
+    IFS= read -r -n 65536 -d '' raw < "$file" 2>/dev/null || rrc=$?
+    if [ "$rrc" -ne 0 ] && [ -n "$_GODNS_CFG_CACHE_SIG" ] && [ "${file}:${raw}" = "$_GODNS_CFG_CACHE_RAW" ]; then
+        return 0
+    fi
+    if ! _godns_cfg_stat_sig "$file"; then
+        _godns_cfg_cache_invalidate
+        return 1
+    fi
+    sig1="$_GODNS_STAT_SIG"
+    if [ "$rrc" -eq 0 ] && [ "$sig1" = "$_GODNS_CFG_CACHE_SIG" ]; then
+        return 0
+    fi
+    _godns_cfg_cache_invalidate
+    {
+        IFS= read -r -d '' ok || ok=""
+        if [ "$ok" = "OK" ]; then
+            while IFS= read -r -d '' tag && IFS= read -r -d '' k && IFS= read -r -d '' v; do
+                if [ "$tag" = "S" ]; then
+                    _GODNS_CFG_CACHE_SKIP["$k"]=1
+                    _GODNS_CFG_CACHE_SKIP_N=$(( _GODNS_CFG_CACHE_SKIP_N + 1 ))
+                elif [ "$tag" = "V" ]; then
+                    _GODNS_CFG_CACHE["$k"]="$v"
+                fi
+            done
+        fi
+    } < <(python3 - "$file" <<'PY' 2>/dev/null
+import json, re, sys
+path = sys.argv[1]
+key_re = re.compile(r"^[A-Za-z0-9_-]+$")
+try:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        data = json.load(fh)
+except Exception:
+    data = None
+sys.stdout.write("OK\x00")
+if isinstance(data, dict):
+    for k, v in data.items():
+        if not isinstance(k, str) or not key_re.fullmatch(k):
+            continue
+        if v is None or isinstance(v, (dict, list)):
+            continue
+        s = ("true" if v else "false") if isinstance(v, bool) else str(v)
+        if "\x00" in s:
+            sys.stdout.write("S\x00" + k + "\x00\x00")
+        else:
+            sys.stdout.write("V\x00" + k + "\x00" + s + "\x00")
+PY
+    )
+    if [ "$ok" != "OK" ]; then
+        _godns_cfg_cache_invalidate
+        return 1
+    fi
+    if [ "$rrc" -ne 0 ]; then
+        IFS= read -r -n 65536 -d '' raw2 < "$file" 2>/dev/null || rrc2=$?
+        if [ "$rrc2" -ne 0 ] && [ "$raw2" = "$raw" ]; then
+            _GODNS_CFG_CACHE_SIG="$sig1"
+            _GODNS_CFG_CACHE_RAW="${file}:${raw2}"
+            return 0
+        fi
+    else
+        if _godns_cfg_stat_sig "$file" && [ "$_GODNS_STAT_SIG" = "$sig1" ]; then
+            _GODNS_CFG_CACHE_SIG="$sig1"
+            _GODNS_CFG_CACHE_RAW=""
+            return 0
+        fi
+    fi
+    _godns_cfg_cache_invalidate
+    return 1
+}
+
 json_get() {
     local file="$1" key="$2" default="${3:-}"
     [ -f "$file" ] || { printf '%s' "$default"; return 0; }
+    if [ "$_GODNS_CFG_CACHE_OK" -eq 1 ] && [ "$file" = "$GODNS_CONFIG" ]; then
+        case "$key" in
+            ''|*[!A-Za-z0-9_-]*) ;;
+            *)
+                if _godns_cfg_cache_ensure "$file"; then
+                    if [ "${_GODNS_CFG_CACHE_SKIP["$key"]+set}" != "set" ]; then
+                        if [ "${_GODNS_CFG_CACHE["$key"]+set}" = "set" ]; then
+                            printf '%s' "${_GODNS_CFG_CACHE["$key"]}"
+                        else
+                            printf '%s' "$default"
+                        fi
+                        return 0
+                    fi
+                fi
+                ;;
+        esac
+    fi
     python3 - "$file" "$key" "$default" <<'PY' 2>/dev/null || printf '%s' "$default"
 import json, sys
 path, key, default = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -501,9 +659,88 @@ PY
 config_get() { json_get "$GODNS_CONFIG" "$1" "${2:-}"; }
 
 config_set() {
-    local key="$1" value="$2"
+    local key="$1" value="$2" ok="" ino="" tag="" k="" v="" raw="" rrc=0
+    _godns_cfg_cache_invalidate
     mkdir -p "$(dirname "$GODNS_CONFIG")" 2>/dev/null || true
     [ -f "$GODNS_CONFIG" ] || echo '{}' > "$GODNS_CONFIG"
+    if [ "$_GODNS_CFG_CACHE_OK" -eq 1 ]; then
+        {
+            IFS= read -r -d '' ok || ok=""
+            if [ "$ok" = "OK" ]; then
+                IFS= read -r -d '' ino || ino=""
+                while IFS= read -r -d '' tag && IFS= read -r -d '' k && IFS= read -r -d '' v; do
+                    if [ "$tag" = "S" ]; then
+                        _GODNS_CFG_CACHE_SKIP["$k"]=1
+                        _GODNS_CFG_CACHE_SKIP_N=$(( _GODNS_CFG_CACHE_SKIP_N + 1 ))
+                    elif [ "$tag" = "V" ]; then
+                        _GODNS_CFG_CACHE["$k"]="$v"
+                    fi
+                done
+            fi
+        } < <(python3 - "$GODNS_CONFIG" "$key" "$value" <<'PY'
+import fcntl, json, os, re, sys, tempfile
+path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
+key_re = re.compile(r"^[A-Za-z0-9_-]+$")
+
+lock_path = path + ".lock"
+lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    data[key] = value
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    ino = str(os.stat(path).st_ino)
+finally:
+    os.close(lock_fd)
+
+sys.stdout.write("OK\x00" + ino + "\x00")
+for k, v in data.items():
+    if not isinstance(k, str) or not key_re.fullmatch(k):
+        continue
+    if v is None or isinstance(v, (dict, list)):
+        continue
+    s = ("true" if v else "false") if isinstance(v, bool) else str(v)
+    if "\x00" in s:
+        sys.stdout.write("S\x00" + k + "\x00\x00")
+    else:
+        sys.stdout.write("V\x00" + k + "\x00" + s + "\x00")
+PY
+        )
+        if [ "$ok" != "OK" ]; then
+            _godns_cfg_cache_invalidate
+            return 1
+        fi
+        chmod 600 "$GODNS_CONFIG" 2>/dev/null || true
+        if [ -n "$ino" ] && _godns_cfg_stat_sig "$GODNS_CONFIG"; then
+            case "$_GODNS_STAT_SIG" in
+                *":${ino}")
+                    _GODNS_CFG_CACHE_SIG="$_GODNS_STAT_SIG"
+                    IFS= read -r -n 65536 -d '' raw < "$GODNS_CONFIG" 2>/dev/null || rrc=$?
+                    if [ "$rrc" -ne 0 ]; then
+                        _GODNS_CFG_CACHE_RAW="${GODNS_CONFIG}:${raw}"
+                    else
+                        _GODNS_CFG_CACHE_RAW=""
+                    fi
+                    ;;
+                *)
+                    _godns_cfg_cache_invalidate
+                    ;;
+            esac
+        else
+            _godns_cfg_cache_invalidate
+        fi
+        return 0
+    fi
     python3 - "$GODNS_CONFIG" "$key" "$value" <<'PY' || return 1
 import fcntl, json, os, sys, tempfile
 path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -1385,6 +1622,7 @@ cleanup_temp_files() {
 # Optional $1 overrides subpath (e.g. "dns/<user_token>"); port 443 is omitted.
 godns_doh_url() {
     local sub="${1:-}" d="" cm="" ch="" host="" p="" port=""
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     cm=$(config_get cert_mode "") || cm=""
     d=$(config_get domain "") || d=""
     ch=$(config_get cert_host "") || ch=""
@@ -1619,7 +1857,7 @@ pad_label() {
     fi
     n=$(( w - sw ))
     printf '%s' "$s"
-    while [ "$n" -gt 0 ]; do printf ' '; n=$((n - 1)); done
+    if [ "$n" -gt 0 ]; then printf '%*s' "$n" ""; fi
     return 0
 }
 
@@ -1662,6 +1900,7 @@ _wizard_restore_config() {
     [ -n "${GODNS_CFG_SNAPSHOT:-}" ] || return 0
     [ -f "$GODNS_CFG_SNAPSHOT" ] || return 0
     if cp -a "$GODNS_CFG_SNAPSHOT" "$GODNS_CONFIG" 2>/dev/null; then
+        _godns_cfg_cache_invalidate
         log_dim "$(t wiz_config_restored)"
     fi
     return 0
@@ -1704,6 +1943,28 @@ godns_config_fingerprint() {
     # рядом с мёртвым портом — а это ровно то место, откуда адрес копируют.
     # ratelimit_qps, bind_ip/bind_ip6, filters_*, users_sha256 — по той же
     # причине: меняют отрендеренный конфиг движка.
+    if [ "$_GODNS_CFG_CACHE_OK" -eq 1 ] && [ "$_GODNS_CFG_CACHE_SKIP_N" -eq 0 ] \
+       && _godns_cfg_cache_ensure "$GODNS_CONFIG" \
+       && [ "$_GODNS_CFG_CACHE_SKIP_N" -eq 0 ]; then
+        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+            "${_GODNS_CFG_CACHE[domain]:-}"          "${_GODNS_CFG_CACHE[doh_port]:-}" \
+            "${_GODNS_CFG_CACHE[dot_port]:-}"        "${_GODNS_CFG_CACHE[doh_path]:-}" \
+            "${_GODNS_CFG_CACHE[policy]:-}"          "${_GODNS_CFG_CACHE[upstreams]:-}" \
+            "${_GODNS_CFG_CACHE[cert_path]:-}"       "${_GODNS_CFG_CACHE[key_path]:-}" \
+            "${_GODNS_CFG_CACHE[cert_mode]:-}"       "${_GODNS_CFG_CACHE[cert_host]:-}" \
+            "${_GODNS_CFG_CACHE[acl]:-}"             "${_GODNS_CFG_CACHE[plain_listen]:-}" \
+            "${_GODNS_CFG_CACHE[cache]:-}"           "${_GODNS_CFG_CACHE[dot_enabled]:-}" \
+            "${_GODNS_CFG_CACHE[ratelimit_qps]:-}"   "$(godns_bind_ip)" \
+            "$(godns_bind_ip6)"                      "${_GODNS_CFG_CACHE[filters_enabled]:-}" \
+            "${_GODNS_CFG_CACHE[filters_action]:-}"  "${_GODNS_CFG_CACHE[filters_sha256]:-}" \
+            "${_GODNS_CFG_CACHE[users_sha256]:-}"    "${_GODNS_CFG_CACHE[cache_size]:-}" \
+            "${_GODNS_CFG_CACHE[cache_ttl_max]:-}"   "${_GODNS_CFG_CACHE[cache_ttl_min]:-}" \
+            "${_GODNS_CFG_CACHE[console]:-}"         "${_GODNS_CFG_CACHE[console_addr]:-}" \
+            "${_GODNS_CFG_CACHE[webserver]:-}" \
+        | { command -v sha256sum >/dev/null 2>&1 && sha256sum || openssl dgst -sha256; } 2>/dev/null \
+        | cut -c1-16
+        return 0
+    fi
     printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
         "$(config_get domain "")"          "$(config_get doh_port "")" \
         "$(config_get dot_port "")"        "$(config_get doh_path "")" \
@@ -1740,6 +2001,7 @@ godns_mark_applied() {
 # rc0 — есть непринятые изменения.
 godns_config_drifted() {
     local now saved
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
     now=$(godns_config_fingerprint) || return 1
     saved=$(config_get applied_fingerprint "") || saved=""
     [ -n "$saved" ] || return 1
@@ -2176,3 +2438,9 @@ godns_fw_close() {
     fi
     return 0
 }
+
+# Pre-warm in-process config cache on source when $GODNS_CONFIG already exists
+# so subsequent $(config_get ...) subshells inherit a hot cache with zero python3 spawns.
+if [ "$_GODNS_CFG_CACHE_OK" -eq 1 ] && [ -f "$GODNS_CONFIG" ] && [ -r "$GODNS_CONFIG" ]; then
+    _godns_cfg_cache_ensure "$GODNS_CONFIG" || true
+fi

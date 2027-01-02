@@ -18,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -349,41 +350,13 @@ def discover_addresses() -> Tuple[List[Dict[str, Any]], Set[str]]:
     else:
         raw = _run_cmd(["ip", "-o", "addr", "show", "scope", "global"])
 
-    virt_link_ifaces = _discover_virtual_link_ifaces()
-
-    primary_v4 = ""
-    if "GODNS_IPMAP_ROUTE_OUT" in os.environ:
-        route_out = os.environ["GODNS_IPMAP_ROUTE_OUT"]
-    elif _is_fixture_mode():
-        route_out = ""
-    else:
-        route_out = _run_cmd(["ip", "-4", "route", "get", "1.1.1.1"])
-    m_v4 = re.search(r"\bsrc\s+([0-9.]+)", route_out)
-    if m_v4:
-        try:
-            primary_v4 = str(ipaddress.IPv4Address(m_v4.group(1)))
-        except ValueError:
-            primary_v4 = ""
-
-    primary_v6 = ""
-    if "GODNS_IPMAP_ROUTE6_OUT" in os.environ:
-        route6_out = os.environ["GODNS_IPMAP_ROUTE6_OUT"]
-    elif _is_fixture_mode():
-        route6_out = ""
-    else:
-        route6_out = _run_cmd(["ip", "-6", "route", "get", "2606:4700:4700::1111"])
-    m_v6 = re.search(r"\bsrc\s+([0-9a-fA-F:]+)", route6_out)
-    if m_v6:
-        try:
-            primary_v6 = str(ipaddress.IPv6Address(m_v6.group(1)))
-        except ValueError:
-            primary_v6 = ""
-
     include_virtual = os.environ.get("GODNS_IPMAP_INCLUDE_VIRTUAL", "") == "1"
     all_ifaces: Set[str] = set()
-    kept: List[Dict[str, Any]] = []
-    virtual_fallback: List[Dict[str, Any]] = []
+    parsed: List[Tuple[str, str, int, bool]] = []
     seen_ips: Set[str] = set()
+    has_v4 = False
+    has_v6 = False
+    need_link_check = False
 
     for line in raw.splitlines():
         line = line.strip()
@@ -416,12 +389,60 @@ def discover_addresses() -> Tuple[List[Dict[str, Any]], Set[str]]:
         if norm in seen_ips:
             continue
         seen_ips.add(norm)
+        fam = 6 if fam_word == "inet6" or ip_obj.version == 6 else 4
+        if fam == 4:
+            has_v4 = True
+        else:
+            has_v6 = True
+        if not include_virtual and not _is_virtual_iface(iface, None):
+            need_link_check = True
+        parsed.append((iface, norm, fam, _is_public_ip(ip_obj)))
+
+    virt_link_ifaces = (
+        _discover_virtual_link_ifaces()
+        if (need_link_check or "GODNS_IPMAP_LINK_JSON" in os.environ)
+        else set()
+    )
+
+    primary_v4 = ""
+    if has_v4:
+        if "GODNS_IPMAP_ROUTE_OUT" in os.environ:
+            route_out = os.environ["GODNS_IPMAP_ROUTE_OUT"]
+        elif _is_fixture_mode():
+            route_out = ""
+        else:
+            route_out = _run_cmd(["ip", "-4", "route", "get", "1.1.1.1"])
+        m_v4 = re.search(r"\bsrc\s+([0-9.]+)", route_out)
+        if m_v4:
+            try:
+                primary_v4 = str(ipaddress.IPv4Address(m_v4.group(1)))
+            except ValueError:
+                primary_v4 = ""
+
+    primary_v6 = ""
+    if has_v6:
+        if "GODNS_IPMAP_ROUTE6_OUT" in os.environ:
+            route6_out = os.environ["GODNS_IPMAP_ROUTE6_OUT"]
+        elif _is_fixture_mode():
+            route6_out = ""
+        else:
+            route6_out = _run_cmd(["ip", "-6", "route", "get", "2606:4700:4700::1111"])
+        m_v6 = re.search(r"\bsrc\s+([0-9a-fA-F:]+)", route6_out)
+        if m_v6:
+            try:
+                primary_v6 = str(ipaddress.IPv6Address(m_v6.group(1)))
+            except ValueError:
+                primary_v6 = ""
+
+    kept: List[Dict[str, Any]] = []
+    virtual_fallback: List[Dict[str, Any]] = []
+    for iface, norm, fam, is_pub in parsed:
         entry = {
             "ip": norm,
-            "family": 6 if fam_word == "inet6" or ip_obj.version == 6 else 4,
+            "family": fam,
             "iface": iface,
             "is_primary": False,
-            "is_public": _is_public_ip(ip_obj),
+            "is_public": is_pub,
         }
         if include_virtual or not _is_virtual_iface(iface, virt_link_ifaces):
             kept.append(entry)
@@ -744,12 +765,19 @@ def _augment_kaskad_and_nat_listeners(listeners: List[Dict[str, Any]]) -> None:
     # 2. nftables table ip/ip6/inet kaskad
     if "GODNS_IPMAP_NFT_OUT" in os.environ:
         nft_raw = os.environ["GODNS_IPMAP_NFT_OUT"]
-    elif not _is_fixture_mode() and hasattr(os, "geteuid") and os.geteuid() == 0:
+    elif (
+        not _is_fixture_mode()
+        and hasattr(os, "geteuid")
+        and os.geteuid() == 0
+        and shutil.which("nft")
+    ):
+        tables_out = _run_cmd(["nft", "list", "tables"], timeout=2.0)
         nft_parts = []
         for fam in ("ip", "ip6", "inet"):
-            chunk = _run_cmd(["nft", "list", "table", fam, "kaskad"], timeout=2.0)
-            if chunk:
-                nft_parts.append(chunk)
+            if re.search(rf"(?m)^table\s+{fam}\s+kaskad\s*$", tables_out):
+                chunk = _run_cmd(["nft", "list", "table", fam, "kaskad"], timeout=2.0)
+                if chunk:
+                    nft_parts.append(chunk)
         nft_raw = "\n".join(nft_parts).strip()
     else:
         nft_raw = ""
@@ -823,21 +851,31 @@ def _augment_kaskad_and_nat_listeners(listeners: List[Dict[str, Any]]) -> None:
 
     if "GODNS_IPMAP_IPT_OUT" in os.environ:
         ipt_raw = os.environ["GODNS_IPMAP_IPT_OUT"]
-    elif not _is_fixture_mode() and hasattr(os, "geteuid") and os.geteuid() == 0:
-        ipt_pre = _run_cmd(
-            ["iptables", "-w", "2", "-t", "nat", "-S", "PREROUTING"], timeout=2.5
+    elif (
+        not _is_fixture_mode()
+        and hasattr(os, "geteuid")
+        and os.geteuid() == 0
+        and shutil.which("iptables")
+    ):
+        ipt_all = _run_cmd(
+            ["iptables", "-w", "2", "-t", "nat", "-S"], timeout=2.5
         )
-        ipt_doc = _run_cmd(
-            ["iptables", "-w", "2", "-t", "nat", "-S", "DOCKER"], timeout=2.5
+        ipt_raw = "\n".join(
+            ln for ln in ipt_all.splitlines()
+            if ln.startswith(("-A PREROUTING ", "-A DOCKER "))
         )
-        ipt_raw = (ipt_pre + "\n" + ipt_doc).strip()
     else:
         ipt_raw = ""
     _parse_ipt_rules(ipt_raw, "0.0.0.0")
 
     if "GODNS_IPMAP_IP6T_OUT" in os.environ:
         ip6t_raw = os.environ["GODNS_IPMAP_IP6T_OUT"]
-    elif not _is_fixture_mode() and hasattr(os, "geteuid") and os.geteuid() == 0:
+    elif (
+        not _is_fixture_mode()
+        and hasattr(os, "geteuid")
+        and os.geteuid() == 0
+        and shutil.which("ip6tables")
+    ):
         ip6t_raw = _run_cmd(
             ["ip6tables", "-w", "2", "-t", "nat", "-S", "PREROUTING"], timeout=2.5
         )
@@ -903,6 +941,19 @@ def parse_listeners() -> List[Dict[str, Any]]:
     _augment_docker_listeners(listeners)
     _augment_kaskad_and_nat_listeners(listeners)
     return listeners
+
+
+def _build_v6only_ports(listeners: List[Dict[str, Any]]) -> Set[Tuple[str, int]]:
+    """Precompute all (proto, port) pairs that have a non-loopback AF_INET socket."""
+    out: Set[Tuple[str, int]] = set()
+    for l in listeners:
+        if l.get("is_dnat"):
+            continue
+        if l["kind"] == "wildcard_v4" or (
+            l["kind"] == "ip" and l["family"] == 4 and not l["is_loopback"]
+        ):
+            out.add((l["proto"], l["port"]))
+    return out
 
 
 def _v6_wildcard_is_v6only(
@@ -1089,7 +1140,10 @@ def _format_ports_summary(port_entries: List[Dict[str, Any]]) -> str:
     return " · ".join(chunks)
 
 
-def _sni_proxy_pids(listeners: List[Dict[str, Any]]) -> Set[int]:
+def _sni_proxy_pids(
+    listeners: List[Dict[str, Any]],
+    units: Optional[Set[str]] = None,
+) -> Set[int]:
     """Identify PIDs belonging to goDNS pro's SNI Proxy (`godns-sni.service` / `sni_proxy.py`)."""
     pids: Set[int] = set()
     env_pids = os.environ.get("GODNS_IPMAP_SNI_PIDS", "").strip()
@@ -1108,7 +1162,7 @@ def _sni_proxy_pids(listeners: List[Dict[str, Any]]) -> Set[int]:
         except Exception:
             fixture_cmds = {}
 
-    if not _is_fixture_mode() and not env_pids:
+    if not _is_fixture_mode() and not env_pids and (units is None or "godns-sni" in units):
         main_pid = _run_cmd(["systemctl", "show", "-p", "MainPID", "--value", "godns-sni.service"], timeout=1.5).strip()
         if main_pid.isdigit() and int(main_pid) > 0:
             pids.add(int(main_pid))
@@ -1146,7 +1200,7 @@ def detect_components(
     Returns (components_list, listener_index_to_(component_id, component_name), warp_summary).
     """
     units = _active_units()
-    sni_pids = _sni_proxy_pids(listeners)
+    sni_pids = _sni_proxy_pids(listeners, units=units)
     procs_active = {l["process"].lower() for l in listeners if l["process"]}
     attrib: Dict[int, Tuple[str, str]] = {}
     components: List[Dict[str, Any]] = []
@@ -1956,14 +2010,19 @@ def _evaluate_port_for_target(
     listeners: List[Dict[str, Any]],
     attrib: Dict[int, Tuple[str, str]],
     ignore_pids: Set[int],
+    listeners_by_port: Optional[Dict[int, List[Tuple[int, Dict[str, Any]]]]] = None,
+    v6only_ports: Optional[Set[Tuple[str, int]]] = None,
 ) -> Dict[str, Any]:
     check_protos = ("tcp", "udp") if port == 53 else ("tcp",)
     tcp_hits: List[Tuple[str, int, Dict[str, Any], bool]] = []
     udp_owners: List[str] = []
 
-    for idx, l in enumerate(listeners):
-        if l["port"] != port:
-            continue
+    if listeners_by_port is not None:
+        port_items = listeners_by_port.get(port, ())
+    else:
+        port_items = [(i, l) for i, l in enumerate(listeners) if l["port"] == port]
+
+    for idx, l in port_items:
         if (
             port == 53
             and l["is_loopback"]
@@ -1973,7 +2032,14 @@ def _evaluate_port_for_target(
             )
         ):
             continue
-        v6only = _v6_wildcard_is_v6only(listeners, l["proto"], port)
+        if l["kind"] == "wildcard_v6":
+            v6only = (
+                (l["proto"], port) in v6only_ports
+                if v6only_ports is not None
+                else _v6_wildcard_is_v6only(listeners, l["proto"], port)
+            )
+        else:
+            v6only = False
         scope = _conflict_scope(l, target_ip, v6_wildcard_v6only=v6only)
         if scope is None:
             continue
@@ -2044,6 +2110,8 @@ def _recommended_doh_port(
     attrib: Dict[int, Tuple[str, str]],
     ignore_pids: Set[int],
     reserved_ports: Optional[Set[int]] = None,
+    listeners_by_port: Optional[Dict[int, List[Tuple[int, Dict[str, Any]]]]] = None,
+    v6only_ports: Optional[Set[Tuple[str, int]]] = None,
 ) -> int:
     if verdict_443 in ("free", "ours"):
         return 443
@@ -2051,7 +2119,15 @@ def _recommended_doh_port(
     for cand in ALT_DOH_PORTS:
         if cand in res_set:
             continue
-        info = _evaluate_port_for_target(cand, target_ip, listeners, attrib, ignore_pids)
+        info = _evaluate_port_for_target(
+            cand,
+            target_ip,
+            listeners,
+            attrib,
+            ignore_pids,
+            listeners_by_port=listeners_by_port,
+            v6only_ports=v6only_ports,
+        )
         if info["state"] in ("free", "ours"):
             return cand
     return 4443
@@ -2068,6 +2144,11 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
     listeners = parse_listeners()
     components, attrib, warp_summary = detect_components(listeners, all_ifaces, pids)
 
+    listeners_by_port: Dict[int, List[Tuple[int, Dict[str, Any]]]] = {}
+    for idx, l in enumerate(listeners):
+        listeners_by_port.setdefault(l["port"], []).append((idx, l))
+    v6only_ports = _build_v6only_ports(listeners)
+
     neighbour_reserved: Set[int] = set()
     for comp in components:
         if comp.get("kind") != "self":
@@ -2081,7 +2162,13 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
         ports_map: Dict[str, Dict[str, Any]] = {}
         for p in WATCHED_PORTS:
             ports_map[str(p)] = _evaluate_port_for_target(
-                p, ip_str, listeners, attrib, pids
+                p,
+                ip_str,
+                listeners,
+                attrib,
+                pids,
+                listeners_by_port=listeners_by_port,
+                v6only_ports=v6only_ports,
             )
         v443 = ports_map["443"]["state"]
         p80 = ports_map["80"]
@@ -2100,7 +2187,14 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
         p80["nginx_holder"] = p80_is_nginx
         acme_webroot_avail = bool(v443 in ("free", "ours") and p80_is_nginx)
         rec_port = _recommended_doh_port(
-            v443, ip_str, listeners, attrib, pids, neighbour_reserved
+            v443,
+            ip_str,
+            listeners,
+            attrib,
+            pids,
+            neighbour_reserved,
+            listeners_by_port=listeners_by_port,
+            v6only_ports=v6only_ports,
         )
         ips_out.append(
             {
@@ -2121,20 +2215,27 @@ def build_ip_map(ignore_pids: Optional[Set[int]] = None) -> Dict[str, Any]:
     all_ports_v4: Dict[str, Dict[str, Any]] = {}
     all_ports_v6: Dict[str, Dict[str, Any]] = {}
     for p in WATCHED_PORTS:
-        all_ports[str(p)] = _evaluate_port_for_target(p, "", listeners, attrib, pids)
+        all_ports[str(p)] = _evaluate_port_for_target(
+            p, "", listeners, attrib, pids,
+            listeners_by_port=listeners_by_port, v6only_ports=v6only_ports,
+        )
         all_ports_v4[str(p)] = _evaluate_port_for_target(
-            p, "0.0.0.0", listeners, attrib, pids
+            p, "0.0.0.0", listeners, attrib, pids,
+            listeners_by_port=listeners_by_port, v6only_ports=v6only_ports,
         )
         all_ports_v6[str(p)] = _evaluate_port_for_target(
-            p, "::", listeners, attrib, pids
+            p, "::", listeners, attrib, pids,
+            listeners_by_port=listeners_by_port, v6only_ports=v6only_ports,
         )
     all_v443 = all_ports["443"]["state"]
     all_rec = _recommended_doh_port(
-        all_v443, "", listeners, attrib, pids, neighbour_reserved
+        all_v443, "", listeners, attrib, pids, neighbour_reserved,
+        listeners_by_port=listeners_by_port, v6only_ports=v6only_ports,
     )
     all_v443_v4 = all_ports_v4["443"]["state"]
     all_rec_v4 = _recommended_doh_port(
-        all_v443_v4, "0.0.0.0", listeners, attrib, pids, neighbour_reserved
+        all_v443_v4, "0.0.0.0", listeners, attrib, pids, neighbour_reserved,
+        listeners_by_port=listeners_by_port, v6only_ports=v6only_ports,
     )
 
     public_v4s = [
@@ -2274,15 +2375,15 @@ def cmd_check_port(args: argparse.Namespace) -> int:
     proto_want = args.proto
 
     listeners = parse_listeners()
+    port_listeners = [l for l in listeners if l["port"] == port]
+    v6only_ports = _build_v6only_ports(port_listeners)
     matches: List[Tuple[str, Dict[str, Any]]] = []
-    for l in listeners:
-        if l["port"] != port:
-            continue
+    for l in port_listeners:
         if proto_want != "any" and l["proto"] != proto_want:
             continue
         if ignore_pids and l["pids"] and set(l["pids"]).issubset(ignore_pids):
             continue
-        v6only = _v6_wildcard_is_v6only(listeners, l["proto"], port)
+        v6only = (l["kind"] == "wildcard_v6") and ((l["proto"], port) in v6only_ports)
         scope = _conflict_scope(l, bind_ip, v6_wildcard_v6only=v6only)
         if scope is not None:
             matches.append((scope, l))

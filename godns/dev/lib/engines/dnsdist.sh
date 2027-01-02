@@ -2148,7 +2148,7 @@ QLOGH
         printf '  local sock_path = %s\n' "$(dnsdist_lua_q "$qlog_sock")"
         printf '  local tsv_path = %s\n' "$(dnsdist_lua_q "$qlog_tsv")"
         cat <<'QLOGB1'
-  local tonumber, tostring, floor, gsub, sub, concat = tonumber, tostring, math.floor, string.gsub, string.sub, table.concat
+  local tonumber, tostring, floor, find, gsub, sub, concat = tonumber, tostring, math.floor, string.find, string.gsub, string.sub, table.concat
   local now_us = function() return 0 end
   local emit_line = nil
   local ok_ffi, ffi = pcall(require, 'ffi')
@@ -2206,7 +2206,7 @@ QLOGH
   if not emit_line then return end
   local function sanitize(s, max_len)
     if not s or s == '' then return '' end
-    s = gsub(s, '[\t\r\n]', '')
+    if find(s, '[\t\r\n]') then s = gsub(s, '[\t\r\n]', '') end
     if max_len and #s > max_len then s = sub(s, 1, max_len) end
     return s
   end
@@ -2214,56 +2214,80 @@ QLOGH
     dq:setTag('godns_t0', tostring(now_us()))
     return DNSAction.None
   end
-  local function godns_qlog_make_cb(kind)
-    return function(dr)
-      pcall(function()
-        local uid = sanitize(dr:getTag('godns_user') or '', 32)
+  -- Zero-closure, zero-table-allocation response logger: all callbacks and the
+  -- 14-field TSV scratch table are hoisted once at startup to eliminate per-query
+  -- Lua GC churn under high QPS.
+  local qlog_row = {'v1', '', '', '', '', '', '', '', '', '', '', '', '', ''}
+  local qlog_min_ttl = -1
+  local function _qlog_get_proto(dr) return dr:getProtocol() end
+  local function _qlog_get_backend(dr)
+    local b = dr:getSelectedBackend()
+    return b and b:getName() or ''
+  end
+  local function _qlog_ttl_cb(sec, cls, typ, ttl)
+    if sec == 1 and (qlog_min_ttl < 0 or ttl < qlog_min_ttl) then qlog_min_ttl = ttl end
+    return ttl
+  end
+  local function _qlog_read_ttl(dr) dr:editTTLs(_qlog_ttl_cb) end
+  local function _qlog_emit(dr, kind)
+    local uid = sanitize(dr:getTag('godns_user') or '', 32)
 QLOGB1
         if [ "$sni_active" = "yes" ]; then
-            printf "        if uid == '_sni' then return DNSResponseAction.None end\n"
+            printf "    if uid == '_sni' then return end\n"
         fi
         cat <<'QLOGB2'
-        local cip = ''
-        if dr.remoteaddr then cip = sanitize(dr.remoteaddr:toString(), 48) end
-        local ok_p, proto = pcall(function() return tostring(dr:getProtocol()) end)
-        proto = ok_p and sanitize(proto, 16) or ''
-        local qn = ''
-        if dr.qname then qn = sanitize(dr.qname:toStringNoDot(), 253) end
-        local qt = tostring(dr.qtype or 0)
-        local rc = tostring(dr.rcode or 0)
-        local min_ttl = -1
-        pcall(function()
-          dr:editTTLs(function(sec, cls, typ, ttl)
-            if sec == 1 and (min_ttl < 0 or ttl < min_ttl) then min_ttl = ttl end
-            return ttl
-          end)
-        end)
-        local lat_us = 0
-        if kind ~= 'self' then
-          local t0s = dr:getTag('godns_t0')
-          if t0s and t0s ~= '' then
-            local t0 = tonumber(t0s)
-            if t0 and t0 > 0 then
-              local d = now_us() - t0
-              if d > 0 then lat_us = floor(d) end
-            end
-          end
+    local cip = ''
+    if dr.remoteaddr then cip = sanitize(dr.remoteaddr:toString(), 48) end
+    local ok_p, proto_raw = pcall(_qlog_get_proto, dr)
+    local proto = ok_p and sanitize(tostring(proto_raw), 16) or ''
+    local qn = ''
+    if dr.qname then qn = sanitize(dr.qname:toStringNoDot(), 253) end
+    local rc_num = dr.rcode or 0
+    local min_ttl = -1
+    if rc_num == 0 then
+      qlog_min_ttl = -1
+      pcall(_qlog_read_ttl, dr)
+      min_ttl = qlog_min_ttl
+    end
+    local lat_us = 0
+    if kind ~= 'self' then
+      local t0s = dr:getTag('godns_t0')
+      if t0s and t0s ~= '' then
+        local t0 = tonumber(t0s)
+        if t0 and t0 > 0 then
+          local d = now_us() - t0
+          if d > 0 then lat_us = floor(d) end
         end
-        local bk = ''
-        if kind == 'ups' then
-          local ok_b, bname = pcall(function()
-            local b = dr:getSelectedBackend()
-            return b and b:getName() or ''
-          end)
-          if ok_b and bname then bk = sanitize(tostring(bname), 48) end
-        end
-        local blk = (dr:getTag('godns_blocked') == '1') and '1' or '0'
-        local fr = sanitize(dr:getTag('godns_frule') or '', 16)
-        local alw = (fr == 'allow' or fr == 'allow_imp') and '1' or '0'
-        local line = concat({'v1', kind, uid, cip, proto, qn, qt, rc, tostring(min_ttl), tostring(lat_us), bk, blk, alw, fr}, '\t')
-        if #line > 512 then line = sub(line, 1, 512) end
-        emit_line(line)
-      end)
+      end
+    end
+    local bk = ''
+    if kind == 'ups' then
+      local ok_b, bname = pcall(_qlog_get_backend, dr)
+      if ok_b and bname and bname ~= '' then bk = sanitize(tostring(bname), 48) end
+    end
+    local blk = (dr:getTag('godns_blocked') == '1') and '1' or '0'
+    local fr = sanitize(dr:getTag('godns_frule') or '', 16)
+    local alw = (fr == 'allow' or fr == 'allow_imp') and '1' or '0'
+    qlog_row[2] = kind
+    qlog_row[3] = uid
+    qlog_row[4] = cip
+    qlog_row[5] = proto
+    qlog_row[6] = qn
+    qlog_row[7] = tostring(dr.qtype or 0)
+    qlog_row[8] = tostring(rc_num)
+    qlog_row[9] = tostring(min_ttl)
+    qlog_row[10] = tostring(lat_us)
+    qlog_row[11] = bk
+    qlog_row[12] = blk
+    qlog_row[13] = alw
+    qlog_row[14] = fr
+    local line = concat(qlog_row, '\t')
+    if #line > 512 then line = sub(line, 1, 512) end
+    emit_line(line)
+  end
+  local function godns_qlog_make_cb(kind)
+    return function(dr)
+      pcall(_qlog_emit, dr, kind)
       return DNSResponseAction.None
     end
   end

@@ -156,17 +156,134 @@ async def rpc(method: str, params: dict, timeout: float = 30.0) -> dict:
     return resp.get("result") or {}
 
 
+# ── Short-TTL single-flight read cache for read-only status/list RPC calls ──
+# Prevents duplicate actions.sh forks when admins tap menus rapidly or two
+# admins open the same screen concurrently. Invalidated immediately before and
+# after any mutating RPC call so post-change views are always fresh.
+RPC_READ_CACHE_TTL = 1.5
+
+_CACHEABLE_READ_ACTIONS = frozenset({
+    "panel",
+    "status",
+    "sni_status",
+    "sni_preset_domains",
+    "users_list",
+    "users_card",
+    "filters_status",
+    "filters_list",
+    "filters_custom_list",
+    "webui_status",
+    "qlog_state",
+    "custom_list",
+    "backup_list",
+    "backup_schedule_status",
+    "cert_info",
+    "ports_info",
+    "ip_map_info",
+    "svc_status",
+    "svc_showconf",
+    "stats",
+    "snippets",
+    "upstream_report",
+    "logs_report",
+})
+
+_UNCACHED_READ_ACTIONS = frozenset({
+    "svc_logs",
+    "test_quick",
+    "test_full",
+    "test_external",
+    "test_leak",
+    "measure",
+    "custom_probe",
+    "filters_test",
+    "update_check",
+    "phone_qr",
+    "users_qr",
+    "users_profile",
+})
+
+_RPC_READ_CACHE: Dict[Tuple[str, Tuple[str, ...]], Tuple[float, dict]] = {}
+_RPC_INFLIGHT: Dict[Tuple[str, Tuple[str, ...]], "asyncio.Future"] = {}
+_RPC_CACHE_EPOCH: int = 0
+
+
+def invalidate_rpc_read_cache() -> None:
+    """Drop all cached read RPC responses and detach in-flight coalescers."""
+    global _RPC_CACHE_EPOCH
+    _RPC_CACHE_EPOCH += 1
+    _RPC_READ_CACHE.clear()
+    _RPC_INFLIGHT.clear()
+
+
 async def rpc_action(name: str, args: Optional[List[str]], tg_id: int,
                      timeout: float,
-                     env: Optional[Dict[str, str]] = None) -> dict:
+                     env: Optional[Dict[str, str]] = None,
+                     *, bypass_cache: bool = False) -> dict:
     """`env` — окружение действия по allowlist демона (ACTION_ENV в
     botd.py); кладётся в params только когда задан. Сейчас единственный
     ключ — GODNS_CUSTOM_PATH: путь DoH своего апстрима не ездит в args,
     потому что argv виден любому локальному пользователю."""
-    params = {"name": name, "args": args or [], "tg_id": tg_id}
+    norm_args = list(args or [])
+    params = {"name": name, "args": norm_args, "tg_id": tg_id}
     if env is not None:
         params["env"] = env
-    return await rpc("action", params, timeout=timeout)
+
+    is_readonly = (
+        name in _CACHEABLE_READ_ACTIONS
+        or name in _UNCACHED_READ_ACTIONS
+    )
+    if not is_readonly:
+        invalidate_rpc_read_cache()
+        try:
+            return await rpc("action", params, timeout=timeout)
+        finally:
+            invalidate_rpc_read_cache()
+
+    if bypass_cache or env is not None or name not in _CACHEABLE_READ_ACTIONS:
+        return await rpc("action", params, timeout=timeout)
+
+    key = (name, tuple(norm_args))
+    now = time.monotonic()
+    cached = _RPC_READ_CACHE.get(key)
+    if cached is not None:
+        ts, val = cached
+        if (now - ts) < RPC_READ_CACHE_TTL:
+            return dict(val)
+        _RPC_READ_CACHE.pop(key, None)
+
+    inflight = _RPC_INFLIGHT.get(key)
+    if inflight is not None and not inflight.done():
+        res = await asyncio.shield(inflight)
+        return dict(res)
+
+    loop = asyncio.get_running_loop()
+    fut: "asyncio.Future" = loop.create_future()
+    _RPC_INFLIGHT[key] = fut
+    my_epoch = _RPC_CACHE_EPOCH
+    try:
+        res = await rpc("action", params, timeout=timeout)
+    except BaseException as exc:
+        if _RPC_INFLIGHT.get(key) is fut:
+            _RPC_INFLIGHT.pop(key, None)
+        if not fut.done():
+            fut.set_exception(exc)
+            fut.exception()
+        raise
+    else:
+        if _RPC_INFLIGHT.get(key) is fut:
+            _RPC_INFLIGHT.pop(key, None)
+        if (
+            _RPC_CACHE_EPOCH == my_epoch
+            and isinstance(res, dict)
+            and res.get("rc") == 0
+            and not res.get("busy")
+            and not res.get("timeout")
+        ):
+            _RPC_READ_CACHE[key] = (time.monotonic(), dict(res))
+        if not fut.done():
+            fut.set_result(res)
+        return dict(res)
 
 
 # ── Реестр действий, которые бот показывает кнопками ────────────────────
@@ -555,13 +672,110 @@ def is_admin(user_id: Optional[int]) -> bool:
     return user_id in _admins_now()
 
 
+_TG_MAX_MSG = 4096
+_MAX_KB_ITEMS = 48
+_MAX_RESULT_CHUNKS = 5
+_TG_HTML_TOK_RE = re.compile(
+    r"(</?(?:b|i|u|s|code|pre|a|blockquote)(?:\s[^>]*)?>|&[a-zA-Z0-9#]+;|[^<&]+|.)",
+    re.DOTALL,
+)
+_TG_TAG_NAME_RE = re.compile(
+    r"^<(/?)(b|i|u|s|code|pre|a|blockquote)\b", re.IGNORECASE
+)
+
+
 def _esc(text: str) -> str:
     return html.escape(str(text), quote=False)
 
 
+def _fit_tg_html(text: str, limit: int = _TG_MAX_MSG) -> str:
+    """Guarantee Telegram HTML text fits within `limit` chars without breaking
+    HTML tags or character entities (prevents Telegram MESSAGE_TOO_LONG /
+    Can't parse entities errors on large lists, logs, or error dumps)."""
+    if len(text) <= limit:
+        return text
+    if limit <= 16:
+        return text[:limit]
+    out: List[str] = []
+    stack: List[str] = []
+    used = 0
+    ellipsis = "\n…"
+
+    def _close_len() -> int:
+        return sum(len(t) + 3 for t in stack)
+
+    for tok in _TG_HTML_TOK_RE.findall(text):
+        if tok.startswith("<") and tok.endswith(">"):
+            m = _TG_TAG_NAME_RE.match(tok)
+            if m:
+                is_close = bool(m.group(1))
+                tag = m.group(2).lower()
+                if is_close:
+                    if stack and stack[-1] == tag:
+                        rem_close = _close_len() - (len(tag) + 3)
+                        if used + len(tok) + rem_close + len(ellipsis) <= limit:
+                            out.append(tok)
+                            used += len(tok)
+                            stack.pop()
+                            continue
+                        break
+                    continue
+                if used + len(tok) + _close_len() + len(tag) + 3 + len(ellipsis) <= limit:
+                    out.append(tok)
+                    used += len(tok)
+                    stack.append(tag)
+                    continue
+                break
+        avail = limit - used - _close_len() - len(ellipsis)
+        if avail <= 0:
+            break
+        if len(tok) <= avail:
+            out.append(tok)
+            used += len(tok)
+        else:
+            if tok.startswith("&") and tok.endswith(";"):
+                break
+            piece = tok[:avail]
+            nl = piece.rfind("\n")
+            if nl > 0 and nl >= avail - 120:
+                piece = piece[:nl]
+            out.append(piece)
+            used += len(piece)
+            break
+
+    closing = "".join(f"</{t}>" for t in reversed(stack))
+    body = "".join(out).rstrip()
+    res = body + ellipsis + closing
+    if len(res) > limit:
+        over = len(res) - limit
+        res = body[:max(0, len(body) - over)] + "…" + closing
+    return res
+
+
+def _clip_pre_html(text: str, limit: int = 3600) -> str:
+    """Render raw text inside <pre>…</pre>, guaranteed <= limit wire chars."""
+    if _wire_len(text) <= limit:
+        return f"<pre>{_esc(text)}</pre>"
+    suffix = "\n…"
+    budget = max(64, limit - len(suffix))
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _wire_len(text[:mid]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    cut = text[:lo]
+    nl = cut.rfind("\n")
+    if nl > 0 and nl >= len(cut) - 160:
+        cut = cut[:nl]
+    return f"<pre>{_esc(cut.rstrip())}{suffix}</pre>"
+
+
 async def safe_edit(query, text: str, reply_markup=None) -> bool:
-    """edit_message_text без падений на «not modified» и мёртвых
-    сообщениях (приём goTelegram: safe_edit_message)."""
+    """edit_message_text без падений на «not modified», мёртвых сообщениях
+    и переполнении лимита Telegram 4096 символов."""
+    text = _fit_tg_html(text)
     try:
         await query.edit_message_text(
             text, reply_markup=reply_markup, parse_mode="HTML",
@@ -577,6 +791,44 @@ async def safe_edit(query, text: str, reply_markup=None) -> bool:
             logger.warning("cannot edit message: %s", exc)
             return False
         raise
+
+
+async def _safe_answer(query, text: Optional[str] = None,
+                       show_alert: bool = False) -> None:
+    """Acknowledge Telegram callback query once without crashing on expired
+    query IDs; keeps _MsgQuery text replies working."""
+    if query is None or not hasattr(query, "answer"):
+        return
+    if not isinstance(query, _MsgQuery) and getattr(query, "_godns_answered", False):
+        return
+    if not isinstance(query, _MsgQuery):
+        try:
+            setattr(query, "_godns_answered", True)
+        except Exception:
+            pass
+    try:
+        if text is None and not show_alert:
+            await query.answer()
+        else:
+            await query.answer(text, show_alert=show_alert)
+    except Exception as exc:
+        logger.debug("callback answer skipped: %s", exc)
+
+
+def _cb_needs_inflight_slot(data: str) -> bool:
+    """True for callbacks guarded by per-user _INFLIGHT."""
+    if data.startswith(("r:", "y:")):
+        return True
+    if data in (
+        "up:run", "sni:tg:on", "sni:tg:off", "sni:ex:direct", "sni:ex:warp",
+        "sni:warp_setup", "cu:port:def", "cu:plain:go", "cu:save:yes", "cu:save:no",
+    ):
+        return True
+    if data.startswith(("sni:pr:", "us:qr:", "us:prof:", "us:sni:", "fl:tg:")):
+        return True
+    if data.startswith(("us:fm:", "us:tg:")):
+        return len(data.split(":")) == 4
+    return False
 
 
 def _nav_kb(user_id: Optional[int], back_cb: str) -> InlineKeyboardMarkup:
@@ -793,6 +1045,7 @@ def render_status_text(user_id: int, kv: Dict[str, str]) -> str:
 
     doh = kv.get("doh_url") or ""
     if doh:
+        lines.append("")
         lines.append(f"{_t(user_id, 'st_doh')}: <code>{_esc(doh)}</code>")
         # Адрес DoT — только при dot_enabled=yes: выключенный DoT не имеет
         # права выглядеть живым адресом (железное правило goDNS).
@@ -809,17 +1062,6 @@ def render_status_text(user_id: int, kv: Dict[str, str]) -> str:
             lines.append(
                 f"{_t(user_id, 'st_dot')}: {_t(user_id, 'st_dot_off')}")
 
-    policy = kv.get("policy") or ""
-    if policy:
-        pol_txt = _t(user_id, "policy_roundrobin") \
-            if policy == "roundrobin" else _t(user_id, "policy_fastest")
-        lines.append(f"{_t(user_id, 'st_policy')}: {pol_txt}")
-    ups_n = kv.get("upstream_count") or "0"
-    ups = kv.get("upstreams") or ""
-    if ups:
-        lines.append(
-            f"{_t(user_id, 'st_upstreams')}: <b>{_esc(ups_n)}</b> "
-            f"(<code>{_esc(ups)}</code>)")
     raw_bip = (kv.get("bind_ip") or "").strip()
     raw_bip6 = (kv.get("bind_ip6") or "").strip()
     v4_off = raw_bip.lower() in ("none", "off")
@@ -837,6 +1079,23 @@ def render_status_text(user_id: int, kv: Dict[str, str]) -> str:
     else:
         bip_show = _t(user_id, "st_bind_all")
     lines.append(f"{_t(user_id, 'st_bind_ip')}: {bip_show}")
+
+    lines.append("")
+    policy = kv.get("policy") or ""
+    if policy:
+        pol_txt = _t(user_id, "policy_roundrobin") \
+            if policy == "roundrobin" else _t(user_id, "policy_fastest")
+        lines.append(f"{_t(user_id, 'st_policy')}: {pol_txt}")
+    ups_n = kv.get("upstream_count") or "0"
+    ups = kv.get("upstreams") or ""
+    if ups:
+        ups_disp = ups
+        if len(ups_disp) > 120:
+            cut = ups_disp[:120]
+            ups_disp = (cut.rsplit(",", 1)[0] if "," in cut else cut) + ", …"
+        lines.append(
+            f"{_t(user_id, 'st_upstreams')}: <b>{_esc(ups_n)}</b> "
+            f"(<code>{_esc(ups_disp)}</code>)")
 
     u_tot = kv.get("users_total") or "0"
     if u_tot.isdigit() and int(u_tot) > 0:
@@ -1125,11 +1384,23 @@ async def show_action_result(query, user_id: int, action_key: str,
     await safe_edit(query, first)
     chat_id = query.message.chat_id
     bot = query.get_bot()
+    if len(parts) > _MAX_RESULT_CHUNKS:
+        middle_omit = parts[3:-1]
+        omitted_lines = sum(p.count("\n") + 1 for p in middle_omit)
+        for part in parts[1:3]:
+            await bot.send_message(
+                chat_id, f"<pre>{_esc(part)}</pre>", parse_mode="HTML")
+        tail_msg = _fit_tg_html(
+            f"<i>… +{omitted_lines} …</i>\n<pre>{_esc(parts[-1])}</pre>\n{status}"
+        )
+        await bot.send_message(
+            chat_id, tail_msg, parse_mode="HTML", reply_markup=kb)
+        return
     for part in parts[1:-1]:
         await bot.send_message(
             chat_id, f"<pre>{_esc(part)}</pre>", parse_mode="HTML")
     await bot.send_message(
-        chat_id, f"<pre>{_esc(parts[-1])}</pre>\n{status}",
+        chat_id, _fit_tg_html(f"<pre>{_esc(parts[-1])}</pre>\n{status}"),
         parse_mode="HTML", reply_markup=kb)
 
 
@@ -1187,8 +1458,9 @@ async def run_and_show(query, user_id: int, action_key: str,
 async def launch_action(query, user_id: int, action_key: str,
                         args_override: Optional[List[str]] = None) -> None:
     if user_id in _INFLIGHT:
-        await query.answer(_t(user_id, "busy"), show_alert=True)
+        await _safe_answer(query, _t(user_id, "busy"), show_alert=True)
         return
+    await _safe_answer(query)
     _INFLIGHT.add(user_id)
     # ГРАБЛИ: между add() и spawn_task() стоит сетевой вызов. safe_edit
     # гасит только BadRequest, а TimedOut/NetworkError из PTB летят наверх —
@@ -1271,6 +1543,8 @@ async def _webapp_url(user_id: int, force: bool = False) -> str:
 
 async def _refresh_chat_menu_button(bot, user_id: int, force: bool = False) -> None:
     try:
+        if force:
+            invalidate_rpc_read_cache()
         url = await _webapp_url(user_id, force=force) if user_id else ""
         if url:
             await bot.set_chat_menu_button(
@@ -1671,8 +1945,9 @@ async def cu_launch_probe(query, user_id: int, draft: dict) -> None:
     до запуска задачи снимает любой сбой здесь, а после — только
     cu_run_probe в finally."""
     if user_id in _INFLIGHT:
-        await query.answer(_t(user_id, "busy"), show_alert=True)
+        await _safe_answer(query, _t(user_id, "busy"), show_alert=True)
         return
+    await _safe_answer(query)
     _INFLIGHT.add(user_id)
     try:
         draft["await"] = None
@@ -1733,7 +2008,7 @@ async def cu_show_probe(query, user_id: int, draft: dict, res: dict) -> None:
         # Отказ до пробы: имя не разрешилось, IP вместо имени в SNI, порт…
         # Причина уже напечатана lib — показываем её, а не свой пересказ.
         text = _without_kv(output) or _t(user_id, "fail_done")
-        await safe_edit(query, f"<pre>{_esc(text)}</pre>",
+        await safe_edit(query, _clip_pre_html(text),
                         reply_markup=_cu_retry_kb(user_id, proto))
         return
     draft["ip"] = kv.get("ip") or draft["host"]
@@ -1766,8 +2041,9 @@ async def cu_show_probe(query, user_id: int, draft: dict, res: dict) -> None:
 async def cu_launch_add(query, user_id: int, draft: dict, enable: bool) -> None:
     """Шаг 5 → запись. Тот же _INFLIGHT-страж, что у пробы."""
     if user_id in _INFLIGHT:
-        await query.answer(_t(user_id, "busy"), show_alert=True)
+        await _safe_answer(query, _t(user_id, "busy"), show_alert=True)
         return
+    await _safe_answer(query)
     _INFLIGHT.add(user_id)
     try:
         _n, _a, timeout = ACTION_SPECS["custom_add"]
@@ -2244,9 +2520,22 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
         raw_lines = [f"{idx}. {'🟢' if u['enabled'] else '⏸'} {u['name']} · 24h: {u['q24']}/{u['b24']} · {u['filter_mode']}"
                      + (f"\n   {u['doh_url']}" if u['doh_url'] else "")
                      for idx, u in enumerate(users, 1)]
-        parts = _chunks("\n".join(raw_lines))
         hdr = _t(user_id, "users_list_hdr") + "\n"
-        await safe_edit(query, f"{hdr}<pre>{_esc(parts[0])}</pre>",
+        parts = _chunks("\n".join(raw_lines), limit=max(1200, 3500 - len(hdr)))
+        if len(parts) > 4:
+            omitted = sum(p.count("\n") + 1 for p in parts[3:-1])
+            await safe_edit(query, _fit_tg_html(f"{hdr}<pre>{_esc(parts[0])}</pre>"))
+            chat_id = query.message.chat_id
+            bot = query.get_bot()
+            for part in parts[1:3]:
+                await bot.send_message(
+                    chat_id, f"<pre>{_esc(part)}</pre>", parse_mode="HTML")
+            await bot.send_message(
+                chat_id,
+                _fit_tg_html(f"<i>… +{omitted} …</i>\n<pre>{_esc(parts[-1])}</pre>"),
+                parse_mode="HTML", reply_markup=kb)
+            return
+        await safe_edit(query, _fit_tg_html(f"{hdr}<pre>{_esc(parts[0])}</pre>"),
                         reply_markup=kb if len(parts) == 1 else None)
         chat_id = query.message.chat_id
         bot = query.get_bot()
@@ -2268,7 +2557,7 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
             return
         rows = []
         buf = []
-        for u in users:
+        for u in users[:_MAX_KB_ITEMS]:
             mark = "🟢" if u["enabled"] else "⏸"
             buf.append(InlineKeyboardButton(
                 f"{mark} {u['name']}", callback_data=f"us:card:{u['id']}"))
@@ -2281,8 +2570,11 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
             InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:users"),
             InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main"),
         ])
+        msg_txt = _t(user_id, "users_card_pick")
+        if len(users) > _MAX_KB_ITEMS:
+            msg_txt += f"\n\n<i>… +{len(users) - _MAX_KB_ITEMS}</i>"
         await safe_edit(
-            query, _t(user_id, "users_card_pick"),
+            query, msg_txt,
             reply_markup=InlineKeyboardMarkup(rows))
         return
     if data.startswith("us:card:"):
@@ -2380,7 +2672,7 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
                 reply_markup=_nav_kb(user_id, "m:users"))
             return
         rows = []
-        for u in users:
+        for u in users[:_MAX_KB_ITEMS]:
             if u["enabled"]:
                 lbl = f"⏸ {u['name']}"
                 cb = f"us:tg:{u['id']}:no"
@@ -2392,8 +2684,11 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
             InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:users"),
             InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main"),
         ])
+        msg_txt = _t(user_id, "users_toggle_pick")
+        if len(users) > _MAX_KB_ITEMS:
+            msg_txt += f"\n\n<i>… +{len(users) - _MAX_KB_ITEMS}</i>"
         await safe_edit(
-            query, _t(user_id, "users_toggle_pick"),
+            query, msg_txt,
             reply_markup=InlineKeyboardMarkup(rows))
         return
     if data.startswith("us:tg:"):
@@ -2412,14 +2707,17 @@ async def us_on_callback(query, user_id: int, data: str) -> None:
             return
         rows = [
             [InlineKeyboardButton(f"🗑 {u['name']}", callback_data=f"us:rm:{u['id']}")]
-            for u in users
+            for u in users[:_MAX_KB_ITEMS]
         ]
         rows.append([
             InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:users"),
             InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main"),
         ])
+        msg_txt = _t(user_id, "users_rm_pick")
+        if len(users) > _MAX_KB_ITEMS:
+            msg_txt += f"\n\n<i>… +{len(users) - _MAX_KB_ITEMS}</i>"
         await safe_edit(
-            query, _t(user_id, "users_rm_pick"),
+            query, msg_txt,
             reply_markup=InlineKeyboardMarkup(rows))
         return
     if data.startswith("us:rm:"):
@@ -2482,7 +2780,7 @@ async def fl_on_callback(query, user_id: int, data: str) -> None:
                 reply_markup=_nav_kb(user_id, "m:filters"))
             return
         rows = []
-        for s in sources:
+        for s in sources[:_MAX_KB_ITEMS]:
             mark = "🟢" if s["enabled"] else "⚪"
             next_flag = "no" if s["enabled"] else "yes"
             cnt_txt = f" ({s['rules_count']})" if s["rules_count"] != "0" else ""
@@ -2493,8 +2791,11 @@ async def fl_on_callback(query, user_id: int, data: str) -> None:
             InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:filters"),
             InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main"),
         ])
+        msg_txt = _t(user_id, "filters_src_pick")
+        if len(sources) > _MAX_KB_ITEMS:
+            msg_txt += f"\n\n<i>… +{len(sources) - _MAX_KB_ITEMS}</i>"
         await safe_edit(
-            query, _t(user_id, "filters_src_pick"),
+            query, msg_txt,
             reply_markup=InlineKeyboardMarkup(rows))
         return
     if data.startswith("fl:tg:"):
@@ -2518,14 +2819,17 @@ async def fl_on_callback(query, user_id: int, data: str) -> None:
             return
         rows = [
             [InlineKeyboardButton(f"🗑 {s['name']}", callback_data=f"fl:rm:{s['id']}")]
-            for s in custom_srcs
+            for s in custom_srcs[:_MAX_KB_ITEMS]
         ]
         rows.append([
             InlineKeyboardButton(_t(user_id, "btn_back"), callback_data="m:filters"),
             InlineKeyboardButton(_t(user_id, "btn_main"), callback_data="m:main"),
         ])
+        msg_txt = _t(user_id, "filters_rm_pick")
+        if len(custom_srcs) > _MAX_KB_ITEMS:
+            msg_txt += f"\n\n<i>… +{len(custom_srcs) - _MAX_KB_ITEMS}</i>"
         await safe_edit(
-            query, _t(user_id, "filters_rm_pick"),
+            query, msg_txt,
             reply_markup=InlineKeyboardMarkup(rows))
         return
     if data.startswith("fl:rm:"):
@@ -2578,10 +2882,18 @@ async def fl_on_callback(query, user_id: int, data: str) -> None:
         if not rules:
             lines.append(_t(user_id, "filters_custom_empty"))
         else:
-            shown = rules[:30]
-            lines.append("<pre>" + _esc("\n".join(shown)) + "</pre>")
-            if len(rules) > 30:
-                lines.append(f"<i>… +{len(rules) - 30}</i>")
+            shown: List[str] = []
+            used_wire = len(lines[0]) + 48
+            for rule in rules[:30]:
+                disp = rule if len(rule) <= 180 else (rule[:179] + "…")
+                esc_line = _esc(disp)
+                if shown and used_wire + len(esc_line) + 1 > 3400:
+                    break
+                shown.append(esc_line)
+                used_wire += len(esc_line) + 1
+            lines.append("<pre>" + "\n".join(shown) + "</pre>")
+            if len(rules) > len(shown):
+                lines.append(f"<i>… +{len(rules) - len(shown)}</i>")
         rows = [
             [InlineKeyboardButton(_t(user_id, "filters_custom_blk_btn"), callback_data="fl:cblk"),
              InlineKeyboardButton(_t(user_id, "filters_custom_alw_btn"), callback_data="fl:calw")],
@@ -2884,10 +3196,13 @@ def _format_sni_menu(user_id: int, doc: dict) -> Tuple[str, InlineKeyboardMarkup
         lines.append(_t(user_id, "sni_inelig_ip" if inelig == "no_public_ipv4" else "sni_inelig_443"))
     if spoof_v4:
         lines.append(f"{_t(user_id, 'sni_spoof_lbl')}: <code>{_esc(spoof_v4)}</code>")
+
+    lines.append("")
     lines.append(f"{_t(user_id, 'sni_traf_24h_lbl')}: <b>↓{_esc(d24)} / ↑{_esc(u24)}</b>")
     lines.append(f"{_t(user_id, 'sni_traf_7d_lbl')}: <b>↓{_esc(d7)} / ↑{_esc(u7)}</b>")
     lines.append(f"{_t(user_id, 'sni_conns_lbl')}: <b>{act_conns}</b> / <b>{dev_cnt}</b>")
 
+    lines.append("")
     chosen_labels = [lbl for pid, lbl in _SNI_PRESET_LABELS if pid in active_presets]
     pr_str = ", ".join(chosen_labels) if chosen_labels else _t(user_id, "sni_presets_none")
     lines.append(f"{_t(user_id, 'sni_presets_lbl')}: <b>{_esc(pr_str)}</b>")
@@ -3008,12 +3323,14 @@ def _format_sni_preset_domains(
         body = _t(user_id, "sni_doms_empty")
     else:
         shown: List[str] = []
-        used = len(header) + 32
+        # Reserve wire bytes for header, <code> wrapper, and trailing "more" hint.
+        max_body = max(256, 3900 - len(header) - 48)
+        used = 0
         for d in doms:
-            line = _esc(d)
-            if used + len(line) + 1 > 3700:
+            line = _esc(d if len(d) <= 255 else (d[:254] + "…"))
+            if shown and used + len(line) + 1 > max_body:
                 rem = len(doms) - len(shown)
-                shown.append(_tf(user_id, "sni_doms_more", rem))
+                shown.append(_esc(_tf(user_id, "sni_doms_more", rem)))
                 break
             shown.append(line)
             used += len(line) + 1
@@ -3193,6 +3510,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     _t(user_id, "rpc_down"), parse_mode="HTML")
                 return
             if res.get("ok"):
+                invalidate_rpc_read_cache()
                 _ADMIN_CACHE["ids"] = None
                 ADMIN_IDS.clear()
                 for admin in res.get("admins") or []:
@@ -3257,20 +3575,25 @@ async def on_callback(update: Update,
     if query is None or user_id is None:
         return
     if not is_admin(user_id):
-        await query.answer(_tf(user_id, "your_id", user_id)[:180],
+        await _safe_answer(query, _tf(user_id, "your_id", user_id)[:180],
                            show_alert=True)
         return
     # Сообщение могло исчезнуть (чат почищен): без guard'а первое же
     # обращение к query.message роняет обработчик (playbook §4).
     if query.message is None:
-        await query.answer(_t(user_id, "menu_expired"), show_alert=True)
+        await _safe_answer(query, _t(user_id, "menu_expired"), show_alert=True)
         return
     if _too_fast(user_id):
-        await query.answer(_t(user_id, "too_fast"))
+        await _safe_answer(query, _t(user_id, "too_fast"))
         return
 
     data = query.data or ""
-    await query.answer()
+    if user_id in _INFLIGHT and _cb_needs_inflight_slot(data):
+        await _safe_answer(query, _t(user_id, "busy"), show_alert=True)
+        return
+    # Acknowledge Telegram immediately before any slow RPC or screen render
+    # so inline buttons never hang with a loading spinner.
+    await _safe_answer(query)
     _sweep_confirms()
     # Любая навигация отменяет ожидание типизированного слова.
     if not data.startswith("y:"):
@@ -3487,14 +3810,33 @@ def _format_update_check(user_id: int, doc: dict) -> Tuple[str, List[List[Inline
         if wn:
             lines.append("")
             lines.append(f"<b>{_t(user_id, 'upd_whats_new_hdr')}</b>")
+            used_len = sum(len(x) + 1 for x in lines)
+            clipped = False
             for blk in wn[:3]:
                 ver = str(blk.get("version") or "")
                 ttl = str(blk.get("title") or "")
                 hdr = f"{ver} — {ttl}" if ttl else ver
                 if hdr:
-                    lines.append(f"<b>{_esc(hdr)}</b>")
+                    hdr_line = f"<b>{_esc(hdr[:120] + ('…' if len(hdr) > 120 else ''))}</b>"
+                    if used_len + len(hdr_line) + 1 > 3700:
+                        clipped = True
+                        break
+                    lines.append(hdr_line)
+                    used_len += len(hdr_line) + 1
                 for it in (blk.get("items") or [])[:4]:
-                    lines.append(f"• {_esc(it)}")
+                    it_s = str(it)
+                    if len(it_s) > 180:
+                        it_s = it_s[:179] + "…"
+                    it_line = f"• {_esc(it_s)}"
+                    if used_len + len(it_line) + 1 > 3700:
+                        clipped = True
+                        break
+                    lines.append(it_line)
+                    used_len += len(it_line) + 1
+                if clipped:
+                    break
+            if clipped:
+                lines.append("<i>…</i>")
         rows.append([InlineKeyboardButton(
             _tf(user_id, "upd_install_btn", rem), callback_data="up:run")])
     else:
@@ -3527,10 +3869,12 @@ async def up_on_callback(query, user_id: int, data: str) -> None:
         return
     if data == "up:run":
         if user_id in _INFLIGHT:
-            await query.answer(_t(user_id, "busy"), show_alert=True)
+            await _safe_answer(query, _t(user_id, "busy"), show_alert=True)
             return
+        await _safe_answer(query)
         _INFLIGHT.add(user_id)
         try:
+            await safe_edit(query, _t(user_id, "working"))
             lang = get_user_lang(user_id)
             _n, _a, timeout = ACTION_SPECS["update_run"]
             res = await rpc_action("update_run", [str(user_id), lang], user_id, timeout)

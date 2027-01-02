@@ -78,15 +78,15 @@
         graphite: ["oklch(0.95 0 0)", E],
         custom: ["oklch(0.66 0.16 " + hue + ")", D]
       } : {
-        dns: ["oklch(0.51 0.145 232)", W],
-        ga: ["oklch(0.50 0.13 222)", W],
-        blue: ["oklch(0.52 0.195 253.83)", W],
-        sky: ["oklch(0.72 0.13 228)", E],
-        lavender: ["oklch(0.52 0.19 293)", W],
-        mint: ["oklch(0.74 0.15 163)", E],
-        coral: ["oklch(0.53 0.19 33)", W],
+        dns: ["oklch(0.48 0.145 232)", W],
+        ga: ["oklch(0.47 0.13 222)", W],
+        blue: ["oklch(0.49 0.195 253.83)", W],
+        sky: ["oklch(0.47 0.13 228)", W],
+        lavender: ["oklch(0.49 0.19 293)", W],
+        mint: ["oklch(0.46 0.125 163)", W],
+        coral: ["oklch(0.50 0.185 33)", W],
         graphite: ["oklch(0.24 0.006 286)", W],
-        custom: ["oklch(0.51 0.16 " + hue + ")", W]
+        custom: ["oklch(0.48 0.155 " + hue + ")", W]
       };
       var acc = AC[ap.accent] || AC.dns;
       if (useTg && hex.test(tg.button_color || "")) {
@@ -138,6 +138,7 @@
           <section class="gx-page" data-page="overview"></section>
           <section class="gx-page" data-page="users" hidden></section>
           <section class="gx-page" data-page="filters" hidden></section>
+          <section class="gx-page" data-page="sni" hidden></section>
           <section class="gx-page" data-page="upstreams" hidden></section>
           <section class="gx-page" data-page="network" hidden></section>
           <section class="gx-page" data-page="logs" hidden></section>

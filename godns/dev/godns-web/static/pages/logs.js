@@ -48,16 +48,25 @@ let svcOutput = '';
 let svcTitle = '';
 
 let unsubLive = null;
+let logsVisHandler = null;
 let clockTimer = null;
 let searchTimer = null;
 let activeQueryReq = 0;
 let activeHost = null;
 let liveDom = null; // references to currently mounted live explorer elements
+let hiddenQueue = [];
+let hiddenDirty = false;
+let hiddenResync = false;
+let hiddenStorageDirty = false;
 
 function cleanupLive() {
   if (unsubLive) {
     unsubLive();
     unsubLive = null;
+  }
+  if (logsVisHandler) {
+    document.removeEventListener('visibilitychange', logsVisHandler);
+    logsVisHandler = null;
   }
   if (clockTimer) {
     clearInterval(clockTimer);
@@ -72,6 +81,10 @@ function cleanupLive() {
     searchTimer = null;
   }
   rafQueue = [];
+  hiddenQueue = [];
+  hiddenDirty = false;
+  hiddenResync = false;
+  hiddenStorageDirty = false;
   liveDom = null;
 }
 
@@ -641,28 +654,37 @@ function updateLiveBarStats(st, connected, liveEnabled) {
   const badge = liveDom.stateBadge;
   const badgeText = liveDom.stateText;
   if (badge && badgeText) {
-    badge.className = 'gx-livestate';
+    let nextCls = 'gx-livestate gx-livestate--off';
+    let nextTxt = t('ui_log_live_reconn');
     if (liveEnabled === false) {
-      badge.classList.add('gx-livestate--off');
-      badgeText.textContent = t('ui_log_live_off');
+      nextTxt = t('ui_log_live_off');
     } else if (livePaused) {
-      badge.classList.add('gx-livestate--paused');
-      badgeText.textContent = t('ui_log_live_paused');
+      nextCls = 'gx-livestate gx-livestate--paused';
+      nextTxt = t('ui_log_live_paused');
     } else if (connected) {
-      badge.classList.add('gx-livestate--on');
-      badgeText.textContent = t('ui_log_live_on');
-    } else {
-      badge.classList.add('gx-livestate--off');
-      badgeText.textContent = t('ui_log_live_reconn');
+      nextCls = 'gx-livestate gx-livestate--on';
+      nextTxt = t('ui_log_live_on');
     }
+    if (badge.className !== nextCls) badge.className = nextCls;
+    if (badgeText.textContent !== nextTxt) badgeText.textContent = nextTxt;
   }
   if (liveDom.qpsEl) {
     const qps = Number(s.qps) || 0;
-    liveDom.qpsEl.textContent = t('ui_log_stat_qps', qps < 10 ? qps.toFixed(1).replace(/\.0$/, '') : Math.round(qps));
+    const nextQps = t('ui_log_stat_qps', qps < 10 ? qps.toFixed(1).replace(/\.0$/, '') : Math.round(qps));
+    if (liveDom.qpsEl.textContent !== nextQps) liveDom.qpsEl.textContent = nextQps;
   }
-  if (liveDom.m1El) liveDom.m1El.textContent = t('ui_log_stat_1m', fmtNum(s.total_1m || 0));
-  if (liveDom.blkEl) liveDom.blkEl.textContent = t('ui_log_stat_blk', fmtNum(s.blocked_1m || 0));
-  if (liveDom.cacheEl) liveDom.cacheEl.textContent = t('ui_log_stat_cache', fmtNum(s.cached_1m || 0));
+  if (liveDom.m1El) {
+    const nextM1 = t('ui_log_stat_1m', fmtNum(s.total_1m || 0));
+    if (liveDom.m1El.textContent !== nextM1) liveDom.m1El.textContent = nextM1;
+  }
+  if (liveDom.blkEl) {
+    const nextBlk = t('ui_log_stat_blk', fmtNum(s.blocked_1m || 0));
+    if (liveDom.blkEl.textContent !== nextBlk) liveDom.blkEl.textContent = nextBlk;
+  }
+  if (liveDom.cacheEl) {
+    const nextCache = t('ui_log_stat_cache', fmtNum(s.cached_1m || 0));
+    if (liveDom.cacheEl.textContent !== nextCache) liveDom.cacheEl.textContent = nextCache;
+  }
 }
 
 function updatePendingPill() {
@@ -895,23 +917,53 @@ function syncFilterControlsAndReload(ctx) {
 
 function buildStorageCard(storageData, ctx) {
   const slot = el('div');
+  let storRefs = null;
+  let builtMaxMb = null;
+  let builtCustomOpen = null;
 
   const paint = (st) => {
-    slot.innerHTML = '';
     const d = st || {};
     const maxMb = Number(d.max_mb ?? 5120);
     const totalBytes = Number(d.total_bytes || 0);
     const effMax = Number(d.effective_max_bytes || 0);
     const pct = (maxMb > 0 && effMax > 0) ? Math.min(100, Math.round((totalBytes / effMax) * 1000) / 10) : 0;
     const fillTone = pct >= 90 ? ' gx-qbar__fill--danger' : (pct >= 75 ? ' gx-qbar__fill--warn' : '');
-
-    const barEl = el('div', { class: 'gx-qbar' },
-      el('div', { class: `gx-qbar__fill${fillTone}` }));
-    barEl.firstChild.style.width = `${maxMb > 0 ? Math.max(pct, totalBytes > 0 ? 1 : 0) : 0}%`;
-
     const usedLabel = maxMb === 0
       ? t('ui_log_stor_ram_only')
       : t('ui_log_stor_used', fmtBytes(totalBytes), fmtBytes(effMax || (maxMb * 1024 * 1024)));
+    const pctText = maxMb > 0 ? `${pct}%` : 'RAM';
+    const barWidth = `${maxMb > 0 ? Math.max(pct, totalBytes > 0 ? 1 : 0) : 0}%`;
+    const rowsShown = maxMb === 0 ? (d.ram_rows || 0) : (d.rows_count || 0);
+    const rowsText = fmtNum(rowsShown);
+    const domsText = fmtNum(d.unique_domains || 0);
+    const oldestStr = d.oldest_ts_ms ? humanDate(new Date(Number(d.oldest_ts_ms)).toISOString()) : '—';
+    const estStr = d.est_capacity_rows > 0 ? `~${fmtShort(d.est_capacity_rows)}` : '—';
+    const diskText = fmtBytes(d.disk_free_bytes);
+
+    if (storRefs && builtMaxMb === maxMb && builtCustomOpen === customQuotaOpen && slot.childElementCount > 0) {
+      if (storRefs.usedEl.textContent !== usedLabel) storRefs.usedEl.textContent = usedLabel;
+      if (storRefs.pctEl.textContent !== pctText) storRefs.pctEl.textContent = pctText;
+      const nextFillCls = `gx-qbar__fill${fillTone}`;
+      if (storRefs.fillEl.className !== nextFillCls) storRefs.fillEl.className = nextFillCls;
+      if (storRefs.fillEl.style.width !== barWidth) storRefs.fillEl.style.width = barWidth;
+      if (storRefs.rowsEl.textContent !== rowsText) storRefs.rowsEl.textContent = rowsText;
+      if (storRefs.domsEl.textContent !== domsText) storRefs.domsEl.textContent = domsText;
+      if (storRefs.oldestEl.textContent !== oldestStr) {
+        storRefs.oldestEl.textContent = oldestStr;
+        storRefs.oldestEl.title = oldestStr;
+      }
+      if (storRefs.estEl.textContent !== estStr) storRefs.estEl.textContent = estStr;
+      if (storRefs.diskEl.textContent !== diskText) storRefs.diskEl.textContent = diskText;
+      return;
+    }
+
+    slot.innerHTML = '';
+    builtMaxMb = maxMb;
+    builtCustomOpen = customQuotaOpen;
+
+    const fillEl = el('div', { class: `gx-qbar__fill${fillTone}` });
+    fillEl.style.width = barWidth;
+    const barEl = el('div', { class: 'gx-qbar' }, fillEl);
 
     const applyQuota = async (mbVal) => {
       const n = Number(mbVal);
@@ -998,35 +1050,38 @@ function buildStorageCard(storageData, ctx) {
       }
     };
 
-    const rowsShown = maxMb === 0 ? (d.ram_rows || 0) : (d.rows_count || 0);
-    const oldestStr = d.oldest_ts_ms ? humanDate(new Date(Number(d.oldest_ts_ms)).toISOString()) : '—';
-    const estStr = d.est_capacity_rows > 0 ? `~${fmtShort(d.est_capacity_rows)}` : '—';
+    const usedEl = el('span', { class: 'gx-stor__used', text: usedLabel });
+    const pctEl = el('span', { class: 'gx-stor__pct', text: pctText });
+    const rowsEl = el('span', { class: 'gx-stor__v', text: rowsText });
+    const domsEl = el('span', { class: 'gx-stor__v', text: domsText });
+    const oldestEl = el('span', { class: 'gx-stor__v', text: oldestStr, title: oldestStr });
+    const estEl = el('span', { class: 'gx-stor__v', text: estStr });
+    const diskEl = el('span', { class: 'gx-stor__v', text: diskText });
+    storRefs = { usedEl, pctEl, fillEl, rowsEl, domsEl, oldestEl, estEl, diskEl };
 
     slot.append(U.sec(
       t('ui_log_stor_title'),
       t('ui_log_stor_desc'),
       [
         el('div', { class: 'gx-stor' },
-          el('div', { class: 'gx-stor__barhead' },
-            el('span', { class: 'gx-stor__used', text: usedLabel }),
-            el('span', { class: 'gx-stor__pct', text: maxMb > 0 ? `${pct}%` : 'RAM' })),
+          el('div', { class: 'gx-stor__barhead' }, usedEl, pctEl),
           barEl,
           el('div', { class: 'gx-stor__stats' },
             el('div', { class: 'gx-stor__stat' },
               el('span', { class: 'gx-stor__k', text: t('ui_log_stor_rows') }),
-              el('span', { class: 'gx-stor__v', text: fmtNum(rowsShown) })),
+              rowsEl),
             el('div', { class: 'gx-stor__stat' },
               el('span', { class: 'gx-stor__k', text: t('ui_log_stor_domains') }),
-              el('span', { class: 'gx-stor__v', text: fmtNum(d.unique_domains || 0) })),
+              domsEl),
             el('div', { class: 'gx-stor__stat' },
               el('span', { class: 'gx-stor__k', text: t('ui_log_stor_oldest') }),
-              el('span', { class: 'gx-stor__v', text: oldestStr, title: oldestStr })),
+              oldestEl),
             el('div', { class: 'gx-stor__stat' },
               el('span', { class: 'gx-stor__k', text: t('ui_log_stor_est') }),
-              el('span', { class: 'gx-stor__v', text: estStr })),
+              estEl),
             el('div', { class: 'gx-stor__stat' },
               el('span', { class: 'gx-stor__k', text: t('ui_log_stor_disk') }),
-              el('span', { class: 'gx-stor__v', text: fmtBytes(d.disk_free_bytes) }))),
+              diskEl)),
           quotaRow,
           customBox),
       ],
@@ -1220,6 +1275,7 @@ function renderFeedView(host, payload, ctx) {
       reloadQueriesOnly(ctx);
     },
   });
+  searchInput.dataset.searchInput = '1';
 
   const searchWrap = el('div', { class: 'gx-qsearch' },
     icon('magnifier', 15),
@@ -1383,28 +1439,43 @@ function renderFeedView(host, payload, ctx) {
     storageCard.node,
   );
 
-  // Subscribe to SSE live events and start 1s relative clock ticker
+  // Subscribe to SSE live events and start 1s relative clock ticker (guarded against document.hidden)
   unsubLive = live.subscribe((ev) => {
     if (!ev || activeView !== 'feed' || !liveDom) return;
     if (ev.type === 'status' || ev.type === 'hello') {
-      updateLiveBarStats(ev.stats, ev.type === 'hello' ? true : ev.connected, ev.live_enabled);
       if (ev.type === 'hello' && ev.storage) {
         cachedStorage = ev.storage;
-        storageCard.paint(cachedStorage);
+        if (document.hidden) hiddenStorageDirty = true;
+        else storageCard.paint(cachedStorage);
       }
+      if (document.hidden) {
+        hiddenDirty = true;
+        if (ev.type === 'hello' && ev.resync) hiddenResync = true;
+        return;
+      }
+      updateLiveBarStats(ev.stats, ev.type === 'hello' ? true : ev.connected, ev.live_enabled);
       if (ev.type === 'hello' && ev.resync && !livePaused) {
         reloadQueriesOnly(ctx);
       }
       return;
     }
     if (ev.type === 'resync') {
+      if (document.hidden) {
+        hiddenDirty = true;
+        hiddenResync = true;
+        return;
+      }
       updateLiveBarStats(ev.stats, true, live.getState().live_enabled);
       if (!livePaused) reloadQueriesOnly(ctx);
       return;
     }
     if (ev.type === 'queries') {
-      updateLiveBarStats(ev.stats, true, live.getState().live_enabled);
       const incoming = Array.isArray(ev.items) ? ev.items : [];
+      if (!document.hidden) {
+        updateLiveBarStats(ev.stats, true, live.getState().live_enabled);
+      } else {
+        hiddenDirty = true;
+      }
       if (!incoming.length) return;
       const matched = [];
       let sawNewDot = false;
@@ -1418,8 +1489,13 @@ function renderFeedView(host, payload, ctx) {
         if (!matchesActiveFilters(row)) continue;
         matched.push(row);
       }
-      if (sawNewDot) syncUserSelectOptions(ctx);
+      if (sawNewDot && !document.hidden) syncUserSelectOptions(ctx);
       if (!matched.length) return;
+      if (document.hidden) {
+        for (let i = 0; i < matched.length; i += 1) hiddenQueue.push(matched[i]);
+        if (hiddenQueue.length > MAX_DOM_ROWS) hiddenQueue = hiddenQueue.slice(-MAX_DOM_ROWS);
+        return;
+      }
       if (livePaused || hasSelectionInside(tableWrap) || isScrolledAway(tableWrap)) {
         for (let i = 0; i < matched.length; i += 1) pendingNew.push(matched[i]);
         if (pendingNew.length > 500) pendingNew = pendingNew.slice(-500);
@@ -1431,8 +1507,40 @@ function renderFeedView(host, payload, ctx) {
     }
   });
 
+  logsVisHandler = () => {
+    if (document.hidden || activeView !== 'feed' || !liveDom) return;
+    if (liveDom.tbody) live.tickClocks(liveDom.tbody);
+    const ls = live.getState();
+    updateLiveBarStats(ls.stats, ls.connected, ls.live_enabled);
+    if (hiddenStorageDirty) {
+      hiddenStorageDirty = false;
+      storageCard.paint(cachedStorage);
+    }
+    if (hiddenResync) {
+      hiddenResync = false;
+      hiddenQueue = [];
+      hiddenDirty = false;
+      if (!livePaused) reloadQueriesOnly(ctx);
+      return;
+    }
+    if (hiddenQueue.length) {
+      const batch = hiddenQueue;
+      hiddenQueue = [];
+      if (livePaused || hasSelectionInside(tableWrap) || isScrolledAway(tableWrap)) {
+        for (let i = 0; i < batch.length; i += 1) pendingNew.push(batch[i]);
+        if (pendingNew.length > 500) pendingNew = pendingNew.slice(-500);
+        updatePendingPill();
+      } else {
+        prependNormalizedRows(batch, ctx, false);
+      }
+    }
+    hiddenDirty = false;
+  };
+  document.addEventListener('visibilitychange', logsVisHandler);
+
   live.start();
   clockTimer = setInterval(() => {
+    if (document.hidden) return;
     if (liveDom && liveDom.tbody) live.tickClocks(liveDom.tbody);
   }, 1000);
 }
@@ -1840,6 +1948,10 @@ function renderDiagView(host, payload, ctx) {
 }
 
 function scrubHashParams(ctx) {
+  if (ctx && typeof ctx.scrubParams === 'function') {
+    ctx.scrubParams(['view', 'user', 'q', 'outcome']);
+    return;
+  }
   if (typeof location !== 'undefined' && location.hash && location.hash.includes('?')) {
     const base = location.hash.split('?')[0];
     if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
@@ -1878,7 +1990,9 @@ export default {
     }
     if (data && data.storage) {
       cachedStorage = data.storage;
-      if (liveDom && typeof liveDom.storagePaint === 'function') {
+      if (document.hidden) {
+        hiddenStorageDirty = true;
+      } else if (liveDom && typeof liveDom.storagePaint === 'function') {
         liveDom.storagePaint(cachedStorage);
       }
     }

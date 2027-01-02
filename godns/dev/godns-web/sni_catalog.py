@@ -1125,6 +1125,9 @@ def list_presets() -> list[dict[str, Any]]:
     return result
 
 
+DOMAIN_MATCH_CACHE_MAX = 4096
+
+
 class DomainMatcher:
     """Fast O(labels) exact + suffix matcher where `exclude_domains` always win."""
 
@@ -1134,6 +1137,7 @@ class DomainMatcher:
         "_exclude_exact",
         "_exclude_suffix",
         "_rule_count",
+        "_match_cache",
     )
 
     def __init__(
@@ -1152,6 +1156,7 @@ class DomainMatcher:
         self._suffix: dict[str, str] = {}
         self._exclude_exact: set[str] = set()
         self._exclude_suffix: set[str] = set()
+        self._match_cache: dict[str, tuple[bool, str]] = {}
 
         norm_blocks = normalize_custom_blocks(custom_blocks)
         enabled_cb_domains = _enabled_custom_block_domains(norm_blocks)
@@ -1253,11 +1258,15 @@ class DomainMatcher:
             else:
                 matcher._suffix.setdefault(host, "custom")
         matcher._rule_count = len(matcher._exact) + len(matcher._suffix)
+        matcher._match_cache.clear()
         return matcher
 
     @property
     def rule_count(self) -> int:
         return self._rule_count
+
+    def clear_cache(self) -> None:
+        self._match_cache.clear()
 
     def is_excluded(self, hostname: str) -> bool:
         """Return True if `hostname` is excluded by `exclude_domains`."""
@@ -1280,28 +1289,40 @@ class DomainMatcher:
 
     def match(self, hostname: str) -> tuple[bool, str]:
         """Match `hostname` against enabled rules; returns `(matched, preset_id)`."""
-        host = (hostname or "").strip().lower().rstrip(".")
+        if not hostname:
+            return False, ""
+        cache = self._match_cache
+        hit = cache.get(hostname)
+        if hit is not None:
+            return hit
+        host = hostname.strip().lower().rstrip(".")
         if not host or len(host) > MAX_DOMAIN_LEN:
-            return False, ""
-        # Exclusions always take highest precedence
-        if self.is_excluded(host):
-            return False, ""
-        # Exact (`full:`) match
-        tag = self._exact.get(host)
-        if tag is not None:
-            return True, tag
-        # Most-specific suffix match
-        if self._suffix:
-            cur = host
-            while cur:
-                stag = self._suffix.get(cur)
-                if stag is not None:
-                    return True, stag
-                dot = cur.find(".")
-                if dot < 0:
-                    break
-                cur = cur[dot + 1:]
-        return False, ""
+            res = (False, "")
+        elif self.is_excluded(host):
+            # Exclusions always take highest precedence
+            res = (False, "")
+        else:
+            tag = self._exact.get(host)
+            if tag is not None:
+                res = (True, tag)
+            else:
+                res = (False, "")
+                if self._suffix:
+                    cur = host
+                    suffix = self._suffix
+                    while cur:
+                        stag = suffix.get(cur)
+                        if stag is not None:
+                            res = (True, stag)
+                            break
+                        dot = cur.find(".")
+                        if dot < 0:
+                            break
+                        cur = cur[dot + 1:]
+        if len(cache) >= DOMAIN_MATCH_CACHE_MAX:
+            cache.clear()
+        cache[hostname] = res
+        return res
 
 
 def compile_domain_list(

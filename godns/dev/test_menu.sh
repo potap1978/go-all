@@ -1083,6 +1083,32 @@ PY
     grep -q "gemini.google.com" "${SB}/v137_sni_pick.txt" || _sni7_ok="no:dom_view"
     [ "$_SAVED_SNI_PRESETS" = "gemini,openai,dev_vendors,games,streaming" ] || _sni7_ok="no:saved:${_SAVED_SNI_PRESETS}"
     [ "$_sni7_ok" = "yes" ] && echo "OK_SNI_8PRESETS_DOMS" || echo "BAD_SNI_8PRESETS_DOMS:${_sni7_ok}"
+
+    # v1.3.14 Wave 2: --help column alignment + _cli_parse_update_json single-pass parser
+    _w2_help=$(GODNS_DIR="${SB}/w2h" "$BASH" "${SCRIPT_DIR}/godns.sh" --help 2>/dev/null) || _w2_help=""
+    _w2_h_ok=$(python3 - "$_w2_help" <<'PYH'
+import sys
+lines = [ln for ln in sys.argv[1].splitlines() if ln.startswith("  godns")]
+assert len(lines) >= 8, len(lines)
+# Every description starts at column 28 ("  " + 25-char pad_label + " ")
+cols = set()
+for ln in lines:
+    assert len(ln) > 28 and ln[27] == " " and ln[28] != " ", repr(ln)
+    cols.add(28)
+print("OK" if cols == {28} else "BAD")
+PYH
+    ) || _w2_h_ok="BAD"
+    eval "$(sed -n '/^_cli_parse_update_json()/,/^}/p' "${SCRIPT_DIR}/godns.sh")"
+    _w2_u=$(printf '%s' '{"ok":true,"remote":"1.4.0","short_sha":"deadbee","update_available":true,"same_version_new_sha":false,"whats_new":[{"version":"1.4.0","title":"Speed","items":["Fast cache"]}]}' | _cli_parse_update_json)
+    _w2_u_err=$(printf '%s' '{"ok":false,"reason":"token_needed"}' | _cli_parse_update_json)
+    if [ "$_w2_h_ok" = "OK" ] \
+       && printf '%s' "$_w2_u" | grep -q $'^yes\tnetwork\t1.4.0\tdeadbee\tyes\tno$' \
+       && printf '%s' "$_w2_u" | grep -q 'Fast cache' \
+       && printf '%s' "$_w2_u_err" | grep -q $'^no\ttoken_needed\t'; then
+        echo "OK_W2_CLI_HELP_UPD"
+    else
+        echo "BAD_W2_CLI_HELP_UPD:${_w2_h_ok}"
+    fi
 ) > "${SB}/v132_menu.out"
 
 for _tp in \
@@ -1091,7 +1117,8 @@ for _tp in \
     "OK_WCERT_CLEAN_ROW|v1.3.2: wizard_cert shows crisp domain · source · N days without raw PEM path" \
     "OK_SETUP_LINK_BOX|v1.3.2: cli_setup_link renders compact box with standalone URL & sudo godns fallback" \
     "OK_HINTS_76COL|v1.3.2: multi_ip_443_tip and ipmap_rec_wild fit <= 76 visible cols in RU & EN" \
-    "OK_SNI_8PRESETS_DOMS|v1.3.7 Wave 7: CLI SNI picker renders all 8 presets (RU/EN), inspects domains via v<N> & saves new presets"; do
+    "OK_SNI_8PRESETS_DOMS|v1.3.7 Wave 7: CLI SNI picker renders all 8 presets (RU/EN), inspects domains via v<N> & saves new presets" \
+    "OK_W2_CLI_HELP_UPD|v1.3.14 Wave 2: godns --help aligned at col 28 & _cli_parse_update_json single-pass parse"; do
     _tg="${_tp%%|*}"; _lb="${_tp#*|}"
     grep -q "^${_tg}$" "${SB}/v132_menu.out" && ok "$_lb" || bad "$_lb" "$(cat "${SB}/v132_menu.out")"
 done

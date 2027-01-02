@@ -15,6 +15,8 @@ let analyticsReqSeq = 0;
 let cachedUpstreams = null;
 let cachedAnalytics = {};
 let unsubLive = null;
+let overviewVisHandler = null;
+let livePaintRaf = null;
 let activeHost = null;
 let liveCtx = null;
 let livePaused = false;
@@ -28,6 +30,14 @@ function cleanupLive() {
   if (unsubLive) {
     unsubLive();
     unsubLive = null;
+  }
+  if (overviewVisHandler) {
+    document.removeEventListener('visibilitychange', overviewVisHandler);
+    overviewVisHandler = null;
+  }
+  if (livePaintRaf) {
+    cancelAnimationFrame(livePaintRaf);
+    livePaintRaf = null;
   }
   if (resyncTimer) {
     clearTimeout(resyncTimer);
@@ -113,44 +123,6 @@ function userDotIdx(seed) {
     h = (h * 31 + s.charCodeAt(i)) >>> 0;
   }
   return h % 8;
-}
-
-function buildProportionalBarSvg(segments) {
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'gx-distbar__svg');
-  svg.setAttribute('viewBox', '0 0 1000 10');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const bg = document.createElementNS(SVG_NS, 'rect');
-  bg.setAttribute('x', '0');
-  bg.setAttribute('y', '0');
-  bg.setAttribute('width', '1000');
-  bg.setAttribute('height', '10');
-  bg.setAttribute('class', 'gx-distseg--empty');
-  svg.append(bg);
-
-  let curX = 0;
-  const total = segments.reduce((acc, s) => acc + Math.max(0, Number(s.value) || 0), 0);
-  if (total > 0) {
-    segments.forEach((seg) => {
-      const val = Math.max(0, Number(seg.value) || 0);
-      if (val <= 0) return;
-      const w = Math.max(4, Math.round((val / total) * 1000));
-      const drawW = Math.min(w, Math.max(0, 1000 - curX));
-      if (drawW <= 0) return;
-      const r = document.createElementNS(SVG_NS, 'rect');
-      r.setAttribute('x', String(curX));
-      r.setAttribute('y', '0');
-      r.setAttribute('width', String(drawW));
-      r.setAttribute('height', '10');
-      r.setAttribute('class', seg.cls);
-      svg.append(r);
-      curX += drawW;
-    });
-  }
-  return svg;
 }
 
 function buildRankFillSvg(pctVal, toneCls) {
@@ -378,13 +350,6 @@ export default {
     }
 
     // 2. Upgraded 4-KPI Strip (synced live with active analytics window)
-    const wins = (d.stats && Array.isArray(d.stats.windows)) ? d.stats.windows : [];
-    const winMap = Object.fromEntries(wins.map((w) => [w.name, w]));
-    const w1d = winMap['1d'];
-    const w1h = winMap['1h'];
-
-    const fs = d.filters_summary || {};
-    const us = d.users_summary || {};
     const winLabelFor = (w) => {
       if (w === '1h') return t('ui_ov_an_win_1h');
       if (w === '7d') return t('ui_ov_an_win_7d');
@@ -398,9 +363,14 @@ export default {
     let kpiNodes = null;
     let sniStripRefs = null;
     let chartSlotRef = null;
-    let distBarSlotRef = null;
+    let distBarRefs = null;
     let renderDestListFn = null;
     let renderClientsListFn = null;
+    let lastChartSig = '';
+    let lastDestSig = '';
+    let lastClientsSig = '';
+    let hiddenDirty = false;
+    let rafFlags = { chart: false, dist: false, dest: false, clients: false, bumpQ: false, bumpBlk: false };
     let liveState = live.getState();
 
     const liveChipDot = el('span', { class: `gx-snidot${(!livePaused && liveState.connected) ? ' gx-snidot--pulse' : ' gx-snidot--idle'}`, 'aria-hidden': 'true' });
@@ -420,19 +390,248 @@ export default {
       liveChipDot.classList.toggle('gx-snidot--pulse', !livePaused && Boolean(isConn));
       liveChipDot.classList.toggle('gx-snidot--paused', livePaused);
       liveChipDot.classList.toggle('gx-snidot--idle', !livePaused && !isConn);
-      liveChipLbl.textContent = livePaused
+      const nextLbl = livePaused
         ? t('ui_live_paused_badge')
         : (isConn ? t('ui_live_badge') : t('ui_live_reconn'));
+      if (liveChipLbl.textContent !== nextLbl) liveChipLbl.textContent = nextLbl;
+    };
+
+    const setTextIfChanged = (node, txt) => {
+      if (node && node.textContent !== txt) {
+        node.textContent = txt;
+        return true;
+      }
+      return false;
+    };
+
+    const bumpNode = (node) => {
+      if (!node || !node.classList) return;
+      node.classList.remove('gx-live-bump');
+      if (typeof node.offsetWidth === 'number') { void node.offsetWidth; }
+      node.classList.add('gx-live-bump');
+    };
+
+    const computeKpiViewModel = () => {
+      const wins = (d.stats && Array.isArray(d.stats.windows)) ? d.stats.windows : [];
+      const winMap = Object.fromEntries(wins.map((w) => [w.name, w]));
+      const w1d = winMap['1d'];
+      const w1h = winMap['1h'];
+      const fs = d.filters_summary || {};
+      const us = d.users_summary || {};
+      const anSum = (analytics && analytics.summary) || {};
+      const anHasData = Number(anSum.total) > 0;
+      const sniSum = (analytics && analytics.sni) || d.sni_summary || {};
+      const sniWin = (sniSum.windows && sniSum.windows[analyticsWindow]) || null;
+      const sniDown = sniWin ? (Number(sniWin.bytes_down) || 0) : (Number(sniSum.window_bytes_down ?? sniSum.bytes_down) || 0);
+      const sniUp = sniWin ? (Number(sniWin.bytes_up) || 0) : (Number(sniSum.window_bytes_up ?? sniSum.bytes_up) || 0);
+
+      const q24Raw = w1d && typeof w1d.count === 'number' ? w1d.count : null;
+      const blocked24 = anHasData ? (Number(anSum.blocked) || 0) : (Number(fs.blocked_24h) || 0);
+      const blockedPctNum = anHasData
+        ? Number(anSum.blocked_pct || 0)
+        : ((q24Raw && q24Raw > 0 && blocked24 > 0) ? Math.min(100, Math.round((blocked24 / q24Raw) * 100)) : 0);
+      const blockedPct = blockedPctNum > 0 ? ` (${fmtPct1(blockedPctNum)}%)` : '';
+
+      const kpiQueriesKey = analyticsWindow === '24h'
+        ? t('ui_ov_kpi_day')
+        : `${t('ui_ov_kpi_day').replace(/\s*\([^)]*\)\s*$/, '')} (${winLabelFor(analyticsWindow)})`;
+      const kpiQueriesVal = anHasData ? fmtShort(anSum.total) : winValue(w1d);
+      const liveQpm = Number(anSum.qpm_now) || (liveState.stats && liveState.stats.qps > 0 ? liveState.stats.qps * 60 : 0);
+      const kpiQueriesSub = (anHasData && liveQpm > 0)
+        ? t('ui_ov_kpi_qpm', fmtQpm(liveQpm))
+        : (w1h ? `${t('ui_usr_win_1h')}: ${winValue(w1h)}` : (
+            d.stats && d.stats.last_ago != null
+              ? t('ui_ov_slice_ago', fmtAgo(Date.now() / 1000 - d.stats.last_ago))
+              : t('ui_ov_slices_pending')
+          ));
+
+      const kpiBlkVal = (fs.enabled || blocked24 > 0) ? `${fmtShort(blocked24)}${blockedPct}` : t('ui_flt_off_short');
+      const kpiBlkSub = fs.enabled
+        ? t('ui_ov_kpi_rules_sub', fmtShort(fs.total_rules || 0), fs.sources_enabled || 0)
+        : t('ui_ov_kpi_flt_off_sub');
+
+      const kpiCacheVal = anHasData
+        ? `${fmtPct1(anSum.cache_hit_pct)}%`
+        : (w1d && w1d.cache != null ? `${w1d.cache}%` : '—');
+      const medLat = Number(anSum.p50_latency_ms || anSum.avg_latency_ms || 0);
+      const kpiCacheSub = (anHasData && medLat > 0)
+        ? t('ui_ov_kpi_lat_sub', Math.round(medLat))
+        : (w1d && w1d.fails != null ? `SERVFAIL: ${fmtNum(w1d.fails)}` : t('ui_ov_slices_pending'));
+
+      const sniTotalBytes = sniDown + sniUp;
+      const kpiUsersVal = `${fmtNum(us.active ?? 0)} / ${fmtNum(us.total ?? 0)}`;
+      const kpiSniSub = (sniSum.enabled || sniTotalBytes > 0)
+        ? `SNI: ↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}${Number(sniSum.active_conns) > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(sniSum.active_conns))}` : ''}`
+        : t('ui_ov_kpi_sni_off');
+
+      return {
+        fsEnabled: Boolean(fs.enabled),
+        kpiQueriesKey,
+        kpiQueriesVal,
+        kpiQueriesSub,
+        kpiBlkVal,
+        kpiBlkSub,
+        kpiCacheVal,
+        kpiCacheSub,
+        kpiUsersVal,
+        kpiSniSub,
+      };
+    };
+
+    const paintKpis = (opts = {}) => {
+      const vm = computeKpiViewModel();
+      if (kpiNodes && kpiSlot.childElementCount > 0) {
+        setTextIfChanged(kpiNodes.qKey, vm.kpiQueriesKey);
+        if (setTextIfChanged(kpiNodes.qVal, vm.kpiQueriesVal) && opts.bumpQ) bumpNode(kpiNodes.qVal);
+        setTextIfChanged(kpiNodes.qSub, vm.kpiQueriesSub);
+        if (setTextIfChanged(kpiNodes.blkVal, vm.kpiBlkVal) && opts.bumpBlk) bumpNode(kpiNodes.blkVal);
+        setTextIfChanged(kpiNodes.blkSub, vm.kpiBlkSub);
+        setTextIfChanged(kpiNodes.cacheVal, vm.kpiCacheVal);
+        setTextIfChanged(kpiNodes.cacheSub, vm.kpiCacheSub);
+        setTextIfChanged(kpiNodes.usersVal, vm.kpiUsersVal);
+        setTextIfChanged(kpiNodes.sniSub, vm.kpiSniSub);
+        return;
+      }
+      kpiSlot.innerHTML = '';
+      const tilesGrid = U.tiles([
+        {
+          k: vm.kpiQueriesKey,
+          v: vm.kpiQueriesVal,
+          big: true,
+          tone: 'accent',
+          icon: 'chart-column',
+          s: vm.kpiQueriesSub,
+        },
+        {
+          k: t('ui_ov_kpi_blocked'),
+          v: vm.kpiBlkVal,
+          big: true,
+          tone: vm.fsEnabled ? 'success' : '',
+          icon: 'shield-check',
+          s: vm.kpiBlkSub,
+        },
+        {
+          k: t('ui_ov_kpi_speed_cache'),
+          v: vm.kpiCacheVal,
+          big: true,
+          icon: 'database',
+          s: vm.kpiCacheSub,
+        },
+        {
+          k: t('ui_ov_kpi_users_sni'),
+          v: vm.kpiUsersVal,
+          big: true,
+          icon: 'persons',
+          s: vm.kpiSniSub,
+        },
+      ], { min: '190px', kpi4: true });
+      kpiSlot.append(tilesGrid);
+
+      const tileCards = tilesGrid.querySelectorAll('.gx-tile');
+      kpiNodes = tileCards.length >= 4 ? {
+        qKey: tileCards[0].querySelector('.gx-tile__k'),
+        qVal: tileCards[0].querySelector('.gx-tile__v'),
+        qSub: tileCards[0].querySelector('.gx-tile__s'),
+        blkVal: tileCards[1].querySelector('.gx-tile__v'),
+        blkSub: tileCards[1].querySelector('.gx-tile__s'),
+        cacheVal: tileCards[2].querySelector('.gx-tile__v'),
+        cacheSub: tileCards[2].querySelector('.gx-tile__s'),
+        usersVal: tileCards[3].querySelector('.gx-tile__v'),
+        sniSub: tileCards[3].querySelector('.gx-tile__s'),
+      } : null;
+    };
+
+    const updateDistBarInPlace = () => {
+      if (!distBarRefs) return;
+      const curSum = (analytics && analytics.summary) || {};
+      const curTot = Number(curSum.total) || 0;
+      const cachedCnt = Number(curSum.cached) || 0;
+      const upsCnt = Number(curSum.upstream) || 0;
+      const sniCnt = Number(curSum.sni_proxy) || 0;
+      const blkCnt = Number(curSum.blocked) || 0;
+      const pctOf = (v) => (curTot > 0 ? (v / curTot) * 100 : 0);
+
+      const vals = [cachedCnt, upsCnt, sniCnt, blkCnt];
+      const total = vals.reduce((acc, v) => acc + Math.max(0, v), 0);
+      let curX = 0;
+      for (let i = 0; i < distBarRefs.rects.length; i += 1) {
+        const r = distBarRefs.rects[i];
+        const v = Math.max(0, vals[i]);
+        if (total > 0 && v > 0) {
+          const w = Math.max(4, Math.round((v / total) * 1000));
+          const drawW = Math.min(w, Math.max(0, 1000 - curX));
+          r.setAttribute('x', String(curX));
+          r.setAttribute('width', String(drawW));
+          curX += drawW;
+        } else {
+          r.setAttribute('x', '0');
+          r.setAttribute('width', '0');
+        }
+      }
+      setTextIfChanged(distBarRefs.lblCache, t('ui_ov_leg_cache', fmtPct1(curSum.cache_hit_pct ?? pctOf(cachedCnt))));
+      setTextIfChanged(distBarRefs.lblUps, t('ui_ov_leg_upstream', fmtPct1(pctOf(upsCnt))));
+      setTextIfChanged(distBarRefs.lblSni, t('ui_ov_leg_sni', fmtPct1(curSum.sni_pct ?? pctOf(sniCnt))));
+      setTextIfChanged(distBarRefs.lblBlk, t('ui_ov_leg_blocked', fmtPct1(curSum.blocked_pct ?? pctOf(blkCnt))));
+    };
+
+    const updateSniStripInPlace = () => {
+      if (!sniStripRefs) return;
+      const sni = (analytics && analytics.sni) || d.sni_summary || {};
+      const wObj = (sni.windows && sni.windows[analyticsWindow]) || null;
+      const downB = wObj ? (Number(wObj.bytes_down) || 0) : (Number(sni.window_bytes_down ?? sni.bytes_down) || 0);
+      const upB = wObj ? (Number(wObj.bytes_up) || 0) : (Number(sni.window_bytes_up ?? sni.bytes_up) || 0);
+      const actC = Number(sni.active_conns) || 0;
+      const nextBw = `↓ ${fmtBytes(downB)} / ↑ ${fmtBytes(upB)}`;
+      if (setTextIfChanged(sniStripRefs.sniBwEl, nextBw)) {
+        bumpNode(sniStripRefs.sniBwEl);
+      }
+      const tNode = sniStripRefs.sniConnsChip.querySelector('.gx-chip__t') || sniStripRefs.sniConnsChip;
+      setTextIfChanged(tNode, t('ui_ov_sni_active_conns', fmtNum(actC)));
+      sniStripRefs.sniConnsChip.hidden = !(actC > 0);
+      if (sniStripRefs.paintPresetChips && Array.isArray(sni.by_preset)) {
+        sniStripRefs.paintPresetChips(sni.by_preset);
+      }
+    };
+
+    const refreshAnalyticsInPlace = () => {
+      paintKpis();
+      if (chartSlotRef) chartSlotRef(false);
+      updateDistBarInPlace();
+      if (renderDestListFn) renderDestListFn(false);
+      if (renderClientsListFn) renderClientsListFn(false);
+      updateSniStripInPlace();
+    };
+
+    const scheduleLiveFlush = () => {
+      if (document.hidden) {
+        hiddenDirty = true;
+        return;
+      }
+      if (livePaintRaf) return;
+      livePaintRaf = requestAnimationFrame(() => {
+        livePaintRaf = null;
+        if (document.hidden || !activeHost || !activeHost.isConnected) {
+          hiddenDirty = true;
+          return;
+        }
+        const f = rafFlags;
+        rafFlags = { chart: false, dist: false, dest: false, clients: false, bumpQ: false, bumpBlk: false };
+        paintKpis({ bumpQ: f.bumpQ, bumpBlk: f.bumpBlk });
+        if (f.chart && chartSlotRef) chartSlotRef(false);
+        if (f.dist) updateDistBarInPlace();
+        if (f.dest && renderDestListFn) renderDestListFn(false);
+        if (f.clients && renderClientsListFn) renderClientsListFn(false);
+      });
     };
 
     const scheduleSilentResync = (immediate = false) => {
-      if (livePaused || !activeHost || !activeHost.isConnected) return;
+      if (livePaused || document.hidden || !activeHost || !activeHost.isConnected) return;
       if (resyncTimer) return;
       const elapsed = Date.now() - lastResyncAt;
       const waitMs = immediate ? 0 : Math.max(0, 6000 - elapsed);
       resyncTimer = setTimeout(async () => {
         resyncTimer = null;
-        if (livePaused || !pendingResync || !activeHost || !activeHost.isConnected) return;
+        if (livePaused || document.hidden || !pendingResync || !activeHost || !activeHost.isConnected) return;
         pendingResync = false;
         lastResyncAt = Date.now();
         const myWin = analyticsWindow;
@@ -443,7 +642,11 @@ export default {
           if (res && res.data) {
             cachedAnalytics[myWin] = res.data;
             analytics = res.data;
-            paintAnalytics(false);
+            if (document.hidden) {
+              hiddenDirty = true;
+            } else {
+              refreshAnalyticsInPlace();
+            }
           }
         } catch (err) {
           // Ignore transient resync errors; next pulse retries cleanly
@@ -460,97 +663,6 @@ export default {
       }
     });
 
-    const bumpNode = (node) => {
-      if (!node || !node.classList) return;
-      node.classList.remove('gx-live-bump');
-      if (typeof node.offsetWidth === 'number') { void node.offsetWidth; }
-      node.classList.add('gx-live-bump');
-    };
-
-    const paintKpis = () => {
-      kpiSlot.innerHTML = '';
-      const anSum = (analytics && analytics.summary) || {};
-      const anHasData = Number(anSum.total) > 0;
-      const sniSum = (analytics && analytics.sni) || d.sni_summary || {};
-      const sniWin = (sniSum.windows && sniSum.windows[analyticsWindow]) || null;
-      const sniDown = sniWin ? (Number(sniWin.bytes_down) || 0) : (Number(sniSum.window_bytes_down ?? sniSum.bytes_down) || 0);
-      const sniUp = sniWin ? (Number(sniWin.bytes_up) || 0) : (Number(sniSum.window_bytes_up ?? sniSum.bytes_up) || 0);
-
-      const q24Raw = w1d && typeof w1d.count === 'number' ? w1d.count : null;
-      const blocked24 = anHasData ? (Number(anSum.blocked) || 0) : (Number(fs.blocked_24h) || 0);
-      const blockedPctNum = anHasData
-        ? Number(anSum.blocked_pct || 0)
-        : ((q24Raw && q24Raw > 0 && blocked24 > 0) ? Math.min(100, Math.round((blocked24 / q24Raw) * 100)) : 0);
-      const blockedPct = blockedPctNum > 0 ? ` (${fmtPct1(blockedPctNum)}%)` : '';
-
-      const kpiQueriesVal = anHasData ? fmtShort(anSum.total) : winValue(w1d);
-      const liveQpm = Number(anSum.qpm_now) || (liveState.stats && liveState.stats.qps > 0 ? liveState.stats.qps * 60 : 0);
-      const kpiQueriesSub = (anHasData && liveQpm > 0)
-        ? t('ui_ov_kpi_qpm', fmtQpm(liveQpm))
-        : (w1h ? `${t('ui_usr_win_1h')}: ${winValue(w1h)}` : (
-            d.stats && d.stats.last_ago != null
-              ? t('ui_ov_slice_ago', fmtAgo(Date.now() / 1000 - d.stats.last_ago))
-              : t('ui_ov_slices_pending')
-          ));
-
-      const kpiCacheVal = anHasData
-        ? `${fmtPct1(anSum.cache_hit_pct)}%`
-        : (w1d && w1d.cache != null ? `${w1d.cache}%` : '—');
-      const medLat = Number(anSum.p50_latency_ms || anSum.avg_latency_ms || 0);
-      const kpiCacheSub = (anHasData && medLat > 0)
-        ? t('ui_ov_kpi_lat_sub', Math.round(medLat))
-        : (w1d && w1d.fails != null ? `SERVFAIL: ${fmtNum(w1d.fails)}` : t('ui_ov_slices_pending'));
-
-      const sniTotalBytes = sniDown + sniUp;
-      const kpiSniSub = (sniSum.enabled || sniTotalBytes > 0)
-        ? `SNI: ↓ ${fmtBytes(sniDown)} · ↑ ${fmtBytes(sniUp)}${Number(sniSum.active_conns) > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(sniSum.active_conns))}` : ''}`
-        : t('ui_ov_kpi_sni_off');
-
-      const tilesGrid = U.tiles([
-        {
-          k: analyticsWindow === '24h' ? t('ui_ov_kpi_day') : `${t('ui_ov_kpi_day').replace(/\s*\([^)]*\)\s*$/, '')} (${winLabelFor(analyticsWindow)})`,
-          v: kpiQueriesVal,
-          big: true,
-          tone: 'accent',
-          icon: 'chart-column',
-          s: kpiQueriesSub,
-        },
-        {
-          k: t('ui_ov_kpi_blocked'),
-          v: (fs.enabled || blocked24 > 0) ? `${fmtShort(blocked24)}${blockedPct}` : t('ui_flt_off_short'),
-          big: true,
-          tone: fs.enabled ? 'success' : '',
-          icon: 'shield-check',
-          s: fs.enabled
-            ? t('ui_ov_kpi_rules_sub', fmtShort(fs.total_rules || 0), fs.sources_enabled || 0)
-            : t('ui_ov_kpi_flt_off_sub'),
-        },
-        {
-          k: t('ui_ov_kpi_speed_cache'),
-          v: kpiCacheVal,
-          big: true,
-          icon: 'database',
-          s: kpiCacheSub,
-        },
-        {
-          k: t('ui_ov_kpi_users_sni'),
-          v: `${fmtNum(us.active ?? 0)} / ${fmtNum(us.total ?? 0)}`,
-          big: true,
-          icon: 'persons',
-          s: kpiSniSub,
-        },
-      ], { min: '190px', kpi4: true });
-      kpiSlot.append(tilesGrid);
-
-      const tileCards = tilesGrid.querySelectorAll('.gx-tile');
-      kpiNodes = tileCards.length >= 4 ? {
-        qVal: tileCards[0].querySelector('.gx-tile__v'),
-        qSub: tileCards[0].querySelector('.gx-tile__s'),
-        blkVal: tileCards[1].querySelector('.gx-tile__v'),
-        sniSub: tileCards[3].querySelector('.gx-tile__s'),
-      } : null;
-    };
-
     // 3. Unified Executive Analytics Cockpit (Traffic, Destinations & SNI Proxy)
     const anBody = el('div', { class: 'gx-ov-an' });
     const winSegSlot = el('div');
@@ -559,6 +671,10 @@ export default {
     const paintAnalytics = (isLoading = false) => {
       paintKpis();
       sniStripRefs = null;
+      distBarRefs = null;
+      lastChartSig = '';
+      lastDestSig = '';
+      lastClientsSig = '';
       anBody.classList.toggle('is-loading', Boolean(isLoading));
       winSegSlot.innerHTML = '';
       winSegSlot.append(U.seg([
@@ -570,20 +686,19 @@ export default {
 
       anBody.innerHTML = '';
       const an = analytics || {};
-      const sum = an.summary || {};
-      const ser = an.series || null;
-      const dest = an.destinations || {};
       const clients = Array.isArray(an.clients) ? an.clients : [];
       const sni = an.sni || d.sni_summary || {};
-      const tot = Number(sum.total) || 0;
 
-      // 3a. Multi-Layer SVG Activity Chart (replaceable in place for live SSE updates)
+      // 3a. Multi-Layer SVG Activity Chart (signature-guarded for zero redundant rebuilds)
       const chartSlot = el('div');
-      const paintChartOnly = () => {
-        chartSlot.innerHTML = '';
+      const paintChartOnly = (force = false) => {
         const curSum = (analytics && analytics.summary) || {};
         const curSer = (analytics && analytics.series) || null;
         const curTot = Number(curSum.total) || 0;
+        const sig = `${analyticsWindow}|${curTot}|${curSer && Array.isArray(curSer.total) ? curSer.total.join(',') : 'legacy'}|${curSer && Array.isArray(curSer.blocked) ? curSer.blocked.join(',') : ''}`;
+        if (!force && sig === lastChartSig && chartSlot.childElementCount > 0) return;
+        lastChartSig = sig;
+        chartSlot.innerHTML = '';
         if (curSer && Array.isArray(curSer.total) && curSer.total.length) {
           chartSlot.append(U.analyticsChart(curSer, {
             title: winLabelFor(analyticsWindow),
@@ -602,54 +717,51 @@ export default {
           }
         }
       };
-      paintChartOnly();
+      paintChartOnly(true);
       chartSlotRef = paintChartOnly;
       anBody.append(chartSlot);
 
-      // 3b. Proportional Outcome Distribution Bar + Clickable Legend
-      const distBarSlot = el('div');
-      const paintDistBarOnly = () => {
-        distBarSlot.innerHTML = '';
-        const curSum = (analytics && analytics.summary) || {};
-        const curTot = Number(curSum.total) || 0;
-        const cachedCnt = Number(curSum.cached) || 0;
-        const upsCnt = Number(curSum.upstream) || 0;
-        const sniCnt = Number(curSum.sni_proxy) || 0;
-        const blkCnt = Number(curSum.blocked) || 0;
-        const pctOf = (v) => (curTot > 0 ? (v / curTot) * 100 : 0);
-
-        distBarSlot.append(el('div', { class: 'gx-distbar' },
-          buildProportionalBarSvg([
-            { value: cachedCnt, cls: 'gx-distseg--cache' },
-            { value: upsCnt, cls: 'gx-distseg--ups' },
-            { value: sniCnt, cls: 'gx-distseg--sni' },
-            { value: blkCnt, cls: 'gx-distseg--blk' },
-          ]),
-          el('div', { class: 'gx-distbar__leg' },
-            el('button', {
-              type: 'button',
-              class: 'gx-legpill',
-              onclick: () => ctx.go('logs', { outcome: 'cache' }),
-            }, el('span', { class: 'gx-legdot gx-legdot--cache' }), el('span', { text: t('ui_ov_leg_cache', fmtPct1(curSum.cache_hit_pct ?? pctOf(cachedCnt))) })),
-            el('button', {
-              type: 'button',
-              class: 'gx-legpill',
-              onclick: () => ctx.go('logs', { outcome: 'upstream' }),
-            }, el('span', { class: 'gx-legdot gx-legdot--ups' }), el('span', { text: t('ui_ov_leg_upstream', fmtPct1(pctOf(upsCnt))) })),
-            el('button', {
-              type: 'button',
-              class: 'gx-legpill',
-              onclick: () => ctx.go('logs', { outcome: 'sni_proxy' }),
-            }, el('span', { class: 'gx-legdot gx-legdot--sni' }), el('span', { text: t('ui_ov_leg_sni', fmtPct1(curSum.sni_pct ?? pctOf(sniCnt))) })),
-            el('button', {
-              type: 'button',
-              class: 'gx-legpill',
-              onclick: () => ctx.go('logs', { outcome: 'blocked' }),
-            }, el('span', { class: 'gx-legdot gx-legdot--blk' }), el('span', { text: t('ui_ov_leg_blocked', fmtPct1(curSum.blocked_pct ?? pctOf(blkCnt))) })))));
-      };
-      paintDistBarOnly();
-      distBarSlotRef = paintDistBarOnly;
-      anBody.append(distBarSlot);
+      // 3b. Proportional Outcome Distribution Bar + Clickable Legend (persistent nodes updated in place)
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const distSvg = document.createElementNS(SVG_NS, 'svg');
+      distSvg.setAttribute('class', 'gx-distbar__svg');
+      distSvg.setAttribute('viewBox', '0 0 1000 10');
+      distSvg.setAttribute('preserveAspectRatio', 'none');
+      distSvg.setAttribute('aria-hidden', 'true');
+      const bgRect = document.createElementNS(SVG_NS, 'rect');
+      bgRect.setAttribute('x', '0');
+      bgRect.setAttribute('y', '0');
+      bgRect.setAttribute('width', '1000');
+      bgRect.setAttribute('height', '10');
+      bgRect.setAttribute('class', 'gx-distseg--empty');
+      distSvg.append(bgRect);
+      const segRects = ['gx-distseg--cache', 'gx-distseg--ups', 'gx-distseg--sni', 'gx-distseg--blk'].map((cls) => {
+        const r = document.createElementNS(SVG_NS, 'rect');
+        r.setAttribute('x', '0');
+        r.setAttribute('y', '0');
+        r.setAttribute('width', '0');
+        r.setAttribute('height', '10');
+        r.setAttribute('class', cls);
+        distSvg.append(r);
+        return r;
+      });
+      const lblCache = el('span');
+      const lblUps = el('span');
+      const lblSni = el('span');
+      const lblBlk = el('span');
+      distBarRefs = { rects: segRects, lblCache, lblUps, lblSni, lblBlk };
+      updateDistBarInPlace();
+      anBody.append(el('div', { class: 'gx-distbar' },
+        distSvg,
+        el('div', { class: 'gx-distbar__leg' },
+          el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { outcome: 'cache' }) },
+            el('span', { class: 'gx-legdot gx-legdot--cache' }), lblCache),
+          el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { outcome: 'upstream' }) },
+            el('span', { class: 'gx-legdot gx-legdot--ups' }), lblUps),
+          el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { outcome: 'sni_proxy' }) },
+            el('span', { class: 'gx-legdot gx-legdot--sni' }), lblSni),
+          el('button', { type: 'button', class: 'gx-legpill', onclick: () => ctx.go('logs', { outcome: 'blocked' }) },
+            el('span', { class: 'gx-legdot gx-legdot--blk' }), lblBlk))));
 
       // 3c. 2-Column Explorer: Top Destinations (Left) + Devices & SNI Proxy Traffic (Right)
       const destPanel = el('div', { class: 'gx-ov-panel' });
@@ -661,32 +773,38 @@ export default {
       });
       const destPillBtns = {};
 
-      const renderDestList = () => {
-        destListSlot.textContent = '';
+      const renderDestList = (force = false) => {
         Object.entries(destPillBtns).forEach(([id, b]) => {
           b.setAttribute('aria-pressed', String(id === destTab));
         });
 
+        const curDest = (analytics && analytics.destinations) || {};
+        const curSni = (analytics && analytics.sni) || d.sni_summary || {};
         let rows = [];
         let emptyKey = 'ui_ov_dest_empty_top';
         let toneCls = 'gx-rank__fill';
         if (destTab === 'sni') {
-          rows = Array.isArray(dest.top_sni) ? dest.top_sni : [];
+          rows = Array.isArray(curDest.top_sni) ? curDest.top_sni : [];
           emptyKey = 'ui_ov_dest_empty_sni';
           toneCls = 'gx-rank__fill gx-rank__fill--sni';
         } else if (destTab === 'categories') {
-          rows = Array.isArray(dest.categories) ? dest.categories : [];
+          rows = Array.isArray(curDest.categories) ? curDest.categories : [];
           emptyKey = 'ui_ov_dest_empty_cat';
         } else if (destTab === 'blocked') {
-          rows = Array.isArray(dest.top_blocked) ? dest.top_blocked : [];
+          rows = Array.isArray(curDest.top_blocked) ? curDest.top_blocked : [];
           emptyKey = 'ui_ov_dest_empty_blk';
           toneCls = 'gx-rank__fill gx-rank__fill--blk';
         } else {
-          rows = Array.isArray(dest.top_allowed) ? dest.top_allowed : [];
+          rows = Array.isArray(curDest.top_allowed) ? curDest.top_allowed : [];
           emptyKey = 'ui_ov_dest_empty_top';
         }
 
         const visible = rows.slice(0, 12);
+        const sig = `${destTab}|${visible.map((r) => `${r.domain || r.id}:${r.count}:${r.pct}:${r.bytes_down || 0}`).join(',')}`;
+        if (!force && sig === lastDestSig && destListSlot.childElementCount > 0) return;
+        lastDestSig = sig;
+        destListSlot.textContent = '';
+
         if (!visible.length) {
           destListSlot.append(el('div', { class: 'gx-ov-empty', text: t(emptyKey) }));
           destFog.sync(0);
@@ -711,7 +829,7 @@ export default {
           const onDrill = () => {
             if (isCat) {
               if (row.id === 'ads') ctx.go('logs', { outcome: 'blocked' });
-              else if (row.id === 'ai' && sni.enabled) ctx.go('logs', { outcome: 'sni_proxy' });
+              else if (row.id === 'ai' && curSni.enabled) ctx.go('logs', { outcome: 'sni_proxy' });
               else ctx.go('logs');
             } else if (destTab === 'blocked') {
               ctx.go('logs', { q: row.domain, outcome: 'blocked' });
@@ -758,13 +876,13 @@ export default {
           onclick: () => {
             if (destTab === tab.id) return;
             destTab = tab.id;
-            renderDestList();
+            renderDestList(true);
           },
         });
         destPillBtns[tab.id] = b;
         destPills.append(b);
       });
-      renderDestList();
+      renderDestList(true);
       renderDestListFn = renderDestList;
 
       destPanel.append(
@@ -781,10 +899,13 @@ export default {
         collapsedHeight: '152px',
         surface: 'tile',
       });
-      const renderClientsList = () => {
-        clientsSlot.textContent = '';
+      const renderClientsList = (force = false) => {
         const curClients = (analytics && Array.isArray(analytics.clients)) ? analytics.clients : clients;
         const visClients = curClients.slice(0, 12);
+        const sig = visClients.map((c) => `${c.user_id}:${c.count}:${c.blocked || 0}:${c.bytes_down || 0}:${c.pct || 0}`).join(',');
+        if (!force && sig === lastClientsSig && clientsSlot.childElementCount > 0) return;
+        lastClientsSig = sig;
+        clientsSlot.textContent = '';
         if (!visClients.length) {
           clientsSlot.append(el('div', { class: 'gx-ov-empty', text: t('ui_ov_clients_empty') }));
           clientsFog.sync(0);
@@ -812,7 +933,7 @@ export default {
         });
         clientsFog.sync(visClients.length);
       };
-      renderClientsList();
+      renderClientsList(true);
       renderClientsListFn = renderClientsList;
 
       // SNI Proxy Services Strip
@@ -824,10 +945,14 @@ export default {
       let sniStrip = null;
       if (sniOn || sniBytes > 0) {
         const presetChips = el('div', { class: 'gx-ov-sni__chips' });
+        let lastPresetSig = '';
         const paintPresetChips = (byPresetArr) => {
-          presetChips.innerHTML = '';
           const rows = (Array.isArray(byPresetArr) ? byPresetArr : [])
             .filter((pr) => pr && (pr.enabled || (Number(pr.bytes_down) || 0) + (Number(pr.bytes_up) || 0) > 0 || Number(pr.conns) > 0));
+          const sig = rows.map((pr) => `${pr.id}:${Number(pr.bytes_down) || 0}`).join('|');
+          if (sig === lastPresetSig && (presetChips.childElementCount > 0 || rows.length === 0)) return;
+          lastPresetSig = sig;
+          presetChips.innerHTML = '';
           rows.forEach((pr) => {
             const pLbl = SNI_PRESET_SHORT_KEY[pr.id] ? t(SNI_PRESET_SHORT_KEY[pr.id]) : String(pr.id || '');
             const pDown = Number(pr.bytes_down) || 0;
@@ -915,11 +1040,11 @@ export default {
       if (!ev) return;
       if (ev.type === 'status' || ev.type === 'hello') {
         liveState = live.getState();
-        syncLiveChip(Boolean(ev.connected !== false && liveState.connected));
+        if (!document.hidden) syncLiveChip(Boolean(ev.connected !== false && liveState.connected));
       }
       if (ev.type === 'queries' && Array.isArray(ev.items) && ev.items.length) {
         liveState = live.getState();
-        syncLiveChip(true);
+        if (!document.hidden) syncLiveChip(true);
         const nextSeq = Number(ev.stats && ev.stats.seq) || 0;
         if (nextSeq > lastSyncedSeq) lastSyncedSeq = nextSeq;
         pendingResync = true;
@@ -1023,28 +1148,23 @@ export default {
           if (ev.stats && Number(ev.stats.qps) > 0) {
             sum.qpm_now = Number(ev.stats.qps) * 60;
           }
-          if (kpiNodes && kpiNodes.qVal) {
-            kpiNodes.qVal.textContent = fmtShort(sum.total);
-            bumpNode(kpiNodes.qVal);
+          if (document.hidden) {
+            hiddenDirty = true;
+            return;
           }
-          if (kpiNodes && kpiNodes.qSub && Number(sum.qpm_now) > 0) {
-            kpiNodes.qSub.textContent = t('ui_ov_kpi_qpm', fmtQpm(sum.qpm_now));
-          }
-          if (addBlk > 0 && kpiNodes && kpiNodes.blkVal && (fs.enabled || sum.blocked > 0)) {
-            const pct = sum.total > 0 ? Math.min(100, (sum.blocked / sum.total) * 100) : 0;
-            kpiNodes.blkVal.textContent = `${fmtShort(sum.blocked)}${pct > 0 ? ` (${fmtPct1(pct)}%)` : ''}`;
-            bumpNode(kpiNodes.blkVal);
-          }
-          if (chartSlotRef) chartSlotRef();
-          if (distBarSlotRef) distBarSlotRef();
-          if (renderDestListFn) renderDestListFn();
-          if (renderClientsListFn) renderClientsListFn();
+          rafFlags.chart = true;
+          rafFlags.dist = true;
+          rafFlags.dest = true;
+          rafFlags.clients = true;
+          rafFlags.bumpQ = true;
+          if (addBlk > 0) rafFlags.bumpBlk = true;
+          scheduleLiveFlush();
           scheduleSilentResync(false);
         }
       }
       if (ev.type === 'pulse') {
         liveState = live.getState();
-        syncLiveChip(true);
+        if (!document.hidden) syncLiveChip(true);
         const pSeq = Number(ev.stats && ev.stats.seq) || 0;
         const sl = ev.sni_live;
         const totalSniNow = sl ? ((Number(sl.bytes_down) || 0) + (Number(sl.bytes_up) || 0)) : lastSyncedSniBytes;
@@ -1056,9 +1176,6 @@ export default {
         }
         if (livePaused) return;
 
-        if (ev.stats && Number(ev.stats.qps) > 0 && kpiNodes && kpiNodes.qSub) {
-          kpiNodes.qSub.textContent = t('ui_ov_kpi_qpm', fmtQpm(Number(ev.stats.qps) * 60));
-        }
         if (sl && typeof sl === 'object') {
           if (analytics && analytics.sni) {
             analytics.sni.enabled = Boolean(sl.enabled);
@@ -1080,31 +1197,9 @@ export default {
               });
             }
           }
-          const wObj = (sl.windows && sl.windows[analyticsWindow]) || null;
-          const downB = wObj ? (Number(wObj.bytes_down) || 0) : (Number(sl.bytes_down) || 0);
-          const upB = wObj ? (Number(wObj.bytes_up) || 0) : (Number(sl.bytes_up) || 0);
-          const actC = Number(sl.active_conns) || 0;
-          if (kpiNodes && kpiNodes.sniSub) {
-            kpiNodes.sniSub.textContent = (sl.enabled || (downB + upB) > 0)
-              ? `SNI: ↓ ${fmtBytes(downB)} · ↑ ${fmtBytes(upB)}${actC > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(actC))}` : ''}`
-              : t('ui_ov_kpi_sni_off');
-          }
-          if (sniStripRefs) {
-            const nextBw = `↓ ${fmtBytes(downB)} / ↑ ${fmtBytes(upB)}`;
-            if (sniStripRefs.sniBwEl.textContent !== nextBw) {
-              sniStripRefs.sniBwEl.textContent = nextBw;
-              bumpNode(sniStripRefs.sniBwEl);
-            }
-            const tNode = sniStripRefs.sniConnsChip.querySelector('.gx-chip__t') || sniStripRefs.sniConnsChip;
-            tNode.textContent = t('ui_ov_sni_active_conns', fmtNum(actC));
-            sniStripRefs.sniConnsChip.hidden = !(actC > 0);
-            if (sniStripRefs.paintPresetChips && analytics && analytics.sni && Array.isArray(analytics.sni.by_preset)) {
-              sniStripRefs.paintPresetChips(analytics.sni.by_preset);
-            }
-          }
         }
-        if (ev.users_live && typeof ev.users_live === 'object' && analytics && Array.isArray(analytics.clients) && renderClientsListFn) {
-          let clientsDirty = false;
+        let clientsDirty = false;
+        if (ev.users_live && typeof ev.users_live === 'object' && analytics && Array.isArray(analytics.clients)) {
           analytics.clients.forEach((c) => {
             const p = ev.users_live[c.user_id];
             const pw = p && p.windows && p.windows[analyticsWindow];
@@ -1115,17 +1210,66 @@ export default {
               clientsDirty = true;
             }
           });
-          if (clientsDirty) renderClientsListFn();
         }
+        if (document.hidden) {
+          hiddenDirty = true;
+          return;
+        }
+        if (ev.stats && Number(ev.stats.qps) > 0 && kpiNodes && kpiNodes.qSub) {
+          setTextIfChanged(kpiNodes.qSub, t('ui_ov_kpi_qpm', fmtQpm(Number(ev.stats.qps) * 60)));
+        }
+        if (sl && typeof sl === 'object') {
+          const wObj = (sl.windows && sl.windows[analyticsWindow]) || null;
+          const downB = wObj ? (Number(wObj.bytes_down) || 0) : (Number(sl.bytes_down) || 0);
+          const upB = wObj ? (Number(wObj.bytes_up) || 0) : (Number(sl.bytes_up) || 0);
+          const actC = Number(sl.active_conns) || 0;
+          if (kpiNodes && kpiNodes.sniSub) {
+            setTextIfChanged(
+              kpiNodes.sniSub,
+              (sl.enabled || (downB + upB) > 0)
+                ? `SNI: ↓ ${fmtBytes(downB)} · ↑ ${fmtBytes(upB)}${actC > 0 ? ` · ${t('ui_ov_sni_active_conns', fmtNum(actC))}` : ''}`
+                : t('ui_ov_kpi_sni_off'),
+            );
+          }
+          updateSniStripInPlace();
+        }
+        if (clientsDirty && renderClientsListFn) renderClientsListFn(false);
         if (deltaChanged) scheduleSilentResync(false);
       }
     };
 
+    overviewVisHandler = () => {
+      if (document.hidden || activeHost !== host) return;
+      liveState = live.getState();
+      syncLiveChip(Boolean(liveState.connected));
+      if (hiddenDirty) {
+        hiddenDirty = false;
+        refreshAnalyticsInPlace();
+      }
+      if (pendingResync && !livePaused) {
+        scheduleSilentResync(true);
+      }
+    };
+    document.addEventListener('visibilitychange', overviewVisHandler);
+
     liveCtx = {
       getOverview: () => d,
       setOverview: (nextOv) => { d = nextOv; },
-      setAnalytics: (nextAn) => { analytics = nextAn; paintAnalytics(false); },
-      repaint: () => paintAnalytics(false),
+      setAnalytics: (nextAn) => {
+        analytics = nextAn;
+        if (document.hidden) {
+          hiddenDirty = true;
+          return;
+        }
+        refreshAnalyticsInPlace();
+      },
+      repaint: () => {
+        if (document.hidden) {
+          hiddenDirty = true;
+          return;
+        }
+        refreshAnalyticsInPlace();
+      },
     };
     live.acquire('overview');
     unsubLive = live.subscribe(applyLiveTelemetry);
@@ -1141,7 +1285,7 @@ export default {
     const dotActive = Boolean(d.dot_enabled && d.cert_mode !== 'ip' && d.domain);
     const resolverChips = [
       U.chip(svcLabel, svcTone),
-      U.chip(`v${d.version || '1.3.14'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
+      U.chip(`v${d.version || '1.3.15'} · ${d.engine || 'dnsdist'}`, 'accent', { nodot: true, mono: true }),
       U.chip(`Bind: ${formatBindLabel(d.bind_ip, d.bind_ip6)}`, 'default', { nodot: true, mono: true }),
       d.doh_port ? U.chip(`DoH :${d.doh_port}`, 'success', { nodot: true, mono: true }) : null,
       dotActive

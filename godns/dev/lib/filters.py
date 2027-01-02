@@ -26,6 +26,7 @@ only machine-readable results.
 
 import datetime
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -79,6 +80,15 @@ _HOST_RE = re.compile(
     r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
     r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+$"
 )
+# Zero-backtracking character-class matcher used by the ASCII fast-path.
+_HOST_CHARS_RE = re.compile(r"[a-z0-9._-]+\Z")
+# Single-pass lowercase ASCII host matcher (start [a-z0-9_], non-numeric TLD starting [a-z_]).
+_FAST_LOWER_HOST_RE = re.compile(r"[a-z0-9_][a-z0-9._-]*\.[a-z_][a-z0-9_-]*\Z")
+_FAST_LOWER_HOST_MATCH = _FAST_LOWER_HOST_RE.match
+
+_RES_EMPTY = ("empty", ())
+_RES_UNSUP = ("unsupported", ())
+_RES_INVALID = ("invalid", ())
 
 # Valid host for HTTPS source URLs (DNS domain or literal IPv4/IPv6).
 _URL_HOST_RE = re.compile(
@@ -393,6 +403,83 @@ def _load_sources_unlocked(sources_path):
 # Domain normalization & AdGuard / hosts / domain rule parser
 # ═══════════════════════════════════════════════════════════════════════
 
+_HOST_CHARS_MATCH = _HOST_CHARS_RE.match
+
+
+@functools.lru_cache(maxsize=4096)
+def _idna_to_ascii(d):
+    try:
+        return d.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+
+
+def _normalize_domain_stripped(d):
+    """Fast-path domain normalizer for an already-stripped non-empty token."""
+    # Ultra-fast path: already lowercase ASCII, <= 63 chars, standard non-numeric TLD, no trailing dot.
+    if (
+        len(d) <= 63
+        and _FAST_LOWER_HOST_MATCH(d) is not None
+        and d[-1] != "-"
+        and ".." not in d
+        and "-." not in d
+        and ".-" not in d
+        and d != "localhost.localdomain"
+        and (d[0] != "i" or not d.startswith("ip6-"))
+        and (d[-1] != "t" or not d.endswith(".localhost"))
+    ):
+        return d
+
+    if d[-1] == ".":
+        d = d[:-1]
+        if not d:
+            return None
+    if len(d) > 253 or "." not in d:
+        return None
+
+    if d.isascii():
+        d = d.lower()
+    else:
+        d = _idna_to_ascii(d.lower())
+        if not d or len(d) > 253 or "." not in d:
+            return None
+
+    # Validate host syntax in O(n) with zero regex backtracking.
+    # Equivalent to _HOST_RE.fullmatch(d):
+    #   - every char in [a-z0-9._-]
+    #   - no empty labels (no leading/trailing '.' or '..')
+    #   - no label starts or ends with '-'
+    #   - each label <= 63 chars (only possible to exceed if len(d) > 63)
+    if (
+        d[0] in ".-"
+        or d[-1] in ".-"
+        or ".." in d
+        or "-." in d
+        or ".-" in d
+        or _HOST_CHARS_MATCH(d) is None
+    ):
+        return None
+    if len(d) > 63:
+        for lbl in d.split("."):
+            if len(lbl) > 63:
+                return None
+
+    if (
+        d in _IGNORED_HOSTS
+        or (d[0] == "i" and d.startswith("ip6-"))
+        or (d[-1] == "t" and d.endswith(".localhost"))
+    ):
+        return None
+
+    # ICANN / RFC 3696: valid DNS TLDs are never purely numeric. Checking the
+    # final label rejects all dotted-decimal IPv4 literals (1.2.3.4, 127.1,
+    # 999.999.999.999) in O(1) without invoking ipaddress on 300k tokens.
+    if d[d.rfind(".") + 1 :].isdigit():
+        return None
+
+    return d
+
+
 def normalize_domain(raw_token):
     """Normalize and validate a DNS hostname.
 
@@ -406,35 +493,7 @@ def normalize_domain(raw_token):
     d = raw_token.strip()
     if not d:
         return None
-    if d.endswith("."):
-        d = d[:-1]
-    if not d or "." not in d or len(d) > 253:
-        return None
-
-    if d.isascii():
-        d = d.lower()
-    else:
-        d = d.lower()
-        try:
-            d = d.encode("idna").decode("ascii").lower()
-        except UnicodeError:
-            return None
-
-    if d in _IGNORED_HOSTS or d.startswith("ip6-") or d.endswith(".localhost"):
-        return None
-
-    if not _HOST_RE.fullmatch(d):
-        return None
-
-    # ICANN / RFC 3696: valid DNS TLDs are never purely numeric. Checking the
-    # final label rejects all dotted-decimal IPv4 literals (1.2.3.4, 127.1,
-    # 999.999.999.999) in O(1) without invoking ipaddress on 300k tokens.
-    rfind = d.rfind(".")
-    tld = d[rfind + 1 :]
-    if tld.isdigit():
-        return None
-
-    return d
+    return _normalize_domain_stripped(d)
 
 
 def detect_html_payload(text):
@@ -477,26 +536,96 @@ def parse_rule_line(raw_line):
     """
     s = raw_line.strip()
     if not s:
-        return ("empty", ())
-    if s[0] == "\ufeff":
-        s = s.lstrip("\ufeff").strip()
-        if not s:
-            return ("empty", ())
+        return _RES_EMPTY
 
     c0 = s[0]
     if c0 == "!":
-        return ("empty", ())
-    if c0 == "[" and s.endswith("]"):
+        return _RES_EMPTY
+
+    # Fast-path 1: AdGuard '||domain^' lowercase ASCII rules (dominant in AdGuard/HaGeZi/OISD)
+    if c0 == "|":
+        if len(s) > 3 and s[1] == "|":
+            if s[-1] == "^":
+                body = s[2:-1]
+                if (
+                    len(body) <= 63
+                    and _FAST_LOWER_HOST_MATCH(body) is not None
+                    and body[-1] != "-"
+                    and ".." not in body
+                    and "-." not in body
+                    and ".-" not in body
+                    and body != "localhost.localdomain"
+                    and (body[0] != "i" or not body.startswith("ip6-"))
+                    and (body[-1] != "t" or not body.endswith(".localhost"))
+                ):
+                    return ("ok", (("block_suffix", body, False),))
+            if "#" not in s and " " not in s and "\t" not in s and "$" not in s:
+                body = s[2:-1] if s[-1] == "^" else s[2:]
+                if body.startswith("*."):
+                    body = body[2:]
+                if "/" in body or "*" in body or ":" in body:
+                    return _RES_UNSUP
+                if not body:
+                    return _RES_INVALID
+                dom = _normalize_domain_stripped(body)
+                if dom is not None:
+                    return ("ok", (("block_suffix", dom, False),))
+                return _RES_INVALID
+    # Fast-path 2: /etc/hosts '0.0.0.0 domain' single-host lines (dominant in StevenBlack/hosts)
+    elif c0 == "0" and s.startswith("0.0.0.0 "):
+        body = s[8:]
+        if (
+            len(body) <= 63
+            and _FAST_LOWER_HOST_MATCH(body) is not None
+            and body[-1] != "-"
+            and ".." not in body
+            and "-." not in body
+            and ".-" not in body
+            and body != "localhost.localdomain"
+            and (body[0] != "i" or not body.startswith("ip6-"))
+            and (body[-1] != "t" or not body.endswith(".localhost"))
+        ):
+            return ("ok", (("block_exact", body, False),))
+        if "#" not in s:
+            rest = body.lstrip(" \t")
+            if rest and " " not in rest and "\t" not in rest:
+                dom = _normalize_domain_stripped(rest)
+                if dom is not None:
+                    return ("ok", (("block_exact", dom, False),))
+                return _RES_EMPTY
+    # Fast-path 3: plain lowercase ASCII domain line (e.g. 'ads.example.com')
+    elif (
+        len(s) <= 63
+        and _FAST_LOWER_HOST_MATCH(s) is not None
+        and s[-1] != "-"
+        and ".." not in s
+        and "-." not in s
+        and ".-" not in s
+        and s != "localhost.localdomain"
+        and (c0 != "i" or not s.startswith("ip6-"))
+        and (s[-1] != "t" or not s.endswith(".localhost"))
+    ):
+        return ("ok", (("block_suffix", s, False),))
+
+    if c0 == "\ufeff":
+        s = s.lstrip("\ufeff").strip()
+        if not s:
+            return _RES_EMPTY
+        c0 = s[0]
+        if c0 == "!":
+            return _RES_EMPTY
+
+    if c0 == "[" and s[-1] == "]":
         # [Adblock Plus 2.0] metadata header
-        return ("empty", ())
+        return _RES_EMPTY
     if c0 == "#":
         # Distinguish standard '#' / '### Header' comments from generic
         # AdGuard cosmetic selectors ('#@#...', '#?#...', '##.banner').
         if s.startswith(("#@#", "#?#", "#$#", "#%#")):
-            return ("unsupported", ())
+            return _RES_UNSUP
         if s.startswith("##") and not s.startswith("###") and len(s) > 2 and not s[2].isspace():
-            return ("unsupported", ())
-        return ("empty", ())
+            return _RES_UNSUP
+        return _RES_EMPTY
 
     # Strip trailing inline '# comment' when '#' is preceded by whitespace.
     # Done BEFORE cosmetic marker detection so '/etc/hosts' lines like
@@ -506,42 +635,38 @@ def parse_rule_line(raw_line):
         if m:
             s = s[: m.start()].rstrip()
             if not s:
-                return ("empty", ())
-
-    # Domain-anchored AdGuard cosmetic rules (e.g. example.com##.banner).
-    if "#" in s:
-        for marker in _COSMETIC_MARKERS:
-            if marker in s:
-                return ("unsupported", ())
+                return _RES_EMPTY
+        # Domain-anchored AdGuard cosmetic rules (e.g. example.com##.banner).
+        if "#" in s:
+            for marker in _COSMETIC_MARKERS:
+                if marker in s:
+                    return _RES_UNSUP
 
     # /etc/hosts format: '<ip> <host1> [host2 ...]'
     if " " in s or "\t" in s:
         parts = s.split()
         if parts[0] in _SINKHOLE_IPS:
             if len(parts) < 2:
-                return ("invalid", ())
+                return _RES_INVALID
             out = []
             for tok in parts[1:]:
-                low = tok.lower().rstrip(".")
-                if low in _IGNORED_HOSTS or low.startswith("ip6-") or low.endswith(".localhost"):
-                    continue
-                dom = normalize_domain(tok)
-                if dom:
+                dom = _normalize_domain_stripped(tok)
+                if dom is not None:
                     out.append(("block_exact", dom, False))
             if out:
                 return ("ok", tuple(out))
-            return ("empty", ())
-        return ("invalid", ())
+            return _RES_EMPTY
+        return _RES_INVALID
 
     # Single-token rule: AdGuard DNS, wildcard, or plain domain.
     is_important = False
     if "$" in s:
         s, mod_str = s.split("$", 1)
         if not mod_str:
-            return ("unsupported", ())
+            return _RES_UNSUP
         mods = [m.strip().lower() for m in mod_str.split(",") if m.strip()]
         if not mods or any(m != "important" for m in mods):
-            return ("unsupported", ())
+            return _RES_UNSUP
         is_important = True
 
     is_allow = False
@@ -550,11 +675,11 @@ def parse_rule_line(raw_line):
         s = s[2:]
 
     if not s:
-        return ("invalid", ())
+        return _RES_INVALID
 
     # Regex rule: '/.../'
     if s[0] == "/":
-        return ("unsupported", ())
+        return _RES_UNSUP
 
     # AdGuard domain suffix rule: '||example.com^' (or '||*.example.com^')
     if s.startswith("||"):
@@ -564,10 +689,10 @@ def parse_rule_line(raw_line):
         if body.startswith("*."):
             body = body[2:]
         if "/" in body or "*" in body or ":" in body:
-            return ("unsupported", ())
-        dom = normalize_domain(body)
-        if not dom:
-            return ("invalid", ())
+            return _RES_UNSUP
+        dom = _normalize_domain_stripped(body) if body else None
+        if dom is None:
+            return _RES_INVALID
         kind = "allow_suffix" if is_allow else "block_suffix"
         return ("ok", ((kind, dom, is_important),))
 
@@ -575,14 +700,14 @@ def parse_rule_line(raw_line):
     if s.startswith("|"):
         body = s[1:]
         if body.startswith(("http://", "https://", "ws://", "wss://")) or "/" in body:
-            return ("unsupported", ())
+            return _RES_UNSUP
         if body.endswith("^") or body.endswith("|"):
             body = body[:-1]
         if "*" in body or ":" in body:
-            return ("unsupported", ())
-        dom = normalize_domain(body)
-        if not dom:
-            return ("invalid", ())
+            return _RES_UNSUP
+        dom = _normalize_domain_stripped(body) if body else None
+        if dom is None:
+            return _RES_INVALID
         kind = "allow_exact" if is_allow else "block_exact"
         return ("ok", ((kind, dom, is_important),))
 
@@ -596,11 +721,11 @@ def parse_rule_line(raw_line):
         body = body[1:]
 
     if "/" in body or "*" in body or ":" in body:
-        return ("unsupported", ())
+        return _RES_UNSUP
 
-    dom = normalize_domain(body)
-    if not dom:
-        return ("invalid", ())
+    dom = _normalize_domain_stripped(body) if body else None
+    if dom is None:
+        return _RES_INVALID
     kind = "allow_suffix" if is_allow else "block_suffix"
     return ("ok", ((kind, dom, is_important),))
 
@@ -649,30 +774,120 @@ def parse_list_text(text):
 
 def _has_proper_parent_in(domain, suffix_set):
     """Return True if any proper ancestor domain of `domain` is in `suffix_set`."""
+    if not suffix_set:
+        return False
     idx = domain.find(".")
     while idx != -1:
-        parent = domain[idx + 1 :]
-        if parent in suffix_set:
+        next_idx = domain.find(".", idx + 1)
+        if next_idx == -1:
+            break
+        if domain[idx + 1 :] in suffix_set:
             return True
-        idx = domain.find(".", idx + 1)
+        idx = next_idx
     return False
 
 
 def _self_or_parent_in(domain, suffix_set):
     """Return True if `domain` or any ancestor domain is in `suffix_set`."""
-    return (domain in suffix_set) or _has_proper_parent_in(domain, suffix_set)
+    if not suffix_set:
+        return False
+    if domain in suffix_set:
+        return True
+    idx = domain.find(".")
+    while idx != -1:
+        next_idx = domain.find(".", idx + 1)
+        if next_idx == -1:
+            break
+        if domain[idx + 1 :] in suffix_set:
+            return True
+        idx = next_idx
+    return False
+
+
+def _dedup_suffix_set(domains):
+    """Remove domains whose proper ancestor is already present in `domains`."""
+    if len(domains) <= 1:
+        return set(domains)
+    out = set()
+    add = out.add
+    for d in domains:
+        idx = d.find(".")
+        n = d.find(".", idx + 1)
+        while n != -1:
+            if d[idx + 1 :] in domains:
+                break
+            idx = n
+            n = d.find(".", idx + 1)
+        else:
+            add(d)
+    return out
+
+
+def _filter_not_covered_by_suffix(domains, suffix_set):
+    """Return subset of `domains` not equal to or descending from any domain in `suffix_set`."""
+    if not suffix_set or not domains:
+        return set(domains)
+    cand = domains - suffix_set if isinstance(domains, (set, frozenset)) else set(domains) - suffix_set
+    if not cand:
+        return cand
+    out = set()
+    add = out.add
+    for d in cand:
+        idx = d.find(".")
+        n = d.find(".", idx + 1)
+        while n != -1:
+            if d[idx + 1 :] in suffix_set:
+                break
+            idx = n
+            n = d.find(".", idx + 1)
+        else:
+            add(d)
+    return out
+
+
+def _filter_not_covered_by_two_suffixes(domains, suf1, suf2):
+    """Single-pass filter dropping domains covered by either `suf1` or `suf2` without set union."""
+    if not domains:
+        return set()
+    if not suf1:
+        return _filter_not_covered_by_suffix(domains, suf2)
+    if not suf2:
+        return _filter_not_covered_by_suffix(domains, suf1)
+    cand = (domains - suf1) if isinstance(domains, (set, frozenset)) else (set(domains) - suf1)
+    cand -= suf2
+    if not cand:
+        return cand
+    out = set()
+    add = out.add
+    for d in cand:
+        idx = d.find(".")
+        n = d.find(".", idx + 1)
+        while n != -1:
+            parent = d[idx + 1 :]
+            if parent in suf1 or parent in suf2:
+                break
+            idx = n
+            n = d.find(".", idx + 1)
+        else:
+            add(d)
+    return out
 
 
 def _find_matching_suffix(domain, suffix_set):
     """Return the matching suffix from `suffix_set` (self -> parent), or None."""
+    if not suffix_set:
+        return None
     if domain in suffix_set:
         return domain
     idx = domain.find(".")
     while idx != -1:
+        next_idx = domain.find(".", idx + 1)
+        if next_idx == -1:
+            break
         parent = domain[idx + 1 :]
         if parent in suffix_set:
             return parent
-        idx = domain.find(".", idx + 1)
+        idx = next_idx
     return None
 
 
@@ -705,23 +920,125 @@ def _parse_stream_into_maps(fh, target_maps, max_bytes):
         if head.startswith(_HTML_PREFIXES):
             raise FilterError("html_response", "Payload is an HTML/XML page, not a filter list")
 
+    m_allow_suf = target_maps["allow_suffix"]
+    m_allow_ext = target_maps["allow_exact"]
+    m_block_suf = target_maps["block_suffix"]
+    m_block_ext = target_maps["block_exact"]
+    parse_fn = parse_rule_line
+    fast_host_match = _FAST_LOWER_HOST_MATCH
+
     def _emit_item(item):
         nonlocal allow_count, block_count
         kind, dom, imp = item
-        m = target_maps[kind]
-        if imp:
-            m[dom] = True
-        elif dom not in m:
-            m[dom] = False
-        if kind.startswith("allow_"):
+        if kind == "block_suffix":
+            if imp:
+                m_block_suf[dom] = True
+            elif dom not in m_block_suf:
+                m_block_suf[dom] = False
+            block_count += 1
+        elif kind == "block_exact":
+            if imp:
+                m_block_ext[dom] = True
+            elif dom not in m_block_ext:
+                m_block_ext[dom] = False
+            block_count += 1
+        elif kind == "allow_suffix":
+            if imp:
+                m_allow_suf[dom] = True
+            elif dom not in m_allow_suf:
+                m_allow_suf[dom] = False
             allow_count += 1
         else:
-            block_count += 1
+            if imp:
+                m_allow_ext[dom] = True
+            elif dom not in m_allow_ext:
+                m_allow_ext[dom] = False
+            allow_count += 1
 
     for raw_line in fh:
         total_chars += len(raw_line)
         if total_chars > max_bytes:
             raise FilterError("too_large", "List exceeds max size")
+
+        if flushed:
+            s = raw_line.strip()
+            if not s:
+                continue
+            c0 = s[0]
+            if c0 == "!":
+                continue
+            # Zero-allocation inline fast-paths for dominant AdGuard '||domain^' & hosts '0.0.0.0 domain'
+            if c0 == "|" and len(s) > 3 and s[1] == "|" and s[-1] == "^":
+                body = s[2:-1]
+                if (
+                    len(body) <= 63
+                    and fast_host_match(body) is not None
+                    and body[-1] != "-"
+                    and ".." not in body
+                    and "-." not in body
+                    and ".-" not in body
+                    and body != "localhost.localdomain"
+                    and (body[0] != "i" or not body.startswith("ip6-"))
+                    and (body[-1] != "t" or not body.endswith(".localhost"))
+                ):
+                    if body not in m_block_suf:
+                        m_block_suf[body] = False
+                    block_count += 1
+                    continue
+            elif c0 == "0" and s.startswith("0.0.0.0 "):
+                body = s[8:]
+                if (
+                    len(body) <= 63
+                    and fast_host_match(body) is not None
+                    and body[-1] != "-"
+                    and ".." not in body
+                    and "-." not in body
+                    and ".-" not in body
+                    and body != "localhost.localdomain"
+                    and (body[0] != "i" or not body.startswith("ip6-"))
+                    and (body[-1] != "t" or not body.endswith(".localhost"))
+                ):
+                    if body not in m_block_ext:
+                        m_block_ext[body] = False
+                    block_count += 1
+                    continue
+
+            status, items = parse_fn(s)
+            if status == "ok":
+                if len(items) == 1:
+                    kind, dom, imp = items[0]
+                    if kind == "block_suffix":
+                        if imp:
+                            m_block_suf[dom] = True
+                        elif dom not in m_block_suf:
+                            m_block_suf[dom] = False
+                        block_count += 1
+                    elif kind == "block_exact":
+                        if imp:
+                            m_block_ext[dom] = True
+                        elif dom not in m_block_ext:
+                            m_block_ext[dom] = False
+                        block_count += 1
+                    elif kind == "allow_suffix":
+                        if imp:
+                            m_allow_suf[dom] = True
+                        elif dom not in m_allow_suf:
+                            m_allow_suf[dom] = False
+                        allow_count += 1
+                    else:
+                        if imp:
+                            m_allow_ext[dom] = True
+                        elif dom not in m_allow_ext:
+                            m_allow_ext[dom] = False
+                        allow_count += 1
+                else:
+                    for item in items:
+                        _emit_item(item)
+            elif status == "unsupported":
+                skipped_unsupported += 1
+            elif status == "invalid":
+                invalid += 1
+            continue
 
         if not head_checked:
             head_chunks.append(raw_line)
@@ -739,19 +1056,15 @@ def _parse_stream_into_maps(fh, target_maps, max_bytes):
                     raise FilterError("html_response", "Payload contains HTML markup")
                 non_comment_checked += 1
 
-        status, items = parse_rule_line(raw_line)
+        status, items = parse_fn(raw_line)
         if status == "ok":
-            if flushed:
-                for item in items:
-                    _emit_item(item)
-            else:
-                buffered_items.extend(items)
+            buffered_items.extend(items)
         elif status == "unsupported":
             skipped_unsupported += 1
         elif status == "invalid":
             invalid += 1
 
-        if not flushed and non_comment_checked >= 40:
+        if non_comment_checked >= 40:
             _check_head()
             for item in buffered_items:
                 _emit_item(item)
@@ -786,80 +1099,80 @@ def compile_rule_maps_full(allow_suf_map, allow_ext_map, block_suf_map, block_ex
       (allow_suffix, allow_exact, block_suffix, block_exact,
        imp_allow_suffix, imp_allow_exact, imp_block_suffix, imp_block_exact)
     """
-    raw_imp_allow_suf = {d for d, imp in allow_suf_map.items() if imp}
-    raw_imp_allow_ext = {d for d, imp in allow_ext_map.items() if imp}
-    raw_imp_block_suf = {d for d, imp in block_suf_map.items() if imp}
-    raw_imp_block_ext = {d for d, imp in block_ext_map.items() if imp}
+    if any(allow_suf_map.values()):
+        raw_imp_allow_suf = {d for d, imp in allow_suf_map.items() if imp}
+        std_allow_suf = allow_suf_map.keys() - raw_imp_allow_suf
+    else:
+        raw_imp_allow_suf = set()
+        std_allow_suf = set(allow_suf_map)
+
+    if any(allow_ext_map.values()):
+        raw_imp_allow_ext = {d for d, imp in allow_ext_map.items() if imp}
+        std_allow_ext = allow_ext_map.keys() - raw_imp_allow_ext
+    else:
+        raw_imp_allow_ext = set()
+        std_allow_ext = set(allow_ext_map)
+
+    if any(block_suf_map.values()):
+        raw_imp_block_suf = {d for d, imp in block_suf_map.items() if imp}
+        std_block_suf = block_suf_map.keys() - raw_imp_block_suf
+    else:
+        raw_imp_block_suf = set()
+        std_block_suf = set(block_suf_map)
+
+    if any(block_ext_map.values()):
+        raw_imp_block_ext = {d for d, imp in block_ext_map.items() if imp}
+        std_block_ext = block_ext_map.keys() - raw_imp_block_ext
+    else:
+        raw_imp_block_ext = set()
+        std_block_ext = set(block_ext_map)
 
     # Tier 1: $important allows (deduplicated)
-    imp_allow_suffix = {
-        d for d in raw_imp_allow_suf if not _has_proper_parent_in(d, raw_imp_allow_suf)
-    }
-    imp_allow_exact = {
-        d for d in raw_imp_allow_ext if not _self_or_parent_in(d, imp_allow_suffix)
-    }
+    imp_allow_suffix = _dedup_suffix_set(raw_imp_allow_suf)
+    imp_allow_exact = _filter_not_covered_by_suffix(raw_imp_allow_ext, imp_allow_suffix)
 
     # Tier 2: $important blocks (only shadowed by Tier 1 imp_allow, NEVER by normal allow)
-    unshadowed_imp_block_suf = {
-        d for d in raw_imp_block_suf if not _self_or_parent_in(d, imp_allow_suffix)
-    }
-    imp_block_suffix = {
-        d
-        for d in unshadowed_imp_block_suf
-        if not _has_proper_parent_in(d, unshadowed_imp_block_suf)
-    }
-    imp_block_exact = {
-        d
-        for d in raw_imp_block_ext
-        if d not in imp_allow_exact
-        and not _self_or_parent_in(d, imp_allow_suffix)
-        and not _self_or_parent_in(d, imp_block_suffix)
-    }
+    unshadowed_imp_block_suf = _filter_not_covered_by_suffix(raw_imp_block_suf, imp_allow_suffix)
+    imp_block_suffix = _dedup_suffix_set(unshadowed_imp_block_suf)
+    if raw_imp_block_ext:
+        cand_imp_be = raw_imp_block_ext - imp_allow_exact if imp_allow_exact else raw_imp_block_ext
+        imp_block_exact = _filter_not_covered_by_two_suffixes(cand_imp_be, imp_allow_suffix, imp_block_suffix)
+    else:
+        imp_block_exact = set()
 
     # Tier 3: standard allows (drop non-important allows fully covered by imp_block)
-    eff_allow_suf_map = allow_suf_map
-    eff_allow_ext_map = allow_ext_map
     if imp_block_suffix:
-        eff_allow_suf_map = {
-            d: imp
-            for d, imp in allow_suf_map.items()
-            if imp or not _self_or_parent_in(d, imp_block_suffix)
-        }
-    if imp_block_suffix or imp_block_exact:
-        eff_allow_ext_map = {
-            d: imp
-            for d, imp in allow_ext_map.items()
-            if imp or (d not in imp_block_exact and not _self_or_parent_in(d, imp_block_suffix))
-        }
+        raw_allow_suf = raw_imp_allow_suf | _filter_not_covered_by_suffix(std_allow_suf, imp_block_suffix)
+    else:
+        raw_allow_suf = raw_imp_allow_suf | std_allow_suf if raw_imp_allow_suf else std_allow_suf
+    allow_suffix = _dedup_suffix_set(raw_allow_suf)
 
-    raw_allow_suf = set(eff_allow_suf_map.keys())
-    allow_suffix = {d for d in raw_allow_suf if not _has_proper_parent_in(d, raw_allow_suf)}
-    allow_exact = {
-        d for d in eff_allow_ext_map.keys() if not _self_or_parent_in(d, allow_suffix)
-    }
+    if imp_block_suffix or imp_block_exact:
+        if imp_block_exact:
+            std_allow_ext -= imp_block_exact
+        if imp_block_suffix:
+            std_allow_ext = _filter_not_covered_by_suffix(std_allow_ext, imp_block_suffix)
+        cand_allow_ext = raw_imp_allow_ext | std_allow_ext
+    else:
+        cand_allow_ext = raw_imp_allow_ext | std_allow_ext if raw_imp_allow_ext else std_allow_ext
+    allow_exact = _filter_not_covered_by_suffix(cand_allow_ext, allow_suffix)
 
     # Tier 4: effective blocks = (standard blocks not shadowed by allow) U imp_blocks
     # Keeping imp_block entries inside block_suffix/block_exact lets dnsdist's
     # godns-filter-block rule catch both standard and $important blocks uniformly.
-    unshadowed_block_suf = {
-        d
-        for d, imp in block_suf_map.items()
-        if (imp and not _self_or_parent_in(d, imp_allow_suffix))
-        or (not imp and not _self_or_parent_in(d, allow_suffix))
-    }
-    block_suffix = {
-        d for d in unshadowed_block_suf if not _has_proper_parent_in(d, unshadowed_block_suf)
-    }
+    unshadowed_std_bs = _filter_not_covered_by_suffix(std_block_suf, allow_suffix)
+    unshadowed_block_suf = (unshadowed_std_bs | unshadowed_imp_block_suf) if unshadowed_imp_block_suf else unshadowed_std_bs
+    block_suffix = _dedup_suffix_set(unshadowed_block_suf)
 
-    block_exact = {
-        d
-        for d, imp in block_ext_map.items()
-        if not _self_or_parent_in(d, block_suffix)
-        and (
-            (imp and d not in imp_allow_exact and not _self_or_parent_in(d, imp_allow_suffix))
-            or (not imp and d not in allow_exact and not _self_or_parent_in(d, allow_suffix))
-        )
-    }
+    if allow_exact:
+        std_block_ext -= allow_exact
+    eff_std_be = _filter_not_covered_by_two_suffixes(std_block_ext, allow_suffix, block_suffix)
+    if raw_imp_block_ext:
+        imp_be = raw_imp_block_ext - imp_allow_exact if imp_allow_exact else raw_imp_block_ext
+        eff_imp_be = _filter_not_covered_by_two_suffixes(imp_be, imp_allow_suffix, block_suffix)
+        block_exact = eff_std_be | eff_imp_be
+    else:
+        block_exact = eff_std_be
 
     return (
         sorted(allow_suffix),

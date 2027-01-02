@@ -60,15 +60,15 @@ export function accentsFor(th, hue) {
     };
   }
   return {
-    dns: ['oklch(0.51 0.145 232)', FG_LIGHT],
-    ga: ['oklch(0.50 0.13 222)', FG_LIGHT],
-    blue: ['oklch(0.52 0.195 253.83)', FG_LIGHT],
-    sky: ['oklch(0.72 0.13 228)', FG_DARK],
-    lavender: ['oklch(0.52 0.19 293)', FG_LIGHT],
-    mint: ['oklch(0.74 0.15 163)', FG_DARK],
-    coral: ['oklch(0.53 0.19 33)', FG_LIGHT],
+    dns: ['oklch(0.48 0.145 232)', FG_LIGHT],
+    ga: ['oklch(0.47 0.13 222)', FG_LIGHT],
+    blue: ['oklch(0.49 0.195 253.83)', FG_LIGHT],
+    sky: ['oklch(0.47 0.13 228)', FG_LIGHT],
+    lavender: ['oklch(0.49 0.19 293)', FG_LIGHT],
+    mint: ['oklch(0.46 0.125 163)', FG_LIGHT],
+    coral: ['oklch(0.50 0.185 33)', FG_LIGHT],
     graphite: ['oklch(0.24 0.006 286)', FG_LIGHT],
-    custom: [`oklch(0.51 0.16 ${hue})`, FG_LIGHT],
+    custom: [`oklch(0.48 0.155 ${hue})`, FG_LIGHT],
   };
 }
 

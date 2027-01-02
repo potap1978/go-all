@@ -264,8 +264,8 @@ export function hueOf(str) {
 export function avatarStyle(name) {
   const hh = hueOf(name);
   return isDark()
-    ? `background:oklch(0.32 0.06 ${hh});color:oklch(0.86 0.08 ${hh})`
-    : `background:oklch(0.92 0.05 ${hh});color:oklch(0.42 0.1 ${hh})`;
+    ? `background:oklch(0.30 0.06 ${hh});color:oklch(0.90 0.06 ${hh})`
+    : `background:oklch(0.93 0.04 ${hh});color:oklch(0.32 0.09 ${hh})`;
 }
 
 export function initials(name) {
@@ -681,16 +681,17 @@ export const U = {
       'aria-label': o.aria || o.label || null,
     });
     items.filter(Boolean).forEach((it) => {
+      const lblText = String(it.label ?? '');
       const b = el('button', {
         type: 'button',
         role: o.tabs ? 'tab' : null,
         'aria-pressed': o.tabs ? null : String(Boolean(it.on)),
         'aria-selected': o.tabs ? String(Boolean(it.on)) : null,
         disabled: it.dis ? true : null,
-        title: it.tip || null,
+        title: it.tip || (o.wrap && lblText ? lblText : null),
       });
       if (it.icon) b.append(icon(it.icon, 15));
-      b.append(document.createTextNode(it.label));
+      b.append(el('span', { class: 'gx-seg__t', text: lblText }));
       if (it.n !== undefined && it.n !== null && it.n !== '') {
         b.append(el('span', { class: 'gx-seg__n', text: String(it.n) }));
       }
@@ -951,10 +952,31 @@ export const U = {
     if ((isPhone() || isTabletCompact) && !o.keepGrid) {
       const n = el('div', { class: `gx-ptbl${isTabletCompact ? ' gx-ptbl--tablet' : ''}` });
       rows.filter(Boolean).forEach((r) => {
-        const row = el('div', { class: 'gx-ptbl__r' });
-        if (r.dim) row.style.opacity = '.62';
-        r.cells.forEach((c0, j) => {
-          const c = cellOf(c0, j);
+        const row = el('div', { class: `gx-ptbl__r${r.dim ? ' is-dim' : ''}` });
+        const c0 = r.cells.length >= 2 ? cellOf(r.cells[0], 0) : null;
+        const mergeLeadingCtrl = Boolean(
+          H.length >= 2
+          && !H[0].label
+          && c0
+          && c0.node
+          && !c0.text
+          && !c0.chip
+          && !(c0.btns || []).length,
+        );
+        r.cells.forEach((rawCell, j) => {
+          if (mergeLeadingCtrl && j === 1) return;
+          if (mergeLeadingCtrl && j === 0) {
+            const c1 = cellOf(r.cells[1], 1);
+            const cell = el('div', { class: 'gx-ptbl__c gx-ptbl__c--first gx-ptbl__c--checkhead' });
+            const ctrlWrap = el('span', { class: 'gx-ptbl__leadctrl' });
+            renderCell(c0, ctrlWrap);
+            const titleWrap = el('span', { class: 'gx-ptbl__v' });
+            renderCell(c1, titleWrap);
+            cell.append(ctrlWrap, titleWrap);
+            row.append(cell);
+            return;
+          }
+          const c = cellOf(rawCell, j);
           const btnsOnly = Boolean((c.btns || []).length && !c.text && !c.node && !c.chip);
           const cell = el('div', { class: `gx-ptbl__c${j === 0 ? ' gx-ptbl__c--first' : ''}${btnsOnly ? ' gx-ptbl__c--btns' : ''}` });
           if (j !== 0 && !btnsOnly && H[j].label) cell.append(el('span', { class: 'gx-ptbl__k', text: H[j].label }));
@@ -1871,6 +1893,17 @@ export function openCommandPalette(getItems) {
 
   let activeIdx = 0;
   let visible = [];
+  let rowBtns = [];
+
+  const syncActiveRow = () => {
+    for (let i = 0; i < rowBtns.length; i += 1) {
+      const on = i === activeIdx;
+      rowBtns[i].classList.toggle('is-active', on);
+      if (on && rowBtns[i].scrollIntoView) {
+        rowBtns[i].scrollIntoView({ block: 'nearest' });
+      }
+    }
+  };
 
   const draw = () => {
     const q = inp.value.trim().toLowerCase();
@@ -1881,6 +1914,7 @@ export function openCommandPalette(getItems) {
     });
     if (activeIdx >= visible.length) activeIdx = 0;
     listEl.innerHTML = '';
+    rowBtns = [];
     if (!visible.length) {
       listEl.append(el('div', { class: 'gx-cmd__empty', text: t('ui_cmd_empty', inp.value.trim()) }));
       return;
@@ -1894,6 +1928,13 @@ export function openCommandPalette(getItems) {
       const btn = el('button', {
         type: 'button',
         class: `gx-cmd__i${idx === activeIdx ? ' is-active' : ''}`,
+        onmouseenter: () => {
+          if (activeIdx === idx) return;
+          activeIdx = idx;
+          for (let j = 0; j < rowBtns.length; j += 1) {
+            rowBtns[j].classList.toggle('is-active', j === activeIdx);
+          }
+        },
         onclick: () => {
           close();
           if (it.go) it.go();
@@ -1902,9 +1943,10 @@ export function openCommandPalette(getItems) {
       icon(it.icon || 'chevron-right', 16),
       el('span', { text: it.label }),
       it.hint ? el('span', { class: 'gx-cmd__h', text: it.hint }) : null);
+      rowBtns.push(btn);
       listEl.append(btn);
     });
-    const activeNode = listEl.querySelector('.gx-cmd__i.is-active');
+    const activeNode = rowBtns[activeIdx];
     if (activeNode && activeNode.scrollIntoView) activeNode.scrollIntoView({ block: 'nearest' });
   };
 
@@ -1915,10 +1957,22 @@ export function openCommandPalette(getItems) {
   inp.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
-      if (visible.length) { activeIdx = (activeIdx + 1) % visible.length; draw(); }
+      if (visible.length) { activeIdx = (activeIdx + 1) % visible.length; syncActiveRow(); }
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
-      if (visible.length) { activeIdx = (activeIdx - 1 + visible.length) % visible.length; draw(); }
+      if (visible.length) { activeIdx = (activeIdx - 1 + visible.length) % visible.length; syncActiveRow(); }
+    } else if (ev.key === 'Home') {
+      if (visible.length && inp.selectionStart === 0 && inp.selectionEnd === 0) {
+        ev.preventDefault();
+        activeIdx = 0;
+        syncActiveRow();
+      }
+    } else if (ev.key === 'End') {
+      if (visible.length && inp.selectionStart === inp.value.length) {
+        ev.preventDefault();
+        activeIdx = visible.length - 1;
+        syncActiveRow();
+      }
     } else if (ev.key === 'Enter') {
       ev.preventDefault();
       const picked = visible[activeIdx];
@@ -1928,6 +1982,8 @@ export function openCommandPalette(getItems) {
       }
     }
   });
+
+  const kbdHint = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? '⌘K · /' : 'Ctrl K · /';
 
   box.append(
     el('div', { class: 'gx-cmd__in' },
@@ -1944,11 +2000,12 @@ export function openCommandPalette(getItems) {
     el('div', { class: 'gx-cmd__foot' },
       el('span', { text: t('ui_cmd_enter') }),
       el('span', { text: t('ui_cmd_esc') }),
-      el('span', { text: '⌘K' })));
+      el('span', { text: kbdHint })));
 
   document.getElementById('layers').append(bd, box);
   pushLayer(entry);
   cmdOpen = { close, focus: () => inp.focus() };
   draw();
-  setTimeout(() => inp.focus(), 20);
+  inp.focus();
+  setTimeout(() => { if (inp.isConnected) inp.focus(); }, 20);
 }

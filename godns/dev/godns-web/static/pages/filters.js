@@ -173,16 +173,25 @@ export default {
 
     const actionParam = ctx.params && ctx.params.get('action');
     if (actionParam) {
-      if (location.hash.includes('?')) {
-        history.replaceState(null, '', location.pathname + location.search + location.hash.split('?')[0]);
+      if (typeof ctx.scrubParams === 'function') {
+        ctx.scrubParams(['action']);
+      } else {
+        if (location.hash.includes('?')) {
+          history.replaceState(null, '', location.pathname + location.search + location.hash.split('?')[0]);
+        }
+        ctx.params.delete('action');
       }
-      ctx.params.delete('action');
       if (actionParam === 'sync') {
         setTimeout(() => runSyncAll(''), 30);
       } else if (actionParam === 'test') {
         setTimeout(() => {
           const inp = host.querySelector('#fltTestInput');
-          if (inp) inp.focus();
+          if (inp) {
+            inp.focus();
+            if (typeof inp.scrollIntoView === 'function') {
+              inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+          }
         }, 40);
       }
     }
@@ -423,6 +432,7 @@ function localizeFilterReason(reason) {
       onInput: (val) => { testDomainDraft = val; },
       onEnter: runDomainTest,
     });
+    testInp.dataset.searchInput = '1';
 
     host.append(U.sec(
       t('ui_flt_test_title'),
@@ -552,6 +562,7 @@ function localizeFilterReason(reason) {
         syncRulesDirtyUi();
       },
     });
+    rulesTa.dataset.focusKey = 'flt-custom-rules';
     rulesTa.addEventListener('keydown', (ev) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
         ev.preventDefault();

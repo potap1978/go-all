@@ -34,7 +34,10 @@ export function onLangChange(fn) {
 async function fetchDict(code) {
   if (CACHE[code] && Object.keys(CACHE[code]).length > 0) return CACHE[code];
   try {
-    const res = await fetch(`./lang/${code}.json`, { credentials: 'same-origin', cache: 'no-cache' });
+    const verMap = (typeof window !== 'undefined' && window.__GODNS_LANG_VER__) || {};
+    const ver = typeof verMap[code] === 'string' ? verMap[code].trim() : '';
+    const url = ver ? `./lang/${code}.json?v=${encodeURIComponent(ver)}` : `./lang/${code}.json`;
+    const res = await fetch(url, { credentials: 'same-origin', cache: ver ? 'default' : 'no-cache' });
     if (res.ok) {
       const json = await res.json();
       if (json && typeof json === 'object') {

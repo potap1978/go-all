@@ -288,7 +288,7 @@ body {
   background: color-mix(in oklab, var(--surface) 94%, transparent);
   backdrop-filter: blur(12px);
 }
-.qs-mbar__main { flex: 1; min-width: 0; display: grid; gap: 4px; background: transparent; border: 0; padding: 0; color: inherit; text-align: left; cursor: pointer; }
+.qs-mbar__main { flex: 1; min-width: 0; min-height: 36px; display: grid; align-content: center; gap: 4px; background: transparent; border: 0; padding: 4px 0; color: inherit; text-align: left; cursor: pointer; }
 .qs-mbar__title { font: 600 14px/1.2 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .qs-mbar__dots { display: flex; gap: 4px; }
 .qs-mbar__dot { width: 8px; height: 4px; border-radius: var(--r-pill); background: color-mix(in oklab, var(--fg) 26%, transparent); }
@@ -523,9 +523,23 @@ body {
   font-size: 13.5px;
   color: var(--fg);
   cursor: pointer;
-  min-height: 32px;
+  min-height: 38px;
+  padding: 4px 0;
 }
-.qs-check input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.qs-check input {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .qs-check { min-height: 44px; gap: 12px; }
+  .qs-check input { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 6px; }
+}
 
 .qs-meter { display: flex; align-items: center; gap: 6px; }
 .qs-meter__bar { flex: 1; height: 5px; border-radius: var(--r-pill); background: var(--surface-3); }

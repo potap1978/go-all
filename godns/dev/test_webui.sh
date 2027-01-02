@@ -8684,6 +8684,641 @@ else
 fi
 
 echo ""
+echo "== v1.3.14 Wave 1: Zero-Waterfall ES Modules, Instant Cache-Bust & GET API Response Cache =="
+
+if python3 - "$REPO" "$WORK" <<'PYW1314'
+import gzip
+import http.client
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+repo_root = Path(sys.argv[1]).resolve()
+work = Path(sys.argv[2]).resolve()
+w14 = work / "w1314"
+for d in (
+    w14 / "etc" / "webui",
+    w14 / "etc" / "filters" / "lists",
+    w14 / "opt",
+    w14 / "var" / "filters",
+    w14 / "run-sni",
+    w14 / "backups",
+):
+    d.mkdir(parents=True, exist_ok=True)
+
+static_dir = w14 / "static"
+shutil.copytree(repo_root / "godns-web" / "static", static_dir)
+
+(w14 / "opt" / "config.json").write_text(json.dumps({
+    "domain": "dns.example.org",
+    "doh_port": "4443",
+    "dot_port": "853",
+    "dot_enabled": "yes",
+    "doh_path": "W14DoHSecretPath",
+    "webui_path": "W14PanelPath16ch",
+    "webui_port": "9445",
+    "webui_local_port": "8642",
+    "webui_public_enabled": "yes",
+    "webui_trust_tunnel": "yes",
+    "policy": "roundrobin",
+    "upstream_ids": "cloudflare,quad9",
+    "filters_enabled": "yes",
+    "filters_action": "nxdomain",
+    "filters_schedule": "off",
+    "ratelimit_qps": "200",
+    "godns_version": "1.3.14",
+}), encoding="utf-8")
+(w14 / "etc" / "bot.env").write_text("BOT_TOKEN=123456:W14-TEST\nADMIN_IDS=424242\n", encoding="utf-8")
+os.chmod(w14 / "etc" / "bot.env", 0o600)
+(w14 / "etc" / "users.json").write_text(json.dumps({
+    "users": [{"id": "u_aabbccdd", "name": "Alice", "slug": "alice", "path": "alice1234567", "enabled": True, "filter_mode": "global"}]
+}), encoding="utf-8")
+(w14 / "etc" / "filters" / "sources.json").write_text(json.dumps({
+    "sources": [{"id": "oisd-small", "name": "OISD", "url": "https://small.oisd.nl/", "enabled": True, "preset": True, "count": 100}]
+}), encoding="utf-8")
+(w14 / "etc" / "filters" / "custom.rules").write_text("||ads.test^\n", encoding="utf-8")
+(w14 / "var" / "filters" / "meta.json").write_text(json.dumps({"total_effective": 101}), encoding="utf-8")
+(w14 / "etc" / "sni-config.json").write_text(json.dumps({"enabled": False, "presets": []}), encoding="utf-8")
+
+os.environ.update({
+    "GODNS_ETC": str(w14 / "etc"),
+    "GODNS_DIR": str(w14 / "opt"),
+    "GODNS_CONFIG": str(w14 / "opt" / "config.json"),
+    "GODNS_WEB_STATIC": str(static_dir),
+    "GODNS_WEB_BRIDGE": str(repo_root / "godns-web" / "bridge.sh"),
+    "GODNS_PROGRAM_DIR": str(repo_root),
+    "GODNS_STATS_DIR": str(w14 / "var"),
+    "GODNS_STATS_FILE": str(w14 / "var" / "stats.tsv"),
+    "GODNS_USER_STATS_FILE": str(w14 / "var" / "user_stats.tsv"),
+    "GODNS_USERS_FILE": str(w14 / "etc" / "users.json"),
+    "GODNS_FILTERS_ETC": str(w14 / "etc" / "filters"),
+    "GODNS_FILTERS_VAR": str(w14 / "var" / "filters"),
+    "GODNS_WEB_TOKEN_FILE": str(w14 / "etc" / "webui" / "token"),
+    "GODNS_WEB_PASSWORD_FILE": str(w14 / "etc" / "webui" / "password.json"),
+    "GODNS_WEB_APPEARANCE_FILE": str(w14 / "etc" / "webui" / "appearance.json"),
+    "GODNS_WEB_SESSIONS_FILE": str(w14 / "sessions.json"),
+    "GODNS_WEB_BOT_ENV": str(w14 / "etc" / "bot.env"),
+    "GODNS_BACKUP_DIR": str(w14 / "backups"),
+    "GODNS_SNI_CONF": str(w14 / "etc" / "sni-config.json"),
+    "GODNS_SNI_DOMAINS": str(w14 / "etc" / "sni-domains.list"),
+    "GODNS_SNI_RUN_DIR": str(w14 / "run-sni"),
+    "GODNS_SNI_STATS_FILE": str(w14 / "run-sni" / "stats.json"),
+    "GODNS_SNI_PERSIST_STATS_FILE": str(w14 / "var" / "sni-stats.json"),
+    "GODNS_QUERYLOG_DB": str(w14 / "var" / "querylog.db"),
+})
+
+spec = importlib.util.spec_from_file_location("godns_web_w1314", str(repo_root / "godns-web" / "server.py"))
+srv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srv)
+
+failures = []
+
+def check(name, cond, detail=""):
+    if cond:
+        print(f"  ✓ {name}")
+    else:
+        failures.append(name)
+        print(f"  ✗ {name}" + (f"  [{detail}]" if detail else ""))
+
+# Stub bridge / systemctl so tests run fast and deterministically without root/systemd
+srv.bridge_data = lambda action, *a, **kw: (
+    (0, "cloudflare\tCloudflare\tnone\tno\tglobal\nquad9\tQuad9\tsec\tsec\tglobal\n") if action == "catalog"
+    else (0, "b1.tar.gz\t1.3.14\t2026-12-30\tdns.example.org\t12K\tno\n") if action == "backup_list"
+    else (0, "{}") if action == "ip_map"
+    else (0, "domain\tdns.example.org\nregistered\tok 2028-01-01\ncert\t2027-03-01\n") if action == "expiry"
+    else (1, "")
+)
+srv.bridge = lambda action, *a, **kw: (0, "ok\n")
+srv._systemctl_show = lambda unit, props: {"ActiveState": "active", "MainPID": "4242", "ActiveEnterTimestamp": "2026-12-30"}
+
+httpd = srv.LocalHTTPServer(("127.0.0.1", 0), srv.WebHandler)
+port = httpd.server_address[1]
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+
+def get_http(path, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        c.request("GET", path, headers=headers or {})
+        r = c.getresponse()
+        raw = r.read()
+        if (r.getheader("Content-Encoding") or "").lower() == "gzip":
+            raw = gzip.decompress(raw)
+        return r.status, raw, dict(r.getheaders())
+    finally:
+        c.close()
+
+
+def post_http(path, payload, headers=None):
+    h = {"Content-Type": "application/json", "X-GoDNS-Admin": "1"}
+    if headers:
+        h.update(headers)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        c.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        if (r.getheader("Content-Encoding") or "").lower() == "gzip":
+            raw = gzip.decompress(raw)
+        return r.status, raw, dict(r.getheaders())
+    finally:
+        c.close()
+
+
+try:
+    # ── W1314-01: Zero-waterfall index.html, importmap, modulepreload, favicon ?v= & instant cache-bust ─
+    st0, raw0, hdr0 = get_http("/", headers={"Accept-Encoding": "gzip"})
+    html0 = raw0.decode("utf-8")
+    m_imap = re.search(r'<script type="importmap">(.*?)</script>', html0, re.S)
+    imap_obj = json.loads(m_imap.group(1))["imports"] if m_imap else {}
+    req_shell = ["./app.js", "./ui.js", "./api.js", "./i18n.js", "./appearance.js", "./live.js"]
+    req_extra = ["./tg-webapp.js", "./connect-modal.js", "./connect-guides.js"]
+    expected_pages = ["./pages/" + p.name for p in sorted((static_dir / "pages").glob("*.js"))]
+    preloads_ok = all(f'<link rel="modulepreload" href="{imap_obj.get(m, "")}">' in html0 for m in req_shell)
+    imap_ok = all(m in imap_obj and "?v=" in imap_obj[m] for m in (req_shell + req_extra + expected_pages))
+    m_fav = re.search(r'href="(\./favicon\.svg\?v=[0-9a-f]+)"', html0)
+    m_css = re.search(r'href="(\./styles\.css\?v=[0-9a-f]+)"', html0)
+    m_app = re.search(r'src="(\./app\.js\?v=[0-9a-f]+)"', html0)
+    csp_hdr = {k.lower(): v for k, v in hdr0.items()}.get("content-security-policy", "")
+    # Verify immutable headers on favicon.svg?v= and pages/overview.js?v=
+    st_fav, _, h_fav = get_http(m_fav.group(1).lstrip(".") if m_fav else "/favicon.svg")
+    cc_fav = {k.lower(): v for k, v in h_fav.items()}.get("cache-control", "")
+    ov_url = imap_obj.get("./pages/overview.js", "").lstrip(".")
+    st_ov_js, _, h_ov_js = get_http(ov_url)
+    cc_ov_js = {k.lower(): v for k, v in h_ov_js.items()}.get("cache-control", "")
+    # Instant cache-bust on in-place edit (zero 2s stale manifest window!)
+    app_file = static_dir / "app.js"
+    app_file.write_bytes(app_file.read_bytes() + b"\n// w1314-bust-check\n")
+    st1, raw1, _ = get_http("/")
+    html1 = raw1.decode("utf-8")
+    m_app_after = re.search(r'src="(\./app\.js\?v=[0-9a-f]+)"', html1)
+    fav_file = static_dir / "favicon.svg"
+    fav_file.write_bytes(fav_file.read_bytes() + b"<!-- w1314 -->")
+    st2, raw2, _ = get_http("/")
+    html2 = raw2.decode("utf-8")
+    m_fav_after = re.search(r'href="(\./favicon\.svg\?v=[0-9a-f]+)"', html2)
+
+    check(
+        "W1314-01: index.html versions styles.css/favicon.svg/app.js, preloads 6+ shell mods, full importmap & instant in-place cache-bust",
+        st0 == 200 and st1 == 200 and st2 == 200
+        and preloads_ok and imap_ok
+        and bool(m_fav) and bool(m_css) and bool(m_app)
+        and html0.index('<script type="importmap">') < html0.index('<script type="module"')
+        and "script-src 'self' 'unsafe-inline'" in csp_hdr
+        and st_fav == 200 and "immutable" in cc_fav and "max-age=86400" in cc_fav
+        and st_ov_js == 200 and "immutable" in cc_ov_js and "max-age=86400" in cc_ov_js
+        and bool(m_app_after) and m_app_after.group(1) != m_app.group(1)
+        and bool(m_fav_after) and m_fav_after.group(1) != m_fav.group(1),
+        (preloads_ok, imap_ok, m_fav and m_fav.group(1), m_fav_after and m_fav_after.group(1),
+         m_app and m_app.group(1), m_app_after and m_app_after.group(1), cc_fav, cc_ov_js),
+    )
+
+    # ── W1314-02: GET API hot-path response cache hit, lang isolation, POST bump, mtime bust & race guard ─
+    srv.bump_api_mutation_gen()
+    counts = {"overview": 0, "network": 0, "filters": 0, "panel_access": 0, "backups": 0}
+    orig_ov = srv.overview_payload
+    orig_net = srv.network_payload
+    orig_flt = srv.filters_payload
+    orig_pa = srv.panel_access_payload
+    orig_bd = srv.bridge_data
+
+    def _spy_ov():
+        counts["overview"] += 1
+        return orig_ov()
+
+    def _spy_net():
+        counts["network"] += 1
+        return orig_net()
+
+    def _spy_flt():
+        counts["filters"] += 1
+        return orig_flt()
+
+    def _spy_pa(*a, **kw):
+        counts["panel_access"] += 1
+        return orig_pa(*a, **kw)
+
+    def _spy_bd(action, *a, **kw):
+        if action == "backup_list":
+            counts["backups"] += 1
+        return orig_bd(action, *a, **kw)
+
+    srv.overview_payload = _spy_ov
+    srv.network_payload = _spy_net
+    srv.filters_payload = _spy_flt
+    srv.panel_access_payload = _spy_pa
+    srv.bridge_data = _spy_bd
+    try:
+        # 1) Repeat GETs hit cache (builder called ONCE per endpoint)
+        for _ in range(5):
+            st_a, b_a, _ = get_http("/api/overview", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "en"})
+            st_b, b_b, _ = get_http("/api/network", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "en"})
+            st_c, b_c, _ = get_http("/api/filters", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "en"})
+            st_d, b_d, _ = get_http("/api/panel/access", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "en"})
+            st_e, b_e, _ = get_http("/api/backups", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "en"})
+            assert st_a == st_b == st_c == st_d == st_e == 200
+        hits_ok = all(v == 1 for v in counts.values())
+
+        # 2) Language isolation: RU does not reuse EN cache
+        _, b_ru, _ = get_http("/api/overview", headers={"X-GoDNS-Lang": "ru"})
+        _, b_en, _ = get_http("/api/overview", headers={"X-GoDNS-Lang": "en"})
+        lang_ok = (
+            counts["overview"] == 2
+            and json.loads(b_ru)["data"]["policy_label"] == "По кругу"
+            and json.loads(b_en)["data"]["policy_label"] == "Round-robin"
+        )
+
+        # 3) POST mutation bumps mutation_gen immediately BEFORE returning -> zero stale reads
+        gen_before = srv.api_mutation_gen()
+        st_p, _, _ = post_http("/api/filters/settings", {"enabled": True, "action": "nxdomain"})
+        gen_after = srv.api_mutation_gen()
+        _, _, _ = get_http("/api/filters", headers={"X-GoDNS-Lang": "en"})
+        post_bust_ok = (st_p == 200 and gen_after > gen_before and counts["filters"] == 2)
+
+        # 4) External file edit (config.json / custom.rules / users.json) busts cache via mtime/ino sig
+        (w14 / "etc" / "filters" / "custom.rules").write_text("||ads.test^\n||tracker.test^\n", encoding="utf-8")
+        _, b_f2, _ = get_http("/api/filters", headers={"X-GoDNS-Lang": "en"})
+        mtime_flt_ok = (counts["filters"] == 3 and "tracker.test" in json.loads(b_f2)["data"]["custom_rules"])
+
+        (w14 / "etc" / "users.json").write_text(json.dumps({
+            "users": [
+                {"id": "u_aabbccdd", "name": "Alice", "slug": "alice", "path": "alice1234567", "enabled": True, "filter_mode": "global"},
+                {"id": "u_11223344", "name": "Bob", "slug": "bob", "path": "bob123456789", "enabled": True, "filter_mode": "global"},
+            ]
+        }), encoding="utf-8")
+        _, b_ov2, _ = get_http("/api/overview", headers={"X-GoDNS-Lang": "en"})
+        mtime_usr_ok = (counts["overview"] == 3 and json.loads(b_ov2)["data"]["users_summary"]["total"] == 2)
+
+        # 5) Race guard: mutation occurring mid-builder prevents stale response from poisoning cache
+        srv.bump_api_mutation_gen()
+        race_calls = [0]
+
+        def _racy_builder():
+            race_calls[0] += 1
+            if race_calls[0] == 1:
+                srv.bump_api_mutation_gen()
+                return {"ver": "stale-inflight"}
+            return {"ver": "fresh-post-mutation"}
+
+        raw_r1, _ = srv._api_get_cached_bytes("overview", _racy_builder)
+        raw_r2, _ = srv._api_get_cached_bytes("overview", _racy_builder)
+        race_ok = (
+            json.loads(raw_r1)["data"]["ver"] == "stale-inflight"
+            and json.loads(raw_r2)["data"]["ver"] == "fresh-post-mutation"
+            and race_calls[0] == 2
+        )
+
+        # 6) TTL expiry refreshes cleanly
+        srv.bump_api_mutation_gen()
+        ttl_calls = [0]
+
+        def _ttl_builder():
+            ttl_calls[0] += 1
+            return {"n": ttl_calls[0]}
+
+        raw_t1, _ = srv._api_get_cached_bytes("network", _ttl_builder, ttl=0.05)
+        raw_t2, _ = srv._api_get_cached_bytes("network", _ttl_builder, ttl=0.05)
+        time.sleep(0.08)
+        raw_t3, _ = srv._api_get_cached_bytes("network", _ttl_builder, ttl=0.05)
+        ttl_ok = (
+            json.loads(raw_t1)["data"]["n"] == 1
+            and json.loads(raw_t2)["data"]["n"] == 1
+            and json.loads(raw_t3)["data"]["n"] == 2
+        )
+
+        check(
+            "W1314-02: GET API cache hits 5x/endpoint, isolates RU/EN, busts on POST/mtime, guards in-flight race & expires on TTL",
+            hits_ok and lang_ok and post_bust_ok and mtime_flt_ok and mtime_usr_ok and race_ok and ttl_ok,
+            (counts, hits_ok, lang_ok, post_bust_ok, mtime_flt_ok, mtime_usr_ok, race_ok, ttl_ok),
+        )
+    finally:
+        srv.overview_payload = orig_ov
+        srv.network_payload = orig_net
+        srv.filters_payload = orig_flt
+        srv.panel_access_payload = orig_pa
+        srv.bridge_data = orig_bd
+
+    # ── W1314-03: Login stacked mobile brand (#528 N1) & sys.modules registration (#528 m1) ─
+    lg_ru_html = srv.render_login_page("ru", srv._load_lang_file("ru")).decode("utf-8")
+    lg_en_html = srv.render_login_page("en", srv._load_lang_file("en")).decode("utf-8")
+    login_brand_ok = (
+        '<div class="brand-txt">' in lg_ru_html
+        and "<h1>goDNS pro</h1>" in lg_ru_html
+        and '<span class="brand-sub" data-i18n="panel">' in lg_ru_html
+        and "@media (max-width:420px)" in lg_ru_html
+        and ".ttl-pill:focus-visible" in lg_ru_html
+        and "goDNS pro <span>·" not in lg_ru_html
+        and "Panel" in lg_en_html
+    )
+    sa_mod = srv._setup_api()
+    qd_mod = srv._querydb_mod()
+    sc_mod = srv._sni_catalog_mod()
+    sp_mod = srv._sni_proxy_mod()
+    sys_mods_ok = (
+        sys.modules.get("godns_setup_api") is sa_mod
+        and sys.modules.get("godns_querydb") is qd_mod
+        and sys.modules.get("godns_sni_catalog") is sc_mod
+        and sys.modules.get("godns_sni_proxy") is sp_mod
+    )
+    check(
+        "W1314-03: Login brand stacks subtitle cleanly (#528 N1) & dynamic module loaders register sys.modules (#528 m1)",
+        login_brand_ok and sys_mods_ok,
+        (login_brand_ok, sys_mods_ok),
+    )
+
+    # ── W1314-04: window.__GODNS_LANG_VER__ manifest + immutable ?v= lang/*.json caching (#531 #6) ─
+    st_i0, raw_i0, _ = get_http("/")
+    html_i0 = raw_i0.decode("utf-8")
+    m_lv = re.search(r"window\.__GODNS_LANG_VER__=(\{[^;]+\});", html_i0)
+    lvers0 = json.loads(m_lv.group(1)) if m_lv else {}
+    en_ver0 = lvers0.get("en", "")
+    ru_ver0 = lvers0.get("ru", "")
+    st_len, raw_len, h_len = get_http(f"/lang/en.json?v={en_ver0}", headers={"Accept-Encoding": "gzip"})
+    h_len_l = {k.lower(): v for k, v in h_len.items()}
+    en_lang_p = static_dir / "lang" / "en.json"
+    en_lang_orig = en_lang_p.read_bytes()
+    try:
+        en_lang_p.write_bytes(en_lang_orig + b"\n")
+        st_i1, raw_i1, _ = get_http("/")
+        m_lv1 = re.search(r"window\.__GODNS_LANG_VER__=(\{[^;]+\});", raw_i1.decode("utf-8"))
+        en_ver1 = (json.loads(m_lv1.group(1)) if m_lv1 else {}).get("en", "")
+    finally:
+        en_lang_p.write_bytes(en_lang_orig)
+    check(
+        "W1314-04: index.html exposes __GODNS_LANG_VER__, serves immutable gzipped lang/*.json?v= & busts immediately on edit",
+        st_i0 == 200 and st_i1 == 200 and len(en_ver0) == 12 and len(ru_ver0) == 12
+        and st_len == 200 and "immutable" in h_len_l.get("cache-control", "")
+        and "max-age=86400" in h_len_l.get("cache-control", "")
+        and bool(h_len_l.get("etag"))
+        and bool(en_ver1) and en_ver1 != en_ver0,
+        (en_ver0, ru_ver0, en_ver1, st_len, h_len_l.get("cache-control"), h_len_l.get("etag")),
+    )
+
+    # ── W1314-05: Cockpit, /api/users, /api/sni/status, /api/logs/queries caches + pre-encoded SSE pulse frame ─
+    srv.bump_api_mutation_gen()
+    qdb = srv.query_db()
+    now_ms = int(time.time() * 1000)
+    qdb.ingest_datagram("v1\tups\t_admin\t100.64.12.10\tDoH\tw14-init.example.org\t1\t0\t60\t5000\tcloudflare\t0\t0\t", ts_ms=now_ms - 2000)
+    qdb.flush()
+
+    w2_counts = {"users": 0, "cockpit": 0, "sni": 0, "qlogs": 0}
+    orig_up = srv.users_payload
+    orig_ck = srv.users_cockpit_payload
+    orig_sn = srv.sni_status_payload
+    orig_ql = qdb.query_logs
+
+    def _spy_up(*a, **kw):
+        w2_counts["users"] += 1
+        return orig_up(*a, **kw)
+
+    def _spy_ck(*a, **kw):
+        w2_counts["cockpit"] += 1
+        return orig_ck(*a, **kw)
+
+    def _spy_sn(*a, **kw):
+        w2_counts["sni"] += 1
+        return orig_sn(*a, **kw)
+
+    def _spy_ql(*a, **kw):
+        w2_counts["qlogs"] += 1
+        return orig_ql(*a, **kw)
+
+    srv.users_payload = _spy_up
+    srv.users_cockpit_payload = _spy_ck
+    srv.sni_status_payload = _spy_sn
+    qdb.query_logs = _spy_ql
+    try:
+        for _ in range(5):
+            assert get_http("/api/users", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "ru"})[0] == 200
+            assert get_http("/api/users/cockpit?user=_admin_all&window=24h&limit=40", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "ru"})[0] == 200
+            assert get_http("/api/sni/status", headers={"Accept-Encoding": "gzip", "X-GoDNS-Lang": "ru"})[0] == 200
+            assert get_http("/api/logs/queries?user=_admin_all&window=live&limit=40", headers={"Accept-Encoding": "gzip"})[0] == 200
+        # users_cockpit calls users_payload internally -> users runs twice (1x /api/users + 1x /api/users/cockpit)
+        # qdb.query_logs runs twice (1x /api/users/cockpit + 1x /api/logs/queries)
+        w2_hits_ok = (w2_counts == {"users": 2, "cockpit": 1, "sni": 1, "qlogs": 2})
+
+        # Ingesting a new query increments qdb.bus.seq/_write_gen -> busts cockpit + logs/queries immediately
+        qdb.ingest_datagram("v1\tups\t_admin\t100.64.12.10\tDoH\tw14-fresh.example.org\t1\t0\t60\t5000\tcloudflare\t0\t0\t", ts_ms=now_ms - 500)
+        _, b_ql2, _ = get_http("/api/logs/queries?user=_admin_all&window=live&limit=40")
+        ql_doms2 = [it["domain"] for it in json.loads(b_ql2)["data"]["items"]]
+        _, b_ck2, _ = get_http("/api/users/cockpit?user=_admin_all&window=24h&limit=40")
+        ck_doms2 = [it["domain"] for it in json.loads(b_ck2)["data"]["queries"]]
+        qdb_bust_ok = ("w14-fresh.example.org" in ql_doms2 and "w14-fresh.example.org" in ck_doms2 and w2_counts["cockpit"] == 2)
+
+        # Pre-encoded SSE pulse frame cache: 0 extra json.dumps calls on repeat hits
+        srv.invalidate_pulse_cache()
+        orig_jd = srv.json.dumps
+        jd_n = [0]
+
+        def _spy_jd(*a, **kw):
+            jd_n[0] += 1
+            return orig_jd(*a, **kw)
+
+        srv.json.dumps = _spy_jd
+        try:
+            f1, _a1 = srv._build_live_pulse_frame(qdb)
+            jd_after_first = jd_n[0]
+            f2, _a2 = srv._build_live_pulse_frame(qdb)
+            jd_after_second = jd_n[0]
+        finally:
+            srv.json.dumps = orig_jd
+        pulse_frame_ok = (
+            f1.startswith(b"event: pulse\ndata: ") and f1.endswith(b"\n\n")
+            and f1 == f2 and jd_after_first >= 1 and jd_after_second == jd_after_first
+        )
+
+        check(
+            "W1314-05: /api/users, cockpit, sni/status & logs/queries cache hits, instant QueryDB seq bust & 0-reserialize SSE pulse frame",
+            w2_hits_ok and qdb_bust_ok and pulse_frame_ok,
+            (w2_counts, w2_hits_ok, qdb_bust_ok, pulse_frame_ok, jd_after_first, jd_after_second),
+        )
+    finally:
+        srv.users_payload = orig_up
+        srv.users_cockpit_payload = orig_ck
+        srv.sni_status_payload = orig_sn
+        qdb.query_logs = orig_ql
+
+    # ── W1314-06: setup_api cert-scan dedup cache & sanitized localized errors (zero tracebacks) ─
+    sa = srv._setup_api()
+    sa.invalidate_setup_scan_cache()
+    scan_calls = [0]
+    orig_bd2 = srv.bridge_data
+
+    def _spy_scan(action, *a, **kw):
+        if action == "setup_scan_certs":
+            scan_calls[0] += 1
+            return 0, json.dumps({"certs": [{"domain": "dns.example.org", "cert_path": "/etc/le/fullchain.pem", "source": "Let's Encrypt"}]})
+        return orig_bd2(action, *a, **kw)
+
+    srv.bridge_data = _spy_scan
+    os.environ["GODNS_SETUP_DNS_FIXTURE"] = json.dumps({"dns.example.org": {"a": ["198.51.100.10"], "aaaa": []}})
+    try:
+        sc1 = sa._setup_scan_certs_cached(srv)
+        dns_res = sa.check_domain_dns(srv, "dns.example.org")
+        calls_shared = scan_calls[0]
+        srv.bump_api_mutation_gen()
+        sc2 = sa._setup_scan_certs_cached(srv)
+        calls_after_bump = scan_calls[0]
+    finally:
+        srv.bridge_data = orig_bd2
+        os.environ.pop("GODNS_SETUP_DNS_FIXTURE", None)
+
+    san_tb = sa._sanitize_setup_error(RuntimeError('Traceback (most recent call last):\n  File "/opt/godns/x.py", line 9'), lang="en")
+    san_os = sa._sanitize_setup_error(PermissionError("[Errno 13] Permission denied: '/etc/godns/sni-config.json'"), lang="ru")
+    san_ok = (
+        "Traceback" not in san_tb and "/opt/godns" not in san_tb
+        and "/etc/godns" not in san_os and "PermissionError" not in san_os and "ошибка" in san_os.lower()
+    )
+    check(
+        "W1314-06: setup_api shares 15s cert-scan cache across /certs & dns-check, busts on mutation & sanitizes errors",
+        calls_shared == 1 and calls_after_bump == 2
+        and bool(dns_res.get("existing_cert")) and len(sc1.get("certs") or []) == 1 and len(sc2.get("certs") or []) == 1
+        and san_ok,
+        (calls_shared, calls_after_bump, dns_res.get("existing_cert"), san_tb, san_os),
+    )
+
+    # ── W1314-07: /api/logs/queries & /api/logs/export domain= filter, subkey cache isolation & VERSION_FALLBACK ─
+    w3_now = int(time.time() * 1000)
+    qdb.ingest_datagram("v1\tups\t_admin\t100.64.99.1\tDoH\tw3dom.example.org\t1\t0\t60\t4200\tcloudflare\t0\t0\t", ts_ms=w3_now - 900)
+    qdb.ingest_datagram("v1\tups\t_admin\t100.64.99.1\tDoH\tsub.w3dom.example.org\t1\t0\t60\t4300\tcloudflare\t0\t0\t", ts_ms=w3_now - 800)
+    qdb.ingest_datagram("v1\tups\t_admin\t100.64.99.1\tDoH\tother-w3dom.test\t1\t0\t60\t4400\tcloudflare\t0\t0\t", ts_ms=w3_now - 700)
+    qdb.flush()
+    srv.bump_api_mutation_gen()
+
+    dom_ql_calls = []
+    orig_ql_w3 = qdb.query_logs
+
+    def _spy_ql_w3(*a, **kw):
+        dom_ql_calls.append(kw.get("domain", ""))
+        return orig_ql_w3(*a, **kw)
+
+    qdb.query_logs = _spy_ql_w3
+    try:
+        st_de, b_de, _ = get_http("/api/logs/queries?window=live&limit=50&domain=%3Dw3dom.example.org")
+        st_dw, b_dw, _ = get_http("/api/logs/queries?window=live&limit=50&domain=*.w3dom.example.org")
+        st_ds, b_ds, _ = get_http("/api/logs/queries?window=live&limit=50&domain=other-w3dom.test")
+        st_dn, b_dn, _ = get_http("/api/logs/queries?window=live&limit=50&domain=%3Dnonexistent-w3dom.invalid")
+        st_di, b_di, _ = get_http("/api/logs/queries?window=live&limit=50&domain=100.64.99.1")
+        # Repeat cached calls must hit _API_GET_CACHE without re-invoking query_logs or colliding
+        st_de2, b_de2, _ = get_http("/api/logs/queries?window=live&limit=50&domain=%3Dw3dom.example.org")
+        st_dw2, b_dw2, _ = get_http("/api/logs/queries?window=live&limit=50&domain=*.w3dom.example.org")
+    finally:
+        qdb.query_logs = orig_ql_w3
+
+    doms_exact = [it["domain"] for it in json.loads(b_de)["data"]["items"]]
+    doms_exact2 = [it["domain"] for it in json.loads(b_de2)["data"]["items"]]
+    doms_wild = {it["domain"] for it in json.loads(b_dw)["data"]["items"]}
+    doms_wild2 = {it["domain"] for it in json.loads(b_dw2)["data"]["items"]}
+    doms_sub = [it["domain"] for it in json.loads(b_ds)["data"]["items"]]
+    doms_none = [it["domain"] for it in json.loads(b_dn)["data"]["items"]]
+    doms_ipneg = [it["domain"] for it in json.loads(b_di)["data"]["items"]]
+
+    st_ec, b_ec, _ = get_http("/api/logs/export?format=csv&window=live&domain=*.w3dom.example.org")
+    st_ej, b_ej, _ = get_http("/api/logs/export?format=json&window=live&domain=%3Dw3dom.example.org")
+    st_en, b_en, _ = get_http("/api/logs/export?format=json&window=live&domain=%3Dnonexistent-w3dom.invalid")
+    csv_txt = b_ec.decode("utf-8")
+    exp_json_exact = [it["domain"] for it in json.loads(b_ej)]
+    exp_json_none = json.loads(b_en)
+
+    dom_queries_ok = (
+        st_de == st_dw == st_ds == st_dn == st_di == st_de2 == st_dw2 == 200
+        and doms_exact == ["w3dom.example.org"] and doms_exact2 == ["w3dom.example.org"]
+        and doms_wild == {"w3dom.example.org", "sub.w3dom.example.org"} and doms_wild2 == doms_wild
+        and doms_sub == ["other-w3dom.test"]
+        and doms_none == [] and doms_ipneg == []
+        and dom_ql_calls == ["=w3dom.example.org", "*.w3dom.example.org", "other-w3dom.test", "=nonexistent-w3dom.invalid", "100.64.99.1"]
+    )
+    dom_export_ok = (
+        st_ec == st_ej == st_en == 200
+        and "w3dom.example.org" in csv_txt and "sub.w3dom.example.org" in csv_txt
+        and "other-w3dom.test" not in csv_txt and "w14-init.example.org" not in csv_txt
+        and exp_json_exact == ["w3dom.example.org"]
+        and exp_json_none == []
+    )
+    m_gv = re.search(r'^GODNS_VERSION="([^"]+)"', (repo_root / "lib" / "common.sh").read_text(encoding="utf-8"), re.M)
+    common_ver = m_gv.group(1) if m_gv else ""
+    ver_ok = (
+        bool(common_ver)
+        and srv.VERSION_FALLBACK == common_ver
+        and tuple(int(x) for x in srv.VERSION_FALLBACK.split(".")) >= (1, 3, 15)
+    )
+    check(
+        "W1314-07: /api/logs/queries & /api/logs/export wire domain= exact/wildcard/negative filters, isolate cache subkey & VERSION_FALLBACK==GODNS_VERSION>=1.3.15",
+        dom_queries_ok and dom_export_ok and ver_ok,
+        (dom_queries_ok, dom_export_ok, ver_ok, dom_ql_calls, doms_exact, doms_wild, exp_json_exact, srv.VERSION_FALLBACK, common_ver),
+    )
+
+    # ── W1314-08: Login light-theme OKLCH accents match appearance.js WCAG AA palette (#547 W2-m1) ─
+    app_js = (static_dir / "appearance.js").read_text(encoding="utf-8")
+    m_fg_l = re.search(r"const\s+FG_LIGHT\s*=\s*'([^']+)'", app_js)
+    fg_light = m_fg_l.group(1) if m_fg_l else ""
+    m_acc_fn = re.search(r"export function accentsFor\(th,\s*hue\)\s*\{.*?if\s*\(th\s*===\s*'dark'\)\s*\{.*?\}\s*return\s*\{(.*?)\};", app_js, re.S)
+    light_block = m_acc_fn.group(1) if m_acc_fn else ""
+    app_light_named = dict(re.findall(r"(\w+):\s*\['(oklch\([^']+\))',\s*FG_LIGHT\]", light_block))
+    m_app_cust = re.search(r"custom:\s*\[`(oklch\([^`]+\))`,\s*FG_LIGHT\]", light_block)
+    app_cust_tpl = m_app_cust.group(1) if m_app_cust else ""
+
+    m_al = re.search(r"var\s+AL=\{([^;]+)\};", srv.LOGIN_PAGE_HTML)
+    al_str = m_al.group(1) if m_al else ""
+    al_named = dict(re.findall(r"(\w+):\['(oklch\([^']+\))',W\]", al_str))
+    m_al_cust = re.search(r"custom:\['(oklch\([^']+)'\+h\+'\)'\s*,W\]", al_str)
+
+    py_light_ok = (
+        bool(fg_light) and len(app_light_named) == 8
+        and set(app_light_named.keys()) == {"dns", "ga", "blue", "sky", "lavender", "mint", "coral", "graphite"}
+        and all(srv._LOGIN_ACCENTS["light"].get(k) == (v, fg_light) for k, v in app_light_named.items())
+    )
+    al_inline_ok = (
+        al_named == app_light_named
+        and bool(m_al_cust) and app_cust_tpl == f"{m_al_cust.group(1)}${{hue}})"
+    )
+
+    orig_ap_get = srv.appearance_get
+    try:
+        srv.appearance_get = lambda: {"theme": "light", "accent": "custom", "hue": 145, "tint": "neutral", "btn": "pill", "cards": "shadow", "radius": 10}
+        lg_cust = srv.render_login_page("en", srv._load_lang_file("en")).decode("utf-8")
+        srv.appearance_get = lambda: {"theme": "light", "accent": "sky", "hue": 205, "tint": "neutral", "btn": "pill", "cards": "shadow", "radius": 10}
+        lg_sky = srv.render_login_page("en", srv._load_lang_file("en")).decode("utf-8")
+        srv.appearance_get = lambda: {"theme": "light", "accent": "mint", "hue": 205, "tint": "neutral", "btn": "pill", "cards": "shadow", "radius": 10}
+        lg_mint = srv.render_login_page("en", srv._load_lang_file("en")).decode("utf-8")
+    finally:
+        srv.appearance_get = orig_ap_get
+
+    render_acc_ok = (
+        f"--accent:{app_cust_tpl.replace('${hue}', '145')};" in lg_cust
+        and f"--accent-fg:{fg_light};" in lg_cust
+        and f"--accent:{app_light_named.get('sky', '')};" in lg_sky
+        and f"--accent-fg:{fg_light};" in lg_sky
+        and f"--accent:{app_light_named.get('mint', '')};" in lg_mint
+        and f"--accent-fg:{fg_light};" in lg_mint
+    )
+    check(
+        "W1314-08: Login _LOGIN_ACCENTS[light], inline AL & render_login_page custom/sky/mint match appearance.js WCAG AA light tokens",
+        py_light_ok and al_inline_ok and render_acc_ok,
+        (py_light_ok, al_inline_ok, render_acc_ok, app_light_named, al_named, app_cust_tpl),
+    )
+finally:
+    httpd.shutdown()
+    httpd.server_close()
+
+if failures:
+    print("W1314 SUMMARY: %d failure(s): %s" % (len(failures), ", ".join(failures)))
+    sys.exit(1)
+sys.exit(0)
+PYW1314
+then
+    ok "v1.3.14 Wave 1+2+3: zero-waterfall ES modules, Login UX/WCAG AA, domain= filtering, caches & setup_api passed"
+else
+    bad "v1.3.14 Wave 1+2+3 checks failed (see details above)"
+fi
+
+echo ""
 if [ "$fail" -eq 0 ]; then
     echo "  ✓ test_webui.sh: всё зелёное"
     exit 0

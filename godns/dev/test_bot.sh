@@ -2372,6 +2372,352 @@ PYUI
 eq "v1.3.6 Wave 5A: bot.py m:sni card/keyboard, IP-cert/QueryDB status & WARP+ 1056 UX" "OK" "$BOT_W5A_UI"
 
 # ═══════════════════════════════════════════════════════════════════════
+section "v1.3.14 Wave 1: bot.py short-TTL single-flight read cache & prompt callback.answer()"
+# ═══════════════════════════════════════════════════════════════════════
+BOT_W1_PERF=$(python3 - "$SCRIPT_DIR" <<'PYPERF'
+import asyncio, importlib.util, sys, time, types
+from pathlib import Path
+
+root = Path(sys.argv[1])
+
+tg = types.ModuleType("telegram")
+class _IKB:
+    def __init__(self, text, callback_data=None, web_app=None):
+        self.text = text; self.callback_data = callback_data; self.web_app = web_app
+class _IKM:
+    def __init__(self, inline_keyboard): self.inline_keyboard = inline_keyboard
+class _WAI:
+    def __init__(self, url): self.url = url
+class _MB:
+    def __init__(self, **kw): pass
+tg.BotCommand = _MB
+tg.InlineKeyboardButton = _IKB
+tg.InlineKeyboardMarkup = _IKM
+tg.MenuButtonCommands = _MB
+tg.MenuButtonWebApp = _MB
+tg.Update = object
+tg.WebAppInfo = _WAI
+tg_err = types.ModuleType("telegram.error")
+class _BadReq(Exception):
+    pass
+tg_err.BadRequest = _BadReq
+tg_err.TelegramError = Exception
+tg_ext = types.ModuleType("telegram.ext")
+class _CT:
+    DEFAULT_TYPE = object
+tg_ext.Application = object
+tg_ext.CallbackQueryHandler = object
+tg_ext.CommandHandler = object
+tg_ext.ContextTypes = _CT
+tg_ext.MessageHandler = object
+tg_ext.filters = object
+sys.modules["telegram"] = tg
+sys.modules["telegram.error"] = tg_err
+sys.modules["telegram.ext"] = tg_ext
+
+spec = importlib.util.spec_from_file_location("bot_w1_perf", str(root / "godns-bot" / "bot.py"))
+bot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bot)
+
+async def run():
+    calls = []
+    delay = {"sni_status": 0.04, "panel": 0.03}
+    rc_override = {}
+    events = []
+
+    async def fake_rpc(method, params, timeout=30.0):
+        name = params.get("name")
+        calls.append((name, tuple(params.get("args") or [])))
+        events.append(f"rpc_start:{name}")
+        if name in delay:
+            await asyncio.sleep(delay[name])
+        events.append(f"rpc_end:{name}")
+        rc = rc_override.get(name, 0)
+        if name == "panel":
+            return {"rc": rc, "output": "state\trunning\ndomain\tdns.example.test\n"}
+        if name == "sni_status":
+            return {"rc": rc, "output": '{"ok":true,"enabled":false}'}
+        return {"rc": rc, "output": f"ok:{name}:{len(calls)}"}
+
+    bot.rpc = fake_rpc
+    bot.invalidate_rpc_read_cache()
+
+    # 1) Read-only status/list calls cache for 1.5s & return defensive copies
+    r1 = await bot.rpc_action("users_list", [], 1001, 30)
+    r1["mutated_by_caller"] = True
+    r2 = await bot.rpc_action("users_list", [], 1001, 30)
+    assert len(calls) == 1, f"expected 1 call, got {calls}"
+    assert "mutated_by_caller" not in r2, "cache leaked caller mutation"
+
+    # 2) Single-flight coalescing: 5 concurrent sni_status calls -> 1 underlying RPC
+    calls.clear()
+    res_list = await asyncio.gather(*(bot.rpc_action("sni_status", [], 1001 + i, 30) for i in range(5)))
+    assert len(calls) == 1, f"single-flight failed: {calls}"
+    assert len(res_list) == 5 and all(r["rc"] == 0 for r in res_list)
+
+    # 3) Mutating call invalidates read cache immediately (and prevents stale write-back)
+    calls.clear()
+    await bot.rpc_action("filters_status", [], 1001, 30)
+    assert len(calls) == 1
+    await bot.rpc_action("filters_on", [], 1001, 30)
+    assert len(calls) == 2
+    await bot.rpc_action("filters_status", [], 1001, 30)
+    assert len(calls) == 3, f"mutation did not invalidate cache: {calls}"
+
+    # 3b) In-flight read started BEFORE mutation must NOT populate cache after mutation
+    bot.invalidate_rpc_read_cache()
+    calls.clear()
+    delay["sni_status"] = 0.06
+    read_task = asyncio.create_task(bot.rpc_action("sni_status", [], 1001, 30))
+    await asyncio.sleep(0.01)
+    await bot.rpc_action("sni_toggle", ["on"], 1001, 30)
+    await read_task
+    assert ("sni_status", ()) not in bot._RPC_READ_CACHE, "stale pre-mutation read poisoned cache"
+    await bot.rpc_action("sni_status", [], 1001, 30)
+    assert [c[0] for c in calls] == ["sni_status", "sni_toggle", "sni_status"], calls
+
+    # 4) Failed (rc != 0) responses are never cached
+    bot.invalidate_rpc_read_cache()
+    calls.clear()
+    rc_override["users_list"] = 1
+    await bot.rpc_action("users_list", [], 1001, 30)
+    rc_override["users_list"] = 0
+    r_ok = await bot.rpc_action("users_list", [], 1001, 30)
+    assert r_ok["rc"] == 0 and len(calls) == 2, f"error response was cached: {calls}"
+
+    # 5) TTL expiry (>1.5s) triggers fresh RPC
+    calls.clear()
+    k = ("users_list", ())
+    ts, val = bot._RPC_READ_CACHE[k]
+    bot._RPC_READ_CACHE[k] = (ts - bot.RPC_READ_CACHE_TTL - 0.1, val)
+    await bot.rpc_action("users_list", [], 1001, 30)
+    assert len(calls) == 1, f"expired cache did not refetch: {calls}"
+
+    # 6) Prompt callback.answer() BEFORE slow RPC + no crash on expired query + clean busy alert
+    bot.invalidate_rpc_read_cache()
+    bot._LAST_TAP.clear()
+    bot._INFLIGHT.clear()
+    bot._admins_now = lambda: {1001}
+    events.clear()
+    delay["panel"] = 0.04
+
+    class _FakeMsg:
+        chat_id = 1001
+        message_id = 7
+
+    class _FakeQuery:
+        def __init__(self, data, fail_answer=False):
+            self.data = data
+            self.message = _FakeMsg()
+            self.answers = []
+            self.edits = []
+            self._fail_answer = fail_answer
+        async def answer(self, text=None, show_alert=False):
+            events.append("answer")
+            self.answers.append((text, show_alert))
+            if self._fail_answer:
+                raise _BadReq("Query is too old")
+        async def edit_message_text(self, text, **kw):
+            events.append("edit")
+            self.edits.append(text)
+        def get_bot(self):
+            return None
+
+    class _FakeUpdate:
+        def __init__(self, q, uid=1001):
+            self.callback_query = q
+            self.effective_user = types.SimpleNamespace(id=uid)
+
+    q1 = _FakeQuery("v:status")
+    await bot.on_callback(_FakeUpdate(q1), None)
+    assert events == ["answer", "rpc_start:panel", "rpc_end:panel", "edit"], events
+    assert len(q1.answers) == 1 and q1.edits
+
+    # Expired callback query (BadRequest on answer) must not crash handler
+    bot._LAST_TAP.clear()
+    q2 = _FakeQuery("v:status", fail_answer=True)
+    await bot.on_callback(_FakeUpdate(q2), None)
+    assert len(q2.answers) == 1 and q2.edits
+
+    # Busy _INFLIGHT action shows alert on the FIRST and ONLY answer() call
+    bot._LAST_TAP.clear()
+    bot._INFLIGHT.add(1001)
+    q3 = _FakeQuery("r:test_quick")
+    await bot.on_callback(_FakeUpdate(q3), None)
+    bot._INFLIGHT.discard(1001)
+    assert len(q3.answers) == 1 and q3.answers[0][1] is True and q3.answers[0][0], q3.answers
+
+asyncio.run(run())
+print("OK")
+PYPERF
+) || BOT_W1_PERF="FAIL"
+eq "v1.3.14 Wave 1: bot.py 1.5s single-flight read cache, mutation invalidation & prompt callback.answer()" "OK" "$BOT_W1_PERF"
+
+# ═══════════════════════════════════════════════════════════════════════
+section "v1.3.14 Wave 2: Telegram <4096 HTML resilience, button caps & goDNS pro lang polish"
+# ═══════════════════════════════════════════════════════════════════════
+BOT_W2_UX=$(python3 - "$SCRIPT_DIR" <<'PYW2'
+import asyncio, importlib.util, json, pathlib, re, sys, types
+
+root = pathlib.Path(sys.argv[1])
+bot_dir = root / "godns-bot"
+sys.path.insert(0, str(bot_dir))
+
+# 1) lang/ru.json & lang/en.json branding & key parity
+ru = json.loads((bot_dir / "lang" / "ru.json").read_text(encoding="utf-8"))
+en = json.loads((bot_dir / "lang" / "en.json").read_text(encoding="utf-8"))
+assert set(ru) == set(en), f"key drift: {set(ru) ^ set(en)}"
+for lang_name, d in (("ru", ru), ("en", en)):
+    for k, v in d.items():
+        assert "goDNS Pro" not in v, f"stale 'goDNS Pro' in {lang_name}.{k}"
+        assert "ReDNS" not in v, f"stale 'ReDNS' in {lang_name}.{k}"
+assert "goDNS pro" in ru["svc_uninstall_btn"] and "goDNS pro" in en["svc_uninstall_btn"]
+
+# Stub minimal telegram modules for direct bot.py import
+tg = types.ModuleType("telegram")
+class _Btn:
+    def __init__(self, text, callback_data="", web_app=None):
+        self.text = text
+        self.callback_data = callback_data
+        self.web_app = web_app
+class _Markup:
+    def __init__(self, inline_keyboard):
+        self.inline_keyboard = inline_keyboard
+class _WebAppInfo:
+    def __init__(self, url):
+        self.url = url
+class _MB:
+    def __init__(self, **kw):
+        pass
+tg.BotCommand = _MB
+tg.InlineKeyboardButton = _Btn
+tg.InlineKeyboardMarkup = _Markup
+tg.MenuButtonCommands = _MB
+tg.MenuButtonWebApp = _MB
+tg.Update = object
+tg.WebAppInfo = _WebAppInfo
+tg_err = types.ModuleType("telegram.error")
+class _BadReq(Exception):
+    pass
+tg_err.BadRequest = _BadReq
+tg_err.TelegramError = Exception
+tg_ext = types.ModuleType("telegram.ext")
+class _CT:
+    DEFAULT_TYPE = object
+tg_ext.Application = object
+tg_ext.CallbackQueryHandler = object
+tg_ext.CommandHandler = object
+tg_ext.ContextTypes = _CT
+tg_ext.MessageHandler = object
+tg_ext.filters = object
+sys.modules["telegram"] = tg
+sys.modules["telegram.error"] = tg_err
+sys.modules["telegram.ext"] = tg_ext
+
+spec = importlib.util.spec_from_file_location("bot_w2_ux", str(bot_dir / "bot.py"))
+bot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bot)
+
+# 2) _fit_tg_html preserves valid balanced tags & never splits entities
+huge_html = "<b>Header</b>\n<pre>" + ("line &amp; &lt;x&gt; " + "A" * 80 + "\n") * 80 + "</pre>"
+fit = bot._fit_tg_html(huge_html, 4096)
+assert len(fit) <= 4096, len(fit)
+assert fit.endswith("</pre>") and "<b>Header</b>" in fit
+assert not re.search(r"&[a-zA-Z0-9#]*$", fit.replace("</pre>", "").rstrip("…\n")), "entity split!"
+# Small text is untouched
+assert bot._fit_tg_html("<b>ok</b>", 4096) == "<b>ok</b>"
+
+# 3) _clip_pre_html worst-case '&' expansion stays strictly <= limit
+clip = bot._clip_pre_html("&" * 3000, 3600)
+assert len(clip) <= 3600 and clip.startswith("<pre>") and clip.endswith("</pre>"), len(clip)
+
+# 4) _format_sni_preset_domains with 400 long domains stays < 4096 with "more" hint
+big_doms = "\n".join(f"sub-{i:04d}.very-long-service-domain.example.com" for i in range(400))
+sni_txt, _ = bot._format_sni_preset_domains(1001, "gemini", big_doms)
+assert len(sni_txt) <= 4096 and "…" in sni_txt, len(sni_txt)
+
+# 5) _format_update_check with huge changelog stays < 4096
+huge_wn = [
+    {"version": f"1.9.{i}", "title": "Release " + "X" * 200, "items": ["Change " + "Y" * 400 for _ in range(4)]}
+    for i in range(3)
+]
+upd_txt, _ = bot._format_update_check(1001, {
+    "ok": True, "current": "1.3.13", "remote": "1.9.0", "branch": "dev",
+    "short_sha": "abc1234", "update_available": True, "whats_new": huge_wn,
+})
+assert len(upd_txt) <= 4096, len(upd_txt)
+
+# 6) render_status_text truncates long upstream lists cleanly with ", …"
+many_ups = ",".join(f"custom-upstream-{i:02d}" for i in range(25))
+st_txt = bot.render_status_text(1001, {
+    "state": "running", "domain": "dns.example.test", "doh_url": "https://dns.example.test/abc",
+    "dot_enabled": "yes", "dot_port": "853", "policy": "fastest",
+    "upstream_count": "25", "upstreams": many_ups,
+})
+assert ", …" in st_txt and len(st_txt) < 2000, st_txt
+
+# 7) safe_edit clips >4096 HTML, show_action_result caps 12-chunk flood, us:card caps >48 buttons
+async def run_async():
+    sent = []
+    class _FakeBot:
+        async def send_message(self, chat_id, text, **kw):
+            assert len(text) <= 4096, f"send_message exceeded 4096: {len(text)}"
+            sent.append(text)
+    class _FakeQuery:
+        def __init__(self):
+            self.message = types.SimpleNamespace(chat_id=1001, message_id=9)
+            self.edits = []
+            self.markups = []
+            self._bot = _FakeBot()
+        async def edit_message_text(self, text, reply_markup=None, **kw):
+            assert len(text) <= 4096, f"edit exceeded 4096: {len(text)}"
+            self.edits.append(text)
+            self.markups.append(reply_markup)
+        def get_bot(self):
+            return self._bot
+
+    q = _FakeQuery()
+    await bot.safe_edit(q, "<b>" + "Z" * 5500 + "</b>")
+    assert len(q.edits) == 1 and len(q.edits[0]) <= 4096 and q.edits[0].endswith("</b>")
+
+    # 12-chunk huge log output -> capped at 4 Telegram messages (1 edit + 3 sends) with head & tail
+    q2 = _FakeQuery()
+    sent.clear()
+    huge_log = "\n".join(f"2026-01-01 12:00:{i%60:02d} query #{i:05d} example-{i}.test A" for i in range(900))
+    await bot.show_action_result(q2, 1001, "svc_logs", {"rc": 0, "output": huge_log})
+    assert len(q2.edits) == 1 and len(sent) == 3, (len(q2.edits), len(sent))
+    assert "query #00000" in q2.edits[0] and "query #00899" in sent[-1] and "…" in sent[-1]
+
+    # us:card with 75 users caps inline keyboard cleanly below Telegram's 100-button limit
+    big_users = "\n".join(
+        f"user\tu_{i:08x}\tUser{i}\tactive\tglobal\t1\t2\t3\t0\thttps://dns.example.test/t{i}\t\tyes\t0\t0"
+        for i in range(75)
+    )
+    async def fake_rpc_action(name, args, uid, timeout, env=None):
+        if name == "users_list":
+            return {"rc": 0, "output": big_users}
+        if name == "filters_custom_list":
+            return {"rc": 0, "output": "\n".join(f"rule\t||{'a'*170}-{i}.example.com^" for i in range(35))}
+        return {"rc": 0, "output": ""}
+    bot.rpc_action = fake_rpc_action
+
+    q3 = _FakeQuery()
+    await bot.us_on_callback(q3, 1001, "us:card")
+    btns = [b for row in q3.markups[0].inline_keyboard for b in row]
+    assert len(btns) <= 52 and "+27" in q3.edits[0], (len(btns), q3.edits[0])
+
+    # fl:custom with 35 x 190-char rules stays strictly <= 4096 with "+N" hint
+    q4 = _FakeQuery()
+    await bot.fl_on_callback(q4, 1001, "fl:custom")
+    assert len(q4.edits[0]) <= 4096 and "…" in q4.edits[0], len(q4.edits[0])
+
+asyncio.run(run_async())
+print("OK")
+PYW2
+) || BOT_W2_UX="FAIL"
+eq "v1.3.14 Wave 2: Telegram <4096 HTML truncation, chunk/button caps & goDNS pro lang polish" "OK" "$BOT_W2_UX"
+
+# ═══════════════════════════════════════════════════════════════════════
 printf "\n"
 if [ "$FAIL" -eq 0 ]; then
     printf "  \033[0;32m✓ все %d проверок прошли\033[0m\n\n" "$PASS"

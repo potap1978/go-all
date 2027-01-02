@@ -683,6 +683,82 @@ def _panel_finish_cookie(srv: Any, token: str, webui_path: str, is_local: bool) 
     )
 
 
+def _sanitize_setup_error(exc: BaseException, lang: str = "en") -> str:
+    """Return a concise, user-safe setup error message without Python tracebacks or host paths."""
+    raw = str(exc or "").strip()
+    is_ru = (lang == "ru")
+    if (
+        not raw
+        or "Traceback (" in raw
+        or 'File "' in raw
+        or "\n  File " in raw
+        or isinstance(exc, OSError)
+    ):
+        return (
+            "Внутренняя ошибка мастера настройки. Подробности записаны в журнал службы."
+            if is_ru
+            else "Setup step failed unexpectedly. Check service logs for details."
+        )
+    first_line = raw.splitlines()[0].strip()
+    first_line = re.sub(r"/(?:etc|opt|var|run|root|tmp|home|usr)/[^\s'\"]+", "<path>", first_line)
+    return first_line[:240]
+
+
+_SETUP_CERTS_SCAN_LOCK = threading.Lock()
+_SETUP_CERTS_SCAN_TTL = 15.0
+_SETUP_CERTS_SCAN_CACHE: dict[str, Any] = {"at": 0.0, "sig": None, "data": None}
+
+
+def invalidate_setup_scan_cache() -> None:
+    with _SETUP_CERTS_SCAN_LOCK:
+        _SETUP_CERTS_SCAN_CACHE.update({"at": 0.0, "sig": None, "data": None})
+
+
+def _setup_scan_certs_cached(srv: Any) -> dict[str, Any]:
+    """Short-TTL (15s) cached certificate scan shared by /api/setup/certs and check_domain_dns."""
+    stat_fn = getattr(srv, "_stat_sig_ino", getattr(srv, "_stat_sig", None))
+    def _s(p: Path) -> Any:
+        return stat_fn(p) if callable(stat_fn) else None
+
+    mut_gen = srv.api_mutation_gen() if hasattr(srv, "api_mutation_gen") else 0
+    sig = (
+        mut_gen,
+        _s(srv.GODNS_CONFIG),
+        _s(srv.LE_ROOT / "live"),
+        _s(srv._tls_ip_dir()),
+        _s(srv._tls_self_dir()),
+        id(srv.bridge_data),
+    )
+    now_m = time.monotonic()
+    with _SETUP_CERTS_SCAN_LOCK:
+        if (
+            _SETUP_CERTS_SCAN_CACHE.get("sig") == sig
+            and isinstance(_SETUP_CERTS_SCAN_CACHE.get("data"), dict)
+            and (now_m - float(_SETUP_CERTS_SCAN_CACHE.get("at") or 0.0)) < _SETUP_CERTS_SCAN_TTL
+        ):
+            return copy.deepcopy(_SETUP_CERTS_SCAN_CACHE["data"])
+
+    scan: dict[str, Any] = {
+        "certs": [],
+        "suggested_domain": "",
+        "ip_cert": {},
+        "has_ip_cert": False,
+        "has_self_cert": False,
+    }
+    rc_c, out_c = srv.bridge_data("setup_scan_certs", timeout=20)
+    if rc_c == 0 and out_c.strip():
+        try:
+            loaded = json.loads(out_c)
+            if isinstance(loaded, dict):
+                scan.update(loaded)
+        except ValueError:
+            pass
+    if rc_c == 0:
+        with _SETUP_CERTS_SCAN_LOCK:
+            _SETUP_CERTS_SCAN_CACHE.update({"at": time.monotonic(), "sig": sig, "data": copy.deepcopy(scan)})
+    return scan
+
+
 # ── Async setup job store ───────────────────────────────────────────────
 class _SetupJobs:
     def __init__(self) -> None:
@@ -703,7 +779,7 @@ class _SetupJobs:
                 return copy.deepcopy(self._current)
             return None
 
-    def start(self, step: str, worker, initial_items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def start(self, step: str, worker, initial_items: list[dict[str, Any]] | None = None, *, lang: str = "en") -> dict[str, Any]:
         with self._lock:
             if self._current and self._current.get("state") in ("starting", "running"):
                 return {}
@@ -755,7 +831,7 @@ class _SetupJobs:
                 final_state = "done" if ok_flag else "failed"
             except Exception as exc:
                 final_state = "failed"
-                result = {"ok": False, "error": str(exc)}
+                result = {"ok": False, "error": _sanitize_setup_error(exc, lang=lang)}
             with self._lock:
                 if self._current and self._current.get("id") == jid:
                     self._current["state"] = final_state
@@ -1075,6 +1151,14 @@ def check_domain_dns(srv: Any, domain: str, *, bind_ip: str = "") -> dict[str, A
     aaaa_recs: list[str] = []
     # Optional test override for deterministic offline tests
     test_map_raw = os.getenv("GODNS_SETUP_DNS_FIXTURE", "").strip()
+    cert_scan_fut = None
+    bg_pool = getattr(srv, "_BG_POOL", None)
+    if bg_pool is not None:
+        try:
+            cert_scan_fut = bg_pool.submit(_setup_scan_certs_cached, srv)
+        except Exception:
+            cert_scan_fut = None
+
     if test_map_raw:
         try:
             fix = json.loads(test_map_raw)
@@ -1086,9 +1170,26 @@ def check_domain_dns(srv: Any, domain: str, *, bind_ip: str = "") -> dict[str, A
     else:
         seen_a: set[str] = set()
         seen_aaaa: set[str] = set()
-        # Use dig if available (honors authoritative/public resolver, bounded 3s)
-        for qtype, target_list, target_set in (("A", a_recs, seen_a), ("AAAA", aaaa_recs, seen_aaaa)):
+
+        def _dig_one(qtype: str) -> tuple[int, str]:
             rc, out, _ = srv.run(["dig", "+short", "+time=3", "+tries=1", qtype, dom], timeout=5)
+            return rc, out
+
+        dig_results: dict[str, tuple[int, str]] = {}
+        if bg_pool is not None:
+            try:
+                f_a = bg_pool.submit(_dig_one, "A")
+                f_aaaa = bg_pool.submit(_dig_one, "AAAA")
+                dig_results["A"] = f_a.result()
+                dig_results["AAAA"] = f_aaaa.result()
+            except Exception:
+                dig_results.clear()
+        if not dig_results:
+            dig_results["A"] = _dig_one("A")
+            dig_results["AAAA"] = _dig_one("AAAA")
+
+        for qtype, target_list, target_set in (("A", a_recs, seen_a), ("AAAA", aaaa_recs, seen_aaaa)):
+            rc, out = dig_results.get(qtype, (1, ""))
             if rc == 0 and out:
                 for line in out.splitlines():
                     cand = line.strip()
@@ -1171,16 +1272,14 @@ def check_domain_dns(srv: Any, domain: str, *, bind_ip: str = "") -> dict[str, A
         points_here = (points_v4 or points_v6) and not cf_proxied and not aaaa_bad
 
     existing_cert = None
-    code_c, out_c = srv.bridge_data("setup_scan_certs", timeout=20)
-    if code_c == 0 and out_c.strip():
-        try:
-            scan = json.loads(out_c)
-            for item in (scan.get("certs") or []):
-                if str(item.get("domain") or "").lower() == dom:
-                    existing_cert = item
-                    break
-        except Exception:
-            pass
+    try:
+        scan = cert_scan_fut.result() if cert_scan_fut is not None else _setup_scan_certs_cached(srv)
+    except Exception:
+        scan = _setup_scan_certs_cached(srv)
+    for item in (scan.get("certs") or []):
+        if isinstance(item, dict) and str(item.get("domain") or "").lower() == dom:
+            existing_cert = item
+            break
 
     if cf_proxied:
         status = "cloudflare"
@@ -1670,16 +1769,20 @@ def _build_device_payload(srv: Any, handler: Any, uid: str, can_undo: bool, base
     user_info: dict[str, Any] = {"id": uid or "_admin", "name": "Admin", "filter_mode": "global"}
 
     if uid and uid != "_admin":
-        code_u, out_u = srv.bridge_data("user_get", uid, timeout=20)
-        if code_u == 0 and out_u.strip():
-            try:
-                uobj = json.loads(out_u)
-                if isinstance(uobj, dict):
-                    user_info = uobj
-                    if uobj.get("doh_url"):
-                        d_url = str(uobj["doh_url"])
-            except ValueError:
-                pass
+        uobj = srv._fetch_single_user(uid) if hasattr(srv, "_fetch_single_user") else None
+        if not isinstance(uobj, dict):
+            code_u, out_u = srv.bridge_data("user_get", uid, timeout=20)
+            if code_u == 0 and out_u.strip():
+                try:
+                    loaded_u = json.loads(out_u)
+                    if isinstance(loaded_u, dict):
+                        uobj = loaded_u
+                except ValueError:
+                    uobj = None
+        if isinstance(uobj, dict):
+            user_info = uobj
+            if uobj.get("doh_url"):
+                d_url = str(uobj["doh_url"])
 
     dot_host = str(user_info.get("dot_host") or dom or "")
     if cert_mode == "ip":
@@ -1696,16 +1799,30 @@ def _build_device_payload(srv: Any, handler: Any, uid: str, can_undo: bool, base
     if profile_host:
         tmp_prof = ""
         try:
-            fd, tmp_prof = tempfile.mkstemp(prefix=".godns-prof.", suffix=".mobileconfig")
-            os.close(fd)
-            os.chmod(tmp_prof, 0o600)
-            if uid and uid != "_admin":
-                rc_p, _ = srv.bridge("user_profile", tmp_prof, uid, timeout=30)
-                data_p = Path(tmp_prof).read_bytes() if (rc_p == 0 and os.path.isfile(tmp_prof)) else b""
-            else:
-                rc_p, out_p = srv.bridge("phone_profile", timeout=30)
-                pp = (out_p or "").strip().splitlines()[-1] if (out_p or "").strip() else ""
-                data_p = Path(pp).read_bytes() if (rc_p == 0 and pp and os.path.isfile(pp)) else b""
+            data_p = b""
+            if hasattr(srv, "_build_mobileconfig_bytes"):
+                eff_path = str(user_info.get("path") or user_info.get("doh_path") or "").lstrip("/")
+                if not eff_path:
+                    eff_path = srv.cfg("doh_path", "").lstrip("/")
+                built_mc = srv._build_mobileconfig_bytes(
+                    uid or "_admin",
+                    str(user_info.get("name") or "Admin"),
+                    eff_path,
+                    dot_host if dot_on else "",
+                )
+                if isinstance(built_mc, bytes) and built_mc:
+                    data_p = built_mc
+            if not data_p:
+                fd, tmp_prof = tempfile.mkstemp(prefix=".godns-prof.", suffix=".mobileconfig")
+                os.close(fd)
+                os.chmod(tmp_prof, 0o600)
+                if uid and uid != "_admin":
+                    rc_p, _ = srv.bridge("user_profile", tmp_prof, uid, timeout=30)
+                    data_p = Path(tmp_prof).read_bytes() if (rc_p == 0 and os.path.isfile(tmp_prof)) else b""
+                else:
+                    rc_p, out_p = srv.bridge("phone_profile", timeout=30)
+                    pp = (out_p or "").strip().splitlines()[-1] if (out_p or "").strip() else ""
+                    data_p = Path(pp).read_bytes() if (rc_p == 0 and pp and os.path.isfile(pp)) else b""
             if data_p:
                 tok_dl = srv._profile_token_new(data_p, uses=3)
                 tok_qr = srv._profile_token_new(data_p, uses=3)
@@ -1898,15 +2015,7 @@ def _handle_get_api(
     if path == "/api/setup/certs":
         if _require_setup_session(srv, handler, view, require_password=True) is None:
             return
-        rc_c, out_c = srv.bridge_data("setup_scan_certs", timeout=20)
-        scan: dict[str, Any] = {"certs": [], "suggested_domain": "", "ip_cert": {}, "has_ip_cert": False, "has_self_cert": False}
-        if rc_c == 0 and out_c.strip():
-            try:
-                loaded = json.loads(out_c)
-                if isinstance(loaded, dict):
-                    scan.update(loaded)
-            except ValueError:
-                pass
+        scan = _setup_scan_certs_cached(srv)
         enriched_certs = []
         for item in (scan.get("certs") or []):
             if isinstance(item, dict):
@@ -1948,8 +2057,16 @@ def _handle_get_api(
         q_total = 0
         q_user = 0
         try:
-            st = srv.stats_summary()
-            q_total = int((st.get("windows") or {}).get("1h", {}).get("count") or 0)
+            st = srv.stats_payload() if hasattr(srv, "stats_payload") else None
+            if isinstance(st, dict):
+                for w in (st.get("windows") or []):
+                    if isinstance(w, dict) and w.get("name") == "1h" and w.get("count") is not None:
+                        q_total = int(w["count"])
+                        break
+            if q_total <= 0 and hasattr(srv, "query_db"):
+                bstats = srv.query_db().bus.stats()
+                if isinstance(bstats, dict):
+                    q_total = max(q_total, int(bstats.get("total") or 0))
         except Exception:
             pass
         try:
@@ -2168,11 +2285,11 @@ def _handle_post_api(
                     fh.write(raw)
                 cleanup_arc = True
         except ValueError as exc:
-            handler.send_error_json(400, str(exc))
+            handler.send_error_json(400, _sanitize_setup_error(exc, lang=srv.panel_lang()))
             return
         except srv.BadRequest as exc:
             status = 413 if "20 MB" in str(exc) or "too large" in str(exc) else 400
-            handler.send_error_json(status, str(exc))
+            handler.send_error_json(status, _sanitize_setup_error(exc, lang=srv.panel_lang()))
             return
 
         arc_name = target_arc.name
@@ -2182,6 +2299,7 @@ def _handle_post_api(
                 target_arc.unlink()
             except OSError:
                 pass
+        invalidate_setup_scan_cache()
         srv.invalidate_all_runtime_caches(include_expiry=True)
         if rc != 0:
             handler.send_json({"ok": False, "error": "backup restore failed", "output": out}, status=502)
@@ -2371,6 +2489,7 @@ def _handle_post_api(
                 handler.send_error_json(400, "invalid certificate target")
                 return
             rc, out = srv.bridge("cert_select", target, timeout=120, env={"GODNS_SETUP_DEFER_APPLY": "1"})
+            invalidate_setup_scan_cache()
             srv.invalidate_all_runtime_caches(include_expiry=True)
             if rc != 0:
                 handler.send_json({"ok": False, "error": "certificate selection failed", "output": out}, status=502)
@@ -2403,6 +2522,7 @@ def _handle_post_api(
                     timeout=360,
                     env={"GODNS_CERT_EMAIL": email, "GODNS_SETUP_DEFER_APPLY": "1"},
                 )
+                invalidate_setup_scan_cache()
                 srv.invalidate_all_runtime_caches(include_expiry=True)
                 if rc == 0:
                     srv.save_config_updates({"cert_mode": "domain", "cert_host": ""})
@@ -2416,7 +2536,7 @@ def _handle_post_api(
                 progress("issue", "err", (out or "certificate issue failed").strip().splitlines()[-1][:200])
                 return False, {"ok": False, "mode": "issue_domain", "domain": dom, "output": out}
 
-            job = SETUP_JOBS.start("cert_issue_domain", _issue_dom_worker)
+            job = SETUP_JOBS.start("cert_issue_domain", _issue_dom_worker, lang=srv.panel_lang())
             if not job:
                 handler.send_error_json(409, "another setup job is already running")
                 return
@@ -2474,6 +2594,7 @@ def _handle_post_api(
                         "cert_source": "Let's Encrypt IP (shortlived)",
                     }
                 )
+                invalidate_setup_scan_cache()
                 srv.invalidate_all_runtime_caches(include_expiry=True)
                 srv.refresh_public_tls()
                 update_state(
@@ -2494,6 +2615,7 @@ def _handle_post_api(
             fallback = str(parsed_out.get("fallback") or "")
             fp = str(ss_doc.get("sha256") or "")
             if fallback == "self_signed":
+                invalidate_setup_scan_cache()
                 srv.invalidate_all_runtime_caches(include_expiry=True)
                 srv.refresh_public_tls()
             err_text = str(parsed_out.get("text") or parsed_out.get("raw") or reason)
@@ -2509,7 +2631,7 @@ def _handle_post_api(
                 "error": err_text,
             }
 
-        job = SETUP_JOBS.start("cert_ip", _issue_ip_worker)
+        job = SETUP_JOBS.start("cert_ip", _issue_ip_worker, lang=srv.panel_lang())
         if not job:
             handler.send_error_json(409, "another setup job is already running")
             return
@@ -2542,7 +2664,7 @@ def _handle_post_api(
             progress("bench", "ok", f"Measured {len(ranked)} resolvers; top: {', '.join(recommended) or 'none'}")
             return True, {"ok": True, "results": parsed_res, "ranked": ranked, "recommended": recommended}
 
-        job = SETUP_JOBS.start("bench", _bench_worker)
+        job = SETUP_JOBS.start("bench", _bench_worker, lang=srv.panel_lang())
         if not job:
             handler.send_error_json(409, "another setup job is already running")
             return
@@ -2733,7 +2855,7 @@ def _handle_post_api(
             try:
                 srv._sni_atomic_write_json(srv.SNI_CONFIG_FILE, next_sni_cfg, mode=0o640)
             except OSError as exc:
-                handler.send_error_json(500, f"failed writing SNI config: {exc}")
+                handler.send_error_json(500, _sanitize_setup_error(exc, lang=srv.panel_lang()))
                 return
         elif sni_in_body:
             cfg_upd["sni_proxy_enabled"] = "no"
@@ -2893,7 +3015,7 @@ def _handle_post_api(
             finally:
                 staged_warp_key = ""
 
-        job = SETUP_JOBS.start("deploy", _deploy_worker)
+        job = SETUP_JOBS.start("deploy", _deploy_worker, lang=srv.panel_lang())
         if not job:
             handler.send_error_json(409, "another setup job is already running")
             return
